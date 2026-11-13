@@ -39,11 +39,11 @@ export class WealthBook {
   }
 
   /** Apply one posting exactly once per event key (REQ-WM-006). */
-  post(plan: string, kind: string, amount: Money, eventKey: string, ts: number, note: string, ref: string | null = null): boolean {
+  post(plan: string, kind: string, amount: Money, eventKey: string, ts: number, note: string, ref: string | null = null, tag: { structure?: 'SINGLE' | 'SPREAD'; lane?: string } = {}): boolean {
     if (this.seen.has(eventKey)) return false
     this.seen.add(eventKey)
     this.n++
-    this.postings[plan]!.push({ postingId: `W${String(this.n).padStart(5, '0')}`, ts, kind, amount: fmtPx(amount), micro: amount, ref, note, eventKey })
+    this.postings[plan]!.push({ postingId: `W${String(this.n).padStart(5, '0')}`, ts, kind, amount: fmtPx(amount), micro: amount, ref, note, eventKey, ...tag })
     if (kind === 'TRADE_PNL' && this.seedFloor) {
       const seed = this.ladders[plan]![0]!.tradeStart * 1_000_000
       const sizing = this.sizing(plan)
@@ -80,7 +80,7 @@ export class WealthBook {
     return {
       plan, seed: this.ladders[plan]![0]!.start, week: this.week[plan]!, level: this.level(plan).level, grade,
       book: fmtPx(this.book(plan)), sizing: fmtPx(this.sizing(plan)), credit: fmtPx(this.credit(plan)),
-      ladder: this.ladders[plan]!, journal: this.postings[plan]!.map(({ postingId, ts, kind, amount, ref, note }) => ({ postingId, ts, kind, amount, ref, note })).reverse(),
+      ladder: this.ladders[plan]!, journal: this.postings[plan]!.map(({ postingId, ts, kind, amount, ref, note, structure, lane }) => ({ postingId, ts, kind, amount, ref, note, structure, lane })).reverse(),
       active: plan === this.active,
     }
   }

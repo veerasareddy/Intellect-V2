@@ -87,7 +87,8 @@ export class MockEngine {
       market: this.market, journal: this.journal, config: this.config,
       entriesAllowed: () => this.entriesBlocked(),
       onWealth: (plan: string, kind: string, amount: number, tradeId: string, ts: number, note: string) => {
-        this.wealth.post(plan, kind, amount, `${tradeId}:${kind}:${this.journal.records.length}`, ts, note, tradeId)
+        const tr = this.findTrade((x) => x.id === tradeId)?.t
+        this.wealth.post(plan, kind, amount, `${tradeId}:${kind}:${this.journal.records.length}`, ts, note, tr?.ref ?? tradeId, { structure: tr?.spread ? 'SPREAD' : 'SINGLE', lane: tr?.strategy })
         this.journal.append('wealth', 'WealthPosted', ts, { plan, kind, amount, trade: tradeId }, tradeId)
       },
       nextTradeSeq: () => ++this.tradeSeq,
@@ -288,7 +289,7 @@ export class MockEngine {
         const target = this.mode.dryRun[this.mode.environment] && b.automated ? this.dry : acct
         if (!target) return this.no(404, 'VENUE_NOT_LINKED', `${venue} is not linked`)
         const legs = (b.legs as { contract: string; side: 'BUY' | 'SELL'; ratio: number }[])
-        return this.wrap(target.placeSpread({ legs, qty: Number(b.qty), netLimit: parsePx(String(b.net)), credit: Boolean(b.credit), structure: b.structure as 'IRON_CONDOR', width: parsePx(String(b.width)), strategy: 'manual_spread', origin: 'MANUAL' }))
+        return this.wrap(target.placeSpread({ legs, qty: Number(b.qty), netLimit: parsePx(String(b.net)), credit: Boolean(b.credit), structure: b.structure as 'IRON_CONDOR', width: parsePx(String(b.width)), strategy: 'manual_spread', origin: 'MANUAL', ...(b.wealth_plan ? { wealthPlan: String(b.wealth_plan) } : {}) }))
       }
       case 'close_spread': return this.wrap(this.ownerOfTrade(String(b.trade_id))?.closeSpread(String(b.trade_id)) ?? this.notFound())
       case 'set_dry_run': {
@@ -415,12 +416,13 @@ export class MockEngine {
     for (const a of this.allAccounts()) for (const o of a.orders.values()) {
       if (!LIVE_STATES.includes(o.state)) continue
       const t = a.trades.get(o.tradeId)!
+      if (t.spread) continue // spread orders belong to the Spread Desk (REQ-SPR-008)
       const q = o.contract ? this.market.quote(o.contract) : undefined
       out.push({
         orderId: o.id, tradeId: t.id, tradeRef: t.ref, venue: a.venue, account: a.account, book: a.book, contract: o.contract,
         label: o.contract ? contractShort(o.contract) : `${t.structure.replace(/_/g, ' ')} (${o.legs!.length} legs)`, legs: o.legs,
         side: o.side, type: o.type, role: o.role, qty: o.qty, filledQty: o.filled, limitPx: o.limit === null ? null : fmtPx(o.limit),
-        avgPx: o.filled ? fmtPx(Math.round(o.fillValue / o.filled)) : null, entryPx: t.contract ? fmtPx(a.avgCost(t) || (t.spread?.netEntry ?? 0)) : fmtPx(t.spread?.netEntry ?? 0),
+        avgPx: o.filled ? fmtPx(Math.round(o.fillValue / o.filled)) : null, entryPx: fmtPx(a.avgCost(t)),
         bid: q ? fmtPx(q.bid) : null, ask: q ? fmtPx(q.ask) : null, state: o.state, createdTs: o.createdTs, reason: o.reason,
       })
     }
@@ -475,14 +477,18 @@ export class MockEngine {
         netEntry: fmtPx(sp.netEntry), netNow: fmtPx(netNow), credit: sp.credit, pnl: fmtPx(pnl), pctOfMax: maxProfit ? (pnl / maxProfit) * 100 : 0,
         maxLoss: fmtPx(sp.credit ? mul(sp.width - sp.netEntry, qty * mult) : mul(sp.netEntry, qty * mult)), width: fmtPx(sp.width), state: t.state,
         exits: { takeProfitPct: sp.tpPct * 100, stopLossPct: sp.slPct * 100, eod: sp.eod }, book: t.book,
+        wealthPlan: t.wealthPlan, openedTs: t.openedTs ?? t.createdTs,
+        working: (() => { const o = [...a.orders.values()].find((x) => x.tradeId === t.id && LIVE_STATES.includes(x.state)); return o ? { orderId: o.id, side: o.side, net: fmtPx(o.limit ?? 0), state: o.state, role: o.role } : null })(),
       })
     }
     return out
   }
 
-  receiptsView(): ReceiptView[] {
+  receiptsView(structure: 'SINGLE' | 'SPREAD' | 'ALL' = 'ALL'): ReceiptView[] {
     const out: ReceiptView[] = []
     for (const a of this.allAccounts()) for (const t of a.trades.values()) for (const r of t.receipts) {
+      if (structure === 'SINGLE' && t.spread) continue
+      if (structure === 'SPREAD' && !t.spread) continue
       const lots = a.lots.filter((l) => l.tradeId === t.id)
       const buys = lots.filter((l) => l.qty > 0), qty = buys.reduce((s, l) => s + l.qty, 0)
       const closes = lots.flatMap((l) => l.closes)
@@ -502,6 +508,7 @@ export class MockEngine {
           return { lotId: l.id, qty: l.qty, costPx: fmtPx(l.cost), exitVwap: xv === null ? null : fmtPx(xv), realized: fmtPx(xv === null ? 0 : (l.qty > 0 ? mul(xv - l.cost, lq * m) : mul(l.cost - xv, lq * m))), holdS: l.closes.length ? Math.round((Math.max(...l.closes.map((c) => c.ts)) - l.openedTs) / 1000) : null }
         }),
         diff: r.diff, exitReason: t.exitReason ?? '', wealthPlan: t.wealthPlan, configVersion: t.configVersion,
+        vixAtEntry: t.vixAtEntry ?? null, entryLimit: (() => { const o = a.orders.get(t.entryOrderId); return o?.limit ? fmtPx(o.limit) : null })(),
       })
     }
     return out.sort((x, y) => y.lastExitTs - x.lastExitTs || y.revision - x.revision)
@@ -555,7 +562,6 @@ export class MockEngine {
     const st = (ok: boolean, warn = false) => (ok ? 'ok' : warn ? 'warn' : 'critical') as 'ok' | 'warn' | 'critical'
     const unknown = this.allAccounts().reduce((s, a) => s + [...a.orders.values()].filter((o) => o.state === 'UNKNOWN').length, 0)
     const reconciling = this.positionsView().filter((p) => p.reconciling).length
-    const book = this.wealth.book(this.wealth.active) / 1e6
     return {
       uptimeS: Math.round((this.market.now - this.startMs) / 1000), journalSeq: this.journal.records.length, fsyncLagMs: 0.4, version: '2.0.0-proto.1',
       feeds: [...this.market.u.values()].map((x) => ({ symbol: x.inst.symbol, quality: x.quality, ageMs: this.market.now - x.lastTs, px: x.px.toFixed(2), spark: x.spark.slice(-30) })),
@@ -593,7 +599,6 @@ export class MockEngine {
       ],
       engineLatencyUs: { p50: pct(0.5), p99: pct(0.99), samples: sorted.length },
     }
-    void book
   }
 
   intelView(sym: string): OptionsIntelView | null {
@@ -680,7 +685,8 @@ export class MockEngine {
       case 'orders': return { list: true, key: (x: OrderView) => x.orderId, data: this.ordersView() }
       case 'positions': return { list: true, key: (x: PositionView) => `${x.exposureKey}|${x.tradeId}`, data: this.positionsView() }
       case 'spreads': return { list: true, key: (x: SpreadView) => x.tradeId, data: this.spreadsView() }
-      case 'receipts': return { list: true, key: (x: ReceiptView) => `${x.receiptId}:${x.revision}`, data: this.receiptsView() }
+      case 'receipts': return { list: true, key: (x: ReceiptView) => `${x.receiptId}:${x.revision}`, data: this.receiptsView('SINGLE') }
+      case 'spread_receipts': return { list: true, key: (x: ReceiptView) => `${x.receiptId}:${x.revision}`, data: this.receiptsView('SPREAD') }
       case 'decisions': return { list: true, key: (x: DecisionView) => x.decisionId, data: this.decisions }
       case 'tape': return { list: true, key: (x: { decisionId: string }) => x.decisionId, data: this.tape }
       case 'scanners': return { list: true, key: (x: ScannerView) => x.id, data: this.scannersView() }
@@ -691,7 +697,7 @@ export class MockEngine {
       case 'intel': return { list: false, data: this.intelView(a ?? this.focus) }
       case 'config': return { list: true, key: (x: ConfigSectionView) => x.sectionKey, data: this.configView() }
       case 'portfolio': return { list: false, data: this.portfolioView() }
-      case 'events': return { list: true, key: (x: { seq: number }) => String(x.seq), data: this.journal.records.slice(-150).reverse().map((r) => ({ seq: r.seq, ts: r.ts, stream: r.stream, type: r.type, text: describe(r.type, r.payload) })) }
+      case 'events': return { list: true, key: (x: { seq: number }) => String(x.seq), data: this.journal.records.slice(-150).reverse().map((r) => ({ seq: r.seq, ts: r.ts, stream: r.stream, type: r.type, trade: r.correlation, text: describe(r.type, r.payload) })) }
       default: void b; return { list: false, data: null }
     }
   }
@@ -712,7 +718,7 @@ export class MockEngine {
       const st = this.topics.get(topic)
       if (!st) continue
       const c = this.compute(topic)
-      let data: unknown = null
+      let data: unknown
       if (c.list) {
         const prev = st.last as Map<string, string>
         const next = new Map<string, string>()

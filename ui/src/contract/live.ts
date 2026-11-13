@@ -90,6 +90,7 @@ export interface SpreadView {
   legs: { contract: ContractId; side: 'BUY' | 'SELL'; qty: number; fillPx: Dec; bid: Dec; ask: Dec; pnl: Dec }[]
   netEntry: Dec; netNow: Dec; credit: boolean; pnl: Dec; pctOfMax: number; maxLoss: Dec; width: Dec
   state: TradeState; exits: { takeProfitPct: number; stopLossPct: number; eod: string }; book: Book
+  wealthPlan: string; working: { orderId: string; side: 'BUY' | 'SELL'; net: Dec; state: OrderState; role: OrderRole } | null; openedTs: number
 }
 
 export interface LotView { lotId: string; qty: number; costPx: Dec; exitVwap: Dec | null; realized: Dec; holdS: number | null }
@@ -99,6 +100,7 @@ export interface ReceiptView {
   qty: number; entryVwap: Dec; exitVwap: Dec; gross: Dec; fees: Dec; net: Dec; returnPct: number
   firstEntryTs: number; lastExitTs: number; holdS: number; lots: LotView[]; diff: Record<string, [string, string]> | null
   exitReason: string; wealthPlan: string; configVersion: number
+  vixAtEntry: number | null; entryLimit: Dec | null
 }
 
 export interface TimelineEvent { seq: number; ts: number; type: string; text: string; data: Record<string, unknown> }
@@ -117,7 +119,7 @@ export interface ScannerView {
 }
 
 export interface WealthLadderRow { week: number; start: number; tradeStart: number; t1: number; t2: number; t3: number; heldPct: string; profit: number; endWeek: number; withdraw: number; roll: number; phase: string; notes: string }
-export interface WealthPosting { postingId: string; ts: number; kind: string; amount: Dec; ref: string | null; note: string }
+export interface WealthPosting { postingId: string; ts: number; kind: string; amount: Dec; ref: string | null; note: string; structure?: 'SINGLE' | 'SPREAD'; lane?: string }
 export interface WealthPlanView {
   plan: string; seed: number; week: number; level: 'trade_start' | 'T1' | 'T2' | 'T3'; grade: string
   book: Dec; sizing: Dec; credit: Dec; ladder: WealthLadderRow[]; journal: WealthPosting[]; active: boolean

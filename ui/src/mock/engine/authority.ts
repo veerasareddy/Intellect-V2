@@ -45,6 +45,8 @@ export interface Trade {
   createdTs: number; openedTs: number | null; flatTs: number | null; closedTs: number | null; entryOrderId: string
   desiredPx: Px | null; desiredReason: string; protection: ProtectionState; sh: ShieldMem; ladder: Ladder | null
   exitReason: string | null; spread: SpreadPlan | null; wealthPlan: string; receipts: Receipt[]; reconciling: boolean
+  /** VIX when the trade was planned (Tracking: results by VIX regime). */
+  vixAtEntry?: number
   qtyOrdered: number
 }
 
@@ -52,7 +54,7 @@ export interface EntryParams {
   contract: ContractId; qty: number; limit: Px | null; type: 'LMT' | 'MKT'; origin: Origin; strategy: string
   decisionId?: string | null; shield?: ShieldName | null; targetPct?: number | null; trg?: boolean; wealthPlan?: string
 }
-export interface SpreadParams { legs: Leg[]; qty: number; netLimit: Px; credit: boolean; structure: Structure; width: Px; strategy: string; origin: Origin }
+export interface SpreadParams { legs: Leg[]; qty: number; netLimit: Px; credit: boolean; structure: Structure; width: Px; strategy: string; origin: Origin; wealthPlan?: string }
 export type Result = { ok: true; tradeId?: string; orderId?: string } | { ok: false; status: number; reason_code: string; message: string; evidence: Record<string, unknown> }
 
 const refuse = (status: number, reason_code: string, message: string, evidence: Record<string, unknown> = {}): Result =>
@@ -122,7 +124,7 @@ export class AccountAuthority {
       configVersion: this.d.config.version, cfg, createdTs: this.now(), openedTs: null, flatTs: null, closedTs: null,
       entryOrderId: '', desiredPx: null, desiredReason: 'FILL_PROTECTION', protection: 'NONE', sh: { excMax: 0, excMin: 0 },
       ladder: null, exitReason: null, spread: null, wealthPlan: p.wealthPlan ?? String(this.d.config.get('wealth.active_plan')),
-      receipts: [], reconciling: false, qtyOrdered: p.qty,
+      receipts: [], reconciling: false, qtyOrdered: p.qty, vixAtEntry: this.d.market.underlying('VIX')?.px,
     }
     t.ref = `T-${(hash32(t.id + this.stream) >>> 0).toString(32).toUpperCase().padStart(6, '0').slice(0, 6)}`
     this.trades.set(t.id, t)
@@ -145,7 +147,7 @@ export class AccountAuthority {
       openedTs: null, flatTs: null, closedTs: null, entryOrderId: '', desiredPx: null, desiredReason: '', protection: 'NONE',
       sh: { excMax: 0, excMin: 0 }, ladder: null, exitReason: null,
       spread: { legs: p.legs, width: p.width, credit: p.credit, netEntry: p.netLimit, tpPct: this.d.config.num('spread.take_profit_pct'), slPct: this.d.config.num('spread.stop_loss_pct'), eod: String(this.d.config.get('spread.eod_close_et')) },
-      wealthPlan: String(this.d.config.get('wealth.active_plan')), receipts: [], reconciling: false, qtyOrdered: p.qty,
+      wealthPlan: p.wealthPlan ?? String(this.d.config.get('wealth.active_plan')), receipts: [], reconciling: false, qtyOrdered: p.qty,
     }
     t.ref = `T-${(hash32(t.id + this.stream) >>> 0).toString(32).toUpperCase().padStart(6, '0').slice(0, 6)}`
     this.trades.set(t.id, t)
@@ -183,8 +185,9 @@ export class AccountAuthority {
     return { ok: true, orderId }
   }
 
+  /** Single-leg scope only: spread combos belong to the Spread Desk (REQ-SPR-008). */
   cancelAll(): Result {
-    for (const o of this.orders.values()) if (LIVE_STATES.includes(o.state)) this.cancel(o.id, 'OWNER_CANCEL_ALL')
+    for (const o of this.orders.values()) if (LIVE_STATES.includes(o.state) && !this.trades.get(o.tradeId)?.spread) this.cancel(o.id, 'OWNER_CANCEL_ALL')
     return { ok: true }
   }
 
@@ -208,8 +211,7 @@ export class AccountAuthority {
 
   flattenAll(): Result {
     for (const t of this.trades.values()) {
-      if (t.spread && t.state === 'OPEN') this.closeSpread(t.id, 'OWNER_FLATTEN_ALL')
-      else if (t.contract && this.openQty(t) > 0) this.startLadder(t, 'OWNER_FLATTEN_ALL', true)
+      if (!t.spread && t.contract && this.openQty(t) > 0) this.startLadder(t, 'OWNER_FLATTEN_ALL', true)
     }
     return { ok: true }
   }

@@ -60,6 +60,7 @@ for (const line of md) {
     let d = parseDefault(def, key === 'shield' || key === 'alert-lane' ? i : 0, type.split(' ')[0])
     if (key === 'venue' && concrete.endsWith('.ack_timeout_ms')) d = item === 'ibkr' ? 3000 : 5000
     if (concrete === 'venue.ibkr.enabled' || concrete === 'venue.tastytrade.enabled') d = true
+    if (key === 'structure') d = ['credit_spread', 'debit_spread', 'iron_condor'].includes(item) // REQ-SPR-001
     fields.push({
       id: concrete, template: id, item, section, sectionKey: SECTION_SLUG(section),
       type: type.split(' ')[0], typeText: type, default: d, defaultText: def, boundsText: bounds,
