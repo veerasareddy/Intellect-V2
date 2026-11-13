@@ -8,7 +8,7 @@ import { fmtPx } from '../../contract/money'
 import { roundToTick } from '../../contract/tick'
 import { PageHeader, run } from '../../app/Shell'
 import { useUi } from '../../app/store'
-import { Btn, Chip, etTime, hms, money, pct, SectionCard, Seg, signColor, StatusBadge } from '../../dna/components'
+import { Btn, Chip, etTime, hms, money, pct, Pnl, SectionCard, Seg, signColor, StatusBadge } from '../../dna/components'
 import { instrument, TRADEABLE } from '../../mock/fixtures/instruments'
 import { exitShort } from '../dashboard/DashboardPage'
 import { latestReceipts, SpreadsTable, useSpreads } from '../shared'
@@ -136,12 +136,10 @@ function Ticket({ onSent }: { onSent: () => void }) {
         </div>
         <table className="tbl" style={{ marginBottom: 8 }} data-testid="spread-legs"><thead><tr><th>Side</th><th>Leg</th><th className="r">Δ</th><th className="r">Bid</th><th className="r">Ask</th></tr></thead>
           <tbody>{legs.map((l, i) => { const q = side(l.row, l.r); return <tr key={i} className={l.s === 'BUY' ? 'buy' : 'sell'}><td className={l.s === 'BUY' ? 'green' : 'red'}>{l.s}</td><td className="gold">{sym} {l.row.strike}{l.r}</td><td className="r dim">{Math.abs(q.delta).toFixed(2)}</td><td className="r">{q.bid}</td><td className="r">{q.ask}</td></tr> })}</tbody></table>
-        <div className="grid" style={{ gridTemplateColumns: '1fr auto 1fr auto 1fr', alignItems: 'center' }}>
-          <div className="hero" style={{ minWidth: 0, padding: '4px 8px' }}><div className="hero-label">Chain / Mid</div><div className="hero-value" style={{ fontSize: 14 }}>{natural.toFixed(2)} / {mid.toFixed(2)}</div></div>
-          <span className="dim">→</span>
-          <div className="hero" style={{ minWidth: 0, padding: '4px 8px' }}><div className="hero-label">Net {credit ? 'credit' : 'debit'}</div><div className="row"><Btn size="sm" onClick={() => setAdj((a) => a - 0.05)}>−</Btn><b className="mono gold" style={{ fontSize: 15 }} data-testid="spread-net">{net.toFixed(2)}</b><Btn size="sm" onClick={() => setAdj((a) => a + 0.05)}>+</Btn></div></div>
-          <span className="dim">→</span>
-          <div className="hero" style={{ minWidth: 0, padding: '4px 8px' }}><div className="hero-label">Target ({(tpPct * 100).toFixed(0)}%)</div><div className="hero-value green" style={{ fontSize: 14 }}>{target.toFixed(2)}</div></div>
+        <div className="grid" style={{ gridTemplateColumns: '1fr 1.15fr 1fr', gap: 8 }}>
+          <div className="price-box cyan"><div className="label">Chain / mid</div><div className="pv" style={{ fontSize: 18 }}>{natural.toFixed(2)} / {mid.toFixed(2)}</div><div className="ps">natural / mid</div></div>
+          <div className="price-box gold"><div className="label">Net {credit ? 'credit' : 'debit'}</div><div className="row" style={{ marginTop: 2 }}><Btn size="sm" onClick={() => setAdj((a) => a - 0.05)}>−</Btn><span className="pv" data-testid="spread-net" style={{ margin: 0 }}>{net.toFixed(2)}</span><Btn size="sm" onClick={() => setAdj((a) => a + 0.05)}>+</Btn></div><div className="ps">editable · one tick</div></div>
+          <div className="price-box green"><div className="label">Target {(tpPct * 100).toFixed(0)}%</div><div className="pv">{target.toFixed(2)}</div><div className="ps">{credit ? 'buy back at' : 'sell at'}</div></div>
         </div>
       </SectionCard>
       <div className="col">
@@ -240,9 +238,9 @@ function LogsTab({ closed }: { closed: ReceiptView[] }) {
         <table className="tbl"><thead><tr><th>Closed</th><th>Trade#</th><th>Structure</th><th className="r">Qty</th><th className="r">Net entry</th><th className="r">Net exit</th><th className="r">Gross</th><th className="r">Fees</th><th className="r">Net P&L</th><th className="r">Held</th><th>Exit</th><th>Plan</th><th>Brk</th><th>Status</th></tr></thead>
           <tbody>{closed.map((r) => (
             <tr key={r.receiptId} className="clickable" tabIndex={0} onClick={() => set({ timelineTrade: r.tradeId })} onKeyDown={(e) => { if (e.key === 'Enter') set({ timelineTrade: r.tradeId }) }} data-testid={`spread-log-${r.tradeRef}`}>
-              <td>{etTime(r.lastExitTs)}</td><td className="gold">{r.tradeRef}</td><td>{r.contract}</td><td className="r">{r.qty}</td><td className="r">{r.entryVwap}</td><td className="r">{r.exitVwap}</td>
+              <td>{etTime(r.lastExitTs)}</td><td><span className="ref">#{r.tradeRef.replace(/^T-/, '')}</span></td><td>{r.contract}</td><td className="r">{r.qty}</td><td className="r">{r.entryVwap}</td><td className="r">{r.exitVwap}</td>
               <td className="r" style={{ color: signColor(r.gross) }}>{money(r.gross, { sign: true })}</td><td className="r dim">{money(r.fees)}</td>
-              <td className="r" style={{ color: signColor(r.net), fontWeight: 700 }}>{money(r.net, { sign: true })}</td><td className="r">{hms(r.holdS)}</td><td className="dim">{exitShort(r.exitReason)}</td><td>{r.wealthPlan}</td><td className="dim">{VENUE_LABEL[r.venue]}</td>
+              <td className="r"><Pnl value={r.net} /></td><td className="r">{hms(r.holdS)}</td><td className="dim">{exitShort(r.exitReason)}</td><td>{r.wealthPlan}</td><td className="dim">{VENUE_LABEL[r.venue]}</td>
               <td><StatusBadge tone={r.status === 'FINAL' ? 'green' : r.status === 'REVISED' ? 'purple' : 'amber'}>{r.status}</StatusBadge>{r.book === 'DRY' && <span className="badge amber">🧪</span>}</td>
             </tr>))}</tbody></table>
       )}

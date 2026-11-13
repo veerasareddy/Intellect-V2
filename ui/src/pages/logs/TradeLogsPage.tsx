@@ -6,7 +6,7 @@ import { VENUE_LABEL } from '../../contract/instrument'
 import type { Book, ReceiptView } from '../../contract/live'
 import { PageHeader } from '../../app/Shell'
 import { useUi } from '../../app/store'
-import { Btn, etTime, hms, money, pct, SectionCard, signColor, StatusBadge, toast } from '../../dna/components'
+import { Btn, etTime, hms, money, pct, Pnl, SectionCard, signColor, StatusBadge, toast } from '../../dna/components'
 import { exitShort } from '../dashboard/DashboardPage'
 import { latestReceipts } from '../shared'
 
@@ -69,9 +69,9 @@ export default function TradeLogsPage() {
               <th className="r"><button type="button" className="btn sm" onClick={() => setSort('held')} aria-pressed={sort === 'held'}>Held {sort === 'held' ? '▾' : ''}</button></th><th>Exit</th><th>Brk</th><th>Status</th></tr></thead>
             <tbody>{rows.map((r) => (
               <tr key={r.receiptId} className="clickable" tabIndex={0} onClick={() => set({ timelineTrade: r.tradeId })} onKeyDown={(e) => { if (e.key === 'Enter') set({ timelineTrade: r.tradeId }) }} data-testid={`log-${r.tradeRef}`} style={r.book === 'DRY' ? { opacity: 0.7 } : undefined}>
-                <td>{etTime(r.lastExitTs)}</td><td className="gold">{r.tradeRef}</td><td>{r.contract}</td><td className="dim">{r.strategy}</td>
+                <td>{etTime(r.lastExitTs)}</td><td><span className="ref">#{r.tradeRef.replace(/^T-/, '')}</span></td><td>{r.contract}</td><td className="dim">{r.strategy}</td>
                 <td className={r.direction === 'CALL' ? 'green' : 'red'}>{r.direction}</td><td className="r">{r.qty}</td><td className="r">{r.entryVwap}</td><td className="r">{r.exitVwap}</td><td className="r dim">{money(r.fees)}</td>
-                <td className="r" style={{ color: signColor(r.net), fontWeight: 700 }}>{money(r.net, { sign: true })}</td><td className="r">{pct(r.returnPct, 1)}</td><td className="r">{hms(r.holdS)}</td>
+                <td className="r"><Pnl value={r.net} /></td><td className="r">{pct(r.returnPct, 1)}</td><td className="r">{hms(r.holdS)}</td>
                 <td className="dim">{exitShort(r.exitReason)}</td><td className="dim">{VENUE_LABEL[r.venue]}</td>
                 <td><StatusBadge tone={r.status === 'FINAL' ? 'green' : r.status === 'REVISED' ? 'purple' : 'amber'} title={r.status === 'PROVISIONAL' ? 'Waiting for broker commissions' : undefined}>{r.status}{r.status === 'REVISED' ? ` v${r.revision}` : ''}</StatusBadge>{r.book === 'DRY' && <span className="badge amber">🧪 DRY</span>}</td>
               </tr>))}</tbody>

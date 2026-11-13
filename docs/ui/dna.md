@@ -87,3 +87,10 @@ Severity colours are semantic; they are never used for decoration.
 - **Status = tint + text.** Soft tinted chips and tiles with a word, never colour alone (REQ-UI-047).
 - **One top bar.** Environment, engine link, Dry Run, alerts, clock and session live once (REQ-UI-004); page headers carry only their own facts.
 
+## DNA v3 (2026-11-13, matched to a read-only capture of V1, then cleaned)
+
+Kept from V1 because the owner likes it: terminal mono for data, labels and titles; gold gradient INTELLECT wordmark;
+faint grid background; KPI tiles with a coloured top accent and glow; ring gauges (VIX, daily loss, plan progress);
+tinted P&L pills; `#REF` trade numbers in gold mono; the V1 login with environment cards; tinted BID / ENTRY / TARGET boxes.
+Kept from V2: one top bar, one owner per object, Basic/Advanced config, no repeated status chips, no emoji badges.
+

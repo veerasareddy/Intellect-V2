@@ -9,7 +9,7 @@ import { roundToTick, tickFor } from '../../contract/tick'
 import { ConfirmBox, PageHeader, run, useMode, useSystem } from '../../app/Shell'
 import { useUi } from '../../app/store'
 import { CandleChart } from '../../dna/CandleChart'
-import { AgeBadge, Bar, Btn, Chip, hms, Modal, money, pct, SectionCard, Seg, signColor, StatusBadge, toast } from '../../dna/components'
+import { AgeBadge, Bar, Btn, Chip, hms, Modal, money, pct, Ring, SectionCard, Seg, signColor, StatusBadge, toast } from '../../dna/components'
 import { instrument, TRADEABLE } from '../../mock/fixtures/instruments'
 import { ema, moxy, moxyState, type Bar as IBar } from '../../mock/engine/indicators'
 import { ChartEye, OrdersTable, PositionsTable, useOrders, usePositions } from '../shared'
@@ -167,13 +167,11 @@ export default function ManualPage() {
 
 function VixGauge({ v, chg }: { v: number; chg: number }) {
   const reg = vixRegime(v)
-  const frac = Math.max(0, Math.min(1, (v - 10) / 30))
-  const a = Math.PI * (1 - frac)
-  const color = reg === 'EXTREME' ? '#ef4444' : reg === 'HIGH' ? '#f97316' : reg === 'ELEV' ? '#fbbf24' : '#4ade80'
+  const color = reg === 'EXTREME' ? '#ef4444' : reg === 'HIGH' ? '#f97316' : reg === 'ELEV' ? '#fbbf24' : '#34d399'
   return (
-    <span className="chip" title={`VIX ${v.toFixed(2)} · regime ${reg}`} data-testid="vix-gauge">
-      <svg width="26" height="15" aria-hidden="true"><path d="M2 14 A11 11 0 0 1 24 14" fill="none" stroke="#1e293b" strokeWidth="3" /><line x1="13" y1="14" x2={13 + 10 * Math.cos(a)} y2={14 - 10 * Math.sin(a)} stroke={color} strokeWidth="2" /></svg>
-      VIX <b className="mono">{v.toFixed(2)}</b><span style={{ color: chg > 0 ? 'var(--red)' : 'var(--green)' }}>{chg > 0 ? '▲' : '▼'}</span><span style={{ color }}>{reg}</span>
+    <span className="row" style={{ gap: 8 }} title={`VIX ${v.toFixed(2)} · regime ${reg}`} data-testid="vix-gauge">
+      <Ring value={(v - 10) / 30} size={44} stroke={4} color={color} text={v.toFixed(1)} />
+      <span className="col" style={{ gap: 0 }}><span className="label">VIX</span><b className="mono" style={{ color, fontSize: 12 }}>{reg} <span style={{ color: chg > 0 ? 'var(--red)' : 'var(--green)' }}>{chg > 0 ? '▲' : '▼'}{Math.abs(chg).toFixed(2)}</span></b></span>
     </span>
   )
 }
@@ -259,7 +257,7 @@ function ChainCard({ chain, pick, onPick, positions, orders }: { chain: ChainVie
     const td = (key: string, content: ReactNode, className = '', color?: string) => <td key={key} className={className} style={{ background: bg, color }} onClick={click}>{content}</td>
     const mox = td('m', q.moxy === 'bull' ? '▲' : q.moxy === 'bear' ? '▼' : '·', 'center', q.moxy === 'bull' ? 'var(--green)' : q.moxy === 'bear' ? 'var(--red)' : 'var(--text-faint)')
     const dl = td('d', `${r === 'P' ? '−' : ''}${d(q.delta)}`, 'r dim')
-    const tail = td('t', <><span className={`badge ${q.width === 'T' ? 'green' : q.width === 'M' ? 'amber' : 'red'}`} title="Bid/ask width: tight, medium, wide">{q.width}</span>{eye(q) && <ChartEye contract={q.contract} />}{mark(q.contract)}</>)
+    const tail = td('t', <><span className="dot" style={{ color: q.width === 'T' ? 'var(--green)' : q.width === 'M' ? 'var(--amber)' : 'var(--red)', boxShadow: 'none', width: 6, height: 6 }} title={`Bid/ask width: ${q.width === 'T' ? 'tight' : q.width === 'M' ? 'medium' : 'wide'}`} aria-label={`width ${q.width === 'T' ? 'tight' : q.width === 'M' ? 'medium' : 'wide'}`} />{eye(q) && <ChartEye contract={q.contract} />}{mark(q.contract)}</>)
     const ba = [td('b', q.bid, 'r'), td('a', q.ask, 'r')]
     return r === 'C' ? [mox, dl, ...ba, tail] : [...ba, dl, mox, tail]
   }
@@ -425,12 +423,10 @@ function ScalpPanel({ sym, chain, pick, setPick, broker, venue, killed, feedOk, 
         <div className="row" style={{ whiteSpace: 'nowrap' }}><b style={{ fontSize: 20, letterSpacing: -0.3 }}>{sym} {label}</b><AgeBadge ms={q.ageMs} /><span className="grow" /><span className="dim num">Δ {Math.abs(q.delta).toFixed(2)}</span><ChartEye contract={q.contract} /></div>
         {mode === 'manual' && <select className="input" style={{ marginTop: 6, width: '100%' }} value={row.strike} onChange={(e) => setPick({ right: r, strike: e.target.value })} aria-label="Strike">{rows.map((x) => <option key={x.strike} value={x.strike}>{x.strike}</option>)}</select>}
       </div>
-      <div className="grid" style={{ gridTemplateColumns: '1fr auto 1fr auto 1fr', alignItems: 'center', marginBottom: 6 }} data-testid="price-strip">
-        <div className="hero" style={{ minWidth: 0, padding: '4px 8px' }}><div className="hero-label">Bid</div><div className="hero-value" style={{ fontSize: 16 }}>{q.bid}</div>{spreadPct > 8 && <div className="hero-sub amber">spread {spreadPct.toFixed(0)}%</div>}</div>
-        <span className="dim">→</span>
-        <button type="button" className="hero" style={{ minWidth: 0, padding: '4px 8px', textAlign: 'left', cursor: 'pointer', color: 'inherit' }} onClick={() => setEditEntry(true)} title="Edit entry limit" data-testid="entry-price"><div className="hero-label">Entry ✎</div><div className="hero-value gold" style={{ fontSize: 16 }}>{type === 'MKT' ? 'MKT' : fmtPx(entry)}</div></button>
-        <span className="dim">→</span>
-        <div className="hero" style={{ minWidth: 0, padding: '4px 8px' }}><div className="hero-label">Target</div><div className="hero-value green" style={{ fontSize: 16 }} data-testid="target-price">{trg ? fmtPx(targetPx) : '—'}</div></div>
+      <div className="grid" style={{ gridTemplateColumns: '1fr 1.15fr 1fr', gap: 8, marginBottom: 8 }} data-testid="price-strip">
+        <div className="price-box cyan"><div className="label">Bid</div><div className="pv">{q.bid}</div><div className="ps">{spreadPct > 8 ? <span className="amber">spread {spreadPct.toFixed(0)}%</span> : `ask ${q.ask}`}</div></div>
+        <button type="button" className="price-box gold" onClick={() => setEditEntry(true)} title="Edit entry limit" data-testid="entry-price"><div className="label">Entry ✎</div><div className="pv">{type === 'MKT' ? 'MKT' : fmtPx(entry)}</div><div className="ps">{discount ? `bid −${discount * 100}%` : 'at bid'}</div></button>
+        <div className="price-box green"><div className="label">Target +{Math.round(target * 100)}%</div><div className="pv" data-testid="target-price">{trg ? fmtPx(targetPx) : '—'}</div><div className="ps">{trg ? `+${money(((targetPx - entry) / 1e6 * qty * inst.multiplier).toFixed(0))}` : 'TRG off'}</div></div>
       </div>
       {trg && Math.abs(effTp - target) > 0.0005 && <div className="dim" style={{ marginBottom: 6 }} data-testid="tick-drift">Tick snap: +{(target * 100).toFixed(0)}% → +{(effTp * 100).toFixed(1)}% on the {sym} tick grid</div>}
       <div className="kv" style={{ gridTemplateColumns: '58px 1fr', alignItems: 'center', gap: '6px 8px', marginBottom: 6 }}>

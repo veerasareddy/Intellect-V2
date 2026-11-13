@@ -4,11 +4,14 @@ import { create } from 'zustand'
 
 export type Tone = 'neutral' | 'live' | 'warn' | 'offline' | 'gold' | 'purple' | 'cyan'
 
-export function SectionCard({ title, subtitle, right, children, className = '', style, testId }: { title?: string; subtitle?: ReactNode; right?: ReactNode; children: ReactNode; className?: string; style?: CSSProperties; testId?: string }) {
+export type Accent = 'gold' | 'green' | 'red' | 'cyan' | 'purple' | 'amber' | 'blue'
+
+export function SectionCard({ title, subtitle, right, children, className = '', style, testId, icon }: { title?: string; subtitle?: ReactNode; right?: ReactNode; children: ReactNode; className?: string; style?: CSSProperties; testId?: string; icon?: ReactNode }) {
   return (
     <section className={`card ${className}`} style={style} data-testid={testId} aria-label={title}>
       {title !== undefined && (
         <div className="card-head">
+          {icon && <span className="card-icon">{icon}</span>}
           <span className="card-title">{title}</span>
           {subtitle !== undefined && <span className="dim" style={{ fontSize: 12 }}>{subtitle}</span>}
           <span className="card-rule" />
@@ -20,14 +23,36 @@ export function SectionCard({ title, subtitle, right, children, className = '', 
   )
 }
 
-export function HeroCard({ label, value, sub, accent, color, testId, icon }: { label: string; value: ReactNode; sub?: ReactNode; accent?: boolean; color?: string; testId?: string; icon?: ReactNode }) {
+export function HeroCard({ label, value, sub, accent, color, testId, icon, tone }: { label: string; value: ReactNode; sub?: ReactNode; accent?: boolean; color?: string; testId?: string; icon?: ReactNode; tone?: Accent }) {
   return (
-    <div className={`hero ${accent ? 'accent' : ''}`} data-testid={testId}>
-      <div className="hero-label">{icon}{label}</div>
+    <div className={`hero ${accent ? 'accent' : ''} tone-${tone ?? 'gold'}`} data-testid={testId}>
+      {icon && <span className="hero-icon" aria-hidden="true">{icon}</span>}
+      <div className="hero-label">{label}</div>
       <div className="hero-value" style={{ color }}>{value}</div>
       {sub !== undefined && <div className="hero-sub">{sub}</div>}
     </div>
   )
+}
+
+/** Circular gauge (V1 signature): value 0…1, centre text. */
+export function Ring({ value, size = 64, stroke = 5, color = 'var(--green)', text, label }: { value: number; size?: number; stroke?: number; color?: string; text: ReactNode; label?: string }) {
+  const r = (size - stroke) / 2, c = 2 * Math.PI * r, v = Math.max(0, Math.min(1, value))
+  return (
+    <span className="ring" style={{ width: size, height: size }}>
+      <svg width={size} height={size} aria-hidden="true">
+        <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="rgba(148,163,184,0.12)" strokeWidth={stroke} />
+        <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke={color} strokeWidth={stroke} strokeLinecap="round" strokeDasharray={`${v * c} ${c}`} transform={`rotate(-90 ${size / 2} ${size / 2})`} style={{ filter: `drop-shadow(0 0 4px ${color})`, transition: 'stroke-dasharray .4s' }} />
+      </svg>
+      <span className="ring-text"><span className="ring-value" style={{ color, fontSize: size >= 70 ? 15 : 12 }}>{text}</span>{label && <span className="ring-label">{label}</span>}</span>
+    </span>
+  )
+}
+
+/** Signed money in a tinted pill (tables, lists). */
+export function Pnl({ value, testId }: { value: string | number | null | undefined; testId?: string }) {
+  if (value === null || value === undefined || value === '') return <span className="pnl flat">—</span>
+  const n = Number(value)
+  return <span className={`pnl ${n > 0 ? 'up' : n < 0 ? 'down' : 'flat'}`} data-testid={testId}>{money(String(value), { sign: true })}</span>
 }
 
 export function Chip({ tone = 'neutral', children, title, testId, pulse }: { tone?: Tone; children: ReactNode; title?: string; testId?: string; pulse?: boolean }) {

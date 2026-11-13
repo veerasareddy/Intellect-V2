@@ -1,25 +1,50 @@
 import { useState } from 'react'
+import { Eye, EyeOff, FlaskConical, Link2, LockKeyhole, UserRound, Zap } from 'lucide-react'
 import { Btn } from '../dna/components'
 import { useUi } from './store'
 
-/** Owner login (REQ-UI-026). Mock: any credentials; nothing is stored except the session name. */
+/** Owner login (REQ-UI-010). Mock: any credentials; nothing is stored except the session name. */
 export function Login() {
   const login = useUi((s) => s.login)
   const [u, setU] = useState('veera')
   const [p, setP] = useState('')
+  const [show, setShow] = useState(false)
+  const [env, setEnv] = useState<'paper' | 'live'>('paper')
+  const now = new Date(Date.UTC(2026, 10, 12, 15, 41)).toLocaleTimeString('en-US', { timeZone: 'America/New_York', hour: '2-digit', minute: '2-digit' })
   return (
     <div className="login-wrap">
-      <form className="login-card" onSubmit={(e) => { e.preventDefault(); if (u.trim()) login(u.trim()) }} aria-label="Sign in">
-        <div className="row" style={{ justifyContent: 'center', marginBottom: 10 }}>
-          <span className="brand-bars lg"><i className="g" /><i className="r" /></span>
+      <div className="login-glow" aria-hidden="true" />
+      <div className="col" style={{ alignItems: 'center', gap: 0, position: 'relative', zIndex: 1 }}>
+        <span className="brand-bars lg" style={{ filter: 'drop-shadow(0 0 18px rgba(74,222,128,0.35))' }}><i className="g" /><i className="r" /></span>
+        <div className="wordmark" style={{ fontSize: 46, marginTop: 16, lineHeight: 1 }}>INTELLECT</div>
+        <div className="mono" style={{ color: 'var(--gold)', letterSpacing: 9, fontSize: 12, fontWeight: 700, marginTop: 10 }}>FINANCE LAB</div>
+        <div className="login-status">
+          <span style={{ color: 'var(--green)' }}><span className="dot" /> MARKET OPEN</span><span className="sep" /><span>{now} ET</span><span className="sep" /><span style={{ color: 'var(--gold)' }}><Link2 size={12} /> LOCAL ENGINE</span>
         </div>
-        <div className="center"><div className="brand-name" style={{ fontSize: 16, letterSpacing: 5 }}>INTELLECT</div><div className="brand-sub">FINANCE LAB · V2</div></div>
-        <div className="label" style={{ marginTop: 18 }}>Secure access · owner</div>
-        <label className="col" style={{ marginTop: 10, gap: 3 }}><span className="label">Username</span><input className="input" value={u} onChange={(e) => setU(e.target.value)} autoFocus data-testid="login-user" /></label>
-        <label className="col" style={{ marginTop: 8, gap: 3 }}><span className="label">Password</span><input className="input" type="password" value={p} onChange={(e) => setP(e.target.value)} data-testid="login-pass" placeholder="mock — any value" /></label>
-        <Btn type="submit" tone="primary" size="lg" testId="login-submit">Sign in</Btn>
-        <div className="dim center" style={{ fontSize: 10, marginTop: 6 }}>Phase 1 prototype · local mock engine · no network</div>
-      </form>
+        <form className="login-card" onSubmit={(e) => { e.preventDefault(); if (u.trim()) login(u.trim()) }} aria-label="Sign in">
+          <div className="center"><span className="chip gold" style={{ letterSpacing: 2.5 }}>SECURE ACCESS</span></div>
+          <div className="center muted" style={{ marginBottom: 6 }}>Sign in to your trading terminal</div>
+          <label className="col" style={{ gap: 6 }}><span className="label"><UserRound size={11} style={{ verticalAlign: -1 }} /> Username</span><input className="input" value={u} onChange={(e) => setU(e.target.value)} autoFocus data-testid="login-user" /></label>
+          <label className="col" style={{ gap: 6 }}><span className="label"><LockKeyhole size={11} style={{ verticalAlign: -1 }} /> Password</span>
+            <span className="row" style={{ position: 'relative' }}><input className="input grow" type={show ? 'text' : 'password'} value={p} onChange={(e) => setP(e.target.value)} data-testid="login-pass" placeholder="mock — any value" style={{ paddingRight: 36 }} />
+              <button type="button" className="btn sm icon" style={{ position: 'absolute', right: 6, border: 'none', background: 'transparent' }} onClick={() => setShow((x) => !x)} aria-label={show ? 'Hide password' : 'Show password'}>{show ? <EyeOff size={14} /> : <Eye size={14} />}</button></span>
+          </label>
+          <div className="label" style={{ marginTop: 6 }}>Environment</div>
+          <div className="grid" style={{ gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+            {(['paper', 'live'] as const).map((e) => (
+              <button key={e} type="button" className={`env-card ${env === e ? 'on' : ''} ${e}`} onClick={() => setEnv(e)} aria-pressed={env === e}>
+                <span className="env-dot"><span className="dot" />{e === 'paper' ? 'Broker ready' : 'Not connected'}</span>
+                {e === 'paper' ? <FlaskConical size={20} /> : <Zap size={20} />}
+                <b>{e.toUpperCase()}</b>
+                <span className="dim" style={{ fontSize: 11 }}>{e === 'paper' ? 'Virtual money' : 'Real capital'}</span>
+              </button>
+            ))}
+          </div>
+          <Btn type="submit" tone="primary" size="lg" testId="login-submit">SIGN IN</Btn>
+          <div className="dim center" style={{ fontSize: 11 }}>One owner per install · runs on this machine only</div>
+        </form>
+        <div className="mono dim" style={{ marginTop: 22, letterSpacing: 4, fontSize: 10.5 }}>ELITE ALGORITHMIC TRADING · V2 PROTOTYPE</div>
+      </div>
     </div>
   )
 }

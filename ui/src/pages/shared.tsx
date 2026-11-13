@@ -6,7 +6,7 @@ import { VENUE_LABEL } from '../contract/instrument'
 import type { OrderView, Policy, PositionView, ReceiptView, SpreadView } from '../contract/live'
 import { ConfirmBox, run } from '../app/Shell'
 import { useUi } from '../app/store'
-import { Bar, Btn, hms, Modal, money, pct, px, signColor, StatusBadge } from '../dna/components'
+import { Bar, Btn, hms, Modal, money, pct, Pnl, px, signColor, StatusBadge } from '../dna/components'
 
 export const useOrders = () => useTopic<OrderView[]>('orders')
 export const usePositions = () => useTopic<PositionView[]>('positions')
@@ -21,7 +21,7 @@ export function latestReceipts(rs: ReceiptView[]): ReceiptView[] {
 
 export function TradeRef({ id, tradeRef }: { id: string; tradeRef: string }) {
   const set = useUi((s) => s.set)
-  return <button type="button" className="badge gold mono" onClick={() => set({ timelineTrade: id })} title="Open trade timeline" data-testid={`trade-ref-${tradeRef}`}>{tradeRef}</button>
+  return <button type="button" className="ref" onClick={() => set({ timelineTrade: id })} title="Open Trade Story" data-testid={`trade-ref-${tradeRef}`}>#{tradeRef.replace(/^T-/, '')}</button>
 }
 
 export function BookBadge({ book }: { book: string }) {
@@ -157,7 +157,7 @@ export function PositionsTable({ positions, compact, orders }: { positions: Posi
                   <td className="r dim">{pct(tgtPct, 0)}</td>
                   <td className="r">{px(p.bid)}</td><td className="r">{px(p.ask)}</td>
                   <td className="r" style={{ color: signColor(p.pnlPct) }}>{pct(p.pnlPct)}</td>
-                  <td className="r" style={{ color: signColor(p.pnl), fontWeight: 700 }}>{money(p.pnl, { sign: true })}</td>
+                  <td className="r"><Pnl value={p.pnl} /></td>
                   <td className="dim">{VENUE_LABEL[p.venue]}</td>
                   {!compact && <td style={{ whiteSpace: 'normal', maxWidth: 360 }}><PositionBadges p={p} /></td>}
                   <td className="row" style={{ gap: 3 }}>
@@ -257,7 +257,7 @@ export function SpreadsTable({ spreads, extra }: { spreads: SpreadView[]; extra?
             <td className="r">{s.qty}</td>
             <td className="r">{px(s.netEntry)} {s.credit ? 'CR' : 'DB'}</td>
             <td className="r">{px(s.netNow)}</td>
-            <td className="r" style={{ color: signColor(s.pnl), fontWeight: 700 }}>{money(s.pnl, { sign: true })}</td>
+            <td className="r"><Pnl value={s.pnl} /></td>
             <td className="r"><Ring pct={s.pctOfMax} /></td>
             <td className="r red">{money(s.maxLoss)}</td>
             {extra && <td className="r">{extra.cell(s)}</td>}

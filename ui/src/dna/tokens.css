@@ -223,3 +223,66 @@ button.tile:hover { border-color: var(--line-2); }
 .list-row .main { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .list-row .sub { font-size: 11.5px; color: var(--text-dim); }
 .sev { width: 3px; align-self: stretch; border-radius: 3px; flex-shrink: 0; }
+
+/* ══ DNA v3 — Intellect terminal character (from V1 capture 2026-11-13), cleaner structure ══ */
+body {
+  background:
+    linear-gradient(rgba(148, 163, 184, 0.025) 1px, transparent 1px) 0 0 / 44px 44px,
+    linear-gradient(90deg, rgba(148, 163, 184, 0.025) 1px, transparent 1px) 0 0 / 44px 44px,
+    radial-gradient(1100px 520px at 20% -10%, rgba(37, 78, 160, 0.22), transparent 60%),
+    radial-gradient(800px 420px at 100% 110%, rgba(34, 197, 94, 0.05), transparent 60%),
+    linear-gradient(180deg, #0b1324 0%, #070c17 100%) fixed;
+}
+:root { --mono: 'JetBrains Mono', 'SF Mono', Consolas, monospace; }
+
+/* Data reads like a terminal: numbers, prices, refs and titles in mono */
+.tbl { font-family: var(--mono); font-size: 12px; }
+.tbl th { font-family: var(--mono); font-size: 10px; letter-spacing: 1.2px; font-weight: 700; color: #5d6f8c; background: rgba(9, 15, 28, 0.97); }
+.tbl td { font-weight: 500; }
+.kv > :nth-child(even) { font-family: var(--mono); font-size: 12px; }
+.num, .hero-value, .t-value { font-family: var(--mono); }
+.card-title { font-family: var(--mono); font-size: 11.5px; letter-spacing: 1.8px; font-weight: 800; }
+.card-title::before { display: none; }
+.card-icon { width: 26px; height: 26px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; background: rgba(148, 163, 184, 0.07); border: 1px solid var(--line-2); color: var(--gold); flex-shrink: 0; }
+.label, .hero-label, .tile .t-label { font-family: var(--mono); text-transform: uppercase; letter-spacing: 1.4px; font-size: 10px; font-weight: 700; color: #6c7f9e; }
+
+/* KPI tile with a coloured accent line (V1 signature) */
+.hero { --accent: var(--gold); padding: 16px 18px 15px; }
+.hero::before { content: ''; position: absolute; top: 0; left: 0; right: 0; height: 2px; background: linear-gradient(90deg, transparent 0%, var(--accent) 35%, var(--accent) 65%, transparent 100%); opacity: 0.85; }
+.hero::after { content: ''; position: absolute; top: 0; left: 15%; right: 15%; height: 40px; background: radial-gradient(ellipse at 50% 0%, color-mix(in srgb, var(--accent) 16%, transparent), transparent 70%); pointer-events: none; }
+.hero.accent::before { height: 2px; }
+.hero-value { font-size: 28px; font-weight: 800; letter-spacing: -0.5px; }
+.hero .hero-icon { position: absolute; top: 14px; right: 14px; color: var(--accent); opacity: 0.35; }
+.tone-gold { --accent: #d4b25a; } .tone-green { --accent: #34d399; } .tone-red { --accent: #f87171; } .tone-cyan { --accent: #38bdf8; } .tone-purple { --accent: #a78bfa; } .tone-amber { --accent: #f59e0b; } .tone-blue { --accent: #60a5fa; }
+
+/* Tinted P&L pill and trade ref (V1 signature) */
+.pnl { display: inline-flex; align-items: center; justify-content: flex-end; min-width: 92px; height: 24px; padding: 0 9px; border-radius: 6px; font-family: var(--mono); font-weight: 800; font-size: 12.5px; }
+.pnl.up { color: #4ade80; background: rgba(34, 197, 94, 0.12); box-shadow: 0 0 0 1px rgba(34, 197, 94, 0.18) inset; }
+.pnl.down { color: #f87171; background: rgba(239, 68, 68, 0.12); box-shadow: 0 0 0 1px rgba(239, 68, 68, 0.2) inset; }
+.pnl.flat { color: var(--text-muted); background: rgba(148, 163, 184, 0.08); }
+.ref { font-family: var(--mono); font-weight: 800; color: var(--gold); letter-spacing: 0.3px; background: none; border: none; padding: 0; font-size: 13px; cursor: pointer; }
+.ref:hover { text-decoration: underline; text-underline-offset: 3px; }
+
+/* Ring gauge */
+.ring { position: relative; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.ring .ring-text { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; font-family: var(--mono); line-height: 1.05; }
+.ring .ring-value { font-weight: 800; }
+.ring .ring-label { font-size: 8.5px; letter-spacing: 1.2px; color: var(--text-dim); text-transform: uppercase; font-weight: 700; margin-top: 2px; }
+
+/* Chips with a tinted rim, V1 style */
+.chip { font-family: var(--mono); font-size: 11px; letter-spacing: 0.4px; height: 26px; border: 1px solid rgba(148, 163, 184, 0.14); }
+.chip.live { border-color: rgba(52, 211, 153, 0.32); } .chip.warn { border-color: rgba(251, 191, 36, 0.32); } .chip.offline { border-color: rgba(248, 113, 113, 0.32); }
+.chip.gold { border-color: var(--gold-line); } .chip.cyan { border-color: rgba(125, 211, 252, 0.3); } .chip.purple { border-color: rgba(167, 139, 250, 0.3); }
+.badge { font-family: var(--mono); font-size: 10.5px; font-weight: 700; letter-spacing: 0.3px; }
+.seg button { font-family: var(--mono); font-size: 11.5px; }
+.btn { font-family: var(--mono); font-size: 11.5px; letter-spacing: 0.4px; font-weight: 700; }
+.btn.lg { font-size: 14px; letter-spacing: 1px; }
+.page-header h1 { font-size: 23px; font-weight: 800; letter-spacing: -0.2px; }
+.wordmark { font-weight: 900; letter-spacing: 5px; background: linear-gradient(90deg, #f8fafc 0%, #e8e1c9 45%, #d4b25a 62%, #b8952f 100%); -webkit-background-clip: text; background-clip: text; color: transparent; }
+
+.price-box { --c: var(--gold); position: relative; text-align: left; padding: 9px 11px 8px; border-radius: 11px; border: 1px solid color-mix(in srgb, var(--c) 38%, transparent); background: linear-gradient(180deg, color-mix(in srgb, var(--c) 12%, transparent), color-mix(in srgb, var(--c) 3%, transparent)); color: inherit; font: inherit; min-width: 0; }
+.price-box .label { color: color-mix(in srgb, var(--c) 80%, #fff 0%); }
+.price-box .pv { font-family: var(--mono); font-size: 22px; font-weight: 800; color: var(--c); line-height: 1.2; margin-top: 2px; }
+.price-box .ps { font-family: var(--mono); font-size: 10.5px; color: var(--text-dim); margin-top: 1px; }
+.price-box.cyan { --c: #38bdf8; } .price-box.gold { --c: #d4b25a; box-shadow: 0 0 22px rgba(212,178,90,0.14); } .price-box.green { --c: #34d399; }
+button.price-box { cursor: pointer; } button.price-box:hover { border-color: var(--c); }

@@ -62,7 +62,7 @@ export function TopBar() {
   const label = PAGES.find((p) => p.key === page)?.label ?? ''
   return (
     <div className="topbar" data-testid="system-control-bar">
-      <div className="crumb"><span className="brand-name" style={{ fontSize: 10.5 }}>INTELLECT</span><span className="dim">/</span><b>{label}</b></div>
+      <div className="crumb"><span className="brand-bars sm"><i className="g" /><i className="r" /></span><span className="wordmark" style={{ fontSize: 13, letterSpacing: 4 }}>INTELLECT</span><span className="dim">/</span><b className="mono" style={{ letterSpacing: 0.5 }}>{label}</b></div>
       <span className="grow" />
       {sys && <span className="dim num" title="Exchange time (ET)" style={{ fontSize: 12.5, fontWeight: 600 }}>{etTime(sys.now)} ET</span>}
       <div className="status-group" data-testid="env-pill">
