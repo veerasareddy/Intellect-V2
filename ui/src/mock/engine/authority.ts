@@ -93,6 +93,9 @@ export class AccountAuthority {
   key(contract: ContractId) { return exposureKey(this.venue, this.account, contract) }
 
   // ── entries ──────────────────────────────────────────────────────────────
+  /** Trades that count against risk.max_open_positions. Preflight and placeEntry both read this. */
+  openTradeCount(): number { return [...this.trades.values()].filter((t) => ['ENTRY_WORKING', 'OPEN', 'EXITING'].includes(t.state)).length }
+
   placeEntry(p: EntryParams): Result {
     const inst = instrument(parseContractId(p.contract).symbol)
     const q = this.d.market.quote(p.contract)
@@ -104,7 +107,7 @@ export class AccountAuthority {
     if (!Number.isInteger(p.qty) || p.qty < 1) return refuse(400, 'INVALID_QTY', 'Quantity must be a positive integer', { qty: p.qty })
     const maxQty = this.d.config.num('risk.max_qty_per_contract')
     if (p.qty > maxQty) return refuse(422, 'RISK_MAX_QTY', `Quantity ${p.qty} exceeds ${maxQty}`, { qty: p.qty, max: maxQty })
-    const open = [...this.trades.values()].filter((t) => ['ENTRY_WORKING', 'OPEN', 'EXITING'].includes(t.state)).length
+    const open = this.openTradeCount()
     const maxPos = this.d.config.num('risk.max_open_positions')
     if (this.book !== 'DRY' && open >= maxPos) return refuse(422, 'RISK_MAX_POSITIONS', `${open} open positions, max ${maxPos}`, { open, max: maxPos })
     let limit = p.limit

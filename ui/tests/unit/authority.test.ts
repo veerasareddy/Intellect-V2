@@ -17,7 +17,8 @@ function openAway(e: MockEngine, qty: number, venue = 'ibkr') {
 }
 
 describe('mock AccountAuthority properties (REQ-TEST-002)', () => {
-  it('ledger balances, protection stays single and covers exactly, under random fill sequences', () => {
+  // ~4.5 s on this machine, already before 2026-11-13; the 5 s default made it flaky.
+  it('ledger balances, protection stays single and covers exactly, under random fill sequences', { timeout: 20_000 }, () => {
     fc.assert(fc.property(fc.array(fc.tuple(fc.constantFrom('buy', 'sell', 'tick'), fc.integer({ min: 1, max: 30 })), { minLength: 1, maxLength: 25 }), (ops) => {
       const e = engine()
       const { a, t } = openAway(e, 50)
@@ -104,6 +105,19 @@ describe('mock AccountAuthority properties (REQ-TEST-002)', () => {
     expect(e.command('place_order', { ...body, qty: 3, preflight_token: token }).ok).toBe(false)
     expect(e.command('place_order', { ...body, preflight_token: token }).ok).toBe(true)
     expect(e.command('place_order', { ...body, preflight_token: token }).ok).toBe(false)
+  })
+
+  it('preflight refuses what placement refuses: max open positions', () => {
+    const e = engine()
+    const max = e.config.num('risk.max_open_positions')
+    while ([...e.account('ibkr')!.trades.values()].filter((t) => ['ENTRY_WORKING', 'OPEN', 'EXITING'].includes(t.state)).length < max) openAway(e, 1)
+    const o = e.byDelta('SPX', 'C', 0.3)
+    const body = { venue: 'ibkr', contract: o.contract, qty: 1, limit: (o.mid / 1e6).toFixed(2) }
+    const pf = e.command('preflight_order', body) as unknown as { ok: boolean; data: { can_submit: boolean; blocked: string[]; token: string } }
+    const placed = e.command('place_order', { ...body, preflight_token: pf.data.token })
+    expect(placed.ok ? '' : placed.reason_code).toBe('RISK_MAX_POSITIONS')
+    expect(pf.data.can_submit).toBe(false)
+    expect(pf.data.blocked).toContain('max_positions')
   })
 
   it('Dry Run command requires explicit enabled (REQ-DRY-002, L-18)', () => {

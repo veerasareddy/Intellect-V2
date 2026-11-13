@@ -261,6 +261,7 @@ export class MockEngine {
           { name: 'tick_grid', result: limit === null || roundToTick(inst, limit, 'down') === limit ? 'PASS' : 'WARN', values: { snapped: limit === null ? null : fmtPx(roundToTick(inst, limit, 'down')) } },
           { name: 'fat_finger', result: limit === null || Math.abs(limit - q.mid) <= q.mid * this.config.num('risk.fat_finger_pct') ? 'PASS' : 'FAIL', values: { limit: limit === null ? 'MKT' : fmtPx(limit), mid: fmtPx(q.mid) } },
           { name: 'max_qty', result: qty <= this.config.num('risk.max_qty_per_contract') ? 'PASS' : 'FAIL', values: { qty, max: this.config.num('risk.max_qty_per_contract') } },
+          { name: 'max_positions', result: acct.book === 'DRY' || acct.openTradeCount() < this.config.num('risk.max_open_positions') ? 'PASS' : 'FAIL', values: { open: acct.openTradeCount(), max: this.config.num('risk.max_open_positions') } },
         ]
         const blocked = checks.filter((c) => c.result === 'FAIL').map((c) => c.name)
         const token = `pf_${hash32(JSON.stringify(b) + this.market.now).toString(36)}`
