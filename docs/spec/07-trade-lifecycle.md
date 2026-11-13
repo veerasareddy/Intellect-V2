@@ -105,7 +105,7 @@ If leg quantities diverge at any point, the plan enters `LEG_EXPOSURE_ALERT`
 2. AccountAuthority routes the EntryIntent to the **SimBroker** account for the DRY book.
 3. SimBroker fills instantly at the intent limit; the trade closes at the same price
    (REQ-DRY-003).
-4. Records are journaled in the DRY book; Analytics shows them with 🧪; Portfolio, wealth and
+4. Records are journaled in the DRY book; Trade Logs, the Spread Manager and Tracking show them with 🧪; Portfolio, wealth and
    reconciliation never see them (REQ-DRY-004).
 5. Operational alerts carry the 🧪 DRY RUN badge (REQ-DRY-006).
 
@@ -123,7 +123,7 @@ If leg quantities diverge at any point, the plan enters `LEG_EXPOSURE_ALERT`
 
 | Stage | UI | Alert |
 |---|---|---|
-| Decision suppressed | Options → VOG log / Analytics blockers | `strategy.suppressed` (info lane, throttled) |
+| Decision suppressed | Tracking → decision log and blocked-signal statistic | `strategy.suppressed` (info lane, throttled) |
 | Entry submitted | Manual working orders row | `order.entry.submitted` |
 | Partial fill | Qty shows `x6 (4/10)` | `order.entry.partial` |
 | Protection working | 🛡 covered badge | `protection.working` |

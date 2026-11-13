@@ -1,11 +1,12 @@
 # Intellect V2 — Specification Index
 
-**Status:** DRAFT FOR REVIEW · **Date:** 2026-11-12 · **Owner:** Veera Sareddy
+**Status:** DRAFT FOR REVIEW · **Date:** 2026-11-13 (product plan applied) · **Owner:** Veera Sareddy
 **Phase:** 1 (spec, wireframes, UI prototype on mock data). No engine code exists yet.
 
 ## How to review
 
-1. Read **01-goal-and-requirements** first. Every other document traces back to its IDs.
+0. Read **28-product-and-pages** first: page map, ownership, flows, Scalper Grade, stats.
+1. Read **01-goal-and-requirements** next. Every other document traces back to its IDs.
 2. Read **04-architecture**, **06-single-authority-laws** and **08-state-machines**. These
    decide whether the system can be safe at all.
 3. Read **09-accounting-ledger** with the worked example. If the numbers there do not
@@ -34,7 +35,7 @@ Mark comments inline or in a review file; reference requirement IDs (`REQ-…`) 
 | 11 | [Market data](11-market-data.md) | Instrument registry, tick grid, feeds, bars, indicators |
 | 12 | [Signals, OSS, VOG](12-signals-oss-vog.md) | Scanners, option strike scanner, strategies, VOG, sizer, risk rails |
 | 13 | [Protection and shields](13-protection-shields.md) | Single-sell invariant, Rapid/Day shields, stop ladder |
-| 14 | [Spreads](14-spreads.md) | Multi-leg plans, combos, spread exits |
+| 14 | [Spreads](14-spreads.md) | Multi-leg plans, combos, spread exits, Spread Desk separation, spread sizing |
 | 15 | [Wealth](15-wealth.md) | Five plans, postings, sizing capital |
 | 16 | [Dry Run and modes](16-dry-run-modes.md) | Dry Run semantics, environments, kill switch |
 | 17 | [Alerts](17-alerts.md) | Telegram and email catalogue, lanes, templates |
@@ -49,6 +50,7 @@ Mark comments inline or in a review file; reference requirement IDs (`REQ-…`) 
 | 25 | [Install, update, release](25-install-update-release.md) | Installers, services, updates, content packs |
 | 26 | [Testing](26-testing.md) | Test layers, scenario catalogue, certification order |
 | 27 | [Phase 2 slices](27-phase-2-slices.md) | Build order after the UI is approved |
+| 28 | [Product, pages and flows](28-product-and-pages.md) | 9 pages and who owns what, spread separation, Scalper Grade targets, product flows, actionable stats, website coverage |
 
 Also: [`../adr/`](../adr/) (architecture decision records) and [`../ui/`](../ui/) (design
 system and wireframes).

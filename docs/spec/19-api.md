@@ -61,9 +61,7 @@ blocked by mode (HALTED, EXIT_ONLY, RTH restart), 503 owner component not ready.
 | `GET /v1/market/bars/{contract_id}` | MarketHub | Return bars for `?tf=&sessions=` | T-API-023 |
 | `GET /v1/market/feed-health` | MarketHub | Return feed quality per instrument | T-API-024 |
 | `PUT /v1/market/focus` | MarketHub | Switch the trading instrument (409 with conflicts) | T-API-025 |
-| `GET /v1/options/{symbol}/intelligence` | MarketHub | Return IV regime, expected move, put/call, GEX, zones | T-API-026 |
-| `GET /v1/options/{symbol}/moxy-aggregate` | MarketHub | Return the call and put Moxy aggregate | T-API-027 |
-| `GET /v1/options/{symbol}/readiness` | MarketHub | Return VOG-ready, Moxy-warm and history counts | T-API-028 |
+| `GET /v1/tracking/market-context/{symbol}` | MarketHub | Return the market-context strip for one instrument | T-API-026 |
 | `POST /v1/orders/preflight` | AccountAuthority | Run checks and issue a single-use preflight token | T-API-029 |
 | `POST /v1/orders` | AccountAuthority | Place one single-leg order | T-API-030 |
 | `PATCH /v1/orders/{order_id}` | AccountAuthority | Modify price or quantity of one order | T-API-031 |
@@ -72,12 +70,14 @@ blocked by mode (HALTED, EXIT_ONLY, RTH restart), 503 owner component not ready.
 | `POST /v1/spreads/preflight` | AccountAuthority | Check a combo and issue a preflight token | T-API-034 |
 | `POST /v1/spreads` | AccountAuthority | Place one spread as a native combo | T-API-035 |
 | `POST /v1/spreads/{trade_id}/close` | AccountAuthority | Close one spread | T-API-036 |
+| `GET /v1/spreads` | projector | Return open spreads with legs | T-API-059 |
+| `GET /v1/spreads/closed` | projector | Return closed spreads with receipts | T-API-060 |
 | `GET /v1/positions` | projector | Return positions with protection state | T-API-037 |
 | `POST /v1/positions/{exposure_key}/limit-exit` | AccountAuthority | Exit one position with a limit order | T-API-038 |
 | `POST /v1/positions/{exposure_key}/flatten` | AccountAuthority | Exit one position at market via the ladder | T-API-039 |
 | `POST /v1/positions/flatten-all` | AccountAuthority | Exit every position | T-API-040 |
 | `PUT /v1/positions/{exposure_key}/policy` | AccountAuthority | Set the management policy of one position | T-API-041 |
-| `GET /v1/trades` | projector | Return the filtered trade list | T-API-042 |
+| `GET /v1/trades` | projector | Return the filtered single-leg trade list | T-API-042 |
 | `GET /v1/trades/{trade_id}` | projector | Return one trade | T-API-043 |
 | `GET /v1/trades/{trade_id}/timeline` | projector | Return one trade's journal events in order | T-API-044 |
 | `GET /v1/receipts/{receipt_id}` | projector | Return one receipt with every revision | T-API-045 |
@@ -92,13 +92,9 @@ blocked by mode (HALTED, EXIT_ONLY, RTH restart), 503 owner component not ready.
 | `GET /v1/scanners` | SignalEngine read model | Return scanners and OSS with live status | T-API-054 |
 | `GET /v1/decisions` | projector | Return the filtered decision log | T-API-055 |
 | `GET /v1/decisions/{decision_id}` | projector | Return one decision with gate detail | T-API-056 |
-| `GET /v1/analytics/strategy-performance` | projector | Return results per strategy | T-API-057 |
-| `GET /v1/analytics/funnel` | projector | Return the conversion funnel | T-API-058 |
-| `GET /v1/analytics/blockers` | projector | Return refusal reasons ranked | T-API-059 |
-| `GET /v1/analytics/attribution` | projector | Return results by VIX, hour and regime | T-API-060 |
-| `GET /v1/analytics/timing` | projector | Return the win-rate heatmap | T-API-061 |
-| `GET /v1/analytics/excursions` | projector | Return MFE and MAE per trade | T-API-062 |
-| `GET /v1/analytics/daily-report` | projector | Return the daily report | T-API-063 |
+| `GET /v1/stats/single` | projector | Return single-leg actionable statistics for `?range=&book=` | T-API-057 |
+| `GET /v1/stats/spreads` | projector | Return spread statistics for `?range=&book=` | T-API-058 |
+| `GET /v1/dashboard/summary` | projector | Return the Dashboard readiness and today summary | T-API-061 |
 | `GET /v1/config/schema` | ConfigAuthority | Return the field manifest | T-API-064 |
 | `GET /v1/config/{section}` | ConfigAuthority | Return effective values with version | T-API-065 |
 | `PUT /v1/config/{section}/draft` | ConfigAuthority | Save a draft | T-API-066 |
@@ -216,15 +212,20 @@ Server → client envelope:
 | `quotes:{symbol}` | underlying quote with age and quality | each quote |
 | `chain:{symbol}:{expiry}` | full chain with Greeks | changed strikes |
 | `bars:{contract}:{tf}` | last N bars | new or replaced bar |
-| `orders` | working and recent orders | upserts |
-| `positions` | positions with P&L and protection | upserts, removals |
+| `orders` | working and recent single-leg orders | upserts |
+| `positions` | single-leg positions with P&L and protection | upserts, removals |
+| `spreads` | open spreads with legs, combo orders and exit levels | upserts, removals |
 | `protection` | per ExposureKey required, working, state | changes |
-| `trades` | open and today's trades | state changes |
-| `receipts` | today's receipts | new revision |
+| `trades` | open and today's single-leg trades | state changes |
+| `receipts` | today's single-leg receipts | new revision |
+| `spread_receipts` | today's spread receipts | new revision |
+| `events` | last 150 journal events for the Dashboard feed | new event |
 | `decisions` | last 200 decisions | new decision |
 | `scanners` | scanners and OSS status | status, signal |
 | `wealth` | active plan state | postings |
 | `alerts` | unacknowledged in-app alerts | new, acked |
-| `health` | invariants, feed ages, Doctor summary | changes |
+| `health` | readiness strip, invariants, feed ages, Doctor summary | changes |
 | `latency` | histogram summaries | every 5 s |
 | `config` | effective versions per section | applied, rejected |
+
+Single-leg topics never carry a spread or a spread leg, and the spread topics never carry a single-leg trade (REQ-UI-009, REQ-SPR-008).

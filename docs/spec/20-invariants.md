@@ -2,7 +2,7 @@
 
 The invariant engine evaluates every 1 s and on every committed event that can change a
 value. Each invariant has exactly one tier (REQ-A-022). Thresholds live in the config
-manifest and are displayed on the Health page.
+manifest and are displayed in the Dashboard Diagnostics drawer.
 
 ## Tiers
 

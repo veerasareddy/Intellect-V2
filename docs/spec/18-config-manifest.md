@@ -177,6 +177,7 @@ and the reference page from it. CI fails if any field is not read by the engine
 | `spread.close_price_tolerance_ticks` | int | 2 | 0–10 | HOT | REQ-SPR-005 |
 | `spread.auto_lane.enabled` | bool | false | — | HOT | REQ-SPR-001 |
 | `spread.auto_lane.vix_pause_above` | pct | 35 | 10–80 | HOT | REQ-SPR-004 |
+| `spread.auto_lane.wealth_plan` | enum | WM235K | 5 plans | NEXT_TRADE | REQ-SPR-009 |
 
 ## Wealth Models
 
@@ -242,3 +243,8 @@ and the reference page from it. CI fails if any field is not read by the engine
 | `owner.totp_enabled` | bool | false | — | HOT | REQ-SEC-001 |
 | `owner.session_hours` | int | 12 | 1–24 | HOT | REQ-SEC-002 |
 | `owner.timezone` | text | America/New_York | IANA | HOT | REQ-UI-001 |
+| `manual.default_delta` | pct | 0.30 | 0.10–0.50 | HOT | REQ-UI-017 |
+| `manual.default_target_pct` | pct | 0.25 | 0.01–2 | HOT | REQ-UI-017 |
+| `manual.default_capital` | money | 5000 | 0–1,000,000 | HOT | REQ-UI-017 |
+| `manual.arm_window_s` | seconds | 5 | 2–15 | HOT | REQ-UI-019 |
+| `manual.quick_mode` | bool | false | — | HOT | REQ-UI-019 |

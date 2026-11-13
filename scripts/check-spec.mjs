@@ -33,7 +33,7 @@ const REQUIRED_SPEC = [
   '13-protection-shields', '14-spreads', '15-wealth', '16-dry-run-modes', '17-alerts',
   '17b-v1-lessons', '18-config-manifest', '19-api', '20-invariants', '21-security',
   '22-gold-register', '23-isolation', '24-decisions', '25-install-update-release', '26-testing',
-  '27-phase-2-slices',
+  '27-phase-2-slices', '28-product-and-pages',
 ];
 const REQUIRED_ADR = [
   '0001-rust-engine', '0002-account-authority-actor', '0003-fixed-point-money',
@@ -42,8 +42,9 @@ const REQUIRED_ADR = [
   '0010-licensing-interface',
 ];
 const REQUIRED_UI = [
-  'dna', 'wireframes/shell', 'wireframes/manual', 'wireframes/positions', 'wireframes/portfolio',
-  'wireframes/options', 'wireframes/analytics', 'wireframes/config', 'wireframes/health',
+  'dna', 'wireframes/shell', 'wireframes/login', 'wireframes/dashboard', 'wireframes/manual',
+  'wireframes/positions', 'wireframes/spreads', 'wireframes/portfolio', 'wireframes/tracking',
+  'wireframes/trade-logs', 'wireframes/config',
 ];
 for (const f of REQUIRED_SPEC) if (!existsSync(join(SPEC, `${f}.md`))) fail(`docs/spec/${f}.md`, 0, 'missing required spec file');
 for (const f of REQUIRED_ADR) if (!existsSync(join(ROOT, 'docs/adr', `${f}.md`))) fail(`docs/adr/${f}.md`, 0, 'missing required ADR');

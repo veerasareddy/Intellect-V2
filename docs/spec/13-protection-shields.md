@@ -76,7 +76,9 @@ Every quote of a held contract and every 100 ms timer tick (REQ-PRT-009):
       `time_stop_negative_trail_pct`.
    d. **Extension loss** (fires once, when enabled): still negative inside the extension
       window → target → entry − `extension_loss_pct`.
-5. **Profit lock** blocks any later loss reprice (`PROFIT_LOCKED`).
+5. **Profit lock** blocks any later soft-stop reprice (`PROFIT_LOCKED`). The extension-loss
+   rule (4d) is the one named exception: it exists only on the GREEN branch, so a profit lock
+   cannot block it.
 
 Ages are in market time (REQ-PRT-012). Rule state is journaled and restored before the first
 evaluation after restart (REQ-PRT-010), so a restart never re-runs a time stop over a profit

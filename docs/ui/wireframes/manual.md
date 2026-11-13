@@ -1,92 +1,60 @@
-# Wireframe — Manual (REQ-UI-008)
+# Wireframe — Manual · Scalper Grade (REQ-UI-015 … REQ-UI-025)
 
-Grid rows `auto auto 1fr auto`; three columns `300px | 1fr | 340px`. Default instrument SPX.
+Single-leg only. Targets in 28-product-and-pages §3: two presses from page open to order sent.
 
 ```
-┌───────────────────────────────────────────────────────────────────────────────────────────────┐
-│ SystemControlBar                                                                              │
-│ Manual Orders  [● Broker] [✓ Kill OFF] [DRY RUN] [SPX 5,912.40] (VIX 14.8 ◔ CALM) (↗ LEAN_UP) P&L +$1,240 │
-├───────────────────────────────────────────────────────────────────────────────────────────────┤
-│ [SPX][SPY][ES][NQ][QQQ][IWM]  KILL OFF · CONNECTED · DRY RUN · READY  ATM IV C 14.2 P 15.1   │
-│ [IBKR ●DATA EXEC $48.2k][Tastytrade ●DATA][Schwab ○][Tradier ○]                    [⚡ Quick]  │
-├──────────────────────┬────────────────────────────────────────────────┬───────────────────────┤
-│ UNDERLYING  ● live   │ OPTION CHAIN · 0DTE 11/12 · [LIVE] [⌖ ATM]     │ [SINGLE][MULTI] Dir ▲ │
-│ ~~~~~ 1m spark ~~~~~ │  CALLS  Δ    Bid   Ask │ STRIKE │ Bid   Ask   Δ  PUTS │ CALL│PUT ⇄ 5900 LIVE│
-│ [2m][5m][10m][15m]   │  ▲ .52  9.80 10.00  T  │ 5910 ATM│ 9.90 10.10 −.48   │ Δ .10 .20 .30 .40 .50│
-│ candles + EMA21/100  │  ▲ .41  6.10  6.20  T 👁│ 5915   │ …                  │ BID → ENTRY → TARGET │
-│ VWAP · HA            │  …                     │        │ ● position ◆ order │ 4.00   4.00    5.00  │
-│ ── Moxy ──           │                        │        │                    │ DISC None 5 10 15 [%]│
-│ MOM BULL ACCEL UP    │                        │        │                    │ CAPITAL $5,000 ▮▮▮▯ │
-│ ZERO ABOVE           │                        │        │                    │ QTY AUTO 12 ×100     │
-│                      │                        │        │                    │ TARGET 5 10 15 25 40 50│
-│                      │                        │        │                    │ [● TRG] [LMT|MKT]    │
-│                      │                        │        │                    │ [ BUY 12 @ $4.00 ]   │
-├──────────────────────┴────────────────────────────────────────────────┴───────────────────────┤
-│ WORKING ORDERS (2)                  [✕ Cancel All] │ POSITIONS (1)                [⚡ Flatten All]│
-│ Trade# Contract Action Qty Entry Limit Bid Ask St Brk [Modify][Cancel] │ Trade# Contract Qty …  │
-└───────────────────────────────────────────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────────────────────────────────┐
+│ Manual  [PAPER]  SPX 5,912.40 +0.42%   VIX 14.8 CALM   ↗ LEAN_UP   ATM IV C 14.2 / P 15.1     │
+│ [SPX][SPY][ES][NQ][QQQ][IWM]       Broker [● IBKR ····4567 BP $96.4k ▾]        [⚡ Quick OFF] │
+├─────────────────────────┬──────────────────────────────────────────┬─────────────────────────┤
+│ UNDERLYING   ● LIVE     │ CHAIN 0DTE 11/12  [LIVE]  [⌖ ATM]        │ TICKET                  │
+│ [2m][5m][10m][15m]      │  M  Δ   Bid   Ask  │ STRIKE │ Bid  Ask  Δ  M│ [CALL][PUT] ⇄           │
+│ EMA21 EMA100 VWAP HA    │  ▲ .52 9.80 10.00 T│ 5910 ATM│9.90 10.10.48▼│ Δ [.10][.20][.30][.40][.50]
+│  ┌ candles ───────────┐ │  ▲ .41 6.10  6.20 T│ 5915   │ …            │ 5915C  ● 0.4s  Δ .30→.31│
+│  │                    │ │  ● = position  ◆ = working order          │                         │
+│  └────────────────────┘ │  👁 chart (|Δ| .10–.70)                    │  BID 6.10 → ENTRY 6.10 → TARGET 7.70
+│  MOXY  MOM↑ ACCEL↑ ZERO+│                                           │  disc [0][5%][10%][15%] │
+│                         │                                           │  capital [5,000] ▮▮▮▮▯ │
+│                         │                                           │  qty AUTO 8  ×100       │
+│                         │                                           │  target [10][25][40][50]│
+│                         │                                           │  [● TRG] [LMT|MKT]      │
+│                         │                                           │  ✓venue ✓kill ✓feed ✓tick ✓band ✓qty
+│                         │                                           │ ┌─────────────────────┐ │
+│                         │                                           │ │  BUY 8 @ 6.10        │ │
+│                         │                                           │ └─────────────────────┘ │
+│                         │                                           │ press again: CONFIRM BUY 8 SPX 5915C @ 6.10 · $4,880 · goes to broker even with Dry Run (5s)
+├─────────────────────────┴──────────────────────────────────────────┴─────────────────────────┤
+│ SPX ONLY · WORKING (1)  T-7F3K2Q BUY 8 5915C @6.10 ACKED [Modify][✕]                 [✕ All] │
+│           POSITIONS (1) T-91AC2D 5900C ×10 4.00 → 4.30 +$300 🛡 covered  [Limit][Market (X)] │
+└──────────────────────────────────────────────────────────────────────────────────────────────┘
+  last order: press → ack 41 ms · filled 6.10 · target 7.70 live            [? keys]
 ```
 
 | Control | Behaviour | States | Keyboard | Req |
 |---|---|---|---|---|
-| Header chip Broker | `● Broker` / `✗ Broker` / `⟳ Engine` | live, offline, unreachable | — | REQ-UI-032 |
-| Header chip Kill | `✓ Kill OFF` / `⚠ Kill ON` | 2 | — | REQ-UI-032 |
-| Header chip DRY RUN | Shown when Dry Run on | on, hidden | — | REQ-UI-032 |
-| Underlying chip | Price; ⚠ when parity-implied with tooltip | live, implied, stale | — | REQ-UI-032 |
-| VIX gauge | Arc gauge, value, delta arrow, regime EXTREME/HIGH/ELEV/CALM | 4 regimes | — | REQ-UI-032 |
-| Trend badge | STRONG_UP, LEAN_UP, CHOP, LEAN_DOWN, STRONG_DOWN | 5 | — | REQ-UI-032 |
-| P&L summary | Today realized + unrealized, positions, working orders | +/− | — | REQ-UI-032 |
-| Instrument tabs | SPX, SPY, ES, NQ, QQQ, IWM; switching shows banner; conflict → dialog | active, switching | ←/→ | REQ-UI-033 |
-| After-hours badge | `⏰ ENGINE → ES (RTH)` when lane routes to ES | shown, hidden | — | REQ-UI-033 |
-| SafetyBar | KILL, CONNECTED, LIVE/DRY RUN, READY badges; `⚠ TRADING DISABLED` | ok, disabled | — | REQ-UI-033 |
-| ATM IV card | Δ50 call and put IV | live, stale | — | REQ-UI-033 |
-| BrokerBar pill ×4 | Status dot, DATA/EXEC roles, buying power; click selects execution broker or connects | connected, disconnected, selected | Enter | REQ-UI-033 |
-| Quick toggle | Quick on: BUY submits without confirm; toast with result | on, off | Enter | REQ-UI-018 |
-| Chart timeframe | 2m, 5m, 10m, 15m | selected | Enter | REQ-UI-031 |
-| Chart overlays | EMA21, EMA100, VWAP, HA toggles; MOXY panel toggle | on/off each | Enter | REQ-UI-031 |
-| Moxy badges | MOM BULL/BEAR, ACCEL UP/DOWN, ZERO ABOVE/BELOW | 2 each | — | REQ-UI-031 |
-| Chain health pill | LIVE, DELAYED, STALE, FROZEN | 4 | — | REQ-UI-009 |
-| Re-center button | Scroll chain to ATM | — | Enter | REQ-UI-009 |
-| Chain row click | Select strike and right into the ticket | selected | Enter | REQ-UI-009 |
-| Moxy badge per strike | ▲/▼ momentum on calls and puts | bull, bear, warming | — | REQ-UI-009 |
-| Chart eye 👁 | Opens option chart modal for abs(Δ) 0.10–0.70 | — | Enter | REQ-UI-009 |
-| Spread width pill | T (tight), M (medium), W (wide) by spread % of mid | 3 | — | REQ-UI-009 |
-| Position / order markers | ● on strike with position, ◆ with working order | — | — | REQ-UI-009 |
-| SINGLE/MULTI toggle | Switch order panel | single, multi | Enter | REQ-UI-008 |
-| DirectionCard | Net score, threshold gauge, frame dots, abstain hint | CALL, PUT, NEUTRAL | — | REQ-UI-008 |
-| CALL/PUT pills | Choose right | 2 | Enter | REQ-UI-010 |
-| Flip ⇄ | Switch right at the same delta | — | Enter | REQ-UI-010 |
-| Strike card | Strike, tick-age badge (green < 5 s, amber < 60 s, red), Δ target → actual | live, stale | — | REQ-UI-010 |
-| Δ / ✎ toggle | Delta mode or manual strike input | 2 | Enter | REQ-UI-010 |
-| Delta presets | 0.10, 0.20, 0.30, 0.40, 0.50; "same" hint when two presets map to one strike | selected | Enter | REQ-UI-010 |
-| BID → ENTRY → TARGET strip | Live bid with spread warning; entry clickable → Modify Limit; target = entry × (1 + %) snapped up | — | Enter on entry | REQ-UI-010, REQ-UI-030 |
-| Discount presets | None, 5%, 10%, 15%, custom % | selected | Enter | REQ-UI-010 |
-| Capital input + cost bar | Capital; cost bar turns red above capital | ok, over | Tab | REQ-UI-010 |
-| Quantity AUTO/MAN | AUTO from capital; MAN with − / + and capped warning | auto, manual | ↑/↓ | REQ-UI-010 |
-| Profit target presets | 5, 10, 15, 25, 40, 50 %; % and $ inputs; tick-snap drift note | selected | Enter | REQ-UI-010 |
-| TRG toggle | Attach target sell on fill | on, off | Enter | REQ-UI-010 |
-| LMT / MKT toggle | Order type | 2 | Enter | REQ-UI-010 |
-| BUY button | `BUY {qty} @ ${limit}`; shows block reason when disabled; "sending…" while pending | enabled, disabled, sending | Enter | REQ-UI-010 |
-| SpreadPanel structure tabs | Credit spread, Iron condor, Straddle, Strangle | selected | Enter | REQ-UI-011 |
-| SpreadPanel direction + delta | Direction (put/call side) and delta presets | — | Enter | REQ-UI-011 |
-| SpreadPanel price strip | CHAIN/MID → CREDIT/DEBIT (editable ±0.05) → TARGET | — | ↑/↓ | REQ-UI-011 |
-| SpreadPanel width presets | 5, 10, 15, 20, 25 | selected | Enter | REQ-UI-011 |
-| SpreadPanel submit | `SELL IC 2 @ 1.20 CR`; max loss shown | enabled, disabled | Enter | REQ-UI-011 |
-| Working orders table | Trade#, Contract (👁), Action+Type, Qty with partial `x6 (4/10)`, Entry, Limit (inline edit), Bid, Ask, Status, Brk | rows, empty | Enter/Esc in edit | REQ-UI-012 |
-| Modify button | Opens Modify dialog | — | Enter | REQ-UI-012 |
-| Cancel button | Cancels one (grouped sells: `✕ Cancel (n)`) | — | Enter | REQ-UI-012 |
-| Cancel All | Confirm, cancel all working | — | Enter | REQ-UI-012 |
-| Positions table | Trade#, Contract, Qty, Entry, Limit, Δ Tgt, Bid, Ask, P/L %, P/L $ | rows, empty | — | REQ-UI-012 |
-| Limit exit button | Opens limit-exit dialog (Bid/Mid/Ask fill) or modifies existing sell | — | Enter | REQ-UI-012 |
-| Market exit button | Market exit via ladder | — | Enter | REQ-UI-012 |
-| Flatten All | Exit all positions | — | Enter | REQ-UI-012 |
-| Confirm dialog | Preflight checks, blocked reasons, summary, live-bid drift, "Manual orders always go to the broker, even with Dry Run on", Confirm/Cancel | loading, ok, blocked, failed | Enter / Esc | REQ-UI-013 |
-| Modify Limit dialog | Snap to live bid, new price, qty, live target preview | — | Enter / Esc | REQ-UI-014 |
-| Switch conflict dialog | Lists positions and orders on current instrument; Confirm keeps protection pinned | — | Enter / Esc | REQ-UI-015 |
-| Switching banner | Spinner, target, progress, ETA; chain dimmed | shown | — | REQ-UI-015 |
-| Option chart modal | 2m HA candles, EMA 8/21/50, SMA18, Moxy, B/A/Mid, OHLC, bar count, toggles | warming, ready | Esc | REQ-UI-016 |
-| Hotkey legend | `?` toggles; lists `Shift+X`, `Shift+F`, `Esc`, `?` | shown, hidden | ? / Esc | REQ-UI-017 |
-| Shift+X | Cancel all working orders | — | Shift+X | REQ-UI-017 |
-| Shift+F | Flatten all positions | — | Shift+F | REQ-UI-017 |
+| Instrument tabs | SPX, SPY, ES, NQ, QQQ, IWM; conflict dialog when exposure is open; switching banner | active, switching | ←/→ | REQ-UI-015, REQ-UI-022 |
+| Header facts | Underlying price (⚠ when parity-implied), VIX + regime, trend, ATM IV | live, stale | — | REQ-UI-015 |
+| Broker selector | Execution broker for this ticket with buying power; not linked / down named | ready, down, not linked | Enter | REQ-UI-015 |
+| Quick toggle | ON: first BUY press sends | on, off | — | REQ-UI-019 |
+| Underlying chart | 2m/5m/10m/15m; EMA21, EMA100, VWAP, HA, Moxy pane + badges | warming, live | — | REQ-UI-023 |
+| Chain table | Calls Δ/bid/ask, strike, puts bid/ask/Δ; ATM marker; T/M/W width; Moxy ▲▼; ●/◆ markers; health pill; re-center | live, delayed, stale, frozen | ↑/↓ moves strike | REQ-UI-016 |
+| Chain row click | Loads that strike and right into the ticket | selected | Enter | REQ-UI-016 |
+| Chart eye 👁 | Option chart modal (HA 2m, EMA 8/21/50, SMA18, Moxy, OHLC, bars, VOG badge) | warming, ready | Esc | REQ-UI-024 |
+| CALL/PUT + flip ⇄ | Right; flip keeps the delta | 2 | C / P | REQ-UI-017 |
+| Delta presets | .10–.50; configured default preselected; "same strike as" hint | selected | 1–5 | REQ-UI-017 |
+| Strike card | Strike + right, tick age (green < 5 s, amber < 60 s, red), Δ target → actual | live, stale | — | REQ-UI-017 |
+| BID → ENTRY → TARGET | Entry = bid − discount on the tick grid; target = entry × (1 + %) rounded up; tick-snap note | — | Enter on entry edits | REQ-UI-017, REQ-UI-045 |
+| Discount, capital, qty, target | Presets and inputs; cost bar red above capital; qty AUTO from capital or MAN ± | ok, over | ↑/↓ on qty | REQ-UI-017 |
+| TRG, LMT/MKT | Attach target sell on fill; order type | on/off, 2 | — | REQ-UI-017 |
+| Inline checks | venue, kill, feed, tick, band, qty, positions, capital — each ✓ or ✗ | pass, fail | — | REQ-UI-018 |
+| BUY button | `BUY 8 @ 6.10`; blocked label names first failed check | ready, blocked, armed, sending, sent | B arms, Enter sends, Esc disarms | REQ-UI-018, REQ-UI-019 |
+| Armed state | Shows full summary + "goes to broker even with Dry Run"; 5 s countdown; disarms on any change or bid move > 1 tick | armed, expired | Enter, Esc | REQ-UI-019 |
+| Result line | press→ack ms, then fill price, then protection state | pending, acked, filled, rejected | — | REQ-UI-020 |
+| Working strip | This instrument's orders: partial `x6 (4/10)`, Modify, Cancel, Cancel All | rows, empty | Shift+X = all | REQ-UI-015, REQ-UI-025 |
+| Positions strip | This instrument's positions: P&L, protection badge, Limit, Market | rows, empty | X = market exit (confirm), Shift+F = flatten all | REQ-UI-015, REQ-UI-021 |
+| Modify dialog | Bid/Mid/Ask fill, tick steps, qty, live target preview; submit only when changed | — | ↑/↓, Enter, Esc | REQ-UI-025 |
+| Key legend | Lists every key | shown, hidden | ? | REQ-UI-021 |
 
-States: loading (skeleton rows), empty ("No working orders"), chain warming ("Chain warming — 42 of 82 strikes loaded"), feed stale (chain dimmed amber, BUY disabled with reason), engine unreachable (banner, controls disabled).
+States: chain warming ("42 of 82 strikes loaded"), feed stale (chain dimmed, BUY label "Feed stale 18 s"), broker down (BUY label "IBKR DOWN"), engine unreachable (banner, ticket read-only).
+
+What changed from V1: no confirm modal (inline two-press), live preflight instead of preflight-on-click, keyboard-complete, spreads moved to Spread Manager, strip shows only the selected instrument.

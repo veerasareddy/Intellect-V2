@@ -38,7 +38,7 @@ review. Versions are pinned in `rust-toolchain.toml`, `Cargo.lock`, `package-loc
 | Charts | uPlot (canvas) | No per-tick React re-render of charts |
 | Forms | react-hook-form + zod, generated from the config manifest | No hand-written config forms (REQ-CFG-001) |
 | Data access | `IntellectClient` interface with `fixture`, `mock`, `live` implementations | Pages never call `fetch` directly (REQ-MOCK-002) |
-| Fonts | Bundled locally | No Google Fonts or CDN (REQ-UI-028) |
+| Fonts | Bundled locally | No Google Fonts or CDN (REQ-UI-043) |
 
 ## Testing
 

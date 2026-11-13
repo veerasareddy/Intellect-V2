@@ -1,43 +1,45 @@
-# Wireframe — Portfolio and Wealth (REQ-UI-020, REQ-UI-021)
+# Wireframe — Portfolio (REQ-UI-032, REQ-UI-033)
+
+Where the money is, and whether the plan is on track. DRY-book trades never count here.
 
 ```
-┌──────────────────────────────────────────────────────────────────────────────────────────┐
-│ Portfolio & Risk  [● stream] [● Broker] [DRY RUN]          [Overview | Wealth]             │
-├──────────────────────────────────────────────────────────────────────────────────────────┤
-│ MULTI-BROKER OVERVIEW                                                                     │
-│ [IBKR primary  NetLiq $48,210 BP $96,400 Today +$1,240 Pos 3 Cash $41,900 DT 3]           │
-│ [Tastytrade …] [Schwab not linked] [Tradier not linked]                                   │
-├──────────────────────────────────────────┬───────────────────────────────────────────────┤
-│ ACCOUNT GROWTH (line, 30 sessions)       │ TRADE STATS  Win 64% · PF 2.1 · W/L 16/9 · …   │
-├──────────────────────────────────────────┴───────────────────────────────────────────────┤
-│ TRADE HISTORY (receipts)                                                    ◀ 1/4 ▶       │
-│ # Contract Strategy Dir Qty EntryVWAP ExitVWAP Gross Fees Net % Entered Held Brk Status   │
-│ 12 SPX 5900C oss_call CALL 500 4.00 4.20 10,000 965 9,035 4.52 09:45:02 20m38s IBKR REVISED v2 │
-└──────────────────────────────────────────────────────────────────────────────────────────┘
-Wealth tab:
-┌──────────────────────────────────────────────────────────────────────────────────────────┐
-│ Plan [WM235K ▾]  WEEK 4 · GRADE A   BOOK $13,435  SIZING $13,435  CREDIT $0               │
-│ Start ──● T1 ──● T2 ──○ T3                                                                 │
-│ GROWTH PLAN TABLE (Week Start TradeStart T1 T2 T3 Held% Profit EndWeek Withdraw Roll Phase)│
-│ WEALTH JOURNAL (ts kind amount trade receipt)       WITHDRAWAL PREVIEW [ $ ] → new capital │
-└──────────────────────────────────────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────────────────────────────────┐
+│ Portfolio  [PAPER]                                                                            │
+├──────────────────────┬──────────────────────┬──────────────────────┬─────────────────────────┤
+│ IBKR ····4567 READY  │ Tastytrade ····0481  │ Schwab               │ Tradier                 │
+│ Net liq   $48,210.00 │ Net liq   $25,000.00 │ not linked           │ not linked              │
+│ Cash      $41,900.00 │ Cash      $25,000.00 │ Config → Brokers     │ Config → Brokers        │
+│ BP        $96,420.00 │ BP        $50,000.00 │                      │                         │
+│ Today     +$1,240.00 │ Today     $0.00      │                      │                         │
+│ Pos 3 · DT left 3    │ Pos 0                │                      │                         │
+├──────────────────────┴──────────────────────┴──────────────────────┴─────────────────────────┤
+│ WEALTH PLAN  [WM235K ▾] (active)   Week 4 of 52                                               │
+│ THIS WEEK  actual $1,480 vs plan $1,200  ✓ +23%     BOOK $39,196   SIZING $39,196   CREDIT $0 │
+│ ┌ COMPOUNDING CURVE  ── plan  ── actual  │ NOW ─────────────────────────────────────────────┐ │
+│ └─────────────────────────────────────────────────────────────────────────────────────────┘ │
+│ MILESTONES  W1 $35,800 ✓  W2 $36,900 ✓  W3 $38,100 ✓  W4 $39,800 ↗  W5 $41,600  W6 $43,800 │
+├───────────────────────────────────────────────┬──────────────────────────────────────────────┤
+│ WEALTH JOURNAL                                │ WITHDRAWAL                                   │
+│ 10:41 TRADE_PNL  +$410.00  SINGLE spx_oss_2m  │ Amount [ 1,000 ]                             │
+│ 10:22 TRADE_PNL  +$780.00  SPREAD manual      │ New book $38,196 · new sizing $38,196        │
+│ 09:30 PLAN_FLOOR_CREDIT +$0 …                 │ [Record withdrawal]  (no money moves at the broker) │
+│ Plan total this week: single +$700 · spread +$780                                            │
+├───────────────────────────────────────────────┴──────────────────────────────────────────────┤
+│ LADDER (collapsed)  ▸ Week Start TradeStart T1 T2 T3 Held% Profit EndWeek Withdraw Roll Phase  │
+└──────────────────────────────────────────────────────────────────────────────────────────────┘
+Book vs sizing: sizing = book + plan-floor credit. Credit is a sizing allowance, not money.
 ```
 
 | Control | Behaviour | States | Keyboard | Req |
 |---|---|---|---|---|
-| Tab Overview / Wealth | Switch views | 2 | ←/→ | REQ-UI-020 |
-| Broker card ×4 | Net Liq, Buying Power, Today P/L, Positions, Cash, Day Trades Left; "not linked" state | linked, not linked, down | — | REQ-UI-020 |
-| Account growth chart | Equity curve from ledger; hover tooltip | data, empty | — | REQ-UI-020 |
-| Trade stats | Win rate, profit factor, W/L, avg winner, avg loser, total, W/L split bar | — | — | REQ-UI-020 |
-| Receipts table | Paged; status pill PROVISIONAL / FINAL / REVISED vN | rows, empty | ↑/↓ | REQ-UI-020 |
-| Receipt row click | Opens receipt drawer: lots, VWAPs, fees, net, hold times, revisions with diff, timeline | open, closed | Enter / Esc | REQ-UI-020, REQ-UI-034 |
-| Pagination | Prev / next | — | Enter | REQ-UI-020 |
-| Plan selector | WM231K, WM232K, WM235K, WM2310K, WM2320K | selected | Enter | REQ-UI-021 |
-| Week grade hero | Week, grade S–F, book, sizing, credit | — | — | REQ-UI-021 |
-| Stage bar | Start → T1 → T2 → T3 with current position | — | — | REQ-UI-021 |
-| Growth plan table | Ladder rows; current week highlighted gold | — | — | REQ-UI-021 |
-| Wealth journal | Postings: OPENING_BALANCE, TRADE_PNL, WITHDRAWAL, PLAN_FLOOR_CREDIT, RESET, MANUAL_ADJUST, REPAIR | rows | — | REQ-UI-021 |
-| Withdrawal preview | Amount input → new book and sizing capital; "Record withdrawal" | — | Enter | REQ-UI-021 |
-| Book vs sizing | Explains credit when they differ | — | — | REQ-UI-021 |
+| Broker card ×4 | Net liq, cash, buying power, today P&L, positions, day trades left; masked account | linked, down, not linked | — | REQ-UI-032 |
+| Plan selector | 5 plans; "Make active" for a non-active plan (applies next trade) | active, inactive | Enter | REQ-UI-033 |
+| This-week line | Actual vs plan target with ahead/behind | ahead, behind | — | REQ-UI-033 |
+| Book / sizing / credit | Three numbers and the one-line explanation | equal, differ | — | REQ-UI-033 |
+| Compounding curve | Plan and actual by week; NOW marker; hover shows week values | data, empty | — | REQ-UI-033 |
+| Milestones | Weekly targets with ✓ reached, ↗ current | — | — | REQ-UI-033 |
+| Wealth journal | Postings with kind, amount, structure (SINGLE/SPREAD), lane; weekly split line | rows, empty | ↑/↓ | REQ-UI-033, REQ-WM-008 |
+| Withdrawal | Amount → preview → Record (confirm) | valid, invalid | Enter | REQ-UI-033 |
+| Ladder | Collapsed table; current week highlighted | collapsed, open | Enter | REQ-UI-033 |
 
-DRY-book trades never appear here (REQ-DRY-004).
+Removed from V1/proto: receipts table (moved to Trade Logs), trade stats (Tracking), account growth line (the compounding curve covers it).

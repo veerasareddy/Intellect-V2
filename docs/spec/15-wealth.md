@@ -75,3 +75,10 @@ function refuses them with `WEALTH_EXCLUDED_BOOK`.
 `wealth_drift` (REPORT) compares, per plan, book capital against `OPENING_BALANCE + Σ net P&L
 of CLOSED_FINAL trades attributed to the plan + Σ owner postings`. Any non-zero value is a
 code defect (T-WM-006).
+
+## Spreads and structure tagging (REQ-SPR-009, REQ-SPR-010, REQ-WM-008)
+
+Spreads follow the wealth plan their strategy lane names, exactly like single-leg lanes. The
+sizing rule is in 14-spreads §10. Every posting records `structure` (SINGLE or SPREAD) and
+`lane`, so Portfolio can show the plan total and, inside it, how much came from spreads.
+

@@ -1,46 +1,44 @@
-# Wireframe — App shell, login, first run
+# Wireframe — Shell and layout rules (REQ-UI-001 … REQ-UI-009)
 
 ```
-┌────┬──────────────────────────────────────────────────────────────────────────┐
-│ ▮▮ │ SIMULATED DATA — NO LIVE TRADING / NO MESSAGES SENT        (mock only)   │
-│INTL├──────────────────────────────────────────────────────────────────────────┤
-│    │ [SystemControlBar]  ● PAPER · DRY RUN │ ● Online │ 🛡 DRY RUN ACTIVE │🔴 Go Live│ ↻ │ ⏻ │ Sign out │
-│ ⚡ │ [AppPageHeader] ▮▮ INTELLECT/FINANCE LAB   <Title> [ENV]   chips…          │
-│Man.│                                                                          │
-│ 📋 │                         page content                                     │
-│Pos.│                                                                          │
-│ 💼 │                                                                          │
-│Port│                                                                          │
-│ 🎯 │                                                                          │
-│Opt.│                                                                          │
-│ 📈 │                                                                          │
-│Anl.│                                                                          │
-│ ⚙  │                                                                          │
-│Cfg.│                                                                          │
-│ 🏠 │                                                                          │
-│Hlth│                                                                          │
-│v2.0│                                                                          │
-│ •  │  (Veera stamp)                                                           │
-└────┴──────────────────────────────────────────────────────────────────────────┘
+┌────┬──────────────────────────────────────────────────────────────────────────────────────────┐
+│ ▮▮ │ ░ SIMULATED DATA — NO LIVE TRADING / NO MESSAGES SENT ░   (mock only)       [▶ Scenarios] │
+│    ├──────────────────────────────────────────────────────────────────────────────────────────┤
+│ 🏠 │ ▮▮ INTELLECT   Page title  [PAPER]   page chips …        🕒 10:41:12 ET  🔔 2   │ PAPER · DRY RUN ● Online │ 🛡 Dry Run ON [Go Live] ↻ ⏻ Sign out │
+│ ⚡ │──────────────────────────────────────────────────────────────────────────────────────────│
+│ 📋 │                                                                                          │
+│ 🧩 │                               page content                                               │
+│ 💼 │                                                                                          │
+│ 🎯 │                                                                                          │
+│ 📒 │                                                                                          │
+│ ⚙️ │                                                                                          │
+│ v2 │                                                                                          │
+└────┴──────────────────────────────────────────────────────────────────────────────────────────┘
+ Dashboard · Manual · Positions · Spreads · Portfolio · Tracking · Trade Logs · Config
 ```
+
+## Layout rules (apply to every page)
+
+1. **One job per page, one primary action.** The primary action is the only gold filled button.
+2. **One owner per object** (REQ-UI-008). A second page shows a count that links, never a copy of the table.
+3. **At most three columns** at 1440 px; one level of card nesting.
+4. **Numbers**: monospace, right-aligned, signed P&L with colour **and** sign (REQ-UI-047).
+5. **Every disabled control says why** (button label or tooltip names the reason).
+6. **Empty states name the next step** ("No open positions — Manual or a strategy lane opens one").
+7. **Absent ≠ null ≠ stale ≠ 0** (REQ-UI-042): `—` absent, `n/a` null, amber age badge stale, `0.00` confirmed.
+8. **All times ET** with seconds where it matters (REQ-UI-047).
+9. **No page repeats global status.** Environment, Dry Run, kill switch, engine link and alerts live once, in the header bar.
 
 | Control | Behaviour | States | Keyboard | Req |
 |---|---|---|---|---|
-| Sidebar nav item ×7 | Switch page; active item gold with soft background and glow | active, idle, hover | Tab + Enter | REQ-UI-002 |
-| Brand mark | Go to Health | — | Enter | REQ-UI-002 |
-| Version chip | Shows version; gold glow when an update is available; opens "What's new" | normal, update available | Enter | REQ-UI-002, REQ-REL-010 |
-| Veera stamp | Expands on hover | collapsed, expanded | — | REQ-UI-001 |
-| Environment pill | `PAPER`, `PAPER · DRY RUN`, `LIVE · DRY RUN`, `LIVE` with coloured dot | 4 | — | REQ-UI-003 |
-| Online indicator | Engine link state | online, offline | — | REQ-UI-003 |
-| Dry Run chip + toggle | `🛡 DRY RUN ACTIVE` + `🔴 Go Live` (confirm), or `🔴 LIVE — REAL ORDERS` + `🛡 Enable Dry Run` | dry on, dry off | Enter | REQ-UI-003 |
-| Restart button | Confirm, then readiness steps (Stopping → Waiting → Warming → Ready) | idle, pending | Enter | REQ-UI-003 |
-| Shutdown button | Confirm, then shutdown | idle | Enter | REQ-UI-003 |
-| Sign out | End session | — | Enter | REQ-UI-003 |
-| Header chips | Page-specific status chips in tones neutral/live/warn/offline | 4 tones | — | REQ-UI-004 |
-| Simulated banner | Permanent in fixture/mock mode | always | — | REQ-UI-005 |
-| Connection-lost banner | "Connection to Intellect engine lost — data frozen since 10:42:13. This is the engine link, not the broker." | hidden, shown | — | REQ-UI-007 |
-| Toasts | Bottom-right result messages | ok, warn, error | — | REQ-UI-004 |
-| Login form | Username, password, TOTP when enabled, Sign in | idle, error, locked | Enter submits | REQ-UI-026 |
-| First-run wizard | Steps: Owner → Mode (paper, live dry run on) → Brokers (optional) → Alerts (optional) → Starter pack (optional) → Done | per step | Enter / Esc | REQ-UI-026 |
-
-Pages stay mounted after first visit and are hidden when inactive (REQ-UI-006).
+| Sidebar | 8 entries in order Dashboard, Manual, Positions, Spreads, Portfolio, Tracking, Trade Logs, Config; active entry gold | active, inactive | Tab, Enter | REQ-UI-002 |
+| Brand button | Opens Dashboard | — | Enter | REQ-UI-002 |
+| Environment pill | `PAPER`, `LIVE`, `PAPER · DRY RUN`, `LIVE · DRY RUN` with online dot | 4 + offline | — | REQ-UI-003 |
+| Dry Run control | `🛡 Dry Run ON` + `Go Live` (confirm), or `🔴 REAL ORDERS` + `Enable Dry Run` | on, off | Enter | REQ-UI-003 |
+| Restart / Shutdown | Confirm dialog; restart in RTH requires "confirm open positions" | — | Enter | REQ-UI-003 |
+| Sign out | Ends the session | — | Enter | REQ-UI-003 |
+| Alerts bell | Count of alerts needing acknowledgement; opens the inbox on Dashboard | 0, n | Enter | REQ-UI-013 |
+| Page header | Brand, title, environment badge, page-specific chips | — | — | REQ-UI-004 |
+| SIM banner | Permanent in fixture or mock mode; scenario player button | shown | — | REQ-UI-005, REQ-UI-046 |
+| Engine-link banner | "Connection to Intellect engine lost — data frozen since 10:41:12 ET. This is the engine link, not the broker." All command controls disabled | shown, hidden | — | REQ-UI-007 |
+| Keep-alive pages | Visited pages stay mounted; switch ≤ 100 ms | — | — | REQ-UI-006 |

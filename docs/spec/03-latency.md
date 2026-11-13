@@ -51,8 +51,8 @@ A resting limit order's fill time depends on the market and is never claimed in 
   nanosecond stamps, one per stage (`feed_rx`, `normalized`, `book_published`,
   `indicators`, `rules`, `vog`, `sized`, `order_built`, `journal_appended`, `socket_written`,
   `venue_ack`, `first_fill`, `protect_written`, `protect_ack`).
-- Stamps aggregate into HDR histograms per stage and per venue. The Health page shows
-  p50/p99/p99.9 and the venue class for each broker (REQ-PERF-005, REQ-UI-025).
+- Stamps aggregate into HDR histograms per stage and per venue. The Dashboard Diagnostics drawer shows
+  p50/p99/p99.9 and the venue class for each broker (REQ-PERF-005, REQ-UI-014).
 - `criterion` benchmarks replay the reference workload; CI fails when any internal p99
   regresses by more than 10% against the stored baseline (REQ-PERF-006, T-PERF-006).
 - Latency breaches raise the REPORT invariant `fill_to_protection_p99` (20-invariants).

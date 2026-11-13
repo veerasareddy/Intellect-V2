@@ -183,7 +183,7 @@ stateDiagram-v2
 | TIME_STOP_GREEN | Extension window starts | EXTENDED | T-FSM-063 |
 | EXTENDED | Extension loss enabled and P&L < 0 in window | EXTENSION_LOSS_DONE (target → entry − extension_loss_pct) | T-FSM-064 |
 | any after time stop | Stale sell: resting limit > current × (1 + stale_sell_gap_pct) | EXITING (market) | T-FSM-065 |
-| TIME_STOP_GREEN (profit locked) | Loss reprice proposed | refused `PROFIT_LOCKED` | T-FSM-066 |
+| TIME_STOP_GREEN (profit locked) | Soft-stop reprice proposed | refused `PROFIT_LOCKED` (extension loss is the named exception) | T-FSM-066 |
 | any | Engine restart | same state restored from journal before first evaluation | T-FSM-067 |
 
 ### Stop ladder (AccountAuthority, per exit; in memory by design)

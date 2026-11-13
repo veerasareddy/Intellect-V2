@@ -31,7 +31,7 @@ component in `ui/src/dna/`.
 | `--radius-card` / `--radius-pill` | 12 px / 999 px | |
 | `--label-size` | 9 px uppercase, letter-spacing 0.8 px | Micro-labels |
 
-Fonts are bundled in `ui/public/fonts`; no request leaves the machine (REQ-UI-028).
+Fonts are bundled in `ui/public/fonts`; no request leaves the machine (REQ-UI-043).
 
 ## 2. Components
 
@@ -46,7 +46,7 @@ Fonts are bundled in `ui/public/fonts`; no request leaves the machine (REQ-UI-02
 | `Modal` | Centered panel, blur backdrop, `Esc` closes, focus trapped |
 | `Drawer` | Right-side panel for receipts, timelines, events |
 | `Toast` | Bottom-right, tone colours, 4 s |
-| `Num` | Formats `Px`/`Money` decimal strings; renders absent `—`, null `n/a`, stale value with amber age, confirmed zero `0.00` (REQ-UI-027) |
+| `Num` | Formats `Px`/`Money` decimal strings; renders absent `—`, null `n/a`, stale value with amber age, confirmed zero `0.00` (REQ-UI-042) |
 | `AgeBadge` | Quote age: green < 5 s, amber < 60 s, red ≥ 60 s |
 
 ## 3. Status language

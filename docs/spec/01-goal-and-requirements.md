@@ -152,6 +152,10 @@ companion.
 - **REQ-SPR-005** A spread close price SHALL satisfy 0 ≤ price ≤ width + tolerance; otherwise the system SHALL raise `INVALID_SPREAD_CLOSE_PRICE` and keep the plan open.
 - **REQ-SPR-006** Spread P&L SHALL be computed only from per-leg executions.
 - **REQ-SPR-007** WHEN leg quantities diverge, the plan SHALL enter LEG_EXPOSURE_ALERT and raise the CRITICAL alert `spread.leg_exposure`.
+- **REQ-SPR-008** Spread trades SHALL be owned by the Spread Desk lifecycle; single-leg shields, single-leg protection targets and single-leg statistics SHALL NOT act on or include a spread or any of its legs.
+- **REQ-SPR-009** WHEN a spread strategy lane names a wealth plan, the system SHALL size the spread from that plan's sizing capital and allocation divided by the combo's maximum loss per unit (credit: (width − credit) × multiplier; debit: debit × multiplier), and SHALL post the spread's net P&L to that plan exactly once at CLOSED_FINAL.
+- **REQ-SPR-010** A manual spread SHALL post its net P&L to the wealth plan chosen in the ticket, defaulting to the active plan, and SHALL use the quantity the owner entered.
+- **REQ-SPR-011** Spread statistics SHALL be computed only from spread receipts and shown only in the Spread Manager.
 
 ### WM — Wealth models
 
@@ -162,13 +166,14 @@ companion.
 - **REQ-WM-005** Trades in the DRY book or produced by a simulated venue SHALL NOT post to wealth.
 - **REQ-WM-006** Replaying the journal SHALL apply each wealth posting exactly once.
 - **REQ-WM-007** Withdrawals, resets and manual adjustments SHALL be owner commands with a reason, recorded as wealth postings.
+- **REQ-WM-008** Every wealth posting SHALL record the trade structure (SINGLE or SPREAD) and the lane, so plan views can separate single-leg and spread results.
 
 ### DRY — Dry Run and modes
 
 - **REQ-DRY-001** The system SHALL keep one Dry Run switch per environment (paper, live), persisted across restarts; live SHALL default to Dry Run ON at first install.
 - **REQ-DRY-002** The Dry Run command SHALL require an explicit `enabled` value with no default; WHEN turning Dry Run off in live, the UI SHALL require a confirmation step.
 - **REQ-DRY-003** WHEN Dry Run is ON, automated entries SHALL run the full pipeline and SHALL send the entry intent to the SimBroker, which fills at the intent limit; the simulated trade SHALL close at its entry price.
-- **REQ-DRY-004** Dry Run trades SHALL be journaled in the DRY book, shown in Analytics with a 🧪 badge, and SHALL NOT appear in Portfolio, wealth or broker reconciliation.
+- **REQ-DRY-004** Dry Run trades SHALL be journaled in the DRY book, shown in Trade Logs, the Spread Manager and Tracking with a 🧪 badge, and SHALL NOT appear in Portfolio, wealth or broker reconciliation.
 - **REQ-DRY-005** Dry Run SHALL NOT block manual orders, owner cancels or modifies, or protection and exits of real broker exposure.
 - **REQ-DRY-006** WHEN Dry Run is ON in any environment, operational alerts SHALL carry a 🧪 DRY RUN badge.
 - **REQ-DRY-007** WHEN Dry Run is ON, automated spreads SHALL be simulated through the SimBroker as combos.
@@ -193,6 +198,7 @@ companion.
 - **REQ-CFG-005** Each trade SHALL store the config version it entered under; a later change SHALL NOT alter an open trade's parameters.
 - **REQ-CFG-006** The configuration SHALL contain the sections Brokers & Routing, Instruments, Scanners, Option Strike Scanners, Strategies, Shields, Spreads, Wealth Models, Risk Rails, Alerts, Mode, Updates & Backups and Owner Profile.
 - **REQ-CFG-007** Configuration export and import SHALL use a signed bundle, and import SHALL be validated before apply.
+- **REQ-CFG-008** Each manifest field SHALL declare a level, basic or advanced; each section SHALL have at most 12 basic fields, and the UI SHALL show basic fields first with advanced fields collapsed.
 
 ### API — API and contract
 
@@ -232,41 +238,87 @@ companion.
 
 ### UI — User interface
 
+Pages and ownership are defined in 28-product-and-pages. Wireframes: docs/ui/wireframes/.
+
+Shell and global rules
+
 - **REQ-UI-001** The UI SHALL use the Intellect DNA tokens in docs/ui/dna.md, with one gold `#c9a84c`.
-- **REQ-UI-002** The sidebar SHALL list Manual, Positions, Portfolio, Options, Analytics, Config and Health in that order, and the default landing page SHALL be Health.
+- **REQ-UI-002** The sidebar SHALL list Dashboard, Manual, Positions, Spreads, Portfolio, Tracking, Trade Logs and Config in that order, and the landing page after login SHALL be Dashboard.
 - **REQ-UI-003** The SystemControlBar SHALL show the environment pill (`PAPER · DRY RUN`, `LIVE · DRY RUN`, `PAPER`, `LIVE`), engine online state, Dry Run state with its toggle, Restart, Shutdown and Sign out.
 - **REQ-UI-004** Every page SHALL use AppPageHeader with brand, title, environment badge and status chips in the tones neutral, live, warn and offline.
 - **REQ-UI-005** WHEN the UI runs on fixture or mock data, it SHALL show the permanent banner `SIMULATED DATA — NO LIVE TRADING / NO MESSAGES SENT`.
 - **REQ-UI-006** Visited pages SHALL stay mounted and hidden, and a cached page switch SHALL render within 100 ms.
-- **REQ-UI-007** WHEN the UI loses its engine connection, it SHALL show a banner stating the time since data froze and that it is the engine link, not the broker.
-- **REQ-UI-008** The Manual page SHALL have the regions: system bar, header chips, instrument row, three columns (underlying chart, option chain, order panel) and a bottom strip of working orders and positions.
-- **REQ-UI-009** The option chain SHALL show calls (Δ, bid, ask), strike and puts (bid, ask, Δ) with ATM marker, Moxy badge, chart button, spread width pill (T/M/W), position and order markers, chain health and re-center.
-- **REQ-UI-010** The ScalpPanel SHALL provide CALL/PUT with flip, strike card with tick age, delta presets 0.10–0.50, BID → ENTRY → TARGET, discount presets, capital with cost bar, quantity AUTO/MAN, profit target presets in % or $, TRG, LMT/MKT and the BUY button.
-- **REQ-UI-011** The SpreadPanel SHALL provide structure tabs, direction, delta presets, CHAIN/MID → CREDIT/DEBIT → TARGET, width presets, capital, quantity, target, LMT/MKT and submit.
-- **REQ-UI-012** The working orders strip SHALL show partial fill progress, inline limit edit, Modify and Cancel, Cancel All; the positions strip SHALL show limit exit, market exit, chart and Flatten All.
-- **REQ-UI-013** The order confirm dialog SHALL show preflight checks, blocked reasons, order summary and live-bid drift, and SHALL state that manual orders always go to the broker even when Dry Run is on.
-- **REQ-UI-014** The Modify Limit dialog SHALL offer snap to live bid, new price, quantity and a live target preview.
-- **REQ-UI-015** WHEN an instrument switch conflicts with open exposure, the UI SHALL show the conflict dialog; during a switch it SHALL show a non-blocking switching banner.
-- **REQ-UI-016** The option chart modal SHALL show 2-minute Heikin-Ashi candles, EMA 8/21/50, SMA18, Moxy, bid/ask/mid, OHLC and bar count.
-- **REQ-UI-017** The Manual page SHALL support hotkeys `?` (legend), `Esc` (close), `Shift+X` (cancel all) and `Shift+F` (flatten all), disabled while typing in inputs.
-- **REQ-UI-018** WHEN Quick mode is on, BUY SHALL submit without the confirm dialog and SHALL show a result toast.
-- **REQ-UI-019** The Positions page SHALL show the hero strip, working orders, open positions with protection and shield badges, spread positions with a leg drawer, and session intelligence cards.
-- **REQ-UI-020** The Portfolio page SHALL show per-broker balances, account growth, trade receipts with status PROVISIONAL, FINAL or REVISED, a receipt drawer and trade statistics.
-- **REQ-UI-021** The Portfolio Wealth tab SHALL show plan selection, week grade, stage bar, ladder table, wealth journal, withdrawal preview and book versus sizing capital.
-- **REQ-UI-022** The Options page SHALL show the master signal, IV regime, expected move, put/call, GEX, strike zones, Moxy aggregate, OSS panel and signal tape, VOG decision log, strike chart workspace and data quality.
-- **REQ-UI-023** The Analytics page SHALL show operator summary, strategy performance, timing heatmap, conversion funnel, blockers, attribution, trade learning table with a LIVE/PAPER/DRY book filter, daily report and excursions.
-- **REQ-UI-024** The Config page SHALL render every section from the manifest with save, validate, apply, version badge, diff, rollback, audit, export and import.
-- **REQ-UI-025** The Health page SHALL show controls, engine status, broker connection states, feed ages, prices, chain and bar status, invariants, latency histograms per stage and venue class, alert delivery, storage and the Doctor report.
-- **REQ-UI-026** The UI SHALL provide the login screen and first-run wizard.
-- **REQ-UI-027** The UI SHALL display absent, null, stale and zero values distinctly; only a confirmed zero SHALL display as 0.
-- **REQ-UI-028** Fonts and assets SHALL be bundled locally; the UI SHALL make no request to any host other than the local engine.
-- **REQ-UI-029** Every interactive control SHALL be keyboard reachable, labelled for assistive technology, and pass axe checks with no serious violations.
-- **REQ-UI-030** The UI SHALL use the instrument registry tick grid for every price input and display, never a hard-coded grid.
-- **REQ-UI-031** The underlying chart SHALL offer 2m, 5m, 10m and 15m timeframes with EMA21, EMA100, VWAP, Heikin-Ashi and a Moxy panel with MOM, ACCEL and ZERO badges.
-- **REQ-UI-032** The Manual header SHALL show broker, kill switch, Dry Run, underlying price, VIX gauge, trend badge and P&L summary chips.
-- **REQ-UI-033** The Manual instrument row SHALL show instrument tabs, SafetyBar, ATM IV card, BrokerBar with DATA/EXEC roles per broker and the Quick toggle.
-- **REQ-UI-034** Every trade SHALL open a timeline drawer listing its journal events in order with timestamps.
-- **REQ-UI-035** In mock mode the UI SHALL provide a scenario player and an events drawer showing the event stream.
+- **REQ-UI-007** WHEN the UI loses its engine connection, it SHALL show a banner stating the time since data froze and that it is the engine link, not the broker, and SHALL disable every command control.
+- **REQ-UI-008** Each object list (positions, spreads, working orders, closed trades, decisions, accounts, settings) SHALL be shown as a full table on exactly one owning page; other pages SHALL show at most a count or a short summary that links to the owning page.
+- **REQ-UI-009** Spreads and their legs SHALL NOT appear on the Manual, Positions or Trade Logs pages or in single-leg statistics, and the Spread Manager SHALL NOT show single-leg trades.
+
+Login
+
+- **REQ-UI-010** The Login page SHALL ask for username, password and, WHEN enabled, a TOTP code; after 5 failed attempts it SHALL delay further attempts by 30 s and say so; on first install it SHALL run the first-run wizard once (owner, mode, brokers, alerts, starter pack).
+
+Dashboard
+
+- **REQ-UI-011** The Dashboard readiness strip SHALL show engine mode, each linked broker, the feed of each tradeable instrument, option-history readiness, Dry Run and the kill switch; WHEN automated entries are blocked it SHALL state the blocking reason and its scope.
+- **REQ-UI-012** The Dashboard SHALL show today's net P&L (realized plus open), daily loss used versus the daily loss limit, open positions, open spreads, working orders and active-plan week progress, each linking to its owning page.
+- **REQ-UI-013** The Dashboard SHALL show a live event feed filterable by type, the last 5 closed trades and the alerts that need acknowledgement.
+- **REQ-UI-014** The Dashboard SHALL open a Diagnostics drawer with invariants, latency per stage, alert delivery, storage and the Doctor report.
+
+Manual (Scalper Grade)
+
+- **REQ-UI-015** The Manual page SHALL contain instrument tabs (SPX, SPY, ES, NQ, QQQ, IWM), the underlying chart, the option chain, the order ticket and a strip of working orders and positions for the selected instrument only; it SHALL NOT offer spreads.
+- **REQ-UI-016** The option chain SHALL show calls (Δ, bid, ask), strike and puts (bid, ask, Δ) with ATM marker, Moxy marker, spread width pill (T/M/W), chart button, position and order markers, chain health and re-center; clicking a row side SHALL load that strike and right into the ticket.
+- **REQ-UI-017** The ticket SHALL provide CALL/PUT with flip, delta presets 0.10–0.50 with the configured default preselected, a strike card with tick age, BID → ENTRY → TARGET, discount presets, capital with cost bar, quantity AUTO/MAN, target presets, TRG and LMT/MKT.
+- **REQ-UI-018** The ticket SHALL run preflight on every ticket or quote change (debounced at most 150 ms) and show each check inline; BUY SHALL be enabled only when every check passes, and otherwise its label SHALL name the first failing check.
+- **REQ-UI-019** BUY SHALL use a two-press confirm: the first press arms the button with the full order summary and the note that manual orders reach the broker even with Dry Run on; a second press within 5 s sends; Esc or any ticket change disarms; WHEN the bid moves more than one tick between arm and send, the UI SHALL disarm and show the new price. WHEN Quick mode is on, the first press SHALL send.
+- **REQ-UI-020** From a BUY press to the command leaving the UI SHALL take at most 50 ms at p99; a quote change SHALL refresh the ticket within 100 ms; the result SHALL show the measured press-to-ack time, then the fill price and the protection state.
+- **REQ-UI-021** The Manual page SHALL support the keys `1`–`5` (delta preset), `C`/`P` (right), `↑`/`↓` (strike), `B` (arm), `Enter` (send), `Esc` (disarm or close), `X` (exit the selected position, with confirm), `Shift+X` (cancel all), `Shift+F` (flatten all), `←`/`→` (instrument) and `?` (legend), all disabled while typing in an input.
+- **REQ-UI-022** WHEN an instrument switch conflicts with open exposure, the UI SHALL show the conflict dialog listing it; during a switch it SHALL show a non-blocking switching banner.
+- **REQ-UI-023** The underlying chart SHALL offer 2m, 5m, 10m and 15m with EMA21, EMA100, VWAP, Heikin-Ashi and a Moxy panel with MOM, ACCEL and ZERO badges.
+- **REQ-UI-024** The option chart modal SHALL show 2-minute Heikin-Ashi candles, EMA 8/21/50, SMA18, Moxy, bid/ask/mid, OHLC and bar count with a VOG-readiness badge.
+- **REQ-UI-025** The Modify dialog SHALL offer Bid/Mid/Ask fill, price step on the tick grid, quantity and a live target preview, and SHALL submit only when a value changed.
+
+Positions
+
+- **REQ-UI-026** The Positions page SHALL show a hero strip (net P&L, positions, working orders, if-targets-fill, time to close) and one table of single-leg positions with their working orders nested under each, protection badge (covered, partial n/m, none with reason), shield with next rule and ETA, policy menu, Limit and Market exit, Modify and Cancel, plus Cancel All and Flatten All with confirm.
+
+Spread Manager
+
+- **REQ-UI-027** The Spread Manager SHALL have the tabs Ticket, Open, Tracking and Logs.
+- **REQ-UI-028** The spread ticket SHALL offer the structures enabled in config, side, short-strike delta, width presets, a legs preview, CHAIN/MID → NET → TARGET, quantity (from the wealth plan or entered), maximum loss, maximum profit, breakevens and the wealth plan that will be used; it SHALL show `COMBO_UNSUPPORTED` before submit for a venue without native combos, and submit with the two-press confirm.
+- **REQ-UI-029** The Open tab SHALL show per spread the net entry, net now, P&L, percent of maximum profit, maximum loss, distance from each short strike to spot in points and in expected moves, each exit rule with its trigger level, a Close Combo action and a leg drawer.
+- **REQ-UI-030** The Tracking tab SHALL show spread lanes, their signals and decisions, and the spread statistics in 28-product-and-pages §5.
+- **REQ-UI-031** The Logs tab SHALL list closed spreads with legs, per-leg fills, net P&L, exit reason and receipt status, and open the Trade Story for a row.
+
+Portfolio
+
+- **REQ-UI-032** The Portfolio page SHALL show one card per broker account with net liquidation, cash, buying power, today's P&L, positions and day trades left, and a "not linked" state.
+- **REQ-UI-033** The Portfolio wealth view SHALL show plan selection, week, plan versus actual for the week, the compounding curve (plan and actual), weekly milestones, the ladder, the wealth journal with single-leg and spread postings marked, a withdrawal preview and one line explaining book versus sizing capital.
+
+Tracking
+
+- **REQ-UI-034** The Tracking page SHALL show the scanner board (scanner × instrument with state, last fire and cooldown), each scanner linking to its Config entry.
+- **REQ-UI-035** The Tracking page SHALL show the signal tape and the decision log with outcome, the failing gate and its named reasons, and open a decision drawer with every gate's PASS, FAIL or SKIP and values.
+- **REQ-UI-036** The Tracking page SHALL show the strike chart workspace with bar-origin shading and a market-context strip (VIX regime, expected move, Moxy aggregate, option-data readiness).
+- **REQ-UI-037** The Tracking page SHALL show the actionable statistics in 28-product-and-pages §5 for a chosen date range and book, each with the decision it informs.
+
+Trade Logs
+
+- **REQ-UI-038** The Trade Logs page SHALL list closed single-leg trades with filters (date, instrument, strategy or scanner, book LIVE/PAPER/DRY, result, exit type), receipt status PROVISIONAL, FINAL or REVISED, and CSV export.
+- **REQ-UI-039** Every trade SHALL open a Trade Story drawer listing in order its decision gates, scanner, greeks at entry, orders, fills, fees, protection and shield events, exit reason, receipt revisions and config version, each with an ET timestamp.
+
+Configuration
+
+- **REQ-UI-040** The Config page SHALL group the manifest sections under Trading, Connections and System, show Basic fields with Advanced collapsed, and provide save draft, validate, apply, version badge, diff, versions, rollback, audit, export and import, with each field's activation class shown.
+- **REQ-UI-041** The Alerts section SHALL show pairing and verification state, the lane routing matrix, a per-channel message preview and Test Send.
+
+Values, access and mock
+
+- **REQ-UI-042** The UI SHALL display absent, null, stale and zero values distinctly; only a confirmed zero SHALL display as 0.
+- **REQ-UI-043** Fonts and assets SHALL be bundled locally; the UI SHALL make no request to any host other than the local engine.
+- **REQ-UI-044** Every interactive control SHALL be keyboard reachable, labelled for assistive technology, and pass axe checks with no serious violations.
+- **REQ-UI-045** The UI SHALL use the instrument registry tick grid for every price input and display, never a hard-coded grid.
+- **REQ-UI-046** In mock mode the UI SHALL provide a scenario player and an events drawer showing the event stream.
+- **REQ-UI-047** Status SHALL never be shown by colour alone; every coloured state SHALL also carry text or an icon, and every time SHALL be shown in ET.
 
 ### MOCK — Phase 1 prototype
 
