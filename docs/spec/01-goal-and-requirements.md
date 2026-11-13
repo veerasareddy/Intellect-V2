@@ -245,7 +245,7 @@ Shell and global rules
 - **REQ-UI-001** The UI SHALL use the Intellect DNA tokens in docs/ui/dna.md, with one gold `#c9a84c`.
 - **REQ-UI-002** The sidebar SHALL list Dashboard, Manual, Positions, Spreads, Portfolio, Tracking, Trade Logs and Config in that order, and the landing page after login SHALL be Dashboard.
 - **REQ-UI-003** The SystemControlBar SHALL show the environment pill (`PAPER · DRY RUN`, `LIVE · DRY RUN`, `PAPER`, `LIVE`), engine online state, Dry Run state with its toggle, Restart, Shutdown and Sign out.
-- **REQ-UI-004** Every page SHALL use AppPageHeader with brand, title, environment badge and status chips in the tones neutral, live, warn and offline.
+- **REQ-UI-004** Every page SHALL show its title and page-specific chips only; brand, environment, engine link, Dry Run, alerts, clock and session controls SHALL appear once, in the global top bar, in the tones neutral, live, warn and offline.
 - **REQ-UI-005** WHEN the UI runs on fixture or mock data, it SHALL show the permanent banner `SIMULATED DATA — NO LIVE TRADING / NO MESSAGES SENT`.
 - **REQ-UI-006** Visited pages SHALL stay mounted and hidden, and a cached page switch SHALL render within 100 ms.
 - **REQ-UI-007** WHEN the UI loses its engine connection, it SHALL show a banner stating the time since data froze and that it is the engine link, not the broker, and SHALL disable every command control.

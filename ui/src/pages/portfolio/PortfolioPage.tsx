@@ -73,7 +73,7 @@ export default function PortfolioPage() {
             <div className="row"><span className="label">Amount $</span><input className="input grow" value={amt} onChange={(e) => setAmt(e.target.value.replace(/[^\d.]/g, ''))} aria-label="Withdrawal amount" data-testid="withdraw-amount" /></div>
             <div className="kv" style={{ marginTop: 8 }}><span>New book</span><span>{money((Number(w.book) - n).toFixed(2))}</span><span>New sizing</span><span>{money((Number(w.sizing) - n).toFixed(2))}</span></div>
             <div style={{ marginTop: 6 }}><Bar value={Number(w.book) - n} max={Number(w.book) || 1} color={n > Number(w.book) ? 'var(--red)' : 'var(--gold)'} /></div>
-            <div className="row" style={{ marginTop: 8, justifyContent: 'flex-end' }}><Btn tone="gold" disabled={n <= 0 || n > Number(w.book)} onClick={() => setConfirm(true)} testId="withdraw-submit">Record withdrawal</Btn></div>
+            <div className="row" style={{ marginTop: 8, justifyContent: 'flex-end' }}><Btn tone="primary" disabled={n <= 0 || n > Number(w.book)} onClick={() => setConfirm(true)} testId="withdraw-submit">Record withdrawal</Btn></div>
             <div className="dim" style={{ marginTop: 6 }}>Records a WITHDRAWAL posting on {w.plan}. No money moves at the broker.</div>
           </SectionCard>
         </div>

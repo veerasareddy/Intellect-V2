@@ -1,5 +1,6 @@
 // Trading widgets shared by Manual and Positions (one implementation per concept, L14).
 import { Fragment, useState, type ReactNode } from 'react'
+import { ChartCandlestick, Lock, RefreshCw, Shield, ShieldAlert, ShieldCheck, ShieldHalf, ShieldOff, User } from 'lucide-react'
 import { useTopic } from '../client'
 import { VENUE_LABEL } from '../contract/instrument'
 import type { OrderView, Policy, PositionView, ReceiptView, SpreadView } from '../contract/live'
@@ -31,7 +32,7 @@ export function BookBadge({ book }: { book: string }) {
 export function ChartEye({ contract }: { contract: string | null }) {
   const set = useUi((s) => s.set)
   if (!contract) return null
-  return <button type="button" className="btn sm" style={{ padding: '0 4px' }} onClick={(e) => { e.stopPropagation(); set({ chartContract: contract }) }} title="Option chart" aria-label={`Open chart for ${contract}`}>👁</button>
+  return <button type="button" className="btn sm icon" style={{ width: 22, height: 22, marginLeft: 4, border: 'none', background: 'transparent', color: 'var(--text-dim)' }} onClick={(e) => { e.stopPropagation(); set({ chartContract: contract }) }} title="Option chart" aria-label={`Open chart for ${contract}`}><ChartCandlestick size={14} /></button>
 }
 
 // ── working orders ──────────────────────────────────────────────────────────
@@ -114,18 +115,18 @@ export function ModifyDialog({ order, onClose }: { order: OrderView; onClose: ()
 export function PositionBadges({ p }: { p: PositionView }) {
   const b: ReactNode[] = []
   const pr = p.protection
-  if (p.reconciling) b.push(<StatusBadge key="rec" tone="amber">⟳ RECONCILING</StatusBadge>)
+  if (p.reconciling) b.push(<StatusBadge key="rec" tone="amber"><RefreshCw size={11} /> reconciling</StatusBadge>)
   if (p.entryWorking) b.push(<StatusBadge key="buy" tone="cyan">buy filling</StatusBadge>)
   if (pr.state === 'EXIT_MODE') b.push(<StatusBadge key="cl" tone="red">CLOSING{p.shield?.ladderRung ? ` · ${p.shield.ladderRung}` : ''}</StatusBadge>)
-  if (p.shield?.profitLocked) b.push(<StatusBadge key="lock" tone="green">🔒 locked</StatusBadge>)
-  if (pr.state === 'COVERED') b.push(<StatusBadge key="cov" tone="green" title={`Protective sell ${pr.working}/${pr.required}`}>🛡 covered</StatusBadge>)
-  else if (pr.state === 'GAP' || (pr.working > 0 && pr.working < pr.required)) b.push(<StatusBadge key="gap" tone="amber">🛡 {pr.working}/{pr.required}</StatusBadge>)
-  else if (pr.state === 'OVER') b.push(<StatusBadge key="over" tone="red">🛡 OVER {pr.working}/{pr.required}</StatusBadge>)
-  else if (pr.state !== 'EXIT_MODE' && pr.working === 0) b.push(<StatusBadge key="none" tone="red" title={p.policy === 'USER_MANAGED' ? 'User managed — Intellect will not place a sell' : 'The system will place protection'}>⚠ no sell{p.policy === 'USER_MANAGED' ? '' : ' · placing'}</StatusBadge>)
-  if (p.policy === 'USER_MANAGED') b.push(<StatusBadge key="man" tone="purple">👤 manual</StatusBadge>)
+  if (p.shield?.profitLocked) b.push(<StatusBadge key="lock" tone="green"><Lock size={11} /> profit locked</StatusBadge>)
+  if (pr.state === 'COVERED') b.push(<StatusBadge key="cov" tone="green" title={`Protective sell ${pr.working}/${pr.required}`}><ShieldCheck size={11} /> covered</StatusBadge>)
+  else if (pr.state === 'GAP' || (pr.working > 0 && pr.working < pr.required)) b.push(<StatusBadge key="gap" tone="amber"><ShieldHalf size={11} /> {pr.working}/{pr.required} covered</StatusBadge>)
+  else if (pr.state === 'OVER') b.push(<StatusBadge key="over" tone="red"><ShieldAlert size={11} /> over {pr.working}/{pr.required}</StatusBadge>)
+  else if (pr.state !== 'EXIT_MODE' && pr.working === 0) b.push(<StatusBadge key="none" tone="red" title={p.policy === 'USER_MANAGED' ? 'User managed — Intellect will not place a sell' : 'The system will place protection'}><ShieldOff size={11} /> no sell{p.policy === 'USER_MANAGED' ? '' : ' · placing'}</StatusBadge>)
+  if (p.policy === 'USER_MANAGED') b.push(<StatusBadge key="man" tone="purple"><User size={11} /> user managed</StatusBadge>)
   if (p.policy === 'PROTECTION_ONLY') b.push(<StatusBadge key="po" tone="cyan">protection only</StatusBadge>)
   if (p.policy === 'UNRESOLVED') b.push(<StatusBadge key="un" tone="amber">UNRESOLVED</StatusBadge>)
-  if (p.shield) b.push(<StatusBadge key="sh" tone="gold" title={`Hard stop ${p.shield.hardStopPx}`}>🛡 {p.shield.name} · {p.shield.nextRule}{p.shield.etaS !== null ? ` in ${hms(p.shield.etaS)}` : ''}</StatusBadge>)
+  if (p.shield) b.push(<StatusBadge key="sh" tone="gold" title={`Hard stop ${p.shield.hardStopPx}`}><Shield size={11} /> {p.shield.name === 'DAY' ? 'Day' : 'Rapid'} · {p.shield.nextRule}{p.shield.etaS !== null ? ` in ${hms(p.shield.etaS)}` : ''}</StatusBadge>)
   return <span className="row wrap" style={{ gap: 3 }}>{b}</span>
 }
 

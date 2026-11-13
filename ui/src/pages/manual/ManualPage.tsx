@@ -127,7 +127,7 @@ export default function ManualPage() {
 
       {switching && <div className="chip warn" style={{ marginBottom: 6 }} role="status" data-testid="switching-banner"><span className="dot pulse" /> Switching to {switching} — loading chain and bars…</div>}
 
-      <div className="grid" style={{ gridTemplateColumns: '300px minmax(0,1fr) 360px', alignItems: 'start', opacity: switching ? 0.55 : 1 }}>
+      <div className="grid" style={{ gridTemplateColumns: '290px minmax(0,1fr) 390px', alignItems: 'start', opacity: switching ? 0.55 : 1 }}>
         <UnderlyingCard sym={sym} q={uq} />
         <ChainCard chain={chain ?? null} pick={pick} onPick={setPick} positions={positions.map((p) => p.contract)} orders={orders.map((o) => o.contract ?? '')} />
         <ScalpPanel sym={sym} chain={chain ?? null} pick={pick} setPick={setPick} broker={broker} venue={venue} killed={killed} feedOk={feedOk} quick={quick} keys={keys} positionsOpen={allPositions.filter((p) => p.book !== 'DRY').length} />
@@ -137,10 +137,10 @@ export default function ManualPage() {
         right={<span className="row"><span className="mono" style={{ color: signColor(pnl) }}>{positions.length ? money(pnl.toFixed(2), { sign: true }) : ''}</span>
           <Btn size="sm" tone="red" disabled={!orders.length} onClick={() => setBulk('cancel')} testId="cancel-all">✕ Cancel all (⇧X)</Btn>
           <Btn size="sm" tone="red" disabled={!allPositions.length} onClick={() => setBulk('flatten')} testId="flatten-all">⚡ Flatten all (⇧F)</Btn></span>}>
-        <div className="grid" style={{ gridTemplateColumns: '1fr 1fr' }}>
-          <div><div className="label" style={{ marginBottom: 4 }}>Working orders</div><OrdersTable orders={orders} /></div>
-          <div><div className="label" style={{ marginBottom: 4 }}>Positions</div><PositionsTable positions={positions} compact /></div>
-        </div>
+        <div className="label" style={{ marginBottom: 6 }}>Positions</div>
+        <PositionsTable positions={positions} compact />
+        <div className="label" style={{ margin: '14px 0 6px' }}>Working orders</div>
+        <OrdersTable orders={orders} />
       </SectionCard>
 
       {conflict && (
@@ -268,7 +268,7 @@ function ChainCard({ chain, pick, onPick, positions, orders }: { chain: ChainVie
       right={<span className="row"><Chip tone={healthTone} testId="chain-health">{chain.health}</Chip><span className="dim mono" title="Oldest greeks age">oldest greeks {hms(chain.maxGreeksAgeMs / 1000)}</span><Btn size="sm" onClick={recenter} title="Scroll to ATM">⌖ ATM</Btn></span>}>
       {!chain.rows.length ? <div className="empty">Chain warming — no strikes loaded yet</div> : (
         <div className="scroll" ref={scroller} style={{ maxHeight: 560, opacity: chain.health === 'LIVE' ? 1 : 0.6, position: 'relative' }}>
-          <table className="tbl" data-testid="chain-table">
+          <table className="tbl dense" data-testid="chain-table">
             <thead><tr><th className="center">M</th><th className="r">Δ</th><th className="r">Bid</th><th className="r">Ask</th><th>Calls</th><th className="center">Strike</th><th className="r">Bid</th><th className="r">Ask</th><th className="r">Δ</th><th className="center">M</th><th>Puts</th></tr></thead>
             <tbody>
               {chain.rows.map((row) => {
@@ -422,7 +422,7 @@ function ScalpPanel({ sym, chain, pick, setPick, broker, venue, killed, feedOk, 
         {mode === 'delta' && sameAs.length > 0 && <span className="dim">= {sameAs.map((x) => `.${Math.round(x * 100)}`).join(' ')}</span>}
       </div>
       <div className="card flat" style={{ padding: 8, marginBottom: 8 }} data-testid="strike-card">
-        <div className="row"><b className="mono" style={{ fontSize: 18 }}>{sym} {label}</b><AgeBadge ms={q.ageMs} /><span className="grow" /><span className="mono dim">Δ {mode === 'delta' ? `${d.toFixed(2)} → ` : ''}{Math.abs(q.delta).toFixed(2)}</span><ChartEye contract={q.contract} /></div>
+        <div className="row" style={{ whiteSpace: 'nowrap' }}><b style={{ fontSize: 20, letterSpacing: -0.3 }}>{sym} {label}</b><AgeBadge ms={q.ageMs} /><span className="grow" /><span className="dim num">Δ {Math.abs(q.delta).toFixed(2)}</span><ChartEye contract={q.contract} /></div>
         {mode === 'manual' && <select className="input" style={{ marginTop: 6, width: '100%' }} value={row.strike} onChange={(e) => setPick({ right: r, strike: e.target.value })} aria-label="Strike">{rows.map((x) => <option key={x.strike} value={x.strike}>{x.strike}</option>)}</select>}
       </div>
       <div className="grid" style={{ gridTemplateColumns: '1fr auto 1fr auto 1fr', alignItems: 'center', marginBottom: 6 }} data-testid="price-strip">

@@ -77,3 +77,13 @@ Severity colours are semantic; they are never used for decoration.
 - Numbers always monospace and right-aligned in tables.
 - Every panel has an empty state that says why it is empty.
 - Minimum supported width 1280 px; reference 1440 px.
+
+## DNA v2 (2026-11-13, after owner review "clumsy, too normal")
+
+- **Depth, not borders.** Cards are translucent navy with a soft shadow and a faint gold hairline; no hard 1 px boxes everywhere.
+- **One gold, three uses.** Gold marks the active nav item, a selected toggle (soft gold) and the single primary action (filled gold). Green fills only BUY.
+- **Type.** Inter 13 px base, tabular numbers, 22 px page titles, 26–30 px KPI values. Mono only for prices inside dense tables.
+- **Icons.** Line icons (lucide-react, ISC licence) for navigation, status tiles and the event feed. No emoji in status badges.
+- **Status = tint + text.** Soft tinted chips and tiles with a word, never colour alone (REQ-UI-047).
+- **One top bar.** Environment, engine link, Dry Run, alerts, clock and session live once (REQ-UI-004); page headers carry only their own facts.
+

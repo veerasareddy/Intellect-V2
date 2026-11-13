@@ -4,12 +4,13 @@ import { create } from 'zustand'
 
 export type Tone = 'neutral' | 'live' | 'warn' | 'offline' | 'gold' | 'purple' | 'cyan'
 
-export function SectionCard({ title, right, children, className = '', style, testId }: { title?: string; right?: ReactNode; children: ReactNode; className?: string; style?: CSSProperties; testId?: string }) {
+export function SectionCard({ title, subtitle, right, children, className = '', style, testId }: { title?: string; subtitle?: ReactNode; right?: ReactNode; children: ReactNode; className?: string; style?: CSSProperties; testId?: string }) {
   return (
     <section className={`card ${className}`} style={style} data-testid={testId} aria-label={title}>
       {title !== undefined && (
         <div className="card-head">
           <span className="card-title">{title}</span>
+          {subtitle !== undefined && <span className="dim" style={{ fontSize: 12 }}>{subtitle}</span>}
           <span className="card-rule" />
           {right}
         </div>
@@ -19,10 +20,10 @@ export function SectionCard({ title, right, children, className = '', style, tes
   )
 }
 
-export function HeroCard({ label, value, sub, accent, color, testId }: { label: string; value: ReactNode; sub?: ReactNode; accent?: boolean; color?: string; testId?: string }) {
+export function HeroCard({ label, value, sub, accent, color, testId, icon }: { label: string; value: ReactNode; sub?: ReactNode; accent?: boolean; color?: string; testId?: string; icon?: ReactNode }) {
   return (
     <div className={`hero ${accent ? 'accent' : ''}`} data-testid={testId}>
-      <div className="hero-label">{label}</div>
+      <div className="hero-label">{icon}{label}</div>
       <div className="hero-value" style={{ color }}>{value}</div>
       {sub !== undefined && <div className="hero-sub">{sub}</div>}
     </div>
@@ -37,7 +38,7 @@ export function StatusBadge({ tone, children, title }: { tone: 'green' | 'red' |
   return <span className={`badge ${tone} ${tone === 'dim' ? '' : tone}`} title={title}>{children}</span>
 }
 
-export function Btn({ tone, size, onClick, children, disabled, title, testId, type = 'button' }: { tone?: 'gold' | 'green' | 'red' | 'blue' | 'purple'; size?: 'sm' | 'lg'; onClick?: () => void; children: ReactNode; disabled?: boolean; title?: string; testId?: string; type?: 'button' | 'submit' }) {
+export function Btn({ tone, size, onClick, children, disabled, title, testId, type = 'button' }: { tone?: 'gold' | 'green' | 'red' | 'blue' | 'purple' | 'primary'; size?: 'sm' | 'lg'; onClick?: () => void; children: ReactNode; disabled?: boolean; title?: string; testId?: string; type?: 'button' | 'submit' }) {
   return <button type={type} className={`btn ${tone ?? ''} ${size ?? ''}`} onClick={onClick} disabled={disabled} title={title} data-testid={testId}>{children}</button>
 }
 
@@ -76,7 +77,7 @@ export function Drawer({ title, onClose, children, testId }: { title: string; on
   return (
     <aside className="drawer" role="dialog" aria-label={title} data-testid={testId}>
       <div className="row" style={{ marginBottom: 10 }}>
-        <span className="card-title">{title}</span><span className="card-rule" />
+        <span style={{ fontSize: 15, fontWeight: 700 }}>{title}</span><span className="card-rule" />
         <Btn size="sm" onClick={onClose} title="Close (Esc)">✕</Btn>
       </div>
       {children}
@@ -137,5 +138,5 @@ export function Sparkline({ data, width = 80, height = 22, color }: { data: numb
 
 export function Bar({ value, max, color }: { value: number; max: number; color?: string }) {
   const w = Math.max(0, Math.min(100, (value / (max || 1)) * 100))
-  return <div style={{ height: 3, background: '#1e293b', borderRadius: 2, overflow: 'hidden' }}><div style={{ width: `${w}%`, height: '100%', background: color ?? 'var(--gold)', transition: 'width .3s' }} /></div>
+  return <div style={{ height: 6, background: 'rgba(148,163,184,0.10)', borderRadius: 4, overflow: 'hidden' }}><div style={{ width: `${w}%`, height: '100%', background: color ?? 'linear-gradient(90deg, var(--gold-2), var(--gold))', borderRadius: 4, transition: 'width .3s' }} /></div>
 }

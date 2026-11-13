@@ -1,7 +1,8 @@
 import { useState, type ReactNode } from 'react'
+import { Bell, BriefcaseBusiness, Crosshair, LayoutDashboard, ListChecks, LogOut, NotebookText, Power, RotateCw, Settings2, Shield, ShieldOff, Split, Zap, type LucideIcon } from 'lucide-react'
 import { getClient, useLinkStatus, useTopic } from '../client'
 import type { CommandResult, ModeView } from '../contract/live'
-import { Btn, Chip, etTime, toast } from '../dna/components'
+import { Btn, etTime, toast } from '../dna/components'
 import { PAGES, useUi } from './store'
 
 export function useMode() { return useTopic<ModeView>('mode') }
@@ -15,24 +16,24 @@ export async function run(name: string, body: Record<string, unknown> = {}, okMs
   return r
 }
 
+const NAV_ICON: Record<string, LucideIcon> = { dashboard: LayoutDashboard, manual: Zap, positions: ListChecks, spreads: Split, portfolio: BriefcaseBusiness, tracking: Crosshair, logs: NotebookText, config: Settings2 }
+
 export function Sidebar() {
   const page = useUi((s) => s.page), setPage = useUi((s) => s.setPage)
   return (
     <aside className="sidebar" aria-label="Main navigation">
       <button type="button" className="brand-btn" onClick={() => setPage('dashboard')} title="Intellect — Dashboard">
         <span className="brand-bars"><i className="g" /><i className="r" /></span>
-        <span className="brand-name">INTELLECT</span>
       </button>
-      <nav className="col" style={{ gap: 3 }}>
-        {PAGES.map((p) => (
+      <nav className="col" style={{ gap: 4 }}>
+        {PAGES.map((p) => { const I = NAV_ICON[p.key] ?? LayoutDashboard; return (
           <button key={p.key} type="button" className={`nav ${page === p.key ? 'active' : ''}`} onClick={() => setPage(p.key)} aria-current={page === p.key ? 'page' : undefined} data-testid={`nav-${p.key}`}>
-            <span className="nav-icon" aria-hidden="true">{p.icon}</span>
+            <span className="nav-icon" aria-hidden="true"><I size={19} strokeWidth={1.8} /></span>
             <span className="nav-label">{p.label}</span>
-          </button>
-        ))}
+          </button>) })}
       </nav>
       <div className="grow" />
-      <button type="button" className="version-chip" title="What's new in 2.0.0-proto.1" onClick={() => toast('info', "What's new: Phase 1 prototype — 7 pages on mock data, deterministic scenarios, generated config.")}>v2.0 proto</button>
+      <button type="button" className="version-chip" title="What's new in 2.0.0-proto.2" onClick={() => toast('info', "What's new: redesigned DNA v2, single top bar, 9 pages on mock data.")}>v2.0</button>
       <div className="stamp" title="Product crafted by Veera · Intellect Finance Lab"><span>Veera</span></div>
     </aside>
   )
@@ -45,35 +46,43 @@ export function envPill(m: ModeView | undefined) {
   return { text: `${live ? 'LIVE' : 'PAPER'}${dry ? ' · DRY RUN' : ''}`, color: dry ? '#eab308' : live ? '#ef4444' : '#3b82f6', dry, live }
 }
 
-/** Environment pill, Online, Dry Run status + toggle, Restart, Shutdown, Sign out (REQ-UI-003). */
-export function SystemControlBar() {
+/** The one global bar: environment, engine link, Dry Run, alerts, clock and session (REQ-UI-003). */
+export function TopBar() {
   const mode = useMode()
+  const sys = useSystem()
   const link = useLinkStatus()
-  const logout = useUi((s) => s.logout)
+  const logout = useUi((s) => s.logout), set = useUi((s) => s.set)
+  const page = useUi((s) => s.page)
+  const alerts = useTopic<{ acked: boolean; severity: string }[]>('alerts')
+  const unacked = (alerts ?? []).filter((a) => !a.acked && a.severity !== 'INFO').length
   const [confirm, setConfirm] = useState<null | 'golive' | 'restart' | 'shutdown'>(null)
   const pill = envPill(mode)
   const online = link === 'live'
   const env = mode?.environment ?? 'paper'
+  const label = PAGES.find((p) => p.key === page)?.label ?? ''
   return (
-    <div className="sysbar" data-testid="system-control-bar">
-      <span className="chip" data-testid="env-pill"><span className="dot" style={{ color: pill.color, boxShadow: `0 0 6px ${pill.color}` }} />{pill.text}
-        <span style={{ width: 1, height: 11, background: '#334155', margin: '0 3px' }} />
-        <span className={`dot ${online ? 'pulse' : ''}`} style={{ color: online ? '#22c55e' : '#ef4444' }} /><span className="muted" style={{ fontSize: 9 }}>{online ? 'Online' : link === 'stale' ? 'Stale' : 'Connecting'}</span>
-      </span>
-      {pill.dry ? (
-        <>
-          <Chip tone="warn" testId="dry-chip">🛡 DRY RUN ACTIVE</Chip>
-          <Btn tone="red" size="sm" testId="go-live" onClick={() => setConfirm('golive')} title="Disable Dry Run — automated entries reach the broker">🔴 Go Live</Btn>
-        </>
-      ) : (
-        <>
-          <Chip tone="offline" pulse testId="live-chip">🔴 {pill.live ? 'LIVE' : 'PAPER'} — REAL ORDERS</Chip>
-          <Btn tone="gold" size="sm" testId="enable-dry" onClick={() => run('set_dry_run', { environment: env, enabled: true }, 'Dry Run enabled — automated entries simulated')}>🛡 Enable Dry Run</Btn>
-        </>
-      )}
-      <Btn size="sm" tone="blue" onClick={() => setConfirm('restart')} title="Restart engine">↻</Btn>
-      <Btn size="sm" tone="red" onClick={() => setConfirm('shutdown')} title="Shutdown engine">⏻</Btn>
-      <Btn size="sm" onClick={logout} title="Sign out">Sign out</Btn>
+    <div className="topbar" data-testid="system-control-bar">
+      <div className="crumb"><span className="brand-name" style={{ fontSize: 10.5 }}>INTELLECT</span><span className="dim">/</span><b>{label}</b></div>
+      <span className="grow" />
+      {sys && <span className="dim num" title="Exchange time (ET)" style={{ fontSize: 12.5, fontWeight: 600 }}>{etTime(sys.now)} ET</span>}
+      <div className="status-group" data-testid="env-pill">
+        <span style={{ color: pill.color }}><span className="dot" />{(mode?.environment ?? 'paper').toUpperCase()}</span>
+        <span className="sep" />
+        <span style={{ color: online ? 'var(--green)' : 'var(--red)' }}><span className={`dot ${online ? '' : 'pulse'}`} />{online ? 'Engine online' : link === 'stale' ? 'Engine stale' : 'Connecting'}</span>
+        <span className="sep" />
+        {pill.dry
+          ? <span style={{ color: 'var(--amber)' }} data-testid="dry-chip"><Shield size={13} /> Dry Run</span>
+          : <span style={{ color: pill.live ? 'var(--red)' : 'var(--text)' }} data-testid="live-chip"><ShieldOff size={13} /> Real orders</span>}
+      </div>
+      {pill.dry
+        ? <Btn size="sm" tone="red" testId="go-live" onClick={() => setConfirm('golive')} title="Disable Dry Run — automated entries reach the broker">Go live</Btn>
+        : <Btn size="sm" testId="enable-dry" onClick={() => run('set_dry_run', { environment: env, enabled: true }, 'Dry Run enabled — automated entries simulated')}><Shield size={13} /> Dry Run</Btn>}
+      <button type="button" className="btn sm" style={{ position: 'relative' }} onClick={() => set({ inboxOpen: true })} data-testid="inbox-btn" title="Alerts" aria-label={`Alerts, ${unacked} need attention`}>
+        <Bell size={14} />{unacked > 0 && <span className="badge amber" style={{ height: 17, padding: '0 5px' }}>{unacked}</span>}
+      </button>
+      <Btn size="sm" onClick={() => setConfirm('restart')} title="Restart engine"><RotateCw size={14} /></Btn>
+      <Btn size="sm" onClick={() => setConfirm('shutdown')} title="Shutdown engine"><Power size={14} /></Btn>
+      <Btn size="sm" onClick={logout} title="Sign out"><LogOut size={14} /></Btn>
       {confirm === 'golive' && (
         <ConfirmBox title={env === 'live' ? 'Go live — real money' : 'Disable Dry Run'} onCancel={() => setConfirm(null)}
           onOk={async () => { await run('set_dry_run', { environment: env, enabled: false, confirm: true }, 'Dry Run disabled — automated entries go to the broker'); setConfirm(null) }}
@@ -97,27 +106,20 @@ export function ConfirmBox({ title, text, onOk, onCancel, okText = 'Confirm' }: 
         <div className="muted" style={{ fontSize: 12, lineHeight: 1.5, marginBottom: 14 }}>{text}</div>
         <div className="row" style={{ justifyContent: 'flex-end' }}>
           <Btn onClick={onCancel}>Cancel</Btn>
-          <Btn tone="gold" onClick={onOk} testId="confirm-ok">{okText}</Btn>
+          <Btn tone="primary" onClick={onOk} testId="confirm-ok">{okText}</Btn>
         </div>
       </div>
     </div>
   )
 }
 
-export function PageHeader({ title, children }: { title: string; children?: ReactNode }) {
-  const mode = useMode()
-  const sys = useSystem()
-  const set = useUi((s) => s.set)
-  const alerts = useTopic<{ acked: boolean; severity: string }[]>('alerts')
-  const unacked = (alerts ?? []).filter((a) => !a.acked).length
+/** Page title and page-specific chips. Global status lives once, in the TopBar (shell rule 9). */
+export function PageHeader({ title, subtitle, children }: { title: string; subtitle?: string; children?: ReactNode }) {
   return (
     <header className="page-header">
-      <div className="brand"><span className="brand-bars sm"><i className="g" /><i className="r" /></span><div><div className="brand-name">INTELLECT</div><div className="brand-sub">FINANCE LAB</div></div></div>
-      <h1>{title}<span className="env-badge" style={{ background: mode?.environment === 'live' ? '#c9a84c' : '#22c55e' }}>{(mode?.environment ?? 'paper').toUpperCase()}</span></h1>
+      <h1>{title}</h1>
+      {subtitle && <span className="subtitle">{subtitle}</span>}
       <div className="row wrap grow">{children}</div>
-      {sys && <span className="chip mono" title="Simulated exchange time (ET)">🕒 {etTime(sys.now)} ET</span>}
-      <Btn size="sm" tone={unacked ? 'gold' : undefined} onClick={() => set({ inboxOpen: true })} testId="inbox-btn" title="Alerts inbox">🔔 {unacked}</Btn>
-      <SystemControlBar />
     </header>
   )
 }
@@ -128,9 +130,10 @@ export function SimBanner() {
   return (
     <div className="sim-banner" data-testid="sim-banner" role="note">
       SIMULATED DATA — NO LIVE TRADING / NO MESSAGES SENT
-      <span className="dim" style={{ marginLeft: 12 }}>{getClient().source.toUpperCase()} · {sys?.scenarioTitle ?? ''}</span>
-      <button type="button" className="btn sm gold" style={{ marginLeft: 10 }} onClick={() => set({ scenarioOpen: true })} data-testid="scenario-btn">▶ Scenarios</button>
-      <button type="button" className="btn sm" style={{ marginLeft: 4 }} onClick={() => set({ eventsOpen: true })} data-testid="events-btn">≡ Events</button>
+      <span style={{ opacity: 0.7, fontWeight: 600 }}>{getClient().source.toUpperCase()} · {sys?.scenarioTitle ?? ''}</span>
+      <span className="grow" />
+      <button type="button" className="btn sm" onClick={() => set({ scenarioOpen: true })} data-testid="scenario-btn">▶ Scenarios</button>
+      <button type="button" className="btn sm" onClick={() => set({ eventsOpen: true })} data-testid="events-btn">Events</button>
     </div>
   )
 }

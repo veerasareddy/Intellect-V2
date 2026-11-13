@@ -3,7 +3,7 @@ import { getClient } from '../client'
 import { ToastHost } from '../dna/components'
 import { FirstRun, Login } from './Login'
 import { AlertsInbox, DecisionDrawer, DiagnosticsDrawer, EventsDrawer, OptionChartModal, ScenarioPlayer, TimelineDrawer } from './Overlays'
-import { ConnectionBanner, Sidebar, SimBanner } from './Shell'
+import { ConnectionBanner, Sidebar, SimBanner, TopBar } from './Shell'
 import { PAGES, useUi, type PageKey } from './store'
 
 const PAGE_COMPONENTS: Record<PageKey, React.LazyExoticComponent<() => React.JSX.Element>> = {
@@ -38,6 +38,7 @@ export default function App() {
       <Sidebar />
       <main>
         <SimBanner />
+        <TopBar />
         <ConnectionBanner />
         {PAGES.filter((p) => visited.has(p.key) || p.key === page).map((p) => <KeepAlive key={p.key} k={p.key} active={p.key === page} />)}
       </main>

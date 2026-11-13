@@ -17,7 +17,7 @@ export function Login() {
         <div className="label" style={{ marginTop: 18 }}>Secure access · owner</div>
         <label className="col" style={{ marginTop: 10, gap: 3 }}><span className="label">Username</span><input className="input" value={u} onChange={(e) => setU(e.target.value)} autoFocus data-testid="login-user" /></label>
         <label className="col" style={{ marginTop: 8, gap: 3 }}><span className="label">Password</span><input className="input" type="password" value={p} onChange={(e) => setP(e.target.value)} data-testid="login-pass" placeholder="mock — any value" /></label>
-        <Btn type="submit" tone="gold" size="lg" testId="login-submit">Sign in</Btn>
+        <Btn type="submit" tone="primary" size="lg" testId="login-submit">Sign in</Btn>
         <div className="dim center" style={{ fontSize: 10, marginTop: 6 }}>Phase 1 prototype · local mock engine · no network</div>
       </form>
     </div>
@@ -47,7 +47,7 @@ export function FirstRun() {
         </div>
         <div className="row" style={{ justifyContent: 'space-between', marginTop: 10 }}>
           <Btn onClick={() => setI(Math.max(0, i - 1))} disabled={i === 0}>Back</Btn>
-          {i < STEPS.length - 1 ? <Btn tone="gold" onClick={() => setI(i + 1)} testId="first-run-next">Next</Btn> : <Btn tone="gold" onClick={done} testId="first-run-done">Open Intellect</Btn>}
+          {i < STEPS.length - 1 ? <Btn tone="primary" onClick={() => setI(i + 1)} testId="first-run-next">Next</Btn> : <Btn tone="primary" onClick={done} testId="first-run-done">Open Intellect</Btn>}
         </div>
       </div>
     </div>

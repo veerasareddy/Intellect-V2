@@ -125,14 +125,14 @@ export default function ConfigPage() {
             <div className="row wrap" style={{ marginBottom: 10 }}>
               <Btn tone="gold" onClick={() => void saveDraft()} disabled={!dirtyLocal} testId="save-draft" title="Ctrl+S">Save draft</Btn>
               <Btn onClick={() => void validate()} disabled={!dirtyLocal && !sec.draft} testId="validate">Validate</Btn>
-              <Btn tone="green" onClick={() => void apply()} disabled={!dirtyLocal && !sec.draft} testId="apply">Apply</Btn>
+              <Btn tone="primary" onClick={() => void apply()} disabled={!dirtyLocal && !sec.draft} testId="apply">Apply</Btn>
               <Btn onClick={async () => { setEdits((e) => ({ ...e, [key]: {} })); setErrors({}); if (sec.draft) await run('config_discard', { section: key }, 'Draft discarded') }} disabled={!dirtyLocal && !sec.draft}>Discard</Btn>
               <span style={{ width: 10 }} />
               <Btn size="sm" onClick={() => setModal('diff')} disabled={!dirtyLocal && !sec.draft}>Diff</Btn>
               <Btn size="sm" onClick={() => setModal('versions')} testId="versions">Versions</Btn>
               <Btn size="sm" onClick={() => setModal('audit')}>Audit</Btn>
             </div>
-            <div className="dim" style={{ marginBottom: 10 }}>Activation per field: HOT applies now · NEXT_TRADE applies to the next entry, open trades keep their entry version · NEXT_FLAT waits until flat · RESTART needs an engine restart.</div>
+            <div className="dim" style={{ marginBottom: 12, fontSize: 12 }}>Each field says when it takes effect. Open trades keep the version they entered with.</div>
             {key === 'brokers_and_routing' && <BrokersPanel />}
             {key === 'mode' && <ModePanel />}
             {key === 'alerts' && <AlertsPanel />}
@@ -176,11 +176,16 @@ function FieldRow({ f, v, err, changed, onChange }: { f: ManifestField; v: Val; 
   if (f.type === 'bool') input = <button type="button" className={`btn sm ${v ? 'green' : ''}`} aria-pressed={Boolean(v)} onClick={() => onChange(!v)} id={id} data-testid={id}>{v ? 'ON' : 'OFF'}</button>
   else if (f.type === 'enum') input = <select className="input" id={id} value={String(v)} onChange={(e) => onChange(e.target.value)} data-testid={id}>{enumOptions(f).map((o) => <option key={o} value={o}>{o}</option>)}</select>
   else if (f.type === 'list') input = <span className="mono dim" style={{ maxWidth: 170, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={String(v)}>{String(v)}</span>
-  else input = <input className="input" id={id} style={{ width: f.type === 'text' ? 150 : 90, borderColor: err ? 'var(--red)' : undefined }} value={String(v)} onChange={(e) => onChange(e.target.value)} inputMode={NUMERIC.has(f.type) ? 'decimal' : undefined} aria-invalid={Boolean(err)} data-testid={id} />
+  else if (f.type === 'pct' && (f.max ?? 1) <= 5) {
+    // Fractions are stored (0.25) and shown as percent (25 %).
+    const shown = v === '' ? '' : String(Math.round(Number(v) * 10000) / 100)
+    input = <span className="row" style={{ gap: 4 }}><input className="input" id={id} style={{ width: 76, textAlign: 'right', borderColor: err ? 'var(--red)' : undefined }} value={Number.isFinite(Number(v)) ? shown : String(v)} onChange={(e) => { const n = Number(e.target.value); onChange(e.target.value === '' || !Number.isFinite(n) ? e.target.value : String(n / 100)) }} inputMode="decimal" aria-invalid={Boolean(err)} data-testid={id} /><span className="dim">%</span></span>
+  }
+  else input = <input className="input" id={id} style={{ width: f.type === 'text' ? 150 : 90, textAlign: f.type === 'text' ? 'left' : 'right', borderColor: err ? 'var(--red)' : undefined }} value={String(v)} onChange={(e) => onChange(e.target.value)} inputMode={NUMERIC.has(f.type) ? 'decimal' : undefined} aria-invalid={Boolean(err)} data-testid={id} />
   return (
     <div className="row" style={{ padding: '3px 0', borderBottom: '1px solid rgba(30,41,59,0.5)' }}>
       <label htmlFor={id} className="grow" style={{ color: changed ? 'var(--gold)' : undefined }} title={`${f.id} · ${f.req}`}>{label(f)}
-        <div className="dim" style={{ fontSize: 9 }}>{f.typeText}{f.boundsText !== '—' ? ` · ${f.boundsText}` : ''} · <span className={f.activation === 'HOT' ? 'green' : f.activation === 'RESTART' ? 'red' : 'amber'}>{f.activation}</span></div>
+        <div className="dim" style={{ fontSize: 10.5, marginTop: 1 }}>{f.boundsText !== '—' ? `${f.boundsText} · ` : ''}<span className={f.activation === 'HOT' ? 'green' : f.activation === 'RESTART' ? 'red' : 'amber'}>{f.activation === 'HOT' ? 'applies now' : f.activation === 'NEXT_TRADE' ? 'next trade' : f.activation === 'NEXT_FLAT' ? 'when flat' : 'restart'}</span></div>
         {err && <div className="red" style={{ fontSize: 9 }}>{err}</div>}
       </label>
       {input}
