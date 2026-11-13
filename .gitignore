@@ -20,3 +20,4 @@ ui/.vite/
 *.env
 .env*
 *.key
+docs/ui/v1-capture/
