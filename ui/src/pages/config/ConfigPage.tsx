@@ -6,7 +6,9 @@ import { VENUE_LABEL } from '../../contract/instrument'
 import type { ConfigSectionView, VenueView } from '../../contract/live'
 import { ConfirmBox, PageHeader, run, useMode } from '../../app/Shell'
 import { useUi } from '../../app/store'
-import { Btn, Chip, etTime, Modal, SectionCard, Seg, StatusBadge, toast } from '../../dna/components'
+import { BellRing, ChartCandlestick, ChevronDown, ChevronUp, DatabaseBackup, Download, History, Landmark, OctagonAlert, PiggyBank, Radar, ScanSearch, Search, Shield, Split, ToggleRight, Upload, UserRound, Workflow } from 'lucide-react'
+import { Btn, etTime, Modal, Seg, StatusBadge, toast } from '../../dna/components'
+import { fieldText, itemHelp, itemName, SECTION_INTRO, whenText } from './labels'
 import { FIELDS, type ManifestField } from '../../mock/engine/config'
 import { PLANS } from '../../mock/engine/wealth'
 
@@ -37,9 +39,10 @@ function enumOptions(f: ManifestField): string[] {
   const t = f.typeText.replace(/^enum\s*/, '')
   return t.includes('/') ? t.split('/').map((s) => s.trim()) : [String(f.default)]
 }
-function label(f: ManifestField) {
-  const noItem = f.item ? f.id.replace(`.${f.item}`, '') : f.id
-  return noItem.split('.').slice(1).join(' · ').replace(/_/g, ' ')
+const SECTION_ICON: Record<string, ReactNode> = {
+  strategies_lanes: <Workflow size={16} />, scanners: <Radar size={16} />, option_strike_scanners: <ScanSearch size={16} />, shields: <Shield size={16} />,
+  spreads: <Split size={16} />, wealth_models: <PiggyBank size={16} />, risk_rails: <OctagonAlert size={16} />, brokers_and_routing: <Landmark size={16} />,
+  instruments: <ChartCandlestick size={16} />, alerts: <BellRing size={16} />, mode: <ToggleRight size={16} />, updates_and_backups: <DatabaseBackup size={16} />, owner_profile: <UserRound size={16} />,
 }
 
 export default function ConfigPage() {
@@ -49,148 +52,212 @@ export default function ConfigPage() {
   const [key, setKey] = useState('strategies_lanes')
   const [edits, setEdits] = useState<Record<string, Record<string, Val>>>({})
   const [errors, setErrors] = useState<Record<string, string>>({})
-  const [modal, setModal] = useState<null | 'diff' | 'versions' | 'audit'>(null)
+  const [review, setReview] = useState(false)
+  const [history, setHistory] = useState(false)
   const [rollback, setRollback] = useState<number | null>(null)
   const [advanced, setAdvanced] = useState(false)
+  const [q, setQ] = useState('')
+  const [busy, setBusy] = useState(false)
   useEffect(() => { if (want) { setKey(want); set({ configSection: null }) } }, [want, set])
   const sec = sections?.find((s) => s.sectionKey === key)
   const fields = useMemo(() => FIELDS.filter((f) => f.sectionKey === key), [key])
   const mine = edits[key] ?? {}
-  const dirtyLocal = Object.keys(mine).length > 0
+  const changes = Object.entries(mine).filter(([id, v]) => String(v) !== String(sec?.values[id]))
+  const allChanges = Object.entries(edits).flatMap(([k, e]) => Object.entries(e).filter(([id, v]) => String(v) !== String(sections?.find((x) => x.sectionKey === k)?.values[id])).map(([id, v]) => ({ section: k, id, v })))
 
-  const value = (id: string): Val => (id in mine ? mine[id]! : sec?.draft && id in sec.draft ? sec.draft[id]! : sec?.values[id] ?? '')
-  const edit = (id: string, v: Val) => setEdits((e) => ({ ...e, [key]: { ...(e[key] ?? {}), [id]: v } }))
-  const normalized = () => Object.fromEntries(Object.entries(mine).map(([id, v]) => [id, NUMERIC.has(BY_ID.get(id)?.type ?? '') && typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v)) ? Number(v) : v]))
+  const value = (id: string): Val => (id in mine ? mine[id]! : sec?.values[id] ?? '')
+  const edit = (id: string, v: Val) => { setErrors((e) => { const n = { ...e }; delete n[id]; return n }); setEdits((e) => ({ ...e, [key]: { ...(e[key] ?? {}), [id]: v } })) }
+  const norm = (vals: Record<string, Val>) => Object.fromEntries(Object.entries(vals).map(([id, v]) => [id, NUMERIC.has(BY_ID.get(id)?.type ?? '') && typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v)) ? Number(v) : v]))
 
-  const saveDraft = async () => {
-    if (!dirtyLocal) return true
-    const r = await run('config_save_draft', { section: key, values: normalized() }, `Draft saved · ${sec?.section}`)
-    if (r.ok) setEdits((e) => ({ ...e, [key]: {} }))
-    return r.ok
-  }
-  const validate = async () => {
-    if (!(await saveDraft())) return false
-    const r = await getClient().command('config_validate', { section: key })
-    if (r.ok) { setErrors({}); toast('ok', 'Validation passed'); return true }
-    setErrors(r.evidence as Record<string, string>); toast('err', `${r.reason_code}: ${Object.keys(r.evidence).length} field(s)`); return false
-  }
-  const apply = async () => {
-    if (!(await validate())) return
-    const r = await run('config_apply', { section: key, note: `apply ${key}` })
-    if (r.ok) toast('ok', `Applied as v${String(r.data?.version)} — activation per field (NEXT_TRADE fields wait for the next entry)`)
+  /** One action for the owner: save, check and apply every changed section. */
+  const applyAll = async () => {
+    setBusy(true)
+    const bad: Record<string, string> = {}
+    let applied = 0
+    for (const [k, e] of Object.entries(edits)) {
+      const ch = Object.fromEntries(Object.entries(e).filter(([id, v]) => String(v) !== String(sections?.find((x) => x.sectionKey === k)?.values[id])))
+      if (!Object.keys(ch).length) continue
+      await getClient().command('config_save_draft', { section: k, values: norm(ch) })
+      const r = await getClient().command('config_apply', { section: k, note: `owner change · ${k}` })
+      if (r.ok) applied++
+      else Object.assign(bad, r.evidence as Record<string, string>)
+    }
+    setBusy(false)
+    if (Object.keys(bad).length) { setErrors(bad); toast('err', `${Object.keys(bad).length} setting(s) need fixing — shown in red`); setReview(false); return }
+    setEdits({}); setReview(false); toast('ok', `Saved · ${applied} section(s) updated. Open trades keep their entry settings.`)
   }
 
   useEffect(() => {
     if (page !== 'config') return
-    const k = (e: KeyboardEvent) => { if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); void saveDraft() } }
+    const k = (e: KeyboardEvent) => { if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); if (allChanges.length) setReview(true) } }
     window.addEventListener('keydown', k)
     return () => window.removeEventListener('keydown', k)
   })
 
+  const ql = q.trim().toLowerCase()
+  const shown = fields.filter((f) => (ql ? `${fieldText(f).label} ${fieldText(f).help} ${f.id}`.toLowerCase().includes(ql) : advanced || isBasic(f, fields.length)))
   const basicCount = fields.filter((f) => isBasic(f, fields.length)).length
   const groups = useMemo(() => {
-    const m = new Map<string, ManifestField[]>()
-    for (const f of fields) { if (!advanced && !isBasic(f, fields.length)) continue; const g = f.item ?? '—'; m.set(g, [...(m.get(g) ?? []), f]) }
+    const m = new Map<string | null, ManifestField[]>()
+    for (const f of shown) m.set(f.item, [...(m.get(f.item) ?? []), f])
     return [...m.entries()]
-  }, [fields, advanced])
-  const draftChanges = sec?.draft ? Object.keys(sec.draft).filter((id) => sec.draft![id] !== sec.values[id]).length : 0
-  const allErrors = { ...(sec?.errors ?? {}), ...errors }
+  }, [shown])
+  const errCount = Object.keys(errors).length
 
   return (
-    <div className="page" data-testid="config-page">
-      <PageHeader title="Configuration">
-        {sec && <Chip tone="gold" testId="version-badge">effective v{sec.effectiveVersion}{sec.draftVersion ? ` · draft v${sec.draftVersion} (${draftChanges} change${draftChanges === 1 ? '' : 's'})` : ''}{dirtyLocal ? ' · unsaved' : ''}</Chip>}
+    <div className="page" data-testid="config-page" style={{ paddingBottom: allChanges.length ? 90 : undefined }}>
+      <PageHeader title="Configuration" subtitle="Changes are checked before they apply. Open trades keep the settings they entered with.">
         <span className="grow" />
-        <Btn size="sm" onClick={() => exportBundle(sections ?? [])} testId="export">Export</Btn>
-        <label className="btn sm" style={{ cursor: 'pointer' }}>Import<input type="file" accept="application/json" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) void importBundle(f); e.target.value = '' }} /></label>
+        <Btn onClick={() => setHistory(true)} testId="versions"><History size={14} /> History · v{sec?.effectiveVersion ?? ''}</Btn>
+        <Btn onClick={() => exportBundle(sections ?? [])} testId="export"><Download size={14} /> Export</Btn>
+        <label className="btn" style={{ cursor: 'pointer' }}><Upload size={14} /> Import<input type="file" accept="application/json" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) void importBundle(f); e.target.value = '' }} /></label>
       </PageHeader>
-      <div className="grid" style={{ gridTemplateColumns: '200px minmax(0,1fr)', alignItems: 'start' }}>
-        <nav className="card" style={{ padding: 6 }} aria-label="Config sections" data-testid="config-sections">
+      <div className="grid" style={{ gridTemplateColumns: '250px minmax(0,1fr)', alignItems: 'start' }}>
+        <nav className="card" style={{ padding: 8, position: 'sticky', top: 92 }} aria-label="Settings sections" data-testid="config-sections">
           {GROUPS.map((g) => (
-            <div key={g.name} style={{ marginBottom: 8 }}>
-              <div className="label" style={{ padding: '4px 8px' }}>{g.name}</div>
-              {g.keys.map((k) => sections?.find((x) => x.sectionKey === k)).filter(Boolean).map((s) => (
-            <button key={s!.sectionKey} type="button" aria-current={s!.sectionKey === key ? 'true' : undefined}
-              style={{ display: 'flex', width: '100%', alignItems: 'center', gap: 6, padding: '6px 8px 6px 14px', border: 'none', borderRadius: 6, background: s!.sectionKey === key ? 'var(--gold-soft)' : 'transparent', color: s!.sectionKey === key ? 'var(--gold)' : 'var(--text-muted)', textAlign: 'left', fontWeight: 700 }}
-              onClick={() => { setKey(s!.sectionKey); setErrors({}); setAdvanced(false) }} data-testid={`section-${s!.sectionKey}`}>
-              <span className="grow">{s!.section}</span>
-              {(s!.draft || Object.keys(edits[s!.sectionKey] ?? {}).length > 0) && <span className="dot" style={{ color: 'var(--amber)' }} title="Draft differs from effective" />}
-            </button>
-              ))}
+            <div key={g.name} style={{ marginBottom: 6 }}>
+              <div className="label" style={{ padding: '8px 10px 4px' }}>{g.name}</div>
+              {g.keys.map((k) => sections?.find((x) => x.sectionKey === k)).filter(Boolean).map((x) => {
+                const on = x!.sectionKey === key
+                const dirty = Object.keys(edits[x!.sectionKey] ?? {}).length > 0
+                return (
+                  <button key={x!.sectionKey} type="button" className="cfg-nav" aria-current={on ? 'true' : undefined} onClick={() => { setKey(x!.sectionKey); setAdvanced(false); setQ('') }} data-testid={`section-${x!.sectionKey}`}>
+                    <span className="cfg-nav-icon">{SECTION_ICON[x!.sectionKey]}</span>
+                    <span className="grow">{x!.section}</span>
+                    {dirty && <span className="dot" style={{ color: 'var(--amber)' }} title="Unsaved changes" />}
+                  </button>
+                )
+              })}
             </div>
           ))}
         </nav>
-        <div className="col">
-          {sec && <SectionCard title={sec.section} testId={`config-${key}`} right={<span className="dim">{fields.length} fields</span>}>
-            <div className="row wrap" style={{ marginBottom: 10 }}>
-              <Btn tone="gold" onClick={() => void saveDraft()} disabled={!dirtyLocal} testId="save-draft" title="Ctrl+S">Save draft</Btn>
-              <Btn onClick={() => void validate()} disabled={!dirtyLocal && !sec.draft} testId="validate">Validate</Btn>
-              <Btn tone="primary" onClick={() => void apply()} disabled={!dirtyLocal && !sec.draft} testId="apply">Apply</Btn>
-              <Btn onClick={async () => { setEdits((e) => ({ ...e, [key]: {} })); setErrors({}); if (sec.draft) await run('config_discard', { section: key }, 'Draft discarded') }} disabled={!dirtyLocal && !sec.draft}>Discard</Btn>
-              <span style={{ width: 10 }} />
-              <Btn size="sm" onClick={() => setModal('diff')} disabled={!dirtyLocal && !sec.draft}>Diff</Btn>
-              <Btn size="sm" onClick={() => setModal('versions')} testId="versions">Versions</Btn>
-              <Btn size="sm" onClick={() => setModal('audit')}>Audit</Btn>
-            </div>
-            <div className="dim" style={{ marginBottom: 12, fontSize: 12 }}>Each field says when it takes effect. Open trades keep the version they entered with.</div>
-            {key === 'brokers_and_routing' && <BrokersPanel />}
-            {key === 'mode' && <ModePanel />}
-            {key === 'alerts' && <AlertsPanel />}
-            {key === 'updates_and_backups' && <UpdatesPanel />}
-            <div className="row" style={{ marginBottom: 8 }}>
-              <Seg label="Field level" value={advanced ? 'all' : 'basic'} onChange={(v) => setAdvanced(v === 'all')} options={[{ v: 'basic', label: `Basic ${basicCount}` }, { v: 'all', label: `All ${fields.length}` }]} testId="level-toggle" />
-              {!advanced && fields.length > basicCount && <span className="dim">{fields.length - basicCount} advanced fields hidden</span>}
-            </div>
-            <div className="grid" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(330px, 1fr))' }}>
-              {groups.map(([g, fs]) => (
-                <div key={g} className="card flat" style={{ padding: 8 }} data-testid={`group-${g}`}>
-                  {g !== '—' && <div className="row" style={{ marginBottom: 6 }}><b className="gold mono">{g}</b><span className="grow" /><span className="dim">{fs.length}</span></div>}
-                  {fs.map((f) => <FieldRow key={f.id} f={f} v={value(f.id)} err={allErrors[f.id]} changed={f.id in mine || Boolean(sec.draft && f.id in sec.draft && sec.draft[f.id] !== sec.values[f.id])} onChange={(v) => edit(f.id, v)} />)}
+        <div className="col" style={{ gap: 14 }}>
+          {sec && (
+            <section className="card" data-testid={`config-${key}`} aria-label={sec.section}>
+              <div className="row" style={{ alignItems: 'flex-start', marginBottom: 14 }}>
+                <span className="cfg-hero-icon">{SECTION_ICON[key]}</span>
+                <div className="grow">
+                  <div style={{ fontSize: 19, fontWeight: 700 }}>{sec.section}</div>
+                  <div className="muted" style={{ marginTop: 2 }}>{SECTION_INTRO[key]}</div>
                 </div>
-              ))}
-            </div>
-          </SectionCard>}
+                <div className="row" style={{ position: 'relative' }}>
+                  <Search size={14} style={{ position: 'absolute', left: 10, color: 'var(--text-dim)' }} />
+                  <input className="input" placeholder="Find a setting" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Find a setting" style={{ paddingLeft: 30, width: 220 }} data-testid="cfg-search" />
+                </div>
+              </div>
+              {key === 'brokers_and_routing' && <BrokersPanel />}
+              {key === 'mode' && <ModePanel />}
+              {key === 'alerts' && <AlertsPanel />}
+              {key === 'updates_and_backups' && <UpdatesPanel />}
+              {!shown.length && <div className="empty">No setting matches “{q}”.</div>}
+              <div className="grid" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(420px, 1fr))', gap: 12 }}>
+                {groups.map(([item, fs]) => (
+                  <div key={item ?? '-'} className="cfg-group" data-testid={`group-${item ?? 'general'}`}>
+                    {(groups.length > 1 || item) && <div className="cfg-group-head"><b>{itemName(item)}</b>{itemHelp(item) && <span className="dim">{itemHelp(item)}</span>}</div>}
+                    {fs.map((f) => <FieldRow key={f.id} f={f} v={value(f.id)} err={errors[f.id]} changed={changes.some(([id]) => id === f.id)} onChange={(v) => edit(f.id, v)} />)}
+                  </div>
+                ))}
+              </div>
+              {!ql && fields.length > basicCount && (
+                <div className="row" style={{ justifyContent: 'center', marginTop: 14 }}>
+                  <Btn onClick={() => setAdvanced((a) => !a)} testId="level-toggle">{advanced ? <><ChevronUp size={14} /> Show essentials only</> : <><ChevronDown size={14} /> Show all {fields.length} settings ({fields.length - basicCount} advanced)</>}</Btn>
+                </div>
+              )}
+            </section>
+          )}
         </div>
       </div>
-      {modal === 'diff' && sec && (
-        <Modal title={`Diff · ${sec.section}`} onClose={() => setModal(null)} testId="diff-modal">
-          <table className="tbl"><thead><tr><th>Field</th><th className="r">Effective</th><th className="r">Draft</th></tr></thead>
-            <tbody>{Object.entries({ ...(sec.draft ?? {}), ...normalized() }).filter(([id, v]) => v !== sec.values[id]).map(([id, v]) => <tr key={id}><td>{id}</td><td className="r dim">{String(sec.values[id])}</td><td className="r gold">{String(v)}</td></tr>)}</tbody></table>
+
+      {allChanges.length > 0 && (
+        <div className="savebar" role="region" aria-label="Unsaved changes" data-testid="save-bar">
+          <span className="dot" style={{ color: errCount ? 'var(--red)' : 'var(--amber)' }} />
+          <b>{allChanges.length} unsaved change{allChanges.length === 1 ? '' : 's'}</b>
+          {errCount > 0 && <span className="red">· {errCount} need fixing</span>}
+          <span className="grow" />
+          <Btn onClick={() => { setEdits({}); setErrors({}) }} testId="discard">Discard</Btn>
+          <Btn tone="primary" onClick={() => setReview(true)} testId="apply">Review &amp; save</Btn>
+        </div>
+      )}
+
+      {review && (
+        <Modal title="Review changes" onClose={() => setReview(false)} testId="review-modal" width={620}>
+          <table className="tbl"><thead><tr><th>Setting</th><th className="r">Now</th><th className="r">New</th><th>Takes effect</th></tr></thead>
+            <tbody>{allChanges.map(({ section, id, v }) => { const f = BY_ID.get(id)!; return (
+              <tr key={id}><td><b>{fieldText(f).label}</b><div className="dim" style={{ fontSize: 11.5 }}>{itemName(f.item)} · {sections?.find((x) => x.sectionKey === section)?.section}</div></td>
+                <td className="r dim">{show(f, sections?.find((x) => x.sectionKey === section)?.values[id])}</td><td className="r gold" style={{ fontWeight: 700 }}>{show(f, v)}</td><td className="dim">{whenText(f.activation)}</td></tr>) })}</tbody></table>
+          <div className="row" style={{ justifyContent: 'flex-end', marginTop: 16 }}>
+            <Btn onClick={() => setReview(false)}>Keep editing</Btn>
+            <Btn tone="primary" onClick={() => void applyAll()} disabled={busy} testId="confirm-apply">{busy ? 'Saving…' : 'Save changes'}</Btn>
+          </div>
         </Modal>
       )}
-      {(modal === 'versions' || modal === 'audit') && sec && (
-        <Modal title={modal === 'versions' ? 'Versions' : 'Audit log'} onClose={() => setModal(null)} testId="versions-modal" width={600}>
-          <table className="tbl"><thead><tr><th>Version</th><th>Time ET</th><th>Who</th><th className="r">Changes</th><th>Note</th>{modal === 'versions' && <th />}</tr></thead>
-            <tbody>{sec.versions.map((v) => <tr key={v.version}><td className="gold">v{v.version}</td><td>{etTime(v.ts)}</td><td className="dim">owner</td><td className="r">{v.changes}</td><td className="dim">{v.note}</td>
-              {modal === 'versions' && <td>{v.version !== sec.effectiveVersion && <Btn size="sm" onClick={() => setRollback(v.version)} testId={`rollback-${v.version}`}>Rollback</Btn>}</td>}</tr>)}</tbody></table>
+      {history && sec && (
+        <Modal title="Settings history" onClose={() => setHistory(false)} testId="versions-modal" width={640}>
+          <div className="muted" style={{ marginBottom: 10 }}>Every save is a version. Restoring an old version saves it again as a new one; nothing is lost.</div>
+          <table className="tbl"><thead><tr><th>Version</th><th>When (ET)</th><th className="r">Changes</th><th>Note</th><th /></tr></thead>
+            <tbody>{sec.versions.map((v) => <tr key={v.version}><td className="gold" style={{ fontWeight: 700 }}>v{v.version}{v.version === sec.effectiveVersion ? ' · current' : ''}</td><td>{etTime(v.ts)}</td><td className="r">{v.changes}</td><td className="dim">{v.note}</td>
+              <td>{v.version !== sec.effectiveVersion && <Btn size="sm" onClick={() => setRollback(v.version)} testId={`rollback-${v.version}`}>Restore</Btn>}</td></tr>)}</tbody></table>
         </Modal>
       )}
-      {rollback !== null && <ConfirmBox title={`Rollback to v${rollback}`} okText="Apply as new version" onCancel={() => setRollback(null)} onOk={async () => { await run('config_rollback', { version: rollback }, `Rolled back to v${rollback} as a new version`); setRollback(null); setModal(null) }} text="Rollback never edits history: the old values are applied as a new version, with the same activation rules." />}
+      {rollback !== null && <ConfirmBox title={`Restore v${rollback}`} okText="Restore as new version" onCancel={() => setRollback(null)} onOk={async () => { await run('config_rollback', { version: rollback }, `Restored v${rollback} as a new version`); setRollback(null); setHistory(false) }} text="The settings of that version are saved again as a new version, with the same timing rules." />}
     </div>
   )
 }
 
+function show(f: ManifestField, v: Val | undefined): string {
+  if (v === undefined || v === '') return '—'
+  if (f.type === 'bool') return v ? 'On' : 'Off'
+  if (f.type === 'pct' && (f.max ?? 1) <= 5 && Number.isFinite(Number(v))) return `${Math.round(Number(v) * 10000) / 100}%`
+  if (f.type === 'money') return `$${Number(v).toLocaleString('en-US')}`
+  if (f.type === 'minutes') return `${String(v)} min`
+  if (f.type === 'seconds') return `${String(v)} s`
+  return String(v)
+}
+
+function Toggle({ on, onChange, id }: { on: boolean; onChange: (v: boolean) => void; id: string }) {
+  return <button type="button" role="switch" aria-checked={on} className={`switch ${on ? 'on' : ''}`} onClick={() => onChange(!on)} id={id} data-testid={id}><span /></button>
+}
+
 function FieldRow({ f, v, err, changed, onChange }: { f: ManifestField; v: Val; err?: string; changed: boolean; onChange: (v: Val) => void }) {
   const id = `cfg-${f.id}`
+  const t = fieldText(f)
+  const unit = f.type === 'minutes' ? 'min' : f.type === 'seconds' ? 'sec' : f.type === 'money' ? '$' : f.type === 'pct' && (f.max ?? 1) <= 5 ? '%' : ''
   let input: ReactNode
-  if (f.type === 'bool') input = <button type="button" className={`btn sm ${v ? 'green' : ''}`} aria-pressed={Boolean(v)} onClick={() => onChange(!v)} id={id} data-testid={id}>{v ? 'ON' : 'OFF'}</button>
-  else if (f.type === 'enum') input = <select className="input" id={id} value={String(v)} onChange={(e) => onChange(e.target.value)} data-testid={id}>{enumOptions(f).map((o) => <option key={o} value={o}>{o}</option>)}</select>
-  else if (f.type === 'list') input = <span className="mono dim" style={{ maxWidth: 170, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={String(v)}>{String(v)}</span>
+  if (f.type === 'bool') input = <Toggle on={Boolean(v)} onChange={onChange} id={id} />
+  else if (f.type === 'enum') input = <select className="input" id={id} value={String(v)} onChange={(e) => onChange(e.target.value)} data-testid={id} style={{ minWidth: 130 }}>{enumOptions(f).map((o) => <option key={o} value={o}>{o}</option>)}</select>
+  else if (f.type === 'list') input = <span className="cfg-list" title={String(v)}>{String(v)}</span>
   else if (f.type === 'pct' && (f.max ?? 1) <= 5) {
-    // Fractions are stored (0.25) and shown as percent (25 %).
-    const shown = v === '' ? '' : String(Math.round(Number(v) * 10000) / 100)
-    input = <span className="row" style={{ gap: 4 }}><input className="input" id={id} style={{ width: 76, textAlign: 'right', borderColor: err ? 'var(--red)' : undefined }} value={Number.isFinite(Number(v)) ? shown : String(v)} onChange={(e) => { const n = Number(e.target.value); onChange(e.target.value === '' || !Number.isFinite(n) ? e.target.value : String(n / 100)) }} inputMode="decimal" aria-invalid={Boolean(err)} data-testid={id} /><span className="dim">%</span></span>
-  }
-  else input = <input className="input" id={id} style={{ width: f.type === 'text' ? 150 : 90, textAlign: f.type === 'text' ? 'left' : 'right', borderColor: err ? 'var(--red)' : undefined }} value={String(v)} onChange={(e) => onChange(e.target.value)} inputMode={NUMERIC.has(f.type) ? 'decimal' : undefined} aria-invalid={Boolean(err)} data-testid={id} />
+    const shownV = v === '' ? '' : String(Math.round(Number(v) * 10000) / 100)
+    input = <span className="cfg-num"><input className="input" id={id} value={Number.isFinite(Number(v)) ? shownV : String(v)} onChange={(e) => { const n = Number(e.target.value); onChange(e.target.value === '' || !Number.isFinite(n) ? e.target.value : String(n / 100)) }} inputMode="decimal" aria-invalid={Boolean(err)} data-testid={id} /><span>%</span></span>
+  } else if (f.type === 'text' || f.type === 'time') input = <input className="input" id={id} style={{ width: f.type === 'time' ? 100 : 180 }} value={String(v)} onChange={(e) => onChange(e.target.value)} data-testid={id} />
+  else input = <span className="cfg-num">{unit === '$' && <span>$</span>}<input className="input" id={id} value={String(v)} onChange={(e) => onChange(e.target.value)} inputMode="decimal" aria-invalid={Boolean(err)} data-testid={id} />{unit && unit !== '$' && <span>{unit}</span>}</span>
   return (
-    <div className="row" style={{ padding: '3px 0', borderBottom: '1px solid rgba(30,41,59,0.5)' }}>
-      <label htmlFor={id} className="grow" style={{ color: changed ? 'var(--gold)' : undefined }} title={`${f.id} · ${f.req}`}>{label(f)}
-        <div className="dim" style={{ fontSize: 10.5, marginTop: 1 }}>{f.boundsText !== '—' ? `${f.boundsText} · ` : ''}<span className={f.activation === 'HOT' ? 'green' : f.activation === 'RESTART' ? 'red' : 'amber'}>{f.activation === 'HOT' ? 'applies now' : f.activation === 'NEXT_TRADE' ? 'next trade' : f.activation === 'NEXT_FLAT' ? 'when flat' : 'restart'}</span></div>
-        {err && <div className="red" style={{ fontSize: 9 }}>{err}</div>}
+    <div className={`cfg-row ${changed ? 'changed' : ''} ${err ? 'error' : ''}`}>
+      <label htmlFor={id} className="grow" title={f.id}>
+        <span className="cfg-label">{t.label}</span>
+        {t.help && <span className="cfg-help">{t.help}</span>}
+        <span className="cfg-meta">{boundsOf(f)}{whenText(f.activation)}</span>
+        {err && <span className="cfg-err">{friendlyError(err, f)}</span>}
       </label>
       {input}
     </div>
   )
+}
+
+function boundsOf(f: ManifestField): string {
+  if (f.boundsText === '—' || f.boundsText === '') return ''
+  if (f.type === 'pct' && (f.max ?? 1) <= 5 && f.min !== undefined && f.max !== undefined) return `${+(f.min * 100).toFixed(2)}–${+(f.max * 100).toFixed(2)}% · `
+  if (f.type === 'enum' || f.type === 'list') return ''
+  return `${f.boundsText} · `
+}
+
+function friendlyError(code: string, f: ManifestField): string {
+  if (code.startsWith('ABOVE_MAX')) return `Too high — the most allowed is ${show(f, Number(code.split(' ')[1]))} (${code})`
+  if (code.startsWith('BELOW_MIN')) return `Too low — the least allowed is ${show(f, Number(code.split(' ')[1]))} (${code})`
+  if (code === 'NOT_A_NUMBER') return 'Enter a number'
+  if (code === 'NOT_AN_INTEGER') return 'Enter a whole number'
+  if (code === 'MUST_EXCEED_PRICE_MIN') return '“Price to” must be above “price from”'
+  return code
 }
 
 function BrokersPanel() {

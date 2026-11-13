@@ -3,7 +3,7 @@
 import AxeBuilder from '@axe-core/playwright'
 import { expect, test, type Page } from '@playwright/test'
 
-const PAGES = ['dashboard', 'manual', 'positions', 'spreads', 'portfolio', 'tracking', 'logs', 'config'] as const
+const PAGES = ['dashboard', 'manual', 'positions', 'spreads', 'portfolio', 'wealth', 'tracking', 'logs', 'config'] as const
 const SHOTS = (globalThis as unknown as { process?: { env: Record<string, string | undefined> } }).process?.env.SHOTS_DIR
 test.setTimeout(90_000)
 
@@ -27,7 +27,7 @@ test('login page', async ({ page }) => {
   await shot(page, '01-login')
 })
 
-test('all 8 pages render on mock data with no errors and no network escapes', async ({ page }) => {
+test('all 9 pages render on mock data with no errors and no network escapes', async ({ page }) => {
   const errors = await enter(page)
   let n = 2
   for (const p of PAGES) {
@@ -110,18 +110,32 @@ test('?scenario= loads a deterministic scenario', async ({ page }) => {
   await expect(page.getByTestId('vog-log')).toContainText('INSUFFICIENT_DATA')
 })
 
-test('config: out-of-bounds value is rejected with a reason, then a valid value applies as a new version', async ({ page }) => {
+test('settings: an out-of-range value is refused in plain words, then a valid one saves as a new version', async ({ page }) => {
   await enter(page)
   await page.getByTestId('nav-config').click()
   const cfg = page.getByTestId('page-config')
   await cfg.getByTestId('section-risk_rails').click()
   const field = cfg.getByTestId('cfg-risk.max_open_positions')
   await field.fill('500')
-  await cfg.getByTestId('validate').click()
-  await expect(cfg.getByText('ABOVE_MAX 100')).toBeVisible()
+  await expect(cfg.getByTestId('save-bar')).toContainText('1 unsaved change')
+  await cfg.getByTestId('apply').click()
+  await page.getByTestId('confirm-apply').click()
+  await expect(cfg.getByText(/Too high — the most allowed is 100/)).toBeVisible()
   await field.fill('7')
   await cfg.getByTestId('apply').click()
-  await expect(cfg.getByTestId('version-badge')).toContainText('effective v42')
+  await page.getByTestId('confirm-apply').click()
+  await expect(cfg.getByTestId('save-bar')).toHaveCount(0)
+  await expect(cfg.getByTestId('versions')).toContainText('v42')
+})
+
+test('wealth tracker shows the V1 growth plan table with the active stage', async ({ page }) => {
+  await enter(page)
+  await page.getByTestId('nav-wealth').click()
+  const w = page.getByTestId('page-wealth')
+  await expect(w.getByTestId('wealth-table')).toContainText('⚡ S1')
+  await expect(w.getByTestId('wealth-table').locator('tbody tr')).toHaveCount(25)
+  await expect(w.getByTestId('week-grade')).toBeVisible()
+  await expect(w.getByTestId('wealth-curve').locator('svg')).toBeVisible()
 })
 
 test('accessibility: no critical axe violations on any page', async ({ page }) => {

@@ -12,6 +12,7 @@ const PAGE_COMPONENTS: Record<PageKey, React.LazyExoticComponent<() => React.JSX
   positions: lazy(() => import('../pages/positions/PositionsPage')),
   spreads: lazy(() => import('../pages/spreads/SpreadsPage')),
   portfolio: lazy(() => import('../pages/portfolio/PortfolioPage')),
+  wealth: lazy(() => import('../pages/wealth/WealthPage')),
   tracking: lazy(() => import('../pages/tracking/TrackingPage')),
   logs: lazy(() => import('../pages/logs/TradeLogsPage')),
   config: lazy(() => import('../pages/config/ConfigPage')),

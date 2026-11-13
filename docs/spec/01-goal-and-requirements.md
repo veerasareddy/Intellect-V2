@@ -243,7 +243,7 @@ Pages and ownership are defined in 28-product-and-pages. Wireframes: docs/ui/wir
 Shell and global rules
 
 - **REQ-UI-001** The UI SHALL use the Intellect DNA tokens in docs/ui/dna.md, with one gold `#c9a84c`.
-- **REQ-UI-002** The sidebar SHALL list Dashboard, Manual, Positions, Spreads, Portfolio, Tracking, Trade Logs and Config in that order, and the landing page after login SHALL be Dashboard.
+- **REQ-UI-002** The sidebar SHALL list Dashboard, Manual, Positions, Spreads, Portfolio, Wealth, Tracking, Trade Logs and Config in that order, and the landing page after login SHALL be Dashboard.
 - **REQ-UI-003** The SystemControlBar SHALL show the environment pill (`PAPER · DRY RUN`, `LIVE · DRY RUN`, `PAPER`, `LIVE`), engine online state, Dry Run state with its toggle, Restart, Shutdown and Sign out.
 - **REQ-UI-004** Every page SHALL show its title and page-specific chips only; brand, environment, engine link, Dry Run, alerts, clock and session controls SHALL appear once, in the global top bar, in the tones neutral, live, warn and offline.
 - **REQ-UI-005** WHEN the UI runs on fixture or mock data, it SHALL show the permanent banner `SIMULATED DATA — NO LIVE TRADING / NO MESSAGES SENT`.
@@ -292,7 +292,7 @@ Spread Manager
 Portfolio
 
 - **REQ-UI-032** The Portfolio page SHALL show one card per broker account with net liquidation, cash, buying power, today's P&L, positions and day trades left, and a "not linked" state.
-- **REQ-UI-033** The Portfolio wealth view SHALL show plan selection, week, plan versus actual for the week, the compounding curve (plan and actual), weekly milestones, the ladder, the wealth journal with single-leg and spread postings marked, a withdrawal preview and one line explaining book versus sizing capital.
+- **REQ-UI-033** The Wealth page SHALL reproduce the V1 Wealth Milestone Tracker: hero strip (sizing capital, stage and ladder, book capital, next target, week grade, overall ring), stage progress bar with T1/T2/T3 markers, the Wealth Growth Plan table with V1 columns, colours and milestone glyphs, week P&L tracker, phase breakdown, plan summary, wealth curve and stats strip, plus the wealth journal with single-leg and spread postings marked and a withdrawal action; Portfolio SHALL show only a plan summary that links to it.
 
 Tracking
 
@@ -308,7 +308,7 @@ Trade Logs
 
 Configuration
 
-- **REQ-UI-040** The Config page SHALL group the manifest sections under Trading, Connections and System, show Basic fields with Advanced collapsed, and provide save draft, validate, apply, version badge, diff, versions, rollback, audit, export and import, with each field's activation class shown.
+- **REQ-UI-040** The Config page SHALL group sections under Trading, Connections and System, show each field with a plain-English name, a one-line explanation, its limits in the units shown and when it takes effect, show essentials first with the rest one click away, offer search, collect edits into one Review & save step that validates and applies every changed section, explain refusals in plain words, and keep History (versions, restore), export and import.
 - **REQ-UI-041** The Alerts section SHALL show pairing and verification state, the lane routing matrix, a per-channel message preview and Test Send.
 
 Values, access and mock

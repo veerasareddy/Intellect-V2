@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react'
-import { Bell, BriefcaseBusiness, Crosshair, LayoutDashboard, ListChecks, LogOut, NotebookText, Power, RotateCw, Settings2, Shield, ShieldOff, Split, Zap, type LucideIcon } from 'lucide-react'
+import { Bell, BriefcaseBusiness, CircleDollarSign, Crosshair, LayoutDashboard, ListChecks, LogOut, NotebookText, Power, RotateCw, Settings2, Shield, ShieldOff, Split, Zap, type LucideIcon } from 'lucide-react'
 import { getClient, useLinkStatus, useTopic } from '../client'
 import type { CommandResult, ModeView } from '../contract/live'
 import { Btn, etTime, toast } from '../dna/components'
@@ -16,7 +16,7 @@ export async function run(name: string, body: Record<string, unknown> = {}, okMs
   return r
 }
 
-const NAV_ICON: Record<string, LucideIcon> = { dashboard: LayoutDashboard, manual: Zap, positions: ListChecks, spreads: Split, portfolio: BriefcaseBusiness, tracking: Crosshair, logs: NotebookText, config: Settings2 }
+const NAV_ICON: Record<string, LucideIcon> = { dashboard: LayoutDashboard, manual: Zap, positions: ListChecks, spreads: Split, portfolio: BriefcaseBusiness, wealth: CircleDollarSign, tracking: Crosshair, logs: NotebookText, config: Settings2 }
 
 export function Sidebar() {
   const page = useUi((s) => s.page), setPage = useUi((s) => s.setPage)

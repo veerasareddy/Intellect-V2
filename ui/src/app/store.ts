@@ -1,13 +1,14 @@
 // UI-only state (Zustand). Trading state lives in the engine and arrives through topics.
 import { create } from 'zustand'
 
-export type PageKey = 'dashboard' | 'manual' | 'positions' | 'spreads' | 'portfolio' | 'tracking' | 'logs' | 'config'
+export type PageKey = 'dashboard' | 'manual' | 'positions' | 'spreads' | 'portfolio' | 'wealth' | 'tracking' | 'logs' | 'config'
 export const PAGES: { key: PageKey; label: string; icon: string }[] = [
   { key: 'dashboard', label: 'Dashboard', icon: '🏠' },
   { key: 'manual', label: 'Manual', icon: '⚡' },
   { key: 'positions', label: 'Positions', icon: '📋' },
   { key: 'spreads', label: 'Spreads', icon: '🧩' },
   { key: 'portfolio', label: 'Portfolio', icon: '💼' },
+  { key: 'wealth', label: 'Wealth', icon: '💰' },
   { key: 'tracking', label: 'Tracking', icon: '🎯' },
   { key: 'logs', label: 'Trade Logs', icon: '📒' },
   { key: 'config', label: 'Config', icon: '⚙️' },

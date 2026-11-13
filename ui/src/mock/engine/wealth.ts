@@ -16,7 +16,7 @@ export function parseLadder(csv: string): WealthLadderRow[] {
   return rows.map((r) => {
     const c = r.split(',')
     const n = (i: number) => Number(c[i])
-    return { week: n(0), start: n(1), tradeStart: n(2), t1: n(3), t2: n(4), t3: n(5), heldPct: c[6] ?? '', profit: n(8), endWeek: n(9), withdraw: n(11), roll: n(12), phase: c[15] ?? '', notes: c.slice(16).join(',') }
+    return { week: n(0), start: n(1), tradeStart: n(2), t1: n(3), t2: n(4), t3: n(5), heldPct: c[6] ?? '', heldAmt: n(7), profit: n(8), endWeek: n(9), withdraw: n(11), roll: n(12), cumWithdraw: n(13), total: n(14), phase: c[15] ?? '', notes: c.slice(16).join(',') }
   })
 }
 

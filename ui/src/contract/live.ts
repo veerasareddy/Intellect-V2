@@ -118,7 +118,7 @@ export interface ScannerView {
   timeframe: string; band: string; cooldownRemainingS: number; lastSignal: string | null; signalsToday: number
 }
 
-export interface WealthLadderRow { week: number; start: number; tradeStart: number; t1: number; t2: number; t3: number; heldPct: string; profit: number; endWeek: number; withdraw: number; roll: number; phase: string; notes: string }
+export interface WealthLadderRow { week: number; start: number; tradeStart: number; t1: number; t2: number; t3: number; heldPct: string; heldAmt: number; profit: number; endWeek: number; withdraw: number; roll: number; cumWithdraw: number; total: number; phase: string; notes: string }
 export interface WealthPosting { postingId: string; ts: number; kind: string; amount: Dec; ref: string | null; note: string; structure?: 'SINGLE' | 'SPREAD'; lane?: string }
 export interface WealthPlanView {
   plan: string; seed: number; week: number; level: 'trade_start' | 'T1' | 'T2' | 'T3'; grade: string
