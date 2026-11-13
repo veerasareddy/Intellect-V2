@@ -1,0 +1,131 @@
+# 11 — Market Data
+
+## 1. Instrument registry
+
+The registry is data (config section `instruments`, shipped in the starter content pack).
+Adding an instrument needs no code change (REQ-G-005).
+
+| Field | Type | Example (SPX) |
+|---|---|---|
+| `symbol` | InstrumentId | `SPX` |
+| `name` | text | S&P 500 Index |
+| `type` | `future` · `index` · `etf` | `index` |
+| `exchange` | text | `CBOE` |
+| `currency` | ISO code | `USD` |
+| `multiplier` | integer | 100 |
+| `strike_step` | Px | 5 |
+| `trading_class` | text or null | `SPXW` |
+| `session` | `rth` · `eth` · `futures_24h` | `rth` |
+| `exchange_tz` | IANA zone | `America/Chicago` |
+| `settlement` | `cash_pm` · `cash_am` · `physical` | `cash_pm` |
+| `expiry_cutoff_et` | time | `16:00` |
+| `tick_grid` | list of `{below_px, tick}` tiers | see §2 |
+| `venue_tick_overrides` | map venue → tick grid | — |
+| `data_venue` | VenueId | `tastytrade` |
+| `execution_venue` | VenueId | `ibkr` |
+| `enabled`, `tradeable`, `scannable` | bool | true, true, true |
+| `display_order` | integer | 1 |
+| `color`, `icon` | display | `#c9a84c`, 🏛️ |
+
+**Seed values** (from V1 `instrument_migration.py`, reordered SPX-first):
+
+| Order | Symbol | Type | Exchange | Mult | Strike step | Trading class | Session | Tradeable |
+|---|---|---|---|---|---|---|---|---|
+| 1 | SPX | index | CBOE | 100 | 5 | SPXW | rth | yes |
+| 2 | SPY | etf | SMART (ARCA) | 100 | 1 | — | eth | yes |
+| 3 | ES | future | CME | 50 | 5 | ES | futures_24h | yes |
+| 4 | NQ | future | CME | 20 | 25 | NQ | futures_24h | yes |
+| 5 | QQQ | etf | SMART (NASDAQ) | 100 | 1 | — | eth | yes |
+| 6 | IWM | etf | SMART (ARCA) | 100 | 1 | — | eth | yes |
+| — | VIX | index | CBOE | 100 | 1 | — | rth | no (regime only) |
+
+Expiry cut-off (decision D-07 confirms ES): SPX/SPY/QQQ/IWM 16:00 ET, ES/NQ 16:00 ET for
+daily options (V1 used 16:15 ET for ES in one reconciler and 16:00 in another; V2 has one value).
+
+## 2. Tick grid
+
+Tick grids are registry data. Rounding is integer arithmetic on micro-dollars; an on-tick
+price never changes (REQ-MD-008, T-MD-008 includes 2.40 → 2.40).
+
+| Instrument | Option tick tiers | Venue override |
+|---|---|---|
+| SPX / SPXW | 0.05 below $3.00; 0.10 at $3.00 and above | — |
+| ES | 0.05 below $5; 0.10 below $20; 0.25 below $100; 0.50 at $100 and above | Tastytrade: 0.25 at all prices |
+| NQ | 0.05 below $100; 0.25 at $100 and above | Tastytrade: 0.25 at all prices |
+| SPY, QQQ, IWM | 0.01 | — |
+
+Rounding direction: entry limits round **down**, target sells round **up**, stop ladder rungs
+round **down** — always onto the tier that applies to the rounded price.
+
+## 3. Feeds and sources
+
+- Data venue is chosen per instrument (REQ-MD-004). When Tastytrade is linked, DXFeed via
+  DXLink owns option quotes, Greeks and option history, including ES and NQ through their
+  futures-option streamer symbols. IBKR is the named fallback; a fallback is shown in the UI.
+- Every quote carries `source_ts_ns` (when provided), `recv_ts_ns`, `age_ms` and `quality`
+  (REQ-MD-001).
+- Liveness: no data for 15 s → STALE and re-subscribe; 60 s → DOWN and alert
+  (REQ-MD-002). A keepalive or unchanged quote confirmed by the feed counts as data
+  (REQ-MD-003).
+- Subscription priority when capacity is limited: (1) contracts with exposure or working
+  orders, (2) contracts watched by shields and strategies, (3) the Manual page's selected
+  contract, (4) visible charts, (5) the scanner universe. Cold subscriptions show WARMING.
+- Parity-implied underlying: when the underlying feed lags the chain by more than 2 s, the
+  UI shows `K + C − P` from the ATM pair, marked ⚠ implied (REQ-MD-013).
+
+## 4. Bars
+
+| Rule | Detail |
+|---|---|
+| Timeframes | Option bars: 2m, 5m, 15m. Underlying bars: 1m, 2m, 5m, 10m, 15m, 30m, 1h, 1d |
+| Separate construction | Each timeframe is built from ticks or vendor candles of that timeframe; never by combining shorter bars (REQ-MD-005) |
+| Price used | Mark (mid) for option bars; trade price for underlying bars |
+| Bucketing | Grid-aligned to the exchange session open; a bar's time is its open time |
+| Origin precedence | `live` (3) > `vendor_hist` (2) > `snapshot` (1); ties replace with the incoming bar (REQ-MD-006) |
+| Retention | 5 trading sessions of option bars per subscribed contract (≈ 2,500 2m bars with ETH) (REQ-MD-007) |
+| Seeding | At boot and on chain load: 5-session vendor history. Burst reseed every 2 min 09:25–09:43 ET; top-up every 30 min |
+| Completeness | A history fill counts as complete only with ≥ 200 bars for the same contract |
+| Gaps | RTH intervals over 10 min with no mark change are reported, not treated as missing (DXLink emits candles only on change) |
+| No look-ahead | Indicators read completed bars only; live-price variants are explicit and named (`*_live`) |
+
+## 5. Indicator library (one implementation, REQ-MD-009)
+
+| Indicator | Definition |
+|---|---|
+| EMA(n) | Seed = SMA of first n closes; then `ema = α·close + (1−α)·ema_prev`, α = 2/(n+1) (TOS ExpAverage) |
+| SMA(n) | Mean of last n closes |
+| Heikin-Ashi | `ha_close = (o+h+l+c)/4`; `ha_open = (ha_open_prev + ha_close_prev)/2`; `ha_high = max(h, ha_open, ha_close)`; `ha_low = min(l, ha_open, ha_close)` |
+| Veera Moxy | MACD(12, 26, 9) on closes, normalized by ATR(14): `mom = (ema12 − ema26) / atr14`; `signal = EMA9(mom)`; `hist = mom − signal`. States: **MOM** bull if `mom > signal`; **ACCEL** up if `hist > hist_prev`; **ZERO** above if `mom > 0` |
+| HMA(n) | `WMA(2·WMA(n/2) − WMA(n), √n)` |
+| RSI(14) | Wilder smoothing |
+| MACD(12,26,9) | Standard |
+| ADX/DI(14) | Wilder |
+| Stochastic(14,3,3) | %K, %D |
+| VWAP | Session-anchored, Σ(price·volume)/Σvolume (underlying only) |
+| ATR(14) | Wilder true range average |
+
+Every indicator updates in O(1) per new bar or tick and has golden tests against values
+captured from V1 on recorded SPX and ES bars (REQ-TEST-003).
+
+## 6. Options intelligence (REQ-MD-010)
+
+| Metric | Definition |
+|---|---|
+| ATM IV | Mean of the Δ50 call and put IV for the active expiry |
+| IV rank | Percentile of ATM IV over 252 sessions |
+| HV20 | 20-session annualized close-to-close volatility of the underlying |
+| Expected move | `spot × ATM_IV × √(days_to_expiry / 365)`; 0DTE uses remaining session minutes |
+| Put/call ratio | Σ put premium ÷ Σ call premium over Δ10–70 strikes |
+| GEX profile | Per strike `gamma × open interest × 100 × spot² × 0.01`, calls positive, puts negative; walls = largest positive and negative strikes |
+| Strike zones | Highest-gamma strikes above spot (resistance) and below (support) |
+| Max pain | Strike minimizing total option intrinsic value at expiry (approximate, OI-based) |
+| Moxy aggregate | Moxy computed on the premium-weighted sum of Δ10–70 call (and put) option bars |
+
+## 7. Readiness gates
+
+- Boot: entries blocked until the active instrument's underlying is fresher than 5 s and
+  chain loading has started (REQ-MD-011).
+- VOG-ready strike: ≥ 200 bars, last bar ≤ 10 min old in RTH, ≥ 8 bars from the current
+  session (12-signals-oss-vog).
+- Instrument switch: conflicts return 409 with the open positions and orders; after
+  confirmation, existing protection stays on the original contracts (REQ-MD-012).

@@ -1,0 +1,22 @@
+# Local toolchain (private Node runtime, not committed)
+.tools/
+
+# UI
+ui/node_modules/
+ui/dist/
+ui/test-results/
+ui/playwright-report/
+ui/coverage/
+ui/.vite/
+
+# OS / editor
+.DS_Store
+*.log
+
+# Never commit secrets or databases
+*.db
+*.db-wal
+*.db-shm
+*.env
+.env*
+*.key

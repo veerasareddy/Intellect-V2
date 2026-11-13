@@ -1,0 +1,304 @@
+# 01 — Goal and Requirements
+
+Requirements use the EARS style ("WHEN <trigger>, the <component> SHALL <response>").
+Each has a stable ID. Other documents reference these IDs; `scripts/check-spec.mjs` fails on
+an undefined or duplicated ID.
+
+## 1. Goal
+
+Intellect V2 is a **local, installable options trading workstation with its own autonomous
+execution engine**. It runs on the customer's own machine (macOS, Windows, Linux). One
+customer owns one install. The owner connects any of four brokers (IBKR, Tastytrade,
+Schwab, Tradier); all are optional. **Intellect owns every trading decision. Brokers, and
+later exchanges, are replaceable adapters that only transport orders and report events.**
+
+Goals in priority order. When two goals conflict, the higher one wins.
+
+| # | Goal | What it means in practice |
+|---|---|---|
+| 1 | Safety | Never leave a long position without its protective sell, never oversell, never invent a fill, never act on unknown state. |
+| 2 | Truthful accounting | One append-only ledger is the only source of money truth. Positions, P&L, receipts and wealth are calculated from it, so drift cannot occur. |
+| 3 | Speed | Intellect's own code is never the bottleneck: internal p99 ≤ 100 µs from signal to wire and from fill to protective order on the wire. |
+| 4 | Clean and maintainable | One owner per concept, one endpoint per job; the rules are enforced by the compiler and CI. |
+| 5 | Operator experience | The V1 "Intellect DNA" look, faster and clearer. |
+| 6 | Easy distribution | One git tag produces signed installers for three operating systems; updates are staged and reversible. |
+
+**Non-goals for V2.0:** cloud hosting, several users on one install, Python, backtest lab,
+AI postmortem, multiple UI themes, SMS. **Planned for V2.1:** session time machine, mobile
+companion.
+
+## 2. Success criteria
+
+| # | Criterion | Proven by |
+|---|---|---|
+| S1 | Zero seconds of unprotected exposure beyond the fill → protection budget | `unprotected_exposure_seconds_over_budget` invariant plus replay suite |
+| S2 | Ledger drift is 0 after every replay | Property test T-ACC-002 and nightly replay |
+| S3 | Internal signal → wire p99 ≤ 100 µs; fill → protective order p99 ≤ 100 µs | criterion benchmarks and HDR gates in CI (T-PERF-001, T-PERF-002) |
+| S4 | Every refusal has a reason code and names its missing evidence | Reason registry test T-A-018 |
+| S5 | Every config field is read by the engine | Schema-coverage test T-CFG-002 |
+| S6 | One tag produces signed installers for macOS, Windows and Linux | CI release job T-REL-001 |
+| S7 | Shadow-mode decision diff against V1 is within tolerance before any live use | Shadow report T-TEST-008 |
+
+## 3. Requirements
+
+### G — General
+
+- **REQ-G-001** The system SHALL install and run locally on macOS (arm64, x64), Windows (x64) and Linux (x64, arm64), on the owner's own machine, with no cloud dependency for trading.
+- **REQ-G-002** The system SHALL serve exactly one owner per install; there are no roles, shared accounts or other users.
+- **REQ-G-003** The system SHALL support IBKR, Tastytrade, Schwab and Tradier as execution venues, and SHALL run with any subset of them linked, including none (paper/mock only).
+- **REQ-G-004** The instrument registry SHALL ship with SPX (SPXW), SPY, ES, NQ, QQQ and IWM as tradeable instruments in that display order, and VIX as a regime-only, non-tradeable instrument.
+- **REQ-G-005** WHEN the owner adds an instrument through config or a signed content pack, the system SHALL trade it without a code change, provided all registry fields are valid.
+- **REQ-G-006** WHEN two goals conflict, the system SHALL resolve them in the priority order Safety, Accounting, Speed, Maintainability, Operator experience, Distribution.
+- **REQ-G-007** The engine SHALL contain no Python runtime, Python dependency or Python plugin.
+- **REQ-G-008** The V2 build, install and runtime SHALL NOT write to, bind the ports of, or read the secrets or databases of the V1 installation (see 23-isolation).
+
+### A — Architecture and authority
+
+- **REQ-A-001** One AccountAuthority per (venue, account, environment) SHALL be the only writer of orders, executions, positions, lots, protection, shield state, trade lifecycle, closure, receipts and ledger postings for that account.
+- **REQ-A-002** Only venue adapters SHALL call native broker or exchange APIs, and only the AccountAuthority dispatcher SHALL call venue adapters.
+- **REQ-A-003** The MarketHub SHALL be the only writer of quotes, chains, Greeks, bars and feed quality; all readers SHALL receive immutable snapshots.
+- **REQ-A-004** The ConfigAuthority SHALL be the only writer of effective configuration.
+- **REQ-A-005** The ModeController SHALL be the only writer of environment, Dry Run state, kill switch and global entry gates.
+- **REQ-A-006** Scanners, OSS, strategies, VOG, the sizer and shield rules SHALL be pure functions that return decisions or intents and SHALL NOT mutate state or perform I/O.
+- **REQ-A-007** The journal SHALL be the only source of truth; every database table SHALL be a projection that can be rebuilt from the journal with byte-identical output.
+- **REQ-A-008** Each database file SHALL have exactly one writer thread.
+- **REQ-A-009** Every automated exit SHALL be expressed as a change to protection desired-state; shields and the stop ladder SHALL NOT send orders directly.
+- **REQ-A-010** The PortfolioGuard SHALL be the only component that grants cross-account risk budget; each AccountAuthority SHALL spend only its granted slice.
+- **REQ-A-011** Each concept (indicator math, tick grid, reason registry, terminal-state set, contract identity) SHALL have exactly one implementation.
+- **REQ-A-012** WHEN an AccountAuthority receives the same ordered input twice, it SHALL produce the same output and the same journal records.
+- **REQ-A-013** WHEN an order is created, the AccountAuthority SHALL append the order intent to the journal before writing the order to the venue socket, and SHALL use the OrderId as the venue client order ID.
+- **REQ-A-014** Crate dependencies SHALL point only downward (core ← market/account/venue/store/notify/signal/api ← engine), enforced by a CI architecture test.
+- **REQ-A-015** An option SHALL be identified only by ContractId `SYMBOL:YYYYMMDD:STRIKE:RIGHT`; broker identifiers (conId, streamer symbols) SHALL be stored only as mappings to a ContractId.
+- **REQ-A-016** Prices, quantities and money SHALL be fixed-point integers in the engine and decimal strings on the wire; floating point SHALL NOT be used for any of them.
+- **REQ-A-017** WHEN a command arrives with an idempotency key already processed, the system SHALL return the original outcome and SHALL NOT apply a second effect.
+- **REQ-A-018** WHEN any component refuses an action, it SHALL return a registered reason code together with the evidence that was missing or failed.
+- **REQ-A-019** The execution venue and account SHALL be persisted on each trade at creation; WHEN that venue's adapter is unavailable, the system SHALL fail closed and SHALL NOT route to another venue.
+- **REQ-A-020** The target percentage resolved at entry SHALL be persisted on the trade; WHEN a persisted target is missing, protection placement SHALL fail closed with `TARGET_PROVENANCE_BROKEN`.
+- **REQ-A-021** A trade record SHALL be created only when an order is about to be sent; signal evaluations SHALL be recorded as Decision records, not trades.
+- **REQ-A-022** Every runtime invariant SHALL have exactly one tier (HALT, SCOPE, REPORT, HEAL) and the system SHALL apply that tier's response automatically (see 20-invariants).
+- **REQ-A-023** WHEN a broker reports a position that no trade owns, the system SHALL import it once as origin EXTERNAL with policy UNRESOLVED, and SHALL NOT manage it automatically until the owner assigns a policy.
+
+### ACC — Accounting and ledger
+
+- **REQ-ACC-001** Every execution, commission, fee, correction, deposit and withdrawal SHALL be recorded as an immutable journal event; duplicate executions SHALL be discarded by ExecId.
+- **REQ-ACC-002** Every ledger entry SHALL be double-entry with Σ debit = Σ credit; an unbalanced entry SHALL be rejected and SHALL raise the HALT invariant `ledger_unbalanced_entries`.
+- **REQ-ACC-003** Lots SHALL be opened and closed FIFO per (account, contract, trade); partial entries and exits SHALL be independent signed executions.
+- **REQ-ACC-004** Net P&L SHALL equal realized P&L minus allocated fees, and return % SHALL equal net P&L divided by entry premium cost (denominator subject to decision D-01).
+- **REQ-ACC-005** Receipts SHALL move PROVISIONAL → FINAL → REVISED(n); a revision SHALL create a new record and SHALL NOT modify an earlier one.
+- **REQ-ACC-006** A trade SHALL reach CLOSED_FINAL only when the ledger quantity is 0, the broker reports position 0 for its ExposureKey, and fees are final or the fee timeout has elapsed; absence of a position in a broker snapshot alone SHALL NOT close a trade.
+- **REQ-ACC-007** The AccountAuthority SHALL reconcile broker positions against ledger positions every 5 s and on every reconnect; WHEN they differ, it SHALL place that ExposureKey in RECONCILING, block new entries on it and raise an alert.
+- **REQ-ACC-008** WHEN executions are missing, the system SHALL recover them from the broker's execution history and SHALL NOT infer fills from position changes.
+- **REQ-ACC-009** Hold time SHALL be reported per lot and per trade cycle (first entry fill to last exit fill), to the second, measured in market time.
+- **REQ-ACC-010** Ledger tables SHALL be append-only, enforced by database triggers that reject UPDATE and DELETE.
+
+### MD — Market data
+
+- **REQ-MD-001** Every quote SHALL carry source timestamp (when the venue provides one), receive timestamp, age and quality (LIVE, STALE, DOWN, WARMING, RECOVERING).
+- **REQ-MD-002** WHEN an instrument's feed produces no data for more than 15 s, the MarketHub SHALL mark it STALE and re-subscribe; WHEN for more than 60 s, it SHALL mark it DOWN and raise an alert.
+- **REQ-MD-003** A quote that is unchanged but confirmed live by the feed SHALL NOT be marked stale.
+- **REQ-MD-004** The data venue SHALL be configured per instrument; WHEN Tastytrade is linked, DXFeed SHALL own option quotes, Greeks and option history, with IBKR as a named fallback.
+- **REQ-MD-005** 2-minute, 5-minute and 15-minute bars SHALL each be built from ticks or vendor candles of their own timeframe; a bar SHALL NOT be assembled from bars of a shorter timeframe.
+- **REQ-MD-006** WHEN two bars exist for the same contract and bar time, the bar with the higher origin rank SHALL win: live > vendor history > snapshot.
+- **REQ-MD-007** The system SHALL retain 5 trading sessions of option bars per subscribed contract, reseed every 2 minutes between 09:25 and 09:43 ET, and top up every 30 minutes.
+- **REQ-MD-008** Price rounding SHALL use the instrument registry's tick grid with integer arithmetic, and a price already on a tick SHALL remain unchanged.
+- **REQ-MD-009** All indicators (EMA, SMA, Heikin-Ashi, Veera Moxy, HMA, RSI, MACD, ADX/DI, Stochastic, VWAP, ATR) SHALL come from one library, SHALL update incrementally per tick or bar, and SHALL match golden values captured from V1.
+- **REQ-MD-010** The MarketHub SHALL compute per instrument: ATM IV, IV rank, HV20, expected move, put/call ratio, GEX profile and walls, strike zones, approximate max pain and the Moxy aggregate over Δ10–70.
+- **REQ-MD-011** WHEN the engine boots, new entries SHALL stay blocked until the active instrument's underlying price is fresher than 5 s and chain loading has started.
+- **REQ-MD-012** WHEN the owner switches the trading instrument while positions or working orders exist on the current one, the system SHALL return a conflict list (HTTP 409) and, after confirmation, SHALL keep protection pinned to the original contracts.
+- **REQ-MD-013** WHEN the underlying feed lags the option chain, the system SHALL display a put-call-parity implied underlying, marked as implied.
+
+### SIG — Signals
+
+- **REQ-SIG-001** Custom scanners SHALL be declarative JSON rule sets (name, symbol, timeframe, direction, rules) built only from the fixed rule catalogue in 12-signals-oss-vog.
+- **REQ-SIG-002** The Option Strike Scanner SHALL evaluate each strike's own option bars (Layer 2 triggers and filters) and, when enabled, the underlying Veera rules (Layer 1) through the same rule dispatch used by strategies.
+- **REQ-SIG-003** WHEN several strikes qualify in one evaluation, the OSS SHALL emit at most one strike per direction, the one nearest the middle of its price band, and SHALL apply its configured `cooldown_seconds` per contract.
+- **REQ-SIG-004** A strategy lane SHALL define scanner patterns, Veera rules, direction, strike selection, VOG settings, shield, target %, wealth plan, trade windows, cooldown, max concurrent positions and execution venue.
+- **REQ-SIG-005** Strike selection SHALL target a delta with the tolerance table in 12-signals-oss-vog (base 0.03, ATM 0.02, and the named instrument and session cases).
+- **REQ-SIG-006** Every signal SHALL produce one Decision record that evaluates gates in this order: session and trade window, signal cooling, strategy rules, strike selection, VOG, sizing, risk rails, mode; each gate SHALL record PASS, FAIL or SKIP with its values.
+- **REQ-SIG-007** VOG SHALL evaluate the selected strike's own bars with the checks and defaults in 12-signals-oss-vog (min bars 200, last bar age ≤ 10 min, fresh bars ≥ 8, Moxy, EMA fan, Heikin-Ashi and the optional checks).
+- **REQ-SIG-008** WHEN VOG has insufficient data, it SHALL reject the entry; BYPASSED SHALL occur only when bypass is explicitly configured for that lane and SHALL be shown as a badge.
+- **REQ-SIG-009** WHEN VOG returns NO_GO, the system SHALL suppress re-evaluation of the same (strategy, strike, direction) for the configured cooldown (default 300 s).
+- **REQ-SIG-010** One signal SHALL create at most one trade; duplicate scanner fires SHALL be suppressed by idempotency key.
+- **REQ-SIG-011** The sizer SHALL compute quantity from the wealth plan's capital level, allocation %, live option price and multiplier with the configured rounding; WHEN the order price moves more than one tick after sizing, the system SHALL size again.
+- **REQ-SIG-012** Risk rails (max daily loss, max open positions, max per-contract quantity, max orders per second, fat-finger band against the NBBO, kill switch) SHALL gate new entries and SHALL NOT block protection or exits.
+- **REQ-SIG-013** Signal cooling SHALL be keyed by (lane, scanner, symbol, direction) so CALL and PUT cool independently.
+- **REQ-SIG-014** Veera rules SHALL exist in one registry used by both OSS Layer 1 and strategy lanes, with one default per sub-option.
+- **REQ-SIG-015** The trend decision gate and VIX regime SHALL be available as Veera rules and SHALL be displayed on the Manual page.
+- **REQ-SIG-016** WHEN a lane enables after-hours ES-only routing, entries outside RTH SHALL route to ES and the UI SHALL show the redirect.
+
+### PRT — Protection and shields
+
+- **REQ-PRT-001** WHEN the first entry fill is confirmed, the AccountAuthority SHALL create a protection obligation for the filled quantity and SHALL grow it with every further fill, without waiting for the entry order to complete.
+- **REQ-PRT-002** Each open long ExposureKey SHALL have exactly one live protective sell; a partially filled protective sell SHALL count as live coverage for its remaining quantity.
+- **REQ-PRT-003** Required protection SHALL equal attributable open quantity minus confirmed exit quantity; WHEN working protection exceeds it, the excess SHALL be cancelled and the CRITICAL alert `protection.over` raised.
+- **REQ-PRT-004** Changes to working protection SHALL amend in place on IBKR and place-new, confirm, then cancel-old on other venues; a price change within one tick SHALL NOT be amended; a change to both quantity and price SHALL be a cancel-replace.
+- **REQ-PRT-005** WHEN protection state is unknown, the AccountAuthority SHALL place nothing and SHALL report `PROTECTION_STATE_UNKNOWN` with the missing evidence.
+- **REQ-PRT-006** All protection changes for an ExposureKey SHALL be serialized on its AccountAuthority thread; no protection change SHALL proceed unserialized.
+- **REQ-PRT-007** Every system-managed position SHALL be protected by exactly one of Rapid Shield or Day Shield (default), resolved once at entry and persisted on the trade.
+- **REQ-PRT-008** The hard stop SHALL be armed at every position age and SHALL read the fresh bid (≤ 15 s), then the broker mark, then the stale bid, naming the source used; WHEN the configured level is outside (0, 1), the last valid level SHALL be used, then the code default.
+- **REQ-PRT-009** Shield rules SHALL evaluate on every quote for held contracts and on a 100 ms timer, in the order defined in 13-protection-shields.
+- **REQ-PRT-010** Shield rule state (time stop fired and branch, profit lock, soft stop, extension, excursion) SHALL be journaled and SHALL be restored before the first evaluation after a restart.
+- **REQ-PRT-011** Every stop exit SHALL use the stop ladder: limit at bid minus 2 ticks, repriced from the fresh bid every 1 s three times, never upward, then market; missing evidence SHALL go straight to market with its reason named.
+- **REQ-PRT-012** Shield hold times SHALL be measured in market time.
+- **REQ-PRT-013** USER_MANAGED positions SHALL receive no automatic protection, shield action, repricing or close, except a target sell when the owner enables TRG; WHEN the owner sets PROTECTION_ONLY, shields SHALL apply.
+- **REQ-PRT-014** Protection SHALL run from the venue SYNCING state onward; new entries SHALL require the venue READY state.
+
+### SPR — Spreads
+
+- **REQ-SPR-001** The system SHALL support credit spreads, vertical debit spreads and iron condors (enabled by default) and straddles and strangles (disabled by default).
+- **REQ-SPR-002** A spread SHALL be one trade plan with n signed legs, net credit or debit, width, multiplier and maximum loss.
+- **REQ-SPR-003** Spreads SHALL be sent only as native venue combo orders; WHEN the venue cannot send the combo natively, the system SHALL refuse with `COMBO_UNSUPPORTED` and SHALL NOT leg in.
+- **REQ-SPR-004** Spread exits SHALL support take-profit (default 50%), stop-loss (default 100%), end-of-day close (default 15:50 ET), gamma shield (default 30 min before close) and breach shield.
+- **REQ-SPR-005** A spread close price SHALL satisfy 0 ≤ price ≤ width + tolerance; otherwise the system SHALL raise `INVALID_SPREAD_CLOSE_PRICE` and keep the plan open.
+- **REQ-SPR-006** Spread P&L SHALL be computed only from per-leg executions.
+- **REQ-SPR-007** WHEN leg quantities diverge, the plan SHALL enter LEG_EXPOSURE_ALERT and raise the CRITICAL alert `spread.leg_exposure`.
+
+### WM — Wealth models
+
+- **REQ-WM-001** The system SHALL provide the plans WM231K ($1,000), WM232K ($2,000), WM235K ($5,000), WM2310K ($10,000) and WM2320K ($20,000), each with a weekly ladder.
+- **REQ-WM-002** Wealth capital SHALL change only through wealth postings written in the same journal transaction as the trade's CLOSED_FINAL or the owner's audited action.
+- **REQ-WM-003** Book capital SHALL equal opening balance plus Σ money postings; sizing capital SHALL equal book capital plus sizing credit.
+- **REQ-WM-004** WHEN a loss would take working capital below the week-1 seed, the full loss SHALL be posted and the shortfall SHALL be posted as PLAN_FLOOR_CREDIT.
+- **REQ-WM-005** Trades in the DRY book or produced by a simulated venue SHALL NOT post to wealth.
+- **REQ-WM-006** Replaying the journal SHALL apply each wealth posting exactly once.
+- **REQ-WM-007** Withdrawals, resets and manual adjustments SHALL be owner commands with a reason, recorded as wealth postings.
+
+### DRY — Dry Run and modes
+
+- **REQ-DRY-001** The system SHALL keep one Dry Run switch per environment (paper, live), persisted across restarts; live SHALL default to Dry Run ON at first install.
+- **REQ-DRY-002** The Dry Run command SHALL require an explicit `enabled` value with no default; WHEN turning Dry Run off in live, the UI SHALL require a confirmation step.
+- **REQ-DRY-003** WHEN Dry Run is ON, automated entries SHALL run the full pipeline and SHALL send the entry intent to the SimBroker, which fills at the intent limit; the simulated trade SHALL close at its entry price.
+- **REQ-DRY-004** Dry Run trades SHALL be journaled in the DRY book, shown in Analytics with a 🧪 badge, and SHALL NOT appear in Portfolio, wealth or broker reconciliation.
+- **REQ-DRY-005** Dry Run SHALL NOT block manual orders, owner cancels or modifies, or protection and exits of real broker exposure.
+- **REQ-DRY-006** WHEN Dry Run is ON in any environment, operational alerts SHALL carry a 🧪 DRY RUN badge.
+- **REQ-DRY-007** WHEN Dry Run is ON, automated spreads SHALL be simulated through the SimBroker as combos.
+- **REQ-DRY-008** The system SHALL offer `auto_dry_run_after_live_trade`, default off, which turns Dry Run on after a live trade reaches CLOSED_FINAL.
+
+### ALR — Alerts
+
+- **REQ-ALR-001** Alerts SHALL be created only from committed journal events.
+- **REQ-ALR-002** Alerts SHALL be routed through three lanes (critical, trade, info), each with its own bounded queue and quota.
+- **REQ-ALR-003** A slow or failing alert provider SHALL NOT delay any fill handling, protection or journal write; a full queue SHALL record the alert as SUPPRESSED with a reason.
+- **REQ-ALR-004** Telegram SHALL be paired to this install's owner with a single-use token, and email destinations SHALL be verified before use.
+- **REQ-ALR-005** Messages SHALL be rendered from typed templates with per-channel escaping, and account numbers SHALL be masked in external messages.
+- **REQ-ALR-006** Alerts SHALL be rate-limited and deduplicated per (event, channel), and every delivery attempt SHALL be audited with one of QUEUED, SENDING, SENT_TO_PROVIDER, RETRY_SCHEDULED, FAILED_PERMANENT, SUPPRESSED.
+- **REQ-ALR-007** The alert catalogue SHALL contain the event keys listed in 17-alerts, each with a fixed default severity.
+
+### CFG — Configuration
+
+- **REQ-CFG-001** Every configuration field SHALL be declared once in the config manifest, from which the engine struct, the UI validation schema, the UI form and the reference docs are generated.
+- **REQ-CFG-002** Every manifest field SHALL be read by the engine, verified by a schema-coverage test in CI.
+- **REQ-CFG-003** Configuration changes SHALL follow draft → validate → apply → effective, producing a new version with an audit record; the owner SHALL be able to roll back to any earlier version.
+- **REQ-CFG-004** Each field SHALL declare an activation class: HOT, NEXT_TRADE, NEXT_FLAT or RESTART.
+- **REQ-CFG-005** Each trade SHALL store the config version it entered under; a later change SHALL NOT alter an open trade's parameters.
+- **REQ-CFG-006** The configuration SHALL contain the sections Brokers & Routing, Instruments, Scanners, Option Strike Scanners, Strategies, Shields, Spreads, Wealth Models, Risk Rails, Alerts, Mode, Updates & Backups and Owner Profile.
+- **REQ-CFG-007** Configuration export and import SHALL use a signed bundle, and import SHALL be validated before apply.
+
+### API — API and contract
+
+- **REQ-API-001** Every command SHALL carry `command_id` and `idempotency_key` and SHALL answer `202 {command_id}` or `4xx {reason_code, message, evidence}`; outcomes SHALL arrive on the WebSocket.
+- **REQ-API-002** Each endpoint SHALL have exactly one owner component, exactly one responsibility and exactly one contract test.
+- **REQ-API-003** Query endpoints SHALL read projections only and SHALL NOT trigger state changes.
+- **REQ-API-004** The system SHALL expose one WebSocket `/v1/live` with topic subscriptions; each topic SHALL send a snapshot then sequenced deltas, and WHEN a client detects a sequence gap it SHALL resync that topic.
+- **REQ-API-005** P&L deltas SHALL be coalesced to at most 10 per second per topic.
+- **REQ-API-006** WHEN an order is placed without Quick mode, it SHALL require a single-use preflight token issued by the preflight endpoint for the same order parameters.
+- **REQ-API-007** WHEN a restart is requested during regular trading hours (08:45–16:15 ET), the system SHALL refuse it unless the request confirms open positions.
+- **REQ-API-008** UI types SHALL be generated from the engine's contract types, and CI SHALL fail when they differ.
+
+### SEC — Security
+
+- **REQ-SEC-001** The owner login SHALL use an Argon2id password hash with optional TOTP.
+- **REQ-SEC-002** The API SHALL bind to 127.0.0.1 only, use an HttpOnly session cookie and enforce CSRF protection on commands.
+- **REQ-SEC-003** Broker credentials, tokens, the Telegram bot token and the SMTP password SHALL be stored only in the OS keychain, and logs SHALL be redacted automatically.
+- **REQ-SEC-004** No release SHALL ship a database; templates SHALL ship as signed content packs.
+- **REQ-SEC-005** Installers, updates and content packs SHALL be signed (ed25519 manifest, Apple notarization, Windows Authenticode) and SHALL be verified before install.
+- **REQ-SEC-006** At most one engine SHALL trade a given broker account at a time; a second engine SHALL detect the fence and refuse to trade that account.
+- **REQ-SEC-007** Crash reports and telemetry SHALL be opt-in, anonymous, and SHALL NOT contain account numbers or prices.
+
+### REL — Install, update, release
+
+- **REQ-REL-001** WHEN a version tag is pushed, CI SHALL build, test, sign and publish installers for every supported OS and architecture, and update the release manifest.
+- **REQ-REL-002** Releases SHALL be published on stable, beta and nightly channels with staged rollout (10% → 50% → 100%) that can be paused.
+- **REQ-REL-003** An update SHALL apply only when every account is flat or the market is closed, SHALL back up data first, migrate, run a health check, and WHEN the health check fails SHALL roll back automatically.
+- **REQ-REL-004** The engine SHALL run as an OS service (launchd, systemd, Windows Service); closing the UI window SHALL NOT stop protection.
+- **REQ-REL-005** A first-run wizard SHALL create the owner, default to paper, and optionally link brokers, pair alerts and import a starter content pack.
+- **REQ-REL-006** Content packs SHALL be versioned and installable without an app update, and SHALL NOT overwrite the owner's edits.
+- **REQ-REL-007** The owner SHALL be able to create a redacted support bundle (logs, config, journal extract, Doctor report) in one action.
+- **REQ-REL-008** The system SHALL make an encrypted backup daily (keeping 14) and before every update, and SHALL restore one in a single action.
+- **REQ-REL-009** Doctor SHALL check clock drift, disk space, broker reachability, data entitlements and token expiry, and report each as PASS, WARN or FAIL.
+- **REQ-REL-010** The UI SHALL show release notes for the installed version ("What's new").
+- **REQ-REL-011** Licensing SHALL sit behind one interface that is disabled in V2.0.
+- **REQ-REL-012** Database migrations SHALL be forward-only and SHALL run only after a successful backup.
+
+### UI — User interface
+
+- **REQ-UI-001** The UI SHALL use the Intellect DNA tokens in docs/ui/dna.md, with one gold `#c9a84c`.
+- **REQ-UI-002** The sidebar SHALL list Manual, Positions, Portfolio, Options, Analytics, Config and Health in that order, and the default landing page SHALL be Health.
+- **REQ-UI-003** The SystemControlBar SHALL show the environment pill (`PAPER · DRY RUN`, `LIVE · DRY RUN`, `PAPER`, `LIVE`), engine online state, Dry Run state with its toggle, Restart, Shutdown and Sign out.
+- **REQ-UI-004** Every page SHALL use AppPageHeader with brand, title, environment badge and status chips in the tones neutral, live, warn and offline.
+- **REQ-UI-005** WHEN the UI runs on fixture or mock data, it SHALL show the permanent banner `SIMULATED DATA — NO LIVE TRADING / NO MESSAGES SENT`.
+- **REQ-UI-006** Visited pages SHALL stay mounted and hidden, and a cached page switch SHALL render within 100 ms.
+- **REQ-UI-007** WHEN the UI loses its engine connection, it SHALL show a banner stating the time since data froze and that it is the engine link, not the broker.
+- **REQ-UI-008** The Manual page SHALL have the regions: system bar, header chips, instrument row, three columns (underlying chart, option chain, order panel) and a bottom strip of working orders and positions.
+- **REQ-UI-009** The option chain SHALL show calls (Δ, bid, ask), strike and puts (bid, ask, Δ) with ATM marker, Moxy badge, chart button, spread width pill (T/M/W), position and order markers, chain health and re-center.
+- **REQ-UI-010** The ScalpPanel SHALL provide CALL/PUT with flip, strike card with tick age, delta presets 0.10–0.50, BID → ENTRY → TARGET, discount presets, capital with cost bar, quantity AUTO/MAN, profit target presets in % or $, TRG, LMT/MKT and the BUY button.
+- **REQ-UI-011** The SpreadPanel SHALL provide structure tabs, direction, delta presets, CHAIN/MID → CREDIT/DEBIT → TARGET, width presets, capital, quantity, target, LMT/MKT and submit.
+- **REQ-UI-012** The working orders strip SHALL show partial fill progress, inline limit edit, Modify and Cancel, Cancel All; the positions strip SHALL show limit exit, market exit, chart and Flatten All.
+- **REQ-UI-013** The order confirm dialog SHALL show preflight checks, blocked reasons, order summary and live-bid drift, and SHALL state that manual orders always go to the broker even when Dry Run is on.
+- **REQ-UI-014** The Modify Limit dialog SHALL offer snap to live bid, new price, quantity and a live target preview.
+- **REQ-UI-015** WHEN an instrument switch conflicts with open exposure, the UI SHALL show the conflict dialog; during a switch it SHALL show a non-blocking switching banner.
+- **REQ-UI-016** The option chart modal SHALL show 2-minute Heikin-Ashi candles, EMA 8/21/50, SMA18, Moxy, bid/ask/mid, OHLC and bar count.
+- **REQ-UI-017** The Manual page SHALL support hotkeys `?` (legend), `Esc` (close), `Shift+X` (cancel all) and `Shift+F` (flatten all), disabled while typing in inputs.
+- **REQ-UI-018** WHEN Quick mode is on, BUY SHALL submit without the confirm dialog and SHALL show a result toast.
+- **REQ-UI-019** The Positions page SHALL show the hero strip, working orders, open positions with protection and shield badges, spread positions with a leg drawer, and session intelligence cards.
+- **REQ-UI-020** The Portfolio page SHALL show per-broker balances, account growth, trade receipts with status PROVISIONAL, FINAL or REVISED, a receipt drawer and trade statistics.
+- **REQ-UI-021** The Portfolio Wealth tab SHALL show plan selection, week grade, stage bar, ladder table, wealth journal, withdrawal preview and book versus sizing capital.
+- **REQ-UI-022** The Options page SHALL show the master signal, IV regime, expected move, put/call, GEX, strike zones, Moxy aggregate, OSS panel and signal tape, VOG decision log, strike chart workspace and data quality.
+- **REQ-UI-023** The Analytics page SHALL show operator summary, strategy performance, timing heatmap, conversion funnel, blockers, attribution, trade learning table with a LIVE/PAPER/DRY book filter, daily report and excursions.
+- **REQ-UI-024** The Config page SHALL render every section from the manifest with save, validate, apply, version badge, diff, rollback, audit, export and import.
+- **REQ-UI-025** The Health page SHALL show controls, engine status, broker connection states, feed ages, prices, chain and bar status, invariants, latency histograms per stage and venue class, alert delivery, storage and the Doctor report.
+- **REQ-UI-026** The UI SHALL provide the login screen and first-run wizard.
+- **REQ-UI-027** The UI SHALL display absent, null, stale and zero values distinctly; only a confirmed zero SHALL display as 0.
+- **REQ-UI-028** Fonts and assets SHALL be bundled locally; the UI SHALL make no request to any host other than the local engine.
+- **REQ-UI-029** Every interactive control SHALL be keyboard reachable, labelled for assistive technology, and pass axe checks with no serious violations.
+- **REQ-UI-030** The UI SHALL use the instrument registry tick grid for every price input and display, never a hard-coded grid.
+- **REQ-UI-031** The underlying chart SHALL offer 2m, 5m, 10m and 15m timeframes with EMA21, EMA100, VWAP, Heikin-Ashi and a Moxy panel with MOM, ACCEL and ZERO badges.
+- **REQ-UI-032** The Manual header SHALL show broker, kill switch, Dry Run, underlying price, VIX gauge, trend badge and P&L summary chips.
+- **REQ-UI-033** The Manual instrument row SHALL show instrument tabs, SafetyBar, ATM IV card, BrokerBar with DATA/EXEC roles per broker and the Quick toggle.
+- **REQ-UI-034** Every trade SHALL open a timeline drawer listing its journal events in order with timestamps.
+- **REQ-UI-035** In mock mode the UI SHALL provide a scenario player and an events drawer showing the event stream.
+
+### MOCK — Phase 1 prototype
+
+- **REQ-MOCK-001** The Phase 1 UI SHALL make no network request except to its local dev server, enforced by a network guard and an end-to-end test.
+- **REQ-MOCK-002** All UI data access SHALL go through the `IntellectClient` interface, with implementations `fixture`, `mock` and `live` selected by `VITE_DATA_SOURCE`.
+- **REQ-MOCK-003** The mock engine SHALL be deterministic: the same seed and scenario SHALL produce the same event stream.
+- **REQ-MOCK-004** The mock engine SHALL speak the `/v1/live` envelope (topic, seq, snapshot, delta).
+- **REQ-MOCK-005** The mock SHALL provide every scenario in 26-testing, built SPX first, then SPY, ES, NQ, QQQ, IWM.
+- **REQ-MOCK-006** The mock AccountAuthority SHALL apply the same ledger, protection, shield and Dry Run rules as this specification.
+- **REQ-MOCK-007** Phase 2 SHALL NOT start until the owner types `UI_PROTOTYPE_APPROVED`.
+
+### PERF — Performance
+
+- **REQ-PERF-001** Internal signal → wire latency SHALL be p50 ≤ 20 µs, p99 ≤ 100 µs, p99.9 ≤ 250 µs on the reference workload.
+- **REQ-PERF-002** Internal fill → protective order on the wire SHALL be p50 ≤ 15 µs, p99 ≤ 100 µs, p99.9 ≤ 250 µs.
+- **REQ-PERF-003** A committed event SHALL render in the local UI within p99 50 ms and p99.9 100 ms.
+- **REQ-PERF-004** A HOT configuration change SHALL be acknowledged effective within 1 s (p99).
+- **REQ-PERF-005** Every decision and order SHALL carry a PipelineTrace of monotonic nanosecond stamps per stage, aggregated into HDR histograms per stage and venue.
+- **REQ-PERF-006** CI SHALL fail when an internal p99 regresses by more than 10% against the stored baseline.
+- **REQ-PERF-007** The system SHALL measure and display venue class A (broker API) latency per broker, and SHALL meet class B (FIX/DMA) signal → fill under 10 ms and class C (co-located native exchange) signal → fill under 1 ms for marketable orders when those venues are added.
+- **REQ-PERF-008** The hot path SHALL perform no heap allocation, lock acquisition or system call other than the venue socket write.
+
+### TEST — Testing
+
+- **REQ-TEST-001** Every state machine transition, shield rule, ladder step, tick rounding rule and posting rule SHALL have a unit test.
+- **REQ-TEST-002** Property tests SHALL prove: balanced ledger, no oversell, at most one protective order per ExposureKey, duplicate fill has no effect, at most one trade per signal, spread leg conservation and deterministic replay.
+- **REQ-TEST-003** Indicators, VOG and the sizer SHALL have golden tests against values captured from V1.
+- **REQ-TEST-004** Every V1 incident in 17b-v1-lessons SHALL be a permanent replay fixture.
+- **REQ-TEST-005** Each venue adapter SHALL be certified per order type with status CERTIFIED, LIMITED, UNSUPPORTED or NOT_TESTED.
+- **REQ-TEST-006** Fault injection SHALL cover crash before and after journal append, crash during an unacknowledged send, disk full, venue disconnect, feed stall and alert provider down.
+- **REQ-TEST-007** CI SHALL contain no skipped or quarantined tests; a confirmed defect SHALL add a permanent test before its fix merges.
+- **REQ-TEST-008** Before any live use, V2 SHALL run in shadow mode beside V1 and produce a decision diff report within the agreed tolerance.
+- **REQ-TEST-009** Broker and instrument certification SHALL proceed in the order SPX, SPY, ES, NQ, QQQ, IWM.
+- **REQ-TEST-010** The UI SHALL have component tests, end-to-end tests for every control and scenario, visual baselines at 1440 and 1280 px, accessibility checks and a render budget test.
+- **REQ-TEST-011** Every pull request SHALL answer the 12-question review checklist in 20-invariants.

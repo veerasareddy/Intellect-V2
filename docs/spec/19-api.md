@@ -1,0 +1,230 @@
+# 19 — API
+
+The engine exposes REST commands and queries plus **one** WebSocket. The UI is the only
+client. The API binds to `127.0.0.1:8710` (REQ-SEC-002).
+
+## 1. Conventions
+
+- **One endpoint, one responsibility, one owner, one contract test** (REQ-API-002).
+- **Commands** (`POST`, `PUT`, `PATCH`, `DELETE`) carry headers `X-Command-Id` (UUIDv7) and
+  `X-Idempotency-Key`. Answer: `202 {"command_id": …}` when accepted, or
+  `4xx {"reason_code", "message", "evidence"}` when refused (REQ-API-001). The outcome
+  (fill, reject, applied) arrives on the WebSocket.
+- A repeated idempotency key returns the original answer and has no second effect
+  (REQ-A-017).
+- **Queries** (`GET`) read projections only (REQ-API-003).
+- Handlers are thin: authenticate → validate shape → send one typed message to one owner →
+  return. Business rules live in the owner, not the handler.
+- Money and prices are decimal strings; quantities are integers; times are `ts_ns` integers
+  (UTC) plus ISO strings for display.
+- Versioned path prefix `/v1`. Breaking changes create `/v2` routes; the contract version is
+  returned by `GET /v1/system/version` and checked by the UI on connect.
+
+Error envelope:
+
+```json
+{ "reason_code": "VOG_INSUFFICIENT_DATA",
+  "message": "VOG has 142 of 200 required bars for SPX:20261112:5900:C",
+  "evidence": { "bars": 142, "required": 200, "contract": "SPX:20261112:5900:C" } }
+```
+
+HTTP status mapping: 400 invalid shape, 401 not logged in, 403 CSRF or fence, 404 unknown ID,
+409 conflict (instrument switch, state changed), 422 business refusal (reason code), 423
+blocked by mode (HALTED, EXIT_ONLY, RTH restart), 503 owner component not ready.
+
+## 2. Endpoints
+
+| Endpoint | Owner | Responsibility | Test |
+|---|---|---|---|
+| `POST /v1/owner` | api (session) | Create the owner account on first run | T-API-001 |
+| `POST /v1/session` | api (session) | Log in | T-API-002 |
+| `DELETE /v1/session` | api (session) | Log out | T-API-003 |
+| `PUT /v1/owner/totp` | api (session) | Enable or disable TOTP | T-API-004 |
+| `GET /v1/system/status` | engine | Return engine, mode and readiness summary | T-API-005 |
+| `GET /v1/system/version` | engine | Return build and contract version | T-API-006 |
+| `POST /v1/system/restart` | engine supervisor | Restart the engine (RTH blackout unless confirmed) | T-API-007 |
+| `POST /v1/system/shutdown` | engine supervisor | Shut down cleanly | T-API-008 |
+| `GET /v1/mode` | ModeController | Return environment, Dry Run and kill switch | T-API-009 |
+| `PUT /v1/mode/environment` | ModeController | Switch paper or live | T-API-010 |
+| `PUT /v1/mode/dry-run` | ModeController | Set Dry Run for one environment | T-API-011 |
+| `PUT /v1/mode/kill-switch` | ModeController | Engage or release the kill switch | T-API-012 |
+| `GET /v1/venues` | venue registry | List brokers with connection state | T-API-013 |
+| `POST /v1/venues/{venue}/link` | venue registry | Store credentials in the OS keychain | T-API-014 |
+| `DELETE /v1/venues/{venue}/link` | venue registry | Remove stored credentials | T-API-015 |
+| `POST /v1/venues/{venue}/connect` | venue adapter | Open the broker session | T-API-016 |
+| `POST /v1/venues/{venue}/disconnect` | venue adapter | Close the broker session | T-API-017 |
+| `GET /v1/venues/{venue}/accounts` | venue adapter | Return accounts with balances | T-API-018 |
+| `PUT /v1/routing/{instrument}` | ConfigAuthority | Set data venue and execution venue for an instrument | T-API-019 |
+| `GET /v1/market/quotes` | MarketHub | Return underlying quotes for `?symbols=` | T-API-020 |
+| `GET /v1/market/expiries/{symbol}` | MarketHub | Return the expiry list | T-API-021 |
+| `GET /v1/market/chain/{symbol}` | MarketHub | Return the chain with Greeks for `?expiry=` | T-API-022 |
+| `GET /v1/market/bars/{contract_id}` | MarketHub | Return bars for `?tf=&sessions=` | T-API-023 |
+| `GET /v1/market/feed-health` | MarketHub | Return feed quality per instrument | T-API-024 |
+| `PUT /v1/market/focus` | MarketHub | Switch the trading instrument (409 with conflicts) | T-API-025 |
+| `GET /v1/options/{symbol}/intelligence` | MarketHub | Return IV regime, expected move, put/call, GEX, zones | T-API-026 |
+| `GET /v1/options/{symbol}/moxy-aggregate` | MarketHub | Return the call and put Moxy aggregate | T-API-027 |
+| `GET /v1/options/{symbol}/readiness` | MarketHub | Return VOG-ready, Moxy-warm and history counts | T-API-028 |
+| `POST /v1/orders/preflight` | AccountAuthority | Run checks and issue a single-use preflight token | T-API-029 |
+| `POST /v1/orders` | AccountAuthority | Place one single-leg order | T-API-030 |
+| `PATCH /v1/orders/{order_id}` | AccountAuthority | Modify price or quantity of one order | T-API-031 |
+| `DELETE /v1/orders/{order_id}` | AccountAuthority | Cancel one order | T-API-032 |
+| `POST /v1/orders/cancel-all` | AccountAuthority | Cancel every working order | T-API-033 |
+| `POST /v1/spreads/preflight` | AccountAuthority | Check a combo and issue a preflight token | T-API-034 |
+| `POST /v1/spreads` | AccountAuthority | Place one spread as a native combo | T-API-035 |
+| `POST /v1/spreads/{trade_id}/close` | AccountAuthority | Close one spread | T-API-036 |
+| `GET /v1/positions` | projector | Return positions with protection state | T-API-037 |
+| `POST /v1/positions/{exposure_key}/limit-exit` | AccountAuthority | Exit one position with a limit order | T-API-038 |
+| `POST /v1/positions/{exposure_key}/flatten` | AccountAuthority | Exit one position at market via the ladder | T-API-039 |
+| `POST /v1/positions/flatten-all` | AccountAuthority | Exit every position | T-API-040 |
+| `PUT /v1/positions/{exposure_key}/policy` | AccountAuthority | Set the management policy of one position | T-API-041 |
+| `GET /v1/trades` | projector | Return the filtered trade list | T-API-042 |
+| `GET /v1/trades/{trade_id}` | projector | Return one trade | T-API-043 |
+| `GET /v1/trades/{trade_id}/timeline` | projector | Return one trade's journal events in order | T-API-044 |
+| `GET /v1/receipts/{receipt_id}` | projector | Return one receipt with every revision | T-API-045 |
+| `GET /v1/portfolio/summary` | projector | Return per-broker balances with today's P&L | T-API-046 |
+| `GET /v1/portfolio/growth` | projector | Return the account growth series | T-API-047 |
+| `GET /v1/wealth/plans` | projector | Return plans with current state | T-API-048 |
+| `GET /v1/wealth/plans/{plan}/ladder` | projector | Return one plan's weekly ladder | T-API-049 |
+| `GET /v1/wealth/plans/{plan}/journal` | projector | Return one plan's postings | T-API-050 |
+| `PUT /v1/wealth/active-plan` | AccountAuthority | Select the active plan | T-API-051 |
+| `POST /v1/wealth/withdrawals` | AccountAuthority | Record a withdrawal | T-API-052 |
+| `POST /v1/wealth/adjustments` | AccountAuthority | Record an audited adjustment, reset or repair | T-API-053 |
+| `GET /v1/scanners` | SignalEngine read model | Return scanners and OSS with live status | T-API-054 |
+| `GET /v1/decisions` | projector | Return the filtered decision log | T-API-055 |
+| `GET /v1/decisions/{decision_id}` | projector | Return one decision with gate detail | T-API-056 |
+| `GET /v1/analytics/strategy-performance` | projector | Return results per strategy | T-API-057 |
+| `GET /v1/analytics/funnel` | projector | Return the conversion funnel | T-API-058 |
+| `GET /v1/analytics/blockers` | projector | Return refusal reasons ranked | T-API-059 |
+| `GET /v1/analytics/attribution` | projector | Return results by VIX, hour and regime | T-API-060 |
+| `GET /v1/analytics/timing` | projector | Return the win-rate heatmap | T-API-061 |
+| `GET /v1/analytics/excursions` | projector | Return MFE and MAE per trade | T-API-062 |
+| `GET /v1/analytics/daily-report` | projector | Return the daily report | T-API-063 |
+| `GET /v1/config/schema` | ConfigAuthority | Return the field manifest | T-API-064 |
+| `GET /v1/config/{section}` | ConfigAuthority | Return effective values with version | T-API-065 |
+| `PUT /v1/config/{section}/draft` | ConfigAuthority | Save a draft | T-API-066 |
+| `POST /v1/config/{section}/validate` | ConfigAuthority | Validate a draft | T-API-067 |
+| `POST /v1/config/{section}/apply` | ConfigAuthority | Apply a validated draft as a new version | T-API-068 |
+| `POST /v1/config/{section}/rollback` | ConfigAuthority | Roll back to an earlier version | T-API-069 |
+| `GET /v1/config/{section}/versions` | ConfigAuthority | Return version history with diffs | T-API-070 |
+| `GET /v1/config/export` | ConfigAuthority | Export a signed config bundle | T-API-071 |
+| `POST /v1/config/import` | ConfigAuthority | Import a signed config bundle as drafts | T-API-072 |
+| `GET /v1/alerts/inbox` | notify | Return in-app alerts | T-API-073 |
+| `POST /v1/alerts/{alert_id}/ack` | notify | Acknowledge one alert | T-API-074 |
+| `POST /v1/alerts/telegram/pair` | notify | Start Telegram pairing with a one-time token | T-API-075 |
+| `POST /v1/alerts/email/verify` | notify | Verify the email address with a code | T-API-076 |
+| `POST /v1/alerts/test` | notify | Send a TEST message to one channel | T-API-077 |
+| `GET /v1/alerts/deliveries` | notify | Return the delivery audit | T-API-078 |
+| `GET /v1/health` | engine | Return the health summary | T-API-079 |
+| `GET /v1/health/invariants` | engine | Return invariant values with tiers | T-API-080 |
+| `GET /v1/health/latency` | engine | Return histograms per stage and venue | T-API-081 |
+| `POST /v1/doctor/run` | Doctor | Run Doctor checks | T-API-082 |
+| `GET /v1/doctor` | Doctor | Return the last Doctor report | T-API-083 |
+| `POST /v1/backups` | store | Create a backup | T-API-084 |
+| `GET /v1/backups` | store | List backups | T-API-085 |
+| `POST /v1/backups/{backup_id}/restore` | store | Restore one backup | T-API-086 |
+| `POST /v1/support-bundle` | engine | Build a redacted support bundle | T-API-087 |
+| `GET /v1/updates` | updater | Return update status | T-API-088 |
+| `PUT /v1/updates/channel` | updater | Choose the release channel | T-API-089 |
+| `POST /v1/updates/apply` | updater | Apply the downloaded update in the next safe window | T-API-090 |
+| `GET /v1/content-packs` | ConfigAuthority | List installed and available content packs | T-API-091 |
+| `POST /v1/content-packs/{pack_id}/import` | ConfigAuthority | Import one signed content pack as drafts | T-API-092 |
+| `WS /v1/live` | api (fan-out) | Stream topic snapshots and deltas | T-API-093 |
+
+## 3. Key payloads
+
+### Preflight and place order
+
+`POST /v1/orders/preflight`
+
+```json
+{ "venue": "ibkr", "account": "DU1234567", "contract": "SPX:20261112:5900:C",
+  "side": "BUY", "qty": 10, "type": "LMT", "limit_px": "4.00",
+  "target": { "enabled": true, "pct": "0.25" } }
+```
+
+`200`
+
+```json
+{ "token": "pf_01JD…", "expires_ts_ns": 1762960000000000000,
+  "checks": [
+    { "name": "venue_ready", "result": "PASS" },
+    { "name": "fat_finger", "result": "PASS", "values": { "limit": "4.00", "mid": "4.05" } },
+    { "name": "max_qty", "result": "PASS", "values": { "qty": 10, "max": 50 } },
+    { "name": "tick_grid", "result": "PASS", "values": { "tick": "0.10" } } ],
+  "warnings": [ "Manual orders go to the broker even when Dry Run is on" ],
+  "can_submit": true,
+  "summary": { "cost": "4000.00", "target_px": "5.00" } }
+```
+
+`POST /v1/orders` with `{ …same fields…, "preflight_token": "pf_01JD…" }` or
+`"quick": true` → `202 { "command_id": "01JD…", "trade_id": "01JD…", "order_id": "01JD…" }`.
+A token is single-use and bound to the exact parameters (REQ-API-006); a mismatch returns
+`422 PREFLIGHT_TOKEN_INVALID`.
+
+### Dry Run
+
+`PUT /v1/mode/dry-run` `{ "environment": "live", "enabled": false, "confirm": true }`.
+Missing `enabled` → `400`. Missing `confirm` when turning live dry run off → `422
+CONFIRMATION_REQUIRED`.
+
+### Instrument switch
+
+`PUT /v1/market/focus` `{ "symbol": "SPY" }` → `200` or
+
+```json
+{ "reason_code": "SWITCH_CONFLICT", "message": "Open exposure on SPX",
+  "evidence": { "previous": "SPX", "positions": ["ibkr:DU…:SPX:20261112:5900:C"],
+                "working_orders": 1 } }
+```
+
+with status `409`. Repeat with `"confirm": true` to switch; protection stays pinned.
+
+### Config apply
+
+`POST /v1/config/shields/apply` `{ "draft_version": 43 }` →
+`202 { "command_id": … }`, then on the WebSocket `config` topic:
+`{ "section": "shields", "version": 43, "state": "APPLIED", "effective_ts_ns": … }` or
+`{ "state": "REJECTED", "reason_code": "CONFIG_VALIDATION_FAILED", "evidence": { … } }`.
+
+## 4. WebSocket `/v1/live` (REQ-API-004)
+
+Client → server:
+
+```json
+{ "op": "subscribe", "topics": ["mode", "positions", "orders", "quotes:SPX", "chain:SPX:20261112"] }
+{ "op": "unsubscribe", "topics": ["chain:SPX:20261112"] }
+{ "op": "resync", "topic": "orders" }
+```
+
+Server → client envelope:
+
+```json
+{ "v": 1, "topic": "positions", "kind": "snapshot", "seq": 1042, "ts_ns": 1762960000123000000,
+  "data": { … } }
+{ "v": 1, "topic": "positions", "kind": "delta", "seq": 1043, "ts_ns": …, "data": { "upsert": [ … ], "remove": [ … ] } }
+```
+
+- Each topic has its own gap-free `seq`. A gap makes the client send `resync` for that topic.
+- P&L-bearing topics are coalesced to at most 10 deltas per second (REQ-API-005).
+- A `heartbeat` message is sent every 2 s; the UI marks the link stale after 5 s.
+
+| Topic | Snapshot | Delta |
+|---|---|---|
+| `system` | engine status, platform mode, readiness | status changes |
+| `mode` | environment, dry run per env, kill switch | changes |
+| `venues` | each venue's state and accounts | state changes |
+| `quotes:{symbol}` | underlying quote with age and quality | each quote |
+| `chain:{symbol}:{expiry}` | full chain with Greeks | changed strikes |
+| `bars:{contract}:{tf}` | last N bars | new or replaced bar |
+| `orders` | working and recent orders | upserts |
+| `positions` | positions with P&L and protection | upserts, removals |
+| `protection` | per ExposureKey required, working, state | changes |
+| `trades` | open and today's trades | state changes |
+| `receipts` | today's receipts | new revision |
+| `decisions` | last 200 decisions | new decision |
+| `scanners` | scanners and OSS status | status, signal |
+| `wealth` | active plan state | postings |
+| `alerts` | unacknowledged in-app alerts | new, acked |
+| `health` | invariants, feed ages, Doctor summary | changes |
+| `latency` | histogram summaries | every 5 s |
+| `config` | effective versions per section | applied, rejected |

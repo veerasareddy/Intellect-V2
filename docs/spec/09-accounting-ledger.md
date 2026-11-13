@@ -1,0 +1,148 @@
+# 09 — Accounting and Ledger
+
+The ledger is the only source of money truth (REQ-A-007). Positions, realized and
+unrealized P&L, receipts, portfolio balances and wealth capital are all **calculated from
+it**. Nothing stores an editable money total.
+
+## 1. Chart of accounts
+
+Kept separately per Book (LIVE, PAPER, DRY) and per venue account.
+
+| Code | Account | Normal side | Money? |
+|---|---|---|---|
+| `CASH` | Cash | Debit | Yes |
+| `POS:{ContractId}` | Position at cost | Debit | Yes |
+| `FEES:COMMISSION` | Broker commissions | Debit | Yes |
+| `FEES:EXCHANGE` | Exchange, regulatory and clearing fees | Debit | Yes |
+| `PNL:REALIZED` | Realized P&L | Credit | Yes |
+| `EQUITY:DEPOSITS` | Owner deposits | Credit | Yes |
+| `EQUITY:WITHDRAWALS` | Owner withdrawals | Debit | Yes |
+| `MEMO:SIZING_CREDIT` | Wealth plan-floor credit | Debit | No (memo) |
+
+## 2. Posting rules
+
+Every journal entry balances: Σ debit = Σ credit (REQ-ACC-002). Amounts are `Money` in
+micro-dollars; `mult` is the instrument multiplier.
+
+| Event | Debit | Credit |
+|---|---|---|
+| BUY fill q @ p | `POS` q·p·mult | `CASH` q·p·mult |
+| SELL fill q @ p closing FIFO lots with cost c | `CASH` q·p·mult | `POS` q·c·mult and `PNL:REALIZED` q·(p−c)·mult (debit `PNL:REALIZED` if negative) |
+| Commission f | `FEES:COMMISSION` f | `CASH` f |
+| Exchange fee f | `FEES:EXCHANGE` f | `CASH` f |
+| Fee correction Δ > 0 | `FEES:*` Δ | `CASH` Δ |
+| Fee correction Δ < 0 | `CASH` \|Δ\| | `FEES:*` \|Δ\| |
+| Execution correction | Reversal entry of the original fill plus a new fill entry (never an edit) | |
+| Deposit d | `CASH` d | `EQUITY:DEPOSITS` d |
+| Withdrawal w | `EQUITY:WITHDRAWALS` w | `CASH` w |
+| Plan-floor credit k | `MEMO:SIZING_CREDIT` k | memo contra (non-money) |
+
+Short option positions (spread legs) use the same rules with negative quantity; a SELL that
+opens a short lot credits `POS` and debits `CASH`.
+
+## 3. Lots and P&L
+
+- Lots are opened per BUY execution and closed FIFO per (account, contract, trade)
+  (REQ-ACC-003). Several trades on the same contract keep separate lots.
+- `realized = Σ (exit_px − lot_cost) × qty × mult` over closed lot quantities.
+- `fees_allocated` = the trade's own execution fees.
+- `net_pnl = realized − fees_allocated` (REQ-ACC-004).
+- `return_pct = net_pnl ÷ entry_premium_cost`, where `entry_premium_cost = Σ entry qty × entry px × mult`
+  (decision D-01 confirms this denominator).
+- Unrealized P&L (display only) = Σ open lot qty × (mark − cost) × mult, where mark is the
+  bid for longs. It is never posted.
+
+## 4. Receipts
+
+| Field | Meaning |
+|---|---|
+| `receipt_id`, `revision` | Identity; revisions count from 1 |
+| `status` | PROVISIONAL, FINAL, REVISED |
+| `lots[]` | Per lot: open exec, close exec(s), qty, cost, exit VWAP, realized, hold seconds |
+| `entry_vwap`, `exit_vwap` | Quantity-weighted |
+| `gross`, `fees`, `net`, `return_pct` | Money and percent |
+| `first_entry_ts`, `last_exit_ts`, `cycle_hold_s` | Hold time in market time (REQ-ACC-009) |
+| `venue`, `account`, `book`, `strategy`, `config_version` | Attribution |
+| `diff_from_previous` | For REVISED: changed fields with old and new values |
+
+## 5. Closure rule
+
+A trade becomes CLOSED_FINAL only when (REQ-ACC-006):
+1. ledger quantity for every lot of the trade is 0, **and**
+2. the broker reports position 0 for the ExposureKey (a fresh position query, not a cached
+   snapshot), **and**
+3. commission reports for every execution are received, or the fee timeout has elapsed (D-04).
+
+A missing position in a broker snapshot is never treated as zero. It triggers a fresh query
+and, if the answer is still missing, the RECONCILING overlay.
+
+## 6. Reconciliation
+
+- Every 5 s and on every reconnect, per ExposureKey: `broker_qty` vs `ledger_qty`
+  (REQ-ACC-007).
+- Equal → nothing.
+- Different → RECONCILING overlay on that key, entries blocked on that key, alert
+  `reconcile.mismatch` with both numbers.
+- Repair: request the broker's execution history for the contract since the last confirmed
+  execution; append any missing executions as normal fill entries (REQ-ACC-008). Never infer a
+  fill from a position change.
+- If history cannot explain the difference, the key stays RECONCILING and the owner decides
+  (adopt broker quantity as an EXTERNAL adjustment, or investigate). Protection follows the
+  larger of the two quantities until resolved, so the position is never under-protected.
+
+## 7. Worked example (required fixture `T-ACC-010`)
+
+SPX 0DTE call `SPX:20261112:5900:C`, multiplier 100, Rapid Shield, target +3%, IBKR paper.
+Fee fixture: commission $0.65 per contract, exchange fees $0.30 per contract.
+Quantities are chosen to exercise partial fills, not to suggest a size.
+
+**Target price.** 4.00 × 1.03 = 4.12. SPX options above $3.00 trade in $0.10 ticks, so 4.12 is
+off-tick and the target snaps **up** to **4.20** (REQ-MD-008). On SPY (tick $0.01) the same
+order would target 4.12.
+
+| Time (ET) | Event | Ledger entry | Lots | Protection |
+|---|---|---|---|---|
+| 09:45:00 | BUY 1000 @ 4.00 working | — | — | NONE |
+| 09:45:02 | E1 BUY 200 @ 4.00 | J1: Dr `POS` 80,000.00 / Cr `CASH` 80,000.00 | L1 200 @ 4.00 | OBLIGATED 200 → P1 SELL 200 @ 4.20 COVERED |
+| 09:47:10 | E2 SELL 200 @ 4.20 (P1 fills) | J2: Dr `CASH` 84,000.00 / Cr `POS` 80,000.00, Cr `PNL:REALIZED` 4,000.00 | L1 closed | NONE (entry still working 800) |
+| 09:48:30 | E3 BUY 300 @ 4.00 | J3: Dr `POS` 120,000.00 / Cr `CASH` 120,000.00 | L2 300 @ 4.00 | P2 SELL 300 @ 4.20 COVERED |
+| 09:52:00 | Owner cancels the remaining 500 | — | — | unchanged |
+| 10:05:40 | E4 SELL 300 @ 4.20 (P2 fills) | J4: Dr `CASH` 126,000.00 / Cr `POS` 120,000.00, Cr `PNL:REALIZED` 6,000.00 | L2 closed | NONE |
+| 10:05:41 | Broker position query = 0 | — | — | Trade → FLAT_PENDING_FINAL; receipt v1 PROVISIONAL (gross 10,000.00, fees pending) |
+| 10:06:30 | Commission reports E1–E4 (1,000 contracts) | J5: Dr `FEES:COMMISSION` 650.00, Dr `FEES:EXCHANGE` 300.00 / Cr `CASH` 950.00 | — | Trade → CLOSED_FINAL; receipt v1 FINAL; wealth posting TRADE_PNL +9,050.00 |
+| next day | Exchange fee correction on E4: +$0.05 × 300 | J6: Dr `FEES:EXCHANGE` 15.00 / Cr `CASH` 15.00 | — | Receipt v2 REVISED; wealth posting TRADE_PNL −15.00 |
+
+**Receipt v1 FINAL**
+
+| Field | Value |
+|---|---|
+| Entry VWAP | 4.00 (500 contracts filled of 1,000 ordered) |
+| Exit VWAP | 4.20 |
+| Gross realized | $10,000.00 (L1 $4,000.00 + L2 $6,000.00) |
+| Fees | $950.00 |
+| Net | $9,050.00 |
+| Entry premium cost | 500 × 4.00 × 100 = $200,000.00 |
+| Return | 9,050.00 ÷ 200,000.00 = 4.53% |
+| Lot hold | L1 2 m 08 s; L2 17 m 10 s |
+| Cycle hold | 09:45:02 → 10:05:40 = 20 m 38 s |
+
+**Receipt v2 REVISED:** fees $965.00, net $9,035.00, return 4.52%, diff `fees +15.00`,
+`net −15.00`. v1 remains unchanged.
+
+**Balance check after J6:** `CASH` = −80,000 + 84,000 − 120,000 + 126,000 − 950 − 15 =
+**+9,035.00**; `PNL:REALIZED` = 10,000.00; fees = 965.00; 10,000.00 − 965.00 = 9,035.00 ✓;
+`POS` = 0 ✓. Wealth: +9,050.00 − 15.00 = +9,035.00, matching the ledger exactly once
+(REQ-WM-006).
+
+## 8. Properties proven by tests
+
+| Property | Test |
+|---|---|
+| Every entry balances | T-ACC-002 |
+| Duplicate ExecId has no effect | T-ACC-001 |
+| FIFO lot matching on random fill sequences | T-ACC-003 |
+| Replay twice → byte-identical projections | T-A-007 |
+| Late correction creates REVISED and never edits | T-ACC-005 |
+| No CLOSED_FINAL without broker-zero | T-ACC-006 |
+| Reconciliation repairs from history, never infers | T-ACC-008 |
+| Wealth sum equals Σ TRADE_PNL net | T-WM-006 |
