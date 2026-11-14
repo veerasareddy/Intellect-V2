@@ -123,6 +123,7 @@ export function handle(method: string, path: string, q: URLSearchParams, raw: un
   if (GET && path === '/api/wealth/models') return ok(A.wealthModels())
   if (POST && path === '/api/wealth/reconcile') return ok({ ok: true, environment: 'paper', models: [{ model: A.engine.wealth.active, drift: 0, trade_rows: 0 }], unapplied_closed_trades: [], unapplied_count: 0 })
   if (GET && path === '/api/views/trade-center') return ok(A.tradeCenter())
+  if (GET && path === '/api/views/review') return ok(A.review((q.get('range') ?? 'all') as 'all'))
   if (GET && path === '/api/trades') return ok(A.trades())
   // ── config (read-only in this prototype; V1 config shape is mapped in Phase 2) ──
   if (GET && path === '/api/config/runtime-state') return ok(fresh(runtimeState))

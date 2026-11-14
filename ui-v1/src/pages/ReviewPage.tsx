@@ -1,8 +1,8 @@
 /**
  * ReviewPage — operator review and analytics.
  *
- * Operator summary, date range filter, strategy performance table,
- * conversion funnel, blocker analysis, per-trade learning.
+ * Wealth journey, date range filter, strategy performance, trade history with
+ * charts, and attribution by VIX and hour.
  * Sparse data: "Insufficient sample (< 5 trades)" when below threshold.
  * Infinity profit factor: "∞ (no losses)".
  *
@@ -14,22 +14,11 @@ import { TradeRefBadge } from '../components/TradeRefBadge'
 import { EmptyState } from '../components/common/EmptyState'
 import { AppPageHeader } from '../components/layout/AppPageHeader'
 import { AccountGrowthChart } from '../components/common/AccountGrowthChart'
-import { AiPostmortemModal } from '../components/trading/AiPostmortemModal'
-import { DailySystemReport } from '../components/DailySystemReport'
-import { ExcursionPanel } from '../components/analytics/ExcursionPanel'
 import { brokerBadge } from '../utils/brokerBadge'
 import { useActivePageEffect } from '../hooks/usePageActive'
 
 type RangeKey = 'today' | '7d' | '30d' | 'all'
 
-interface OperatorSummary {
-  top_positive_pattern: string | null
-  top_negative_pattern: string | null
-  top_blocker: string | null
-  sufficient_sample: boolean
-  closed_trade_count: number
-  range: string
-}
 
 interface StrategyPerf {
   strategy_name: string
@@ -45,21 +34,7 @@ interface StrategyPerf {
   sufficient_sample: boolean
 }
 
-interface Funnel {
-  signals: number
-  passes: number
-  confirmations: number
-  submitted: number
-  filled: number
-  profitable: number
-}
 
-interface Blocker {
-  reason: string
-  count: number
-  percentage: number
-  display: string
-}
 
 interface TradeLearning {
   trade_id?: string | null
@@ -83,7 +58,6 @@ interface TradeLearning {
   vix_at_entry?: number | null
   hour_et?: number | null
   hunter_delay_bars?: number | null
-  regime_at_entry?: string | null
   pattern_addon?: number | null
   broker?: string | null
   // The broker filter reads this as a fallback (line ~1240) but it was never
@@ -93,34 +67,8 @@ interface TradeLearning {
   execution_broker?: string | null
 }
 
-interface StrategyHourRow {
-  strategy_name: string
-  entry_hour: number
-  label: string
-  is_rth?: boolean
-  closed_trades: number
-  wins: number
-  losses: number
-  realized_pnl: number
-  expectancy: number
-  win_rate: number
-}
 
-interface HoldExtremeRow {
-  trade_id: string
-  session_trade_num: number | null
-  strategy_name: string
-  hold_seconds: number
-  hold_display: string
-  realized_pnl: number
-  direction: string
-  entry_time: string | null
-}
 
-interface HoldExtremes {
-  shortest: HoldExtremeRow[]
-  longest: HoldExtremeRow[]
-}
 
 interface AccountSnapshot {
   net_liq?: number
@@ -163,14 +111,9 @@ interface ReviewResponse {
   generated_at: string
   data_source: string
   data: {
-    operator_summary: OperatorSummary
     account?: AccountSnapshot
     wealth_context?: WealthContext
     strategy_performance: StrategyPerf[]
-    strategy_hours: StrategyHourRow[]
-    hold_extremes: HoldExtremes
-    conversion_funnel: Funnel
-    blocker_analysis: Blocker[]
     trade_learning: TradeLearning[]
     attribution_breakdown?: AttributionBreakdown
   }
@@ -188,7 +131,6 @@ interface AttributionBucket {
 interface AttributionBreakdown {
   by_vix: AttributionBucket[]
   by_hour: AttributionBucket[]
-  by_regime: AttributionBucket[]
   has_data: boolean
   trades_with_attribution: number
 }
@@ -296,356 +238,6 @@ const RANGE_BTN_ACTIVE: React.CSSProperties = {
   ...RANGE_BTN_BASE, background: 'rgba(201,168,76,0.12)', color: '#c9a84c', borderColor: '#c9a84c44',
 }
 
-function FunnelStage({ label, count, max, prevCount, icon, color }: {
-  label: string; count: number; max: number; prevCount?: number; icon: string; color: string
-}) {
-  const pct = max > 0 ? (count / max) * 100 : 0
-  const convRate = prevCount && prevCount > 0 ? Math.round((count / prevCount) * 100) : null
-  const dropoff = prevCount ? prevCount - count : 0
-
-  return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
-      <span style={{ width: 14, textAlign: 'center', fontSize: '0.8rem' }}>{icon}</span>
-      <span style={{ width: 85, color: '#a9b7d4', fontSize: '0.78rem', fontWeight: 600 }}>{label}</span>
-      <div style={{ flex: 1, height: 22, background: '#1e293b', borderRadius: 6, overflow: 'hidden', position: 'relative' }}>
-        <div style={{
-          width: `${pct}%`, height: '100%',
-          background: `linear-gradient(90deg, ${color}cc, ${color}88)`,
-          borderRadius: 6, transition: 'width 0.3s',
-          display: 'flex', alignItems: 'center', paddingLeft: 8,
-        }}>
-          {pct > 15 && <span style={{ color: '#fff', fontSize: '0.68rem', fontWeight: 700 }}>{count}</span>}
-        </div>
-        {pct <= 15 && <span style={{ position: 'absolute', left: 8, top: 4, color: '#edf3ff', fontSize: '0.68rem', fontWeight: 700 }}>{count}</span>}
-      </div>
-      <span style={{ width: 50, color: '#edf3ff', fontSize: '0.78rem', fontWeight: 700, textAlign: 'right' }}>
-        {convRate != null ? `${convRate}%` : ''}
-      </span>
-      {dropoff > 0 && (
-        <span style={{ width: 55, color: '#ef4444', fontSize: '0.7rem', textAlign: 'right' }}>
-          -{dropoff}
-        </span>
-      )}
-    </div>
-  )
-}
-
-// ── Strategy Timing Intelligence ──
-
-function wrColor(rate: number, trades: number): string {
-  if (trades === 0) return '#0b1120'
-  if (rate >= 80) return '#166534'
-  if (rate >= 65) return '#15803d'
-  if (rate >= 50) return '#1e6e3e'
-  if (rate >= 40) return '#854d0e'
-  if (rate >= 25) return '#9a3412'
-  return '#991b1b'
-}
-
-interface TimingSlot { hour: number; label: string; row: StrategyHourRow }
-
-function classifyStrategyHours(hourMap: Map<number, StrategyHourRow> | undefined) {
-  const golden: TimingSlot[] = []
-  const strong: TimingSlot[] = []
-  const caution: TimingSlot[] = []
-  const avoid: TimingSlot[] = []
-  if (!hourMap) return { golden, strong, caution, avoid, bestWindow: '—' }
-
-  for (const [hour, row] of hourMap.entries()) {
-    if (row.closed_trades === 0) continue
-    const slot: TimingSlot = { hour, label: row.label, row }
-    if (row.win_rate >= 80 && row.closed_trades >= 2) golden.push(slot)
-    else if (row.win_rate >= 65) strong.push(slot)
-    else if (row.win_rate >= 40) caution.push(slot)
-    else if (row.closed_trades >= 2) avoid.push(slot)
-  }
-  golden.sort((a, b) => b.row.closed_trades - a.row.closed_trades)
-  avoid.sort((a, b) => a.row.win_rate - b.row.win_rate)
-
-  const safeHours = [...golden, ...strong].map(s => s.hour).sort((a, b) => a - b)
-  let bestWindow = '—'
-  if (safeHours.length >= 2) {
-    let bStart = safeHours[0], bLen = 1, cStart = safeHours[0], cLen = 1
-    for (let i = 1; i < safeHours.length; i++) {
-      if (safeHours[i] - safeHours[i - 1] <= 1) cLen++
-      else { cStart = safeHours[i]; cLen = 1 }
-      if (cLen > bLen) { bLen = cLen; bStart = cStart }
-    }
-    bestWindow = `${String(bStart).padStart(2, '0')}:00 – ${String(bStart + bLen).padStart(2, '0')}:00`
-  } else if (safeHours.length === 1) {
-    bestWindow = `${String(safeHours[0]).padStart(2, '0')}:00`
-  }
-  return { golden, strong, caution, avoid, bestWindow }
-}
-
-function TimingIntelSection({ strategyHours, strategies, holdExtremes }: { strategyHours: StrategyHourRow[]; strategies: StrategyPerf[]; holdExtremes: HoldExtremes | null }) {
-  const [selected, setSelected] = useState('all')
-  const [expanded, setExpanded] = useState(false)
-  const strategyNames = Array.from(new Set(strategies.map(s => s.strategy_name).filter(Boolean)))
-
-  const lookup = new Map<string, Map<number, StrategyHourRow>>()
-  for (const row of strategyHours) {
-    if (!lookup.has(row.strategy_name)) lookup.set(row.strategy_name, new Map())
-    lookup.get(row.strategy_name)!.set(row.entry_hour, row)
-  }
-
-  const visible = selected === 'all' ? strategyNames : strategyNames.filter(s => s === selected)
-  const activeHours = new Set<number>()
-  for (const s of visible) {
-    const m = lookup.get(s)
-    if (m) for (const h of m.keys()) activeHours.add(h)
-  }
-  const hours = Array.from(activeHours).sort((a, b) => a - b)
-
-  if (strategyHours.length === 0 && !holdExtremes) return null
-
-  const hasHoldData = holdExtremes && (holdExtremes.shortest?.length > 0 || holdExtremes.longest?.length > 0)
-
-  return (
-    <div style={{ marginBottom: 12 }}>
-      <div
-        style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: expanded ? 8 : 0, cursor: 'pointer', userSelect: 'none', padding: '6px 10px', borderRadius: 6, background: expanded ? 'transparent' : '#131b2e', border: expanded ? 'none' : '1px solid #1e293b' }}
-        onClick={() => setExpanded(e => !e)}
-      >
-        <span style={{ color: expanded ? '#64748b' : '#a9b7d4', fontSize: '0.78rem', fontWeight: 600 }}>STRATEGY TIMING INTELLIGENCE</span>
-        <span style={{ color: '#475569', fontSize: '0.62rem', fontWeight: 600, letterSpacing: '0.04em' }}>HOURS IN ET · 🟩 = RTH (9:30–16:00)</span>
-        <span style={{ color: '#475569', fontSize: '0.65rem', marginLeft: 'auto', transition: 'transform 0.2s', transform: expanded ? 'rotate(180deg)' : 'rotate(0deg)' }}>▼</span>
-        {!expanded && (
-          <>
-            <span style={{ fontSize: '0.62rem', color: '#c9a84c', background: '#c9a84c18', border: '1px solid #c9a84c33', borderRadius: 4, padding: '2px 6px', fontWeight: 600 }}>Click to expand</span>
-            <select
-              value={selected}
-              onChange={e => { e.stopPropagation(); setSelected(e.target.value) }}
-              onClick={e => e.stopPropagation()}
-              style={{ background: '#0f172a', border: '1px solid #1e293b', borderRadius: 6, color: '#a9b7d4', fontSize: '0.78rem', padding: '3px 8px' }}
-            >
-              <option value="all">All strategies</option>
-              {strategyNames.map(s => <option key={s} value={s}>{s}</option>)}
-            </select>
-          </>
-        )}
-      </div>
-
-      {expanded && (
-        <>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8 }}>
-        <select
-          value={selected}
-          onChange={e => setSelected(e.target.value)}
-          style={{ background: '#0f172a', border: '1px solid #1e293b', borderRadius: 6, color: '#a9b7d4', fontSize: '0.78rem', padding: '3px 8px' }}
-        >
-          <option value="all">All strategies</option>
-          {strategyNames.map(s => <option key={s} value={s}>{s}</option>)}
-        </select>
-        </div>
-
-      {/* Heatmap */}
-      <div style={{
-        background: 'linear-gradient(135deg, #131b2e 0%, #0f172a 100%)',
-        border: '1px solid #1e293b', borderRadius: 10, padding: '12px 14px',
-      }}>
-        <div style={{
-          display: 'grid',
-          gridTemplateColumns: `120px repeat(${hours.length}, 1fr)`,
-          gap: 3,
-        }}>
-          <div />
-          {hours.map(h => {
-            const isRth = h >= 9 && h < 16
-            return (
-              <div key={h} style={{ textAlign: 'center', fontSize: '0.62rem', fontWeight: 600, color: isRth ? '#cbd5e1' : '#64748b', padding: '3px 0' }}>
-                {String(h).padStart(2, '0')}:00
-              </div>
-            )
-          })}
-          {visible.map(strat => {
-            const hm = lookup.get(strat)
-            return (
-              <div key={strat} style={{ display: 'contents' }}>
-                <div style={{ fontSize: '0.72rem', fontWeight: 600, color: '#e2e8f0', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'flex', alignItems: 'center' }} title={strat}>{strat}</div>
-                {hours.map(h => {
-                  const cell = hm?.get(h)
-                  const wr = cell?.win_rate ?? 0
-                  const trades = cell?.closed_trades ?? 0
-                  return (
-                    <div
-                      key={h}
-                      title={trades > 0 ? `${strat} @ ${h}:00 ET — ${wr}% win (${cell!.wins}W/${cell!.losses}L) · $${(cell!.realized_pnl ?? 0).toFixed(0)} P/L` : 'No trades'}
-                      style={{
-                        background: wrColor(wr, trades),
-                        color: trades > 0 ? '#f8fafc' : '#334155',
-                        borderRadius: 4, padding: '5px 2px', textAlign: 'center',
-                        display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
-                        minHeight: 36, border: '1px solid #1e293b', cursor: 'default',
-                      }}
-                    >
-                      {trades > 0 ? (
-                        <>
-                          <span style={{ fontSize: '0.75rem', fontWeight: 800, lineHeight: 1.2 }}>{wr.toFixed(0)}%</span>
-                          <span style={{ fontSize: '0.55rem', opacity: 0.7 }}>{trades}t</span>
-                        </>
-                      ) : (
-                        <span style={{ fontSize: '0.65rem', opacity: 0.3 }}>—</span>
-                      )}
-                    </div>
-                  )
-                })}
-              </div>
-            )
-          })}
-        </div>
-
-        {/* Legend */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 10, paddingTop: 8, borderTop: '1px solid #1e293b' }}>
-          <span style={{ fontSize: '0.62rem', color: '#64748b', fontWeight: 600 }}>WIN RATE:</span>
-          {[
-            { label: '80%+', color: '#166534' },
-            { label: '65–79%', color: '#15803d' },
-            { label: '50–64%', color: '#1e6e3e' },
-            { label: '40–49%', color: '#854d0e' },
-            { label: '25–39%', color: '#9a3412' },
-            { label: '<25%', color: '#991b1b' },
-          ].map(item => (
-            <span key={item.label} style={{ display: 'flex', alignItems: 'center', gap: 3, fontSize: '0.62rem', color: '#94a3b8' }}>
-              <span style={{ width: 8, height: 8, borderRadius: 2, background: item.color, border: '1px solid #1e293b' }} />
-              {item.label}
-            </span>
-          ))}
-        </div>
-
-        {/* Per-strategy intelligence cards */}
-        {visible.map(strat => {
-          const hm = lookup.get(strat)
-          const { golden, strong, caution, avoid, bestWindow } = classifyStrategyHours(hm)
-          const totalTrades = [...(hm?.values() ?? [])].reduce((s, r) => s + r.closed_trades, 0)
-          const totalPnl = [...(hm?.values() ?? [])].reduce((s, r) => s + r.realized_pnl, 0)
-          if (totalTrades === 0) return null
-
-          return (
-            <div key={strat} style={{ marginTop: 10, background: '#0d1525', border: '1px solid #1e293b', borderRadius: 6, padding: '10px 12px' }}>
-              <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, marginBottom: 8, paddingBottom: 6, borderBottom: '1px solid #1e293b' }}>
-                <span style={{ fontSize: '0.78rem', fontWeight: 700, color: '#e2e8f0' }}>{strat}</span>
-                <span style={{ fontSize: '0.65rem', color: '#64748b' }}>{totalTrades} trades · {totalPnl >= 0 ? '+' : ''}{fmtPnl(totalPnl)} total P/L</span>
-              </div>
-
-              {golden.length > 0 && (
-                <div style={{ display: 'flex', alignItems: 'flex-start', gap: 6, padding: '4px 0' }}>
-                  <span style={{ fontSize: '0.72rem' }}>🎯</span>
-                  <span style={{ width: 90, fontSize: '0.72rem', fontWeight: 700, color: '#22c55e' }}>Golden Hours</span>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-                    {golden.map(b => (
-                      <span key={b.hour} style={{ fontSize: '0.65rem', padding: '2px 6px', borderRadius: 3, background: '#16653422', border: '1px solid #22c55e44', color: '#4ade80' }}>
-                        {b.label} — {b.row.win_rate.toFixed(0)}% ({b.row.wins}W/{b.row.losses}L) {b.row.realized_pnl >= 0 ? '+' : ''}{fmtPnl(b.row.realized_pnl)}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {strong.length > 0 && (
-                <div style={{ display: 'flex', alignItems: 'flex-start', gap: 6, padding: '4px 0' }}>
-                  <span style={{ fontSize: '0.72rem' }}>✅</span>
-                  <span style={{ width: 90, fontSize: '0.72rem', fontWeight: 700, color: '#4ade80' }}>Strong Hours</span>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-                    {strong.map(b => (
-                      <span key={b.hour} style={{ fontSize: '0.65rem', padding: '2px 6px', borderRadius: 3, background: '#15803d18', border: '1px solid #4ade8033', color: '#86efac' }}>
-                        {b.label} — {b.row.win_rate.toFixed(0)}% ({b.row.wins}W/{b.row.losses}L) {b.row.realized_pnl >= 0 ? '+' : ''}{fmtPnl(b.row.realized_pnl)}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {caution.length > 0 && (
-                <div style={{ display: 'flex', alignItems: 'flex-start', gap: 6, padding: '4px 0' }}>
-                  <span style={{ fontSize: '0.72rem' }}>⚠️</span>
-                  <span style={{ width: 90, fontSize: '0.72rem', fontWeight: 700, color: '#eab308' }}>Caution</span>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-                    {caution.map(b => (
-                      <span key={b.hour} style={{ fontSize: '0.65rem', padding: '2px 6px', borderRadius: 3, background: '#854d0e18', border: '1px solid #eab30833', color: '#fde047' }}>
-                        {b.label} — {b.row.win_rate.toFixed(0)}% ({b.row.wins}W/{b.row.losses}L) {b.row.realized_pnl >= 0 ? '+' : ''}{fmtPnl(b.row.realized_pnl)}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {avoid.length > 0 && (
-                <div style={{ display: 'flex', alignItems: 'flex-start', gap: 6, padding: '4px 0' }}>
-                  <span style={{ fontSize: '0.72rem' }}>🚫</span>
-                  <span style={{ width: 90, fontSize: '0.72rem', fontWeight: 700, color: '#ef4444' }}>Avoid</span>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-                    {avoid.map(b => (
-                      <span key={b.hour} style={{ fontSize: '0.65rem', padding: '2px 6px', borderRadius: 3, background: '#991b1b18', border: '1px solid #ef444433', color: '#fca5a5' }}>
-                        {b.label} — {b.row.win_rate.toFixed(0)}% ({b.row.wins}W/{b.row.losses}L) {b.row.realized_pnl >= 0 ? '+' : ''}{fmtPnl(b.row.realized_pnl)}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              <div style={{ marginTop: 8, paddingTop: 6, borderTop: '1px solid #1e293b', fontSize: '0.72rem', display: 'flex', alignItems: 'baseline', gap: 6 }}>
-                <span style={{ fontWeight: 700, color: '#c9a84c', fontSize: '0.65rem', letterSpacing: '0.3px' }}>BEST WINDOW:</span>
-                <span style={{ fontWeight: 800, color: '#22c55e', fontSize: '0.78rem' }}>{bestWindow}</span>
-                {golden.length > 0 && (
-                  <span style={{ color: '#64748b', fontSize: '0.65rem' }}>
-                    — safest entry at {golden[0].label} ({golden[0].row.win_rate.toFixed(0)}% over {golden[0].row.closed_trades} trades)
-                  </span>
-                )}
-              </div>
-            </div>
-          )
-        })}
-      </div>
-
-      {/* Hold Time Extremes */}
-      {hasHoldData && (
-        <div style={{
-          display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginTop: 12,
-        }}>
-          {/* Shortest holds */}
-          <div style={{ background: '#0d1525', border: '1px solid #1e293b', borderRadius: 6, padding: '10px 12px' }}>
-            <div style={{ fontSize: '0.72rem', fontWeight: 700, color: '#22c55e', marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6 }}>
-              <span>⚡</span> Fastest Closes (Top 3)
-            </div>
-            {holdExtremes!.shortest.map((t, i) => (
-              <div key={t.trade_id || i} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '4px 0', borderBottom: i < holdExtremes!.shortest.length - 1 ? '1px solid #1e293b33' : 'none' }}>
-                <span style={{ fontSize: '0.82rem', fontWeight: 800, color: '#c9a84c', width: 18 }}>#{i + 1}</span>
-                <span style={{ fontSize: '0.82rem', fontWeight: 800, color: '#22c55e', width: 60 }}>{t.hold_display}</span>
-                <span style={{ fontSize: '0.72rem', color: '#e2e8f0', fontWeight: 600, flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{t.strategy_name}</span>
-                <span style={{ fontSize: '0.72rem', color: pnlColor(t.realized_pnl), fontWeight: 700, fontFamily: 'ui-monospace, monospace' }}>{fmtPnl(t.realized_pnl)}</span>
-                <span style={{ fontSize: '0.62rem', color: '#64748b' }}>
-                  {t.entry_time ? new Date(t.entry_time).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : ''}
-                </span>
-              </div>
-            ))}
-          </div>
-
-          {/* Longest holds */}
-          <div style={{ background: '#0d1525', border: '1px solid #1e293b', borderRadius: 6, padding: '10px 12px' }}>
-            <div style={{ fontSize: '0.72rem', fontWeight: 700, color: '#f59e0b', marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6 }}>
-              <span>🐢</span> Longest Holds (Top 3)
-            </div>
-            {holdExtremes!.longest.map((t, i) => (
-              <div key={t.trade_id || i} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '4px 0', borderBottom: i < holdExtremes!.longest.length - 1 ? '1px solid #1e293b33' : 'none' }}>
-                <span style={{ fontSize: '0.82rem', fontWeight: 800, color: '#c9a84c', width: 18 }}>#{i + 1}</span>
-                <span style={{ fontSize: '0.82rem', fontWeight: 800, color: '#f59e0b', width: 60 }}>{t.hold_display}</span>
-                <span style={{ fontSize: '0.72rem', color: '#e2e8f0', fontWeight: 600, flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{t.strategy_name}</span>
-                <span style={{ fontSize: '0.72rem', color: pnlColor(t.realized_pnl), fontWeight: 700, fontFamily: 'ui-monospace, monospace' }}>{fmtPnl(t.realized_pnl)}</span>
-                <span style={{ fontSize: '0.62rem', color: '#64748b' }}>
-                  {t.entry_time ? new Date(t.entry_time).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : ''}
-                </span>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-        </>
-      )}
-    </div>
-  )
-}
-
 // ─── Attribution Breakdown Panel ─────────────────────────────────────────────
 const T_ATTR = {
   bgPanel: '#131a2b', border: '#1e293b', gold: '#c9a84c',
@@ -720,7 +312,7 @@ function AttributionBreakdownPanel({ breakdown }: { breakdown: AttributionBreakd
         Attribution data will appear here after trades are recorded with the new system.
         <br />
         <span style={{ fontSize: 10, color: T_ATTR.dim, marginTop: 8, display: 'block' }}>
-          Each new trade captures: VIX at entry, hour ET, market regime, pattern score addon.
+          Each new trade captures VIX at entry and the hour it was opened.
         </span>
       </div>
     )
@@ -732,7 +324,7 @@ function AttributionBreakdownPanel({ breakdown }: { breakdown: AttributionBreakd
         No attribution data yet — {breakdown.trades_with_attribution} of your trades have attribution fields.
         <br />
         <span style={{ fontSize: 10, color: T_ATTR.dim, marginTop: 8, display: 'block' }}>
-          New trades will automatically capture VIX, regime, and timing context.
+          New trades will automatically capture VIX and timing context.
         </span>
       </div>
     )
@@ -747,7 +339,6 @@ function AttributionBreakdownPanel({ breakdown }: { breakdown: AttributionBreakd
       </div>
       <AttributionSection title="By VIX Level" buckets={breakdown.by_vix} icon="📊" />
       <AttributionSection title="By Hour ET" buckets={breakdown.by_hour} icon="🕐" />
-      <AttributionSection title="By Market Regime" buckets={breakdown.by_regime} icon="🌊" />
     </div>
   )
 }
@@ -961,7 +552,6 @@ export function ReviewPage() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [tradePage, setTradePage] = useState(0)
-  const [postmortemTrade, setPostmortemTrade] = useState<{ tradeId: string; label: string } | null>(null)
 
   // ── Trade History Filters ──────────────────────────────────────────────
   const [filterStrategy, setFilterStrategy] = useState('')
@@ -1002,9 +592,6 @@ export function ReviewPage() {
     return () => clearInterval(timer)
   }, [fetchData])
 
-  const summary = data?.operator_summary
-  const funnel = data?.conversion_funnel
-  const funnelMax = funnel ? Math.max(funnel.signals, 1) : 1
 
   return (
     <div style={{ padding: '0', color: '#edf3ff' }}>
@@ -1030,95 +617,6 @@ export function ReviewPage() {
           {data.wealth_context && Object.keys(data.wealth_context).length > 0 && (
             <WealthContextPanel wc={data.wealth_context} trades={data.trade_learning || []} />
           )}
-
-          {/* Operator Summary */}
-          {summary && (
-            <div style={{ background: '#131b2e', border: '1px solid #1e293b', borderRadius: 8, padding: '8px 14px', marginBottom: 12 }}>
-              {!summary.sufficient_sample ? (
-                <div style={{ color: '#f59e0b', fontSize: '0.82rem' }}>
-                  Insufficient sample ({'<'} 5 trades) — {summary.closed_trade_count} closed trades in range
-                </div>
-              ) : (
-                <div style={{ display: 'flex', gap: 24, flexWrap: 'wrap', fontSize: '0.82rem' }}>
-                  <span style={{ color: '#a9b7d4' }}>Top pattern: <span style={{ color: '#22c55e', fontWeight: 600 }}>{humanize(summary.top_positive_pattern)}</span></span>
-                  <span style={{ color: '#a9b7d4' }}>Worst pattern: <span style={{ color: '#ef4444', fontWeight: 600 }}>{humanize(summary.top_negative_pattern)}</span></span>
-                  <span style={{ color: '#a9b7d4' }}>Top blocker: <span style={{ color: '#f59e0b', fontWeight: 600 }}>{humanize(summary.top_blocker)}</span></span>
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Today's Strategy P/L — market hours only */}
-          {(() => {
-            const trades = data.trade_learning || []
-            const now = new Date()
-            const h = now.getHours(), m = now.getMinutes()
-            const beforeOpen = h < 9 || (h === 9 && m < 30)
-            const target = new Date(now)
-            if (beforeOpen) target.setDate(target.getDate() - 1)
-            const dow = target.getDay()
-            if (dow === 0) target.setDate(target.getDate() - 2)
-            if (dow === 6) target.setDate(target.getDate() - 1)
-            const dateStr = `${target.getFullYear()}-${String(target.getMonth() + 1).padStart(2, '0')}-${String(target.getDate()).padStart(2, '0')}`
-
-            const marketTrades = trades.filter(t => {
-              if (!t.entry_time || t.realized_pnl == null) return false
-              const entryDt = new Date(t.entry_time)
-              if (Number.isNaN(entryDt.getTime())) return false
-              const entryDate = `${entryDt.getFullYear()}-${String(entryDt.getMonth() + 1).padStart(2, '0')}-${String(entryDt.getDate()).padStart(2, '0')}`
-              if (entryDate !== dateStr) return false
-              const mins = entryDt.getHours() * 60 + entryDt.getMinutes()
-              return mins >= 570 && mins <= 960
-            })
-            if (!marketTrades.length) return null
-
-            const byStrat: Record<string, { wins: number; losses: number; pnl: number; trades: number }> = {}
-            for (const t of marketTrades) {
-              const name = t.strategy_name || 'unknown'
-              if (!byStrat[name]) byStrat[name] = { wins: 0, losses: 0, pnl: 0, trades: 0 }
-              byStrat[name].trades++
-              byStrat[name].pnl += Number(t.realized_pnl || 0)
-              if (Number(t.realized_pnl || 0) > 0) byStrat[name].wins++
-              else if (Number(t.realized_pnl || 0) < 0) byStrat[name].losses++
-            }
-            const sorted = Object.entries(byStrat).sort((a, b) => b[1].pnl - a[1].pnl)
-            const totalPnl = sorted.reduce((s, [, v]) => s + v.pnl, 0)
-
-            return (
-              <div style={{ background: 'linear-gradient(135deg, #131b2e 0%, #0f172a 100%)', border: '1px solid #1e293b', borderRadius: 10, padding: '10px 14px', marginBottom: 12 }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-                  <div>
-                    <div style={{ color: '#e2e8f0', fontSize: '0.85rem', fontWeight: 700 }}>Today's Strategy P/L</div>
-                    <div style={{ color: '#64748b', fontSize: '0.7rem' }}>Market hours · {dateStr} · {marketTrades.length} trades</div>
-                  </div>
-                  <div style={{ fontSize: '1.1rem', fontWeight: 700, color: totalPnl >= 0 ? '#4ade80' : '#f87171' }}>
-                    {totalPnl >= 0 ? '+' : ''}{totalPnl.toFixed(2)}
-                  </div>
-                </div>
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-                  {sorted.map(([name, d]) => {
-                    const wr = d.trades > 0 ? Math.round((d.wins / d.trades) * 100) : 0
-                    return (
-                      <div key={name} style={{
-                        flex: '1 1 auto', minWidth: 150, maxWidth: 260,
-                        padding: '8px 12px', borderRadius: 8,
-                        background: d.pnl >= 0 ? 'rgba(34,197,94,0.06)' : 'rgba(248,113,113,0.06)',
-                        border: `1px solid ${d.pnl >= 0 ? 'rgba(34,197,94,0.15)' : 'rgba(248,113,113,0.15)'}`,
-                      }}>
-                        <div style={{ fontSize: '0.72rem', color: '#94a3b8', fontWeight: 600 }}>{name}</div>
-                        <div style={{ fontSize: '0.95rem', fontWeight: 700, color: d.pnl >= 0 ? '#4ade80' : '#f87171' }}>
-                          {d.pnl >= 0 ? '+' : ''}{d.pnl.toFixed(2)}
-                        </div>
-                        <div style={{ fontSize: '0.65rem', color: '#64748b' }}>
-                          {d.trades} trades · {wr}% · {d.wins}W {d.losses}L
-                        </div>
-                      </div>
-                    )
-                  })}
-                </div>
-              </div>
-            )
-          })()}
 
           {/* Strategy Performance Table */}
           <div style={{ marginBottom: 12 }}>
@@ -1155,70 +653,6 @@ export function ReviewPage() {
               </div>
             )}
           </div>
-
-          {/* Strategy Timing Intelligence */}
-          <TimingIntelSection
-            strategyHours={data.strategy_hours || []}
-            strategies={data.strategy_performance}
-            holdExtremes={data.hold_extremes || null}
-          />
-
-          {/* Conversion Funnel */}
-          {funnel && (
-            <div style={{ marginBottom: 12 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8 }}>
-                <span style={{ color: '#64748b', fontSize: '0.78rem', fontWeight: 600 }}>CONVERSION FUNNEL</span>
-                <span style={{ color: '#475569', fontSize: '0.7rem' }}>
-                  {funnel.signals > 0 ? `${Math.round((funnel.profitable / funnel.signals) * 100)}% signal-to-profit` : ''}
-                </span>
-              </div>
-              <div style={{ background: 'linear-gradient(135deg, #131b2e 0%, #0f172a 100%)', border: '1px solid #1e293b', borderRadius: 10, padding: '10px 14px' }}>
-                {/* Compact horizontal funnel */}
-                <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                  {[
-                    { icon: '📡', label: 'Signals', count: funnel.signals, color: '#a78bfa' },
-                    { icon: '🧠', label: 'Passes', count: funnel.passes, color: '#8b5cf6' },
-                    { icon: '🔍', label: 'Confirmed', count: funnel.confirmations, color: '#fbbf24' },
-                    { icon: '🚀', label: 'Submitted', count: funnel.submitted, color: '#c9a84c' },
-                    { icon: '✅', label: 'Filled', count: funnel.filled, color: '#22c55e' },
-                    { icon: '💰', label: 'Profitable', count: funnel.profitable, color: '#10b981' },
-                  ].map((stage, i, arr) => {
-                    const pct = funnelMax > 0 ? Math.round((stage.count / funnelMax) * 100) : 0
-                    const drop = i > 0 ? arr[i - 1].count - stage.count : 0
-                    return (
-                      <div key={stage.label} style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2 }}>
-                        <div style={{ fontSize: '0.6rem', color: '#475569', fontWeight: 600 }}>{stage.label}</div>
-                        <div style={{ width: '100%', height: 22, background: '#0a0f18', borderRadius: 4, overflow: 'hidden', position: 'relative', border: '1px solid #1e293b' }}>
-                          <div style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: `${pct}%`, background: stage.color, opacity: 0.7, borderRadius: 3 }} />
-                          <div style={{ position: 'relative', display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', fontSize: '0.72rem', fontWeight: 800, color: '#f8fafc' }}>
-                            {stage.count}
-                          </div>
-                        </div>
-                        {drop > 0 && (
-                          <div style={{ fontSize: '0.55rem', color: '#ef4444', fontWeight: 600 }}>-{drop}</div>
-                        )}
-                      </div>
-                    )
-                  })}
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* Blocker Analysis */}
-          {data.blocker_analysis.length > 0 && (
-            <div style={{ marginBottom: 12 }}>
-              <div style={{ color: '#64748b', fontSize: '0.78rem', fontWeight: 600, marginBottom: 8 }}>BLOCKER ANALYSIS</div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                {data.blocker_analysis.map((b) => (
-                  <div key={b.reason} style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: '0.84rem' }}>
-                    <span style={{ color: '#f59e0b', fontWeight: 600, minWidth: 80 }}>{b.display}</span>
-                    <span style={{ color: '#a9b7d4' }}>{b.reason}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
 
           {/* Trade Learning */}
           {data.trade_learning.length > 0 && (() => {
@@ -1600,7 +1034,7 @@ export function ReviewPage() {
                 <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.82rem' }}>
                   <thead>
                     <tr style={{ borderBottom: '1px solid #1e293b' }}>
-                      {['Trade', 'Contract', 'Strategy', 'Dir', 'Qty', 'Entry', 'Exit', 'P/L', '%', 'Exit Type', 'Entered', 'Held', 'Brk', '', '🧠'].map((h) => (
+                      {['Trade', 'Contract', 'Strategy', 'Dir', 'Qty', 'Entry', 'Exit', 'P/L', '%', 'Exit Type', 'Entered', 'Held', 'Brk', ''].map((h) => (
                         <th key={h} style={{ padding: '5px 8px', textAlign: 'left', color: '#64748b', fontWeight: 600, fontSize: '0.72rem' }}>{h}</th>
                       ))}
                     </tr>
@@ -1657,26 +1091,6 @@ export function ReviewPage() {
                         <td style={{ padding: '5px 8px', color: '#64748b' }}>{fmtHold(t.hold_seconds)}</td>
                         <td style={{ padding: '5px 8px', color: '#c9a84c', fontWeight: 700, fontSize: '0.65rem', letterSpacing: '0.3px' }}>{brokerBadge(t.broker)}</td>
                         <td style={{ padding: '5px 8px' }}>{icon}</td>
-                        <td style={{ padding: '5px 8px', textAlign: 'center' }}>
-                          {t.trade_id ? (
-                            <button
-                              title="AI Postmortem"
-                              onClick={() => setPostmortemTrade({
-                                tradeId: t.trade_id!,
-                                label: `${t.trade_id}${t.session_trade_num != null ? ` · #${t.session_trade_num}` : ''} · ${t.strategy_name ? humanize(t.strategy_name) : ''} ${t.direction || ''}`.trim(),
-                              })}
-                              style={{
-                                background: 'rgba(201,168,76,0.08)',
-                                border: '1px solid rgba(201,168,76,0.3)',
-                                borderRadius: 5, color: '#c9a84c',
-                                padding: '2px 7px', fontSize: 12,
-                                cursor: 'pointer', fontWeight: 700, lineHeight: 1.4,
-                              }}
-                            >
-                              🧠
-                            </button>
-                          ) : <span style={{ color: '#475569', fontSize: 11 }}>—</span>}
-                        </td>
                       </tr>
                       )
                     })}
@@ -1772,34 +1186,6 @@ export function ReviewPage() {
                     }
                   />
 
-                  {/* Per-Trade P/L Bars */}
-                  {(() => {
-                    const pnlList = trades.map(t => t.realized_pnl || 0).reverse()
-                    if (pnlList.length < 2) return null
-                    const w = 280, h = 60, pad = 4
-                    const maxAbs = Math.max(...pnlList.map(Math.abs), 1)
-                    const barW = Math.max((w - pad * 2) / pnlList.length - 1, 1)
-                    const midY = h / 2
-
-                    return (
-                      <div>
-                        <div style={{ color: '#64748b', fontSize: '0.65rem', fontWeight: 700, letterSpacing: '0.5px', marginBottom: 4, textAlign: 'center' }}>PER-TRADE P/L</div>
-                        <svg width="100%" viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" style={{ display: 'block' }}>
-                          <line x1={pad} y1={midY} x2={w - pad} y2={midY} stroke="#475569" strokeWidth="0.5" />
-                          {pnlList.map((p, i) => {
-                            const x = pad + i * ((w - pad * 2) / pnlList.length)
-                            const barH = (Math.abs(p) / maxAbs) * (h / 2 - pad)
-                            const y = p >= 0 ? midY - barH : midY
-                            return (
-                              <rect key={i} x={x} y={y} width={barW} height={barH}
-                                fill={p >= 0 ? '#22c55e' : '#ef4444'} rx="0.5" opacity="0.8" />
-                            )
-                          })}
-                        </svg>
-                      </div>
-                    )
-                  })()}
-
                   {/* Streaks & Risk Metrics */}
                   {(() => {
                     const pnlList = trades.map(t => t.realized_pnl || 0).reverse()
@@ -1862,70 +1248,6 @@ export function ReviewPage() {
                     )
                   })()}
 
-                  {/* Win/Loss Streak Heatmap */}
-                  {(() => {
-                    const pnlList = trades.map(t => t.realized_pnl || 0).reverse()
-                    if (pnlList.length < 3) return null
-                    const cols = Math.min(pnlList.length, 20)
-                    const rows = Math.ceil(pnlList.length / cols)
-                    const cellSize = Math.floor(260 / cols)
-
-                    return (
-                      <div>
-                        <div style={{ color: '#64748b', fontSize: '0.65rem', fontWeight: 700, letterSpacing: '0.5px', marginBottom: 4, textAlign: 'center' }}>TRADE HEATMAP</div>
-                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 2, justifyContent: 'center' }}>
-                          {pnlList.map((p, i) => {
-                            const intensity = Math.min(Math.abs(p) / 500, 1)
-                            const bg = p > 0
-                              ? `rgba(34,197,94,${0.15 + intensity * 0.6})`
-                              : p < 0
-                              ? `rgba(239,68,68,${0.15 + intensity * 0.6})`
-                              : 'rgba(100,116,139,0.15)'
-                            return (
-                              <div key={i} title={`#${trades.length - i}: ${p >= 0 ? '+' : ''}$${p.toFixed(0)}`}
-                                style={{ width: cellSize, height: cellSize, borderRadius: 2, background: bg, cursor: 'default' }} />
-                            )
-                          })}
-                        </div>
-                        <div style={{ display: 'flex', justifyContent: 'center', gap: 8, marginTop: 4, fontSize: '0.6rem', color: '#475569' }}>
-                          <span>🟢 Win</span><span>🔴 Loss</span><span>Brighter = Bigger</span>
-                        </div>
-                      </div>
-                    )
-                  })()}
-
-                  {/* Hold Time Distribution */}
-                  {(() => {
-                    const holds = trades.map(t => t.hold_seconds).filter((h): h is number => h != null && h > 0 && h < 86400)
-                    if (holds.length < 3) return null
-                    const buckets = [
-                      { label: '<1m', min: 0, max: 60, count: 0 },
-                      { label: '1-5m', min: 60, max: 300, count: 0 },
-                      { label: '5-15m', min: 300, max: 900, count: 0 },
-                      { label: '15-30m', min: 900, max: 1800, count: 0 },
-                      { label: '30m+', min: 1800, max: Infinity, count: 0 },
-                    ]
-                    for (const h of holds) {
-                      const b = buckets.find(b => h >= b.min && h < b.max)
-                      if (b) b.count++
-                    }
-                    const maxCount = Math.max(...buckets.map(b => b.count), 1)
-
-                    return (
-                      <div>
-                        <div style={{ color: '#64748b', fontSize: '0.65rem', fontWeight: 700, letterSpacing: '0.5px', marginBottom: 6, textAlign: 'center' }}>HOLD TIME DIST.</div>
-                        {buckets.map((b, i) => (
-                          <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 3 }}>
-                            <span style={{ width: 35, color: '#64748b', fontSize: '0.65rem', textAlign: 'right' }}>{b.label}</span>
-                            <div style={{ flex: 1, height: 12, background: '#1e293b', borderRadius: 3, overflow: 'hidden' }}>
-                              <div style={{ width: `${(b.count / maxCount) * 100}%`, height: '100%', background: '#c9a84c88', borderRadius: 3 }} />
-                            </div>
-                            <span style={{ width: 20, color: '#edf3ff', fontSize: '0.65rem', fontWeight: 700 }}>{b.count}</span>
-                          </div>
-                        ))}
-                      </div>
-                    )
-                  })()}
                 </div>
               </div>
             </div>
@@ -1933,12 +1255,6 @@ export function ReviewPage() {
           })()}
         </>
       )}
-
-      {/* ── Daily System Report (expandable, collapsed by default) ──── */}
-      {data && <DailySystemReport />}
-
-      {/* ── MFE/MAE Excursion Analysis (elite-grade stop tuning) ─────── */}
-      {data && <ExcursionPanel />}
 
       {/* ── P&L Attribution Breakdown ─────────────────────────────────── */}
       {data && (
@@ -1960,7 +1276,7 @@ export function ReviewPage() {
                 P&L Attribution Breakdown
               </div>
               <div style={{ fontSize: 10, color: T_ATTR.dim }}>
-                Win rate by VIX level, time of day, and market regime at entry
+                Win rate by VIX level and time of day at entry
               </div>
             </div>
             {data.attribution_breakdown?.has_data && (
@@ -1980,44 +1296,6 @@ export function ReviewPage() {
         </div>
       )}
 
-      <button
-        type="button"
-        className="page-export-btn"
-        onClick={() => {
-          const prevPage = tradePage
-          setTradePage(-1)
-          setTimeout(() => {
-            const clone = document.documentElement.cloneNode(true) as HTMLElement
-            clone.querySelectorAll('.page-export-btn').forEach((n) => n.remove())
-            const now = new Date()
-            const stamp = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}_${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}`
-            const blob = new Blob([`<!DOCTYPE html>${clone.outerHTML}`], { type: 'text/html' })
-            const url = URL.createObjectURL(blob)
-            const a = document.createElement('a')
-            a.href = url
-            a.download = `analytics_${stamp}.html`
-            a.click()
-            URL.revokeObjectURL(url)
-            setTradePage(prevPage)
-          }, 100)
-        }}
-        style={{
-          display: 'block', position: 'fixed', bottom: 16, right: 24, padding: '6px 18px',
-          background: 'rgba(201,168,76,0.1)', border: '1px solid #c9a84c44',
-          borderRadius: 8, color: '#c9a84c', fontWeight: 600, fontSize: '0.82rem',
-          cursor: 'pointer',
-        }}
-      >
-        Export HTML
-      </button>
-
-      {postmortemTrade && (
-        <AiPostmortemModal
-          tradeId={postmortemTrade.tradeId}
-          tradeLabel={postmortemTrade.label}
-          onClose={() => setPostmortemTrade(null)}
-        />
-      )}
       </div>
     </div>
   )

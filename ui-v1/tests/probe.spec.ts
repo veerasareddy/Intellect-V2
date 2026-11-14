@@ -1,7 +1,7 @@
 // Visits each kept V1 page on the mock backend and records which routes it still needs.
 import { expect, test } from '@playwright/test'
 
-export const KEPT = ['health', 'manual-orders', 'positions', 'spread-manager', 'portfolio-risk', 'wealth', 'trade-center', 'config'] as const
+export const KEPT = ['health', 'manual-orders', 'positions', 'spread-manager', 'portfolio-risk', 'wealth', 'trade-center', 'review', 'config'] as const
 const SHOTS = (globalThis as unknown as { process?: { env: Record<string, string | undefined> } }).process?.env.SHOTS_DIR
 
 test('probe every kept page', async ({ page }) => {

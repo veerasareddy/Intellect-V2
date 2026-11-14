@@ -287,3 +287,64 @@ export function wealthFull(model?: string | null) {
 export function wealthModels() {
   return { active_model: engine.wealth.active, models: Object.keys(engine.wealth.ladders).map((p) => ({ name: p, starting_capital: engine.wealth.ladders[p]![0]!.start, profit_model_pct: 0.86, is_active: p === engine.wealth.active })) }
 }
+
+// ── analytics (Review page) ───────────────────────────────────────────────
+type Range = 'today' | '7d' | '30d' | 'all'
+const exitType = (reason: string) => {
+  const r = reason.toUpperCase()
+  if (r.includes('TARGET') || r.includes('PROFIT')) return 'Target'
+  if (r.includes('STOP')) return 'Stop Loss'
+  if (r.includes('OWNER') || r.includes('MANUAL') || r.includes('FLATTEN')) return 'Manual Exit'
+  if (r.includes('EOD')) return 'EOD'
+  return 'Other'
+}
+const etHour = (ms: number) => Number(new Intl.DateTimeFormat('en-US', { hour: 'numeric', hour12: false, timeZone: 'America/New_York' }).format(ms)) % 24
+function bucketRows(rows: { key: string; pnl: number }[], order: string[]) {
+  return order.map((bucket) => {
+    const rs = rows.filter((r) => r.key === bucket)
+    const wins = rs.filter((r) => r.pnl > 0).length
+    return { bucket, trades: rs.length, wins, win_rate: rs.length ? +((wins / rs.length) * 100).toFixed(1) : 0, avg_pnl: rs.length ? +(rs.reduce((s, r) => s + r.pnl, 0) / rs.length).toFixed(2) : 0, sufficient: rs.length >= 5 }
+  }).filter((b) => b.trades > 0)
+}
+const vixBucket = (v: number | null) => (v === null ? null : v < 15 ? 'VIX < 15' : v < 20 ? 'VIX 15–20' : v < 25 ? 'VIX 20–25' : 'VIX 25+')
+
+/** /api/views/review: real-money single-leg receipts, grouped for the Analytics page. */
+export function review(range: Range) {
+  const day = 86_400_000, span = range === 'today' ? day : range === '7d' ? 7 * day : range === '30d' ? 30 * day : Infinity
+  const rs = singleReceipts().filter((r) => r.book !== 'DRY' && Date.now() - real(r.lastExitTs) <= span)
+  const trade_learning = rs.map((r) => {
+    const parts = r.contract.split(' '), pnl = n(r.net)
+    return {
+      trade_id: ref(r.tradeRef), session_trade_num: r.seq, strategy_name: r.strategy, direction: r.direction, underlying_symbol: parts[0], contract: r.contract, contracts: r.qty,
+      entry_price: n(r.entryVwap), exit_price: n(r.exitVwap), realized_pnl: pnl, realized_pnl_pct: +r.returnPct.toFixed(2), close_reason: r.exitReason.toLowerCase(), exit_type: exitType(r.exitReason),
+      hold_seconds: r.holdS, entry_time: iso(r.firstEntryTs), environment: 'paper', vix_at_entry: r.vixAtEntry, hour_et: etHour(real(r.firstEntryTs)), broker: r.venue,
+    }
+  })
+  const byStrat = new Map<string, typeof trade_learning>()
+  for (const t of trade_learning) byStrat.set(t.strategy_name, [...(byStrat.get(t.strategy_name) ?? []), t])
+  const strategy_performance = [...byStrat.entries()].map(([strategy_name, ts]) => {
+    const w = ts.filter((t) => t.realized_pnl > 0), l = ts.filter((t) => t.realized_pnl < 0)
+    const gw = w.reduce((s, t) => s + t.realized_pnl, 0), gl = Math.abs(l.reduce((s, t) => s + t.realized_pnl, 0)), total = gw - gl
+    return { strategy_name, closed_trades: ts.length, wins: w.length, losses: l.length, win_rate: +((w.length / ts.length) * 100).toFixed(1), avg_pnl: +(total / ts.length).toFixed(2), avg_winner: w.length ? +(gw / w.length).toFixed(2) : 0, avg_loser: l.length ? +(-gl / l.length).toFixed(2) : 0, profit_factor: gl > 0 ? +(gw / gl).toFixed(2) : null, total_realized_pnl: +total.toFixed(2), sufficient_sample: ts.length >= 5 }
+  }).sort((a, b) => b.total_realized_pnl - a.total_realized_pnl)
+
+  const w = wealthFull().data, wl = w.wealth, plan = w.plan.rows
+  const seed = plan[0]?.start_capital ?? wl.start_capital
+  const realized = trade_learning.reduce((s, t) => s + t.realized_pnl, 0)
+  let run = 0, peak = 0, dd = 0
+  for (const t of [...trade_learning].reverse()) { run += t.realized_pnl; peak = Math.max(peak, run); dd = Math.min(dd, run - peak) }
+  const book = wl.current_capital - wl.sizing_credit
+  const wealth_context = {
+    seed, net_liq: book, week: wl.current_week, phase: wl.phase, trade_start: wl.trade_start, week_target: wl.week_target, t1: wl.t1, t2: wl.t2, t3: wl.t3,
+    goal_capital: wl.t3, goal_pct: wl.t3 > seed ? Math.max(0, Math.min(100, ((book - seed) / (wl.t3 - seed)) * 100)) : 0, withdrawn: wl.cum_withdraw, realized_total: realized, week_realized: wl.week_realized_pnl,
+    capital_efficiency: seed ? ((book - seed) / seed) * 100 : 0, drawdown_from_peak: dd, equity_peak: seed + peak, week_progress_pct: wl.week_target ? (wl.week_realized_pnl / wl.week_target) * 100 : 0, reconcile_drift: 0,
+  }
+  const hours = trade_learning.map((t) => ({ key: `${String(t.hour_et).padStart(2, '0')}:00`, pnl: t.realized_pnl }))
+  const vix = trade_learning.map((t) => ({ key: vixBucket(t.vix_at_entry) ?? '', pnl: t.realized_pnl }))
+  const by_hour = bucketRows(hours, [...new Set(hours.map((h) => h.key))].sort())
+  const by_vix = bucketRows(vix, ['VIX < 15', 'VIX 15–20', 'VIX 20–25', 'VIX 25+'])
+  return {
+    status: 'live', generated_at: iso(), data_source: 'mock',
+    data: { account: { wealth_model: wl.model_name, wealth_seed: seed, wealth_week: wl.current_week, wealth_phase: wl.phase }, wealth_context, strategy_performance, trade_learning, attribution_breakdown: { by_vix, by_hour, has_data: trade_learning.length > 0, trades_with_attribution: trade_learning.length } },
+  }
+}
