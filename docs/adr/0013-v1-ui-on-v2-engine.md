@@ -1,7 +1,7 @@
 # ADR-0013 — The V2 UI is the V1 UI, fed by the V2 engine
 
-**Status:** Proposed — awaits the owner's explicit choice in D-13 (third review item 7). The A1 v3.1
-baseline §2.0 specifies five workspaces; this ADR is the alternative the owner asked for on 2026-11-13.
+**Status:** Accepted — owner signed D-13 option (a) with `DESIGN_FROZEN`, 2026-11-14. It replaces the
+five-workspace layout of A1 v3.1 §2.0.
 
 ## Context
 Three new V2 UI designs were built and compared with V1 side by side. The owner preferred V1's

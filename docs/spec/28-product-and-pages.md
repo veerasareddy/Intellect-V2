@@ -7,11 +7,10 @@ Rule for every feature: **it changes a trading decision or protects money, or it
 
 ## 1. Page map and ownership (REQ-UI-002, REQ-UI-008, ADR-0013, D-13)
 
-**Proposed, pending owner decision D-13** (2026-11-14). The owner compared three new V2 designs
-with V1 and asked for V1's UI on the V2 engine (`ui-v1/`). The signed baseline (A1 v3.1 §2.0)
-specifies five workspaces instead. If the owner chooses (b) five workspaces, every page below
-becomes a subview as mapped in `docs/review/GATE0-2026-11-14b.md` §2; no capability changes.
-Pages proposed for V2.1 (D-14) are hidden from the sidebar and listed in 29-parity-register.
+**Signed with `DESIGN_FROZEN`, 2026-11-14 (D-13 option (a)).** The owner compared three new V2
+designs with V1 and chose V1's UI on the V2 engine (`ui/`), instead of the five workspaces in A1
+v3.1 §2.0 (the mapping between the two is in `docs/review/GATE0-2026-11-14b.md` §2). Pages
+deferred to V2.1 (D-14) are not in the sidebar and are listed in 29-parity-register.
 
 | # | Page (V1 name) | One job | Owns (full tables live only here) | Replaces prototype page |
 |---|---|---|---|---|

@@ -24,13 +24,13 @@ Goals in priority order. When two goals conflict, the higher one wins.
 | 6 | Easy distribution | One git tag produces signed installers for three operating systems; updates are staged and reversible. |
 
 **Non-goals for V2.0:** cloud hosting, several users on one install, Python, multiple UI themes.
-**Proposed for V2.1, pending the owner's signature row by row (D-14, 29-parity-register):**
+**Deferred to V2.1, signed with `DESIGN_FROZEN` (D-14, 29-parity-register):**
 research (backtest core, walk-forward, Monte Carlo, drift, pattern mining, replays), AI
 features (postmortem, discovery, Ask-AI, strategy DNA), the Options Intelligence, Charts, Live
 Feed, Labs and integration-test pages, market-regime classification, scanner fusion, the
 automated spread lane, the daily system report, real SMS delivery (the channel ships as a
 mock-only adapter, REQ-ALR-009), session time machine, mobile companion. Nothing in this list is
-deferred until the owner signs it.
+added to V2.0 without a new freeze.
 
 ## 2. Success criteria
 

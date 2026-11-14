@@ -6,7 +6,7 @@ measured certification are now separate markers, in this order:
 
 | Marker | Who | When | Unlocks |
 |---|---|---|---|
-| `DESIGN_FROZEN` | Owner types it | After the reviewer returns GO on the spec (every R01–R08 resolved in the spec, R09 specified) and the owner has signed every OPEN_OWNER item in the Gate 0 packet | S0 only |
+| `DESIGN_FROZEN` ✅ typed 2026-11-14 | Owner types it | After the reviewer returns GO on the spec (every R01–R08 resolved in the spec, R09 specified) and the owner has signed every OPEN_OWNER item in the Gate 0 packet | S0 only |
 | `S0_CERTIFIED` | Owner types it | After S0's exit criteria pass: crash matrix and durable-flush / 35 ms benchmarks measured on every supported OS | S0b and S1 |
 | `UI_PROTOTYPE_APPROVED` | Owner types it | After `ui-v1` passes the A1–A14 checks (REQ-UI-049) | S4 (the first slice that connects the UI to the engine) |
 

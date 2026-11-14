@@ -1,6 +1,6 @@
 # ADR-0014 — Adopt the baseline eight crates
 
-**Status:** Proposed (decision D-15, awaits owner signature) · **Date:** 2026-11-14
+**Status:** Accepted (D-15 signed with `DESIGN_FROZEN`, 2026-11-14) · **Date:** 2026-11-14
 **Supersedes:** the nine-crate table in spec 04 §3 (2026-11-12)
 
 ## Context
