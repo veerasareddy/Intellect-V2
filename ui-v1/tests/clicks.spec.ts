@@ -19,7 +19,7 @@ test('header Dry Run toggle and the option chart popup', async ({ page }) => {
   const confirm = page.getByRole('button', { name: /^(Confirm|Enable|Yes)/i })
   if (await confirm.count()) await confirm.first().click()
   await expect.poll(() => page.evaluate(async () => (await (await fetch('/api/system/safety-status')).json()).dry_run), { timeout: 10_000 }).toBe(true)
-  await page.screenshot({ path: `${process.env.SHOTS_DIR ?? '/tmp'}/click-dryrun.png` })
+  await page.screenshot({ path: `${process.env.SHOTS_DIR ?? 'test-results/shots'}/click-dryrun.png` })
 
   // Chart icon on the ATM call row → OptionChartModal, fed by /api/health/option-bars-full
   // (fetch is answered in-page, so there is no network response to wait for; read the route directly)
@@ -30,7 +30,7 @@ test('header Dry Run toggle and the option chart popup', async ({ page }) => {
   expect(body.bars.length).toBeGreaterThan(20)
   await icon.click()
   await page.waitForTimeout(2500)
-  await page.screenshot({ path: `${process.env.SHOTS_DIR ?? '/tmp'}/click-chart.png` })
+  await page.screenshot({ path: `${process.env.SHOTS_DIR ?? 'test-results/shots'}/click-chart.png` })
 
   expect(await page.evaluate(() => window.__mockMissing)).toEqual([])
   expect(await page.evaluate(() => window.__intellectBlocked)).toEqual([])

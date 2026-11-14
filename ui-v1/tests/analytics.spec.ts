@@ -13,7 +13,7 @@ test('analytics page renders from V2 receipts', async ({ page }) => {
   await page.waitForTimeout(1500)
   await page.evaluate(() => { window.location.hash = 'review' })
   await page.waitForTimeout(3000)
-  await page.screenshot({ path: `${process.env.SHOTS_DIR ?? '/tmp'}/analytics.png`, fullPage: true })
+  await page.screenshot({ path: `${process.env.SHOTS_DIR ?? 'test-results/shots'}/analytics.png`, fullPage: true })
 
   const body = page.locator('body')
   await expect(body).not.toContainText('Data unavailable')
