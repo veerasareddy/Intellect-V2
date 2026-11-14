@@ -42,6 +42,11 @@ stateDiagram-v2
   OPEN --> EXITING
   EXITING --> FLAT_PENDING_FINAL
   OPEN --> FLAT_PENDING_FINAL
+  OPEN --> FLAT_ENTRY_WORKING
+  EXITING --> FLAT_ENTRY_WORKING
+  FLAT_ENTRY_WORKING --> OPEN
+  FLAT_ENTRY_WORKING --> FLAT_PENDING_FINAL
+  FLAT_PENDING_FINAL --> OPEN : late execution
   FLAT_PENDING_FINAL --> CLOSED_FINAL
   CLOSED_FINAL --> CLOSED_FINAL : correction → receipt REVISED
 ```
@@ -56,17 +61,33 @@ stateDiagram-v2
 | OPEN | Further entry fill | OPEN (protection required qty grows) | T-FSM-012 |
 | OPEN | Exit decided: protective sell starts filling, shield exit, or owner exit | EXITING | T-FSM-013 |
 | EXITING | Exit fill, ledger qty still > 0 | EXITING | T-FSM-014 |
-| EXITING | Ledger qty 0 AND broker position 0 for ExposureKey | FLAT_PENDING_FINAL (receipt PROVISIONAL) | T-FSM-009 |
-| OPEN | Ledger qty 0 AND broker position 0 (exit filled in one fill) | FLAT_PENDING_FINAL | T-FSM-015 |
+| EXITING | Ledger qty 0 AND broker position 0 for the allocation AND every order of the trade terminal with evidence (closure barrier) | FLAT_PENDING_FINAL (receipt PROVISIONAL) | T-FSM-009 |
+| OPEN | Ledger qty 0 AND broker position 0 (exit filled in one fill) AND closure barrier holds | FLAT_PENDING_FINAL | T-FSM-015 |
 | EXITING | Ledger qty 0 but broker position ≠ 0 | EXITING + RECONCILING overlay | T-FSM-016 |
 | FLAT_PENDING_FINAL | All commission reports received, or fee timeout (D-04) | CLOSED_FINAL (receipt FINAL, wealth posting) | T-FSM-017 |
 | CLOSED_FINAL | Late fee or execution correction | CLOSED_FINAL (receipt REVISED n+1, wealth correction posting) | T-FSM-018 |
 | any non-terminal | Broker and ledger quantities differ | same state + RECONCILING overlay; entries blocked on ExposureKey | T-FSM-019 |
 | RECONCILING overlay | Quantities agree again | overlay cleared | T-FSM-020 |
 | OPEN or EXITING | Attempt to mark FAILED | refused `FILL_EVIDENCE_PRESENT` | T-FSM-021 |
+| OPEN or EXITING | Ledger qty 0 and broker position 0, but an order of the trade that can add exposure (ENTRY, including UNKNOWN or CANCEL_PENDING) is not terminal | FLAT_ENTRY_WORKING (no receipt, protection NONE, entry reservation kept) | T-FSM-134 |
+| FLAT_ENTRY_WORKING | Further entry fill | OPEN (new lot, protection obligated at once) | T-FSM-135 |
+| FLAT_ENTRY_WORKING | Every order of the trade terminal with evidence, ledger 0, broker 0 | FLAT_PENDING_FINAL (receipt PROVISIONAL) | T-FSM-136 |
+| FLAT_ENTRY_WORKING | Owner cancels the entry remainder, or `trade.cancel_entry_remainder_on_flat` is on | FLAT_ENTRY_WORKING (cancel pending; the remainder can still fill) | T-FSM-137 |
+| FLAT_PENDING_FINAL | Execution arrives for an order of the trade (fill reported after its terminal status) | OPEN + RECONCILING overlay; PROVISIONAL receipt VOID; CRITICAL `trade.fill_after_terminal` | T-FSM-138 |
+| CLOSED_FINAL | Execution arrives that changes quantity (not a fee or price correction) | CLOSED_FINAL unchanged; a continuation trade (`continuation_of` = this trade, same policy) opens with protection obligated; CRITICAL `trade.fill_after_final` | T-FSM-139 |
 
 ABANDONED and CLOSED_FINAL are terminal. A trade with fill evidence can only end through
 CLOSED_FINAL (REQ-ACC-006).
+
+**Closure barrier (REQ-ACC-011, review B03).** A trade cycle cannot become FINAL while any of
+its orders can still produce a fill. "Flat for a moment" (FLAT_ENTRY_WORKING) is not "closed":
+no receipt and no wealth posting exist until the barrier holds. A FINAL trade is never
+reopened; a quantity-changing execution after FINAL opens a continuation trade (T-FSM-139).
+
+Worked case (09 §7): BUY 1,000 → 200 fill → 200 target sell fills → FLAT_ENTRY_WORKING with
+800 working → 300 more fill → OPEN → 300 sell → FLAT_ENTRY_WORKING → owner cancels 500 →
+cancel confirmed → FLAT_PENDING_FINAL → fees → CLOSED_FINAL with one receipt and one wealth
+posting.
 
 ### Order (AccountAuthority, per order)
 
@@ -87,12 +108,15 @@ stateDiagram-v2
   ACKED --> REPLACE_PENDING
   REPLACE_PENDING --> ACKED
   UNKNOWN --> ACKED
+  UNKNOWN --> FILLED
+  UNKNOWN --> NOT_ACCEPTED
+  UNKNOWN --> OWNER_DECLARED_DEAD
 ```
 
 | From | Event | To | Test |
 |---|---|---|---|
-| — | Authority creates order, intent journaled | CREATED | T-FSM-022 |
-| CREATED | Bytes written to venue socket | SUBMITTING | T-FSM-023 |
+| — | Authority creates order; mutation record appended to the journal | CREATED | T-FSM-022 |
+| CREATED | Record durable (`seq ≤ durable_seq`), then bytes written to the venue socket | SUBMITTING | T-FSM-023 |
 | SUBMITTING | Venue ack | ACKED | T-FSM-024 |
 | SUBMITTING | No answer within venue ack timeout (IBKR 3 s, REST venues 5 s) | UNKNOWN (no retry; query by client ID) | T-FSM-025 |
 | SUBMITTING | Venue reject | REJECTED (terminal) | T-FSM-026 |
@@ -110,13 +134,26 @@ stateDiagram-v2
 | REPLACE_PENDING | Venue rejects amend (e.g. IBKR Error 201) | ACKED (old price/qty) + reason | T-FSM-038 |
 | UNKNOWN | Query finds order working | ACKED | T-FSM-039 |
 | UNKNOWN | Query finds order filled | FILLED (executions recovered from history) | T-FSM-040 |
-| UNKNOWN | Query finds nothing after 3 queries over 10 s | ABANDONED_UNKNOWN + alert `order.unknown` | T-FSM-041 |
+| UNKNOWN | Query finds nothing (NOT_FOUND) | UNKNOWN(NOT_FOUND, attempt n): reservations, quarantine and executable-quantity counting kept; alert `order.unknown`, CRITICAL after `order.unknown_escalate_s` | T-FSM-041 |
+| UNKNOWN | PROVEN_NOT_ACCEPTED: the venue's `client_id_lookup` is CERTIFIED authoritative and says the ID was never accepted, AND execution history since creation has no execution for it, AND broker position equals the ledger, AND `order.unknown_min_settle_s` has passed | NOT_ACCEPTED (terminal; reservations released) | T-FSM-140 |
+| UNKNOWN | Query finds a terminal status (cancelled, rejected, expired) with the venue's evidence | that terminal state | T-FSM-141 |
+| UNKNOWN | Owner declares the order dead (typed confirmation, note) | OWNER_DECLARED_DEAD (terminal, audited); ExposureKey stays RECONCILING until the next matching reconcile | T-FSM-143 |
+| CREATED or SUBMITTING | Engine restart finds no ack and no terminal record | UNKNOWN(`POSSIBLY_SENT`); never re-sent | T-FSM-145 |
+| REPLACE_PENDING | Fill on the original before the venue confirms the change | REPLACE_PENDING with filled qty (the venue reduces the replacement; both sizes count as executable) | T-FSM-146 |
 | ACKED or PARTIAL | Venue expiry (end of day, 0DTE) | EXPIRED (terminal) | T-FSM-042 |
+
+**No timeout-based abandonment (REQ-A-026, review B04).** Absence from an open-order query
+never proves an order was not accepted. NOT_FOUND and PROVEN_NOT_ACCEPTED are different
+evidence; only the second (or the owner) releases exposure and risk reservations. While an
+order is UNKNOWN it counts as able to fill: a SELL counts toward `executable_sell_qty`, a BUY
+keeps its risk reservation and makes any later fill evidence create protection at once.
 
 ### Protection (AccountAuthority, per ExposureKey)
 
-`required = attributable_open_qty − confirmed_exit_qty` and
-`working = Σ remaining qty of live protective orders (ACKED, PARTIAL, REPLACE_PENDING, CANCEL_PENDING)`.
+Per allocation (one trade's share of an ExposureKey, 10 §3): `required = open_qty` (sum of the
+allocation's open lots, already net of exits) and `working = Σ remaining qty of its live
+protective orders (ACKED, PARTIAL, REPLACE_PENDING, CANCEL_PENDING)`. Exits are not subtracted
+a second time (review B06).
 
 ```mermaid
 stateDiagram-v2
@@ -128,6 +165,8 @@ stateDiagram-v2
   GAP --> PLACING
   COVERED --> OVER
   OVER --> COVERED
+  COVERED --> REPLACING
+  REPLACING --> PLACING
   COVERED --> EXIT_MODE
   EXIT_MODE --> NONE
   COVERED --> NONE
@@ -149,10 +188,16 @@ stateDiagram-v2
 | EXIT_MODE | Position flat | NONE | T-FSM-054 |
 | COVERED | Protective sell fully fills, position flat | NONE | T-FSM-055 |
 | COVERED | Protective order cancelled by venue | GAP (repair immediately) | T-FSM-056 |
+| COVERED | Desired price or quantity changes on a venue whose `replace_mode` is `CANCEL_THEN_PLACE` | REPLACING (cancel sent; the old order still counts as executable) | T-FSM-147 |
+| REPLACING | Old order terminal (CANCELLED or FILLED) | PLACING for the remaining open qty, or NONE when flat | T-FSM-148 |
+| REPLACING | No terminal confirmation within `protection.replace_gap_max_ms` | OBLIGATED; old order UNKNOWN; ExposureKey quarantined; CRITICAL `protection.replace_stuck`; nothing new placed | T-FSM-149 |
+| COVERED | Desired change on a venue certified `ATOMIC_AMEND` or `BROKER_CANCEL_REPLACE` | COVERED with the order REPLACE_PENDING | T-FSM-150 |
+| any | A new or larger sell would make `executable_sell_qty` exceed the allocation's open long qty or the broker-confirmed long qty | refused `SELL_WOULD_EXCEED_LONG`; nothing sent | T-FSM-151 |
 
-Venue change method (REQ-PRT-004): IBKR amends in place; Tastytrade, Schwab and Tradier place
-the new order, wait for its ack, then cancel the old one; a price change within one tick is
-not sent; a change to quantity and price together is a cancel-replace.
+Venue change method (REQ-PRT-004, ADR-0012): by certified `replace_mode`. Until a venue is
+certified, every venue uses CANCEL_THEN_PLACE. Two executable sells for the same quantity are
+never allowed, so coverage may briefly be absent (REPLACING) but is never doubled. A price
+change within one tick is not sent.
 
 ### Shield (AccountAuthority, per system-managed trade; durable)
 
@@ -224,6 +269,17 @@ stateDiagram-v2
 | STALE or DOWN | Data resumes | RECOVERING | T-FSM-089 |
 | RECOVERING | 3 consecutive valid updates | LIVE + alert `marketdata.recovered` | T-FSM-090 |
 
+### Quote qualification (MarketHub, per contract)
+
+A quote is execution-qualified only when each side carries its own fresh evidence
+(REQ-MD-014, REQ-MD-015, review H01).
+
+| From | Event / guard | To | Test |
+|---|---|---|---|
+| — | Contract subscribed | UNQUALIFIED(`WARMING`) | T-FSM-155 |
+| UNQUALIFIED | Bid and ask present, bid ≤ ask, sizes > 0, each side's source age ≤ `md.exec_quote_max_age_ms` (or unchanged with feed liveness confirmed for this subscription), feed epoch current | QUALIFIED | T-FSM-156 |
+| QUALIFIED | Any condition above fails | UNQUALIFIED(reason: `SIDE_MISSING`, `CROSSED`, `ZERO_SIZE`, `SIDE_STALE:bid|ask`, `EPOCH_CHANGED`) | T-FSM-157 |
+
 ### Platform mode (ModeController)
 
 | From | Event | To | Test |
@@ -259,6 +315,7 @@ Per-ExposureKey `ENTRY_BLOCKED(reason)` is a SCOPE overlay, not a platform mode.
 | — | Trade reaches FLAT_PENDING_FINAL | PROVISIONAL v1 | T-FSM-107 |
 | PROVISIONAL | Fees final or timeout | FINAL v1 | T-FSM-108 |
 | FINAL | Correction | REVISED v(n+1); earlier versions unchanged | T-FSM-109 |
+| PROVISIONAL | Trade returns to OPEN after a late execution (trade cycle, fill after terminal) | VOID (kept for audit, never counted) | T-FSM-142 |
 
 ### Alert delivery (Notify, per alert × channel)
 
@@ -293,7 +350,10 @@ Per-ExposureKey `ENTRY_BLOCKED(reason)` is a SCOPE overlay, not a platform mode.
 | — | Venue does not support combo | refused `COMBO_UNSUPPORTED` | T-FSM-126 |
 | PLANNED | Combo order written | COMBO_WORKING | T-FSM-127 |
 | COMBO_WORKING | All legs filled in ratio | OPEN | T-FSM-128 |
-| COMBO_WORKING or OPEN | Leg quantities diverge | LEG_EXPOSURE_ALERT (CRITICAL, owner action) | T-FSM-129 |
+| COMBO_WORKING or OPEN | Leg quantities diverge | LEG_EXPOSURE_ALERT: combo remainder cancelled at once, spread entries blocked on the account, CRITICAL alert repeated every 60 s until acknowledged | T-FSM-129 |
+| LEG_EXPOSURE_ALERT | Owner chooses close combo, close exposed leg or hold | EXITING, or HELD_BY_OWNER (audited) | T-FSM-152 |
+| LEG_EXPOSURE_ALERT | No owner answer within `spread.leg_exposure_owner_window_s` and a short leg is uncovered | LEG_MITIGATING: buy back each uncovered short leg with the stop ladder (risk-reducing only; never opens or sells a leg) | T-FSM-153 |
+| LEG_MITIGATING | Every uncovered short leg is flat at the broker | RESIDUAL_LONG (remaining long legs held, loss limited to premium paid; owner decides) | T-FSM-154 |
 | OPEN | Take-profit, stop-loss, EOD, gamma or breach shield | EXITING | T-FSM-130 |
 | EXITING | Close price outside 0 … width + tolerance | EXITING + `INVALID_SPREAD_CLOSE_PRICE` | T-FSM-131 |
 | EXITING | All legs flat at broker | FLAT_PENDING_FINAL | T-FSM-132 |

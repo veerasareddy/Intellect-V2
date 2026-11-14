@@ -1,5 +1,10 @@
 # Wireframe — Tracking (REQ-UI-034 … REQ-UI-037)
 
+> **Status 2026-11-13:** layout superseded by the V1 UI in `ui-v1/` (ADR-0013, spec 28 §1). The
+> control inventory below stays the checklist for behaviour; 29-parity-register maps each
+> control to its V1 page.
+
+
 Why trades happen or not, and what to change. Single-leg only; spread tracking is in the Spread Manager.
 
 ```

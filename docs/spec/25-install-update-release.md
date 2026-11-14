@@ -71,7 +71,7 @@ connect and refuses to run against a mismatch with a clear message.
 | Broker reachability | all linked venues READY | one DEGRADED | any DOWN |
 | Data entitlements | options quotes live | delayed | none |
 | Token expiry | > 48 h | < 48 h (Schwab 7-day refresh) | expired |
-| Power / sleep | AC power, no sleep | battery | slept during session |
+| Power / sleep | AC power, sleep inhibited (UNATTENDED) or owner present (ATTENDED) | battery | slept or lost power during a session with open exposure |
 | Engine service | running | restarted today | not running |
 
 ## 8. Licensing (REQ-REL-011)
@@ -79,3 +79,25 @@ connect and refuses to run against a mismatch with a clear message.
 A `License` interface exists with one implementation, `Unlicensed`, which grants every
 feature. A signed license file implementation can be added later without touching callers
 (ADR-0010).
+
+## 9. Attended and unattended operation (REQ-REL-013, review H09, D-17)
+
+A local machine that sleeps, shuts down, loses power or loses its network cannot run
+engine-side protection. V2 says so plainly instead of implying otherwise.
+
+| Protection | Where it runs | Survives machine sleep or power loss? |
+|---|---|---|
+| Protective target sell (resting LMT) | At the broker | Yes — it stays working at the broker |
+| Hard stop, shields, stop ladder, max hold, spread exits | In the engine | **No** — they act only while the engine runs |
+| Broker-side stop or OCO orders | At the broker | Not used in V2.0; enabled per venue only after its native OCO is certified (26 §2) |
+
+| Mode | Requirements | Behaviour |
+|---|---|---|
+| ATTENDED (default) | — | The engine inhibits nothing. Before the OS sleeps (power event), the engine raises CRITICAL `doctor.warning` naming each open position whose stops are engine-side |
+| UNATTENDED_ALWAYS_ON | AC power; the engine holds an OS sleep inhibitor (`caffeinate`-equivalent assertion on macOS, `SetThreadExecutionState` on Windows, `systemd-inhibit` on Linux) | Entries are refused (`UNATTENDED_REQUIREMENTS_UNMET`) while on battery or when the inhibitor cannot be held; existing protection continues |
+
+The Positions page and the top bar show a permanent line while exposure is open:
+"Stops run on this computer. If it sleeps or loses power, only the resting target sell at the
+broker protects you." After a wake or restart, the protection sweep runs before READY
+(08 §Venue connection).
+

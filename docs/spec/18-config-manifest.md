@@ -34,6 +34,9 @@ and the reference page from it. CI fails if any field is not read by the engine
 | `venue.{venue}.ack_timeout_ms` | int | 3000 (IBKR), 5000 (REST) | 500–15000 | HOT | REQ-A-013 |
 | `routing.{instrument}.data_venue` | enum venue | tastytrade | linked venues | NEXT_FLAT | REQ-MD-004 |
 | `routing.{instrument}.execution_venue` | enum venue | ibkr | linked venues | NEXT_TRADE | REQ-A-019 |
+| `protection.replace_gap_max_ms` | ms | 2000 | 250–10,000 | HOT | REQ-PRT-016 |
+| `order.unknown_escalate_s` | seconds | 30 | 5–300 | HOT | REQ-A-026 |
+| `order.unknown_min_settle_s` | seconds | 60 | 10–600 | HOT | REQ-A-026 |
 | `venue.reconcile_interval_s` | seconds | 5 | 1–60 | HOT | REQ-ACC-007 |
 
 ## Instruments
@@ -49,6 +52,7 @@ and the reference page from it. CI fails if any field is not read by the engine
 | `instrument.{instrument}.expiry_cutoff_et` | time | 16:00 | — | RESTART | REQ-G-005 |
 | `instrument.{instrument}.display_order` | int | SPX 1 … IWM 6 | 1–99 | HOT | REQ-UI-002 |
 | `instrument.{instrument}.strike_window` | int | 20 | 5–60 | NEXT_FLAT | REQ-MD-007 |
+| `md.exec_quote_max_age_ms` | ms | 2000 | 250–15,000 | HOT | REQ-MD-015 |
 | `market.feed_stale_s` | seconds | 15 | 5–60 | HOT | REQ-MD-002 |
 | `market.feed_down_s` | seconds | 60 | 15–300 | HOT | REQ-MD-002 |
 | `market.option_bar_sessions` | int | 5 | 1–10 | RESTART | REQ-MD-007 |
@@ -170,6 +174,7 @@ and the reference page from it. CI fails if any field is not read by the engine
 | `spread.reprice_attempts` | int | 3 | 0–10 | HOT | REQ-SPR-003 |
 | `spread.take_profit_pct` | pct | 0.50 | 0.05–1 | NEXT_TRADE | REQ-SPR-004 |
 | `spread.stop_loss_pct` | pct | 1.00 | 0.10–5 | NEXT_TRADE | REQ-SPR-004 |
+| `spread.leg_exposure_owner_window_s` | seconds | 60 | 15–600 | HOT | REQ-SPR-012 |
 | `spread.eod_close_et` | time | 15:50 | 09:30–16:00 | NEXT_TRADE | REQ-SPR-004 |
 | `spread.gamma_shield_minutes` | minutes | 30 | 0–120 | NEXT_TRADE | REQ-SPR-004 |
 | `spread.breach_warn_strikes` | int | 3 | 0–20 | NEXT_TRADE | REQ-SPR-004 |
@@ -200,6 +205,9 @@ and the reference page from it. CI fails if any field is not read by the engine
 | `risk.max_qty_per_contract` | int | 50 | 1–10,000 | HOT | REQ-SIG-012 |
 | `risk.max_orders_per_second` | int | 5 | 1–100 | HOT | REQ-SIG-012 |
 | `risk.fat_finger_pct` | pct | 0.20 | 0.01–1 | HOT | REQ-SIG-012 |
+| `risk.budget_summary_max_age_s` | seconds | 5 | 1–60 | HOT | REQ-A-027 |
+| `risk.budget_lease_ttl_s` | seconds | 60 | 10–600 | HOT | REQ-A-027 |
+| `trade.cancel_entry_remainder_on_flat` | bool | false | — | NEXT_TRADE | REQ-ACC-011 |
 
 ## Alerts
 
@@ -213,6 +221,9 @@ and the reference page from it. CI fails if any field is not read by the engine
 | `alerts.lane.{lane}.rate_per_min` | int | 30 / 20 / 10 | 1–120 | HOT | REQ-ALR-006 |
 | `alerts.info.digest_s` | seconds | 60 | 0–3600 | HOT | REQ-ALR-006 |
 | `alerts.mask_account` | bool | true | — | HOT | REQ-ALR-005 |
+| `alerts.recipients.{channel}` | list | [] | verified only | HOT | REQ-ALR-008 |
+| `alerts.sms.enabled` | bool | false | mock-only in V2.0 | HOT | REQ-ALR-009 |
+| `entry.marketable_unfilled_alert_ms` | ms | 2000 | 500–30,000 | HOT | REQ-TEST-012 |
 
 ## Mode
 
@@ -224,6 +235,7 @@ and the reference page from it. CI fails if any field is not read by the engine
 | `mode.auto_dry_run_after_live_trade` | bool | false | — | HOT | REQ-DRY-008 |
 | `mode.rth_restart_blackout` | bool | true | — | HOT | REQ-API-007 |
 | `mode.fee_final_timeout_min` | minutes | 30 | 1–1440 | HOT | REQ-ACC-006 |
+| `mode.operating_mode` | enum | ATTENDED | ATTENDED/UNATTENDED_ALWAYS_ON | HOT | REQ-REL-013 |
 
 ## Updates & Backups
 
@@ -248,3 +260,4 @@ and the reference page from it. CI fails if any field is not read by the engine
 | `manual.default_capital` | money | 5000 | 0–1,000,000 | HOT | REQ-UI-017 |
 | `manual.arm_window_s` | seconds | 5 | 2–15 | HOT | REQ-UI-019 |
 | `manual.quick_mode` | bool | false | — | HOT | REQ-UI-019 |
+| `manual.preflight_token_ttl_s` | seconds | 10 | 2–60 | HOT | REQ-API-006 |

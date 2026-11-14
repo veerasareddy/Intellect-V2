@@ -1,6 +1,9 @@
 # ADR-0004 — Memory-mapped journal, group commit, deterministic client order IDs
 
-**Status:** Accepted · **Date:** 2026-11-12
+**Status:** Superseded by ADR-0011 (2026-11-13) for steps 2–3 · **Date:** 2026-11-12
+
+> Superseded: sending before the fsync completes is no longer allowed (review B01). The
+> journal format, client order IDs and replay below still apply.
 
 ## Context
 Durability must not cost the send path milliseconds of fsync, but a crash must never leave an

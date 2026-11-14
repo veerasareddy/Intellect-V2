@@ -2,7 +2,7 @@
 
 The invariant engine evaluates every 1 s and on every committed event that can change a
 value. Each invariant has exactly one tier (REQ-A-022). Thresholds live in the config
-manifest and are displayed in the Dashboard Diagnostics drawer.
+manifest and are displayed in the Health page Diagnostics drawer.
 
 ## Tiers
 
@@ -30,11 +30,18 @@ Only these four may be HALT: `journal_append_failures`, `database_integrity`,
 | `oversell_events` | 0 | — | ≥ 1 | SCOPE | ledger (short where long expected) |
 | `reconcile_mismatches` | 0 | 1 | ≥ 3 | SCOPE | reconciliation |
 | `wealth_drift` | 0 | > $0 | > $5 | REPORT | wealth projector |
-| `fill_to_protection_p99` | ≤ 100 µs | 100 µs | 2 ms | REPORT | PipelineTrace histograms |
-| `signal_to_wire_p99` | ≤ 100 µs | 100 µs | 2 ms | REPORT | PipelineTrace histograms |
+| `fill_to_protection_p999` | ≤ 35 ms | 20 ms | 35 ms | REPORT | PipelineTrace histograms (durable flush included) |
+| `signal_to_handoff_p999` | ≤ 35 ms | 20 ms | 35 ms | REPORT | PipelineTrace histograms (durable flush included) |
+| `executable_sell_over_long` | 0 | — | ≥ 1 allocation | SCOPE | protection (REQ-PRT-015); should be impossible, so any value is a defect |
+| `orphan_intellect_orders` | 0 | — | ≥ 1 | SCOPE | reconciliation (ADR-0011 §6) |
+| `replace_gap_ms_max` | < 2,000 | 1,000 | 2,000 | REPORT | protection REPLACING timers (REQ-PRT-016) |
+| `allocation_ledger_mismatch` | 0 | — | ≥ 1 key | SCOPE | projector (REQ-A-024) |
+| `budget_leases_over_owner` | 0 | — | > $0 | SCOPE (all entries) | PortfolioGuard (REQ-A-027) |
+| `unqualified_quote_entry_attempts` | 0 | 1 | ≥ 3 | REPORT | dispatch-time gate (REQ-API-009) |
+| `marketable_buy_unfilled` | 0 | 1 | ≥ 3 per session | REPORT | OrderTrace watchdog (17b L-26) |
 | `feed_stale_instruments` | 0 | 1 | ≥ 2 | HEAL | MarketHub feed FSM |
 | `alert_critical_backlog` | < 10 | 10 | 50 | REPORT | notify lanes |
-| `journal_fsync_lag_ms` | < 5 | 5 | 50 | REPORT | group commit |
+| `journal_flush_p999_ms` | < 10 | 10 | 25 | REPORT | journal writer, per OS |
 | `disk_free_mb` | > 2,048 | 2,048 | 512 | REPORT (SCOPE all entries below 512) | Doctor |
 | `clock_drift_ms` | < 100 | 100 | 1,000 | REPORT | Doctor (NTP) |
 
@@ -57,3 +64,6 @@ Any "yes" means changes are required.
 10. Does a test double offer a capability the production component lacks?
 11. Is one concept now implemented in two places?
 12. Is any new config field not read by the engine?
+13. Can any venue mutation leave the engine before its journal record is durable?
+14. Can two sells that are both able to fill cover the same quantity at any moment?
+15. Can a trade become FINAL, or an order be released, while something can still fill?

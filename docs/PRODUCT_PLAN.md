@@ -1,5 +1,9 @@
 # Intellect V2 — Product Plan (for owner review)
 
+> **Superseded in part (2026-11-13).** The page map below was replaced by the V1 page set
+> (ADR-0013, spec 28 §1). Spread separation, actionable statistics and Scalper Grade targets
+> still apply as written in spec 28.
+
 Status: APPROVED by the owner 2026-11-13 ("go ahead"), with the decisions in §9.
 Date: 2026-11-13. Applied to the spec in docs/spec/28-product-and-pages.md and 01; wireframes in docs/ui/wireframes/.
 

@@ -15,22 +15,25 @@ sequenceDiagram
   participant J as Journal
   participant V as IBKR adapter
   participant N as Notify / UI
-  MH->>SG: bar close SPX:20261112:5900:C (2m)
+  MH->>SG: bar close SPXW:SPX:20261112:5900:C (2m)
   SG->>SG: OSS trigger → lane spx_oss_call_2m rules → strike Δ0.30 → VOG GO → size 10
   SG->>AA: EntryIntent(decision_id, contract, qty 10, limit 4.00, shield DAY, target 3%)
   AA->>PG: budget slice check (local lease)
   AA->>J: TradePlanned + OrderCreated(ENTRY, client_id = order_id)
+  J-->>AA: durable_seq covers OrderCreated (ADR-0011)
   AA->>V: PlaceOrder BUY 10 @ 4.00
   V-->>AA: Ack
   V-->>AA: Fill exec_id=E1 qty 4 @ 4.00
-  AA->>J: ExecutionConfirmed + LedgerEntry(BUY) + ProtectionObligated(4)
-  AA->>V: PlaceOrder SELL 4 @ 4.12 (PROTECT)
+  AA->>J: ExecutionConfirmed + LedgerEntry(BUY) + ProtectionObligated(4) + OrderCreated(PROTECT)
+  J-->>AA: durable_seq (one flush covers the fill and the protective order)
+  AA->>V: PlaceOrder SELL 4 @ 4.20 (PROTECT; 4.00 × 1.03 = 4.12 snaps up to the 0.10 tick)
   AA->>N: positions / protection deltas, alert order.entry.partial
   V-->>AA: Fill exec_id=E2 qty 6 @ 4.00
-  AA->>J: ExecutionConfirmed + LedgerEntry(BUY) + ProtectionResized(10)
-  AA->>V: CancelReplace PROTECT → SELL 10 @ 4.12 (qty and price rule)
+  AA->>J: ExecutionConfirmed + LedgerEntry(BUY) + ProtectionResized(10) + OrderReplaceRequested
+  J-->>AA: durable_seq
+  AA->>V: Resize PROTECT → SELL 10 @ 4.20 by replace_mode (amend if certified, else cancel → confirm → place 10)
   Note over AA: shields evaluate on every quote of the held contract + 100 ms timer
-  V-->>AA: Fill exec_id=E3 SELL 10 @ 4.12
+  V-->>AA: Fill exec_id=E3 SELL 10 @ 4.20
   AA->>J: ExecutionConfirmed + LedgerEntry(SELL, FIFO) 
   AA->>V: QueryPosition(ExposureKey)
   V-->>AA: position 0 (broker-zero evidence)
@@ -42,9 +45,10 @@ sequenceDiagram
 
 Key rules shown:
 - Protection starts at the **first** fill, not when the entry completes (REQ-PRT-001).
-- Protection grows with fills; a change in both quantity and price is a cancel-replace
-  (REQ-PRT-004).
-- Closure needs broker-zero evidence and final fees (REQ-ACC-006).
+- No venue byte leaves before its journal record is durable (REQ-A-013).
+- Protection grows with fills through the venue's certified `replace_mode`; two sells able to
+  fill the same quantity never exist at once (REQ-PRT-004, REQ-PRT-015).
+- Closure needs broker-zero evidence, every order terminal and final fees (REQ-ACC-006).
 - The wealth posting is written in the same journal transaction as `TradeClosedFinal`
   (REQ-WM-002).
 
@@ -105,7 +109,7 @@ If leg quantities diverge at any point, the plan enters `LEG_EXPOSURE_ALERT`
 2. AccountAuthority routes the EntryIntent to the **SimBroker** account for the DRY book.
 3. SimBroker fills instantly at the intent limit; the trade closes at the same price
    (REQ-DRY-003).
-4. Records are journaled in the DRY book; Trade Logs, the Spread Manager and Tracking show them with 🧪; Portfolio, wealth and
+4. Records are journaled in the DRY book; Analytics, Spreads and Trade Story show them with 🧪; Portfolio, wealth and
    reconciliation never see them (REQ-DRY-004).
 5. Operational alerts carry the 🧪 DRY RUN badge (REQ-DRY-006).
 

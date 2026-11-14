@@ -17,7 +17,7 @@
 | DRY-1 | One switch per environment, persisted, survives restart. Live defaults to ON at first install (REQ-DRY-001). |
 | DRY-2 | `PUT /v1/mode/dry-run {environment, enabled}`; `enabled` is required with no default. Turning it off in live requires a confirmation step in the UI (REQ-DRY-002). V1 once defaulted this parameter to true and "Go Live" silently enabled dry run. |
 | DRY-3 | When ON, automated entries run the full pipeline (scanner → strategy → VOG → sizing → risk rails). The intent goes to the SimBroker for the DRY book, fills instantly at the intent limit, and closes at the same price (REQ-DRY-003). |
-| DRY-4 | Dry trades are journaled in the DRY book. Trade Logs, the Spread Manager and Tracking show them with 🧪; Portfolio, wealth and broker reconciliation never include them (REQ-DRY-004). |
+| DRY-4 | Dry trades are journaled in the DRY book. Analytics, Spreads and Trade Story show them with 🧪; Portfolio, wealth and broker reconciliation never include them (REQ-DRY-004). |
 | DRY-5 | Dry Run never blocks manual orders, owner cancels or modifies, or protection and exits of real broker exposure (REQ-DRY-005). V1 incident M08338A8F (−$1,240) came from dry run refusing to protect a real position. |
 | DRY-6 | Operational alerts carry a 🧪 DRY RUN badge in paper and live (REQ-DRY-006). |
 | DRY-7 | Automated spreads are simulated as combos through the SimBroker (REQ-DRY-007). |

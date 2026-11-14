@@ -1,5 +1,10 @@
 # Wireframe — Configuration (REQ-UI-040, REQ-UI-041)
 
+> **Status 2026-11-13:** layout superseded by the V1 UI in `ui-v1/` (ADR-0013, spec 28 §1). The
+> control inventory below stays the checklist for behaviour; 29-parity-register maps each
+> control to its V1 page.
+
+
 Every field is generated from the manifest (18-config-manifest). Basic first, Advanced collapsed (REQ-CFG-008).
 
 ```

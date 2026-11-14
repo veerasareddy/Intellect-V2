@@ -67,11 +67,17 @@ opens a short lot credits `POS` and debits `CASH`.
 
 ## 5. Closure rule
 
-A trade becomes CLOSED_FINAL only when (REQ-ACC-006):
-1. ledger quantity for every lot of the trade is 0, **and**
-2. the broker reports position 0 for the ExposureKey (a fresh position query, not a cached
-   snapshot), **and**
-3. commission reports for every execution are received, or the fee timeout has elapsed (D-04).
+A trade becomes CLOSED_FINAL only when (REQ-ACC-006, REQ-ACC-011):
+1. ledger quantity for every lot of the trade's allocations is 0, **and**
+2. a fresh broker position query (not a cached snapshot) agrees with Σ allocations on each of
+   the trade's ExposureKeys, **and**
+3. **every order of the trade is terminal with evidence** — no entry, add, protective, cancel
+   or replace command can still produce a fill (UNKNOWN blocks closure), **and**
+4. commission reports for every execution are received, or the fee timeout has elapsed (D-04).
+
+A trade that is flat while an entry still works is FLAT_ENTRY_WORKING: no receipt, no wealth
+posting. A FINAL trade is never reopened; a later quantity-changing execution opens a linked
+continuation trade (REQ-ACC-012).
 
 A missing position in a broker snapshot is never treated as zero. It triggers a fresh query
 and, if the answer is still missing, the RECONCILING overlay.
@@ -92,7 +98,7 @@ and, if the answer is still missing, the RECONCILING overlay.
 
 ## 7. Worked example (required fixture `T-ACC-010`)
 
-SPX 0DTE call `SPX:20261112:5900:C`, multiplier 100, Rapid Shield, target +3%, IBKR paper.
+SPX 0DTE call `SPXW:SPX:20261112:5900:C`, multiplier 100, Rapid Shield, target +3%, IBKR paper.
 Fee fixture: commission $0.65 per contract, exchange fees $0.30 per contract.
 Quantities are chosen to exercise partial fills, not to suggest a size.
 
@@ -104,11 +110,11 @@ order would target 4.12.
 |---|---|---|---|---|
 | 09:45:00 | BUY 1000 @ 4.00 working | — | — | NONE |
 | 09:45:02 | E1 BUY 200 @ 4.00 | J1: Dr `POS` 80,000.00 / Cr `CASH` 80,000.00 | L1 200 @ 4.00 | OBLIGATED 200 → P1 SELL 200 @ 4.20 COVERED |
-| 09:47:10 | E2 SELL 200 @ 4.20 (P1 fills) | J2: Dr `CASH` 84,000.00 / Cr `POS` 80,000.00, Cr `PNL:REALIZED` 4,000.00 | L1 closed | NONE (entry still working 800) |
-| 09:48:30 | E3 BUY 300 @ 4.00 | J3: Dr `POS` 120,000.00 / Cr `CASH` 120,000.00 | L2 300 @ 4.00 | P2 SELL 300 @ 4.20 COVERED |
-| 09:52:00 | Owner cancels the remaining 500 | — | — | unchanged |
+| 09:47:10 | E2 SELL 200 @ 4.20 (P1 fills) | J2: Dr `CASH` 84,000.00 / Cr `POS` 80,000.00, Cr `PNL:REALIZED` 4,000.00 | L1 closed | NONE. Trade → **FLAT_ENTRY_WORKING** (800 still working; no receipt) |
+| 09:48:30 | E3 BUY 300 @ 4.00 | J3: Dr `POS` 120,000.00 / Cr `CASH` 120,000.00 | L2 300 @ 4.00 | Trade → OPEN; P2 SELL 300 @ 4.20 COVERED |
+| 09:52:00 | Owner cancels the remaining 500; venue confirms at 09:52:01 | — | — | unchanged; entry order now terminal (CANCELLED) |
 | 10:05:40 | E4 SELL 300 @ 4.20 (P2 fills) | J4: Dr `CASH` 126,000.00 / Cr `POS` 120,000.00, Cr `PNL:REALIZED` 6,000.00 | L2 closed | NONE |
-| 10:05:41 | Broker position query = 0 | — | — | Trade → FLAT_PENDING_FINAL; receipt v1 PROVISIONAL (gross 10,000.00, fees pending) |
+| 10:05:41 | Broker position query = 0; every order terminal | — | — | Closure barrier holds → FLAT_PENDING_FINAL; receipt v1 PROVISIONAL (gross 10,000.00, fees pending) |
 | 10:06:30 | Commission reports E1–E4 (1,000 contracts) | J5: Dr `FEES:COMMISSION` 650.00, Dr `FEES:EXCHANGE` 300.00 / Cr `CASH` 950.00 | — | Trade → CLOSED_FINAL; receipt v1 FINAL; wealth posting TRADE_PNL +9,050.00 |
 | next day | Exchange fee correction on E4: +$0.05 × 300 | J6: Dr `FEES:EXCHANGE` 15.00 / Cr `CASH` 15.00 | — | Receipt v2 REVISED; wealth posting TRADE_PNL −15.00 |
 
@@ -144,5 +150,7 @@ order would target 4.12.
 | Replay twice → byte-identical projections | T-A-007 |
 | Late correction creates REVISED and never edits | T-ACC-005 |
 | No CLOSED_FINAL without broker-zero | T-ACC-006 |
+| No receipt or wealth posting while any order of the trade can fill | T-ACC-011 |
+| Fill after FINAL opens a continuation trade, never edits the FINAL one | T-ACC-012 |
 | Reconciliation repairs from history, never infers | T-ACC-008 |
 | Wealth sum equals Σ TRADE_PNL net | T-WM-006 |

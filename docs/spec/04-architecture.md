@@ -47,7 +47,11 @@ flowchart TB
 ## 3. Crates
 
 Nine crates plus `xtask`. Dependencies point downward only, enforced by a CI test that parses
-`cargo metadata` (REQ-A-014, T-A-014).
+`cargo metadata` (REQ-A-014, T-A-014). The count is kept by decision D-15; each crate exists
+because it is a compile-time authority boundary (a crate that must not see another's types),
+not for packaging. `notify` and `api` are separate so that alert and HTTP code can never reach
+the account crate's state. Reconciling with the reviewer's eight-crate baseline waits for that
+list (Gate 0 packet item G-15).
 
 | Crate | Responsibility | May depend on |
 |---|---|---|
@@ -72,7 +76,7 @@ cannot call a broker SDK.
 | Feed | 1 per market feed | Yes | Read socket → parse → publish to quote book → push tick to signal ring and to rings of accounts holding that contract |
 | Signal | 1 | Yes | On tick: incremental indicators, live triggers. On bar close: precompute VOG and bar rules, re-arm order templates. Emit EntryIntent to the target account ring |
 | AccountAuthority | 1 per (venue, account, environment) | Yes | Drain in strict order: (1) venue events, (2) owner commands, (3) entry intents, (4) quotes for held contracts, (5) timers (100 ms). Every state change for the account happens here |
-| Journal group commit | 1 | No | fsync every 1 ms or 64 KB, whichever first |
+| Journal writer | 1 | No | Append records; start a durable flush as soon as a venue-mutation record is pending; publish `durable_seq` (ADR-0011) |
 | Edge runtime | Tokio worker pool | No | Venue sockets, API, WebSocket, projector, notify, storage writers, Doctor |
 
 Venue events come first in the drain order so that a fill is always applied before a new
@@ -84,25 +88,31 @@ command that depends on it is evaluated.
 input log therefore reproduces the same state, which enables replay tests, shadow mode and
 crash recovery.
 
-## 5. Durable intent without slowing the send (REQ-A-013, ADR-0004)
+## 5. Durable intent before every broker side effect (REQ-A-013, ADR-0011)
 
-1. The AccountAuthority appends `OrderCreated` to the memory-mapped journal (a page-cache
-   write, about 1 µs).
-2. It writes the order to the venue socket with client order ID = OrderId (base32, trimmed to
-   the venue's length limit).
-3. The group-commit thread fsyncs within 1 ms or 64 KB.
-4. After a crash, startup replays the journal and asks each venue for every non-terminal
-   order by client order ID. An order the venue does not know stays `UNKNOWN`; new entries on
-   that ExposureKey stay blocked until it is reconciled.
+Changed 2026-11-13 (review B01). The earlier design sent the order before its journal record
+was flushed; that window is now closed.
 
-Crash windows and outcomes:
+1. The AccountAuthority appends the mutation record (`OrderCreated`, `OrderCancelRequested` or
+   `OrderReplaceRequested`) to the journal and queues the matching `VenueCommand` with the
+   record's `seq`.
+2. The journal writer flushes on demand (`fdatasync` / `F_FULLFSYNC` / `FlushFileBuffers`) and
+   publishes `durable_seq` when the flush completes.
+3. The dispatcher writes a command to the venue only when `seq ≤ durable_seq`, using the
+   OrderId as the client order ID (base32, trimmed to the venue's length limit).
+4. After a crash nothing is re-sent. Every non-terminal order is resolved by the UNKNOWN
+   protocol (08 §Order); entries on its ExposureKey stay blocked until it is resolved.
 
-| Crash point | Journal has | Venue has | Recovery |
+| Crash point | Journal after reboot | Venue | Recovery |
 |---|---|---|---|
-| Before append | Nothing | Nothing | Nothing to do |
-| After append, before socket write | OrderCreated | Nothing | Query by client ID → not found → mark ABANDONED with reason `CRASH_BEFORE_SEND` |
-| After socket write, before fsync | Possibly nothing (page lost) | Order | Startup reconciliation finds a venue order with an Intellect client ID and no journal record → import as `ORPHAN_INTELLECT_ORDER`, alert, reconcile |
-| After fsync | OrderCreated | Order | Query by client ID → adopt true state |
+| Before append | No record | Nothing | Nothing to do |
+| Appended, flush not complete | Record may or may not exist | Nothing (send is gated on `durable_seq`) | Absent → nothing. Present → UNKNOWN(`POSSIBLY_SENT`), UNKNOWN protocol, never re-sent |
+| Durable, bytes not written | Record | Nothing | UNKNOWN(`POSSIBLY_SENT`) → UNKNOWN protocol |
+| Bytes written, no ack | Record | Order may exist | UNKNOWN protocol: client-ID query, execution history, position |
+| Acked | Record | Order | Client-ID query → adopt the true state |
+
+A venue order with an Intellect client ID and no journal record (`ORPHAN_INTELLECT_ORDER`)
+cannot occur by construction; finding one is a CRITICAL defect (ADR-0011 §6).
 
 ## 6. Startup sequence
 
@@ -116,14 +126,16 @@ Crash windows and outcomes:
 5. Reconcile orders, executions and positions per ExposureKey; import unknown positions as
    EXTERNAL/UNRESOLVED (REQ-A-023).
 6. Run a protection sweep; then the venue becomes READY.
-7. Entries open only when the boot readiness gate passes: fresh underlying (< 5 s) and chain
-   loading started (REQ-MD-011).
+7. Entries open only when the boot readiness gate passes (REQ-MD-011): the underlying is
+   fresh, the chain snapshot for each enabled lane's delta band is complete, and the exact
+   contract an entry would use has an execution-qualified quote (REQ-MD-015). "Chain loading
+   started" is no longer enough.
 
 ## 7. Failure behaviour
 
 | Failure | Response |
 |---|---|
-| Journal append fails | HALTED: no new entries anywhere; protection keeps running from memory; alert critical |
+| Journal append fails | HALTED: no new entries anywhere. Risk-reducing commands go through the emergency segment first (ADR-0011 §7); if that fails too, nothing is sent and resting broker orders stay in place; alert critical |
 | Database integrity fails | HALTED at boot |
 | One venue disconnects | That venue → DOWN; its ExposureKeys keep last known protection at the broker; entries on that venue blocked; others unaffected |
 | One order UNKNOWN | Only that ExposureKey is quarantined (SCOPE), not the platform |
@@ -134,3 +146,18 @@ Crash windows and outcomes:
 
 **No fallback authority.** When the canonical path is unavailable the system fails closed for
 entries; it never routes through another venue, another component or a legacy path.
+
+## 8. Cross-account risk budget (REQ-A-010, REQ-A-027)
+
+Added 2026-11-13 (review H03). PortfolioGuard runs on its own thread and is the only writer of
+budget leases. Every step is a journal record, so a crash restores the exact state.
+
+| Step | Record | Rule |
+|---|---|---|
+| Grant | `BudgetLeaseGranted{lease_id, account, amount, expires_ts, summary_ts}` | Requests are served one at a time; Σ live leases ≤ owner budget at every instant. No grant when the account's broker summary is older than `risk.budget_summary_max_age_s` (5 s) |
+| Reserve | Inside `OrderCreated`: `reservation{lease_id, amount}` | Amount = worst-case loss of the order: premium × qty × multiplier for a long option, `max_loss` for a spread. Refused locally with `RISK_BUDGET_EXCEEDED` when the lease cannot cover it |
+| Release | `BudgetReservationReleased` | Only when the order is terminal with evidence (never on timeout; UNKNOWN keeps its reservation) |
+| Return / expiry | `BudgetLeaseReturned`, `BudgetLeaseExpired` | Unused amount returns to the owner pool; a lease expires after `risk.budget_lease_ttl_s` (60 s) unless renewed |
+| Boot | — | Leases past expiry are expired on replay; no new grants until every venue is past SYNCING and its summary is fresh |
+
+Daily-loss and open-risk rails read these records, not a cached account summary.

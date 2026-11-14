@@ -1,5 +1,11 @@
 # INTELLECT V2 — APPROVED EXECUTION PLAN (Phase 1: Spec + Wireframes + UI Prototype)
 
+> **Historical planning document (2026-11-12).** The specification in `docs/spec/` is binding
+> and supersedes this file wherever they differ. Sections on durability (send before fsync),
+> latency (100 µs as binding), protection replacement (place-then-cancel), UNKNOWN orders,
+> ContractId, positions and pages were corrected in the spec on 2026-11-13 after the
+> independent review; see `docs/review/GATE0-2026-11-13.md`.
+
 > Saved verbatim from the approved plan (2026-11-12). The normative specification lives in
 > `docs/spec/`; this file is the record of what was approved.
 
@@ -109,7 +115,7 @@ Durable intent without slowing send: (1) append intent to mmap journal; (2) send
 | Concept | Form | Rules |
 |---|---|---|
 | InstrumentId | SPX, SPY, ES, NQ, QQQ, IWM, VIX | From registry |
-| ContractId | `SYMBOL:YYYYMMDD:STRIKE:RIGHT` e.g. `SPX:20261112:5900:C` | Only identity of an option; broker IDs are mappings |
+| ContractId | `CLASS:UNDERLYING:YYYYMMDD:STRIKE:RIGHT` e.g. `SPXW:SPX:20261112:5900:C` (changed 2026-11-13, review B05; see spec 05) | Only identity of an option; broker IDs are mappings |
 | ExposureKey | `venue:account:ContractId` | Protection, quarantine, reconciliation scope |
 | TradeId | UUIDv7 (short display `T-7F3K2Q`) | Created only when an order is about to be sent |
 | OrderId | UUIDv7; sent as client order ID (base32, trimmed to broker limit) | Broker order id is a mapping |

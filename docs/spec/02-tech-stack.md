@@ -13,7 +13,7 @@ review. Versions are pinned in `rust-toolchain.toml`, `Cargo.lock`, `package-loc
 | API | Axum: REST commands and queries, one WebSocket `/v1/live` | Handlers are thin: authenticate → validate → send one typed message to one owner → return (REQ-API-002) | Small, typed, fast |
 | Contract | `serde` types; `ts-rs` generates TypeScript | CI fails when generated UI types differ from committed ones (REQ-API-008) | One source of truth for UI and engine |
 | Numbers | `Px` = i64 micro-dollars, `Qty` = i64, `Money` = i128 micro-dollars | No floats in price, quantity or money (REQ-A-016) | V1 lost 2.40 → 2.35 to float rounding |
-| Journal | Custom append-only segment log: length-prefixed records with CRC32C, memory-mapped, group-commit fsync | The only source of truth (REQ-A-007) | Microsecond appends, provable recovery |
+| Journal | Custom append-only segment log: length-prefixed records with CRC32C, memory-mapped, demand-driven durable flush that gates every venue mutation (ADR-0011) | The only source of truth (REQ-A-007) | Microsecond appends, provable recovery |
 | Databases | SQLite via `rusqlite` (bundled), WAL mode | One writer thread per file (REQ-A-008); no ORM | Embedded, zero admin, fast reads |
 | Migrations | `rusqlite_migration` | Forward only; backup first (REQ-REL-012) | |
 | IBKR | `ibapi` crate (TWS API) | Spike first in Phase 2 S0; fallback is a small owned TWS socket client (D-06) | No official Rust SDK exists |

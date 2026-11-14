@@ -31,3 +31,20 @@ the incident.
 | L-23 | Spread close recorded at 436.00 on a 10-point spread | Parent spread price guessed instead of validated | Close-price bounds; P&L from per-leg executions | REQ-SPR-005, REQ-SPR-006 | T-L-023 |
 | L-24 | VOG passed trades with insufficient data while its comment said fail-closed | Two behaviours behind one flag | INSUFFICIENT_DATA always rejects | REQ-SIG-008 | T-L-024 |
 | L-25 | A 12,082-line config page and fields drifting between UI and backend | Hand-written forms and types | Manifest-generated forms; generated TS contract | REQ-CFG-001, REQ-API-008 | T-L-025 |
+| L-26 | BUY limit above both the displayed bid and ask; the UI said the order was placed; no fill was confirmed (owner P0 report, intermittent) | Quote shown, limit sent and broker status were never tied together, so the cause (stale quote, offer moved, broker price cap or hold, missed fill callback, UI showing "placed" before the venue ack) could not be told apart | Every order carries an OrderTrace (displayed quote and age → preflight quote → submitted limit after tick snap → native contract and account → each venue status → executions → UI state); the UI never says "placed" before the venue ack; marketability is recorded as a diagnostic, never as a fill promise; a marketable BUY unfilled after `entry.marketable_unfilled_alert_ms` raises `order.marketable_not_filled` with the trace | REQ-TEST-012, REQ-MD-015, REQ-UI-048 | T-L-026 |
+
+### L-26 regression catalogue (REQ-TEST-012)
+
+Each case is a replay fixture and, where marked, a venue-conformance case on a paper account.
+"Marketable" means limit ≥ ask at the moment of submit; it is recorded, not promised.
+
+| Case | Setup | Expected |
+|---|---|---|
+| L-26a stale displayed quote | UI shows an ask 6 s old; the real ask moved up 3 ticks | Preflight FAIL `SIDE_STALE:ask` (REQ-MD-015); no order |
+| L-26b offer moved between preflight and send | Ask rises above the limit after the token | Dispatch re-check refuses with `RISK_FAT_FINGER` or sends a now non-marketable limit that the trace marks `marketable_at_submit=false` |
+| L-26c broker price cap or hold | Venue holds or caps the order (IBKR PreSubmitted / held; REST "price outside limits") | UI shows the venue status text; `order.marketable_not_filled` after the alert time; no second order |
+| L-26d missed fill callback (conformance) | Venue fills; the execution event is dropped | Execution history recovery finds the fill (REQ-ACC-008); protection placed; trace shows `fill_source=history` |
+| L-26e UI shows placed before ack | Socket write succeeds, venue never acks | UI state stays SENT; order goes UNKNOWN after the ack timeout; never shown as working |
+| L-26f wrong native contract or account | Mapping points at another series or account | Refused before send (`CONTRACT_MAPPING_CONFLICT`, account fence) |
+| L-26g paper venue slow fill (conformance) | Paper account fills 3–10 s late | Trace shows each venue status with timestamps; no duplicate order |
+

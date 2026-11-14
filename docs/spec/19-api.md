@@ -24,8 +24,8 @@ Error envelope:
 
 ```json
 { "reason_code": "VOG_INSUFFICIENT_DATA",
-  "message": "VOG has 142 of 200 required bars for SPX:20261112:5900:C",
-  "evidence": { "bars": 142, "required": 200, "contract": "SPX:20261112:5900:C" } }
+  "message": "VOG has 142 of 200 required bars for SPXW:SPX:20261112:5900:C",
+  "evidence": { "bars": 142, "required": 200, "contract": "SPXW:SPX:20261112:5900:C" } }
 ```
 
 HTTP status mapping: 400 invalid shape, 401 not logged in, 403 CSRF or fence, 404 unknown ID,
@@ -67,6 +67,8 @@ blocked by mode (HALTED, EXIT_ONLY, RTH restart), 503 owner component not ready.
 | `PATCH /v1/orders/{order_id}` | AccountAuthority | Modify price or quantity of one order | T-API-031 |
 | `DELETE /v1/orders/{order_id}` | AccountAuthority | Cancel one order | T-API-032 |
 | `POST /v1/orders/cancel-all` | AccountAuthority | Cancel every working order | T-API-033 |
+| `POST /v1/orders/{order_id}/declare-dead` | AccountAuthority | Record the owner's declaration that one UNKNOWN order is dead | T-API-094 |
+| `GET /v1/orders/{order_id}/trace` | api (projection) | Return one order's OrderTrace from displayed quote to UI state | T-API-095 |
 | `POST /v1/spreads/preflight` | AccountAuthority | Check a combo and issue a preflight token | T-API-034 |
 | `POST /v1/spreads` | AccountAuthority | Place one spread as a native combo | T-API-035 |
 | `POST /v1/spreads/{trade_id}/close` | AccountAuthority | Close one spread | T-API-036 |
@@ -94,7 +96,7 @@ blocked by mode (HALTED, EXIT_ONLY, RTH restart), 503 owner component not ready.
 | `GET /v1/decisions/{decision_id}` | projector | Return one decision with gate detail | T-API-056 |
 | `GET /v1/stats/single` | projector | Return single-leg actionable statistics for `?range=&book=` | T-API-057 |
 | `GET /v1/stats/spreads` | projector | Return spread statistics for `?range=&book=` | T-API-058 |
-| `GET /v1/dashboard/summary` | projector | Return the Dashboard readiness and today summary | T-API-061 |
+| `GET /v1/dashboard/summary` | projector | Return the Health page readiness and today summary | T-API-061 |
 | `GET /v1/config/schema` | ConfigAuthority | Return the field manifest | T-API-064 |
 | `GET /v1/config/{section}` | ConfigAuthority | Return effective values with version | T-API-065 |
 | `PUT /v1/config/{section}/draft` | ConfigAuthority | Save a draft | T-API-066 |
@@ -108,6 +110,8 @@ blocked by mode (HALTED, EXIT_ONLY, RTH restart), 503 owner component not ready.
 | `POST /v1/alerts/{alert_id}/ack` | notify | Acknowledge one alert | T-API-074 |
 | `POST /v1/alerts/telegram/pair` | notify | Start Telegram pairing with a one-time token | T-API-075 |
 | `POST /v1/alerts/email/verify` | notify | Verify the email address with a code | T-API-076 |
+| `POST /v1/alerts/recipients` | notify | Enroll one receive-only recipient for verification | T-API-096 |
+| `DELETE /v1/alerts/recipients/{recipient_id}` | notify | Remove one recipient | T-API-097 |
 | `POST /v1/alerts/test` | notify | Send a TEST message to one channel | T-API-077 |
 | `GET /v1/alerts/deliveries` | notify | Return the delivery audit | T-API-078 |
 | `GET /v1/health` | engine | Return the health summary | T-API-079 |
@@ -133,7 +137,7 @@ blocked by mode (HALTED, EXIT_ONLY, RTH restart), 503 owner component not ready.
 `POST /v1/orders/preflight`
 
 ```json
-{ "venue": "ibkr", "account": "DU1234567", "contract": "SPX:20261112:5900:C",
+{ "venue": "ibkr", "account": "DU1234567", "contract": "SPXW:SPX:20261112:5900:C",
   "side": "BUY", "qty": 10, "type": "LMT", "limit_px": "4.00",
   "target": { "enabled": true, "pct": "0.25" } }
 ```
@@ -154,8 +158,23 @@ blocked by mode (HALTED, EXIT_ONLY, RTH restart), 503 owner component not ready.
 
 `POST /v1/orders` with `{ …same fields…, "preflight_token": "pf_01JD…" }` or
 `"quick": true` → `202 { "command_id": "01JD…", "trade_id": "01JD…", "order_id": "01JD…" }`.
-A token is single-use and bound to the exact parameters (REQ-API-006); a mismatch returns
-`422 PREFLIGHT_TOKEN_INVALID`.
+A token is single-use, expires after `manual.preflight_token_ttl_s` (10 s), and is bound to
+venue, account, environment, contract, side, quantity, type, limit, the quote snapshot it was
+checked against, the config version and the mode version (REQ-API-006); any mismatch returns
+`422 PREFLIGHT_TOKEN_INVALID` with the field that changed.
+
+**Dispatch-time re-check (REQ-API-009, review H04).** A token proves the owner saw the checks;
+it is not permission to skip them. Immediately before the order record is written, the
+AccountAuthority re-runs every mandatory gate against current state: risk rails and buying
+power, capacity and open-position count, fat-finger band against the current quote, quote
+qualification (REQ-MD-015), venue readiness and capability, kill switch and mode, management
+policy. A failure refuses the order with its reason code; nothing is sent. `quick: true`
+skips only the token and the UI confirmation; it never skips a gate.
+
+`POST /v1/orders/{order_id}/declare-dead` `{ "confirm_text": "DECLARE DEAD", "note": "…" }`
+is accepted only for an order in UNKNOWN; it records `OrderDeclaredDead` with the note, releases
+the order's reservations and leaves the ExposureKey RECONCILING until the next matching
+reconcile (REQ-A-026).
 
 ### Dry Run
 
@@ -169,7 +188,7 @@ CONFIRMATION_REQUIRED`.
 
 ```json
 { "reason_code": "SWITCH_CONFLICT", "message": "Open exposure on SPX",
-  "evidence": { "previous": "SPX", "positions": ["ibkr:DU…:SPX:20261112:5900:C"],
+  "evidence": { "previous": "SPX", "positions": ["ibkr:DU…:SPXW:SPX:20261112:5900:C"],
                 "working_orders": 1 } }
 ```
 
@@ -219,7 +238,7 @@ Server → client envelope:
 | `trades` | open and today's single-leg trades | state changes |
 | `receipts` | today's single-leg receipts | new revision |
 | `spread_receipts` | today's spread receipts | new revision |
-| `events` | last 150 journal events for the Dashboard feed | new event |
+| `events` | last 150 journal events for the Health page feed | new event |
 | `decisions` | last 200 decisions | new decision |
 | `scanners` | scanners and OSS status | status, signal |
 | `wealth` | active plan state | postings |

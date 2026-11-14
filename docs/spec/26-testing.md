@@ -13,7 +13,7 @@ replayed bit-for-bit.
 | 3 | Golden | Indicators, VOG decisions and sizer results equal values captured from V1 on recorded SPX and ES bars | `insta` | REQ-TEST-003 |
 | 4 | Replay | Recorded sessions and every 17b lesson fixture produce the expected journal | replay harness | REQ-TEST-004 |
 | 5 | Venue conformance | Place, amend, cancel, combo, partial fill, reject, disconnect, unknown order — per venue, per order type | adapter suites against paper accounts and recorded sessions | REQ-TEST-005 |
-| 6 | Fault injection | Crash before/after journal append, crash during unacked send, disk full, venue disconnect, feed stall, alert provider down | fault harness | REQ-TEST-006 |
+| 6 | Fault injection | Power loss at every row of the ADR-0011 crash matrix (after enqueue, after append before flush, after flush before send, after send before ack), restart twice, disk full, venue disconnect mid-replace, feed stall, alert provider down | fault harness with a power-cut block device | REQ-TEST-006 |
 | 7 | Performance | Internal budgets in 03-latency; no hot-path allocation | `criterion`, allocation-counting allocator, HDR | REQ-PERF-006, REQ-PERF-008 |
 | 8 | UI | Components, every control, every scenario, visual baselines 1440/1280 px, axe, render budget, network guard | Vitest, RTL, Playwright | REQ-TEST-010 |
 | 9 | Shadow | V2 beside V1 on the same market data; decision diff within tolerance | shadow runner | REQ-TEST-008 |
@@ -24,20 +24,34 @@ CI green.
 
 ## 2. Venue conformance matrix
 
-Status per cell: CERTIFIED, LIMITED (with stated policy), UNSUPPORTED, NOT_TESTED.
+Status per cell: CERTIFIED, LIMITED (with stated policy), UNSUPPORTED, NOT_TESTED. Every cell
+starts NOT_TESTED; a cell changes only with official API documentation **and** paper-account
+evidence stored with the test run (REQ-TEST-005, review H08). The earlier "UNSUPPORTED
+(place-then-cancel)" cells were assumptions and are withdrawn.
 
 | Capability | IBKR | Tastytrade | Schwab | Tradier |
 |---|---|---|---|---|
 | LMT buy / sell | NOT_TESTED | NOT_TESTED | NOT_TESTED | NOT_TESTED |
 | MKT sell | NOT_TESTED | NOT_TESTED | NOT_TESTED | NOT_TESTED |
-| Amend in place | NOT_TESTED | UNSUPPORTED (place-then-cancel) | UNSUPPORTED (place-then-cancel) | UNSUPPORTED (place-then-cancel) |
-| Cancel | NOT_TESTED | NOT_TESTED | NOT_TESTED | NOT_TESTED |
-| Native combo (vertical, IC) | NOT_TESTED | NOT_TESTED | NOT_TESTED | NOT_TESTED |
+| `replace_mode` = ATOMIC_AMEND | NOT_TESTED | NOT_TESTED | NOT_TESTED | NOT_TESTED |
+| `replace_mode` = BROKER_CANCEL_REPLACE | NOT_TESTED | NOT_TESTED | NOT_TESTED | NOT_TESTED |
+| Cancel, with terminal confirmation | NOT_TESTED | NOT_TESTED | NOT_TESTED | NOT_TESTED |
+| Native combo (vertical, IC) and leg mapping | NOT_TESTED | NOT_TESTED | NOT_TESTED | NOT_TESTED |
 | Partial fill events | NOT_TESTED | NOT_TESTED | NOT_TESTED | NOT_TESTED |
-| Client order ID query | NOT_TESTED | NOT_TESTED | NOT_TESTED | NOT_TESTED |
-| Execution history recovery | NOT_TESTED | NOT_TESTED | NOT_TESTED | NOT_TESTED |
+| Client order ID accepted and echoed | NOT_TESTED | NOT_TESTED | NOT_TESTED | NOT_TESTED |
+| Client order ID lookup is authoritative (includes closed and cancelled orders of the session) | NOT_TESTED | NOT_TESTED | NOT_TESTED | NOT_TESTED |
+| Execution history recovery (window, completeness) | NOT_TESTED | NOT_TESTED | NOT_TESTED | NOT_TESTED |
+| Execution corrections and busts | NOT_TESTED | NOT_TESTED | NOT_TESTED | NOT_TESTED |
+| Late fill after cancel confirm | NOT_TESTED | NOT_TESTED | NOT_TESTED | NOT_TESTED |
 | Commission reports | NOT_TESTED | NOT_TESTED | NOT_TESTED | NOT_TESTED |
+| Option contract mapping (every class in 05 §1) | NOT_TESTED | NOT_TESTED | NOT_TESTED | NOT_TESTED |
+| Startup authentication and re-authentication | NOT_TESTED | NOT_TESTED | NOT_TESTED | NOT_TESTED |
 | Reconnect + resync | NOT_TESTED | NOT_TESTED | NOT_TESTED | NOT_TESTED |
+| Native OCO / broker-side stop | NOT_TESTED | NOT_TESTED | NOT_TESTED | NOT_TESTED |
+
+Data venues are certified separately: DXFeed direct (without Tastytrade), DXFeed via
+Tastytrade, IBKR market data — per instrument, for quote side timestamps, epoch on reconnect,
+Greeks and history (REQ-MD-014, REQ-MD-016).
 
 Certification order per venue: **SPX → SPY → ES → NQ → QQQ → IWM** (REQ-TEST-009).
 
@@ -71,6 +85,18 @@ Built SPX first, then repeated for SPY, ES, NQ, QQQ and IWM (REQ-MOCK-005).
 | 22 | `LATE_FEE_CORRECTION_REVISED` | Fee correction → receipt REVISED v2; wealth corrected once | REQ-ACC-005, REQ-WM-006 |
 | 23 | `ALERT_TELEGRAM_FAIL_RETRY` | Telegram down: retries, FAILED_PERMANENT; protection timing unaffected | REQ-ALR-003 |
 | 24 | `RESTART_RECONCILE` | Restart mid-trade: replay, shield state restored, reconcile, READY | REQ-PRT-010, REQ-ACC-007 |
+| 25 | `CRASH_MATRIX` | Power cut at each ADR-0011 crash point, then restart twice: no venue byte before `durable_seq`, no duplicate submission, every order resolved by evidence | REQ-A-013, REQ-A-026 |
+| 26 | `REPRICE_RACES` | CANCEL_THEN_PLACE: old sell fills while its cancel is pending; new ack before old cancel confirm; amend rejected; disconnect mid-replace; executable sell quantity never exceeds the long | REQ-PRT-004, REQ-PRT-015, REQ-PRT-016 |
+| 27 | `FLAT_WITH_ENTRY_WORKING` | BUY 1000 → 200 fill → 200 exit → 300 fill → 300 exit → cancel 500 (delayed cancel ack) → one receipt, one wealth posting, none earlier | REQ-ACC-011 |
+| 28 | `FILL_AFTER_FINAL` | Venue reports a quantity-changing execution after CLOSED_FINAL → continuation trade with protection; FINAL receipt unchanged | REQ-ACC-012 |
+| 29 | `UNKNOWN_NOT_FOUND_THEN_FILLS` | Accepted order absent from queries for 90 s, then a fill arrives → stays UNKNOWN, reservations held, fill applied and protected; never resent | REQ-A-026 |
+| 30 | `SHARED_CONTRACT_ALLOCATIONS` | Two trades on one contract with different targets; manual average beside an automated sell; spread long leg on a contract held long; opposing spread short refused | REQ-A-024, REQ-A-025 |
+| 31 | `CONTRACT_ID_SERIES` | SPX AM monthly and SPXW PM on the same date and strike; ES options on two future months; adjusted SPY class → distinct ContractIds, no chart cross-linking | REQ-A-015 |
+| 32 | `MARKETABLE_BUY_NO_FILL` | Every L-26 case in 17b | REQ-TEST-012 |
+| 33 | `QUOTE_SIDE_STALE` | Fresh ask with a 6 s old bid → not qualified; unchanged quote with feed liveness → qualified; epoch change → not qualified | REQ-MD-014, REQ-MD-015 |
+| 34 | `SPREAD_LEG_EXPOSURE_OWNER_AWAY` | Combo leg diverges, owner silent 60 s → remainder cancelled, naked short bought back, long leg held | REQ-SPR-012 |
+| 35 | `BUDGET_LEASE_CRASH` | Two accounts request budget at once; crash with leases outstanding; stale summary → no grant; Σ leases ≤ owner budget throughout | REQ-A-027 |
+| 36 | `PREFLIGHT_STALE_AT_DISPATCH` | Token issued, then quote, config or mode changes before send → dispatch re-check refuses; Quick mode re-checks too | REQ-API-009 |
 
 ## 4. Test ID areas
 
@@ -78,4 +104,4 @@ Built SPX first, then repeated for SPY, ES, NQ, QQQ and IWM (REQ-MOCK-005).
 `T-PRT` protection · `T-SPR` spreads · `T-WM` wealth · `T-DRY` dry run · `T-ALR` alerts ·
 `T-CFG` config · `T-API` endpoint contracts · `T-SEC` security · `T-REL` release ·
 `T-UI` interface · `T-PERF` performance · `T-FSM` state transitions · `T-L` V1 lessons ·
-`T-TEST` meta (shadow, certification).
+`T-TEST` meta (shadow, certification) · `T-PAR` V1 parity (29-parity-register).

@@ -7,12 +7,15 @@ generated into the UI contract (REQ-API-008).
 
 | Concept | Canonical form | Example | Rules |
 |---|---|---|---|
-| InstrumentId | Registry symbol | `SPX`, `SPY`, `ES`, `NQ`, `QQQ`, `IWM`, `VIX` | Must exist in the instrument registry |
-| ContractId | `SYMBOL:YYYYMMDD:STRIKE:RIGHT` | `SPX:20261112:5900:C` | **The only identity of an option** (REQ-A-015). Strike written without trailing zeros (`5902.5`). Right is `C` or `P`. SPXW contracts use symbol `SPX` with trading class carried by the registry |
+| InstrumentId | Registry symbol | `SPX`, `SPY`, `ES`, `NQ`, `QQQ`, `IWM`, `VIX` | Must exist in the instrument registry. A UI and lane grouping, not a tradable identity |
+| UnderlyingId | Index or ETF: InstrumentId. Future: `ROOT.YYYYMM` | `SPX`, `SPY`, `ES.202612` | Names the exact underlying contract. A futures option always names its future month |
+| OptionClass | Listed option class / product code from the option-series registry | `SPXW`, `SPX`, `SPY`, `EW`, `E1A`, `QN1` | Separates PM and AM, weekly and monthly, standard and adjusted series |
+| ContractId | `CLASS:UNDERLYING:YYYYMMDD:STRIKE:RIGHT` | `SPXW:SPX:20261112:5900:C` | **The only identity of an option** (REQ-A-015). Strike written without trailing zeros (`5902.5`). Right is `C` or `P`. Series attributes come from the option-series registry, never from the string |
 | VenueContractRef | `{venue, native_id}` | `{ibkr, 735184421}`, `{tastytrade, ".SPXW261112C5900"}` | A mapping to a ContractId, never an identity |
 | VenueId | `ibkr` · `tastytrade` · `schwab` · `tradier` · `sim` | `ibkr` | Closed set |
 | AccountRef | `venue:account_number` | `ibkr:DU1234567` | Masked to last 4 digits in alerts and logs |
-| ExposureKey | `venue:account:ContractId` | `ibkr:DU1234567:SPX:20261112:5900:C` | Scope of protection, quarantine and reconciliation |
+| ExposureKey | `venue:account:ContractId` | `ibkr:DU1234567:SPXW:SPX:20261112:5900:C` | Scope of the broker position, quarantine and reconciliation. Trades hold **allocations** on it (10 §3) |
+| AllocationId | `ExposureKey` + `trade_id` (+ `leg_id` for a spread leg) | `…:5900:C#T-7F3K2Q` | Scope of protection, lots and P&L for one trade |
 | TradeId | UUIDv7; display `T-` + 6 base32 chars | `T-7F3K2Q` | Created only when an order is about to be sent (REQ-A-021) |
 | OrderId | UUIDv7; sent as venue client order ID (base32, trimmed to venue limit) | `01J…` | Venue order ID is a mapping |
 | ExecId | Venue execution ID | `0000e0d5.6730f1a2.01.01` | Dedupe key (REQ-ACC-001) |
@@ -27,13 +30,39 @@ generated into the UI contract (REQ-API-008).
 
 ### ContractId parse and format rules
 
-- `SYMBOL` is an InstrumentId; `YYYYMMDD` is the expiry date in the exchange time zone.
-- `STRIKE` is the decimal strike with no thousands separator and no trailing zeros after
-  the decimal point (`5900`, `5902.5`, `21.5`).
-- `RIGHT` is `C` or `P`.
+Changed 2026-11-13 (review B05). The earlier `SYMBOL:YYYYMMDD:STRIKE:RIGHT` could not tell an
+AM-settled SPX monthly from a PM-settled SPXW option with the same date, strike and right
+(both list on the third Friday), and could not name the future month under an ES or NQ option.
+
+- `CLASS` is an OptionClass from the option-series registry; `UNDERLYING` is an UnderlyingId;
+  `YYYYMMDD` is the expiry date in the exchange time zone; `STRIKE` is the decimal strike with
+  no thousands separator and no trailing zeros after the decimal point (`5900`, `5902.5`,
+  `21.5`); `RIGHT` is `C` or `P`.
 - `parse(format(c)) == c` for every valid contract (T-A-015).
-- ES and NQ futures options map to their quarterly future and the CME weekly/daily option
-  series through the registry; the ContractId still uses the future root (`ES`, `NQ`).
+- **Option-series registry** (config section `instruments`, shipped in the content pack), keyed
+  by `(CLASS, expiry)`: settlement (`AM`, `PM`), exercise style (`EUROPEAN`, `AMERICAN`),
+  last trade time, multiplier, deliverable, the underlying it settles against, and per-venue
+  symbology templates. A ContractId whose `(CLASS, expiry)` has no registry entry is refused
+  with `UNKNOWN_OPTION_SERIES`.
+- **Venue mappings.** `VenueContractRef → ContractId` is many-to-one. A venue symbol that
+  would map to two ContractIds, or a ContractId that maps to two different native IDs on one
+  venue, is refused with `CONTRACT_MAPPING_CONFLICT` and alerted; the chain row is hidden
+  rather than guessed. Charts, bars and VOG key on ContractId, so a strike chart cannot mix
+  two series.
+
+| Case | ContractId | Note |
+|---|---|---|
+| SPXW PM daily | `SPXW:SPX:20261112:5900:C` | Default SPX 0DTE series |
+| SPX AM monthly, same strike and date class | `SPX:SPX:20261218:5900:C` | Distinct from `SPXW:SPX:20261218:5900:C` |
+| SPY standard | `SPY:SPY:20261112:590:C` | |
+| SPY adjusted (after a corporate action) | `SPY1:SPY:20261218:590:C` | Different deliverable, different class |
+| ES weekly on the December future | `EW:ES.202612:20261113:5900:C` | Class codes come from the CME product list in the registry |
+| NQ daily on the December future | `QN1:NQ.202612:20261110:20800:C` | |
+| Fractional strike | `SPY:SPY:20261112:590.5:P` | |
+
+Required tests (T-A-015, T-A-038 … T-A-041): round trip on random valid contracts; same
+underlying, strike, right and expiry under two classes; weekly vs monthly; two ES future months;
+fractional strikes; each venue's symbology parsed and formatted back; mapping conflicts refused.
 
 ## 2. Numbers
 

@@ -6,19 +6,28 @@ turns desired state into venue commands (REQ-A-009).
 
 ## 1. Coverage formula
 
+Changed 2026-11-13 (review B02, B06). Coverage is computed per **allocation** (one trade's share
+of an ExposureKey, 10 §7), and the oversell bound counts every sell that can still fill.
+
 ```
-required_qty = attributable_open_qty − confirmed_exit_qty           (per ExposureKey, per trade)
-working_qty  = Σ remaining qty of live protective orders
-               (states ACKED, PARTIAL, REPLACE_PENDING, CANCEL_PENDING)
-uncovered    = required_qty − working_qty
+open_qty            = Σ qty_remaining of the allocation's open lots     (already net of exits)
+required_qty        = open_qty  (protected policies; 0 for USER_MANAGED without TRG, UNRESOLVED)
+working_qty         = Σ remaining qty of the allocation's live protective orders
+                      (ACKED, PARTIAL, REPLACE_PENDING, CANCEL_PENDING)
+uncovered           = required_qty − working_qty
+executable_sell_qty = Σ max(remaining_old, remaining_new) over every sell of the allocation in
+                      SUBMITTING, UNKNOWN, ACKED, PARTIAL, CANCEL_PENDING, REPLACE_PENDING
 ```
 
 - `uncovered > 0` → GAP: place or resize now (REQ-PRT-001).
 - `uncovered < 0` → OVER: cancel the excess and raise `protection.over` (REQ-PRT-003).
+- A new or larger sell is refused with `SELL_WOULD_EXCEED_LONG` when `executable_sell_qty`
+  would exceed `open_qty`, or when the sum over the ExposureKey would exceed the
+  broker-confirmed long quantity (REQ-PRT-015). This is the anti-oversell rule; it does not
+  depend on which orders Intellect chooses to count as coverage.
 - A partially filled protective order is live coverage for its remaining quantity
   (REQ-PRT-002). V1 once recorded such an order as terminal, which let a second sell stack.
-- Attribution is per trade: two trades on the same contract keep separate obligations; the
-  whole broker position is never assigned to one trade.
+- Exits are not subtracted twice: `open_qty` already reflects confirmed exit fills.
 
 ## 2. Desired protection
 
@@ -30,21 +39,24 @@ uncovered    = required_qty − working_qty
 | `version` | Monotonic per trade; a newer desired state supersedes any older one |
 | `reason` | `FILL_PROTECTION`, `SHIELD_REPRICE`, `SOFT_STOP`, `TIME_STOP_PROFIT_LOCK`, `EXTENSION_LOSS`, `HARD_STOP`, `MAX_HOLD`, `STALE_SELL_RESCUE`, `OWNER_MODIFY` |
 
-## 3. Converging the venue to desired state (REQ-PRT-004)
+## 3. Converging the venue to desired state (REQ-PRT-004, ADR-0012)
 
-| Venue | Change method | Rationale |
+Each venue's `replace_mode` is a certified capability (26 §2). Until a venue is certified,
+it uses CANCEL_THEN_PLACE.
+
+| Mode | Steps | Coverage during the change |
 |---|---|---|
-| IBKR | Amend in place (same order ID) | No gap in coverage |
-| Tastytrade, Schwab, Tradier | Place new → wait for ack → cancel old | Never a moment with zero live sells |
+| `ATOMIC_AMEND` | Amend the working order; on reject the old order stays (T-FSM-038) | Continuous; fills can never exceed the original quantity |
+| `BROKER_CANCEL_REPLACE` | One venue request; the venue kills the original before the replacement is live and reduces it by raced fills | Continuous at the venue |
+| `CANCEL_THEN_PLACE` | Cancel → wait for CANCELLED or FILLED → place for the remaining open qty | Absent for the wait, bounded by `protection.replace_gap_max_ms` (2,000 ms); stuck → UNKNOWN, quarantine, `protection.replace_stuck` (REQ-PRT-016) |
 
 Rules for every venue:
 - A price change smaller than one tick is not sent (prevents IBKR Error 201 "invalid price"
   on a re-amend about 200 ms after placement).
-- A change to **both** quantity and price is a cancel-replace, never an amend.
-- During place-then-cancel, `working_qty` counts only the old order until the new one is
-  acked, so OVER is never raised by the overlap.
-- An amend rejected by the venue leaves the old order working (T-FSM-038) and is retried on
-  the next desired-state version.
+- Two executable sells for the same quantity never exist at once; the earlier
+  place-new → cancel-old method is withdrawn (review B02).
+- A stop decided while a CANCEL_THEN_PLACE replacement is waiting starts its ladder only after
+  the old order is confirmed dead (§5).
 
 Unknown state places nothing and names the missing evidence (REQ-PRT-005):
 `PROTECTION_STATE_UNKNOWN:{no_target | no_contract_mapping | venue_not_syncing | order_unknown}`.

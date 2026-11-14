@@ -20,6 +20,9 @@ a piece of state is the only one holding a mutable reference to it.
 | L12 | Only the PortfolioGuard grants cross-account risk budget. | Accounts hold a `BudgetSlice` lease; spending above it is refused locally. | REQ-A-010 | T-A-010 |
 | L13 | Alerts read committed events only and never block. | Notify subscribes to the projector's committed stream through a bounded queue; overflow is recorded as SUPPRESSED. | REQ-ALR-003 | T-ALR-003 |
 | L14 | One concept, one implementation. | Duplicate-symbol lint for indicator, tick, reason and terminal-state modules; review checklist question 11. | REQ-A-011 | T-A-011 |
+| L15 | No venue byte before its journal record is durable. | The dispatcher holds `VenueCommand`s in a queue keyed by `seq` and releases only `seq ≤ durable_seq`; the adapter API takes a `DurableCommand` type that only the dispatcher can construct. | REQ-A-013 | T-A-013 |
+| L16 | Never two executable sells for the same quantity. | `executable_sell_qty` bound checked inside the protection module before any sell command is built; replace modes come from certified venue capability only. | REQ-PRT-015 | T-PRT-015 |
+| L17 | Nothing is released on a timeout. | Order terminal states and reservation release require an evidence value; there is no timer-driven transition to a terminal state. | REQ-A-026 | T-A-026 |
 
 ## What each law prevents (from V1)
 
@@ -31,6 +34,8 @@ a piece of state is the only one holding a mutable reference to it.
 | L6 | OSS and the engine evaluating the same Veera rule with different defaults |
 | L13 | Telegram latency inside the fill path |
 | L14 | Divergent copies of the sell-cancel guard, ledger read and order-liveness list |
+| L15, L17 | (review B01, B04) an order the engine cannot prove it sent; an order abandoned after quiet queries |
+| L16 | 27 stacked sells; the place-new → cancel-old overlap (review B02) |
 
 See 17b-v1-lessons for the full incident list with tests.
 

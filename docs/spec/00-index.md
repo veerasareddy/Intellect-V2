@@ -1,11 +1,11 @@
 # Intellect V2 — Specification Index
 
-**Status:** DRAFT FOR REVIEW · **Date:** 2026-11-13 (product plan applied) · **Owner:** Veera Sareddy
+**Status:** DRAFT FOR REVIEW · **Date:** 2026-11-13 (independent review B01–B08, H01–H10 applied; see `../review/GATE0-2026-11-13.md`) · **Owner:** Veera Sareddy
 **Phase:** 1 (spec, wireframes, UI prototype on mock data). No engine code exists yet.
 
 ## How to review
 
-0. Read **28-product-and-pages** first: page map, ownership, flows, Scalper Grade, stats.
+0. Read the Gate 0 packet (`../review/GATE0-2026-11-13.md`) first: every review item, its fix and its status. Then **28-product-and-pages**: page map, ownership, flows, stats.
 1. Read **01-goal-and-requirements** next. Every other document traces back to its IDs.
 2. Read **04-architecture**, **06-single-authority-laws** and **08-state-machines**. These
    decide whether the system can be safe at all.
@@ -50,7 +50,8 @@ Mark comments inline or in a review file; reference requirement IDs (`REQ-…`) 
 | 25 | [Install, update, release](25-install-update-release.md) | Installers, services, updates, content packs |
 | 26 | [Testing](26-testing.md) | Test layers, scenario catalogue, certification order |
 | 27 | [Phase 2 slices](27-phase-2-slices.md) | Build order after the UI is approved |
-| 28 | [Product, pages and flows](28-product-and-pages.md) | 9 pages and who owns what, spread separation, Scalper Grade targets, product flows, actionable stats, website coverage |
+| 28 | [Product, pages and flows](28-product-and-pages.md) | V1 page set (ADR-0013), V2 additions A1–A13, spread separation, Scalper Grade targets, flows, actionable stats |
+| 29 | [V1 parity register](29-parity-register.md) | Every V1 feature → V2 page, owner, setting, test, version |
 
 Also: [`../adr/`](../adr/) (architecture decision records) and [`../ui/`](../ui/) (design
 system and wireframes).
@@ -63,11 +64,11 @@ platforms. Each one is a claim to be proven by the tests named beside it, not a 
 | Choice | Why it matters for 0DTE options | Proven by |
 |---|---|---|
 | **One writer per broker account, by construction.** Each account's orders, fills, positions, protection and ledger live on one thread that nothing else can mutate. | V1's worst incidents (27 stacked sells, SPG oversell, duplicate wealth) came from several components writing the same state. In V2 a second writer does not compile. | REQ-A-001, T-A-001 |
-| **Ledger first.** Every fill and fee is an immutable double-entry posting; positions, P&L, receipts and wealth are calculated from it. Receipts are revised, never edited. Closure needs broker-zero evidence. | Accounting drift becomes impossible rather than detected after the fact. | REQ-ACC-002, T-ACC-002 |
-| **Protection as desired state.** The engine computes how much must be protected and converges each broker to exactly one live protective sell, using each broker's safe change method. | The single-sell invariant holds across four brokers with different order semantics. | REQ-PRT-002, T-PRT-002 |
+| **Ledger first.** Every fill and fee is an immutable double-entry posting; positions, P&L, receipts and wealth are calculated from it. Receipts are revised, never edited. Closure needs broker-zero evidence and no order that can still fill. | Accounting drift becomes impossible rather than detected after the fact. | REQ-ACC-002, T-ACC-002 |
+| **Protection as desired state.** The engine computes how much must be protected and converges each broker to exactly one live protective sell, using only certified change methods; two sells able to fill the same quantity never exist at once. | The single-sell invariant holds across four brokers with different order semantics. | REQ-PRT-002, REQ-PRT-015, T-PRT-002 |
 | **Option-chart-native signals.** OSS scans each strike's own bars; VOG re-checks the selected strike's chart before sizing; insufficient data rejects. | Most platforms signal on the underlying only; this checks the instrument actually being bought. | REQ-SIG-002, REQ-SIG-008 |
 | **Determinism.** The same ordered input produces the same output. | Any incident becomes a replay test; shadow mode next to V1 is possible; restart recovery is provable. | REQ-A-012, T-A-012 |
-| **Honest latency.** Internal budgets are in microseconds and measured per stage; broker legs are measured per venue and never claimed. The venue interface already admits FIX and native exchange adapters. | When direct market access arrives, the engine is already fast enough; until then no number is invented. | REQ-PERF-001, REQ-PERF-007 |
+| **Durable before fast, then fast.** No broker byte leaves before its journal record is on disk; the binding target is 35 ms p99.9 from signal to broker handoff with that flush included, and compute stages carry microsecond stretch targets. Broker legs are measured per venue and never claimed. | A crash can never leave an order the engine cannot prove it sent; speed is measured with durability, not without it. | REQ-A-013, REQ-PERF-001, REQ-PERF-007 |
 | **Local first, broker independent.** Each customer runs their own engine with their own brokers, credentials in the OS keychain, signed updates that only apply when flat. | No shared infrastructure to fail; no database ever ships with other users' data. | REQ-G-001, REQ-SEC-004 |
 | **Schema-driven config.** One manifest generates engine struct, UI form, validation and docs; CI proves every field is read. | V1 had settings the code never read and a 12,082-line config page. | REQ-CFG-001, REQ-CFG-002 |
 | **Full-pipeline Dry Run in its own book.** Dry trades run the real pipeline, are auditable, and never touch real P&L or wealth. | Strategies can be proven without risk, and dry results are kept for analysis. | REQ-DRY-003, REQ-DRY-004 |

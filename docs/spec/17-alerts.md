@@ -44,13 +44,18 @@ causes retries with backoff; nothing upstream waits.
 | `trade.revised` | WARNING | trade | in-app, email | — |
 | `protection.gap` | CRITICAL | critical | in-app, Telegram, email | — |
 | `protection.over` | CRITICAL | critical | in-app, Telegram, email | — |
-| `order.unknown` | CRITICAL | critical | in-app, Telegram, email | rejection |
+| `order.unknown` | CRITICAL | critical | in-app, Telegram, email | rejection, or that the order is dead |
+| `order.marketable_not_filled` | CRITICAL | critical | in-app, Telegram | that the order was rejected or will fill |
+| `order.orphan_intellect` | CRITICAL | critical | in-app, Telegram, email | — |
+| `protection.replace_stuck` | CRITICAL | critical | in-app, Telegram, email | that the position is protected |
+| `trade.fill_after_terminal` | CRITICAL | critical | in-app, Telegram, email | a final P&L |
+| `trade.fill_after_final` | CRITICAL | critical | in-app, Telegram, email | that the earlier receipt changed |
 | `venue.disconnected` | CRITICAL | critical | in-app, Telegram, email | — |
 | `venue.recovered` | INFO | critical | in-app, Telegram | recovery before reconciliation completes |
 | `reconcile.mismatch` | CRITICAL | critical | in-app, Telegram, email | — |
 | `spread.leg_exposure` | CRITICAL | critical | in-app, Telegram, email | — |
 | `latency.breach` | WARNING | critical | in-app | — |
-| `journal.fsync_lag` | CRITICAL | critical | in-app, Telegram | — |
+| `journal.flush_lag` | CRITICAL | critical | in-app, Telegram | — |
 | `marketdata.stale` | WARNING | info | in-app | — |
 | `marketdata.recovered` | INFO | info | in-app | — |
 | `mode.dry_run_changed` | WARNING | info | in-app, Telegram | — |
@@ -71,6 +76,13 @@ When Dry Run is on, every operational alert gets the 🧪 DRY RUN badge (REQ-DRY
 - **Email:** SMTP settings in Config → Alerts; a verification code is mailed and must be
   entered before the address receives alerts.
 - **In-app:** always on; persisted inbox with read and acknowledge states.
+- **Additional recipients (REQ-ALR-008, D-18):** one owner per install, but the owner may
+  enroll several receive-only recipients per channel (a second Telegram chat, other email
+  addresses). Each is verified the same way before use, can be removed in one action, and can
+  never send a command. The routing matrix in Config → Alerts lists each recipient per lane.
+- **SMS (REQ-ALR-009):** the channel exists with a mock-only adapter so templates, lanes and
+  the routing matrix are tested. No SMS is sent in V2.0; real delivery needs owner consent per
+  number, opt-out handling and a certified provider (V2.1, 29-parity-register).
 
 ## 5. Templates (REQ-ALR-005)
 
@@ -107,3 +119,27 @@ Plan {wealth_plan} · Receipt {receipt_ref} v{revision}
 - Retries: backoff 1 s, 4 s, 16 s, 60 s, 300 s with jitter; then FAILED_PERMANENT.
 - `SENT_TO_PROVIDER` means the provider accepted the message, not that the phone received it.
 - Test messages (`POST /v1/alerts/test`) are labelled TEST.
+
+## 7. V1 alert mapping (review H07)
+
+V1's canonical alert steps (`backend/app/services/canonical_alerts.py`, read-only, 14 steps)
+map to V2 keys as follows. The reviewer's 37-row template catalogue was not found in the V1
+code; it is item G-12 in the Gate 0 packet until the reviewer supplies its source.
+
+| V1 step | V2 key |
+|---|---|
+| `strategy_fired` | `strategy.approved` |
+| `buy_submitted` | `order.entry.submitted` |
+| `buy_filled` | `order.entry.filled` (and `order.entry.partial`) |
+| `sell_placed` | `protection.working` |
+| `sell_amended` | `protection.working` (with the change) |
+| `shield_action` | `shield.action` |
+| `sell_filled` | `order.exit.filled` |
+| `trade_closed` | `trade.final` (and `trade.provisional`, `trade.revised`) |
+| `orphan_protected` | `reconcile.mismatch` + EXTERNAL import (V2 never protects an orphan automatically, REQ-A-023) |
+| `coverage_gap` | `protection.gap` |
+| `disconnect` | `venue.disconnected` |
+| `reconnect` | `venue.recovered` |
+| `latency_breach` | `latency.breach` |
+| `margin_genuine` | `order.entry.rejected` with reason `INSUFFICIENT_BUYING_POWER` |
+

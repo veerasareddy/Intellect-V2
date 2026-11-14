@@ -14,7 +14,7 @@
 
 | Field | Meaning |
 |---|---|
-| `legs[]` | `{contract, side, ratio}` signed quantities, e.g. `SELL 1 SPX:20261112:5850:P`, `BUY 1 SPX:20261112:5845:P` |
+| `legs[]` | `{contract, side, ratio}` signed quantities, e.g. `SELL 1 SPXW:SPX:20261112:5850:P`, `BUY 1 SPXW:SPX:20261112:5845:P` |
 | `qty` | Number of spread units |
 | `net_px` | Net credit (negative cost) or debit, on the combo tick grid |
 | `width` | Strike distance of the widest vertical |
@@ -63,9 +63,22 @@ used to compute P&L.
 ## 7. Leg exposure (REQ-SPR-007)
 
 When leg filled quantities stop matching the ratio (venue reports a partial combo fill by
-leg, or a leg is assigned), the plan enters LEG_EXPOSURE_ALERT. A CRITICAL alert shows each
-leg's quantity. The owner chooses: close the combo at market, close the exposed leg, or hold.
-The system does not act alone.
+leg, or a leg is assigned), the plan enters LEG_EXPOSURE_ALERT. Changed 2026-11-13 (review H05,
+decision D-16): exposure is never left unbounded while the owner is away.
+
+| Time | Action | Who |
+|---|---|---|
+| At once | Cancel the combo remainder; block spread entries on the account; CRITICAL `spread.leg_exposure` on every channel showing each leg's quantity, repeated every 60 s until acknowledged | System |
+| Within `spread.leg_exposure_owner_window_s` (60 s) | Owner chooses close combo, close the exposed leg, or hold (audited) | Owner |
+| After the window, if a short leg is uncovered | Buy back each uncovered short leg through the stop ladder (LEG_MITIGATING). Risk-reducing only: it never opens a position, never sells a long leg, never legs into a new spread | System |
+| After mitigation | Remaining long legs are held (loss limited to premium paid) as RESIDUAL_LONG until the owner decides | Owner |
+
+This is the only automatic single-leg action on a spread leg, and it can only reduce risk.
+
+**Broker netting.** A spread leg that would take the opposite side of a contract another trade
+holds is refused with `OPPOSING_ALLOCATION_ON_CONTRACT` (REQ-A-025): the broker nets positions
+per contract, so a spread's SELL leg on a contract held long would close the long instead of
+opening a short.
 
 ## 8. Automated spread lane (decision D-05)
 
@@ -86,11 +99,12 @@ order path and the venue adapters. Everything else is separate.
 | Protection sweep | Every open single-leg ExposureKey | Never sees a spread leg |
 | Live topics | `orders`, `positions`, `trades`, `receipts` | `spreads`, `spread_receipts` |
 | Statistics | `GET /v1/stats/single` | `GET /v1/stats/spreads` |
-| UI owner | Manual, Positions, Trade Logs, Tracking | Spread Manager only |
+| UI owner | Manual (ticket), Positions, Analytics, Trade Story | Spreads page (Manual offers V1's spread ticket) |
 
-A spread leg that shares a contract with an open single-leg position is still attributed to
-its spread plan by `(venue, account, trade_id, ContractId)`, so neither desk counts the other's
-quantity (single-authority laws, cumulative exposure).
+A spread leg that shares a contract (same side) with an open single-leg position is
+attributed to its spread plan through its own allocation (`exposure_key`, `trade_id`,
+`leg_id`), so neither desk counts the other's quantity (10 §7). Opposite sides on one contract
+are refused (§7).
 
 ## 10. Sizing and wealth (REQ-SPR-009, REQ-SPR-010, REQ-WM-008)
 

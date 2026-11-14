@@ -61,17 +61,45 @@ round **down** — always onto the tier that applies to the rounded price.
 
 - Data venue is chosen per instrument (REQ-MD-004). When Tastytrade is linked, DXFeed via
   DXLink owns option quotes, Greeks and option history, including ES and NQ through their
-  futures-option streamer symbols. IBKR is the named fallback; a fallback is shown in the UI.
+  futures-option streamer symbols. A direct DXFeed subscription works without Tastytrade
+  (REQ-MD-016). IBKR is the named fallback; a fallback is shown in the UI.
 - Every quote carries `source_ts_ns` (when provided), `recv_ts_ns`, `age_ms` and `quality`
   (REQ-MD-001).
-- Liveness: no data for 15 s → STALE and re-subscribe; 60 s → DOWN and alert
-  (REQ-MD-002). A keepalive or unchanged quote confirmed by the feed counts as data
-  (REQ-MD-003).
+- Liveness of a **subscription** (the connection is healthy): no data for 15 s → STALE and
+  re-subscribe; 60 s → DOWN and alert (REQ-MD-002). A keepalive or unchanged quote confirmed by
+  the feed counts as data (REQ-MD-003). Subscription liveness is a health signal, not
+  permission to trade; trading uses §3a.
 - Subscription priority when capacity is limited: (1) contracts with exposure or working
   orders, (2) contracts watched by shields and strategies, (3) the Manual page's selected
   contract, (4) visible charts, (5) the scanner universe. Cold subscriptions show WARMING.
 - Parity-implied underlying: when the underlying feed lags the chain by more than 2 s, the
   UI shows `K + C − P` from the ATM pair, marked ⚠ implied (REQ-MD-013).
+
+## 3a. Per-field freshness and execution-qualified quotes (REQ-MD-014, REQ-MD-015)
+
+Added 2026-11-13 (review H01). A 0DTE option can move several ticks in 15 s, so the old
+instrument-level 15 s rule is too loose for entries.
+
+| Field | Carries | Rule |
+|---|---|---|
+| Bid price, bid size | `source_ts_ns`, `recv_ts_ns` | Own age; never inherits the ask's age |
+| Ask price, ask size | `source_ts_ns`, `recv_ts_ns` | Own age |
+| Greeks, IV | `source_ts_ns`, `recv_ts_ns` | Display and strike selection only; never money math |
+| Feed | `epoch` (increments on reconnect or re-subscribe), `seq` | A quote from an old epoch is not qualified |
+
+Merge policy: an update that changes one side keeps the other side's timestamp. A fresh ask is
+never combined with a stale bid into a "fresh" quote. Source age uses the venue timestamp when
+given; when it is missing, receive age is used and the quote is marked `NO_SOURCE_TS`.
+
+**Execution-qualified** (08 §Quote qualification): both sides present, bid ≤ ask, sizes > 0,
+each side's age ≤ `md.exec_quote_max_age_ms` (default 2,000 ms; a lane may set it lower), and
+the current epoch. An unchanged quote stays qualified only while the feed confirms liveness for
+that subscription (heartbeat, or other contracts on the same connection updating); an unchanged
+quote with no liveness evidence is not called stale, it is called `UNCONFIRMED`.
+
+Uses: entry gate, preflight PASS, sizing price, every stop-ladder rung (a rung with no
+qualified bid goes to MKT, named, 13 §5). UI render throttling (10/s coalescing) applies only
+to display and never to these checks.
 
 ## 4. Bars
 
@@ -123,8 +151,11 @@ captured from V1 on recorded SPX and ES bars (REQ-TEST-003).
 
 ## 7. Readiness gates
 
-- Boot: entries blocked until the active instrument's underlying is fresher than 5 s and
-  chain loading has started (REQ-MD-011).
+- Boot: entries blocked until the active instrument's underlying is fresher than 5 s, the chain
+  snapshot for every enabled lane's delta band is complete, and the contract an entry would use
+  is execution-qualified (REQ-MD-011, REQ-MD-015).
+- Per entry: the selected contract must be execution-qualified at sizing and again at dispatch
+  (REQ-API-009).
 - VOG-ready strike: ≥ 200 bars, last bar ≤ 10 min old in RTH, ≥ 8 bars from the current
   session (12-signals-oss-vog).
 - Instrument switch: conflicts return 409 with the open positions and orders; after
