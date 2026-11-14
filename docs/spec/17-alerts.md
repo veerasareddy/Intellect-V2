@@ -51,6 +51,8 @@ causes retries with backoff; nothing upstream waits.
 | `protection.replace_stuck` | CRITICAL | critical | in-app, Telegram, email | that the position is protected |
 | `protection.sell_overlap` | CRITICAL | critical | in-app, Telegram, email | that the excess was cancelled before confirmation |
 | `trade.fill_after_terminal` | CRITICAL | critical | in-app, Telegram, email | a final P&L |
+| `position.delivered_at_expiry` | CRITICAL | critical | in-app, Telegram, email | that the delivered position is managed |
+| `spread.pin_risk` | CRITICAL | critical | in-app, Telegram | that assignment will or will not happen |
 | `trade.fill_after_final` | CRITICAL | critical | in-app, Telegram, email | that the earlier receipt changed |
 | `venue.disconnected` | CRITICAL | critical | in-app, Telegram, email | — |
 | `venue.recovered` | INFO | critical | in-app, Telegram | recovery before reconciliation completes |
@@ -109,7 +111,7 @@ TPL trade.final / Email
 Subject: [Intellect {env}] Trade final · {contract_short} · {net_signed}
 Entry {first_fill_ts} · Last exit {last_fill_ts} · Held {hold}
 Bought {buy_qty} @ VWAP {entry_vwap} · Sold {sell_qty} @ VWAP {exit_vwap}
-Gross {gross} · Fees {fees} · NET {net} · Return {return_pct}
+Gross {gross} · Fees {fees} · NET {net} · {return_metric_label} {return_pct}
 Plan {wealth_plan} · Receipt {receipt_ref} v{revision}
 ```
 
@@ -145,3 +147,70 @@ code; it is item G-12 in the Gate 0 packet until the reviewer supplies its sourc
 | `latency_breach` | `latency.breach` |
 | `margin_genuine` | `order.entry.rejected` with reason `INSUFFICIENT_BUYING_POWER` |
 
+## 8. Canonical event keys — A1 Master v3.1 §12.2 (third review item 2)
+
+The 37 stages in the baseline (`docs/baseline/`, Alert Templates sheet) are the **canonical V2
+event keys**. They are proposed V2 events, not existing V1 alerts. The short keys used in §3
+above are retired aliases; S8 implements the canonical keys. V1's 14 canonical steps
+(`canonical_alerts.py`, §7) map into this list or the additions below (`latency_breach` → `engine.latency.breach.v1`); 19 of
+the 37 have no V1 equivalent.
+
+| # | Canonical key (template) | Severity | Previous V2 key | V1 step | Alert regression (workbook) |
+|---|---|---|---|---|---|
+| 1 | `scanner.signal.fired.v1` (TPL-SCANNER-SIGNAL-FIRED) | INFO | vog.go / strategy.approved (scanner part) | strategy_fired | AT-01 |
+| 2 | `strategy.signal.suppressed.v1` (TPL-STRATEGY-SIGNAL-SUPPRESSED) | INFO | strategy.suppressed, vog.no_go, vog.insufficient | — | AT-02 |
+| 3 | `strategy.trade.plan_approved.v1` (TPL-STRATEGY-TRADE-PLAN_APPROVED) | INFO | strategy.approved | strategy_fired | AT-03 |
+| 4 | `risk.preflight.rejected.v1` (TPL-RISK-PREFLIGHT-REJECTED) | WARNING | order.entry.rejected (preflight cause) | margin_genuine | AT-04 |
+| 5 | `order.entry.submitted.v1` (TPL-ORDER-ENTRY-SUBMITTED) | INFO | order.entry.submitted | buy_submitted | AT-05 |
+| 6 | `order.entry.accepted.v1` (TPL-ORDER-ENTRY-ACCEPTED) | INFO | — (new) | — | AT-06 |
+| 7 | `order.entry.partial_fill.v1` (TPL-ORDER-ENTRY-PARTIAL_FILL) | INFO | order.entry.partial | buy_filled | AT-07 |
+| 8 | `order.entry.filled.v1` (TPL-ORDER-ENTRY-FILLED) | INFO | order.entry.filled | buy_filled | AT-08 |
+| 9 | `order.protection.obligation_created.v1` (TPL-ORDER-PROTECTION-OBLIGATION_CREATED) | INFO | — (new) | — | AT-09 |
+| 10 | `order.protection.accepted.v1` (TPL-ORDER-PROTECTION-ACCEPTED) | INFO | protection.working | sell_placed | AT-10 |
+| 11 | `order.target.triggered.v1` (TPL-ORDER-TARGET-TRIGGERED) | INFO | — (new) | — | AT-11 |
+| 12 | `order.exit.partial_fill.v1` (TPL-ORDER-EXIT-PARTIAL_FILL) | INFO | order.exit.filled (partial) | sell_filled | AT-12 |
+| 13 | `order.exit.filled.v1` (TPL-ORDER-EXIT-FILLED) | INFO | order.exit.filled | sell_filled | AT-13 |
+| 14 | `order.cancel_replace.pending.v1` (TPL-ORDER-CANCEL_REPLACE-PENDING) | INFO | protection.working (change) | sell_amended | AT-14 |
+| 15 | `order.cancelled.v1` (TPL-ORDER-CANCELLED) | INFO | — (new) | — | AT-15 |
+| 16 | `order.rejected.v1` (TPL-ORDER-REJECTED) | WARNING | order.entry.rejected | margin_genuine | AT-16 |
+| 17 | `order.submission_unknown.v1` (TPL-ORDER-SUBMISSION_UNKNOWN) | CRITICAL | order.unknown | — | AT-17 |
+| 18 | `spread.partial_leg_exposure.v1` (TPL-SPREAD-PARTIAL_LEG_EXPOSURE) | CRITICAL | spread.leg_exposure | — | AT-18 |
+| 19 | `risk.shield.triggered.v1` (TPL-RISK-SHIELD-TRIGGERED) | CRITICAL | shield.action | shield_action | AT-19 |
+| 20 | `risk.protection.coverage_gap.v1` (TPL-RISK-PROTECTION-COVERAGE_GAP) | CRITICAL | protection.gap | coverage_gap | AT-20 |
+| 21 | `risk.daily_limit_reached.v1` (TPL-RISK-DAILY_LIMIT_REACHED) | WARNING | — (new) | — | AT-21 |
+| 22 | `risk.emergency_flatten.requested.v1` (TPL-RISK-EMERGENCY_FLATTEN-REQUESTED) | CRITICAL | — (new) | — | AT-22 |
+| 23 | `broker.disconnected.v1` (TPL-BROKER-DISCONNECTED) | CRITICAL | venue.disconnected | disconnect | AT-23 |
+| 24 | `broker.recovered.v1` (TPL-BROKER-RECOVERED) | INFO | venue.recovered | reconnect | AT-24 |
+| 25 | `marketdata.stale.v1` (TPL-MARKETDATA-STALE) | WARNING | marketdata.stale | — | AT-25 |
+| 26 | `marketdata.recovered.v1` (TPL-MARKETDATA-RECOVERED) | INFO | marketdata.recovered | — | AT-26 |
+| 27 | `trade.cycle.provisional_close.v1` (TPL-TRADE-CYCLE-PROVISIONAL_CLOSE) | INFO | trade.provisional | trade_closed | AT-27 |
+| 28 | `trade.cycle.finalized.v1` (TPL-TRADE-CYCLE-FINALIZED) | INFO | trade.final | trade_closed | AT-28 |
+| 29 | `trade.cycle.corrected.v1` (TPL-TRADE-CYCLE-CORRECTED) | WARNING | trade.revised | — | AT-01 |
+| 30 | `wealth.plan.milestone.v1` (TPL-WEALTH-PLAN-MILESTONE) | INFO | wealth.milestone | — | AT-02 |
+| 31 | `wealth.capital.discrepancy.v1` (TPL-WEALTH-CAPITAL-DISCREPANCY) | CRITICAL | — (new; wealth_drift invariant) | — | AT-03 |
+| 32 | `config.version.activated.v1` (TPL-CONFIG-VERSION-ACTIVATED) | INFO | config.applied | — | AT-04 |
+| 33 | `config.version.rejected.v1` (TPL-CONFIG-VERSION-REJECTED) | WARNING | config.rejected | — | AT-05 |
+| 34 | `security.broker_credential.revoked.v1` (TPL-SECURITY-BROKER_CREDENTIAL-REVOKED) | CRITICAL | — (new) | — | AT-06 |
+| 35 | `engine.reconciliation.incomplete.v1` (TPL-ENGINE-RECONCILIATION-INCOMPLETE) | CRITICAL | reconcile.mismatch | orphan_protected | AT-07 |
+| 36 | `engine.update.failed.v1` (TPL-ENGINE-UPDATE-FAILED) | WARNING | update.rolled_back | — | AT-08 |
+| 37 | `report.session.summary.v1` (TPL-REPORT-SESSION-SUMMARY) | INFO | — (new) | — | AT-09 |
+
+**V2 additions** (needed by the spec's safety rules, same naming scheme, added as versioned keys
+as §12.2 allows):
+
+| Key | Severity | Cause |
+|---|---|---|
+| `order.marketable_not_filled.v1` | CRITICAL | 17b L-26 |
+| `order.orphan_intellect.v1` | CRITICAL | ADR-0011 §6 |
+| `order.late_fill_after_resolution.v1` | CRITICAL | 08 T-FSM-161 |
+| `risk.protection.replace_stuck.v1` | CRITICAL | REQ-PRT-016 |
+| `risk.protection.sell_overlap.v1` | CRITICAL | REQ-PRT-018 |
+| `trade.cycle.fill_after_terminal.v1` | CRITICAL | 08 T-FSM-138 |
+| `trade.cycle.fill_after_final.v1` | CRITICAL | REQ-ACC-012 |
+| `position.delivered_at_expiry.v1` | CRITICAL | REQ-ACC-013 |
+| `spread.pin_risk.v1` | CRITICAL | 09 §5a |
+| `engine.journal.flush_lag.v1` | CRITICAL | 20 invariants |
+| `engine.latency.breach.v1` | WARNING | V1 step `latency_breach`; 03 §1 binding budget |
+
+The 36 alert regression tests AT-01 … AT-36 in the workbook are adopted unchanged as the S8
+acceptance suite (26 §3c).

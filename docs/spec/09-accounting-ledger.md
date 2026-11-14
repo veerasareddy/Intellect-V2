@@ -47,8 +47,18 @@ opens a short lot credits `POS` and debits `CASH`.
 - `realized = Σ (exit_px − lot_cost) × qty × mult` over closed lot quantities.
 - `fees_allocated` = the trade's own execution fees.
 - `net_pnl = realized − fees_allocated` (REQ-ACC-004).
-- `return_pct = net_pnl ÷ entry_premium_cost`, where `entry_premium_cost = Σ entry qty × entry px × mult`
-  (decision D-01 confirms this denominator).
+- **Return metrics are named by what they divide by** (corrected 2026-11-14, third review;
+  decision D-01). One unnamed "return %" is not used anywhere.
+
+  | Structure | Primary metric | Denominator | Also shown |
+  |---|---|---|---|
+  | Long single option, straddle, strangle, debit spread | `return_on_premium_pct` = net ÷ premium paid | `Σ entry qty × entry px × mult` (= max loss) | gross version `gross_return_on_premium_pct` |
+  | Credit spread, iron condor | `return_on_risk_pct` = net ÷ defined risk at entry | `max_loss_at_entry = (width − credit) × qty × mult`; iron condor uses the wider wing | `credit_captured_pct` = (credit − debit to close) ÷ credit; `return_on_credit_pct` = net ÷ credit received |
+  | Any structure | `net_pnl`, `gross_pnl` in money | — | `return_on_plan_capital_pct` = net ÷ wealth-plan sizing capital at entry (Wealth page only) |
+
+  Denominators are fixed at entry from the entry executions and stored on the receipt, so a
+  later price never changes a closed trade's percentage. Averaging in adds to the denominator
+  at each entry fill. Gross metrics exclude fees; net metrics include all allocated fees.
 - Unrealized P&L (display only) = Σ open lot qty × (mark − cost) × mult, where mark is the
   bid for longs. It is never posted.
 
@@ -60,7 +70,8 @@ opens a short lot credits `POS` and debits `CASH`.
 | `status` | PROVISIONAL, FINAL, REVISED |
 | `lots[]` | Per lot: open exec, close exec(s), qty, cost, exit VWAP, realized, hold seconds |
 | `entry_vwap`, `exit_vwap` | Quantity-weighted |
-| `gross`, `fees`, `net`, `return_pct` | Money and percent |
+| `gross`, `fees`, `net` | Money |
+| `return_metric`, `return_pct`, `return_denominator` | The structure's primary metric name (§3), its value and the stored denominator; secondary metrics alongside |
 | `first_entry_ts`, `last_exit_ts`, `cycle_hold_s` | Hold time in market time (REQ-ACC-009) |
 | `venue`, `account`, `book`, `strategy`, `config_version` | Attribution |
 | `diff_from_previous` | For REVISED: changed fields with old and new values |
@@ -81,6 +92,36 @@ continuation trade (REQ-ACC-012).
 
 A missing position in a broker snapshot is never treated as zero. It triggers a fresh query
 and, if the answer is still missing, the RECONCILING overlay.
+
+## 5a. Expiration, exercise, assignment and settlement (REQ-ACC-013, third review item 9)
+
+A 0DTE position can end without any order: it expires worthless, is exercised, is assigned or
+is cash-settled. Each outcome is a broker-reported event (exercise, assignment, expiry or
+cash-settlement notice) recorded as an execution-like journal record with its ExecKey; it is
+never inferred from a position disappearing (REQ-ACC-008).
+
+| Outcome | Applies to | Ledger entry | Position effect |
+|---|---|---|---|
+| Expired worthless | Any long or short option OTM at expiry | Long: Cr `POS` cost, Dr `PNL:REALIZED` cost. Short: Dr `POS`, Cr `PNL:REALIZED` premium kept | Lot closed at 0 |
+| Cash settlement | SPX/SPXW and other cash-settled classes, ITM | Long: Dr `CASH` intrinsic × qty × mult, Cr `POS` cost, ± `PNL:REALIZED`. Short leg: the reverse | Lot closed at the settlement value (the series' settlement source: PM close, or AM SOQ published the next morning) |
+| Exercise into stock | SPY, QQQ, IWM long ITM (physical) | Option lot closed at intrinsic; a new **underlying** lot opened at the strike, attributed to an EXTERNAL/UNRESOLVED allocation | Stock is outside V2's managed instruments; never auto-managed |
+| Assignment | Physical short leg ITM | Option lot closed; underlying lot opened short at the strike, EXTERNAL/UNRESOLVED | Same, CRITICAL |
+| Exercise / assignment into futures | ES, NQ options | Option lot closed; futures lot opened in the named future month (05 §1 UnderlyingId), EXTERNAL/UNRESOLVED | Same, CRITICAL |
+
+Policy (decision D-23):
+- **Avoid physical delivery.** For a system-managed long on a physically settled class, the
+  0DTE liquidation window (`expiry.liquidation_offset_min` before the contract's calendar
+  close, 11 §1) exits it through the stop ladder. A spread whose short leg is ITM inside the
+  window closes as a combo. Cash-settled classes may be held to settlement only when the lane
+  allows it (`lane.{lane}.hold_to_cash_settlement`, default off).
+- **Closure barrier.** A trade holding a contract on its expiry day cannot become FINAL until the
+  broker reports the outcome for every open lot (state EXPIRY_PENDING_SETTLEMENT, 08). An AM
+  settlement value published the next morning keeps the receipt PROVISIONAL until then.
+- **Pin risk.** A short leg within `expiry.pin_warning_points` of the underlying in the window
+  raises CRITICAL `spread.pin_risk`; the owner is told that assignment may happen after the
+  close.
+- Any delivered stock or futures position is shown on Positions as EXTERNAL/UNRESOLVED with its
+  cause, and is never traded automatically (REQ-A-023).
 
 ## 6. Reconciliation
 
@@ -133,11 +174,11 @@ order would target 4.12.
 | Fees | $950.00 |
 | Net | $9,050.00 |
 | Entry premium cost | 500 × 4.00 × 100 = $200,000.00 |
-| Return | 9,050.00 ÷ 200,000.00 = 4.53% |
+| Return on premium (net) | 9,050.00 ÷ 200,000.00 = 4.53% |
 | Lot hold | L1 2 m 08 s; L2 17 m 10 s |
 | Cycle hold | 09:45:02 → 10:05:40 = 20 m 38 s |
 
-**Receipt v2 REVISED:** fees $965.00, net $9,035.00, return 4.52%, diff `fees +15.00`,
+**Receipt v2 REVISED:** fees $965.00, net $9,035.00, return on premium 4.52%, diff `fees +15.00`,
 `net −15.00`. v1 remains unchanged.
 
 **Balance check after J6:** `CASH` = −80,000 + 84,000 − 120,000 + 126,000 − 950 − 15 =

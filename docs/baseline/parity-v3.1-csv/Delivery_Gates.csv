@@ -1,0 +1,14 @@
+Gate,Deliverable,Prerequisites,Automated proof,Explicit approval,Status
+U0,Static interactive UI prototype,Original V1 ZIP read-only; isolated React mocks,Playwright visual/a11y; deterministic offline scenarios; no external calls,UI_PROTOTYPE_APPROVED,NOT STARTED
+G0,Requirements and architecture sign-off,V1 parity review and complete config-field inventory,"Contracts, state machines, source links, approved policy decisions",ARCHITECTURE_FROZEN,NOT STARTED
+S0,Rust foundation + replay + config,U0 + G0 approved,"Property tests, journal/restart fixture, mock API schema tests",SLICE_S0_APPROVED,BLOCKED
+S1,Market authority + option chain,S0 approved,"Quote freshness/gap replay, exact 2m/5m bars, contract mapping",SLICE_S1_APPROVED,BLOCKED
+S2,Financial authority + OMS + ledger,S1 approved,"Canonical attribution + append-only wealth receipt schema, tests for duplicate/model switch/drift",SLICE_S2_APPROVED,BLOCKED
+S3,Scalper UI to real simulated engine,S2 approved,"Full manual order flows, hotkeys, invalid context, visual snapshots",SLICE_S3_APPROVED,BLOCKED
+S4,First broker/feed conformance,S3 approved,"Recorded broker sessions, unknown status, reconnect, paper approval",SLICE_S4_APPROVED,BLOCKED
+S5,Multi-leg spreads,S4 or certified simulator approved,"Leg identity, partial combo, reserved exits, lifecycle and ledgers",SLICE_S5_APPROVED,BLOCKED
+S6,"Shields, health and expiration",S5 approved,"Simultaneous target/stop, stale feed, kill switch, crash/expiry cases",SLICE_S6_APPROVED,BLOCKED
+S7,Declarative scanner/strategy editor,S6 approved,"Non-programmer builds rule, config hot-apply, replay parity",SLICE_S7_APPROVED,BLOCKED
+S8,"Research, backtest and wealth parity",S7 approved,"Five preset plans + stage/withdrawal policy parity, UI tests, no wealth reconciliation drift",SLICE_S8_APPROVED,BLOCKED
+S9,Other brokers + distribution,S8 approved,"Per-broker conformance, safe switch, installer and update rollback",SLICE_S9_APPROVED,BLOCKED
+S10,Production qualification,All earlier slices approved,"p99.9 benchmark, security, failure injection, paper/shadow, limited live",RELEASE_CERTIFIED,BLOCKED

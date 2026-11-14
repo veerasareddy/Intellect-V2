@@ -95,7 +95,7 @@ ROC, MACD expansion, EMA stack, ADX/DI and Stochastic on the underlying (REQ-SIG
 | `strike_selection` | Delta target (default 0.30) with the tolerance table below, or "pre-selected by OSS" |
 | `vog` | VOG settings (§6) or bypass |
 | `shield` | RAPID or DAY |
-| `target_pct` | Profit target, resolved and persisted at entry (REQ-A-020) |
+| `target_pct` | Profit target, resolved once at entry by the target resolution order below and persisted on the trade (REQ-A-020, REQ-SIG-017) |
 | `wealth_plan` | Plan used for sizing |
 | `trade_windows` | ET windows, e.g. `09:35–11:30, 13:30–15:30` |
 | `cooldown_minutes` | Signal cooling (default 15) keyed by (lane, scanner, symbol, direction) (REQ-SIG-013) |
@@ -118,6 +118,23 @@ ROC, MACD expansion, EMA stack, ADX/DI and Stochastic on the underlying (REQ-SIG
 | ETF OTM | 0.05 |
 
 No strike within tolerance → `NO_STRIKE_IN_TOLERANCE` with the nearest strike and its delta.
+
+### Target resolution order (REQ-SIG-017, third review item 6)
+
+Every target is configuration; no target percentage is hard-coded. At entry the first value that
+is set wins, and the winning value **and its source** are persisted on the trade:
+
+1. Owner value typed in the ticket (manual orders)
+2. `lane.{lane}.target_pct_by_vix.{bucket}` for the VIX bucket at entry
+3. `lane.{lane}.target_pct_by_instrument.{instrument}`
+4. `lane.{lane}.target_pct`
+5. `instrument.{instrument}.default_target_pct`
+6. `manual.default_target_pct` (manual orders only)
+
+A lane with no value at steps 2–5 cannot be enabled (`CONFIG_VALIDATION_FAILED: target_unset`).
+After entry the trade keeps its persisted target; a later config change never alters it, and a
+shield reprice creates a newer desired state without changing the recorded target provenance
+(REQ-A-020). Partial targets T1/T2/T3 (29 IFL-066, D-22) use the same order per level.
 
 ## 5. Decision record (REQ-SIG-006)
 

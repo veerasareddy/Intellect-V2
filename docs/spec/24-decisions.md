@@ -1,38 +1,54 @@
-# 24 — Decision Register
+# 24 — Decision Register (final for `DESIGN_FROZEN`)
 
-Each open decision is `DECISION_PENDING` until the owner signs it off. The spec states the
-safe default that Phase 1 uses so work is not blocked.
+Rewritten 2026-11-14 after the third review. One table, every open owner decision.
 
-| ID | Question | Options | Safe default used now | Affects | Status |
-|---|---|---|---|---|---|
-| D-01 | Return % denominator | (a) net ÷ entry premium cost; (b) net ÷ capital allocated; (c) gross ÷ premium | (a) | REQ-ACC-004, receipts, analytics | DECISION_PENDING |
-| D-02 | Keep V1's sizing ceiling (sizing capital capped at week-1 seed)? | (a) keep; (b) drop, size from ladder level | (a) keep, to match V1 behaviour in shadow mode | REQ-SIG-011, 15-wealth | DECISION_PENDING |
-| D-03 | Confirm dialog for `Shift+X` / `Shift+F` in live | (a) none (V1); (b) confirm in live only; (c) always | (b) | REQ-UI-021 | DECISION_PENDING |
-| D-04 | Fee timeout before a receipt becomes FINAL | 5 / 30 / 120 minutes | 30 minutes | REQ-ACC-006 | DECISION_PENDING |
-| D-05 | Automated spread lane in V2.0 or V2.1 | (a) V2.0; (b) V2.1 (manual spreads in V2.0) | (b) | 14-spreads §8 | DECISION_PENDING |
-| D-06 | IBKR client implementation | (a) `ibapi` crate; (b) owned TWS socket client | (a) after a Phase 2 S0 spike proves place, amend, cancel, BAG combos, executions, commission reports and reconnect | REQ-A-002 | DECISION_PENDING |
-| D-07 | ES/NQ option expiry cut-off time | 16:00 ET or 16:15 ET | 16:00 ET | 11-market-data §1 | DECISION_PENDING |
-| D-08 | Licensing | (a) off (interface only); (b) signed license file with tiers | (a) | REQ-REL-011 | DECISION_PENDING |
-| D-09 | Default target % for new lanes | 3% / 10% / 25% | 25% (V1 `profit_pct_override`) | 18-config-manifest | DECISION_PENDING |
+Status values:
+- **SIGNED** — the owner decided; the basis quotes the owner.
+- **PRELIMINARY** — the owner stated a preference in the third-review handoff ("my preliminary
+  preferences are…"). The owner said these are **not** blanket approval, so each still needs a
+  signature.
+- **PROPOSED** — Kiro's proposal; needs a signature.
+- **RESOLVED_IN_SPEC** — an engineering correction the reviewer required; no product choice left.
 
-## Owner decisions signed 2026-11-13 (independent review response)
+`DESIGN_FROZEN` needs every row to be SIGNED or RESOLVED_IN_SPEC.
 
-The owner answered the review questions on 2026-11-13 ("Yes … do it sensibly … UI we are
-good"). Items marked **delegated** were decided by Kiro under that instruction; the owner can
-override any of them before `DESIGN_FROZEN`.
+## A. Product scope
 
-| ID | Question | Decision | Basis | Affects | Status |
-|---|---|---|---|---|---|
-| D-10 | Durable intent before any broker side effect? | Yes. Every venue mutation (place, cancel, replace) waits for its journal record to be fsynced; ADR-0011 replaces ADR-0004 | Review B01 | REQ-A-013, 03, 04 §5, 10 §2 | SIGNED |
-| D-11 | Repricing on a venue without a certified atomic replace | Cancel, wait for the confirm, then place; a bounded coverage gap is accepted; two executable sells for the same quantity are never allowed (ADR-0012) | Review B02 | REQ-PRT-004, REQ-PRT-015, 13 §3 | SIGNED |
-| D-12 | Binding latency target | Validated signal → transport handoff p99.9 ≤ 35 ms on the reference workload, durability and queue time included; microsecond figures are non-binding stretch targets | Review H02 | REQ-PERF-001, REQ-PERF-002, 03 | SIGNED |
-| D-13 | Page set | The V1 page set the owner tested in `ui-v1` (ADR-0013), plus the V2 additions A1–A14 in 28 §1b; not the five-workspace layout | The owner's own words in the Kiro session, 2026-11-13: after three V2 designs, "basd on this UI i lost interest in buiding V2 … nit liked at all whn cmpared to v1"; then "how about we use exact same as v1 today we have but backend is whatwe planned. new v2 Rust"; on Option B "yes i agree with u.. do it i will test with mock data"; after testing "I checked the V2 UI seems good u got same as V1 great job". The five-workspace design was not shown to the owner in this session | REQ-UI-002, 28 | SIGNED — owner re-confirms in the R07 checklist |
-| D-14 | Features deferred from V2.0 | Backtest lab, AI postmortem, Labs/Discovery, Options Intelligence page (GEX walls, max pain, IV rank charts), Charts and Live Feed pages (their content lives on Health and Manual), real SMS delivery → V2.1. Each is a row in 29-parity-register with its version | Review B07, H07 (delegated) | 01 §1, 28 §6, 29 | PROPOSED — awaits owner signature (second review R07) |
-| D-15 | Crate count | Nine crates kept; 04 §3 gives the reason for each. Reconciled against the reviewer's eight-crate list when that list is received | Review H10 (delegated) | REQ-A-014 | PROPOSED — awaits owner signature (second review R07) |
-| D-16 | Spread leg exposure when the owner does not answer | Cancel the combo remainder at once; after `spread.leg_exposure_owner_window_s` (60 s) buy back any naked short leg with a marketable-limit ladder. Risk-reducing only, never a new leg | Review H05 (delegated) | REQ-SPR-012, 14 §7 | PROPOSED — awaits owner signature (second review R07) |
-| D-17 | Unattended trading | Two modes: ATTENDED (default) and UNATTENDED_ALWAYS_ON (AC power, OS sleep inhibited by the engine). Broker-side stop orders stay off until a venue's native OCO is certified | Review H09 (delegated) | REQ-REL-013, 25 §9 | PROPOSED — awaits owner signature (second review R07) |
-| D-18 | Alert recipients | One owner per install; the owner may enroll several verified receive-only recipients per channel. Recipients have no command authority | Review H07 (delegated) | REQ-ALR-008 | PROPOSED — awaits owner signature (second review R07) |
-| D-19 | Default manual route in live (16 DRY-9) | (a) `SIM` until the owner switches to `ACCOUNT`; (b) `ACCOUNT` (V1 behaviour) | (a) `SIM`, safest | REQ-DRY-009 | PROPOSED — awaits owner signature |
-| D-20 | Automatic naked-short buyback after the 60 s owner window (14 §7) | (a) on by default, with the pre-order checks; (b) off by default (alert only) | (a) on, because a naked short has unbounded risk and the checks prevent opening a long | REQ-SPR-013 | PROPOSED — awaits owner signature |
-| D-21 | Limits of the owner's override on an UNKNOWN order (08 §Order) | (a) acknowledge or off-platform resolution only, risk kept until broker evidence or expiry; (b) owner may release risk at once | (a) | REQ-A-026 | PROPOSED — awaits owner signature |
+| ID | Question | Options | Proposal | Owner's stated preference | Affects | Status |
+|---|---|---|---|---|---|---|
+| D-13 | UI page structure | (a) V1 page set the owner tested in `ui-v1` plus additions A1–A14 (ADR-0013); (b) the baseline's five workspaces (A1 v3.1 §2.0) with every V1 capability as a subview | (a) | Session 2026-11-13: "how about we use exact same as v1 today we have but backend is whatwe planned"; "yes i agree with u.. do it"; "I checked the V2 UI seems good u got same as V1 great job". The five-workspace design was never shown in this session. Side-by-side in `docs/review/GATE0-2026-11-14b.md` §2 | REQ-UI-002, 28 | PROPOSED — needs an explicit (a) or (b) |
+| D-14 | Each proposed V2.1 deferral | Sign or reject each **PROPOSED V2.1** row of 29-parity-register (22 rows: research and backtesting, AI features, Options Intelligence / Charts / Live Feed / Labs / integration pages, regime, fusion, automated spread lane, daily report) | Defer as listed | AI features "may be deferred, but only with explicit feature-parity sign-off" | 29, 01 §1 | PROPOSED — row-by-row signature |
+| D-05 | Spreads | (a) manual and automated in V2.0; (b) manual V2.0, automated lane V2.1 | (b) | "Manual spreads: V2.0. Automated spread strategy: V2.1" | 14 §8, IFL-068 | PRELIMINARY |
+| D-22 | T1/T2/T3 partial exits and trailing stop | (a) V2.0 after OMS and protection are certified (S3); (b) V2.1 | (a), as a slice after S3 using the same target resolution order and the single-sell rule | "target V2.0 after the OMS and protection engine are certified" | IFL-066, 12, 13 | PRELIMINARY |
+| D-25 | Hunter Gate | (a) V2.1; (b) V2.0 | (a). V1 retired HunterLoop (`modules/config/migrations/remove_hunterloop.py`); the config columns remain with value `default` but no V1 engine reads them, so parity does not need it | "V2.1 unless necessary for existing strategy parity" | 12 | PRELIMINARY |
+| D-24 | Users per install | (a) one owner plus verified receive-only alert recipients (current spec, REQ-G-002, REQ-ALR-008); (b) several users with roles, per-user enrollment and cross-user isolation (baseline IFL-072, -119, -125, -128, -144) | (a) for V2.0; (b) would add identity, RBAC and tenant isolation to every API and alert path | — | REQ-G-002, 17, 21, 29 OPEN_OWNER rows | PROPOSED |
+| D-26 | SMS | (a) mock-only adapter in V2.0, real delivery V2.1 after consent, opt-out and provider certification; (b) real SMS in V2.0 | (a) | — | REQ-ALR-009, IFL-121 | PROPOSED |
 
+## B. Trading and financial policy
+
+| ID | Question | Options | Proposal | Owner's stated preference | Affects | Status |
+|---|---|---|---|---|---|---|
+| D-01 | Return metrics | Named per structure (09 §3): long options and debit structures `return_on_premium_pct`; credit spreads and iron condors `return_on_risk_pct` + `credit_captured_pct`; gross and net versions; denominators fixed at entry | As stated | Reviewer: purchased options and credit spreads need different metrics | REQ-ACC-004 | PROPOSED (formula RESOLVED_IN_SPEC; owner confirms the names shown in the UI) |
+| D-02 | Keep V1's sizing ceiling at the week-1 seed | (a) keep; (b) drop | (a), to match V1 in shadow mode | — | REQ-SIG-011 | PROPOSED |
+| D-03 | Confirm for `Shift+X` / `Shift+F` | (a) none; (b) live only; (c) always | (b) | — | REQ-UI-021 | PROPOSED |
+| D-04 | Fee timeout before a receipt is FINAL | 5 / 30 / 120 min | 30 min | — | REQ-ACC-006 | PROPOSED |
+| D-07 | Expiry cut-off times | Replaced by exchange calendars and per-series last-trade times (REQ-MD-017) | — | Reviewer: contract-specific calendars, no universal cut-off | 11 §1 | RESOLVED_IN_SPEC |
+| D-09 | Profit targets | Fully configurable per lane, lane × instrument, lane × VIX bucket, instrument and manual (REQ-SIG-017); shipped default 25% only where nothing is set | As stated | Reviewer: "fully configurable by strategy and instrument" | 12, 18 | PROPOSED (default value only) |
+| D-19 | Manual route default in live | (a) `SIM` until switched; (b) `ACCOUNT` | (a) | "Manual live-order route: SIM by default" | REQ-DRY-009 | PRELIMINARY |
+| D-20 | Automatic naked-short buyback | Off by default; enabled per venue and account by the owner only after that venue's prerequisite cells are CERTIFIED (14 §7) | As stated | Reviewer: "certified, explicitly authorized; do not activate before broker-specific testing" | REQ-SPR-012 | PROPOSED |
+| D-21 | Owner override on an UNKNOWN order | (a) acknowledge or off-platform resolution only; risk kept in a late-fill watch until broker evidence or expiry; (b) release at once | (a) | "must never release risk without adequate evidence" | REQ-A-026 | PRELIMINARY |
+| D-23 | Expiration policy | Exit system-managed positions on physically settled classes inside `expiry.liquidation_offset_min` (15) before the calendar close; cash-settled classes held to settlement only when the lane allows; delivered stock or futures imported as EXTERNAL/UNRESOLVED (09 §5a) | As stated | — | REQ-ACC-013 | PROPOSED |
+| D-16 | Spread leg exposure | Cancel combo remainder, block spread entries, repeat CRITICAL alert; buyback only per D-20 | As stated | — | REQ-SPR-007 | PROPOSED |
+
+## C. Engineering
+
+| ID | Question | Decision | Basis | Status |
+|---|---|---|---|---|
+| D-10 | Durable intent before any broker side effect | Yes (ADR-0011) | Owner "Yes" to the 2026-11-13 questions; reviewer accepted | SIGNED |
+| D-11 | Repricing without a certified atomic replace | Cancel → confirm → place; bounded gap; never two executable sells (ADR-0012) | Owner "Yes"; reviewer accepted after R01 | SIGNED |
+| D-12 | Binding latency target | Signal → transport handoff p99.9 ≤ 35 ms with durability; µs targets non-binding | Owner "Yes"; matches A1 v3.1 §0.1 | SIGNED |
+| D-15 | Crates | The baseline eight crates (ADR-0014); our nine-crate split mapped module by module | Baseline §3; reviewer: mapping required | PROPOSED |
+| D-06 | IBKR client | `ibapi` crate after the S0b paper spike; owned TWS client otherwise | — | PROPOSED |
+| D-08 | Licensing | Off (interface only) | — | PROPOSED |
+| D-17 | Unattended operation | ATTENDED default; UNATTENDED_ALWAYS_ON needs AC power and a sleep inhibitor | A1 v3.1 §2.2 | PROPOSED |
+| D-18 | Alert recipients | Per D-24 | — | PROPOSED |

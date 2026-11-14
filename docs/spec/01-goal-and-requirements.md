@@ -24,10 +24,13 @@ Goals in priority order. When two goals conflict, the higher one wins.
 | 6 | Easy distribution | One git tag produces signed installers for three operating systems; updates are staged and reversible. |
 
 **Non-goals for V2.0:** cloud hosting, several users on one install, Python, multiple UI themes.
-**Deferred to V2.1 by owner decision D-14** (each is a row in 29-parity-register): backtest lab,
-AI postmortem, Labs/Discovery, Options Intelligence page (GEX walls, max pain, IV rank
-charts), separate Charts and Live Feed pages, real SMS delivery (the channel exists as a
-mock-only adapter, REQ-ALR-009), session time machine, mobile companion.
+**Proposed for V2.1, pending the owner's signature row by row (D-14, 29-parity-register):**
+research (backtest core, walk-forward, Monte Carlo, drift, pattern mining, replays), AI
+features (postmortem, discovery, Ask-AI, strategy DNA), the Options Intelligence, Charts, Live
+Feed, Labs and integration-test pages, market-regime classification, scanner fusion, the
+automated spread lane, the daily system report, real SMS delivery (the channel ships as a
+mock-only adapter, REQ-ALR-009), session time machine, mobile companion. Nothing in this list is
+deferred until the owner signs it.
 
 ## 2. Success criteria
 
@@ -69,7 +72,7 @@ mock-only adapter, REQ-ALR-009), session time machine, mobile companion.
 - **REQ-A-011** Each concept (indicator math, tick grid, reason registry, terminal-state set, contract identity) SHALL have exactly one implementation.
 - **REQ-A-012** WHEN an AccountAuthority receives the same ordered input twice, it SHALL produce the same output and the same journal records.
 - **REQ-A-013** WHEN the AccountAuthority places, cancels or replaces an order, it SHALL write no byte to the venue until the journal record of that mutation has completed a durable flush (`seq ≤ durable_seq`, ADR-0011), SHALL carry in that record every native identity the venue needs (REQ-A-028), and SHALL NOT re-send any order after a restart.
-- **REQ-A-014** Crate dependencies SHALL point only downward (core ← market/account/venue/store/notify/signal/api ← engine), enforced by a CI architecture test.
+- **REQ-A-014** The workspace SHALL contain exactly the eight crates core, market, trading, adapters, storage, research, api and runtime; dependencies SHALL point only downward (core ← market, trading, adapters, storage ← research, api ← runtime), `trading` SHALL NOT depend on `adapters`, and both SHALL be enforced by a CI architecture test.
 - **REQ-A-015** An option SHALL be identified only by ContractId `CLASS:UNDERLYING:YYYYMMDD:STRIKE:RIGHT` (05 §1), where CLASS is the listed option class (for example `SPXW` or `SPX`) and UNDERLYING names the exact underlying, including the futures contract month for futures options; series attributes (settlement, exercise style, last trade time, multiplier, deliverable) SHALL come from the option-series registry keyed by (CLASS, expiry); broker identifiers SHALL be stored only as mappings to a ContractId, and a mapping that resolves to two ContractIds SHALL be refused.
 - **REQ-A-016** Prices, quantities and money SHALL be fixed-point integers in the engine and decimal strings on the wire; floating point SHALL NOT be used for any of them.
 - **REQ-A-017** WHEN a command arrives with an idempotency key already processed, the system SHALL return the original outcome and SHALL NOT apply a second effect.
@@ -92,7 +95,7 @@ mock-only adapter, REQ-ALR-009), session time machine, mobile companion.
 - **REQ-ACC-001** Every execution, commission, fee, correction, deposit and withdrawal SHALL be recorded as an immutable journal event; duplicate executions SHALL be discarded by ExecKey (venue, environment, account, native execution ID, correction sequence), never by the native execution ID alone.
 - **REQ-ACC-002** Every ledger entry SHALL be double-entry with Σ debit = Σ credit; an unbalanced entry SHALL be rejected and SHALL raise the HALT invariant `ledger_unbalanced_entries`.
 - **REQ-ACC-003** Lots SHALL be opened and closed FIFO per (account, contract, trade); partial entries and exits SHALL be independent signed executions.
-- **REQ-ACC-004** Net P&L SHALL equal realized P&L minus allocated fees, and return % SHALL equal net P&L divided by entry premium cost (denominator subject to decision D-01).
+- **REQ-ACC-004** Net P&L SHALL equal realized P&L minus allocated fees; every percentage SHALL be named by its denominator: long options, straddles, strangles and debit spreads SHALL report `return_on_premium_pct` (net ÷ premium paid), credit spreads and iron condors SHALL report `return_on_risk_pct` (net ÷ defined maximum loss at entry) and `credit_captured_pct`, and denominators SHALL be fixed from entry executions and stored on the receipt.
 - **REQ-ACC-005** Receipts SHALL move PROVISIONAL → FINAL → REVISED(n); a revision SHALL create a new record and SHALL NOT modify an earlier one.
 - **REQ-ACC-006** A trade SHALL reach CLOSED_FINAL only when the ledger quantity of its allocations is 0, a fresh broker query confirms the quantity for its ExposureKeys, every order of the trade is terminal with evidence, and fees are final or the fee timeout has elapsed; absence of a position in a broker snapshot alone SHALL NOT close a trade.
 - **REQ-ACC-007** The AccountAuthority SHALL reconcile broker positions against ledger positions every 5 s and on every reconnect; WHEN they differ, it SHALL place that ExposureKey in RECONCILING, block new entries on it and raise an alert.
@@ -100,6 +103,7 @@ mock-only adapter, REQ-ALR-009), session time machine, mobile companion.
 - **REQ-ACC-009** Hold time SHALL be reported per lot and per trade cycle (first entry fill to last exit fill), to the second, measured in market time.
 - **REQ-ACC-010** Ledger tables SHALL be append-only, enforced by database triggers that reject UPDATE and DELETE.
 - **REQ-ACC-011** WHEN a trade's position is flat while one of its entry orders can still fill, the trade SHALL be in FLAT_ENTRY_WORKING, SHALL have no receipt and no wealth posting, and SHALL return to OPEN with protection on any further fill.
+- **REQ-ACC-013** Expiry, exercise, assignment and cash settlement SHALL be recorded only from broker-reported events with their own ledger postings; a trade holding a contract at its expiry SHALL stay in EXPIRY_PENDING_SETTLEMENT until every open lot's outcome is reported, a delivered stock or futures position SHALL be imported as EXTERNAL/UNRESOLVED with a CRITICAL alert, and system-managed positions on physically settled classes SHALL be exited inside the configured liquidation window before the contract's calendar close.
 - **REQ-ACC-012** A CLOSED_FINAL trade SHALL NOT be reopened; WHEN a quantity-changing execution arrives after FINAL, the system SHALL open a continuation trade linked to it, obligate protection under the original policy and raise a CRITICAL alert.
 
 ### MD — Market data
@@ -119,6 +123,7 @@ mock-only adapter, REQ-ALR-009), session time machine, mobile companion.
 - **REQ-MD-013** WHEN the underlying feed lags the option chain, the system SHALL display a put-call-parity implied underlying, marked as implied.
 - **REQ-MD-014** Each quote SHALL carry separate source and receive timestamps for bid, ask, sizes and Greeks, plus the feed epoch and sequence; a side SHALL NOT inherit the age of the other side, and a fresh side SHALL NOT be merged with a stale side into one quote.
 - **REQ-MD-015** An entry, a preflight PASS and every stop-ladder rung SHALL require the exact contract's quote to be execution-qualified: both sides present, bid ≤ ask, sizes above zero, each side's source age within `md.exec_quote_max_age_ms` (or unchanged with feed liveness confirmed for that subscription), and the current feed epoch; UI render throttling SHALL NOT affect this check.
+- **REQ-MD-017** Expiry cut-offs, last trade times, settlement times and session hours SHALL be read from versioned exchange calendars and the option-series registry for the exact contract, including holidays, early closes and DST; every close-relative rule SHALL be an offset from that calendar close, and a contract without a valid calendar or series record SHALL be refused with `CALENDAR_UNKNOWN`.
 - **REQ-MD-016** WHEN the owner holds a direct DXFeed subscription, DXFeed SHALL be usable as a data venue without a linked Tastytrade account.
 
 ### SIG — Signals
@@ -138,6 +143,7 @@ mock-only adapter, REQ-ALR-009), session time machine, mobile companion.
 - **REQ-SIG-013** Signal cooling SHALL be keyed by (lane, scanner, symbol, direction) so CALL and PUT cool independently.
 - **REQ-SIG-014** Veera rules SHALL exist in one registry used by both OSS Layer 1 and strategy lanes, with one default per sub-option.
 - **REQ-SIG-015** The trend decision gate and VIX regime SHALL be available as Veera rules and SHALL be displayed on the Manual page.
+- **REQ-SIG-017** Profit targets SHALL be configurable per strategy lane, per lane and instrument, per lane and VIX bucket, per instrument and for manual orders, resolved at entry in the order in 12-signals-oss-vog and persisted on the trade with the source that supplied the value; a lane with no resolvable target SHALL NOT be enabled.
 - **REQ-SIG-016** WHEN a lane enables after-hours ES-only routing, entries outside RTH SHALL route to ES and the UI SHALL show the redirect.
 
 ### PRT — Protection and shields
@@ -166,7 +172,7 @@ mock-only adapter, REQ-ALR-009), session time machine, mobile companion.
 - **REQ-SPR-001** The system SHALL support credit spreads, vertical debit spreads and iron condors (enabled by default) and straddles and strangles (disabled by default).
 - **REQ-SPR-002** A spread SHALL be one trade plan with n signed legs, net credit or debit, width, multiplier and maximum loss.
 - **REQ-SPR-003** Spreads SHALL be sent only as native venue combo orders; WHEN the venue cannot send the combo natively, the system SHALL refuse with `COMBO_UNSUPPORTED` and SHALL NOT leg in.
-- **REQ-SPR-004** Spread exits SHALL support take-profit (default 50%), stop-loss (default 100%), end-of-day close (default 15:50 ET), gamma shield (default 30 min before close) and breach shield.
+- **REQ-SPR-004** Spread exits SHALL support take-profit (default 50%), stop-loss (default 100%), end-of-day close (default 10 minutes before the contract's calendar close), gamma shield (default 30 min before close) and breach shield.
 - **REQ-SPR-005** A spread close price SHALL satisfy 0 ≤ price ≤ width + tolerance; otherwise the system SHALL raise `INVALID_SPREAD_CLOSE_PRICE` and keep the plan open.
 - **REQ-SPR-006** Spread P&L SHALL be computed only from per-leg executions.
 - **REQ-SPR-007** WHEN leg quantities diverge, the plan SHALL enter LEG_EXPOSURE_ALERT, cancel the combo remainder at once, block spread entries on that account, and raise the CRITICAL alert `spread.leg_exposure` repeatedly until acknowledged.
@@ -175,7 +181,7 @@ mock-only adapter, REQ-ALR-009), session time machine, mobile companion.
 - **REQ-SPR-010** A manual spread SHALL post its net P&L to the wealth plan chosen in the ticket, defaulting to the active plan, and SHALL use the quantity the owner entered.
 - **REQ-SPR-011** Spread statistics SHALL be computed only from spread receipts and shown only on the Spreads page.
 - **REQ-SPR-013** Before every automatic buyback order the system SHALL confirm from a broker position observed after the last execution that the leg is still short, SHALL size the buy so it cannot open a long, SHALL require no competing buy on the ExposureKey, the exact series and an execution-qualified quote, and SHALL send nothing and keep alerting when any check fails.
-- **REQ-SPR-012** WHEN a LEG_EXPOSURE_ALERT is not answered within `spread.leg_exposure_owner_window_s` and a short leg is uncovered, the system SHALL buy back each uncovered short leg through the stop ladder and SHALL NOT open, sell or leg into any other position.
+- **REQ-SPR-012** Automatic buyback of an uncovered short leg SHALL be off by default and SHALL run only on a venue and account whose prerequisite conformance cells are CERTIFIED and for which the owner enabled it with an audited, re-authenticated command; WHEN enabled and a LEG_EXPOSURE_ALERT is not answered within `spread.leg_exposure_owner_window_s`, the system SHALL buy back only the uncovered short quantity through the stop ladder and SHALL NOT open, sell or leg into any other position.
 
 ### WM — Wealth models
 
@@ -233,7 +239,7 @@ mock-only adapter, REQ-ALR-009), session time machine, mobile companion.
 - **REQ-API-004** The system SHALL expose one WebSocket `/v1/live` with topic subscriptions; each topic SHALL send a snapshot then sequenced deltas, and WHEN a client detects a sequence gap it SHALL resync that topic.
 - **REQ-API-005** P&L deltas SHALL be coalesced to at most 10 per second per topic.
 - **REQ-API-006** WHEN an order is placed without Quick mode, it SHALL require a single-use preflight token, valid for at most `manual.preflight_token_ttl_s`, bound to venue, account, environment, contract, side, quantity, type, limit, the quote snapshot, the config version and the mode version.
-- **REQ-API-007** WHEN a restart is requested during regular trading hours (08:45–16:15 ET), the system SHALL refuse it unless the request confirms open positions.
+- **REQ-API-007** WHEN a restart is requested between 45 minutes before the earliest regular session open and 15 minutes after the latest calendar close of the enabled instruments (08:45–16:15 ET on a normal day, REQ-MD-017), the system SHALL refuse it unless the request confirms open positions.
 - **REQ-API-008** UI types SHALL be generated from the engine's contract types, and CI SHALL fail when they differ.
 - **REQ-API-009** Immediately before dispatch, the AccountAuthority SHALL re-check every mandatory gate (risk rails, capacity, price band against the current quote, quote qualification, venue capability and readiness, mode and management policy) for every order, Quick mode included; Quick mode SHALL skip only the confirmation step and the token.
 

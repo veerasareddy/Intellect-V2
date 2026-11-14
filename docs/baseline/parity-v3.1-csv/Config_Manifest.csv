@@ -1,0 +1,25 @@
+Config ID,Field Key,Type,Scope,Activation Class,Validation / Safety,UI Location,Default / Meaning,Test ID,G0 Status
+CFG-ALERT-001,alerts.global.enabled,bool,tenant,HOT_ATOMIC,false for normal; critical in-app audit remains,Alerts > General,default enabled; audited decision,AT-09,G0 REQUIRED
+CFG-ALERT-002,alerts.channel.telegram.enabled,bool,tenant/user,HOT_ATOMIC,verified pairing required,Alerts > Channels,false disables external only,AT-03,G0 REQUIRED
+CFG-ALERT-003,alerts.channel.email.enabled,bool,tenant/user,HOT_ATOMIC,verified address required,Alerts > Channels,false disables external only,AT-04,G0 REQUIRED
+CFG-ALERT-004,alerts.channel.sms.enabled,bool,tenant/user,HOT_ATOMIC,provider + consent verified,Alerts > Channels,default off until certified,AT-05,G0 REQUIRED
+CFG-ALERT-005,alerts.categories.routing,enum-set,user/account,HOT_ATOMIC,rbac validated,Alerts > Routing,no cross-tenant routing,AT-09,G0 REQUIRED
+CFG-ALERT-006,alerts.templates.active_version,u32,channel/event/locale,HOT_ATOMIC,all fields render and pass escapes,Alerts > Templates,pin intent version,AT-07,G0 REQUIRED
+CFG-ALERT-007,alerts.templates.locale,locale,user,HOT_ATOMIC,supported locale fallback,Alerts > Templates,default en-US,AT-27,G0 REQUIRED
+CFG-ALERT-008,alerts.rate.normal_per_minute,u32,user/provider,HOT_ATOMIC,>=1 <= provider safe quotas,Alerts > Limits,normal only,AT-15,G0 REQUIRED
+CFG-ALERT-009,alerts.rate.critical_per_minute,u32,account/provider,HOT_ATOMIC,bounded fairness + provider limits,Alerts > Limits,cannot starve critical,AT-10,G0 REQUIRED
+CFG-ALERT-010,alerts.dedup.normal_window_seconds,u32,channel/event,HOT_ATOMIC,distinct fills never lost,Alerts > Routing,no drop of event revisions,AT-14,G0 REQUIRED
+CFG-ALERT-011,alerts.quiet_hours,tz+local interval,user,HOT_ATOMIC,DST safe; consent rules,Alerts > Preferences,normal digest,AT-22,G0 REQUIRED
+CFG-ALERT-012,alerts.digest.schedule,cron-like typed,user,HOT_ATOMIC,validated timezone,Alerts > Digests,never unbounded backlog,AT-22,G0 REQUIRED
+CFG-ALERT-013,alerts.critical.escalation_targets,user/destination IDs,account,HOT_ATOMIC,RBAC + verified + consent,Alerts > Critical,no implicit broadcast,AT-28,G0 REQUIRED
+CFG-ALERT-014,alerts.critical.escalation_delay_seconds,u32,account,HOT_ATOMIC,reasonable bounded positive,Alerts > Critical,retry/timeout before escalation,AT-28,G0 REQUIRED
+CFG-ALERT-015,alerts.provider.retry_policy,retry schema,provider,HOT_ATOMIC,bounded attempts+backoff+jitter,Alerts > Health,no infinite retries,AT-13,G0 REQUIRED
+CFG-ALERT-016,alerts.provider.timeout_ms,u32,provider,HOT_ATOMIC,bounded; no trading impact,Alerts > Health,never blocking core,AT-11,G0 REQUIRED
+CFG-ALERT-017,alerts.privacy.external_pnl,enum,user,HOT_ATOMIC,masked/full only to authorized verified destination,Alerts > Privacy,default masked,AT-24,G0 REQUIRED
+CFG-ALERT-018,alerts.template.preview_mode,enum,user,HOT_VIEW,SIMULATED label and preview,Alerts > Templates,not sending,AT-08,G0 REQUIRED
+CFG-ALERT-019,alerts.in_app.retention_days,u32,tenant,NEXT_SESSION,data policy + legal hold,Alerts > Retention,keep audit chain,AT-06,G0 REQUIRED
+CFG-ALERT-020,alerts.sms.opt_in_state,enrollment enum,user/destination,HOT_ATOMIC,"provider-confirmed, STOP never ignored",Alerts > Enrollment,not editable to consent true without verification,AT-05,G0 REQUIRED
+CFG-ALERT-021,alerts.telegram.pairing_ttl_seconds,u32,tenant,HOT_ATOMIC,single-use short-lived challenge,Alerts > Enrollment,not expose tokens,AT-03,G0 REQUIRED
+CFG-ALERT-022,alerts.scanner.subscriptions,scanner IDs,user,HOT_ATOMIC,scope/RBAC validated,Alerts > Routing,unlimited bursts disallowed,AT-15,G0 REQUIRED
+CFG-ALERT-023,alerts.critical.ack_required,bool,account,HOT_ATOMIC,ACK state recorded; no trade mutation,Alerts > Critical,do not assume alert read,AT-13,G0 REQUIRED
+CFG-ALERT-024,alerts.in_app.show_risk_feed,bool,user,HOT_VIEW,cannot suppress persistent safety record,Alerts > General,UI filter only,AT-06,G0 REQUIRED

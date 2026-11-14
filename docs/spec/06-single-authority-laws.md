@@ -7,11 +7,11 @@ a piece of state is the only one holding a mutable reference to it.
 | Law | Statement | Enforcement | Requirement | Test |
 |---|---|---|---|---|
 | L1 | One AccountAuthority per (venue, account, environment) is the only writer of orders, executions, positions, lots, protection, shield state, lifecycle, closure, receipts and ledger postings. | State is private to the authority struct, which lives on its own thread; other code receives only immutable snapshots. A second writer does not compile. | REQ-A-001 | T-A-001 |
-| L2 | Only venue adapters call native broker or exchange APIs; only the AccountAuthority dispatcher calls adapters. | Broker SDK crates are dependencies of `venue` only; adapter constructors are `pub(crate)` and visible to `engine` wiring only. CI greps the dependency graph. | REQ-A-002 | T-A-002 |
+| L2 | Only venue adapters call native broker or exchange APIs; only the AccountAuthority dispatcher calls adapters. | Broker SDK crates are dependencies of `adapters` only; adapter constructors are visible to `runtime` wiring only. CI greps the dependency graph. | REQ-A-002 | T-A-002 |
 | L3 | Only the MarketHub writes quotes, chains, bars and feed quality. | Seqlock writer handle owned by feed threads; readers get read handles. | REQ-A-003 | T-A-003 |
 | L4 | Only the ConfigAuthority writes effective config. | Config values are `Arc<EffectiveConfig>` snapshots; the only constructor is in ConfigAuthority. | REQ-A-004 | T-A-004 |
 | L5 | Only the ModeController sets environment, Dry Run, kill switch and entry gates. | Single owner of `ModeState`; others read snapshots. | REQ-A-005 | T-A-005 |
-| L6 | Scanners, OSS, strategies, VOG, sizer and shield rules are pure functions. | `signal` crate has no dependency on `store`, `venue`, `notify`, `api` or Tokio; shield rules are `fn(&ShieldInput) -> Vec<ProtectionChange>`. | REQ-A-006 | T-A-006 |
+| L6 | Scanners, OSS, strategies, VOG, sizer and shield rules are pure functions. | `trading::signal` imports only `core` and `market` snapshot types (CI test on `use` paths, ADR-0014), never `trading::account`, `storage`, `adapters`, `api` or Tokio; shield rules are `fn(&ShieldInput) -> Vec<ProtectionChange>`. | REQ-A-006 | T-A-006 |
 | L7 | Realized P&L exists only as ledger postings made by the AccountAuthority. | Lint forbids `realized` arithmetic outside `account::ledger`; read models only sum postings. | REQ-ACC-002 | T-ACC-002 |
 | L8 | CLOSED_FINAL requires broker-zero evidence and final fees. | Guard on the trade-cycle transition (T-FSM-009). | REQ-ACC-006 | T-ACC-006 |
 | L9 | The journal is the only truth; databases are rebuildable projections. | `xtask rebuild-projections` plus byte-equality test. | REQ-A-007 | T-A-007 |

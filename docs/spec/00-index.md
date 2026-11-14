@@ -1,11 +1,11 @@
 # Intellect V2 — Specification Index
 
-**Status:** DRAFT FOR REVIEW · **Date:** 2026-11-13 (first review B01–B08, H01–H10 and second review R01–R14 applied; see `../review/GATE0-2026-11-14.md`) · **Owner:** Veera Sareddy
+**Status:** DRAFT FOR REVIEW · **Date:** 2026-11-13 (first review B01–B08, H01–H10 and second review R01–R14, third review items 1–9 applied; see `../review/GATE0-2026-11-14b.md`) · **Owner:** Veera Sareddy
 **Phase:** 1 (spec, wireframes, UI prototype on mock data). No engine code exists yet.
 
 ## How to review
 
-0. Read the latest Gate 0 packet (`../review/GATE0-2026-11-14.md`) first: every review item, its fix and its status. Then **28-product-and-pages**: page map, ownership, flows, stats.
+0. Read the latest Gate 0 packet (`../review/GATE0-2026-11-14b.md`) first; the signed baseline is in `../baseline/`: every review item, its fix and its status. Then **28-product-and-pages**: page map, ownership, flows, stats.
 1. Read **01-goal-and-requirements** next. Every other document traces back to its IDs.
 2. Read **04-architecture**, **06-single-authority-laws** and **08-state-machines**. These
    decide whether the system can be safe at all.
@@ -51,7 +51,7 @@ Mark comments inline or in a review file; reference requirement IDs (`REQ-…`) 
 | 26 | [Testing](26-testing.md) | Test layers, scenario catalogue, certification order |
 | 27 | [Phase 2 slices](27-phase-2-slices.md) | Build order after the UI is approved |
 | 28 | [Product, pages and flows](28-product-and-pages.md) | V1 page set (ADR-0013), V2 additions A1–A14, spread separation, Scalper Grade targets, flows, actionable stats |
-| 29 | [V1 parity register](29-parity-register.md) | Every V1 feature → V2 page, owner, setting, test, version |
+| 29 | [Feature parity register](29-parity-register.md) | All 144 A1 v3.1 baseline features → V2 location, owner module, slice, test, status |
 
 Also: [`../adr/`](../adr/) (architecture decision records) and [`../ui/`](../ui/) (design
 system and wireframes).

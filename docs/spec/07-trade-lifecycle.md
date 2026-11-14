@@ -94,7 +94,7 @@ sequenceDiagram
   else not supported
     AA-->>UI: REJECTED COMBO_UNSUPPORTED (no legging)
   end
-  Note over AA: take-profit 50%, stop-loss 100%, EOD 15:50, gamma and breach shields
+  Note over AA: take-profit 50%, stop-loss 100%, EOD (calendar close − 10 min), gamma and breach shields
   AA->>V: PlaceComboOrder (close)
   V-->>AA: leg fills, close price validated 0 ≤ p ≤ width + tolerance
   AA->>AA: FLAT_PENDING_FINAL → CLOSED_FINAL, P&L from per-leg executions

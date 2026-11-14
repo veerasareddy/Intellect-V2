@@ -18,7 +18,7 @@ Adding an instrument needs no code change (REQ-G-005).
 | `session` | `rth` · `eth` · `futures_24h` | `rth` |
 | `exchange_tz` | IANA zone | `America/Chicago` |
 | `settlement` | `cash_pm` · `cash_am` · `physical` | `cash_pm` |
-| `expiry_cutoff_et` | time | `16:00` |
+| `calendar` | exchange calendar ID | `CBOE_INDEX_OPTIONS` |
 | `tick_grid` | list of `{below_px, tick}` tiers | see §2 |
 | `venue_tick_overrides` | map venue → tick grid | — |
 | `data_venue` | VenueId | `tastytrade` |
@@ -39,8 +39,24 @@ Adding an instrument needs no code change (REQ-G-005).
 | 6 | IWM | etf | SMART (ARCA) | 100 | 1 | — | eth | yes |
 | — | VIX | index | CBOE | 100 | 1 | — | rth | no (regime only) |
 
-Expiry cut-off (decision D-07 confirms ES): SPX/SPY/QQQ/IWM 16:00 ET, ES/NQ 16:00 ET for
-daily options (V1 used 16:15 ET for ES in one reconciler and 16:00 in another; V2 has one value).
+**Expiry and session times come from exchange calendars, never a hard-coded clock time**
+(corrected 2026-11-14, third review; replaces decision D-07). V1 used 16:15 ET for ES in one
+reconciler and 16:00 in another; V2 has one source.
+
+- Each instrument names an exchange calendar (shipped in the signed content pack, versioned
+  like the series registry): regular and extended session hours, holidays, early closes, and
+  daylight-saving transitions in the exchange time zone.
+- Each option series (05 §1, keyed by class and expiry) carries its own `last_trade_time`,
+  `settlement_time`, settlement style (AM / PM / physical) and exercise style. The engine reads
+  the expiry cut-off of the **exact contract**, not of the instrument: SPXW PM daily, SPX AM
+  monthly (last trade the day before), SPY and QQQ physical, ES and NQ options by their CME
+  product rules.
+- Every time-of-day rule that refers to the close — spread EOD close, 0DTE liquidation window,
+  gamma shield, restart blackout, fee timeout start — is configured as an **offset from the
+  contract's calendar close** (for example `close − 10 min`), so an early-close day moves it
+  automatically.
+- A contract whose calendar or series record is missing, expired or ambiguous is not tradeable
+  (`CALENDAR_UNKNOWN`), and the Health page names it.
 
 ## 2. Tick grid
 

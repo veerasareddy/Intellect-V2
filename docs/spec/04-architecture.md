@@ -46,28 +46,24 @@ flowchart TB
 
 ## 3. Crates
 
-Nine crates plus `xtask`. Dependencies point downward only, enforced by a CI test that parses
-`cargo metadata` (REQ-A-014, T-A-014). The count is kept by decision D-15; each crate exists
-because it is a compile-time authority boundary (a crate that must not see another's types),
-not for packaging. `notify` and `api` are separate so that alert and HTTP code can never reach
-the account crate's state. Reconciling with the reviewer's eight-crate baseline waits for that
-list (Gate 0 packet item G-15).
+Eight crates plus `xtask`, exactly the baseline set (A1 Master v3.1 §3, ADR-0014). Dependencies
+point downward only, enforced by a CI test that parses `cargo metadata` (REQ-A-014, T-A-014).
 
-| Crate | Responsibility | May depend on |
+| Crate | Responsibility (modules) | May depend on |
 |---|---|---|
-| `core` | IDs, fixed-point types, time, instrument and contract identity, reason registry, errors, config schema types. No I/O. | — |
-| `market` | MarketHub: quote book, chains, bar builder, indicator library, options intelligence | core |
-| `signal` | Scanners, OSS, strategy lanes, VOG, sizer — pure functions | core, market (snapshot types only) |
-| `account` | AccountAuthority: OMS, ledger, protection, shields, ladder, closure, receipts, wealth postings, risk rails | core |
-| `venue` | `ExecutionVenue` and `MarketFeed` traits; adapters `ibkr`, `tastytrade`, `schwab`, `tradier`, `sim` (later `fix`, `native`) | core |
-| `store` | Journal segments, projector, SQLite writers, migrations, backups | core |
-| `notify` | Alert policy, templates, dispatcher, Telegram, SMTP | core |
-| `api` | Axum routes, WebSocket fan-out, owner session | core |
-| `engine` | Binary: wiring, supervisor, ModeController, ConfigAuthority, PortfolioGuard, Doctor, updater bridge | all |
+| `core` | IDs, fixed-point types, time, ContractId and option-series registry types, exchange calendars, reason registry, errors, config schema types. No I/O. | — |
+| `market` | MarketHub: quote book, chains, bars with price basis, indicator library, options intelligence | core |
+| `trading` | `signal` (scanners, OSS, lanes, VOG, sizer, target resolution — pure); `account` (AccountAuthority: OMS, protection, shields, ladder, ledger, closure, receipts, wealth postings, risk rails, Spread Desk); `portfolio_guard`; `alert_policy` (pure) | core, market (snapshot types only) |
+| `adapters` | `ExecutionVenue` and `MarketFeed` traits; `ibkr`, `tastytrade`, `schwab`, `tradier`, `dxfeed`, `sim` (later `fix`, `native`); `messaging` (Telegram, SMTP, SMS mock) | core |
+| `storage` | Journal segments with `durable_seq`, projector, SQLite writers, migrations, backups, Parquet bar history | core |
+| `research` | Backtest, replay, simulation, reporting, execution-quality analytics (read-only over storage) | core, market, storage |
+| `api` | Axum routes, WebSocket fan-out, owner session, read models | core, storage (read side) |
+| `runtime` | Binary: wiring, supervisor, ModeController, ConfigAuthority, Doctor, updater, recovery, `alert_dispatch` workers | all |
 
-The `account` crate does not depend on `venue`: it emits typed `VenueCommand` values and
-consumes typed `VenueEvent` values. Only `engine` wires the two together, so business logic
-cannot call a broker SDK.
+`trading` does not depend on `adapters`: the account module emits typed `VenueCommand` values
+and consumes typed `VenueEvent` values. Only `runtime` wires the two together, so business logic
+cannot call a broker SDK. Purity of `trading::signal` and `trading::alert_policy` is enforced by
+a CI test on their `use` paths (ADR-0014).
 
 ## 4. Thread model
 

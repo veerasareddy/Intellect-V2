@@ -41,8 +41,8 @@ up to 3 times by 0.05 every `fill_timeout_s` (default 120 s), then cancelled.
 |---|---|---|
 | Take-profit | 50% of max profit | Close combo when net close price ≤ credit × (1 − 50%) |
 | Stop-loss | 100% of credit | Close combo when net close price ≥ credit × 2 |
-| EOD close | 15:50 ET | Close every open spread on 0DTE |
-| Gamma shield | 30 min before close | Close when short strike is within the configured distance during the last 30 min |
+| EOD close | Calendar close − 10 min (`spread.eod_close_offset_min`) | Close every open spread on its expiry day; an early close moves it (11 §1) |
+| Gamma shield | 30 min before the contract's calendar close | Close when short strike is within the configured distance during the last 30 min |
 | Breach shield | warn at 3 strikes, auto-close on breach | Underlying crosses the short strike |
 
 All exits close the spread as a native combo. Spread exits are separate from single-leg
@@ -58,7 +58,11 @@ stays open, and P&L is not finalized.
 
 Each leg execution posts its own ledger entry (short legs credit `POS` and debit `CASH`).
 Spread P&L is the sum of per-leg realized P&L minus fees. A parent "spread price" is never
-used to compute P&L.
+used to compute P&L. Credit structures report `return_on_risk_pct` (net ÷ defined risk at
+entry) and `credit_captured_pct`; debit structures report `return_on_premium_pct` (09 §3).
+Worked example (§10): credit 1.20, width 5, qty 13, closed at 0.60, fees $33.80 →
+net $746.20; defined risk (5.00 − 1.20) × 13 × 100 = $4,940 → return on risk 15.11%;
+credit captured (1.20 − 0.60) ÷ 1.20 = 50%.
 
 ## 7. Leg exposure (REQ-SPR-007)
 
@@ -70,10 +74,22 @@ decision D-16): exposure is never left unbounded while the owner is away.
 |---|---|---|
 | At once | Cancel the combo remainder; block spread entries on the account; CRITICAL `spread.leg_exposure` on every channel showing each leg's quantity, repeated every 60 s until acknowledged | System |
 | Within `spread.leg_exposure_owner_window_s` (60 s) | Owner chooses close combo, close the exposed leg, or hold (audited) | Owner |
-| After the window, if a short leg is uncovered and `spread.leg_exposure_auto_buyback` is on (D-20) | Buy back each uncovered short leg through the stop ladder (LEG_MITIGATING), after the pre-order checks below. Risk-reducing only: it never opens a position, never sells a long leg, never legs into a new spread | System |
+| After the window, if a short leg is uncovered and auto-buyback is **authorized** for this venue and account (below) | Buy back each uncovered short leg through the stop ladder (LEG_MITIGATING), after the pre-order checks below. Risk-reducing only: it never opens a position, never sells a long leg, never legs into a new spread | System |
 | After mitigation | Remaining long legs are held (loss limited to premium paid) as RESIDUAL_LONG until the owner decides | Owner |
 
 This is the only automatic single-leg action on a spread leg, and it can only reduce risk.
+
+**Authorization (third review item 8, D-20).** Auto-buyback is a certified safety feature, off
+by default. It can run on a venue and account only when all three hold:
+1. The venue's conformance cells for single-leg buy-to-close, fresh position query and
+   `replace_mode` are CERTIFIED with paper evidence (26 §2, row "Auto-buyback prerequisites").
+2. The owner has enabled it for that venue and account with a re-authenticated, audited
+   command (`spread.leg_exposure_auto_buyback.{venue}.{account}`); enabling is refused with
+   `CAPABILITY_NOT_CERTIFIED` while any prerequisite cell is not CERTIFIED.
+3. The pre-order checks below pass for every rung.
+
+Until then a LEG_EXPOSURE_ALERT cancels the combo remainder, blocks spread entries and keeps
+alerting; it never sends a buy.
 
 **Pre-order checks before every buyback rung (second review R10, REQ-SPR-013).** A buyback BUY
 is sent only when all hold; otherwise nothing is sent and the reason is named:

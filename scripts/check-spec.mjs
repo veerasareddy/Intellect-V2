@@ -39,7 +39,8 @@ const REQUIRED_ADR = [
   '0001-rust-engine', '0002-account-authority-actor', '0003-fixed-point-money',
   '0004-journal-group-commit', '0005-ts-rs-contract', '0006-venue-classes',
   '0007-tauri-shell-os-service', '0008-mock-engine-worker', '0009-single-owner-content-packs',
-  '0010-licensing-interface',
+  '0010-licensing-interface', '0011-durable-before-effect', '0012-no-executable-sell-overlap',
+  '0013-v1-ui-on-v2-engine', '0014-baseline-eight-crates',
 ];
 const REQUIRED_UI = [
   'dna', 'wireframes/shell', 'wireframes/login', 'wireframes/dashboard', 'wireframes/manual',

@@ -48,6 +48,8 @@ evidence stored with the test run (REQ-TEST-005, review H08). The earlier "UNSUP
 | Startup authentication and re-authentication | NOT_TESTED | NOT_TESTED | NOT_TESTED | NOT_TESTED |
 | Reconnect + resync | NOT_TESTED | NOT_TESTED | NOT_TESTED | NOT_TESTED |
 | Native OCO / broker-side stop | NOT_TESTED | NOT_TESTED | NOT_TESTED | NOT_TESTED |
+| Auto-buyback prerequisites (single-leg buy-to-close on a spread leg, fresh position query after fill) | NOT_TESTED | NOT_TESTED | NOT_TESTED | NOT_TESTED |
+| Expiration: exercise, assignment and cash-settlement reporting | NOT_TESTED | NOT_TESTED | NOT_TESTED | NOT_TESTED |
 
 Data venues are certified separately: DXFeed direct (without Tastytrade), DXFeed via
 Tastytrade, IBKR market data — per instrument, for quote side timestamps, epoch on reconnect,
@@ -97,6 +99,27 @@ Built SPX first, then repeated for SPY, ES, NQ, QQQ and IWM (REQ-MOCK-005).
 | 34 | `SPREAD_LEG_EXPOSURE_OWNER_AWAY` | Combo leg diverges, owner silent 60 s → remainder cancelled, naked short bought back, long leg held | REQ-SPR-012 |
 | 35 | `BUDGET_LEASE_CRASH` | Two accounts request budget at once; crash with leases outstanding; stale summary → no grant; Σ leases ≤ owner budget throughout | REQ-A-027 |
 | 36 | `PREFLIGHT_STALE_AT_DISPATCH` | Token issued, then quote, config or mode changes before send → dispatch re-check refuses; Quick mode re-checks too | REQ-API-009 |
+| 37 | `EXPIRY_CASH_SETTLEMENT_SPX` | SPXW long held to PM settlement (lane allows); SPX AM monthly with settlement value published next morning | Receipt PROVISIONAL until the settlement value is recorded; one FINAL; no wealth posting before it | REQ-ACC-013 |
+| 38 | `EXPIRY_PHYSICAL_SPY_ASSIGNMENT` | SPY put credit spread, short leg ITM at the close, assigned overnight | Combo closed inside the liquidation window when possible; if assigned, stock lot imported as EXTERNAL/UNRESOLVED, CRITICAL, never traded automatically | REQ-ACC-013 |
+| 39 | `EXPIRY_ES_EXERCISE_INTO_FUTURE` | ES long call ITM at expiry is exercised | Option lot closed at intrinsic; futures lot in the named month, EXTERNAL/UNRESOLVED; trade FINAL only after the broker report | REQ-ACC-013 |
+| 40 | `EXPIRY_EARLY_CLOSE_DAY` | Early-close calendar day (13:00 ET) | Spread EOD, liquidation window and restart blackout move with the calendar; no rule fires at the normal-day time | REQ-MD-017 |
+| 41 | `RETURN_METRICS_BY_STRUCTURE` | Long call, put credit spread, iron condor, debit spread, averaged entry | Each receipt shows its named metric and stored denominator; credit spread return on risk = net ÷ (width − credit) × qty × mult | REQ-ACC-004 |
+| 42 | `TARGET_RESOLUTION_ORDER` | Lane with VIX-bucket, instrument and base targets set; config changed after entry | The first set value wins with its source persisted; the open trade's target never changes | REQ-SIG-017 |
+
+### 3b. Final regression coverage for the three areas the third review named
+
+| Area | Scenarios and tests that must stay green in every slice from S2 on |
+|---|---|
+| Late fills | 27 `FLAT_WITH_ENTRY_WORKING` (delayed cancel ack), 28 `FILL_AFTER_FINAL`, 29 `UNKNOWN_NOT_FOUND_THEN_FILLS`, `R2-DECLARE-DEAD-LATEFILL`, T-FSM-035 (fill before cancel confirm), T-FSM-138, T-FSM-161 |
+| Assignment, exercise and settlement | 37 – 40, T-FSM-164 … 167, venue cells "Expiration: exercise, assignment and cash-settlement reporting" |
+| Overlapping protective orders | 8 `CANCEL_REPLACE_FILL_RACE`, 26 `REPRICE_RACES`, `R2-SELL-SUM`, T-FSM-146 … 151, 158, 159, L-19 and L-20 fixtures |
+
+### 3c. Alert regression suite (A1 v3.1 workbook, Alert Regression sheet)
+
+AT-01 … AT-36 are adopted unchanged as the alerts slice acceptance suite; their setups and
+assertions live in `docs/baseline/parity-v3.1-csv/Alert_Regression.csv`. AT-11 (a 30 s Telegram
+stall never delays exits) and AT-17 also run in the protection slice. AT-02 (no financial module
+calls a message provider) is an S0 architecture test.
 
 ### 3a. Second-review adversarial tests (2026-11-14)
 

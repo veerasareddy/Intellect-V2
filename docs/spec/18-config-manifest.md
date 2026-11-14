@@ -49,7 +49,7 @@ and the reference page from it. CI fails if any field is not read by the engine
 | `instrument.{instrument}.multiplier` | int | per seed | 1–1000 | RESTART | REQ-G-005 |
 | `instrument.{instrument}.strike_step` | px | per seed | > 0 | RESTART | REQ-G-005 |
 | `instrument.{instrument}.tick_grid` | list | per seed | ascending tiers | RESTART | REQ-MD-008 |
-| `instrument.{instrument}.expiry_cutoff_et` | time | 16:00 | — | RESTART | REQ-G-005 |
+| `instrument.{instrument}.calendar` | enum calendar | per seed | content-pack calendars | RESTART | REQ-MD-017 |
 | `instrument.{instrument}.display_order` | int | SPX 1 … IWM 6 | 1–99 | HOT | REQ-UI-002 |
 | `instrument.{instrument}.strike_window` | int | 20 | 5–60 | NEXT_FLAT | REQ-MD-007 |
 | `md.exec_quote_max_age_ms` | ms | 2000 | 250–15,000 | HOT | REQ-MD-015 |
@@ -108,7 +108,9 @@ and the reference page from it. CI fails if any field is not read by the engine
 | `lane.{lane}.target_delta` | pct | 0.30 | 0.05–0.70 | NEXT_TRADE | REQ-SIG-005 |
 | `lane.{lane}.strike_from_signal` | bool | true for OSS lanes | — | NEXT_TRADE | REQ-SIG-005 |
 | `lane.{lane}.shield` | enum | DAY | RAPID/DAY | NEXT_TRADE | REQ-PRT-007 |
-| `lane.{lane}.target_pct` | pct | 0.25 | 0.01–5.00 | NEXT_TRADE | REQ-A-020 |
+| `lane.{lane}.target_pct` | pct | 0.25 | 0.01–5.00 | NEXT_TRADE | REQ-SIG-017 |
+| `lane.{lane}.target_pct_by_instrument.{instrument}` | pct or unset | unset | 0.01–5.00 | NEXT_TRADE | REQ-SIG-017 |
+| `lane.{lane}.target_pct_by_vix.{bucket}` | pct or unset | unset | 0.01–5.00 | NEXT_TRADE | REQ-SIG-017 |
 | `lane.{lane}.wealth_plan` | enum plan | WM235K | 5 plans | NEXT_TRADE | REQ-SIG-011 |
 | `lane.{lane}.trade_windows` | list | 09:35–15:30 | ET ranges | HOT | REQ-SIG-006 |
 | `lane.{lane}.cooldown_minutes` | minutes | 15 | 0–240 | HOT | REQ-SIG-013 |
@@ -174,9 +176,13 @@ and the reference page from it. CI fails if any field is not read by the engine
 | `spread.reprice_attempts` | int | 3 | 0–10 | HOT | REQ-SPR-003 |
 | `spread.take_profit_pct` | pct | 0.50 | 0.05–1 | NEXT_TRADE | REQ-SPR-004 |
 | `spread.stop_loss_pct` | pct | 1.00 | 0.10–5 | NEXT_TRADE | REQ-SPR-004 |
-| `spread.leg_exposure_auto_buyback` | bool | per D-20 | — | HOT | REQ-SPR-013 |
+| `spread.leg_exposure_auto_buyback.{venue}.{account}` | bool | false | settable only when the venue's prerequisite cells are CERTIFIED; re-auth | HOT | REQ-SPR-012 |
+| `expiry.liquidation_offset_min` | minutes before the contract's calendar close | 15 | 1–120 | NEXT_TRADE | REQ-ACC-013 |
+| `expiry.pin_warning_points` | points | 2 | 0–50 | HOT | REQ-ACC-013 |
+| `expiry.settlement_report_timeout_h` | hours | 24 | 1–96 | HOT | REQ-ACC-013 |
+| `lane.{lane}.hold_to_cash_settlement` | bool | false | cash-settled classes only | NEXT_TRADE | REQ-ACC-013 |
 | `spread.leg_exposure_owner_window_s` | seconds | 60 | 15–600 | HOT | REQ-SPR-012 |
-| `spread.eod_close_et` | time | 15:50 | 09:30–16:00 | NEXT_TRADE | REQ-SPR-004 |
+| `spread.eod_close_offset_min` | minutes before the contract's calendar close | 10 | 1–120 | NEXT_TRADE | REQ-SPR-004, REQ-MD-017 |
 | `spread.gamma_shield_minutes` | minutes | 30 | 0–120 | NEXT_TRADE | REQ-SPR-004 |
 | `spread.breach_warn_strikes` | int | 3 | 0–20 | NEXT_TRADE | REQ-SPR-004 |
 | `spread.breach_auto_close` | bool | true | — | NEXT_TRADE | REQ-SPR-004 |
@@ -212,18 +218,40 @@ and the reference page from it. CI fails if any field is not read by the engine
 
 ## Alerts
 
+Field keys follow the A1 v3.1 workbook (Config Manifest sheet, CFG-ALERT-001 … 024) so the two
+documents use one name per setting. "Scope: user" in the workbook means "per recipient" under
+decision D-24 (a).
+
 | Field id | Type | Default | Bounds | Activation | Req |
 |---|---|---|---|---|---|
-| `alerts.telegram.enabled` | bool | false | paired only | HOT | REQ-ALR-004 |
-| `alerts.email.enabled` | bool | false | verified only | HOT | REQ-ALR-004 |
+| `alerts.global.enabled` | bool | true | critical in-app audit always kept (CFG-ALERT-001) | HOT | REQ-ALR-006 |
+| `alerts.channel.telegram.enabled` | bool | false | paired only (CFG-ALERT-002) | HOT | REQ-ALR-004 |
+| `alerts.channel.email.enabled` | bool | false | verified only (CFG-ALERT-003) | HOT | REQ-ALR-004 |
+| `alerts.channel.sms.enabled` | bool | false | mock-only in V2.0 (CFG-ALERT-004) | HOT | REQ-ALR-009 |
+| `alerts.categories.routing` | matrix event × channel × recipient | per catalogue | in-app always on (CFG-ALERT-005) | HOT | REQ-ALR-007 |
+| `alerts.templates.active_version` | map template → version | latest signed | one active per template, channel, locale (CFG-ALERT-006) | HOT | REQ-ALR-005 |
+| `alerts.templates.locale` | enum locale | en-US | content-pack locales (CFG-ALERT-007) | HOT | REQ-ALR-005 |
+| `alerts.rate.normal_per_minute` | int | 20 trade / 10 info | 1–120 (CFG-ALERT-008) | HOT | REQ-ALR-006 |
+| `alerts.rate.critical_per_minute` | int | 30 | 1–120 (CFG-ALERT-009) | HOT | REQ-ALR-006 |
+| `alerts.dedup.normal_window_seconds` | seconds | 60 | 0–3600; never merges distinct fills (CFG-ALERT-010) | HOT | REQ-ALR-006 |
+| `alerts.quiet_hours` | schedule ET | off | critical never suppressed (CFG-ALERT-011) | HOT | REQ-ALR-006 |
+| `alerts.digest.schedule` | schedule ET | info every 60 s | 0–3600 s or daily time (CFG-ALERT-012) | HOT | REQ-ALR-006 |
+| `alerts.critical.escalation_targets` | list verified recipients | [] | verified, consented (CFG-ALERT-013) | HOT | REQ-ALR-008 |
+| `alerts.critical.escalation_delay_seconds` | seconds | 120 | 30–3600 (CFG-ALERT-014) | HOT | REQ-ALR-006 |
+| `alerts.provider.retry_policy` | backoff spec | 5 tries, jitter | max 10 (CFG-ALERT-015) | HOT | REQ-ALR-006 |
+| `alerts.provider.timeout_ms` | ms | 5000 | 500–30,000 (CFG-ALERT-016) | HOT | REQ-ALR-003 |
+| `alerts.privacy.external_pnl` | enum | masked | masked / amounts / hidden (CFG-ALERT-017) | HOT | REQ-ALR-005 |
+| `alerts.template.preview_mode` | bool | true in mock | (CFG-ALERT-018) | HOT | REQ-UI-041 |
+| `alerts.in_app.retention_days` | days | 90 | 7–3650 (CFG-ALERT-019) | HOT | REQ-ALR-006 |
+| `alerts.sms.opt_in_state` | enum per destination | NONE | NONE / PENDING / CONSENTED / STOPPED (CFG-ALERT-020) | HOT | REQ-ALR-009 |
+| `alerts.telegram.pairing_ttl_seconds` | seconds | 600 | 60–3600 (CFG-ALERT-021) | HOT | REQ-ALR-004 |
+| `alerts.scanner.subscriptions` | list scanner ids | [] | (CFG-ALERT-022) | HOT | REQ-ALR-007 |
+| `alerts.critical.ack_required` | bool | true | (CFG-ALERT-023) | HOT | REQ-ALR-006 |
+| `alerts.in_app.show_risk_feed` | bool | true | (CFG-ALERT-024) | HOT | REQ-UI-013 |
 | `alerts.email.smtp_host` | text | — | — | HOT | REQ-ALR-004 |
 | `alerts.email.smtp_port` | int | 587 | 1–65535 | HOT | REQ-ALR-004 |
-| `alerts.route.{event}.channels` | list | per catalogue | in-app always | HOT | REQ-ALR-007 |
-| `alerts.lane.{lane}.rate_per_min` | int | 30 / 20 / 10 | 1–120 | HOT | REQ-ALR-006 |
-| `alerts.info.digest_s` | seconds | 60 | 0–3600 | HOT | REQ-ALR-006 |
 | `alerts.mask_account` | bool | true | — | HOT | REQ-ALR-005 |
 | `alerts.recipients.{channel}` | list | [] | verified only | HOT | REQ-ALR-008 |
-| `alerts.sms.enabled` | bool | false | mock-only in V2.0 | HOT | REQ-ALR-009 |
 | `entry.marketable_unfilled_alert_ms` | ms | 2000 | 500–30,000 | HOT | REQ-TEST-012 |
 
 ## Mode
@@ -259,7 +287,8 @@ and the reference page from it. CI fails if any field is not read by the engine
 | `owner.session_hours` | int | 12 | 1–24 | HOT | REQ-SEC-002 |
 | `owner.timezone` | text | America/New_York | IANA | HOT | REQ-UI-001 |
 | `manual.default_delta` | pct | 0.30 | 0.10–0.50 | HOT | REQ-UI-017 |
-| `manual.default_target_pct` | pct | 0.25 | 0.01–2 | HOT | REQ-UI-017 |
+| `manual.default_target_pct` | pct | 0.25 | 0.01–5.00 | HOT | REQ-SIG-017 |
+| `instrument.{instrument}.default_target_pct` | pct or unset | unset | 0.01–5.00 | NEXT_TRADE | REQ-SIG-017 |
 | `manual.default_capital` | money | 5000 | 0–1,000,000 | HOT | REQ-UI-017 |
 | `manual.arm_window_s` | seconds | 5 | 2–15 | HOT | REQ-UI-019 |
 | `manual.quick_mode` | bool | false | — | HOT | REQ-UI-019 |

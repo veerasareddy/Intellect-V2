@@ -1,0 +1,17 @@
+INTELLECTFINLAB V2 • A1 v3.0,Count,Completion rule,Current outcome
+Feature entries,144,"Every ID must have V1 evidence, v3 contract, test",G0 PENDING
+Alert-specific entries,28,Template + enrollment + routing + outbox + delivery,G0 PENDING
+Stage templates,37,Typed schema and channel renderers; all source events mapped,G0 PENDING
+Alert regression scenarios,36,Pass with deterministic evidence,NOT RUN
+U0 acceptance workflows,17,All pass; operator happy with UX,NOT APPROVED
+Delivery gates,13,No S0 until U0 + G0 approvals,BLOCKED
+Active V1 runtime verified,0,Not proved by static source inspection,UNKNOWN
+Live broker certified,0,"Per broker, account, instrument and order type",NOT CERTIFIED
+SMS provider certified,0,"Provider, enrollment, opt-out, legal review",NOT SELECTED
+U0 UI prototype,READY,Deterministic offline/mock data only,START HERE
+G0 Architecture review,READY,"Contracts, policy signoffs and parity verification",READ-ONLY
+S0 Rust production work,BLOCKED,Requires UI_PROTOTYPE_APPROVED + ARCHITECTURE_FROZEN,NO GO
+Proof labels,Meaning,Allowed claims,Next owner
+SOURCE IDENTIFIED,Static source reference only,Do not claim production verification,G0 audit
+SIMULATED / U0,Operator tested visual workflows,Do not claim real broker/messages,Operator UX sign-off
+LIVE CERTIFIED,"Conformance, controls and controlled rollout",Only named broker/instrument/account combinations,S10 release

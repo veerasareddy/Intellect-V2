@@ -1,0 +1,18 @@
+A1 v3.1 — PRE-IMPLEMENTATION REVIEW,Total traced features,Spec gaps (historical),Runtime verified
+Rust backend • NEW 5-workspace React UI • U0 + G0 review only,144,64,0
+Specification coverage,Count,Meaning
+COVERED,54,Documented in v1.1; not a tested feature
+EXPAND,26,Requires detailed interface/state/acceptance contract
+GAP,64,Needs explicit V2 specification and tests
+Domain,Traced rows,Evidence note
+Alerts,28,Alert stage/template/routing tests remain G0-required
+Broker,7,Provider capabilities not certified by code existence
+Config,9,All config controls require field-level manifest
+Market,12,2m/5m and five-session data need replay proof
+Operations,11,"Desktop, installer, health and safety"
+Research,18,Scanner/backtest/wealth parity
+Signals,8,Rule DSL and option-strike scanner
+Trading,25,OMS/spreads/shields/ledger/execution
+UI,26,"Manual, config, wealth, charts, alerts",No live orders
+Development policy,ONE slice at a time,Regressions block next slice,Rust only after G0
+Critical note: U0 interactive mock + G0 source-evidence review are authorized. S0 Rust requires UI_PROTOTYPE_APPROVED AND ARCHITECTURE_FROZEN.,,,

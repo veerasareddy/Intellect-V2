@@ -145,7 +145,8 @@ CREATE TABLE ledger_lines (
 CREATE TABLE receipts (
   receipt_id TEXT NOT NULL, revision INTEGER NOT NULL, trade_id TEXT NOT NULL,
   status TEXT NOT NULL, gross TEXT NOT NULL, fees TEXT NOT NULL, net TEXT NOT NULL,
-  return_pct TEXT, hold_s INTEGER, payload BLOB NOT NULL, PRIMARY KEY (receipt_id, revision));
+  return_metric TEXT NOT NULL CHECK (return_metric IN ('RETURN_ON_PREMIUM','RETURN_ON_RISK')),
+  return_pct TEXT, return_denominator TEXT NOT NULL, credit_captured_pct TEXT, hold_s INTEGER, payload BLOB NOT NULL, PRIMARY KEY (receipt_id, revision));
 
 CREATE TABLE shield_state (
   trade_id TEXT PRIMARY KEY, shield TEXT NOT NULL, time_stop_done_ts INTEGER, branch TEXT,
