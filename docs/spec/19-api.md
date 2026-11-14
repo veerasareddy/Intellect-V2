@@ -178,7 +178,9 @@ skips only the token and the UI confirmation; it never skips a gate.
 UNKNOWN_OWNER_ACKNOWLEDGED for the second kind) after a fresh password (and TOTP) check.
 `ack_text` must repeat the worst-case exposure the engine shows. Neither kind releases a
 reservation: ACKNOWLEDGE_RISK keeps everything; OFF_PLATFORM_RESOLVED ends the order and starts a
-LATE_FILL_WATCH that keeps quarantine and worst-case risk until venue evidence or expiry
+LATE_FILL_WATCH that keeps quarantine and worst-case risk until the venue reports the order itself
+terminal, or the contract has expired with a matching post-expiry position; fill history alone never
+ends it
 (08 §Order T-FSM-160 … 162, REQ-A-026).
 
 ### Dry Run

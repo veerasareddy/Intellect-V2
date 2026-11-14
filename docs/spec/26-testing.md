@@ -110,7 +110,7 @@ Built SPX first, then repeated for SPY, ES, NQ, QQQ and IWM (REQ-MOCK-005).
 
 | Area | Scenarios and tests that must stay green in every slice from S2 on |
 |---|---|
-| Late fills | 27 `FLAT_WITH_ENTRY_WORKING` (delayed cancel ack), 28 `FILL_AFTER_FINAL`, 29 `UNKNOWN_NOT_FOUND_THEN_FILLS`, `R2-DECLARE-DEAD-LATEFILL`, T-FSM-035 (fill before cancel confirm), T-FSM-138, T-FSM-161 |
+| Late fills | 27 `FLAT_WITH_ENTRY_WORKING` (delayed cancel ack), 28 `FILL_AFTER_FINAL`, 29 `UNKNOWN_NOT_FOUND_THEN_FILLS`, `R2-DECLARE-DEAD-LATEFILL`, `R3-WATCH-HISTORY-ONLY`, `R3-WATCH-TERMINAL-STATUS`, `R3-WATCH-EXPIRY`, T-FSM-035 (fill before cancel confirm), T-FSM-138, T-FSM-161 |
 | Assignment, exercise and settlement | 37 – 40, T-FSM-164 … 167, venue cells "Expiration: exercise, assignment and cash-settlement reporting" |
 | Overlapping protective orders | 8 `CANCEL_REPLACE_FILL_RACE`, 26 `REPRICE_RACES`, `R2-SELL-SUM`, T-FSM-146 … 151, 158, 159, L-19 and L-20 fixtures |
 
@@ -132,6 +132,9 @@ Each is a planned test. Status stays NOT_TESTED until it runs in CI against engi
 | `R2-EXEC-ID-SCOPE` | Same native execution ID from two accounts and two brokers, then a correction on one | Each booked once; correction lineage kept on the right one | REQ-ACC-001, REQ-A-029 | S2 |
 | `R2-IBKR-NATIVE-ID` | New connection `nextValidId`, crash, reconnect with a lower `nextValidId`, amend, open-order recovery, `permId` mapping | Native IDs never reused (pool restarts above the journaled maximum); UUID ↔ int ↔ permId mapping exact; no guessed lookup | REQ-A-028 | S0b |
 | `R2-DECLARE-DEAD-LATEFILL` | Owner records an off-platform resolution, position snapshot matches, then a late execution arrives | Quarantine and risk kept in the watch; late fill applied once and protected; no duplicate entry or exit | REQ-A-026 | S3 |
+| `R3-WATCH-HISTORY-ONLY` | Off-platform resolution, then execution history and open orders both show nothing for the order before expiry; later the order fills | Watch kept (T-FSM-169), risk still reserved and the key quarantined; the late fill is applied and protected once | REQ-A-026 | S3 |
+| `R3-WATCH-TERMINAL-STATUS` | Venue's certified lookup returns the order CANCELLED with filled qty 30, ledger has 20 | Watch kept until the missing 10 are recovered from history; then released (T-FSM-162) | REQ-A-026 | S3 |
+| `R3-WATCH-EXPIRY` | Contract expires with the watch open; post-expiry position equals ledger after the report window | Watch released (T-FSM-168); not before the window | REQ-A-026, REQ-ACC-013 | S3 |
 | `R2-LEASE-EXPIRE-OPEN` | Owner budget 1,000; account A commits 800 in an open trade; A's lease expires; B asks for 800 | B refused; only A's unspent 200 returned. Repeated with a partial entry, an open spread and an UNKNOWN protective order | REQ-A-027 | S2 |
 | `R2-FIRST-FILL-SNAPSHOT-LAG` | BUY 200 confirmed, last broker snapshot (older than the fill) shows 0 | Protective SELL 200 handed off within budget; trace `bound_source=ledger, snapshot_stale`; no oversell | REQ-PRT-017 | S3 (hard acceptance) |
 | `R2-LIVE-DRY-MANUAL` | Live, Auto Dry Run on, manual BUY | Route badge shows the live account in red; confirmation starts `REAL ORDER`; first order after a route change refused until confirmed | REQ-DRY-009, REQ-UI-050 | S4 (UI: now) |

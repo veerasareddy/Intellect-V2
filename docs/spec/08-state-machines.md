@@ -143,12 +143,14 @@ stateDiagram-v2
 | UNKNOWN | Query finds order working | ACKED | T-FSM-039 |
 | UNKNOWN | Query finds order filled | FILLED (executions recovered from history) | T-FSM-040 |
 | UNKNOWN | Query finds nothing (NOT_FOUND) | UNKNOWN(NOT_FOUND, attempt n): reservations, quarantine and executable-quantity counting kept; alert `order.unknown`, CRITICAL after `order.unknown_escalate_s` | T-FSM-041 |
-| UNKNOWN | PROVEN_NOT_ACCEPTED: the venue's certified `lookup` (05 §1a) is authoritative for the session and says the native identity was never accepted, AND execution history since creation has no execution for it, AND broker position equals the ledger, AND `order.unknown_min_settle_s` has passed | NOT_ACCEPTED (terminal; reservations released) | T-FSM-140 |
+| UNKNOWN | PROVEN_NOT_ACCEPTED: the venue's certified `lookup` (05 §1a) is authoritative for the session and says the native identity was never accepted, AND execution history since creation has no execution for it, AND broker position equals the ledger, AND `order.unknown_min_settle_s` has passed. The lookup answer is the evidence; the empty history and matching position are necessary but never sufficient on their own | NOT_ACCEPTED (terminal; reservations released) | T-FSM-140 |
 | UNKNOWN | Query finds a terminal status (cancelled, rejected, expired) with the venue's evidence | that terminal state | T-FSM-141 |
 | UNKNOWN | Owner acknowledges the risk: re-authenticated (password, and TOTP when enabled), typed acknowledgement that names the worst-case exposure in dollars | UNKNOWN_OWNER_ACKNOWLEDGED: nothing released; quarantine, reservation and executable counting kept; CRITICAL reminders every 15 min instead of every 60 s | T-FSM-143 |
 | UNKNOWN or UNKNOWN_OWNER_ACKNOWLEDGED | Owner records an off-platform resolution: re-authenticated, broker reference (ticket, chat or confirmation number), statement that the broker's order and execution screens show no such order | OFF_PLATFORM_RESOLVED (order terminal, audited); its quarantine and worst-case risk move to a LATE_FILL_WATCH on the ExposureKey — **not released** | T-FSM-160 |
 | LATE_FILL_WATCH | An execution arrives for the order's native identity | Applied to its trade (a continuation trade if that trade is FINAL), protection obligated at once, CRITICAL `order.late_fill_after_resolution` | T-FSM-161 |
-| LATE_FILL_WATCH | The venue's complete execution history for the order's session shows no execution for it, or the contract has expired and a broker position observed after expiry equals the ledger | Watch released: risk reservation returned, entries on the ExposureKey allowed again | T-FSM-162 |
+| LATE_FILL_WATCH | The venue's certified lookup (05 §1a) returns **the order itself** in a terminal state — CANCELLED, REJECTED or EXPIRED — with its native identity and final filled quantity, and every execution up to that quantity is in the ledger | Watch released: risk reservation returned, entries on the ExposureKey allowed again | T-FSM-162 |
+| LATE_FILL_WATCH | The contract has expired (calendar last-trade time passed, REQ-MD-017), a broker position observed after `expiry.settlement_report_timeout_h` equals the ledger, and the venue has reported the expiry outcome for every lot | Watch released (an expired contract can no longer trade, and late reports of earlier fills have had their window) | T-FSM-168 |
+| LATE_FILL_WATCH | Execution history, an open-order query or a position snapshot shows nothing for the order, and neither condition above holds | Watch kept; nothing released (fourth review: absence of fills does not prove an order is dead) | T-FSM-169 |
 | CREATED or SUBMITTING | Engine restart finds no ack and no terminal record | UNKNOWN(`POSSIBLY_SENT`); never re-sent | T-FSM-145 |
 | REPLACE_PENDING | Fill on the original before the venue confirms the change | REPLACE_PENDING with filled qty; one native order under certified ATOMIC_AMEND counts max(old, new) remaining once | T-FSM-146 |
 | ACKED or PARTIAL | Venue expiry (end of day, 0DTE) | EXPIRED (terminal) | T-FSM-042 |
@@ -156,7 +158,11 @@ stateDiagram-v2
 **No timeout-based abandonment (REQ-A-026, review B04).** Absence from an open-order query
 never proves an order was not accepted. NOT_FOUND and PROVEN_NOT_ACCEPTED are different
 evidence; only the second, or the end of a LATE_FILL_WATCH, releases exposure and risk
-reservations. An owner action never releases risk by itself (second review R04): it can only
+reservations. A watch ends only on evidence about **the order** (a terminal status from the
+venue) or the **contract** (expired, with a matching post-expiry position); an execution history
+with no fills proves only that nothing has filled yet and never ends a watch (T-FSM-169). An
+execution for the order's native identity is applied and protected whenever it arrives, even
+after the watch has ended. An owner action never releases risk by itself (second review R04): it can only
 acknowledge the risk or start a late-fill watch. While an
 order is UNKNOWN it counts as able to fill: a SELL counts toward `executable_sell_qty`, a BUY
 keeps its risk reservation and makes any later fill evidence create protection at once.
