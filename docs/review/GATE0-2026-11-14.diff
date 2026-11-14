@@ -1,0 +1,1236 @@
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+new file mode 100644
+index 0000000..6c19185
+--- /dev/null
++++ b/.github/workflows/ci.yml
+@@ -0,0 +1,43 @@
++# Reproducible checks for reviewers (second review R14). Runs from a clean checkout with
++# `npm ci`, so no local cache or prebuilt node_modules is involved.
++name: ci
++on: [push, pull_request, workflow_dispatch]
++jobs:
++  spec:
++    runs-on: ubuntu-latest
++    steps:
++      - uses: actions/checkout@v4
++      - uses: actions/setup-node@v4
++        with: { node-version: 22 }
++      - run: node scripts/check-spec.mjs
++  ui:
++    strategy:
++      fail-fast: false
++      matrix: { os: [ubuntu-latest, macos-latest, windows-latest] }
++    runs-on: ${{ matrix.os }}
++    defaults: { run: { working-directory: ui } }
++    steps:
++      - uses: actions/checkout@v4
++      - uses: actions/setup-node@v4
++        with: { node-version: 22, cache: npm, cache-dependency-path: ui/package-lock.json }
++      - run: npm ci
++      - run: npx tsc -b --noEmit
++      - run: npx eslint .
++      - run: npx vitest run
++  ui-v1:
++    strategy:
++      fail-fast: false
++      matrix: { os: [ubuntu-latest, macos-latest, windows-latest] }
++    runs-on: ${{ matrix.os }}
++    defaults: { run: { working-directory: ui-v1 } }
++    steps:
++      - uses: actions/checkout@v4
++      - uses: actions/setup-node@v4
++        with: { node-version: 22, cache: npm, cache-dependency-path: ui-v1/package-lock.json }
++      - run: npm ci
++      - run: npx tsc --noEmit -p .
++      - run: npx playwright install --with-deps chromium
++      - run: npx playwright test
++      - if: always()
++        uses: actions/upload-artifact@v4
++        with: { name: ui-v1-playwright-${{ matrix.os }}, path: ui-v1/test-results, if-no-files-found: ignore }
+diff --git a/.gitignore b/.gitignore
+index 02e25ac..4a3491b 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -21,3 +21,4 @@ ui/.vite/
+ .env*
+ *.key
+ docs/ui/v1-capture/
++review-bundles/
+diff --git a/docs/adr/0004-journal-group-commit.md b/docs/adr/0004-journal-group-commit.md
+index 5ba60a2..6fe33ef 100644
+--- a/docs/adr/0004-journal-group-commit.md
++++ b/docs/adr/0004-journal-group-commit.md
+@@ -3,7 +3,8 @@
+ **Status:** Superseded by ADR-0011 (2026-11-13) for steps 2–3 · **Date:** 2026-11-12
+ 
+ > Superseded: sending before the fsync completes is no longer allowed (review B01). The
+-> journal format, client order IDs and replay below still apply.
++> journal format and replay below still apply; client order IDs are replaced by the
++> per-venue NativeOrderIdentity (spec 05 §1a, second review R03).
+ 
+ ## Context
+ Durability must not cost the send path milliseconds of fsync, but a crash must never leave an
+diff --git a/docs/adr/0011-durable-before-effect.md b/docs/adr/0011-durable-before-effect.md
+index 9b40182..2d30669 100644
+--- a/docs/adr/0011-durable-before-effect.md
++++ b/docs/adr/0011-durable-before-effect.md
+@@ -24,7 +24,7 @@ history during an outage, so the engine could hold exposure it cannot prove it c
+ 5. A command never re-sends after a crash. Recovery resolves each non-terminal order through the
+    UNKNOWN protocol (08 §Order, REQ-A-026); protection and strategies then derive fresh intents
+    with new OrderIds.
+-6. An `ORPHAN_INTELLECT_ORDER` (a venue order carrying an Intellect client ID with no journal
++6. An `ORPHAN_INTELLECT_ORDER` (a venue order carrying an Intellect `client_ref` or journaled native ID with no journal
+    record) is impossible by construction. If one is found it is a CRITICAL defect: the ExposureKey
+    is quarantined, the order is imported as EXTERNAL/UNRESOLVED and the owner is alerted.
+ 7. If the journal cannot be written, the platform goes HALTED. Risk-reducing commands
+@@ -40,10 +40,14 @@ history during an outage, so the engine could hold exposure it cannot prove it c
+ | Before append | No record | Nothing (send impossible) | Nothing to do |
+ | Appended, flush not complete | Record may or may not exist | Nothing (send gated on `durable_seq`) | Record absent → nothing. Record present → order UNKNOWN(`POSSIBLY_SENT`), resolved by the UNKNOWN protocol; never re-sent |
+ | Durable, bytes not yet written | Record | Nothing | UNKNOWN(`POSSIBLY_SENT`) → UNKNOWN protocol |
+-| Bytes written, no ack | Record (`OrderSubmitted` may be missing) | Order may exist | UNKNOWN protocol: query by client ID, execution history, position |
+-| Acked | Record (+ `OrderAcked` if flushed) | Order | Query by client ID → adopt true state |
++| Bytes written, no ack | Record (`OrderSubmitted` may be missing) | Order may exist | UNKNOWN protocol: query by native identity (05 §1a), client ID, execution history, position |
++| Acked | Record (+ `OrderAcked` if flushed) | Order | Lookup by host ID → adopt true state |
+ | Cancel durable, not sent | `OrderCancelRequested` | Original order still working | Order stays live coverage until the venue confirms; cancel re-issued under the same idempotency key |
+ 
++Native identity (amended 2026-11-14, R03): the venue never receives the UUID as its order ID.
++Any native ID a venue needs before submit is allocated and journaled inside the same durable
++record, so recovery knows exactly what was sent (05 §1a).
++
+ ## Consequences
+ - The send path now waits for one durable flush. That cost is measured per OS in S0 and is
+   counted inside the binding 35 ms p99.9 budget (D-12, 03-latency). The microsecond figures in
+diff --git a/docs/adr/0012-no-executable-sell-overlap.md b/docs/adr/0012-no-executable-sell-overlap.md
+index 2c00525..37e8c50 100644
+--- a/docs/adr/0012-no-executable-sell-overlap.md
++++ b/docs/adr/0012-no-executable-sell-overlap.md
+@@ -11,13 +11,34 @@ counting one in Intellect's books does not reduce what the broker can execute. T
+ V1 stacked-sell failure (L-01, L-19) in a new form.
+ 
+ ## Decision
+-1. **Anti-oversell bound, per allocation and per broker position.**
+-   `executable_sell_qty = Σ max(remaining_old, remaining_new)` over every sell in
+-   SUBMITTING, UNKNOWN, ACKED, PARTIAL, CANCEL_PENDING or REPLACE_PENDING. A new or larger sell is
+-   refused with `SELL_WOULD_EXCEED_LONG` when it would make `executable_sell_qty` exceed the
+-   allocation's open long quantity, or the broker-confirmed long quantity of the ExposureKey.
+-   UNKNOWN and CANCEL_PENDING sells count in full, because they can still fill.
+-2. **Replace mode is a certified venue capability** (`replace_mode`), not an assumption.
++1. **Anti-oversell bound, per allocation and per ExposureKey** (corrected 2026-11-14, second
++   review R01). The bound sums **every distinct native order** that can still fill:
++
++   ```
++   executable_sell_qty = Σ over distinct native sell orders o in
++                         {SUBMITTING, UNKNOWN, ACKED, PARTIAL, CANCEL_PENDING, REPLACE_PENDING}
++                         of exec_qty(o)
++   exec_qty(o) = remaining_qty(o)                                   normally
++               = max(remaining_old, remaining_new) of the SAME native order
++                 only while a certified ATOMIC_AMEND of that order is pending
++   ```
++
++   Two native orders are always two terms, even when they are an "old" and a "replacement"
++   and even when the adapter claims an atomic replace: an old SELL 200 and a new SELL 200 that
++   are both live count 400. `BROKER_CANCEL_REPLACE` creates a second native order, so both count
++   until the venue reports the original terminal. The earlier `Σ max(old, new)` could hide
++   exactly the overlap this ADR forbids and is withdrawn.
++
++   A new or larger sell is refused with `SELL_WOULD_EXCEED_LONG` when it would make
++   `executable_sell_qty` exceed the allocation's `open_qty`, or the ExposureKey sum exceed the
++   sell bound of REQ-PRT-017 (execution-confirmed long, never a stale snapshot).
++2. **Overlap detector.** Whenever `executable_sell_qty` already exceeds the long (an adapter
++   assumption failed, a venue raced, or an UNKNOWN sell surfaced), protection goes to
++   `OVERLAP_DETECTED`: no further sell is sent, the ExposureKey is quarantined, every sell
++   except the oldest acked one is cancelled (cancels only reduce risk), and the CRITICAL alert
++   `protection.sell_overlap` fires. It clears only when terminal evidence brings the sum back
++   within the long.
++3. **Replace mode is a certified venue capability** (`replace_mode`), not an assumption.
+    Every value starts `NOT_TESTED` (26 §2) and is set only by conformance evidence:
+ 
+    | Mode | Meaning | When used |
+@@ -26,15 +47,15 @@ V1 stacked-sell failure (L-01, L-19) in a new form.
+    | `BROKER_CANCEL_REPLACE` | One venue request; the venue guarantees the replacement is live only after the original is dead and reduces it by fills that raced | Certified venues (candidates: Tastytrade replace, Schwab replace, Tradier modify) |
+    | `CANCEL_THEN_PLACE` | Intellect cancels, waits for a terminal confirmation (CANCELLED or FILLED), then places the remainder | Default for every venue until one of the above is certified |
+ 
+-3. **CANCEL_THEN_PLACE has a named, bounded gap.** Protection state `REPLACING` holds while the
++4. **CANCEL_THEN_PLACE has a named, bounded gap.** Protection state `REPLACING` holds while the
+    old order is CANCEL_PENDING. The new sell is placed for `open_qty − fills that raced`
+    only after the terminal confirmation. If the confirmation does not arrive within
+    `protection.replace_gap_max_ms` (default 2,000 ms), the old order goes UNKNOWN, nothing new
+    is placed, the ExposureKey is quarantined and the CRITICAL alert `protection.replace_stuck`
+    fires. The gap counts toward `unprotected_exposure_seconds_over_budget`.
+-4. **Hard stops during a gap.** A stop decided during REPLACING starts the stop ladder only
++5. **Hard stops during a gap.** A stop decided during REPLACING starts the stop ladder only
+    after the old order is confirmed dead (the existing MKT rule, REQ-PRT-011).
+-5. A price change within one tick is not sent; a quantity-only decrease uses the same mode as a
++6. A price change within one tick is not sent; a quantity-only decrease uses the same mode as a
+    price change.
+ 
+ ## Consequences
+@@ -43,4 +64,7 @@ V1 stacked-sell failure (L-01, L-19) in a new form.
+ - Required tests (scenario `REPRICE_RACES`, T-PRT-015 … T-PRT-021): both sells would fill
+   during an overlap (must be impossible); old sell fills while its cancel is pending; new ack
+   arrives before old cancel confirm; amend rejected; disconnect mid-replace; 1,000 ordered /
+-  200 filled / 200 exited / 300 more fill while the BUY is still working.
++  200 filled / 200 exited / 300 more fill while the BUY is still working. Added for R01:
++  `R2-SELL-SUM` injects two distinct live SELL 200 orders against a 200 long, including on a
++  venue whose adapter claims ATOMIC_AMEND, and requires a computed 400, OVERLAP_DETECTED,
++  quarantine and no further sell.
+diff --git a/docs/review/GATE0-2026-11-14.md b/docs/review/GATE0-2026-11-14.md
+new file mode 100644
+index 0000000..2a13fe4
+--- /dev/null
++++ b/docs/review/GATE0-2026-11-14.md
+@@ -0,0 +1,94 @@
++# Gate 0 Review Packet 2 — response to the second independent review of 2026-11-14
++
++**Reviewed submission:** commit `0663448`. **This response:** the commit that adds this file;
++the full diff is `GATE0-2026-11-14.diff` beside it.
++**Scope of the changes:** spec, ADR and decision-register corrections only. No new crate,
++service or architectural layer. No Rust, no broker connection, no order. V1 untouched.
++
++## Status labels (as the reviewer asked)
++
++- `RESOLVED_IN_SPEC` — the spec states the rule, with a formal state/schema change, a test and
++  an acceptance check. Not yet proven: there is no engine to run it on.
++- `PROVED_BY_TEST` — a test ran and passed; the command is given.
++- `OPEN_OWNER` — needs the owner's explicit signature.
++- `NOT_TESTED` — a planned test that has not run.
++
++Every R-item below is `RESOLVED_IN_SPEC` + `NOT_TESTED` unless stated. `check-spec` passing
++proves cross-references only.
++
++## Original blockers carried over
++
++| ID | Second-review status | What changed now |
++|---|---|---|
++| B01 | Corrected in design | R03 adds the native order identity to the durable record |
++| B02 | Open formula defect | Fixed by R01 |
++| B03 | Corrected in design | — |
++| B04 | Mostly corrected | Owner override fixed by R04 |
++| B05 | Improved | Series immutability by R13 |
++| B06 | Corrected structurally | Environment scoping by R02; snapshot lag by R09 |
++| B07 | Owner confirmation needed | R07: `OPEN_OWNER` |
++| B08 | Regression scenarios added | — |
++
++## P0 corrections
++
++| ID | Before | After (formal change) | Where | Test | Acceptance | Status |
++|---|---|---|---|---|---|---|
++| R01 | `executable_sell_qty = Σ max(old, new)` | Σ remaining over every **distinct native** sell (incl. UNKNOWN, CANCEL_PENDING); only one native order under a pending certified in-place amend counts max(old, new) once. An existing excess → OVERLAP_DETECTED: quarantine, cancel all but the oldest acked sell, send nothing, CRITICAL `protection.sell_overlap` | ADR-0012 §1–2; 13 §1; 08 T-FSM-146, 151, 158, 159; 10 `allocations`; REQ-PRT-015, -018; law L16 | `R2-SELL-SUM` | Two live SELL 200 vs a 200 long computes 400 and sends nothing further, even when the adapter claims atomic amend | RESOLVED_IN_SPEC, NOT_TESTED |
++| R02 | AccountRef, ExposureKey without environment; `exec_id` global primary key | AccountRef `venue:environment:account`; ExposureKey includes environment; ExecKey `(venue, environment, account, native_exec_id, correction_seq)` with correction lineage; environment column on trades, orders identity, positions, ledger | 05 §1, §1a; 10 §3–4; REQ-A-029, REQ-ACC-001 | `R2-ENV-ISOLATION`, `R2-EXEC-ID-SCOPE` | No row of one environment, venue or account can join, match or deduplicate another's | RESOLVED_IN_SPEC, NOT_TESTED |
++| R03 | UUID sent as the venue client order ID, trimmed | UUID stays canonical and is never sent as a native ID. Per-venue NativeOrderIdentity (native ID, host ID such as `permId`, `client_ref` such as `orderRef`, connection such as `clientId`, certified `lookup` capability). IBKR int IDs come from a journaled pool restarted at `max(nextValidId, journaled max + 1)` | 05 §1a; 10 `native_order_ids`; 04 §5; ADR-0011, ADR-0004 note; 08 T-FSM-025, 140; 07 §1, §6; REQ-A-013, -028 | `R2-IBKR-NATIVE-ID` (S0b, paper) | No native ID reused across crash and reconnect; UNKNOWN works with lookup `NONE` | RESOLVED_IN_SPEC, NOT_TESTED |
++| R04 | `declare-dead` released reservations | No owner action releases risk. Two re-authenticated actions: ACKNOWLEDGE_RISK (keeps everything) and OFF_PLATFORM_RESOLVED (order terminal; quarantine and worst-case risk move to a LATE_FILL_WATCH, released only by complete session execution history or post-expiry position match). A late fill is applied and protected | 08 T-FSM-143, 160–162; 19 `owner-resolution`; REQ-A-026; 17 `order.late_fill_after_resolution`; 20 `late_fill_watches` | `R2-DECLARE-DEAD-LATEFILL` | Risk never freed by a click or a single snapshot | RESOLVED_IN_SPEC, NOT_TESTED; limits are D-21 `OPEN_OWNER` |
++| R05 | Lease expiry could return committed budget | Conserved balance: `owner_budget − Σ committed_risk − Σ unspent active leases ≥ 0`; committed risk (open allocations, working entry reservations, UNKNOWN orders, late-fill watches) never returns on expiry and is rebuilt from the journal on boot | 04 §8; REQ-A-027; 20 `budget_leases_over_owner` | `R2-LEASE-EXPIRE-OPEN` (+ partial entry, open spread, UNKNOWN protect variants) | The 1,000 / 800 / 800 case refuses the second grant | RESOLVED_IN_SPEC, NOT_TESTED |
++| R06 | S0 needed `ARCHITECTURE_FROZEN`, which needed S0 results | `DESIGN_FROZEN` (spec + owner signatures) → S0 no-broker harness → `S0_CERTIFIED` (measured) → S0b IBKR paper spike and S1 → `UI_PROTOTYPE_APPROVED` before S4. Signed installers moved to S10 | 27 gate table and slices; 03 §1; REQ-MOCK-007 | `R2-GATE-DEPENDENCY` | S0 can start without prior benchmarks; no adapter can reach a broker in S0 | RESOLVED_IN_SPEC, NOT_TESTED |
++| R07 | D-13…D-15 marked signed or delegated on "UI we are good" | D-13 now quotes the owner's own words from the session. D-14…D-18 changed to PROPOSED. Owner checklist below | 24 D-13…D-21 | `R2-FEATURE-144` | Owner signs each item; every one of the 144 baseline rows mapped or deferred | **OPEN_OWNER** |
++| R08 | Manual orders went to the real account while the bar said DRY RUN | Separate persisted **manual route** per environment (`ACCOUNT` / `SIM`), independent of Auto Dry Run; re-auth to switch live to ACCOUNT; first live order after a change refused until confirmed; chip reads `AUTO: …`; route badge next to BUY/SELL and on every order row; red `REAL ORDER` confirmation | 16 §1–3, DRY-5, DRY-9, §6; REQ-DRY-005, -009, REQ-UI-003, -019, -050; 28 A14, F4; 18 `mode.manual_route.*`; 19 preflight `route` | `R2-LIVE-DRY-MANUAL` | No simulated-looking state over a real manual order | RESOLVED_IN_SPEC, NOT_TESTED; default route is D-19 `OPEN_OWNER` |
++
++## P1 items
++
++| ID | Change | Where | Test | Status |
++|---|---|---|---|---|
++| R09 | Sell bound = execution-confirmed ledger long, limited by the broker long only when that snapshot was observed after the last fill (`after_exec_seq`); a stale snapshot never blocks protection. Reconciliation rules rewritten for broker above/below ledger (the old "protect the larger" rule could oversell and is withdrawn) | 13 §1; 09 §6; 10 `broker_positions.after_exec_seq`; REQ-PRT-017 | `R2-FIRST-FILL-SNAPSHOT-LAG` — hard acceptance for S3 | RESOLVED_IN_SPEC, NOT_TESTED |
++| R10 | Before every buyback rung: broker still short (fresh snapshot), qty cannot flip to long, no competing buy, exact series, qualified quote, venue ready; else send nothing and keep alerting; already-flat resolves with no order; default on/off is D-20 | 14 §7; 08 T-FSM-153, 163; REQ-SPR-013 | `R2-AUTO-SPREAD-OWNER-AWAY` | RESOLVED_IN_SPEC, NOT_TESTED; D-20 `OPEN_OWNER` |
++| R11 | Bar series keyed by `(ContractId, timeframe, price_basis)`; MID for options, TRADE for underlyings; history requested in the same basis; bases never mixed; other-basis history does not count toward VOG's 200; exact 120/300/900 s buckets, no bar across a session boundary | 11 §4; REQ-MD-006 | `R2-MID-VS-TRADE-BARS` | RESOLVED_IN_SPEC, NOT_TESTED |
++| R12 | Benchmark runs store raw histograms, commit, machine, OS, load case, flush primitive; dispatch / ack / fill stamped separately; no target reported met without a stored run | 03 §3 | — | RESOLVED_IN_SPEC |
++| R13 | Series records append-only and versioned; orders, executions and trades store the series version; deliverable adjustment = new class; series change with open exposure refused | 05 §1; REQ-A-030 | covered by scenario 31 `CONTRACT_ID_SERIES` | RESOLVED_IN_SPEC, NOT_TESTED |
++| R14 | `.github/workflows/ci.yml`: clean `npm ci` then typecheck, lint, Vitest (`ui`) and typecheck, Playwright (`ui-v1`) on Ubuntu, macOS and Windows, plus `check-spec` | `.github/workflows/ci.yml` | — | RESOLVED_IN_SPEC. **NOT_TESTED in CI**: the repository has no remote yet, so the workflow has never run. Local Mac results below |
++
++## Verification run for this packet
++
++| Check | Command | Result |
++|---|---|---|
++| Spec cross-references | `node scripts/check-spec.mjs` | PROVED_BY_TEST (references only) |
++| UI tests, local Mac | see GATE0-2026-11-13 | Kiro-reported on macOS arm64; not re-run for this packet, because only spec files changed |
++| Cross-OS clean install | `.github/workflows/ci.yml` | NOT_TESTED until the repository is pushed to a host that runs it |
++
++## Owner checklist (R07 and the second review §6)
++
++The owner signs each line in `24-decisions.md` before typing `DESIGN_FROZEN`.
++
++| # | Decision | Proposed | Register |
++|---|---|---|---|
++| 1 | V1 page set instead of the five-workspace design | Keep V1 page set (owner's words quoted in D-13) | D-13 |
++| 2 | Defer to V2.1: backtest/Labs, AI postmortem, Options Intelligence page, Charts and Live Feed pages, real SMS delivery, removed Analytics panels | Defer | D-14, 29 |
++| 3 | Automated spread lane in V2.0 or V2.1 | V2.1 (manual spreads in V2.0) | D-05 |
++| 4 | Manual route default in live | `SIM` until switched | D-19 |
++| 5 | Owner override on an UNKNOWN order | Acknowledge or off-platform resolution only; risk kept until evidence | D-21 |
++| 6 | Automatic naked-short buyback after 60 s | On, with pre-order checks | D-20 |
++| 7 | Nine crates | Keep | D-15 |
++| 8 | Leg-exposure policy, attended/unattended modes, alert recipients | As written | D-16, D-17, D-18 |
++| 9 | Return % denominator | Net ÷ entry premium cost | D-01 |
++| 10 | V1 sizing ceiling at week-1 seed | Keep (matches V1 in shadow mode) | D-02 |
++| 11 | Confirm for Shift+X / Shift+F | Live only | D-03 |
++| 12 | Fee timeout before FINAL | 30 min | D-04 |
++| 13 | IBKR client | `ibapi` crate after the S0b spike | D-06 |
++| 14 | ES/NQ expiry cut-off | 16:00 ET | D-07 |
++| 15 | Licensing | Off (interface only) | D-08 |
++| 16 | Default target % for new lanes | 25% | D-09 |
++| 17 | Hunter Gate; T1/T2/T3 partial targets with trailing stop | Owner to choose V2.0 or V2.1 | 29 P-55, P-56 |
++
++## Still waiting on the reviewer
++
++| ID | Item |
++|---|---|
++| G-11 / `R2-FEATURE-144` | The 144-row parity workbook v3.1 is not in this repository. Please send it; every row will be mapped in 29 or given a signed deferral |
++| G-12 | Source of the 37-stage alert template catalogue (V1 code has 14 canonical steps, mapped in 17 §7) |
++| G-15 | The eight-crate baseline list |
+diff --git a/docs/spec/00-index.md b/docs/spec/00-index.md
+index d9b9850..58cfbf2 100644
+--- a/docs/spec/00-index.md
++++ b/docs/spec/00-index.md
+@@ -1,11 +1,11 @@
+ # Intellect V2 — Specification Index
+ 
+-**Status:** DRAFT FOR REVIEW · **Date:** 2026-11-13 (independent review B01–B08, H01–H10 applied; see `../review/GATE0-2026-11-13.md`) · **Owner:** Veera Sareddy
++**Status:** DRAFT FOR REVIEW · **Date:** 2026-11-13 (first review B01–B08, H01–H10 and second review R01–R14 applied; see `../review/GATE0-2026-11-14.md`) · **Owner:** Veera Sareddy
+ **Phase:** 1 (spec, wireframes, UI prototype on mock data). No engine code exists yet.
+ 
+ ## How to review
+ 
+-0. Read the Gate 0 packet (`../review/GATE0-2026-11-13.md`) first: every review item, its fix and its status. Then **28-product-and-pages**: page map, ownership, flows, stats.
++0. Read the latest Gate 0 packet (`../review/GATE0-2026-11-14.md`) first: every review item, its fix and its status. Then **28-product-and-pages**: page map, ownership, flows, stats.
+ 1. Read **01-goal-and-requirements** next. Every other document traces back to its IDs.
+ 2. Read **04-architecture**, **06-single-authority-laws** and **08-state-machines**. These
+    decide whether the system can be safe at all.
+@@ -50,7 +50,7 @@ Mark comments inline or in a review file; reference requirement IDs (`REQ-…`)
+ | 25 | [Install, update, release](25-install-update-release.md) | Installers, services, updates, content packs |
+ | 26 | [Testing](26-testing.md) | Test layers, scenario catalogue, certification order |
+ | 27 | [Phase 2 slices](27-phase-2-slices.md) | Build order after the UI is approved |
+-| 28 | [Product, pages and flows](28-product-and-pages.md) | V1 page set (ADR-0013), V2 additions A1–A13, spread separation, Scalper Grade targets, flows, actionable stats |
++| 28 | [Product, pages and flows](28-product-and-pages.md) | V1 page set (ADR-0013), V2 additions A1–A14, spread separation, Scalper Grade targets, flows, actionable stats |
+ | 29 | [V1 parity register](29-parity-register.md) | Every V1 feature → V2 page, owner, setting, test, version |
+ 
+ Also: [`../adr/`](../adr/) (architecture decision records) and [`../ui/`](../ui/) (design
+diff --git a/docs/spec/01-goal-and-requirements.md b/docs/spec/01-goal-and-requirements.md
+index 3b7014b..a006ec1 100644
+--- a/docs/spec/01-goal-and-requirements.md
++++ b/docs/spec/01-goal-and-requirements.md
+@@ -68,7 +68,7 @@ mock-only adapter, REQ-ALR-009), session time machine, mobile companion.
+ - **REQ-A-010** The PortfolioGuard SHALL be the only component that grants cross-account risk budget; each AccountAuthority SHALL spend only its granted slice.
+ - **REQ-A-011** Each concept (indicator math, tick grid, reason registry, terminal-state set, contract identity) SHALL have exactly one implementation.
+ - **REQ-A-012** WHEN an AccountAuthority receives the same ordered input twice, it SHALL produce the same output and the same journal records.
+-- **REQ-A-013** WHEN the AccountAuthority places, cancels or replaces an order, it SHALL write no byte to the venue until the journal record of that mutation has completed a durable flush (`seq ≤ durable_seq`, ADR-0011), SHALL use the OrderId as the venue client order ID, and SHALL NOT re-send any order after a restart.
++- **REQ-A-013** WHEN the AccountAuthority places, cancels or replaces an order, it SHALL write no byte to the venue until the journal record of that mutation has completed a durable flush (`seq ≤ durable_seq`, ADR-0011), SHALL carry in that record every native identity the venue needs (REQ-A-028), and SHALL NOT re-send any order after a restart.
+ - **REQ-A-014** Crate dependencies SHALL point only downward (core ← market/account/venue/store/notify/signal/api ← engine), enforced by a CI architecture test.
+ - **REQ-A-015** An option SHALL be identified only by ContractId `CLASS:UNDERLYING:YYYYMMDD:STRIKE:RIGHT` (05 §1), where CLASS is the listed option class (for example `SPXW` or `SPX`) and UNDERLYING names the exact underlying, including the futures contract month for futures options; series attributes (settlement, exercise style, last trade time, multiplier, deliverable) SHALL come from the option-series registry keyed by (CLASS, expiry); broker identifiers SHALL be stored only as mappings to a ContractId, and a mapping that resolves to two ContractIds SHALL be refused.
+ - **REQ-A-016** Prices, quantities and money SHALL be fixed-point integers in the engine and decimal strings on the wire; floating point SHALL NOT be used for any of them.
+@@ -81,12 +81,15 @@ mock-only adapter, REQ-ALR-009), session time machine, mobile companion.
+ - **REQ-A-023** WHEN a broker reports a position that no trade owns, the system SHALL import it once as origin EXTERNAL with policy UNRESOLVED, and SHALL NOT manage it automatically until the owner assigns a policy.
+ - **REQ-A-024** The system SHALL keep broker positions per ExposureKey separately from trade allocations (one row per trade, or per spread leg, on an ExposureKey); protection, P&L and closure SHALL use allocations, and reconciliation SHALL compare the broker quantity with the sum of allocations including any EXTERNAL allocation.
+ - **REQ-A-025** WHEN an order would create allocations of opposite sign on the same ExposureKey (for example a spread short leg on a contract held long by a single-leg trade), the system SHALL refuse it with `OPPOSING_ALLOCATION_ON_CONTRACT`, because the broker would net the two.
+-- **REQ-A-026** An UNKNOWN order SHALL stay UNKNOWN, keep its risk reservation and count as able to fill until the venue returns working, filled or terminal evidence, the venue's certified authoritative client-ID lookup and execution history prove it was never accepted, or the owner declares it dead; the system SHALL NOT abandon an order because queries found nothing within a time limit.
+-- **REQ-A-027** PortfolioGuard SHALL grant, renew, return and expire cross-account budget leases only as journaled records, SHALL keep the sum of live leases within the owner budget at every instant, SHALL refuse grants on a broker summary older than `risk.budget_summary_max_age_s`, and SHALL release an order's reservation only when the order is terminal with evidence.
++- **REQ-A-026** An UNKNOWN order SHALL stay UNKNOWN, keep its risk reservation and count as able to fill until the venue returns working, filled or terminal evidence, or the venue's certified authoritative lookup and execution history prove it was never accepted; the system SHALL NOT abandon an order because queries found nothing within a time limit; an owner action SHALL only acknowledge the risk or record an off-platform resolution after re-authentication, and an off-platform resolution SHALL keep the ExposureKey quarantined and the worst-case risk reserved in a late-fill watch until the venue's complete execution history for the session shows no execution or the contract has expired with a matching post-expiry position.
++- **REQ-A-028** Each order SHALL keep its Intellect OrderId as its only canonical identity and SHALL map to a per-venue NativeOrderIdentity (native order ID, host ID, client reference, connection); a native ID the venue needs before submit SHALL be allocated from a journaled pool and SHALL never be reused or derived by truncating the OrderId, and the UNKNOWN protocol SHALL use only the venue's certified lookup capability.
++- **REQ-A-029** AccountRef, ExposureKey, ExecKey, native order identities and exposure reservations SHALL each include venue, environment and account, so that records of different venues, environments or accounts never collide, match or deduplicate each other.
++- **REQ-A-030** Option-series records SHALL be append-only and versioned; every order, execution and trade SHALL store the series version it was created under, a deliverable adjustment SHALL be a new option class, and a series change that alters settlement, multiplier or deliverable while exposure is open SHALL be refused.
++- **REQ-A-027** PortfolioGuard SHALL grant, renew, return and expire cross-account budget leases only as journaled records, SHALL keep the sum of live leases within the owner budget at every instant, SHALL refuse grants on a broker summary older than `risk.budget_summary_max_age_s`, SHALL release an order's reservation only when the order is terminal with evidence, and SHALL keep `owner_budget − Σ committed risk − Σ unspent active leases ≥ 0`, where committed risk (open allocations, working entry reservations, UNKNOWN orders, late-fill watches) is never returned by lease expiry and is rebuilt from the journal on restart.
+ 
+ ### ACC — Accounting and ledger
+ 
+-- **REQ-ACC-001** Every execution, commission, fee, correction, deposit and withdrawal SHALL be recorded as an immutable journal event; duplicate executions SHALL be discarded by ExecId.
++- **REQ-ACC-001** Every execution, commission, fee, correction, deposit and withdrawal SHALL be recorded as an immutable journal event; duplicate executions SHALL be discarded by ExecKey (venue, environment, account, native execution ID, correction sequence), never by the native execution ID alone.
+ - **REQ-ACC-002** Every ledger entry SHALL be double-entry with Σ debit = Σ credit; an unbalanced entry SHALL be rejected and SHALL raise the HALT invariant `ledger_unbalanced_entries`.
+ - **REQ-ACC-003** Lots SHALL be opened and closed FIFO per (account, contract, trade); partial entries and exits SHALL be independent signed executions.
+ - **REQ-ACC-004** Net P&L SHALL equal realized P&L minus allocated fees, and return % SHALL equal net P&L divided by entry premium cost (denominator subject to decision D-01).
+@@ -106,7 +109,7 @@ mock-only adapter, REQ-ALR-009), session time machine, mobile companion.
+ - **REQ-MD-003** A quote that is unchanged but confirmed live by the feed SHALL NOT be marked stale.
+ - **REQ-MD-004** The data venue SHALL be configured per instrument; WHEN Tastytrade is linked, DXFeed SHALL own option quotes, Greeks and option history, with IBKR as a named fallback.
+ - **REQ-MD-005** 2-minute, 5-minute and 15-minute bars SHALL each be built from ticks or vendor candles of their own timeframe; a bar SHALL NOT be assembled from bars of a shorter timeframe.
+-- **REQ-MD-006** WHEN two bars exist for the same contract and bar time, the bar with the higher origin rank SHALL win: live > vendor history > snapshot.
++- **REQ-MD-006** WHEN two bars exist for the same contract, timeframe, price basis and bar time, the bar with the higher origin rank SHALL win (live > vendor history > snapshot); bars of different price bases SHALL NOT be merged or mixed in any indicator, VOG check or backtest.
+ - **REQ-MD-007** The system SHALL retain 5 trading sessions of option bars per subscribed contract, reseed every 2 minutes between 09:25 and 09:43 ET, and top up every 30 minutes.
+ - **REQ-MD-008** Price rounding SHALL use the instrument registry's tick grid with integer arithmetic, and a price already on a tick SHALL remain unchanged.
+ - **REQ-MD-009** All indicators (EMA, SMA, Heikin-Ashi, Veera Moxy, HMA, RSI, MACD, ADX/DI, Stochastic, VWAP, ATR) SHALL come from one library, SHALL update incrementally per tick or bar, and SHALL match golden values captured from V1.
+@@ -153,7 +156,9 @@ mock-only adapter, REQ-ALR-009), session time machine, mobile companion.
+ - **REQ-PRT-012** Shield hold times SHALL be measured in market time.
+ - **REQ-PRT-013** USER_MANAGED positions SHALL receive no automatic protection, shield action, repricing or close, except a target sell when the owner enables TRG; WHEN the owner sets PROTECTION_ONLY, shields SHALL apply.
+ - **REQ-PRT-014** Protection SHALL run from the venue SYNCING state onward; new entries SHALL require the venue READY state.
+-- **REQ-PRT-015** The system SHALL refuse any new or larger sell that would make the executable sell quantity (every sell in SUBMITTING, UNKNOWN, ACKED, PARTIAL, CANCEL_PENDING or REPLACE_PENDING, counting the larger of old and new size) exceed the allocation's open long quantity or the broker-confirmed long quantity, with `SELL_WOULD_EXCEED_LONG`.
++- **REQ-PRT-015** The system SHALL refuse any new or larger sell that would make the executable sell quantity exceed the allocation's open quantity or the ExposureKey sell bound, with `SELL_WOULD_EXCEED_LONG`; the executable sell quantity SHALL be the sum of the remaining quantity of every distinct native sell order in SUBMITTING, UNKNOWN, ACKED, PARTIAL, CANCEL_PENDING or REPLACE_PENDING, and only one native order under a pending certified in-place amend SHALL count as the larger of its old and new remaining quantity.
++- **REQ-PRT-017** The ExposureKey sell bound SHALL be the execution-confirmed ledger long, limited by the broker long only when that broker position was observed after the last execution on the key; a broker snapshot older than the newest fill SHALL NOT block or delay protection.
++- **REQ-PRT-018** WHEN the executable sell quantity already exceeds the long, the system SHALL enter OVERLAP_DETECTED: quarantine the ExposureKey, send no further sell, cancel every sell except the oldest acknowledged one, and raise the CRITICAL alert `protection.sell_overlap`.
+ - **REQ-PRT-016** WHEN a CANCEL_THEN_PLACE replacement has no terminal confirmation within `protection.replace_gap_max_ms`, the system SHALL place nothing new, mark the old order UNKNOWN, quarantine the ExposureKey and raise the CRITICAL alert `protection.replace_stuck`.
+ 
+ ### SPR — Spreads
+@@ -169,6 +174,7 @@ mock-only adapter, REQ-ALR-009), session time machine, mobile companion.
+ - **REQ-SPR-009** WHEN a spread strategy lane names a wealth plan, the system SHALL size the spread from that plan's sizing capital and allocation divided by the combo's maximum loss per unit (credit: (width − credit) × multiplier; debit: debit × multiplier), and SHALL post the spread's net P&L to that plan exactly once at CLOSED_FINAL.
+ - **REQ-SPR-010** A manual spread SHALL post its net P&L to the wealth plan chosen in the ticket, defaulting to the active plan, and SHALL use the quantity the owner entered.
+ - **REQ-SPR-011** Spread statistics SHALL be computed only from spread receipts and shown only on the Spreads page.
++- **REQ-SPR-013** Before every automatic buyback order the system SHALL confirm from a broker position observed after the last execution that the leg is still short, SHALL size the buy so it cannot open a long, SHALL require no competing buy on the ExposureKey, the exact series and an execution-qualified quote, and SHALL send nothing and keep alerting when any check fails.
+ - **REQ-SPR-012** WHEN a LEG_EXPOSURE_ALERT is not answered within `spread.leg_exposure_owner_window_s` and a short leg is uncovered, the system SHALL buy back each uncovered short leg through the stop ladder and SHALL NOT open, sell or leg into any other position.
+ 
+ ### WM — Wealth models
+@@ -190,9 +196,10 @@ mock-only adapter, REQ-ALR-009), session time machine, mobile companion.
+ - **REQ-DRY-002** The Dry Run command SHALL require an explicit `enabled` value with no default; WHEN turning Dry Run off in live, the UI SHALL require a confirmation step.
+ - **REQ-DRY-003** WHEN Dry Run is ON, automated entries SHALL run the full pipeline and SHALL send the entry intent to the SimBroker, which fills at the intent limit; the simulated trade SHALL close at its entry price.
+ - **REQ-DRY-004** Dry Run trades SHALL be journaled in the DRY book, shown in Analytics, Spreads and Trade Story with a 🧪 badge, and SHALL NOT appear in Portfolio, wealth or broker reconciliation.
+-- **REQ-DRY-005** Dry Run SHALL NOT block manual orders, owner cancels or modifies, or protection and exits of real broker exposure.
++- **REQ-DRY-005** Auto Dry Run SHALL NOT block owner cancels or modifies, or protection and exits of real broker exposure; manual orders SHALL follow the manual route (REQ-DRY-009), not Auto Dry Run.
+ - **REQ-DRY-006** WHEN Dry Run is ON in any environment, operational alerts SHALL carry a 🧪 DRY RUN badge.
+ - **REQ-DRY-007** WHEN Dry Run is ON, automated spreads SHALL be simulated through the SimBroker as combos.
++- **REQ-DRY-009** The system SHALL keep a persisted per-environment manual route, `ACCOUNT` or `SIM`, independent of Auto Dry Run; changing it to `ACCOUNT` in live SHALL require re-authentication, and the first live manual order after install or a route change SHALL be refused with `MANUAL_ROUTE_UNCONFIRMED` until the owner confirms the route.
+ - **REQ-DRY-008** The system SHALL offer `auto_dry_run_after_live_trade`, default off, which turns Dry Run on after a live trade reaches CLOSED_FINAL.
+ 
+ ### ALR — Alerts
+@@ -265,7 +272,7 @@ Shell and global rules
+ 
+ - **REQ-UI-001** The UI SHALL keep V1's visual language as implemented in `ui-v1/` (ADR-0013), with one gold `#c9a84c`; V2 additions SHALL use the same tokens.
+ - **REQ-UI-002** The sidebar SHALL list Health, Trade Story, Portfolio, Positions, Wealth, Analytics, Manual, Spreads and Config in that order (28 §1), the landing page after login SHALL be Health, and pages deferred by D-14 SHALL NOT appear.
+-- **REQ-UI-003** The SystemControlBar SHALL show the environment pill (`PAPER · DRY RUN`, `LIVE · DRY RUN`, `PAPER`, `LIVE`), engine online state, Dry Run state with its toggle, Restart, Shutdown and Sign out.
++- **REQ-UI-003** The SystemControlBar SHALL show the environment pill (`PAPER` or `LIVE`), the Auto Dry Run chip (`AUTO: DRY RUN`, `AUTO: PAPER ORDERS`, `AUTO: REAL ORDERS`), the manual route badge (16 §6), engine online state, the Dry Run toggle, Restart, Shutdown and Sign out.
+ - **REQ-UI-004** Every page SHALL show its title and page-specific chips only; brand, environment, engine link, Dry Run, alerts, clock and session controls SHALL appear once, in the global top bar, in the tones neutral, live, warn and offline.
+ - **REQ-UI-005** WHEN the UI runs on fixture or mock data, it SHALL show the permanent banner `SIMULATED DATA — NO LIVE TRADING / NO MESSAGES SENT`.
+ - **REQ-UI-006** Visited pages SHALL stay mounted and hidden, and a cached page switch SHALL render within 100 ms.
+@@ -290,7 +297,7 @@ Manual (Scalper Grade)
+ - **REQ-UI-016** The option chain SHALL show calls (Δ, bid, ask), strike and puts (bid, ask, Δ) with ATM marker, Moxy marker, spread width pill (T/M/W), chart button, position and order markers, chain health and re-center; clicking a row side SHALL load that strike and right into the ticket.
+ - **REQ-UI-017** The ticket SHALL provide CALL/PUT with flip, delta presets 0.10–0.50 with the configured default preselected, a strike card with tick age, BID → ENTRY → TARGET, discount presets, capital with cost bar, quantity AUTO/MAN, target presets, TRG and LMT/MKT.
+ - **REQ-UI-018** The ticket SHALL run preflight on every ticket or quote change (debounced at most 150 ms) and show each check inline; BUY SHALL be enabled only when every check passes, and otherwise its label SHALL name the first failing check.
+-- **REQ-UI-019** BUY SHALL require one confirmation step (V1's confirm, or the two-press arm) that shows the full order summary and the note that manual orders reach the broker even with Dry Run on; WHEN the bid moves more than one tick between confirmation and send, the UI SHALL NOT send at the old price and SHALL show the new one. WHEN Quick mode is on, the confirmation step SHALL be skipped but the engine's dispatch-time gates SHALL still run (REQ-API-009).
++- **REQ-UI-019** BUY SHALL require one confirmation step (V1's confirm, or the two-press arm) that shows the full order summary and the manual route destination (REQ-UI-050), in red with `REAL ORDER` when it is a live account; WHEN the bid moves more than one tick between confirmation and send, the UI SHALL NOT send at the old price and SHALL show the new one. WHEN Quick mode is on, the confirmation step SHALL be skipped but the engine's dispatch-time gates SHALL still run (REQ-API-009).
+ - **REQ-UI-020** From a BUY press to the command leaving the UI SHALL take at most 50 ms at p99; a quote change SHALL refresh the ticket within 100 ms; the result SHALL show the measured press-to-ack time, then the fill price and the protection state.
+ - **REQ-UI-021** The Manual page SHALL support the keys `1`–`5` (delta preset), `C`/`P` (right), `↑`/`↓` (strike), `B` (arm), `Enter` (send), `Esc` (disarm or close), `X` (exit the selected position, with confirm), `Shift+X` (cancel all), `Shift+F` (flatten all), `←`/`→` (instrument) and `?` (legend), all disabled while typing in an input.
+ - **REQ-UI-022** WHEN an instrument switch conflicts with open exposure, the UI SHALL show the conflict dialog listing it; during a switch it SHALL show a non-blocking switching banner.
+@@ -338,8 +345,9 @@ Values, access and mock
+ - **REQ-UI-045** The UI SHALL use the instrument registry tick grid for every price input and display, never a hard-coded grid.
+ - **REQ-UI-046** In mock mode the UI SHALL provide a scenario player and an events drawer showing the event stream.
+ - **REQ-UI-047** Status SHALL never be shown by colour alone; every coloured state SHALL also carry text or an icon, and every time SHALL be shown in ET.
++- **REQ-UI-050** The Manual ticket and every order row SHALL show the manual route destination (account, masked number, broker, LIVE in red) next to BUY and SELL, the Dry Run chip SHALL read `AUTO: …` to state that it covers automated entries only, and a live-account order confirmation SHALL be red and begin with `REAL ORDER`.
+ - **REQ-UI-048** The UI SHALL show an order as SENT until the venue acknowledges it, as WORKING (with the venue's status text) after the ack, and as FILLED only on execution evidence; it SHALL NOT say "placed" before the ack, and every order SHALL open its OrderTrace.
+-- **REQ-UI-049** Before `UI_PROTOTYPE_APPROVED`, `ui-v1` SHALL contain every V2 addition A1–A13 in 28 §1b, verified by an end-to-end test per addition.
++- **REQ-UI-049** Before `UI_PROTOTYPE_APPROVED`, `ui-v1` SHALL contain every V2 addition A1–A14 in 28 §1b, verified by an end-to-end test per addition.
+ 
+ ### MOCK — Phase 1 prototype
+ 
+@@ -349,7 +357,7 @@ Values, access and mock
+ - **REQ-MOCK-004** The mock engine SHALL speak the `/v1/live` envelope (topic, seq, snapshot, delta).
+ - **REQ-MOCK-005** The mock SHALL provide every scenario in 26-testing, built SPX first, then SPY, ES, NQ, QQQ, IWM.
+ - **REQ-MOCK-006** The mock AccountAuthority SHALL apply the same ledger, protection, shield and Dry Run rules as this specification.
+-- **REQ-MOCK-007** Phase 2 SHALL NOT start until the owner types `UI_PROTOTYPE_APPROVED`.
++- **REQ-MOCK-007** Phase 2 SHALL NOT start until the owner types `DESIGN_FROZEN`; slice S4 and every later slice that connects the UI to the engine SHALL NOT start until the owner types `UI_PROTOTYPE_APPROVED`.
+ 
+ ### PERF — Performance
+ 
+diff --git a/docs/spec/03-latency.md b/docs/spec/03-latency.md
+index b47e69c..33f45d6 100644
+--- a/docs/spec/03-latency.md
++++ b/docs/spec/03-latency.md
+@@ -16,7 +16,7 @@ stretch target for compute only; none of its numbers is binding until measured.
+ | Protection | Fill event read from the venue socket | Protective order bytes handed to the transport | **p99.9 ≤ 35 ms** | Same as above; the fill record and the protective order share one flush |
+ 
+ Measured on the reference machine and on the owner's Mac, under each load in §1a. A run that
+-does not meet the target on any supported OS blocks `ARCHITECTURE_FROZEN` until the design or
++does not meet the target on any supported OS blocks `S0_CERTIFIED` until the design or
+ the target is changed by the owner.
+ 
+ ## 1a. Load cases (REQ-PERF-009)
+@@ -81,6 +81,11 @@ A fill time depends on the market and is never claimed in any class; a marketabl
+   p50/p99/p99.9 and the venue class for each broker (REQ-PERF-005, REQ-UI-014).
+ - `criterion` benchmarks replay the reference workload; CI fails when any internal p99
+   regresses by more than 10% against the stored baseline (REQ-PERF-006, T-PERF-006).
++- **Evidence (second review R12).** Every benchmark run stores its raw HDR histograms, the
++  commit hash, machine and OS description, load case and durable-flush primitive. Venue traces
++  keep dispatch (bytes handed to the transport), venue ack and fill as separate stamps. No
++  target is reported as met without a stored run, and planned tests are never reported as
++  passed.
+ - Latency breaches raise the REPORT invariant `fill_to_protection_p99` (20-invariants).
+ 
+ ## 4. What could break the budget, and the guard
+diff --git a/docs/spec/04-architecture.md b/docs/spec/04-architecture.md
+index 2b0ac01..6f28eb1 100644
+--- a/docs/spec/04-architecture.md
++++ b/docs/spec/04-architecture.md
+@@ -98,8 +98,9 @@ was flushed; that window is now closed.
+    record's `seq`.
+ 2. The journal writer flushes on demand (`fdatasync` / `F_FULLFSYNC` / `FlushFileBuffers`) and
+    publishes `durable_seq` when the flush completes.
+-3. The dispatcher writes a command to the venue only when `seq ≤ durable_seq`, using the
+-   OrderId as the client order ID (base32, trimmed to the venue's length limit).
++3. The dispatcher writes a command to the venue only when `seq ≤ durable_seq`. The command
++   carries the order's NativeOrderIdentity (05 §1a), allocated by the adapter and written into
++   the same durable record; the Intellect UUID is never truncated into a native ID.
+ 4. After a crash nothing is re-sent. Every non-terminal order is resolved by the UNKNOWN
+    protocol (08 §Order); entries on its ExposureKey stay blocked until it is resolved.
+ 
+@@ -108,10 +109,10 @@ was flushed; that window is now closed.
+ | Before append | No record | Nothing | Nothing to do |
+ | Appended, flush not complete | Record may or may not exist | Nothing (send is gated on `durable_seq`) | Absent → nothing. Present → UNKNOWN(`POSSIBLY_SENT`), UNKNOWN protocol, never re-sent |
+ | Durable, bytes not written | Record | Nothing | UNKNOWN(`POSSIBLY_SENT`) → UNKNOWN protocol |
+-| Bytes written, no ack | Record | Order may exist | UNKNOWN protocol: client-ID query, execution history, position |
+-| Acked | Record | Order | Client-ID query → adopt the true state |
++| Bytes written, no ack | Record (with native identity) | Order may exist | UNKNOWN protocol: strongest certified lookup (host ID, client ref, native ID), execution history, position |
++| Acked | Record | Order | Lookup by host ID → adopt the true state |
+ 
+-A venue order with an Intellect client ID and no journal record (`ORPHAN_INTELLECT_ORDER`)
++A venue order carrying an Intellect `client_ref` or a journaled native ID but no journal record (`ORPHAN_INTELLECT_ORDER`)
+ cannot occur by construction; finding one is a CRITICAL defect (ADR-0011 §6).
+ 
+ ## 6. Startup sequence
+@@ -157,7 +158,26 @@ budget leases. Every step is a journal record, so a crash restores the exact sta
+ | Grant | `BudgetLeaseGranted{lease_id, account, amount, expires_ts, summary_ts}` | Requests are served one at a time; Σ live leases ≤ owner budget at every instant. No grant when the account's broker summary is older than `risk.budget_summary_max_age_s` (5 s) |
+ | Reserve | Inside `OrderCreated`: `reservation{lease_id, amount}` | Amount = worst-case loss of the order: premium × qty × multiplier for a long option, `max_loss` for a spread. Refused locally with `RISK_BUDGET_EXCEEDED` when the lease cannot cover it |
+ | Release | `BudgetReservationReleased` | Only when the order is terminal with evidence (never on timeout; UNKNOWN keeps its reservation) |
+-| Return / expiry | `BudgetLeaseReturned`, `BudgetLeaseExpired` | Unused amount returns to the owner pool; a lease expires after `risk.budget_lease_ttl_s` (60 s) unless renewed |
+-| Boot | — | Leases past expiry are expired on replay; no new grants until every venue is past SYNCING and its summary is fresh |
++| Return / expiry | `BudgetLeaseReturned`, `BudgetLeaseExpired` | Only the lease's **unspent** amount returns to the owner pool; amounts already turned into committed risk stay committed (below). A lease expires after `risk.budget_lease_ttl_s` (60 s) unless renewed |
++| Boot | — | Committed risk is rebuilt from allocations, reservations and watches (never from leases); leases past expiry are expired on replay; no new grants until every venue is past SYNCING and its summary is fresh |
++
++**Conservation (corrected 2026-11-14, second review R05).** A lease is permission to commit
++risk; spending it moves the amount from the lease into committed risk, and expiry can never
++move it back. PortfolioGuard keeps one balance:
++
++```
++committed_risk(account) = Σ worst-case loss of open allocations
++                          (long option: cost of open lots; spread: max_loss of open units)
++                        + Σ HELD reservations of working entry orders
++                        + Σ worst-case risk of UNKNOWN and UNKNOWN_OWNER_ACKNOWLEDGED orders
++                        + Σ risk held by LATE_FILL_WATCHes
++available_owner_budget  = owner_budget − Σ_accounts committed_risk − Σ active leases' unspent amount
++invariant               : available_owner_budget ≥ 0 at every instant
++```
++
++Committed risk falls only when its cause ends with evidence (an allocation closes, an order is
++terminal, a watch is released). Example: owner budget 1,000; account A commits 800 in an open
++trade; A's lease expires → only A's unspent 200 returns; account B asking for 800 is refused
++because 800 is still committed (`R2-LEASE-EXPIRE-OPEN`).
+ 
+ Daily-loss and open-risk rails read these records, not a cached account summary.
+diff --git a/docs/spec/05-canonical-identities.md b/docs/spec/05-canonical-identities.md
+index 81b3fd6..ff54997 100644
+--- a/docs/spec/05-canonical-identities.md
++++ b/docs/spec/05-canonical-identities.md
+@@ -13,12 +13,13 @@ generated into the UI contract (REQ-API-008).
+ | ContractId | `CLASS:UNDERLYING:YYYYMMDD:STRIKE:RIGHT` | `SPXW:SPX:20261112:5900:C` | **The only identity of an option** (REQ-A-015). Strike written without trailing zeros (`5902.5`). Right is `C` or `P`. Series attributes come from the option-series registry, never from the string |
+ | VenueContractRef | `{venue, native_id}` | `{ibkr, 735184421}`, `{tastytrade, ".SPXW261112C5900"}` | A mapping to a ContractId, never an identity |
+ | VenueId | `ibkr` · `tastytrade` · `schwab` · `tradier` · `sim` | `ibkr` | Closed set |
+-| AccountRef | `venue:account_number` | `ibkr:DU1234567` | Masked to last 4 digits in alerts and logs |
+-| ExposureKey | `venue:account:ContractId` | `ibkr:DU1234567:SPXW:SPX:20261112:5900:C` | Scope of the broker position, quarantine and reconciliation. Trades hold **allocations** on it (10 §3) |
++| AccountRef | `venue:environment:account_number` | `ibkr:paper:DU1234567` | Environment is part of the identity (R02): the same account text in paper and live is two accounts. Masked to last 4 digits in alerts and logs |
++| ExposureKey | `venue:environment:account:ContractId` | `ibkr:paper:DU1234567:SPXW:SPX:20261112:5900:C` | Scope of the broker position, quarantine and reconciliation. Trades hold **allocations** on it (10 §3) |
+ | AllocationId | `ExposureKey` + `trade_id` (+ `leg_id` for a spread leg) | `…:5900:C#T-7F3K2Q` | Scope of protection, lots and P&L for one trade |
+ | TradeId | UUIDv7; display `T-` + 6 base32 chars | `T-7F3K2Q` | Created only when an order is about to be sent (REQ-A-021) |
+-| OrderId | UUIDv7; sent as venue client order ID (base32, trimmed to venue limit) | `01J…` | Venue order ID is a mapping |
+-| ExecId | Venue execution ID | `0000e0d5.6730f1a2.01.01` | Dedupe key (REQ-ACC-001) |
++| OrderId | UUIDv7 | `01J…` | Intellect's identity of an order. **Never sent as a native broker ID** and never truncated into one (R03); the venue sees a NativeOrderIdentity (§1a) |
++| NativeOrderIdentity | Per venue: native order ID, stable host ID, client reference, connection | `{ibkr, paper, DU…, order_id 30412, perm_id 1840023391, order_ref "I2K7Q3M9X1P", client_id 701}` | Allocated and journaled **before** the order's durable flush (§1a) |
++| ExecKey | `(venue, environment, account, native_exec_id, correction_seq)` | `(ibkr, paper, DU1234567, 0000e0d5.6730f1a2.01, 1)` | Dedupe key (REQ-ACC-001). Native execution IDs are unique only inside one broker account, so they are never deduplicated across venue, environment or account (R02). A correction keeps the base ID, increments `correction_seq` and links `corrects` to the key it replaces |
+ | CommandId | UUIDv7 | | One per API command |
+ | IdempotencyKey | SHA-256 of the logical operation (`trade_id`, action, params) | | Same key twice → original outcome, no second effect (REQ-A-017) |
+ | EventId | UUIDv7 per journal record | | Distinct from idempotency key and payload hash |
+@@ -28,6 +29,30 @@ generated into the UI contract (REQ-API-008).
+ | ConfigVersion | Monotonic integer + SHA-256 | `v42 · 9f1c…` | Stored on each trade (REQ-CFG-005) |
+ | LaneId | Slug | `spx_oss_call_2m` | Unique per install |
+ 
++### 1a. Native order identity and execution scope (REQ-A-028, REQ-A-029)
++
++Added 2026-11-14 (second review R02, R03). Brokers do not accept an arbitrary UUID as their
++order identity: the IBKR TWS API `placeOrder(id, contract, order)` takes an **integer** order
++ID from the session's `nextValidId` sequence, with `orderRef` as an optional free-text
++reference and `permId` as the host's stable ID. Other venues have their own rules, recorded as
++certified capabilities (26 §2), never assumed.
++
++| Field | Meaning | Rule |
++|---|---|---|
++| `order_id` | Intellect UUIDv7 | Canonical; every journal record and API object uses it |
++| `native_order_id` | The ID the venue requires on submit (IBKR: int from `nextValidId`; a REST venue may assign its own on ack) | When the venue needs it before submit, the adapter allocates it from a journaled pool and it is written in `OrderCreated`, so a crash can never reuse it. IBKR: after every reconnect the pool restarts at `max(nextValidId, highest journaled id + 1)` |
++| `native_host_id` | Venue's stable ID once known (IBKR `permId`, a REST order ID) | Recorded on ack; the primary lookup key after it is known |
++| `client_ref` | Short correlation token in the venue's free-text field when it has one (IBKR `orderRef`) | `I2` + 10 base32 characters derived from `order_id`; uniqueness is checked against the journal at allocation, and a collision draws the next token. It is a correlation hint, not an identity |
++| `connection` | Venue session identity (IBKR `clientId`, REST API key fingerprint) | IBKR orders are owned by the `clientId` that placed them; the adapter records it so recovery queries the right session (`reqAllOpenOrders`, `reqCompletedOrders`, `reqExecutions`) |
++| `lookup` | Certified capability: `BY_HOST_ID`, `BY_CLIENT_REF`, `BY_NATIVE_ID`, `HISTORY_ONLY`, `NONE` | The UNKNOWN protocol uses the strongest certified lookup; with `NONE` an order can leave UNKNOWN only through venue status, execution evidence or the owner path in 08 §Order |
++
++Attribute matching (same contract, side, quantity and limit near the same time) is shown to the
++owner as a candidate, never used as evidence by the engine.
++
++**Execution scope.** `ExecKey` (table above) scopes every native execution ID to its venue,
++environment and account. Raw native IDs, the correction lineage (`corrects`) and the venue's
++own timestamps are kept on every execution row.
++
+ ### ContractId parse and format rules
+ 
+ Changed 2026-11-13 (review B05). The earlier `SYMBOL:YYYYMMDD:STRIKE:RIGHT` could not tell an
+@@ -44,6 +69,15 @@ AM-settled SPX monthly from a PM-settled SPXW option with the same date, strike
+   last trade time, multiplier, deliverable, the underlying it settles against, and per-venue
+   symbology templates. A ContractId whose `(CLASS, expiry)` has no registry entry is refused
+   with `UNKNOWN_OPTION_SERIES`.
++- **Immutability (second review R13, REQ-A-030).** A series record is append-only and versioned
++  (`series_version`). Every order, execution and trade stores the series version it was
++  created under, and its historical meaning never changes. A content pack can add a new version
++  (with a reason) but cannot edit or delete one. A deliverable adjustment after a corporate
++  action is a **new class** (as OCC lists it, e.g. `SPY1`), so old orders, receipts and the
++  5-session bar history of the old class stay exactly as they were. A change that would alter
++  settlement, multiplier or deliverable of a series with open exposure is refused with
++  `SERIES_CHANGE_WITH_EXPOSURE`; a re-listing under a new native symbol is a new venue mapping,
++  not a new series.
+ - **Venue mappings.** `VenueContractRef → ContractId` is many-to-one. A venue symbol that
+   would map to two ContractIds, or a ContractId that maps to two different native IDs on one
+   venue, is refused with `CONTRACT_MAPPING_CONFLICT` and alerted; the chain row is hidden
+diff --git a/docs/spec/06-single-authority-laws.md b/docs/spec/06-single-authority-laws.md
+index 5868048..72dd796 100644
+--- a/docs/spec/06-single-authority-laws.md
++++ b/docs/spec/06-single-authority-laws.md
+@@ -21,7 +21,7 @@ a piece of state is the only one holding a mutable reference to it.
+ | L13 | Alerts read committed events only and never block. | Notify subscribes to the projector's committed stream through a bounded queue; overflow is recorded as SUPPRESSED. | REQ-ALR-003 | T-ALR-003 |
+ | L14 | One concept, one implementation. | Duplicate-symbol lint for indicator, tick, reason and terminal-state modules; review checklist question 11. | REQ-A-011 | T-A-011 |
+ | L15 | No venue byte before its journal record is durable. | The dispatcher holds `VenueCommand`s in a queue keyed by `seq` and releases only `seq ≤ durable_seq`; the adapter API takes a `DurableCommand` type that only the dispatcher can construct. | REQ-A-013 | T-A-013 |
+-| L16 | Never two executable sells for the same quantity. | `executable_sell_qty` bound checked inside the protection module before any sell command is built; replace modes come from certified venue capability only. | REQ-PRT-015 | T-PRT-015 |
++| L16 | Never two executable sells for the same quantity. | `executable_sell_qty` sums every distinct native sell and is checked inside the protection module before any sell command is built; an existing excess triggers OVERLAP_DETECTED; replace modes come from certified venue capability only. | REQ-PRT-015 | T-PRT-015 |
+ | L17 | Nothing is released on a timeout. | Order terminal states and reservation release require an evidence value; there is no timer-driven transition to a terminal state. | REQ-A-026 | T-A-026 |
+ 
+ ## What each law prevents (from V1)
+diff --git a/docs/spec/07-trade-lifecycle.md b/docs/spec/07-trade-lifecycle.md
+index e7c74f8..228200b 100644
+--- a/docs/spec/07-trade-lifecycle.md
++++ b/docs/spec/07-trade-lifecycle.md
+@@ -11,7 +11,7 @@ sequenceDiagram
+   participant MH as MarketHub
+   participant SG as SignalEngine (pure)
+   participant PG as PortfolioGuard
+-  participant AA as AccountAuthority (ibkr:DU…:paper)
++  participant AA as AccountAuthority (ibkr:paper:DU…)
+   participant J as Journal
+   participant V as IBKR adapter
+   participant N as Notify / UI
+@@ -19,7 +19,7 @@ sequenceDiagram
+   SG->>SG: OSS trigger → lane spx_oss_call_2m rules → strike Δ0.30 → VOG GO → size 10
+   SG->>AA: EntryIntent(decision_id, contract, qty 10, limit 4.00, shield DAY, target 3%)
+   AA->>PG: budget slice check (local lease)
+-  AA->>J: TradePlanned + OrderCreated(ENTRY, client_id = order_id)
++  AA->>J: TradePlanned + OrderCreated(ENTRY, order_id, native identity: IBKR order_id from nextValidId, orderRef)
+   J-->>AA: durable_seq covers OrderCreated (ADR-0011)
+   AA->>V: PlaceOrder BUY 10 @ 4.00
+   V-->>AA: Ack
+@@ -117,8 +117,8 @@ If leg quantities diverge at any point, the plan enters `LEG_EXPOSURE_ALERT`
+ 
+ | State at crash | After restart |
+ |---|---|
+-| Entry working, partial fill | Journal replay restores the trade as OPEN with filled qty; venue query by client ID returns the entry's true state; protection is checked against required qty and repaired if short |
+-| Protection placed but not acknowledged | Query by client ID: found → adopt; not found → obligation stays, place again |
++| Entry working, partial fill | Journal replay restores the trade as OPEN with filled qty; venue lookup by native identity returns the entry's true state; protection is checked against required qty and repaired if short |
++| Protection placed but not acknowledged | Lookup by native identity: found → adopt. Not found → the sell stays UNKNOWN and counts as executable (no second sell, REQ-PRT-015); it is placed again only after PROVEN_NOT_ACCEPTED or venue terminal evidence. The gap is alerted CRITICAL (`order.unknown`) |
+ | Shield time stop already fired (profit lock) | Shield state restored from the journal before the first evaluation, so the time stop does not fire again (REQ-PRT-010) |
+ | Exit ladder mid-rung | Ladder state is intentionally not persisted; on restart the hard stop re-evaluates; if still triggered, the ladder restarts at RUNG0 from the fresh bid |
+ | Position flat but fees pending | Trade stays FLAT_PENDING_FINAL; fee timeout continues from the journaled flat time |
+diff --git a/docs/spec/08-state-machines.md b/docs/spec/08-state-machines.md
+index 28fc730..88f2eb3 100644
+--- a/docs/spec/08-state-machines.md
++++ b/docs/spec/08-state-machines.md
+@@ -110,7 +110,9 @@ stateDiagram-v2
+   UNKNOWN --> ACKED
+   UNKNOWN --> FILLED
+   UNKNOWN --> NOT_ACCEPTED
+-  UNKNOWN --> OWNER_DECLARED_DEAD
++  UNKNOWN --> UNKNOWN_OWNER_ACKNOWLEDGED
++  UNKNOWN --> OFF_PLATFORM_RESOLVED
++  UNKNOWN_OWNER_ACKNOWLEDGED --> OFF_PLATFORM_RESOLVED
+ ```
+ 
+ | From | Event | To | Test |
+@@ -118,7 +120,7 @@ stateDiagram-v2
+ | — | Authority creates order; mutation record appended to the journal | CREATED | T-FSM-022 |
+ | CREATED | Record durable (`seq ≤ durable_seq`), then bytes written to the venue socket | SUBMITTING | T-FSM-023 |
+ | SUBMITTING | Venue ack | ACKED | T-FSM-024 |
+-| SUBMITTING | No answer within venue ack timeout (IBKR 3 s, REST venues 5 s) | UNKNOWN (no retry; query by client ID) | T-FSM-025 |
++| SUBMITTING | No answer within venue ack timeout (IBKR 3 s, REST venues 5 s) | UNKNOWN (no retry; query by the strongest certified native lookup) | T-FSM-025 |
+ | SUBMITTING | Venue reject | REJECTED (terminal) | T-FSM-026 |
+ | ACKED | Venue reject after ack | REJECTED (terminal) | T-FSM-027 |
+ | ACKED | Partial fill | PARTIAL (remaining qty is live coverage) | T-FSM-028 |
+@@ -135,16 +137,21 @@ stateDiagram-v2
+ | UNKNOWN | Query finds order working | ACKED | T-FSM-039 |
+ | UNKNOWN | Query finds order filled | FILLED (executions recovered from history) | T-FSM-040 |
+ | UNKNOWN | Query finds nothing (NOT_FOUND) | UNKNOWN(NOT_FOUND, attempt n): reservations, quarantine and executable-quantity counting kept; alert `order.unknown`, CRITICAL after `order.unknown_escalate_s` | T-FSM-041 |
+-| UNKNOWN | PROVEN_NOT_ACCEPTED: the venue's `client_id_lookup` is CERTIFIED authoritative and says the ID was never accepted, AND execution history since creation has no execution for it, AND broker position equals the ledger, AND `order.unknown_min_settle_s` has passed | NOT_ACCEPTED (terminal; reservations released) | T-FSM-140 |
++| UNKNOWN | PROVEN_NOT_ACCEPTED: the venue's certified `lookup` (05 §1a) is authoritative for the session and says the native identity was never accepted, AND execution history since creation has no execution for it, AND broker position equals the ledger, AND `order.unknown_min_settle_s` has passed | NOT_ACCEPTED (terminal; reservations released) | T-FSM-140 |
+ | UNKNOWN | Query finds a terminal status (cancelled, rejected, expired) with the venue's evidence | that terminal state | T-FSM-141 |
+-| UNKNOWN | Owner declares the order dead (typed confirmation, note) | OWNER_DECLARED_DEAD (terminal, audited); ExposureKey stays RECONCILING until the next matching reconcile | T-FSM-143 |
++| UNKNOWN | Owner acknowledges the risk: re-authenticated (password, and TOTP when enabled), typed acknowledgement that names the worst-case exposure in dollars | UNKNOWN_OWNER_ACKNOWLEDGED: nothing released; quarantine, reservation and executable counting kept; CRITICAL reminders every 15 min instead of every 60 s | T-FSM-143 |
++| UNKNOWN or UNKNOWN_OWNER_ACKNOWLEDGED | Owner records an off-platform resolution: re-authenticated, broker reference (ticket, chat or confirmation number), statement that the broker's order and execution screens show no such order | OFF_PLATFORM_RESOLVED (order terminal, audited); its quarantine and worst-case risk move to a LATE_FILL_WATCH on the ExposureKey — **not released** | T-FSM-160 |
++| LATE_FILL_WATCH | An execution arrives for the order's native identity | Applied to its trade (a continuation trade if that trade is FINAL), protection obligated at once, CRITICAL `order.late_fill_after_resolution` | T-FSM-161 |
++| LATE_FILL_WATCH | The venue's complete execution history for the order's session shows no execution for it, or the contract has expired and a broker position observed after expiry equals the ledger | Watch released: risk reservation returned, entries on the ExposureKey allowed again | T-FSM-162 |
+ | CREATED or SUBMITTING | Engine restart finds no ack and no terminal record | UNKNOWN(`POSSIBLY_SENT`); never re-sent | T-FSM-145 |
+-| REPLACE_PENDING | Fill on the original before the venue confirms the change | REPLACE_PENDING with filled qty (the venue reduces the replacement; both sizes count as executable) | T-FSM-146 |
++| REPLACE_PENDING | Fill on the original before the venue confirms the change | REPLACE_PENDING with filled qty; one native order under certified ATOMIC_AMEND counts max(old, new) remaining once | T-FSM-146 |
+ | ACKED or PARTIAL | Venue expiry (end of day, 0DTE) | EXPIRED (terminal) | T-FSM-042 |
+ 
+ **No timeout-based abandonment (REQ-A-026, review B04).** Absence from an open-order query
+ never proves an order was not accepted. NOT_FOUND and PROVEN_NOT_ACCEPTED are different
+-evidence; only the second (or the owner) releases exposure and risk reservations. While an
++evidence; only the second, or the end of a LATE_FILL_WATCH, releases exposure and risk
++reservations. An owner action never releases risk by itself (second review R04): it can only
++acknowledge the risk or start a late-fill watch. While an
+ order is UNKNOWN it counts as able to fill: a SELL counts toward `executable_sell_qty`, a BUY
+ keeps its risk reservation and makes any later fill evidence create protection at once.
+ 
+@@ -192,7 +199,9 @@ stateDiagram-v2
+ | REPLACING | Old order terminal (CANCELLED or FILLED) | PLACING for the remaining open qty, or NONE when flat | T-FSM-148 |
+ | REPLACING | No terminal confirmation within `protection.replace_gap_max_ms` | OBLIGATED; old order UNKNOWN; ExposureKey quarantined; CRITICAL `protection.replace_stuck`; nothing new placed | T-FSM-149 |
+ | COVERED | Desired change on a venue certified `ATOMIC_AMEND` or `BROKER_CANCEL_REPLACE` | COVERED with the order REPLACE_PENDING | T-FSM-150 |
+-| any | A new or larger sell would make `executable_sell_qty` exceed the allocation's open long qty or the broker-confirmed long qty | refused `SELL_WOULD_EXCEED_LONG`; nothing sent | T-FSM-151 |
++| any | A new or larger sell would make `executable_sell_qty` (Σ over distinct native orders) exceed the allocation's open qty or the ExposureKey sell bound | refused `SELL_WOULD_EXCEED_LONG`; nothing sent | T-FSM-151 |
++| any | `executable_sell_qty` is already above the long (two native sells live for one quantity, or an UNKNOWN sell surfaced) | OVERLAP_DETECTED: ExposureKey quarantined, every sell except the oldest acked one cancelled, nothing new sent, CRITICAL `protection.sell_overlap` | T-FSM-158 |
++| OVERLAP_DETECTED | Terminal evidence brings `executable_sell_qty` within the long | COVERED, GAP or NONE by the formula; quarantine cleared | T-FSM-159 |
+ 
+ Venue change method (REQ-PRT-004, ADR-0012): by certified `replace_mode`. Until a venue is
+ certified, every venue uses CANCEL_THEN_PLACE. Two executable sells for the same quantity are
+@@ -352,7 +361,8 @@ Per-ExposureKey `ENTRY_BLOCKED(reason)` is a SCOPE overlay, not a platform mode.
+ | COMBO_WORKING | All legs filled in ratio | OPEN | T-FSM-128 |
+ | COMBO_WORKING or OPEN | Leg quantities diverge | LEG_EXPOSURE_ALERT: combo remainder cancelled at once, spread entries blocked on the account, CRITICAL alert repeated every 60 s until acknowledged | T-FSM-129 |
+ | LEG_EXPOSURE_ALERT | Owner chooses close combo, close exposed leg or hold | EXITING, or HELD_BY_OWNER (audited) | T-FSM-152 |
+-| LEG_EXPOSURE_ALERT | No owner answer within `spread.leg_exposure_owner_window_s` and a short leg is uncovered | LEG_MITIGATING: buy back each uncovered short leg with the stop ladder (risk-reducing only; never opens or sells a leg) | T-FSM-153 |
++| LEG_EXPOSURE_ALERT | No owner answer within `spread.leg_exposure_owner_window_s`, auto-buyback on, a short leg is uncovered, and every pre-order check in 14 §7 passes | LEG_MITIGATING: buy back that leg through the stop ladder, re-checking before each rung (risk-reducing only; never opens or sells a leg) | T-FSM-153 |
++| LEG_EXPOSURE_ALERT or LEG_MITIGATING | A fresh broker position shows the short leg already flat | Alert resolved, no order sent | T-FSM-163 |
+ | LEG_MITIGATING | Every uncovered short leg is flat at the broker | RESIDUAL_LONG (remaining long legs held, loss limited to premium paid; owner decides) | T-FSM-154 |
+ | OPEN | Take-profit, stop-loss, EOD, gamma or breach shield | EXITING | T-FSM-130 |
+ | EXITING | Close price outside 0 … width + tolerance | EXITING + `INVALID_SPREAD_CLOSE_PRICE` | T-FSM-131 |
+diff --git a/docs/spec/09-accounting-ledger.md b/docs/spec/09-accounting-ledger.md
+index fa65160..a236218 100644
+--- a/docs/spec/09-accounting-ledger.md
++++ b/docs/spec/09-accounting-ledger.md
+@@ -93,8 +93,13 @@ and, if the answer is still missing, the RECONCILING overlay.
+   execution; append any missing executions as normal fill entries (REQ-ACC-008). Never infer a
+   fill from a position change.
+ - If history cannot explain the difference, the key stays RECONCILING and the owner decides
+-  (adopt broker quantity as an EXTERNAL adjustment, or investigate). Protection follows the
+-  larger of the two quantities until resolved, so the position is never under-protected.
++  (adopt broker quantity as an EXTERNAL adjustment, or investigate).
++- Protection while RECONCILING (corrected 2026-11-14, R09): sells never exceed the sell bound
++  (REQ-PRT-017). Broker **above** ledger (a fill not yet seen): protect the ledger quantity now,
++  fetch execution history at once, and raise CRITICAL for the unexplained excess; a recovered
++  fill joins its trade and is protected immediately. Broker **below** ledger with a snapshot
++  newer than the last fill (an exit not yet seen): new sells are capped at the broker quantity;
++  working sells stay; history is fetched. An older snapshot never limits protection.
+ 
+ ## 7. Worked example (required fixture `T-ACC-010`)
+ 
+diff --git a/docs/spec/10-database.md b/docs/spec/10-database.md
+index c64b179..e828221 100644
+--- a/docs/spec/10-database.md
++++ b/docs/spec/10-database.md
+@@ -48,7 +48,8 @@ Records are never rewritten. `journal/emergency.seg` (16 MB, preallocated, on a
+ receives risk-reducing commands synchronously when the main segment cannot be written.
+ 
+ Event families (types): `TradePlanned`, `OrderCreated`, `OrderSubmitted`, `OrderAcked`,
+-`OrderRejected`, `OrderUnknown`, `OrderNotAccepted`, `OrderDeclaredDead`, `OrderCancelRequested`, `OrderCancelled`,
++`OrderRejected`, `OrderUnknown`, `OrderNotAccepted`, `OrderOwnerAcknowledged`, `OrderResolvedOffPlatform`,
++`LateFillWatchReleased`, `OrderCancelRequested`, `OrderCancelled`,
+ `OrderReplaceRequested`, `OrderReplaced`, `OrderExpired`, `ExecutionConfirmed`,
+ `CommissionReported`, `ExecutionCorrected`, `LedgerEntryPosted`, `ProtectionChanged`,
+ `ShieldStateChanged`, `TradeStateChanged`, `AllocationChanged`, `BrokerPositionObserved`,
+@@ -62,7 +63,8 @@ Event families (types): `TradePlanned`, `OrderCreated`, `OrderSubmitted`, `Order
+ ```sql
+ CREATE TABLE trades (
+   trade_id TEXT PRIMARY KEY, book TEXT NOT NULL CHECK (book IN ('LIVE','PAPER','DRY')),
+-  venue TEXT NOT NULL, account TEXT NOT NULL, origin TEXT NOT NULL, policy TEXT NOT NULL,
++  venue TEXT NOT NULL, environment TEXT NOT NULL CHECK (environment IN ('paper','live')),
++  account TEXT NOT NULL, continuation_of TEXT REFERENCES trades, origin TEXT NOT NULL, policy TEXT NOT NULL,
+   strategy_id TEXT, decision_id TEXT, instrument TEXT NOT NULL, structure TEXT NOT NULL,
+   state TEXT NOT NULL, shield TEXT, target_pct TEXT, config_version INTEGER NOT NULL,
+   opened_ts INTEGER, closed_ts INTEGER, receipt_id TEXT, last_seq INTEGER NOT NULL);
+@@ -71,24 +73,44 @@ CREATE TABLE orders (
+   order_id TEXT PRIMARY KEY, trade_id TEXT NOT NULL REFERENCES trades,
+   exposure_key TEXT NOT NULL, allocation_id TEXT NOT NULL REFERENCES allocations, role TEXT NOT NULL CHECK (role IN ('ENTRY','PROTECT','EXIT','LEG')),
+   side TEXT NOT NULL, type TEXT NOT NULL, qty INTEGER NOT NULL, limit_px TEXT,
+-  state TEXT NOT NULL, venue_order_id TEXT, filled_qty INTEGER NOT NULL DEFAULT 0,
++  state TEXT NOT NULL, filled_qty INTEGER NOT NULL DEFAULT 0,
+   avg_px TEXT, created_ts INTEGER NOT NULL, updated_ts INTEGER NOT NULL);
+ 
++-- NativeOrderIdentity (05 §1a): the venue's identities for one Intellect order. Allocated and
++-- journaled inside the order's durable record; never derived by truncating order_id.
++CREATE TABLE native_order_ids (
++  order_id TEXT PRIMARY KEY REFERENCES orders,
++  venue TEXT NOT NULL, environment TEXT NOT NULL, account TEXT NOT NULL,
++  connection TEXT NOT NULL,                 -- IBKR clientId, REST key fingerprint
++  native_order_id TEXT,                     -- IBKR int orderId; NULL until a REST venue assigns one
++  native_host_id TEXT,                      -- IBKR permId; REST order id
++  client_ref TEXT,                          -- IBKR orderRef token, unique per (venue, environment, account)
++  UNIQUE (venue, environment, account, connection, native_order_id),
++  UNIQUE (venue, environment, account, native_host_id),
++  UNIQUE (venue, environment, account, client_ref));
++
++-- ExecKey (05 §1): native execution IDs are unique only within one broker account (R02).
+ CREATE TABLE executions (
+-  exec_id TEXT PRIMARY KEY, order_id TEXT NOT NULL REFERENCES orders,
+-  trade_id TEXT NOT NULL, contract_id TEXT NOT NULL, side TEXT NOT NULL,
+-  qty INTEGER NOT NULL, px TEXT NOT NULL, ts_ns INTEGER NOT NULL, venue_ts_ns INTEGER);
++  venue TEXT NOT NULL, environment TEXT NOT NULL, account TEXT NOT NULL,
++  native_exec_id TEXT NOT NULL, correction_seq INTEGER NOT NULL DEFAULT 1,
++  corrects_seq INTEGER,                     -- correction lineage: the correction_seq it replaces
++  order_id TEXT NOT NULL REFERENCES orders, trade_id TEXT NOT NULL, contract_id TEXT NOT NULL,
++  side TEXT NOT NULL, qty INTEGER NOT NULL, px TEXT NOT NULL, ts_ns INTEGER NOT NULL, venue_ts_ns INTEGER,
++  PRIMARY KEY (venue, environment, account, native_exec_id, correction_seq));
+ 
+ CREATE TABLE lots (
+   lot_id TEXT PRIMARY KEY, allocation_id TEXT NOT NULL REFERENCES allocations,
+   trade_id TEXT NOT NULL, contract_id TEXT NOT NULL,
+-  open_exec_id TEXT NOT NULL REFERENCES executions, qty_open INTEGER NOT NULL,
++  open_exec_key TEXT NOT NULL,             -- ExecKey serialized; FK checked by the projector
++  qty_open INTEGER NOT NULL,
+   qty_remaining INTEGER NOT NULL, cost_px TEXT NOT NULL, opened_ts INTEGER NOT NULL);
+ 
+ -- Level 1: what the broker holds, per account and contract (aggregate, broker truth).
+ CREATE TABLE broker_positions (
+-  exposure_key TEXT PRIMARY KEY, venue TEXT NOT NULL, account TEXT NOT NULL,
++  exposure_key TEXT PRIMARY KEY,           -- venue:environment:account:ContractId
++  venue TEXT NOT NULL, environment TEXT NOT NULL, account TEXT NOT NULL,
+   contract_id TEXT NOT NULL, broker_qty INTEGER NOT NULL, broker_avg_cost TEXT,
++  after_exec_seq INTEGER NOT NULL,          -- journal seq of the last execution on the key when observed (REQ-PRT-017)
+   observed_ts INTEGER NOT NULL, source TEXT NOT NULL CHECK (source IN ('QUERY','STREAM')),
+   reconciling INTEGER NOT NULL DEFAULT 0);
+ 
+@@ -100,7 +122,7 @@ CREATE TABLE allocations (
+   avg_cost TEXT, protection_state TEXT NOT NULL,
+   required_qty INTEGER NOT NULL,         -- = open_qty for a protected long allocation, else 0
+   working_qty INTEGER NOT NULL,          -- Σ remaining qty of this allocation's live protective orders
+-  executable_sell_qty INTEGER NOT NULL,  -- Σ max(old, new) remaining over sells that can still fill
++  executable_sell_qty INTEGER NOT NULL,  -- Σ remaining over DISTINCT native sells that can still fill (ADR-0012 §1)
+   UNIQUE (exposure_key, trade_id, leg_id));
+ 
+ -- Quantity held by live orders, so capacity and risk cannot be double-spent.
+@@ -113,7 +135,7 @@ CREATE TABLE exposure_reservations (
+ 
+ CREATE TABLE ledger_entries (
+   entry_id TEXT PRIMARY KEY, event_id TEXT NOT NULL UNIQUE, book TEXT NOT NULL,
+-  account TEXT NOT NULL, ts_ns INTEGER NOT NULL, kind TEXT NOT NULL, trade_id TEXT);
++  venue TEXT NOT NULL, environment TEXT NOT NULL, account TEXT NOT NULL, ts_ns INTEGER NOT NULL, kind TEXT NOT NULL, trade_id TEXT);
+ 
+ CREATE TABLE ledger_lines (
+   entry_id TEXT NOT NULL REFERENCES ledger_entries, line_no INTEGER NOT NULL,
+@@ -160,6 +182,7 @@ CREATE TABLE projector_checkpoint (id INTEGER PRIMARY KEY CHECK (id = 1), last_s
+ | Rebuildability | `xtask rebuild-projections` drops `state.db`, replays the journal, compares a hash of every table to the live copy | T-A-007 |
+ | Allocations sum to the ledger | Per ExposureKey, Σ `allocations.open_qty` = ledger quantity; checked by the projector on every commit | REQ-A-024 |
+ | Broker vs allocations | Reconciliation compares `broker_positions.broker_qty` with Σ `allocations.open_qty` (including the EXTERNAL allocation); a difference sets `reconciling` | REQ-ACC-007 |
++| Environment isolation | Every financial key (AccountRef, ExposureKey, ExecKey, native identities, reservations) contains venue, environment and account; a row of one environment can never join, match or deduplicate a row of the other | REQ-A-029 |
+ | No opposing allocations | Opposite-sign allocations on one ExposureKey are refused before the order exists (`OPPOSING_ALLOCATION_ON_CONTRACT`) | REQ-A-025 |
+ | No oversell | `executable_sell_qty` ≤ `open_qty` per allocation, and Σ over an ExposureKey ≤ broker long qty | REQ-PRT-015 |
+ 
+diff --git a/docs/spec/11-market-data.md b/docs/spec/11-market-data.md
+index 95e4491..5aeee7c 100644
+--- a/docs/spec/11-market-data.md
++++ b/docs/spec/11-market-data.md
+@@ -107,11 +107,11 @@ to display and never to these checks.
+ |---|---|
+ | Timeframes | Option bars: 2m, 5m, 15m. Underlying bars: 1m, 2m, 5m, 10m, 15m, 30m, 1h, 1d |
+ | Separate construction | Each timeframe is built from ticks or vendor candles of that timeframe; never by combining shorter bars (REQ-MD-005) |
+-| Price used | Mark (mid) for option bars; trade price for underlying bars |
+-| Bucketing | Grid-aligned to the exchange session open; a bar's time is its open time |
+-| Origin precedence | `live` (3) > `vendor_hist` (2) > `snapshot` (1); ties replace with the incoming bar (REQ-MD-006) |
++| Price basis (R11) | Every bar series is keyed by `(ContractId, timeframe, price_basis)`. Option bars: `MID` = (bid + ask) / 2 from execution-qualified quotes. Underlying bars: `TRADE`. A vendor `MARK` series counts as `MID` only after conformance shows it within one tick of computed mid on recorded sessions; otherwise it is a separate basis |
++| Bucketing | Grid-aligned to each session's open; exact 120 / 300 / 900 s buckets; a bar's time is its open time; a bar never spans a session boundary (the last bar of a session is shortened and flagged `partial`); no bar is fabricated for a bucket with no qualified quote |
++| Origin precedence | Within one price basis only: `live` (3) > `vendor_hist` (2) > `snapshot` (1); ties replace with the incoming bar (REQ-MD-006). Bars of different bases are never merged, compared or mixed in one indicator, VOG check or backtest |
+ | Retention | 5 trading sessions of option bars per subscribed contract (≈ 2,500 2m bars with ETH) (REQ-MD-007) |
+-| Seeding | At boot and on chain load: 5-session vendor history. Burst reseed every 2 min 09:25–09:43 ET; top-up every 30 min |
++| Seeding | At boot and on chain load: 5-session vendor history **requested in the series' basis** (IBKR `whatToShow=MIDPOINT` for option mid; DXFeed candles with the matching price attribute). History available only in another basis is stored as that basis and does not count toward the 200-bar VOG minimum. Burst reseed every 2 min 09:25–09:43 ET; top-up every 30 min |
+ | Completeness | A history fill counts as complete only with ≥ 200 bars for the same contract |
+ | Gaps | RTH intervals over 10 min with no mark change are reported, not treated as missing (DXLink emits candles only on change) |
+ | No look-ahead | Indicators read completed bars only; live-price variants are explicit and named (`*_live`) |
+diff --git a/docs/spec/13-protection-shields.md b/docs/spec/13-protection-shields.md
+index f417ba3..23cec92 100644
+--- a/docs/spec/13-protection-shields.md
++++ b/docs/spec/13-protection-shields.md
+@@ -15,16 +15,27 @@ required_qty        = open_qty  (protected policies; 0 for USER_MANAGED without
+ working_qty         = Σ remaining qty of the allocation's live protective orders
+                       (ACKED, PARTIAL, REPLACE_PENDING, CANCEL_PENDING)
+ uncovered           = required_qty − working_qty
+-executable_sell_qty = Σ max(remaining_old, remaining_new) over every sell of the allocation in
+-                      SUBMITTING, UNKNOWN, ACKED, PARTIAL, CANCEL_PENDING, REPLACE_PENDING
++executable_sell_qty = Σ remaining_qty over every DISTINCT native sell order of the allocation in
++                      SUBMITTING, UNKNOWN, ACKED, PARTIAL, CANCEL_PENDING, REPLACE_PENDING;
++                      one native order under a pending certified ATOMIC_AMEND counts
++                      max(remaining_old, remaining_new) once (ADR-0012 §1, R01)
+ ```
+ 
+ - `uncovered > 0` → GAP: place or resize now (REQ-PRT-001).
+ - `uncovered < 0` → OVER: cancel the excess and raise `protection.over` (REQ-PRT-003).
+ - A new or larger sell is refused with `SELL_WOULD_EXCEED_LONG` when `executable_sell_qty`
+-  would exceed `open_qty`, or when the sum over the ExposureKey would exceed the
+-  broker-confirmed long quantity (REQ-PRT-015). This is the anti-oversell rule; it does not
+-  depend on which orders Intellect chooses to count as coverage.
++  would exceed `open_qty`, or when the sum over the ExposureKey would exceed the sell bound
++  (REQ-PRT-015, REQ-PRT-017). This is the anti-oversell rule; it does not depend on which
++  orders Intellect chooses to count as coverage.
++- If the sum is **already** above the long, protection enters OVERLAP_DETECTED (ADR-0012 §2):
++  quarantine, cancel all but the oldest acked sell, send nothing new, CRITICAL
++  `protection.sell_overlap` (REQ-PRT-018).
++- **Sell bound (R09, REQ-PRT-017).** `sell_bound = ledger_long` (execution-confirmed), further
++  limited by `broker_long` **only when** that broker position was observed after the last
++  execution on the ExposureKey. A snapshot older than the newest fill never blocks protection:
++  BUY 200 confirmed with the last snapshot still showing 0 → protective SELL 200 goes out at
++  once, and the trace records `bound_source=ledger, snapshot_stale`. A fresh snapshot below the
++  ledger caps new sells at the broker quantity and starts RECONCILING.
+ - A partially filled protective order is live coverage for its remaining quantity
+   (REQ-PRT-002). V1 once recorded such an order as terminal, which let a second sell stack.
+ - Exits are not subtracted twice: `open_qty` already reflects confirmed exit fills.
+diff --git a/docs/spec/14-spreads.md b/docs/spec/14-spreads.md
+index ab52871..382be89 100644
+--- a/docs/spec/14-spreads.md
++++ b/docs/spec/14-spreads.md
+@@ -70,11 +70,27 @@ decision D-16): exposure is never left unbounded while the owner is away.
+ |---|---|---|
+ | At once | Cancel the combo remainder; block spread entries on the account; CRITICAL `spread.leg_exposure` on every channel showing each leg's quantity, repeated every 60 s until acknowledged | System |
+ | Within `spread.leg_exposure_owner_window_s` (60 s) | Owner chooses close combo, close the exposed leg, or hold (audited) | Owner |
+-| After the window, if a short leg is uncovered | Buy back each uncovered short leg through the stop ladder (LEG_MITIGATING). Risk-reducing only: it never opens a position, never sells a long leg, never legs into a new spread | System |
++| After the window, if a short leg is uncovered and `spread.leg_exposure_auto_buyback` is on (D-20) | Buy back each uncovered short leg through the stop ladder (LEG_MITIGATING), after the pre-order checks below. Risk-reducing only: it never opens a position, never sells a long leg, never legs into a new spread | System |
+ | After mitigation | Remaining long legs are held (loss limited to premium paid) as RESIDUAL_LONG until the owner decides | Owner |
+ 
+ This is the only automatic single-leg action on a spread leg, and it can only reduce risk.
+ 
++**Pre-order checks before every buyback rung (second review R10, REQ-SPR-013).** A buyback BUY
++is sent only when all hold; otherwise nothing is sent and the reason is named:
++
++| Check | Evidence | Refusal |
++|---|---|---|
++| The broker still shows the leg short | A position query observed **after** the last execution on the ExposureKey shows a negative quantity | `BUYBACK_SHORT_NOT_CONFIRMED` |
++| Quantity cannot flip the position | Buy qty = min(broker short qty, the leg allocation's short qty) − Σ working buys on the key | `BUYBACK_WOULD_OPEN_LONG` |
++| No other buy can fill on the key | No working or UNKNOWN buy on the ExposureKey beyond the one being repriced | `BUYBACK_COMPETING_ORDER` |
++| Exact series | The order's ContractId equals the leg's (05 §1) | `CONTRACT_MAPPING_CONFLICT` |
++| Executable price | Execution-qualified quote (REQ-MD-015); a rung without one waits for the next check rather than going to MKT | `QUOTE_NOT_QUALIFIED` |
++| Account and capability | Venue READY and certified for the order type | `VENUE_NOT_READY` |
++
++When no safe order can be sent, the plan stays in LEG_EXPOSURE_ALERT, the CRITICAL alert repeats
++every 60 s and names the failing check, and entries stay blocked. A short already closed outside
++Intellect resolves the alert with no order (`R2-AUTO-SPREAD-OWNER-AWAY`).
++
+ **Broker netting.** A spread leg that would take the opposite side of a contract another trade
+ holds is refused with `OPPOSING_ALLOCATION_ON_CONTRACT` (REQ-A-025): the broker nets positions
+ per contract, so a spread's SELL leg on a contract held long would close the long instead of
+diff --git a/docs/spec/16-dry-run-modes.md b/docs/spec/16-dry-run-modes.md
+index c7aa90a..1e3c052 100644
+--- a/docs/spec/16-dry-run-modes.md
++++ b/docs/spec/16-dry-run-modes.md
+@@ -5,7 +5,8 @@
+ | Setting | Values | Owner | Persisted |
+ |---|---|---|---|
+ | Environment | `paper`, `live` | ModeController | yes |
+-| Dry Run | per environment: on / off | ModeController | yes, per environment |
++| Auto Dry Run | per environment: on / off (automated entries only) | ModeController | yes, per environment |
++| Manual route | per environment: `ACCOUNT` (the environment's broker account) or `SIM` | ModeController | yes, per environment |
+ | Kill switch | engaged / released | ModeController | yes |
+ | Platform mode | BOOTING, REPLAYING, RECONCILING, READY, EXIT_ONLY, HALTED, SHUTTING_DOWN | ModeController | derived |
+ | Per-key entry block | ENTRY_BLOCKED(reason) per ExposureKey | AccountAuthority | derived |
+@@ -18,10 +19,11 @@
+ | DRY-2 | `PUT /v1/mode/dry-run {environment, enabled}`; `enabled` is required with no default. Turning it off in live requires a confirmation step in the UI (REQ-DRY-002). V1 once defaulted this parameter to true and "Go Live" silently enabled dry run. |
+ | DRY-3 | When ON, automated entries run the full pipeline (scanner → strategy → VOG → sizing → risk rails). The intent goes to the SimBroker for the DRY book, fills instantly at the intent limit, and closes at the same price (REQ-DRY-003). |
+ | DRY-4 | Dry trades are journaled in the DRY book. Analytics, Spreads and Trade Story show them with 🧪; Portfolio, wealth and broker reconciliation never include them (REQ-DRY-004). |
+-| DRY-5 | Dry Run never blocks manual orders, owner cancels or modifies, or protection and exits of real broker exposure (REQ-DRY-005). V1 incident M08338A8F (−$1,240) came from dry run refusing to protect a real position. |
++| DRY-5 | Auto Dry Run never blocks protection and exits of real broker exposure, or owner cancels and modifies (REQ-DRY-005). V1 incident M08338A8F (−$1,240) came from dry run refusing to protect a real position. Manual orders follow the **manual route**, not Auto Dry Run (DRY-9). |
+ | DRY-6 | Operational alerts carry a 🧪 DRY RUN badge in paper and live (REQ-DRY-006). |
+ | DRY-7 | Automated spreads are simulated as combos through the SimBroker (REQ-DRY-007). |
+ | DRY-8 | `auto_dry_run_after_live_trade` (default off) turns Dry Run on after a live trade reaches CLOSED_FINAL (REQ-DRY-008). |
++| DRY-9 | Manual route (second review R08, REQ-DRY-009): a separate, persisted per-environment control. `ACCOUNT` sends manual orders to the environment's broker account; `SIM` sends them to the SimBroker DRY book. Changing to `ACCOUNT` in live needs re-authentication. The first manual order in live after install or after a route change is refused with `MANUAL_ROUTE_UNCONFIRMED` until the owner confirms the route once. The default route is owner decision D-19. |
+ 
+ ## 3. What runs where
+ 
+@@ -29,7 +31,7 @@
+ |---|---|---|
+ | Automated entry | Real venue | SimBroker (DRY book) |
+ | Automated spread | Real venue combo | SimBroker combo (DRY book) |
+-| Manual order | Real venue | Real venue (confirm dialog says so) |
++| Manual order | Manual route: broker account or SimBroker | Manual route: broker account or SimBroker (Auto Dry Run does not change it) |
+ | Owner cancel / modify | Real venue | Real venue |
+ | Protection of real exposure | Real venue | Real venue |
+ | Shields on real positions | Real venue | Real venue |
+@@ -48,13 +50,19 @@ when no HALT invariant is active.
+ explicit confirmation for live, and a READY venue in the target environment. Open positions
+ in the old environment keep their protection; each trade's environment is fixed at creation.
+ 
+-## 6. UI labels (REQ-UI-003)
++## 6. UI labels (REQ-UI-003, REQ-UI-050)
+ 
+-| State | Environment pill | Dry Run chip | Toggle |
++The Dry Run chip now says what it covers, and the manual route is shown separately, so a
++simulated-looking banner can never sit over a real manual order (R08).
++
++| State | Environment pill | Auto chip | Manual route badge (next to BUY / SELL and on every order row) |
+ |---|---|---|---|
+-| paper, dry on | `PAPER · DRY RUN` (amber dot) | `🛡 DRY RUN ACTIVE` | `🔴 Go Live` |
+-| paper, dry off | `PAPER` (blue dot) | — | `🛡 Enable Dry Run` |
+-| live, dry on | `LIVE · DRY RUN` (amber dot) | `🛡 DRY RUN ACTIVE` | `🔴 Go Live` (two-step confirm) |
+-| live, dry off | `LIVE` (red dot, pulsing) | `🔴 LIVE — REAL ORDERS` | `🛡 Enable Dry Run` (no confirm) |
++| paper, auto dry on | `PAPER` (blue dot) | `🛡 AUTO: DRY RUN` | `PAPER ACCOUNT ····4567` (amber) or `🧪 SIM` (grey) |
++| paper, auto dry off | `PAPER` (blue dot) | `AUTO: PAPER ORDERS` | `PAPER ACCOUNT ····4567` or `🧪 SIM` |
++| live, auto dry on | `LIVE` (red dot) | `🛡 AUTO: DRY RUN` | `🔴 LIVE ACCOUNT ····1605 — REAL MONEY` (red) or `🧪 SIM` |
++| live, auto dry off | `LIVE` (red dot, pulsing) | `🔴 AUTO: REAL ORDERS` | `🔴 LIVE ACCOUNT ····1605 — REAL MONEY` or `🧪 SIM` |
++
++When the route is a live account, the order confirmation is red and its first line reads
++`REAL ORDER · LIVE ACCOUNT ····1605 · <broker>`, whatever Auto Dry Run says.
+ 
+ Turning Dry Run **on** never asks for confirmation; it is the safe direction.
+diff --git a/docs/spec/17-alerts.md b/docs/spec/17-alerts.md
+index 03b6e08..060ca3c 100644
+--- a/docs/spec/17-alerts.md
++++ b/docs/spec/17-alerts.md
+@@ -45,9 +45,11 @@ causes retries with backoff; nothing upstream waits.
+ | `protection.gap` | CRITICAL | critical | in-app, Telegram, email | — |
+ | `protection.over` | CRITICAL | critical | in-app, Telegram, email | — |
+ | `order.unknown` | CRITICAL | critical | in-app, Telegram, email | rejection, or that the order is dead |
++| `order.late_fill_after_resolution` | CRITICAL | critical | in-app, Telegram, email | that the earlier resolution was right |
+ | `order.marketable_not_filled` | CRITICAL | critical | in-app, Telegram | that the order was rejected or will fill |
+ | `order.orphan_intellect` | CRITICAL | critical | in-app, Telegram, email | — |
+ | `protection.replace_stuck` | CRITICAL | critical | in-app, Telegram, email | that the position is protected |
++| `protection.sell_overlap` | CRITICAL | critical | in-app, Telegram, email | that the excess was cancelled before confirmation |
+ | `trade.fill_after_terminal` | CRITICAL | critical | in-app, Telegram, email | a final P&L |
+ | `trade.fill_after_final` | CRITICAL | critical | in-app, Telegram, email | that the earlier receipt changed |
+ | `venue.disconnected` | CRITICAL | critical | in-app, Telegram, email | — |
+diff --git a/docs/spec/18-config-manifest.md b/docs/spec/18-config-manifest.md
+index 08e2014..7b82e99 100644
+--- a/docs/spec/18-config-manifest.md
++++ b/docs/spec/18-config-manifest.md
+@@ -174,6 +174,7 @@ and the reference page from it. CI fails if any field is not read by the engine
+ | `spread.reprice_attempts` | int | 3 | 0–10 | HOT | REQ-SPR-003 |
+ | `spread.take_profit_pct` | pct | 0.50 | 0.05–1 | NEXT_TRADE | REQ-SPR-004 |
+ | `spread.stop_loss_pct` | pct | 1.00 | 0.10–5 | NEXT_TRADE | REQ-SPR-004 |
++| `spread.leg_exposure_auto_buyback` | bool | per D-20 | — | HOT | REQ-SPR-013 |
+ | `spread.leg_exposure_owner_window_s` | seconds | 60 | 15–600 | HOT | REQ-SPR-012 |
+ | `spread.eod_close_et` | time | 15:50 | 09:30–16:00 | NEXT_TRADE | REQ-SPR-004 |
+ | `spread.gamma_shield_minutes` | minutes | 30 | 0–120 | NEXT_TRADE | REQ-SPR-004 |
+@@ -235,6 +236,8 @@ and the reference page from it. CI fails if any field is not read by the engine
+ | `mode.auto_dry_run_after_live_trade` | bool | false | — | HOT | REQ-DRY-008 |
+ | `mode.rth_restart_blackout` | bool | true | — | HOT | REQ-API-007 |
+ | `mode.fee_final_timeout_min` | minutes | 30 | 1–1440 | HOT | REQ-ACC-006 |
++| `mode.manual_route.paper` | enum | ACCOUNT | ACCOUNT/SIM | HOT | REQ-DRY-009 |
++| `mode.manual_route.live` | enum | per D-19 | ACCOUNT/SIM | HOT (re-auth to ACCOUNT) | REQ-DRY-009 |
+ | `mode.operating_mode` | enum | ATTENDED | ATTENDED/UNATTENDED_ALWAYS_ON | HOT | REQ-REL-013 |
+ 
+ ## Updates & Backups
+diff --git a/docs/spec/19-api.md b/docs/spec/19-api.md
+index bfbef11..3e41f00 100644
+--- a/docs/spec/19-api.md
++++ b/docs/spec/19-api.md
+@@ -67,7 +67,7 @@ blocked by mode (HALTED, EXIT_ONLY, RTH restart), 503 owner component not ready.
+ | `PATCH /v1/orders/{order_id}` | AccountAuthority | Modify price or quantity of one order | T-API-031 |
+ | `DELETE /v1/orders/{order_id}` | AccountAuthority | Cancel one order | T-API-032 |
+ | `POST /v1/orders/cancel-all` | AccountAuthority | Cancel every working order | T-API-033 |
+-| `POST /v1/orders/{order_id}/declare-dead` | AccountAuthority | Record the owner's declaration that one UNKNOWN order is dead | T-API-094 |
++| `POST /v1/orders/{order_id}/owner-resolution` | AccountAuthority | Record the owner's acknowledgement or off-platform resolution of one UNKNOWN order | T-API-094 |
+ | `GET /v1/orders/{order_id}/trace` | api (projection) | Return one order's OrderTrace from displayed quote to UI state | T-API-095 |
+ | `POST /v1/spreads/preflight` | AccountAuthority | Check a combo and issue a preflight token | T-API-034 |
+ | `POST /v1/spreads` | AccountAuthority | Place one spread as a native combo | T-API-035 |
+@@ -151,7 +151,8 @@ blocked by mode (HALTED, EXIT_ONLY, RTH restart), 503 owner component not ready.
+     { "name": "fat_finger", "result": "PASS", "values": { "limit": "4.00", "mid": "4.05" } },
+     { "name": "max_qty", "result": "PASS", "values": { "qty": 10, "max": 50 } },
+     { "name": "tick_grid", "result": "PASS", "values": { "tick": "0.10" } } ],
+-  "warnings": [ "Manual orders go to the broker even when Dry Run is on" ],
++  "route": { "manual_route": "ACCOUNT", "destination": "ibkr:paper:DU…4567", "real_money": false },
++  "warnings": [],
+   "can_submit": true,
+   "summary": { "cost": "4000.00", "target_px": "5.00" } }
+ ```
+@@ -171,10 +172,14 @@ qualification (REQ-MD-015), venue readiness and capability, kill switch and mode
+ policy. A failure refuses the order with its reason code; nothing is sent. `quick: true`
+ skips only the token and the UI confirmation; it never skips a gate.
+ 
+-`POST /v1/orders/{order_id}/declare-dead` `{ "confirm_text": "DECLARE DEAD", "note": "…" }`
+-is accepted only for an order in UNKNOWN; it records `OrderDeclaredDead` with the note, releases
+-the order's reservations and leaves the ExposureKey RECONCILING until the next matching
+-reconcile (REQ-A-026).
++`POST /v1/orders/{order_id}/owner-resolution`
++`{ "kind": "ACKNOWLEDGE_RISK" | "OFF_PLATFORM_RESOLVED", "reauth": {…}, "ack_text": "…",
++"broker_reference": "…", "note": "…" }` is accepted only for an order in UNKNOWN (or
++UNKNOWN_OWNER_ACKNOWLEDGED for the second kind) after a fresh password (and TOTP) check.
++`ack_text` must repeat the worst-case exposure the engine shows. Neither kind releases a
++reservation: ACKNOWLEDGE_RISK keeps everything; OFF_PLATFORM_RESOLVED ends the order and starts a
++LATE_FILL_WATCH that keeps quarantine and worst-case risk until venue evidence or expiry
++(08 §Order T-FSM-160 … 162, REQ-A-026).
+ 
+ ### Dry Run
+ 
+@@ -188,7 +193,7 @@ CONFIRMATION_REQUIRED`.
+ 
+ ```json
+ { "reason_code": "SWITCH_CONFLICT", "message": "Open exposure on SPX",
+-  "evidence": { "previous": "SPX", "positions": ["ibkr:DU…:SPXW:SPX:20261112:5900:C"],
++  "evidence": { "previous": "SPX", "positions": ["ibkr:paper:DU…:SPXW:SPX:20261112:5900:C"],
+                 "working_orders": 1 } }
+ ```
+ 
+diff --git a/docs/spec/20-invariants.md b/docs/spec/20-invariants.md
+index 5556972..a366757 100644
+--- a/docs/spec/20-invariants.md
++++ b/docs/spec/20-invariants.md
+@@ -26,17 +26,18 @@ Only these four may be HALT: `journal_append_failures`, `database_integrity`,
+ | `ledger_unbalanced_entries` | 0 | — | ≥ 1 | HALT | projector |
+ | `unprotected_exposure_seconds_over_budget` | 0 | > 0 | > 2 s on any key | SCOPE | protection FSM timers |
+ | `protection_over_coverage` | 0 | — | ≥ 1 key | SCOPE | protection FSM |
+-| `unknown_orders` | 0 | 1 | ≥ 3 | SCOPE | order FSM |
++| `unknown_orders` | 0 | 1 | ≥ 3 | SCOPE | order FSM (UNKNOWN and UNKNOWN_OWNER_ACKNOWLEDGED both count) |
++| `late_fill_watches` | 0 | 1 | ≥ 3 | REPORT | order FSM (each keeps its ExposureKey quarantined) |
+ | `oversell_events` | 0 | — | ≥ 1 | SCOPE | ledger (short where long expected) |
+ | `reconcile_mismatches` | 0 | 1 | ≥ 3 | SCOPE | reconciliation |
+ | `wealth_drift` | 0 | > $0 | > $5 | REPORT | wealth projector |
+ | `fill_to_protection_p999` | ≤ 35 ms | 20 ms | 35 ms | REPORT | PipelineTrace histograms (durable flush included) |
+ | `signal_to_handoff_p999` | ≤ 35 ms | 20 ms | 35 ms | REPORT | PipelineTrace histograms (durable flush included) |
+-| `executable_sell_over_long` | 0 | — | ≥ 1 allocation | SCOPE | protection (REQ-PRT-015); should be impossible, so any value is a defect |
++| `executable_sell_over_long` | 0 | — | ≥ 1 allocation | SCOPE | protection (REQ-PRT-015, REQ-PRT-018): Σ over distinct native sells; any value is a defect and triggers OVERLAP_DETECTED |
+ | `orphan_intellect_orders` | 0 | — | ≥ 1 | SCOPE | reconciliation (ADR-0011 §6) |
+ | `replace_gap_ms_max` | < 2,000 | 1,000 | 2,000 | REPORT | protection REPLACING timers (REQ-PRT-016) |
+ | `allocation_ledger_mismatch` | 0 | — | ≥ 1 key | SCOPE | projector (REQ-A-024) |
+-| `budget_leases_over_owner` | 0 | — | > $0 | SCOPE (all entries) | PortfolioGuard (REQ-A-027) |
++| `budget_leases_over_owner` | 0 | — | > $0 | SCOPE (all entries) | PortfolioGuard (REQ-A-027): owner budget − committed risk − unspent leases below 0 |
+ | `unqualified_quote_entry_attempts` | 0 | 1 | ≥ 3 | REPORT | dispatch-time gate (REQ-API-009) |
+ | `marketable_buy_unfilled` | 0 | 1 | ≥ 3 per session | REPORT | OrderTrace watchdog (17b L-26) |
+ | `feed_stale_instruments` | 0 | 1 | ≥ 2 | HEAL | MarketHub feed FSM |
+diff --git a/docs/spec/24-decisions.md b/docs/spec/24-decisions.md
+index 95e9203..488fbe1 100644
+--- a/docs/spec/24-decisions.md
++++ b/docs/spec/24-decisions.md
+@@ -19,17 +19,20 @@ safe default that Phase 1 uses so work is not blocked.
+ 
+ The owner answered the review questions on 2026-11-13 ("Yes … do it sensibly … UI we are
+ good"). Items marked **delegated** were decided by Kiro under that instruction; the owner can
+-override any of them before `ARCHITECTURE_FROZEN`.
++override any of them before `DESIGN_FROZEN`.
+ 
+ | ID | Question | Decision | Basis | Affects | Status |
+ |---|---|---|---|---|---|
+ | D-10 | Durable intent before any broker side effect? | Yes. Every venue mutation (place, cancel, replace) waits for its journal record to be fsynced; ADR-0011 replaces ADR-0004 | Review B01 | REQ-A-013, 03, 04 §5, 10 §2 | SIGNED |
+ | D-11 | Repricing on a venue without a certified atomic replace | Cancel, wait for the confirm, then place; a bounded coverage gap is accepted; two executable sells for the same quantity are never allowed (ADR-0012) | Review B02 | REQ-PRT-004, REQ-PRT-015, 13 §3 | SIGNED |
+ | D-12 | Binding latency target | Validated signal → transport handoff p99.9 ≤ 35 ms on the reference workload, durability and queue time included; microsecond figures are non-binding stretch targets | Review H02 | REQ-PERF-001, REQ-PERF-002, 03 | SIGNED |
+-| D-13 | Page set | The V1 page set the owner tested in `ui-v1` (ADR-0013), plus the V2 additions listed in 28 §1; not the five-workspace layout | Review B07; owner "UI we are good" | REQ-UI-002, 28 | SIGNED |
+-| D-14 | Features deferred from V2.0 | Backtest lab, AI postmortem, Labs/Discovery, Options Intelligence page (GEX walls, max pain, IV rank charts), Charts and Live Feed pages (their content lives on Health and Manual), real SMS delivery → V2.1. Each is a row in 29-parity-register with its version | Review B07, H07 (delegated) | 01 §1, 28 §6, 29 | SIGNED (delegated) |
+-| D-15 | Crate count | Nine crates kept; 04 §3 gives the reason for each. Reconciled against the reviewer's eight-crate list when that list is received | Review H10 (delegated) | REQ-A-014 | SIGNED (delegated) |
+-| D-16 | Spread leg exposure when the owner does not answer | Cancel the combo remainder at once; after `spread.leg_exposure_owner_window_s` (60 s) buy back any naked short leg with a marketable-limit ladder. Risk-reducing only, never a new leg | Review H05 (delegated) | REQ-SPR-012, 14 §7 | SIGNED (delegated) |
+-| D-17 | Unattended trading | Two modes: ATTENDED (default) and UNATTENDED_ALWAYS_ON (AC power, OS sleep inhibited by the engine). Broker-side stop orders stay off until a venue's native OCO is certified | Review H09 (delegated) | REQ-REL-013, 25 §9 | SIGNED (delegated) |
+-| D-18 | Alert recipients | One owner per install; the owner may enroll several verified receive-only recipients per channel. Recipients have no command authority | Review H07 (delegated) | REQ-ALR-008 | SIGNED (delegated) |
++| D-13 | Page set | The V1 page set the owner tested in `ui-v1` (ADR-0013), plus the V2 additions A1–A14 in 28 §1b; not the five-workspace layout | The owner's own words in the Kiro session, 2026-11-13: after three V2 designs, "basd on this UI i lost interest in buiding V2 … nit liked at all whn cmpared to v1"; then "how about we use exact same as v1 today we have but backend is whatwe planned. new v2 Rust"; on Option B "yes i agree with u.. do it i will test with mock data"; after testing "I checked the V2 UI seems good u got same as V1 great job". The five-workspace design was not shown to the owner in this session | REQ-UI-002, 28 | SIGNED — owner re-confirms in the R07 checklist |
++| D-14 | Features deferred from V2.0 | Backtest lab, AI postmortem, Labs/Discovery, Options Intelligence page (GEX walls, max pain, IV rank charts), Charts and Live Feed pages (their content lives on Health and Manual), real SMS delivery → V2.1. Each is a row in 29-parity-register with its version | Review B07, H07 (delegated) | 01 §1, 28 §6, 29 | PROPOSED — awaits owner signature (second review R07) |
++| D-15 | Crate count | Nine crates kept; 04 §3 gives the reason for each. Reconciled against the reviewer's eight-crate list when that list is received | Review H10 (delegated) | REQ-A-014 | PROPOSED — awaits owner signature (second review R07) |
++| D-16 | Spread leg exposure when the owner does not answer | Cancel the combo remainder at once; after `spread.leg_exposure_owner_window_s` (60 s) buy back any naked short leg with a marketable-limit ladder. Risk-reducing only, never a new leg | Review H05 (delegated) | REQ-SPR-012, 14 §7 | PROPOSED — awaits owner signature (second review R07) |
++| D-17 | Unattended trading | Two modes: ATTENDED (default) and UNATTENDED_ALWAYS_ON (AC power, OS sleep inhibited by the engine). Broker-side stop orders stay off until a venue's native OCO is certified | Review H09 (delegated) | REQ-REL-013, 25 §9 | PROPOSED — awaits owner signature (second review R07) |
++| D-18 | Alert recipients | One owner per install; the owner may enroll several verified receive-only recipients per channel. Recipients have no command authority | Review H07 (delegated) | REQ-ALR-008 | PROPOSED — awaits owner signature (second review R07) |
++| D-19 | Default manual route in live (16 DRY-9) | (a) `SIM` until the owner switches to `ACCOUNT`; (b) `ACCOUNT` (V1 behaviour) | (a) `SIM`, safest | REQ-DRY-009 | PROPOSED — awaits owner signature |
++| D-20 | Automatic naked-short buyback after the 60 s owner window (14 §7) | (a) on by default, with the pre-order checks; (b) off by default (alert only) | (a) on, because a naked short has unbounded risk and the checks prevent opening a long | REQ-SPR-013 | PROPOSED — awaits owner signature |
++| D-21 | Limits of the owner's override on an UNKNOWN order (08 §Order) | (a) acknowledge or off-platform resolution only, risk kept until broker evidence or expiry; (b) owner may release risk at once | (a) | REQ-A-026 | PROPOSED — awaits owner signature |
+ 
+diff --git a/docs/spec/26-testing.md b/docs/spec/26-testing.md
+index 8f6817c..c7aba61 100644
+--- a/docs/spec/26-testing.md
++++ b/docs/spec/26-testing.md
+@@ -98,6 +98,25 @@ Built SPX first, then repeated for SPY, ES, NQ, QQQ and IWM (REQ-MOCK-005).
+ | 35 | `BUDGET_LEASE_CRASH` | Two accounts request budget at once; crash with leases outstanding; stale summary → no grant; Σ leases ≤ owner budget throughout | REQ-A-027 |
+ | 36 | `PREFLIGHT_STALE_AT_DISPATCH` | Token issued, then quote, config or mode changes before send → dispatch re-check refuses; Quick mode re-checks too | REQ-API-009 |
+ 
++### 3a. Second-review adversarial tests (2026-11-14)
++
++Each is a planned test. Status stays NOT_TESTED until it runs in CI against engine code.
++
++| Test | Scenario | Required result | Requirements | Slice |
++|---|---|---|---|---|
++| `R2-SELL-SUM` | Two distinct live SELL 200 orders against a 200 long, including on a venue whose adapter claims ATOMIC_AMEND | `executable_sell_qty` = 400; OVERLAP_DETECTED; quarantine; no further sell | REQ-PRT-015, REQ-PRT-018 | S3 |
++| `R2-ENV-ISOLATION` | Same account text, contract and native exec ID in paper and live | Separate accounts, allocations and executions; no cross-book dedupe | REQ-A-029 | S2 |
++| `R2-EXEC-ID-SCOPE` | Same native execution ID from two accounts and two brokers, then a correction on one | Each booked once; correction lineage kept on the right one | REQ-ACC-001, REQ-A-029 | S2 |
++| `R2-IBKR-NATIVE-ID` | New connection `nextValidId`, crash, reconnect with a lower `nextValidId`, amend, open-order recovery, `permId` mapping | Native IDs never reused (pool restarts above the journaled maximum); UUID ↔ int ↔ permId mapping exact; no guessed lookup | REQ-A-028 | S0b |
++| `R2-DECLARE-DEAD-LATEFILL` | Owner records an off-platform resolution, position snapshot matches, then a late execution arrives | Quarantine and risk kept in the watch; late fill applied once and protected; no duplicate entry or exit | REQ-A-026 | S3 |
++| `R2-LEASE-EXPIRE-OPEN` | Owner budget 1,000; account A commits 800 in an open trade; A's lease expires; B asks for 800 | B refused; only A's unspent 200 returned. Repeated with a partial entry, an open spread and an UNKNOWN protective order | REQ-A-027 | S2 |
++| `R2-FIRST-FILL-SNAPSHOT-LAG` | BUY 200 confirmed, last broker snapshot (older than the fill) shows 0 | Protective SELL 200 handed off within budget; trace `bound_source=ledger, snapshot_stale`; no oversell | REQ-PRT-017 | S3 (hard acceptance) |
++| `R2-LIVE-DRY-MANUAL` | Live, Auto Dry Run on, manual BUY | Route badge shows the live account in red; confirmation starts `REAL ORDER`; first order after a route change refused until confirmed | REQ-DRY-009, REQ-UI-050 | S4 (UI: now) |
++| `R2-AUTO-SPREAD-OWNER-AWAY` | Uncovered short reported, already closed outside Intellect before 60 s | Fresh position shows flat → no BUY sent; alert resolved | REQ-SPR-013 | S6 |
++| `R2-MID-VS-TRADE-BARS` | Live MID 5m bars plus vendor TRADE 5m history for one contract | Kept as two series; indicators and VOG read only one; TRADE bars do not count toward 200 | REQ-MD-006 | S1 |
++| `R2-GATE-DEPENDENCY` | Start S0 with `DESIGN_FROZEN` and no prior benchmarks | S0 harness builds and runs; no adapter can reach a broker; trading slices stay locked until `S0_CERTIFIED` | REQ-MOCK-007 | S0 |
++| `R2-FEATURE-144` | The reviewer's 144-row baseline against 29-parity-register | Every baseline ID mapped or carries an owner-signed deferral | REQ-UI-049 | before `DESIGN_FROZEN` |
++
+ ## 4. Test ID areas
+ 
+ `T-A` architecture · `T-ACC` accounting · `T-MD` market data · `T-SIG` signals ·
+diff --git a/docs/spec/27-phase-2-slices.md b/docs/spec/27-phase-2-slices.md
+index de8c06e..e975399 100644
+--- a/docs/spec/27-phase-2-slices.md
++++ b/docs/spec/27-phase-2-slices.md
+@@ -1,31 +1,38 @@
+ # 27 — Phase 2 Slices
+ 
+-Phase 2 starts only after **all** of the following (independent review gate, 2026-11-13):
++Corrected 2026-11-14 (second review R06). The earlier gate was circular: S0 needed
++`ARCHITECTURE_FROZEN`, and `ARCHITECTURE_FROZEN` needed S0's benchmarks. Design approval and
++measured certification are now separate markers, in this order:
+ 
+-1. The independent reviewer returns GO on the Gate 0 packet (`docs/review/`), with every
+-   blocker B01–B07 corrected and B08 in the test catalogue.
+-2. The owner types `UI_PROTOTYPE_APPROVED` (REQ-MOCK-007), after `ui-v1` passes the A1–A13
+-   checks (REQ-UI-049).
+-3. The owner types `ARCHITECTURE_FROZEN`, after the S0 durability and latency benchmarks
+-   (03 §1a) meet the binding targets on every supported OS.
++| Marker | Who | When | Unlocks |
++|---|---|---|---|
++| `DESIGN_FROZEN` | Owner types it | After the reviewer returns GO on the spec (every R01–R08 resolved in the spec, R09 specified) and the owner has signed every OPEN_OWNER item in the Gate 0 packet | S0 only |
++| `S0_CERTIFIED` | Owner types it | After S0's exit criteria pass: crash matrix and durable-flush / 35 ms benchmarks measured on every supported OS | S0b and S1 |
++| `UI_PROTOTYPE_APPROVED` | Owner types it | After `ui-v1` passes the A1–A14 checks (REQ-UI-049) | S4 (the first slice that connects the UI to the engine) |
++
++**S0 is a no-broker harness.** It may build `core` types, the journal with `durable_seq`, the
++dispatcher gate, a SimBroker and benchmarks. It may not contain a venue adapter that can reach
++a broker, an order path to any real or paper account, or production AccountAuthority / OMS /
++protection / ledger logic. If S0's measurements miss a binding target, the owner changes the
++design or the target in the spec (a new `DESIGN_FROZEN`); trading code never starts on a
++missed target.
+ 
+-Until then only these are allowed: offline UI prototype work, spec corrections, non-trading
+-TypeScript fixes, read-only audits, and synthetic fixture definitions. No production Rust in
+-`account`, OMS, protection or ledger; no adapter connected to a real account; no order
+-submission. One slice is active at a time. A slice is done when its exit criteria pass in CI
+-and the owner signs off.
++Before `DESIGN_FROZEN` only these are allowed: offline UI prototype work, spec corrections,
++non-trading TypeScript fixes, read-only audits, and synthetic fixture definitions. One slice is
++active at a time. A slice is done when its exit criteria pass in CI and the owner signs off.
+ 
+ | Slice | Scope | Entry criteria | Exit criteria |
+ |---|---|---|---|
+-| S0 | Cargo workspace (9 crates + xtask), `core` types including the new ContractId and option-series registry, `ts-rs` codegen with CI diff, journal segments with durable `durable_seq`, ConfigAuthority, SimBroker, CI release pipeline for 3 OSes, IBKR `ibapi` spike (D-06), durable-flush and 35 ms benchmarks | Reviewer GO; UI approved; D-06 spike plan agreed | Architecture test green; ADR-0011 crash matrix (scenario `CRASH_MATRIX`) green with a power-cut device; flush and handoff histograms per OS (03 §1a); signed nightly installers for all OSes; spike report; owner types `ARCHITECTURE_FROZEN` |
+-| S1 | MarketHub: DXLink and IBKR data, quote book, chains, separate 2m/5m/15m bars, 5-session history, indicator library | S0 done | Golden indicators vs V1 (T-MD-009); feed FSM tests; SPX live data on Health page |
+-| S2 | AccountAuthority: OMS, order FSM, ledger, receipts, Dry Run, risk rails, PortfolioGuard | S1 done | All property tests (REQ-TEST-002) green; worked example T-ACC-010 green; SimBroker scenarios 1–3, 14–16 |
+-| S3 | Protection, shields, stop ladder, reconciliation, allocations, UNKNOWN protocol | S2 done | Scenarios 2–8, 24–30, 33 replay green; T-L-001…T-L-026 relevant fixtures green; fill → protective handoff p99.9 ≤ 35 ms with durability |
+-| S4 | Manual page on live paper (UI `live` client); IBKR paper SPX first | S3 done | SPX manual round trip on IBKR paper; IBKR conformance cells certified with evidence: LMT, MKT, `replace_mode`, cancel confirmation, partial fills, client-ID lookup authority; scenario `MARKETABLE_BUY_NO_FILL` on paper |
++| S0 | No-broker harness: Cargo workspace (9 crates + xtask), `core` types (ContractId, option-series registry, NativeOrderIdentity, ExecKey), `ts-rs` codegen with CI diff, journal segments with `durable_seq`, dispatcher gate, SimBroker, durable-flush and 35 ms handoff benchmarks against the SimBroker transport | `DESIGN_FROZEN` | Architecture test green; ADR-0011 crash matrix (scenario `CRASH_MATRIX`) green with a power-cut device; flush and handoff histograms per OS (03 §1a); `R2-GATE-DEPENDENCY` green; owner types `S0_CERTIFIED` |
++| S0b | IBKR `ibapi` spike (D-06) on a **paper** account: connect, `nextValidId`, place / amend / cancel the smallest paper order, `permId`, `reqCompletedOrders`, `reqExecutions`, reconnect | `S0_CERTIFIED`; reviewer GO for broker adapters | Spike report; `R2-IBKR-NATIVE-ID` green; conformance evidence stored for each cell exercised |
++| S1 | MarketHub: DXLink and IBKR data, quote book, chains, separate 2m/5m/15m bars with declared price basis, 5-session history, indicator library | `S0_CERTIFIED` | Golden indicators vs V1 (T-MD-009); feed FSM tests; SPX live data on Health page; `R2-MID-VS-TRADE-BARS` |
++| S2 | AccountAuthority: OMS, order FSM, ledger, receipts, Dry Run, risk rails, PortfolioGuard | S1 done | All property tests (REQ-TEST-002) green; worked example T-ACC-010 green; SimBroker scenarios 1–3, 14–16; `R2-ENV-ISOLATION`, `R2-EXEC-ID-SCOPE`, `R2-LEASE-EXPIRE-OPEN` |
++| S3 | Protection, shields, stop ladder, reconciliation, allocations, UNKNOWN protocol | S2 done | Scenarios 2–8, 24–30, 33 replay green; T-L-001…T-L-026 relevant fixtures green; fill → protective handoff p99.9 ≤ 35 ms with durability; hard acceptance: `R2-FIRST-FILL-SNAPSHOT-LAG`, `R2-SELL-SUM`, `R2-DECLARE-DEAD-LATEFILL` |
++| S4 | Manual page on live paper (UI `live` client); IBKR paper SPX first | S3 done; `UI_PROTOTYPE_APPROVED` | SPX manual round trip on IBKR paper; IBKR conformance cells certified with evidence: LMT, MKT, `replace_mode`, cancel confirmation, partial fills, client-ID lookup authority; scenario `MARKETABLE_BUY_NO_FILL` on paper; `R2-LIVE-DRY-MANUAL` |
+ | S5 | Scanners, OSS, strategy lanes, VOG, sizer | S4 done | Golden VOG and sizer; scenarios 11–13; shadow diff for SPX signals |
+-| S6 | Spreads | S5 done | Scenarios 9–10; combo certification on IBKR |
++| S6 | Spreads | S5 done | Scenarios 9–10; combo certification on IBKR; `R2-AUTO-SPREAD-OWNER-AWAY` |
+ | S7 | Wealth | S6 done | Scenarios 21–22; wealth drift 0 on replay |
+ | S8 | Alerts (Telegram, email) | S7 done | Scenario 23; delivery audit; pairing |
+ | S9 | Venue certification: Tastytrade, Schwab, Tradier; instruments SPX → SPY → ES → NQ → QQQ → IWM | S8 done | Conformance matrix filled for every venue × instrument |
+-| S10 | Shadow run beside V1, then controlled live per venue | S9 done | Shadow diff within tolerance for 10 sessions; live with smallest size per venue; owner sign-off |
++| S10 | Signed installers for all OSes, shadow run beside V1, then controlled live per venue | S9 done | Shadow diff within tolerance for 10 sessions; live with smallest size per venue; owner sign-off |
+ | S11 | FIX / direct-exchange venue adapter, class B latency measurement | S10 done; FIX session available | Class B signal → fill measured and reported on marketable orders as a conditional benchmark (stretch < 10 ms) |
+diff --git a/docs/spec/28-product-and-pages.md b/docs/spec/28-product-and-pages.md
+index 5d52fdc..408ea2e 100644
+--- a/docs/spec/28-product-and-pages.md
++++ b/docs/spec/28-product-and-pages.md
+@@ -49,6 +49,7 @@ Each is added in V1's visual language; none changes V1's layout beyond its own p
+ | A11 | Engine-side vs broker-side protection notice while exposure is open | Positions, top bar | REQ-REL-013 |
+ | A12 | Config forms generated from the manifest: plain-English names, essentials first, one Review & save, History and rollback | Config | REQ-UI-040 |
+ | A13 | Scenario player and events drawer (mock only) | all | REQ-UI-046 |
++| A14 | Manual route badge next to BUY/SELL and on every order row; `AUTO: …` Dry Run chip; red `REAL ORDER` confirmation for a live account | Manual, Positions, top bar | REQ-UI-050 |
+ 
+ ### 1c. V1 behaviour kept on purpose
+ 
+@@ -103,10 +104,11 @@ fill → one protective target sell → shield (hard stop, time stop, max hold)
+ broker-zero → receipt → one wealth posting. Seen in: Trade Story (decision) → Positions (open) →
+ Analytics (closed) → Wealth (plan).
+ 
+-**F4 Manual scalp.** Manual → instrument → delta → BUY, BUY → strip shows the order, then the
+-position → exit with `X` or the strip button. Manual orders reach the broker even with Dry
+-Run on; the armed button says so. Manual positions are USER_MANAGED unless TRG or
+-PROTECTION_ONLY was chosen.
++**F4 Manual scalp.** Manual → instrument → delta → BUY → confirm (destination shown: account
++or 🧪 SIM, red `REAL ORDER` for a live account) → strip shows the order with its destination,
++then the position → exit with `X` or the strip button. Manual orders follow the manual route,
++not Auto Dry Run (16 DRY-9). Manual positions are USER_MANAGED unless TRG or PROTECTION_ONLY
++was chosen.
+ 
+ **F5 Spread trade.** Manual (MULTI ticket) → structure, side, delta, width → quantity from
+ the plan (lane) or entered (manual) → two-press confirm → one native combo → Spreads tracks
+diff --git a/scripts/review-bundle.sh b/scripts/review-bundle.sh
+index 8555d8d..f9526f1 100755
+--- a/scripts/review-bundle.sh
++++ b/scripts/review-bundle.sh
+@@ -9,7 +9,8 @@ if ! git diff --quiet || ! git diff --cached --quiet; then
+   exit 1
+ fi
+ rev="$(git rev-parse --short HEAD)"
+-out="${1:-../Intellect-V2-review-${rev}.zip}"
++mkdir -p review-bundles   # inside the project, git-ignored; nothing is written outside it
++out="${1:-review-bundles/Intellect-V2-review-${rev}.zip}"
+ git archive --format=zip --prefix="Intellect-V2-${rev}/" -o "$out" HEAD
+ echo "Wrote $out ($(unzip -l "$out" | tail -1 | awk '{print $2}') files) from commit ${rev}"
+ echo "Reviewer steps: npm ci (ui, ui-v1) on the target OS; node scripts/check-spec.mjs;"
