@@ -21,7 +21,7 @@ a piece of state is the only one holding a mutable reference to it.
 | L13 | Alerts read committed events only and never block. | Notify subscribes to the projector's committed stream through a bounded queue; overflow is recorded as SUPPRESSED. | REQ-ALR-003 | T-ALR-003 |
 | L14 | One concept, one implementation. | Duplicate-symbol lint for indicator, tick, reason and terminal-state modules; review checklist question 11. | REQ-A-011 | T-A-011 |
 | L15 | No venue byte before its journal record is durable. | The dispatcher holds `VenueCommand`s in a queue keyed by `seq` and releases only `seq ≤ durable_seq`; the adapter API takes a `DurableCommand` type that only the dispatcher can construct. | REQ-A-013 | T-A-013 |
-| L16 | Never two executable sells for the same quantity. | `executable_sell_qty` bound checked inside the protection module before any sell command is built; replace modes come from certified venue capability only. | REQ-PRT-015 | T-PRT-015 |
+| L16 | Never two executable sells for the same quantity. | `executable_sell_qty` sums every distinct native sell and is checked inside the protection module before any sell command is built; an existing excess triggers OVERLAP_DETECTED; replace modes come from certified venue capability only. | REQ-PRT-015 | T-PRT-015 |
 | L17 | Nothing is released on a timeout. | Order terminal states and reservation release require an evidence value; there is no timer-driven transition to a terminal state. | REQ-A-026 | T-A-026 |
 
 ## What each law prevents (from V1)

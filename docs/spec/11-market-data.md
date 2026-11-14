@@ -107,11 +107,11 @@ to display and never to these checks.
 |---|---|
 | Timeframes | Option bars: 2m, 5m, 15m. Underlying bars: 1m, 2m, 5m, 10m, 15m, 30m, 1h, 1d |
 | Separate construction | Each timeframe is built from ticks or vendor candles of that timeframe; never by combining shorter bars (REQ-MD-005) |
-| Price used | Mark (mid) for option bars; trade price for underlying bars |
-| Bucketing | Grid-aligned to the exchange session open; a bar's time is its open time |
-| Origin precedence | `live` (3) > `vendor_hist` (2) > `snapshot` (1); ties replace with the incoming bar (REQ-MD-006) |
+| Price basis (R11) | Every bar series is keyed by `(ContractId, timeframe, price_basis)`. Option bars: `MID` = (bid + ask) / 2 from execution-qualified quotes. Underlying bars: `TRADE`. A vendor `MARK` series counts as `MID` only after conformance shows it within one tick of computed mid on recorded sessions; otherwise it is a separate basis |
+| Bucketing | Grid-aligned to each session's open; exact 120 / 300 / 900 s buckets; a bar's time is its open time; a bar never spans a session boundary (the last bar of a session is shortened and flagged `partial`); no bar is fabricated for a bucket with no qualified quote |
+| Origin precedence | Within one price basis only: `live` (3) > `vendor_hist` (2) > `snapshot` (1); ties replace with the incoming bar (REQ-MD-006). Bars of different bases are never merged, compared or mixed in one indicator, VOG check or backtest |
 | Retention | 5 trading sessions of option bars per subscribed contract (≈ 2,500 2m bars with ETH) (REQ-MD-007) |
-| Seeding | At boot and on chain load: 5-session vendor history. Burst reseed every 2 min 09:25–09:43 ET; top-up every 30 min |
+| Seeding | At boot and on chain load: 5-session vendor history **requested in the series' basis** (IBKR `whatToShow=MIDPOINT` for option mid; DXFeed candles with the matching price attribute). History available only in another basis is stored as that basis and does not count toward the 200-bar VOG minimum. Burst reseed every 2 min 09:25–09:43 ET; top-up every 30 min |
 | Completeness | A history fill counts as complete only with ≥ 200 bars for the same contract |
 | Gaps | RTH intervals over 10 min with no mark change are reported, not treated as missing (DXLink emits candles only on change) |
 | No look-ahead | Indicators read completed bars only; live-price variants are explicit and named (`*_live`) |

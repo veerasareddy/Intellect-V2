@@ -9,7 +9,8 @@ if ! git diff --quiet || ! git diff --cached --quiet; then
   exit 1
 fi
 rev="$(git rev-parse --short HEAD)"
-out="${1:-../Intellect-V2-review-${rev}.zip}"
+mkdir -p review-bundles   # inside the project, git-ignored; nothing is written outside it
+out="${1:-review-bundles/Intellect-V2-review-${rev}.zip}"
 git archive --format=zip --prefix="Intellect-V2-${rev}/" -o "$out" HEAD
 echo "Wrote $out ($(unzip -l "$out" | tail -1 | awk '{print $2}') files) from commit ${rev}"
 echo "Reviewer steps: npm ci (ui, ui-v1) on the target OS; node scripts/check-spec.mjs;"

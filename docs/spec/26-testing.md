@@ -98,6 +98,25 @@ Built SPX first, then repeated for SPY, ES, NQ, QQQ and IWM (REQ-MOCK-005).
 | 35 | `BUDGET_LEASE_CRASH` | Two accounts request budget at once; crash with leases outstanding; stale summary → no grant; Σ leases ≤ owner budget throughout | REQ-A-027 |
 | 36 | `PREFLIGHT_STALE_AT_DISPATCH` | Token issued, then quote, config or mode changes before send → dispatch re-check refuses; Quick mode re-checks too | REQ-API-009 |
 
+### 3a. Second-review adversarial tests (2026-11-14)
+
+Each is a planned test. Status stays NOT_TESTED until it runs in CI against engine code.
+
+| Test | Scenario | Required result | Requirements | Slice |
+|---|---|---|---|---|
+| `R2-SELL-SUM` | Two distinct live SELL 200 orders against a 200 long, including on a venue whose adapter claims ATOMIC_AMEND | `executable_sell_qty` = 400; OVERLAP_DETECTED; quarantine; no further sell | REQ-PRT-015, REQ-PRT-018 | S3 |
+| `R2-ENV-ISOLATION` | Same account text, contract and native exec ID in paper and live | Separate accounts, allocations and executions; no cross-book dedupe | REQ-A-029 | S2 |
+| `R2-EXEC-ID-SCOPE` | Same native execution ID from two accounts and two brokers, then a correction on one | Each booked once; correction lineage kept on the right one | REQ-ACC-001, REQ-A-029 | S2 |
+| `R2-IBKR-NATIVE-ID` | New connection `nextValidId`, crash, reconnect with a lower `nextValidId`, amend, open-order recovery, `permId` mapping | Native IDs never reused (pool restarts above the journaled maximum); UUID ↔ int ↔ permId mapping exact; no guessed lookup | REQ-A-028 | S0b |
+| `R2-DECLARE-DEAD-LATEFILL` | Owner records an off-platform resolution, position snapshot matches, then a late execution arrives | Quarantine and risk kept in the watch; late fill applied once and protected; no duplicate entry or exit | REQ-A-026 | S3 |
+| `R2-LEASE-EXPIRE-OPEN` | Owner budget 1,000; account A commits 800 in an open trade; A's lease expires; B asks for 800 | B refused; only A's unspent 200 returned. Repeated with a partial entry, an open spread and an UNKNOWN protective order | REQ-A-027 | S2 |
+| `R2-FIRST-FILL-SNAPSHOT-LAG` | BUY 200 confirmed, last broker snapshot (older than the fill) shows 0 | Protective SELL 200 handed off within budget; trace `bound_source=ledger, snapshot_stale`; no oversell | REQ-PRT-017 | S3 (hard acceptance) |
+| `R2-LIVE-DRY-MANUAL` | Live, Auto Dry Run on, manual BUY | Route badge shows the live account in red; confirmation starts `REAL ORDER`; first order after a route change refused until confirmed | REQ-DRY-009, REQ-UI-050 | S4 (UI: now) |
+| `R2-AUTO-SPREAD-OWNER-AWAY` | Uncovered short reported, already closed outside Intellect before 60 s | Fresh position shows flat → no BUY sent; alert resolved | REQ-SPR-013 | S6 |
+| `R2-MID-VS-TRADE-BARS` | Live MID 5m bars plus vendor TRADE 5m history for one contract | Kept as two series; indicators and VOG read only one; TRADE bars do not count toward 200 | REQ-MD-006 | S1 |
+| `R2-GATE-DEPENDENCY` | Start S0 with `DESIGN_FROZEN` and no prior benchmarks | S0 harness builds and runs; no adapter can reach a broker; trading slices stay locked until `S0_CERTIFIED` | REQ-MOCK-007 | S0 |
+| `R2-FEATURE-144` | The reviewer's 144-row baseline against 29-parity-register | Every baseline ID mapped or carries an owner-signed deferral | REQ-UI-049 | before `DESIGN_FROZEN` |
+
 ## 4. Test ID areas
 
 `T-A` architecture · `T-ACC` accounting · `T-MD` market data · `T-SIG` signals ·

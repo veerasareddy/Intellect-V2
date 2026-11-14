@@ -15,16 +15,27 @@ required_qty        = open_qty  (protected policies; 0 for USER_MANAGED without 
 working_qty         = Σ remaining qty of the allocation's live protective orders
                       (ACKED, PARTIAL, REPLACE_PENDING, CANCEL_PENDING)
 uncovered           = required_qty − working_qty
-executable_sell_qty = Σ max(remaining_old, remaining_new) over every sell of the allocation in
-                      SUBMITTING, UNKNOWN, ACKED, PARTIAL, CANCEL_PENDING, REPLACE_PENDING
+executable_sell_qty = Σ remaining_qty over every DISTINCT native sell order of the allocation in
+                      SUBMITTING, UNKNOWN, ACKED, PARTIAL, CANCEL_PENDING, REPLACE_PENDING;
+                      one native order under a pending certified ATOMIC_AMEND counts
+                      max(remaining_old, remaining_new) once (ADR-0012 §1, R01)
 ```
 
 - `uncovered > 0` → GAP: place or resize now (REQ-PRT-001).
 - `uncovered < 0` → OVER: cancel the excess and raise `protection.over` (REQ-PRT-003).
 - A new or larger sell is refused with `SELL_WOULD_EXCEED_LONG` when `executable_sell_qty`
-  would exceed `open_qty`, or when the sum over the ExposureKey would exceed the
-  broker-confirmed long quantity (REQ-PRT-015). This is the anti-oversell rule; it does not
-  depend on which orders Intellect chooses to count as coverage.
+  would exceed `open_qty`, or when the sum over the ExposureKey would exceed the sell bound
+  (REQ-PRT-015, REQ-PRT-017). This is the anti-oversell rule; it does not depend on which
+  orders Intellect chooses to count as coverage.
+- If the sum is **already** above the long, protection enters OVERLAP_DETECTED (ADR-0012 §2):
+  quarantine, cancel all but the oldest acked sell, send nothing new, CRITICAL
+  `protection.sell_overlap` (REQ-PRT-018).
+- **Sell bound (R09, REQ-PRT-017).** `sell_bound = ledger_long` (execution-confirmed), further
+  limited by `broker_long` **only when** that broker position was observed after the last
+  execution on the ExposureKey. A snapshot older than the newest fill never blocks protection:
+  BUY 200 confirmed with the last snapshot still showing 0 → protective SELL 200 goes out at
+  once, and the trace records `bound_source=ledger, snapshot_stale`. A fresh snapshot below the
+  ledger caps new sells at the broker quantity and starts RECONCILING.
 - A partially filled protective order is live coverage for its remaining quantity
   (REQ-PRT-002). V1 once recorded such an order as terminal, which let a second sell stack.
 - Exits are not subtracted twice: `open_qty` already reflects confirmed exit fills.

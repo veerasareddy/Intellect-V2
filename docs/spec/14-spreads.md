@@ -70,10 +70,26 @@ decision D-16): exposure is never left unbounded while the owner is away.
 |---|---|---|
 | At once | Cancel the combo remainder; block spread entries on the account; CRITICAL `spread.leg_exposure` on every channel showing each leg's quantity, repeated every 60 s until acknowledged | System |
 | Within `spread.leg_exposure_owner_window_s` (60 s) | Owner chooses close combo, close the exposed leg, or hold (audited) | Owner |
-| After the window, if a short leg is uncovered | Buy back each uncovered short leg through the stop ladder (LEG_MITIGATING). Risk-reducing only: it never opens a position, never sells a long leg, never legs into a new spread | System |
+| After the window, if a short leg is uncovered and `spread.leg_exposure_auto_buyback` is on (D-20) | Buy back each uncovered short leg through the stop ladder (LEG_MITIGATING), after the pre-order checks below. Risk-reducing only: it never opens a position, never sells a long leg, never legs into a new spread | System |
 | After mitigation | Remaining long legs are held (loss limited to premium paid) as RESIDUAL_LONG until the owner decides | Owner |
 
 This is the only automatic single-leg action on a spread leg, and it can only reduce risk.
+
+**Pre-order checks before every buyback rung (second review R10, REQ-SPR-013).** A buyback BUY
+is sent only when all hold; otherwise nothing is sent and the reason is named:
+
+| Check | Evidence | Refusal |
+|---|---|---|
+| The broker still shows the leg short | A position query observed **after** the last execution on the ExposureKey shows a negative quantity | `BUYBACK_SHORT_NOT_CONFIRMED` |
+| Quantity cannot flip the position | Buy qty = min(broker short qty, the leg allocation's short qty) − Σ working buys on the key | `BUYBACK_WOULD_OPEN_LONG` |
+| No other buy can fill on the key | No working or UNKNOWN buy on the ExposureKey beyond the one being repriced | `BUYBACK_COMPETING_ORDER` |
+| Exact series | The order's ContractId equals the leg's (05 §1) | `CONTRACT_MAPPING_CONFLICT` |
+| Executable price | Execution-qualified quote (REQ-MD-015); a rung without one waits for the next check rather than going to MKT | `QUOTE_NOT_QUALIFIED` |
+| Account and capability | Venue READY and certified for the order type | `VENUE_NOT_READY` |
+
+When no safe order can be sent, the plan stays in LEG_EXPOSURE_ALERT, the CRITICAL alert repeats
+every 60 s and names the failing check, and entries stay blocked. A short already closed outside
+Intellect resolves the alert with no order (`R2-AUTO-SPREAD-OWNER-AWAY`).
 
 **Broker netting.** A spread leg that would take the opposite side of a contract another trade
 holds is refused with `OPPOSING_ALLOCATION_ON_CONTRACT` (REQ-A-025): the broker nets positions

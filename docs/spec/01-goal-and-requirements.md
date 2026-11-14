@@ -68,7 +68,7 @@ mock-only adapter, REQ-ALR-009), session time machine, mobile companion.
 - **REQ-A-010** The PortfolioGuard SHALL be the only component that grants cross-account risk budget; each AccountAuthority SHALL spend only its granted slice.
 - **REQ-A-011** Each concept (indicator math, tick grid, reason registry, terminal-state set, contract identity) SHALL have exactly one implementation.
 - **REQ-A-012** WHEN an AccountAuthority receives the same ordered input twice, it SHALL produce the same output and the same journal records.
-- **REQ-A-013** WHEN the AccountAuthority places, cancels or replaces an order, it SHALL write no byte to the venue until the journal record of that mutation has completed a durable flush (`seq ≤ durable_seq`, ADR-0011), SHALL use the OrderId as the venue client order ID, and SHALL NOT re-send any order after a restart.
+- **REQ-A-013** WHEN the AccountAuthority places, cancels or replaces an order, it SHALL write no byte to the venue until the journal record of that mutation has completed a durable flush (`seq ≤ durable_seq`, ADR-0011), SHALL carry in that record every native identity the venue needs (REQ-A-028), and SHALL NOT re-send any order after a restart.
 - **REQ-A-014** Crate dependencies SHALL point only downward (core ← market/account/venue/store/notify/signal/api ← engine), enforced by a CI architecture test.
 - **REQ-A-015** An option SHALL be identified only by ContractId `CLASS:UNDERLYING:YYYYMMDD:STRIKE:RIGHT` (05 §1), where CLASS is the listed option class (for example `SPXW` or `SPX`) and UNDERLYING names the exact underlying, including the futures contract month for futures options; series attributes (settlement, exercise style, last trade time, multiplier, deliverable) SHALL come from the option-series registry keyed by (CLASS, expiry); broker identifiers SHALL be stored only as mappings to a ContractId, and a mapping that resolves to two ContractIds SHALL be refused.
 - **REQ-A-016** Prices, quantities and money SHALL be fixed-point integers in the engine and decimal strings on the wire; floating point SHALL NOT be used for any of them.
@@ -81,12 +81,15 @@ mock-only adapter, REQ-ALR-009), session time machine, mobile companion.
 - **REQ-A-023** WHEN a broker reports a position that no trade owns, the system SHALL import it once as origin EXTERNAL with policy UNRESOLVED, and SHALL NOT manage it automatically until the owner assigns a policy.
 - **REQ-A-024** The system SHALL keep broker positions per ExposureKey separately from trade allocations (one row per trade, or per spread leg, on an ExposureKey); protection, P&L and closure SHALL use allocations, and reconciliation SHALL compare the broker quantity with the sum of allocations including any EXTERNAL allocation.
 - **REQ-A-025** WHEN an order would create allocations of opposite sign on the same ExposureKey (for example a spread short leg on a contract held long by a single-leg trade), the system SHALL refuse it with `OPPOSING_ALLOCATION_ON_CONTRACT`, because the broker would net the two.
-- **REQ-A-026** An UNKNOWN order SHALL stay UNKNOWN, keep its risk reservation and count as able to fill until the venue returns working, filled or terminal evidence, the venue's certified authoritative client-ID lookup and execution history prove it was never accepted, or the owner declares it dead; the system SHALL NOT abandon an order because queries found nothing within a time limit.
-- **REQ-A-027** PortfolioGuard SHALL grant, renew, return and expire cross-account budget leases only as journaled records, SHALL keep the sum of live leases within the owner budget at every instant, SHALL refuse grants on a broker summary older than `risk.budget_summary_max_age_s`, and SHALL release an order's reservation only when the order is terminal with evidence.
+- **REQ-A-026** An UNKNOWN order SHALL stay UNKNOWN, keep its risk reservation and count as able to fill until the venue returns working, filled or terminal evidence, or the venue's certified authoritative lookup and execution history prove it was never accepted; the system SHALL NOT abandon an order because queries found nothing within a time limit; an owner action SHALL only acknowledge the risk or record an off-platform resolution after re-authentication, and an off-platform resolution SHALL keep the ExposureKey quarantined and the worst-case risk reserved in a late-fill watch until the venue's complete execution history for the session shows no execution or the contract has expired with a matching post-expiry position.
+- **REQ-A-028** Each order SHALL keep its Intellect OrderId as its only canonical identity and SHALL map to a per-venue NativeOrderIdentity (native order ID, host ID, client reference, connection); a native ID the venue needs before submit SHALL be allocated from a journaled pool and SHALL never be reused or derived by truncating the OrderId, and the UNKNOWN protocol SHALL use only the venue's certified lookup capability.
+- **REQ-A-029** AccountRef, ExposureKey, ExecKey, native order identities and exposure reservations SHALL each include venue, environment and account, so that records of different venues, environments or accounts never collide, match or deduplicate each other.
+- **REQ-A-030** Option-series records SHALL be append-only and versioned; every order, execution and trade SHALL store the series version it was created under, a deliverable adjustment SHALL be a new option class, and a series change that alters settlement, multiplier or deliverable while exposure is open SHALL be refused.
+- **REQ-A-027** PortfolioGuard SHALL grant, renew, return and expire cross-account budget leases only as journaled records, SHALL keep the sum of live leases within the owner budget at every instant, SHALL refuse grants on a broker summary older than `risk.budget_summary_max_age_s`, SHALL release an order's reservation only when the order is terminal with evidence, and SHALL keep `owner_budget − Σ committed risk − Σ unspent active leases ≥ 0`, where committed risk (open allocations, working entry reservations, UNKNOWN orders, late-fill watches) is never returned by lease expiry and is rebuilt from the journal on restart.
 
 ### ACC — Accounting and ledger
 
-- **REQ-ACC-001** Every execution, commission, fee, correction, deposit and withdrawal SHALL be recorded as an immutable journal event; duplicate executions SHALL be discarded by ExecId.
+- **REQ-ACC-001** Every execution, commission, fee, correction, deposit and withdrawal SHALL be recorded as an immutable journal event; duplicate executions SHALL be discarded by ExecKey (venue, environment, account, native execution ID, correction sequence), never by the native execution ID alone.
 - **REQ-ACC-002** Every ledger entry SHALL be double-entry with Σ debit = Σ credit; an unbalanced entry SHALL be rejected and SHALL raise the HALT invariant `ledger_unbalanced_entries`.
 - **REQ-ACC-003** Lots SHALL be opened and closed FIFO per (account, contract, trade); partial entries and exits SHALL be independent signed executions.
 - **REQ-ACC-004** Net P&L SHALL equal realized P&L minus allocated fees, and return % SHALL equal net P&L divided by entry premium cost (denominator subject to decision D-01).
@@ -106,7 +109,7 @@ mock-only adapter, REQ-ALR-009), session time machine, mobile companion.
 - **REQ-MD-003** A quote that is unchanged but confirmed live by the feed SHALL NOT be marked stale.
 - **REQ-MD-004** The data venue SHALL be configured per instrument; WHEN Tastytrade is linked, DXFeed SHALL own option quotes, Greeks and option history, with IBKR as a named fallback.
 - **REQ-MD-005** 2-minute, 5-minute and 15-minute bars SHALL each be built from ticks or vendor candles of their own timeframe; a bar SHALL NOT be assembled from bars of a shorter timeframe.
-- **REQ-MD-006** WHEN two bars exist for the same contract and bar time, the bar with the higher origin rank SHALL win: live > vendor history > snapshot.
+- **REQ-MD-006** WHEN two bars exist for the same contract, timeframe, price basis and bar time, the bar with the higher origin rank SHALL win (live > vendor history > snapshot); bars of different price bases SHALL NOT be merged or mixed in any indicator, VOG check or backtest.
 - **REQ-MD-007** The system SHALL retain 5 trading sessions of option bars per subscribed contract, reseed every 2 minutes between 09:25 and 09:43 ET, and top up every 30 minutes.
 - **REQ-MD-008** Price rounding SHALL use the instrument registry's tick grid with integer arithmetic, and a price already on a tick SHALL remain unchanged.
 - **REQ-MD-009** All indicators (EMA, SMA, Heikin-Ashi, Veera Moxy, HMA, RSI, MACD, ADX/DI, Stochastic, VWAP, ATR) SHALL come from one library, SHALL update incrementally per tick or bar, and SHALL match golden values captured from V1.
@@ -153,7 +156,9 @@ mock-only adapter, REQ-ALR-009), session time machine, mobile companion.
 - **REQ-PRT-012** Shield hold times SHALL be measured in market time.
 - **REQ-PRT-013** USER_MANAGED positions SHALL receive no automatic protection, shield action, repricing or close, except a target sell when the owner enables TRG; WHEN the owner sets PROTECTION_ONLY, shields SHALL apply.
 - **REQ-PRT-014** Protection SHALL run from the venue SYNCING state onward; new entries SHALL require the venue READY state.
-- **REQ-PRT-015** The system SHALL refuse any new or larger sell that would make the executable sell quantity (every sell in SUBMITTING, UNKNOWN, ACKED, PARTIAL, CANCEL_PENDING or REPLACE_PENDING, counting the larger of old and new size) exceed the allocation's open long quantity or the broker-confirmed long quantity, with `SELL_WOULD_EXCEED_LONG`.
+- **REQ-PRT-015** The system SHALL refuse any new or larger sell that would make the executable sell quantity exceed the allocation's open quantity or the ExposureKey sell bound, with `SELL_WOULD_EXCEED_LONG`; the executable sell quantity SHALL be the sum of the remaining quantity of every distinct native sell order in SUBMITTING, UNKNOWN, ACKED, PARTIAL, CANCEL_PENDING or REPLACE_PENDING, and only one native order under a pending certified in-place amend SHALL count as the larger of its old and new remaining quantity.
+- **REQ-PRT-017** The ExposureKey sell bound SHALL be the execution-confirmed ledger long, limited by the broker long only when that broker position was observed after the last execution on the key; a broker snapshot older than the newest fill SHALL NOT block or delay protection.
+- **REQ-PRT-018** WHEN the executable sell quantity already exceeds the long, the system SHALL enter OVERLAP_DETECTED: quarantine the ExposureKey, send no further sell, cancel every sell except the oldest acknowledged one, and raise the CRITICAL alert `protection.sell_overlap`.
 - **REQ-PRT-016** WHEN a CANCEL_THEN_PLACE replacement has no terminal confirmation within `protection.replace_gap_max_ms`, the system SHALL place nothing new, mark the old order UNKNOWN, quarantine the ExposureKey and raise the CRITICAL alert `protection.replace_stuck`.
 
 ### SPR — Spreads
@@ -169,6 +174,7 @@ mock-only adapter, REQ-ALR-009), session time machine, mobile companion.
 - **REQ-SPR-009** WHEN a spread strategy lane names a wealth plan, the system SHALL size the spread from that plan's sizing capital and allocation divided by the combo's maximum loss per unit (credit: (width − credit) × multiplier; debit: debit × multiplier), and SHALL post the spread's net P&L to that plan exactly once at CLOSED_FINAL.
 - **REQ-SPR-010** A manual spread SHALL post its net P&L to the wealth plan chosen in the ticket, defaulting to the active plan, and SHALL use the quantity the owner entered.
 - **REQ-SPR-011** Spread statistics SHALL be computed only from spread receipts and shown only on the Spreads page.
+- **REQ-SPR-013** Before every automatic buyback order the system SHALL confirm from a broker position observed after the last execution that the leg is still short, SHALL size the buy so it cannot open a long, SHALL require no competing buy on the ExposureKey, the exact series and an execution-qualified quote, and SHALL send nothing and keep alerting when any check fails.
 - **REQ-SPR-012** WHEN a LEG_EXPOSURE_ALERT is not answered within `spread.leg_exposure_owner_window_s` and a short leg is uncovered, the system SHALL buy back each uncovered short leg through the stop ladder and SHALL NOT open, sell or leg into any other position.
 
 ### WM — Wealth models
@@ -190,9 +196,10 @@ mock-only adapter, REQ-ALR-009), session time machine, mobile companion.
 - **REQ-DRY-002** The Dry Run command SHALL require an explicit `enabled` value with no default; WHEN turning Dry Run off in live, the UI SHALL require a confirmation step.
 - **REQ-DRY-003** WHEN Dry Run is ON, automated entries SHALL run the full pipeline and SHALL send the entry intent to the SimBroker, which fills at the intent limit; the simulated trade SHALL close at its entry price.
 - **REQ-DRY-004** Dry Run trades SHALL be journaled in the DRY book, shown in Analytics, Spreads and Trade Story with a 🧪 badge, and SHALL NOT appear in Portfolio, wealth or broker reconciliation.
-- **REQ-DRY-005** Dry Run SHALL NOT block manual orders, owner cancels or modifies, or protection and exits of real broker exposure.
+- **REQ-DRY-005** Auto Dry Run SHALL NOT block owner cancels or modifies, or protection and exits of real broker exposure; manual orders SHALL follow the manual route (REQ-DRY-009), not Auto Dry Run.
 - **REQ-DRY-006** WHEN Dry Run is ON in any environment, operational alerts SHALL carry a 🧪 DRY RUN badge.
 - **REQ-DRY-007** WHEN Dry Run is ON, automated spreads SHALL be simulated through the SimBroker as combos.
+- **REQ-DRY-009** The system SHALL keep a persisted per-environment manual route, `ACCOUNT` or `SIM`, independent of Auto Dry Run; changing it to `ACCOUNT` in live SHALL require re-authentication, and the first live manual order after install or a route change SHALL be refused with `MANUAL_ROUTE_UNCONFIRMED` until the owner confirms the route.
 - **REQ-DRY-008** The system SHALL offer `auto_dry_run_after_live_trade`, default off, which turns Dry Run on after a live trade reaches CLOSED_FINAL.
 
 ### ALR — Alerts
@@ -265,7 +272,7 @@ Shell and global rules
 
 - **REQ-UI-001** The UI SHALL keep V1's visual language as implemented in `ui-v1/` (ADR-0013), with one gold `#c9a84c`; V2 additions SHALL use the same tokens.
 - **REQ-UI-002** The sidebar SHALL list Health, Trade Story, Portfolio, Positions, Wealth, Analytics, Manual, Spreads and Config in that order (28 §1), the landing page after login SHALL be Health, and pages deferred by D-14 SHALL NOT appear.
-- **REQ-UI-003** The SystemControlBar SHALL show the environment pill (`PAPER · DRY RUN`, `LIVE · DRY RUN`, `PAPER`, `LIVE`), engine online state, Dry Run state with its toggle, Restart, Shutdown and Sign out.
+- **REQ-UI-003** The SystemControlBar SHALL show the environment pill (`PAPER` or `LIVE`), the Auto Dry Run chip (`AUTO: DRY RUN`, `AUTO: PAPER ORDERS`, `AUTO: REAL ORDERS`), the manual route badge (16 §6), engine online state, the Dry Run toggle, Restart, Shutdown and Sign out.
 - **REQ-UI-004** Every page SHALL show its title and page-specific chips only; brand, environment, engine link, Dry Run, alerts, clock and session controls SHALL appear once, in the global top bar, in the tones neutral, live, warn and offline.
 - **REQ-UI-005** WHEN the UI runs on fixture or mock data, it SHALL show the permanent banner `SIMULATED DATA — NO LIVE TRADING / NO MESSAGES SENT`.
 - **REQ-UI-006** Visited pages SHALL stay mounted and hidden, and a cached page switch SHALL render within 100 ms.
@@ -290,7 +297,7 @@ Manual (Scalper Grade)
 - **REQ-UI-016** The option chain SHALL show calls (Δ, bid, ask), strike and puts (bid, ask, Δ) with ATM marker, Moxy marker, spread width pill (T/M/W), chart button, position and order markers, chain health and re-center; clicking a row side SHALL load that strike and right into the ticket.
 - **REQ-UI-017** The ticket SHALL provide CALL/PUT with flip, delta presets 0.10–0.50 with the configured default preselected, a strike card with tick age, BID → ENTRY → TARGET, discount presets, capital with cost bar, quantity AUTO/MAN, target presets, TRG and LMT/MKT.
 - **REQ-UI-018** The ticket SHALL run preflight on every ticket or quote change (debounced at most 150 ms) and show each check inline; BUY SHALL be enabled only when every check passes, and otherwise its label SHALL name the first failing check.
-- **REQ-UI-019** BUY SHALL require one confirmation step (V1's confirm, or the two-press arm) that shows the full order summary and the note that manual orders reach the broker even with Dry Run on; WHEN the bid moves more than one tick between confirmation and send, the UI SHALL NOT send at the old price and SHALL show the new one. WHEN Quick mode is on, the confirmation step SHALL be skipped but the engine's dispatch-time gates SHALL still run (REQ-API-009).
+- **REQ-UI-019** BUY SHALL require one confirmation step (V1's confirm, or the two-press arm) that shows the full order summary and the manual route destination (REQ-UI-050), in red with `REAL ORDER` when it is a live account; WHEN the bid moves more than one tick between confirmation and send, the UI SHALL NOT send at the old price and SHALL show the new one. WHEN Quick mode is on, the confirmation step SHALL be skipped but the engine's dispatch-time gates SHALL still run (REQ-API-009).
 - **REQ-UI-020** From a BUY press to the command leaving the UI SHALL take at most 50 ms at p99; a quote change SHALL refresh the ticket within 100 ms; the result SHALL show the measured press-to-ack time, then the fill price and the protection state.
 - **REQ-UI-021** The Manual page SHALL support the keys `1`–`5` (delta preset), `C`/`P` (right), `↑`/`↓` (strike), `B` (arm), `Enter` (send), `Esc` (disarm or close), `X` (exit the selected position, with confirm), `Shift+X` (cancel all), `Shift+F` (flatten all), `←`/`→` (instrument) and `?` (legend), all disabled while typing in an input.
 - **REQ-UI-022** WHEN an instrument switch conflicts with open exposure, the UI SHALL show the conflict dialog listing it; during a switch it SHALL show a non-blocking switching banner.
@@ -338,8 +345,9 @@ Values, access and mock
 - **REQ-UI-045** The UI SHALL use the instrument registry tick grid for every price input and display, never a hard-coded grid.
 - **REQ-UI-046** In mock mode the UI SHALL provide a scenario player and an events drawer showing the event stream.
 - **REQ-UI-047** Status SHALL never be shown by colour alone; every coloured state SHALL also carry text or an icon, and every time SHALL be shown in ET.
+- **REQ-UI-050** The Manual ticket and every order row SHALL show the manual route destination (account, masked number, broker, LIVE in red) next to BUY and SELL, the Dry Run chip SHALL read `AUTO: …` to state that it covers automated entries only, and a live-account order confirmation SHALL be red and begin with `REAL ORDER`.
 - **REQ-UI-048** The UI SHALL show an order as SENT until the venue acknowledges it, as WORKING (with the venue's status text) after the ack, and as FILLED only on execution evidence; it SHALL NOT say "placed" before the ack, and every order SHALL open its OrderTrace.
-- **REQ-UI-049** Before `UI_PROTOTYPE_APPROVED`, `ui-v1` SHALL contain every V2 addition A1–A13 in 28 §1b, verified by an end-to-end test per addition.
+- **REQ-UI-049** Before `UI_PROTOTYPE_APPROVED`, `ui-v1` SHALL contain every V2 addition A1–A14 in 28 §1b, verified by an end-to-end test per addition.
 
 ### MOCK — Phase 1 prototype
 
@@ -349,7 +357,7 @@ Values, access and mock
 - **REQ-MOCK-004** The mock engine SHALL speak the `/v1/live` envelope (topic, seq, snapshot, delta).
 - **REQ-MOCK-005** The mock SHALL provide every scenario in 26-testing, built SPX first, then SPY, ES, NQ, QQQ, IWM.
 - **REQ-MOCK-006** The mock AccountAuthority SHALL apply the same ledger, protection, shield and Dry Run rules as this specification.
-- **REQ-MOCK-007** Phase 2 SHALL NOT start until the owner types `UI_PROTOTYPE_APPROVED`.
+- **REQ-MOCK-007** Phase 2 SHALL NOT start until the owner types `DESIGN_FROZEN`; slice S4 and every later slice that connects the UI to the engine SHALL NOT start until the owner types `UI_PROTOTYPE_APPROVED`.
 
 ### PERF — Performance
 

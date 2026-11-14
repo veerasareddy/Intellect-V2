@@ -48,7 +48,8 @@ Records are never rewritten. `journal/emergency.seg` (16 MB, preallocated, on a 
 receives risk-reducing commands synchronously when the main segment cannot be written.
 
 Event families (types): `TradePlanned`, `OrderCreated`, `OrderSubmitted`, `OrderAcked`,
-`OrderRejected`, `OrderUnknown`, `OrderNotAccepted`, `OrderDeclaredDead`, `OrderCancelRequested`, `OrderCancelled`,
+`OrderRejected`, `OrderUnknown`, `OrderNotAccepted`, `OrderOwnerAcknowledged`, `OrderResolvedOffPlatform`,
+`LateFillWatchReleased`, `OrderCancelRequested`, `OrderCancelled`,
 `OrderReplaceRequested`, `OrderReplaced`, `OrderExpired`, `ExecutionConfirmed`,
 `CommissionReported`, `ExecutionCorrected`, `LedgerEntryPosted`, `ProtectionChanged`,
 `ShieldStateChanged`, `TradeStateChanged`, `AllocationChanged`, `BrokerPositionObserved`,
@@ -62,7 +63,8 @@ Event families (types): `TradePlanned`, `OrderCreated`, `OrderSubmitted`, `Order
 ```sql
 CREATE TABLE trades (
   trade_id TEXT PRIMARY KEY, book TEXT NOT NULL CHECK (book IN ('LIVE','PAPER','DRY')),
-  venue TEXT NOT NULL, account TEXT NOT NULL, origin TEXT NOT NULL, policy TEXT NOT NULL,
+  venue TEXT NOT NULL, environment TEXT NOT NULL CHECK (environment IN ('paper','live')),
+  account TEXT NOT NULL, continuation_of TEXT REFERENCES trades, origin TEXT NOT NULL, policy TEXT NOT NULL,
   strategy_id TEXT, decision_id TEXT, instrument TEXT NOT NULL, structure TEXT NOT NULL,
   state TEXT NOT NULL, shield TEXT, target_pct TEXT, config_version INTEGER NOT NULL,
   opened_ts INTEGER, closed_ts INTEGER, receipt_id TEXT, last_seq INTEGER NOT NULL);
@@ -71,24 +73,44 @@ CREATE TABLE orders (
   order_id TEXT PRIMARY KEY, trade_id TEXT NOT NULL REFERENCES trades,
   exposure_key TEXT NOT NULL, allocation_id TEXT NOT NULL REFERENCES allocations, role TEXT NOT NULL CHECK (role IN ('ENTRY','PROTECT','EXIT','LEG')),
   side TEXT NOT NULL, type TEXT NOT NULL, qty INTEGER NOT NULL, limit_px TEXT,
-  state TEXT NOT NULL, venue_order_id TEXT, filled_qty INTEGER NOT NULL DEFAULT 0,
+  state TEXT NOT NULL, filled_qty INTEGER NOT NULL DEFAULT 0,
   avg_px TEXT, created_ts INTEGER NOT NULL, updated_ts INTEGER NOT NULL);
 
+-- NativeOrderIdentity (05 §1a): the venue's identities for one Intellect order. Allocated and
+-- journaled inside the order's durable record; never derived by truncating order_id.
+CREATE TABLE native_order_ids (
+  order_id TEXT PRIMARY KEY REFERENCES orders,
+  venue TEXT NOT NULL, environment TEXT NOT NULL, account TEXT NOT NULL,
+  connection TEXT NOT NULL,                 -- IBKR clientId, REST key fingerprint
+  native_order_id TEXT,                     -- IBKR int orderId; NULL until a REST venue assigns one
+  native_host_id TEXT,                      -- IBKR permId; REST order id
+  client_ref TEXT,                          -- IBKR orderRef token, unique per (venue, environment, account)
+  UNIQUE (venue, environment, account, connection, native_order_id),
+  UNIQUE (venue, environment, account, native_host_id),
+  UNIQUE (venue, environment, account, client_ref));
+
+-- ExecKey (05 §1): native execution IDs are unique only within one broker account (R02).
 CREATE TABLE executions (
-  exec_id TEXT PRIMARY KEY, order_id TEXT NOT NULL REFERENCES orders,
-  trade_id TEXT NOT NULL, contract_id TEXT NOT NULL, side TEXT NOT NULL,
-  qty INTEGER NOT NULL, px TEXT NOT NULL, ts_ns INTEGER NOT NULL, venue_ts_ns INTEGER);
+  venue TEXT NOT NULL, environment TEXT NOT NULL, account TEXT NOT NULL,
+  native_exec_id TEXT NOT NULL, correction_seq INTEGER NOT NULL DEFAULT 1,
+  corrects_seq INTEGER,                     -- correction lineage: the correction_seq it replaces
+  order_id TEXT NOT NULL REFERENCES orders, trade_id TEXT NOT NULL, contract_id TEXT NOT NULL,
+  side TEXT NOT NULL, qty INTEGER NOT NULL, px TEXT NOT NULL, ts_ns INTEGER NOT NULL, venue_ts_ns INTEGER,
+  PRIMARY KEY (venue, environment, account, native_exec_id, correction_seq));
 
 CREATE TABLE lots (
   lot_id TEXT PRIMARY KEY, allocation_id TEXT NOT NULL REFERENCES allocations,
   trade_id TEXT NOT NULL, contract_id TEXT NOT NULL,
-  open_exec_id TEXT NOT NULL REFERENCES executions, qty_open INTEGER NOT NULL,
+  open_exec_key TEXT NOT NULL,             -- ExecKey serialized; FK checked by the projector
+  qty_open INTEGER NOT NULL,
   qty_remaining INTEGER NOT NULL, cost_px TEXT NOT NULL, opened_ts INTEGER NOT NULL);
 
 -- Level 1: what the broker holds, per account and contract (aggregate, broker truth).
 CREATE TABLE broker_positions (
-  exposure_key TEXT PRIMARY KEY, venue TEXT NOT NULL, account TEXT NOT NULL,
+  exposure_key TEXT PRIMARY KEY,           -- venue:environment:account:ContractId
+  venue TEXT NOT NULL, environment TEXT NOT NULL, account TEXT NOT NULL,
   contract_id TEXT NOT NULL, broker_qty INTEGER NOT NULL, broker_avg_cost TEXT,
+  after_exec_seq INTEGER NOT NULL,          -- journal seq of the last execution on the key when observed (REQ-PRT-017)
   observed_ts INTEGER NOT NULL, source TEXT NOT NULL CHECK (source IN ('QUERY','STREAM')),
   reconciling INTEGER NOT NULL DEFAULT 0);
 
@@ -100,7 +122,7 @@ CREATE TABLE allocations (
   avg_cost TEXT, protection_state TEXT NOT NULL,
   required_qty INTEGER NOT NULL,         -- = open_qty for a protected long allocation, else 0
   working_qty INTEGER NOT NULL,          -- Σ remaining qty of this allocation's live protective orders
-  executable_sell_qty INTEGER NOT NULL,  -- Σ max(old, new) remaining over sells that can still fill
+  executable_sell_qty INTEGER NOT NULL,  -- Σ remaining over DISTINCT native sells that can still fill (ADR-0012 §1)
   UNIQUE (exposure_key, trade_id, leg_id));
 
 -- Quantity held by live orders, so capacity and risk cannot be double-spent.
@@ -113,7 +135,7 @@ CREATE TABLE exposure_reservations (
 
 CREATE TABLE ledger_entries (
   entry_id TEXT PRIMARY KEY, event_id TEXT NOT NULL UNIQUE, book TEXT NOT NULL,
-  account TEXT NOT NULL, ts_ns INTEGER NOT NULL, kind TEXT NOT NULL, trade_id TEXT);
+  venue TEXT NOT NULL, environment TEXT NOT NULL, account TEXT NOT NULL, ts_ns INTEGER NOT NULL, kind TEXT NOT NULL, trade_id TEXT);
 
 CREATE TABLE ledger_lines (
   entry_id TEXT NOT NULL REFERENCES ledger_entries, line_no INTEGER NOT NULL,
@@ -160,6 +182,7 @@ CREATE TABLE projector_checkpoint (id INTEGER PRIMARY KEY CHECK (id = 1), last_s
 | Rebuildability | `xtask rebuild-projections` drops `state.db`, replays the journal, compares a hash of every table to the live copy | T-A-007 |
 | Allocations sum to the ledger | Per ExposureKey, Σ `allocations.open_qty` = ledger quantity; checked by the projector on every commit | REQ-A-024 |
 | Broker vs allocations | Reconciliation compares `broker_positions.broker_qty` with Σ `allocations.open_qty` (including the EXTERNAL allocation); a difference sets `reconciling` | REQ-ACC-007 |
+| Environment isolation | Every financial key (AccountRef, ExposureKey, ExecKey, native identities, reservations) contains venue, environment and account; a row of one environment can never join, match or deduplicate a row of the other | REQ-A-029 |
 | No opposing allocations | Opposite-sign allocations on one ExposureKey are refused before the order exists (`OPPOSING_ALLOCATION_ON_CONTRACT`) | REQ-A-025 |
 | No oversell | `executable_sell_qty` ≤ `open_qty` per allocation, and Σ over an ExposureKey ≤ broker long qty | REQ-PRT-015 |
 

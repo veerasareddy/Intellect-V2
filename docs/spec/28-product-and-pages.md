@@ -49,6 +49,7 @@ Each is added in V1's visual language; none changes V1's layout beyond its own p
 | A11 | Engine-side vs broker-side protection notice while exposure is open | Positions, top bar | REQ-REL-013 |
 | A12 | Config forms generated from the manifest: plain-English names, essentials first, one Review & save, History and rollback | Config | REQ-UI-040 |
 | A13 | Scenario player and events drawer (mock only) | all | REQ-UI-046 |
+| A14 | Manual route badge next to BUY/SELL and on every order row; `AUTO: …` Dry Run chip; red `REAL ORDER` confirmation for a live account | Manual, Positions, top bar | REQ-UI-050 |
 
 ### 1c. V1 behaviour kept on purpose
 
@@ -103,10 +104,11 @@ fill → one protective target sell → shield (hard stop, time stop, max hold) 
 broker-zero → receipt → one wealth posting. Seen in: Trade Story (decision) → Positions (open) →
 Analytics (closed) → Wealth (plan).
 
-**F4 Manual scalp.** Manual → instrument → delta → BUY, BUY → strip shows the order, then the
-position → exit with `X` or the strip button. Manual orders reach the broker even with Dry
-Run on; the armed button says so. Manual positions are USER_MANAGED unless TRG or
-PROTECTION_ONLY was chosen.
+**F4 Manual scalp.** Manual → instrument → delta → BUY → confirm (destination shown: account
+or 🧪 SIM, red `REAL ORDER` for a live account) → strip shows the order with its destination,
+then the position → exit with `X` or the strip button. Manual orders follow the manual route,
+not Auto Dry Run (16 DRY-9). Manual positions are USER_MANAGED unless TRG or PROTECTION_ONLY
+was chosen.
 
 **F5 Spread trade.** Manual (MULTI ticket) → structure, side, delta, width → quantity from
 the plan (lane) or entered (manual) → two-press confirm → one native combo → Spreads tracks

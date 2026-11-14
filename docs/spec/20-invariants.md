@@ -26,17 +26,18 @@ Only these four may be HALT: `journal_append_failures`, `database_integrity`,
 | `ledger_unbalanced_entries` | 0 | — | ≥ 1 | HALT | projector |
 | `unprotected_exposure_seconds_over_budget` | 0 | > 0 | > 2 s on any key | SCOPE | protection FSM timers |
 | `protection_over_coverage` | 0 | — | ≥ 1 key | SCOPE | protection FSM |
-| `unknown_orders` | 0 | 1 | ≥ 3 | SCOPE | order FSM |
+| `unknown_orders` | 0 | 1 | ≥ 3 | SCOPE | order FSM (UNKNOWN and UNKNOWN_OWNER_ACKNOWLEDGED both count) |
+| `late_fill_watches` | 0 | 1 | ≥ 3 | REPORT | order FSM (each keeps its ExposureKey quarantined) |
 | `oversell_events` | 0 | — | ≥ 1 | SCOPE | ledger (short where long expected) |
 | `reconcile_mismatches` | 0 | 1 | ≥ 3 | SCOPE | reconciliation |
 | `wealth_drift` | 0 | > $0 | > $5 | REPORT | wealth projector |
 | `fill_to_protection_p999` | ≤ 35 ms | 20 ms | 35 ms | REPORT | PipelineTrace histograms (durable flush included) |
 | `signal_to_handoff_p999` | ≤ 35 ms | 20 ms | 35 ms | REPORT | PipelineTrace histograms (durable flush included) |
-| `executable_sell_over_long` | 0 | — | ≥ 1 allocation | SCOPE | protection (REQ-PRT-015); should be impossible, so any value is a defect |
+| `executable_sell_over_long` | 0 | — | ≥ 1 allocation | SCOPE | protection (REQ-PRT-015, REQ-PRT-018): Σ over distinct native sells; any value is a defect and triggers OVERLAP_DETECTED |
 | `orphan_intellect_orders` | 0 | — | ≥ 1 | SCOPE | reconciliation (ADR-0011 §6) |
 | `replace_gap_ms_max` | < 2,000 | 1,000 | 2,000 | REPORT | protection REPLACING timers (REQ-PRT-016) |
 | `allocation_ledger_mismatch` | 0 | — | ≥ 1 key | SCOPE | projector (REQ-A-024) |
-| `budget_leases_over_owner` | 0 | — | > $0 | SCOPE (all entries) | PortfolioGuard (REQ-A-027) |
+| `budget_leases_over_owner` | 0 | — | > $0 | SCOPE (all entries) | PortfolioGuard (REQ-A-027): owner budget − committed risk − unspent leases below 0 |
 | `unqualified_quote_entry_attempts` | 0 | 1 | ≥ 3 | REPORT | dispatch-time gate (REQ-API-009) |
 | `marketable_buy_unfilled` | 0 | 1 | ≥ 3 per session | REPORT | OrderTrace watchdog (17b L-26) |
 | `feed_stale_instruments` | 0 | 1 | ≥ 2 | HEAL | MarketHub feed FSM |

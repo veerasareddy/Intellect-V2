@@ -11,7 +11,7 @@ sequenceDiagram
   participant MH as MarketHub
   participant SG as SignalEngine (pure)
   participant PG as PortfolioGuard
-  participant AA as AccountAuthority (ibkr:DU…:paper)
+  participant AA as AccountAuthority (ibkr:paper:DU…)
   participant J as Journal
   participant V as IBKR adapter
   participant N as Notify / UI
@@ -19,7 +19,7 @@ sequenceDiagram
   SG->>SG: OSS trigger → lane spx_oss_call_2m rules → strike Δ0.30 → VOG GO → size 10
   SG->>AA: EntryIntent(decision_id, contract, qty 10, limit 4.00, shield DAY, target 3%)
   AA->>PG: budget slice check (local lease)
-  AA->>J: TradePlanned + OrderCreated(ENTRY, client_id = order_id)
+  AA->>J: TradePlanned + OrderCreated(ENTRY, order_id, native identity: IBKR order_id from nextValidId, orderRef)
   J-->>AA: durable_seq covers OrderCreated (ADR-0011)
   AA->>V: PlaceOrder BUY 10 @ 4.00
   V-->>AA: Ack
@@ -117,8 +117,8 @@ If leg quantities diverge at any point, the plan enters `LEG_EXPOSURE_ALERT`
 
 | State at crash | After restart |
 |---|---|
-| Entry working, partial fill | Journal replay restores the trade as OPEN with filled qty; venue query by client ID returns the entry's true state; protection is checked against required qty and repaired if short |
-| Protection placed but not acknowledged | Query by client ID: found → adopt; not found → obligation stays, place again |
+| Entry working, partial fill | Journal replay restores the trade as OPEN with filled qty; venue lookup by native identity returns the entry's true state; protection is checked against required qty and repaired if short |
+| Protection placed but not acknowledged | Lookup by native identity: found → adopt. Not found → the sell stays UNKNOWN and counts as executable (no second sell, REQ-PRT-015); it is placed again only after PROVEN_NOT_ACCEPTED or venue terminal evidence. The gap is alerted CRITICAL (`order.unknown`) |
 | Shield time stop already fired (profit lock) | Shield state restored from the journal before the first evaluation, so the time stop does not fire again (REQ-PRT-010) |
 | Exit ladder mid-rung | Ladder state is intentionally not persisted; on restart the hard stop re-evaluates; if still triggered, the ladder restarts at RUNG0 from the fresh bid |
 | Position flat but fees pending | Trade stays FLAT_PENDING_FINAL; fee timeout continues from the journaled flat time |

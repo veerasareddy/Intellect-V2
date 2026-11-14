@@ -93,8 +93,13 @@ and, if the answer is still missing, the RECONCILING overlay.
   execution; append any missing executions as normal fill entries (REQ-ACC-008). Never infer a
   fill from a position change.
 - If history cannot explain the difference, the key stays RECONCILING and the owner decides
-  (adopt broker quantity as an EXTERNAL adjustment, or investigate). Protection follows the
-  larger of the two quantities until resolved, so the position is never under-protected.
+  (adopt broker quantity as an EXTERNAL adjustment, or investigate).
+- Protection while RECONCILING (corrected 2026-11-14, R09): sells never exceed the sell bound
+  (REQ-PRT-017). Broker **above** ledger (a fill not yet seen): protect the ledger quantity now,
+  fetch execution history at once, and raise CRITICAL for the unexplained excess; a recovered
+  fill joins its trade and is protected immediately. Broker **below** ledger with a snapshot
+  newer than the last fill (an exit not yet seen): new sells are capped at the broker quantity;
+  working sells stay; history is fetched. An older snapshot never limits protection.
 
 ## 7. Worked example (required fixture `T-ACC-010`)
 

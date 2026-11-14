@@ -16,7 +16,7 @@ stretch target for compute only; none of its numbers is binding until measured.
 | Protection | Fill event read from the venue socket | Protective order bytes handed to the transport | **p99.9 ≤ 35 ms** | Same as above; the fill record and the protective order share one flush |
 
 Measured on the reference machine and on the owner's Mac, under each load in §1a. A run that
-does not meet the target on any supported OS blocks `ARCHITECTURE_FROZEN` until the design or
+does not meet the target on any supported OS blocks `S0_CERTIFIED` until the design or
 the target is changed by the owner.
 
 ## 1a. Load cases (REQ-PERF-009)
@@ -81,6 +81,11 @@ A fill time depends on the market and is never claimed in any class; a marketabl
   p50/p99/p99.9 and the venue class for each broker (REQ-PERF-005, REQ-UI-014).
 - `criterion` benchmarks replay the reference workload; CI fails when any internal p99
   regresses by more than 10% against the stored baseline (REQ-PERF-006, T-PERF-006).
+- **Evidence (second review R12).** Every benchmark run stores its raw HDR histograms, the
+  commit hash, machine and OS description, load case and durable-flush primitive. Venue traces
+  keep dispatch (bytes handed to the transport), venue ack and fill as separate stamps. No
+  target is reported as met without a stored run, and planned tests are never reported as
+  passed.
 - Latency breaches raise the REPORT invariant `fill_to_protection_p99` (20-invariants).
 
 ## 4. What could break the budget, and the guard

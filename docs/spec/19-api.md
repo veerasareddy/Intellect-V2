@@ -67,7 +67,7 @@ blocked by mode (HALTED, EXIT_ONLY, RTH restart), 503 owner component not ready.
 | `PATCH /v1/orders/{order_id}` | AccountAuthority | Modify price or quantity of one order | T-API-031 |
 | `DELETE /v1/orders/{order_id}` | AccountAuthority | Cancel one order | T-API-032 |
 | `POST /v1/orders/cancel-all` | AccountAuthority | Cancel every working order | T-API-033 |
-| `POST /v1/orders/{order_id}/declare-dead` | AccountAuthority | Record the owner's declaration that one UNKNOWN order is dead | T-API-094 |
+| `POST /v1/orders/{order_id}/owner-resolution` | AccountAuthority | Record the owner's acknowledgement or off-platform resolution of one UNKNOWN order | T-API-094 |
 | `GET /v1/orders/{order_id}/trace` | api (projection) | Return one order's OrderTrace from displayed quote to UI state | T-API-095 |
 | `POST /v1/spreads/preflight` | AccountAuthority | Check a combo and issue a preflight token | T-API-034 |
 | `POST /v1/spreads` | AccountAuthority | Place one spread as a native combo | T-API-035 |
@@ -151,7 +151,8 @@ blocked by mode (HALTED, EXIT_ONLY, RTH restart), 503 owner component not ready.
     { "name": "fat_finger", "result": "PASS", "values": { "limit": "4.00", "mid": "4.05" } },
     { "name": "max_qty", "result": "PASS", "values": { "qty": 10, "max": 50 } },
     { "name": "tick_grid", "result": "PASS", "values": { "tick": "0.10" } } ],
-  "warnings": [ "Manual orders go to the broker even when Dry Run is on" ],
+  "route": { "manual_route": "ACCOUNT", "destination": "ibkr:paper:DU…4567", "real_money": false },
+  "warnings": [],
   "can_submit": true,
   "summary": { "cost": "4000.00", "target_px": "5.00" } }
 ```
@@ -171,10 +172,14 @@ qualification (REQ-MD-015), venue readiness and capability, kill switch and mode
 policy. A failure refuses the order with its reason code; nothing is sent. `quick: true`
 skips only the token and the UI confirmation; it never skips a gate.
 
-`POST /v1/orders/{order_id}/declare-dead` `{ "confirm_text": "DECLARE DEAD", "note": "…" }`
-is accepted only for an order in UNKNOWN; it records `OrderDeclaredDead` with the note, releases
-the order's reservations and leaves the ExposureKey RECONCILING until the next matching
-reconcile (REQ-A-026).
+`POST /v1/orders/{order_id}/owner-resolution`
+`{ "kind": "ACKNOWLEDGE_RISK" | "OFF_PLATFORM_RESOLVED", "reauth": {…}, "ack_text": "…",
+"broker_reference": "…", "note": "…" }` is accepted only for an order in UNKNOWN (or
+UNKNOWN_OWNER_ACKNOWLEDGED for the second kind) after a fresh password (and TOTP) check.
+`ack_text` must repeat the worst-case exposure the engine shows. Neither kind releases a
+reservation: ACKNOWLEDGE_RISK keeps everything; OFF_PLATFORM_RESOLVED ends the order and starts a
+LATE_FILL_WATCH that keeps quarantine and worst-case risk until venue evidence or expiry
+(08 §Order T-FSM-160 … 162, REQ-A-026).
 
 ### Dry Run
 
@@ -188,7 +193,7 @@ CONFIRMATION_REQUIRED`.
 
 ```json
 { "reason_code": "SWITCH_CONFLICT", "message": "Open exposure on SPX",
-  "evidence": { "previous": "SPX", "positions": ["ibkr:DU…:SPXW:SPX:20261112:5900:C"],
+  "evidence": { "previous": "SPX", "positions": ["ibkr:paper:DU…:SPXW:SPX:20261112:5900:C"],
                 "working_orders": 1 } }
 ```
 

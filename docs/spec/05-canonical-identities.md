@@ -13,12 +13,13 @@ generated into the UI contract (REQ-API-008).
 | ContractId | `CLASS:UNDERLYING:YYYYMMDD:STRIKE:RIGHT` | `SPXW:SPX:20261112:5900:C` | **The only identity of an option** (REQ-A-015). Strike written without trailing zeros (`5902.5`). Right is `C` or `P`. Series attributes come from the option-series registry, never from the string |
 | VenueContractRef | `{venue, native_id}` | `{ibkr, 735184421}`, `{tastytrade, ".SPXW261112C5900"}` | A mapping to a ContractId, never an identity |
 | VenueId | `ibkr` · `tastytrade` · `schwab` · `tradier` · `sim` | `ibkr` | Closed set |
-| AccountRef | `venue:account_number` | `ibkr:DU1234567` | Masked to last 4 digits in alerts and logs |
-| ExposureKey | `venue:account:ContractId` | `ibkr:DU1234567:SPXW:SPX:20261112:5900:C` | Scope of the broker position, quarantine and reconciliation. Trades hold **allocations** on it (10 §3) |
+| AccountRef | `venue:environment:account_number` | `ibkr:paper:DU1234567` | Environment is part of the identity (R02): the same account text in paper and live is two accounts. Masked to last 4 digits in alerts and logs |
+| ExposureKey | `venue:environment:account:ContractId` | `ibkr:paper:DU1234567:SPXW:SPX:20261112:5900:C` | Scope of the broker position, quarantine and reconciliation. Trades hold **allocations** on it (10 §3) |
 | AllocationId | `ExposureKey` + `trade_id` (+ `leg_id` for a spread leg) | `…:5900:C#T-7F3K2Q` | Scope of protection, lots and P&L for one trade |
 | TradeId | UUIDv7; display `T-` + 6 base32 chars | `T-7F3K2Q` | Created only when an order is about to be sent (REQ-A-021) |
-| OrderId | UUIDv7; sent as venue client order ID (base32, trimmed to venue limit) | `01J…` | Venue order ID is a mapping |
-| ExecId | Venue execution ID | `0000e0d5.6730f1a2.01.01` | Dedupe key (REQ-ACC-001) |
+| OrderId | UUIDv7 | `01J…` | Intellect's identity of an order. **Never sent as a native broker ID** and never truncated into one (R03); the venue sees a NativeOrderIdentity (§1a) |
+| NativeOrderIdentity | Per venue: native order ID, stable host ID, client reference, connection | `{ibkr, paper, DU…, order_id 30412, perm_id 1840023391, order_ref "I2K7Q3M9X1P", client_id 701}` | Allocated and journaled **before** the order's durable flush (§1a) |
+| ExecKey | `(venue, environment, account, native_exec_id, correction_seq)` | `(ibkr, paper, DU1234567, 0000e0d5.6730f1a2.01, 1)` | Dedupe key (REQ-ACC-001). Native execution IDs are unique only inside one broker account, so they are never deduplicated across venue, environment or account (R02). A correction keeps the base ID, increments `correction_seq` and links `corrects` to the key it replaces |
 | CommandId | UUIDv7 | | One per API command |
 | IdempotencyKey | SHA-256 of the logical operation (`trade_id`, action, params) | | Same key twice → original outcome, no second effect (REQ-A-017) |
 | EventId | UUIDv7 per journal record | | Distinct from idempotency key and payload hash |
@@ -27,6 +28,30 @@ generated into the UI contract (REQ-API-008).
 | ReceiptId + revision | UUIDv7 + integer from 1 | `R-…` v2 | Revisions never edit earlier ones (REQ-ACC-005) |
 | ConfigVersion | Monotonic integer + SHA-256 | `v42 · 9f1c…` | Stored on each trade (REQ-CFG-005) |
 | LaneId | Slug | `spx_oss_call_2m` | Unique per install |
+
+### 1a. Native order identity and execution scope (REQ-A-028, REQ-A-029)
+
+Added 2026-11-14 (second review R02, R03). Brokers do not accept an arbitrary UUID as their
+order identity: the IBKR TWS API `placeOrder(id, contract, order)` takes an **integer** order
+ID from the session's `nextValidId` sequence, with `orderRef` as an optional free-text
+reference and `permId` as the host's stable ID. Other venues have their own rules, recorded as
+certified capabilities (26 §2), never assumed.
+
+| Field | Meaning | Rule |
+|---|---|---|
+| `order_id` | Intellect UUIDv7 | Canonical; every journal record and API object uses it |
+| `native_order_id` | The ID the venue requires on submit (IBKR: int from `nextValidId`; a REST venue may assign its own on ack) | When the venue needs it before submit, the adapter allocates it from a journaled pool and it is written in `OrderCreated`, so a crash can never reuse it. IBKR: after every reconnect the pool restarts at `max(nextValidId, highest journaled id + 1)` |
+| `native_host_id` | Venue's stable ID once known (IBKR `permId`, a REST order ID) | Recorded on ack; the primary lookup key after it is known |
+| `client_ref` | Short correlation token in the venue's free-text field when it has one (IBKR `orderRef`) | `I2` + 10 base32 characters derived from `order_id`; uniqueness is checked against the journal at allocation, and a collision draws the next token. It is a correlation hint, not an identity |
+| `connection` | Venue session identity (IBKR `clientId`, REST API key fingerprint) | IBKR orders are owned by the `clientId` that placed them; the adapter records it so recovery queries the right session (`reqAllOpenOrders`, `reqCompletedOrders`, `reqExecutions`) |
+| `lookup` | Certified capability: `BY_HOST_ID`, `BY_CLIENT_REF`, `BY_NATIVE_ID`, `HISTORY_ONLY`, `NONE` | The UNKNOWN protocol uses the strongest certified lookup; with `NONE` an order can leave UNKNOWN only through venue status, execution evidence or the owner path in 08 §Order |
+
+Attribute matching (same contract, side, quantity and limit near the same time) is shown to the
+owner as a candidate, never used as evidence by the engine.
+
+**Execution scope.** `ExecKey` (table above) scopes every native execution ID to its venue,
+environment and account. Raw native IDs, the correction lineage (`corrects`) and the venue's
+own timestamps are kept on every execution row.
 
 ### ContractId parse and format rules
 
@@ -44,6 +69,15 @@ AM-settled SPX monthly from a PM-settled SPXW option with the same date, strike 
   last trade time, multiplier, deliverable, the underlying it settles against, and per-venue
   symbology templates. A ContractId whose `(CLASS, expiry)` has no registry entry is refused
   with `UNKNOWN_OPTION_SERIES`.
+- **Immutability (second review R13, REQ-A-030).** A series record is append-only and versioned
+  (`series_version`). Every order, execution and trade stores the series version it was
+  created under, and its historical meaning never changes. A content pack can add a new version
+  (with a reason) but cannot edit or delete one. A deliverable adjustment after a corporate
+  action is a **new class** (as OCC lists it, e.g. `SPY1`), so old orders, receipts and the
+  5-session bar history of the old class stay exactly as they were. A change that would alter
+  settlement, multiplier or deliverable of a series with open exposure is refused with
+  `SERIES_CHANGE_WITH_EXPOSURE`; a re-listing under a new native symbol is a new venue mapping,
+  not a new series.
 - **Venue mappings.** `VenueContractRef → ContractId` is many-to-one. A venue symbol that
   would map to two ContractIds, or a ContractId that maps to two different native IDs on one
   venue, is refused with `CONTRACT_MAPPING_CONFLICT` and alerted; the chain row is hidden

@@ -98,8 +98,9 @@ was flushed; that window is now closed.
    record's `seq`.
 2. The journal writer flushes on demand (`fdatasync` / `F_FULLFSYNC` / `FlushFileBuffers`) and
    publishes `durable_seq` when the flush completes.
-3. The dispatcher writes a command to the venue only when `seq ≤ durable_seq`, using the
-   OrderId as the client order ID (base32, trimmed to the venue's length limit).
+3. The dispatcher writes a command to the venue only when `seq ≤ durable_seq`. The command
+   carries the order's NativeOrderIdentity (05 §1a), allocated by the adapter and written into
+   the same durable record; the Intellect UUID is never truncated into a native ID.
 4. After a crash nothing is re-sent. Every non-terminal order is resolved by the UNKNOWN
    protocol (08 §Order); entries on its ExposureKey stay blocked until it is resolved.
 
@@ -108,10 +109,10 @@ was flushed; that window is now closed.
 | Before append | No record | Nothing | Nothing to do |
 | Appended, flush not complete | Record may or may not exist | Nothing (send is gated on `durable_seq`) | Absent → nothing. Present → UNKNOWN(`POSSIBLY_SENT`), UNKNOWN protocol, never re-sent |
 | Durable, bytes not written | Record | Nothing | UNKNOWN(`POSSIBLY_SENT`) → UNKNOWN protocol |
-| Bytes written, no ack | Record | Order may exist | UNKNOWN protocol: client-ID query, execution history, position |
-| Acked | Record | Order | Client-ID query → adopt the true state |
+| Bytes written, no ack | Record (with native identity) | Order may exist | UNKNOWN protocol: strongest certified lookup (host ID, client ref, native ID), execution history, position |
+| Acked | Record | Order | Lookup by host ID → adopt the true state |
 
-A venue order with an Intellect client ID and no journal record (`ORPHAN_INTELLECT_ORDER`)
+A venue order carrying an Intellect `client_ref` or a journaled native ID but no journal record (`ORPHAN_INTELLECT_ORDER`)
 cannot occur by construction; finding one is a CRITICAL defect (ADR-0011 §6).
 
 ## 6. Startup sequence
@@ -157,7 +158,26 @@ budget leases. Every step is a journal record, so a crash restores the exact sta
 | Grant | `BudgetLeaseGranted{lease_id, account, amount, expires_ts, summary_ts}` | Requests are served one at a time; Σ live leases ≤ owner budget at every instant. No grant when the account's broker summary is older than `risk.budget_summary_max_age_s` (5 s) |
 | Reserve | Inside `OrderCreated`: `reservation{lease_id, amount}` | Amount = worst-case loss of the order: premium × qty × multiplier for a long option, `max_loss` for a spread. Refused locally with `RISK_BUDGET_EXCEEDED` when the lease cannot cover it |
 | Release | `BudgetReservationReleased` | Only when the order is terminal with evidence (never on timeout; UNKNOWN keeps its reservation) |
-| Return / expiry | `BudgetLeaseReturned`, `BudgetLeaseExpired` | Unused amount returns to the owner pool; a lease expires after `risk.budget_lease_ttl_s` (60 s) unless renewed |
-| Boot | — | Leases past expiry are expired on replay; no new grants until every venue is past SYNCING and its summary is fresh |
+| Return / expiry | `BudgetLeaseReturned`, `BudgetLeaseExpired` | Only the lease's **unspent** amount returns to the owner pool; amounts already turned into committed risk stay committed (below). A lease expires after `risk.budget_lease_ttl_s` (60 s) unless renewed |
+| Boot | — | Committed risk is rebuilt from allocations, reservations and watches (never from leases); leases past expiry are expired on replay; no new grants until every venue is past SYNCING and its summary is fresh |
+
+**Conservation (corrected 2026-11-14, second review R05).** A lease is permission to commit
+risk; spending it moves the amount from the lease into committed risk, and expiry can never
+move it back. PortfolioGuard keeps one balance:
+
+```
+committed_risk(account) = Σ worst-case loss of open allocations
+                          (long option: cost of open lots; spread: max_loss of open units)
+                        + Σ HELD reservations of working entry orders
+                        + Σ worst-case risk of UNKNOWN and UNKNOWN_OWNER_ACKNOWLEDGED orders
+                        + Σ risk held by LATE_FILL_WATCHes
+available_owner_budget  = owner_budget − Σ_accounts committed_risk − Σ active leases' unspent amount
+invariant               : available_owner_budget ≥ 0 at every instant
+```
+
+Committed risk falls only when its cause ends with evidence (an allocation closes, an order is
+terminal, a watch is released). Example: owner budget 1,000; account A commits 800 in an open
+trade; A's lease expires → only A's unspent 200 returns; account B asking for 800 is refused
+because 800 is still committed (`R2-LEASE-EXPIRE-OPEN`).
 
 Daily-loss and open-risk rails read these records, not a cached account summary.

@@ -110,7 +110,9 @@ stateDiagram-v2
   UNKNOWN --> ACKED
   UNKNOWN --> FILLED
   UNKNOWN --> NOT_ACCEPTED
-  UNKNOWN --> OWNER_DECLARED_DEAD
+  UNKNOWN --> UNKNOWN_OWNER_ACKNOWLEDGED
+  UNKNOWN --> OFF_PLATFORM_RESOLVED
+  UNKNOWN_OWNER_ACKNOWLEDGED --> OFF_PLATFORM_RESOLVED
 ```
 
 | From | Event | To | Test |
@@ -118,7 +120,7 @@ stateDiagram-v2
 | — | Authority creates order; mutation record appended to the journal | CREATED | T-FSM-022 |
 | CREATED | Record durable (`seq ≤ durable_seq`), then bytes written to the venue socket | SUBMITTING | T-FSM-023 |
 | SUBMITTING | Venue ack | ACKED | T-FSM-024 |
-| SUBMITTING | No answer within venue ack timeout (IBKR 3 s, REST venues 5 s) | UNKNOWN (no retry; query by client ID) | T-FSM-025 |
+| SUBMITTING | No answer within venue ack timeout (IBKR 3 s, REST venues 5 s) | UNKNOWN (no retry; query by the strongest certified native lookup) | T-FSM-025 |
 | SUBMITTING | Venue reject | REJECTED (terminal) | T-FSM-026 |
 | ACKED | Venue reject after ack | REJECTED (terminal) | T-FSM-027 |
 | ACKED | Partial fill | PARTIAL (remaining qty is live coverage) | T-FSM-028 |
@@ -135,16 +137,21 @@ stateDiagram-v2
 | UNKNOWN | Query finds order working | ACKED | T-FSM-039 |
 | UNKNOWN | Query finds order filled | FILLED (executions recovered from history) | T-FSM-040 |
 | UNKNOWN | Query finds nothing (NOT_FOUND) | UNKNOWN(NOT_FOUND, attempt n): reservations, quarantine and executable-quantity counting kept; alert `order.unknown`, CRITICAL after `order.unknown_escalate_s` | T-FSM-041 |
-| UNKNOWN | PROVEN_NOT_ACCEPTED: the venue's `client_id_lookup` is CERTIFIED authoritative and says the ID was never accepted, AND execution history since creation has no execution for it, AND broker position equals the ledger, AND `order.unknown_min_settle_s` has passed | NOT_ACCEPTED (terminal; reservations released) | T-FSM-140 |
+| UNKNOWN | PROVEN_NOT_ACCEPTED: the venue's certified `lookup` (05 §1a) is authoritative for the session and says the native identity was never accepted, AND execution history since creation has no execution for it, AND broker position equals the ledger, AND `order.unknown_min_settle_s` has passed | NOT_ACCEPTED (terminal; reservations released) | T-FSM-140 |
 | UNKNOWN | Query finds a terminal status (cancelled, rejected, expired) with the venue's evidence | that terminal state | T-FSM-141 |
-| UNKNOWN | Owner declares the order dead (typed confirmation, note) | OWNER_DECLARED_DEAD (terminal, audited); ExposureKey stays RECONCILING until the next matching reconcile | T-FSM-143 |
+| UNKNOWN | Owner acknowledges the risk: re-authenticated (password, and TOTP when enabled), typed acknowledgement that names the worst-case exposure in dollars | UNKNOWN_OWNER_ACKNOWLEDGED: nothing released; quarantine, reservation and executable counting kept; CRITICAL reminders every 15 min instead of every 60 s | T-FSM-143 |
+| UNKNOWN or UNKNOWN_OWNER_ACKNOWLEDGED | Owner records an off-platform resolution: re-authenticated, broker reference (ticket, chat or confirmation number), statement that the broker's order and execution screens show no such order | OFF_PLATFORM_RESOLVED (order terminal, audited); its quarantine and worst-case risk move to a LATE_FILL_WATCH on the ExposureKey — **not released** | T-FSM-160 |
+| LATE_FILL_WATCH | An execution arrives for the order's native identity | Applied to its trade (a continuation trade if that trade is FINAL), protection obligated at once, CRITICAL `order.late_fill_after_resolution` | T-FSM-161 |
+| LATE_FILL_WATCH | The venue's complete execution history for the order's session shows no execution for it, or the contract has expired and a broker position observed after expiry equals the ledger | Watch released: risk reservation returned, entries on the ExposureKey allowed again | T-FSM-162 |
 | CREATED or SUBMITTING | Engine restart finds no ack and no terminal record | UNKNOWN(`POSSIBLY_SENT`); never re-sent | T-FSM-145 |
-| REPLACE_PENDING | Fill on the original before the venue confirms the change | REPLACE_PENDING with filled qty (the venue reduces the replacement; both sizes count as executable) | T-FSM-146 |
+| REPLACE_PENDING | Fill on the original before the venue confirms the change | REPLACE_PENDING with filled qty; one native order under certified ATOMIC_AMEND counts max(old, new) remaining once | T-FSM-146 |
 | ACKED or PARTIAL | Venue expiry (end of day, 0DTE) | EXPIRED (terminal) | T-FSM-042 |
 
 **No timeout-based abandonment (REQ-A-026, review B04).** Absence from an open-order query
 never proves an order was not accepted. NOT_FOUND and PROVEN_NOT_ACCEPTED are different
-evidence; only the second (or the owner) releases exposure and risk reservations. While an
+evidence; only the second, or the end of a LATE_FILL_WATCH, releases exposure and risk
+reservations. An owner action never releases risk by itself (second review R04): it can only
+acknowledge the risk or start a late-fill watch. While an
 order is UNKNOWN it counts as able to fill: a SELL counts toward `executable_sell_qty`, a BUY
 keeps its risk reservation and makes any later fill evidence create protection at once.
 
@@ -192,7 +199,9 @@ stateDiagram-v2
 | REPLACING | Old order terminal (CANCELLED or FILLED) | PLACING for the remaining open qty, or NONE when flat | T-FSM-148 |
 | REPLACING | No terminal confirmation within `protection.replace_gap_max_ms` | OBLIGATED; old order UNKNOWN; ExposureKey quarantined; CRITICAL `protection.replace_stuck`; nothing new placed | T-FSM-149 |
 | COVERED | Desired change on a venue certified `ATOMIC_AMEND` or `BROKER_CANCEL_REPLACE` | COVERED with the order REPLACE_PENDING | T-FSM-150 |
-| any | A new or larger sell would make `executable_sell_qty` exceed the allocation's open long qty or the broker-confirmed long qty | refused `SELL_WOULD_EXCEED_LONG`; nothing sent | T-FSM-151 |
+| any | A new or larger sell would make `executable_sell_qty` (Σ over distinct native orders) exceed the allocation's open qty or the ExposureKey sell bound | refused `SELL_WOULD_EXCEED_LONG`; nothing sent | T-FSM-151 |
+| any | `executable_sell_qty` is already above the long (two native sells live for one quantity, or an UNKNOWN sell surfaced) | OVERLAP_DETECTED: ExposureKey quarantined, every sell except the oldest acked one cancelled, nothing new sent, CRITICAL `protection.sell_overlap` | T-FSM-158 |
+| OVERLAP_DETECTED | Terminal evidence brings `executable_sell_qty` within the long | COVERED, GAP or NONE by the formula; quarantine cleared | T-FSM-159 |
 
 Venue change method (REQ-PRT-004, ADR-0012): by certified `replace_mode`. Until a venue is
 certified, every venue uses CANCEL_THEN_PLACE. Two executable sells for the same quantity are
@@ -352,7 +361,8 @@ Per-ExposureKey `ENTRY_BLOCKED(reason)` is a SCOPE overlay, not a platform mode.
 | COMBO_WORKING | All legs filled in ratio | OPEN | T-FSM-128 |
 | COMBO_WORKING or OPEN | Leg quantities diverge | LEG_EXPOSURE_ALERT: combo remainder cancelled at once, spread entries blocked on the account, CRITICAL alert repeated every 60 s until acknowledged | T-FSM-129 |
 | LEG_EXPOSURE_ALERT | Owner chooses close combo, close exposed leg or hold | EXITING, or HELD_BY_OWNER (audited) | T-FSM-152 |
-| LEG_EXPOSURE_ALERT | No owner answer within `spread.leg_exposure_owner_window_s` and a short leg is uncovered | LEG_MITIGATING: buy back each uncovered short leg with the stop ladder (risk-reducing only; never opens or sells a leg) | T-FSM-153 |
+| LEG_EXPOSURE_ALERT | No owner answer within `spread.leg_exposure_owner_window_s`, auto-buyback on, a short leg is uncovered, and every pre-order check in 14 §7 passes | LEG_MITIGATING: buy back that leg through the stop ladder, re-checking before each rung (risk-reducing only; never opens or sells a leg) | T-FSM-153 |
+| LEG_EXPOSURE_ALERT or LEG_MITIGATING | A fresh broker position shows the short leg already flat | Alert resolved, no order sent | T-FSM-163 |
 | LEG_MITIGATING | Every uncovered short leg is flat at the broker | RESIDUAL_LONG (remaining long legs held, loss limited to premium paid; owner decides) | T-FSM-154 |
 | OPEN | Take-profit, stop-loss, EOD, gamma or breach shield | EXITING | T-FSM-130 |
 | EXITING | Close price outside 0 … width + tolerance | EXITING + `INVALID_SPREAD_CLOSE_PRICE` | T-FSM-131 |

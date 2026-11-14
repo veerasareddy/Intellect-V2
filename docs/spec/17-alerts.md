@@ -45,9 +45,11 @@ causes retries with backoff; nothing upstream waits.
 | `protection.gap` | CRITICAL | critical | in-app, Telegram, email | — |
 | `protection.over` | CRITICAL | critical | in-app, Telegram, email | — |
 | `order.unknown` | CRITICAL | critical | in-app, Telegram, email | rejection, or that the order is dead |
+| `order.late_fill_after_resolution` | CRITICAL | critical | in-app, Telegram, email | that the earlier resolution was right |
 | `order.marketable_not_filled` | CRITICAL | critical | in-app, Telegram | that the order was rejected or will fill |
 | `order.orphan_intellect` | CRITICAL | critical | in-app, Telegram, email | — |
 | `protection.replace_stuck` | CRITICAL | critical | in-app, Telegram, email | that the position is protected |
+| `protection.sell_overlap` | CRITICAL | critical | in-app, Telegram, email | that the excess was cancelled before confirmation |
 | `trade.fill_after_terminal` | CRITICAL | critical | in-app, Telegram, email | a final P&L |
 | `trade.fill_after_final` | CRITICAL | critical | in-app, Telegram, email | that the earlier receipt changed |
 | `venue.disconnected` | CRITICAL | critical | in-app, Telegram, email | — |

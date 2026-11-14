@@ -174,6 +174,7 @@ and the reference page from it. CI fails if any field is not read by the engine
 | `spread.reprice_attempts` | int | 3 | 0–10 | HOT | REQ-SPR-003 |
 | `spread.take_profit_pct` | pct | 0.50 | 0.05–1 | NEXT_TRADE | REQ-SPR-004 |
 | `spread.stop_loss_pct` | pct | 1.00 | 0.10–5 | NEXT_TRADE | REQ-SPR-004 |
+| `spread.leg_exposure_auto_buyback` | bool | per D-20 | — | HOT | REQ-SPR-013 |
 | `spread.leg_exposure_owner_window_s` | seconds | 60 | 15–600 | HOT | REQ-SPR-012 |
 | `spread.eod_close_et` | time | 15:50 | 09:30–16:00 | NEXT_TRADE | REQ-SPR-004 |
 | `spread.gamma_shield_minutes` | minutes | 30 | 0–120 | NEXT_TRADE | REQ-SPR-004 |
@@ -235,6 +236,8 @@ and the reference page from it. CI fails if any field is not read by the engine
 | `mode.auto_dry_run_after_live_trade` | bool | false | — | HOT | REQ-DRY-008 |
 | `mode.rth_restart_blackout` | bool | true | — | HOT | REQ-API-007 |
 | `mode.fee_final_timeout_min` | minutes | 30 | 1–1440 | HOT | REQ-ACC-006 |
+| `mode.manual_route.paper` | enum | ACCOUNT | ACCOUNT/SIM | HOT | REQ-DRY-009 |
+| `mode.manual_route.live` | enum | per D-19 | ACCOUNT/SIM | HOT (re-auth to ACCOUNT) | REQ-DRY-009 |
 | `mode.operating_mode` | enum | ATTENDED | ATTENDED/UNATTENDED_ALWAYS_ON | HOT | REQ-REL-013 |
 
 ## Updates & Backups

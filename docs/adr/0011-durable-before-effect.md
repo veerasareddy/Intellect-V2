@@ -24,7 +24,7 @@ history during an outage, so the engine could hold exposure it cannot prove it c
 5. A command never re-sends after a crash. Recovery resolves each non-terminal order through the
    UNKNOWN protocol (08 §Order, REQ-A-026); protection and strategies then derive fresh intents
    with new OrderIds.
-6. An `ORPHAN_INTELLECT_ORDER` (a venue order carrying an Intellect client ID with no journal
+6. An `ORPHAN_INTELLECT_ORDER` (a venue order carrying an Intellect `client_ref` or journaled native ID with no journal
    record) is impossible by construction. If one is found it is a CRITICAL defect: the ExposureKey
    is quarantined, the order is imported as EXTERNAL/UNRESOLVED and the owner is alerted.
 7. If the journal cannot be written, the platform goes HALTED. Risk-reducing commands
@@ -40,9 +40,13 @@ history during an outage, so the engine could hold exposure it cannot prove it c
 | Before append | No record | Nothing (send impossible) | Nothing to do |
 | Appended, flush not complete | Record may or may not exist | Nothing (send gated on `durable_seq`) | Record absent → nothing. Record present → order UNKNOWN(`POSSIBLY_SENT`), resolved by the UNKNOWN protocol; never re-sent |
 | Durable, bytes not yet written | Record | Nothing | UNKNOWN(`POSSIBLY_SENT`) → UNKNOWN protocol |
-| Bytes written, no ack | Record (`OrderSubmitted` may be missing) | Order may exist | UNKNOWN protocol: query by client ID, execution history, position |
-| Acked | Record (+ `OrderAcked` if flushed) | Order | Query by client ID → adopt true state |
+| Bytes written, no ack | Record (`OrderSubmitted` may be missing) | Order may exist | UNKNOWN protocol: query by native identity (05 §1a), client ID, execution history, position |
+| Acked | Record (+ `OrderAcked` if flushed) | Order | Lookup by host ID → adopt true state |
 | Cancel durable, not sent | `OrderCancelRequested` | Original order still working | Order stays live coverage until the venue confirms; cancel re-issued under the same idempotency key |
+
+Native identity (amended 2026-11-14, R03): the venue never receives the UUID as its order ID.
+Any native ID a venue needs before submit is allocated and journaled inside the same durable
+record, so recovery knows exactly what was sent (05 §1a).
 
 ## Consequences
 - The send path now waits for one durable flush. That cost is measured per OS in S0 and is

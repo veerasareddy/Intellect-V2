@@ -21,3 +21,4 @@ ui/.vite/
 .env*
 *.key
 docs/ui/v1-capture/
+review-bundles/
