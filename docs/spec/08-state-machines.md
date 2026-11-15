@@ -341,6 +341,19 @@ Per-ExposureKey `ENTRY_BLOCKED(reason)` is a SCOPE overlay, not a platform mode.
 | FINAL | Correction | REVISED v(n+1); earlier versions unchanged | T-FSM-109 |
 | PROVISIONAL | Trade returns to OPEN after a late execution (trade cycle, fill after terminal) | VOID (kept for audit, never counted) | T-FSM-142 |
 
+### Wealth plan journey (wealth projector, per plan; derived from postings only)
+
+| From | Event / guard | To | Test |
+|---|---|---|---|
+| — | Plan selected; OPENING_BALANCE posted | ON_PLAN (week 1) | T-FSM-173 |
+| ON_PLAN | Book capital outside the week's band by the plan's rule | AHEAD or BEHIND (gap in dollars) | T-FSM-174 |
+| AHEAD or BEHIND | Book capital back inside the band | ON_PLAN | T-FSM-175 |
+| any | PLAN_FLOOR_CREDIT posted (seed floor, REQ-WM-004) | FLOOR_ENGAGED (until sizing credit returns to 0) | T-FSM-176 |
+| any | `wealth_drift` ≠ 0 on rebuild | RECONCILING: entries on the plan paused, CRITICAL `wealth.capital.discrepancy.v1` | T-FSM-177 |
+| RECONCILING | Drift explained by a posted REPAIR and rebuild equals live | previous state | T-FSM-178 |
+| any (not final week) | Week advance posted per the plan's rule | ON_PLAN (week n+1) | T-FSM-179 |
+| any (final week) | Final week's roll posted | COMPLETE (completion report issued) | T-FSM-180 |
+
 ### Alert delivery (Notify, per alert × channel)
 
 | From | Event | To | Test |

@@ -136,6 +136,30 @@ After entry the trade keeps its persisted target; a later config change never al
 shield reprice creates a newer desired state without changing the recorded target provenance
 (REQ-A-020). Partial targets T1/T2/T3 (29 IFL-066, D-22) use the same order per level.
 
+### Strategy fidelity (REQ-CFG-009, REQ-CFG-010, owner rule 2026-11-14)
+
+A strategy lane does exactly what its configuration says, and the record proves it.
+
+- **ConfigReceipt.** At the entry decision the engine writes the ConfigReceipt with the trade
+  (10 `config_receipts`): config version and hash, the resolved value and source of every
+  setting that mattered (lane rules, delta target and tolerance, VOG options, shield, target and
+  its source, wealth level, allocation %, rounding mode, caps, windows, cooldown) and what each
+  gate observed against it. Trade Story shows it with a configured-versus-executed comparison
+  (REQ-UI-052).
+- **Named adjustments only.** A configured value may change only through a registered
+  adjustment: entry price snapped **down** to the tick, target snapped **up**, quantity rounded
+  by `wealth.rounding_mode`, a configured `max_contracts_cap`, a venue increment. Each is
+  recorded as `{field, configured, applied, reason_code}`. No silent clamp, no default
+  substituted for a missing value, no setting ignored: an invalid or missing value refuses the
+  action with its reason (REQ-A-018).
+- **No hidden strategy logic.** A lane has no rule that is not in the manifest. A new behavior
+  becomes a manifest field with a behavior test first (REQ-CFG-011).
+- **Saved ≠ effective.** The UI shows the saved version, the engine's effective version and the
+  version each open trade runs under; a setting is shown as active only after the engine
+  acknowledges it (REQ-CFG-011, REQ-CFG-003).
+- **Plan fidelity.** Where a rail or the broker stops the entry the plan asked for, the
+  difference is a PLAN_DEVIATION (15 §8), never a silently smaller trade.
+
 ## 5. Decision record (REQ-SIG-006)
 
 | Gate | Order | PASS evidence | FAIL reason codes |

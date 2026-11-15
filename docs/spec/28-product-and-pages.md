@@ -49,6 +49,8 @@ Each is added in V1's visual language; none changes V1's layout beyond its own p
 | A11 | Engine-side vs broker-side protection notice while exposure is open | Positions, top bar | REQ-REL-013 |
 | A12 | Config forms generated from the manifest: plain-English names, essentials first, one Review & save, History and rollback | Config | REQ-UI-040 |
 | A13 | Scenario player and events drawer (mock only) | all | REQ-UI-046 |
+| A15 | Trade Story: ConfigReceipt and configured-versus-executed comparison with adjustments | Trade Story | REQ-UI-052, REQ-CFG-009 |
+| A16 | Wealth: weekly Plan Statement, plan-versus-actual dollars per ladder row, journey state, PLAN_DEVIATION list | Wealth | REQ-UI-052, REQ-WM-011 … 013 |
 | A14 | Manual route badge next to BUY/SELL and on every order row; `AUTO: …` Dry Run chip; red `REAL ORDER` confirmation for a live account | Manual, Positions, top bar | REQ-UI-050 |
 
 ### 1c. V1 behaviour kept on purpose

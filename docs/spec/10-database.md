@@ -54,7 +54,7 @@ Event families (types): `TradePlanned`, `OrderCreated`, `OrderSubmitted`, `Order
 `CommissionReported`, `ExecutionCorrected`, `LedgerEntryPosted`, `ProtectionChanged`,
 `ShieldStateChanged`, `TradeStateChanged`, `AllocationChanged`, `BrokerPositionObserved`,
 `BudgetLeaseGranted`, `BudgetLeaseReturned`, `BudgetLeaseExpired`, `BudgetReservationReleased`,
-`ReceiptIssued`, `WealthPosted`, `DecisionRecorded`,
+`ReceiptIssued`, `WealthPosted`, `ConfigReceiptRecorded`, `PlanDeviationRecorded`, `DecisionRecorded`,
 `ReconcileMismatch`, `ReconcileResolved`, `ConfigVersionApplied`, `ModeChanged`,
 `VenueStateChanged`, `FeedQualityChanged`, `AlertIntentCreated`, `AlertDelivery`.
 
@@ -161,6 +161,21 @@ CREATE TABLE decisions (
 CREATE TABLE wealth_postings (
   posting_id TEXT PRIMARY KEY, event_id TEXT NOT NULL UNIQUE, plan_id TEXT NOT NULL,
   kind TEXT NOT NULL, amount INTEGER NOT NULL, ref_trade_id TEXT, ts_ns INTEGER NOT NULL);
+
+-- Truth of what the config said when the trade was decided (REQ-CFG-009, REQ-CFG-010).
+CREATE TABLE config_receipts (
+  trade_id TEXT PRIMARY KEY REFERENCES trades, decision_id TEXT NOT NULL,
+  config_version INTEGER NOT NULL, config_hash TEXT NOT NULL,
+  resolved_json TEXT NOT NULL,      -- every setting that mattered, with value and source
+  observed_json TEXT NOT NULL,      -- what each gate compared against it
+  adjustments_json TEXT NOT NULL);  -- [{field, configured, applied, reason_code}]
+
+-- Every difference between plan or strategy and execution (REQ-WM-012).
+CREATE TABLE plan_deviations (
+  deviation_id TEXT PRIMARY KEY, event_id TEXT NOT NULL UNIQUE, plan_id TEXT NOT NULL,
+  trade_id TEXT, decision_id TEXT, kind TEXT NOT NULL, reason_code TEXT NOT NULL,
+  planned_qty INTEGER, executed_qty INTEGER, planned_amount INTEGER, executed_amount INTEGER,
+  ts_ns INTEGER NOT NULL);
 
 CREATE TABLE alert_outbox (
   alert_id TEXT PRIMARY KEY, event_id TEXT NOT NULL, severity TEXT NOT NULL, lane TEXT NOT NULL,

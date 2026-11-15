@@ -30,6 +30,12 @@ IBKR has paper and live accounts; Tastytrade, Schwab and Tradier are live only. 
 start with any live account linked, live Auto Dry Run is ON and the live manual route is SIM.
 Going live is an explicit, re-authenticated owner command that does not survive a restart.
 
+## Fidelity rule (ADR-0016)
+A strategy runs exactly as configured and a selected wealth plan is tracked to the cent. Every
+trade carries a ConfigReceipt; only recorded adjustments may change a configured value; every
+plan-versus-execution difference is a PLAN_DEVIATION; each plan week has a balanced Plan
+Statement. Promise fidelity and arithmetic, never profit.
+
 ## Working rules
 - The spec is frozen. A change to authority, order semantics, identities, durability, events
   or crates needs an ADR and a new freeze. Do not redesign to make a task easier.

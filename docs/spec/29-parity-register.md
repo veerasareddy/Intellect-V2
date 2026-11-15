@@ -16,8 +16,8 @@ test runs against engine code.
 
 | Status | Count | of which P0 | P1 | P2 |
 |---|---|---|---|---|
-| V2.0 | 76 | 51 | 22 | 3 |
-| V2.0 CHANGED | 45 | 39 | 6 | 0 |
+| V2.0 | 74 | 49 | 22 | 3 |
+| V2.0 CHANGED | 47 | 41 | 6 | 0 |
 | V2.1 | 23 | 2 | 13 | 8 |
 | **Total** | **144** | | | |
 
@@ -138,9 +138,9 @@ Health page) and IFL-068 (automated spread lane; manual spreads ship in V2.0).
 | IFL-110 | Trading | P0 | Immutable wealth-model attribution on every trade plan | — | trading::account | S7 | T-IFL-110 | **V2.0** — plan attribution at entry (REQ-WM-008) |
 | IFL-111 | Trading | P0 | Exactly-once wealth P&L credit and append-only ledger | — | trading::account (wealth postings) | S7 | T-IFL-111 | **V2.0** — REQ-WM-002, -006 |
 | IFL-112 | Research | P0 | Deterministic wealth stage advancement, withdrawals and sizing credit | Wealth | trading::account (wealth postings) | S7 | T-IFL-112 | **V2.0** |
-| IFL-113 | Config | P0 | Config-driven wealth sizing, strategy assignment and safe hot apply | Config → Wealth Models | runtime (ConfigAuthority) | S7 | T-IFL-113 | **V2.0** |
-| IFL-114 | Research | P0 | Wealth reconciliation, deterministic replay and zero drift | Wealth reconcile | trading::account, storage (replay) | S7 | T-IFL-114 | **V2.0** — wealth_drift = 0 |
-| IFL-115 | UI | P0 | Wealth Command Center, trade attribution, and plan adjustment preview | Wealth | api (wealth) | S7 | T-IFL-115 | **V2.0 CHANGED** — V1 Wealth page kept; plan adjustment preview added |
+| IFL-113 | Config | P0 | Config-driven wealth sizing, strategy assignment and safe hot apply | Config → Wealth Models | runtime (ConfigAuthority) | S7 | T-IFL-113 | **V2.0 CHANGED** — config receipt and named adjustments (REQ-CFG-009, -010) |
+| IFL-114 | Research | P0 | Wealth reconciliation, deterministic replay and zero drift | Wealth reconcile | trading::account, storage (replay) | S7 | T-IFL-114 | **V2.0 CHANGED** — weekly Plan Statement to the cent; independent oracle (REQ-WM-011, -014) |
+| IFL-115 | UI | P0 | Wealth Command Center, trade attribution, and plan adjustment preview | Wealth | api (wealth) | S7 | T-IFL-115 | **V2.0 CHANGED** — V1 Wealth page kept; plan vs actual, deviations, journey (28 A16) |
 | IFL-116 | Operations | P0 | Wealth plan isolation across live/paper, accounts and brokers | — | trading::account | S7 | T-IFL-116 | **V2.0 CHANGED** — environment in every key (REQ-A-029) |
 | IFL-117 | Alerts | P0 | Alert Center canonical source-event catalog | — | trading::alert_policy | S8 | T-IFL-117 + AT-xx | **V2.0 CHANGED** — 37 canonical keys adopted (17 §8) |
 | IFL-118 | Alerts | P0 | Single alert-policy and notification ownership | — | trading::alert_policy | S8 | T-IFL-118 + AT-xx | **V2.0** — AT-02 |

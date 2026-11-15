@@ -97,6 +97,67 @@ function refuses them with `WEALTH_EXCLUDED_BOOK`.
 of CLOSED_FINAL trades attributed to the plan + Σ owner postings`. Any non-zero value is a
 code defect (T-WM-006).
 
+## 8. Dollar-to-dollar plan tracking (REQ-WM-011 … REQ-WM-014, owner goal 2026-11-14)
+
+The goal of a selected plan is to carry it through its ladder with every dollar accounted for.
+V2 guarantees the **tracking**; it does not guarantee that the plan is completed or that any
+week's profit target is reached.
+
+**8.1 Plan Statement (per plan, per week).**
+
+```
+opening book capital
+ + Σ TRADE_PNL            (net of fees; late corrections included)
+ + Σ deposits and owner adjustments
+ − Σ WITHDRAWAL
+ = closing book capital          (= next week's opening book capital, exactly)
+sizing credit: shown apart; never part of book capital
+```
+
+Each term is a sum of journal postings; the statement is rebuilt from the journal and must equal
+the live projection (T-WM-006). Next to each ladder row the Wealth page shows **plan** and
+**actual** (Start, TradeStart, T1, T2, T3, Profit, EndWeek, Withdraw, Roll) with the variance in
+dollars. A trade still PROVISIONAL is shown as pending, not as plan progress.
+
+**8.2 Rules are data, rounding is exact.** The rules that turn actual results into the next
+week's numbers (when a week advances, held amount, withdrawal, roll) are fields of the plan in
+the content pack, each with a worked example for that plan. They are not in engine code. All
+arithmetic is integer micro-dollars rounded to the cent (half up); the remainder stays in capital,
+so `Σ withdrawals + roll = closing book` holds exactly. The mock engine's implementation is not
+the reference: an independent reference calculator, written without engine code, replays scripted
+win, loss, partial-exit and fee-correction sequences for all five plans and must match the engine
+to the cent (scenario 48).
+
+**8.3 Plan deviations (REQ-WM-012).** A PLAN_DEVIATION is recorded whenever execution differs
+from what the plan or strategy specified:
+
+| Kind | Example |
+|---|---|
+| `RAIL_REFUSED` | Entry refused: max positions, daily loss, fat finger |
+| `BUYING_POWER_REFUSED` | Plan quantity above broker buying power (REQ-WM-009) |
+| `PARTIAL_FILL` | 200 of 1,000 filled; the rest cancelled |
+| `TICK_SNAP` | Entry snapped down, target snapped up (REQ-MD-008) |
+| `QTY_ROUNDED` | Rounding mode applied to the plan quantity |
+| `CAP_APPLIED` | Owner-configured `max_contracts_cap` reduced the quantity |
+| `TARGET_CHANGED` | A shield repriced the target (13 §4) |
+| `ENTRY_MISSED` | Dry Run, kill switch, stale feed or start-safe pause (16 §4a) |
+
+Each records planned and executed quantity and dollars. The runtime never reduces a quantity
+silently: it either sends the wealth model's quantity or refuses with a named reason (8b rule).
+
+**8.4 Plan journey (derived from postings only; 08 §Wealth plan journey).**
+
+| State | Meaning |
+|---|---|
+| ON_PLAN | Book capital within the plan's band for the week (band is plan data) |
+| AHEAD / BEHIND | Above or below the band, with the dollar gap |
+| FLOOR_ENGAGED | Seed floor credit is active (§3) |
+| RECONCILING | `wealth_drift` ≠ 0: a defect, entries on the plan paused until explained |
+| COMPLETE | The final week's roll was posted. This is arithmetic completion, not a promise of profit |
+
+On COMPLETE the system issues a completion report: weeks on plan, deviations by kind, total
+variance in dollars, withdrawals, final book capital.
+
 ## Spreads and structure tagging (REQ-SPR-009, REQ-SPR-010, REQ-WM-008)
 
 Spreads follow the wealth plan their strategy lane names, exactly like single-leg lanes. The

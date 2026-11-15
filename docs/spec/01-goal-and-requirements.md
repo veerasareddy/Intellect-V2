@@ -23,6 +23,11 @@ Goals in priority order. When two goals conflict, the higher one wins.
 | 5 | Operator experience | The V1 "Intellect DNA" look, faster and clearer. |
 | 6 | Easy distribution | One git tag produces signed installers for three operating systems; updates are staged and reversible. |
 
+**Fidelity promise (owner, 2026-11-14).** A strategy runs exactly as configured, and a selected
+wealth plan is tracked dollar for dollar. V2 promises the **fidelity** of the configuration and
+the **arithmetic** of the ladder, with every difference between plan and execution recorded and
+explained. It never promises profit or that a plan will be completed (REQ-WM-013).
+
 **Non-goals for V2.0:** cloud hosting, several users on one install, Python, multiple UI themes.
 **Deferred to V2.1, signed with `DESIGN_FROZEN` (D-14, 29-parity-register):**
 research (backtest core, walk-forward, Monte Carlo, drift, pattern mining, replays), AI
@@ -195,6 +200,10 @@ added to V2.0 without a new freeze.
 - **REQ-WM-007** Withdrawals, resets and manual adjustments SHALL be owner commands with a reason, recorded as wealth postings.
 - **REQ-WM-008** Every wealth posting SHALL record the trade structure (SINGLE or SPREAD) and the lane, so plan views can separate single-leg and spread results.
 - **REQ-WM-009** Plan-floor credit and sizing credit SHALL NOT count as buying power; an entry sized above the broker's buying power after committed reservations SHALL be refused with `INSUFFICIENT_BUYING_POWER`, and the UI SHALL show book capital, sizing credit and broker buying power as separate numbers.
+- **REQ-WM-011** For every week of a selected plan the system SHALL produce a Plan Statement in which `opening book + Σ net trade P&L (fees included, corrections included) + Σ deposits and adjustments − Σ withdrawals = closing book` to the cent, each term a sum of journal postings, the week's closing book equal to the next week's opening book, and sizing credit shown apart from book capital.
+- **REQ-WM-012** WHEN a trade or entry differs from what the strategy or plan specified (refused by a risk rail, refused for buying power, partly filled, tick-snapped, quantity rounded, target changed by a shield), the system SHALL record a PLAN_DEVIATION with its kind, the planned and executed quantities and dollars and its reason, and the Wealth page SHALL show planned and executed side by side.
+- **REQ-WM-013** The system SHALL show each plan's journey state (ON_PLAN, AHEAD, BEHIND, FLOOR_ENGAGED, RECONCILING, COMPLETE) derived from postings only; COMPLETE SHALL mean the final week's roll was posted, and the system SHALL NOT state or imply that completion, profit or any week's target is assured.
+- **REQ-WM-014** Every rule that turns actual results into the next week's numbers (advance, held, withdrawal, roll) SHALL be data in the plan's content pack with a worked example per plan, SHALL use integer micro-dollar arithmetic rounded to the cent with remainders kept in capital, and SHALL be verified against an independently written reference calculator that does not share engine code.
 - **REQ-WM-010** Ladder notes (for example the V1 text "GUARANTEED WEEK") SHALL be shown as plan-template labels, never as a promise of returns.
 
 ### DRY — Dry Run and modes
@@ -229,6 +238,9 @@ added to V2.0 without a new freeze.
 - **REQ-CFG-003** Configuration changes SHALL follow draft → validate → apply → effective, producing a new version with an audit record; the owner SHALL be able to roll back to any earlier version.
 - **REQ-CFG-004** Each field SHALL declare an activation class: HOT, NEXT_TRADE, NEXT_FLAT or RESTART.
 - **REQ-CFG-005** Each trade SHALL store the config version it entered under; a later change SHALL NOT alter an open trade's parameters.
+- **REQ-CFG-009** Every trade SHALL persist a ConfigReceipt written in the same journal record as its entry decision: the config version and hash, the resolved value of every setting that influenced the decision, sizing and exits (lane rules, strike tolerance, VOG settings, shield, target with its source, wealth level, allocation %, rounding mode, caps, windows, cooldown), and the observed value each gate compared against it.
+- **REQ-CFG-010** WHEN the engine changes a configured value to a legal one (tick snap, quantity rounding, a configured cap, a venue increment), it SHALL record an adjustment with the configured value, the applied value and a registered reason; the engine SHALL NOT silently clamp, substitute a default, or ignore a setting, and a missing or invalid value SHALL refuse the action with a named reason.
+- **REQ-CFG-011** Every manifest field SHALL have a behavior test that changes the field and observes the specified effect; the UI SHALL show saved, effective and open-trade versions separately and SHALL NOT show a setting as active until the engine has acknowledged it effective.
 - **REQ-CFG-006** The configuration SHALL contain the sections Brokers & Routing, Instruments, Scanners, Option Strike Scanners, Strategies, Shields, Spreads, Wealth Models, Risk Rails, Alerts, Mode, Updates & Backups and Owner Profile.
 - **REQ-CFG-007** Configuration export and import SHALL use a signed bundle, and import SHALL be validated before apply.
 - **REQ-CFG-008** Each manifest field SHALL declare a level, basic or advanced; each section SHALL have at most 12 basic fields, and the UI SHALL show basic fields first with advanced fields collapsed.
@@ -354,9 +366,10 @@ Values, access and mock
 - **REQ-UI-046** In mock mode the UI SHALL provide a scenario player and an events drawer showing the event stream.
 - **REQ-UI-047** Status SHALL never be shown by colour alone; every coloured state SHALL also carry text or an icon, and every time SHALL be shown in ET.
 - **REQ-UI-051** WHEN the engine is in live with Dry Run ON because it just started, the top bar SHALL show `LIVE · AUTO: DRY RUN · STARTED SAFE` with a Go Live button that opens the confirmation of REQ-DRY-010 listing each live account; the UI SHALL NOT offer Go Live in the paper environment.
+- **REQ-UI-052** Trade Story SHALL show each trade's ConfigReceipt and a configured-versus-executed comparison with every adjustment; the Wealth page SHALL show the Plan Statement per week, the plan-versus-actual variance in dollars per ladder row, the journey state and every PLAN_DEVIATION.
 - **REQ-UI-050** The Manual ticket and every order row SHALL show the manual route destination (account, masked number, broker, LIVE in red) next to BUY and SELL, the Dry Run chip SHALL read `AUTO: …` to state that it covers automated entries only, and a live-account order confirmation SHALL be red and begin with `REAL ORDER`.
 - **REQ-UI-048** The UI SHALL show an order as SENT until the venue acknowledges it, as WORKING (with the venue's status text) after the ack, and as FILLED only on execution evidence; it SHALL NOT say "placed" before the ack, and every order SHALL open its OrderTrace.
-- **REQ-UI-049** Before `UI_PROTOTYPE_APPROVED`, `ui/` SHALL contain every V2 addition A1–A14 in 28 §1b, verified by an end-to-end test per addition.
+- **REQ-UI-049** Before `UI_PROTOTYPE_APPROVED`, `ui/` SHALL contain every V2 addition A1–A16 in 28 §1b, verified by an end-to-end test per addition.
 
 ### MOCK — Phase 1 prototype
 
