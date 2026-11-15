@@ -8,7 +8,7 @@ measured certification are now separate markers, in this order:
 |---|---|---|---|
 | `DESIGN_FROZEN` ✅ typed 2026-11-14 | Owner types it | After the reviewer returns GO on the spec (every R01–R08 resolved in the spec, R09 specified) and the owner has signed every OPEN_OWNER item in the Gate 0 packet | S0 only |
 | `S0_CERTIFIED` | Owner types it | After S0's exit criteria pass: crash matrix and durable-flush / 35 ms benchmarks measured on every supported OS | S0b and S1 |
-| `UI_PROTOTYPE_APPROVED` | Owner types it | After `ui-v1` passes the A1–A14 checks (REQ-UI-049) | S4 (the first slice that connects the UI to the engine) |
+| `UI_PROTOTYPE_APPROVED` | Owner types it | After `ui/` passes the A1–A14 checks (REQ-UI-049) | S4 (the first slice that connects the UI to the engine) |
 
 **S0 is a no-broker harness.** It may build `core` types, the journal with `durable_seq`, the
 dispatcher gate, a SimBroker and benchmarks. It may not contain a venue adapter that can reach
@@ -45,7 +45,7 @@ gate maps to V2 slices; nothing is dropped.
 
 | Baseline gate | Baseline content | V2 slice(s) |
 |---|---|---|
-| U0 | Interactive UI prototype | `ui-v1` + additions A1–A14, `UI_PROTOTYPE_APPROVED` |
+| U0 | Interactive UI prototype | `ui/` + additions A1–A14, `UI_PROTOTYPE_APPROVED` |
 | G0 | Requirements and architecture sign-off (`ARCHITECTURE_FROZEN`) | Gate 0 packets + `DESIGN_FROZEN` (renamed per second review R06) |
 | S0 | Rust foundation, replay, config | S0 (no-broker harness) → `S0_CERTIFIED` |
 | S1 | Market authority, option chain | S1 |

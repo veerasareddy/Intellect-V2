@@ -33,7 +33,7 @@ review. Versions are pinned in `rust-toolchain.toml`, `Cargo.lock`, `package-loc
 | Layer | Choice | Rule |
 |---|---|---|
 | Framework | React 19, TypeScript 5 strict | `strict`, `noUncheckedIndexedAccess` on |
-| Build | Vite, Node 22 LTS | Dev server on port 5273 with `strictPort` (never 5173, V1's port) |
+| Build | Vite, Node 22 LTS | Dev server on port 5373 with `strictPort` (never 5173, V1's port) |
 | State | Zustand for live projections; TanStack Query for request/response | One WebSocket client for the whole app |
 | Charts | uPlot (canvas) | No per-tick React re-render of charts |
 | Forms | react-hook-form + zod, generated from the config manifest | No hand-written config forms (REQ-CFG-001) |

@@ -1,13 +1,20 @@
 # Local toolchain (private Node runtime, not committed)
 .tools/
 
-# UI
+# UI build and test output
 ui/node_modules/
 ui/dist/
 ui/test-results/
 ui/playwright-report/
 ui/coverage/
 ui/.vite/
+*.tsbuildinfo
+
+# Rust (from S0)
+target/
+
+# Review bundles built by scripts/review-bundle.sh
+review-bundles/
 
 # OS / editor
 .DS_Store
@@ -20,5 +27,3 @@ ui/.vite/
 *.env
 .env*
 *.key
-docs/ui/v1-capture/
-review-bundles/

@@ -1,17 +1,13 @@
-/// <reference types="vitest/config" />
+// Intellect V2 UI. Runs entirely on the in-browser V2 mock engine (src/engine): every /api and /ws
+// request is answered by src/mock (see src/mock/install.ts) and anything else is blocked, so the
+// UI can never reach a broker, the network or the V1 installation.
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
-
-// Port 5273 with strictPort: V1 owns 5173 and must never be displaced (23-isolation).
+import { fileURLToPath } from 'node:url'
 export default defineConfig({
   plugins: [react()],
-  server: { port: 5273, strictPort: true, host: '127.0.0.1' },
-  preview: { port: 5274, strictPort: true, host: '127.0.0.1' },
-  worker: { format: 'es' },
-  test: {
-    environment: 'jsdom',
-    globals: true,
-    setupFiles: ['./tests/unit/setup.ts'],
-    include: ['tests/unit/**/*.test.{ts,tsx}'],
-  },
+  resolve: { alias: { '@engine': fileURLToPath(new URL('./src/engine', import.meta.url)) } },
+  server: { host: '127.0.0.1', port: 5373, strictPort: true },
+  build: { outDir: 'dist', sourcemap: false, cssMinify: false },
+  test: { include: ['src/**/*.test.{ts,tsx}'] },
 })

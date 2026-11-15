@@ -7,7 +7,7 @@ V2 must never disturb it (REQ-G-008).
 |---|---|---|---|
 | Source folder | `/Users/veera/Intellect-FinLab-Dev` | `/Users/veera/Intellect-V2` | V2 work never writes in the V1 folder and never runs git there |
 | Git repository | V1 repo | Separate repo | No submodule, no shared remote branch |
-| UI dev port | 5173 | 5273 (`strictPort`) | V2 refuses to start if 5273 is taken rather than move to another port |
+| UI dev port | 5173 | 5373 (`strictPort`) | V2 refuses to start if 5373 is taken rather than move to another port |
 | Engine port | 8000 | 8710 | Bound to 127.0.0.1 |
 | Data directory | `databases/` inside the repo | `~/Library/Application Support/IntellectV2` (and OS equivalents) | No V1 database is read or copied |
 | Secrets | `.encryption_key`, `intellect.env` | OS keychain | Never copied |

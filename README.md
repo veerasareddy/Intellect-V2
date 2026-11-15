@@ -1,66 +1,59 @@
 # Intellect V2
 
-A local, installable options trading workstation (macOS, Windows, Linux) with its own
-autonomous execution engine. One customer per install. Intellect owns every trading
-decision; brokers (IBKR, Tastytrade, Schwab, Tradier) are replaceable adapters.
+A local, installable 0DTE options trading workstation with its own Rust execution engine.
+One owner per install. Intellect owns every trading decision; brokers (IBKR, Tastytrade,
+Schwab, Tradier) and data feeds (DXFeed, IBKR) are replaceable adapters.
 
-This repository is in **Phase 1**: the written specification, UI wireframes, and a UI
-prototype that runs on mock data only. There is no engine, no broker connection, and no
-network call in Phase 1.
+**Status:** design frozen (`DESIGN_FROZEN`, 2026-11-14). The UI runs on an in-browser mock
+engine. No Rust engine, broker connection or network call exists yet. Next slice: **S0**, the
+no-broker Rust harness.
 
-## Start here
-
-| What | Where |
-|---|---|
-| Approved execution plan | [`docs/PLAN.md`](docs/PLAN.md) |
-| Specification (for review) | [`docs/spec/00-index.md`](docs/spec/00-index.md) |
-| Architecture decisions | [`docs/adr/`](docs/adr/) |
-| UI design system and wireframes | [`docs/ui/`](docs/ui/) |
-| UI prototype | [`ui/`](ui/) |
-
-## Run the UI prototype
-
-The prototype uses a private Node 22 runtime in `.tools/node` (not committed). Any Node 22
-LTS on your PATH works too.
+## Run the UI
 
 ```bash
-cd ui
-export PATH="$PWD/../.tools/node/bin:$PATH"   # skip if Node 22 is already installed
-npm ci
-npm run demo        # opens http://localhost:5273
+./scripts/dev.sh
 ```
 
-Login on the mock: any username, any password (mock only, nothing is stored).
+Opens on <http://127.0.0.1:5373/login>. Sign in with any username and password (Paper).
+Everything is simulated: the UI answers its own `/api` and `/ws` calls from the mock engine
+and blocks every other request. Add `?scenario=TARGET_HIT` (or any scenario in
+`ui/src/engine/scenarios.ts`) to the URL to change the market.
 
-Other commands (run inside `ui/`):
+## Layout
+
+| Path | What it is |
+|---|---|
+| `ui/` | The V2 UI (React + TypeScript + Vite) |
+| `ui/src/engine/` | Deterministic V2 mock engine: market, AccountAuthority, ledger, protection, shields, wealth, alerts. Its rules follow the spec |
+| `ui/src/mock/` | Adapter that answers the UI's `/api` and `/ws` calls from the mock engine; the written contract the Rust engine will implement |
+| `ui/tests/e2e/` | Playwright browser tests |
+| `docs/spec/` | The frozen specification — start at `00-index.md` |
+| `docs/adr/` | Architecture decisions |
+| `docs/baseline/` | A1 Master Architecture v3.1 and the Feature Parity v3.1 workbook (the signed baseline) |
+| `docs/review/` | Gate 0 review packets and their diffs |
+| `docs/archive/` | Superseded plans and the first UI prototype (history only) |
+| `scripts/` | Spec checker, parity-register generator, dev server, review bundle |
+| `.kiro/steering/` | Project context for Kiro |
+| `crates/` | Rust workspace — created in S0 (eight crates, ADR-0014) |
+
+## Commands
 
 | Command | Does |
 |---|---|
-| `npm run test` | Unit tests (Vitest) |
-| `npm run test:e2e` | Browser tests (Playwright) |
-| `npm run typecheck` | TypeScript strict check |
-| `npm run lint` | ESLint |
+| `./scripts/dev.sh` | Start the UI |
+| `cd ui && npm test` | Unit tests: mock engine and UI logic (Vitest) |
+| `cd ui && npm run test:e2e` | Browser tests: every page, main actions, no network (Playwright) |
+| `cd ui && npm run typecheck` | TypeScript strict check |
+| `node scripts/check-spec.mjs` | Spec cross-reference checks (IDs, tests, endpoints, config fields) |
+| `python3 scripts/gen-parity-register.py` | Rebuild `docs/spec/29-parity-register.md` from the baseline workbook |
+| `./scripts/review-bundle.sh` | Clean review zip from the current commit (`review-bundles/`) |
 
-## Check the specification
+Node 22 is required. `scripts/dev.sh` uses `.tools/node` when present (not committed).
 
-```bash
-node scripts/check-spec.mjs
-```
+## Rules
 
-It fails if a requirement ID is duplicated or undefined, if a placeholder word is left in
-the spec, if a state transition or endpoint has no test ID, if a V1 lesson or gold item is
-not mapped to a requirement and a test, or if a signal-to-fill latency claim does not name
-its venue class.
-
-## V1 isolation (non-negotiable)
-
-V1 (`/Users/veera/Intellect-FinLab-Dev`) is a production system and stays untouched.
-
-- Nothing in this repository writes to the V1 folder, and no git command runs there.
-- No V1 database, `.encryption_key`, `intellect.env`, or any secret is copied here.
-- V2 uses its own ports: UI dev server **5273**, future engine **8710**. V1 uses 5173 and 8000.
-- V2 uses its own data directory and service labels (`com.intellect.v2.*`).
-- In Phase 2, V2 uses a distinct IBKR clientId range and refuses to trade a broker account
-  that V1 is actively trading unless the owner explicitly enables it.
-
-See [`docs/spec/23-isolation.md`](docs/spec/23-isolation.md).
+- This project is independent of V1. It reads nothing from, and writes nothing to, any V1
+  installation, port, database or secret. Ports: UI 5373, future engine 8710.
+- No trading code before its slice gate (`docs/spec/27-phase-2-slices.md`). S0 has no broker
+  adapter that can reach a broker.
+- Every rule in the spec has a planned test; a test is reported as passed only after it ran.

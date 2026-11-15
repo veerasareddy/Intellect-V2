@@ -1,7 +1,10 @@
 # Intellect V2 — Specification Index
 
-**Status:** DRAFT FOR REVIEW · **Date:** 2026-11-13 (first review B01–B08, H01–H10 and second review R01–R14, third review items 1–9 applied; see `../review/GATE0-2026-11-14b.md`) · **Owner:** Veera Sareddy
-**Phase:** 1 (spec, wireframes, UI prototype on mock data). No engine code exists yet.
+**Status:** FROZEN — `DESIGN_FROZEN` typed by the owner on 2026-11-14 · **Owner:** Veera Sareddy
+**Reviews applied:** first (B01–B08, H01–H10), second (R01–R14), third (items 1–9), fourth
+(late-fill watch); see `../review/`.
+**Next:** S0, the no-broker Rust harness (27). The UI in `ui/` runs on the V2 mock engine.
+Changes need an ADR and a new freeze (A1 v3.1 §16.1).
 
 ## How to review
 
@@ -53,8 +56,9 @@ Mark comments inline or in a review file; reference requirement IDs (`REQ-…`) 
 | 28 | [Product, pages and flows](28-product-and-pages.md) | V1 page set (ADR-0013), V2 additions A1–A14, spread separation, Scalper Grade targets, flows, actionable stats |
 | 29 | [Feature parity register](29-parity-register.md) | All 144 A1 v3.1 baseline features → V2 location, owner module, slice, test, status |
 
-Also: [`../adr/`](../adr/) (architecture decision records) and [`../ui/`](../ui/) (design
-system and wireframes).
+Also: [`../adr/`](../adr/) (architecture decisions), [`../baseline/`](../baseline/) (A1 v3.1
+baseline), [`../review/`](../review/) (Gate 0 packets) and [`../archive/`](../archive/)
+(superseded plans and the first UI prototype, kept for history only).
 
 ## Why V2 is built this way
 

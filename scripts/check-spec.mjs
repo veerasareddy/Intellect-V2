@@ -42,16 +42,11 @@ const REQUIRED_ADR = [
   '0010-licensing-interface', '0011-durable-before-effect', '0012-no-executable-sell-overlap',
   '0013-v1-ui-on-v2-engine', '0014-baseline-eight-crates',
 ];
-const REQUIRED_UI = [
-  'dna', 'wireframes/shell', 'wireframes/login', 'wireframes/dashboard', 'wireframes/manual',
-  'wireframes/positions', 'wireframes/spreads', 'wireframes/portfolio', 'wireframes/tracking',
-  'wireframes/trade-logs', 'wireframes/config',
-];
+
 for (const f of REQUIRED_SPEC) if (!existsSync(join(SPEC, `${f}.md`))) fail(`docs/spec/${f}.md`, 0, 'missing required spec file');
 for (const f of REQUIRED_ADR) if (!existsSync(join(ROOT, 'docs/adr', `${f}.md`))) fail(`docs/adr/${f}.md`, 0, 'missing required ADR');
-for (const f of REQUIRED_UI) if (!existsSync(join(ROOT, 'docs/ui', `${f}.md`))) fail(`docs/ui/${f}.md`, 0, 'missing required UI doc');
 
-const files = [...walk(SPEC), ...walk(join(ROOT, 'docs/adr')), ...walk(join(ROOT, 'docs/ui'))];
+const files = [...walk(SPEC), ...walk(join(ROOT, 'docs/adr'))];
 const text = Object.fromEntries(files.map((p) => [p, readFileSync(p, 'utf8')]));
 const lines = (p) => text[p].split('\n');
 const specFile = (name) => join(SPEC, `${name}.md`);
@@ -202,18 +197,6 @@ for (const p of files) lines(p).forEach((l, i) => {
     if (n === 0) fail(rel(p), 0, 'no config field rows found');
     stats.configFields = n;
   }
-}
-
-// ── 9. UI wireframes: every control traced to a UI requirement ──────────────
-{
-  let n = 0;
-  for (const p of walk(join(ROOT, 'docs/ui/wireframes'))) {
-    for (const t of tables(p)) {
-      if (!/^control$/i.test(t.header[0] ?? '')) continue;
-      for (const r of t.rows) { n++; if (!/REQ-UI-\d{3}/.test(r.raw)) fail(rel(p), r.line, `control "${r.cells[0]}" has no REQ-UI id`); }
-    }
-  }
-  stats.uiControls = n;
 }
 
 // ── 10. Scenario catalogue: SPX-first and complete ──────────────────────────

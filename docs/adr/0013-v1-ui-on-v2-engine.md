@@ -9,8 +9,9 @@ look and page set. The reason for V2 is the engine (single authority by construc
 durable ledger, deterministic replay, Rust speed), not a new UI.
 
 ## Decision
-1. The V1 frontend is copied unchanged into `ui-v1/` and talks to the V2 engine contract.
-   In Phase 1 an in-browser adapter (`ui-v1/src/mock/`) answers V1's `/api` and `/ws` calls
+1. The V1 frontend was copied into `ui/` and talks to the V2 engine contract. Pages deferred to
+   V2.1 and code nothing used were removed on 2026-11-14. Until S4 an in-browser adapter
+   (`ui/src/mock/`) backed by the V2 mock engine (`ui/src/engine/`) answers V1's `/api` and `/ws` calls
    from the V2 mock engine; it is the written-down contract the Rust engine implements.
 2. The page set is V1's, minus pages deferred by D-14, plus the V2 additions listed in
    28 §1. The five-workspace layout in the reviewer's baseline is not adopted.

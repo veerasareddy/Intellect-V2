@@ -1,5 +1,4 @@
-# Reproducible checks for reviewers (second review R14). Runs from a clean checkout with
-# `npm ci`, so no local cache or prebuilt node_modules is involved.
+# Reproducible checks from a clean checkout (`npm ci`), on Ubuntu, macOS and Windows.
 name: ci
 on: [push, pull_request, workflow_dispatch]
 jobs:
@@ -21,23 +20,10 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm, cache-dependency-path: ui/package-lock.json }
       - run: npm ci
-      - run: npx tsc -b --noEmit
-      - run: npx eslint .
-      - run: npx vitest run
-  ui-v1:
-    strategy:
-      fail-fast: false
-      matrix: { os: [ubuntu-latest, macos-latest, windows-latest] }
-    runs-on: ${{ matrix.os }}
-    defaults: { run: { working-directory: ui-v1 } }
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 22, cache: npm, cache-dependency-path: ui-v1/package-lock.json }
-      - run: npm ci
-      - run: npx tsc --noEmit -p .
+      - run: npm run typecheck
+      - run: npm test
       - run: npx playwright install --with-deps chromium
-      - run: npx playwright test
+      - run: npm run test:e2e
       - if: always()
         uses: actions/upload-artifact@v4
-        with: { name: ui-v1-playwright-${{ matrix.os }}, path: ui-v1/test-results, if-no-files-found: ignore }
+        with: { name: ui-playwright-${{ matrix.os }}, path: ui/test-results, if-no-files-found: ignore }

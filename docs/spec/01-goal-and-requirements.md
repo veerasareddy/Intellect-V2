@@ -272,11 +272,11 @@ added to V2.0 without a new freeze.
 
 ### UI — User interface
 
-Pages and ownership are defined in 28-product-and-pages. Wireframes: docs/ui/wireframes/.
+Pages and ownership are defined in 28-product-and-pages. The running UI in `ui/` is the reference layout.
 
 Shell and global rules
 
-- **REQ-UI-001** The UI SHALL keep V1's visual language as implemented in `ui-v1/` (ADR-0013), with one gold `#c9a84c`; V2 additions SHALL use the same tokens.
+- **REQ-UI-001** The UI SHALL keep V1's visual language as implemented in `ui/` (ADR-0013), with one gold `#c9a84c`; V2 additions SHALL use the same tokens.
 - **REQ-UI-002** The sidebar SHALL list Health, Trade Story, Portfolio, Positions, Wealth, Analytics, Manual, Spreads and Config in that order (28 §1), the landing page after login SHALL be Health, and pages deferred by D-14 SHALL NOT appear.
 - **REQ-UI-003** The SystemControlBar SHALL show the environment pill (`PAPER` or `LIVE`), the Auto Dry Run chip (`AUTO: DRY RUN`, `AUTO: PAPER ORDERS`, `AUTO: REAL ORDERS`), the manual route badge (16 §6), engine online state, the Dry Run toggle, Restart, Shutdown and Sign out.
 - **REQ-UI-004** Every page SHALL show its title and page-specific chips only; brand, environment, engine link, Dry Run, alerts, clock and session controls SHALL appear once, in the global top bar, in the tones neutral, live, warn and offline.
@@ -353,7 +353,7 @@ Values, access and mock
 - **REQ-UI-047** Status SHALL never be shown by colour alone; every coloured state SHALL also carry text or an icon, and every time SHALL be shown in ET.
 - **REQ-UI-050** The Manual ticket and every order row SHALL show the manual route destination (account, masked number, broker, LIVE in red) next to BUY and SELL, the Dry Run chip SHALL read `AUTO: …` to state that it covers automated entries only, and a live-account order confirmation SHALL be red and begin with `REAL ORDER`.
 - **REQ-UI-048** The UI SHALL show an order as SENT until the venue acknowledges it, as WORKING (with the venue's status text) after the ack, and as FILLED only on execution evidence; it SHALL NOT say "placed" before the ack, and every order SHALL open its OrderTrace.
-- **REQ-UI-049** Before `UI_PROTOTYPE_APPROVED`, `ui-v1` SHALL contain every V2 addition A1–A14 in 28 §1b, verified by an end-to-end test per addition.
+- **REQ-UI-049** Before `UI_PROTOTYPE_APPROVED`, `ui/` SHALL contain every V2 addition A1–A14 in 28 §1b, verified by an end-to-end test per addition.
 
 ### MOCK — Phase 1 prototype
 

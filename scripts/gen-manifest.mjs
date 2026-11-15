@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Generates ui/src/mock/fixtures/manifest.json from docs/spec/18-config-manifest.md.
+// Generates ui/src/engine/fixtures/manifest.json from docs/spec/18-config-manifest.md.
 // The spec table is the single declaration of every setting (REQ-CFG-001); the UI form and
 // the mock ConfigAuthority are generated from it. Run: node scripts/gen-manifest.mjs
 import { readFileSync, writeFileSync } from 'node:fs'
@@ -69,6 +69,6 @@ for (const line of md) {
   })
 }
 
-const out = join(ROOT, 'ui/src/mock/fixtures/manifest.json')
+const out = join(ROOT, 'ui/src/engine/fixtures/manifest.json')
 writeFileSync(out, JSON.stringify({ generatedFrom: 'docs/spec/18-config-manifest.md', fields }, null, 1) + '\n')
 console.log(`manifest: ${fields.length} concrete fields in ${new Set(fields.map((f) => f.section)).size} sections → ${out}`)

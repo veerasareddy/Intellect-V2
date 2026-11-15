@@ -1,7 +1,7 @@
 # 28 — Product, Pages and Flows
 
-Approved direction: owner review of docs/PRODUCT_PLAN.md, 2026-11-13. This file is the
-product contract for the UI; 01 holds the SHALL statements, docs/ui/wireframes/ the layouts.
+This file is the product contract for the UI; 01 holds the SHALL statements, and the running UI
+in `ui/` is the reference layout.
 
 Rule for every feature: **it changes a trading decision or protects money, or it is out.**
 
