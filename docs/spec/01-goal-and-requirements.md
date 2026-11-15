@@ -55,6 +55,7 @@ added to V2.0 without a new freeze.
 - **REQ-G-005** WHEN the owner adds an instrument through config or a signed content pack, the system SHALL trade it without a code change, provided all registry fields are valid.
 - **REQ-G-006** WHEN two goals conflict, the system SHALL resolve them in the priority order Safety, Accounting, Speed, Maintainability, Operator experience, Distribution.
 - **REQ-G-007** The engine SHALL contain no Python runtime, Python dependency or Python plugin.
+- **REQ-G-009** Each venue SHALL declare the environments it supports: IBKR paper and live; Tastytrade, Schwab and Tradier live only (owner statement, 2026-11-14). Every account of a live-only venue SHALL belong to the live environment, SHALL be shown as LIVE everywhere, and SHALL start under the live Dry Run rule of REQ-DRY-001.
 - **REQ-G-008** The V2 build, install and runtime SHALL NOT write to, bind the ports of, or read the secrets or databases of the V1 installation (see 23-isolation).
 
 ### A — Architecture and authority
@@ -198,13 +199,14 @@ added to V2.0 without a new freeze.
 
 ### DRY — Dry Run and modes
 
-- **REQ-DRY-001** The system SHALL keep one Dry Run switch per environment (paper, live), persisted across restarts; live SHALL default to Dry Run ON at first install.
+- **REQ-DRY-001** The system SHALL keep one Dry Run switch per environment (paper, live). The paper switch SHALL persist across restarts. WHENEVER the engine starts (boot, restart, update restart or crash recovery) and any live account is linked, it SHALL set live Auto Dry Run ON and the live manual route to SIM, whatever was saved; the owner SHALL leave that state only with an explicit Go Live command (REQ-DRY-010), and the Go Live state SHALL NOT survive a restart.
 - **REQ-DRY-002** The Dry Run command SHALL require an explicit `enabled` value with no default; WHEN turning Dry Run off in live, the UI SHALL require a confirmation step.
 - **REQ-DRY-003** WHEN Dry Run is ON, automated entries SHALL run the full pipeline and SHALL send the entry intent to the SimBroker, which fills at the intent limit; the simulated trade SHALL close at its entry price.
 - **REQ-DRY-004** Dry Run trades SHALL be journaled in the DRY book, shown in Analytics, Spreads and Trade Story with a 🧪 badge, and SHALL NOT appear in Portfolio, wealth or broker reconciliation.
 - **REQ-DRY-005** Auto Dry Run SHALL NOT block owner cancels or modifies, or protection and exits of real broker exposure; manual orders SHALL follow the manual route (REQ-DRY-009), not Auto Dry Run.
 - **REQ-DRY-006** WHEN Dry Run is ON in any environment, operational alerts SHALL carry a 🧪 DRY RUN badge.
 - **REQ-DRY-007** WHEN Dry Run is ON, automated spreads SHALL be simulated through the SimBroker as combos.
+- **REQ-DRY-010** Go Live SHALL be an owner command that requires re-authentication (password, and TOTP when enabled) and a typed confirmation naming every live broker account it enables; it SHALL be journaled, SHALL apply to the live environment only, and SHALL be refused while the platform is not READY. Turning Dry Run back ON SHALL need no confirmation.
 - **REQ-DRY-009** The system SHALL keep a persisted per-environment manual route, `ACCOUNT` or `SIM`, independent of Auto Dry Run; changing it to `ACCOUNT` in live SHALL require re-authentication, and the first live manual order after install or a route change SHALL be refused with `MANUAL_ROUTE_UNCONFIRMED` until the owner confirms the route.
 - **REQ-DRY-008** The system SHALL offer `auto_dry_run_after_live_trade`, default off, which turns Dry Run on after a live trade reaches CLOSED_FINAL.
 
@@ -351,6 +353,7 @@ Values, access and mock
 - **REQ-UI-045** The UI SHALL use the instrument registry tick grid for every price input and display, never a hard-coded grid.
 - **REQ-UI-046** In mock mode the UI SHALL provide a scenario player and an events drawer showing the event stream.
 - **REQ-UI-047** Status SHALL never be shown by colour alone; every coloured state SHALL also carry text or an icon, and every time SHALL be shown in ET.
+- **REQ-UI-051** WHEN the engine is in live with Dry Run ON because it just started, the top bar SHALL show `LIVE · AUTO: DRY RUN · STARTED SAFE` with a Go Live button that opens the confirmation of REQ-DRY-010 listing each live account; the UI SHALL NOT offer Go Live in the paper environment.
 - **REQ-UI-050** The Manual ticket and every order row SHALL show the manual route destination (account, masked number, broker, LIVE in red) next to BUY and SELL, the Dry Run chip SHALL read `AUTO: …` to state that it covers automated entries only, and a live-account order confirmation SHALL be red and begin with `REAL ORDER`.
 - **REQ-UI-048** The UI SHALL show an order as SENT until the venue acknowledges it, as WORKING (with the venue's status text) after the ack, and as FILLED only on execution evidence; it SHALL NOT say "placed" before the ack, and every order SHALL open its OrderTrace.
 - **REQ-UI-049** Before `UI_PROTOTYPE_APPROVED`, `ui/` SHALL contain every V2 addition A1–A14 in 28 §1b, verified by an end-to-end test per addition.
@@ -383,7 +386,7 @@ Values, access and mock
 - **REQ-TEST-002** Property tests SHALL prove: balanced ledger, no oversell, at most one protective order per ExposureKey, duplicate fill has no effect, at most one trade per signal, spread leg conservation and deterministic replay.
 - **REQ-TEST-003** Indicators, VOG and the sizer SHALL have golden tests against values captured from V1.
 - **REQ-TEST-004** Every V1 incident in 17b-v1-lessons SHALL be a permanent replay fixture.
-- **REQ-TEST-005** Each venue adapter SHALL be certified per capability with status CERTIFIED, LIMITED, UNSUPPORTED or NOT_TESTED; every cell SHALL start NOT_TESTED, and UNSUPPORTED or CERTIFIED SHALL be set only with official API documentation and paper-account evidence.
+- **REQ-TEST-005** Each venue adapter SHALL be certified per capability with status CERTIFIED, LIMITED, UNSUPPORTED or NOT_TESTED; every cell SHALL start NOT_TESTED, and UNSUPPORTED or CERTIFIED SHALL be set only with official API documentation and paper-account evidence (IBKR) or owner-approved smallest-size live-order evidence (live-only venues, REQ-G-009).
 - **REQ-TEST-006** Fault injection SHALL cover crash before and after journal append, crash during an unacknowledged send, disk full, venue disconnect, feed stall and alert provider down.
 - **REQ-TEST-007** CI SHALL contain no skipped or quarantined tests; a confirmed defect SHALL add a permanent test before its fix merges.
 - **REQ-TEST-008** Before any live use, V2 SHALL run in shadow mode beside V1 and produce a decision diff report within the agreed tolerance.

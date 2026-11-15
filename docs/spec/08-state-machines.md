@@ -307,6 +307,9 @@ A quote is execution-qualified only when each side carries its own fresh evidenc
 |---|---|---|---|
 | — | Process start | BOOTING | T-FSM-091 |
 | BOOTING | DB and journal integrity pass | REPLAYING | T-FSM-092 |
+| BOOTING | Any live account is linked | live Auto Dry Run ON and live manual route SIM, journaled `ModeChanged(START_SAFE)`; transition continues | T-FSM-170 |
+| READY (live, Dry Run ON) | Owner issues Go Live: re-authenticated, typed confirmation names each live account | live Auto Dry Run OFF for this session, journaled `ModeChanged(GO_LIVE)` | T-FSM-171 |
+| READY (live, Go Live active) | Engine restart | back to START_SAFE (live Dry Run ON) at BOOTING | T-FSM-172 |
 | BOOTING | Integrity fails | HALTED | T-FSM-093 |
 | REPLAYING | Journal replayed, shield state restored | RECONCILING | T-FSM-094 |
 | RECONCILING | All linked venues past SYNCING and boot readiness gate passes | READY | T-FSM-095 |

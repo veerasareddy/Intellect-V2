@@ -34,7 +34,7 @@ active at a time. A slice is done when its exit criteria pass in CI and the owne
 | S6 | Spreads | S5 done | Scenarios 9–10; combo certification on IBKR; `R2-AUTO-SPREAD-OWNER-AWAY` |
 | S7 | Wealth | S6 done | Scenarios 21–22; wealth drift 0 on replay |
 | S8 | Alerts (Telegram, email) | S7 done | Scenario 23; delivery audit; pairing |
-| S9 | Venue certification: Tastytrade, Schwab, Tradier; instruments SPX → SPY → ES → NQ → QQQ → IWM | S8 done | Conformance matrix filled for every venue × instrument |
+| S9 | Venue certification: Tastytrade, Schwab, Tradier (live only: certified by owner-approved smallest-size live orders, REQ-G-009; the start-safe rule applies throughout); instruments SPX → SPY → ES → NQ → QQQ → IWM | S8 done | Conformance matrix filled for every venue × instrument |
 | S10 | Signed installers for all OSes, shadow run beside V1, then controlled live per venue | S9 done | Shadow diff within tolerance for 10 sessions; live with smallest size per venue; owner sign-off |
 | S11 | FIX / direct-exchange venue adapter, class B latency measurement | S10 done; FIX session available | Class B signal → fill measured and reported on marketable orders as a conditional benchmark (stretch < 10 ms) |
 

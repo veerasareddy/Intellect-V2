@@ -46,6 +46,7 @@ causes retries with backoff; nothing upstream waits.
 | `protection.over` | CRITICAL | critical | in-app, Telegram, email | — |
 | `order.unknown` | CRITICAL | critical | in-app, Telegram, email | rejection, or that the order is dead |
 | `order.late_fill_after_resolution` | CRITICAL | critical | in-app, Telegram, email | that the earlier resolution was right |
+| `mode.started_safe` | INFO | info | in-app, Telegram | that automated entries are running |
 | `order.marketable_not_filled` | CRITICAL | critical | in-app, Telegram | that the order was rejected or will fill |
 | `order.orphan_intellect` | CRITICAL | critical | in-app, Telegram, email | — |
 | `protection.replace_stuck` | CRITICAL | critical | in-app, Telegram, email | that the position is protected |

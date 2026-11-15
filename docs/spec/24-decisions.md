@@ -60,3 +60,4 @@ Every row is SIGNED or RESOLVED_IN_SPEC.
 | D-08 | Licensing | Off (interface only) | — | SIGNED (DESIGN_FROZEN, as proposed) |
 | D-17 | Unattended operation | ATTENDED default; UNATTENDED_ALWAYS_ON needs AC power and a sleep inhibitor | A1 v3.1 §2.2 | SIGNED (DESIGN_FROZEN, as proposed) |
 | D-18 | Alert recipients | Per D-24 | — | SIGNED (DESIGN_FROZEN, as proposed) |
+| D-27 | Live start rule and venue environments | Every engine start with any live account linked forces live Auto Dry Run ON and live manual route SIM; Go Live is explicit, re-authenticated and does not survive a restart. IBKR has paper and live; Tastytrade, Schwab and Tradier are live only (ADR-0015) | Owner, 2026-11-14: "IBKR has paper/live, other brokers only live. Whenever system starts if any live account must be default Dry Run true, user needs to explicitly go live." | REQ-DRY-001, -010, REQ-G-009, REQ-UI-051 | SIGNED (owner instruction, after DESIGN_FROZEN) |

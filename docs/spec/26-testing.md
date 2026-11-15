@@ -105,6 +105,9 @@ Built SPX first, then repeated for SPY, ES, NQ, QQQ and IWM (REQ-MOCK-005).
 | 40 | `EXPIRY_EARLY_CLOSE_DAY` | Early-close calendar day (13:00 ET) | Spread EOD, liquidation window and restart blackout move with the calendar; no rule fires at the normal-day time | REQ-MD-017 |
 | 41 | `RETURN_METRICS_BY_STRUCTURE` | Long call, put credit spread, iron condor, debit spread, averaged entry | Each receipt shows its named metric and stored denominator; credit spread return on risk = net ÷ (width − credit) × qty × mult | REQ-ACC-004 |
 | 42 | `TARGET_RESOLUTION_ORDER` | Lane with VIX-bucket, instrument and base targets set; config changed after entry | The first set value wins with its source persisted; the open trade's target never changes | REQ-SIG-017 |
+| 43 | `LIVE_STARTS_IN_DRY_RUN` | Live Go Live active with Dry Run OFF and an open live position; engine restarts | Live Dry Run ON and route SIM after boot; the open position's protection keeps working; automated entries go to the SimBroker; manual orders go to SIM; INFO `mode.started_safe` | REQ-DRY-001 |
+| 44 | `GO_LIVE_NEEDS_REAUTH` | Go Live attempted with wrong password, missing TOTP, wrong typed account name, platform not READY, or in paper | Each refused with its reason; Dry Run stays ON; success only when all hold; nothing survives a restart | REQ-DRY-010, REQ-UI-051 |
+| 45 | `LIVE_ONLY_VENUE_ENVIRONMENT` | Only Tastytrade linked; no IBKR | No paper environment exists; the account shows LIVE; startup rule applies; first-run wizard does not offer paper trading on it | REQ-G-009 |
 
 ### 3b. Final regression coverage for the three areas the third review named
 

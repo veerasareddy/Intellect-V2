@@ -132,7 +132,7 @@ Health page) and IFL-068 (automated spread lane; manual spreads ship in V2.0).
 | IFL-104 | Operations | P2 | Release version updater | Config → Updates | runtime (updater) | S10 | T-IFL-104 | **V2.0** |
 | IFL-105 | Operations | P0 | Runtime auto-kill and restart | Top bar Restart/Stop | runtime (supervision) | S10 | T-IFL-105 | **V2.0 CHANGED** — RTH restart blackout by calendar (REQ-API-007) |
 | IFL-106 | Operations | P0 | Event evidence and runtime invariants | Health Diagnostics | runtime (invariants) | S0 | T-IFL-106 | **V2.0** — 20-invariants |
-| IFL-107 | Operations | P0 | System mode and system controls | Top bar, Health | runtime (ModeController) | S2 | T-IFL-107 | **V2.0 CHANGED** — manual route separate from Auto Dry Run (REQ-DRY-009) |
+| IFL-107 | Operations | P0 | System mode and system controls | Top bar, Health | runtime (ModeController) | S2 | T-IFL-107 | **V2.0 CHANGED** — manual route separate from Auto Dry Run (REQ-DRY-009); live starts in Dry Run and needs Go Live (REQ-DRY-010) |
 | IFL-108 | Operations | P0 | Customer isolation, secrets, import/backup migration | Config → Updates & Backups | runtime (security) | S10 | T-IFL-108 | **V2.0** — REQ-SEC-003, -004 |
 | IFL-109 | Research | P0 | Five predefined wealth plans with versioned stage/ladders | Wealth | core (plan data), trading::account | S7 | T-IFL-109 | **V2.0 CHANGED** — ladder notes are plan labels (REQ-WM-010) |
 | IFL-110 | Trading | P0 | Immutable wealth-model attribution on every trade plan | — | trading::account | S7 | T-IFL-110 | **V2.0** — plan attribution at entry (REQ-WM-008) |

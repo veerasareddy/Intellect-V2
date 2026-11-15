@@ -260,12 +260,12 @@ decision D-24 (a).
 |---|---|---|---|---|---|
 | `mode.environment` | enum | paper | paper/live | NEXT_FLAT | REQ-A-005 |
 | `mode.dry_run.paper` | bool | false | — | HOT | REQ-DRY-001 |
-| `mode.dry_run.live` | bool | true | — | HOT | REQ-DRY-001 |
+| `mode.dry_run.live` | bool | true | **not persisted**: forced true at every start; Go Live clears it for the session (REQ-DRY-010) | HOT | REQ-DRY-001 |
 | `mode.auto_dry_run_after_live_trade` | bool | false | — | HOT | REQ-DRY-008 |
 | `mode.rth_restart_blackout` | bool | true | — | HOT | REQ-API-007 |
 | `mode.fee_final_timeout_min` | minutes | 30 | 1–1440 | HOT | REQ-ACC-006 |
 | `mode.manual_route.paper` | enum | ACCOUNT | ACCOUNT/SIM | HOT | REQ-DRY-009 |
-| `mode.manual_route.live` | enum | per D-19 | ACCOUNT/SIM | HOT (re-auth to ACCOUNT) | REQ-DRY-009 |
+| `mode.manual_route.live` | enum | SIM | ACCOUNT/SIM; forced SIM at every start (REQ-DRY-001); re-auth to ACCOUNT | HOT | REQ-DRY-009 |
 | `mode.operating_mode` | enum | ATTENDED | ATTENDED/UNATTENDED_ALWAYS_ON | HOT | REQ-REL-013 |
 
 ## Updates & Backups

@@ -114,7 +114,7 @@ MAP={
 '104':('Config → Updates','runtime (updater)','S10',V20,''),
 '105':('Top bar Restart/Stop','runtime (supervision)','S10',CHG,'RTH restart blackout by calendar (REQ-API-007)'),
 '106':('Health Diagnostics','runtime (invariants)','S0',V20,'20-invariants'),
-'107':('Top bar, Health','runtime (ModeController)','S2',CHG,'manual route separate from Auto Dry Run (REQ-DRY-009)'),
+'107':('Top bar, Health','runtime (ModeController)','S2',CHG,'manual route separate from Auto Dry Run (REQ-DRY-009); live starts in Dry Run and needs Go Live (REQ-DRY-010)'),
 '108':('Config → Updates & Backups','runtime (security)','S10',V20,'REQ-SEC-003, -004'),
 '109':('Wealth','core (plan data), trading::account','S7',CHG,'ladder notes are plan labels (REQ-WM-010)'),
 '110':('—','trading::account','S7',V20,'plan attribution at entry (REQ-WM-008)'),

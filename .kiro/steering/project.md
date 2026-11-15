@@ -25,6 +25,11 @@ harness (workspace, `core` types, journal with `durable_seq`, dispatcher gate, S
 benchmarks). Not allowed until later gates: any adapter that can reach a broker, production
 AccountAuthority / OMS / protection / ledger logic, order submission.
 
+## Live safety rule (ADR-0015)
+IBKR has paper and live accounts; Tastytrade, Schwab and Tradier are live only. On every engine
+start with any live account linked, live Auto Dry Run is ON and the live manual route is SIM.
+Going live is an explicit, re-authenticated owner command that does not survive a restart.
+
 ## Working rules
 - The spec is frozen. A change to authority, order semantics, identities, durability, events
   or crates needs an ADR and a new freeze. Do not redesign to make a task easier.
