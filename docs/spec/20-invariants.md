@@ -41,6 +41,10 @@ Only these four may be HALT: `journal_append_failures`, `database_integrity`,
 | `unqualified_quote_entry_attempts` | 0 | 1 | ≥ 3 | REPORT | dispatch-time gate (REQ-API-009) |
 | `marketable_buy_unfilled` | 0 | 1 | ≥ 3 per session | REPORT | OrderTrace watchdog (17b L-26) |
 | `feed_stale_instruments` | 0 | 1 | ≥ 2 | HEAL | MarketHub feed FSM |
+| `option_history_coverage_pct` | 100 | < 100 | < 95 | SCOPE (entries on the instrument) | history keeper (REQ-MD-022), per instrument |
+| `history_vendor_unavailable` | 0 | 1 | ≥ 5 contracts | REPORT | history keeper |
+| `history_topup_overdue` | 0 | 1 run late | 2 runs late | REPORT | history scheduler (REQ-MD-020) |
+| `instrument_switch_unready_s` | < 60 | 60 | `md.history.switch_alert_s` | REPORT | history keeper (REQ-MD-021) |
 | `alert_critical_backlog` | < 10 | 10 | 50 | REPORT | notify lanes |
 | `journal_flush_p999_ms` | < 10 | 10 | 25 | REPORT | journal writer, per OS |
 | `disk_free_mb` | > 2,048 | 2,048 | 512 | REPORT (SCOPE all entries below 512) | Doctor |

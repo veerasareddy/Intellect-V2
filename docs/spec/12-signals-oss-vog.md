@@ -35,6 +35,11 @@ Built-in scanners carried from V1 as templates in the starter content pack:
 
 ## 2. Option Strike Scanner (OSS)
 
+**Data gate (REQ-MD-018).** The OSS evaluates only contracts whose history state is COMPLETE and
+whose live quote is execution-qualified or confirmed live. A contract that is filling, gapped,
+listed late or vendor-unavailable is skipped and named in the Decision record, never scanned on
+partial data (11 §4a).
+
 OSS scans every subscribed strike's **own** option bars (REQ-SIG-002).
 
 **Layer 2 — option chart (runs first).** One trigger mode per scanner:

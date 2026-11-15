@@ -36,6 +36,12 @@ trade carries a ConfigReceipt; only recorded adjustments may change a configured
 plan-versus-execution difference is a PLAN_DEVIATION; each plan week has a balanced Plan
 Statement. Promise fidelity and arithmetic, never profit.
 
+## Option data rule (ADR-0017)
+The OSS and VOG scan only COMPLETE contracts. A history keeper recomputes each contract's state
+from stored bars on every restart, tops up ALL enabled instruments every 30 minutes, refills at
+once on an instrument switch, and lets DXFeed own the fill. Unfillable contracts are named and
+excluded, never invented.
+
 ## Working rules
 - The spec is frozen. A change to authority, order semantics, identities, durability, events
   or crates needs an ADR and a new freeze. Do not redesign to make a task easier.

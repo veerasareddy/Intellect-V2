@@ -212,6 +212,8 @@ as §12.2 allows):
 | `spread.pin_risk.v1` | CRITICAL | 09 §5a |
 | `engine.journal.flush_lag.v1` | CRITICAL | 20 invariants |
 | `engine.latency.breach.v1` | WARNING | V1 step `latency_breach`; 03 §1 binding budget |
+| `marketdata.history_incomplete.v1` | WARNING | REQ-MD-020; a top-up did not complete, or readiness is below the gate |
+| `marketdata.history_recovered.v1` | INFO | REQ-MD-022; readiness back at the gate |
 
 The 36 alert regression tests AT-01 … AT-36 in the workbook are adopted unchanged as the S8
 acceptance suite (26 §3c).

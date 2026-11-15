@@ -132,6 +132,61 @@ to display and never to these checks.
 | Gaps | RTH intervals over 10 min with no mark change are reported, not treated as missing (DXLink emits candles only on change) |
 | No look-ahead | Indicators read completed bars only; live-price variants are explicit and named (`*_live`) |
 
+## 4a. Option history keeper (REQ-MD-018 … REQ-MD-023, owner rule 2026-11-14, ADR-0017)
+
+The OSS and VOG read each strike's own bars (12). So option data must always be fresh, complete
+and from one price basis. The keeper is a task of the MarketHub (the only writer of bars,
+REQ-A-003): `market::history` plans fills, the DXFeed adapter requests them, `runtime` runs the
+scheduler. It is not a new authority.
+
+**Per-contract state** (08 §Option history): UNFILLED → FILLING → COMPLETE; GAPPED when a hole
+or a stale feed is found; LISTED_LATE for a strike the exchange listed recently (scanned once
+live bars reach the minimum); VENDOR_UNAVAILABLE when no vendor can supply it. The state is
+always recomputed from stored bars, never trusted from memory.
+
+**COMPLETE** means all of:
+1. at least the lane's VOG minimum bars (default 200) of the series' own price basis (§4);
+2. history reaches back over the retention window (5 sessions, REQ-MD-007) or to the contract's
+   listing time when that is later;
+3. no unreported gap: a stretch with no bar while the live feed shows the contract's quote
+   changing is a gap and is refilled; a stretch with no mark change is not a gap (DXLink emits
+   candles only on change, §4);
+4. the newest bar is current: the contract's live feed is execution-qualified or confirmed live
+   (REQ-MD-014).
+
+**Who fills.** DXFeed owns option history whenever it is connected (REQ-MD-023, REQ-MD-004).
+After a drop, reconnect or epoch change it re-subscribes and re-requests only the missing span.
+The IBKR fallback is used only when DXFeed is unavailable, is shown in the UI, and counts only
+when it returns the same price basis. Token re-authentication goes through the serialized token
+store (17b L-21), so a refresh never races a fill.
+
+**When it runs.**
+
+| Trigger | What happens |
+|---|---|
+| Engine start or restart | Reload stored bars; recompute states; fill in priority order (below); catch-up run at once if the last completed run is older than the interval (REQ-MD-019). Entries stay blocked on an instrument until its readiness is met (REQ-MD-022) |
+| Every `md.history.topup_interval_min` (30 min) | Top-up and gap verification for **all enabled instruments**, not only the active one, while their calendars are open, plus once before the open (REQ-MD-020) |
+| 09:25–09:43 ET | Burst reseed every 2 minutes (existing, REQ-MD-007) |
+| Feed reconnect, epoch change, stale-feed recovery | Immediate verification of affected contracts |
+| **Instrument switch** | The new instrument's contracts jump to priority 1; every gap is refilled now; entries on it are blocked until readiness is met; the other instruments keep updating. A switch never unloads the instrument it switches to (V1 lesson) (REQ-MD-021) |
+| Strike window moves (spot drifts) | New contracts entering the scan window are filled before they are scanned |
+
+**Fill priority** (same classes as the subscription planner, §3): 1 contracts with exposure or
+working orders; 2 contracts of shields and enabled strategies; 3 the selected instrument; 4 the
+rest of the scanner universe. Vendor pacing limits parallel requests (`md.history.max_parallel`);
+a lower class never starves a higher one.
+
+**Failure behavior.** A failed request retries with backoff (`md.history.max_attempts`). After
+that the contract is VENDOR_UNAVAILABLE: named on Health, excluded from the OSS and VOG, never
+filled with invented or interpolated bars, and retried at the next run or switch. A lane whose
+required contract is VENDOR_UNAVAILABLE cannot enter; other lanes and instruments are unaffected.
+A missed scheduled run raises `marketdata.history_incomplete` and the REPORT invariant
+`history_topup_overdue`.
+
+**100%, stated honestly.** The target is 100% of fillable contracts COMPLETE (the default
+entry gate). Contracts the vendor cannot supply are shown by name rather than hidden, so the
+number can never look better than the data is.
+
 ## 5. Indicator library (one implementation, REQ-MD-009)
 
 | Indicator | Definition |
@@ -166,6 +221,8 @@ captured from V1 on recorded SPX and ES bars (REQ-TEST-003).
 | Moxy aggregate | Moxy computed on the premium-weighted sum of Δ10–70 call (and put) option bars |
 
 ## 7. Readiness gates
+
+- **Option history:** an instrument's entries are open only when its history readiness (§4a, REQ-MD-022) meets `md.history.entry_gate_coverage_pct`.
 
 - Boot: entries blocked until the active instrument's underlying is fresher than 5 s, the chain
   snapshot for every enabled lane's delta band is complete, and the contract an entry would use

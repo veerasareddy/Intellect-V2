@@ -301,6 +301,22 @@ A quote is execution-qualified only when each side carries its own fresh evidenc
 | UNQUALIFIED | Bid and ask present, bid ≤ ask, sizes > 0, each side's source age ≤ `md.exec_quote_max_age_ms` (or unchanged with feed liveness confirmed for this subscription), feed epoch current | QUALIFIED | T-FSM-156 |
 | QUALIFIED | Any condition above fails | UNQUALIFIED(reason: `SIDE_MISSING`, `CROSSED`, `ZERO_SIZE`, `SIDE_STALE:bid|ask`, `EPOCH_CHANGED`) | T-FSM-157 |
 
+### Option history (MarketHub, per contract; recomputed from stored bars)
+
+| From | Event / guard | To | Test |
+|---|---|---|---|
+| — | Contract enters an enabled instrument's scan window | UNFILLED | T-FSM-181 |
+| UNFILLED or GAPPED | Fill planner schedules the contract (priority class 1–4, vendor pacing) | FILLING | T-FSM-182 |
+| FILLING | Bars meet COMPLETE (11 §4a): enough bars of the right basis, window covered, no unreported gap, feed current | COMPLETE | T-FSM-183 |
+| FILLING | Vendor history ends at the contract's listing time with fewer than the minimum bars | LISTED_LATE (named; scanned only after live bars reach the minimum) | T-FSM-184 |
+| FILLING | Request fails or returns nothing | FILLING (retry with backoff, attempt n) | T-FSM-185 |
+| FILLING | Retries exhausted (`md.history.max_attempts`) on every available vendor | VENDOR_UNAVAILABLE (named; excluded from OSS and VOG; alert) | T-FSM-186 |
+| COMPLETE | Verifier finds a hole while the live quote was changing, or the feed went stale or changed epoch | GAPPED | T-FSM-187 |
+| LISTED_LATE | Live bars reach the minimum for the series' basis | COMPLETE | T-FSM-188 |
+| VENDOR_UNAVAILABLE | Next scheduled run, instrument switch or vendor recovery | FILLING | T-FSM-189 |
+| any | Engine start or restart | recomputed from stored bars and a gap check before the first scan | T-FSM-190 |
+| any | Instrument switch makes the contract's instrument active | planner priority raised to class 1; gaps refilled now | T-FSM-191 |
+
 ### Platform mode (ModeController)
 
 | From | Event | To | Test |

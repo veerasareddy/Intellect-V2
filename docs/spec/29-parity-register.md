@@ -16,8 +16,8 @@ test runs against engine code.
 
 | Status | Count | of which P0 | P1 | P2 |
 |---|---|---|---|---|
-| V2.0 | 74 | 49 | 22 | 3 |
-| V2.0 CHANGED | 47 | 41 | 6 | 0 |
+| V2.0 | 71 | 46 | 22 | 3 |
+| V2.0 CHANGED | 50 | 44 | 6 | 0 |
 | V2.1 | 23 | 2 | 13 | 8 |
 | **Total** | **144** | | | |
 
@@ -78,14 +78,14 @@ Health page) and IFL-068 (automated spread lane; manual spreads ship in V2.0).
 | IFL-050 | Market | P0 | IBKR market data adapter | — | adapters (ibkr), market | S1 | T-IFL-050 | **V2.0** |
 | IFL-051 | Market | P0 | Chain selection and quote-quality gates | Manual chain health | market | S1 | T-IFL-051 | **V2.0 CHANGED** — execution-qualified quote (REQ-MD-015) |
 | IFL-052 | Market | P0 | Option 2m/5m candle synthesis | Manual chart, VOG | market (bars) | S1 | T-IFL-052 | **V2.0 CHANGED** — exact 120/300/900 s, price basis (REQ-MD-005, -006) |
-| IFL-053 | Market | P0 | Five-day strike-history seed/backfill | — | market (history) | S1 | T-IFL-053 | **V2.0** — 5 sessions (REQ-MD-007) |
-| IFL-054 | Market | P0 | History data availability and readiness | Health | market (readiness) | S1 | T-IFL-054 | **V2.0** |
+| IFL-053 | Market | P0 | Five-day strike-history seed/backfill | Health readiness; Manual after a switch | market (history keeper) | S1 | T-IFL-053 | **V2.0 CHANGED** — 30-min all-instrument top-up, restart resume, instant refill on switch (REQ-MD-018 … 023) |
+| IFL-054 | Market | P0 | History data availability and readiness | Health | market (readiness) | S1 | T-IFL-054 | **V2.0 CHANGED** — readiness % of fillable contracts, excluded contracts named (REQ-MD-022, 28 A17) |
 | IFL-055 | Market | P1 | Option Greeks + implied volatility inspector | Manual chain Δ / IV | market (greeks) | S1 | T-IFL-055 | **V2.0** |
 | IFL-056 | Market | P1 | Options gamma exposure | Health market-context strip | market (intelligence) | S1 | T-IFL-056 | **V2.0** — GEX profile and walls (REQ-MD-010) |
 | IFL-057 | Market | P1 | IV rank, IV/HV, gamma walls and strike zones | Health market-context strip | market (intelligence) | S1 | T-IFL-057 | **V2.0** — IV rank, HV20, strike zones; charts with IFL-016 later |
 | IFL-058 | Market | P1 | Cross-instrument market-flow service | Health 0DTE flow | market (flow) | S1 | T-IFL-058 | **V2.0** |
 | IFL-059 | Market | P1 | Market regime classification | — | market (regime) | — | T-IFL-059 | **V2.1** — regime classification and regime attribution |
-| IFL-060 | Market | P0 | Options strike warmup and subscriptions | — | market (subscriptions) | S1 | T-IFL-060 | **V2.0** — priority planner (11 §3) |
+| IFL-060 | Market | P0 | Options strike warmup and subscriptions | — | market (subscriptions) | S1 | T-IFL-060 | **V2.0 CHANGED** — priority planner shared with history fills (11 §3, §4a) |
 | IFL-061 | Signals | P1 | Existing scanner catalog and runner | Config → Scanners | trading::signal | S5 | T-IFL-061 | **V2.0** — ported scanner by scanner; count claimed only after the port |
 | IFL-062 | Signals | P0 | Custom scanner rules | Config → Scanners | trading::signal | S5 | T-IFL-062 | **V2.0** — REQ-SIG-001 |
 | IFL-063 | Signals | P0 | Option strike scanner | Config → Option Strike Scanners | trading::signal | S5 | T-IFL-063 | **V2.0** — REQ-SIG-002, -003 |

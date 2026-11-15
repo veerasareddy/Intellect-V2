@@ -53,7 +53,7 @@ Mark comments inline or in a review file; reference requirement IDs (`REQ-…`) 
 | 25 | [Install, update, release](25-install-update-release.md) | Installers, services, updates, content packs |
 | 26 | [Testing](26-testing.md) | Test layers, scenario catalogue, certification order |
 | 27 | [Phase 2 slices](27-phase-2-slices.md) | Build order after the UI is approved |
-| 28 | [Product, pages and flows](28-product-and-pages.md) | V1 page set (ADR-0013), V2 additions A1–A16, spread separation, Scalper Grade targets, flows, actionable stats |
+| 28 | [Product, pages and flows](28-product-and-pages.md) | V1 page set (ADR-0013), V2 additions A1–A17, spread separation, Scalper Grade targets, flows, actionable stats |
 | 29 | [Feature parity register](29-parity-register.md) | All 144 A1 v3.1 baseline features → V2 location, owner module, slice, test, status |
 
 Also: [`../adr/`](../adr/) (architecture decisions), [`../baseline/`](../baseline/) (A1 v3.1

@@ -53,6 +53,11 @@ and the reference page from it. CI fails if any field is not read by the engine
 | `instrument.{instrument}.display_order` | int | SPX 1 … IWM 6 | 1–99 | HOT | REQ-UI-002 |
 | `instrument.{instrument}.strike_window` | int | 20 | 5–60 | NEXT_FLAT | REQ-MD-007 |
 | `md.exec_quote_max_age_ms` | ms | 2000 | 250–15,000 | HOT | REQ-MD-015 |
+| `md.history.topup_interval_min` | minutes | 30 | 5–120 | HOT | REQ-MD-020 |
+| `md.history.entry_gate_coverage_pct` | pct | 100 | 90–100 | HOT | REQ-MD-022 |
+| `md.history.max_parallel` | int | 4 | 1–16 (vendor pacing) | HOT | REQ-MD-023 |
+| `md.history.max_attempts` | int | 5 | 1–20 | HOT | REQ-MD-023 |
+| `md.history.switch_alert_s` | seconds | 120 | 30–900 | HOT | REQ-MD-021 |
 | `market.feed_stale_s` | seconds | 15 | 5–60 | HOT | REQ-MD-002 |
 | `market.feed_down_s` | seconds | 60 | 15–300 | HOT | REQ-MD-002 |
 | `market.option_bar_sessions` | int | 5 | 1–10 | RESTART | REQ-MD-007 |

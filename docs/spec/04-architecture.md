@@ -32,7 +32,7 @@ flowchart TB
 
 | Component | Owns (only writer of) | Reads | Never does |
 |---|---|---|---|
-| MarketHub | Quotes, chains, Greeks, bars, feed quality (REQ-A-003) | Feed messages | Trading decisions |
+| MarketHub | Quotes, chains, Greeks, bars, feed quality, option-history completeness (REQ-A-003, REQ-MD-018) | Feed messages, vendor history | Trading decisions |
 | SignalEngine | Nothing; returns Decisions and EntryIntents (REQ-A-006) | MarketHub snapshots, effective config | I/O, state mutation |
 | AccountAuthority (one per venue+account+env) | Orders, executions, positions, lots, protection, shield state, trade lifecycle, closure, receipts, ledger and wealth postings (REQ-A-001) | Its input ring, quotes of held contracts | Calls another account's state |
 | Venue adapters | Broker sessions and native API calls (REQ-A-002) | Commands from their AccountAuthority dispatcher | Business decisions |

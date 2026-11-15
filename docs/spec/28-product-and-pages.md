@@ -51,6 +51,7 @@ Each is added in V1's visual language; none changes V1's layout beyond its own p
 | A13 | Scenario player and events drawer (mock only) | all | REQ-UI-046 |
 | A15 | Trade Story: ConfigReceipt and configured-versus-executed comparison with adjustments | Trade Story | REQ-UI-052, REQ-CFG-009 |
 | A16 | Wealth: weekly Plan Statement, plan-versus-actual dollars per ladder row, journey state, PLAN_DEVIATION list | Wealth | REQ-UI-052, REQ-WM-011 … 013 |
+| A17 | Option-history readiness per instrument on Health; fill progress and blocking reason on Manual after a switch | Health, Manual | REQ-UI-053, REQ-MD-021, REQ-MD-022 |
 | A14 | Manual route badge next to BUY/SELL and on every order row; `AUTO: …` Dry Run chip; red `REAL ORDER` confirmation for a live account | Manual, Positions, top bar | REQ-UI-050 |
 
 ### 1c. V1 behaviour kept on purpose
