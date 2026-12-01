@@ -1,0 +1,4 @@
+.badge { --c: var(--green); display: inline-flex; align-items: center; gap: 8px; padding: 10px 16px; border-radius: 10px; font: 12px var(--font-ui); background: color-mix(in srgb, var(--c) 8%, transparent); border: 1px solid color-mix(in srgb, var(--c) 25%, transparent); }
+.badge[data-win='false'] { --c: var(--red); }
+.count { font: 700 12px var(--font-mono); color: var(--c); }
+.hint { color: var(--tone-muted); }

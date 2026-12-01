@@ -1,0 +1,13 @@
+.table { width: 100%; border-collapse: collapse; }
+.table th { padding: 8px 12px; text-align: left; font: 700 9px var(--font-ui); text-transform: uppercase; letter-spacing: 0.8px; color: var(--text-dim); }
+.table td { padding: 8px 12px; border-top: 1px solid rgba(148, 163, 184, 0.05); font: 11px var(--font-mono); color: #a9b7d4; vertical-align: middle; }
+.time { color: var(--text-dim); white-space: nowrap; }
+.open { padding: 0; border: 0; background: transparent; font: 700 11px var(--font-mono); color: var(--gold); cursor: pointer; text-decoration: underline dotted; }
+.contract { color: var(--cyan); font-weight: 700; }
+.outcome { font-weight: 800; color: var(--red); white-space: nowrap; }
+tr[data-outcome='APPROVED'] .outcome { color: var(--green); }
+.reason { max-width: 340px; color: var(--text-muted); font-family: var(--font-ui); }
+.trade { color: var(--gold); font-weight: 700; }
+.empty { margin: 0; padding: 24px; text-align: center; font: 12px var(--font-ui); color: var(--text-dim); }
+
+.num { font-variant-numeric: tabular-nums; white-space: nowrap; color: #cbd5e1; }

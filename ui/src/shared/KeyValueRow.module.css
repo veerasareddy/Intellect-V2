@@ -1,0 +1,8 @@
+.row { display: flex; align-items: center; justify-content: space-between; padding: 4px 2px; border-bottom: 1px solid rgba(30, 41, 59, 0.35); transition: background 0.15s ease; }
+.row:hover { background: rgba(201, 168, 76, 0.03); }
+.key { color: #8899b3; font-size: 12px; font-weight: 600; }
+.value { display: inline-flex; align-items: center; gap: 6px; color: #e8edf5; font-size: 12px; font-weight: 800; letter-spacing: -0.2px; font-variant-numeric: tabular-nums; }
+.value[data-tone='good'] { color: #22c55e; }
+.value[data-tone='warn'] { color: #eab308; }
+.value[data-tone='bad'] { color: #ef4444; }
+.value[data-tone='muted'] { color: #94a3b8; }

@@ -1,0 +1,9 @@
+.group { display: contents; }
+.row { display: grid; grid-template-columns: 1fr 76px 1fr; border-bottom: 1px solid rgba(30, 41, 59, 0.5); }
+.row:hover { background: rgba(125, 211, 252, 0.04); }
+.row[data-atm='true'] .strike { background: rgba(201, 168, 76, 0.16); color: var(--gold); }
+.row[data-chosen='true'] .strike { box-shadow: inset 0 0 0 1px var(--gold); }
+.strike { display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 5px 0; font: 800 12px var(--font-mono); color: #e5edf7; font-variant-numeric: tabular-nums; background: rgba(8, 14, 26, 0.55); }
+.strike em { font: 700 8px var(--font-mono); font-style: normal; letter-spacing: 1px; }
+.spot { position: relative; grid-column: 1 / -1; display: flex; align-items: center; height: 16px; background: linear-gradient(90deg, transparent, rgba(125, 211, 252, 0.16), transparent); border-top: 1px solid rgba(125, 211, 252, 0.5); border-bottom: 1px solid rgba(125, 211, 252, 0.5); }
+.spot span { margin: 0 auto; padding: 0 10px; font: 800 9px var(--font-mono); letter-spacing: 1.2px; color: #7dd3fc; background: #0a1120; border-radius: 8px; }

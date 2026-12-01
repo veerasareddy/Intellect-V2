@@ -1,0 +1,9 @@
+.bar { margin-bottom: 14px; padding: 10px 14px 8px; border-radius: 12px; background: rgba(13, 21, 38, 0.7); border: 1px solid var(--border); }
+.head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; font: 11px var(--font-mono); color: var(--gold); }
+.chip { padding: 1px 6px; border-radius: 4px; font: 700 9px var(--font-mono); color: #0b1220; background: var(--gold); }
+.pnl { color: var(--tone-good); font-size: 10px; }
+.pct { margin-left: auto; font-weight: 800; color: var(--gold); }
+.track { position: relative; padding-bottom: 16px; }
+.mark { position: absolute; top: 10px; left: var(--at, 0%); transform: translateX(-50%); font: 700 9px var(--font-mono); color: #94a3b8; }
+.mark::before { content: ''; position: absolute; top: -6px; left: 50%; width: 1px; height: 6px; background: #64748b; }
+.foot { display: flex; justify-content: space-between; font: 10px var(--font-mono); color: var(--text-dim); }

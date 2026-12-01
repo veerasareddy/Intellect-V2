@@ -14,8 +14,11 @@ trading decision, every order, protection and the ledger.
   (`REQ-…` IDs); state machines in `08`; ledger in `09`; protection in `13`; slices and gates
   in `27`; feature parity in `29`; decisions in `24`.
 - `docs/adr/` — architecture decisions. `docs/baseline/` — the signed A1 v3.1 baseline.
-- `ui/` — the UI on the in-browser mock engine (`ui/src/engine`), with the API adapter in
-  `ui/src/mock`. Run with `./scripts/dev.sh` (port 5373).
+- `ui/` — the finished V2 UI, built under strict gates (ADR-0018, `docs/ui-rebuild/`),
+  on the in-browser mock engine (`ui/src/engine`, `ui/src/mock`). Run `./scripts/dev.sh` (port 5373).
+- `docs/handoff/` — start here when building the engine: read order, rules, what is still a stand-in.
+- Always-on notes: `engineering-discipline.md` (clean-code rules and sequence) and
+  `architecture-broker-independence.md` (Intellect owns the logic; brokers are adapters).
 - `crates/` — Rust workspace, created in S0: `core`, `market`, `trading`, `adapters`,
   `storage`, `research`, `api`, `runtime` (ADR-0014). No other crate without an ADR.
 
@@ -39,7 +42,7 @@ Statement. Promise fidelity and arithmetic, never profit.
 ## Option data rule (ADR-0017)
 The OSS and VOG scan only COMPLETE contracts. A history keeper recomputes each contract's state
 from stored bars on every restart, tops up ALL enabled instruments every 30 minutes, refills at
-once on an instrument switch, and lets DXFeed own the fill. Unfillable contracts are named and
+once on an instrument switch, and lets the market's certified data provider own the fill (DXFeed for the US in V2.0, ADR-0019). Unfillable contracts are named and
 excluded, never invented.
 
 ## Working rules
@@ -47,8 +50,7 @@ excluded, never invented.
   or crates needs an ADR and a new freeze. Do not redesign to make a task easier.
 - Test first for engine work: write the failing test named in the spec, then the code.
 - Never report a planned test as passed; label results PROVED_BY_TEST only after they ran.
-- Before committing: `node scripts/check-spec.mjs`; in `ui/`: `npm run typecheck`, `npm test`,
-  `npm run test:e2e`.
+- Before committing: `node scripts/check-spec.mjs`; in `ui/`: `npm run check` and `npm run test:e2e`.
 - This project is independent of V1: never read from or write to a V1 folder, port, database
   or secret. No secrets in the repository; broker credentials live only in the OS keychain.
 - Money, prices and quantities are fixed-point integers, never floats (REQ-A-016).

@@ -2,13 +2,13 @@
 
 **Status:** FROZEN — `DESIGN_FROZEN` typed by the owner on 2026-11-14 · **Owner:** Veera Sareddy
 **Reviews applied:** first (B01–B08, H01–H10), second (R01–R14), third (items 1–9), fourth
-(late-fill watch); see `../review/`.
+(late-fill watch); every review item is folded into the specification.
 **Next:** S0, the no-broker Rust harness (27). The UI in `ui/` runs on the V2 mock engine.
 Changes need an ADR and a new freeze (A1 v3.1 §16.1).
 
 ## How to review
 
-0. Read the latest Gate 0 packet (`../review/GATE0-2026-11-14b.md`) first; the signed baseline is in `../baseline/`: every review item, its fix and its status. Then **28-product-and-pages**: page map, ownership, flows, stats.
+0. Read `../handoff/00-start-here.md` first if you are building the engine; the signed baseline is in `../baseline/`. Then **28-product-and-pages**: page map, ownership, flows, stats.
 1. Read **01-goal-and-requirements** next. Every other document traces back to its IDs.
 2. Read **04-architecture**, **06-single-authority-laws** and **08-state-machines**. These
    decide whether the system can be safe at all.
@@ -36,7 +36,7 @@ Mark comments inline or in a review file; reference requirement IDs (`REQ-…`) 
 | 09 | [Accounting and ledger](09-accounting-ledger.md) | Double-entry ledger, FIFO lots, receipts, worked example |
 | 10 | [Database](10-database.md) | Journal format, DDL, integrity, retention, backups |
 | 11 | [Market data](11-market-data.md) | Instrument registry, tick grid, feeds, bars, indicators |
-| 12 | [Signals, OSS, VOG](12-signals-oss-vog.md) | Scanners, option strike scanner, strategies, VOG, sizer, risk rails |
+| 12 | [Signals, OSS, VOG](12-signals-oss-vog.md) | Scanners, option strike scanner, strategies, VOG, sizer, risk rails; §9 the Scanner and Strategy Studio (ADR-0020) |
 | 13 | [Protection and shields](13-protection-shields.md) | Single-sell invariant, Rapid/Day shields, stop ladder |
 | 14 | [Spreads](14-spreads.md) | Multi-leg plans, combos, spread exits, Spread Desk separation, spread sizing |
 | 15 | [Wealth](15-wealth.md) | Five plans, postings, sizing capital |
@@ -57,8 +57,8 @@ Mark comments inline or in a review file; reference requirement IDs (`REQ-…`) 
 | 29 | [Feature parity register](29-parity-register.md) | All 144 A1 v3.1 baseline features → V2 location, owner module, slice, test, status |
 
 Also: [`../adr/`](../adr/) (architecture decisions), [`../baseline/`](../baseline/) (A1 v3.1
-baseline), [`../review/`](../review/) (Gate 0 packets) and [`../archive/`](../archive/)
-(superseded plans and the first UI prototype, kept for history only).
+baseline), [`../ui-rebuild/`](../ui-rebuild/) (the record of every UI page) and
+[`../handoff/`](../handoff/) (start here when building the engine).
 
 ## Why V2 is built this way
 
@@ -85,6 +85,6 @@ quirks. Shadow mode beside V1 (REQ-TEST-008) is the proof required before any li
 
 - Requirement IDs: `REQ-<GROUP>-<NNN>`, defined only in 01.
 - Test IDs: `T-<AREA>-<NNN>`. A test ID in this spec is a planned test that Phase 2 must create.
-- Money is written as `$1,234.56`, prices as decimal strings, times in ET unless marked UTC.
+- Money is written as `$1,234.56`, prices as decimal strings, times in ET (`America/New_York`) unless another zone or UTC is marked. In the engine and config, every time-of-day value names its zone explicitly and is never inferred from an instrument (05 §3, REQ-GLB-004).
 - "Must not" rules are stated as SHALL NOT.
 - Instrument order for fixtures, certification and display: **SPX, SPY, ES, NQ, QQQ, IWM**.

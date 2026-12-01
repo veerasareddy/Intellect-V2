@@ -1,0 +1,2 @@
+.link { padding: 0; border: 0; background: transparent; cursor: pointer; text-decoration: underline dotted transparent; text-underline-offset: 3px; }
+.link:hover, .link:focus-visible { text-decoration-color: var(--gold); }

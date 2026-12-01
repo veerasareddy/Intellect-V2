@@ -1,0 +1,26 @@
+.card { --accent: var(--tone-good); --strike: #7fb8a0; flex: 1; display: flex; flex-direction: column; justify-content: space-between; padding: 6px 8px; background: #131a2b; border-radius: 6px; border-left: 3px solid #eab30866; opacity: 0.85; }
+.card[data-side='P'] { --accent: var(--tone-bad); --strike: #d4807a; }
+.card[data-exact='true'] { border-left-color: var(--accent); opacity: 1; }
+.head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; }
+.title { font-size: 9px; font-weight: 700; letter-spacing: 0.6px; text-transform: uppercase; color: var(--tone-warn); }
+.card[data-exact='true'] .title { color: var(--accent); }
+.age { display: flex; align-items: center; gap: 2px; font-size: 7px; color: var(--tone-warn); }
+.age span { width: 4px; height: 4px; border-radius: 50%; background: currentColor; }
+.age[data-fresh='fresh'] { color: var(--tone-good); }
+.age[data-fresh='fresh'] span { animation: pulse 1s infinite; }
+.age[data-fresh='stale'] { color: var(--tone-bad); }
+.strike { margin: 1px 0 2px; font-size: 18px; font-weight: 900; line-height: 1; font-variant-numeric: tabular-nums; color: var(--strike); }
+.delta { margin-bottom: 4px; font-size: 8px; font-weight: 600; color: #94a3b8; }
+.quote { display: flex; gap: 4px; margin-bottom: 4px; padding: 4px 6px; background: #0f172a; border-radius: 3px; }
+.quote > div:not(.divider) { flex: 1; }
+.right { text-align: right; }
+.cap { margin-bottom: 1px; font-size: 7px; font-weight: 600; letter-spacing: 0.5px; text-transform: uppercase; color: #64748b; }
+.bid, .ask { font-size: 11px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.bid { color: var(--tone-good); }
+.ask { color: var(--tone-bad); }
+.divider { width: 1px; background: #334155; }
+.spread { padding: 2px 4px; text-align: center; font-size: 7px; font-weight: 600; color: #94a3b8; background: #0a0f18; border-radius: 3px; }
+.reason { margin: 6px 0; font-size: 11px; font-weight: 500; color: #94a3b8; }
+.cached { font-size: 8px; color: #475569; }
+@keyframes pulse { 50% { opacity: 0.4; } }
+@media (prefers-reduced-motion: reduce) { .age[data-fresh='fresh'] span { animation: none; } }

@@ -1,0 +1,2 @@
+.strip { display: grid; grid-template-columns: minmax(0, 0.43fr) minmax(0, 0.57fr); gap: 14px; }
+.note { margin: 10px 0 0; font: 12px var(--font-ui); color: var(--tone-bad); }

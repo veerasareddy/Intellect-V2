@@ -1,0 +1,27 @@
+.bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
+.summary { margin: 0; font: 12px var(--font-ui); color: var(--text-muted); }
+.summary strong { color: var(--gold); font-family: var(--font-mono); }
+.jump { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
+.jump button { padding: 4px 10px; border-radius: 6px; font: 600 10px var(--font-ui); color: var(--tone-muted); cursor: pointer; background: rgba(148, 163, 184, 0.06); border: 1px solid rgba(148, 163, 184, 0.12); }
+.jump button:hover { color: var(--gold); border-color: rgba(201, 168, 76, 0.4); }
+.phase { display: flex; align-items: center; gap: 8px; margin: 16px 0 4px; padding-bottom: 5px; font: 800 11px var(--font-ui); text-transform: uppercase; letter-spacing: 0.9px; color: var(--gold); border-bottom: 1px solid rgba(201, 168, 76, 0.2); scroll-margin-top: 12px; }
+.phase:first-child { margin-top: 0; }
+.steps { margin: 0; padding: 0; list-style: none; }
+.step { --c: var(--text-dim); padding: 6px 0 6px 12px; border-left: 2px solid var(--c); }
+.step[data-tone='ok'] { --c: var(--green); }
+.step[data-tone='bad'] { --c: var(--red); }
+.step[data-tone='warn'] { --c: var(--amber); }
+.step[data-bookkeeping='true'] .title { font-weight: 500; color: #94a3b8; }
+.line { display: grid; grid-template-columns: 30px 118px 78px 1fr auto; align-items: baseline; gap: 10px; font: 11px var(--font-mono); }
+.n { color: var(--text-dim); text-align: right; }
+.time { color: #a9b7d4; font-weight: 600; white-space: nowrap; }
+.delta { color: var(--text-dim); text-align: right; white-space: nowrap; }
+.title { font: 600 12px var(--font-ui); color: #e5edf7; }
+.mark { display: inline-block; width: 14px; font-weight: 800; color: var(--c); }
+.facts { display: flex; flex-wrap: wrap; gap: 2px 18px; margin: 4px 0 0 148px; }
+.fact { display: flex; gap: 6px; font: 10.5px var(--font-mono); }
+.fact dt { color: var(--text-dim); }
+.fact dt::after { content: ':'; }
+.fact dd { margin: 0; color: #a9b7d4; word-break: break-word; }
+.phaseTag { padding: 1px 7px; border-radius: 4px; font: 600 9px var(--font-ui); letter-spacing: 0.3px; white-space: nowrap; color: var(--text-dim); background: rgba(148, 163, 184, 0.06); }
+.step { scroll-margin-top: 12px; }

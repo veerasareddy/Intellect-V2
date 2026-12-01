@@ -16,6 +16,9 @@ all enabled instruments every 30 minutes (REQ-MD-020), refills at once on an ins
 and repair fills (REQ-MD-023). Contracts no vendor can supply are named and excluded, never
 invented.
 
+## Amendment (ADR-0019)
+DXFeed owning the fill is the V2.0 rule for the US markets. The provider is chosen per market from
+certified providers (REQ-GLB-007); the keeper itself is unchanged.
 ## Consequences
 - Entries on an instrument wait for its history; after a switch or restart there is a short
   pause. This is intended and measured in S1.

@@ -1,0 +1,4 @@
+.bar { display: flex; margin-bottom: 12px; border-bottom: 1px solid var(--border); }
+.tab { padding: 8px 20px; border: 0; border-bottom: 2px solid transparent; background: transparent; font: 600 0.9rem var(--font-ui); color: #64748b; cursor: pointer; transition: color 0.15s ease; }
+.tab:hover { color: #cbd5e1; }
+.tab[aria-selected='true'] { color: var(--gold); border-bottom-color: var(--gold); }

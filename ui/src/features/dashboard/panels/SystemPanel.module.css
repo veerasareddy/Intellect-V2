@@ -1,0 +1,8 @@
+.dryRun { margin-bottom: 6px; padding: 4px 8px; text-align: center; font-size: 10px; font-weight: 700; color: #eab308; background: #ca8a0422; border: 1px solid #eab30844; border-radius: 4px; }
+.brokers { display: flex; gap: 8px; font-size: 9px; }
+.broker { display: inline-flex; align-items: center; gap: 3px; color: #475569; }
+.broker[data-on='true'] { color: #e2e8f0; }
+.dot { width: 5px; height: 5px; border-radius: 50%; background: #334155; }
+.broker[data-on='true'] .dot { background: #c9a84c; box-shadow: 0 0 4px #c9a84c; }
+.rule { height: 1px; margin: 5px 0 4px; border: 0; background: #1e293b; }
+.ago { font-size: 9px; font-weight: 400; color: #64748b; }

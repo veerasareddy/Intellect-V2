@@ -1,0 +1,6 @@
+.line { display: flex; align-items: center; gap: 18px; margin-bottom: 16px; padding: 10px 18px; border-radius: 10px; font: 0.76rem var(--font-mono); color: #94a3b8; background: rgba(13, 21, 38, 0.6); border: 1px solid rgba(30, 41, 59, 0.6); }
+.name { font-weight: 700; letter-spacing: 1.5px; color: #f0e6c8; }
+.net[data-tone='good'] { color: var(--tone-good); }
+.net[data-tone='bad'] { color: var(--tone-bad); }
+.link { margin-left: auto; padding: 0; border: 0; background: transparent; font: 600 0.74rem var(--font-mono); color: var(--gold); cursor: pointer; }
+.link:hover { text-decoration: underline; }

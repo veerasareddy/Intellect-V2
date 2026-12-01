@@ -1,0 +1,9 @@
+.row { display: flex; flex-wrap: wrap; gap: 6px 8px; margin: 0; }
+.chip { padding: 4px 9px; border-radius: 6px; background: rgba(148, 163, 184, 0.06); border: 1px solid rgba(148, 163, 184, 0.1); }
+.label { font: 700 8px var(--font-ui); text-transform: uppercase; letter-spacing: 0.6px; color: var(--text-dim); }
+.value { margin: 1px 0 0; font: 700 12px var(--font-mono); font-variant-numeric: tabular-nums; color: #cbd5e1; }
+.value[data-tone='good'] { color: var(--green); }
+.value[data-tone='bad'] { color: var(--red); }
+.value[data-tone='gold'] { color: var(--gold); }
+.value[data-tone='cyan'] { color: var(--cyan); }
+.value[data-tone='warn'] { color: var(--amber); }

@@ -1,0 +1,44 @@
+/* Design tokens. Every colour, size and font used
+   anywhere in the UI comes from here. Components never hard-code a value. */
+:root {
+  --bg-app: #0f172a;
+  --bg-body-start: #08111d;
+  --bg-body-end: #0f172a;
+  --bg-panel: linear-gradient(160deg, #111d33 0%, #0c1525 55%, #0a1220 100%);
+  --bg-panel-flat: #0b1220;
+  --border: #1e293b;
+  --border-strong: #334155;
+
+  --gold: #c9a84c;
+  --gold-soft: rgba(201, 168, 76, 0.12);
+  --green: #4ade80;
+  --red: #f87171;
+  --amber: #fbbf24;
+  --cyan: #7dd3fc;
+  --purple: #a78bfa;
+  --blue: #3b82f6;
+
+  --tone-good: #22c55e;
+  --tone-warn: #eab308;
+  --tone-bad: #ef4444;
+  --tone-muted: #94a3b8;
+
+  --text: #e5edf7;
+  --text-muted: #8ea0b8;
+  --text-dim: #475569;
+
+  --font-ui: 'Inter Variable', Inter, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono Variable', 'JetBrains Mono', 'SF Mono', Consolas, monospace;
+
+  --radius-card: 12px;
+  --radius-pill: 999px;
+  --sidebar-width: 80px;
+  --banner-height: 0px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+}
+
+/* Room for the permanent simulated-data banner (REQ-UI-005). Set by main.tsx from the data source. */
+:root[data-source='mock'] { --banner-height: 22px; }

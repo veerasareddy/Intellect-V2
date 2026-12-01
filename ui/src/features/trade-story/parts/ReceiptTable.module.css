@@ -1,0 +1,14 @@
+.version { margin: 0 0 10px; font: 12px var(--font-ui); color: var(--text-muted); }
+.version strong { color: var(--gold); font-family: var(--font-mono); }
+.table { width: 100%; border-collapse: collapse; }
+.table th { padding: 7px 10px; text-align: left; font: 700 9px var(--font-ui); text-transform: uppercase; letter-spacing: 0.7px; color: var(--text-dim); }
+.table tbody th { font: 600 11px var(--font-ui); text-transform: none; letter-spacing: 0; color: #cbd5e1; }
+.table td { padding: 7px 10px; font: 11px var(--font-mono); color: #a9b7d4; }
+.table tr + tr { border-top: 1px solid rgba(148, 163, 184, 0.05); }
+.table tr[data-within='false'] td { color: var(--red); }
+.table tr[data-within='true'] .check { color: var(--green); }
+.check { white-space: nowrap; font-weight: 700; }
+.sub { margin: 14px 0 6px; font: 700 10px var(--font-ui); text-transform: uppercase; letter-spacing: 0.8px; color: var(--text-dim); }
+.none { margin: 0; font: 12px var(--font-ui); color: var(--text-muted); }
+.changes { margin: 0; padding: 0; list-style: none; font: 12px/1.6 var(--font-ui); color: #cbd5e1; }
+.changes span { margin-right: 8px; font: 11px var(--font-mono); color: var(--text-dim); }

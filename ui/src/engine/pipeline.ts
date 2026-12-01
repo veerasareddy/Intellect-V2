@@ -3,7 +3,7 @@
 // decision into an EntryIntent for the AccountAuthority.
 import { parseContractId, type ContractId } from './contract/contractId'
 import type { Book, DecisionView, GateResult, VogOutcome } from './contract/live'
-import { pxToNumber, type Px } from './contract/money'
+import { MICRO, pxToNumber, type Money, type Px } from './contract/money'
 import { roundToTick } from './contract/tick'
 import { instrument } from './fixtures/instruments'
 import type { ConfigAuthority } from './config'
@@ -16,8 +16,9 @@ export interface VogConfig {
   sma18SlopeUp: boolean; overextensionPct: number; downtrendBlock: boolean; bypass: boolean; enabled: boolean
 }
 
+export interface VogCheck { id: string; label: string; status: 'PASS' | 'FAIL' | 'SKIP'; detail: string }
 export interface VogDecision {
-  outcome: VogOutcome; reasons: string[]; bars: number
+  outcome: VogOutcome; reasons: string[]; bars: number; checks: VogCheck[]
   values: { ema8: number; ema21: number; ema50: number; sma18: number; mom: number; hist: number; momBull: boolean | null; accelUp: boolean | null; aboveZero: boolean | null; ha: string }
 }
 
@@ -34,15 +35,17 @@ export function vogConfig(cfg: ConfigAuthority, lane: string): VogConfig {
 }
 
 /** VOG on the selected strike's own bars (REQ-SIG-007). INSUFFICIENT_DATA always rejects (REQ-SIG-008). */
+/** The nth value from the end of a series (1 is the last), or NaN when the series is shorter. */
+const fromEnd = (xs: readonly number[], n: number): number => xs[xs.length - n] ?? Number.NaN
 export function evaluateVog(bars: Bar[], c: VogConfig, nowMs: number): VogDecision {
   const empty = { ema8: NaN, ema21: NaN, ema50: NaN, sma18: NaN, mom: NaN, hist: NaN, momBull: null, accelUp: null, aboveZero: null, ha: '—' }
-  if (c.bypass) return { outcome: 'BYPASSED', reasons: ['bypass_configured'], bars: bars.length, values: empty }
-  if (bars.length < c.minBars) return { outcome: 'INSUFFICIENT_DATA', reasons: [`bars:${bars.length}/${c.minBars}_required`], bars: bars.length, values: empty }
+  if (c.bypass) return { outcome: 'BYPASSED', reasons: ['bypass_configured'], bars: bars.length, checks: [], values: empty }
+  if (bars.length < c.minBars) return { outcome: 'INSUFFICIENT_DATA', reasons: [`bars:${bars.length}/${c.minBars}_required`], bars: bars.length, checks: [], values: empty }
   const lastBar = bars[bars.length - 1]!
   const ageMin = (nowMs - lastBar.t) / 60_000
-  if (ageMin > c.maxLastBarAgeMin + 2) return { outcome: 'INSUFFICIENT_DATA', reasons: [`last_bar_age:${ageMin.toFixed(1)}m>${c.maxLastBarAgeMin}m`], bars: bars.length, values: empty }
+  if (ageMin > c.maxLastBarAgeMin + 2) return { outcome: 'INSUFFICIENT_DATA', reasons: [`last_bar_age:${ageMin.toFixed(1)}m>${c.maxLastBarAgeMin}m`], bars: bars.length, checks: [], values: empty }
   const fresh = bars.filter((b) => b.t >= SESSION_OPEN).length
-  if (fresh < c.freshBars) return { outcome: 'INSUFFICIENT_DATA', reasons: [`fresh_bars:${fresh}/${c.freshBars}`], bars: bars.length, values: empty }
+  if (fresh < c.freshBars) return { outcome: 'INSUFFICIENT_DATA', reasons: [`fresh_bars:${fresh}/${c.freshBars}`], bars: bars.length, checks: [], values: empty }
   const closes = bars.map((b) => b.c)
   const e8 = last(ema(closes, 8)), e21 = last(ema(closes, 21)), e50 = last(ema(closes, 50))
   const e21s = ema(closes, 21), e50s = ema(closes, 50)
@@ -51,28 +54,31 @@ export function evaluateVog(bars: Bar[], c: VogConfig, nowMs: number): VogDecisi
   const ha = heikinAshi(bars).slice(-c.haLookback)
   const haBull = ha.filter((b) => b.c > b.o).length
   const failures: string[] = []
-  if (!mx) failures.push('moxy_unavailable')
-  else {
-    if (c.moxyMom && !mx.momBull) failures.push('moxy_mom_not_bull')
-    if (c.moxyAccel && !mx.accelUp) failures.push('moxy_accel_not_up')
-    if (c.moxyZero && !mx.aboveZero) failures.push('moxy_not_above_zero')
+  const checks: VogCheck[] = []
+  /** One condition: SKIP when the lane does not use it, otherwise PASS or FAIL with its failure code when it fails. */
+  const test = (id: string, label: string, enabled: boolean, outcome: { ok: boolean; detail: string; failure: string }): void => {
+    const { ok, detail, failure } = outcome
+    if (!enabled) { checks.push({ id, label, status: 'SKIP', detail: 'not enabled for this lane' }); return }
+    checks.push({ id, label, status: ok ? 'PASS' : 'FAIL', detail })
+    if (!ok) failures.push(failure)
   }
-  if (c.ema821 && !(e8 > e21)) failures.push('ema_8_vs_21_failed')
-  if (c.ema2150 && !(e21 > e50)) {
-    const s21 = e21s[e21s.length - 1]! - e21s[e21s.length - 2]!, s50 = e50s[e50s.length - 1]! - e50s[e50s.length - 2]!
-    if (!(c.softFan && s21 > 0 && s21 > s50)) failures.push(`ema_21_vs_50_failed:gap=${(e21 - e50).toFixed(3)}`)
-  }
-  if (c.haLookback > 0 && haBull < c.haLookback) failures.push(`ha_${c.haLookback - haBull}_of_${c.haLookback}_bars_not_bullish`)
   const px = lastBar.c
-  if (c.sma18 && Number.isFinite(s18)) {
-    if (c.sma18Above && px <= s18) failures.push('price_below_sma18')
-    if (!c.sma18Above && px >= s18) failures.push('price_above_sma18')
-    if (c.sma18SlopeUp && !(s18 > s18s[s18s.length - 4]!)) failures.push('sma18_slope_not_rising')
-  }
-  if (c.overextensionPct > 0 && Number.isFinite(s18) && px > s18 * (1 + c.overextensionPct)) failures.push('overextended')
-  if (c.downtrendBlock && e50 > e21 && e21 > e8 && mx && mx.mom < 0) failures.push('downtrend_block')
+  test('moxy_available', 'Moxy data available', true, { ok: mx !== null, detail: mx ? 'computed from completed bars' : 'not enough bars', failure: 'moxy_unavailable' })
+  test('moxy_mom', 'Moxy MOM = BULL', c.moxyMom && mx !== null, { ok: mx?.momBull === true, detail: mx ? `mom ${mx.mom.toFixed(3)}` : 'unavailable', failure: 'moxy_mom_not_bull' })
+  test('moxy_accel', 'Moxy accelerating up', c.moxyAccel && mx !== null, { ok: mx?.accelUp === true, detail: mx ? `hist ${mx.hist.toFixed(3)}` : 'unavailable', failure: 'moxy_accel_not_up' })
+  test('moxy_zero', 'Moxy above zero', c.moxyZero && mx !== null, { ok: mx?.aboveZero === true, detail: mx ? `mom ${mx.mom.toFixed(3)}` : 'unavailable', failure: 'moxy_not_above_zero' })
+  test('ema_8_21', 'EMA 8 > EMA 21', c.ema821, { ok: e8 > e21, detail: `${e8.toFixed(3)} vs ${e21.toFixed(3)}`, failure: 'ema_8_vs_21_failed' })
+  const s21 = fromEnd(e21s, 1) - fromEnd(e21s, 2), s50 = fromEnd(e50s, 1) - fromEnd(e50s, 2)
+  const fanOk = e21 > e50 || (c.softFan && s21 > 0 && s21 > s50)
+  test('ema_21_50', 'EMA 21 > EMA 50', c.ema2150, { ok: fanOk, detail: `${e21.toFixed(3)} vs ${e50.toFixed(3)}${c.softFan && e21 <= e50 && fanOk ? ' (soft fan)' : ''}`, failure: `ema_21_vs_50_failed:gap=${(e21 - e50).toFixed(3)}` })
+  test('ha', 'Heikin-Ashi bars bullish', c.haLookback > 0, { ok: haBull >= c.haLookback, detail: `${haBull} of ${c.haLookback} bullish`, failure: `ha_${c.haLookback - haBull}_of_${c.haLookback}_bars_not_bullish` })
+  const smaOn = c.sma18 && Number.isFinite(s18)
+  test('sma18', c.sma18Above ? 'Price > SMA 18' : 'Price < SMA 18', smaOn, { ok: c.sma18Above ? px > s18 : px < s18, detail: `${px.toFixed(3)} vs ${s18.toFixed(3)}`, failure: c.sma18Above ? 'price_below_sma18' : 'price_above_sma18' })
+  test('sma18_slope', 'SMA 18 rising', smaOn && c.sma18SlopeUp, { ok: s18 > fromEnd(s18s, 4), detail: `${s18.toFixed(3)} vs ${fromEnd(s18s, 4).toFixed(3)}`, failure: 'sma18_slope_not_rising' })
+  test('overextension', 'Not overextended', c.overextensionPct > 0 && Number.isFinite(s18), { ok: px <= s18 * (1 + c.overextensionPct), detail: `${px.toFixed(3)} vs ${(s18 * (1 + c.overextensionPct)).toFixed(3)}`, failure: 'overextended' })
+  test('downtrend', 'No downtrend', c.downtrendBlock && mx !== null, { ok: !(e50 > e21 && e21 > e8 && mx !== null && mx.mom < 0), detail: `EMA 8 ${e8.toFixed(3)}, 21 ${e21.toFixed(3)}, 50 ${e50.toFixed(3)}`, failure: 'downtrend_block' })
   const values = { ema8: e8, ema21: e21, ema50: e50, sma18: s18, mom: mx?.mom ?? NaN, hist: mx?.hist ?? NaN, momBull: mx?.momBull ?? null, accelUp: mx?.accelUp ?? null, aboveZero: mx?.aboveZero ?? null, ha: `${haBull}/${c.haLookback} bull` }
-  return { outcome: failures.length ? 'NO_GO' : 'GO', reasons: failures.length ? failures : ['all_checks_passed'], bars: bars.length, values }
+  return { outcome: failures.length ? 'NO_GO' : 'GO', reasons: failures.length ? failures : ['all_checks_passed'], bars: bars.length, checks, values }
 }
 
 /** OSS Layer 2 ema_cross on completed bars (bar-close variant). */
@@ -84,12 +90,41 @@ export function emaCross(bars: Bar[], fast: number, slow: number, above = true):
   return above ? f[n - 2]! <= s[n - 2]! && f[n - 1]! > s[n - 1]! : f[n - 2]! >= s[n - 2]! && f[n - 1]! < s[n - 1]!
 }
 
-/** Sizer (12 §7): plan level capital × allocation ÷ (live price × multiplier). */
-export function size(levelCapital: number, allocation: number, price: Px, multiplier: number, mode: string, cap: number) {
-  const raw = (levelCapital * allocation) / (pxToNumber(price) * multiplier)
-  let q = mode === 'DOWN' ? Math.floor(raw) : mode === 'NEAREST' ? Math.round(raw) : Math.ceil(raw)
-  if (cap > 0) q = Math.min(q, cap)
-  return { qty: q, raw, maxAffordable: (levelCapital * allocation) / multiplier }
+export interface SizeInput { levelCapital: number; allocation: number; price: Px; multiplier: number; mode: string; cap: number }
+export interface SizeResult {
+  /** Contracts to order. */
+  qty: number
+  /** Contracts that fit in the budget before rounding, for display only. */
+  raw: number
+  /** Whole contracts that fit without going over budget. */
+  floorQty: number
+  /** Level capital × allocation, in micro-units. */
+  budget: Money
+  /** One contract: price × multiplier, in micro-units. */
+  onePx: Money
+  /** qty × one contract. */
+  cost: Money
+  /** Budget minus cost: positive is unspent, negative is spent above the budget (rounding UP). */
+  leftOver: Money
+  /** Contracts before the cap was applied. */
+  uncapped: number
+  capped: boolean
+}
+/**
+ * Sizer (12 §7, REQ-SIG-011): level capital × allocation ÷ (live price × multiplier), rounded, then capped.
+ * Exact: every amount is an integer of micro-units (REQ-A-016), so 1,100 ÷ (0.55 × 100) is exactly 20 and
+ * never 19.999… as a floating-point division can give.
+ */
+export function size(input: SizeInput): SizeResult {
+  const { levelCapital, allocation, price, multiplier, mode, cap } = input
+  const budget = Math.round(levelCapital * allocation * MICRO)
+  const onePx = price * multiplier
+  const floorQty = onePx > 0 ? Math.floor(budget / onePx) : 0
+  const remainder = budget - floorQty * onePx
+  const rounded = mode === 'DOWN' ? floorQty : mode === 'NEAREST' ? floorQty + (remainder * 2 >= onePx ? 1 : 0) : floorQty + (remainder > 0 ? 1 : 0)
+  const capped = cap > 0 && rounded > cap
+  const qty = capped ? cap : rounded
+  return { qty, raw: onePx > 0 ? budget / onePx : 0, floorQty, budget, onePx, cost: qty * onePx, leftOver: budget - qty * onePx, uncapped: rounded, capped }
 }
 
 export interface SignalIn { scanner: string; lane: string; contract: ContractId; direction: 'CALL' | 'PUT'; trigger: string; price: Px; ts: number }
@@ -133,9 +168,13 @@ export function decide(sig: SignalIn, ctx: DecisionCtx, id: string): { view: Dec
     }
   }
   if (!reason) {
-    const s = size(ctx.levelCapital, ctx.cfg.num('wealth.allocation_pct'), limit, inst.multiplier, String(ctx.cfg.get('wealth.rounding_mode')), ctx.cfg.num('wealth.max_contracts_cap'))
+    const allocation = ctx.cfg.num('wealth.allocation_pct'), mode = String(ctx.cfg.get('wealth.rounding_mode')), cap = ctx.cfg.num('wealth.max_contracts_cap')
+    const s = size({ levelCapital: ctx.levelCapital, allocation, price: limit, multiplier: inst.multiplier, mode, cap })
     qty = s.qty
-    add('sizing', qty >= 1 ? 'PASS' : 'FAIL', { capital: ctx.levelCapital, price: pxToNumber(limit), qty, raw: Number(s.raw.toFixed(2)) }, 'UNAFFORDABLE_PREMIUM')
+    add('sizing', qty >= 1 ? 'PASS' : 'FAIL', {
+      capital: ctx.levelCapital, allocation, budget: s.budget / MICRO, price: pxToNumber(limit), multiplier: inst.multiplier, one_contract: s.onePx / MICRO,
+      raw: Number(s.raw.toFixed(2)), floor_qty: s.floorQty, rounding: mode, cap, capped: s.capped, uncapped_qty: s.uncapped, qty, cost: s.cost / MICRO, left_over: s.leftOver / MICRO,
+    }, 'UNAFFORDABLE_PREMIUM')
   }
   if (!reason) {
     const maxQty = ctx.cfg.num('risk.max_qty_per_contract')
@@ -148,7 +187,7 @@ export function decide(sig: SignalIn, ctx: DecisionCtx, id: string): { view: Dec
   const view: DecisionView = {
     decisionId: id, ts: ctx.nowMs, source: sig.scanner, lane: sig.lane, contract: sig.contract, direction: sig.direction,
     outcome: reason ? 'SUPPRESSED' : 'APPROVED', reasonCode: reason, vog: vog?.outcome ?? null, vogReasons: vog?.reasons ?? [],
-    indicators: vog ? { ...vog.values, bars: vog.bars } : {}, gates, book: ctx.book, tradeId: null, traceUs: trace,
+    indicators: vog ? { ...vog.values, bars: vog.bars } : {}, gates, book: ctx.book, tradeId: null, traceUs: trace, snapshot: null, vogChecks: vog?.checks ?? [],
   }
   return { view, qty, limit, vog }
 }

@@ -1,0 +1,9 @@
+.row td { padding-top: 6px; padding-bottom: 6px; }
+.row[data-open='true'] td { background: rgba(201, 168, 76, 0.05); }
+.what { display: flex; align-items: center; gap: 8px; }
+.what strong { font: 700 12px var(--font-ui); color: #e5edf7; }
+.manage { padding: 4px 10px; border-radius: 6px; font: 700 11px var(--font-ui); color: var(--gold); background: rgba(201, 168, 76, 0.08); border: 1px solid rgba(201, 168, 76, 0.45); cursor: pointer; white-space: nowrap; }
+.manage:hover { background: rgba(201, 168, 76, 0.18); }
+.manage[aria-expanded='true'] { background: rgba(201, 168, 76, 0.2); }
+.held { display: block; margin-top: 2px; font: 10.5px var(--font-mono); color: #64748b; }
+.pct { display: block; margin-top: 2px; font: 10.5px var(--font-mono); color: #94a3b8; }

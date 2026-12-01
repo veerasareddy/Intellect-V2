@@ -1,5 +1,6 @@
 // Mock ConfigAuthority (REQ-A-004, REQ-CFG-003): the only writer of effective config.
 // Fields come from the manifest generated out of docs/spec/18-config-manifest.md.
+import { crossProblems, isNumeric, valueProblem } from './configRules'
 import manifest from './fixtures/manifest.json'
 
 export interface ManifestField {
@@ -11,8 +12,14 @@ export const FIELDS = manifest.fields as ManifestField[]
 const BY_ID = new Map(FIELDS.map((f) => [f.id, f]))
 
 type Val = string | number | boolean
-export interface Version { version: number; ts: number; values: Record<string, Val>; changes: number; note: string }
+export interface Version { version: number; ts: number; values: Record<string, Val>; changes: number; note: string; changed: string[] }
 
+/** A value as the configuration stores it: a number for a numeric setting, text trimmed, a yes or no as it is. */
+function toStored(id: string, v: Val): Val {
+  const f = BY_ID.get(id)
+  if (f && isNumeric(f.type)) return Number(v)
+  return typeof v === 'string' ? v.trim() : v
+}
 export class ConfigAuthority {
   private versions: Version[] = []
   private drafts = new Map<string, Record<string, Val>>() // sectionKey → draft values
@@ -23,7 +30,7 @@ export class ConfigAuthority {
     const values: Record<string, Val> = {}
     for (const f of FIELDS) values[f.id] = f.default
     Object.assign(values, overrides)
-    this.versions.push({ version: 41, ts, values, changes: 0, note: 'starter pack defaults' })
+    this.versions.push({ version: 41, ts, values, changes: 0, note: 'starter pack defaults', changed: [] })
   }
 
   get effective(): Version { return this.versions[this.versions.length - 1]! }
@@ -77,8 +84,8 @@ export class ConfigAuthority {
     const d = this.drafts.get(sectionKey)
     if (!d || !Object.keys(d).length) return { ok: false, errors: { _: 'NO_DRAFT' } }
     const values = { ...this.effective.values, ...d }
-    const changes = Object.keys(d).filter((k) => d[k] !== this.effective.values[k]).length
-    this.versions.push({ version: this.version + 1, ts, values, changes, note: note || `apply ${sectionKey}` })
+    const changed = Object.keys(d).filter((k) => d[k] !== this.effective.values[k])
+    this.versions.push({ version: this.version + 1, ts, values, changes: changed.length, note: note || `apply ${sectionKey}`, changed })
     this.drafts.delete(sectionKey)
     return { ok: true, version: this.version }
   }
@@ -86,11 +93,37 @@ export class ConfigAuthority {
   rollback(toVersion: number, ts: number): { ok: boolean; version: number } {
     const v = this.versions.find((x) => x.version === toVersion)
     if (!v) return { ok: false, version: this.version }
-    this.versions.push({ version: this.version + 1, ts, values: { ...v.values }, changes: 0, note: `rollback to v${toVersion}` })
+    const changed = Object.keys(v.values).filter((k) => String(v.values[k]) !== String(this.effective.values[k]))
+    this.versions.push({ version: this.version + 1, ts, values: { ...v.values }, changes: changed.length, note: `rollback to v${toVersion}`, changed })
     return { ok: true, version: this.version }
   }
 
-  history() { return this.versions.map(({ version, ts, changes, note }) => ({ version, ts, changes, note })) }
+  history() { return this.versions.map(({ version, ts, changes, note, changed }) => ({ version, ts, changes, note, changed })) }
+  /** The values of a stored version, for restoring or comparing. */
+  versionValues(version: number): Record<string, Val> | null { return this.versions.find((x) => x.version === version)?.values ?? null }
+  /** Why each proposed change would be refused, as codes by field id: nothing is stored. `plans` are the wealth plans that exist. */
+  check(changes: Readonly<Record<string, Val>>, plans: readonly string[], venues?: readonly string[]): Record<string, string> {
+    const errors: Record<string, string> = {}
+    for (const [id, v] of Object.entries(changes)) {
+      const f = BY_ID.get(id)
+      const problem = f ? valueProblem(f, v, plans, venues) : 'UNKNOWN_FIELD'
+      if (problem) errors[id] = problem
+    }
+    const cross = crossProblems({ ...this.effective.values, ...changes }, new Set(Object.keys(changes)))
+    for (const [id, problem] of Object.entries(cross)) if (!(id in errors)) errors[id] = problem
+    return errors
+  }
+  /** Applies every change in one new version, or none: a refusal leaves the configuration as it was (REQ-CFG-003). */
+  applyChanges(changes: Readonly<Record<string, Val>>, ts: number, note: string, plans: readonly string[], venues?: readonly string[]): { ok: true; version: number; changed: string[] } | { ok: false; errors: Record<string, string> } {
+    const real = Object.fromEntries(Object.entries(changes).filter(([id, v]) => String(this.effective.values[id]) !== String(v)))
+    if (Object.keys(real).length === 0) return { ok: false, errors: { _: 'NO_CHANGE' } }
+    const errors = this.check(real, plans, venues)
+    if (Object.keys(errors).length > 0) return { ok: false, errors }
+    const stored = Object.fromEntries(Object.entries(real).map(([id, v]) => [id, toStored(id, v)]))
+    const changed = Object.keys(stored)
+    this.versions.push({ version: this.version + 1, ts, values: { ...this.effective.values, ...stored }, changes: changed.length, note: note || 'settings changed', changed })
+    return { ok: true, version: this.version, changed }
+  }
   sectionValues(sectionKey: string) {
     const out: Record<string, Val> = {}
     for (const f of FIELDS) if (f.sectionKey === sectionKey) out[f.id] = this.effective.values[f.id]!

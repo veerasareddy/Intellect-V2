@@ -1,0 +1,7 @@
+.wrap { display: inline-flex; align-items: center; gap: 6px; }
+.reason { padding: 2px 6px; font-size: 9px; color: var(--tone-bad); background: rgba(239, 68, 68, 0.1); border-radius: 4px; }
+.sync { display: inline-flex; gap: 4px; font-size: 8px; color: #64748b; }
+.sync b { font-weight: 700; }
+.sync b[data-tone='live'] { color: var(--tone-good); }
+.sync b[data-tone='off'] { color: var(--tone-bad); }
+.sync b[data-tone='other'] { color: #eab308; }

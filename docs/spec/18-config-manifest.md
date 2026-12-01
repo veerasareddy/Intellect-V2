@@ -32,8 +32,8 @@ and the reference page from it. CI fails if any field is not read by the engine
 | `venue.ibkr.port_live` | int | 7496 | 1–65535 | RESTART | REQ-G-003 |
 | `venue.ibkr.client_id_base` | int | 700 | 500–999 | RESTART | REQ-G-008 |
 | `venue.{venue}.ack_timeout_ms` | int | 3000 (IBKR), 5000 (REST) | 500–15000 | HOT | REQ-A-013 |
-| `routing.{instrument}.data_venue` | enum venue | tastytrade | linked venues | NEXT_FLAT | REQ-MD-004 |
-| `routing.{instrument}.execution_venue` | enum venue | ibkr | linked venues | NEXT_TRADE | REQ-A-019 |
+| `routing.data_venue` | enum venue | tastytrade | linked venues; one for every instrument (ADR-0021) | NEXT_FLAT | REQ-MD-004 |
+| `routing.execution_venue` | enum venue | ibkr | linked venues; one for every instrument and lane (ADR-0021) | NEXT_TRADE | REQ-A-019 |
 | `protection.replace_gap_max_ms` | ms | 2000 | 250–10,000 | HOT | REQ-PRT-016 |
 | `order.unknown_escalate_s` | seconds | 30 | 5–300 | HOT | REQ-A-026 |
 | `order.unknown_min_settle_s` | seconds | 60 | 10–600 | HOT | REQ-A-026 |
@@ -44,7 +44,7 @@ and the reference page from it. CI fails if any field is not read by the engine
 | Field id | Type | Default | Bounds | Activation | Req |
 |---|---|---|---|---|---|
 | `instrument.{instrument}.enabled` | bool | true | — | NEXT_FLAT | REQ-G-004 |
-| `instrument.{instrument}.tradeable` | bool | per seed | — | NEXT_TRADE | REQ-G-004 |
+| `instrument.{instrument}.tradeable` | bool | true | the six traded instruments; VIX is regime-only and is not listed | NEXT_TRADE | REQ-G-004 |
 | `instrument.{instrument}.scannable` | bool | true | — | HOT | REQ-G-004 |
 | `instrument.{instrument}.multiplier` | int | per seed | 1–1000 | RESTART | REQ-G-005 |
 | `instrument.{instrument}.strike_step` | px | per seed | > 0 | RESTART | REQ-G-005 |
@@ -67,7 +67,7 @@ and the reference page from it. CI fails if any field is not read by the engine
 
 | Field id | Type | Default | Bounds | Activation | Req |
 |---|---|---|---|---|---|
-| `scanner.{scanner}.enabled` | bool | false | — | HOT | REQ-SIG-001 |
+| `scanner.{scanner}.enabled` | bool | false | the pause switch: false is PAUSED; ARCHIVED and RETIRING are never config values (08) | HOT | REQ-SIG-001 |
 | `scanner.{scanner}.symbol` | enum instrument | SPX | tradeable | HOT | REQ-SIG-001 |
 | `scanner.{scanner}.timeframe` | enum | 5m | 1m–1h | HOT | REQ-SIG-001 |
 | `scanner.{scanner}.direction` | enum | CALL | CALL/PUT | HOT | REQ-SIG-001 |
@@ -78,7 +78,7 @@ and the reference page from it. CI fails if any field is not read by the engine
 
 | Field id | Type | Default | Bounds | Activation | Req |
 |---|---|---|---|---|---|
-| `oss.{scanner}.enabled` | bool | false | — | HOT | REQ-SIG-002 |
+| `oss.{scanner}.enabled` | bool | false | the pause switch: false is PAUSED (08) | HOT | REQ-SIG-002 |
 | `oss.{scanner}.instrument` | enum | SPX | tradeable | HOT | REQ-SIG-002 |
 | `oss.{scanner}.direction` | enum | BOTH | CALL/PUT/BOTH | HOT | REQ-SIG-002 |
 | `oss.{scanner}.price_min` | px | 2.50 | 0.05–100 | HOT | REQ-SIG-003 |
@@ -106,8 +106,9 @@ and the reference page from it. CI fails if any field is not read by the engine
 
 | Field id | Type | Default | Bounds | Activation | Req |
 |---|---|---|---|---|---|
-| `lane.{lane}.enabled` | bool | false | — | HOT | REQ-SIG-004 |
-| `lane.{lane}.scanner_patterns` | list | [] | valid regex | HOT | REQ-SIG-004 |
+| `lane.{lane}.enabled` | bool | false | the pause switch: false is PAUSED (08) | HOT | REQ-SIG-004 |
+| `lane.{lane}.scanner_ids` | list ScannerId | [] | existing, ACTIVE or PAUSED scanners of the right kind; empty means the strategy evaluates nothing | HOT | REQ-STU-005 |
+| `lane.{lane}.scanner_selector` | selector or unset | unset | name pattern or tag filter; resolved to `scanner_ids` at validation and never evaluated at run time | HOT | REQ-STU-005 |
 | `lane.{lane}.direction` | enum | BOTH | CALL/PUT/BOTH | HOT | REQ-SIG-004 |
 | `lane.{lane}.veera_rules` | list | [] | registry keys | HOT | REQ-SIG-014 |
 | `lane.{lane}.target_delta` | pct | 0.30 | 0.05–0.70 | NEXT_TRADE | REQ-SIG-005 |
@@ -117,11 +118,19 @@ and the reference page from it. CI fails if any field is not read by the engine
 | `lane.{lane}.target_pct_by_instrument.{instrument}` | pct or unset | unset | 0.01–5.00 | NEXT_TRADE | REQ-SIG-017 |
 | `lane.{lane}.target_pct_by_vix.{bucket}` | pct or unset | unset | 0.01–5.00 | NEXT_TRADE | REQ-SIG-017 |
 | `lane.{lane}.wealth_plan` | enum plan | WM235K | 5 plans | NEXT_TRADE | REQ-SIG-011 |
-| `lane.{lane}.trade_windows` | list | 09:35–15:30 | ET ranges | HOT | REQ-SIG-006 |
+| `lane.{lane}.trade_windows` | list | 09:35–15:30 | clock ranges in `lane.{lane}.time_zone`, or `open+N`/`close−N` offsets from the calendar | HOT | REQ-SIG-006 |
+| `lane.{lane}.time_zone` | IANA zone | America/New_York | IANA name; never inferred from the instrument (05 §3a) | HOT | REQ-SIG-006 |
 | `lane.{lane}.cooldown_minutes` | minutes | 15 | 0–240 | HOT | REQ-SIG-013 |
 | `lane.{lane}.max_concurrent` | int | 1 | 1–10 | HOT | REQ-SIG-004 |
-| `lane.{lane}.execution_venue` | enum venue | ibkr | linked | NEXT_TRADE | REQ-A-019 |
+| `studio.max_scanners` | int | 200 | 1–1000; counts non-archived definitions | HOT | REQ-STU-014 |
+| `studio.max_strategies` | int | 50 | 1–200; counts non-archived definitions | HOT | REQ-STU-014 |
+| `studio.max_active_scanners` | int | 40 | 1–200; also limited by market-data slots | HOT | REQ-STU-014 |
+| `studio.max_conditions_per_scanner` | int | 12 | 1–40 | HOT | REQ-STU-014 |
+| `studio.max_group_depth` | int | 3 | 1–5 | HOT | REQ-STU-003 |
+| `studio.preview_max_sessions` | int | 5 | 1–20 | HOT | REQ-STU-006 |
+| `studio.cleanup_deadline_s` | seconds | 30 | 5–600; after this a retirement still not CLEANUP_COMPLETE is repaired and reported | HOT | REQ-STU-021 |
 | `lane.{lane}.after_hours_es_only` | bool | false | — | HOT | REQ-SIG-016 |
+| `lane.{lane}.entry_price_basis` | enum | BID | BID/MID/ASK: the quote the entry limit is priced from, before `entry_discount_pct` is taken off it (ADR-0022 addendum) | NEXT_TRADE | REQ-SIG-004 |
 | `lane.{lane}.entry_discount_pct` | pct | 0 | 0–0.30 | NEXT_TRADE | REQ-SIG-004 |
 | `lane.{lane}.order_timeout_s` | seconds | 300 | 30–1800 | NEXT_TRADE | REQ-SIG-004 |
 | `lane.{lane}.vog.enabled` | bool | true | — | HOT | REQ-SIG-007 |
@@ -239,8 +248,8 @@ decision D-24 (a).
 | `alerts.rate.normal_per_minute` | int | 20 trade / 10 info | 1–120 (CFG-ALERT-008) | HOT | REQ-ALR-006 |
 | `alerts.rate.critical_per_minute` | int | 30 | 1–120 (CFG-ALERT-009) | HOT | REQ-ALR-006 |
 | `alerts.dedup.normal_window_seconds` | seconds | 60 | 0–3600; never merges distinct fills (CFG-ALERT-010) | HOT | REQ-ALR-006 |
-| `alerts.quiet_hours` | schedule ET | off | critical never suppressed (CFG-ALERT-011) | HOT | REQ-ALR-006 |
-| `alerts.digest.schedule` | schedule ET | info every 60 s | 0–3600 s or daily time (CFG-ALERT-012) | HOT | REQ-ALR-006 |
+| `alerts.quiet_hours` | schedule in `owner.timezone` | off | critical never suppressed (CFG-ALERT-011) | HOT | REQ-ALR-006 |
+| `alerts.digest.schedule` | schedule in `owner.timezone` | info every 60 s | 0–3600 s or daily time (CFG-ALERT-012) | HOT | REQ-ALR-006 |
 | `alerts.critical.escalation_targets` | list verified recipients | [] | verified, consented (CFG-ALERT-013) | HOT | REQ-ALR-008 |
 | `alerts.critical.escalation_delay_seconds` | seconds | 120 | 30–3600 (CFG-ALERT-014) | HOT | REQ-ALR-006 |
 | `alerts.provider.retry_policy` | backoff spec | 5 tries, jitter | max 10 (CFG-ALERT-015) | HOT | REQ-ALR-006 |
@@ -290,7 +299,7 @@ decision D-24 (a).
 | `owner.display_name` | text | — | 1–40 chars | HOT | REQ-G-002 |
 | `owner.totp_enabled` | bool | false | — | HOT | REQ-SEC-001 |
 | `owner.session_hours` | int | 12 | 1–24 | HOT | REQ-SEC-002 |
-| `owner.timezone` | text | America/New_York | IANA | HOT | REQ-UI-001 |
+| `owner.timezone` | text | America/New_York | IANA; display, alert schedules and backup time only, never trading windows (05 §3a) | HOT | REQ-UI-001 |
 | `manual.default_delta` | pct | 0.30 | 0.10–0.50 | HOT | REQ-UI-017 |
 | `manual.default_target_pct` | pct | 0.25 | 0.01–5.00 | HOT | REQ-SIG-017 |
 | `instrument.{instrument}.default_target_pct` | pct or unset | unset | 0.01–5.00 | NEXT_TRADE | REQ-SIG-017 |

@@ -1,0 +1,14 @@
+.clock { padding: 12px; text-align: center; border-radius: 10px; background: rgba(148, 163, 184, 0.05); border: 1px solid rgba(148, 163, 184, 0.12); }
+.cap { font: 700 8px var(--font-mono); text-transform: uppercase; letter-spacing: 1.2px; color: #64748b; }
+.time { margin-top: 4px; font: 800 1.4rem var(--font-mono); color: #cbd5e1; }
+.grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 10px 0; }
+.tile { padding: 10px; text-align: center; border-radius: 8px; background: rgba(148, 163, 184, 0.05); border: 1px solid rgba(148, 163, 184, 0.1); }
+.val { margin-top: 3px; font: 800 1.15rem var(--font-mono); color: var(--cyan); }
+.h { margin: 6px 0; font: 700 9px var(--font-mono); text-transform: uppercase; letter-spacing: 1.2px; color: #64748b; }
+.fills { display: flex; flex-direction: column; gap: 3px; margin: 0; padding: 0; list-style: none; }
+.fills li { display: grid; grid-template-columns: 38px 1fr auto 70px; gap: 8px; font: 10.5px var(--font-mono); color: #a9b7d4; }
+.side { font-weight: 800; color: var(--tone-good); }
+.side[data-side='SLD'] { color: var(--tone-bad); }
+.at { color: var(--text-dim); }
+.px { text-align: right; }
+.none { margin: 0; font: 12px var(--font-ui); color: var(--text-muted); }

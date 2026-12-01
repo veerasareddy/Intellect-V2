@@ -1,0 +1,19 @@
+.wrap { overflow-x: auto; }
+.table { width: 100%; border-collapse: collapse; font: 0.76rem var(--font-mono); }
+.table th { padding: 5px 6px; text-align: left; font: 600 0.7rem var(--font-mono); color: #475569; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.table td { padding: 7px 5px; border-bottom: 1px solid #1e293b26; vertical-align: middle; }
+.ref { white-space: nowrap; }
+.ref > :first-child { font-size: 0.78rem; }
+.book { margin-left: 6px; padding: 1px 5px; border-radius: 4px; font: 700 8px var(--font-mono); color: var(--blue); background: rgba(59, 130, 246, 0.12); border: 1px solid rgba(59, 130, 246, 0.3); }
+.contract { font-weight: 600; white-space: nowrap; color: #7dd3fc; }
+.strategy { max-width: 84px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.7rem; color: #94a3b8; }
+.num { text-align: right; font-variant-numeric: tabular-nums; color: #a9b7d4; }
+.pct { font-variant-numeric: tabular-nums; color: #a9b7d4; }
+.pct[data-tone='good'] { color: var(--tone-good); }
+.pct[data-tone='bad'] { color: var(--tone-bad); }
+.when { color: #64748b; font-size: 0.75rem; white-space: nowrap; }
+.broker { font-size: 0.7rem; font-weight: 700; color: var(--gold); }
+.exit { white-space: nowrap; font-size: 0.72rem; color: #a9b7d4; }
+.study { text-align: center; }
+.brain { display: inline-grid; place-items: center; width: 28px; height: 26px; padding: 0; border-radius: 6px; border: 1px solid transparent; background: transparent; color: #a78bfa; cursor: pointer; transition: color 0.15s, border-color 0.15s, background 0.15s; }
+.brain:hover, .brain:focus-visible { color: var(--gold); border-color: rgba(201, 168, 76, 0.5); background: rgba(201, 168, 76, 0.1); }

@@ -1,0 +1,4 @@
+.track { display: inline-block; width: 38px; height: 4px; margin-left: 8px; vertical-align: middle; border-radius: 2px; background: rgba(148, 163, 184, 0.15); overflow: hidden; }
+.fill { display: block; width: var(--w, 0%); height: 100%; border-radius: 2px; }
+.fill[data-sign='up'] { background: var(--tone-good); }
+.fill[data-sign='down'] { background: var(--tone-bad); }

@@ -1,0 +1,8 @@
+.hero { display: grid; grid-template-columns: repeat(6, 1fr) 150px; gap: 12px; margin-bottom: 16px; }
+.buttons { display: flex; flex-direction: column; gap: 10px; }
+.buttons button { flex: 1; border-radius: 10px; font: 800 0.74rem var(--font-mono); letter-spacing: 1.5px; text-transform: uppercase; cursor: pointer; }
+.buttons button:disabled { opacity: 0.4; cursor: not-allowed; }
+.close { color: #f87171; background: rgba(127, 29, 29, 0.25); border: 1px solid rgba(248, 113, 113, 0.5); }
+.cancel { color: var(--gold); background: rgba(201, 168, 76, 0.1); border: 1px solid rgba(201, 168, 76, 0.5); }
+.close:not(:disabled):hover { background: rgba(127, 29, 29, 0.45); }
+.cancel:not(:disabled):hover { background: rgba(201, 168, 76, 0.22); }

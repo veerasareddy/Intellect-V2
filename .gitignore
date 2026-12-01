@@ -1,25 +1,34 @@
-# Local toolchain (private Node runtime, not committed)
+# Dependencies and local tooling (rebuilt by `npm ci`; the private Node lives outside the project, in ~/.intellect-v2-tools)
+node_modules/
 .tools/
-
-# UI build and test output
-ui/node_modules/
-ui/dist/
-ui/test-results/
-ui/playwright-report/
-ui/coverage/
-ui/.vite/
+# Build, test and cache output
+dist/
+build/
+coverage/
+playwright-report/
+test-results/
+.vite/
+.cache/
+.eslintcache
 *.tsbuildinfo
-
-# Rust (from S0)
+# Rust (from S0): build output can reach several gigabytes
 target/
-
-# Review bundles built by scripts/review-bundle.sh
-review-bundles/
-
-# OS / editor
+# Review zips are written next to the project, and never packed into it
+*.zip
+# OS and editor files
 .DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+# Stray editor and tool backups never belong in the repo (checked by ui/src/hygiene.test.ts)
+*.bak
+*.orig
+*.rej
+*~
+# Logs
 *.log
-
+npm-debug.log*
 # Never commit secrets or databases
 *.db
 *.db-wal
@@ -27,3 +36,4 @@ review-bundles/
 *.env
 .env*
 *.key
+*.pem

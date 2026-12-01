@@ -138,13 +138,25 @@ describe('mock AccountAuthority properties (REQ-TEST-002)', () => {
   })
 })
 
+/**
+ * Manifest fields in the checked sections that the mock deliberately does not model. Each is real
+ * Rust-engine behaviour the in-browser mock never needed; the engine's own CI test (REQ-CFG-002)
+ * covers them in S2 and S3. Adding a field here needs a reason.
+ */
+const MOCK_DOES_NOT_MODEL = [
+  'risk.max_daily_loss_owner', 'risk.max_daily_loss_account', 'risk.max_orders_per_second', // rails the mock does not enforce
+  'lane.spx_oss_2m.vog.cross_retest_enabled', // optional VOG check the mock omits
+  'risk.budget_summary_max_age_s', 'risk.budget_lease_ttl_s', // PortfolioGuard budget leases (REQ-A-027): engine-only
+  'trade.cancel_entry_remainder_on_flat', // partial-fill remainder policy (REQ-ACC-011): engine-only
+]
+
 describe('config schema coverage (REQ-CFG-002)', () => {
   it('every Shields, Risk Rails and lane VOG field is read by the mock engine', () => {
     const e = new MockEngine({ scenario: 'NORMAL_SESSION', source: 'mock' })
     for (let i = 0; i < 40; i++) e.stepSim(250)
     e.healthView(); e.scannersView()
     const scoped = FIELDS.filter((f) => ['shields', 'risk_rails'].includes(f.sectionKey) || /^lane\.spx_oss_2m\.vog\./.test(f.id)).map((f) => f.id)
-    const unread = scoped.filter((id) => !e.config.consumed.has(id) && !['risk.max_daily_loss_owner', 'risk.max_daily_loss_account', 'risk.max_orders_per_second', 'lane.spx_oss_2m.vog.cross_retest_enabled'].includes(id))
+    const unread = scoped.filter((id) => !e.config.consumed.has(id) && !MOCK_DOES_NOT_MODEL.includes(id))
     expect(unread).toEqual([])
   })
   it('a parse of the manifest matches the spec field count', () => {

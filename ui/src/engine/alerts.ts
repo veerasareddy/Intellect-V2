@@ -8,6 +8,27 @@ type Sev = AlertView['severity']
 const LANES = { critical: 256, trade: 1024, info: 1024 } as const
 type Lane = keyof typeof LANES
 
+/** Every kind of alert the mock raises: what it is called, how serious, which lane carries it, and where it goes (17-alerts). A test keeps this in step with the rules below. */
+export interface CatalogueEntry { readonly key: string; readonly label: string; readonly sev: Sev; readonly lane: 'critical' | 'trade' | 'info'; readonly channels: readonly string[]; readonly sample: string }
+export const ALERT_CATALOGUE: readonly CatalogueEntry[] = [
+  { key: 'venue.disconnected', label: 'A broker disconnected', sev: 'CRITICAL', lane: 'critical', channels: ['in-app', 'telegram', 'email'], sample: 'IBKR is DOWN' },
+  { key: 'protection.gap', label: 'A position has no protection', sev: 'CRITICAL', lane: 'critical', channels: ['in-app', 'telegram', 'email'], sample: 'PROTECTION GAP · missing 4 contracts' },
+  { key: 'venue.recovered', label: 'A broker reconnected', sev: 'INFO', lane: 'critical', channels: ['in-app', 'telegram', 'email'], sample: 'IBKR is READY' },
+  { key: 'shield.action', label: 'A shield acted on a position', sev: 'WARNING', lane: 'trade', channels: ['in-app', 'telegram'], sample: 'Shield RAPID_HARD_STOP → target 2.15' },
+  { key: 'order.entry.partial', label: 'An entry order filled', sev: 'INFO', lane: 'trade', channels: ['in-app', 'telegram'], sample: 'BUY 5 SPX 5950C @ 3.10' },
+  { key: 'order.exit.filled', label: 'An exit order filled', sev: 'INFO', lane: 'trade', channels: ['in-app', 'telegram'], sample: 'SELL 5 SPX 5950C @ 3.85' },
+  { key: 'trade.provisional', label: 'A trade closed, fees pending', sev: 'INFO', lane: 'trade', channels: ['in-app'], sample: 'R-3J9DPQ provisional · fees pending' },
+  { key: 'trade.final', label: 'A trade is final', sev: 'INFO', lane: 'trade', channels: ['in-app', 'telegram', 'email'], sample: 'R-3J9DPQ v1 FINAL · net $75.40' },
+  { key: 'trade.revised', label: 'A closed trade was corrected', sev: 'WARNING', lane: 'trade', channels: ['in-app', 'telegram', 'email'], sample: 'R-3J9DPQ v2 REVISED · net $71.80' },
+  { key: 'mode.dry_run_changed', label: 'Dry Run was switched', sev: 'WARNING', lane: 'info', channels: ['in-app', 'telegram'], sample: 'Dry Run ON for paper' },
+  { key: 'vog.go', label: 'A signal passed its final check', sev: 'INFO', lane: 'info', channels: ['in-app', 'telegram'], sample: 'VOG GO · SPX 5950C' },
+  { key: 'vog.no_go', label: 'A signal failed its final check', sev: 'INFO', lane: 'info', channels: ['in-app'], sample: 'VOG NO_GO · SPX 5950C' },
+  { key: 'vog.insufficient', label: 'A signal had too little history', sev: 'WARNING', lane: 'info', channels: ['in-app'], sample: 'VOG INSUFFICIENT_DATA · SPX 5950C' },
+  { key: 'marketdata.recovered', label: 'A price feed recovered', sev: 'INFO', lane: 'info', channels: ['in-app'], sample: 'SPX feed is LIVE' },
+  { key: 'marketdata.stale', label: 'A price feed went stale', sev: 'WARNING', lane: 'info', channels: ['in-app'], sample: 'SPX feed is STALE' },
+  { key: 'config.applied', label: 'A setting change was saved', sev: 'INFO', lane: 'info', channels: ['in-app'], sample: 'Config v42 applied' },
+  { key: 'config.rejected', label: 'A setting change was refused', sev: 'WARNING', lane: 'info', channels: ['in-app'], sample: 'Config rejected: risk.fat_finger_pct' },
+]
 interface Rule { key: string; sev: Sev; lane: Lane; channels: string[]; text: (r: JournalRecord) => string }
 
 const RULES: Record<string, (r: JournalRecord) => Rule | null> = {

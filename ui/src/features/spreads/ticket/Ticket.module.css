@@ -1,0 +1,5 @@
+.ticket { display: flex; flex-direction: column; height: 100%; padding: 12px 14px; border-radius: 10px; background: #0b1424; border: 1px solid #243044; box-shadow: 0 2px 12px rgba(0, 0, 0, 0.3); }
+.ticket[data-real='true'] { border-color: #ef4444; }
+.title { margin: 0 0 8px; font: 800 12px var(--font-ui); letter-spacing: 1.2px; text-transform: uppercase; color: var(--gold); }
+.ticket[data-real='true'] .title { color: #f87171; }
+.scroll { flex: 1; min-height: 0; overflow-y: auto; padding-right: 4px; margin-bottom: 8px; }

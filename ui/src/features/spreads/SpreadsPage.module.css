@@ -1,0 +1,13 @@
+.page { min-height: calc(100vh - var(--banner-height)); padding: 0 0 12px; color: #edf3ff; font-family: var(--font-mono); font-size: 12px; }
+.body { display: flex; flex-direction: column; padding: 8px 18px 0; }
+.stale { margin: 0 0 8px; font: 12px var(--font-ui); color: var(--amber); }
+.error { max-width: 520px; margin: 32px auto; padding: 22px 26px; border-radius: 14px; font: 12px/1.6 var(--font-ui); color: #94a3b8; background: linear-gradient(135deg, #1a0f0f 0%, #0f172a 100%); border: 1px solid #ef444466; }
+.error strong { display: block; margin-bottom: 8px; font-size: 16px; color: #ef4444; }
+.loading { padding: 24px 18px; font: 0.9rem var(--font-ui); color: #64748b; }
+.records { padding-top: 6px; }
+/* One screen: the lists scroll inside their own column and the ticket keeps its Review button in view, as on Manual. */
+.layout { --room: calc(100vh - var(--banner-height) - 330px); display: grid; grid-template-columns: minmax(0, 1fr) 390px; gap: 12px; align-items: stretch; height: clamp(560px, var(--room), 900px); }
+.layout > * { min-height: 0; }
+.main { display: flex; flex-direction: column; gap: 12px; min-width: 0; overflow-y: auto; padding-right: 2px; }
+@media (max-width: 1180px) { .layout { grid-template-columns: 1fr; height: auto; } .main { overflow: visible; } }
+.main > * { flex-shrink: 0; }

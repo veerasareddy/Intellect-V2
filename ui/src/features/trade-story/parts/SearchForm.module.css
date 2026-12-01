@@ -1,0 +1,6 @@
+.form { display: flex; align-items: center; gap: 8px; margin-bottom: 16px; }
+.input { flex: 1; max-width: 360px; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--border); background: #0f172a; font: 0.88rem var(--font-mono); color: #edf3ff; outline: none; }
+.input:focus { border-color: #c9a84c44; }
+.button { padding: 8px 16px; border-radius: 8px; border: 1px solid #c9a84c44; background: rgba(201, 168, 76, 0.12); font: 600 0.84rem var(--font-ui); color: var(--gold); cursor: pointer; }
+.button:hover { background: rgba(201, 168, 76, 0.2); }
+.error { font: 12px var(--font-ui); color: var(--red); }

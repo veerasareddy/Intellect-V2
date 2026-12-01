@@ -45,6 +45,11 @@ Only these four may be HALT: `journal_append_failures`, `database_integrity`,
 | `history_vendor_unavailable` | 0 | 1 | ≥ 5 contracts | REPORT | history keeper |
 | `history_topup_overdue` | 0 | 1 run late | 2 runs late | REPORT | history scheduler (REQ-MD-020) |
 | `instrument_switch_unready_s` | < 60 | 60 | `md.history.switch_alert_s` | REPORT | history keeper (REQ-MD-021) |
+| `studio_orphan_resources` | 0 | — | ≥ 1 | HEAL | resource ledger: a task, timer, cache, cooldown, claim or queued signal held for a definition that is not ACTIVE or PAUSED, **evaluated only after its retirement reached `CLEANUP_COMPLETE` or `studio.cleanup_deadline_s` has passed**, so cleanup in progress is not reported as an orphan (12 §9.8, CI-1, CI-6) |
+| `studio_barrier_lag` | 0 | — | ≥ 1 for 1 s | SCOPE (entries on that account) | an AccountAuthority has not applied the latest activated plan epoch; it accepts no entry until it has (CI-14) |
+| `studio_stale_evaluation` | 0 | — | ≥ 1 | SCOPE (entries of that strategy) | plan check: the effective plan holds a definition whose lifecycle state is not ACTIVE or PAUSED, or a strategy references a scanner outside the plan (CI-3, CI-4) |
+| `studio_resurrected_definition` | 0 | — | ≥ 1 | SCOPE (entries of that strategy) | boot and apply: a definition is ACTIVE in the plan while its journaled state is RETIRING, ARCHIVED or PURGED (CI-7, REQ-STU-010) |
+| `studio_retiring_stuck` | 0 | 1 for 60 s | 1 for 300 s | HEAL | a RETIRING strategy with zero obligations that has not become ARCHIVED (CI-8) |
 | `alert_critical_backlog` | < 10 | 10 | 50 | REPORT | notify lanes |
 | `journal_flush_p999_ms` | < 10 | 10 | 25 | REPORT | journal writer, per OS |
 | `disk_free_mb` | > 2,048 | 2,048 | 512 | REPORT (SCOPE all entries below 512) | Doctor |

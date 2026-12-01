@@ -1,0 +1,28 @@
+.row { --c: var(--text-dim); box-shadow: inset 3px 0 0 var(--c); background: rgba(15, 23, 42, 0.45); }
+.row[data-tone='good'] { --c: var(--tone-good); }
+.row[data-tone='bad'] { --c: var(--tone-bad); }
+.row td { padding: 9px 8px; border-top: 1px solid rgba(148, 163, 184, 0.06); vertical-align: middle; font: 12px var(--font-mono); color: #cbd5e1; }
+.contract { font-weight: 800; color: var(--cyan); white-space: nowrap; }
+.flag { margin-left: 6px; padding: 1px 5px; border-radius: 4px; font: 700 8px var(--font-mono); color: var(--amber); border: 1px solid rgba(251, 191, 36, 0.4); }
+.num { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.num[data-tone='good'] { color: var(--tone-good); font-weight: 700; }
+.num[data-tone='bad'] { color: var(--tone-bad); font-weight: 700; }
+.dim { color: var(--text-dim); }
+.gold { color: var(--gold); font-weight: 700; }
+.up { color: var(--tone-good); font-size: 11px; font-weight: 700; }
+.age { margin-left: 6px; font-size: 9px; color: var(--tone-muted); }
+.age[data-tone='good'] { color: var(--tone-good); }
+.age[data-tone='warn'] { color: var(--amber); }
+.age[data-tone='bad'] { color: var(--tone-bad); }
+.route { margin-top: 2px; font-size: 8px; letter-spacing: 0.4px; color: var(--text-dim); }
+.route[data-live='true'] { color: var(--tone-bad); font-weight: 800; }
+.badge { --c: var(--text-muted); display: inline-block; padding: 2px 8px; border-radius: 5px; font: 800 10px var(--font-mono); white-space: nowrap; color: var(--c); background: color-mix(in srgb, var(--c) 10%, transparent); border: 1px solid color-mix(in srgb, var(--c) 35%, transparent); }
+.badge[data-tone='good'] { --c: var(--tone-good); }
+.badge[data-tone='warn'] { --c: var(--amber); }
+.badge[data-tone='bad'] { --c: var(--tone-bad); }
+.shield { font-size: 10.5px; white-space: nowrap; }
+.policy { max-width: 130px; padding: 3px 6px; border-radius: 5px; border: 1px solid var(--border); background: #0f172a; font: 10px var(--font-mono); color: #cbd5e1; color-scheme: dark; }
+.actions { white-space: nowrap; text-align: right; }
+.actions button { margin-left: 6px; padding: 4px 11px; border-radius: 5px; font: 800 10px var(--font-mono); letter-spacing: 0.6px; text-transform: uppercase; cursor: pointer; color: var(--cyan); background: rgba(125, 211, 252, 0.08); border: 1px solid rgba(125, 211, 252, 0.4); }
+.actions button[data-danger='true'] { color: var(--tone-bad); background: rgba(239, 68, 68, 0.1); border-color: rgba(239, 68, 68, 0.5); }
+.actions button:disabled { opacity: 0.4; cursor: not-allowed; }

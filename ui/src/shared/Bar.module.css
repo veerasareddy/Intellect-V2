@@ -1,0 +1,5 @@
+.track { display: block; height: 6px; border-radius: 3px; background: rgba(148, 163, 184, 0.14); overflow: hidden; }
+.fill { display: block; width: var(--w, 0%); height: 100%; border-radius: 3px; }
+.fill[data-tone='gold'] { background: linear-gradient(90deg, #c9a84c, #eab308); }
+.fill[data-tone='good'] { background: linear-gradient(90deg, #16a34a, #4ade80); }
+.fill[data-tone='bad'] { background: linear-gradient(90deg, #b91c1c, #f87171); }

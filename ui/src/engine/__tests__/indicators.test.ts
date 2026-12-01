@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { BarBuilder } from '../bars'
 import { blackScholes } from '../bs'
-import { atr, ema, heikinAshi, moxy, moxyState, sma, type Bar } from '../indicators'
+import { atr, ema, heikinAshi, moxy, moxyState, sma, vwap, wma, hma, type Bar } from '../indicators'
 import { Rng } from '../rng'
 
 const bar = (t: number, o: number, h: number, l: number, c: number): Bar => ({ t, o, h, l, c, origin: 'live' })
@@ -74,5 +74,49 @@ describe('determinism and pricing (REQ-MOCK-003)', () => {
     expect(c.delta).toBeGreaterThan(0.45); expect(c.delta).toBeLessThan(0.56)
     const parity = c.price - p.price - (5900 - 5900 * Math.exp(-0.04 / 365))
     expect(Math.abs(parity)).toBeLessThan(1e-6)
+  })
+})
+describe('VWAP', () => {
+  const traded = (t: number, h: number, l: number, c: number, v: number): Bar => ({ ...bar(t, c, h, l, c), v })
+  it('is the typical price weighted by volume, running through the session', () => {
+    const out = vwap([traded(0, 11, 9, 10, 100), traded(60_000, 13, 11, 12, 300)])
+    expect(out[0]).toBeCloseTo(10, 9)
+    expect(out[1]).toBeCloseTo((10 * 100 + 12 * 300) / 400, 9)
+  })
+  it('starts again after a gap of more than six hours, so a new day does not carry the last one', () => {
+    const out = vwap([traded(0, 11, 9, 10, 100), traded(20 * 3_600_000, 21, 19, 20, 100)])
+    expect(out[1]).toBeCloseTo(20, 9)
+  })
+  it('is not a number until a bar has volume, never zero', () => {
+    expect(vwap([bar(0, 10, 11, 9, 10)])[0]).toBeNaN()
+  })
+})
+describe('Hull moving average', () => {
+  it('weights the newest value most, and is blank until the window is full', () => {
+    const out = wma([1, 2, 3, 4], 3)
+    expect(out[1]).toBeNaN()
+    expect(out[2]).toBeCloseTo((1 * 1 + 2 * 2 + 3 * 3) / 6, 9)
+    expect(out[3]).toBeCloseTo((2 * 1 + 3 * 2 + 4 * 3) / 6, 9)
+  })
+  it('follows a straight line almost without lag: two thirds of a bar behind, where a 21-bar simple average is ten behind', () => {
+    const line = Array.from({ length: 40 }, (_, i) => 100 + i)
+    const out = hma(line, 21)
+    expect(out.slice(0, 24).every((v) => Number.isNaN(v))).toBe(true)
+    expect(out[39]).toBeCloseTo(139 - 2 / 3, 6)
+    expect(sma(line, 21)[39]).toBeCloseTo(129, 6)
+  })
+  it('equals the textbook formula worked out by hand, value by value, for a length of 21 on an uneven series', () => {
+    const closes = Array.from({ length: 60 }, (_, i) => 100 + 6 * Math.sin(i / 3) + (i % 7) * 0.35 + i * 0.1)
+    // The reference: every weighted average written out with its own weights, nothing shared with the library.
+    const weighted = (xs: number[], end: number, len: number): number => { let top = 0, bottom = 0; for (let k = 0; k < len; k++) { top += (k + 1) * (xs[end - len + 1 + k] ?? Number.NaN); bottom += k + 1 } return top / bottom }
+    const raw = closes.map((_, i) => (i >= 20 ? 2 * weighted(closes, i, 10) - weighted(closes, i, 21) : Number.NaN))
+    const out = hma(closes, 21)
+    for (let i = 24; i < closes.length; i++) expect(out[i], `bar ${String(i)}`).toBeCloseTo(weighted(raw, i, 5), 9)
+    expect(out.slice(0, 24).every((v) => Number.isNaN(v))).toBe(true)
+  })
+  it('uses the square root of the length rounded up for the last average, as Thinkorswim does', () => {
+    const line = Array.from({ length: 30 }, (_, i) => i)
+    expect(hma(line, 10).findIndex((v) => !Number.isNaN(v))).toBe(9 + 3)
+    expect(hma(line, 16).findIndex((v) => !Number.isNaN(v))).toBe(15 + 3)
   })
 })

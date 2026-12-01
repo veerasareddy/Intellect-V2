@@ -40,7 +40,7 @@ const REQUIRED_ADR = [
   '0004-journal-group-commit', '0005-ts-rs-contract', '0006-venue-classes',
   '0007-tauri-shell-os-service', '0008-mock-engine-worker', '0009-single-owner-content-packs',
   '0010-licensing-interface', '0011-durable-before-effect', '0012-no-executable-sell-overlap',
-  '0013-v1-ui-on-v2-engine', '0014-baseline-eight-crates', '0015-live-starts-in-dry-run', '0016-config-and-plan-fidelity', '0017-option-history-keeper',
+  '0013-v1-ui-on-v2-engine', '0014-baseline-eight-crates', '0015-live-starts-in-dry-run', '0016-config-and-plan-fidelity', '0017-option-history-keeper', '0018-clean-ui-rebuild', '0019-global-market-seams', '0020-scanner-strategy-studio', '0021-one-data-broker-one-execution-broker', '0022-one-condition-language',
 ];
 
 for (const f of REQUIRED_SPEC) if (!existsSync(join(SPEC, `${f}.md`))) fail(`docs/spec/${f}.md`, 0, 'missing required spec file');

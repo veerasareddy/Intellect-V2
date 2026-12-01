@@ -1,0 +1,2 @@
+.chip { --c: var(--red); display: inline-block; padding: 3px 8px; border-radius: 6px; font: 800 10px var(--font-mono); letter-spacing: 0.5px; white-space: nowrap; color: var(--c); background: color-mix(in srgb, var(--c) 10%, transparent); border: 1px solid color-mix(in srgb, var(--c) 25%, transparent); }
+.chip[data-bullish='true'] { --c: var(--green); }

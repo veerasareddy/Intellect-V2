@@ -1,0 +1,11 @@
+.box { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.title { margin: 0; font: 800 10px var(--font-ui); letter-spacing: 1.2px; text-transform: uppercase; color: #d4af55; }
+.problem { margin: 0; font: 12px/1.45 var(--font-ui); color: var(--tone-bad); }
+.actions { display: grid; grid-template-columns: 1.3fr 1fr; gap: 8px; }
+.at, .now { padding: 7px 12px; border-radius: 8px; font: 700 12px var(--font-ui); cursor: pointer; }
+.at { color: var(--gold); background: rgba(201, 168, 76, 0.08); border: 1px solid rgba(201, 168, 76, 0.45); }
+.now { color: var(--tone-bad); background: rgba(239, 68, 68, 0.1); border: 1px solid rgba(239, 68, 68, 0.45); }
+.at:hover:not(:disabled) { background: rgba(201, 168, 76, 0.18); }
+.now:hover:not(:disabled) { background: rgba(239, 68, 68, 0.2); }
+.at:disabled, .now:disabled { opacity: 0.45; cursor: not-allowed; }
+.closing { margin: 0; font: 12px var(--font-ui); color: var(--amber); }

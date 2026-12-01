@@ -2,22 +2,33 @@
 // /v1/live envelope (REQ-MOCK-004). It wires the mock MarketHub, ConfigAuthority, one
 // AccountAuthority per (venue, account, book), the signal pipeline, wealth and alerts, and
 // publishes topic snapshots and sequenced deltas.
-import { contractShort, formatContractId, parseContractId, type ContractId } from './contract/contractId'
+import { applyOwnerAction } from './wealthOwner'
+import { contractFor, contractShort, parseContractId, type ContractId } from './contract/contractId'
 import { VENUES, type VenueId } from './contract/instrument'
 import type {
-  AlertView, Book, ChainRow, ChainView, CommandResult, ConfigSectionView, DecisionView, Envelope, Environment, HealthView,
+  AlertView, Book, ConfigReceiptView, EntrySnapshot, ChainRow, ChainView, CommandResult, ConfigSectionView, DecisionView, Envelope, Environment, HealthView,
   ModeView, OptionsIntelView, OrderView, PositionView, QuoteView, ReceiptView, ScannerView, SpreadView, TimelineEvent, VenueView,
 } from './contract/live'
-import { fmtPx, mul, parsePx, pctOf, toPx } from './contract/money'
-import { roundToTick } from './contract/tick'
+import { fmtPx, mul, parsePx, pctOf, toPx, type Px } from './contract/money'
+import { roundToTick, tickFor } from './contract/tick'
 import { instrument } from './fixtures/instruments'
 import { AlertDispatcher } from './alerts'
-import { AccountAuthority, LIVE_STATES, type Trade } from './authority'
+import { Messaging } from './messaging'
+import { buildConfigReceipt } from './configReceipt'
+import { AccountAuthority, LIVE_STATES, type AuthorityDeps, type Trade } from './authority'
+import { replayOf } from './studio/replay'
+import { Studio } from './studio/registry'
+import { bindTelegram, connectBroker, linkedVenues, disconnectBroker, removeEmail, startEmail, startTelegram, unpairTelegram, verifyEmail } from './venueDesk'
 import { ConfigAuthority, FIELDS } from './config'
 import { moxy, moxyState } from './indicators'
 import { Journal } from './journal'
 import { EXPIRY, MarketSim, SESSION_OPEN, type OptState } from './market'
 import { decide, emaCross, type SignalIn } from './pipeline'
+import { pctForGain, runPreflight, type PreflightContext, type PreflightInput } from './preflight'
+import { legsOf, spreadInputOf, spreadTokenKey } from './spreadOrders'
+import { spreadExitLevels, spreadInstrument } from './spreadExits'
+import { naturalNet } from './spreadMarket'
+import { runSpreadPreflight, type SpreadContext, type SpreadResolved } from './spreadPreflight'
 import { hash32 } from './rng'
 import { WealthBook } from './wealth'
 import { SCENARIOS, type ScenarioId } from './scenarios'
@@ -28,26 +39,33 @@ export interface EngineOptions { seed?: number; scenario?: ScenarioId; source?: 
 const ET = (h: number, m: number, s = 0) => Date.UTC(2026, 10, 12, h + 5, m, s)
 const OSS_IDS = ['spx_oss_call_2m', 'spx_oss_put_2m'] as const
 const STARTER: Record<string, string | number | boolean> = {
+  'venue.schwab.enabled': false, 'venue.tradier.enabled': false,
   'oss.spx_oss_call_2m.enabled': true, 'oss.spx_oss_put_2m.enabled': true, 'oss.spx_oss_call_2m.direction': 'CALL', 'oss.spx_oss_put_2m.direction': 'PUT',
-  'lane.spx_oss_2m.enabled': true, 'lane.spx_oss_2m.shield': 'DAY', 'lane.spx_oss_2m.target_pct': 0.25, 'lane.spx_oss_2m.scanner_patterns': 'spx_oss_.*',
-  'lane.es_5pt_scalper.shield': 'RAPID', 'lane.es_5pt_scalper.target_pct': 0.1,
+  'lane.spx_oss_2m.enabled': true, 'lane.spx_oss_2m.shield': 'DAY', 'lane.spx_oss_2m.target_pct': 0.25, 'lane.spx_oss_2m.scanner_ids': 'spx_oss_call_2m,spx_oss_put_2m',
+  'lane.es_5pt_scalper.scanner_ids': 'es_5pt_move_call', 'lane.es_5pt_scalper.direction': 'CALL', 'lane.es_5pt_scalper.shield': 'RAPID', 'lane.es_5pt_scalper.target_pct': 0.1,
   'scanner.es_5pt_move_call.symbol': 'ES', 'scanner.spy_5pt_move_put.symbol': 'SPY', 'scanner.spy_5pt_move_put.direction': 'PUT',
 }
 
 interface TopicState { seq: number; last: Map<string, string> | string | null }
 type Emit = (e: Envelope) => void
 
+/** A typed value as text, or nothing: a body field that is not text or a number is never turned into "[object Object]". */
+const text = (v: unknown): string => (typeof v === 'string' || typeof v === 'number' ? String(v) : '')
 export class MockEngine {
   readonly market: MarketSim
   readonly journal = new Journal()
   readonly config: ConfigAuthority
   readonly wealth: WealthBook
   readonly alerts: AlertDispatcher
+  readonly messaging = new Messaging()
+  readonly deps: AuthorityDeps
   readonly accounts = new Map<string, AccountAuthority>()
   readonly dry: AccountAuthority
   readonly decisions: DecisionView[] = []
   readonly tape: { ts: number; scanner: string; contract: string; trigger: string; price: string; outcome: string; decisionId: string }[] = []
   mode: ModeView
+  /** The Scanner and Strategy Studio's definitions and their lifecycle. */
+  studio!: Studio
   venueState: Record<VenueId, VenueView['state']> = { ibkr: 'READY', tastytrade: 'READY', schwab: 'NOT_LINKED', tradier: 'NOT_LINKED', sim: 'READY' }
   focus = 'SPX'
   speed = 1
@@ -58,6 +76,7 @@ export class MockEngine {
   private subs = new Set<string>()
   private emitFns: Emit[] = []
   private idem = new Map<string, CommandResult>()
+  private tokenSeq = 0
   private tokens = new Map<string, { params: string; exp: number }>()
   private cooling = new Map<string, number>()
   private vogCooldown = new Map<string, number>()
@@ -92,10 +111,13 @@ export class MockEngine {
         this.journal.append('wealth', 'WealthPosted', ts, { plan, kind, amount, trade: tradeId }, tradeId)
       },
       nextTradeSeq: () => ++this.tradeSeq,
+      dayNetAll: () => [...this.accounts.values()].reduce((sum, a) => sum + a.dayNet(), 0),
     }
-    this.accounts.set('ibkr', new AccountAuthority('ibkr', 'DU1234567', 'PAPER', deps))
-    this.accounts.set('tastytrade', new AccountAuthority('tastytrade', '5WT20481', 'PAPER', deps))
-    this.dry = new AccountAuthority('sim', 'DRY', 'DRY', deps)
+    this.deps = deps
+    this.studio = new Studio({ config: this.config, now: () => this.market.now, plans: () => Object.keys(this.wealth.ladders), journal: (type, payload) => { this.journal.append('studio', type, this.market.now, payload) }, view: () => replayOf(this.market) })
+    this.accounts.set('ibkr', new AccountAuthority('ibkr', 'paper', 'DU1234567', 'PAPER', deps))
+    this.accounts.set('tastytrade', new AccountAuthority('tastytrade', 'paper', '5WT20481', 'PAPER', deps))
+    this.dry = new AccountAuthority('sim', 'paper', 'DRY', 'DRY', deps)
     this.journal.append('mode', 'ModeChanged', this.startMs, { text: 'Engine READY · PAPER', ...this.mode })
     sc.setup?.(this)
     // Fast-forward from 09:35 to the scenario start (default 10:41), running the script.
@@ -109,6 +131,8 @@ export class MockEngine {
 
   /** Advance simulated time; the single tick loop keeps strict order (04 §4). */
   stepSim(dtMs: number) {
+    this.market.staleAfterMs = this.config.num('market.feed_stale_s') * 1000
+    this.market.downAfterMs = this.config.num('market.feed_down_s') * 1000
     this.market.step(dtMs)
     const sc = SCENARIOS[this.scenario]!
     while (sc.script[this.scriptStep] && ET(...sc.script[this.scriptStep]!.at) <= this.market.now) {
@@ -127,8 +151,13 @@ export class MockEngine {
     this.publish()
   }
 
+  /** The one broker every new order goes to, read from the configuration each time it is used (ADR-0021). */
+  get executionVenue(): string { return String(this.config.get('routing.execution_venue')) }
+  /** The one broker that gives prices for every instrument (ADR-0021). */
+  get dataVenue(): string { return String(this.config.get('routing.data_venue')) }
   allAccounts() { return [...this.accounts.values(), this.dry] }
-  account(venue: string) { return venue === 'sim' ? this.dry : this.accounts.get(venue) }
+  /** The account of a linked broker, or nothing for one that is not linked (its history stays in `allAccounts`). */
+  account(venue: string) { return venue === 'sim' ? this.dry : this.venueState[venue as VenueId] === 'NOT_LINKED' ? undefined : this.accounts.get(venue) }
 
   // ── mode and gates ───────────────────────────────────────────────────────
   entriesBlocked(): string | null {
@@ -183,6 +212,19 @@ export class MockEngine {
     }
   }
 
+  /** The market around `contract` right now, for the decision record. */
+  private entrySnapshot(contract: ContractId): EntrySnapshot {
+    const { symbol, right } = parseContractId(contract)
+    const spot = this.market.underlying(symbol)
+    const opt = this.market.quote(contract)
+    const intel = this.intelView(symbol)
+    return {
+      spot: spot ? { symbol, px: spot.px, atm: spot.atm } : null,
+      vix: this.market.underlying('VIX')?.px ?? null,
+      option: opt ? { strike: opt.strike, right, bid: opt.bid / 1e6, ask: opt.ask / 1e6, mid: opt.mid / 1e6, delta: opt.delta, gamma: opt.gamma, theta: opt.theta, iv: opt.iv } : null,
+      intel: intel ? { atmIv: intel.atmIv, ivRank: intel.ivRank, expectedMove: intel.expectedMove, pcr: intel.pcr, netGex: intel.netGex, maxPain: intel.maxPain } : null,
+    }
+  }
   /** Evaluate one signal through the 8 gates and, when approved, route the intent (REQ-SIG-006). */
   signal(sig: SignalIn): DecisionView {
     const t0 = performance.now()
@@ -192,7 +234,7 @@ export class MockEngine {
     this.ossLast.set(sig.scanner, st)
     const strikeKey = `${sig.lane}|${sig.contract}|${sig.direction}`
     const book: Book = this.mode.dryRun[this.mode.environment] ? 'DRY' : 'PAPER'
-    const target = book === 'DRY' ? this.dry : this.accounts.get(String(this.config.get(`lane.${sig.lane}.execution_venue`)))!
+    const target = book === 'DRY' ? this.dry : this.accounts.get(this.executionVenue)!
     const vogCd = (this.vogCooldown.get(strikeKey) ?? 0) - now
     const id = `D${String(++this.decN).padStart(5, '0')}`
     const q = this.market.quote(sig.contract)!
@@ -201,22 +243,23 @@ export class MockEngine {
       cfg: this.config, nowMs: now, bars: q.bars[this.config.num(`lane.${sig.lane}.vog.timeframe_s`) === 300 ? '5m' : '2m'].bars, book,
       levelCapital: this.wealth.level(plan).capital,
       cooling: (key: string) => Math.max(0, Math.round(((this.cooling.get(key) ?? 0) - now) / 1000)),
-      entriesBlocked: this.entriesBlocked() ?? (this.market.underlying(sig.contract.split(':')[0]!)!.quality === 'LIVE' ? null : 'FEED_STALE'),
+      entriesBlocked: this.entriesBlocked() ?? this.signalBlocked(parseContractId(sig.contract).symbol),
       venueReady: book === 'DRY' || target.state === 'READY',
       windowOpen: now >= ET(9, 35) && now <= ET(15, 30),
     }
     let res: ReturnType<typeof decide>
     if (vogCd > 0) {
-      res = { view: { decisionId: id, ts: now, source: sig.scanner, lane: sig.lane, contract: sig.contract, direction: sig.direction, outcome: 'SUPPRESSED', reasonCode: 'VOG_NO_GO_COOLDOWN', vog: null, vogReasons: [], indicators: {}, gates: [{ gate: 'vog', result: 'FAIL', values: { cooldown_remaining_s: Math.round(vogCd / 1000) } }], book, tradeId: null, traceUs: {} }, qty: 0, limit: sig.price, vog: null }
+      res = { view: { decisionId: id, ts: now, source: sig.scanner, lane: sig.lane, contract: sig.contract, direction: sig.direction, outcome: 'SUPPRESSED', reasonCode: 'VOG_NO_GO_COOLDOWN', vog: null, vogReasons: [], indicators: {}, gates: [{ gate: 'vog', result: 'FAIL', values: { cooldown_remaining_s: Math.round(vogCd / 1000) } }], book, tradeId: null, traceUs: {}, snapshot: null, vogChecks: [] }, qty: 0, limit: sig.price, vog: null }
     } else res = decide(sig, ctx, id)
     const v = res.view
+    v.snapshot = this.entrySnapshot(sig.contract)
     if (res.vog?.outcome === 'NO_GO') this.vogCooldown.set(strikeKey, now + this.config.num(`lane.${sig.lane}.vog.no_go_cooldown_s`) * 1000)
     if (v.outcome === 'APPROVED') {
       const r = target.placeEntry({
         contract: sig.contract, qty: res.qty, limit: res.limit, type: 'LMT', origin: 'STRATEGY', strategy: sig.lane, decisionId: id,
         shield: String(this.config.get(`lane.${sig.lane}.shield`)) as 'RAPID' | 'DAY', targetPct: this.config.num(`lane.${sig.lane}.target_pct`), wealthPlan: plan,
       })
-      if (r.ok) { v.tradeId = r.tradeId ?? null; this.cooling.set(`${sig.lane}|${sig.scanner}|${sig.contract.split(':')[0]}|${sig.direction}`, now + this.config.num(`lane.${sig.lane}.cooldown_minutes`) * 60_000) }
+      if (r.ok) { v.tradeId = r.tradeId ?? null; this.cooling.set(`${sig.lane}|${sig.scanner}|${parseContractId(sig.contract).symbol}|${sig.direction}`, now + this.config.num(`lane.${sig.lane}.cooldown_minutes`) * 60_000) }
       else { v.outcome = 'SUPPRESSED'; v.reasonCode = r.reason_code }
     }
     v.traceUs.total = Math.round((performance.now() - t0) * 1000)
@@ -244,31 +287,10 @@ export class MockEngine {
   }
 
   private handle(name: string, b: Record<string, unknown>): CommandResult {
-    const venue = String(b.venue ?? 'ibkr')
+    const venue = String(b.venue ?? this.executionVenue)
     const acct = this.account(venue)
     switch (name) {
-      case 'preflight_order': {
-        if (!acct) return this.no(404, 'VENUE_NOT_LINKED', `${venue} is not linked`)
-        const contract = String(b.contract)
-        const q = this.market.quote(contract)
-        if (!q) return this.no(404, 'UNKNOWN_CONTRACT', contract)
-        const inst = instrument(parseContractId(contract).symbol)
-        const qty = Number(b.qty), limit = b.limit ? parsePx(String(b.limit)) : null
-        const checks = [
-          { name: 'venue_ready', result: acct.state === 'READY' ? 'PASS' : 'FAIL', values: { state: acct.state } },
-          { name: 'kill_switch', result: this.mode.killSwitch ? 'FAIL' : 'PASS', values: {} },
-          { name: 'feed_fresh', result: this.market.underlying(inst.symbol)!.quality === 'LIVE' ? 'PASS' : 'WARN', values: { quality: this.market.underlying(inst.symbol)!.quality } },
-          { name: 'tick_grid', result: limit === null || roundToTick(inst, limit, 'down') === limit ? 'PASS' : 'WARN', values: { snapped: limit === null ? null : fmtPx(roundToTick(inst, limit, 'down')) } },
-          { name: 'fat_finger', result: limit === null || Math.abs(limit - q.mid) <= q.mid * this.config.num('risk.fat_finger_pct') ? 'PASS' : 'FAIL', values: { limit: limit === null ? 'MKT' : fmtPx(limit), mid: fmtPx(q.mid) } },
-          { name: 'max_qty', result: qty <= this.config.num('risk.max_qty_per_contract') ? 'PASS' : 'FAIL', values: { qty, max: this.config.num('risk.max_qty_per_contract') } },
-          { name: 'max_positions', result: acct.book === 'DRY' || acct.openTradeCount() < this.config.num('risk.max_open_positions') ? 'PASS' : 'FAIL', values: { open: acct.openTradeCount(), max: this.config.num('risk.max_open_positions') } },
-        ]
-        const blocked = checks.filter((c) => c.result === 'FAIL').map((c) => c.name)
-        const token = `pf_${hash32(JSON.stringify(b) + this.market.now).toString(36)}`
-        this.tokens.set(token, { params: JSON.stringify({ contract, qty, limit: b.limit ?? null, venue }), exp: this.market.now + 60_000 })
-        const cost = limit ? mul(limit, qty * inst.multiplier) : mul(q.ask, qty * inst.multiplier)
-        return this.ok({ token, checks, blocked, can_submit: blocked.length === 0, warnings: ['Manual orders go to the broker even when Dry Run is on'], cost: fmtPx(cost), bid: fmtPx(q.bid) })
-      }
+      case 'preflight_order': return this.preflightOrder(venue, b)
       case 'place_order': {
         if (!acct) return this.no(404, 'VENUE_NOT_LINKED', `${venue} is not linked`)
         if (!b.quick) {
@@ -277,22 +299,27 @@ export class MockEngine {
           if (!tok || tok.exp < this.market.now || tok.params !== params) return this.no(422, 'PREFLIGHT_TOKEN_INVALID', 'Preflight token missing, expired or for different parameters')
           this.tokens.delete(String(b.preflight_token)) // single use (REQ-API-006)
         }
-        return this.wrap(acct.placeEntry({ contract: String(b.contract), qty: Number(b.qty), limit: b.limit ? parsePx(String(b.limit)) : null, type: b.type === 'MKT' ? 'MKT' : 'LMT', origin: 'MANUAL', strategy: 'manual', trg: Boolean(b.trg), targetPct: Number(b.target_pct ?? 0.25) }))
+        return this.wrap(acct.placeEntry({ contract: String(b.contract), qty: Number(b.qty), limit: b.limit ? parsePx(String(b.limit)) : null, type: b.type === 'MKT' ? 'MKT' : 'LMT', origin: 'MANUAL', strategy: 'manual', trg: Boolean(b.trg), targetPct: this.manualTargetPct(b) }))
       }
       case 'modify_order': return this.wrap(this.ownerOf(String(b.order_id))?.modify(String(b.order_id), b.limit ? parsePx(String(b.limit)) : null, b.qty ? Number(b.qty) : null) ?? { ok: false, status: 404, reason_code: 'ORDER_NOT_FOUND', message: 'unknown order', evidence: {} })
       case 'cancel_order': return this.wrap(this.ownerOf(String(b.order_id))?.cancel(String(b.order_id)) ?? { ok: false, status: 404, reason_code: 'ORDER_NOT_FOUND', message: 'unknown order', evidence: {} })
       case 'cancel_all': for (const a of this.allAccounts()) a.cancelAll(); return this.ok()
-      case 'limit_exit': return this.wrap(this.byKey(String(b.exposure_key))?.limitExit(this.keyContract(String(b.exposure_key)), parsePx(String(b.limit))) ?? this.notFound())
-      case 'flatten': return this.wrap(this.byKey(String(b.exposure_key))?.flatten(this.keyContract(String(b.exposure_key))) ?? this.notFound())
+      case 'limit_exit': return this.wrap(this.byKey(String(b.exposure_key))?.limitExit(this.keyContract(String(b.exposure_key)), parsePx(String(b.limit)), this.keyTrade(String(b.exposure_key))) ?? this.notFound())
+      case 'flatten': return this.wrap(this.byKey(String(b.exposure_key))?.flatten(this.keyContract(String(b.exposure_key)), undefined, this.keyTrade(String(b.exposure_key))) ?? this.notFound())
       case 'flatten_all': for (const a of this.allAccounts()) a.flattenAll(); return this.ok()
-      case 'set_policy': return this.wrap(this.byKey(String(b.exposure_key))?.setPolicy(this.keyContract(String(b.exposure_key)), b.policy as 'USER_MANAGED') ?? this.notFound())
+      case 'set_policy': return this.wrap(this.byKey(String(b.exposure_key))?.setPolicy(this.keyContract(String(b.exposure_key)), b.policy as 'USER_MANAGED', this.keyTrade(String(b.exposure_key))) ?? this.notFound())
+      case 'preflight_spread': return this.preflightSpread(venue, b)
       case 'place_spread': {
+        const refused = this.spendSpreadToken(venue, b)
+        if (refused) return refused
         const target = this.mode.dryRun[this.mode.environment] && b.automated ? this.dry : acct
         if (!target) return this.no(404, 'VENUE_NOT_LINKED', `${venue} is not linked`)
         const legs = (b.legs as { contract: string; side: 'BUY' | 'SELL'; ratio: number }[])
         return this.wrap(target.placeSpread({ legs, qty: Number(b.qty), netLimit: parsePx(String(b.net)), credit: Boolean(b.credit), structure: b.structure as 'IRON_CONDOR', width: parsePx(String(b.width)), strategy: 'manual_spread', origin: 'MANUAL', ...(b.wealth_plan ? { wealthPlan: String(b.wealth_plan) } : {}) }))
       }
-      case 'close_spread': return this.wrap(this.ownerOfTrade(String(b.trade_id))?.closeSpread(String(b.trade_id)) ?? this.notFound())
+      case 'close_spread': return this.wrap(this.ownerOfTrade(String(b.trade_id))?.closeSpread(String(b.trade_id), 'OWNER_CLOSE', typeof b.limit === 'string' && b.limit !== '' ? parsePx(b.limit) : null) ?? this.notFound())
+      case 'preview_spread_exits': return this.previewSpreadExits(b)
+      case 'set_spread_exits': return this.wrap(this.ownerOfTrade(String(b.trade_id))?.setSpreadExits(String(b.trade_id), Number(b.take_profit_pct) / 100, Number(b.stop_loss_pct) / 100) ?? this.notFound())
       case 'set_dry_run': {
         if (typeof b.enabled !== 'boolean') return this.no(400, 'ENABLED_REQUIRED', '`enabled` is required with no default (REQ-DRY-002)')
         const env = (b.environment as Environment) ?? this.mode.environment
@@ -317,8 +344,8 @@ export class MockEngine {
       }
       case 'focus': {
         const sym = String(b.symbol)
-        const open = this.positionsView().filter((p) => p.contract.startsWith(`${this.focus}:`))
-        const working = this.ordersView().filter((o) => (o.contract ?? '').startsWith(`${this.focus}:`)).length
+        const open = this.positionsView().filter((p) => parseContractId(p.contract).symbol === this.focus)
+        const working = this.ordersView().filter((o) => o.contract !== null && parseContractId(o.contract).symbol === this.focus).length
         if (sym !== this.focus && (open.length || working) && !b.confirm) return this.no(409, 'SWITCH_CONFLICT', `Open exposure on ${this.focus}`, { previous: this.focus, positions: open.map((p) => p.label), working_orders: working })
         this.focus = sym
         return this.ok({ focus: sym })
@@ -333,19 +360,41 @@ export class MockEngine {
         return this.ok({ version: r.version })
       }
       case 'config_rollback': { const r = this.config.rollback(Number(b.version), this.market.now); this.journal.append('config', 'ConfigVersionApplied', this.market.now, { section: 'all', version: r.version, rollback_to: b.version }); return r.ok ? this.ok({ version: r.version }) : this.no(404, 'VERSION_NOT_FOUND', 'No such version') }
+      case 'studio_create': return this.wrap(this.studio.create(b))
+      case 'studio_duplicate': return this.wrap(this.studio.duplicate(b))
+      case 'studio_rename': return this.wrap(this.studio.rename(b))
+      case 'studio_save_draft': return this.wrap(this.studio.saveDraft(b))
+      case 'studio_discard_draft': return this.wrap(this.studio.discardDraft(b))
+      case 'studio_validate': return this.wrap(this.studio.validate(b))
+      case 'studio_pause': return this.wrap(this.studio.pause(b))
+      case 'studio_resume': return this.wrap(this.studio.resume(b))
+      case 'studio_preview': return this.wrap(this.studio.preview(b))
+      case 'studio_apply': return this.wrap(this.studio.apply(b))
+      case 'venue_connect': return this.wrap(connectBroker(this, b))
+      case 'venue_disconnect': return this.wrap(disconnectBroker(this, b))
+      case 'telegram_start': return this.wrap(startTelegram(this))
+      case 'telegram_bind': return this.wrap(bindTelegram(this, b))
+      case 'telegram_unpair': return this.wrap(unpairTelegram(this))
+      case 'email_start': return this.wrap(startEmail(this, b))
+      case 'email_verify': return this.wrap(verifyEmail(this, b))
+      case 'email_remove': return this.wrap(removeEmail(this))
+      case 'config_check': return this.ok({ errors: this.config.check(configChanges(b.changes), Object.keys(this.wealth.ladders), linkedVenues(this)) })
+      case 'config_apply_changes': return this.applyConfigChanges(configChanges(b.changes), text(b.note))
+      case 'config_restore': return this.restoreConfig(Number(b.version))
       case 'alert_test': this.journal.append('alerts', 'TestAlert', this.market.now, { channel: b.channel ?? 'telegram' }); return this.ok({ note: 'MOCK — not sent' })
       case 'alert_ack': this.alerts.ack(String(b.alert_id)); return this.ok()
-      case 'wealth_active': this.wealth.active = String(b.plan); this.config.saveDraft('wealth_models', { 'wealth.active_plan': String(b.plan) }); this.config.apply('wealth_models', this.market.now, 'active plan'); return this.ok()
-      case 'wealth_withdraw': {
-        const amt = parsePx(String(b.amount))
-        if (amt <= 0) return this.no(400, 'INVALID_AMOUNT', 'Amount must be positive')
-        this.wealth.post(String(b.plan), 'WITHDRAWAL', -amt, `wd:${this.journal.records.length}`, this.market.now, String(b.note ?? 'owner withdrawal'))
+      case 'wealth_active': {
+        if (!this.wealth.ladders[String(b.plan)]) return this.no(404, 'PLAN_NOT_FOUND', `No plan ${String(b.plan)}`)
+        this.wealth.active = String(b.plan); this.config.saveDraft('wealth_models', { 'wealth.active_plan': String(b.plan) }); this.config.apply('wealth_models', this.market.now, 'active plan')
         return this.ok()
       }
-      case 'venue_connect': case 'venue_disconnect': {
+      case 'wealth_withdraw': return this.wealthOwnerAction('WITHDRAWAL', b)
+      case 'wealth_adjust': return this.wealthOwnerAction(['MANUAL_ADJUST', 'REPAIR', 'RESET'].includes(String(b.kind)) ? String(b.kind) : 'INVALID', b)
+      case 'wealth_verify': return this.ok({ checks: this.wealth.verify(String(b.plan)) })
+      case 'venue_drop': case 'venue_restore': {
         const v = venue as VenueId
         if (this.venueState[v] === 'NOT_LINKED') return this.no(404, 'VENUE_NOT_LINKED', `${v} is not linked`)
-        const down = name === 'venue_disconnect'
+        const down = name === 'venue_drop'
         this.venueState[v] = down ? 'DOWN' : 'READY'
         const a = this.accounts.get(v); if (a) a.state = down ? 'DOWN' : 'READY'
         this.journal.append('venue', 'VenueStateChanged', this.market.now, { venue: v, state: down ? 'DOWN' : 'READY' })
@@ -353,7 +402,7 @@ export class MockEngine {
       }
       case 'restart': {
         const rth = this.market.now >= ET(8, 45) && this.market.now <= ET(16, 15)
-        if (rth && !b.confirm_open_positions) return this.no(423, 'RTH_RESTART_BLOCKED', 'Restart is blocked during regular trading hours unless you confirm open positions')
+        if (this.config.bool('mode.rth_restart_blackout') && rth && !b.confirm_open_positions) return this.no(423, 'RTH_RESTART_BLOCKED', 'Restart is blocked during regular trading hours unless you confirm open positions')
         return this.ok({ note: 'MOCK — engine restart simulated' })
       }
       case 'correct_fee': return this.wrap(this.ownerOfTrade(String(b.trade_id))?.correctFee(String(b.trade_id), parsePx(String(b.delta)), String(b.note ?? '')) ?? this.notFound())
@@ -369,7 +418,9 @@ export class MockEngine {
   private ownerOf(orderId: string) { return this.allAccounts().find((a) => a.orders.has(orderId)) }
   private ownerOfTrade(tradeId: string) { return this.allAccounts().find((a) => a.trades.has(tradeId)) }
   private byKey(key: string) { const v = key.split(':')[0]!; return this.account(v) }
-  private keyContract(key: string): ContractId { return key.split(':').slice(2).join(':') }
+  /** An AllocationId is `ExposureKey#trade` (05 §1): the part before `#` is the broker position, the part after is the trade. */
+  private keyContract(key: string): ContractId { return (key.split('#')[0] ?? key).split(':').slice(3).join(':') }
+  private keyTrade(key: string): string | undefined { return key.includes('#') ? key.slice(key.indexOf('#') + 1) : undefined }
 
   // ── projections (read models) ────────────────────────────────────────────
   modeView(): ModeView { return { ...this.mode, dryRun: { ...this.mode.dryRun } } }
@@ -384,7 +435,7 @@ export class MockEngine {
   chainView(sym: string): ChainView | null {
     const u = this.market.underlying(sym)
     if (!u || !u.inst.tradeable) return null
-    const q = (strike: number, right: 'C' | 'P') => this.market.quote(formatContractId({ symbol: sym, expiry: EXPIRY, strike: toPx(strike), right }))!
+    const q = (strike: number, right: 'C' | 'P') => this.market.quote(contractFor(instrument(sym), EXPIRY, toPx(strike), right))!
     const rows: ChainRow[] = u.strikes.map((k) => ({ strike: String(k), call: this.optQuote(q(k, 'C')), put: this.optQuote(q(k, 'P')) }))
     const atmC = q(u.atm, 'C'), atmP = q(u.atm, 'P')
     const maxAge = Math.max(...rows.map((r) => Math.max(r.call.ageMs, r.put.ageMs)))
@@ -445,7 +496,7 @@ export class MockEngine {
       const nr = a.nextRule(t)
       out.push({
         exposureKey: a.key(t.contract), tradeId: t.id, tradeRef: t.ref, venue: a.venue, account: a.account, book: a.book, contract: t.contract,
-        label: contractShort(t.contract), qty, avgCost: fmtPx(cost), bid: fmtPx(q.bid), ask: fmtPx(q.ask), mark: fmtPx(q.bid),
+        label: contractShort(t.contract), qty, avgCost: fmtPx(cost, 6), bid: fmtPx(q.bid), ask: fmtPx(q.ask), mark: fmtPx(q.bid),
         pnl: fmtPx(mul(q.bid - cost, qty * inst.multiplier)), pnlPct: cost ? ((q.bid - cost) / cost) * 100 : 0, policy: t.policy, origin: t.origin, strategy: t.strategy,
         protection: { state: t.protection, required: qty, working, targetPx: live[0]?.limit ? fmtPx(live[0].limit) : (t.desiredPx ? fmtPx(t.desiredPx) : null) },
         shield: t.shield && t.policy !== 'USER_MANAGED' ? { name: t.shield, state: t.sh.branch ? `TIME_STOP_${t.sh.branch}` : 'ARMED', nextRule: nr.rule, etaS: nr.etaS, profitLocked: Boolean(t.sh.profitLocked), hardStopPx: fmtPx(nr.hardStopPx), ladderRung: t.ladder ? (t.ladder.rung > 3 ? 'MKT' : `RUNG${t.ladder.rung}`) : null } : null,
@@ -464,6 +515,7 @@ export class MockEngine {
       const qty = a.legQty(t) || t.qtyOrdered
       const mult = instrument(parseContractId(sp.legs[0]!.contract).symbol).multiplier
       const netNow = a.spreadNet(t)
+      const exits = spreadExitLevels(sp, sp.tpPct, sp.slPct, qty, mult)
       const pnl = sp.credit ? mul(sp.netEntry - netNow, qty * mult) : mul(netNow - sp.netEntry, qty * mult)
       const maxProfit = sp.credit ? mul(sp.netEntry, qty * mult) : mul(sp.width - sp.netEntry, qty * mult)
       out.push({
@@ -477,9 +529,9 @@ export class MockEngine {
         }),
         netEntry: fmtPx(sp.netEntry), netNow: fmtPx(netNow), credit: sp.credit, pnl: fmtPx(pnl), pctOfMax: maxProfit ? (pnl / maxProfit) * 100 : 0,
         maxLoss: fmtPx(sp.credit ? mul(sp.width - sp.netEntry, qty * mult) : mul(sp.netEntry, qty * mult)), width: fmtPx(sp.width), state: t.state,
-        exits: { takeProfitPct: sp.tpPct * 100, stopLossPct: sp.slPct * 100, eod: sp.eod }, book: t.book,
+        exits: { takeProfitPct: sp.tpPct * 100, stopLossPct: sp.slPct * 100, eod: sp.eod, takeProfitNet: fmtPx(exits.takeProfitNet), stopLossNet: fmtPx(exits.stopLossNet) }, book: t.book,
         wealthPlan: t.wealthPlan, openedTs: t.openedTs ?? t.createdTs,
-        working: (() => { const o = [...a.orders.values()].find((x) => x.tradeId === t.id && LIVE_STATES.includes(x.state)); return o ? { orderId: o.id, side: o.side, net: fmtPx(o.limit ?? 0), state: o.state, role: o.role } : null })(),
+        working: (() => { const o = [...a.orders.values()].find((x) => x.tradeId === t.id && LIVE_STATES.includes(x.state)); return o ? { orderId: o.id, side: o.side, net: fmtPx(o.limit ?? 0), state: o.state, role: o.role, marketNet: fmtPx(netNow), naturalNet: fmtPx(naturalNet(o.legs ?? [], (c) => this.market.quote(c))), tick: fmtPx(tickFor(spreadInstrument(sp), o.limit ?? netNow)), ageMs: this.market.now - o.createdTs } : null })(),
       })
     }
     return out
@@ -545,7 +597,7 @@ export class MockEngine {
       const cash = a ? toPx(seedCash) + a.ledger.flatMap((e) => e.lines).filter((l) => l.code === 'CASH').reduce((s, l) => s + l.dr - l.cr, 0) : 0
       const posValue = a ? this.positionsView().filter((p) => p.venue === v).reduce((s, p) => s + mul(parsePx(p.mark), p.qty * instrument(parseContractId(p.contract).symbol).multiplier), 0) : 0
       return {
-        venue: v, state: this.venueState[v], roles: v === 'ibkr' ? ['EXEC'] : v === 'tastytrade' ? ['DATA', 'EXEC'] : [],
+        venue: v, state: this.venueState[v], roles: [...(this.dataVenue === v ? ['DATA' as const] : []), ...(this.executionVenue === v ? ['EXEC' as const] : [])],
         accounts: linked && a ? [{ account: a.account, netLiq: fmtPx(cash + posValue), buyingPower: fmtPx((cash + posValue) * 2), todayPnl: fmtPx(realized - fees + unreal), positions: this.positionsView().filter((p) => p.venue === v).length, cash: fmtPx(cash), dayTrades: 3, allTime: fmtPx(realized - fees + toPx(v === 'ibkr' ? 12_480 : 2_150)) }] : [],
         lastHeartbeatMs: linked ? 400 : 0, combo: a?.combo ?? false,
         latency: v === 'ibkr' ? { ackP50: 18, ackP99: 41, fillP50: 210, class: 'A' } : v === 'tastytrade' ? { ackP50: 46, ackP99: 120, fillP50: 380, class: 'A' } : { ackP50: 0, ackP99: 0, fillP50: 0, class: 'A' },
@@ -656,22 +708,188 @@ export class MockEngine {
     return this.journal.forCorrelation(tradeId).map((r) => ({ seq: r.seq, ts: r.ts, type: r.type, text: describe(r.type, r.payload), data: r.payload }))
   }
 
-  portfolioView() {
-    const receipts = this.receiptsView().filter((r) => r.book !== 'DRY' && r.status !== 'PROVISIONAL')
-    const latest = new Map<string, ReceiptView>()
-    for (const r of receipts) if (!latest.has(r.receiptId) || latest.get(r.receiptId)!.revision < r.revision) latest.set(r.receiptId, r)
-    const final = [...latest.values()]
-    const nets = final.map((r) => parsePx(r.net))
-    const wins = nets.filter((n) => n > 0), losses = nets.filter((n) => n <= 0)
-    let eq = toPx(48_210 - 12_480)
-    const growth = [...final].sort((a, b) => a.lastExitTs - b.lastExitTs).map((r) => { eq += parsePx(r.net); return { t: r.lastExitTs, v: eq / 1e6 } })
-    const sum = (xs: number[]) => xs.reduce((s, x) => s + x, 0)
+  /** The spread token a placing request carries, when it carries one: refused unless it is for exactly the spread that was checked. */
+  private spendSpreadToken(venue: string, b: Record<string, unknown>): CommandResult | null {
+    if (b.preflight_token === undefined) return null
+    const token = this.tokens.get(text(b.preflight_token))
+    const legs = legsOf(b.legs) ?? []
+    const key = spreadTokenKey({ venue, structure: text(b.structure), legs, qty: Number(b.qty), net: parsePx(text(b.net) || '0'), plan: text(b.wealth_plan) })
+    if (!token || token.exp < this.market.now || token.params !== key) return this.no(422, 'PREFLIGHT_TOKEN_INVALID', 'Preflight token missing, expired or for a different spread')
+    this.tokens.delete(text(b.preflight_token)) // single use (REQ-API-006)
+    return null
+  }
+  /** The sizing capital of a wealth plan for spreads, in dollars: its sizing capital times the allocation, or nothing for a plan that does not exist. */
+  private planCapital(plan: string): number {
+    return this.wealth.ladders[plan] === undefined ? 0 : (this.wealth.sizing(plan) / 1e6) * this.config.num('wealth.allocation_pct')
+  }
+  /** Why a strategy signal on this instrument may not become an order right now, or null: the instrument is not scanned, or its feed is not live. */
+  signalBlocked(symbol: string): string | null {
+    if (!this.config.bool(`instrument.${symbol}.scannable`)) return 'INSTRUMENT_NOT_SCANNED'
+    return this.market.underlying(symbol)?.quality === 'LIVE' ? null : 'FEED_STALE'
+  }
+  /** The state of the price feed an order would rely on: the feed's own state, and STALE when its last update is older than the oldest quote an order may use. */
+  feedQualityFor(symbol: string): string {
+    const u = this.market.underlying(symbol)
+    if (!u) return 'DOWN'
+    return u.quality === 'LIVE' && this.market.now - u.lastTs > this.config.num('md.exec_quote_max_age_ms') ? 'STALE' : u.quality
+  }
+  /** What a spread's pre-flight needs to know about the venue, the account and the config. */
+  private spreadContext(acct: AccountAuthority, venue: string, symbol: string, plan: string): { ctx: SpreadContext; buyingPower: string | null } {
+    const bp = this.venuesView().find((v) => v.venue === venue)?.accounts[0]?.buyingPower ?? null
     return {
-      growth: [{ t: this.startMs - 30 * 86_400_000, v: (48_210 - 12_480 - 9_000) }, { t: this.startMs - 10 * 86_400_000, v: 48_210 - 12_480 - 4_000 }, { t: this.startMs, v: 48_210 - 12_480 }, ...growth],
-      stats: { trades: final.length, winRate: final.length ? (wins.length / final.length) * 100 : 0, profitFactor: sum(losses) ? sum(wins) / -sum(losses) : 0, wins: wins.length, losses: losses.length, avgWin: fmtPx(wins.length ? Math.round(sum(wins) / wins.length) : 0), avgLoss: fmtPx(losses.length ? Math.round(sum(losses) / losses.length) : 0), total: fmtPx(sum(nets)) },
+      buyingPower: bp,
+      ctx: {
+        inst: instrument(symbol), venueState: acct.state, combo: acct.combo, killSwitch: this.mode.killSwitch, feedQuality: this.feedQualityFor(symbol), entryRefusal: acct.entryCheck(symbol),
+        buyingPower: bp === null ? null : parsePx(bp), maxQty: this.config.num('risk.max_qty_per_contract'), planKnown: this.wealth.ladders[plan] !== undefined, takeProfitPct: this.config.num('spread.take_profit_pct'), stopLossPct: this.config.num('spread.stop_loss_pct'),
+      },
     }
   }
-
+  /** One manual spread's checks, the numbers it resolves to, and a single-use token bound to the spread that was checked. */
+  private preflightSpread(venue: string, b: Record<string, unknown>): CommandResult {
+    const acct = this.account(venue)
+    if (!acct) return this.no(404, 'VENUE_NOT_LINKED', `${venue} is not linked`)
+    const plan = text(b.wealth_plan) || text(this.config.get('wealth.active_plan'))
+    const read = spreadInputOf(b, this.market, this.planCapital(plan))
+    if (!read.ok) return this.no(400, read.code, read.message)
+    const symbol = parseContractId(read.input.legs[0]?.contract ?? '').symbol
+    const { ctx, buyingPower } = this.spreadContext(acct, venue, symbol, plan)
+    const result = runSpreadPreflight(read.input, ctx)
+    const r = result.resolved
+    const token = `pfs_${hash32(`${JSON.stringify(b)}${String(this.market.now)}${String(++this.tokenSeq)}`).toString(36)}`
+    const ttlMs = this.config.num('manual.preflight_token_ttl_s') * 1000
+    this.tokens.set(token, { params: spreadTokenKey({ venue, structure: read.input.structure, legs: read.input.legs, qty: r.qty, net: r.net, plan }), exp: this.market.now + ttlMs })
+    return this.ok({
+      token, expires_in_ms: ttlMs, checks: result.checks, blocked: result.blocked, can_submit: result.canSubmit, wealth_plan: plan, tick: fmtPx(result.tick), spot: this.market.underlying(symbol)?.px ?? null, buying_power: buyingPower,
+      resolved: spreadResolvedWire(r, read.input.width),
+    })
+  }
+  /** Applies every proposed setting in one new version, or refuses all of them with the reason for each. A change a running part reads is journaled. */
+  private applyConfigChanges(changes: Record<string, string | number | boolean>, note: string): CommandResult {
+    const r = this.config.applyChanges(changes, this.market.now, note, Object.keys(this.wealth.ladders), linkedVenues(this))
+    if (!r.ok) {
+      this.journal.append('config', 'ConfigRejected', this.market.now, { section: 'settings', errors: r.errors })
+      return this.no(422, 'CONFIG_VALIDATION_FAILED', 'The change was refused and nothing was saved', r.errors)
+    }
+    this.journal.append('config', 'ConfigVersionApplied', this.market.now, { section: 'settings', version: r.version, changed: r.changed })
+    return this.ok({ version: r.version, changed: r.changed })
+  }
+  /** Puts the values of an earlier version back as a new version. The earlier version itself is never edited (REQ-CFG-003). */
+  private restoreConfig(version: number): CommandResult {
+    const r = this.config.rollback(version, this.market.now)
+    if (!r.ok) return this.no(404, 'VERSION_NOT_FOUND', `There is no configuration version ${String(version)}`, { version })
+    this.journal.append('config', 'ConfigVersionApplied', this.market.now, { section: 'all', version: r.version, rollback_to: version })
+    return this.ok({ version: r.version })
+  }
+  /** What a take-profit and stop-loss would trigger at, for an open spread, without changing anything. */
+  private previewSpreadExits(b: Record<string, unknown>): CommandResult {
+    const found = this.ownerOfTrade(text(b.trade_id))?.trades.get(text(b.trade_id))
+    if (!found?.spread) return this.notFound()
+    const sp = found.spread
+    const mult = spreadInstrument(sp).multiplier
+    const l = spreadExitLevels(sp, Number(b.take_profit_pct) / 100, Number(b.stop_loss_pct) / 100, this.ownerOfTrade(found.id)?.spreadQty(found) ?? found.qtyOrdered, mult)
+    return this.ok({ take_profit_net: fmtPx(l.takeProfitNet), stop_loss_net: fmtPx(l.stopLossNet), take_profit_pnl: fmtPx(l.takeProfitPnl), stop_loss_pnl: fmtPx(l.stopLossPnl), problems: l.problems, warnings: l.warnings })
+  }
+  /** The percent above the entry for a manual order's target: the percent asked for, or the one that earns the dollars asked for. */
+  private manualTargetPct(b: Record<string, unknown>): number {
+    const contract = text(b.contract)
+    const q = this.market.quote(contract)
+    const inst = instrument(parseContractId(contract).symbol)
+    const price = b.limit ? parsePx(text(b.limit)) : (q?.ask ?? 0)
+    const pct = typeof b.target_gain === 'number' && q ? pctForGain(inst, price, Number(b.qty) * inst.multiplier, b.target_gain) : null
+    return pct ?? Number(b.target_pct ?? 0.25)
+  }
+  /** What the engine knows about the account and the quote that a BUY's checks depend on. */
+  private preflightContext(acct: AccountAuthority, venue: string, contract: string): PreflightContext | null {
+    const q = this.market.quote(contract)
+    if (!q) return null
+    const symbol = parseContractId(contract).symbol
+    const bp = this.venuesView().find((v) => v.venue === venue)?.accounts[0]?.buyingPower
+    return {
+      inst: instrument(symbol), venueState: acct.state, killSwitch: this.mode.killSwitch, feedQuality: this.feedQualityFor(symbol), bid: q.bid, ask: q.ask, mid: q.mid,
+      buyingPower: bp === undefined ? null : parsePx(bp), openTrades: acct.openTradeCount(), countsAgainstPositions: acct.book !== 'DRY', maxQty: this.config.num('risk.max_qty_per_contract'),
+      maxPositions: this.config.num('risk.max_open_positions'), fatFingerPct: this.config.num('risk.fat_finger_pct'), entryRefusal: acct.entryCheck(symbol),
+    }
+  }
+  /** One manual BUY's checks, the numbers it resolves to, and a single-use token bound to what was checked (REQ-API-006). */
+  private preflightOrder(venue: string, b: Record<string, unknown>): CommandResult {
+    const acct = this.account(venue)
+    if (!acct) return this.no(404, 'VENUE_NOT_LINKED', `${venue} is not linked`)
+    const contract = String(b.contract)
+    const ctx = this.preflightContext(acct, venue, contract)
+    if (!ctx) return this.no(404, 'UNKNOWN_CONTRACT', contract)
+    const input: PreflightInput = {
+      qtyMode: b.qty_mode === 'AUTO' ? 'AUTO' : 'MAN', qty: Number(b.qty ?? 0), capital: Number(b.capital ?? this.config.num('manual.default_capital')),
+      limit: b.limit ? parsePx(text(b.limit)) : null, targetPct: typeof b.target_pct === 'number' ? b.target_pct : null, targetGain: typeof b.target_gain === 'number' ? b.target_gain : null,
+    }
+    const result = runPreflight(input, ctx)
+    const r = result.resolved
+    const token = `pf_${hash32(`${JSON.stringify(b)}${String(this.market.now)}${String(++this.tokenSeq)}`).toString(36)}`
+    const ttlMs = this.config.num('manual.preflight_token_ttl_s') * 1000
+    this.tokens.set(token, { params: JSON.stringify({ contract, qty: r.qty, limit: b.limit ?? null, venue }), exp: this.market.now + ttlMs })
+    const dec = (v: number | null): string | null => (v === null ? null : fmtPx(v))
+    return this.ok({
+      token, expires_in_ms: ttlMs, checks: result.checks, blocked: result.blocked, can_submit: result.canSubmit, warnings: ['Manual orders go to the broker even when Dry Run is on'],
+      cost: fmtPx(r.cost), bid: fmtPx(ctx.bid), ask: fmtPx(ctx.ask), mid: fmtPx(ctx.mid), tick: fmtPx(result.tick),
+      resolved: { qty: r.qty, price: fmtPx(r.price), cost: fmtPx(r.cost), one_contract: fmtPx(r.oneContract), left_over: dec(r.leftOver), capped: r.capped, target_px: dec(r.targetPx), target_gain: dec(r.targetGain), max_loss: fmtPx(r.cost) },
+    })
+  }
+  /** A wealth withdrawal, adjustment, repair or reset: owner commands with a mandatory reason and guards (REQ-WM-007). */
+  private wealthOwnerAction(kind: string, b: Record<string, unknown>): CommandResult {
+    const r = applyOwnerAction(this.wealth, { plan: String(b.plan), kind, reason: b.reason, amount: b.amount, key: `owner:${kind}:${String(this.journal.records.length)}`, ts: this.market.now })
+    return r.ok ? this.ok({ posted: r.posted }) : this.no(r.status, r.code, r.message, r.evidence)
+  }
+  /** The trade with this displayed reference (T-XXXXXX), from any account. */
+  tradeByRef(ref: string): { trade: Trade; account: AccountAuthority } | null {
+    for (const account of this.allAccounts()) for (const trade of account.trades.values()) if (trade.ref === ref) return { trade, account }
+    return null
+  }
+  tradeById(id: string): Trade | null {
+    for (const account of this.allAccounts()) { const trade = account.trades.get(id); if (trade) return trade }
+    return null
+  }
+  configReceipt(ref: string): ConfigReceiptView | null {
+    const found = this.tradeByRef(ref)
+    if (!found) return null
+    const { trade, account } = found
+    const buys = account.lots.filter((l) => l.tradeId === trade.id && l.qty > 0)
+    const qty = buys.reduce((n, l) => n + l.qty, 0)
+    const vwap = qty ? fmtPx(Math.round(buys.reduce((n, l) => n + l.cost * l.qty, 0) / qty)) : null
+    const decision = this.decisions.find((d) => d.decisionId === trade.decisionId) ?? null
+    return buildConfigReceipt(trade, decision, this.timeline(trade.id), vwap)
+  }
+  /**
+   * The Portfolio page's figures (REQ-UI-032, REQ-UI-009). The trade log and the statistics hold single-leg
+   * trades only; spreads are one summary line. The growth curve is the whole account, spreads included.
+   */
+  portfolioView() {
+    const closedOf = (structure: 'SINGLE' | 'SPREAD'): ReceiptView[] => {
+      const latest = new Map<string, ReceiptView>()
+      for (const r of this.receiptsView(structure)) {
+        if (r.book === 'DRY' || r.status === 'PROVISIONAL') continue
+        const kept = latest.get(r.receiptId)
+        if (!kept || kept.revision < r.revision) latest.set(r.receiptId, r)
+      }
+      return [...latest.values()].sort((a, b) => a.lastExitTs - b.lastExitTs)
+    }
+    const closed = closedOf('SINGLE'), spreads = closedOf('SPREAD')
+    const nets = closed.map((r) => parsePx(r.net))
+    const wins = nets.filter((n) => n > 0), losses = nets.filter((n) => n < 0)
+    const sum = (xs: number[]) => xs.reduce((s, x) => s + x, 0)
+    const seed = toPx(this.wealth.ladders[this.wealth.active]?.[0]?.start ?? 0)
+    let equity = seed
+    const growth = [...closed, ...spreads].sort((a, b) => a.lastExitTs - b.lastExitTs).map((r) => { equity += parsePx(r.net); return { t: r.lastExitTs, v: equity / 1e6 } })
+    return {
+      closed, seed: seed / 1e6, growth,
+      spreads: { open: this.spreadsView().filter((x) => x.state === 'OPEN' || x.state === 'EXITING').length, closed: spreads.length, net: fmtPx(sum(spreads.map((r) => parsePx(r.net)))) },
+      stats: {
+        trades: closed.length, wins: wins.length, losses: losses.length, flat: nets.length - wins.length - losses.length,
+        winRate: closed.length ? (wins.length / closed.length) * 100 : null,
+        profitFactor: losses.length ? sum(wins) / -sum(losses) : null,
+        avgWin: wins.length ? fmtPx(Math.round(sum(wins) / wins.length)) : null, avgLoss: losses.length ? fmtPx(Math.round(sum(losses) / losses.length)) : null,
+        total: fmtPx(sum(nets)),
+      },
+    }
+  }
   // ── topic publication: snapshot then sequenced deltas (REQ-API-004) ─────
   onEmit(fn: Emit) { this.emitFns.push(fn) }
 
@@ -742,7 +960,7 @@ export class MockEngine {
   }
 
   // ── helpers used by scenarios and the rich seed ──────────────────────────
-  contract(sym: string, strike: number, right: 'C' | 'P') { return formatContractId({ symbol: sym, expiry: EXPIRY, strike: toPx(strike), right }) }
+  contract(sym: string, strike: number, right: 'C' | 'P') { return contractFor(instrument(sym), EXPIRY, toPx(strike), right) }
   /** Strike whose |delta| is nearest `delta` on `right`. */
   byDelta(sym: string, right: 'C' | 'P', delta: number): OptState {
     const u = this.market.underlying(sym)!
@@ -750,12 +968,12 @@ export class MockEngine {
   }
   manualBuy(sym: string, right: 'C' | 'P', delta: number, qty: number, opts: { venue?: string; trg?: boolean; target?: number; atAsk?: boolean } = {}) {
     const o = this.byDelta(sym, right, delta)
-    return this.account(opts.venue ?? 'ibkr')!.placeEntry({ contract: o.contract, qty, limit: opts.atAsk === false ? o.bid : o.ask, type: 'LMT', origin: 'MANUAL', strategy: 'manual', trg: opts.trg ?? true, targetPct: opts.target ?? 0.25 })
+    return this.account(opts.venue ?? this.executionVenue)!.placeEntry({ contract: o.contract, qty, limit: opts.atAsk === false ? o.bid : o.ask, type: 'LMT', origin: 'MANUAL', strategy: 'manual', trg: opts.trg ?? true, targetPct: opts.target ?? 0.25 })
   }
   autoBuy(sym: string, right: 'C' | 'P', delta: number, qty: number, opts: { shield?: 'RAPID' | 'DAY'; target?: number; lane?: string; limitAt?: 'bid' | 'ask' } = {}) {
     const o = this.byDelta(sym, right, delta)
     const book: Book = this.mode.dryRun[this.mode.environment] ? 'DRY' : 'PAPER'
-    const acct = book === 'DRY' ? this.dry : this.accounts.get('ibkr')!
+    const acct = book === 'DRY' ? this.dry : this.accounts.get(this.executionVenue)!
     return acct.placeEntry({ contract: o.contract, qty, limit: opts.limitAt === 'bid' ? o.bid : o.ask, type: 'LMT', origin: 'STRATEGY', strategy: opts.lane ?? 'spx_oss_2m', shield: opts.shield ?? 'DAY', targetPct: opts.target ?? 0.25 })
   }
   forceProtectFill(tradeId: string) {
@@ -764,7 +982,8 @@ export class MockEngine {
     for (const o of a.liveProtect(t)) a.applyExecution({ id: `X${o.id}${o.filled}`, orderId: o.id, tradeId, contract: o.contract!, side: 'SELL', qty: o.qty - o.filled, px: o.limit!, ts: this.market.now })
   }
   findTrade(pred: (t: Trade) => boolean) { for (const a of this.allAccounts()) for (const t of a.trades.values()) if (pred(t)) return { a, t }; return null }
-  ironCondor(sym: string, qty: number, venue = 'ibkr', width = 5) {
+  /** An iron condor at the mid net price, or `edge` above it: a credit above the market rests as a working order until the market comes to it. */
+  ironCondor(sym: string, qty: number, venue = this.executionVenue, width = 5, edge: Px = 0) {
     const u = this.market.underlying(sym)!
     const step = Number(fmtPx(u.inst.strikeStep, 6))
     const sp = this.byDelta(sym, 'P', 0.15).strike, sc = this.byDelta(sym, 'C', 0.15).strike
@@ -774,22 +993,41 @@ export class MockEngine {
       { contract: this.contract(sym, sc, 'C'), side: 'SELL' as const, ratio: 1 }, { contract: this.contract(sym, sc + w, 'C'), side: 'BUY' as const, ratio: 1 },
     ]
     const net = Math.abs(legs.reduce((s, l) => s + (l.side === 'SELL' ? 1 : -1) * this.market.quote(l.contract)!.mid, 0))
-    return this.account(venue)!.placeSpread({ legs, qty, netLimit: roundToTick(u.inst, net, 'down'), credit: true, structure: 'IRON_CONDOR', width: toPx(w), strategy: 'manual_spread', origin: 'MANUAL' })
+    return this.account(venue)!.placeSpread({ legs, qty, netLimit: roundToTick(u.inst, net + edge, 'down'), credit: true, structure: 'IRON_CONDOR', width: toPx(w), strategy: 'manual_spread', origin: 'MANUAL' })
   }
-  creditSpread(sym: string, right: 'C' | 'P', qty: number, venue = 'ibkr', width = 5) {
+  /** A credit spread at the mid net price, or `edge` above it (see `ironCondor`). */
+  creditSpread(sym: string, right: 'C' | 'P', qty: number, venue = this.executionVenue, shape: { width?: number; edge?: Px } = {}) {
     const u = this.market.underlying(sym)!
     const step = Number(fmtPx(u.inst.strikeStep, 6))
-    const w = Math.max(width, step)
+    const w = Math.max(shape.width ?? 5, step)
+    const edge = shape.edge ?? 0
     const short = this.byDelta(sym, right, 0.25).strike
     const long = right === 'P' ? short - w : short + w
     const legs = [{ contract: this.contract(sym, short, right), side: 'SELL' as const, ratio: 1 }, { contract: this.contract(sym, long, right), side: 'BUY' as const, ratio: 1 }]
     const net = Math.abs(legs.reduce((s, l) => s + (l.side === 'SELL' ? 1 : -1) * this.market.quote(l.contract)!.mid, 0))
-    return this.account(venue)!.placeSpread({ legs, qty, netLimit: roundToTick(u.inst, net, 'down'), credit: true, structure: 'CREDIT_SPREAD', width: toPx(w), strategy: 'manual_spread', origin: 'MANUAL' })
+    return this.account(venue)!.placeSpread({ legs, qty, netLimit: roundToTick(u.inst, net + edge, 'down'), credit: true, structure: 'CREDIT_SPREAD', width: toPx(w), strategy: 'manual_spread', origin: 'MANUAL' })
   }
   sessionOpen() { return SESSION_OPEN }
   pctOf = pctOf
 }
 
+/** A resolved spread as decimals on the wire. */
+function spreadResolvedWire(r: SpreadResolved, width: Px) {
+  const dec = (v: number | null): string | null => (v === null ? null : fmtPx(v))
+  return {
+    credit: r.credit, net: fmtPx(r.net), natural: fmtPx(r.natural), mid: fmtPx(r.mid), qty: r.qty, max_loss_unit: fmtPx(r.maxLossUnit), max_loss: fmtPx(r.maxLoss), max_profit: dec(r.maxProfit),
+    breakevens: r.breakevens.map((x) => fmtPx(x)), take_profit_net: fmtPx(r.takeProfitNet), stop_loss_net: dec(r.stopLossNet), left_over: dec(r.leftOver), width: fmtPx(width), capped: r.capped,
+    payoff: r.payoff.map((p) => ({ price: fmtPx(p.price), pnl: fmtPx(p.pnl) })),
+  }
+}
+/** The proposed settings of a command: only text, numbers and yes-or-no values are kept. */
+function configChanges(v: unknown): Record<string, string | number | boolean> {
+  const out: Record<string, string | number | boolean> = {}
+  if (typeof v !== 'object' || v === null) return out
+  for (const [id, x] of Object.entries(v)) if (typeof x === 'string' || typeof x === 'number' || typeof x === 'boolean') out[id] = x
+  return out
+}
+const pctText = (v: unknown, k: string): string => `${String(Math.round(((v as Record<string, number> | undefined)?.[k] ?? 0) * 100))}%`
 function describe(type: string, p: Record<string, unknown>): string {
   const px = (v: unknown) => (typeof v === 'number' ? (v / 1e6).toFixed(2) : String(v ?? ''))
   switch (type) {
@@ -808,6 +1046,8 @@ function describe(type: string, p: Record<string, unknown>): string {
     case 'WealthPosted': return `Wealth ${String(p.kind)} ${px(p.amount)} → ${String(p.plan)}`
     case 'PolicyChanged': return `Policy → ${String(p.policy)}`
     case 'ProtectionChanged': return `Protection target ${px(p.px)} · ${String(p.reason)}`
+    case 'SpreadExitsChanged': return `Spread exits changed: take profit ${pctText(p.to, 'tp')}, stop loss ${pctText(p.to, 'sl')}`
+    case 'SpreadPriceChanged': return `Spread order price ${px(p.from)} → ${px(p.to)}`
     case 'ModeChanged': return String(p.text ?? 'Mode changed')
     default: return type
   }

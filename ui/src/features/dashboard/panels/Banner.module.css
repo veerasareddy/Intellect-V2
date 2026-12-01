@@ -1,0 +1,14 @@
+.notice, .recovering, .live { position: sticky; top: 8px; z-index: 10000; max-width: 1400px; margin: 0 auto 10px; }
+.notice { display: flex; align-items: center; gap: 10px; padding: 12px 16px; font-size: 12px; font-weight: 500; color: #93c5fd; background: #0c1a2e; border: 1px solid #1e3a5f; border-radius: 10px; }
+.notice[data-kind='done'] { color: #86efac; background: #0f2518; border-color: #166534; }
+.notice[data-kind='failed'] { color: #fca5a5; background: #2a1220; border-color: #7f1d1d; }
+.dots { display: inline-flex; gap: 3px; }
+.dots i { width: 6px; height: 6px; border-radius: 50%; background: #c9a84c; animation: dot 1.2s infinite; }
+.dots i:nth-child(2) { animation-delay: 0.2s; }
+.dots i:nth-child(3) { animation-delay: 0.4s; }
+.recovering { padding: 8px 12px; font-size: 11px; color: #fca5a5; background: #2a1220; border: 1px solid #7f1d1d; border-radius: 10px; }
+.live { z-index: 9999; display: flex; align-items: center; justify-content: center; gap: 10px; margin-bottom: 8px; padding: 8px 16px; font-size: 11px; font-weight: 700; letter-spacing: 1px; color: #fca5a5; background: linear-gradient(135deg, #2a0a0a 0%, #1a0505 100%); border: 1px solid #dc2626; border-radius: 10px; }
+.pulse { width: 8px; height: 8px; border-radius: 50%; background: #ef4444; animation: pulse 2s infinite; }
+@keyframes dot { 0%, 100% { opacity: 0.3; } 50% { opacity: 1; } }
+@keyframes pulse { 50% { opacity: 0.4; } }
+@media (prefers-reduced-motion: reduce) { .dots i, .pulse { animation: none; } }

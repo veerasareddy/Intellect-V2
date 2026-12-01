@@ -1,0 +1,27 @@
+.panel { min-width: 0; }
+.body { display: grid; grid-template-columns: auto minmax(0, 2fr) minmax(220px, 1fr); gap: 18px; align-items: center; }
+.ring { display: grid; place-content: center; width: 96px; height: 96px; border-radius: 50%; text-align: center; background: radial-gradient(closest-side, #0b1220 78%, transparent 80%), conic-gradient(var(--gold) var(--p), #1c2740 0); }
+.ring[data-ok='true'] { background: radial-gradient(closest-side, #0b1220 78%, transparent 80%), conic-gradient(var(--tone-good) var(--p), #1c2740 0); }
+.ring b { font: 800 20px var(--font-mono); color: #e5edf7; }
+.ring small { font: 10px var(--font-mono); color: #64748b; }
+.rows { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.rows li { display: grid; grid-template-columns: 170px 1fr 56px; gap: 10px; align-items: center; font: 11px var(--font-mono); color: #94a3b8; }
+.rows span { display: flex; flex-direction: column; }
+.rows span b { font: 700 12px var(--font-ui); color: #e5edf7; }
+.rows small { font: 10px var(--font-mono); color: #64748b; }
+.rows li > b { text-align: right; color: #cbd5e1; }
+.facts dd { margin: 0; text-align: right; color: #cbd5e1; }
+.verdict { grid-column: 1 / -1; margin: 0; padding: 8px 12px; border-radius: 8px; font: 12px var(--font-ui); color: var(--amber); border: 1px solid rgba(251, 191, 36, 0.4); background: rgba(251, 191, 36, 0.06); }
+.verdict[data-ok='true'] { color: var(--tone-good); border-color: rgba(34, 197, 94, 0.4); background: rgba(34, 197, 94, 0.06); }
+.note { margin: 0; font: 12px var(--font-ui); color: #64748b; }
+@media (max-width: 800px) { .body { grid-template-columns: 1fr; } .rows li { grid-template-columns: 1fr; } }
+.facts { display: grid; grid-template-columns: 1fr; gap: 3px; margin: 0; font: 11px var(--font-mono); color: #64748b; }
+.facts div { display: flex; justify-content: space-between; gap: 12px; }
+.facts div[data-zero='true'] { opacity: 0.55; }
+.facts dt { margin: 0; }
+.left { grid-column: 1 / -1; font: 12px var(--font-ui); color: #94a3b8; }
+.left summary { cursor: pointer; color: #cbd5e1; }
+.left ul { display: flex; flex-direction: column; gap: 4px; margin: 8px 0 0; padding: 0; list-style: none; }
+.left li { display: grid; grid-template-columns: 160px 120px 1fr; gap: 10px; padding: 4px 8px; border-radius: 6px; border: 1px solid #1c2740; font: 11px var(--font-mono); }
+.left li span { text-transform: capitalize; color: var(--amber); }
+.left li small { font: 11px var(--font-ui); color: #7b8ba3; }

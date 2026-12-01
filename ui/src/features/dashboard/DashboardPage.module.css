@@ -1,0 +1,5 @@
+.page { display: flex; flex-direction: column; min-height: calc(100vh - var(--banner-height)); padding: 10px 14px 40px; box-sizing: border-box; font: 12px 'SF Mono', 'Fira Code', Consolas, monospace; }
+.controls { display: flex; justify-content: flex-end; margin-bottom: 4px; }
+.body { display: flex; flex-direction: column; gap: 12px; margin-top: 8px; }
+.pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 12px; }
+.stale { margin: 0; font: 12px var(--font-ui); color: var(--amber); }

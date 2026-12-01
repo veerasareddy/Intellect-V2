@@ -1,0 +1,8 @@
+.gauge { appearance: none; display: block; width: 100%; height: 6px; margin: 4px 0; overflow: hidden; border: 0; border-radius: 3px; background: #131a2b; --fill: var(--tone-good); }
+.gauge[data-size='small'] { width: 40px; height: 4px; margin: 0; flex-shrink: 0; }
+.gauge[data-tone='warn'] { --fill: #f97316; }
+.gauge[data-tone='bad'] { --fill: var(--tone-bad); }
+.gauge[data-tone='muted'] { --fill: var(--tone-muted); }
+.gauge::-webkit-progress-bar { background: #131a2b; border-radius: inherit; }
+.gauge::-webkit-progress-value { background: var(--fill); border-radius: inherit; }
+.gauge::-moz-progress-bar { background: var(--fill); border-radius: inherit; }

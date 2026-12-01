@@ -1,0 +1,6 @@
+.strip { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 18px; }
+.cell { min-width: 80px; padding: 8px 14px; border-radius: 8px; text-align: center; background: rgba(148, 163, 184, 0.04); border: 1px solid rgba(148, 163, 184, 0.08); }
+.label { font: 600 9px var(--font-ui); text-transform: uppercase; letter-spacing: 0.6px; color: var(--text-dim); }
+.value { margin-top: 3px; font: 800 14px var(--font-mono); color: var(--tone-muted); }
+.value[data-tone='good'] { color: var(--green); }
+.value[data-tone='bad'] { color: var(--red); }

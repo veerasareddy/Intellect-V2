@@ -1,0 +1,7 @@
+/* The ticket fills the height of the workstation and its BUY button is pinned to the bottom: only the fields above it scroll. */
+.wrap { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.panel { flex: 1; min-height: 0; }
+.body { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+.scroll { flex: 1; min-height: 0; overflow-y: auto; padding-right: 4px; }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; border-top: 1px solid rgba(30, 41, 59, 0.7); }
+.pair > * { border-top: 0 !important; min-width: 0; }

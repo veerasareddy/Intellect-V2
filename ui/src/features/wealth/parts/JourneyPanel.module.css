@@ -1,0 +1,4 @@
+.state { font: 800 1rem var(--font-mono); color: #94a3b8; }
+.state[data-claimed='true'] { color: var(--gold); }
+.detail { margin: 6px 0; font: 11px/1.5 var(--font-ui); color: #94a3b8; }
+.promise { margin: 0; font: 10px var(--font-ui); color: var(--text-dim); }

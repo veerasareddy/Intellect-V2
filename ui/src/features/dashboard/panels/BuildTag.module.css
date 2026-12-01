@@ -1,0 +1,2 @@
+.tag { display: inline-flex; align-items: center; align-self: center; gap: 4px; padding: 2px 6px; cursor: help; white-space: nowrap; font-size: 9px; letter-spacing: 0.4px; font-variant-numeric: tabular-nums; color: #475569; background: rgba(15, 23, 42, 0.6); border: 1px solid #1e293b; border-radius: 4px; }
+.tag i { font-size: 7px; font-style: normal; color: var(--tone-good); }

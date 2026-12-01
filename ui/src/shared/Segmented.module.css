@@ -1,0 +1,4 @@
+.group { display: inline-flex; padding: 3px; gap: 2px; border-radius: 10px; background: rgba(8, 14, 26, 0.8); border: 1px solid var(--border); }
+.option { padding: 6px 14px; border: 0; border-radius: 7px; background: transparent; font: 700 12px var(--font-ui); color: #64748b; cursor: pointer; }
+.option:hover { color: #cbd5e1; }
+.option[aria-pressed='true'] { color: var(--gold); background: rgba(201, 168, 76, 0.14); box-shadow: inset 0 0 0 1px rgba(201, 168, 76, 0.45); }

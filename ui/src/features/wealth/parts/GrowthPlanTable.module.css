@@ -1,0 +1,23 @@
+.body { padding: 0; }
+.scroll { max-height: 840px; overflow: auto; }
+.table { width: 100%; border-collapse: collapse; font: 11px var(--font-mono); font-variant-numeric: tabular-nums; }
+.table thead th { position: sticky; top: 0; z-index: 1; padding: 8px 4px; text-align: right; font: 700 9px var(--font-mono); text-transform: uppercase; letter-spacing: 1px; color: #64748b; background: #0b1424; }
+.table thead th:first-child, .table thead th:last-child { text-align: left; }
+.table td, .table tbody th { padding: 7px 4px; white-space: nowrap; text-align: left; border-top: 1px solid rgba(30, 41, 59, 0.8); color: #cbd5e1; }
+.table tbody th { font-weight: 800; color: #e5edf7; }
+.num { text-align: right !important; }
+.table tr[data-state='current'] { background: rgba(201, 168, 76, 0.1); box-shadow: inset 3px 0 0 var(--gold); }
+.table tr[data-state='current'] th { color: var(--gold); }
+.table tr[data-state='done'] { opacity: 0.8; }
+.table td[data-mark='done'] { color: var(--tone-good); }
+.table td[data-mark='current'] { color: var(--amber); font-weight: 700; }
+.table td[data-col='profit'] { color: var(--amber); }
+.table td[data-col='cum'] { color: var(--amber); }
+.table td[data-col='total'] { color: var(--cyan); font-weight: 800; }
+.table td[data-col='phase'] { color: var(--purple); font-weight: 700; }
+.table td[data-sign='up'] { color: var(--tone-good); }
+.table td[data-sign='down'] { color: var(--tone-bad); }
+.glyph { margin-right: 4px; font-size: 10px; }
+.table em { font: 9px var(--font-ui); color: var(--text-dim); }
+.table td[data-col='from'] { color: #e5edf7; font-weight: 700; }
+.table td[data-sign='up'] em, .table td[data-sign='down'] em { color: inherit; opacity: 0.85; }

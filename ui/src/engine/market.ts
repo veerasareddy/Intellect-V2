@@ -1,12 +1,12 @@
 // Mock MarketHub (REQ-A-003): the only writer of quotes, chains, bars and feed quality in the
 // mock. Deterministic given the seed (REQ-MOCK-003). Option prices are Black–Scholes on a
 // synthetic underlying path, rounded onto the registry tick grid.
-import { formatContractId, type ContractId, type Right } from './contract/contractId'
+import { contractFor, parseContractId, type ContractId, type Right } from './contract/contractId'
 import type { Instrument } from './contract/instrument'
 import { fmtPx, toPx, type Px } from './contract/money'
 import { roundToTick, tickFor } from './contract/tick'
 import { TRADEABLE, INSTRUMENTS } from './fixtures/instruments'
-import { BarBuilder, TIMEFRAMES, type Tf } from './bars'
+import { BarBuilder, TIMEFRAMES, simVolumePerSecond, type Tf } from './bars'
 import { blackScholes } from './bs'
 import type { Bar } from './indicators'
 import { Rng, hash32 } from './rng'
@@ -16,8 +16,13 @@ const DAY_MS = 86_400_000
 /** Thursday 2026-11-12, 09:30 ET = 14:30 UTC (EST). */
 export const SESSION_OPEN = Date.UTC(2026, 10, 12, 14, 30)
 export const SESSION_CLOSE = Date.UTC(2026, 10, 12, 21, 0)
+/** Where the retention window of five sessions begins: the open of the oldest session kept (REQ-MD-007). */
+export const RETENTION_START = Date.UTC(2026, 10, 6, 14, 30)
 const PRIOR_SESSIONS = [Date.UTC(2026, 10, 6, 14, 30), Date.UTC(2026, 10, 9, 14, 30), Date.UTC(2026, 10, 10, 14, 30), Date.UTC(2026, 10, 11, 14, 30)]
 
+/** The open of each of the five sessions the simulator holds history for, oldest first; the last is today (REQ-MD-007). A session runs 390 minutes. */
+export const SESSION_OPENS: readonly number[] = [...PRIOR_SESSIONS, SESSION_OPEN]
+export const SESSION_MINUTES = 390
 interface Spec { start: number; vol: number; uTick: number; strikes: number }
 const SPEC: Record<string, Spec> = {
   SPX: { start: 5912.4, vol: 0.14, uTick: 0.01, strikes: 20 },
@@ -34,6 +39,8 @@ export interface OptState {
   bid: Px; ask: Px; mid: Px; delta: number; gamma: number; theta: number; iv: number
   lastChange: number; quiet: number; skip: number
   bars: Record<Tf, BarBuilder>; historyBars: number
+  /** When the exchange listed the strike: the start of the retention window, or later for a strike listed late. */
+  listedAt: number
 }
 
 export interface UnderlyingState {
@@ -92,7 +99,7 @@ export class MarketSim {
   }
 
   private initOption(st: UnderlyingState, strike: number, right: Right) {
-    const contract = formatContractId({ symbol: st.inst.symbol, expiry: EXPIRY, strike: toPx(strike), right })
+    const contract = contractFor(st.inst, EXPIRY, toPx(strike), right)
     const spec = SPEC[st.inst.symbol]!
     const bars = { '2m': new BarBuilder(120), '5m': new BarBuilder(300), '15m': new BarBuilder(900) } as Record<Tf, BarBuilder>
     const offset = Math.round(Math.abs(strike - st.atm) / Number(fmtPx(st.inst.strikeStep, 6)))
@@ -102,7 +109,7 @@ export class MarketSim {
     for (const tf of Object.keys(bars) as Tf[]) bars[tf].seed(bucket(hist, TIMEFRAMES[tf], 'vendor_hist'))
     const o: OptState = {
       contract, symbol: st.inst.symbol, strike, right, bid: 0, ask: 0, mid: 0, delta: 0, gamma: 0, theta: 0, iv: spec.vol,
-      lastChange: this.now, quiet: hash32(contract) % 5 === 0 ? 4 : 1, skip: 0, bars, historyBars: bars['2m'].bars.length,
+      lastChange: this.now, quiet: hash32(contract) % 5 === 0 ? 4 : 1, skip: 0, bars, historyBars: bars['2m'].bars.length, listedAt: offset > 14 ? (source[0]?.t ?? RETENTION_START) : RETENTION_START,
     }
     st.opts.set(contract, o)
     this.priceOption(st, o)
@@ -130,7 +137,7 @@ export class MarketSim {
     const half = Math.max(tick, roundToTick(st.inst, Math.round(mid * 0.012), 'up'))
     const bid = Math.max(roundToTick(st.inst, mid - half, 'down'), 0)
     const ask = roundToTick(st.inst, mid + half, 'up')
-    if (bid !== o.bid || ask !== o.ask) o.lastChange = this.now
+    o.lastChange = this.now // the feed updated this option now, whether or not its price moved: a quote that is quiet is not a stale one
     o.bid = bid; o.ask = ask; o.mid = Math.round((bid + ask) / 2)
     o.delta = g.delta; o.gamma = g.gamma; o.theta = g.theta; o.iv = vol
   }
@@ -149,13 +156,16 @@ export class MarketSim {
   }
   freeze(sym: string, frozen: boolean) { const s = this.u.get(sym); if (s) s.frozen = frozen }
 
+  /** How long without an update before a feed is called stale or down; the engine sets both from the configuration before every step. */
+  staleAfterMs = 15_000
+  downAfterMs = 60_000
   /** Advance simulated time by dtMs and update every instrument. */
   step(dtMs: number) {
     this.now += dtMs
     for (const st of this.u.values()) {
       if (st.frozen) {
         const age = this.now - st.lastTs
-        st.quality = age > 60_000 ? 'DOWN' : age > 15_000 ? 'STALE' : st.quality
+        st.quality = age > this.downAfterMs ? 'DOWN' : age > this.staleAfterMs ? 'STALE' : st.quality
         continue
       }
       if (st.quality !== 'LIVE') st.quality = st.quality === 'STALE' || st.quality === 'DOWN' ? 'RECOVERING' : 'LIVE'
@@ -186,9 +196,22 @@ export class MarketSim {
     }
   }
 
+  /** The underlying's price at the last minute mark at or before `t`, or nothing before the history starts. */
+  priceAt(sym: string, t: number): number | undefined {
+    const h = this.u.get(sym)?.minuteHist ?? []
+    let lo = 0, hi = h.length - 1, found = -1
+    while (lo <= hi) { const mid = (lo + hi) >> 1; if ((h[mid]?.t ?? Infinity) <= t) { found = mid; lo = mid + 1 } else hi = mid - 1 }
+    return h[found]?.px
+  }
+  /** The delta (absolute) a contract had at time `t`: Black–Scholes at the underlying's price then, with the skew its history was priced with. For a replay, not for trading. */
+  deltaAt(o: OptState, t: number): number {
+    const st = this.u.get(o.symbol), spot = this.priceAt(o.symbol, t)
+    if (st === undefined || spot === undefined) return Number.NaN
+    const years = Math.max((SESSION_CLOSE - t) / (365 * DAY_MS), 1 / (365 * 24 * 60))
+    return Math.abs(blackScholes(spot, o.strike, years, this.skewVol(st.inst, spot, o.strike, SPEC[o.symbol]?.vol ?? 0.14), o.right).delta)
+  }
   quote(contract: ContractId): OptState | undefined {
-    const sym = contract.split(':')[0]!
-    return this.u.get(sym)?.opts.get(contract)
+    return this.u.get(parseContractId(contract).symbol)?.opts.get(contract)
   }
   underlying(sym: string) { return this.u.get(sym) }
   optionBars(contract: ContractId, tf: Tf): Bar[] { return this.quote(contract)?.bars[tf].bars ?? [] }
@@ -201,8 +224,9 @@ export function bucket(marks: { t: number; px: number }[], secs: number, origin:
   let cur: Bar | null = null
   for (const m of marks) {
     const t = Math.floor(m.t / 1000 / secs) * secs * 1000
-    if (!cur || t > cur.t) { if (cur) out.push(cur); cur = { t, o: m.px, h: m.px, l: m.px, c: m.px, origin } }
-    else { cur.h = Math.max(cur.h, m.px); cur.l = Math.min(cur.l, m.px); cur.c = m.px }
+    const traded = simVolumePerSecond(m.t) * 60
+    if (!cur || t > cur.t) { if (cur) out.push(cur); cur = { t, o: m.px, h: m.px, l: m.px, c: m.px, origin, v: traded } }
+    else { cur.h = Math.max(cur.h, m.px); cur.l = Math.min(cur.l, m.px); cur.c = m.px; cur.v = (cur.v ?? 0) + traded }
   }
   if (cur) out.push(cur)
   return out

@@ -1,0 +1,2 @@
+.notice { margin: 0 0 14px; padding: 8px 14px; border-radius: 8px; font: 11.5px/1.5 var(--font-ui); color: #a9b7d4; background: rgba(125, 211, 252, 0.05); border: 1px solid rgba(125, 211, 252, 0.18); }
+.notice strong { color: var(--cyan); }

@@ -89,8 +89,8 @@ export interface SpreadView {
   tradeId: string; tradeRef: string; venue: VenueId; structure: Structure; qty: number; label: string
   legs: { contract: ContractId; side: 'BUY' | 'SELL'; qty: number; fillPx: Dec; bid: Dec; ask: Dec; pnl: Dec }[]
   netEntry: Dec; netNow: Dec; credit: boolean; pnl: Dec; pctOfMax: number; maxLoss: Dec; width: Dec
-  state: TradeState; exits: { takeProfitPct: number; stopLossPct: number; eod: string }; book: Book
-  wealthPlan: string; working: { orderId: string; side: 'BUY' | 'SELL'; net: Dec; state: OrderState; role: OrderRole } | null; openedTs: number
+  state: TradeState; exits: { takeProfitPct: number; stopLossPct: number; eod: string; takeProfitNet: Dec; stopLossNet: Dec }; book: Book
+  wealthPlan: string; working: { orderId: string; side: 'BUY' | 'SELL'; net: Dec; state: OrderState; role: OrderRole; marketNet: Dec; naturalNet: Dec; tick: Dec; ageMs: number } | null; openedTs: number
 }
 
 export interface LotView { lotId: string; qty: number; costPx: Dec; exitVwap: Dec | null; realized: Dec; holdS: number | null }
@@ -103,14 +103,31 @@ export interface ReceiptView {
   vixAtEntry: number | null; entryLimit: Dec | null
 }
 
+/** One setting the entry decision used: what the configuration said, and what the engine observed (REQ-CFG-009). */
+export interface ReceiptRow { setting: string; configured: string; observed: string; within: boolean | null }
+/** The ConfigReceipt of a trade and every change made to it after entry (REQ-UI-052). */
+export interface ConfigReceiptView {
+  tradeRef: string; configVersion: number; decisionId: string | null; origin: Origin
+  rows: ReceiptRow[]; adjustments: { ts: number; text: string }[]
+}
 export interface TimelineEvent { seq: number; ts: number; type: string; text: string; data: Record<string, unknown> }
 
 export interface GateResult { gate: string; result: 'PASS' | 'FAIL' | 'SKIP'; values: Record<string, unknown> }
+/** What the market looked like when the decision was made. Journaled with the decision and never recomputed (REQ-CFG-009). */
+export interface EntrySnapshot {
+  spot: { symbol: string; px: number; atm: number } | null
+  vix: number | null
+  option: { strike: number; right: 'C' | 'P'; bid: number; ask: number; mid: number; delta: number; gamma: number; theta: number; iv: number } | null
+  intel: { atmIv: number; ivRank: number; expectedMove: number; pcr: number; netGex: number; maxPain: number } | null
+}
 export interface DecisionView {
   decisionId: string; ts: number; source: string; lane: string; contract: ContractId | null; direction: 'CALL' | 'PUT'
   outcome: 'APPROVED' | 'SUPPRESSED'; reasonCode: string | null; vog: VogOutcome | null; vogReasons: string[]
   indicators: Record<string, number | string | boolean | null>; gates: GateResult[]; book: Book; tradeId: string | null
   traceUs: Record<string, number>
+  snapshot: EntrySnapshot | null
+  /** Every VOG condition with its own result, so the verdict can be read condition by condition. */
+  vogChecks: { id: string; label: string; status: 'PASS' | 'FAIL' | 'SKIP'; detail: string }[]
 }
 
 export interface ScannerView {
@@ -119,7 +136,7 @@ export interface ScannerView {
 }
 
 export interface WealthLadderRow { week: number; start: number; tradeStart: number; t1: number; t2: number; t3: number; heldPct: string; heldAmt: number; profit: number; endWeek: number; withdraw: number; roll: number; cumWithdraw: number; total: number; phase: string; notes: string }
-export interface WealthPosting { postingId: string; ts: number; kind: string; amount: Dec; ref: string | null; note: string; structure?: 'SINGLE' | 'SPREAD'; lane?: string }
+export interface WealthPosting { postingId: string; ts: number; kind: string; amount: Dec; ref: string | null; note: string; /** The ladder stage the plan was on when this was posted. */ week: number; structure?: 'SINGLE' | 'SPREAD' | undefined; lane?: string | undefined }
 export interface WealthPlanView {
   plan: string; seed: number; week: number; level: 'trade_start' | 'T1' | 'T2' | 'T3'; grade: string
   book: Dec; sizing: Dec; credit: Dec; ladder: WealthLadderRow[]; journal: WealthPosting[]; active: boolean

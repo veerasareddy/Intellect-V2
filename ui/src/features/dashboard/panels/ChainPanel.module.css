@@ -1,0 +1,12 @@
+.body { display: flex; flex-direction: column; gap: 6px; min-height: 0; padding: 6px 8px; overflow-y: hidden; }
+.class { font-size: 8px; color: #475569; }
+.bar { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; padding: 3px 6px; font-size: 9px; font-weight: 700; color: #60a5fa; background: #131a2b; border-radius: 3px; }
+.underlying { font-size: 7px; font-weight: 600; color: #eab308; }
+.meta { font-size: 7px; font-weight: 400; color: #94a3b8; }
+.loaded { margin-left: auto; font-size: 7px; color: var(--tone-bad); }
+.loaded[data-ok='true'] { color: var(--tone-good); }
+.stats { display: flex; gap: 4px; }
+.stat { flex: 1; padding: 3px 5px; background: #0d1525; border: 1px solid #1e293b; border-radius: 3px; }
+.statKey { font-size: 7px; letter-spacing: 0.6px; text-transform: uppercase; color: #475569; }
+.statValue { margin-top: 1px; font-size: 9px; font-weight: 700; font-variant-numeric: tabular-nums; color: #c8d4e0; }
+.cards { display: flex; flex: 1; gap: 6px; min-height: 0; }

@@ -1,0 +1,10 @@
+.page { min-height: calc(100vh - var(--banner-height)); padding: 0 0 40px; color: #edf3ff; font-family: var(--font-mono); font-size: 12px; }
+.body { padding: 12px 18px; }
+.main { display: grid; grid-template-columns: minmax(0, 1.9fr) minmax(300px, 1fr); gap: 14px; margin-bottom: 14px; align-items: start; }
+.side { display: flex; flex-direction: column; gap: 14px; }
+.pair { display: grid; grid-template-columns: 1.4fr 1fr; gap: 14px; margin-bottom: 14px; }
+.records { padding-top: 10px; }
+.stale { margin: 0 0 12px; font: 12px var(--font-ui); color: var(--amber); }
+.error { max-width: 520px; margin: 32px auto; padding: 22px 26px; border-radius: 14px; font: 12px/1.6 var(--font-ui); color: #94a3b8; background: linear-gradient(135deg, #1a0f0f 0%, #0f172a 100%); border: 1px solid #ef444466; }
+.error strong { display: block; margin-bottom: 8px; font-size: 16px; color: #ef4444; }
+.loading { padding: 24px 18px; font: 0.9rem var(--font-ui); color: #64748b; }

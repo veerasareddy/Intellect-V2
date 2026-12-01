@@ -1,0 +1,11 @@
+.head { display: flex; gap: 28px; margin-bottom: 12px; }
+.cap { font: 700 8px var(--font-ui); text-transform: uppercase; letter-spacing: 0.7px; color: var(--text-dim); }
+.big { font: 800 1.2rem var(--font-mono); color: var(--gold); }
+.list { margin: 0; padding: 0; list-style: none; }
+.row { display: grid; grid-template-columns: 190px 1fr 80px; gap: 10px; align-items: center; padding: 4px 0; }
+.label { text-align: right; font: 600 10px var(--font-mono); color: #94a3b8; }
+.track { height: 10px; border-radius: 3px; background: rgba(148, 163, 184, 0.08); overflow: hidden; }
+.bar { width: var(--w, 0%); height: 100%; border-radius: 3px; background: linear-gradient(90deg, rgba(201, 168, 76, 0.5), var(--gold)); }
+.ms { font: 700 11px var(--font-mono); color: #cbd5e1; font-variant-numeric: tabular-nums; }
+.scale { margin: 10px 0 0; font: 10px var(--font-ui); color: var(--text-dim); }
+.none { margin: 0; font: 12px var(--font-ui); color: var(--text-muted); }

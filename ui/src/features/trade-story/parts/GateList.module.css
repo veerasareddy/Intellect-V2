@@ -1,0 +1,13 @@
+.list { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.gate { --c: var(--text-dim); padding: 10px 12px; border-radius: 8px; background: rgba(15, 23, 42, 0.6); border: 1px solid rgba(148, 163, 184, 0.08); border-left: 3px solid var(--c); }
+.gate[data-result='PASS'] { --c: var(--green); }
+.gate[data-result='FAIL'] { --c: var(--red); }
+.head { display: flex; align-items: center; gap: 10px; }
+.step { display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; font: 700 9px var(--font-mono); color: var(--text-muted); background: rgba(148, 163, 184, 0.1); }
+.name { flex: 1; font: 700 12px var(--font-ui); color: #cbd5e1; }
+.result { font: 800 10px var(--font-mono); letter-spacing: 0.5px; color: var(--c); }
+.values { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 8px 0 0 28px; }
+.pair { display: flex; gap: 6px; font: 11px var(--font-mono); }
+.pair dt { color: var(--text-dim); }
+.pair dt::after { content: ':'; }
+.pair dd { margin: 0; color: #a9b7d4; word-break: break-word; }

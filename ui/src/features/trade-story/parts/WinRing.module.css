@@ -1,0 +1,11 @@
+.card { --accent: var(--text-dim); position: relative; flex: 1; min-width: 160px; display: flex; align-items: center; gap: 14px; padding: 18px 20px; overflow: hidden; border-radius: 14px; background: linear-gradient(145deg, rgba(15, 23, 42, 0.95) 0%, rgba(30, 41, 59, 0.7) 100%); border: 1px solid rgba(148, 163, 184, 0.08); }
+.card::before { content: ''; position: absolute; inset: 0 0 auto 0; height: 2px; opacity: 0.7; background: linear-gradient(90deg, transparent, var(--accent), transparent); }
+.card[data-tone='good'] { --accent: var(--green); }
+.card[data-tone='warn'] { --accent: #facc15; }
+.card[data-tone='bad'] { --accent: var(--red); }
+.ring { flex-shrink: 0; }
+.track { fill: none; stroke: rgba(148, 163, 184, 0.06); stroke-width: 5; }
+.arc { fill: none; stroke: var(--accent); stroke-width: 5; stroke-linecap: round; transition: stroke-dasharray 0.8s ease; }
+.pct { fill: var(--accent); font: 800 14px var(--font-mono); }
+.label { font: 600 10px var(--font-ui); text-transform: uppercase; letter-spacing: 0.8px; color: #64748b; }
+.sub { margin-top: 3px; font: 12px var(--font-mono); color: var(--tone-muted); }

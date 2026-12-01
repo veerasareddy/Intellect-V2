@@ -6,7 +6,7 @@
 |---|---|---|---|
 | `journal/` segments | Every domain event, in order, CRC-checked | Journal writer (fed by AccountAuthorities, ConfigAuthority, ModeController) | Forever; segments older than 90 days compacted into compressed archives |
 | `state.db` | Projections: trades, orders, executions, lots, positions, protection, shield state, receipts, ledger, decisions, wealth, alert outbox | Projector thread | Rebuildable from journal |
-| `config.db` | Config versions, effective pointer, audit log, instrument registry | ConfigAuthority | Forever |
+| `config.db` | Config versions, effective pointer, audit log, instrument registry, scanner and strategy definitions with their lifecycle and references (§3b) | ConfigAuthority | Forever |
 | `market.db` | Option and underlying bars, contract mappings, session calendar | MarketHub storage writer | Option bars: 5 sessions; underlying bars: 30 days |
 | `app.db` | Owner profile (Argon2id hash, TOTP secret reference), linked venue metadata, update state, content packs, backup index | Engine app writer | Forever |
 | OS keychain | Broker tokens and keys, Telegram bot token, SMTP password, TOTP secret | `keyring` | Until unlinked |
@@ -65,7 +65,8 @@ CREATE TABLE trades (
   trade_id TEXT PRIMARY KEY, book TEXT NOT NULL CHECK (book IN ('LIVE','PAPER','DRY')),
   venue TEXT NOT NULL, environment TEXT NOT NULL CHECK (environment IN ('paper','live')),
   account TEXT NOT NULL, continuation_of TEXT REFERENCES trades, origin TEXT NOT NULL, policy TEXT NOT NULL,
-  strategy_id TEXT, decision_id TEXT, instrument TEXT NOT NULL, structure TEXT NOT NULL,
+  strategy_id TEXT, strategy_version INTEGER, scanner_id TEXT, scanner_version INTEGER, plan_epoch INTEGER,
+  decision_id TEXT, instrument TEXT NOT NULL, structure TEXT NOT NULL,
   state TEXT NOT NULL, shield TEXT, target_pct TEXT, config_version INTEGER NOT NULL,
   opened_ts INTEGER, closed_ts INTEGER, receipt_id TEXT, last_seq INTEGER NOT NULL);
 
@@ -155,7 +156,8 @@ CREATE TABLE shield_state (
 
 CREATE TABLE decisions (
   decision_id TEXT PRIMARY KEY, ts_ns INTEGER NOT NULL, source TEXT NOT NULL,
-  strategy_id TEXT, contract_id TEXT, outcome TEXT NOT NULL, reason_code TEXT,
+  strategy_id TEXT, strategy_version INTEGER, scanner_id TEXT, scanner_version INTEGER, plan_epoch INTEGER,
+  contract_id TEXT, outcome TEXT NOT NULL, reason_code TEXT,
   gates_json TEXT NOT NULL, trace_json TEXT NOT NULL, book TEXT NOT NULL);
 
 CREATE TABLE wealth_postings (
@@ -177,6 +179,11 @@ CREATE TABLE plan_deviations (
   planned_qty INTEGER, executed_qty INTEGER, planned_amount INTEGER, executed_amount INTEGER,
   ts_ns INTEGER NOT NULL);
 
+-- The raw bars a trade study needs, copied once at CLOSED_FINAL so the study opens after market.db has dropped the bars (REQ-UI-054, §3c).
+CREATE TABLE trade_windows (
+  trade_id TEXT PRIMARY KEY REFERENCES trades, taken_ns INTEGER NOT NULL,
+  instrument_bars BLOB NOT NULL,    -- 15 m raw bars of the instrument, delta-coded, compressed
+  option_bars BLOB NOT NULL);       -- 2 m raw bars of the option contract, delta-coded, compressed
 CREATE TABLE alert_outbox (
   alert_id TEXT PRIMARY KEY, event_id TEXT NOT NULL, severity TEXT NOT NULL, lane TEXT NOT NULL,
   channel TEXT NOT NULL, template_id TEXT NOT NULL, template_version INTEGER NOT NULL,
@@ -185,6 +192,100 @@ CREATE TABLE alert_outbox (
 
 CREATE TABLE projector_checkpoint (id INTEGER PRIMARY KEY CHECK (id = 1), last_seq INTEGER NOT NULL);
 ```
+
+## 3b. config.db: scanner and strategy definitions (REQ-STU-001 … 022, ADR-0020)
+ConfigAuthority is the only writer. Every lifecycle change is **journaled first** (stream `config`,
+events `DefinitionCreated`, `DefinitionDraftSaved` (id, draft version and body hash only; the body
+stays in config.db), `DefinitionRenamed`, `DefinitionApplied` (carries the body), `SuccessorVersionWritten`,
+`DefinitionPaused`, `DefinitionResumed`, `DefinitionRetiring`, `DefinitionArchived`, `DefinitionPurged`,
+`DefinitionRestored`, `DefinitionRefused`, `PlanActivated`, `CleanupProgress`) and then written to these
+tables in one transaction. At boot the tables are compared with the journal's lifecycle events; **the
+journal wins** and a difference raises `studio_resurrected_definition` or repairs the row (CI-12).
+```sql
+-- One row per id, for ever. A row is never deleted: PURGED keeps the id reserved (CI-11).
+CREATE TABLE definitions (
+  id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('UNDERLYING','OSS','STRATEGY')),
+  origin TEXT NOT NULL CHECK (origin IN ('USER','TEMPLATE','IMPORT')),
+  name TEXT NOT NULL, owner_principal TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('DRAFT','ACTIVE','PAUSED','RETIRING','ARCHIVED','PURGED')),
+  pause_reason TEXT,                          -- e.g. NO_SCANNER
+  current_version INTEGER NOT NULL, applied_version INTEGER,   -- applied_version stays set once ever applied
+  ever_applied INTEGER NOT NULL DEFAULT 0 CHECK (ever_applied IN (0,1)),
+  created_ts INTEGER NOT NULL, state_ts INTEGER NOT NULL, state_seq INTEGER NOT NULL,
+  archived_ts INTEGER, purged_ts INTEGER);
+-- Immutable definition bodies, one per version. Never updated. Deleted only by a purge (below).
+CREATE TABLE definition_versions (
+  id TEXT NOT NULL REFERENCES definitions, version INTEGER NOT NULL,
+  body_json TEXT NOT NULL, body_hash TEXT NOT NULL, catalogue_version INTEGER NOT NULL,
+  cause TEXT NOT NULL CHECK (cause IN ('OWNER_EDIT','SCANNER_RETIRED','ROLLBACK','RESTORE','IMPORT','TEMPLATE')),
+  derived_from INTEGER, caused_by_command TEXT,    -- set on every system-made version
+  config_version INTEGER, plan_epoch INTEGER, author TEXT NOT NULL, ts_ns INTEGER NOT NULL,
+  PRIMARY KEY (id, version));
+-- What each version points at. Rows are immutable and are kept for every version ever written,
+-- including versions whose target has since been retired.
+CREATE TABLE definition_refs (
+  referrer_id TEXT NOT NULL, referrer_version INTEGER NOT NULL,
+  target_kind TEXT NOT NULL CHECK (target_kind IN ('SCANNER','ALERT_ROUTE','INSTRUMENT')),
+  target_id TEXT NOT NULL,
+  PRIMARY KEY (referrer_id, referrer_version, target_kind, target_id));
+CREATE INDEX definition_refs_target ON definition_refs (target_kind, target_id);
+-- Applied plans, so a restart rebuilds exactly the plan that was effective. Every epoch is kept.
+CREATE TABLE evaluation_plans (
+  plan_epoch INTEGER PRIMARY KEY, config_version INTEGER NOT NULL,
+  plan_hash TEXT NOT NULL, caused_by_command TEXT, ts_ns INTEGER NOT NULL);
+CREATE TABLE plan_members (
+  plan_epoch INTEGER NOT NULL REFERENCES evaluation_plans,
+  id TEXT NOT NULL REFERENCES definitions, version INTEGER NOT NULL, paused INTEGER NOT NULL,
+  PRIMARY KEY (plan_epoch, id));
+-- One row per delete or pause command: its acknowledgements and its cleanup progress (audit only).
+CREATE TABLE retirements (
+  retirement_id TEXT PRIMARY KEY, definition_id TEXT NOT NULL REFERENCES definitions,
+  command_id TEXT NOT NULL UNIQUE, plan_epoch INTEGER NOT NULL REFERENCES evaluation_plans,
+  phase TEXT NOT NULL CHECK (phase IN ('ACCEPTED','ENTRIES_STOPPED','CLEANUP_RETRYING','CLEANUP_STUCK','CLEANUP_COMPLETE')),
+  accepted_ts INTEGER NOT NULL, entries_stopped_ts INTEGER, cleanup_complete_ts INTEGER,
+  attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT);
+```
+`state.db` (written by the projector from each account's journal stream) gets one more table:
+```sql
+-- Each account's own record of the plan it has adopted: the ordering evidence for L18 (12 §9.5).
+CREATE TABLE plan_barriers (
+  account TEXT NOT NULL, environment TEXT NOT NULL, plan_epoch INTEGER NOT NULL,
+  applied_seq INTEGER NOT NULL, revoked_entries INTEGER NOT NULL, ts_ns INTEGER NOT NULL,
+  PRIMARY KEY (account, environment, plan_epoch));
+```
+**Rules.**
+- **Versions are immutable.** An `UPDATE` of `definition_versions`, `definition_refs`, `evaluation_plans`
+  or `plan_members` raises `ABORT`. A scanner's retirement writes *new* strategy versions (`cause =
+  SCANNER_RETIRED`) and new refs; it never touches an old row (REQ-STU-019, T-STU-035).
+- **One canonical purge predicate.** `can_purge(id)` is true only if **all** of the following hold,
+  evaluated by ConfigAuthority inside its serialized step:
+  1. `definitions.ever_applied = 0`: the definition was never effective in any plan;
+  2. no `plan_members` row exists for the id in any epoch;
+  3. no `definition_refs` row with `target_id = id` exists for **any** version of **any** definition,
+     including versions of archived strategies;
+  4. no `state.db` row refers to it: `trades.strategy_id` or `scanner_id`, `decisions.strategy_id` or
+     `scanner_id`, `config_receipts` (through its trade);
+  5. no journal event other than its own draft and lifecycle events names it (boot check).
+  If any condition fails, or the definition was ever applied, the body is **kept as a read-only
+  tombstone**. A purge deletes only `definition_versions` rows of a definition whose `state` is `PURGED`.
+  Nothing can add a reference to an ARCHIVED definition between the check and the delete: it cannot
+  trade, and Restore is serialized by the same ConfigAuthority step.
+- `definitions.id` is never reused: creation checks the table and the journal.
+- Dependency inspection reads `definition_refs` and `state.db` only.
+- **Runtime state is not stored** (jobs, claims, caches, cooldowns, queued signals): it is rebuilt from
+  the effective plan and the open obligations at start, and cleanup reconciles to that desired state
+  (12 §9.8). The `retirements` row records progress for audit; no correctness depends on it.
+
+## 3c. Trade study windows (REQ-UI-054)
+A study is **computed when it is opened** and stores nothing of its own: the Hull and moving averages, Heikin-Ashi
+candles and every drawn shape are calculated from raw bars in milliseconds each time. Raw bars come from
+`market.db` while it still holds them (option bars 5 sessions, underlying bars 30 days). At CLOSED_FINAL the
+projector copies **only the raw bars of the study window** (30 option bars and 14 instrument bars before the
+first fill, 20 and 8 after the last, with volume) into `trade_windows`: one write, never updated, deleted only
+with the trade. Prices are stored as integer ticks with the first bar in full and the rest as deltas, then
+compressed. Expected size, to be measured in S4 and reported rather than assumed: about 1 to 3 KB a trade, so
+a thousand trades are a few MB, far below the journal. A trade older than `market.db`'s retention reads its
+window from `trade_windows`; a trade with neither shows "the bars are no longer kept" and nothing is invented.
 
 ## 4. Integrity rules
 
@@ -195,6 +296,9 @@ CREATE TABLE projector_checkpoint (id INTEGER PRIMARY KEY CHECK (id = 1), last_s
 | One wealth posting per event | `UNIQUE(event_id)` on `wealth_postings` | REQ-WM-006 |
 | Exactly-once projection | Projector writes rows and `projector_checkpoint.last_seq` in one transaction | REQ-A-007 |
 | Boot integrity | `PRAGMA integrity_check` on every file and CRC scan of the open journal segment | T-FSM-092 |
+| Definition lifecycle matches the journal | At boot every `definitions.state` is compared with the last lifecycle event in the journal; the journal wins; no id appears twice; a PURGED id still has its row | REQ-STU-010, T-STU-027 |
+| Historical versions never change | Triggers abort an `UPDATE` of versions, refs and plans; the boot check recomputes every `body_hash` | REQ-STU-019, T-STU-035 |
+| Plan barrier before entries | After a restart each account applies the latest `PlanActivated` epoch before it accepts any EntryIntent | REQ-STU-020, T-STU-043 |
 | Rebuildability | `xtask rebuild-projections` drops `state.db`, replays the journal, compares a hash of every table to the live copy | T-A-007 |
 | Allocations sum to the ledger | Per ExposureKey, Σ `allocations.open_qty` = ledger quantity; checked by the projector on every commit | REQ-A-024 |
 | Broker vs allocations | Reconciliation compares `broker_positions.broker_qty` with Σ `allocations.open_qty` (including the EXTERNAL allocation); a difference sets `reconciling` | REQ-ACC-007 |

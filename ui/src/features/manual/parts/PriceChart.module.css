@@ -1,0 +1,8 @@
+.panel { height: 100%; }
+.body { display: flex; flex-direction: column; gap: 8px; overflow-y: auto; min-height: 0; }
+.toggle { display: inline-flex; margin-left: 6px; border-radius: 6px; border: 1px solid var(--border-strong); overflow: hidden; }
+.toggle button { padding: 3px 9px; border: 0; background: transparent; font: 700 10px var(--font-mono); color: #64748b; cursor: pointer; }
+.toggle button[aria-pressed='true'] { color: var(--gold); background: rgba(201, 168, 76, 0.15); }
+.open { margin-left: 8px; padding: 3px 9px; border-radius: 6px; border: 1px solid rgba(201, 168, 76, 0.5); background: rgba(201, 168, 76, 0.1); font: 700 10px var(--font-ui); color: var(--gold); cursor: pointer; }
+.empty { margin: 0; padding: 40px 12px; text-align: center; font: 12px var(--font-ui); color: #64748b; }
+.stale { margin: 0; font: 11px var(--font-ui); color: var(--amber); }

@@ -1,0 +1,14 @@
+.note { font: 13px var(--font-ui); color: var(--text-muted); }
+.bad { font: 13px var(--font-ui); color: var(--red); }
+.summary { --c: var(--red); margin-bottom: 14px; padding: 14px 16px; border-radius: 10px; background: color-mix(in srgb, var(--c) 7%, transparent); border: 1px solid color-mix(in srgb, var(--c) 25%, transparent); }
+.summary[data-outcome='APPROVED'] { --c: var(--green); }
+.outcome { font: 800 16px var(--font-ui); color: var(--c); }
+.reason { margin-top: 4px; font: 13px/1.45 var(--font-ui); color: #cbd5e1; }
+.code { display: inline-block; margin-top: 8px; padding: 2px 6px; border-radius: 4px; font: 10px var(--font-mono); color: var(--text-muted); background: rgba(148, 163, 184, 0.1); }
+.meta { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px 14px; margin: 0 0 12px; }
+.meta dt { font: 600 9px var(--font-ui); text-transform: uppercase; letter-spacing: 0.6px; color: var(--text-dim); }
+.meta dd { margin: 2px 0 0; font: 700 12px var(--font-mono); color: #cbd5e1; word-break: break-word; }
+.h { margin: 18px 0 8px; font: 800 10px var(--font-ui); text-transform: uppercase; letter-spacing: 0.9px; color: var(--gold); }
+.list { margin: 0; padding-left: 18px; font: 12px/1.5 var(--font-ui); color: #cbd5e1; }
+.trade { margin-bottom: 4px; padding: 8px 14px; border-radius: 8px; border: 1px solid #c9a84c44; background: rgba(201, 168, 76, 0.12); font: 700 12px var(--font-mono); color: var(--gold); cursor: pointer; }
+.trade:hover { background: rgba(201, 168, 76, 0.2); }

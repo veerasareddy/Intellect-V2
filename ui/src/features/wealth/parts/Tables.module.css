@@ -1,0 +1,10 @@
+.scroll { max-height: 360px; overflow: auto; }
+.table { width: 100%; border-collapse: collapse; font: 11px var(--font-mono); font-variant-numeric: tabular-nums; }
+.table th, .table td { padding: 7px 8px; text-align: right; border-top: 1px solid rgba(30, 41, 59, 0.8); color: #cbd5e1; }
+.table thead th { position: sticky; top: 0; font: 700 9px var(--font-mono); text-transform: uppercase; letter-spacing: 1px; color: #64748b; background: #0b1424; }
+.table th:first-child, .table td:first-child, .table th:nth-child(2) { text-align: left; }
+.table td[data-sign='up'] { color: var(--tone-good); }
+.table td[data-sign='down'] { color: var(--tone-bad); }
+.caption { padding: 0 0 8px; text-align: left; font: 11px var(--font-ui); color: #94a3b8; caption-side: top; }
+.note { text-align: left !important; max-width: 36ch; font-family: var(--font-ui); color: #94a3b8 !important; }
+.empty { margin: 0; padding: 20px; text-align: center; font: 12px var(--font-ui); color: #64748b; }

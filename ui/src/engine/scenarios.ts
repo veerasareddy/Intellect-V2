@@ -356,9 +356,9 @@ const one: Record<string, Scenario> = {
     what: 'Venue FSM; entries blocked while DOWN; protection resumes on reconnect (REQ-PRT-014).', startEt: at(10, 0, 0), endEt: at(10, 0, 30),
     script: [
       { at: at(10, 0, 2), run: (e) => { V(e).t = entryAway(e, 'SPX', 'C', 0.3, 5, { shield: 'DAY', target: 0.2 }); hold(e, 'SPX') } },
-      { at: at(10, 0, 5), run: (e) => e.command('venue_disconnect', { venue: 'ibkr' }) },
+      { at: at(10, 0, 5), run: (e) => e.command('venue_drop', { venue: 'ibkr' }) },
       { at: at(10, 0, 8), run: (e) => { const r = e.manualBuy('SPX', 'C', 0.3, 1); V(e).r = r.ok ? 'ok' : r.reason_code } },
-      { at: at(10, 0, 18), run: (e) => e.command('venue_connect', { venue: 'ibkr' }) },
+      { at: at(10, 0, 18), run: (e) => e.command('venue_restore', { venue: 'ibkr' }) },
       { at: at(10, 0, 20), run: (e) => fillEntry(e, V(e).t!, 5) },
     ],
     check: (e) => { const f = trade(e, V(e).t!)!; const out: string[] = []; need(V(e).r === 'VENUE_NOT_READY', `entry while DOWN: ${V(e).r}`, out); need(f.a.liveProtect(f.t).length === 1, 'no protection after reconnect', out); return out },

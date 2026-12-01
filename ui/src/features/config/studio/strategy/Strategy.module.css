@@ -1,0 +1,47 @@
+.card { display: flex; flex-direction: column; gap: 10px; }
+.card + .card { margin-top: 6px; padding-top: 14px; border-top: 1px solid #1c2740; }
+.card h5 { margin: 0; font: 800 14px var(--font-ui); color: #e5edf7; }
+.why { margin: 0; font: 12px/1.5 var(--font-ui); color: #7b8ba3; }
+.row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 14px; }
+.field { display: flex; flex-direction: column; gap: 4px; font: 10px var(--font-mono); letter-spacing: 0.6px; text-transform: uppercase; color: #64748b; }
+.input { display: inline-flex; align-items: baseline; gap: 4px; }
+.input input, .field select, .time { width: 92px; padding: 6px 8px; border-radius: 8px; font: 700 13px var(--font-mono); color: var(--gold); background: #0a1120; border: 1px solid var(--border-strong); text-transform: none; letter-spacing: 0; }
+.field select { width: auto; min-width: 130px; font: 13px var(--font-ui); color: var(--text); }
+.input small { font: 10px var(--font-mono); color: #64748b; text-transform: none; }
+.seg { display: inline-flex; border-radius: 8px; overflow: hidden; border: 1px solid var(--border-strong); }
+.seg button { padding: 7px 12px; border: 0; background: #0a1120; color: #94a3b8; font: 700 12px var(--font-ui); cursor: pointer; }
+.seg button + button { border-left: 1px solid var(--border-strong); }
+.seg button[aria-pressed='true'] { background: rgba(201, 168, 76, 0.16); color: var(--gold); }
+.seg button:disabled { opacity: 0.4; cursor: not-allowed; }
+.scanners { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.scanners label { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 8px; border: 1px solid #1c2740; background: #0b1424; cursor: pointer; }
+.scanners label[data-on='true'] { border-color: rgba(201, 168, 76, 0.55); }
+.scanners b { font: 700 13px var(--font-ui); color: #e5edf7; }
+.scanners small { font: 11.5px var(--font-ui); color: #7b8ba3; }
+.scanners span { display: flex; flex-direction: column; gap: 1px; }
+.windows { display: flex; flex-direction: column; gap: 8px; }
+.window { display: flex; align-items: center; gap: 8px; font: 12px var(--font-ui); color: #94a3b8; }
+.window .time { width: 84px; }
+.window button { padding: 4px 10px; border-radius: 6px; border: 1px solid transparent; background: transparent; color: #94a3b8; font: 600 11px var(--font-ui); cursor: pointer; }
+.window button:hover { color: var(--tone-bad); border-color: rgba(239, 68, 68, 0.4); }
+.strip { position: relative; height: 22px; border-radius: 6px; border: 1px solid #1c2740; background: #0a1120; }
+.strip ol { display: flex; justify-content: space-between; margin: 0; padding: 0 2px; list-style: none; font: 9px/22px var(--font-mono); color: #475569; }
+.lane { position: absolute; inset: 0; margin-left: var(--left); }
+.fill { position: absolute; top: 3px; bottom: 3px; width: var(--width); border-radius: 4px; background: rgba(201, 168, 76, 0.45); border: 1px solid rgba(201, 168, 76, 0.8); }
+.facts { margin: 0; padding: 8px 10px; border-radius: 8px; background: rgba(125, 211, 252, 0.05); border: 1px solid #22314f; font: 12px/1.6 var(--font-ui); color: #94a3b8; }
+.facts b { color: #cbd5e1; }
+.toggle { display: flex; align-items: center; gap: 8px; font: 12.5px var(--font-ui); color: #cbd5e1; }
+.warn { margin: 0; font: 12px/1.5 var(--font-ui); color: #fbbf24; }
+.issue { margin: 0; font: 12px var(--font-ui); color: var(--tone-bad); }
+.add { align-self: flex-start; padding: 7px 12px; border-radius: 8px; font: 700 12px var(--font-ui); color: #cbd5e1; background: #111c30; border: 1px solid var(--border-strong); cursor: pointer; }
+.add:disabled { opacity: 0.4; cursor: not-allowed; }
+.cardHead { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
+.checkList { display: flex; flex-direction: column; gap: 3px; margin: 0; padding: 8px 12px; list-style: none; border-radius: 8px; border: 1px solid #1c2740; background: rgba(8, 14, 26, 0.5); font: 12.5px/1.5 var(--font-ui); color: #cbd5e1; }
+.checkList li::before { content: '•'; margin-right: 8px; color: #64748b; }
+.checkList li[data-indent='1'], .checkList li[data-indent='2'] { padding-left: 14px; color: #94a3b8; }
+.checkList li[data-indent='2'] { padding-left: 28px; }
+.off { margin: 0; font: 12.5px var(--font-ui); color: #64748b; }
+.edit { font: 12.5px var(--font-ui); color: #94a3b8; }
+.edit summary { cursor: pointer; font-weight: 700; color: #cbd5e1; }
+.edit[open] summary { margin-bottom: 8px; }
+.lead { margin: 0; font: 12.5px var(--font-ui); color: #7b8ba3; }

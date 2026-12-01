@@ -1,0 +1,24 @@
+.body { padding: 4px 6px; }
+.range { font-size: 8px; color: #64748b; }
+.waiting { padding: 10px 0; text-align: center; font-size: 10px; color: #64748b; }
+.layout { display: grid; grid-template-columns: 1fr auto; gap: 6px; align-items: center; }
+.chart { --bias: #94a3b8; position: relative; height: 50px; overflow: hidden; background: #0a0f18; border: 1px solid #1e293b22; border-radius: 5px; }
+.chart[data-bias='up'] { --bias: var(--tone-good); }
+.chart[data-bias='down'] { --bias: var(--tone-bad); }
+.chart span { position: absolute; font-size: 7px; }
+.bias { top: 3px; left: 5px; padding: 1px 5px; font-size: 8px !important; font-weight: 700; color: var(--bias); background: color-mix(in srgb, var(--bias) 8%, transparent); border: 1px solid color-mix(in srgb, var(--bias) 20%, transparent); border-radius: 3px; }
+.count { top: 3px; right: 5px; color: #475569; }
+.legend { bottom: 3px; left: 5px; display: flex; gap: 6px; }
+.legend b { font-weight: 400; }
+.callsKey { color: var(--tone-good); }
+.putsKey { color: var(--tone-bad); }
+.time { bottom: 3px; right: 5px; color: #475569; }
+.metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 3px; width: 200px; }
+.metric { --ink: #e2e8f0; --cap: #64748b; flex: 1; padding: 3px 4px; text-align: center; background: #1e293b; border: 1px solid transparent; border-radius: 4px; }
+.metric[data-tone='calls'] { --ink: #4ade80; --cap: var(--tone-good); background: #22c55e12; border-color: #22c55e33; }
+.metric[data-tone='puts'] { --ink: #f87171; --cap: var(--tone-bad); background: #ef444412; border-color: #ef444433; }
+.metric[data-tone='up'] { --ink: var(--tone-good); }
+.metric[data-tone='down'] { --ink: var(--tone-bad); }
+.metricLabel { font-size: 7px; font-weight: 600; color: var(--cap); }
+.metricValue { font-size: 12px; font-weight: 700; color: var(--ink); }
+.metricSub { font-size: 6px; color: var(--ink); }

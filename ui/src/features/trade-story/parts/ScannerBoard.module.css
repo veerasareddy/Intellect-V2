@@ -1,0 +1,11 @@
+.table { width: 100%; border-collapse: collapse; }
+.table th { padding: 8px 12px; text-align: left; font: 700 9px var(--font-ui); text-transform: uppercase; letter-spacing: 0.8px; color: var(--text-dim); }
+.table td { padding: 8px 12px; border-top: 1px solid rgba(148, 163, 184, 0.05); font: 11px var(--font-mono); color: #a9b7d4; }
+.table tr[data-enabled='false'] td { opacity: 0.55; }
+.link { padding: 0; border: 0; background: transparent; font: 700 12px var(--font-mono); color: var(--gold); cursor: pointer; text-decoration: underline dotted; }
+.link:hover { color: #e8c766; }
+.kind { margin-left: 8px; font: 8px var(--font-ui); letter-spacing: 0.6px; color: var(--text-dim); }
+.sym { font-weight: 800; color: var(--cyan); }
+.last { color: var(--text-muted); }
+.num { text-align: right; font-weight: 700; }
+.table th:last-child { text-align: right; }

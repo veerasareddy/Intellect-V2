@@ -1,0 +1,31 @@
+.picker { margin: 0 0 24px; padding: 0; border: 0; min-width: 0; }
+.legend { display: flex; width: 100%; align-items: center; justify-content: space-between; margin-bottom: 10px; padding: 0; }
+.legendTitle { display: flex; align-items: center; gap: 5px; font-size: 9px; font-weight: 700; letter-spacing: 2px; text-transform: uppercase; color: #4a5568; }
+.heading { font-size: 8px; font-weight: 600; letter-spacing: 1px; color: #64748b; }
+.heading[data-heading='CONNECTED'] { color: var(--green); }
+.heading[data-heading='DETECTING...'], .heading[data-heading='SWITCHING…'] { color: var(--gold); }
+
+.cards { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.card {
+  --accent: var(--green); --tint: rgba(34, 197, 94, 0.09);
+  position: relative; display: flex; flex-direction: column; align-items: center; overflow: hidden;
+  padding: 14px 12px; border-radius: 10px; cursor: pointer; font-family: var(--font-ui);
+  color: #4a5568; background: rgba(255, 255, 255, 0.02); border: 1px solid #1f2d3d; transition: all 0.18s;
+}
+.card[data-env='live'] { --accent: var(--gold); --tint: rgba(201, 168, 76, 0.09); }
+.card:hover:not(:disabled) { border-color: #253444; }
+.card[data-selected='true'] { color: var(--accent); background: var(--tint); border-color: color-mix(in srgb, var(--accent) 33%, transparent); box-shadow: 0 0 16px var(--tint); }
+.card[data-selected='true']::before { content: ''; position: absolute; inset: 0 0 auto; height: 2px; background: linear-gradient(90deg, transparent, var(--accent), transparent); }
+.card:disabled { cursor: not-allowed; opacity: 0.6; }
+
+.port { position: absolute; top: 8px; right: 9px; display: flex; align-items: center; gap: 3px; font-size: 7px; font-weight: 700; letter-spacing: 0.5px; color: #2d3748; }
+.port[data-open='true'] { color: var(--green); }
+.port[data-open='false'] { color: #ef4444; }
+.portDot { width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+.port[data-open='true'] .portDot { box-shadow: 0 0 5px currentColor; }
+.emoji { margin-bottom: 5px; font-size: 16px; }
+.title { font-size: 11px; font-weight: 800; letter-spacing: 1.5px; }
+.detail { margin-top: 4px; font: 9px var(--font-mono); letter-spacing: 0.5px; opacity: 0.6; text-align: center; }
+.warning { margin-top: 3px; font-size: 8px; font-weight: 700; letter-spacing: 0.8px; color: #ef4444; opacity: 0.35; }
+.card[data-selected='true'] .warning { opacity: 0.8; }
+.hint { margin: 8px 0 0; font-size: 9px; letter-spacing: 0.3px; color: #2d3748; }

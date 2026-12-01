@@ -1,0 +1,9 @@
+.dialog { max-width: 420px; padding: 20px 22px; color: #e2e8f0; background: #0f172a; border: 1px solid #334155; border-radius: 12px; box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6); }
+.dialog::backdrop { background: rgba(2, 6, 14, 0.7); backdrop-filter: blur(3px); }
+.title { margin: 0 0 8px; font-size: 14px; color: #f8fafc; }
+.message { margin: 0 0 16px; font-size: 12px; line-height: 1.5; color: #94a3b8; white-space: pre-line; }
+.actions { display: flex; justify-content: flex-end; gap: 8px; }
+.cancel, .confirm { padding: 7px 14px; border-radius: 8px; font-size: 12px; font-weight: 700; cursor: pointer; }
+.cancel { color: #94a3b8; background: transparent; border: 1px solid #334155; }
+.confirm { color: #0f172a; background: #c9a84c; border: 1px solid #c9a84c; }
+.confirm[data-danger='true'] { color: #fecaca; background: #7f1d1d; border-color: #dc2626; }

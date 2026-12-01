@@ -1,0 +1,7 @@
+.row { display: flex; gap: 6px; }
+.pill { --c: var(--gold); display: inline-flex; align-items: center; gap: 6px; padding: 7px 14px; border-radius: 8px; border: 1px solid transparent; background: transparent; font: 600 12px var(--font-ui); color: #64748b; cursor: pointer; }
+.pill[data-muted='true'] { --c: var(--tone-muted); }
+.pill:hover { color: #cbd5e1; }
+.pill[aria-selected='true'] { color: var(--c); background: var(--gold-soft); border-color: color-mix(in srgb, var(--c) 30%, transparent); font-weight: 800; }
+.count { padding: 1px 6px; border-radius: 4px; font: 700 9px var(--font-mono); background: rgba(148, 163, 184, 0.08); }
+.pill[aria-selected='true'] .count { background: color-mix(in srgb, var(--c) 18%, transparent); }

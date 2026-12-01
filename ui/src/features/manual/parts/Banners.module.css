@@ -1,0 +1,4 @@
+.list { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
+.item { --c: #7dd3fc; margin: 0; padding: 5px 12px; border-radius: 8px; font: 600 11px var(--font-ui); color: #e5edf7; background: color-mix(in srgb, var(--c) 10%, transparent); border: 1px solid color-mix(in srgb, var(--c) 40%, transparent); }
+.item[data-tone='warn'] { --c: var(--amber); }
+.item[data-tone='bad'] { --c: var(--tone-bad); }

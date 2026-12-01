@@ -11,8 +11,11 @@ Adding an instrument needs no code change (REQ-G-005).
 | `name` | text | S&P 500 Index |
 | `type` | `future` · `index` · `etf` | `index` |
 | `exchange` | text | `CBOE` |
+| `market` | MarketId (MIC) | `XCBO` |
 | `currency` | ISO code | `USD` |
 | `multiplier` | integer | 100 |
+| `lot_size` | integer | 1 |
+| `exercise_style` | `european` · `american` | `european` |
 | `strike_step` | Px | 5 |
 | `trading_class` | text or null | `SPXW` |
 | `session` | `rth` · `eth` · `futures_24h` | `rth` |
@@ -21,8 +24,9 @@ Adding an instrument needs no code change (REQ-G-005).
 | `calendar` | exchange calendar ID | `CBOE_INDEX_OPTIONS` |
 | `tick_grid` | list of `{below_px, tick}` tiers | see §2 |
 | `venue_tick_overrides` | map venue → tick grid | — |
-| `data_venue` | VenueId | `tastytrade` |
-| `execution_venue` | VenueId | `ibkr` |
+| `venue_symbols` | list of versioned `VenueContractRef` mappings (05 §1) | `{ibkr, …, v1}` |
+| `fee_schedule` | market fee schedule ID (09 §2a) | `US_OPTIONS_STD` |
+| `history_provider` | VenueId, optional override of the market's history provider (REQ-GLB-007) | `dxfeed` |
 | `enabled`, `tradeable`, `scannable` | bool | true, true, true |
 | `display_order` | integer | 1 |
 | `color`, `icon` | display | `#c9a84c`, 🏛️ |
@@ -38,6 +42,16 @@ Adding an instrument needs no code change (REQ-G-005).
 | 5 | QQQ | etf | SMART (NASDAQ) | 100 | 1 | — | eth | yes |
 | 6 | IWM | etf | SMART (ARCA) | 100 | 1 | — | eth | yes |
 | — | VIX | index | CBOE | 100 | 1 | — | rth | no (regime only) |
+
+**Provider selection (REQ-GLB-007).** Quotes and history each come from one certified provider per
+contract. The effective provider is the first that applies, in this order: (1) a per-series
+override in the series registry; (2) the configured data venue (`routing.data_venue`, one for all instruments, ADR-0021) and the instrument's `history_provider`; (3) the
+default provider of the instrument's market (the market record in the content pack; in V2.0 the
+US default is DXFeed for quotes and history, IBKR as the named fallback, REQ-MD-023). A provider
+counts only if it is certified for the market (26 §2) and its declared entitlements and coverage
+include that contract. When none qualifies, **the contract** is `VENDOR_UNAVAILABLE`, and entries
+are blocked only where that contract is required (REQ-MD-023). A provider that fails for one
+contract, series or instrument never marks the rest of its market unavailable.
 
 **Expiry and session times come from exchange calendars, never a hard-coded clock time**
 (corrected 2026-11-14, third review; replaces decision D-07). V1 used 16:15 ET for ES in one
@@ -166,7 +180,7 @@ store (17b L-21), so a refresh never races a fill.
 |---|---|
 | Engine start or restart | Reload stored bars; recompute states; fill in priority order (below); catch-up run at once if the last completed run is older than the interval (REQ-MD-019). Entries stay blocked on an instrument until its readiness is met (REQ-MD-022) |
 | Every `md.history.topup_interval_min` (30 min) | Top-up and gap verification for **all enabled instruments**, not only the active one, while their calendars are open, plus once before the open (REQ-MD-020) |
-| 09:25–09:43 ET | Burst reseed every 2 minutes (existing, REQ-MD-007) |
+| Open − 5 min to open + 13 min (US: 09:25–09:43 ET) | Burst reseed every 2 minutes (existing, REQ-MD-007). The window is an offset from the market's calendar open, so it follows each market's own session (REQ-GLB-004) |
 | Feed reconnect, epoch change, stale-feed recovery | Immediate verification of affected contracts |
 | **Instrument switch** | The new instrument's contracts jump to priority 1; every gap is refilled now; entries on it are blocked until readiness is met; the other instruments keep updating. A switch never unloads the instrument it switches to (V1 lesson) (REQ-MD-021) |
 | Strike window moves (spot drifts) | New contracts entering the scan window are filled before they are scanned |
@@ -220,6 +234,22 @@ captured from V1 on recorded SPX and ES bars (REQ-TEST-003).
 | Max pain | Strike minimizing total option intrinsic value at expiry (approximate, OI-based) |
 | Moxy aggregate | Moxy computed on the premium-weighted sum of Δ10–70 call (and put) option bars |
 
+### 6b. How the Options page reads these metrics (REQ-UI-055, D-36)
+HV20 and IV rank need 20 and 252 sessions. Until the history exists the engine reports the realised volatility it has, with the number of sessions it used, and IV rank as unknown with the
+reason; the page never shows a short sample as HV20. Each card leans by one rule, and the signal at the top is the vote of the four that can lean. The price of options (IV) and
+gamma do not lean: they say who the price favours (buyers or sellers) and whether the market trends (short gamma) or pins (long gamma).
+| Card | Rule | Lean |
+|---|---|---|
+| Expected move | `z = (spot − prior close) ÷ full-day expected move` | z > 0.5 BULL, z < −0.5 BEAR, else NEUTRAL |
+| Put/call | `ratio` | < 0.80 BULL, > 1.25 BEAR, else NEUTRAL |
+| Strike zones | `spot − max pain` against a quarter of the full-day expected move | above BEAR, below BULL, else NEUTRAL |
+| Moxy aggregate | calls and puts momentum (momentum above its signal line is up) | calls up and puts down BULL; calls down and puts up BEAR; both up or both down NEUTRAL |
+| IV regime | `ATM IV ÷ realised volatility` | below 0.95 favours buyers, above 1.05 favours sellers, else fair (not a direction) |
+| Gamma | net GEX | below zero short gamma (trending), above zero long gamma (pinned) (not a direction) |
+Signal: two more up than down is BULL, two more down than up is BEAR, anything else NEUTRAL; fewer than three indicators with a value is NEUTRAL, labelled as not enough to say. The page shows how the voters split (up, neither, down), never a single percentage.
+The expected move is the one-standard-deviation move to the close around the spot. The Moxy aggregate is Moxy of the sum of the bars of the Δ10–70 strikes (the premium-weighted
+sum), calls and puts apart, over today's session, **of COMPLETE strikes only** (§4a): a strike in the band whose history is short, holed or stale is left out and counted, so a short history never bends the trend the owner reads. Open interest and traded volume are simulated (repeatable per strike) until the data provider supplies them.
+**Option data quality (REQ-MD-022).** The panel recomputes every contract's state from its stored bars (COMPLETE, FILLING, GAPPED, LISTED_LATE, VENDOR_UNAVAILABLE, UNFILLED) and shows readiness as COMPLETE over the fillable contracts. "Full history" is the whole retention window: five sessions, about 975 two-minute bars (about 1,950 minutes) per option, not a bar count that a two-minute series cannot reach. Contracts listed late or unavailable are named and left out of the count, never hidden and never invented. It also shows where the history comes from and when the last and next top-up are.
 ## 7. Readiness gates
 
 - **Option history:** an instrument's entries are open only when its history readiness (§4a, REQ-MD-022) meets `md.history.entry_gate_coverage_pct`.

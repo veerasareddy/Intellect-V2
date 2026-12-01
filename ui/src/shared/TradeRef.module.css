@@ -1,0 +1,2 @@
+.ref { font: 800 15px var(--font-mono); color: var(--gold); white-space: nowrap; }
+.ref[data-large='true'] { font-size: 1.3rem; }

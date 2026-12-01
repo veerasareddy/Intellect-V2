@@ -36,7 +36,7 @@ flowchart TB
 | SignalEngine | Nothing; returns Decisions and EntryIntents (REQ-A-006) | MarketHub snapshots, effective config | I/O, state mutation |
 | AccountAuthority (one per venue+account+env) | Orders, executions, positions, lots, protection, shield state, trade lifecycle, closure, receipts, ledger and wealth postings (REQ-A-001) | Its input ring, quotes of held contracts | Calls another account's state |
 | Venue adapters | Broker sessions and native API calls (REQ-A-002) | Commands from their AccountAuthority dispatcher | Business decisions |
-| ConfigAuthority | Effective config versions (REQ-A-004) | Drafts from the API | Trading |
+| ConfigAuthority | Effective config versions (REQ-A-004); the lifecycle, versions and compiled EvaluationPlan of every scanner and strategy (REQ-STU-001, L18) | Drafts from the API, the rule catalogue | Trading, evaluating a rule |
 | ModeController | Environment, Dry Run, kill switch, global entry gates (REQ-A-005) | Commands, invariant engine | Placing orders |
 | PortfolioGuard | Cross-account risk budget grants (REQ-A-010) | Account exposure summaries | Order placement |
 | Journal writer | Append and group commit (REQ-A-007) | Records from authorities | Interpreting events |
@@ -65,6 +65,24 @@ and consumes typed `VenueEvent` values. Only `runtime` wires the two together, s
 cannot call a broker SDK. Purity of `trading::signal` and `trading::alert_policy` is enforced by
 a CI test on their `use` paths (ADR-0014).
 
+### 3a. Market and broker seams (REQ-GLB-001 … 010, ADR-0019)
+Design boundaries so a market, currency or broker can be added as data and an adapter, with no
+change to the OMS, shields, ledger or strategy code. V2.0 ships the US markets only; no other
+region is built, licensed or certified. No crate, thread or service is added.
+| Seam | Where it lives | What a new market or broker supplies |
+|---|---|---|
+| Market, currency, principal types; instrument and series registry; calendars; fee schedules | `core` (types, pure) and the signed content pack (data) | Instrument definitions, an exchange calendar, a fee schedule |
+| `VenueCapabilities`: supported order types and spreads, permissions, authentication, pacing limits, cancel semantics, restrictions | Declared by each adapter in `adapters` through `ExecutionVenue::capabilities()`; types in `core` | A capability declaration, certified per cell in 26 §2 |
+| `MarketPolicy`: pre-order rules for a jurisdiction or broker, failing closed when an authorization is missing | Trait and pure rule types in `core`; evaluated by `trading::account` before an order is created; authorization facts arrive as typed `VenueEvent` values | A policy implementation and its required-authorization list |
+| Market-data provider | `MarketFeed` implementations in `adapters`; chosen by precedence series override → instrument → market default, then checked against certification and entitlements (11 §1), and wired by `runtime` | A provider adapter that passes certification |
+| History supervisor | `market::history` plans against the market's calendar and the selected provider | Nothing: it reads the calendar and provider capability |
+| Principal | `PrincipalId` on accounts, config versions and commands; V2.0 has one | Nothing in V2.0 |
+`trading` still never depends on `adapters`: capability and policy checks use `core` types, and
+the account module still emits only typed `VenueCommand` values. The UI test provider
+(`IntellectClient` implementation `mock`, MockEngineProvider) and the simulated venue
+(`ExecutionVenue` implementation `sim`, SimBroker) are different components: the first feeds
+screens in `ui/`, the second is an adapter in `adapters`, and neither imports the other
+(REQ-GLB-009).
 ## 4. Thread model
 
 | Thread | Count | Pinned | Loop |

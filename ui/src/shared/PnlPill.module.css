@@ -1,0 +1,4 @@
+.pill { --c: var(--text-muted); display: inline-block; min-width: 76px; padding: 4px 10px; border-radius: 6px; text-align: right; font: 800 12px var(--font-mono); font-variant-numeric: tabular-nums; color: var(--c); background: color-mix(in srgb, var(--c) 10%, transparent); border: 1px solid color-mix(in srgb, var(--c) 22%, transparent); }
+.pill[data-tone='good'] { --c: var(--green); }
+.pill[data-tone='bad'] { --c: var(--red); }
+.pill[data-tone='none'] { --c: var(--text-dim); }

@@ -11,8 +11,11 @@ generated into the UI contract (REQ-API-008).
 | UnderlyingId | Index or ETF: InstrumentId. Future: `ROOT.YYYYMM` | `SPX`, `SPY`, `ES.202612` | Names the exact underlying contract. A futures option always names its future month |
 | OptionClass | Listed option class / product code from the option-series registry | `SPXW`, `SPX`, `SPY`, `EW`, `E1A`, `QN1` | Separates PM and AM, weekly and monthly, standard and adjusted series |
 | ContractId | `CLASS:UNDERLYING:YYYYMMDD:STRIKE:RIGHT` | `SPXW:SPX:20261112:5900:C` | **The only identity of an option** (REQ-A-015). Strike written without trailing zeros (`5902.5`). Right is `C` or `P`. Series attributes come from the option-series registry, never from the string |
-| VenueContractRef | `{venue, native_id}` | `{ibkr, 735184421}`, `{tastytrade, ".SPXW261112C5900"}` | A mapping to a ContractId, never an identity |
-| VenueId | `ibkr` · `tastytrade` · `schwab` · `tradier` · `sim` | `ibkr` | Closed set |
+| VenueContractRef | `{venue, native_id, mapping_version}` | `{ibkr, 735184421, 1}`, `{tastytrade, ".SPXW261112C5900", 1}` | A versioned mapping to a ContractId, never an identity (REQ-GLB-002) |
+| VenueId | `ibkr` · `tastytrade` · `schwab` · `tradier` · `sim` | `ibkr` | A broker or data-provider session. Closed set in V2.0; a new venue is an adapter plus a registry entry (REQ-GLB-001) |
+| MarketId | ISO 10383 MIC | `XCBO`, `XCME`, `ARCX` | The market an instrument trades on. Not a venue and not a broker: one market is reachable through many venues (REQ-GLB-001) |
+| CurrencyCode | ISO 4217 | `USD` | Carried by every `Money` amount (REQ-GLB-003) |
+| PrincipalId | UUIDv7 | | Who owns an account, a config version and a command. V2.0 has exactly one principal (REQ-G-002, REQ-GLB-008) |
 | AccountRef | `venue:environment:account_number` | `ibkr:paper:DU1234567` | Environment is part of the identity (R02): the same account text in paper and live is two accounts. Masked to last 4 digits in alerts and logs |
 | ExposureKey | `venue:environment:account:ContractId` | `ibkr:paper:DU1234567:SPXW:SPX:20261112:5900:C` | Scope of the broker position, quarantine and reconciliation. Trades hold **allocations** on it (10 §3) |
 | AllocationId | `ExposureKey` + `trade_id` (+ `leg_id` for a spread leg) | `…:5900:C#T-7F3K2Q` | Scope of protection, lots and P&L for one trade |
@@ -27,7 +30,11 @@ generated into the UI contract (REQ-API-008).
 | DecisionId | UUIDv7 per signal evaluation | | Suppressed signals create no trade |
 | ReceiptId + revision | UUIDv7 + integer from 1 | `R-…` v2 | Revisions never edit earlier ones (REQ-ACC-005) |
 | ConfigVersion | Monotonic integer + SHA-256 | `v42 · 9f1c…` | Stored on each trade (REQ-CFG-005) |
-| LaneId | Slug | `spx_oss_call_2m` | Unique per install |
+| ScannerId | `[a-z][a-z0-9_]{2,39}`; user-created: `sc_` + 8 base32 | `sc_7f3k2q4m`, template `es_5pt_move_call` | **Immutable**, assigned at creation, unique for the life of the install, **never reused** after deletion (12 §9.1). The display name is separate and may change |
+| StrategyId (= LaneId) | Same format; user-created: `st_` + 8 base32 | `st_m2x9d1ab`, template `spx_oss_2m` | Same rules as ScannerId. `LaneId` in this spec means the StrategyId of a strategy lane |
+| DefinitionVersion | Integer from 1, per ScannerId or StrategyId | `v3` | Every applied change is a new version; a version is never edited. A trade stores the strategy id and version it entered under |
+| PlanEpoch | Monotonic integer | `epoch 118` | Names one immutable evaluation plan. Every signal and EntryIntent carries `(strategy_id, strategy_version, scanner_id, scanner_version, plan_epoch, decision_id)` (REQ-STU-007). The check compares versions with the plan's; the epoch is for audit and ordering |
+| DependencyToken | SHA-256 of the dependency inspection result | | Binds a delete command to what the owner was shown (REQ-STU-012) |
 
 ### 1a. Native order identity and execution scope (REQ-A-028, REQ-A-029)
 
@@ -98,13 +105,40 @@ Required tests (T-A-015, T-A-038 … T-A-041): round trip on random valid contra
 underlying, strike, right and expiry under two classes; weekly vs monthly; two ES future months;
 fractional strikes; each venue's symbology parsed and formatted back; mapping conflicts refused.
 
+### 1b. Market, currency and principal seams (REQ-GLB-001 … 003, 008; ADR-0019)
+Five concepts stay separate: a **venue** is a broker or data-provider session; a **market** is
+where an instrument trades (MIC); an **exchange** is the operator of that market; an
+**instrument** is the registry definition (11 §1); an **account** is `venue:environment:number`
+and belongs to one **principal**. Nothing is derived from another by string matching.
+- **A contract's identity never depends on what else exists.** The canonical identity is the
+  typed key `ContractKey = (market, class, underlying, expiry, strike, right)`. Every journal
+  record, position and order stores `market` as its own field next to the text form, so no
+  record is ever interpreted by looking at the registry as it is today.
+- **Text form (`ContractId`).** An identity without a prefix is, permanently, a contract in the
+  V2.0 US namespace, and a US class code is never reassigned to another meaning. Every contract of
+  any other market is **always** written with its `MIC/` prefix, from the day it is added, never
+  only after a collision (illustration only, not a supported market:
+  `XEUR/ODAX:DAX:20261218:19500:C`). Adding a market therefore cannot change, shorten or
+  re-interpret an existing identifier, and a legacy US id replays identically.
+- **Listing market versus routing venue.** `market` is the market where the series is listed and
+  cleared (its MIC in the series registry). The exchanges or market centers an order may be routed
+  to, and the broker that routes it, are venue properties; they are never part of the identity,
+  and changing a routing venue never changes a ContractId.
+- A series record carries market, currency, multiplier, lot size, tick schedule, exercise and
+  settlement style, and the expiry cut-off (11 §1). The engine reads these, not constants.
+- Broker symbols live only in versioned `VenueContractRef` mappings. A mapping change creates a
+  new version; it never rewrites history.
+- `Money` always travels with its `CurrencyCode`. A conversion between currencies is one
+  `FX_CONVERT` transaction: two entries, each balanced in its own currency through per-currency
+  `FX:CLEARING` accounts, linked by one `fx_id` (09 §2a). Never an implicit rate.
+
 ## 2. Numbers
 
 | Type | Representation | Wire format | Example |
 |---|---|---|---|
-| `Px` | i64 micro-dollars (1e-6) | Decimal string | `"4.25"` |
+| `Px` | i64 micro-units (1e-6) of the instrument's currency (V2.0: micro-dollars) | Decimal string | `"4.25"` |
 | `Qty` | i64 contracts (signed: + long, − short) | Integer | `200` |
-| `Money` | i128 micro-dollars | Decimal string | `"-1240.00"` |
+| `Money` | i128 micro-units plus a `CurrencyCode` (V2.0: `USD`) | Decimal string and currency | `"-1240.00"` `USD` |
 | `Pct` | i64 basis points × 100 (1e-6 of 1.0) | Decimal string | `"0.03"` for 3% |
 | `Multiplier` | i64 | Integer | `100` |
 
@@ -123,6 +157,25 @@ Rules:
 | `venue_ts_ns` | Venue-reported time when available |
 | `session_date` | Trading date in the instrument's exchange time zone |
 | Market time | Elapsed time counted only while the instrument's session is open (REQ-PRT-012) |
+### 3a. Three time zones, never inferred from each other (REQ-GLB-004, ADR-0019)
+A wall-clock time means nothing without its zone: `09:35` in `America/New_York` is `08:35` in
+`America/Chicago`, and an entry rule that lands an hour late changes what is traded. Every
+time-of-day value therefore names its zone, and the engine never borrows one from another place.
+| Role | Zone comes from | Used for | Example |
+|---|---|---|---|
+| Market zone | The instrument's market calendar (`exchange_tz`, 11 §1) | Session open and close, early closes, expiry cut-offs, history windows, `close − N` offsets | SPX `America/Chicago` |
+| Schedule zone | The setting's own IANA `time_zone` (default `America/New_York`) | Owner-configured trading windows, for example `lane.{lane}.trade_windows` | `09:35–15:30` in `America/New_York` |
+| Owner zone | `owner.timezone` | Display, alert quiet hours and digests, backup time | `America/New_York` |
+Rules:
+- A window may instead be written as offsets from the instrument's calendar, `open+5m–close−30m`.
+  Offsets follow the market zone and the calendar's early closes automatically.
+- A clock-time schedule without a zone is rejected when the configuration is saved; it is never
+  guessed (validation step of REQ-CFG-003). The V1 value "ET" means exactly `America/New_York`; the V1 import and the
+  starter content pack write that zone in, once, and record the conversion.
+- A window in a market-local zone (for example `America/Chicago`) is a deliberate choice made by
+  naming that zone. It is never the result of the instrument's own zone being applied silently.
+- Daylight-saving changes and early closes are evaluated with the named zone's rules on the
+  date concerned. The two US zones change on the same day; a future market may not.
 
 ## 4. Closed enums
 
@@ -167,3 +220,7 @@ schema (T-A-018). Representative codes:
 `ORDER_UNKNOWN`, `PROTECTION_STATE_UNKNOWN`, `TARGET_PROVENANCE_BROKEN`, `COMBO_UNSUPPORTED`,
 `INVALID_SPREAD_CLOSE_PRICE`, `FEED_STALE`, `PREFLIGHT_TOKEN_INVALID`, `RTH_RESTART_BLOCKED`,
 `CONFIG_VALIDATION_FAILED`, `DUPLICATE_COMMAND`, `CRASH_BEFORE_SEND`.
+Studio codes (REQ-STU-001 … 022): `STRATEGY_NOT_ACTIVE`, `SCANNER_NOT_ACTIVE`, `PLAN_EPOCH_STALE`,
+`DEFINITION_ARCHIVED`, `DEFINITION_RETIRING`, `DEFINITION_REFERENCED`, `DEPENDENCIES_CHANGED`,
+`QUOTA_EXCEEDED`, `SLOT_CAPACITY_EXCEEDED`, `RULE_UNSUPPORTED`, `RULE_PARAMETER_INVALID`,
+`NO_SCANNER`, `PREVIEW_REQUIRED`, `PREVIEW_NOT_EVALUATED`, `SCANNER_RETIRED` (the cause of a successor version).

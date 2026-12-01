@@ -1,0 +1,6 @@
+.grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.option { display: flex; flex-direction: column; align-items: center; gap: 1px; padding: 8px 6px; border-radius: 8px; font: 700 12px var(--font-ui); color: #cbd5e1; background: #111c30; border: 1px solid var(--border-strong); cursor: pointer; }
+.option small { font: 500 9.5px var(--font-ui); color: #64748b; }
+.option:hover:not(:disabled) { border-color: var(--gold); }
+.option[aria-pressed='true'] { color: #0b1220; background: var(--gold); border-color: var(--gold); }
+.option:disabled { opacity: 0.55; cursor: not-allowed; }

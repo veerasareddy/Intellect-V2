@@ -1,0 +1,2 @@
+.stack { display: flex; flex-direction: column; gap: 14px; }
+.note { margin: 0; font: 11px/1.5 var(--font-ui); color: #7b8ba3; }

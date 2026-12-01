@@ -1,0 +1,13 @@
+.panel { display: flex; flex-direction: column; gap: 12px; padding: 12px 10px; border-radius: 10px; background: linear-gradient(135deg, #0c1220 0%, #0f172a 100%); border: 1px solid var(--border); }
+.title { margin: 0 0 6px; text-align: center; font: 700 0.65rem var(--font-mono); letter-spacing: 0.5px; color: #64748b; }
+.list { display: flex; flex-direction: column; gap: 3px; margin: 0; font: 0.72rem var(--font-mono); }
+.row { display: flex; justify-content: space-between; padding: 2px 4px; }
+.row dt { color: #64748b; }
+.row dd { margin: 0; font-weight: 700; color: #a9b7d4; }
+.row dd[data-tone='good'] { color: var(--tone-good); }
+.row dd[data-tone='bad'] { color: var(--tone-bad); }
+.bar { display: flex; height: 14px; overflow: hidden; border-radius: 4px; background: rgba(148, 163, 184, 0.1); }
+.segment { display: flex; align-items: center; justify-content: center; width: var(--share, 0%); font: 700 0.6rem var(--font-mono); color: #fff; }
+.segment[data-kind='win'] { background: var(--tone-good); }
+.segment[data-kind='flat'] { background: #64748b; }
+.segment[data-kind='loss'] { background: var(--tone-bad); }

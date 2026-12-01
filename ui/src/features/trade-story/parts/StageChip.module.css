@@ -1,0 +1,5 @@
+.chip { --c: var(--tone-muted); display: inline-block; padding: 2px 8px; border-radius: 4px; font: 800 10px var(--font-mono); letter-spacing: 0.3px; white-space: nowrap; color: var(--c); background: color-mix(in srgb, var(--c) 9%, transparent); border: 1px solid color-mix(in srgb, var(--c) 25%, transparent); }
+.chip[data-tone='good'] { --c: var(--green); }
+.chip[data-tone='warn'] { --c: #facc15; }
+.chip[data-tone='info'] { --c: var(--cyan); }
+.chip[data-tone='bad'] { --c: var(--red); }

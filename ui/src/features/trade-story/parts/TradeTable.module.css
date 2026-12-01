@@ -1,0 +1,14 @@
+.table { width: 100%; border-collapse: collapse; }
+.table th { padding: 10px 12px; text-align: left; font: 700 9px var(--font-ui); text-transform: uppercase; letter-spacing: 0.8px; color: var(--text-dim); }
+.table th[data-right='true'] { text-align: right; }
+.table td { padding: 9px 12px; border-top: 1px solid rgba(148, 163, 184, 0.05); vertical-align: middle; }
+.row { --c: var(--text-dim); box-shadow: inset 3px 0 0 var(--c); background: rgba(15, 23, 42, 0.35); }
+.row:hover { background: rgba(30, 41, 59, 0.55); }
+.row[data-tone='good'] { --c: var(--green); }
+.row[data-tone='bad'] { --c: var(--red); }
+.row[data-tone='flat'] { --c: var(--text-muted); }
+.open { padding: 0; border: 0; background: transparent; cursor: pointer; }
+.symbol { font: 800 11px var(--font-mono); color: var(--cyan); }
+.text { font: 12px var(--font-ui); color: #cbd5e1; }
+.muted { font: 11px var(--font-mono); color: var(--text-dim); }
+.num { text-align: right; font: 600 12px var(--font-mono); font-variant-numeric: tabular-nums; color: #a9b7d4; }

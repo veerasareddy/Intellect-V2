@@ -5,10 +5,13 @@
 // The SimBroker fill model is inside so the mock is deterministic end to end.
 import { contractShort, exposureKey, parseContractId, type ContractId } from './contract/contractId'
 import type { VenueId } from './contract/instrument'
-import type { Book, OrderRole, OrderState, Policy, Origin, ProtectionState, ReceiptStatus, ShieldName, Structure, TradeState } from './contract/live'
+import type { Book, Environment, OrderRole, OrderState, Policy, Origin, ProtectionState, ReceiptStatus, ShieldName, Structure, TradeState } from './contract/live'
 import { mul, pctOf, type Money, type Px } from './contract/money'
 import { roundToTick, stepTicks, tickFor } from './contract/tick'
 import { instrument } from './fixtures/instruments'
+import { entryRefusal, type Refusal } from './entryGuards'
+import { exitReached, spreadExitLevels, spreadInstrument } from './spreadExits'
+import { FILL_CHANCE_AT_MID, naturalNet } from './spreadMarket'
 import type { ConfigAuthority } from './config'
 import type { Journal } from './journal'
 import type { MarketSim } from './market'
@@ -26,7 +29,8 @@ export interface Order {
   contract: ContractId | null; legs: Leg[] | null; qty: number; filled: number; limit: Px | null
   state: OrderState; createdTs: number; updatedTs: number; reason: string | null; fillValue: number; venueOrderId: string
 }
-export interface Exec { id: string; orderId: string; tradeId: string; contract: ContractId; side: 'BUY' | 'SELL'; qty: number; px: Px; ts: number; feesReported: boolean; fees: Money }
+/** One fill. `ux` is the instrument's own price (a plain number, not a Px) at the moment of the fill, kept so a study can draw the fill exactly on the instrument's chart. */
+export interface Exec { id: string; orderId: string; tradeId: string; contract: ContractId; side: 'BUY' | 'SELL'; qty: number; px: Px; ts: number; ux: number | null; feesReported: boolean; fees: Money }
 export interface Lot { id: string; tradeId: string; contract: ContractId; qty: number; remaining: number; cost: Px; openedTs: number; closes: { qty: number; px: Px; ts: number }[] }
 export interface LedgerLine { code: string; dr: Money; cr: Money }
 export interface LedgerEntry { id: string; ts: number; kind: string; tradeId: string | null; lines: LedgerLine[] }
@@ -46,7 +50,7 @@ export interface Trade {
   desiredPx: Px | null; desiredReason: string; protection: ProtectionState; sh: ShieldMem; ladder: Ladder | null
   exitReason: string | null; spread: SpreadPlan | null; wealthPlan: string; receipts: Receipt[]; reconciling: boolean
   /** VIX when the trade was planned (Tracking: results by VIX regime). */
-  vixAtEntry?: number
+  vixAtEntry?: number | undefined
   qtyOrdered: number
 }
 
@@ -55,7 +59,7 @@ export interface EntryParams {
   decisionId?: string | null; shield?: ShieldName | null; targetPct?: number | null; trg?: boolean; wealthPlan?: string
 }
 export interface SpreadParams { legs: Leg[]; qty: number; netLimit: Px; credit: boolean; structure: Structure; width: Px; strategy: string; origin: Origin; wealthPlan?: string }
-export type Result = { ok: true; tradeId?: string; orderId?: string } | { ok: false; status: number; reason_code: string; message: string; evidence: Record<string, unknown> }
+export type Result = { ok: true; tradeId?: string; orderId?: string; appliedPx?: Px } | { ok: false; status: number; reason_code: string; message: string; evidence: Record<string, unknown> }
 
 const refuse = (status: number, reason_code: string, message: string, evidence: Record<string, unknown> = {}): Result =>
   ({ ok: false, status, reason_code, message, evidence })
@@ -65,6 +69,8 @@ export interface AuthorityDeps {
   entriesAllowed: () => string | null // null = allowed, else reason code
   onWealth: (plan: string, kind: string, amount: Money, tradeId: string, ts: number, note: string) => void
   nextTradeSeq: () => number
+  /** Net result today of every real (not Dry Run) account: realized minus fees. */
+  dayNetAll: () => number
 }
 
 export class AccountAuthority {
@@ -80,9 +86,10 @@ export class AccountAuthority {
   state: 'READY' | 'DOWN' | 'SYNCING' = 'READY'
   private rng: Rng
   private n = 0
+  private readonly sentAt: number[] = []
   readonly stream: string
 
-  constructor(readonly venue: VenueId, readonly account: string, readonly book: Book, private readonly d: AuthorityDeps) {
+  constructor(readonly venue: VenueId, readonly environment: Environment, readonly account: string, readonly book: Book, private readonly d: AuthorityDeps) {
     this.rng = new Rng(hash32(`${venue}:${account}:${book}`))
     this.stream = `acct:${venue}:${account}:${book}`
   }
@@ -90,11 +97,28 @@ export class AccountAuthority {
   private id(prefix: string) { this.n++; return `${prefix}${this.venue.slice(0, 2)}${String(this.n).padStart(5, '0')}` }
   private now() { return this.d.market.now }
   private j(type: string, payload: Record<string, unknown>, tradeId: string | null) { this.d.journal.append(this.stream, type, this.now(), payload, tradeId) }
-  key(contract: ContractId) { return exposureKey(this.venue, this.account, contract) }
+  key(contract: ContractId) { return exposureKey(this.venue, this.environment, this.account, contract) }
 
+  /** Realized result minus fees over this account's ledger: what the day has made or lost here. */
+  dayNet(): number {
+    let net = 0
+    for (const e of this.ledger) for (const l of e.lines) { if (l.code === 'PNL:REALIZED') net += l.cr - l.dr; else if (l.code.startsWith('FEES:')) net -= l.dr - l.cr }
+    return net
+  }
+  /** The configured limits on a new entry (instrument switches, daily loss, orders per second), without sending anything. Pre-flight asks this too. */
+  entryCheck(symbol: string): Refusal | null {
+    return entryRefusal(this.d.config, { symbol, simulated: this.book === 'DRY', now: this.now(), sentAt: this.sentAt, dayNetAll: this.d.dayNetAll(), dayNetThis: this.dayNet() })
+  }
+  private entryGuard(contract: ContractId): Result | null {
+    const r = this.entryCheck(parseContractId(contract).symbol)
+    if (r) return refuse(r.status, r.code, r.message, r.evidence)
+    this.sentAt.push(this.now())
+    if (this.sentAt.length > 50) this.sentAt.shift()
+    return null
+  }
   // ── entries ──────────────────────────────────────────────────────────────
-  /** Trades that count against risk.max_open_positions. Preflight and placeEntry both read this. */
-  openTradeCount(): number { return [...this.trades.values()].filter((t) => ['ENTRY_WORKING', 'OPEN', 'EXITING'].includes(t.state)).length }
+  /** Single-leg trades that count against risk.max_open_positions. Spreads belong to the Spread Desk and are not counted (REQ-SPR-008). Preflight and placeEntry both read this. */
+  openTradeCount(): number { return [...this.trades.values()].filter((t) => !t.spread && ['ENTRY_WORKING', 'OPEN', 'EXITING'].includes(t.state)).length }
 
   placeEntry(p: EntryParams): Result {
     const inst = instrument(parseContractId(p.contract).symbol)
@@ -110,6 +134,8 @@ export class AccountAuthority {
     const open = this.openTradeCount()
     const maxPos = this.d.config.num('risk.max_open_positions')
     if (this.book !== 'DRY' && open >= maxPos) return refuse(422, 'RISK_MAX_POSITIONS', `${open} open positions, max ${maxPos}`, { open, max: maxPos })
+    const guarded = this.entryGuard(p.contract)
+    if (guarded) return guarded
     let limit = p.limit
     if (p.type === 'LMT') {
       if (limit === null || limit <= 0) return refuse(400, 'INVALID_PRICE', 'Limit price required', {})
@@ -143,13 +169,15 @@ export class AccountAuthority {
     if (!this.combo) return refuse(422, 'COMBO_UNSUPPORTED', `${this.venue} cannot send this structure as one native combo; Intellect does not leg in`, { venue: this.venue, structure: p.structure })
     if (this.state !== 'READY' && this.book !== 'DRY') return refuse(503, 'VENUE_NOT_READY', `${this.venue} is ${this.state}`, {})
     for (const l of p.legs) if (!this.d.market.quote(l.contract)) return refuse(404, 'UNKNOWN_CONTRACT', l.contract, {})
+    const guarded = p.legs[0] ? this.entryGuard(p.legs[0].contract) : null
+    if (guarded) return guarded
     const t: Trade = {
       id: this.id('t'), ref: '', seq: this.d.nextTradeSeq(), book: this.book, venue: this.venue, account: this.account, origin: p.origin,
       policy: 'SYSTEM_MANAGED', strategy: p.strategy, decisionId: null, contract: null, structure: p.structure, state: 'PLANNED',
       shield: null, targetPct: 0, trg: false, configVersion: this.d.config.version, cfg: this.d.config.snapshot(), createdTs: this.now(),
       openedTs: null, flatTs: null, closedTs: null, entryOrderId: '', desiredPx: null, desiredReason: '', protection: 'NONE',
       sh: { excMax: 0, excMin: 0 }, ladder: null, exitReason: null,
-      spread: { legs: p.legs, width: p.width, credit: p.credit, netEntry: p.netLimit, tpPct: this.d.config.num('spread.take_profit_pct'), slPct: this.d.config.num('spread.stop_loss_pct'), eod: String(this.d.config.get('spread.eod_close_et')) },
+      spread: { legs: p.legs, width: p.width, credit: p.credit, netEntry: p.netLimit, tpPct: this.d.config.num('spread.take_profit_pct'), slPct: this.d.config.num('spread.stop_loss_pct'), eod: `close − ${String(this.d.config.num('spread.eod_close_offset_min'))} min` },
       wealthPlan: p.wealthPlan ?? String(this.d.config.get('wealth.active_plan')), receipts: [], reconciling: false, qtyOrdered: p.qty,
     }
     t.ref = `T-${(hash32(t.id + this.stream) >>> 0).toString(32).toUpperCase().padStart(6, '0').slice(0, 6)}`
@@ -169,9 +197,11 @@ export class AccountAuthority {
     const t = this.trades.get(o.tradeId)!
     const inst = instrument(parseContractId(o.contract ?? o.legs![0]!.contract).symbol)
     const px = limit === null ? o.limit : roundToTick(inst, limit, o.side === 'SELL' ? 'up' : 'down')
+    const refused = t.spread && px !== null ? this.changeSpreadOrderPrice(t.spread, o, px) : null
+    if (refused) return refused
     if (o.role === 'PROTECT') { t.desiredPx = px; t.desiredReason = 'OWNER_MODIFY'; this.j('ProtectionChanged', { trade: t.id, px, reason: 'OWNER_MODIFY' }, t.id) }
     this.amend(o, px, qty === null ? o.qty : Math.max(qty, o.filled + 1))
-    return { ok: true, orderId }
+    return { ok: true, orderId, ...(px === null ? {} : { appliedPx: px }) }
   }
 
   cancel(orderId: string, reason = 'OWNER_CANCEL'): Result {
@@ -194,20 +224,22 @@ export class AccountAuthority {
     return { ok: true }
   }
 
-  limitExit(contract: ContractId, px: Px): Result {
-    const t = this.openTradeFor(contract)
-    if (!t) return refuse(404, 'POSITION_NOT_FOUND', 'No open position for this contract', { contract })
+  limitExit(contract: ContractId, px: Px, tradeRef?: string): Result {
+    const found = this.openTradeOf(contract, tradeRef)
+    if ('refusal' in found) return found.refusal
+    const t = found.trade
     const inst = instrument(parseContractId(contract).symbol)
     t.desiredPx = roundToTick(inst, px, 'up'); t.desiredReason = 'OWNER_LIMIT_EXIT'; t.trg = true
     if (t.policy === 'USER_MANAGED') t.trg = true
     this.j('ProtectionChanged', { trade: t.id, px: t.desiredPx, reason: 'OWNER_LIMIT_EXIT' }, t.id)
     this.convergeProtection(t)
-    return { ok: true, tradeId: t.id }
+    return { ok: true, tradeId: t.id, appliedPx: t.desiredPx }
   }
 
-  flatten(contract: ContractId, reason = 'OWNER_FLATTEN'): Result {
-    const t = this.openTradeFor(contract)
-    if (!t) return refuse(404, 'POSITION_NOT_FOUND', 'No open position for this contract', { contract })
+  flatten(contract: ContractId, reason = 'OWNER_FLATTEN', tradeRef?: string): Result {
+    const found = this.openTradeOf(contract, tradeRef)
+    if ('refusal' in found) return found.refusal
+    const t = found.trade
     this.startLadder(t, reason, true)
     return { ok: true, tradeId: t.id }
   }
@@ -219,9 +251,10 @@ export class AccountAuthority {
     return { ok: true }
   }
 
-  setPolicy(contract: ContractId, policy: Policy): Result {
-    const t = this.openTradeFor(contract)
-    if (!t) return refuse(404, 'POSITION_NOT_FOUND', 'No open position', { contract })
+  setPolicy(contract: ContractId, policy: Policy, tradeRef?: string): Result {
+    const found = this.openTradeOf(contract, tradeRef)
+    if ('refusal' in found) return found.refusal
+    const t = found.trade
     t.policy = policy
     if (policy !== 'USER_MANAGED' && !t.shield) t.shield = 'DAY'
     if (policy !== 'USER_MANAGED') t.trg = true
@@ -229,23 +262,62 @@ export class AccountAuthority {
     return { ok: true, tradeId: t.id }
   }
 
-  closeSpread(tradeId: string, reason = 'OWNER_CLOSE'): Result {
+  /** A combo price must be above zero and no more than the width plus a tick (REQ-SPR-005). */
+  private badSpreadPrice(sp: SpreadPlan, px: Px): Result | null {
+    if (px > 0 && (sp.width === 0 || px <= sp.width + tickFor(spreadInstrument(sp), px))) return null
+    return refuse(422, 'INVALID_SPREAD_PRICE', `A net price must be above 0 and no more than the ${String(sp.width / 1e6)} width`, { net: px / 1e6, width: sp.width / 1e6 })
+  }
+  /** A new price for a working combo order: refused if it is outside the width, otherwise journaled, and for an entry it becomes the net the spread is measured from. */
+  private changeSpreadOrderPrice(sp: SpreadPlan, o: Order, px: Px): Result | null {
+    const bad = this.badSpreadPrice(sp, px)
+    if (bad) return bad
+    if (px !== o.limit) this.j('SpreadPriceChanged', { trade: o.tradeId, order: o.id, from: o.limit, to: px, role: o.role }, o.tradeId)
+    if (o.role === 'LEG') sp.netEntry = px
+    return null
+  }
+  private badClosePrice(t: Trade, sp: SpreadPlan, net: Px): Result | null {
+    if (net >= 0 && net <= sp.width + 2 * tickFor(spreadInstrument(sp), net)) return null
+    this.j('SpreadCloseRejected', { trade: t.id, net, reason: 'INVALID_SPREAD_CLOSE_PRICE' }, t.id)
+    return refuse(422, 'INVALID_SPREAD_CLOSE_PRICE', 'Close price outside 0…width', { net: net / 1e6, width: sp.width / 1e6 })
+  }
+  /** The spread a close is about, or the refusal: it must exist, be open, and have no close order already working. */
+  private closableSpread(tradeId: string): { trade: Trade; plan: SpreadPlan } | { refusal: Result } {
     const t = this.trades.get(tradeId)
-    if (!t?.spread || t.state !== 'OPEN') return refuse(404, 'SPREAD_NOT_OPEN', 'Spread is not open', { tradeId })
-    const net = this.spreadNet(t)
-    const sp = t.spread
-    if (net < 0 || net > sp.width + 2 * tickFor(instrument(parseContractId(sp.legs[0]!.contract).symbol), net)) {
-      this.j('SpreadCloseRejected', { trade: t.id, net, reason: 'INVALID_SPREAD_CLOSE_PRICE' }, t.id)
-      return refuse(422, 'INVALID_SPREAD_CLOSE_PRICE', 'Close price outside 0…width', { net: net / 1e6, width: sp.width / 1e6 })
-    }
+    if (t?.spread && t.state === 'EXITING') return { refusal: refuse(409, 'SPREAD_ALREADY_CLOSING', 'A close order is already working. Change or cancel it in Working orders.', { tradeId }) }
+    return t?.spread && t.state === 'OPEN' ? { trade: t, plan: t.spread } : { refusal: refuse(404, 'SPREAD_NOT_OPEN', 'Spread is not open', { tradeId }) }
+  }
+  /** Closes the whole spread as one combo, at the current net or at the owner's limit net. A limit that is not yet reachable keeps working. */
+  closeSpread(tradeId: string, reason = 'OWNER_CLOSE', limit: Px | null = null): Result {
+    const found = this.closableSpread(tradeId)
+    if ('refusal' in found) return found.refusal
+    const { trade: t, plan: sp } = found
+    const net = limit === null ? this.spreadNet(t) : roundToTick(spreadInstrument(sp), limit, sp.credit ? 'down' : 'up')
+    const bad = this.badClosePrice(t, sp, net)
+    if (bad) return bad
     t.exitReason = reason
     this.setTrade(t, 'EXITING', reason)
     const closeLegs = sp.legs.map((l) => ({ ...l, side: (l.side === 'BUY' ? 'SELL' : 'BUY') as 'BUY' | 'SELL' }))
     const o = this.newOrder(t, 'EXIT', sp.credit ? 'BUY' : 'SELL', 'LMT', null, closeLegs, this.legQty(t), net)
-    this.fillCombo(t, o, false)
-    return { ok: true, tradeId: t.id }
+    this.fillCombo(t, o, limit === null)
+    return { ok: true, tradeId: t.id, orderId: o.id }
   }
-
+  /** The quantity of an open spread: what its legs hold, or what was ordered while nothing has filled. */
+  spreadQty(t: Trade): number {
+    const held = this.legQty(t)
+    return held > 0 ? held : t.qtyOrdered
+  }
+  /** Changes when an open spread closes itself: take-profit and stop-loss as fractions. The change is journaled, so the receipt shows it (ADR-0016). */
+  setSpreadExits(tradeId: string, tp: number, sl: number): Result {
+    const t = this.trades.get(tradeId)
+    if (!t?.spread || t.state !== 'OPEN') return refuse(404, 'SPREAD_NOT_OPEN', 'Only an open spread has exit rules to change', { tradeId })
+    const mult = spreadInstrument(t.spread).multiplier
+    const levels = spreadExitLevels(t.spread, tp, sl, this.spreadQty(t), mult)
+    const [first] = levels.problems
+    if (first) return refuse(422, first.code, first.message, { field: first.field })
+    this.j('SpreadExitsChanged', { trade: t.id, from: { tp: t.spread.tpPct, sl: t.spread.slPct }, to: { tp, sl }, tp_net: levels.takeProfitNet, sl_net: levels.stopLossNet }, t.id)
+    t.spread.tpPct = tp; t.spread.slPct = sl
+    return { ok: true, tradeId }
+  }
   /** Late fee correction → ledger entry, receipt REVISED, wealth correction (REQ-ACC-005). */
   correctFee(tradeId: string, delta: Money, note: string): Result {
     const t = this.trades.get(tradeId)
@@ -277,7 +349,7 @@ export class AccountAuthority {
   // ── SimBroker ────────────────────────────────────────────────────────────
   private simBroker(o: Order) {
     const t = this.trades.get(o.tradeId)!
-    if (o.legs) { if (o.role === 'LEG') this.fillCombo(t, o, false); return }
+    if (o.legs) { this.workCombo(t, o); return }
     const q = this.d.market.quote(o.contract!)!
     const remaining = o.qty - o.filled
     if (remaining <= 0) return
@@ -293,18 +365,22 @@ export class AccountAuthority {
     }
   }
 
+  /** A working combo (an entry or a close) fills whenever its net price is reachable. */
+  private workCombo(t: Trade, o: Order) {
+    if (o.role === 'LEG' || o.role === 'EXIT') this.fillCombo(t, o, false)
+  }
   private chunk(o: Order, remaining: number) {
     if (o.role !== 'ENTRY' || remaining <= 3) return remaining
     return Math.min(remaining, Math.max(1, Math.ceil(remaining * (0.2 + this.rng.next() * 0.3))))
   }
 
   /** Apply one venue execution. Idempotent by ExecId (REQ-ACC-001). */
-  applyExecution(e: Omit<Exec, 'feesReported' | 'fees'>): boolean {
+  applyExecution(e: Omit<Exec, 'feesReported' | 'fees' | 'ux'>): boolean {
     if (this.execs.has(e.id)) return false
     const o = this.orders.get(e.orderId)
     if (!o) return false
     const t = this.trades.get(o.tradeId)!
-    const exec: Exec = { ...e, feesReported: false, fees: 0 }
+    const exec: Exec = { ...e, ux: this.d.market.underlying(parseContractId(e.contract).symbol)?.px ?? null, feesReported: false, fees: 0 }
     this.execs.set(e.id, exec)
     o.filled += e.qty; o.fillValue += e.qty * e.px; o.updatedTs = e.ts
     this.setOrder(o, o.filled >= o.qty ? 'FILLED' : (o.state === 'CANCEL_PENDING' ? 'CANCEL_PENDING' : 'PARTIAL'), null)
@@ -329,14 +405,26 @@ export class AccountAuthority {
     this.applyExecution({ id: this.id('E'), orderId: o.id, tradeId: o.tradeId, contract: o.contract!, side: o.side, qty, px, ts: this.now() })
   }
 
+  /**
+   * Whether a resting combo fills on this tick. A price that crosses every leg's market (the natural price) fills at once. A price at or
+   * better than the mid fills with some chance each tick, so it rests for a moment as a real combo does. Anything worse than the mid waits.
+   */
+  private comboReachable(o: Order, mid: Px): boolean {
+    const limit = o.limit ?? 0
+    const legs = o.legs ?? []
+    const natural = naturalNet(legs, (c) => this.d.market.quote(c))
+    const tick = tickFor(instrument(parseContractId(legs[0]?.contract ?? '').symbol), mid)
+    if (o.side === 'SELL' ? natural >= limit : natural <= limit) return true
+    const atMid = o.side === 'SELL' ? mid >= limit - tick : mid <= limit + tick
+    return atMid && (hash32(`${o.id}:${String(this.now())}`) % 100) / 100 < FILL_CHANCE_AT_MID // not the shared random stream: a resting combo must not change when a single-leg order fills
+  }
   private fillCombo(t: Trade, o: Order, force: boolean) {
     const legs = o.legs!
     const sideMult = (l: Leg) => (l.side === 'SELL' ? 1 : -1)
     let net = 0
     const pxs = legs.map((l) => { const q = this.d.market.quote(l.contract)!; net += sideMult(l) * q.mid * l.ratio; return q.mid })
     const netAbs = Math.abs(net)
-    const marketable = o.side === 'SELL' ? netAbs >= o.limit! - tickFor(instrument(parseContractId(legs[0]!.contract).symbol), netAbs) : netAbs <= o.limit! + 50_000
-    if (!force && !marketable && this.rng.next() > 0.08) return
+    if (!force && !this.comboReachable(o, netAbs)) return
     if (t.book === 'DRY' && force) {
       // DRY: legs fill at mid so the net equals the intent limit approximately (REQ-DRY-007)
     }
@@ -601,15 +689,15 @@ export class AccountAuthority {
     return Math.abs(t.spread!.legs.reduce((s, l) => s + (l.side === 'SELL' ? 1 : -1) * this.d.market.quote(l.contract)!.mid * l.ratio, 0))
   }
   private spreadRules(t: Trade) {
+    if (t.state === 'EXITING' && t.spread && this.openAbs(t) > 0 && ![...this.orders.values()].some((o) => o.tradeId === t.id && LIVE_STATES.includes(o.state))) {
+      t.exitReason = null // the close order was cancelled: the spread is open again and its rules run again
+      this.setTrade(t, 'OPEN', 'close_cancelled')
+      return
+    }
     if (t.state !== 'OPEN' || !t.spread || t.book === 'DRY') return
-    const sp = t.spread
-    const net = this.spreadNet(t)
-    if (sp.credit) {
-      if (net <= sp.netEntry * (1 - sp.tpPct)) this.closeSpread(t.id, 'SPREAD_TAKE_PROFIT')
-      else if (net >= sp.netEntry * (1 + sp.slPct)) this.closeSpread(t.id, 'SPREAD_STOP_LOSS')
-    } else if (net >= sp.netEntry * (1 + sp.tpPct)) this.closeSpread(t.id, 'SPREAD_TAKE_PROFIT')
+    const reason = exitReached(t.spread, t.spread.tpPct, t.spread.slPct, this.spreadNet(t))
+    if (reason) this.closeSpread(t.id, reason)
   }
-
   // ── closure (09 §5) ──────────────────────────────────────────────────────
   private entryTimeout(t: Trade) {
     if (t.origin !== 'STRATEGY' || t.state === 'CLOSED_FINAL') return
@@ -711,6 +799,19 @@ export class AccountAuthority {
     this.j('TradeStateChanged', { trade: t.id, state: s, reason }, t.id)
   }
 
+  /**
+   * The one open trade a position command is about. A bare ExposureKey names the broker position, which several
+   * trades can hold at once (REQ-A-024); it is enough only while exactly one does. With more, the command is
+   * refused rather than guessed: the owner must name the trade (its AllocationId, 05 §1).
+   */
+  private openTradeOf(contract: ContractId, tradeRef?: string): { trade: Trade } | { refusal: Result } {
+    const open = [...this.trades.values()].filter((t) => t.contract === contract && (t.state === 'OPEN' || t.state === 'EXITING') && this.openQty(t) > 0)
+    const named = tradeRef === undefined ? open : open.filter((t) => t.ref === tradeRef)
+    const [only, ...more] = named
+    if (only === undefined) return { refusal: refuse(404, 'POSITION_NOT_FOUND', 'No open position for this contract', { contract, ...(tradeRef === undefined ? {} : { trade: tradeRef }) }) }
+    if (more.length > 0) return { refusal: refuse(409, 'AMBIGUOUS_POSITION', `${String(named.length)} trades hold this contract. Name the trade you mean.`, { contract, trades: named.map((t) => t.ref) }) }
+    return { trade: only }
+  }
   openTradeFor(contract: ContractId): Trade | undefined {
     return [...this.trades.values()].find((t) => t.contract === contract && (t.state === 'OPEN' || t.state === 'EXITING') && this.openQty(t) > 0)
   }

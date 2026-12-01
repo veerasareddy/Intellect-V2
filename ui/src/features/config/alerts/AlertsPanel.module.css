@@ -1,0 +1,22 @@
+.panel { display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; border-radius: 12px; background: #0a1120; border: 1px solid #1c2740; }
+.title { margin: 8px 0 0; font: 800 10.5px var(--font-ui); letter-spacing: 1.2px; text-transform: uppercase; color: #d4af55; }
+.title:first-child { margin-top: 0; }
+.note { margin: 0; font: 11.5px/1.5 var(--font-ui); color: #94a3b8; }
+.problem { margin: 0; font: 12px var(--font-ui); color: var(--tone-bad); }
+.scroll { max-height: 320px; overflow: auto; border: 1px solid #1c2740; border-radius: 8px; }
+.matrix { width: 100%; border-collapse: collapse; font: 11.5px var(--font-mono); }
+.matrix th { position: sticky; top: 0; padding: 6px 10px; text-align: left; font: 700 9.5px var(--font-mono); letter-spacing: 1px; text-transform: uppercase; color: #64748b; background: #0a1120; border-bottom: 1px solid var(--border); }
+.matrix td { padding: 6px 10px; border-bottom: 1px solid #1e293b40; }
+.matrix small { display: block; font: 10px var(--font-mono); color: #64748b; }
+.cell { text-align: center; color: #475569; }
+.cell[data-routed='true'][data-on='true'] { color: var(--tone-good); font-weight: 800; }
+.cell[data-routed='true'][data-on='false'] { color: var(--amber); }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.pick { display: flex; flex-direction: column; gap: 4px; max-width: 360px; margin-bottom: 8px; font: 700 0.58rem var(--font-mono); letter-spacing: 1.4px; text-transform: uppercase; color: #64748b; }
+.pick select { padding: 7px 8px; border-radius: 7px; font: 12px var(--font-mono); color: var(--text); background: #0a1120; border: 1px solid var(--border-strong); text-transform: none; letter-spacing: 0; }
+.previews { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+@media (max-width: 1250px) { .previews { grid-template-columns: 1fr; } }
+.message { margin: 0; padding: 10px 12px; border-radius: 10px; background: #0d1626; border: 1px solid #1c2740; }
+.message figcaption { margin-bottom: 6px; font: 700 0.58rem var(--font-mono); letter-spacing: 1.4px; text-transform: uppercase; color: #64748b; }
+.message strong { display: block; margin-bottom: 4px; font: 700 12px var(--font-ui); color: #e5edf7; }
+.message pre { margin: 0; white-space: pre-wrap; font: 11.5px/1.5 var(--font-mono); color: #cbd5e1; }

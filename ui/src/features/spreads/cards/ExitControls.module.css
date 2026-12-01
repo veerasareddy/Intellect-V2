@@ -1,0 +1,26 @@
+.box { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.title { margin: 0; font: 800 10px var(--font-ui); letter-spacing: 1.2px; text-transform: uppercase; color: #d4af55; }
+.title small { font: 600 10px var(--font-ui); letter-spacing: 0; text-transform: none; color: #64748b; }
+.rules { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; }
+.rule { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.label { font: 700 0.58rem var(--font-mono); letter-spacing: 1.4px; text-transform: uppercase; color: #64748b; }
+.line { display: grid; grid-template-columns: 30px minmax(0, 1fr) auto 30px; gap: 5px; align-items: center; }
+.input { padding: 6px; text-align: center; border-radius: 7px; font: 800 1rem var(--font-mono); color: var(--text); background: #0a1120; border: 1px solid var(--border-strong); min-width: 0; }
+.input[aria-invalid='true'] { border-color: var(--tone-bad); }
+.input:focus-visible { outline: 2px solid var(--gold); outline-offset: 1px; }
+.unit { font: 700 12px var(--font-mono); color: #94a3b8; }
+.step { height: 30px; border-radius: 7px; font: 800 1rem var(--font-mono); color: #cbd5e1; background: #111c30; border: 1px solid var(--border-strong); cursor: pointer; }
+.step:hover { border-color: var(--gold); color: var(--gold); }
+.chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.chip { padding: 3px 8px; border-radius: 6px; font: 600 10.5px var(--font-mono); color: #cbd5e1; background: #111c30; border: 1px solid var(--border-strong); cursor: pointer; }
+.chip:hover { border-color: var(--gold); color: var(--gold); }
+.outcome { margin: 0; font: 600 11.5px var(--font-mono); font-variant-numeric: tabular-nums; }
+.outcome[data-tone='good'] { color: var(--tone-good); }
+.outcome[data-tone='bad'] { color: var(--tone-bad); }
+.problem { margin: 0; font: 12px/1.45 var(--font-ui); color: var(--tone-bad); }
+.warn { margin: 0; font: 12px/1.45 var(--font-ui); color: var(--amber); }
+.actions { display: flex; gap: 8px; }
+.save, .reset { padding: 7px 14px; border-radius: 8px; font: 700 12px var(--font-ui); cursor: pointer; }
+.save { color: #0b1220; background: var(--gold); border: 1px solid var(--gold); }
+.reset { color: var(--text-muted); background: transparent; border: 1px solid var(--border-strong); }
+.save:disabled, .reset:disabled { opacity: 0.5; cursor: not-allowed; }

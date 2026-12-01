@@ -1,0 +1,6 @@
+.page { min-height: calc(100vh - var(--banner-height)); padding: 10px 14px 24px; box-sizing: border-box; color: #edf3ff; font-family: var(--font-ui); }
+.content { max-width: 1440px; margin: 0 auto; }
+.notice { margin: 0 0 12px; font: 0.9rem var(--font-ui); }
+.notice[data-tone='bad'] { color: var(--red); }
+.notice[data-tone='warn'] { color: var(--amber); }
+.notice[data-tone='muted'] { color: #64748b; }

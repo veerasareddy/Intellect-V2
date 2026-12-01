@@ -53,7 +53,6 @@ class FakeSocket extends EventTarget {
   onclose: ((e: CloseEvent) => void) | null = null
   onerror: ((e: Event) => void) | null = null
   private stop: (() => void) | null = null
-  private inbox: { last?: Record<string, unknown> } = {}
   constructor(url: string | URL) {
     super()
     this.url = String(url)
@@ -62,13 +61,13 @@ class FakeSocket extends EventTarget {
       if (this.readyState !== 0) return
       this.readyState = 1
       const ev = new Event('open'); this.onopen?.(ev); this.dispatchEvent(ev)
-      this.stop = openStream(u.pathname, u.searchParams, (data) => {
+      this.stop = openStream(u.pathname, (data) => {
         if (this.readyState !== 1) return
         const m = new MessageEvent('message', { data: JSON.stringify(data) }); this.onmessage?.(m); this.dispatchEvent(m)
-      }, (path) => { const key = `WS ${path}`; if (!window.__mockMissing.includes(key)) window.__mockMissing.push(key) }, this.inbox)
+      }, (path) => { const key = `WS ${path}`; if (!window.__mockMissing.includes(key)) window.__mockMissing.push(key) })
     }, 10)
   }
-  send(data: unknown) { try { const m = JSON.parse(String(data)); if (m && typeof m === 'object') this.inbox.last = m } catch { /* non-JSON keepalive */ } }
+  send(): void { /* the UI sends only keepalives on the sockets it opens */ }
   close() {
     if (this.readyState >= 2) return
     this.readyState = 3; this.stop?.()

@@ -1,0 +1,18 @@
+.particles { position: fixed; inset: 0; z-index: 0; pointer-events: none; }
+.grid {
+  position: fixed; inset: 0; z-index: 1; pointer-events: none;
+  background-image:
+    linear-gradient(rgba(31, 45, 61, 0.45) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(31, 45, 61, 0.45) 1px, transparent 1px);
+  background-size: 72px 72px;
+  mask-image: radial-gradient(ellipse at 50% 50%, black 30%, transparent 80%);
+}
+.orb { position: fixed; z-index: 1; pointer-events: none; border-radius: 50%; }
+.orbBlue { top: -12%; left: -6%; width: 700px; height: 700px; filter: blur(90px); background: radial-gradient(circle, rgba(14, 42, 71, 0.7) 0%, transparent 68%); }
+.orbGreen { bottom: -8%; right: 4%; width: 550px; height: 550px; filter: blur(80px); background: radial-gradient(circle, rgba(20, 53, 37, 0.55) 0%, transparent 68%); }
+.orbGold { top: 40%; right: -10%; width: 400px; height: 400px; filter: blur(70px); background: radial-gradient(circle, rgba(201, 168, 76, 0.05) 0%, transparent 65%); }
+.watermark {
+  position: fixed; top: 50%; left: 50%; z-index: 0; transform: translate(-50%, -50%);
+  font-size: 200px; font-weight: 900; letter-spacing: 24px; white-space: nowrap;
+  color: rgba(201, 168, 76, 0.018); user-select: none; pointer-events: none;
+}

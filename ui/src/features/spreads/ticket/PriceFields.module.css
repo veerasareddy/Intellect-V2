@@ -1,0 +1,5 @@
+.price { display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px; gap: 8px; align-items: stretch; }
+.value { display: flex; align-items: center; justify-content: center; padding: 8px; border-radius: 9px; font: 800 1.5rem var(--font-mono); font-variant-numeric: tabular-nums; color: var(--gold); background: #0a1120; border: 1px solid var(--border-strong); }
+.step { border-radius: 9px; font: 800 1.3rem var(--font-mono); color: #cbd5e1; background: #111c30; border: 1px solid var(--border-strong); cursor: pointer; }
+.step:hover:not(:disabled) { border-color: var(--gold); color: var(--gold); }
+.step:disabled { opacity: 0.5; cursor: not-allowed; }

@@ -348,6 +348,76 @@ Per-ExposureKey `ENTRY_BLOCKED(reason)` is a SCOPE overlay, not a platform mode.
 | APPLIED | Newer version applied | SUPERSEDED | T-FSM-105 |
 | SUPERSEDED | Owner rolls back to it | APPLIED (as a new version number) | T-FSM-106 |
 
+### Scanner or strategy definition (ConfigAuthority, per ScannerId or StrategyId; REQ-STU-001 … 022, ADR-0020)
+`PAUSED` is the owner's on/off switch (`enabled = false` in the config; the UI word is "Disable").
+`RETIRING`, `ARCHIVED` and `PURGED` are **never stored as config values**: they live in the
+journaled lifecycle record, which a rollback, import or content-pack update cannot overwrite
+(REQ-STU-010). A strategy has obligations (12 §9.7); a scanner has none. **A version is never edited**:
+every change, including one the system makes on the owner's behalf, is a new version (REQ-STU-019).
+```mermaid
+stateDiagram-v2
+  [*] --> DRAFT
+  DRAFT --> ACTIVE
+  ACTIVE --> PAUSED
+  PAUSED --> ACTIVE
+  ACTIVE --> RETIRING
+  PAUSED --> RETIRING
+  ACTIVE --> ARCHIVED
+  PAUSED --> ARCHIVED
+  DRAFT --> ARCHIVED
+  RETIRING --> ARCHIVED
+  ARCHIVED --> DRAFT: restore
+  ARCHIVED --> PURGED: never applied
+  DRAFT --> PURGED: never applied
+  PURGED --> [*]
+```
+| From | Event | To | Test |
+|---|---|---|---|
+| — | Create: blank, duplicate or from a template; id reserved | DRAFT | T-FSM-192 |
+| DRAFT | Edit saved (draft version + 1); rename never leaves DRAFT or changes the plan | DRAFT | T-FSM-193 |
+| DRAFT | Apply of a validated definition with an acceptable preview succeeds; plan epoch advances | ACTIVE | T-FSM-194 |
+| ACTIVE | Edit applied: new version (`OWNER_EDIT`), plan activated and barrier applied | ACTIVE (version + 1) | T-FSM-195 |
+| ACTIVE | Owner pauses (Disable); the barrier stops evaluation and revokes unsent entries | PAUSED | T-FSM-196 |
+| PAUSED | Owner resumes; the definition still validates against the current catalogue | ACTIVE | T-FSM-197 |
+| ACTIVE, PAUSED | A strategy's last scanner is retired or removed | PAUSED(`NO_SCANNER`) | T-FSM-198 |
+| ACTIVE, PAUSED | Owner deletes with a matching structural DependencyToken; **at the account barrier** the strategy has obligations | RETIRING | T-FSM-199 |
+| ACTIVE, PAUSED | Owner deletes with a matching structural DependencyToken; at the barrier no obligation exists (always for a scanner) | ARCHIVED | T-FSM-200 |
+| DRAFT | Owner deletes a draft that was ever applied or that anything refers to | ARCHIVED | T-FSM-201 |
+| DRAFT | Owner deletes a draft that was never applied and nothing refers to (`can_purge`) | PURGED | T-FSM-202 |
+| RETIRING | Every obligation is empty **on evidence**: no trade short of CLOSED_FINAL, no PLANNED trade, no entry order in CREATED, SUBMITTING, ACKED, PARTIAL, CANCEL_PENDING or UNKNOWN, no receipt short of FINAL | ARCHIVED | T-FSM-203 |
+| ARCHIVED | Owner purges a definition that was **never applied** and for which `can_purge` (10 §3b) holds | PURGED (id stays reserved) | T-FSM-204 |
+| ARCHIVED | Owner restores with an authenticated command | DRAFT (new version, `cause = RESTORE`; never ACTIVE directly) | T-FSM-205 |
+| RETIRING, ARCHIVED, PURGED | A restart, replay, rollback, import or content-pack update names it as active | unchanged; refused `DEFINITION_ARCHIVED` or `DEFINITION_RETIRING` | T-FSM-206 |
+| ACTIVE, PAUSED | A delete command carries a DependencyToken whose structural part no longer matches | unchanged; refused `DEPENDENCIES_CHANGED` | T-FSM-207 |
+| DRAFT | Apply refused: invalid, unsupported primitive, quota, slot capacity, no preview, or a STUB preview outside the test profile | DRAFT; refused with the named reason | T-FSM-208 |
+| RETIRING | An entry order is still unresolved or a late fill arrives; no timer releases it | RETIRING (the fill is booked and protected under its own ConfigReceipt) | T-FSM-209 |
+| ACTIVE, PAUSED | A referenced scanner is retired: a successor version is written in the same plan epoch (`cause = SCANNER_RETIRED`); every earlier version is unchanged | same state, version + 1 | T-FSM-210 |
+| ACTIVE, PAUSED | A rollback or import would restore a version that names a retired scanner: applied as a new version without it, exclusion shown | same state, version + 1 (`cause = ROLLBACK` or `IMPORT`) | T-FSM-211 |
+| RETIRING | Owner tries to restore it | unchanged; refused `DEFINITION_RETIRING` | T-FSM-212 |
+### Retirement acknowledgement and cleanup (ConfigAuthority, AccountAuthorities, SignalEngine, MarketHub; per delete or pause command and plan epoch)
+Three separate acknowledgements, so the UI says only what is proved (REQ-STU-020, REQ-STU-021).
+```mermaid
+stateDiagram-v2
+  [*] --> ACCEPTED
+  ACCEPTED --> ENTRIES_STOPPED
+  ENTRIES_STOPPED --> CLEANUP_COMPLETE
+  ENTRIES_STOPPED --> CLEANUP_RETRYING
+  CLEANUP_RETRYING --> CLEANUP_COMPLETE
+  CLEANUP_RETRYING --> CLEANUP_STUCK
+  CLEANUP_STUCK --> CLEANUP_COMPLETE
+  CLEANUP_COMPLETE --> [*]
+```
+| From | Event | To | Test |
+|---|---|---|---|
+| — | `PlanActivated(epoch)` journaled: the linearization point of the command | ACCEPTED | T-FSM-213 |
+| ACCEPTED | Every AccountAuthority has applied the barrier, revoked unsent entries and journaled `PlanBarrierApplied`; the SignalEngine has swapped its plan | ENTRIES_STOPPED | T-FSM-214 |
+| ENTRIES_STOPPED | Reconcile finds the ledger empty for the id: no task, timer, cache, cooldown, queued signal or claim | CLEANUP_COMPLETE | T-FSM-215 |
+| ENTRIES_STOPPED | A release step fails or exceeds its time limit | CLEANUP_RETRYING (backoff with jitter, attempt n) | T-FSM-216 |
+| CLEANUP_RETRYING | Reconcile succeeds | CLEANUP_COMPLETE | T-FSM-217 |
+| CLEANUP_RETRYING | Third failure | CLEANUP_STUCK (REPORT; retries continue at the longest backoff; entries stay stopped) | T-FSM-218 |
+| CLEANUP_STUCK | Reconcile succeeds | CLEANUP_COMPLETE | T-FSM-219 |
+| ACCEPTED, ENTRIES_STOPPED, CLEANUP_RETRYING, CLEANUP_STUCK | The process restarts | same state; each account applies the latest activated barrier **before any EntryIntent**, and cleanup is recomputed from the plan and the obligations, so nothing is released twice | T-FSM-220 |
+| ACCEPTED | An account has not yet applied the barrier | ACCEPTED; that account accepts no entry (`studio_barrier_lag`, SCOPE) | T-FSM-221 |
 ### Receipt (AccountAuthority, per trade)
 
 | From | Event | To | Test |

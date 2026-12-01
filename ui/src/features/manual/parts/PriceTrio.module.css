@@ -1,0 +1,9 @@
+.trio { display: grid; grid-template-columns: 1fr auto 1.15fr auto 1fr; align-items: center; gap: 4px; padding: 6px 0; border-top: 1px solid rgba(30, 41, 59, 0.7); }
+.card { --c: #e5edf7; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 5px 4px; border-radius: 10px; background: color-mix(in srgb, var(--c) 7%, #0a1120); border: 1px solid color-mix(in srgb, var(--c) 35%, transparent); }
+.card[data-kind='bid'] { --c: var(--tone-good); }
+.card[data-kind='entry'] { --c: var(--amber); }
+.card[data-kind='target'] { --c: var(--cyan); }
+.card span { font: 800 9px var(--font-mono); letter-spacing: 1.4px; color: var(--c); }
+.card strong { font: 800 1.2rem var(--font-mono); font-variant-numeric: tabular-nums; color: var(--c); }
+.card small { font: 9px var(--font-mono); color: #64748b; text-align: center; }
+.arrow { color: #475569; font-size: 12px; }

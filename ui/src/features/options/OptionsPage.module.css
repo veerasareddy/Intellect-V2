@@ -1,0 +1,7 @@
+.page { min-height: calc(100vh - var(--banner-height)); padding: 0 0 40px; color: #edf3ff; font-family: var(--font-mono); font-size: 12px; }
+.body { display: flex; flex-direction: column; gap: 14px; padding: 14px 18px; }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; align-items: stretch; }
+.stale { margin: 0; font: 12px var(--font-ui); color: var(--amber); }
+.error { max-width: 560px; margin: 32px auto; padding: 22px 26px; border-radius: 14px; font: 12px/1.6 var(--font-ui); color: #94a3b8; background: linear-gradient(160deg, #111d33, #0a1220); border: 1px solid rgba(239, 68, 68, 0.4); }
+.error strong { display: block; margin-bottom: 8px; font-size: 16px; color: #ef4444; }
+.loading { padding: 16px 0; font: 0.9rem var(--font-ui); color: #64748b; }

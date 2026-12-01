@@ -1,0 +1,28 @@
+.wrap { overflow-x: auto; }
+.table { width: 100%; border-collapse: collapse; font: 0.76rem var(--font-mono); }
+.table th { padding: 6px 6px; text-align: left; font: 700 0.64rem var(--font-mono); letter-spacing: 1px; text-transform: uppercase; color: #64748b; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.table td { padding: 8px 6px; border-bottom: 1px solid #1e293b40; vertical-align: middle; white-space: nowrap; }
+.table th[data-num='true'], .table td[data-num='true'] { text-align: right; font-variant-numeric: tabular-nums; }
+.table tbody tr:hover { background: rgba(148, 163, 184, 0.04); }
+.sym { font-weight: 800; color: #e5edf7; }
+.muted { color: #64748b; }
+.legs { color: #7dd3fc; font-weight: 600; }
+.tag { margin-left: 6px; padding: 1px 5px; border-radius: 4px; font: 700 8px var(--font-mono); color: var(--blue); background: rgba(59, 130, 246, 0.12); border: 1px solid rgba(59, 130, 246, 0.3); }
+.broker { font-size: 0.7rem; font-weight: 700; color: var(--gold); }
+.actions { display: flex; align-items: center; gap: 6px; justify-content: flex-end; }
+.close { padding: 4px 12px; border-radius: 6px; font: 700 11px var(--font-ui); color: var(--tone-bad); background: rgba(239, 68, 68, 0.1); border: 1px solid rgba(239, 68, 68, 0.4); cursor: pointer; }
+.close:hover:not(:disabled) { background: rgba(239, 68, 68, 0.2); }
+.close:disabled { opacity: 0.45; cursor: not-allowed; }
+.more { width: 26px; height: 26px; border-radius: 6px; color: #94a3b8; background: transparent; border: 1px solid var(--border); cursor: pointer; }
+.more[aria-expanded='true'] { color: var(--gold); border-color: var(--gold); }
+.detail td { padding: 0; background: #0a1120; }
+.empty { padding: 14px 12px; text-align: center; font: 12px/1.6 var(--font-ui); color: #64748b; }
+.empty strong { display: block; margin-bottom: 4px; font-size: 13px; color: #cbd5e1; }
+.good { color: var(--tone-good); }
+.bad { color: var(--tone-bad); }
+.gold { color: var(--gold); }
+.modify { padding: 4px 12px; border-radius: 6px; font: 700 11px var(--font-ui); color: var(--gold); background: rgba(201, 168, 76, 0.08); border: 1px solid rgba(201, 168, 76, 0.45); cursor: pointer; }
+.modify:hover:not(:disabled) { background: rgba(201, 168, 76, 0.18); }
+.modify:disabled { opacity: 0.45; cursor: not-allowed; }
+.hint { margin: 8px 8px 2px; font: 11px var(--font-ui); color: #64748b; }
+.sub { display: block; margin-top: 2px; font: 10.5px var(--font-mono); color: #64748b; }

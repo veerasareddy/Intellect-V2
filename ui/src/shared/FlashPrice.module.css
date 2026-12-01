@@ -1,0 +1,7 @@
+.price { display: block; padding: 3px 6px; border-radius: 3px; text-align: right; font-variant-numeric: tabular-nums; transition: background-color 0.3s ease-out; }
+.price[data-kind='bid'] { color: #6ee7a0; }
+.price[data-kind='ask'] { color: #fca5a5; }
+.price[data-flash='up'] { background: rgba(34, 197, 94, 0.22); transition-duration: 0s; }
+.price[data-flash='down'] { background: rgba(239, 68, 68, 0.22); transition-duration: 0s; }
+@media (prefers-reduced-motion: reduce) { .price { transition: none; } }
+.price[data-inline='true'] { display: inline-block; padding: 1px 3px; text-align: left; }

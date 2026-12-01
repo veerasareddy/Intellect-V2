@@ -1,0 +1,11 @@
+.svg { --c: var(--tone-good); width: 100%; height: 140px; }
+.svg[data-tone='bad'] { --c: var(--tone-bad); }
+.stop { stop-color: var(--c); }
+.line { fill: none; stroke: var(--c); stroke-width: 2; vector-effect: non-scaling-stroke; }
+.zero { stroke: #475569; stroke-dasharray: 4 4; vector-effect: non-scaling-stroke; }
+.dot { fill: var(--c); }
+.now { font: 800 13px var(--font-mono); }
+.now[data-tone='good'] { color: var(--tone-good); }
+.now[data-tone='bad'] { color: var(--tone-bad); }
+.foot { display: flex; justify-content: space-between; margin-top: 4px; font: 10px var(--font-mono); color: var(--text-dim); }
+.empty { margin: 0; padding: 24px; text-align: center; font: 12px var(--font-ui); color: #64748b; }

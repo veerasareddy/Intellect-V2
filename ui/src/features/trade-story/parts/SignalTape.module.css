@@ -1,0 +1,11 @@
+.tape { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
+.row { display: grid; grid-template-columns: 96px 150px 130px 1fr 70px minmax(0, 1.6fr); gap: 12px; align-items: center; width: 100%; padding: 8px 14px; border: 0; border-top: 1px solid rgba(148, 163, 184, 0.05); background: transparent; text-align: left; font: 11px var(--font-mono); color: #a9b7d4; cursor: pointer; }
+.row:hover { background: rgba(30, 41, 59, 0.55); }
+.time { color: var(--text-dim); }
+.scanner { color: var(--gold); font-weight: 700; }
+.contract { color: var(--cyan); font-weight: 700; }
+.trigger { color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.price { text-align: right; }
+.outcome { color: var(--red); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row[data-ok='true'] .outcome { color: var(--green); }
+.empty { margin: 0; padding: 20px; text-align: center; font: 12px var(--font-ui); color: var(--text-dim); }

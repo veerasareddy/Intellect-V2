@@ -1,0 +1,13 @@
+.svg { width: 100%; height: 170px; border-radius: 8px; background: rgba(5, 10, 20, 0.8); }
+.band[data-i='0'] { fill: rgba(167, 139, 250, 0.1); }
+.band[data-i='1'] { fill: rgba(125, 211, 252, 0.08); }
+.band[data-i='2'] { fill: rgba(251, 191, 36, 0.08); }
+.band[data-i='3'] { fill: rgba(74, 222, 128, 0.08); }
+.area { fill: rgba(201, 168, 76, 0.1); }
+.plan { fill: none; stroke: var(--gold); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+.actual { fill: none; stroke: var(--green); stroke-width: 2; vector-effect: non-scaling-stroke; }
+.marker { fill: var(--green); stroke: #0b1220; stroke-width: 1; }
+.legend { display: flex; gap: 14px; margin-top: 6px; font: 9px var(--font-mono); color: #64748b; }
+.planKey { color: var(--gold); }
+.actualKey { color: var(--green); }
+.empty { font: 12px var(--font-ui); color: #64748b; }

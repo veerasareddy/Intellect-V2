@@ -17,16 +17,16 @@ test runs against engine code.
 | Status | Count | of which P0 | P1 | P2 |
 |---|---|---|---|---|
 | V2.0 | 71 | 46 | 22 | 3 |
-| V2.0 CHANGED | 50 | 44 | 6 | 0 |
-| V2.1 | 23 | 2 | 13 | 8 |
+| V2.0 CHANGED | 51 | 45 | 6 | 0 |
+| V2.1 | 22 | 1 | 13 | 8 |
 | **Total** | **144** | | | |
 
-Two deferrals are **P0** rows: IFL-016 (Options Intelligence page; its metrics still ship on the
-Health page) and IFL-068 (automated spread lane; manual spreads ship in V2.0).
+One deferral is a **P0** row: IFL-068 (automated spread lane; manual spreads ship in V2.0). IFL-016
+(Options Intelligence page) came back into V2.0 by the owner's instruction of 2026-11-16 (D-36).
 
 | ID | Category | Pri | Baseline feature | V2 location | Owner (crate::module, ADR-0014) | Slice | Test | Status |
 |---|---|---|---|---|---|---|---|---|
-| IFL-001 | UI | P0 | Trade Center and active trade operations | Trade Story (V1 Trade Center) + Positions | api, trading::account | S4 | T-IFL-001 | **V2.0** |
+| IFL-001 | UI | P0 | Trade Center and active trade operations | Trade Story (V1 Trade Center) + Positions | api, trading::account | S4 | T-IFL-001 | **V2.0 CHANGED** — owner 2026-11-17: Trade Story has no Active or Compare tab; active trade operations (open positions, working orders, shields) are on Positions |
 | IFL-002 | UI | P0 | Manual options scalp workspace and strike/quantity controls | Manual | trading::account (OMS), UI | S4 | T-IFL-002 | **V2.0** |
 | IFL-003 | UI | P0 | Fast live quote panel and safety bar | Manual: live quote panel + safety bar | market | S4 | T-IFL-003 | **V2.0 CHANGED** — quote shows per-side age and qualification (REQ-MD-015); route badge (REQ-UI-050) |
 | IFL-004 | UI | P0 | Manual active orders / amend / cancel | Manual: active orders strip | trading::account | S4 | T-IFL-004 | **V2.0 CHANGED** — order truth SENT→WORKING→FILLED (REQ-UI-048) |
@@ -41,7 +41,7 @@ Health page) and IFL-068 (automated spread lane; manual spreads ship in V2.0).
 | IFL-013 | UI | P1 | Historical review and trade reports | Analytics | research (reporting) | S7 | T-IFL-013 | **V2.0 CHANGED** — trimmed panels; removed panels listed as IFL-091 and in 28 §5 |
 | IFL-014 | UI | P1 | Health and readiness diagnostics | Health (landing) | runtime (Doctor), market | S1 | T-IFL-014 | **V2.0 CHANGED** — readiness strip names blocking reason and scope (28 A3) |
 | IFL-015 | UI | P1 | Charts workspace | — (Health candles, Manual chart) | market | — | T-IFL-015 | **V2.1** — Charts page; content available on Health and Manual |
-| IFL-016 | UI | P0 | Options Intelligence workspace | Health market-context strip (metrics); full page later | market (intelligence) | S1 | T-IFL-016 | **V2.1** — P0 in baseline: page deferred, metrics computed in V2.0 (REQ-MD-010). Needs explicit sign-off |
+| IFL-016 | UI | P0 | Options Intelligence workspace | Options (page 11); its metrics also on the Health market-context strip | market (intelligence), UI | S1 | T-IFL-016, T-INTEL-001 … 008 | **V2.0 CHANGED** — page returns to V2.0 by owner instruction (D-36, REQ-UI-055); the metrics are REQ-MD-010 |
 | IFL-017 | UI | P1 | Live feed and notifications rail | Health event feed | api (live events) | S1 | T-IFL-017 | **V2.1** — separate Live Feed page; feed shown on Health |
 | IFL-018 | UI | P1 | Backtest simulator and strategy builder | — | research (backtest) | — | T-IFL-018 | **V2.1** — backtest simulator and strategy builder UI |
 | IFL-019 | UI | P1 | Paper simulation dashboard | Dry Run DRY book (Analytics, Trade Story 🧪) | trading::account (SimBroker) | S2 | T-IFL-019 | **V2.0 CHANGED** — paper simulation is the Dry Run pipeline (16), not a separate page |
@@ -87,14 +87,14 @@ Health page) and IFL-068 (automated spread lane; manual spreads ship in V2.0).
 | IFL-059 | Market | P1 | Market regime classification | — | market (regime) | — | T-IFL-059 | **V2.1** — regime classification and regime attribution |
 | IFL-060 | Market | P0 | Options strike warmup and subscriptions | — | market (subscriptions) | S1 | T-IFL-060 | **V2.0 CHANGED** — priority planner shared with history fills (11 §3, §4a) |
 | IFL-061 | Signals | P1 | Existing scanner catalog and runner | Config → Scanners | trading::signal | S5 | T-IFL-061 | **V2.0** — ported scanner by scanner; count claimed only after the port |
-| IFL-062 | Signals | P0 | Custom scanner rules | Config → Scanners | trading::signal | S5 | T-IFL-062 | **V2.0** — REQ-SIG-001 |
+| IFL-062 | Signals | P0 | Custom scanner rules | Config → Scanner & Strategy Studio | trading::signal + runtime (ConfigAuthority) | S2, S5 | T-IFL-062 | **V2.0** — REQ-SIG-001, REQ-STU-001 … 022 (create, edit, duplicate, rename, disable, delete, restore; zero operational residue) |
 | IFL-063 | Signals | P0 | Option strike scanner | Config → Option Strike Scanners | trading::signal | S5 | T-IFL-063 | **V2.0** — REQ-SIG-002, -003 |
 | IFL-064 | Signals | P0 | Live scanner trigger engine | — | trading::signal | S5 | T-IFL-064 | **V2.0** |
 | IFL-065 | Signals | P0 | Market gate, eligibility and reject reasons | Trade Story → Decisions | trading::signal | S5 | T-IFL-065 | **V2.0** — gate order REQ-SIG-006 |
 | IFL-066 | Signals | P0 | Strategy rules, study and signal context | Config → Strategies | trading::signal | S5 | T-IFL-066 | **V2.0 CHANGED** — target resolution order (REQ-SIG-017); T1/T2/T3 partial exits per D-22 |
 | IFL-067 | Signals | P1 | Scanner fusion and candidate ranking | — | trading::signal | — | T-IFL-067 | **V2.1** — scanner fusion and candidate ranking |
 | IFL-068 | Signals | P0 | Spread strategy execution | — | trading::signal + Spread Desk | — | T-IFL-068 | **V2.1** — automated spread lane (D-05) |
-| IFL-069 | Config | P0 | Versioned config activation | Config → History | runtime (ConfigAuthority) | S2 | T-IFL-069 | **V2.0** — REQ-CFG-003 |
+| IFL-069 | Config | P0 | Versioned config activation | Config → History | runtime (ConfigAuthority) | S2 | T-IFL-069 | **V2.0** — REQ-CFG-003, REQ-STU-006, -007 (preview, atomic plan swap) |
 | IFL-070 | Config | P0 | Existing config field and section catalog | Config | runtime (ConfigAuthority) | S2 | T-IFL-070 | **V2.0 CHANGED** — every field in the manifest, schema-coverage test (REQ-CFG-002) |
 | IFL-071 | Config | P0 | Instrument registry config UI | Config → Instruments | runtime (ConfigAuthority) | S2 | T-IFL-071 | **V2.0 CHANGED** — plus option-series registry and calendars (05 §1, REQ-MD-017) |
 | IFL-072 | Config | P1 | User management and role administration | — | api (identity) | — | T-IFL-072 | **V2.1** — multi-user roles; V2.0 is one owner per install (D-24 signed) |

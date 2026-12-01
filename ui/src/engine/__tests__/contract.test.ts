@@ -1,7 +1,7 @@
 import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
-import { fmtPx, mul, parsePx, pxToNumber, toPx } from '../contract/money'
-import { formatContractId, parseContractId } from '../contract/contractId'
+import { fmtMoney, fmtPx, minorUnits, mul, parsePx, pxToNumber, toPx } from '../contract/money'
+import { contractFor, contractShort, exposureKey, formatContractId, parseContractId, type ContractKey } from '../contract/contractId'
 import { isOnTick, roundToTick, tickFor } from '../contract/tick'
 import { INSTRUMENTS } from '../fixtures/instruments'
 
@@ -34,27 +34,124 @@ describe('fixed-point money (REQ-A-016)', () => {
   })
 })
 
-describe('ContractId (REQ-A-015, T-A-015)', () => {
-  it('formats and parses the canonical form', () => {
-    const c = { symbol: 'SPX', expiry: '20261112', strike: parsePx('5900'), right: 'C' as const }
-    expect(formatContractId(c)).toBe('SPX:20261112:5900:C')
-    expect(parseContractId('SPX:20261112:5900:C')).toEqual(c)
+const key = (over: Partial<ContractKey> = {}): ContractKey =>
+  ({ market: null, optionClass: 'SPXW', underlying: 'SPX', expiry: '20261112', strike: parsePx('5900'), right: 'C', ...over })
+
+describe('ContractId (REQ-A-015, T-A-015, 05 §1)', () => {
+  it('formats and parses the canonical CLASS:UNDERLYING:YYYYMMDD:STRIKE:RIGHT form', () => {
+    expect(formatContractId(key())).toBe('SPXW:SPX:20261112:5900:C')
+    expect(parseContractId('SPXW:SPX:20261112:5900:C')).toEqual({ ...key(), symbol: 'SPX' })
   })
+
+  it('names the exact futures month for a futures option, and derives the instrument root', () => {
+    const id = formatContractId(key({ optionClass: 'EW', underlying: 'ES.202612' }))
+    expect(id).toBe('EW:ES.202612:20261112:5900:C')
+    expect(parseContractId(id).symbol).toBe('ES')
+  })
+
   it('keeps half strikes without trailing zeros', () => {
-    expect(formatContractId({ symbol: 'QQQ', expiry: '20261112', strike: parsePx('507.5'), right: 'P' })).toBe('QQQ:20261112:507.5:P')
+    expect(formatContractId(key({ optionClass: 'QQQ', underlying: 'QQQ', strike: parsePx('507.5'), right: 'P' }))).toBe('QQQ:QQQ:20261112:507.5:P')
   })
-  it('rejects malformed ids', () => {
-    for (const bad of ['SPX:2026111:5900:C', 'SPX:20261112:5900:X', 'SPX:20261112::C', 'spx'])
+
+  it('rejects the legacy four-part form and other malformed ids', () => {
+    for (const bad of ['SPX:20261112:5900:C', 'SPXW:SPX:2026111:5900:C', 'SPXW:SPX:20261112:5900:X', 'SPXW:SPX:20261112::C', 'spx', ''])
       expect(() => parseContractId(bad)).toThrow()
   })
+
   it('round-trips random contracts', () => {
     fc.assert(fc.property(
       fc.constantFrom('SPX', 'SPY', 'ES', 'NQ', 'QQQ', 'IWM'),
       fc.integer({ min: 1, max: 40000 }), fc.boolean(), fc.constantFrom('C', 'P'),
       (symbol, k, half, right) => {
-        const c = { symbol, expiry: '20261112', strike: parsePx(String(k)) + (half ? 500_000 : 0), right: right as 'C' | 'P' }
-        expect(parseContractId(formatContractId(c))).toEqual(c)
+        const inst = INSTRUMENTS[symbol]!
+        const id = contractFor(inst, '20261112', parsePx(String(k)) + (half ? 500_000 : 0), right as 'C' | 'P')
+        expect(formatContractId(parseContractId(id))).toBe(id)
+        expect(parseContractId(id).symbol).toBe(symbol)
       }))
+  })
+})
+
+describe('stable identity across markets (05 §1b, T-GLB-002)', () => {
+  it('writes every non-US market with its MIC prefix, always, and leaves US ids unprefixed', () => {
+    // Illustration only: no non-US market exists. This proves the identity rule, not a market.
+    const eu = formatContractId(key({ market: 'XEUR', optionClass: 'ODAX', underlying: 'DAX', strike: parsePx('19500') }))
+    expect(eu).toBe('XEUR/ODAX:DAX:20261112:19500:C')
+    expect(parseContractId(eu).market).toBe('XEUR')
+    expect(formatContractId(key())).toBe('SPXW:SPX:20261112:5900:C')
+  })
+
+  it('keeps two markets that share a class code distinct, and the US id unchanged', () => {
+    const us = formatContractId(key({ optionClass: 'XYZ', underlying: 'XYZ' }))
+    const other = formatContractId(key({ market: 'XEUR', optionClass: 'XYZ', underlying: 'XYZ' }))
+    expect(us).toBe('XYZ:XYZ:20261112:5900:C')
+    expect(other).not.toBe(us)
+    expect(parseContractId(us).market).toBeNull()
+    expect(parseContractId(other).market).toBe('XEUR')
+  })
+
+  it('builds every registry instrument as an unprefixed US contract with its own class and underlying', () => {
+    expect(contractFor(INSTRUMENTS.SPX!, '20261112', parsePx('5900'), 'C')).toBe('SPXW:SPX:20261112:5900:C')
+    expect(contractFor(INSTRUMENTS.ES!, '20261112', parsePx('5900'), 'P')).toBe('EW:ES.202612:20261112:5900:P')
+    for (const inst of Object.values(INSTRUMENTS)) expect(inst.identityPrefix).toBeNull()
+  })
+
+  it('does not change an identity when the routing venue changes', () => {
+    const id = contractFor(INSTRUMENTS.SPX!, '20261112', parsePx('5900'), 'C')
+    for (const venue of ['ibkr', 'tastytrade', 'sim']) expect(exposureKey(venue, 'paper', 'A1', id).endsWith(`:${id}`)).toBe(true)
+  })
+
+  it('shows a short label from the identity', () => {
+    expect(contractShort('SPXW:SPX:20261112:5900:C')).toBe('SPX 5900C')
+    expect(contractShort('EW:ES.202612:20261112:5900:P')).toBe('ES 5900P')
+  })
+})
+
+describe('ExposureKey carries the environment (05 §1, R02)', () => {
+  const id = 'SPXW:SPX:20261112:5900:C'
+
+  it('is venue:environment:account:ContractId', () => {
+    expect(exposureKey('ibkr', 'paper', 'DU1234567', id)).toBe('ibkr:paper:DU1234567:SPXW:SPX:20261112:5900:C')
+  })
+
+  it('makes the same account text in paper and live two different exposures', () => {
+    expect(exposureKey('ibkr', 'paper', 'DU1', id)).not.toBe(exposureKey('ibkr', 'live', 'DU1', id))
+  })
+})
+
+describe('currency-aware money (05 §2, REQ-GLB-003)', () => {
+  it('shows the currency instead of assuming dollars', () => {
+    expect(fmtMoney(parsePx('9035'), 'USD')).toBe('$9,035.00')
+    expect(fmtMoney(parsePx('9035'), 'EUR')).toBe('€9,035.00')
+    expect(fmtMoney(parsePx('-1240.5'), 'USD')).toBe('-$1,240.50')
+  })
+
+  it('never mistakes an unfamiliar currency for dollars', () => {
+    expect(fmtMoney(parsePx('100'), 'CHF')).toBe('CHF 100.00')
+  })
+
+  it("uses a currency's own minor units, and an explicit sign on request", () => {
+    expect(minorUnits('JPY')).toBe(0)
+    expect(minorUnits('USD')).toBe(2)
+    expect(fmtMoney(parsePx('15000'), 'JPY')).toBe('¥15,000')
+    expect(fmtMoney(parsePx('10'), 'USD', { sign: true })).toBe('+$10.00')
+  })
+
+  it('carries a currency on every instrument in the registry', () => {
+    for (const inst of Object.values(INSTRUMENTS)) expect(inst.currency).toMatch(/^[A-Z]{3}$/)
+  })
+})
+
+describe('time zones are explicit on instruments (05 §3a)', () => {
+  it('names the zone of every expiry cut-off and never uses a bare clock time', () => {
+    for (const inst of Object.values(INSTRUMENTS)) {
+      expect(inst.expiryCutoff.clock).toMatch(/^\d{2}:\d{2}$/)
+      expect(inst.expiryCutoff.timeZone).toBe(inst.exchangeTz)
+    }
+  })
+
+  it('keeps SPX in its own market zone (Chicago), so 15:00 there is 16:00 Eastern', () => {
+    expect(spx.exchangeTz).toBe('America/Chicago')
+    expect(spx.expiryCutoff).toEqual({ clock: '15:00', timeZone: 'America/Chicago' })
   })
 })
 

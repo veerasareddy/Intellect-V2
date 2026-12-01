@@ -1,0 +1,13 @@
+.button {
+  position: relative; width: 100%; overflow: hidden; padding: 15px; border: 0; border-radius: 10px; cursor: pointer;
+  font: 800 12px var(--font-ui); letter-spacing: 2.5px; text-transform: uppercase; color: #06090e;
+  background: linear-gradient(135deg, var(--gold) 0%, #a8842b 100%); box-shadow: 0 4px 18px rgba(201, 168, 76, 0.22);
+  transition: all 0.2s ease;
+}
+.button:hover:not(:disabled) { transform: translateY(-1px); background: linear-gradient(135deg, #e2c87a 0%, var(--gold) 100%); box-shadow: 0 6px 24px rgba(201, 168, 76, 0.38); }
+.button:active:not(:disabled) { transform: translateY(0); }
+.button:disabled { cursor: not-allowed; color: #2d3748; background: rgba(201, 168, 76, 0.1); box-shadow: none; }
+.row { display: flex; align-items: center; justify-content: center; gap: 9px; }
+.spin { animation: rotate 0.7s linear infinite; }
+@keyframes rotate { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spin { animation: none; } }

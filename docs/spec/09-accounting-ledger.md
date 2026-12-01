@@ -6,7 +6,7 @@ it**. Nothing stores an editable money total.
 
 ## 1. Chart of accounts
 
-Kept separately per Book (LIVE, PAPER, DRY) and per venue account.
+Kept separately per Book (LIVE, PAPER, DRY), per venue account and per currency (REQ-GLB-003).
 
 | Code | Account | Normal side | Money? |
 |---|---|---|---|
@@ -18,11 +18,12 @@ Kept separately per Book (LIVE, PAPER, DRY) and per venue account.
 | `EQUITY:DEPOSITS` | Owner deposits | Credit | Yes |
 | `EQUITY:WITHDRAWALS` | Owner withdrawals | Debit | Yes |
 | `MEMO:SIZING_CREDIT` | Wealth plan-floor credit | Debit | No (memo) |
+| `FX:CLEARING`, `FX:ROUNDING` | Currency conversion clearing and rounding, one pair per currency (§2a) | Debit | Yes |
 
 ## 2. Posting rules
 
 Every journal entry balances: Σ debit = Σ credit (REQ-ACC-002). Amounts are `Money` in
-micro-dollars; `mult` is the instrument multiplier.
+micro-units of the account's currency (V2.0: micro-dollars); `mult` is the instrument multiplier.
 
 | Event | Debit | Credit |
 |---|---|---|
@@ -39,6 +40,48 @@ micro-dollars; `mult` is the instrument multiplier.
 
 Short option positions (spread legs) use the same rules with negative quantity; a SELL that
 opens a short lot credits `POS` and debits `CASH`.
+
+### 2a. Currency, conversion and fees (REQ-GLB-003, ADR-0019)
+V2.0 trades US instruments in `USD`, so every balance in this file is one currency and nothing
+above changes for it. The ledger is built so that a second currency is data, not new posting logic.
+**Balance rule.** An account balance is the pair `(account code, CurrencyCode)`. Every journal
+entry belongs to one currency, and Σ debit = Σ credit holds **inside each currency separately**
+(REQ-ACC-002). No entry mixes two currencies, and nothing converts implicitly.
+**Conversion (`FX_CONVERT`).** A conversion is one transaction made of **two separately balanced
+entries**, one per currency, joined by one `fx_id` and clearing accounts that exist per currency:
+| Chart code | Account | Normal side | Money? |
+|---|---|---|---|
+| `FX:CLEARING` | Conversion in transit; one per currency | Debit | Yes |
+| `FX:ROUNDING` | Rounding difference of a conversion; one per currency | Debit | Yes |
+Selling `S` units of currency A for `T` units of currency B (actual amounts reported by the
+venue, not recomputed):
+| Entry | Currency | Debit | Credit |
+|---|---|---|---|
+| Leg out | A | `FX:CLEARING` S | `CASH` S |
+| Leg in | B | `CASH` T | `FX:CLEARING` T |
+Each leg balances in its own currency. The two `FX:CLEARING` balances are in different
+currencies, so they are **not** expected to cancel; together they are the audit trail of the
+conversion (`S` of A out, `T` of B in) while `CASH` carries the money. Until the second leg
+posts, the conversion is shown as in transit.
+- **Effective rate** = `T / S`, calculated from the venue's actual amounts, kept with the
+  `fx_id`, the venue's rate quote when given, its source and its timestamp. A rate is evidence
+  of the conversion and never an input that changes a posted amount.
+- **Rounding.** Each amount is in the minor units of its currency (USD 2 decimals, JPY 0, and so
+  on). When the venue reports both amounts they are posted as reported and no rounding arises.
+  When it reports one amount and a rate, the other is derived in integer arithmetic to the
+  currency's minor unit. If the venue's later cash statement differs by a minor unit, that
+  difference is posted once, in the currency in which it arose, to `FX:ROUNDING` with the cash
+  correction. It is never spread across other entries.
+- **Fees.** A conversion fee is its own `FEES:*` entry in the currency the venue charged, and is
+  never netted into either leg.
+- **One event.** A conversion is deduplicated on `(venue, environment, account, native
+  conversion id, correction_seq)`, the same rule as an execution (ExecKey, 05 §1). A correction
+  adds a revision with the same `fx_id`; it never edits earlier entries (REQ-ACC-005).
+- **Reporting.** P&L, cash and exposure are reported per currency. A combined figure is shown
+  only with an explicitly versioned valuation rate, its source and its timestamp, and it is a
+  display value, never a ledger entry.
+- `FEES:COMMISSION` and `FEES:EXCHANGE` come from the fee schedule of the instrument's market
+  (11 §1) and are posted in the currency the venue charged them in.
 
 ## 3. Lots and P&L
 

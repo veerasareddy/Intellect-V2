@@ -1,0 +1,4 @@
+.small { font-size: 10px; color: #94a3b8; }
+.arrow { font-size: 10px; font-weight: 700; color: #3f4c63; }
+.live { font-size: 11px; font-weight: 800; letter-spacing: 0.6px; color: var(--tone-good); }
+.rule { height: 1px; margin: 5px 0 4px; border: 0; background: #1e293b; }

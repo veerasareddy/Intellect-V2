@@ -15,15 +15,25 @@ export interface Instrument {
   name: string
   type: 'future' | 'index' | 'etf'
   exchange: string
+  /** Listing market (ISO 10383 MIC). A market is not a venue and not a broker (REQ-GLB-001). */
+  market: string
+  /** Prefix of the ContractId text form: null for the V2.0 US namespace, the MIC for any other market. */
+  identityPrefix: string | null
+  currency: string // ISO 4217
+  optionClass: string // listed product code, the first part of the ContractId
+  underlying: string // InstrumentId, or ROOT.YYYYMM for a future
+  lotSize: number
+  exerciseStyle: 'european' | 'american'
+  exchangeTz: string // IANA zone of the market's own calendar (market zone, 05 §3a)
+  calendar: string // exchange calendar id
   multiplier: number
   strikeStep: Px
   tradingClass: string | null
   session: 'rth' | 'eth' | 'futures_24h'
-  expiryCutoffEt: string
+  /** Last-trade time with its zone named; never a bare clock time (05 §3a). */
+  expiryCutoff: { clock: string; timeZone: string }
   tickGrid: TickTier[]
   venueTickOverrides: Partial<Record<VenueId, TickTier[]>>
-  dataVenue: VenueId
-  executionVenue: VenueId
   tradeable: boolean
   displayOrder: number
   color: string

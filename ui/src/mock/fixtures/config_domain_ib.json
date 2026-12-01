@@ -1,1 +1,0 @@
-{"status":"live","reason":null,"freshness_sec":null,"timestamp":null,"data":{"domain":"ib","label":"Ib","values":{"host":"127.0.0.1","client_id":10,"timeout":15,"active":"paper","paper":{"port":4002,"dry_run":false}},"fields":[],"updated_at":"2026-11-13 14:24:59"}}

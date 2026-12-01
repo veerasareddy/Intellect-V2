@@ -1,0 +1,5 @@
+.more { margin-top: 4px; font-size: 10px; line-height: 1.4; color: #94a3b8; }
+.track { height: 2px; margin-top: 8px; overflow: hidden; border-radius: 1px; background: rgba(234, 179, 8, 0.15); }
+.bar { width: 50%; height: 100%; border-radius: 1px; background: rgba(234, 179, 8, 0.7); animation: sweep 1.4s ease-in-out infinite; }
+@keyframes sweep { 0% { transform: translateX(-100%); } 100% { transform: translateX(100%); } }
+@media (prefers-reduced-motion: reduce) { .bar { animation: none; } }

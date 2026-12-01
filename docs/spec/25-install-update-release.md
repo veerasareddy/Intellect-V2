@@ -57,7 +57,7 @@ connect and refuses to run against a mismatch with a clear message.
 
 ## 6. Backups and support (REQ-REL-007, REQ-REL-008)
 
-- Encrypted daily backup at 17:30 ET (configurable), keep 14; extra backup before each update.
+- Encrypted daily backup at 17:30 in `owner.timezone` (configurable), keep 14; extra backup before each update.
 - One-action restore.
 - Support bundle: redacted logs (last 3 days), config versions, journal extract for the
   selected trades, Doctor report, versions. Shown to the owner before saving.

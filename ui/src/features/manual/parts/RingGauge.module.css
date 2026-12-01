@@ -1,0 +1,10 @@
+.ring { --c: var(--tone-good); position: relative; display: flex; align-items: center; justify-content: center; width: 64px; height: 64px; flex-shrink: 0; }
+.ring[data-tone='warn'] { --c: var(--amber); }
+.ring[data-tone='bad'] { --c: var(--tone-bad); }
+.ring[data-tone='cool'] { --c: #2dd4bf; }
+.ring[data-tone='muted'] { --c: #64748b; }
+.ring svg { position: absolute; inset: 2px; width: 60px; height: 60px; }
+.track { fill: rgba(8, 14, 26, 0.8); stroke: rgba(148, 163, 184, 0.14); stroke-width: 4; }
+.fill { fill: none; stroke: var(--c); stroke-width: 4; stroke-linecap: round; }
+.ring strong { position: relative; font: 800 14px var(--font-mono); color: var(--c); font-variant-numeric: tabular-nums; }
+.ring span { position: absolute; bottom: 11px; font: 800 7px var(--font-mono); letter-spacing: 1px; color: #94a3b8; }

@@ -29,23 +29,25 @@ review. Versions are pinned in `rust-toolchain.toml`, `Cargo.lock`, `package-loc
 | Build | `cargo xtask` (dev, test, bench, spec-check, release, rebuild-projections) | Single entry point | |
 
 ## UI
-
+Written to match the UI as built and approved (2026-12-01). The first version of this table named libraries that were not used; this one names what is in `ui/package.json`.
 | Layer | Choice | Rule |
 |---|---|---|
-| Framework | React 19, TypeScript 5 strict | `strict`, `noUncheckedIndexedAccess` on |
-| Build | Vite, Node 22 LTS | Dev server on port 5373 with `strictPort` (never 5173, V1's port) |
-| State | Zustand for live projections; TanStack Query for request/response | One WebSocket client for the whole app |
-| Charts | uPlot (canvas) | No per-tick React re-render of charts |
-| Forms | react-hook-form + zod, generated from the config manifest | No hand-written config forms (REQ-CFG-001) |
-| Data access | `IntellectClient` interface with `fixture`, `mock`, `live` implementations | Pages never call `fetch` directly (REQ-MOCK-002) |
-| Fonts | Bundled locally | No Google Fonts or CDN (REQ-UI-043) |
-
+| Framework | React 19, TypeScript 5 strict | `strict`, `noUncheckedIndexedAccess` on; no `any`, no non-null `!` (lint) |
+| Build | Vite 8, Node 22 LTS | Dev server on port 5373 with `strictPort` (never 5173, V1's port) |
+| Live data | One small polling hook (`useFeed`) per screen feed: it pauses while the browser tab is hidden, keeps the last good value and marks it stale when an update fails. TanStack Query for the few one-off reads (the instrument list) | A screen never keeps its own copy of engine state; it shows what the engine last said |
+| Charts | Hand-drawn SVG candles, lines and Moxy in `src/shared/chart`, one component for Manual, the Strike chart and the trade study | Fine at poll rates of 2 to 5 seconds. When the real engine streams ticks over the WebSocket, move the drawing to canvas (uPlot is the planned choice) behind the same component; no page changes |
+| Forms | The Config forms are generated from the config manifest (`docs/spec/18`); the Studio's condition builder is generated from the rule catalogue | No hand-written config forms (REQ-CFG-001) |
+| Validation | `zod` at the data boundary: every response is checked against a schema before a screen sees it | A bad reply is a visible error, never a silent default; a missing value shows as "—", never zero |
+| Data access | Typed functions in `src/data/*`, one schema per endpoint. The mock engine answers `/api` and `/ws` inside the browser (`src/mock/install`); the real engine replaces it by serving the same paths | Pages never call `fetch` directly; lint enforces it. REQ-MOCK-002's `IntellectClient` is realised as this `src/data` layer with `VITE_DATA_SOURCE` set to `mock` or `live`; there is no `fixture` implementation. REQ-MOCK-004 (the mock speaks the `/v1/live` envelope) is not met yet: the mock answers V1-shaped `/api` paths, and reconciling them with spec 19 is the first contract task (`docs/handoff/00-start-here.md`) |
+| Styling | CSS Modules and design tokens (`theme/tokens.css`); data-driven values reach CSS through one hook, never inline `style` | No inline `style`; files at most 300 lines, functions at most 60, complexity at most 12 |
+| Fonts | Bundled locally (`@fontsource`) | No Google Fonts or CDN (REQ-UI-043) |
+| Not used, though earlier drafts named them | Zustand, uPlot, react-hook-form, an `IntellectClient` interface | Revisit only if a measured need appears (charts at tick rate is the likely one) |
 ## Testing
 
 | Area | Tools |
 |---|---|
 | Engine | `cargo test`, `proptest`, `insta` snapshots, `criterion` benchmarks, replay harness |
-| UI | Vitest, React Testing Library, fast-check, Playwright with axe-core |
+| UI | Vitest, fast-check, Playwright (browser tests of every page); knip for dead code. Accessibility checks with axe-core are planned and not yet added |
 | CI | GitHub Actions matrix: macOS arm64 and x64, Windows x64, Linux x64 and arm64 |
 
 ## Deliberately not used

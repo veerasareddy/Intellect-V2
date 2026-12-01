@@ -54,12 +54,15 @@ blocked by mode (HALTED, EXIT_ONLY, RTH restart), 503 owner component not ready.
 | `POST /v1/venues/{venue}/connect` | venue adapter | Open the broker session | T-API-016 |
 | `POST /v1/venues/{venue}/disconnect` | venue adapter | Close the broker session | T-API-017 |
 | `GET /v1/venues/{venue}/accounts` | venue adapter | Return accounts with balances | T-API-018 |
-| `PUT /v1/routing/{instrument}` | ConfigAuthority | Set data venue and execution venue for an instrument | T-API-019 |
+| `PUT /v1/routing` | ConfigAuthority | Set the one data venue and the one execution venue, used for every instrument (ADR-0021) | T-API-019 |
 | `GET /v1/market/quotes` | MarketHub | Return underlying quotes for `?symbols=` | T-API-020 |
 | `GET /v1/market/expiries/{symbol}` | MarketHub | Return the expiry list | T-API-021 |
 | `GET /v1/market/chain/{symbol}` | MarketHub | Return the chain with Greeks for `?expiry=` | T-API-022 |
 | `GET /v1/market/bars/{contract_id}` | MarketHub | Return bars for `?tf=&sessions=` | T-API-023 |
 | `GET /v1/market/feed-health` | MarketHub | Return feed quality per instrument | T-API-024 |
+| `GET /v1/market/intelligence` | MarketHub | Return the option intelligence of one watched instrument for `?symbol=` (REQ-MD-010, REQ-UI-055) | T-API-116 |
+| `GET /v1/market/strikes` | MarketHub | Return the strikes of one instrument for `?symbol=` (D-37) | T-API-117 |
+| `GET /v1/market/context` | MarketHub | Return the market context of one instrument for `?symbol=` (D-37) | T-API-118 |
 | `PUT /v1/market/focus` | MarketHub | Switch the trading instrument (409 with conflicts) | T-API-025 |
 | `GET /v1/tracking/market-context/{symbol}` | MarketHub | Return the market-context strip for one instrument | T-API-026 |
 | `POST /v1/orders/preflight` | AccountAuthority | Run checks and issue a single-use preflight token | T-API-029 |
@@ -82,6 +85,7 @@ blocked by mode (HALTED, EXIT_ONLY, RTH restart), 503 owner component not ready.
 | `GET /v1/trades` | projector | Return the filtered single-leg trade list | T-API-042 |
 | `GET /v1/trades/{trade_id}` | projector | Return one trade | T-API-043 |
 | `GET /v1/trades/{trade_id}/timeline` | projector | Return one trade's journal events in order | T-API-044 |
+| `GET /v1/trades/{trade_id}/study` | projector | Return one closed single-leg trade's study (REQ-UI-054) | T-API-115 |
 | `GET /v1/receipts/{receipt_id}` | projector | Return one receipt with every revision | T-API-045 |
 | `GET /v1/portfolio/summary` | projector | Return per-broker balances with today's P&L | T-API-046 |
 | `GET /v1/portfolio/growth` | projector | Return the account growth series | T-API-047 |
@@ -106,6 +110,24 @@ blocked by mode (HALTED, EXIT_ONLY, RTH restart), 503 owner component not ready.
 | `GET /v1/config/{section}/versions` | ConfigAuthority | Return version history with diffs | T-API-070 |
 | `GET /v1/config/export` | ConfigAuthority | Export a signed config bundle | T-API-071 |
 | `POST /v1/config/import` | ConfigAuthority | Import a signed config bundle as drafts | T-API-072 |
+| `GET /v1/studio/catalogue` | ConfigAuthority | Return the versioned rule catalogue the builder is generated from | T-API-098 |
+| `GET /v1/studio/definitions` | ConfigAuthority | Return definitions filtered by `?kind=&state=` with quota use | T-API-099 |
+| `GET /v1/studio/definitions/{id}` | ConfigAuthority | Return one definition with its versions and lifecycle history | T-API-100 |
+| `POST /v1/studio/definitions` | ConfigAuthority | Create a blank or template-based DRAFT with a new immutable id | T-API-101 |
+| `POST /v1/studio/definitions/{id}/duplicate` | ConfigAuthority | Copy a definition into a new DRAFT with a new id | T-API-102 |
+| `PUT /v1/studio/definitions/{id}/draft` | ConfigAuthority | Save an edit of the draft body | T-API-103 |
+| `PATCH /v1/studio/definitions/{id}/name` | ConfigAuthority | Rename the display name without changing the plan | T-API-104 |
+| `DELETE /v1/studio/definitions/{id}/draft` | ConfigAuthority | Discard the draft saved beside an applied definition | T-API-119 |
+| `POST /v1/studio/definitions/{id}/validate` | ConfigAuthority | Validate a draft against catalogue, references, quotas and slot capacity | T-API-105 |
+| `POST /v1/studio/definitions/{id}/preview` | research (read-only replay) | Replay a validated draft over recorded bars, read-only | T-API-106 |
+| `POST /v1/studio/definitions/{id}/apply` | ConfigAuthority | Apply a validated, previewed draft as the next version and swap the plan | T-API-107 |
+| `POST /v1/studio/definitions/{id}/pause` | ConfigAuthority | Pause a definition (Disable) | T-API-108 |
+| `POST /v1/studio/definitions/{id}/resume` | ConfigAuthority | Resume a paused definition | T-API-109 |
+| `GET /v1/studio/definitions/{id}/dependencies` | ConfigAuthority | Return what a delete would affect with a DependencyToken | T-API-110 |
+| `DELETE /v1/studio/definitions/{id}` | ConfigAuthority | Retire (delete) a definition, bound to a DependencyToken | T-API-111 |
+| `POST /v1/studio/definitions/{id}/restore` | ConfigAuthority | Restore an archived definition as a new DRAFT | T-API-112 |
+| `POST /v1/studio/definitions/{id}/purge` | ConfigAuthority | Purge a never-applied definition when `can_purge` holds | T-API-113 |
+| `GET /v1/studio/retirements/{retirement_id}` | ConfigAuthority | Return the phase, attempts and last error of one delete or pause | T-API-114 |
 | `GET /v1/alerts/inbox` | notify | Return in-app alerts | T-API-073 |
 | `POST /v1/alerts/{alert_id}/ack` | notify | Acknowledge one alert | T-API-074 |
 | `POST /v1/alerts/telegram/pair` | notify | Start Telegram pairing with a one-time token | T-API-075 |
@@ -208,6 +230,70 @@ with status `409`. Repeat with `"confirm": true` to switch; protection stays pin
 `{ "section": "shields", "version": 43, "state": "APPLIED", "effective_ts_ns": … }` or
 `{ "state": "REJECTED", "reason_code": "CONFIG_VALIDATION_FAILED", "evidence": { … } }`.
 
+### Scanner and Strategy Studio (REQ-STU-001 … 022)
+All commands carry `X-Command-Id` and `X-Idempotency-Key`; each answers `202 {"command_id"}` or
+`4xx {"reason_code","message","evidence"}`, and the outcome arrives on the `studio` topic.
+**Scanner definition body** (`kind` is `UNDERLYING` or `OSS`; the catalogue names every `type`):
+```json
+{ "kind": "UNDERLYING", "name": "My SPX momentum", "catalogue_version": 7,
+  "instrument": "SPX", "timeframe": "5m", "direction": "CALL",
+  "condition": { "group": "ALL", "members": [
+    { "type": "ema_cross", "fast": 8, "slow": 21, "direction": "above" },
+    { "type": "rsi_threshold", "period": 14, "min": 55 },
+    { "type": "adx_threshold", "period": 14, "min": 20 } ] } }
+```
+**Strategy definition body** (the §4 lane fields, with ids):
+```json
+{ "kind": "STRATEGY", "name": "SPX momentum calls", "catalogue_version": 7,
+  "scanner_ids": ["sc_7f3k2q4m"], "scanner_selector": { "name_contains": "SPX momentum" },
+  "direction": "CALL", "instrument": "SPX", "target_delta": "0.30", "shield": "DAY",
+  "target_pct": "0.25", "wealth_plan": "WM235K", "time_zone": "America/New_York",
+  "trade_windows": ["09:35-15:30"], "cooldown_minutes": 15, "max_concurrent": 1,
+  "vog": { }, "execution": { "venue": "ibkr", "instrument": "SPX" } }
+```
+`scanner_selector` is accepted on a draft and is **resolved to `scanner_ids` by validate**; the
+stored version holds the resolved list only (12 §9.3).
+**Validate** `POST …/validate {"draft_version": 4}` → `202`, then on `studio`:
+`{"id":"st_m2x9d1ab","draft_version":4,"state":"VALIDATED","resolved_scanner_ids":["sc_7f3k2q4m"],"warmup_bars":{"sc_7f3k2q4m":34},"slot_use":{"current":61,"adds":8,"limit":95},"draft_hash":"9f1c…"}`
+or `{"state":"REJECTED","reason_code":"RULE_PARAMETER_INVALID","evidence":{"path":"condition.members[1].min","allowed":"0–100","got":155}}`.
+**Preview** `POST …/preview` (no body; it runs the draft saved beside the definition, or the applied version when there is none) → `200` with the result:
+`{"engine":"REPLAY","label":"SIMULATED · …","kind":"SCANNER|STRATEGY","draft_hash":"9f1c…","sessions":5,"from":…,"to":…,"counts":[{"key":"moments","count":815},…],"samples":[{"at":…,"outcome":"SIGNAL|ENTRY|BYPASSED|OUTSIDE_WINDOW|COOLING|ONLY_IF_FAILED|ONLY_IF_SKIPPED|NO_STRIKE|NO_GO_WAIT|NO_GO|INSUFFICIENT_DATA","scanner":"…","contract":"…","strike":…,"premium":…,"gates":[{"name":"signal|only_if|confirm","verdict":"PASS|FAIL|SKIP","recorded":[{"path":[0],"on":"…","frame":"2m","type":"…","result":"PASS|FAIL|SKIP|NOT_EVALUATED","reason":"CODE: text"}],"note":"bars:150/200"}]}],"samples_total":78,"skipped":[{"code":"INSUFFICIENT_BARS","count":3}],"conditions":[{"gate":"signal","path":[0],"type":"…","on":"…","frame":"2m","pass":14,"fail":615,"skip":0,"not_evaluated":0}],"notes":["…"]}`.
+`counts` for a scanner are `moments` (judged), `passed` (every condition true), `cooled` (held back by its cooldown) and `fired`; for a strategy they are `heard` and the number of signals that ended in each outcome. A scanner is judged at every close of its smallest time frame, on completed bars only; it fires at most one strike per direction, the one nearest the middle of its premium band, with its cooldown per contract (REQ-SIG-003). A strategy takes each signal through the trade window, cooling, Only-if, strike selection, the wait after a NO-GO and VOG with its data rules and bypass, in that order (REQ-SIG-006); the limit on open trades is not judged. A condition the engine cannot judge on that chart is SKIP with a reason code, never PASS (`INSUFFICIENT_BARS`, `STALE`, `NO_BARS`, `NO_VALUE`, `NO_VOLUME`, `FRAME_NOT_BUILT`, `NOT_BUILT`). `engine` is `REPLAY` (the real replay, S5) or `STUB` (S2 only). A stub result is `{"engine":"STUB","evaluated":false,"label":"NOT_EVALUATED · SIMULATED","counts":[],"samples":[]}`: it shows no findings and cannot satisfy Apply outside the `test` profile (REQ-STU-022). No order is placed, no message is sent, no subscription changes. The engine remembers the `draft_hash` it last previewed for each definition.
+**Apply** `POST …/apply {"draft_hash":"9f1c…","base_version":2}` → `202`, then `{"state":"APPLIED","id":"st_m2x9d1ab","version":3,"config_version":88,"plan_epoch":118,"phase":"ACCEPTED"}`
+followed by `ENTRIES_STOPPED`. Refused with `PREVIEW_REQUIRED` when the draft changed since its preview,
+`PREVIEW_NOT_EVALUATED` for a stub preview in a release build or against a live-environment account,
+`CONFIG_VALIDATION_FAILED`, `RULE_UNSUPPORTED`, `QUOTA_EXCEEDED` or `SLOT_CAPACITY_EXCEEDED`.
+**Dependencies** `GET …/dependencies` →
+```json
+{ "id": "sc_7f3k2q4m", "kind": "UNDERLYING", "state": "ACTIVE", "version": 4, "plan_epoch": 117,
+  "referenced_by": [{ "id": "st_m2x9d1ab", "name": "SPX momentum calls", "in_force_version": 3,
+    "successor": { "to_version": 4, "cause": "SCANNER_RETIRED", "removes": ["sc_7f3k2q4m"],
+                   "remaining_scanners": ["sc_a81m0k2z"], "will_become": "ACTIVE" } }],
+  "alert_routes": ["trade.signal"],
+  "open_obligations": { "open_trades": 0, "unresolved_entry_orders": 0, "active_shields": 0, "exposure": "0.00",
+                        "note": "shown for the owner; recomputed at the account barrier" },
+  "claims": { "released": 6, "kept_shared": 2 },
+  "history_kept": { "decisions": 412, "trades": 9, "versions": 4 },
+  "dependency_token": "sha256:5e2a…", "token_covers": "structure" }
+```
+**Delete** `DELETE …/{id}` with body `{"dependency_token":"sha256:5e2a…"}` → `202 {"command_id","retirement_id"}`.
+The outcome arrives on `studio` as ordered phases, each stating only what it proves:
+`{"retirement_id","phase":"ACCEPTED","plan_epoch":118}` (the journaled activation),
+`{"phase":"ENTRIES_STOPPED","accounts_applied":2,"entries_revoked":1}`,
+`{"phase":"CLEANUP_COMPLETE","released":6,"kept_shared":2}`, and the definition's resulting state:
+`ARCHIVED` for a scanner, or `RETIRING` with `remaining` for a strategy with obligations
+(`{"open_trades":2,"unresolved_entry_orders":1}`). Each affected strategy also reports its successor
+version (`SuccessorVersionWritten`, `cause = SCANNER_RETIRED`), or PAUSED(`NO_SCANNER`). A structural
+mismatch is refused with `DEPENDENCIES_CHANGED` and the new inspection in `evidence`.
+**Retirement progress** `GET /v1/studio/retirements/{retirement_id}` →
+`{"phase":"CLEANUP_RETRYING","attempts":2,"last_error":"unsubscribe timeout","accepted_ts":…,"entries_stopped_ts":…}`.
+**Restore** `POST …/restore` (requires the owner's session re-authentication) → `{"state":"DRAFT","version":5}`.
+**Rename** `PATCH …/name {"name":"My SPX scalper"}` → `{"state":"RENAMED"}`; no epoch, no new rule version.
+**`studio` topic delta** (every event): `{"id","kind","name","state","version","plan_epoch","phase?","reason_code?","remaining?"}`.
+Rollback and import under `/v1/config/…` never edit a stored version. A strategy version that names a
+RETIRING, ARCHIVED or PURGED scanner is applied as a **new** version without it (`cause = ROLLBACK` or
+`IMPORT`); each exclusion is listed in `evidence.excluded` and shown as a diff before confirmation
+(REQ-STU-010, REQ-STU-019).
 ## 4. WebSocket `/v1/live` (REQ-API-004)
 
 Client → server:
@@ -238,6 +324,8 @@ Server → client envelope:
 | `quotes:{symbol}` | underlying quote with age and quality | each quote |
 | `chain:{symbol}:{expiry}` | full chain with Greeks | changed strikes |
 | `bars:{contract}:{tf}` | last N bars | new or replaced bar |
+`/v1/market/strikes` returns each contract of the instrument with its side (`CALL` or `PUT`), its strike, its history state (COMPLETE, FILLING, GAPPED, LISTED_LATE, VENDOR_UNAVAILABLE or UNFILLED, 11 §6, REQ-MD-018) and its stored two-minute bar count, with the instrument's currency and market zone, the at-the-money strike and the watched instruments; it is read about once a minute and carries no bars. `/v1/market/context` returns the VIX with its regime, the day's expected move with its range, Moxy (momentum, acceleration, zero line) for calls and for puts, and the strikes ready of the strikes total; a part the engine cannot work out is null. Discarding a draft is refused `NO_DRAFT` when none waits and `NEVER_APPLIED` when the definition has no applied version to return to.
+Bars carry `origins`, one of `live`, `vendor_hist` or `snapshot` for each bar in the order of `bars`, so a chart can show which bars are stored history and which were seen live (11 §5, REQ-MD-005). A decision and a signal-tape row carry `instrument` and `contract_id`, read by the engine from the contract identity (05 §3), so a screen filters and links by them and never parses a contract's text.
 | `orders` | working and recent single-leg orders | upserts |
 | `positions` | single-leg positions with P&L and protection | upserts, removals |
 | `spreads` | open spreads with legs, combo orders and exit levels | upserts, removals |
@@ -248,6 +336,7 @@ Server → client envelope:
 | `events` | last 150 journal events for the Health page feed | new event |
 | `decisions` | last 200 decisions | new decision |
 | `scanners` | scanners and OSS status | status, signal |
+| `studio` | definitions with state, version and plan epoch; quota use | created, draft saved, renamed, applied, paused, resumed, retiring, archived, purged, restored, refused |
 | `wealth` | active plan state | postings |
 | `alerts` | unacknowledged in-app alerts | new, acked |
 | `health` | readiness strip, invariants, feed ages, Doctor summary | changes |

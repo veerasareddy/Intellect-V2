@@ -1,0 +1,4 @@
+.grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.cell { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 14px 6px; border-radius: 8px; background: rgba(8, 14, 26, 0.7); border: 1px solid var(--border); }
+.cell strong { font: 800 1.05rem var(--font-mono); font-variant-numeric: tabular-nums; color: var(--cyan); }
+.cell span { font: 700 8px var(--font-mono); text-transform: uppercase; letter-spacing: 1.4px; color: #64748b; }

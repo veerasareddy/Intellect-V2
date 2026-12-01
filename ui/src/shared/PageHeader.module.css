@@ -1,0 +1,18 @@
+.header { max-width: 1280px; margin: 0 auto 8px; padding: 6px 0 7px; text-align: center; border-bottom: 1px solid #1e293b; }
+.brand { display: inline-flex; align-items: center; gap: 8px; margin-bottom: 2px; }
+.candles { display: flex; align-items: flex-end; gap: 2px; }
+.body { display: block; width: 5px; height: 14px; border-radius: 1px; }
+.wick { display: block; width: 2px; height: 4px; margin: 0 auto; }
+.green { background: #22c55e; }
+.red { background: #ef4444; }
+.brandName { font: 900 13px Georgia, serif; letter-spacing: 2.6px; color: #c9a84c; }
+.brandSub { padding-top: 1px; font: 600 6px Arial, sans-serif; letter-spacing: 3.2px; color: #94a3b8; border-top: 1px solid #c9a84c40; }
+.title { margin: 0 0 1px; font-size: 14px; font-weight: 600; letter-spacing: 0.8px; color: #f8fafc; }
+.env { display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: 4px; vertical-align: middle; font-size: 8px; font-weight: 700; letter-spacing: 0.9px; color: #0f172a; background: #22c55e; box-shadow: 0 0 20px #22c55e22; }
+.env[data-live='true'] { background: #c9a84c; box-shadow: 0 0 20px #c9a84c22; }
+.subtitle { font-size: 10px; line-height: 1.25; color: #94a3b8; }
+.chips { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-top: 5px; }
+.nav { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin-top: 5px; }
+.nav button { padding: 0; border: 0; background: transparent; font: inherit; font-size: 9px; font-weight: 600; letter-spacing: 0.5px; color: #64748b; cursor: pointer; }
+.nav button:hover { color: #cbd5e1; }
+.nav button[aria-current='page'] { color: #c9a84c; }

@@ -1,0 +1,6 @@
+.line { display: flex; justify-content: space-between; gap: 14px; padding: 8px 0; border-top: 1px solid rgba(30, 41, 59, 0.8); }
+.line:first-child { border-top: 0; padding-top: 0; }
+.label { display: block; font: 700 11px var(--font-ui); color: #cbd5e1; }
+.note { display: block; max-width: 40ch; font: 10px/1.4 var(--font-ui); color: var(--text-dim); }
+.value { font: 800 1rem var(--font-mono); font-variant-numeric: tabular-nums; color: #e5edf7; white-space: nowrap; }
+.line[data-strong='true'] .value { color: var(--gold); }

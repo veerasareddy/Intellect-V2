@@ -1,0 +1,6 @@
+.line { display: inline-grid; grid-template-columns: 26px 78px 26px; gap: 4px; }
+.input { padding: 4px 4px; text-align: center; border-radius: 6px; font: 800 0.9rem var(--font-mono); font-variant-numeric: tabular-nums; color: var(--gold); background: #0a1120; border: 1px solid var(--border-strong); min-width: 0; }
+.input[aria-invalid='true'] { border-color: var(--tone-bad); }
+.input:focus-visible { outline: 2px solid var(--gold); outline-offset: 1px; }
+.step { height: 26px; border-radius: 6px; font: 800 1rem var(--font-mono); color: #cbd5e1; background: #111c30; border: 1px solid var(--border-strong); cursor: pointer; padding: 0; }
+.step:hover { border-color: var(--gold); color: var(--gold); }

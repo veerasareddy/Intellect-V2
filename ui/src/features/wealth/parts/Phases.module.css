@@ -1,0 +1,6 @@
+.table { width: 100%; border-collapse: collapse; font: 11px var(--font-mono); font-variant-numeric: tabular-nums; }
+.table th, .table td { padding: 5px 6px; text-align: right; }
+.table thead th { font: 700 8px var(--font-mono); text-transform: uppercase; letter-spacing: 1px; color: #64748b; }
+.table th:first-child { text-align: left; color: var(--purple); }
+.table tr[aria-current='true'] th { color: var(--gold); }
+.profit { color: var(--tone-good); font-weight: 700; }

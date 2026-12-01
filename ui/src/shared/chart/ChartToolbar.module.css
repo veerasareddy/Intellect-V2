@@ -1,0 +1,6 @@
+.bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.group { display: inline-flex; flex-wrap: wrap; border-radius: 6px; border: 1px solid var(--border-strong); overflow: hidden; }
+.group button { white-space: nowrap; padding: 3px 7px; border: 0; background: transparent; font: 700 10px var(--font-mono); color: #64748b; cursor: pointer; }
+.group button:hover:not(:disabled) { color: #cbd5e1; }
+.group button[aria-pressed='true'] { color: var(--gold); background: rgba(201, 168, 76, 0.16); }
+.group button:disabled { opacity: 0.35; cursor: not-allowed; }

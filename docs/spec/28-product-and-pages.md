@@ -9,8 +9,21 @@ Rule for every feature: **it changes a trading decision or protects money, or it
 
 **Signed with `DESIGN_FROZEN`, 2026-11-14 (D-13 option (a)).** The owner compared three new V2
 designs with V1 and chose V1's UI on the V2 engine (`ui/`), instead of the five workspaces in A1
-v3.1 §2.0 (the mapping between the two is in `docs/review/GATE0-2026-11-14b.md` §2). Pages
+v3.1 §2.0 (the mapping between the two is the table below). Pages
 deferred to V2.1 (D-14) are not in the sidebar and are listed in 29-parity-register.
+
+| V2 page (chosen) | Where it sits in the baseline's five workspaces |
+|---|---|
+| Dashboard (was Health, the landing page) | Global status header and Configuration → Health |
+| Manual | 1. Manual Trading |
+| Positions | 2. Positions |
+| Spreads | 2. Positions → Spreads subview |
+| Portfolio | 3. Portfolio & Accounting |
+| Wealth | 3. Portfolio & Accounting → Wealth |
+| Trade Story | 3. Portfolio & Accounting → Trade Story |
+| Analytics | 4. Analytics |
+| Options | 4. Analytics → Options Intelligence (D-36) |
+| Config | 5. Configuration |
 
 | # | Page (V1 name) | One job | Owns (full tables live only here) | Replaces prototype page |
 |---|---|---|---|---|
@@ -20,12 +33,13 @@ deferred to V2.1 (D-14) are not in the sidebar and are listed in 29-parity-regis
 | 4 | Portfolio | Where the money is | Broker accounts, risk summary | Portfolio |
 | 5 | Positions | Manage open single-leg exposure | Single-leg positions and their working orders | Positions |
 | 6 | Wealth | Is the plan on track | Wealth plans, ladder, wealth journal, withdrawals | Wealth |
-| 7 | Analytics | What to change | Closed single-leg trades with receipts, actionable statistics, attribution | Trade Logs + Tracking (stats part) |
+| 7 | Analytics | What to change | Actionable statistics and attribution (statistics only: the trade list lives in Portfolio and Trade Story, REQ-UI-038) | Trade Logs + Tracking (stats part) |
 | 8 | Manual | Place a trade as fast and safely as possible | Underlying chart, option chain, ticket (single-leg; spread ticket as in V1) | Manual |
 | 9 | Spreads (Spread Command Center) | Everything multi-leg after entry | Open spreads, spread orders, spread history, spread stats | Spread Manager |
-| 10 | Config | Change behaviour safely | All settings, versions, rollback | Configuration |
+| 10 | Config | Change behaviour safely | All settings, versions, rollback; the Scanner & Strategy Studio (A18) | Configuration |
+| 11 | Options (Options Intelligence, D-36) | "What is the option chain saying, and is the history behind it enough to trade on?" | Today's signal, IV regime, expected move, put/call ratio, gamma exposure, strike zones, the Moxy aggregate and option data quality, per instrument (context only; it sends no order; 11 §6) | Options Intelligence |
 
-Sidebar order is V1's: Health, Trade Story, Portfolio, Positions, Wealth, Analytics, Manual,
+Sidebar order is V1's: Health, Options, Trade Story, Portfolio, Positions, Wealth, Analytics, Manual,
 Spreads, Config. Other pages may show a count or a 1–5 row summary that links to the owner
 (REQ-UI-008).
 
@@ -41,7 +55,7 @@ Each is added in V1's visual language; none changes V1's layout beyond its own p
 | A3 | Readiness strip that names what blocks entries and its scope | Health | REQ-UI-011 |
 | A4 | Decisions tab: scanner board, signal tape, decision log with each gate's PASS/FAIL/SKIP, values and VOG reasons | Trade Story | REQ-UI-034, REQ-UI-035 |
 | A5 | Actionable statistics (§5), each with the decision it informs | Analytics | REQ-UI-037 |
-| A6 | Receipt status PROVISIONAL / FINAL / REVISED / VOID on every closed trade | Analytics, Trade Story | REQ-UI-038 |
+| A6 | Receipt status PROVISIONAL / FINAL / REVISED / VOID on every closed trade | Portfolio, Trade Story | REQ-UI-038 |
 | A7 | Protection badge (covered, partial n/m, none with reason), shield next rule with ETA, policy menu | Positions | REQ-UI-026 |
 | A8 | Order truth: SENT → WORKING → FILLED, press-to-ack ms, OrderTrace drawer | Manual, Positions | REQ-UI-020, REQ-UI-048 |
 | A9 | Spread exits shown as armed rules with trigger levels (not "NO EXIT"), max loss, breakevens, short-strike distance in points and expected moves | Spreads | REQ-UI-029 |
@@ -52,6 +66,7 @@ Each is added in V1's visual language; none changes V1's layout beyond its own p
 | A15 | Trade Story: ConfigReceipt and configured-versus-executed comparison with adjustments | Trade Story | REQ-UI-052, REQ-CFG-009 |
 | A16 | Wealth: weekly Plan Statement, plan-versus-actual dollars per ladder row, journey state, PLAN_DEVIATION list | Wealth | REQ-UI-052, REQ-WM-011 … 013 |
 | A17 | Option-history readiness per instrument on Health; fill progress and blocking reason on Manual after a switch | Health, Manual | REQ-UI-053, REQ-MD-021, REQ-MD-022 |
+| A18 | Scanner & Strategy Studio in Config (P0): list with lifecycle badges (Active, Paused, Retiring, Archived), a visual rule builder generated from the rule catalogue, Validate → Preview → Apply with the acknowledged version and plan epoch, create / duplicate / rename / disable / delete / restore, and a delete confirmation showing dependencies and open obligations | Config | REQ-STU-002, -003, -006, -012 |
 | A14 | Manual route badge next to BUY/SELL and on every order row; `AUTO: …` Dry Run chip; red `REAL ORDER` confirmation for a live account | Manual, Positions, top bar | REQ-UI-050 |
 
 ### 1c. V1 behaviour kept on purpose
@@ -134,7 +149,7 @@ range and book. A win is a receipt with `net > 0`. Expectancy = Σ net ÷ trades
 | Stat | Definition | Decision it informs | Where |
 |---|---|---|---|
 | Strategy / scanner table | trades, win %, avg win, avg loss, expectancy, last-20 expectancy | Keep, tune or disable a scanner or lane | Analytics |
-| Time window | win % and expectancy per 30-min entry bucket (ET) | Restrict trade windows | Analytics |
+| Time window | win % and expectancy per 30-min entry bucket (in the lane's `time_zone`) | Restrict trade windows | Analytics |
 | Exit mix | count and avg net per exit reason (target, hard stop, time stop, max hold, manual, EOD) | Tune target % and shield levels | Analytics |
 | Blocked signals | suppressed decisions per reason code, with share | Loosen or keep a gate | Analytics |
 | VIX regime | win % and expectancy per VIX bucket at entry (< 15, 15–20, 20–25, ≥ 25) | Set the VIX gate | Analytics |
@@ -143,8 +158,7 @@ range and book. A win is a receipt with `net > 0`. Expectancy = Σ net ÷ trades
 | Plan vs actual | this week's actual vs plan target for the active plan | Size up, hold or reset | Portfolio |
 | Spread table | per structure: trades, win %, avg credit kept %, breach count, exit mix | Tune width, delta and spread exits | Spreads |
 
-Analytics also keeps V1's Wealth Journey panel, strategy performance table, trade history with
-filters, Win/Loss / Exit Type / Direction donuts, quick stats, equity curve, risk and streaks,
+Analytics also keeps V1's Wealth Journey panel, strategy performance table, Win/Loss / Exit Type / Direction donuts, quick stats, equity curve, risk and streaks,
 and attribution by VIX and hour (owner-approved trim, 2026-11-13).
 
 Not provided in V2.0 (D-14, 29-parity-register): weekday heatmap, conversion funnel

@@ -1,0 +1,11 @@
+.plan { margin: 0 0 12px; font: 11px var(--font-mono); color: #94a3b8; }
+.figures { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 14px; }
+.figure { display: flex; flex-direction: column; gap: 3px; padding: 10px 12px; border-radius: 8px; background: rgba(8, 14, 26, 0.6); border: 1px solid var(--border); }
+.figure strong { font: 800 1.1rem var(--font-mono); font-variant-numeric: tabular-nums; color: #e5edf7; }
+.figure strong[data-tone='good'] { color: var(--tone-good); }
+.figure strong[data-tone='bad'] { color: var(--tone-bad); }
+.label { font: 700 9px var(--font-mono); text-transform: uppercase; letter-spacing: 1.4px; color: #64748b; }
+.sub { font: 10px var(--font-ui); color: var(--text-dim); }
+.marks { display: flex; justify-content: space-between; margin: 8px 0 0; padding: 0; list-style: none; font: 700 10px var(--font-mono); color: #94a3b8; }
+.marks span { font-weight: 500; color: var(--text-dim); }
+.link { border: 0; background: transparent; font: 700 11px var(--font-ui); color: var(--gold); cursor: pointer; }

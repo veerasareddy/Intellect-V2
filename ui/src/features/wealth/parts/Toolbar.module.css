@@ -1,0 +1,10 @@
+.bar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; padding: 10px 14px; border-radius: 12px; background: rgba(13, 21, 38, 0.7); border: 1px solid var(--border); }
+.pick { display: flex; align-items: center; gap: 8px; font: 700 9px var(--font-mono); text-transform: uppercase; letter-spacing: 1.4px; color: #64748b; }
+.pick select { padding: 6px 10px; border-radius: 6px; border: 1px solid var(--border-strong); background: #0f172a; font: 700 12px var(--font-mono); color: var(--gold); }
+.on { padding: 2px 8px; border-radius: 4px; font: 800 9px var(--font-mono); color: #86efac; background: #0f2518; border: 1px solid #166534; }
+.off { font: 11px var(--font-ui); color: var(--amber); }
+.gap { flex: 1; }
+.button, .danger { padding: 7px 14px; border-radius: 8px; font: 700 11px var(--font-ui); cursor: pointer; color: var(--gold); background: rgba(201, 168, 76, 0.1); border: 1px solid rgba(201, 168, 76, 0.5); }
+.danger { color: #f87171; background: rgba(127, 29, 29, 0.25); border-color: rgba(248, 113, 113, 0.5); }
+.button:disabled, .danger:disabled { opacity: 0.4; cursor: not-allowed; }
+.button:not(:disabled):hover { background: rgba(201, 168, 76, 0.22); }

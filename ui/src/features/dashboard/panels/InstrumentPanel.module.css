@@ -1,0 +1,13 @@
+.body { padding: 5px 8px; min-height: 150px; }
+.grid { display: grid; grid-template-columns: 140px 1fr; gap: 8px; height: 100%; }
+.info { display: flex; flex-direction: column; justify-content: center; padding: 2px 0; }
+.symbol { font-size: 26px; font-weight: 900; letter-spacing: 1.5px; line-height: 1; color: var(--accent, #c9a84c); }
+.description { margin-top: 3px; font-size: 9px; color: #64748b; }
+.price { margin-top: 4px; font-size: 16px; font-weight: 800; color: #e2e8f0; }
+.change { margin-top: 2px; font-size: 10px; font-weight: 700; color: var(--tone-bad); }
+.change[data-up='true'] { color: var(--tone-good); }
+.chart { display: flex; flex-direction: column; min-width: 0; }
+.chartHead { display: flex; justify-content: space-between; margin-bottom: 3px; font-size: 8px; color: #64748b; }
+.chartHead span:last-child { color: #475569; }
+.canvas { flex: 1; min-height: 110px; padding: 4px; background: #0a0f18; border: 1px solid #1e293b22; border-radius: 4px; }
+.none { display: grid; place-items: center; height: 100%; font-size: 11px; color: #475569; }

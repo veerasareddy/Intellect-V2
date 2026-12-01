@@ -1,0 +1,7 @@
+.ring { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 92px; border-radius: 12px; background: linear-gradient(160deg, #0f1a2e 0%, #0b1222 60%, #090f1c 100%); border: 1px solid #243044; }
+.svg { width: 64px; height: 64px; }
+.track { fill: none; stroke: rgba(148, 163, 184, 0.16); stroke-width: 7; }
+.fill { fill: none; stroke: var(--gold); stroke-width: 7; stroke-linecap: round; }
+.text { position: absolute; top: 14px; display: flex; flex-direction: column; align-items: center; width: 64px; height: 64px; justify-content: center; font: 8px var(--font-mono); color: var(--text-dim); }
+.text strong { font: 800 13px var(--font-mono); color: var(--gold); }
+.label { margin-top: 2px; font: 700 0.58rem var(--font-mono); text-transform: uppercase; letter-spacing: 2px; color: #64748b; }

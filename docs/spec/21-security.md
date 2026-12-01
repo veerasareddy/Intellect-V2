@@ -40,6 +40,14 @@ refuses an account that V1 is actively trading unless the owner enables it expli
 - Logout invalidates the session server-side.
 - Commands require the session cookie, the CSRF header and an `Origin` of the Tauri shell or
   `http://127.0.0.1:8710`.
+- **Prototype boundary.** The Phase 1 UI (`ui/src/data/session.ts`) keeps a mock token in
+  `localStorage`, and the mock backend accepts any username and password. That exists only so
+  the screens can be reviewed and is **not** this design. With the engine the session is the
+  HttpOnly cookie above, issued, expired and revoked by the server; the UI holds no token and no
+  secret; the 12 h lifetime is enforced server-side; broker secrets stay in the OS keychain
+  (REQ-SEC-003). Going live is a separate re-authenticated command that does not survive an
+  engine restart, so every start returns the live manual route to SIM (ADR-0015, REQ-DRY-001,
+  scenario `RESTART_RECONCILE`). A mock session is never expected to survive the move to the engine.
 
 ## 5. Supply chain
 

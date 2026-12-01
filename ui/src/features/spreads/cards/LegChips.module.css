@@ -1,0 +1,5 @@
+.legs { display: flex; flex-wrap: wrap; gap: 2px 10px; margin-top: 3px; }
+.leg { font: 600 10.5px var(--font-mono); white-space: nowrap; }
+.leg[data-side='SELL'] { color: #fca5a5; }
+.leg[data-side='BUY'] { color: #86efac; }
+.slash { color: #475569; }

@@ -1,0 +1,4 @@
+.chip { display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: 8px; color: #94a3b8; background: #1e293b; border: 1px solid #334155; }
+.chip[data-tone='live'] { color: #86efac; border-color: #166534; background: #0f2518; }
+.chip[data-tone='warn'] { color: #fde68a; border-color: #854d0e; background: #2a1a0a; }
+.chip[data-tone='offline'] { color: #fca5a5; border-color: #7f1d1d; background: #2a1220; }

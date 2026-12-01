@@ -1,0 +1,18 @@
+.wrap { --ink: var(--tone-good); --ink-soft: rgba(34, 197, 94, 0.25); --ink-faint: rgba(34, 197, 94, 0.02); position: relative; width: 100%; height: 100%; }
+.wrap[data-dir='down'] { --ink: var(--tone-bad); --ink-soft: rgba(239, 68, 68, 0.25); --ink-faint: rgba(239, 68, 68, 0.02); }
+.svg { width: 100%; height: 100%; }
+.fillTop { stop-color: var(--ink-soft); }
+.fillBottom { stop-color: var(--ink-faint); }
+.pulseCore { stop-color: var(--ink); stop-opacity: 0.5; }
+.pulseEdge { stop-color: var(--ink); stop-opacity: 0; }
+.line { fill: none; stroke: var(--ink); stroke-width: 2.2; stroke-linejoin: round; stroke-linecap: round; }
+.dot { fill: var(--ink); opacity: 0.95; }
+.cross { stroke: #475569; stroke-width: 0.8; }
+.hoverDot { fill: #fff; stroke: var(--ink); stroke-width: 2; }
+.empty { display: grid; place-items: center; height: 100%; font-size: 11px; color: #475569; }
+.tip { position: absolute; top: 12px; right: 12px; padding: 6px 10px; white-space: nowrap; pointer-events: none; font-size: 11px; color: #e2e8f0; background: #111827; border: 1px solid #334155; border-radius: 6px; }
+.tipTime { margin-bottom: 2px; font-weight: 600; color: #c9a84c; }
+.tipPrice { font-weight: 700; color: #f8fafc; }
+.tipChange { font-size: 10px; color: #94a3b8; }
+.tipChange[data-dir='up'] { color: var(--tone-good); }
+.tipChange[data-dir='down'] { color: var(--tone-bad); }

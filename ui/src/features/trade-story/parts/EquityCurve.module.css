@@ -1,0 +1,6 @@
+.svg { --c: var(--green); display: block; }
+.svg[data-tone='bad'] { --c: var(--red); }
+.stop { stop-color: var(--c); }
+.line { fill: none; stroke: var(--c); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.dot { fill: var(--c); }
+.zero { stroke: rgba(148, 163, 184, 0.15); stroke-width: 1; stroke-dasharray: 4 4; vector-effect: non-scaling-stroke; }

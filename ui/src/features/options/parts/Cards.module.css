@@ -1,0 +1,43 @@
+.card { min-width: 0; }
+.cardBody { display: flex; flex-direction: column; gap: 10px; padding: 10px 12px 12px; overflow: visible; }
+.figures { display: flex; flex-direction: column; gap: 10px; flex: 1; }
+.figure { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.figure span { font: 9.5px var(--font-mono); letter-spacing: 0.8px; text-transform: uppercase; color: #64748b; }
+.figure b { font: 700 18px var(--font-mono); color: #e5edf7; }
+.figure b[data-tone='good'] { color: var(--tone-good); }
+.figure b[data-tone='bad'] { color: var(--tone-bad); }
+.figure small { font: 9px var(--font-mono); letter-spacing: 0.8px; text-transform: uppercase; color: #94a3b8; }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 8px 10px; border-radius: 8px; border: 1px solid #1c2740; background: rgba(8, 14, 26, 0.6); }
+.grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.grid3 .figure b { font-size: 13px; }
+.says { display: flex; flex-direction: column; gap: 4px; padding-top: 8px; border-top: 1px solid #1c2740; font: 11.5px/1.5 var(--font-ui); color: #8ea0b8; }
+.says b { font: 700 13px var(--font-ui); color: #e5edf7; }
+.says p { margin: 0; }
+.action { color: #7dd3fc; }
+.hint, .live { font: 10.5px var(--font-ui); color: #64748b; margin: 0; }
+.live { color: var(--tone-good); font-family: var(--font-mono); }
+.chip { align-self: stretch; padding: 7px 10px; text-align: center; border-radius: 8px; font: 800 11px var(--font-mono); letter-spacing: 0.8px; color: #cbd5e1; border: 1px solid #334155; background: #0a1120; cursor: help; }
+.chip[data-tone='good'] { color: var(--tone-good); border-color: rgba(34, 197, 94, 0.5); background: rgba(34, 197, 94, 0.08); }
+.chip[data-tone='bad'] { color: var(--tone-bad); border-color: rgba(239, 68, 68, 0.5); background: rgba(239, 68, 68, 0.08); }
+.chip[data-tone='warn'] { color: var(--amber); border-color: rgba(251, 191, 36, 0.5); background: rgba(251, 191, 36, 0.08); }
+.chip[data-tone='cyan'] { color: var(--cyan); border-color: rgba(125, 211, 252, 0.5); background: rgba(125, 211, 252, 0.08); }
+.range { display: flex; flex-direction: column; gap: 4px; }
+.rangeBar { position: relative; height: 8px; border-radius: 4px; background: linear-gradient(90deg, rgba(239, 68, 68, 0.5), rgba(148, 163, 184, 0.3) 50%, rgba(34, 197, 94, 0.5)); }
+.centre { position: absolute; top: -3px; left: 50%; width: 4px; height: 14px; margin-left: -2px; border-radius: 2px; background: var(--gold); box-shadow: 0 0 6px rgba(201, 168, 76, 0.7); }
+.prior { position: absolute; top: -2px; left: var(--at); width: 2px; height: 12px; margin-left: -1px; background: #94a3b8; }
+.rangeText { display: flex; justify-content: space-between; font: 10px var(--font-mono); color: #64748b; }
+.now { margin: 0; text-align: center; font: 800 13px var(--font-mono); color: var(--gold); }
+.splitText { display: flex; justify-content: space-between; font: 700 10px var(--font-mono); letter-spacing: 0.6px; color: #94a3b8; }
+.split { display: block; height: 8px; border-radius: 4px; overflow: hidden; background: var(--tone-bad); }
+.split span { display: block; height: 100%; width: var(--calls); background: var(--tone-good); }
+.bars { display: flex; flex-direction: column; gap: 5px; margin: 0; padding: 0; list-style: none; }
+.bars li { display: grid; grid-template-columns: 52px 1fr; align-items: center; gap: 8px; font: 10.5px var(--font-mono); color: #94a3b8; }
+.walls h3 { margin: 0 0 4px; font: 800 9.5px var(--font-mono); letter-spacing: 0.8px; text-transform: uppercase; color: #64748b; }
+.walls ul { display: flex; flex-direction: column; gap: 3px; margin: 0; padding: 0; list-style: none; }
+.walls li { display: flex; justify-content: space-between; padding: 3px 8px; border-radius: 6px; font: 11px var(--font-mono); border: 1px solid #243044; }
+.walls li[data-tone='bad'] { color: #fca5a5; background: rgba(239, 68, 68, 0.08); }
+.walls li[data-tone='good'] { color: #86efac; background: rgba(34, 197, 94, 0.08); }
+.walls li span { color: #94a3b8; }
+.spot { margin: 0; text-align: center; font: 800 11px var(--font-mono); color: var(--gold); }
+.pair .figure b { font-size: 15px; overflow-wrap: anywhere; }
+.aside { font: 10.5px var(--font-ui); color: #64748b; white-space: nowrap; }

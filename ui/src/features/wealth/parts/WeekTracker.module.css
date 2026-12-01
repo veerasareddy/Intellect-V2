@@ -1,0 +1,9 @@
+.pnl { font: 800 1.7rem var(--font-mono); font-variant-numeric: tabular-nums; color: #cbd5e1; }
+.pnl[data-sign='up'] { color: var(--tone-good); }
+.pnl[data-sign='down'] { color: var(--tone-bad); }
+.meta { margin: 2px 0 10px; text-align: right; font: 10px var(--font-mono); color: var(--text-dim); }
+.foot { display: flex; justify-content: space-between; margin-top: 8px; font: 10px var(--font-mono); color: #94a3b8; }
+.grade { font: 800 10px var(--font-mono); }
+.grade[data-tone='good'] { color: var(--tone-good); }
+.grade[data-tone='warn'] { color: var(--amber); }
+.grade[data-tone='bad'] { color: var(--tone-bad); }

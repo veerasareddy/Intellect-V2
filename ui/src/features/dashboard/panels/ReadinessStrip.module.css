@@ -1,0 +1,8 @@
+.strip { display: flex; flex-wrap: wrap; gap: 12px; margin: 2px 0 4px; padding: 3px 10px; font-size: 9px; background: #0b1120; border: 1px solid #1e293b; border-radius: 6px; }
+.label { font-weight: 700; letter-spacing: 0.5px; color: #475569; }
+.item { color: #94a3b8; }
+.value { font-weight: 600; }
+.value[data-tone='ready'] { color: var(--tone-good); }
+.value[data-tone='loading'] { color: var(--tone-warn); }
+.value[data-tone='error'], .value[data-tone='failed'] { color: var(--tone-bad); }
+.value[data-tone='closed'] { color: #64748b; }

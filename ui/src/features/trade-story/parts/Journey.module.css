@@ -1,0 +1,2 @@
+.list { margin: 0; padding: 0; list-style: none; }
+.none { margin: 0; font: 12px var(--font-ui); color: var(--text-muted); }
