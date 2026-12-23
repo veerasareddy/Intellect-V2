@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { changeStub, signIn, stubApi } from './helpers'
+import { changeStub, openLogin, signIn, stubApi } from './helpers'
 
 test.describe('login', () => {
   test('shows the brand, the card and only true information', async ({ page }) => {
@@ -11,7 +11,7 @@ test.describe('login', () => {
   })
 
   test('sign in stays disabled until both fields are filled', async ({ page }) => {
-    await page.goto('/')
+    await openLogin(page)
     const button = page.getByRole('button', { name: 'Sign In' })
     await expect(button).toBeDisabled()
     await page.getByLabel('Username', { exact: true }).fill('veera')
@@ -21,7 +21,7 @@ test.describe('login', () => {
   })
 
   test('the password can be revealed and hidden', async ({ page }) => {
-    await page.goto('/')
+    await openLogin(page)
     const password = page.getByLabel('Password', { exact: true })
     await password.fill('hunter2')
     await expect(password).toHaveAttribute('type', 'password')
@@ -60,7 +60,7 @@ test.describe('login', () => {
 
   test('shows a reconnecting banner and blocks sign-in while the server is unreachable', async ({ page }) => {
     await stubApi(page, { '/api/auth/tws-status': 'offline' })
-    await page.goto('/')
+    await openLogin(page)
     await expect(page.getByText(/Reconnecting to server… \(attempt \d+\)/)).toBeVisible()
     await page.getByLabel('Username', { exact: true }).fill('veera')
     await page.getByLabel('Password', { exact: true }).fill('x')
@@ -69,7 +69,7 @@ test.describe('login', () => {
 
   test('says so, and still allows sign-in, when both TWS ports are closed', async ({ page }) => {
     await stubApi(page, { '/api/auth/tws-status': { json: { status: 'live', data: { paper: false, live: false } } } })
-    await page.goto('/')
+    await openLogin(page)
     await expect(page.getByText(/TWS is offline — you can still sign in/)).toBeVisible()
     await expect(page.getByText('OPTIONAL', { exact: true })).toBeVisible()
     await page.getByLabel('Username', { exact: true }).fill('veera')
@@ -79,7 +79,7 @@ test.describe('login', () => {
 
   test('shows the server message and shakes on a rejected sign-in', async ({ page }) => {
     await stubApi(page, { '/api/auth/login': { status: 401, json: { detail: 'Invalid username or password' } } })
-    await page.goto('/')
+    await openLogin(page)
     await page.getByLabel('Username', { exact: true }).fill('veera')
     await page.getByLabel('Password', { exact: true }).fill('wrong')
     await page.getByRole('button', { name: 'Sign In' }).click()

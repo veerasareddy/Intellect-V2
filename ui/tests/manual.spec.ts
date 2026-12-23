@@ -119,10 +119,10 @@ test.describe('manual', () => {
     await open(page)
     const entries = page.getByRole('group', { name: 'Entry price' })
     await page.getByRole('button', { name: /^Call 5955, bid [\d.]+: load it priced at the bid/ }).click()
-    await expect(ticket(page).getByText('SPX 5955C')).toBeVisible()
+    await expect(ticket(page).getByText('SPX 5955C', { exact: true })).toBeVisible()
     await expect(entries.getByRole('button', { name: /Bid$/ })).toHaveAttribute('aria-pressed', 'true')
     await page.getByRole('button', { name: /^Put 5930, ask [\d.]+: load it priced at the ask/ }).click()
-    await expect(ticket(page).getByText('SPX 5930P')).toBeVisible()
+    await expect(ticket(page).getByText('SPX 5930P', { exact: true })).toBeVisible()
     await expect(entries.getByRole('button', { name: /Ask$/ })).toHaveAttribute('aria-pressed', 'true')
     await entries.getByRole('button', { name: /Mid$/ }).click()
     await page.getByRole('button', { name: /^Call 5935, delta/ }).click()
@@ -244,10 +244,10 @@ test.describe('manual', () => {
     await signIn(page)
     await open(page)
     await page.getByRole('button', { name: /^Put 5930, delta/ }).click()
-    await expect(ticket(page).getByText('SPX 5930P')).toBeVisible()
+    await expect(ticket(page).getByText('SPX 5930P', { exact: true })).toBeVisible()
     await expect(page.getByRole('button', { name: 'PUT P' })).toHaveAttribute('aria-pressed', 'true')
     await page.getByRole('button', { name: /^Call 5955, delta/ }).click()
-    await expect(ticket(page).getByText('SPX 5955C')).toBeVisible()
+    await expect(ticket(page).getByText('SPX 5955C', { exact: true })).toBeVisible()
   })
   test('the keys pick a delta, flip the side and move the strike, but not while typing', async ({ page }) => {
     await signIn(page)
@@ -373,9 +373,11 @@ test.describe('manual', () => {
   test('does not send when the bid moves more than a tick while the confirmation is open, and shows the new numbers', async ({ page }) => {
     await stubApi(page, { '/api/manual': 'passthrough' })
     await signIn(page)
+    // Freeze the snapshot before the page opens, so the order is never staged from any other answer.
+    const wire = await readApi<{ chain: { rows: { call: Side; put: Side }[] } }>(page, '/api/manual')
+    await changeStub(page, '/api/manual', { json: wire })
     await open(page)
     await ready(page)
-    const wire = await readApi<{ chain: { rows: { call: Side; put: Side }[] } }>(page, '/api/manual')
     await buy(page).click()
     await expect(confirm(page)).toBeVisible()
     const moved = { ...wire, chain: { ...wire.chain, rows: wire.chain.rows.map((r) => ({ ...r, call: { ...r.call, bid: r.call.bid + r.call.tick * 3, ask: r.call.ask + r.call.tick * 3 }, put: { ...r.put, bid: r.put.bid + r.put.tick * 3, ask: r.put.ask + r.put.tick * 3 } })) } }
