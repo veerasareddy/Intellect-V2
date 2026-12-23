@@ -1,5 +1,7 @@
 # ADR-0006 — Venue classes A, B, C
 
+> **Superseded by ADR-0023 on 2026-12-23** (owner decision D-40): two broker adapters, no venue classes. Kept as history; do not build from it.
+
 **Status:** Accepted · **Date:** 2026-11-12
 
 ## Context

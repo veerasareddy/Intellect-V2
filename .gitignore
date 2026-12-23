@@ -11,10 +11,12 @@ test-results/
 .cache/
 .eslintcache
 *.tsbuildinfo
-# Rust (from S0): build output can reach several gigabytes
+# Rust (from M0): build output can reach several gigabytes
 target/
 # Review zips are written next to the project, and never packed into it
 *.zip
+# The owner's local playground: rough work only, never committed and never used by project code or CI
+/Work bench/
 # OS and editor files
 .DS_Store
 Thumbs.db

@@ -1,5 +1,7 @@
 # ADR-0008 — Mock engine behind the IntellectClient interface
 
+> **Superseded by ADR-0028 on 2026-12-23** (owner decision D-40): the Rust simulator serves the UI. Kept as history; do not build from it.
+
 **Status:** Accepted · **Date:** 2026-11-12
 
 ## Context

@@ -1,5 +1,7 @@
 # ADR-0017 — Option history keeper
 
+> **Amended by ADR-0023 and ADR-0027 on 2026-12-23** (owner decision D-40): instruments are SPX, SPY and QQQ; the provider is chosen from the capability matrix (spec 31); the recorder is added. Where the two differ, the later record wins.
+
 **Status:** Accepted (owner instruction 2026-11-14, recorded as D-30)
 
 ## Context

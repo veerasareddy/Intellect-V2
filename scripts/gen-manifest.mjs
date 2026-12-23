@@ -1,5 +1,8 @@
 #!/usr/bin/env node
-// Generates ui/src/engine/fixtures/manifest.json from docs/spec/18-config-manifest.md.
+// Generates ui/src/engine/fixtures/manifest.json from docs/spec/interface/18-config-manifest.md.
+// FROZEN with the TypeScript mock (ADR-0028): the committed fixture matches the spec of 2026-11-14 and
+// is not regenerated. Running this against today's spec would change the frozen mock. The Rust
+// engine generates its own config schema; this script is deleted with the mock.
 // The spec table is the single declaration of every setting (REQ-CFG-001); the UI form and
 // the mock ConfigAuthority are generated from it. Run: node scripts/gen-manifest.mjs
 import { readFileSync, writeFileSync } from 'node:fs'
@@ -7,7 +10,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const ROOT = join(fileURLToPath(new URL('.', import.meta.url)), '..')
-const md = readFileSync(join(ROOT, 'docs/spec/18-config-manifest.md'), 'utf8').split('\n')
+const md = readFileSync(join(ROOT, 'docs/spec/interface/18-config-manifest.md'), 'utf8').split('\n')
 
 const ITEMS = {
   shield: ['rapid', 'day'],

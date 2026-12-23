@@ -1,5 +1,7 @@
 # ADR-0016 — Strategy and plan fidelity
 
+> **Amended by ADR-0024 on 2026-12-23** (owner decision D-40): the wealth plan tracks and never sizes; there is no PLAN_DEVIATION record. The ConfigReceipt and the Plan Statement stay. Where the two differ, the later record wins.
+
 **Status:** Accepted (owner instruction 2026-11-14, recorded as D-29)
 
 ## Context

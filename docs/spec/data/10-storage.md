@@ -1,0 +1,682 @@
+# 10 — Storage
+
+Where everything the engine keeps is stored, who writes it and how it is rebuilt (ADR-0031). The
+journal is the only truth; every other table is a projection of it (REQ-A-007).
+
+## 1. Stores
+
+The data directory is on the owner's machine and never in the repository (04 §10):
+
+```
+<app data>/IntellectV2/
+├── intellect.db     the journal and its projections
+├── market.db        bar cache
+├── emergency.log    risk-reducing commands when the journal cannot commit
+├── recordings/      recorded quotes, one file per session date and instrument
+├── backups/
+└── logs/
+```
+
+`<app data>` is `~/Library/Application Support` (macOS), `%APPDATA%` (Windows),
+`~/.local/share` (Linux).
+
+| Store | Contents | Single writer | Retention |
+|---|---|---|---|
+| `intellect.db` | The append-only `journal` table (§2) and every projection table (§3 to §3c) | Journal writer | Forever |
+| `market.db` | Option and underlying bars, history-run times, the cache of venue contract references (§8) | Market-store writer | Option bars: 5 sessions (REQ-MD-007); underlying bars: 30 days. The file can be deleted and refilled from the provider at any time |
+| `recordings/` | Recorded quotes of the scanned chains, the underlyings and the VIX (§9, REQ-RSH-002) | Market-store writer | No limit other than the owner's |
+| `emergency.log` | Records of risk-reducing commands written while the journal cannot commit (§2) | Journal writer | Reset after its records are replayed into the journal |
+| `backups/` | Encrypted copies of `intellect.db` (§5) | Backup task | The last 14 (`backups.keep`) |
+| `logs/` | Redacted text logs (REQ-SEC-003) | Logger | Rotated |
+| OS keychain | Broker tokens and keys, Telegram bot token, SMTP password, TOTP secret, the owner's Argon2id password hash | `keyring` | Until unlinked or replaced |
+
+SQLite settings:
+
+| File | Mode | `synchronous` | Meaning |
+|---|---|---|---|
+| `intellect.db` | WAL, `foreign_keys = ON` | `FULL`, with `fullfsync = ON` on macOS so every commit uses `F_FULLFSYNC` | A commit returns only when its bytes are on stable storage |
+| `market.db` | WAL | `NORMAL` | A lost tail is refilled from the provider |
+| A recording file | WAL | `NORMAL` | A crash can lose the last moments of the session; at the session's end the file is checkpointed, closed and never written again |
+
+Exactly one thread holds the write connection of each file (REQ-A-008, §6). Queries use separate
+read-only connections; under WAL a reader never blocks the writer.
+
+## 2. The journal (ADR-0031, ADR-0011)
+
+One table in `intellect.db`. One row per domain event, in order. A row is never changed.
+
+| Field | Type | Notes |
+|---|---|---|
+| `seq` | u64 | Global, gap-free |
+| `event_id` | UUIDv7 | Record identity |
+| `stream` | string | `acct:<venue>:<account>:<env>`, `config`, `mode`, `market`, `system` |
+| `stream_seq` | u64 | Gap-free per stream |
+| `type` | u16 | Event type from the registry |
+| `schema_version` | u16 | Payload version; old versions remain readable forever |
+| `ts_ns` | i64 | UTC wall clock |
+| `mono_ns` | i64 | Monotonic clock |
+| `causation_id` | UUIDv7 | Event or command that caused this one |
+| `correlation_id` | UUIDv7 | Trade or decision correlation |
+| `idempotency_key` | [u8; 32] | Duplicate suppression |
+| `payload` | bytes | `postcard` binary encoding |
+| `crc32c` | u32 | Over every preceding field |
+
+```sql
+CREATE TABLE journal (
+  seq INTEGER PRIMARY KEY,                  -- assigned by the engine; each row is the last seq + 1
+  event_id BLOB NOT NULL UNIQUE,
+  stream TEXT NOT NULL, stream_seq INTEGER NOT NULL,
+  type INTEGER NOT NULL, schema_version INTEGER NOT NULL,
+  ts_ns INTEGER NOT NULL, mono_ns INTEGER NOT NULL,
+  causation_id BLOB, correlation_id BLOB, idempotency_key BLOB NOT NULL,
+  payload BLOB NOT NULL, crc32c INTEGER NOT NULL,
+  UNIQUE (stream, stream_seq));
+CREATE INDEX journal_correlation ON journal (correlation_id, seq);
+CREATE INDEX journal_idempotency ON journal (idempotency_key);
+CREATE TRIGGER journal_no_update BEFORE UPDATE ON journal
+  BEGIN SELECT RAISE(ABORT, 'journal is append-only'); END;
+CREATE TRIGGER journal_no_delete BEFORE DELETE ON journal
+  BEGIN SELECT RAISE(ABORT, 'journal is append-only'); END;
+```
+
+**Commit and durability.**
+
+- **Sequence.** `seq` is assigned once, when a record is handed to the journal writer, in
+  hand-over order. The emitter gets it back at once, so a venue command can wait for it.
+- **Commit.** The writer takes every waiting record, inserts the rows, applies each record's
+  projection changes (§3) and commits, all in one transaction. A waiting record starts a commit
+  at once; records that arrive during a commit join the next one (ADR-0011 §4). There is no
+  timer on this path. One commit covers a fill and the protective order it causes, because the
+  journal is ordered.
+- **`durable_seq`** is the highest `seq` whose transaction has committed. No venue mutation
+  leaves the engine until its record is inside `durable_seq` (REQ-A-013, 04 §5).
+- **What others see.** Queries read the projection tables, so they see committed state only.
+  Alerts are created from committed records (REQ-ALR-001).
+- **Crash.** SQLite rolls back a transaction that did not finish. A record is either in the
+  journal together with its projection rows, or absent. Nothing is truncated by hand.
+- **Failure.** A commit that returns an error raises HALT `journal_append_failures`: the
+  platform is HALTED and latched (REQ-SAF-002, 16 §7).
+
+**Emergency log (ADR-0031 §6, ADR-0011 §7).** `emergency.log` is a plain file of 16 MB,
+preallocated at install and again after each replay. Each record is the journal's fields
+`postcard`-encoded, framed by a length and a `crc32c`.
+
+1. It is used only while the journal cannot commit, and only for the records of risk-reducing
+   commands: the cancel of an entry order, a protective or exit sell within the attributable long
+   quantity, and a buy that closes an attributable short spread leg (REQ-SAF-004).
+2. The record is appended and synced, with the same full sync as the journal, before its command
+   is sent. If the append or the sync fails, nothing is sent; protective orders already resting
+   at the broker stay in place and the owner is alerted.
+3. At the next start, before anything else is journaled, the records are inserted into the
+   journal in file order, with new `seq` values, their original `event_id`, timestamps and
+   idempotency key, and their projection changes. `UNIQUE (event_id)` makes a repeated replay
+   harmless. The file is reset only after that commit. A record whose CRC fails ends the replay
+   there; its command was never sent (rule 2), and the cut is logged and alerted.
+4. Venue events that arrive while the journal is down cannot be journaled. After the restart the
+   engine recovers them from the broker: the UNKNOWN protocol for orders and the execution
+   history for fills (08 §Order, REQ-ACC-008).
+
+The file is on the same volume as `intellect.db`. It covers a full disk and a database fault; it
+does not cover the loss of the volume.
+
+**Retention.** The journal is kept forever. Nothing is compacted or moved out of the file in
+V2.0, so the file only grows. No figure is assumed: its growth per session is measured in M0
+(§2a) and Doctor shows it (§5).
+
+Event families (types): `TradePlanned`, `OrderCreated` (carries the native identity, the venue
+contract reference of every contract the order names, and the risk reservation, 30 §5),
+`OrderSubmitted`, `OrderAcked`, `OrderRejected`, `OrderUnknown`,
+`OrderNotAccepted`, `OrderOwnerAcknowledged`, `OrderResolvedOffPlatform`,
+`LateFillWatchReleased`, `OrderCancelRequested`, `OrderCancelled`, `OrderReplaceRequested`,
+`OrderReplaced`, `OrderExpired`, `ExecutionConfirmed`, `CommissionReported`,
+`ExecutionCorrected`, `LedgerEntryPosted`, `ProtectionChanged`, `ShieldStateChanged`,
+`TradeStateChanged`, `AllocationChanged`, `BrokerPositionObserved`, `RiskReservationReleased`,
+`ReceiptIssued` (one per receipt revision, 09 §4), `WealthPosted`, `DecisionRecorded`,
+`ReconcileMismatch`, `ReconcileResolved`, `ConfigVersionApplied`, the definition lifecycle
+events of §3b, `StrategyLiveApproved` and its withdrawal (16 §8), `ModeChanged` (includes the
+HALTED latch and the owner's Resume, REQ-SAF-002), `VenueStateChanged`, `FeedQualityChanged`,
+`TradeWindowCaptured` (§3c), `AlertIntentCreated`, `AlertDelivery`, and the install events of §3a.
+
+**The ConfigReceipt has no record of its own.** It is written inside the `DecisionRecorded` record
+of the trade's entry decision, so the decision and the configuration it was judged under commit
+together or not at all (REQ-CFG-009). A later adjustment (REQ-CFG-010) is carried by the record of
+the action that made it and is added to the trade's `adjustments_json` (§3); the resolved and
+observed values are never changed.
+
+## 2a. Measurement and fallbacks (ADR-0031 §7)
+
+Before the first trading milestone (27) the durable commit is measured on macOS, Windows and
+Linux for one day of the reference load, and the histograms are stored (REQ-PERF-009). The 35 ms
+hand-off targets stay (REQ-PERF-001, REQ-PERF-002). The same M0 run records, on a journal of
+that day's size, the journal's growth per session, the size and the duration of a backup (§5),
+and the cost of `quick_check` and `integrity_check` (§4). Until then no figure is assumed.
+
+If the commit misses them, the fallbacks are these, in this order. The owner decides on the
+stored histograms. Neither is built ahead of the measurement.
+
+1. **Projections after the commit, in a second file.** The `journal` table stays in
+   `intellect.db`. A projector applies committed records to the second file and writes its
+   position in the same transaction as the rows.
+2. **The segment log of ADR-0004** for the journal.
+
+Either one needs an ADR that amends ADR-0031. It would change §1, §2 and §6 of this file; the
+table definitions of §3 to §3c stay.
+
+## 3. `intellect.db`: trading tables
+
+Rules for every table in §3, §3a, §3b and §3c:
+
+- **Each is a projection.** The journal writer changes it only inside the transaction that
+  inserts the journal record causing the change (ADR-0031 §3). No other code writes these
+  tables, so they cannot disagree with the journal.
+- **The projection step is pure.** It reads the record and existing rows only: no clock, no I/O,
+  no random value. Replaying the journal into an empty file gives byte-identical tables
+  (REQ-A-007, T-A-007).
+- **A broker fact is always stored.** An execution, a position or an order id that a venue
+  reports is journaled and projected as it arrived. The tables that hold broker facts
+  (`executions`, `broker_positions`, `native_host_ids`) have no foreign key, and no `CHECK` or
+  `UNIQUE` on a value the venue supplies. Their primary keys are the keys the engine already
+  matches on: a repeated ExecKey is discarded before it is written (REQ-ACC-001), a newer
+  position replaces the row of its ExposureKey, and a further host id takes the next `seq`. So
+  no venue message can fail a commit.
+- **An unmatched fact is EXTERNAL, never an error.** A fact that matches no known order or trade
+  is stored with its attribution empty. It is handled as EXTERNAL/UNRESOLVED (REQ-A-023), and
+  new entries on its ExposureKey are blocked until it is resolved (09 §6). The engine opens the
+  EXTERNAL trade and allocation in the same commit; the fact's row does not depend on them. A
+  host id that the venue reports for two orders is stored on both and then matches neither.
+- **Constraints are assertions on the engine's own output only.** Every foreign key, `CHECK` and
+  `UNIQUE` that remains is on a row the engine itself builds, and the trading core emits records
+  in an order that satisfies them: a trade before its orders, an allocation before its lots, an
+  order before its reservation. One that fails means the engine built a record wrongly. It aborts
+  the commit and is handled as a journal failure (§2).
+- **Columns.** `INTEGER` price and money columns are micro-dollars. `TEXT` price, money and
+  percent columns are exact decimal strings, the form the UI contract uses. No column is a float
+  (REQ-A-016). Ledger money carries `currency`, which is `USD` (09 §2a).
+- **Money fits 64 bits.** SQLite stores a signed 64-bit integer, which holds about 9.2 trillion
+  dollars in micro-dollars. The engine may calculate in a wider integer, and it checks every
+  micro-dollar value against that range before it emits the record. A value that does not fit is
+  refused as a defect, with its evidence (REQ-A-018). It is never truncated, wrapped or stored as
+  text.
+
+```sql
+CREATE TABLE trades (
+  trade_id TEXT PRIMARY KEY, book TEXT NOT NULL CHECK (book IN ('LIVE','PAPER','DRY')),
+  venue TEXT NOT NULL, environment TEXT NOT NULL CHECK (environment IN ('paper','live')),
+  account TEXT NOT NULL, continuation_of TEXT REFERENCES trades, origin TEXT NOT NULL, policy TEXT NOT NULL,
+  strategy_id TEXT, strategy_version INTEGER, scanner_id TEXT, scanner_version INTEGER, plan_epoch INTEGER,
+  decision_id TEXT, instrument TEXT NOT NULL, structure TEXT NOT NULL,
+  state TEXT NOT NULL, shield TEXT, target_pct TEXT, config_version INTEGER NOT NULL,
+  opened_ts INTEGER, closed_ts INTEGER, receipt_id TEXT, last_seq INTEGER NOT NULL);
+
+CREATE TABLE orders (
+  order_id TEXT PRIMARY KEY, trade_id TEXT NOT NULL REFERENCES trades,
+  exposure_key TEXT, allocation_id TEXT REFERENCES allocations,   -- both NULL on a native combo order: it acts on every leg of its spread (spread_legs)
+  role TEXT NOT NULL CHECK (role IN ('ENTRY','PROTECT','EXIT','LEG')),
+  side TEXT NOT NULL, type TEXT NOT NULL, qty INTEGER NOT NULL, limit_px TEXT,
+  state TEXT NOT NULL, filled_qty INTEGER NOT NULL DEFAULT 0,
+  avg_px TEXT, created_ts INTEGER NOT NULL, updated_ts INTEGER NOT NULL,
+  CHECK ((exposure_key IS NULL) = (allocation_id IS NULL)));
+
+-- The venue contract reference each order was sent with (VenueContractRef, 05 §1), copied from its
+-- OrderCreated record: one row for a single-leg order, one per leg for a combo. This is the proof
+-- of what was sent. contract_refs in market.db (§8) is only a cache of the current mapping.
+CREATE TABLE order_contract_refs (
+  order_id TEXT NOT NULL REFERENCES orders, contract_id TEXT NOT NULL,
+  native_id TEXT NOT NULL, mapping_version INTEGER NOT NULL,
+  PRIMARY KEY (order_id, contract_id));
+
+-- NativeOrderIdentity (05 §1a), the part the engine allocates before submit. Journaled inside the
+-- order's durable record; never derived by truncating order_id. Its constraints assert the
+-- engine's own allocation.
+CREATE TABLE native_order_ids (
+  order_id TEXT PRIMARY KEY REFERENCES orders,
+  venue TEXT NOT NULL, environment TEXT NOT NULL, account TEXT NOT NULL,
+  connection TEXT NOT NULL,                 -- IBKR clientId; tastytrade: the API session
+  native_order_id TEXT,                     -- IBKR int orderId from the journaled pool; NULL where the venue needs none (tastytrade)
+  client_ref TEXT,                          -- IBKR orderRef token, unique per (venue, environment, account)
+  UNIQUE (venue, environment, account, connection, native_order_id),
+  UNIQUE (venue, environment, account, client_ref));
+
+-- NativeOrderIdentity, the part the venue reports: its stable ids for the order, oldest first
+-- (05 §1a native_host_ids). IBKR: one permId. tastytrade: its order id, then one more for every
+-- replace. A broker fact: no foreign key, and no UNIQUE on the id.
+CREATE TABLE native_host_ids (
+  order_id TEXT NOT NULL, seq INTEGER NOT NULL,     -- seq 1 is the first id reported; the highest seq is the primary lookup key
+  venue TEXT NOT NULL, environment TEXT NOT NULL, account TEXT NOT NULL,
+  native_host_id TEXT NOT NULL, reported_ts_ns INTEGER NOT NULL,
+  PRIMARY KEY (order_id, seq));                     -- seq is assigned by the engine, in journal order
+CREATE INDEX native_host_ids_lookup ON native_host_ids (venue, environment, account, native_host_id);
+
+-- ExecKey (05 §1): native execution IDs are unique only within one broker account (R02).
+-- A broker fact: no foreign key. The primary key is the key the engine deduplicates on before it
+-- writes the record (REQ-ACC-001), so a repeated report never reaches this table.
+CREATE TABLE executions (
+  venue TEXT NOT NULL, environment TEXT NOT NULL, account TEXT NOT NULL,
+  native_exec_id TEXT NOT NULL, correction_seq INTEGER NOT NULL DEFAULT 1,
+  corrects_seq INTEGER,                     -- correction lineage: the correction_seq it replaces
+  order_id TEXT,                            -- NULL: the execution matched no order the engine knows
+  trade_id TEXT,                            -- the owning trade, or the EXTERNAL trade opened for it (REQ-A-023)
+  native_contract TEXT NOT NULL,            -- the venue's own contract reference, as reported
+  contract_id TEXT,                         -- NULL: the reference maps to no ContractId (delivered stock, 09 §5a)
+  side TEXT NOT NULL, qty INTEGER NOT NULL, px TEXT NOT NULL, ts_ns INTEGER NOT NULL, venue_ts_ns INTEGER,
+  PRIMARY KEY (venue, environment, account, native_exec_id, correction_seq));
+
+CREATE TABLE lots (
+  lot_id TEXT PRIMARY KEY, allocation_id TEXT NOT NULL REFERENCES allocations,
+  trade_id TEXT NOT NULL,
+  contract_id TEXT,                        -- NULL for a delivered stock lot (09 §5a); its key is the allocation's exposure_key
+  open_exec_key TEXT NOT NULL,             -- ExecKey serialized; checked when the record is applied
+  qty_open INTEGER NOT NULL,
+  qty_remaining INTEGER NOT NULL, cost_px TEXT NOT NULL, opened_ts INTEGER NOT NULL);
+
+-- Level 1: what the broker holds, per account and contract (aggregate, broker truth). A broker
+-- fact: no foreign key. A position no trade owns is stored like any other.
+CREATE TABLE broker_positions (
+  exposure_key TEXT PRIMARY KEY,           -- venue:environment:account:ContractId (05 §1)
+  venue TEXT NOT NULL, environment TEXT NOT NULL, account TEXT NOT NULL,
+  native_contract TEXT NOT NULL,           -- the venue's own contract reference, as reported
+  contract_id TEXT,                        -- NULL: the reference maps to no ContractId (delivered stock, 09 §5a)
+  broker_qty INTEGER NOT NULL, broker_avg_cost TEXT,
+  after_exec_seq INTEGER NOT NULL,          -- journal seq of the last execution on the key when observed (REQ-PRT-017)
+  observed_ts INTEGER NOT NULL,
+  source TEXT NOT NULL CHECK (source IN ('QUERY','STREAM')),   -- the adapter's own label, not a venue value
+  reconciling INTEGER NOT NULL DEFAULT 0);
+
+-- Level 2: each trade's (or spread leg's) share of an ExposureKey (Intellect truth).
+CREATE TABLE allocations (
+  allocation_id TEXT PRIMARY KEY, exposure_key TEXT NOT NULL, trade_id TEXT NOT NULL REFERENCES trades,
+  leg_id TEXT, structure TEXT NOT NULL, policy TEXT NOT NULL,
+  open_qty INTEGER NOT NULL,             -- Σ lots.qty_remaining, signed; already net of exits
+  avg_cost TEXT, protection_state TEXT NOT NULL,
+  required_qty INTEGER NOT NULL,         -- = open_qty for a protected long allocation, else 0
+  working_qty INTEGER NOT NULL,          -- Σ remaining qty of this allocation's live protective orders
+  executable_sell_qty INTEGER NOT NULL,  -- Σ remaining over DISTINCT native sells that can still fill (ADR-0012 §1)
+  UNIQUE (exposure_key, trade_id, leg_id));
+
+-- Quantity and risk held by live orders, so capacity and risk cannot be double-spent.
+-- risk_amount is the order's risk reservation (REQ-RSK-005, 30 §5).
+CREATE TABLE exposure_reservations (
+  reservation_id TEXT PRIMARY KEY, allocation_id TEXT NOT NULL REFERENCES allocations,
+  order_id TEXT NOT NULL REFERENCES orders, kind TEXT NOT NULL
+    CHECK (kind IN ('ENTRY_BUY','PROTECT_SELL','EXIT_SELL','LEG')),
+  qty INTEGER NOT NULL, risk_amount INTEGER NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('HELD','RELEASED')));
+
+CREATE TABLE ledger_entries (
+  entry_id TEXT PRIMARY KEY, event_id TEXT NOT NULL UNIQUE, book TEXT NOT NULL,
+  venue TEXT NOT NULL, environment TEXT NOT NULL, account TEXT NOT NULL,
+  currency TEXT NOT NULL DEFAULT 'USD' CHECK (currency = 'USD'),
+  ts_ns INTEGER NOT NULL, kind TEXT NOT NULL, trade_id TEXT,
+  exec_key TEXT);                          -- ExecKey serialized (05 §1). Set on every fill, fee, fee-estimate, correction and
+                                           -- settlement entry (09 §2a); NULL only on a deposit or a withdrawal
+
+CREATE TABLE ledger_lines (
+  entry_id TEXT NOT NULL REFERENCES ledger_entries, line_no INTEGER NOT NULL,
+  account_code TEXT NOT NULL, debit INTEGER NOT NULL DEFAULT 0, credit INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (entry_id, line_no), CHECK (debit >= 0 AND credit >= 0 AND (debit = 0 OR credit = 0)));
+
+-- One row per revision; a row is never updated (REQ-ACC-005, 09 §4). Revision 0 is PROVISIONAL,
+-- 1 is FINAL (or VOID), 2 and above are REVISED. A trade's current receipt is its highest revision.
+CREATE TABLE receipts (
+  receipt_id TEXT NOT NULL, revision INTEGER NOT NULL, trade_id TEXT NOT NULL,
+  status TEXT NOT NULL, gross TEXT NOT NULL, fees TEXT NOT NULL,
+  fees_estimated TEXT NOT NULL,            -- the part of fees that is an estimate after the fee timeout (09 §5); '0' when none
+  net TEXT NOT NULL,
+  currency TEXT NOT NULL DEFAULT 'USD' CHECK (currency = 'USD'),
+  return_metric TEXT NOT NULL CHECK (return_metric IN ('RETURN_ON_PREMIUM','RETURN_ON_RISK')),
+  return_pct TEXT, return_denominator TEXT NOT NULL, credit_captured_pct TEXT, hold_s INTEGER, payload BLOB NOT NULL,
+  PRIMARY KEY (receipt_id, revision),
+  CHECK ((revision = 0 AND status = 'PROVISIONAL') OR (revision = 1 AND status IN ('FINAL','VOID'))
+      OR (revision >= 2 AND status = 'REVISED')));
+
+-- One row per spread plan (14 §2, 08 §Spread plan, REQ-SPR-002). A spread is one trade, so its id
+-- is the trade_id. Built from TradePlanned, TradeStateChanged and the leg executions.
+CREATE TABLE spreads (
+  trade_id TEXT PRIMARY KEY REFERENCES trades,
+  structure TEXT NOT NULL CHECK (structure IN ('CREDIT_SPREAD','DEBIT_SPREAD','IRON_CONDOR','STRADDLE','STRANGLE')),
+  state TEXT NOT NULL,                     -- the spread plan state; trades.state of a spread trade holds the same value
+  qty INTEGER NOT NULL,                    -- spread units
+  width TEXT, multiplier INTEGER NOT NULL, -- width is NULL for a straddle or strangle
+  max_loss INTEGER NOT NULL,               -- micro-dollars: planned from the order's net price, then fixed from the entry executions (09 §3)
+  net_entry_px TEXT, net_exit_px TEXT,     -- net price per unit, signed as net_px in 14 §2; NULL until the legs have filled
+  last_seq INTEGER NOT NULL);
+-- One row per leg. The leg's quantity, lots and P&L are on its allocation, where every other
+-- position is (§7). The net prices above are for display; P&L comes only from the leg executions
+-- (REQ-SPR-006).
+CREATE TABLE spread_legs (
+  trade_id TEXT NOT NULL REFERENCES spreads, leg_id TEXT NOT NULL,
+  allocation_id TEXT NOT NULL UNIQUE REFERENCES allocations,
+  contract_id TEXT NOT NULL, side TEXT NOT NULL CHECK (side IN ('BUY','SELL')), ratio INTEGER NOT NULL,
+  PRIMARY KEY (trade_id, leg_id));
+
+CREATE TABLE shield_state (
+  trade_id TEXT PRIMARY KEY, shield TEXT NOT NULL, time_stop_done_ts INTEGER, branch TEXT,
+  profit_locked_ts INTEGER, soft_stop_done_ts INTEGER, extension_done_ts INTEGER,
+  excursion_max TEXT, excursion_min TEXT);
+
+CREATE TABLE decisions (
+  decision_id TEXT PRIMARY KEY, ts_ns INTEGER NOT NULL, source TEXT NOT NULL,
+  strategy_id TEXT, strategy_version INTEGER, scanner_id TEXT, scanner_version INTEGER, plan_epoch INTEGER,
+  contract_id TEXT, outcome TEXT NOT NULL, reason_code TEXT,
+  gates_json TEXT NOT NULL, trace_json TEXT NOT NULL, book TEXT NOT NULL);
+
+-- Real money only: trade P&L, deposits, withdrawals, owner adjustments (REQ-WM-003, 15).
+CREATE TABLE wealth_postings (
+  posting_id TEXT PRIMARY KEY, event_id TEXT NOT NULL UNIQUE, plan_id TEXT NOT NULL,
+  kind TEXT NOT NULL, amount INTEGER NOT NULL,
+  currency TEXT NOT NULL DEFAULT 'USD' CHECK (currency = 'USD'),
+  ref_trade_id TEXT, ts_ns INTEGER NOT NULL,
+  structure TEXT CHECK (structure IN ('SINGLE','SPREAD')),   -- of the trade (REQ-WM-008); NULL only on an owner posting, which has no trade
+  lane TEXT,                                                   -- the trade's strategy lane, or 'MANUAL' for a trade the owner entered (REQ-WM-008); NULL only on an owner posting
+  CHECK (kind <> 'TRADE_PNL' OR (ref_trade_id IS NOT NULL AND structure IS NOT NULL)));
+
+-- Truth of what the config said when the trade was decided (REQ-CFG-009, REQ-CFG-010).
+CREATE TABLE config_receipts (
+  trade_id TEXT PRIMARY KEY REFERENCES trades, decision_id TEXT NOT NULL,
+  config_version INTEGER NOT NULL, config_hash TEXT NOT NULL,
+  resolved_json TEXT NOT NULL,      -- every setting that mattered, with value and source
+  observed_json TEXT NOT NULL,      -- what each gate compared against it
+  adjustments_json TEXT NOT NULL);  -- [{field, configured, applied, reason_code}]
+
+-- The raw bars a trade study needs, kept so the study opens after market.db has dropped the bars (REQ-UI-054, §3c).
+CREATE TABLE trade_windows (
+  trade_id TEXT PRIMARY KEY REFERENCES trades, taken_ns INTEGER NOT NULL,
+  instrument_bars BLOB NOT NULL,    -- 15 m raw bars of the instrument, delta-coded, compressed
+  option_bars BLOB NOT NULL);       -- 2 m raw bars of the option contract, delta-coded, compressed
+
+CREATE TABLE alert_outbox (
+  alert_id TEXT PRIMARY KEY, event_id TEXT NOT NULL, severity TEXT NOT NULL, lane TEXT NOT NULL,
+  channel TEXT NOT NULL, template_id TEXT NOT NULL, template_version INTEGER NOT NULL,
+  status TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT,
+  provider_ref TEXT, created_ts INTEGER NOT NULL, updated_ts INTEGER NOT NULL);
+```
+
+`plan_epoch` on `trades` and `decisions` names the evaluation plan in force (§3b). It is
+attribution only; nothing compares epochs (ADR-0033 §3).
+
+There is no checkpoint table: a record and its rows commit together.
+
+## 3a. `intellect.db`: configuration and install tables
+
+These hold what the earlier design kept in separate configuration and application files. Each
+is a projection like the rest: its event carries everything the row needs, so a rebuild from the
+journal restores it. Columns are fixed in the first `main` migration (§10) by the spec that owns
+the content.
+
+| Table | Holds | Built from | Content defined in |
+|---|---|---|---|
+| `config_versions` | Every applied configuration version: number, hash, the whole body, cause, time. Never updated (REQ-CFG-003) | `ConfigVersionApplied` | 18 |
+| `config_effective` | The one effective version number | `ConfigVersionApplied` | 18 |
+| `config_audit` | Per change: field, old value, new value, time, reason | `ConfigVersionApplied` | 18 |
+| `strategy_live_approvals` | Per strategy version: approval or withdrawal, the study and reports it names, time. Append-only (REQ-RSH-006) | `StrategyLiveApproved` and its withdrawal | 16 §8 |
+| `owner_profile` | One row: when the password was last changed and whether TOTP is on. No hash and no secret: the Argon2id hash and the TOTP secret are in the OS keychain (§1, REQ-SEC-001) | `OwnerProfileChanged`. It records that the password or the TOTP setting changed, never a hash or a secret, so no old hash stays in the journal or in a backup | 21 |
+| `linked_venues` | Per linked account: venue, environment, account, label, link state. No secret | `VenueLinked`, `VenueUnlinked` | 21, 31 |
+| `update_state` | Installed version, a staged update and its verification result | `UpdateStateChanged` | 25 |
+| `backups` | One row per backup: file name, time, the last journal `seq` it holds, size, checksum, cause | `BackupCompleted` | §5 |
+
+The instrument registry is the configuration section `instruments` (11 §1): it is part of each
+`config_versions` body and has no table of its own. Its starting values, the option-series
+registry, the calendars, the fee schedules and the wealth plans are data files under `content/`
+(REQ-SEC-004); they are not stored in a database.
+
+## 3b. Scanner and strategy definitions (REQ-STU-001, REQ-STU-010, REQ-STU-011, ADR-0020, ADR-0033)
+
+ConfigAuthority decides every lifecycle change. Each change is one journal record (stream
+`config`): `DefinitionCreated`, `DefinitionDraftSaved`, `DefinitionRenamed`, `DefinitionApplied`,
+`DefinitionPaused`, `DefinitionResumed`, `DefinitionArchived`, `DefinitionRestored`,
+`DefinitionRefused`, `PlanActivated`. `DefinitionDraftSaved` and `DefinitionApplied` carry the
+body, so every version can be rebuilt from the journal. The journal writer applies the record to
+these tables in the same transaction.
+
+```sql
+-- One row per id, for ever. A row is never deleted; an id is never reused (REQ-STU-001).
+CREATE TABLE definitions (
+  id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('UNDERLYING','OSS','STRATEGY')),
+  origin TEXT NOT NULL CHECK (origin IN ('USER','TEMPLATE','IMPORT')),
+  name TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('DRAFT','ACTIVE','PAUSED','ARCHIVED')),
+  pause_reason TEXT,
+  current_version INTEGER NOT NULL, applied_version INTEGER,   -- applied_version stays set once ever applied
+  created_ts INTEGER NOT NULL, state_ts INTEGER NOT NULL, state_seq INTEGER NOT NULL,
+  archived_ts INTEGER);
+-- Immutable definition bodies, one per version. Never updated, never deleted (REQ-STU-011).
+CREATE TABLE definition_versions (
+  id TEXT NOT NULL REFERENCES definitions, version INTEGER NOT NULL,
+  body_json TEXT NOT NULL, body_hash TEXT NOT NULL, catalogue_version INTEGER NOT NULL,
+  cause TEXT NOT NULL CHECK (cause IN ('OWNER_EDIT','ROLLBACK','RESTORE','IMPORT','TEMPLATE')),
+  derived_from INTEGER, caused_by_command TEXT,    -- set on every system-made version
+  config_version INTEGER, plan_epoch INTEGER, author TEXT NOT NULL, ts_ns INTEGER NOT NULL,
+  PRIMARY KEY (id, version));
+-- What each version points at. Rows are immutable and are kept for every version ever written,
+-- including versions whose target has since been archived.
+CREATE TABLE definition_refs (
+  referrer_id TEXT NOT NULL, referrer_version INTEGER NOT NULL,
+  target_kind TEXT NOT NULL CHECK (target_kind IN ('SCANNER','ALERT_ROUTE','INSTRUMENT')),
+  target_id TEXT NOT NULL,
+  PRIMARY KEY (referrer_id, referrer_version, target_kind, target_id));
+CREATE INDEX definition_refs_target ON definition_refs (target_kind, target_id);
+-- Applied plans, so a restart rebuilds exactly the plan that was effective. Every epoch is kept.
+CREATE TABLE evaluation_plans (
+  plan_epoch INTEGER PRIMARY KEY, config_version INTEGER NOT NULL,
+  plan_hash TEXT NOT NULL, caused_by_command TEXT, ts_ns INTEGER NOT NULL);
+CREATE TABLE plan_members (
+  plan_epoch INTEGER NOT NULL REFERENCES evaluation_plans,
+  id TEXT NOT NULL REFERENCES definitions, version INTEGER NOT NULL, paused INTEGER NOT NULL,
+  PRIMARY KEY (plan_epoch, id));
+```
+
+**Rules.**
+
+- **Four states** (ADR-0033): DRAFT, ACTIVE, PAUSED, ARCHIVED. Delete in the UI means archive.
+  Restore makes a new DRAFT version (`cause = RESTORE`) that must pass validation and apply again
+  (REQ-STU-010).
+- **Nothing is removed.** No row of these five tables is ever deleted. An archived definition
+  keeps its row, every version and every reference, so a trade, a decision or a receipt can
+  always show the version it used (REQ-STU-011).
+- **Versions are immutable.** An `UPDATE` or `DELETE` of `definition_versions`,
+  `definition_refs`, `evaluation_plans` or `plan_members` raises `ABORT`. A `DELETE` of
+  `definitions` raises `ABORT`.
+- `definitions.id` is never reused: creation checks the table.
+- **Archiving a scanner** is refused, with the list, while the applied version of an ACTIVE or
+  PAUSED strategy references it in `definition_refs` (REQ-STU-008).
+- Dependency inspection reads `definition_refs` and the trading tables of §3 only
+  (REQ-STU-012).
+- **Runtime state is not stored.** Evaluation jobs, market-data subscriptions and cooldowns are
+  derived from the active plan at every swap; nothing is registered per definition, so nothing
+  can be left behind (REQ-STU-008).
+- **Boot check.** Every `definitions.state` is compared with the last lifecycle event of its id
+  in the journal. The journal wins: the row is corrected and the difference raises
+  `studio_resurrected_definition` (REQ-STU-010, T-STU-027). Every `body_hash` is recomputed.
+
+## 3c. Trade study windows (REQ-UI-054)
+
+A study is **computed when it is opened** and stores nothing of its own: the Hull and moving
+averages, Heikin-Ashi candles and every drawn shape are calculated from raw bars in
+milliseconds each time. Raw bars come from `market.db` while it still holds them (option bars 5
+sessions, underlying bars 30 days).
+
+`market.db` is a cache and is not part of the journal, so the bars that must outlive it travel
+through the journal. When a trade's CLOSED_FINAL is committed, the MarketHub emits one
+`TradeWindowCaptured` record (stream `market`) that carries **only the raw bars of the study
+window**: 30 option bars and 14 instrument bars before the first fill, 20 and 8 after the last,
+with volume. Its projection is the `trade_windows` row: one row, never updated. Prices are stored
+as integer ticks with the first bar in full and the rest as deltas, then compressed. Expected
+size, to be measured in the milestone that builds the study (27) and reported rather than
+assumed: about 1 to 3 KB a trade, so a thousand trades are a few MB.
+
+A trade older than `market.db`'s retention reads its window from `trade_windows`; a trade with
+neither shows "the bars are no longer kept" and nothing is invented.
+
+## 4. Integrity rules
+
+A check in this table never drops the record of a venue fact. A check on a fact raises its
+invariant (20) and scopes the key; the fact stays in the journal. Only a record the engine
+itself built wrongly stops a commit, and that is a HALT.
+
+| Rule | Mechanism | Requirement |
+|---|---|---|
+| Journal is append-only | `BEFORE UPDATE` and `BEFORE DELETE` triggers on `journal` raise `ABORT` | REQ-A-007 |
+| Ledger is append-only | `BEFORE UPDATE` and `BEFORE DELETE` triggers on `ledger_entries`, `ledger_lines`, `wealth_postings`, `receipts` raise `ABORT`. A receipt therefore changes only by a new revision row: PROVISIONAL to FINAL is revision 0 to revision 1 (09 §4) | REQ-ACC-010, REQ-ACC-005 |
+| Entry balances | The AccountAuthority computes Σ debit and Σ credit before it emits the record; an unbalanced entry is never emitted and raises HALT `ledger_unbalanced_entries`. The journal writer repeats the check inside the transaction; a mismatch there aborts the commit (§2) | REQ-ACC-002 |
+| One wealth posting per event | `UNIQUE(event_id)` on `wealth_postings` | REQ-WM-006 |
+| Exactly-once projection | A journal row and its projection rows commit in one transaction; `UNIQUE (event_id)` on `journal` rejects a second copy | REQ-A-007 |
+| Boot integrity | `PRAGMA integrity_check` on `intellect.db`, the `seq` gap check and a CRC check of the journal rows written since the newest backup. A failure is HALT `database_integrity`. A `market.db` that fails its check is set aside and refilled from the provider | T-FSM-092 |
+| Integrity while running | `PRAGMA quick_check` on `intellect.db` every hour, and the full `PRAGMA integrity_check` before every backup (§5). Both run on a read-only connection, so the journal writer keeps committing. A failure is HALT `database_integrity`. The full check is not run hourly because its cost grows with the file; both costs are measured in M0 (§2a) | T-FSM-092 |
+| Definition lifecycle matches the journal | The boot check of §3b; no id appears twice | REQ-STU-010, T-STU-027 |
+| Historical versions never change | Triggers abort an `UPDATE` or `DELETE` of versions, refs and plans; the boot check recomputes every `body_hash` | REQ-STU-001, REQ-STU-011 |
+| Rebuildability | `xtask rebuild-projections` copies the `journal` table into a new file, replays it through the same projection code and compares a hash of every table with the live file | T-A-007 |
+| Allocations sum to the ledger | Per ExposureKey, Σ `allocations.open_qty` = ledger quantity; checked in every transaction that changes either. A difference raises `allocation_ledger_mismatch` (20) | REQ-A-024 |
+| Broker vs allocations | Reconciliation compares `broker_positions.broker_qty` with Σ `allocations.open_qty` (including the EXTERNAL allocation); a difference sets `reconciling` | REQ-ACC-007 |
+| Environment isolation | Every financial key (AccountRef, ExposureKey, ExecKey, native identities, reservations) contains venue, environment and account; a row of one environment can never join, match or deduplicate a row of the other | REQ-A-029 |
+| No opposing allocations | Opposite-sign allocations on one ExposureKey are refused before the order exists (`OPPOSING_ALLOCATION_ON_CONTRACT`) | REQ-A-025 |
+| No oversell | `executable_sell_qty` ≤ `open_qty` per allocation, and Σ over an ExposureKey ≤ broker long qty | REQ-PRT-015 |
+
+## 5. Backups
+
+- A backup is one consistent copy of `intellect.db`, taken with SQLite's own backup in one read
+  transaction, so the journal writer keeps committing. It is compressed, encrypted and written to
+  `backups/`.
+- The full `PRAGMA integrity_check` runs first (§4). If it fails, no backup is written and the
+  earlier backups are kept.
+- One backup a day (`backups.daily_time_et`), keeping the last 14 (REQ-REL-008).
+- An extra backup before every update and every migration (REQ-REL-012).
+- Encryption key held in the OS keychain.
+- `market.db` is not backed up; it is refilled. Recording files are not part of these backups
+  and the app never copies them: each is complete once its session ends (§9), and copying them
+  is the owner's task. Losing one loses research data, never a trade, a receipt or a decision.
+- **Size.** Every backup is a full copy of a file that only grows (§2), so 14 of them take about
+  14 times its compressed size. No figure is assumed: the journal's growth per session and the
+  size and duration of a backup are measured in M0 (§2a). Doctor shows the sizes of
+  `intellect.db`, `backups/` and `recordings/` beside the free disk space, and its disk-space
+  check gives the warning (REQ-REL-009).
+- Restore is one action (the restore-backup command, 19): stop entries, replace `intellect.db`
+  with the copy, run the boot checks (§4), reconcile venues, return to READY. What happened at the
+  broker after the backup was taken is recovered by reconciliation and the execution history
+  (09 §6).
+
+## 6. Single-writer map
+
+| File | Writer thread | Writers forbidden |
+|---|---|---|
+| `intellect.db` | journal writer | everything else; the authorities and Notify hand it records |
+| `emergency.log` | journal writer | everything else |
+| `market.db` | market-store writer | everything else |
+| `recordings/` files | market-store writer (the recorder runs on it) | everything else |
+| `backups/` files | backup task; it reads `intellect.db` through a read-only connection | everything else |
+
+## 7. Position model (REQ-A-024, review B06)
+
+Changed 2026-11-13. A broker reports one aggregate position per account and contract;
+Intellect manages trades. The earlier single `positions` row per ExposureKey could not hold two
+trades on the same contract, or a single-leg trade and a spread leg, without losing which trade
+owned what.
+
+| Case | Broker positions | Allocations | Behaviour |
+|---|---|---|---|
+| Two automated trades, same contract, different targets | 1 row, qty 7 | T1 open 5, T2 open 2 | Two protective sells (5 and 2), each at its own trade's target; each closes on its own lots |
+| Manual average while an automated sell works | 1 row, qty 8 | T1 (SYSTEM) 5, T2 (USER_MANAGED) 3 | T1's sell covers 5 only; T2 gets nothing automatic (REQ-PRT-013) |
+| Spread short leg on a contract held long by a single-leg trade | — | — | Refused before sending (`OPPOSING_ALLOCATION_ON_CONTRACT`); the broker would net the two |
+| Spread long leg and single-leg long, same contract | 1 row, qty 6 | S1 leg 1, T1 open 5 | Single-leg protection covers 5; the spread desk owns its 1 (REQ-SPR-008) |
+| External fill found after reconnect | 1 row, qty 6 | T1 open 5 | Execution history explains it → posted to the owning trade; otherwise an EXTERNAL/UNRESOLVED allocation of 1, alerted, not managed (REQ-A-023) |
+
+Required tests: T-A-042 … T-A-046 (one per row).
+
+## 8. `market.db`: the bar cache
+
+Written only by the market-store writer, from what the MarketHub hands it (REQ-A-003). Nothing
+in this file is truth: losing it costs a refill, never a trade, a receipt or a decision.
+
+```sql
+-- One row per bar. A series is one contract (or underlying), one timeframe, one price basis and
+-- one provider; bars of two bases or two providers are never merged (REQ-MD-004, REQ-MD-006, 11 §4).
+CREATE TABLE bars (
+  series_key TEXT NOT NULL,          -- ContractId for an option, InstrumentId for an underlying
+  timeframe_s INTEGER NOT NULL,      -- 60, 120, 300, 600, 900, 1800, 3600, 86400
+  price_basis TEXT NOT NULL CHECK (price_basis IN ('MID','TRADE','MARK')),
+  provider TEXT NOT NULL CHECK (provider IN ('tastytrade','ibkr')),
+  bar_ts_ns INTEGER NOT NULL,        -- the bar's open time
+  open INTEGER NOT NULL, high INTEGER NOT NULL, low INTEGER NOT NULL, close INTEGER NOT NULL,
+  volume INTEGER,
+  origin INTEGER NOT NULL CHECK (origin IN (1,2,3)),   -- 1 snapshot, 2 vendor_hist, 3 live
+  partial INTEGER NOT NULL DEFAULT 0 CHECK (partial IN (0,1)),
+  PRIMARY KEY (series_key, timeframe_s, price_basis, provider, bar_ts_ns)) WITHOUT ROWID;
+
+-- When each history run completed (REQ-MD-020). If the file is lost, the next start sees no run
+-- and fills at once (REQ-MD-019).
+CREATE TABLE history_runs (
+  run_id INTEGER PRIMARY KEY, instrument TEXT NOT NULL, cause TEXT NOT NULL,
+  provider TEXT NOT NULL, started_ts_ns INTEGER NOT NULL, completed_ts_ns INTEGER,
+  contracts_planned INTEGER NOT NULL, contracts_complete INTEGER NOT NULL);
+
+-- Cache of each venue's current native reference for a contract (05 §1). It is never the proof of
+-- what was sent: the reference an order used is journaled in that order's OrderCreated record and
+-- kept in order_contract_refs in intellect.db (§3). Deleting this table loses nothing.
+CREATE TABLE contract_refs (
+  venue TEXT NOT NULL, contract_id TEXT NOT NULL, native_id TEXT NOT NULL,
+  mapping_version INTEGER NOT NULL, first_seen_ts_ns INTEGER NOT NULL, last_seen_ts_ns INTEGER NOT NULL,
+  PRIMARY KEY (venue, contract_id, mapping_version));
+```
+
+- A bar replaces the stored bar of the same key only when its origin rank is equal or higher
+  (REQ-MD-006).
+- Retention is applied by the market-store writer: option bars older than 5 sessions and
+  underlying bars older than 30 days are deleted (REQ-MD-007).
+- A contract's history state is never stored. It is recomputed from `bars` (REQ-MD-018,
+  REQ-MD-019).
+- The bar cache is separate from the recordings of §9. A bar deleted here is not deleted there.
+
+## 9. Recording files (REQ-RSH-002, REQ-MD-024, ADR-0027)
+
+One SQLite file per session date and instrument: `recordings/<YYYYMMDD>/<INSTRUMENT>.db`, for
+example `recordings/20270104/SPX.db`. The SPX file holds the SPX quotes and the quotes of every
+SPXW contract in the scan window; the VIX has its own file. What is recorded and why is in
+11 §4b; the provider terms that allow it are in 31.
+
+```sql
+CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+  -- schema version, session date, instrument, provider, the 31 entry that allows the recording,
+  -- sampling rule, app version, samples lost
+CREATE TABLE series (series_id INTEGER PRIMARY KEY, series_key TEXT NOT NULL UNIQUE);
+  -- ContractId, or InstrumentId for the underlying and the VIX
+CREATE TABLE quotes (
+  series_id INTEGER NOT NULL REFERENCES series, recv_ts_ns INTEGER NOT NULL, row_no INTEGER NOT NULL,
+  bid INTEGER, ask INTEGER, bid_size INTEGER, ask_size INTEGER,     -- prices in micro-dollars
+  bid_source_ts_ns INTEGER, ask_source_ts_ns INTEGER,               -- provider timestamps (REQ-MD-014)
+  feed_epoch INTEGER NOT NULL, feed_seq INTEGER,
+  PRIMARY KEY (series_id, recv_ts_ns, row_no)) WITHOUT ROWID;
+CREATE TABLE greeks (                                               -- option contracts only
+  series_id INTEGER NOT NULL REFERENCES series, recv_ts_ns INTEGER NOT NULL, row_no INTEGER NOT NULL,
+  delta INTEGER, gamma INTEGER, theta INTEGER, vega INTEGER, iv INTEGER,   -- provider values × 1,000,000
+  open_interest INTEGER, source_ts_ns INTEGER,
+  PRIMARY KEY (series_id, recv_ts_ns, row_no)) WITHOUT ROWID;
+```
+
+Greeks, implied volatility and open interest are stored exactly as the provider sent them (never
+recomputed), because strike selection reads them; a replay then sees the same inputs as the live
+session did (11 §4b).
+
+- Rows are only added. After the session the file is closed and never written again.
+- The sampling rate and the expected file size are set from a measurement in the first live-data
+  milestone (27, ADR-0027 §3); until then no figure is assumed.
+- A file is written only when the provider's terms are recorded as verified in 31. Without that
+  record nothing is written (REQ-MD-024).
+- The files have no retention limit other than the owner's. They are the research dataset
+  (32, 33) and stay outside the repository.
+- They are not in the encrypted backups (§5). Keeping a copy is the owner's task; Doctor shows
+  how much disk they use.
+
+## 10. Migrations
+
+- Forward only (REQ-REL-012). Numbered SQL files, one folder per kind of file:
+  `crates/storage/migrations/main/NNNN_name.sql` for `intellect.db`,
+  `crates/storage/migrations/market/NNNN_name.sql` for `market.db`,
+  `crates/storage/migrations/recording/NNNN_name.sql` for recording files.
+- A migration of `intellect.db` runs only after a successful backup (§5, REQ-REL-012).
+- The columns of `journal` do not change. An event's payload changes through its
+  `schema_version`, and every old version stays readable.
+- After a migration of a projection table, a rebuild from the journal on the new schema must
+  give the same rows as the migrated table. CI checks this on the fixture journal (REQ-A-007,
+  T-A-007).
+- `market.db` may be dropped and created again instead of migrated.
+- A new recording file is created at the newest `recording` version and names it in `meta`. A
+  closed recording file is not rewritten; the replay reader reads every released version.

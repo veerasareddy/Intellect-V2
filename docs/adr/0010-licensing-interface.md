@@ -1,5 +1,7 @@
 # ADR-0010 — Licensing behind one interface, off in V2.0
 
+> **Superseded by ADR-0032 on 2026-12-23** (owner decision D-40): no licensing interface. Kept as history; do not build from it.
+
 **Status:** Accepted · **Date:** 2026-11-12
 
 ## Context

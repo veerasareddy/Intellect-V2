@@ -1,5 +1,7 @@
 # ADR-0002 — One AccountAuthority actor per account
 
+> **Superseded by ADR-0031 on 2026-12-23** (owner decision D-40): one trading-core thread owns every account; the single-writer rule itself stays. Kept as history; do not build from it.
+
 **Status:** Accepted · **Date:** 2026-11-12
 
 ## Context

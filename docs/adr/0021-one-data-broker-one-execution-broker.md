@@ -1,4 +1,6 @@
 # ADR-0021 — One data broker and one execution broker
+
+> **Amended by ADR-0023 on 2026-12-23** (owner decision D-40): the venue lists are IBKR, tastytrade and the simulator. Where the two differ, the later record wins.
 **Status:** Accepted — owner instruction 2026-11-15, recorded as D-34. Amends REQ-MD-004 and
 REQ-A-019, the routing rows of 18, 11 §1 and 19 (`PUT /v1/routing`), and removes
 `lane.{lane}.execution_venue`. It is a configuration simplification; it does not change order

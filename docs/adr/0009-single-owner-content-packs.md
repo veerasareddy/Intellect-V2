@@ -1,5 +1,7 @@
 # ADR-0009 — Single-owner installs and signed content packs
 
+> **Superseded by ADR-0032 on 2026-12-23** (owner decision D-40): single owner stays; content packs are removed. Kept as history; do not build from it.
+
 **Status:** Accepted · **Date:** 2026-11-12
 
 ## Context

@@ -1,90 +1,111 @@
-# Intellect V2 — Specification Index
+# Intellect V2 — Specification index
 
-**Status:** FROZEN — `DESIGN_FROZEN` typed by the owner on 2026-11-14 · **Owner:** Veera Sareddy
-**Reviews applied:** first (B01–B08, H01–H10), second (R01–R14), third (items 1–9), fourth
-(late-fill watch); every review item is folded into the specification.
-**Next:** S0, the no-broker Rust harness (27). The UI in `ui/` runs on the V2 mock engine.
-Changes need an ADR and a new freeze (A1 v3.1 §16.1).
+**Status:** **FROZEN 2026-12-23** by the owner's `DESIGN_FROZEN` (decision D-44) · **Owner:** Veera Sareddy
+**Basis:** the freeze of 2026-11-14, changed by owner decisions D-40 and D-43 (ADR-0023 … ADR-0035).
+**Now:** milestone M0 by its task list (`../proposals/2026-12-23-m0-task-list.md`), approved by the owner on 2026-12-23 (decision D-45). No Rust code exists yet.
+**Open at the freeze:** CR-24, V1 trigger behaviours with no catalogue condition (ADR-0035).
+
+A change to this specification needs a decision record, the owner's approval and a new freeze
+(`../adr/README.md`).
 
 ## How to review
 
-0. Read `../handoff/00-start-here.md` first if you are building the engine; the signed baseline is in `../baseline/`. Then **28-product-and-pages**: page map, ownership, flows, stats.
-1. Read **01-goal-and-requirements** next. Every other document traces back to its IDs.
-2. Read **04-architecture**, **06-single-authority-laws** and **08-state-machines**. These
-   decide whether the system can be safe at all.
-3. Read **09-accounting-ledger** with the worked example. If the numbers there do not
-   reconcile in your head, the design is wrong.
-4. Skim the domain documents (11–18) for the behaviour you care about.
-5. Check **24-decisions**. These are the questions the owner still has to answer.
-6. Run `node scripts/check-spec.mjs`. It verifies the traceability rules mechanically.
+1. Read **01** first: the goal, the closed scope and every requirement. Every other file traces
+   to its ids.
+2. Read **04**, **06**, **30** and **16**. They decide whether the system can be safe: who owns
+   what, who may approve a trade, and when the system must stop.
+3. Read **09** with its worked example. If the numbers do not reconcile in your head, the design
+   is wrong.
+4. Read **32** and **33**: how a strategy earns the right to trade live.
+5. Skim the remaining files for the behaviour you care about.
+6. Check the open decisions in `../adr/README.md` §2.4 and the open rows in `../proposals/`.
+7. Run `node scripts/check-spec.mjs`. It checks the traceability rules mechanically.
 
-Mark comments inline or in a review file; reference requirement IDs (`REQ-…`) and test IDs
-(`T-…`) so each comment lands on a specific rule.
+Reference requirement ids (`REQ-…`) and test ids (`T-…`) in comments, so each comment lands on
+one rule.
 
 ## Documents
 
+Files keep their numbers; the folder says the area. A citation such as "08 §Order" names the
+file by number.
+
 | # | Document | What it decides |
 |---|---|---|
-| 01 | [Goal and requirements](01-goal-and-requirements.md) | Goal, success criteria, every requirement with an ID |
-| 02 | [Tech stack](02-tech-stack.md) | Languages, libraries, what is deliberately not used |
-| 03 | [Latency](03-latency.md) | Internal µs budgets per stage, venue classes, measurement |
-| 04 | [Architecture](04-architecture.md) | Process, crates, threads, durability, failure behaviour |
-| 05 | [Canonical identities](05-canonical-identities.md) | IDs, number types, enums, reason codes |
-| 06 | [Single-authority laws](06-single-authority-laws.md) | Who may write what, and how that is enforced |
-| 07 | [Trade lifecycle](07-trade-lifecycle.md) | End-to-end sequences: automated, manual, spread, dry run, restart |
-| 08 | [State machines](08-state-machines.md) | Every state machine with a test ID per transition |
-| 09 | [Accounting and ledger](09-accounting-ledger.md) | Double-entry ledger, FIFO lots, receipts, worked example |
-| 10 | [Database](10-database.md) | Journal format, DDL, integrity, retention, backups |
-| 11 | [Market data](11-market-data.md) | Instrument registry, tick grid, feeds, bars, indicators |
-| 12 | [Signals, OSS, VOG](12-signals-oss-vog.md) | Scanners, option strike scanner, strategies, VOG, sizer, risk rails; §9 the Scanner and Strategy Studio (ADR-0020) |
-| 13 | [Protection and shields](13-protection-shields.md) | Single-sell invariant, Rapid/Day shields, stop ladder |
-| 14 | [Spreads](14-spreads.md) | Multi-leg plans, combos, spread exits, Spread Desk separation, spread sizing |
-| 15 | [Wealth](15-wealth.md) | Five plans, postings, sizing capital |
-| 16 | [Dry Run and modes](16-dry-run-modes.md) | Dry Run semantics, environments, kill switch |
-| 17 | [Alerts](17-alerts.md) | Telegram and email catalogue, lanes, templates |
-| 17b | [V1 lessons](17b-v1-lessons.md) | Every V1 incident → V2 rule → V2 test |
-| 18 | [Config manifest](18-config-manifest.md) | Every setting, its default, bounds and activation class |
-| 19 | [API](19-api.md) | One endpoint, one responsibility; WebSocket topics |
-| 20 | [Invariants](20-invariants.md) | Runtime invariants, tiers, review checklist |
-| 21 | [Security](21-security.md) | Login, secrets, signing, fencing |
-| 22 | [V1 gold register](22-gold-register.md) | V1 solutions kept on purpose |
-| 23 | [V1 isolation](23-isolation.md) | How V2 avoids touching V1 |
-| 24 | [Decisions](24-decisions.md) | Open decisions for the owner |
-| 25 | [Install, update, release](25-install-update-release.md) | Installers, services, updates, content packs |
-| 26 | [Testing](26-testing.md) | Test layers, scenario catalogue, certification order |
-| 27 | [Phase 2 slices](27-phase-2-slices.md) | Build order after the UI is approved |
-| 28 | [Product, pages and flows](28-product-and-pages.md) | V1 page set (ADR-0013), V2 additions A1–A17, spread separation, Scalper Grade targets, flows, actionable stats |
-| 29 | [Feature parity register](29-parity-register.md) | All 144 A1 v3.1 baseline features → V2 location, owner module, slice, test, status |
+| | **product/** | |
+| 01 | [Scope and requirements](product/01-scope-and-requirements.md) | Goal, closed scope, success criteria, every requirement with an id, the retired ids |
+| 28 | [Pages and flows](product/28-pages-and-flows.md) | The ten screens, what each shows, the flows, the statistics |
+| | **architecture/** | |
+| 02 | [Technology stack](architecture/02-tech-stack.md) | Languages, libraries, what is deliberately not used |
+| 03 | [Performance](architecture/03-performance.md) | The 35 ms handoff targets, load cases, how latency is measured |
+| 04 | [Architecture](architecture/04-architecture.md) | One process, components, crates, threads, durability, repository layout, data directory |
+| 05 | [Identities](architecture/05-identities.md) | Ids, number types, enums, reason codes |
+| 06 | [Authority laws](architecture/06-authority-laws.md) | Who may write what, and how that is enforced |
+| | **trading/** | |
+| 07 | [Trade lifecycle](trading/07-trade-lifecycle.md) | End-to-end sequences: automated, manual, spread, Dry Run, restart |
+| 08 | [State machines](trading/08-state-machines.md) | Every state machine, one test id per transition |
+| 12 | [Rules and signals](trading/12-rules-and-signals.md) | The condition language, scanners, strike scanner, strategies, VOG, the Studio |
+| 13 | [Protection](trading/13-protection.md) | The single-sell rule, shields, the stop ladder |
+| 14 | [Spreads](trading/14-spreads.md) | Multi-leg plans, combos, spread exits |
+| 16 | [Modes and safety states](trading/16-modes-and-safety-states.md) | Dry Run, environments, NORMAL / DEGRADED / HALTED, strategy live approval |
+| 30 | [Risk authority](trading/30-risk-authority.md) | Proposal → approved intent → order, sizing, rails, the risk budget |
+| | **money/** | |
+| 09 | [Ledger](money/09-ledger.md) | Double-entry ledger, FIFO lots, receipts, worked example |
+| 15 | [Wealth tracker](money/15-wealth.md) | Five plans as a tracker and a projection; never sizing |
+| | **data/** | |
+| 10 | [Storage](data/10-storage.md) | The journal, projections, schema, integrity, backups |
+| 11 | [Market data](data/11-market-data.md) | Instrument registry, feeds, bars, indicators, history keeper, recorder |
+| 31 | [Brokers and data](data/31-brokers-and-data.md) | What each broker and data source can do, with evidence per cell; data licences |
+| | **interface/** | |
+| 17 | [Alerts](interface/17-alerts.md) | Telegram and email catalogue, lanes, templates |
+| 18 | [Config manifest](interface/18-config-manifest.md) | Every setting, its default, bounds and activation class |
+| 19 | [UI contract](interface/19-ui-contract.md) | Every query, command and event between the UI and the engine |
+| | **research/** | |
+| 32 | [Methodology](research/32-methodology.md) | Hypothesis registry, splits, statistics, the evidence the owner sees |
+| 33 | [Backtest and simulation](research/33-backtest.md) | One engine for backtest, replay and Dry Run; the one fill model |
+| | **quality/** | |
+| 17b | [V1 lessons](quality/17b-v1-lessons.md) | Every V1 incident → V2 rule → V2 test; V1 solutions kept on purpose; isolation from V1 |
+| 20 | [Invariants](quality/20-invariants.md) | Runtime invariants and what each does when broken |
+| 21 | [Security](quality/21-security.md) | Local trust model, secrets, re-authentication, signing |
+| 25 | [Release](quality/25-release.md) | Installers, updates, backup and restore, Doctor |
+| 26 | [Testing](quality/26-testing.md) | Test layers, oracles, scenario catalogue, conformance matrix |
+| | **plan/** | |
+| 27 | [Roadmap](plan/27-roadmap.md) | Milestones M0 … M7 and their gates |
 
-Also: [`../adr/`](../adr/) (architecture decisions), [`../baseline/`](../baseline/) (A1 v3.1
-baseline), [`../ui-rebuild/`](../ui-rebuild/) (the record of every UI page) and
-[`../handoff/`](../handoff/) (start here when building the engine).
+Numbers 22, 23, 24 and 29 are retired: 22 and 23 are sections of 17b, 24 is
+`../adr/README.md`, and 29 (the feature-parity register) is history at the git tag
+`pre-rescope-2026-12-23`.
 
 ## Why V2 is built this way
 
-These are the design choices that make V2 different from V1 and from typical retail
-platforms. Each one is a claim to be proven by the tests named beside it, not a promise.
+Each row is a claim to be proven by the tests named beside it, not a promise.
 
-| Choice | Why it matters for 0DTE options | Proven by |
+| Choice | Why it matters | Proven by |
 |---|---|---|
-| **One writer per broker account, by construction.** Each account's orders, fills, positions, protection and ledger live on one thread that nothing else can mutate. | V1's worst incidents (27 stacked sells, SPG oversell, duplicate wealth) came from several components writing the same state. In V2 a second writer does not compile. | REQ-A-001, T-A-001 |
-| **Ledger first.** Every fill and fee is an immutable double-entry posting; positions, P&L, receipts and wealth are calculated from it. Receipts are revised, never edited. Closure needs broker-zero evidence and no order that can still fill. | Accounting drift becomes impossible rather than detected after the fact. | REQ-ACC-002, T-ACC-002 |
-| **Protection as desired state.** The engine computes how much must be protected and converges each broker to exactly one live protective sell, using only certified change methods; two sells able to fill the same quantity never exist at once. | The single-sell invariant holds across four brokers with different order semantics. | REQ-PRT-002, REQ-PRT-015, T-PRT-002 |
-| **Option-chart-native signals.** OSS scans each strike's own bars; VOG re-checks the selected strike's chart before sizing; insufficient data rejects. | Most platforms signal on the underlying only; this checks the instrument actually being bought. | REQ-SIG-002, REQ-SIG-008 |
-| **Determinism.** The same ordered input produces the same output. | Any incident becomes a replay test; shadow mode next to V1 is possible; restart recovery is provable. | REQ-A-012, T-A-012 |
-| **Durable before fast, then fast.** No broker byte leaves before its journal record is on disk; the binding target is 35 ms p99.9 from signal to broker handoff with that flush included, and compute stages carry microsecond stretch targets. Broker legs are measured per venue and never claimed. | A crash can never leave an order the engine cannot prove it sent; speed is measured with durability, not without it. | REQ-A-013, REQ-PERF-001, REQ-PERF-007 |
-| **Local first, broker independent.** Each customer runs their own engine with their own brokers, credentials in the OS keychain, signed updates that only apply when flat. | No shared infrastructure to fail; no database ever ships with other users' data. | REQ-G-001, REQ-SEC-004 |
-| **Schema-driven config.** One manifest generates engine struct, UI form, validation and docs; CI proves every field is read. | V1 had settings the code never read and a 12,082-line config page. | REQ-CFG-001, REQ-CFG-002 |
-| **Full-pipeline Dry Run in its own book.** Dry trades run the real pipeline, are auditable, and never touch real P&L or wealth. | Strategies can be proven without risk, and dry results are kept for analysis. | REQ-DRY-003, REQ-DRY-004 |
+| **One evaluator.** The scanner, validation, preview, replay, backtest, Dry Run, paper and live all run the same rule code | A rule cannot mean one thing in a backtest and another in live trading | REQ-SIG-014, T-TEST-013, T-TEST-014 |
+| **One risk authority.** A strategy proposes; only the RiskAuthority sizes and approves, on real capital | Size never comes from a plan target, and no path reaches an order without approval | REQ-RSK-001, T-RSK-002 |
+| **One writer.** One trading-core thread owns orders, fills, positions, protection and the ledger | V1's worst incidents came from several components writing the same state | REQ-A-001, T-A-001 |
+| **Ledger first.** Every fill and fee is an immutable double-entry posting; positions, P&L and receipts are calculated from it | Accounting drift becomes impossible rather than detected afterwards | REQ-ACC-002, T-ACC-002 |
+| **Protection as desired state.** The engine computes what must be protected and converges the broker to exactly one live protective sell | Never unprotected, never oversold | REQ-PRT-002, T-PRT-002 |
+| **Durable before effect.** Nothing reaches a broker before its record is committed | A crash never leaves an order the engine cannot prove it sent | REQ-A-013, T-A-013 |
+| **Stop when unsure.** NORMAL, DEGRADED, HALTED: unknown state blocks new exposure and keeps risk reduction | The system fails toward less exposure | REQ-SAF-001, T-SAF-001 |
+| **Evidence before live.** A strategy version trades live only with registered evidence and the owner's approval | A backtest or a model cannot approve a strategy | REQ-RSH-006, T-RSH-006 |
+| **Determinism.** The same ordered input gives the same output | Any incident becomes a replay test | REQ-A-012, T-A-012 |
+| **Schema-driven config.** One manifest generates the engine struct, the UI form, validation and docs | No setting the code never reads | REQ-CFG-001, REQ-CFG-002 |
 
-**Caveats.** These claims become true only when their tests pass. The largest technical
-risks are IBKR in Rust (community `ibapi` crate, decision D-06) and broker-specific order
-quirks. Shadow mode beside V1 (REQ-TEST-008) is the proof required before any live use.
+**Largest open risks.** IBKR from Rust through a community crate (D-06, milestone M1b). The
+history available for expired options, which limits how far back any backtest can reach (31, 32
+§2). Whether any strategy has an edge after costs: the system is complete even if none does.
 
 ## Conventions
 
-- Requirement IDs: `REQ-<GROUP>-<NNN>`, defined only in 01.
-- Test IDs: `T-<AREA>-<NNN>`. A test ID in this spec is a planned test that Phase 2 must create.
-- Money is written as `$1,234.56`, prices as decimal strings, times in ET (`America/New_York`) unless another zone or UTC is marked. In the engine and config, every time-of-day value names its zone explicitly and is never inferred from an instrument (05 §3, REQ-GLB-004).
+- Requirement ids: `REQ-<GROUP>-<NNN>`, defined only in 01. A retired id is listed in 01 §4 and
+  never reused.
+- Test ids: `T-<AREA>-<NNN>`. A test id in this specification is a planned test that the build
+  must create. It is reported as passed only after it ran. Requirement `REQ-X-nnn` is proven by
+  test `T-X-nnn`; further tests named beside a rule are in addition. The id rules and their three
+  exceptions are in 26 §4.
+- Money is written as `$1,234.56`, prices as decimal strings. In the engine and in config, every
+  time-of-day value names its zone and comes from the instrument's calendar (05).
 - "Must not" rules are stated as SHALL NOT.
-- Instrument order for fixtures, certification and display: **SPX, SPY, ES, NQ, QQQ, IWM**.
+- Instrument order for fixtures, certification and display: **SPX, SPY, QQQ**; the VIX is
+  analytics only.

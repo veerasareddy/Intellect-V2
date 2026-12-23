@@ -1,5 +1,7 @@
 # ADR-0007 — Tauri shell plus an OS service engine
 
+> **Superseded by ADR-0025 on 2026-12-23** (owner decision D-40): the engine runs inside the desktop app; there is no OS service. Kept as history; do not build from it.
+
 **Status:** Accepted · **Date:** 2026-11-12
 
 ## Context
