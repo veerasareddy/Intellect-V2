@@ -1,0 +1,142 @@
+# Intellect V2 — rules for every agent and every session
+
+This is the one always-on rules file. `.kiro/steering/` only points here. If a rule here and a
+spec disagree, stop and tell the owner; do not pick one.
+
+## 1. What this is
+
+A compact, installable 0DTE options trading workstation for one owner (Veera). Rust engine inside
+a Tauri 2 desktop app, React and TypeScript UI. Intellect owns every trading decision; brokers
+only transport orders and report events.
+
+Priorities, in order: (1) evidence before exposure, (2) exact rule adherence, (3) safe execution
+and truthful accounting, (4) small clean code. A conflict resolves toward less exposure. Placing
+no trade is a correct outcome. Nothing here promises profit.
+
+**Closed scope (ADR-0023).** Brokers: IBKR through IB Gateway, and tastytrade. Tradeable: SPX,
+SPY, QQQ. Analytics only: VIX. DXFeed is market data, never a broker. Anything else needs an ADR
+and the owner's approval first.
+
+## 2. Current gate
+
+The owner froze the specification on 2026-12-23 (`DESIGN_FROZEN`, decision D-44; ADR-0023 …
+ADR-0035). A change to it needs an ADR, the owner's approval and a new freeze.
+
+The owner approved the M0 task list on 2026-12-23 (decision D-45;
+`docs/proposals/2026-12-23-m0-task-list.md`). **M0 is the active milestone**: only the tasks of
+that list are worked, in its order (`docs/spec/plan/27-roadmap.md`). Rust code starts after its
+task M0-02: ADR-0036 approved by the owner and the freeze renewed.
+
+Only the UI and the specification exist today. The UI runs on a frozen in-browser TypeScript mock
+(`ui/src/engine`, `ui/src/mock`) that is deleted screen by screen as the Rust simulator takes over
+(ADR-0028). Do not add logic to it.
+
+## 3. Where things are
+
+| Path | What |
+|---|---|
+| `docs/README.md` | Map of the documents and the read order |
+| `docs/spec/` | The specification. Start at `00-index.md`; requirements (`REQ-…`) are defined only in `product/01` |
+| `docs/adr/` | Decision records and the owner decision register (`README.md`) |
+| `docs/proposals/` | Change registers and milestone task lists waiting for the owner |
+| `docs/ui/` | The record of every screen and its contract map |
+| `ui/` | The approved UI |
+| `crates/`, `desktop/`, `xtask/` | Rust workspace, created in M0 (layout: spec 04 §9) |
+| `content/`, `testdata/`, `research/` | Shipped data files, test vectors and sessions, study registry (created when first needed) |
+| `scripts/` | Spec checker and dev scripts |
+
+Spec files are cited by number: "08 §Order" is `docs/spec/trading/08-state-machines.md`.
+
+## 4. Who owns what
+
+One implementer per module. Nobody else edits it without that owner's review, and no agent
+redesigns an approved interface.
+
+| Authority | Module | Implements | Reviews |
+|---|---|---|---|
+| Rule evaluation (scanner, validation, preview, replay, backtest, paper, live) | `trading/signal` | Opus | Fable |
+| Indicators | `market` | Opus | Astra (definitions), Fable |
+| Risk: sizing, rails, approval | `trading/risk` | Opus | Fable |
+| Orders, protection, ledger, reconciliation | `trading/account` | Opus | Fable |
+| Safety state, config versions, recovery | `runtime` | Opus | Fable |
+| Journal and projections | `storage` | Opus | Fable |
+| Broker and feed I/O | `adapters` | Opus | Fable |
+| Fill model, backtest, statistics | `adapters/sim`, `research` | Opus | Astra, Fable |
+| UI contract types | `api` | Opus | Sonnet |
+| Screens, Tauri shell, UI tests | `ui`, `desktop` | Sonnet | Fable |
+| Hypotheses and study plans | `research/` | Astra | Fable |
+| Scope, architecture, strategy approval, live use | — | Veera | — |
+
+## 5. Rules that do not bend
+
+1. **One authority each.** One evaluator, one RiskAuthority, one order-state manager, one
+   broker-reconciled ledger (06). The UI displays state and sends commands; it never decides a
+   trade, a size, an exit or a number (REQ-UI-056).
+2. **Proposal → approved intent → order.** A strategy proposes; only the RiskAuthority approves
+   and sizes; an order is built only from an approved intent (30).
+3. **Durable before effect.** Nothing reaches a broker before its record is committed (ADR-0011).
+   An acknowledgement is never a fill.
+4. **Safety states.** NORMAL, DEGRADED, HALTED (16 §7). Stale data, uncertain broker state or a
+   reconciliation mismatch blocks new exposure; risk reduction stays allowed. HALTED ends only by
+   the owner's Resume.
+5. **No strategy goes live on a backtest or a model.** Live automated entries need registered
+   evidence and the owner's approval of that strategy version (16 §8, 32).
+6. **No filter is relaxed to produce a trade.** Rules and configs are versioned data (REQ-SIG-018).
+7. **Wealth plans track; they never size, block or force a trade** (15, ADR-0024). They are
+   hypothetical planning objectives, never expected returns.
+8. **Numbers.** Money, prices and quantities are fixed-point integers, never floats. Money carries
+   its currency. Every time of day names its zone.
+9. **Brokers stay in `adapters`.** No broker SDK type in any other crate (CI checks the graph).
+10. **Rust only** for the backend. No Python, C++ or Zig. No `unsafe`. No new crate, dependency,
+    service or framework without an ADR.
+11. **V1 is off limits.** Never read from or write to a V1 folder, port, database or secret. V1
+    is not a test oracle (ADR-0026).
+12. **No secrets in the repository.** Broker credentials live only in the OS keychain.
+13. **Nothing rough in the repository.** Experiments, generated scripts and scratch output stay
+    outside this folder. Permanent tests and reproducibility evidence are committed.
+
+## 6. Change checklist
+
+Before writing:
+1. State the goal and the check that proves it. Ask when a requirement is unclear.
+2. The work belongs to the approved milestone's task list (§2). No trading code before its gate.
+3. If the change touches authority, order semantics, identities, durability, events, crates,
+   scope or an approved interface: stop. It needs an ADR, the owner's approval and a new freeze.
+4. If a screen needs a field the contract lacks, raise a contract change. Do not invent it in the UI.
+
+In the change:
+5. Test first for engine work: write the failing test the spec names, then the code.
+6. Every changed line traces to the task. No unrequested refactor. Delete dead code; do not
+   comment it out.
+7. Handle and show honestly: stale, disconnected, rejected, partial fill, loading, empty,
+   unknown. A missing value is "—", never zero.
+8. Refer to scanners and strategies by immutable id. Never derive an instrument from a contract
+   string.
+
+Before reporting done:
+9. Run the gates and report only what ran:
+   - `node scripts/check-spec.mjs`
+   - in `ui/`: `npm run check` and `npm run test:e2e`
+   - Rust, once M0 exists: `cargo xtask check` (fmt, clippy `-D warnings`, tests, `cargo deny`,
+     architecture test, contract diff)
+10. Say what passed, what failed and what was not run. A planned test is never reported as passed.
+11. Nothing is committed unless the owner asks. `main` is protected by CI and human review.
+
+## 7. How to work
+
+- **Think first.** State assumptions. If two readings exist, show both. If something is unclear,
+  stop and ask.
+- **Simplest thing that meets the requirement.** No feature, abstraction or option that was not
+  asked for. If 200 lines could be 50, rewrite.
+- **Surgical changes.** Touch only what the task needs. Mention unrelated problems; do not fix
+  them in passing.
+- **Verify.** Turn the task into a check, then loop until the check passes.
+- **When a tool rejects code, fix the code.** Never loosen a rule to make it pass.
+
+UI code rules (enforced by `npm run check`): no `any`, no `!`, no inline `style`, no `fetch`
+outside `src/data`, files at most 300 lines, functions at most 60, complexity at most 12, no dead
+exports; layers one way, `app → features → shared / data`; a feature never imports another
+feature (`docs/ui/README.md`).
+
+Rust code rules (gates from M0): `#![forbid(unsafe_code)]`; deny `unwrap`, `expect`, `panic`,
+indexing and float arithmetic outside tests; `cargo xtask` is the one entry point.

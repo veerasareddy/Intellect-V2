@@ -1,5 +1,5 @@
 // The rules that keep V2 clean. They are errors, not suggestions: CI fails on any warning.
-// See docs/ui-rebuild/README.md for the reasoning behind each rule.
+// See docs/ui/README.md for the reasoning behind each rule.
 import js from '@eslint/js'
 import reactHooks from 'eslint-plugin-react-hooks'
 import tseslint from 'typescript-eslint'

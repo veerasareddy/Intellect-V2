@@ -1,5 +1,7 @@
 # ADR-0004 — Memory-mapped journal, group commit, deterministic client order IDs
 
+> **Superseded by ADR-0031 on 2026-12-23** (owner decision D-40): the journal is a SQLite table; deterministic client order ids stay (ADR-0011). Kept as history; do not build from it.
+
 **Status:** Superseded by ADR-0011 (2026-11-13) for steps 2–3 · **Date:** 2026-11-12
 
 > Superseded: sending before the fsync completes is no longer allowed (review B01). The

@@ -1,5 +1,7 @@
 # ADR-0020 — Scanner and Strategy Studio: a configuration-driven, zero-residue lifecycle
 
+> **Amended by ADR-0033 on 2026-12-23** (owner decision D-40): four lifecycle states; delete is archive; no purge and no tombstone machinery. Where the two differ, the later record wins.
+
 **Status:** Accepted — owner instruction 2026-11-15, recorded as D-33. Amends REQ-SIG-001, REQ-SIG-004
 and REQ-CFG-003; builds on ADR-0016 (config receipts) and ADR-0019 (market seams). Adds no crate.
 

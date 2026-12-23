@@ -1,0 +1,177 @@
+# 16 — Modes and safety states
+
+## 1. Modes at a glance
+
+| Setting | Values | Owner | Persisted |
+|---|---|---|---|
+| Environment | `paper`, `live` | ModeController | yes |
+| Auto Dry Run | per environment: on / off (automated entries only) | ModeController | paper: yes. **Live: no — forced ON at every start** (DRY-10) |
+| Manual route | per environment: `ACCOUNT` (the environment's broker account) or `SIM` | ModeController | paper: yes. **Live: no — forced SIM at every start** (DRY-10) |
+| Kill switch | engaged / released | ModeController | yes |
+| Platform mode | BOOTING, REPLAYING, RECONCILING, READY, EXIT_ONLY, HALTED, SHUTTING_DOWN | ModeController | derived, except the HALTED latch, which is journaled |
+| Safety state | NORMAL, DEGRADED, HALTED (§7) | ModeController | derived from the rows above and the scoped blocks |
+| Per-key entry block | ENTRY_BLOCKED(reason) per ExposureKey, instrument, account or venue | AccountAuthority, MarketHub | derived |
+| Strategy live approval | per strategy version: approved or not (§8) | ConfigAuthority | yes, journaled |
+
+## 2. Dry Run rules
+
+| ID | Rule |
+|---|---|
+| DRY-1 | One switch per environment. The paper switch persists. Live does not: it starts ON every time (DRY-10, REQ-DRY-001). |
+| DRY-2 | The Dry Run command (19) takes `{environment, enabled}`; `enabled` is required with no default. Turning it off in live requires a confirmation step in the UI (REQ-DRY-002). V1 once defaulted this parameter to true and "Go Live" silently enabled dry run. |
+| DRY-3 | When ON, automated entries run the full pipeline (scanner → strategy → VOG → RiskAuthority). The approved intent goes to the SimBroker for the DRY book. The SimBroker fills it by the one fill model on live quotes (33 §2), and the simulated trade is protected, shielded and closed by the same rules as a real trade, so its result is measured (REQ-DRY-003, REQ-RSH-001). |
+| DRY-4 | Dry trades are journaled in the DRY book. Analytics, Spreads and Trade Story show them with 🧪; Portfolio, wealth and broker reconciliation never include them (REQ-DRY-004). |
+| DRY-5 | Auto Dry Run never blocks protection and exits of real broker exposure, or owner cancels and modifies (REQ-DRY-005, REQ-SAF-004). V1 incident M08338A8F (−$1,240) came from dry run refusing to protect a real position. Manual orders follow the **manual route**, not Auto Dry Run (DRY-9). |
+| DRY-6 | Operational alerts carry a 🧪 DRY RUN badge in paper and live (REQ-DRY-006). |
+| DRY-7 | Retired: V2.0 has no automated spread lane (D-05, 14 §8). |
+| DRY-8 | `auto_dry_run_after_live_trade` (default off) turns Dry Run on after a live trade reaches CLOSED_FINAL (REQ-DRY-008). |
+| DRY-9 | Manual route (REQ-DRY-009): a separate, persisted per-environment control. `ACCOUNT` sends manual orders to the environment's broker account; `SIM` sends them to the SimBroker DRY book. Changing to `ACCOUNT` in live needs re-authentication. The first manual order in live after install or after a route change is refused with `MANUAL_ROUTE_UNCONFIRMED` until the owner confirms the route once. The default route is owner decision D-19. |
+| DRY-11 | A strategy version without a live approval (§8) runs in Dry Run whatever the switch says (REQ-RSH-006). The Dry Run switch can only make things safer than the approvals allow, never less safe. |
+
+## 3. What runs where
+
+| Path | Dry Run OFF | Dry Run ON |
+|---|---|---|
+| Automated entry, approved strategy version | Real venue | SimBroker (DRY book) |
+| Automated entry, version without live approval | SimBroker (DRY book) | SimBroker (DRY book) |
+| Manual order | Manual route: broker account or SimBroker | Manual route: broker account or SimBroker (Auto Dry Run does not change it) |
+| Owner cancel / modify | Real venue | Real venue |
+| Protection of real exposure | Real venue | Real venue |
+| Shields on real positions | Real venue | Real venue |
+| Alerts | normal | 🧪 badge |
+| Wealth postings | LIVE/PAPER trades | none for DRY |
+
+## 4. Kill switch
+
+Engaging the kill switch moves the platform to EXIT_ONLY: no new entries anywhere, working
+**entry** orders are cancelled, protection and exits continue. Releasing it returns to READY
+unless the platform is HALTED. EXIT_ONLY is a DEGRADED state with platform scope (§7).
+
+## 4a. Live starts safe, and venue environments (ADR-0015, ADR-0023)
+
+**Venue environments (REQ-G-009).** IBKR offers a paper and a live account. tastytrade is live
+for trading; its sandbox is used only to certify the adapter (31). So the paper environment
+contains only IBKR paper accounts and the SimBroker, and every tastytrade account is live from
+the first moment it is linked.
+
+**DRY-10 — live always starts in Dry Run.** On every engine start, if any live account is
+linked (an IBKR live account, or any tastytrade account):
+1. Live Auto Dry Run is set ON and the live manual route to SIM, overriding any saved value
+   (journaled `ModeChanged`, reason `START_SAFE`).
+2. Automated entries run the full pipeline into the SimBroker; manual orders go to the SimBroker.
+3. Protection and exits of real exposure continue as normal (REQ-DRY-005), so a restart with open
+   positions never leaves them unmanaged.
+4. The top bar shows `LIVE · AUTO: DRY RUN · STARTED SAFE` with a **Go Live** button (REQ-UI-051).
+   An INFO alert `mode.started_safe` tells the owner that automated entries are off
+   until Go Live.
+5. **Go Live (REQ-DRY-010)** needs re-authentication and a typed confirmation that names every
+   live account. It turns live Auto Dry Run OFF and the live manual route to the owner's choice
+   (ACCOUNT or SIM). It lasts until the next engine start, or until the owner turns Dry Run ON.
+   It is refused unless the safety state is NORMAL (§7).
+6. A restart in the middle of the day therefore pauses automated entries until the owner goes
+   live again. This is intended; it costs a missed entry, never an unprotected position.
+
+If only paper accounts are linked, none of this applies and the paper switch persists. A
+first-run wizard with no live account starts in paper.
+
+## 5. Environment switch
+
+The environment command (19) changes paper ↔ live. It requires: no working entry orders,
+explicit confirmation for live, and a READY venue in the target environment. Open positions
+in the old environment keep their protection; each trade's environment is fixed at creation.
+
+## 6. UI labels (REQ-UI-003, REQ-UI-050)
+
+The Dry Run chip says what it covers, and the manual route is shown separately, so a
+simulated-looking banner can never sit over a real manual order.
+
+| State | Environment pill | Auto chip | Manual route badge (next to BUY / SELL and on every order row) |
+|---|---|---|---|
+| paper, auto dry on | `PAPER` (blue dot) | `🛡 AUTO: DRY RUN` | `PAPER ACCOUNT ····4567` (amber) or `🧪 SIM` (grey) |
+| paper, auto dry off | `PAPER` (blue dot) | `AUTO: PAPER ORDERS` | `PAPER ACCOUNT ····4567` or `🧪 SIM` |
+| live, auto dry on | `LIVE` (red dot) | `🛡 AUTO: DRY RUN` | `🔴 LIVE ACCOUNT ····1605 — REAL MONEY` (red) or `🧪 SIM` |
+| live, auto dry off | `LIVE` (red dot, pulsing) | `🔴 AUTO: REAL ORDERS` | `🔴 LIVE ACCOUNT ····1605 — REAL MONEY` or `🧪 SIM` |
+
+When the route is a live account, the order confirmation is red and its first line reads
+`REAL ORDER · LIVE ACCOUNT ····1605 · <broker>`, whatever Auto Dry Run says.
+
+Turning Dry Run **on** never asks for confirmation; it is the safe direction.
+
+## 7. Safety states (REQ-SAF-001 … REQ-SAF-005, ADR-0030)
+
+The platform is in exactly one safety state. The ModeController derives it; the top bar shows it
+(REQ-UI-058).
+
+| State | When | How it ends |
+|---|---|---|
+| **NORMAL** | Platform mode READY and no block of any scope | — |
+| **DEGRADED** | Any of: a scoped entry block (ExposureKey, instrument, account, venue); the kill switch (EXIT_ONLY); platform mode BOOTING, REPLAYING or RECONCILING. It always names its scope and reason | By evidence: the block's cause is gone, the kill switch is released, the boot gate passes |
+| **HALTED** | A HALT-tier invariant fired (20): journal commit failure, database integrity, unbalanced ledger entry, engine heartbeat | Only by the owner's re-authenticated Resume command, refused with `HALT_CONDITION_UNHEALTHY` while any HALT condition is unhealthy. Survives a restart (REQ-SAF-002) |
+
+**Where the latch is stored.** The HALTED latch is a journal record. When the cause is that the
+journal cannot commit, the latch is written to `emergency.log` instead and copied into the journal
+at the next start (04 §6). If neither can be written, the engine stays HALTED in memory and
+raises a CRITICAL alert. That is a known limit: after a restart the latch is then missing, and
+the boot gate of 04 §6 halts again only if the storage fault is still present.
+
+**What blocks new exposure (REQ-SAF-003).** In the smallest scope that contains the fault:
+
+| Cause | Scope | Reason code |
+|---|---|---|
+| Quote of the contract not execution-qualified (REQ-MD-015) | ExposureKey | `QUOTE_NOT_QUALIFIED` |
+| Feed STALE or DOWN for the instrument or its underlying (REQ-MD-002) | Instrument | `FEED_STALE` |
+| Option history below the readiness gate (REQ-MD-022) | Instrument | `HISTORY_NOT_READY` |
+| An order UNKNOWN, or a late-fill watch (REQ-A-026) | ExposureKey | `ORDER_UNKNOWN` |
+| Reconciliation mismatch (REQ-ACC-007) | ExposureKey | `EXPOSURE_RECONCILING` |
+| Sell overlap detected (REQ-PRT-018) | ExposureKey | `SELL_OVERLAP` |
+| Spread leg exposure (REQ-SPR-007) | Account, spread entries | `LEG_EXPOSURE` |
+| Broker summary older than its venue's limit (`venue.{venue}.account_summary_max_age_s`, REQ-RSK-005) | Account | `BROKER_SUMMARY_STALE` |
+| Venue not READY (REQ-PRT-014) | Venue | `VENUE_NOT_READY` |
+| Kill switch | Platform | `KILL_SWITCH` |
+| Boot not finished | Platform | `PLATFORM_NOT_READY` |
+
+**Permitted actions.** One row per action, one test per cell (T-SAF-001). "In scope" means the
+action touches the blocked ExposureKey, instrument, account or venue; outside the scope a
+DEGRADED platform behaves as NORMAL.
+
+| Action | NORMAL | DEGRADED, in scope | HALTED |
+|---|---|---|---|
+| Automated entry | Allowed | Refused with the block's reason | Refused, `HALTED_RESUME_REQUIRED` |
+| Manual entry | Allowed | Refused with the block's reason | Refused, `HALTED_RESUME_REQUIRED` |
+| Modify of a working entry that adds exposure (more quantity, higher buy limit) | Allowed | Refused | Refused |
+| Modify of a working entry that reduces exposure | Allowed | Allowed | Allowed |
+| Cancel of an entry order | Allowed | Allowed | Allowed |
+| Risk-reducing exit: sell within the attributable long; buy that closes an attributable short spread leg | Allowed | Allowed | Allowed; through `emergency.log` if the journal cannot commit |
+| Protection placement and repair | Allowed | Allowed when protection state is known; otherwise nothing is placed and `PROTECTION_STATE_UNKNOWN` is reported (REQ-PRT-005) | Allowed under the same rule; resting broker orders are never cancelled without a replacement being possible |
+| Shield and stop-ladder exits | Allowed | Allowed | Allowed |
+| Config apply | Allowed | Allowed | Refused, except turning Dry Run ON and engaging the kill switch |
+| Strategy live approval | Allowed | Allowed | Refused |
+| Go Live | Allowed | Refused | Refused |
+| Update install | Allowed when flat or the market is closed (REQ-REL-003) | Refused | Refused |
+| Resume from HALTED | — | — | Owner, re-authenticated, every HALT condition healthy |
+
+Rules that hold in every cell:
+- **Risk reduction is authorized by its own rule** (REQ-SAF-004): the account allows a sell up to
+  the attributable long and a buy-to-close up to the attributable short, whatever the entry
+  gates, the Dry Run switch or the safety state say. The RiskAuthority never gates an exit.
+- **An acknowledgement is not a fill** (REQ-SAF-005): no cell of this table and no state in 08
+  changes a position on an order acknowledgement.
+- **No automatic relaxation:** a block is never lifted by a timer, and no rule is loosened to let
+  a trade through (REQ-SIG-018, L17).
+
+Platform mode, the scoped blocks and the invariants keep their own definitions (08, 20); this
+section is the one place that says what they permit.
+
+## 8. Strategy live approval (REQ-RSH-006, REQ-RSH-007, ADR-0027)
+
+A strategy version sends live automated entries only while it holds an approval.
+
+| Step | Rule |
+|---|---|
+| Evidence | The version names a registered study (32), its out-of-sample report (33) and a forward report generated by the engine from the journal: at least `research.forward_min_sessions` sessions and `research.forward_min_trades` trades in Dry Run or on a paper account, on live data |
+| Approval | An owner command with re-authentication, journaled as `StrategyLiveApproved{strategy_id, version, study, reports}`. No backtest, model or assistant can issue it. It is refused with `LIVE_EVIDENCE_INSUFFICIENT` when the study is not registered or the forward report is below either minimum |
+| Scope | One version. Editing the strategy creates a new version, which starts unapproved. A rename is not a new version |
+| Without approval | The version runs in Dry Run only; a live entry is refused with `STRATEGY_NOT_LIVE_APPROVED`. The Studio labels it `DRY RUN ONLY` (REQ-UI-059) |
+| Withdrawal | The owner can withdraw an approval at any time; open trades continue under their recorded version |
+
+The approval does not replace Go Live (§4a): a live automated entry needs both.

@@ -1,5 +1,7 @@
 # ADR-0015 — Live always starts in Dry Run; Go Live is explicit
 
+> **Amended by ADR-0023 and ADR-0030 on 2026-12-23** (owner decision D-40): the brokers are IBKR and tastytrade only; safety states are in spec 16 §7. Where the two differ, the later record wins.
+
 **Status:** Accepted (owner instruction 2026-11-14, after `DESIGN_FROZEN`; recorded as D-27)
 
 ## Context

@@ -1,5 +1,7 @@
 # ADR-0019 — Global-market seams (design boundaries only)
 
+> **Superseded by ADR-0032 and ADR-0023 on 2026-12-23** (owner decision D-40): no global-market seams. Kept as history; do not build from it.
+
 **Status:** Accepted — owner instruction 2026-11-15, recorded as D-32. Extends ADR-0006 (venue
 classes) and ADR-0014 (eight crates); amends REQ-MD-023 and ADR-0017 only where they named DXFeed
 as the one history provider.

@@ -1,4 +1,6 @@
 # ADR-0022 — One condition language for scanners, strategy gates and VOG
+
+> **Amended by ADR-0028 on 2026-12-23** (owner decision D-40): the one evaluator is the Rust evaluator; the TypeScript mock evaluator is retired. The rule language is unchanged. Where the two differ, the later record wins.
 **Status:** Accepted — owner instruction 2026-11-15, recorded as D-35. Amends 12 §1 to §4 and §6, REQ-SIG-001, REQ-SIG-002, REQ-SIG-014 and REQ-STU-003. It does not
 change order semantics, authority, identities, durability or events.
 ## Context

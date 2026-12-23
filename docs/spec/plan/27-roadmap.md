@@ -1,0 +1,61 @@
+# 27 — Roadmap
+
+Milestones M0 … M7 replace the slices S0 … S11 (ADR-0034). Two things changed: an installable app
+is the first milestone, not the last, and research comes before any live gate (ADR-0027).
+
+This file holds the order, the scope and the gates. It holds no task list: atomic tasks are
+written for the next milestone only, in `docs/proposals/`, and the milestone starts when the
+owner approves them (REQ-G-011).
+
+## 1. Markers
+
+| Marker | Who | When | Unlocks |
+|---|---|---|---|
+| `DESIGN_FROZEN` | Owner types it. **Typed on 2026-12-23** (decision D-44) | After reading this specification as updated on 2026-12-23 (ADR-0023 … ADR-0035) | The M0 task list |
+| Milestone approval | Owner | After reading the milestone's task list | That milestone's implementation |
+| Milestone done | Owner | Its exit criteria pass in CI and the owner signs off | The next milestone's task list |
+| `UI_PROTOTYPE_APPROVED` | Owner types it | After `ui/` passes the A1–A17 checks (REQ-UI-049) | Moving the first screen to the Rust engine (M1) |
+| Strategy live approval | Owner, per strategy version | 16 §8 | Live automated entries of that version |
+
+One milestone is active at a time. If a measurement misses a target, the owner changes the design
+or the target in the spec (a new freeze); trading code never starts on a missed target.
+
+## 2. Milestones
+
+| M | Scope | Entry | Exit criteria |
+|---|---|---|---|
+| **M0 — Installable shell** | Cargo workspace: the eight crates, `desktop`, `xtask` (04 §3). `core` types (ids, fixed-point numbers, ContractId, reason registry). `api` contract with generated TypeScript and the CI diff. `storage`: `intellect.db` with the journal, one projection (settings) and the single-instance lock. Tauri app that shows the approved UI with the simulated-data banner; one setting saved and read through the contract. CI on macOS arm64, Windows x64 and Linux x64: spec, UI, Rust, installer build, smoke test. The durable-commit measurement on each OS (03 §1a), with journal growth, backup size and duration and the cost of the integrity checks from the same run (10 §2a). No trading code | `DESIGN_FROZEN`; M0 task list approved | Installer built and smoke-tested on the three targets (T-REL-015); architecture test green (T-A-014); contract diff test green (T-APIREQ-008); commit histograms stored per OS and the storage decision of ADR-0031 §7 confirmed or changed by the owner |
+| **M1 — Vertical slice on replay** | SPX and VIX from recorded or synthetic sessions (`adapters::replay`) → MarketHub, bars, the indicator library → the one evaluator → `TradeProposal` → RiskAuthority → SimBroker with the one fill model → AccountAuthority: orders, protection, shields, stop ladder, ledger, receipts → journal → the UI. Scanner and strategy definitions with four states and the plan swap. Safety states. No-trade outcomes shown with their reasons. Crash recovery. The screens of the slice (Login, Dashboard, Options, Trade Story, Positions, Portfolio, Analytics, Manual on the simulator, Config with the Studio) move to the generated contract and their TypeScript mock code is deleted (ADR-0028); Spreads follows in M4 and Wealth in M6 | M0 done; `UI_PROTOTYPE_APPROVED` | Golden indicator vectors with provenance (T-TEST-003); evaluator truth tables and mutation run (T-TEST-013); risk properties (T-RSK-002 … T-RSK-008); safety table (T-SAF-001); ledger and protection property tests (REQ-TEST-002); crash matrix of 04 §5; one session identical through backtest, replay and Dry Run (T-TEST-014); 35 ms handoffs measured on the simulator transport |
+| **M1b — Capability spike** (runs beside M1, outside the product code) | IBKR paper through IB Gateway with the `ibapi` crate (D-06): connect, ids, place, amend and cancel the smallest paper order, executions, reconnect, market-data lines and subscriptions, history pacing. tastytrade sandbox: sign-in, order life cycle, multi-leg order, account stream; DXLink quote token and candles on the owner's account. The provider terms for storing data | M0 done | 31 filled: every cell CERTIFIED, LIMITED or UNSUPPORTED with evidence; the data provider for M2 chosen by the owner; licence rows recorded (REQ-MD-024) |
+| **M2 — IBKR paper** | `adapters::ibkr`: market data, orders, executions, reconciliation, the UNKNOWN protocol, on a paper account. The history keeper. The recorder, on from the first live-data session (REQ-RSH-002). The connect flow with staged feedback (REQ-UI-041). SPX first, then SPY and QQQ (REQ-TEST-009). Manual page on paper | M1 done; M1b done | SPX manual and automated round trips on IBKR paper; IBKR conformance cells certified (26 §2); reconciliation and UNKNOWN scenarios green; the marketable-buy no-fill suite on paper (REQ-TEST-012); recordings written and verified for ten sessions; fill → protective handoff measured on paper |
+| **M3 — Research and the forward gate** | `research`: backtest on recordings through the real engine (33), statistics and reports, the hypothesis registry, the study workflow (32). The forward report from the journal. The live-approval command and its Studio screen (16 §8, REQ-UI-059) | M2 done; data sets and their licences recorded in `research/datasets.toml` | A registered study runs end to end and reproduces from its commit hash and data checksum; T-RSH-001 … T-RSH-008 green; a strategy version without approval cannot send a live entry (T-RSH-006) |
+| **M4 — Spreads** | Spread Desk: credit and debit verticals, iron condors; native combos on IBKR; spread exits; Spreads page on the contract | M3 done | Spread scenarios green; combo cells certified on IBKR paper; leg-exposure handling proven on the simulator |
+| **M5 — tastytrade** | `adapters::tastytrade`: orders and account stream, DXLink data as a provider. Certified in the sandbox first, then by owner-approved smallest-size live orders for what the sandbox cannot show (REQ-TEST-005). The start-safe rule applies throughout | M4 done | Conformance matrix filled for tastytrade; provider switch between IBKR data and DXLink proven without mixing bars (REQ-MD-004) |
+| **M6 — Wealth tracker and alerts** | Wealth tracker and projection (15); Wealth page on the contract without sizing figures. Telegram and email alerts, pairing, delivery audit (17) | M5 done | Wealth drift 0 on replay; plan statements balance to the cent (T-WM-011); the tracker cannot influence a trade (T-WM-015); alert scenarios green |
+| **M7 — Live readiness** | Signed installers if the owner's certificates exist (D-42); backup, restore and update drills; the full scenario catalogue on the release build; Doctor; the first strategy version taken through 16 §8 by the owner | M6 done | Every REQ has a passing test; every conformance cell needed for live is CERTIFIED; restore and rollback drills pass on the three targets; the owner signs live use, with the smallest size, per broker |
+
+**Left to evidence.** A V2.0 trade has one target plus the shields. Partial targets (T1/T2/T3)
+and a trailing stop are registered as hypotheses (32 §7). One that a study supports comes back as
+an ADR with its requirements, state-machine rows and tests (ADR-0035, which changes D-22). The
+automated spread lane is not in V2.0 either (D-05).
+
+Zero approved strategies at M7 is an acceptable result. The system is then complete and trades
+in Dry Run and on paper only.
+
+## 3. What each milestone may not contain
+
+| Milestone | Not allowed |
+|---|---|
+| M0 | Any venue adapter, order path or trading logic |
+| M1 | Any code that can reach a broker; any new rule logic in TypeScript |
+| M1b | Product code. Spike scripts are disposable and stay outside the repository; only the evidence goes into 31 |
+| M2 | A live account. Spreads. tastytrade |
+| M3 | A strategy approved by a backtest or a model; a filter loosened to reach a trade count (REQ-SIG-018) |
+| M4 – M6 | Live orders other than the certification orders of M5 that the owner approves one by one |
+| M7 | A live automated entry from a strategy version without the owner's approval |
+
+## 4. Ownership
+
+Who implements and who reviews each module is in root `CLAUDE.md`. In short: Opus builds the Rust
+engine, Sonnet builds the UI and the Tauri shell, GPT Astra proposes research hypotheses and study
+plans, Fable audits and plans, and Veera approves scope, architecture, strategies and live use.

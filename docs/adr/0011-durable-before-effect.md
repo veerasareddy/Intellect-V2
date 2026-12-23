@@ -1,5 +1,7 @@
 # ADR-0011 — Durable intent before every broker side effect
 
+> **Amended by ADR-0031 on 2026-12-23** (owner decision D-40): the durable commit is a SQLite transaction, not a segment-log flush; the rule "durable before any broker side effect" is unchanged. Where the two differ, the later record wins.
+
 **Status:** Accepted (owner decision D-10, 2026-11-13) · **Supersedes:** ADR-0004 steps 2–3
 
 ## Context

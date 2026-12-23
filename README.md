@@ -1,12 +1,17 @@
 # Intellect V2
 
-A local, installable 0DTE options trading workstation with its own Rust execution engine.
-One owner per install. Intellect owns every trading decision; brokers (IBKR, Tastytrade,
-Schwab, Tradier) and data feeds (DXFeed, IBKR) are replaceable adapters.
+A compact, installable 0DTE options trading workstation for one owner. A Rust engine inside a
+Tauri 2 desktop app, with a React and TypeScript UI. Intellect owns every trading decision; the
+two brokers (IBKR through IB Gateway, and tastytrade) only transport orders and report events.
+Instruments: SPX, SPY and QQQ are traded; the VIX is read for context and never traded.
 
-**Status:** design frozen (`DESIGN_FROZEN`, 2026-11-14). The UI runs on an in-browser mock
-engine. No Rust engine, broker connection or network call exists yet. Next slice: **S0**, the
-no-broker Rust harness.
+**Status (2026-12-23):** the specification is frozen at the final scope (ADR-0023 … ADR-0035).
+The owner approved the task list of the first milestone on the same day
+(`docs/proposals/2026-12-23-m0-task-list.md`). Only the UI and the specification exist. There is no
+Rust engine, no broker connection and no network call yet. Now: milestone **M0**, an installable
+shell with CI on three operating systems (`docs/spec/plan/27-roadmap.md`).
+
+Nothing here promises profit. No strategy trades live without evidence and the owner's approval.
 
 ## Run the UI
 
@@ -14,49 +19,60 @@ no-broker Rust harness.
 ./scripts/dev.sh
 ```
 
-Opens on <http://127.0.0.1:5373/login>. Sign in with any username and password (Paper).
-Everything is simulated: the UI answers its own `/api` and `/ws` calls from the mock engine
-and blocks every other request. Add `?scenario=TARGET_HIT` (or any scenario in
-`ui/src/engine/scenarios.ts`) to the URL to change the market.
+Opens on <http://127.0.0.1:5373/login>. Sign in with any username and password. Everything is
+simulated by a frozen in-browser mock that the Rust simulator will replace (ADR-0028). Add
+`?scenario=TARGET_HIT` (or any name in `ui/src/engine/scenarios.ts`) to the URL to change the
+market.
 
 ## Layout
 
 | Path | What it is |
 |---|---|
-| `ui/` | The clean V2 UI (React + TypeScript + Vite), rebuilt page by page under strict gates (ADR-0018, `docs/ui-rebuild/`) |
-| `ui/src/engine/` | Deterministic V2 mock engine: market, AccountAuthority, ledger, protection, shields, wealth, alerts. Its rules follow the spec |
-| `ui/src/mock/` | Adapter that answers the UI's `/api` and `/ws` calls from the mock engine; the written contract the Rust engine will implement |
-| `ui/tests/e2e/` | Playwright browser tests |
-| `docs/spec/` | The frozen specification — start at `00-index.md` |
-| `docs/adr/` | Architecture decisions |
-| `docs/baseline/` | A1 Master Architecture v3.1 and the Feature Parity v3.1 workbook (the signed baseline) |
-| `docs/ui-rebuild/` | How the UI is kept clean, and the record of every page (`PAGES.md`) |
-| `docs/handoff/` | Start here if you are building the engine: read order, rules, what is still a stand-in |
-| `scripts/` | Spec checker, parity-register generator, dev server, review bundle |
-| `.kiro/steering/` | Project context for Kiro |
-| `crates/` | Rust workspace — created in S0 (eight crates, ADR-0014) |
+| `CLAUDE.md` | The rules for every agent and session: scope, ownership, change checklist |
+| `docs/` | Everything written: start at `docs/README.md` |
+| `docs/spec/` | The specification, grouped by area; `00-index.md` is its map |
+| `docs/adr/` | Decision records and the owner decision register |
+| `docs/proposals/` | Change registers and milestone task lists waiting for the owner |
+| `docs/ui/` | The record of every screen and its contract map |
+| `ui/` | The approved UI (React, TypeScript, Vite). `ui/tests/` holds the Playwright browser tests |
+| `scripts/` | Spec checker, dev server, review bundle, and the frozen mock's manifest generator |
+| `.github/workflows/` | CI |
+| `.kiro/steering/` | One file that includes `CLAUDE.md` |
+
+Created by milestone M0 and later (the full tree is in spec 04 §9):
+
+| Path | What it will be |
+|---|---|
+| `crates/` | The Rust workspace: `core`, `market`, `trading`, `adapters`, `storage`, `research`, `api`, `runtime` |
+| `desktop/` | The Tauri 2 app that hosts the engine |
+| `xtask/` | The one build and check entry point (`cargo xtask`) |
+| `content/` | Data files shipped with the app: calendars, fee schedules, templates, wealth plans |
+| `testdata/` | Golden vectors and small recorded sessions used by tests |
+| `research/` | The hypothesis registry, data-set register and study reports |
+
+The owner's data (database, recordings, backups, logs) lives in the operating system's app-data
+folder and never in this repository.
 
 ## Commands
 
 | Command | Does |
 |---|---|
-| `./scripts/dev.sh` | Start the clean UI (port 5373) |
+| `./scripts/dev.sh` | Start the UI (port 5373) |
+| `node scripts/check-spec.mjs` | Spec checks: ids, tests, operations, config fields, scope |
 | `cd ui && npm run check` | Typecheck, lint, dead-code check and unit tests |
-| `cd ui && npm test` | Unit tests: mock engine and UI logic (Vitest) |
-| `cd ui && npm run test:e2e` | Browser tests: every page, main actions, no network (Playwright) |
-| `cd ui && npm run typecheck` | TypeScript strict check |
+| `cd ui && npm run test:e2e` | Browser tests: every page, main actions, no network |
 | `./scripts/review-zip.sh` | Pack the project, and only the project, into one zip for review |
-| `node scripts/check-spec.mjs` | Spec cross-reference checks (IDs, tests, endpoints, config fields) |
-| `python3 scripts/gen-parity-register.py` | Rebuild `docs/spec/29-parity-register.md` from the baseline workbook |
 
-Node 22 is required. `scripts/dev.sh` uses a private Node 22 in `~/.intellect-v2-tools/node` (outside this folder; set `INTELLECT_TOOLS` to move it) when present, otherwise the Node 22 on your PATH.
-
-**Sending the project for review:** run `./scripts/review-zip.sh`. It packs only the project (about 1.5 MB) next to this folder as `Intellect-V2-review-<date>.zip`, without `node_modules`, the Node tools, build or test output, or `.git`.
+Node 22 is required. `scripts/dev.sh` uses a private Node 22 in `~/.intellect-v2-tools/node`
+(outside this folder; set `INTELLECT_TOOLS` to move it) when present, otherwise the Node 22 on
+your PATH.
 
 ## Rules
 
+The full list is in `CLAUDE.md`. The three that matter most to a visitor:
+
 - This project is independent of V1. It reads nothing from, and writes nothing to, any V1
-  installation, port, database or secret. Ports: UI 5373, future engine 8710.
-- No trading code before its slice gate (`docs/spec/27-phase-2-slices.md`). S0 has no broker
-  adapter that can reach a broker.
-- Every rule in the spec has a planned test; a test is reported as passed only after it ran.
+  installation, port, database or secret.
+- No trading code before its milestone gate, and a change to the specification needs a decision
+  record and the owner's approval.
+- A test is reported as passed only after it ran.
