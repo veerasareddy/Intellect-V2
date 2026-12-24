@@ -34,24 +34,25 @@ use std::thread::{self, JoinHandle};
 pub const CHECKPOINT_THRESHOLD: u32 = 1000;
 
 /// How many records can wait for the writer.
-const CAPACITY: usize = 1024;
+pub(crate) const CAPACITY: usize = 1024;
 
 /// A record with its `seq`.
-type Handed = (u64, Record);
+type Handed<R> = (u64, R);
 
-/// The hand-over side of the journal, shared by every thread that writes records.
-pub struct JournalWriter {
+/// The hand-over side of the journal, shared by every thread that writes records. Its records are
+/// always those of `core`; only the measurement of M0-52 has another kind, and only in this crate.
+pub struct JournalWriter<R = Record> {
     /// `None` after a shutdown. The lock is held over a hand-over, so the records enter the
     /// channel in the order of their `seq`.
-    handover: Mutex<Option<Handover>>,
+    handover: Mutex<Option<Handover<R>>>,
     progress: Arc<Progress>,
     /// Held as long as this value lives. `drop` ends the thread first.
     _instance: InstanceLock,
 }
 
-struct Handover {
+struct Handover<R> {
     next_seq: u64,
-    sender: SyncSender<Handed>,
+    sender: SyncSender<Handed<R>>,
     thread: JoinHandle<()>,
 }
 
@@ -63,15 +64,28 @@ impl JournalWriter {
     pub fn start(dir: &DataDir, checkpoint_threshold: u32) -> Result<Self, JournalError> {
         Self::start_with(dir, checkpoint_threshold, CAPACITY, project)
     }
+}
 
+impl<R: Send + 'static> JournalWriter<R> {
     fn start_with(
         dir: &DataDir,
         threshold: u32,
         capacity: usize,
-        project: impl Project,
+        project: impl Project<Record = R>,
     ) -> Result<Self, JournalError> {
         let instance = InstanceLock::take(dir).map_err(JournalError::Instance)?;
         let db = write_connection(&dir.intellect_db()).map_err(JournalError::Open)?;
+        Self::start_on(instance, db, threshold, capacity, project)
+    }
+
+    /// `db` comes from `write_connection` and is in the directory of the lock.
+    pub(crate) fn start_on(
+        instance: InstanceLock,
+        db: Connection,
+        threshold: u32,
+        capacity: usize,
+        project: impl Project<Record = R>,
+    ) -> Result<Self, JournalError> {
         let durable_seq = last_seq(&db).map_err(|error| JournalError::Open(error.into()))?;
         let progress = Arc::new(Progress::new(durable_seq));
         let writer = Writer {
@@ -96,10 +110,12 @@ impl JournalWriter {
             _instance: instance,
         })
     }
+}
 
+impl<R> JournalWriter<R> {
     /// Hands a record over and returns its `seq`. The record is not durable yet. While the channel
     /// is full, the call waits for room.
-    pub fn append(&self, record: Record) -> Result<u64, JournalError> {
+    pub fn append(&self, record: R) -> Result<u64, JournalError> {
         let mut handover = locked(&self.handover);
         if let Some(open) = handover.as_mut()
             && self.progress.is_running()
@@ -144,7 +160,7 @@ impl JournalWriter {
     }
 }
 
-impl Drop for JournalWriter {
+impl<R> Drop for JournalWriter<R> {
     fn drop(&mut self) {
         if let Err(error) = self.shutdown() {
             tracing::error!("the journal writer had failed: {error}");
@@ -223,10 +239,37 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Applies one record to the projection tables, inside the transaction that inserts it.
-trait Project: FnMut(&Transaction, &Record) -> rusqlite::Result<()> + Send + 'static {}
+/// What the thread stores for a record. The other calls tell what the thread does beside that:
+/// production does nothing with them, only the measurement of M0-52 listens.
+pub(crate) trait Project: Send + 'static {
+    type Record: Send + 'static;
 
-impl<T: FnMut(&Transaction, &Record) -> rusqlite::Result<()> + Send + 'static> Project for T {}
+    /// Inserts one record and applies it to the projection tables, inside the transaction of its
+    /// commit.
+    fn store(&mut self, tx: &Transaction, seq: u64, record: &Self::Record) -> rusqlite::Result<()>;
+
+    /// The records up to `seq` are durable, and those who wait for them were told.
+    fn committed(&self, _seq: u64) {}
+
+    /// A checkpoint is due and starts now.
+    fn checkpoint_starts(&self) {}
+
+    /// It has ended without an error: `checkpointed` of the `frames` in the log are done.
+    fn checkpoint_ends(&self, _frames: i64, _checkpointed: i64) {}
+
+    /// No record waited after a commit, and the look for a due checkpoint is over.
+    fn rests(&self) {}
+}
+
+/// Production: the row of the journal, then the projection.
+impl<T: FnMut(&Transaction, &Record) -> rusqlite::Result<()> + Send + 'static> Project for T {
+    type Record = Record;
+
+    fn store(&mut self, tx: &Transaction, seq: u64, record: &Record) -> rusqlite::Result<()> {
+        insert(tx, seq, record)?;
+        self(tx, record)
+    }
+}
 
 /// What the thread owns.
 struct Writer<P> {
@@ -240,7 +283,7 @@ struct Writer<P> {
 
 impl<P: Project> Writer<P> {
     /// The body of the thread. The end is published in every case, so no caller waits for ever.
-    fn work(mut self, receiver: &Receiver<Handed>) {
+    fn work(mut self, receiver: &Receiver<Handed<P::Record>>) {
         let end = match catch_unwind(AssertUnwindSafe(|| self.run(receiver))) {
             Ok(Ok(())) => End::Stopped,
             Ok(Err(error)) => End::Failed(Arc::new(error)),
@@ -250,7 +293,7 @@ impl<P: Project> Writer<P> {
     }
 
     /// Commits until the channel is closed and empty, or a commit fails.
-    fn run(&mut self, receiver: &Receiver<Handed>) -> rusqlite::Result<()> {
+    fn run(&mut self, receiver: &Receiver<Handed<P::Record>>) -> rusqlite::Result<()> {
         let mut next = receiver.recv().ok();
         while let Some(first) = next {
             // At most a full channel can wait when the commit starts. Without the limit a steady
@@ -267,20 +310,20 @@ impl<P: Project> Writer<P> {
     }
 
     /// One transaction for all the records and their projection rows. An error rolls it back.
-    fn commit(&mut self, batch: impl Iterator<Item = Handed>) -> rusqlite::Result<()> {
+    fn commit(&mut self, batch: impl Iterator<Item = Handed<P::Record>>) -> rusqlite::Result<()> {
         // A reader can hold the write lock for a moment while it checks the index of the log. SQLite
         // waits for that lock only when the transaction asks for it first, before any read.
         let immediate = TransactionBehavior::Immediate;
         let tx = self.db.transaction_with_behavior(immediate)?;
         let mut last = None;
         for (seq, record) in batch {
-            insert(&tx, seq, &record)?;
-            (self.project)(&tx, &record)?;
+            self.project.store(&tx, seq, &record)?;
             last = Some(seq);
         }
         tx.commit()?;
         if let Some(seq) = last {
             self.progress.change(|state| state.durable_seq = seq);
+            self.project.committed(seq);
         }
         Ok(())
     }
@@ -290,6 +333,7 @@ impl<P: Project> Writer<P> {
         if let Err(error) = self.checkpoint() {
             tracing::warn!("the checkpoint failed: {error}");
         }
+        self.project.rests();
     }
 
     fn checkpoint(&self) -> rusqlite::Result<()> {
@@ -297,8 +341,10 @@ impl<P: Project> Writer<P> {
         if frames - checkpointed <= i64::from(self.threshold) {
             return Ok(());
         }
+        self.project.checkpoint_starts();
         // Does not wait for a reader. It moves what no reader still needs in the log.
         let (frames, checkpointed) = wal_checkpoint(&self.db, "PASSIVE")?;
+        self.project.checkpoint_ends(frames, checkpointed);
         if checkpointed < frames {
             tracing::warn!(
                 "the checkpoint is not complete: {checkpointed} of {frames} frames are done"
@@ -327,10 +373,14 @@ fn last_seq(db: &Connection) -> rusqlite::Result<u64> {
     db.query_row(sql, [], |row| row.get(0))
 }
 
+pub(crate) fn next_stream_seq(tx: &Transaction, stream: &str) -> rusqlite::Result<u64> {
+    let next = "SELECT coalesce(max(stream_seq), 0) + 1 FROM journal WHERE stream = ?1";
+    tx.query_row(next, [stream], |row| row.get(0))
+}
+
 fn insert(tx: &Transaction, seq: u64, record: &Record) -> rusqlite::Result<()> {
     let stream = record.stream.to_string();
-    let next = "SELECT coalesce(max(stream_seq), 0) + 1 FROM journal WHERE stream = ?1";
-    let stream_seq = tx.query_row(next, [&stream], |row| row.get(0))?;
+    let stream_seq = next_stream_seq(tx, &stream)?;
     let event_type = record.event.event_type();
     let payload = match &record.event {
         Event::ConfigVersionApplied(applied) => encoded(applied)?,
@@ -352,7 +402,7 @@ fn insert(tx: &Transaction, seq: u64, record: &Record) -> rusqlite::Result<()> {
     .insert(tx)
 }
 
-fn encoded(value: &impl Serialize) -> rusqlite::Result<Vec<u8>> {
+pub(crate) fn encoded(value: &impl Serialize) -> rusqlite::Result<Vec<u8>> {
     postcard::to_allocvec(value)
         .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))
 }
@@ -692,7 +742,10 @@ mod tests {
     }
 
     /// Runs the writer on records that all wait when it starts, `seq` equal to their number.
-    fn run<P: Project>(writer: &mut Writer<P>, records: &[u64]) -> rusqlite::Result<()> {
+    fn run<P: Project<Record = Record>>(
+        writer: &mut Writer<P>,
+        records: &[u64],
+    ) -> rusqlite::Result<()> {
         let (sender, receiver) = sync_channel(records.len());
         for number in records {
             sender.send((*number, record(*number))).unwrap();
@@ -1362,9 +1415,85 @@ mod tests {
         assert_eq!(logged(), [""; 0]);
     }
 
+    /// Its record is a number. It writes down what the thread tells it, with the `durable_seq` of
+    /// that moment.
+    struct Listener(Arc<Progress>, Sender<String>);
+
+    impl Listener {
+        fn hears(&self, what: &str) {
+            let durable = locked(&self.0.state).durable_seq;
+            self.1.send(format!("{what}, durable {durable}")).unwrap();
+        }
+    }
+
+    impl Project for Listener {
+        type Record = u64;
+
+        fn store(&mut self, tx: &Transaction, seq: u64, number: &u64) -> rusqlite::Result<()> {
+            self.hears(&format!("store {seq}"));
+            mark(tx, &record(*number))
+        }
+        fn committed(&self, seq: u64) {
+            self.hears(&format!("committed {seq}"));
+        }
+        fn checkpoint_starts(&self) {
+            self.hears("checkpoint starts");
+        }
+        fn checkpoint_ends(&self, frames: i64, checkpointed: i64) {
+            let complete = 0 < frames && frames == checkpointed;
+            self.hears(&format!("checkpoint ends {complete}"));
+        }
+        fn rests(&self) {
+            self.hears("rests");
+        }
+    }
+
+    #[test]
+    fn the_thread_tells_its_commits_its_checkpoints_and_when_it_rests() {
+        let temp = Temp::new("tells");
+        let progress = Arc::new(Progress::new(0));
+        let (heard, at) = channel();
+        let listener = Listener(Arc::clone(&progress), heard);
+        // With no capacity each record has its own commit.
+        let writer = temp.writer(0, listener);
+        let mut writer = Writer { progress, ..writer };
+        let mut run = |threshold, batch: &[(u64, u64)]| -> Vec<String> {
+            writer.threshold = threshold;
+            let (sender, receiver) = sync_channel(batch.len());
+            batch.iter().for_each(|one| sender.send(*one).unwrap());
+            drop(sender);
+            writer.run(&receiver).unwrap();
+            at.try_iter().collect()
+        };
+        let expected = [
+            "store 1, durable 0",
+            "committed 1, durable 1",
+            // Record 2 waited, so the thread did not rest.
+            "store 2, durable 1",
+            "committed 2, durable 2",
+            "checkpoint starts, durable 2",
+            "checkpoint ends true, durable 2",
+            "rests, durable 2",
+        ];
+        assert_eq!(run(0, &[(1, 1), (2, 2)]), expected);
+        let expected = [
+            "store 3, durable 2",
+            "committed 3, durable 3",
+            "rests, durable 3",
+        ];
+        assert_eq!(run(u32::MAX, &[(3, 3)]), expected);
+
+        // SQLite refuses a checkpoint inside a transaction of its own connection.
+        let begin = "BEGIN; SELECT 1 FROM journal";
+        writer.db.execute_batch(begin).unwrap();
+        writer.checkpoint_when_due();
+        assert_eq!(at.try_iter().collect::<Vec<_>>(), ["rests, durable 3"]);
+        assert_eq!(logged().len(), 1);
+    }
+
     #[test]
     fn a_start_passes_the_threshold_to_the_writer() {
-        for (threshold, checkpointed) in [(0, true), (u32::MAX, false)] {
+        let wal_of_one_record = |threshold: u32| {
             let temp = Temp::new(&format!("threshold-{threshold}"));
             drop(JournalWriter::start(&temp.0, threshold).unwrap());
             // SQLite makes its own checkpoint when the last connection closes: this one stays open.
@@ -1373,10 +1502,14 @@ mod tests {
             let writer = JournalWriter::start(&temp.0, threshold).unwrap();
             writer.append(record(1)).unwrap();
             writer.shutdown().unwrap();
-            let (frames, done) = wal(&reader);
-            assert!(frames > 0);
-            assert_eq!(done, if checkpointed { frames } else { 0 });
-        }
+            wal(&reader)
+        };
+        let (frames, checkpointed) = wal_of_one_record(u32::MAX);
+        assert_eq!(checkpointed, 0);
+        // One is due with more frames than the threshold.
+        let threshold = u32::try_from(frames).unwrap();
+        assert_eq!(wal_of_one_record(threshold), (frames, 0));
+        assert_eq!(wal_of_one_record(threshold - 1), (frames, frames));
     }
 
     #[test]

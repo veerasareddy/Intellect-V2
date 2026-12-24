@@ -474,9 +474,19 @@ fn wrong_arguments_have_their_own_exit_code_and_one_line() {
     let temp = Temp::new("usage");
     let data = &*temp.data();
     let (serve, rebuild) = (Path::new("serve"), Path::new("rebuild-projections"));
+    // Only a build with the feature knows the command.
+    let measures = cfg!(feature = "measure");
     let usage = "usage: intellect-headless serve <data directory> | \
                  rebuild-projections <data directory> <folder> | --help";
+    let more = if measures {
+        " | measure-commit <new folder>"
+    } else {
+        ""
+    };
+    let usage = &*format!("{usage}{more}");
+    let measure = Path::new("measure-commit");
     let relative = "not an absolute path: \"data\"";
+    let new_folder = if measures { relative } else { usage };
     for (args, message) in [
         (&[][..], usage),
         (&["sevre".as_ref(), data], usage),
@@ -487,6 +497,9 @@ fn wrong_arguments_have_their_own_exit_code_and_one_line() {
         (&[serve, "data".as_ref()], relative),
         (&[rebuild, "data".as_ref(), data], relative),
         (&[rebuild, data, "data".as_ref()], relative),
+        (&[measure], usage),
+        (&[measure, data, data], usage),
+        (&[measure, "data".as_ref()], new_folder),
     ] {
         let ended = End::of(start(args));
         assert_eq!(
@@ -502,5 +515,26 @@ fn wrong_arguments_have_their_own_exit_code_and_one_line() {
         let help = End::of(start(args));
         assert_eq!((help.code, help.errors.as_str()), (Some(0), ""));
         assert!(help.output.contains("about twice the size of the database"));
+        assert_eq!(help.output.contains("measure-commit"), measures);
+    }
+}
+
+/// The run itself is tested in `runtime::measure`: the declared day takes minutes.
+#[test]
+fn a_measurement_never_uses_a_folder_that_is_there() {
+    let temp = Temp::new("measure");
+    let folder = temp.folder();
+    fs::write(folder.join("intellect.db"), "somebody's").unwrap();
+    let before = entries(&folder);
+    let ended = End::of(start(&["measure-commit".as_ref(), &folder]));
+    assert_eq!(ended.output, "");
+    assert_eq!(entries(&folder), before);
+    if cfg!(feature = "measure") {
+        assert_eq!(ended.code, Some(1));
+        let start = format!("intellect-headless: \"{}\": ", folder.display());
+        assert!(ended.errors.starts_with(&start), "{}", ended.errors);
+        assert_eq!(ended.errors.lines().count(), 1);
+    } else {
+        assert_eq!(ended.code, Some(2));
     }
 }

@@ -42,6 +42,20 @@ Both paths are absolute. Exit code: 0 success, 1 failure or a table that differs
 arguments.
 ";
 
+/// The usage and the help of what only a build with the feature `measure` can do.
+const MORE: (&str, &str) = if cfg!(feature = "measure") {
+    (
+        " | measure-commit <new folder>",
+        "
+intellect-headless measure-commit <new folder>
+  Measures how long a commit of the journal takes, with the declared load, on the disk of the
+  folder. It creates the folder, and leaves only the folder \"results\" in it. It takes minutes.
+",
+    )
+} else {
+    ("", "")
+};
+
 /// Why the program does not end with 0, for a person to read.
 #[derive(Clone, Debug, PartialEq)]
 enum Failure {
@@ -72,7 +86,7 @@ fn complain(message: impl Display) {
 fn run(args: &[PathBuf]) -> Result<(), Failure> {
     let is = |arg: &Path, name: &str| arg == Path::new(name);
     match args {
-        [.., last] if is(last, "--help") => print(&mut io::stdout(), HELP),
+        [.., last] if is(last, "--help") => print(&mut io::stdout(), &[HELP, MORE.1].concat()),
         [command, dir] if is(command, "serve") => {
             let engine = start_engine(absolute(dir)?)?;
             serve(engine, BufReader::new(io::stdin()), io::stdout())
@@ -80,7 +94,14 @@ fn run(args: &[PathBuf]) -> Result<(), Failure> {
         [command, dir, folder] if is(command, "rebuild-projections") => {
             rebuild_projections(absolute(dir)?, absolute(folder)?, &mut io::stdout())
         }
-        _ => Err(Failure::Usage(USAGE.to_owned())),
+        #[cfg(feature = "measure")]
+        [command, folder] if is(command, "measure-commit") => {
+            let summary = runtime::measure::measure(absolute(folder)?).map_err(failed)?;
+            // The results are complete in their files, also when nobody reads this.
+            let _ = print(&mut io::stdout(), &summary);
+            Ok(())
+        }
+        _ => Err(Failure::Usage([USAGE, MORE.0].concat())),
     }
 }
 
