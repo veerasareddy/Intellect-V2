@@ -47,63 +47,13 @@ pub fn may_navigate(url: &Url, dev_server: Option<&Url>) -> bool {
 mod tests {
     use super::*;
 
-    /// Where the web view of this system gets the bundled files from.
-    const APP: &str = if cfg!(windows) {
-        "http://tauri.localhost"
-    } else {
-        "tauri://localhost"
-    };
     const DEV: &str = "http://127.0.0.1:5373";
 
     fn url(text: &str) -> Url {
         Url::parse(text).unwrap()
     }
 
-    #[test]
-    fn the_window_stays_on_the_bundled_pages() {
-        assert!(may_navigate(&url(APP), None));
-        assert!(may_navigate(
-            &url(&format!("{APP}/spreads?tab=1#top")),
-            None
-        ));
-        let foreign = if cfg!(windows) {
-            ["tauri://localhost", "https://tauri.localhost"]
-        } else {
-            ["http://tauri.localhost", "https://localhost"]
-        };
-        for other in [
-            "https://example.com/",
-            "http://localhost/",
-            "tauri://example.com/",
-            "http://tauri.localhost.example.com/",
-            "about:blank",
-            "data:text/html,x",
-            "file:///etc/hosts",
-            "blob:tauri://localhost/0",
-            DEV,
-        ]
-        .into_iter()
-        .chain(foreign)
-        {
-            assert!(!may_navigate(&url(other), None), "{other}");
-        }
-        assert!(!may_navigate(&url(&format!("{APP}:81")), None));
-    }
-
-    #[test]
-    fn a_development_build_also_allows_the_dev_server() {
-        let dev = url(DEV);
-        let allows = |text: &str| may_navigate(&url(text), Some(&dev));
-        assert!(allows(DEV) && allows(&format!("{DEV}/spreads")) && allows(APP));
-        for other in [
-            "http://127.0.0.1:5374/",
-            "https://127.0.0.1:5373/",
-            "http://localhost:5373/",
-            "https://example.com/",
-        ] {
-            assert!(!allows(other), "{other}");
-        }
-    }
+    // The navigation rule is tested in `tests/security.rs`.
 
     #[test]
     fn a_release_build_knows_no_dev_server() {
