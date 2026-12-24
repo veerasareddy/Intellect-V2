@@ -9,6 +9,7 @@ members = [
     "crates/research",
     "crates/api",
     "crates/runtime",
+    "xtask",
 ]
 
 [workspace.package]
