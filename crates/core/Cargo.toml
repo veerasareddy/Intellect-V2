@@ -7,6 +7,10 @@ edition.workspace = true
 [lib]
 name = "intellect_core"
 
+[dependencies]
+sha2.workspace = true
+uuid.workspace = true
+
 [dev-dependencies]
 proptest.workspace = true
 

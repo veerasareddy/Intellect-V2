@@ -19,6 +19,9 @@ edition = "2024"
 # Without `std` it draws the same cases on every run and writes no file into the source tree.
 proptest = { version = "1.12.0", default-features = false, features = ["alloc", "no_std"] }
 serde_json = "1.0.157"
+sha2 = { version = "0.11.3", default-features = false }
+# Without `std` it has no method that reads the clock.
+uuid = { version = "1.30.0", default-features = false, features = ["v7"] }
 
 # A member gets these only through `[lints] workspace = true` in its own manifest.
 [workspace.lints.rust]
