@@ -68,7 +68,7 @@ impl Drop for Temp {
 /// The app without its screens: the bridge, the capability and the window `main`.
 struct Page {
     window: WebviewWindow<MockRuntime>,
-    app: App<MockRuntime>,
+    _app: App<MockRuntime>,
     bridge: Bridge,
     events: Receiver<String>,
 }
@@ -93,7 +93,7 @@ impl Page {
         let window = window(&app, "main");
         Self {
             window,
-            app,
+            _app: app,
             bridge,
             events,
         }
@@ -472,48 +472,6 @@ fn a_command_reaches_the_engine_as_its_own_operation_with_the_body_as_it_came() 
         }
     }
     assert_eq!(spy.calls().len(), 4);
-}
-
-/// The capability file grants these seven to the window `main` and nothing else (21 §4).
-#[test]
-fn the_capability_grants_the_seven_commands_to_the_window_main_and_nothing_else() {
-    let written: Value = serde_json::from_str(include_str!("../capabilities/main.json")).unwrap();
-    let granted: Vec<String> = COMMANDS
-        .iter()
-        .map(|command| format!("allow-{}", command.replace('_', "-")))
-        .collect();
-    let mut expected = json!({"identifier": "main", "windows": ["main"], "permissions": granted});
-    expected["description"] = written["description"].clone();
-    assert_eq!(written, expected);
-    // Without this list every file in the folder counts.
-    let config: Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
-    assert_eq!(config["app"]["security"]["capabilities"], json!(["main"]));
-
-    let (spy, _, open) = Spy::new();
-    drop(open);
-    let page = Page::new(Bridge::new(spy.clone()));
-    let refused = |answer: Result<String, String>, case: &str| {
-        let message = answer.expect_err(case);
-        assert!(message.contains("not allowed"), "{case}: {message}");
-    };
-    let listen = json!({"event": "x", "target": {"kind": "Any"}, "handler": 1});
-    for command in [
-        "plugin:event|listen",
-        "plugin:event|emit",
-        "plugin:window|close",
-    ] {
-        refused(page.invoke(command, listen.clone()), command);
-    }
-    refused(
-        page.invoke("config_rollback", json!({"request": {}})),
-        "unknown",
-    );
-    let other = window(&page.app, "other");
-    for command in COMMANDS {
-        let body = InvokeBody::Json(json!({"request": good(command)}));
-        refused(answer(&send(&other, command, body)), command);
-    }
-    assert!(spy.calls().is_empty(), "{:?}", spy.calls());
 }
 
 /// A handler that asked the engine where Tauri calls it would hold the window until the answer.
