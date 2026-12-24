@@ -45,7 +45,8 @@ tracing = { version = "0.1.45", default-features = false }
 tracing-subscriber = { version = "0.3.24", default-features = false, features = ["fmt"] }
 # With `serde-compat` a serde rename also reaches the TypeScript, so the names cannot differ.
 ts-rs = { version = "12.0.1", default-features = false, features = ["serde-compat"] }
-# Without `std` it has no method that reads the clock.
+# Without `std` it has no method that reads the clock. The shell's dependencies turn `std` on where
+# they are in the build; clippy.toml refuses those methods.
 uuid = { version = "1.30.0", default-features = false, features = ["v7"] }
 
 # A member gets these only through `[lints] workspace = true` in its own manifest.

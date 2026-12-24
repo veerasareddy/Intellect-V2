@@ -5,6 +5,13 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::float_arithmetic))]
 
+// `tauri-build` sets `dev` whenever this feature is off, whatever the profile.
+#[cfg(all(dev, not(debug_assertions)))]
+compile_error!(
+    "a release build needs the feature `tauri/custom-protocol`, which `tauri build` turns on: \
+     without it the window loads the dev server (21 §4)"
+);
+
 use tauri::webview::NewWindowResponse;
 use tauri::{Config, Context, Url, WebviewWindowBuilder};
 
@@ -127,6 +134,8 @@ mod tests {
         assert_eq!(package.version.to_string(), "2.0.0");
         let dev_server = config.build.dev_url.as_ref().map(Url::as_str);
         assert_eq!(dev_server, Some("http://127.0.0.1:5373/"));
+        let pages = config.build.frontend_dist.as_ref().map(ToString::to_string);
+        assert_eq!(pages.as_deref(), Some("../ui/dist"));
         let policy = config.app.security.csp.as_ref().map(ToString::to_string);
         assert_eq!(
             policy.as_deref(),
@@ -141,6 +150,9 @@ mod tests {
         let windows = config.app.windows.iter();
         let windows = windows.map(|window| (window.label.as_str(), window.create));
         assert!(windows.eq([("main", false)]));
+        // It opens the bundled pages, at the address that `may_navigate` knows.
+        let mut windows = config.app.windows.iter();
+        assert!(windows.all(|w| w.url.to_string() == "index.html" && !w.use_https_scheme));
         // Only the bundler reads this part, so it is not compiled in.
         let written = include_str!("../tauri.conf.json");
         assert!(written.contains("\"active\": true,"));
