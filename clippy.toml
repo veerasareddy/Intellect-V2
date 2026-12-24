@@ -10,11 +10,11 @@ disallowed-methods = [
     { path = "std::time::Instant::now", reason = "take the time from the injected clock" },
     { path = "std::time::SystemTime::elapsed", reason = "reads the system clock; take the time from the injected clock" },
     { path = "std::time::Instant::elapsed", reason = "reads the system clock; take the time from the injected clock" },
-    { path = "uuid::Uuid::now_v7", reason = "take the id from the injected id source" },
+    { path = "uuid::Uuid::now_v7", reason = "take the id from the injected id source", allow-invalid = true },
     { path = "uuid::Uuid::new_v7", reason = "fills its free bits at random; take the id from the injected id source" },
-    { path = "uuid::NonNilUuid::now_v7", reason = "take the id from the injected id source" },
+    { path = "uuid::NonNilUuid::now_v7", reason = "take the id from the injected id source", allow-invalid = true },
     { path = "uuid::NonNilUuid::new_v7", reason = "fills its free bits at random; take the id from the injected id source" },
-    { path = "uuid::Timestamp::now", reason = "take the time from the injected clock" },
+    { path = "uuid::Timestamp::now", reason = "take the time from the injected clock", allow-invalid = true },
     # Only version 7 is used (ADR-0036), but another dependency can switch these on for every crate.
     # `allow-invalid` keeps clippy quiet while they do not exist.
     { path = "uuid::Uuid::new_v4", reason = "take the id from the injected id source", allow-invalid = true },
