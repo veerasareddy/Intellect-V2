@@ -17,8 +17,9 @@ function openAway(e: MockEngine, qty: number, venue = 'ibkr') {
 }
 
 describe('mock AccountAuthority properties (REQ-TEST-002)', () => {
-  // ~4.5 s on this machine, already before 2026-11-13; the 5 s default made it flaky.
-  it('ledger balances, protection stays single and covers exactly, under random fill sequences', { timeout: 20_000 }, () => {
+  // ~4.5 s locally, too close to the 5 s default; 60 s because hosted CI runners
+  // on Windows and Linux exceeded 20 s on 2026-12-24.
+  it('ledger balances, protection stays single and covers exactly, under random fill sequences', { timeout: 60_000 }, () => {
     fc.assert(fc.property(fc.array(fc.tuple(fc.constantFrom('buy', 'sell', 'tick'), fc.integer({ min: 1, max: 30 })), { minLength: 1, maxLength: 25 }), (ops) => {
       const e = engine()
       const { a, t } = openAway(e, 50)
