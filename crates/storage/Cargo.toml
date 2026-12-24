@@ -3,8 +3,13 @@ name = "storage"
 edition.workspace = true
 
 [dependencies]
+core = { path = "../core" }
+crc32c.workspace = true
+postcard.workspace = true
 rusqlite.workspace = true
 rusqlite_migration.workspace = true
+serde.workspace = true
+tracing.workspace = true
 
 [lints]
 workspace = true
