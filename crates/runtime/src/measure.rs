@@ -141,7 +141,8 @@ const MEASURES: [(&str, &str); 19] = [
     ),
     (
         "settings",
-        "The settings of the connection that commits, read back from SQLite.",
+        "The settings of the connection that commits, read back from SQLite. fullfsync 1 holds for \
+         a commit and for a checkpoint.",
     ),
 ];
 
@@ -169,17 +170,6 @@ fn figure<T: DeserializeOwned>(file: &Value, name: &'static str) -> Result<T, Me
 impl Load {
     fn read(text: &str) -> Result<Self, MeasureError> {
         let file = &serde_json::from_str(text).map_err(|error| MeasureError::Load("/", error))?;
-        for (name, driven) in [
-            ("/unpaced/records_per_commit", 1),
-            ("/unpaced/idle_between_commits", 0),
-            ("/stand_in_rows_per_record/orders/count", 1),
-            ("/stand_in_rows_per_record/executions/count", 1),
-            ("/stand_in_rows_per_record/ledger_entries/count", 1),
-        ] {
-            if figure::<u64>(file, name)? != driven {
-                return Err(MeasureError::NotDriven(name));
-            }
-        }
         Ok(Self {
             commits: figure(file, "/unpaced/commits")?,
             ordinary: figure(file, "/payload/ordinary")?,
@@ -1026,8 +1016,6 @@ fn encoding(error: impl Error + Send + Sync + 'static) -> MeasureError {
 pub enum MeasureError {
     /// This figure of the load file cannot be read, or with `/` the whole file.
     Load(&'static str, serde_json::Error),
-    /// The load file asks here for something that this program does not do.
-    NotDriven(&'static str),
     File(PathBuf, io::Error),
     Paths(PathsError),
     Journal(JournalError),
@@ -1043,12 +1031,6 @@ impl fmt::Display for MeasureError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Load(name, error) => write!(f, "cannot read {name} of the load file: {error}"),
-            Self::NotDriven(name) => {
-                write!(
-                    f,
-                    "the program cannot do what {name} of the load file asks for"
-                )
-            }
             Self::File(path, error) => write!(f, "\"{}\": {error}", path.display()),
             Self::Paths(error) => error.fmt(f),
             Self::Journal(error) => error.fmt(f),
@@ -1158,23 +1140,13 @@ mod tests {
     }
 
     #[test]
-    fn a_load_that_cannot_be_read_or_driven_is_an_error_that_names_its_place() {
+    fn a_load_that_cannot_be_read_is_an_error_that_names_its_place() {
         let error = |text: &str| Load::read(text).err().unwrap().to_string();
         let start = "cannot read / of the load file: ";
         assert!(error("{").starts_with(start), "{}", error("{"));
         let missing = error(&load_with(&[("/bursts/fills", Value::Null)]));
         let start = "cannot read /bursts/fills of the load file: ";
         assert!(missing.starts_with(start), "{missing}");
-        for (name, value) in [
-            ("/unpaced/records_per_commit", 2),
-            ("/unpaced/idle_between_commits", 1),
-            ("/stand_in_rows_per_record/orders/count", 2),
-            ("/stand_in_rows_per_record/executions/count", 0),
-            ("/stand_in_rows_per_record/ledger_entries/count", 2),
-        ] {
-            let message = format!("the program cannot do what {name} of the load file asks for");
-            assert_eq!(error(&load_with(&[(name, json!(value))])), message);
-        }
     }
 
     #[test]

@@ -49,11 +49,10 @@ CREATE TABLE stand_in_ledger_lines (
 ";
 
 /// The settings that decide what a commit and a checkpoint do on the disk.
-const SETTINGS: [&str; 8] = [
+const SETTINGS: [&str; 7] = [
     "journal_mode",
     "synchronous",
     "fullfsync",
-    "checkpoint_fullfsync",
     "foreign_keys",
     "wal_autocheckpoint",
     "journal_size_limit",
@@ -867,7 +866,6 @@ mod tests {
             ("journal_mode", "wal"),
             ("synchronous", "2"),
             ("fullfsync", full),
-            ("checkpoint_fullfsync", "0"),
             ("foreign_keys", "1"),
             ("wal_autocheckpoint", "0"),
             // Without a limit SQLite never cuts the log, so its size at the end is its largest.
