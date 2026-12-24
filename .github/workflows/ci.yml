@@ -141,10 +141,6 @@ jobs:
         with: { node-version: 22 }
       - run: npm ci
         working-directory: ui
-      # The lock file is the same on every system. Only a critical advisory fails (21 §6).
-      - if: runner.os == 'Linux'
-        run: npm audit --audit-level=critical
-        working-directory: ui
       # To build: the packages of the job `rust`. The `.AppImage` takes its libraries from them.
       # To test: `xvfb` is the display. `dbus-daemon` has `dbus-run-session`, and `at-spi2-core` the
       # accessibility bus that GTK asks for at each start. `fuse3` mounts an `.AppImage`.
@@ -176,6 +172,7 @@ jobs:
           tauri=https://github.com/tauri-apps/binary-releases/releases/download
           appimage=https://github.com/AppImage/type2-runtime/releases/download
           linuxdeploy=https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download
+          mkdir -p ~/.cache
           cd ~/.cache
           get tauri/AppRun-x86_64 "$APPRUN_SHA256" "$tauri/apprun-old/AppRun-x86_64"
           get tauri/linuxdeploy-07333c6-x86_64/linuxdeploy-07333c6-x86_64.AppImage \
@@ -210,3 +207,8 @@ jobs:
           path: target/installers
           retention-days: 14
           if-no-files-found: ignore
+      # Only a critical advisory fails (21 §6). The lock file is the same on every system. It comes
+      # last, so that a new advisory does not hide the result of the build.
+      - if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: npm audit --audit-level=critical
+        working-directory: ui

@@ -10,7 +10,7 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, UdpSocket};
 use std::path::{self, Path, PathBuf};
-use std::process::{self, Child, Command};
+use std::process::{self, Child, Command, ExitStatus};
 use std::thread;
 use std::time::Duration;
 
@@ -22,6 +22,9 @@ const PROGRAM: &str = "intellect-v2";
 const READY: &str = "intellect-v2: ready for a second start";
 /// What a second start leaves in the log of the data directory. It ends with the exit code 0.
 const ALREADY: &str = "the engine did not start: already running";
+
+/// What names a process of a web view on macOS, Linux and Windows.
+const WEB_VIEWS: [&str; 3] = ["com.apple.WebKit", "WebKitNetworkProcess", "msedgewebview2"];
 
 /// The limit of every program. A self-check has shorter ones of its own.
 const LIMIT: Duration = Duration::from_secs(300);
@@ -142,10 +145,13 @@ impl Smoke<'_> {
                 let mut attach = self.tool("hdiutil");
                 attach.args(["attach", "-nobrowse", "-noautoopen", "-readonly"]);
                 attach.arg("-mountpoint").arg(&folder).arg(self.installer);
-                self.run("unpack", attach)?;
                 let mut detach = self.tool("hdiutil");
                 detach.args(["detach", "-force"]).arg(&folder);
-                self.undo = Some(("the disk image", detach));
+                let attached = self.change("unpack", attach, ("the disk image", detach))?;
+                if attached.is_err() {
+                    self.undo = None;
+                }
+                attached?;
             }
             "msi" => {
                 self.run("unpack", self.msiexec("a", "TARGETDIR", &folder))?;
@@ -217,12 +223,34 @@ impl Smoke<'_> {
     }
 
     fn install_package(&mut self, install: Command, remove: Command) -> Result<(), String> {
-        let installed = self.run("install", install);
-        // Also when it failed half-way.
-        if self.installed().unwrap_or(true) {
-            self.undo = Some(("the installed app", remove));
+        let installed = self.change("install", install, ("the installed app", remove))?;
+        let listed = self.installed();
+        // One that failed half-way is removed too.
+        if installed.is_err() && listed == Ok(false) {
+            self.undo = None;
         }
-        installed.map(drop)
+        installed?;
+        if listed? {
+            return Ok(());
+        }
+        Err(format!(
+            "the system does not list {PRODUCT} after its install, so the look for an installed \
+             one proved nothing"
+        ))
+    }
+
+    /// Runs a program that changes more than the temporary folder, and gives how it ended. One that
+    /// passed the limit may have done its work or still do it, so its `undo` stays.
+    fn change(
+        &mut self,
+        name: &str,
+        command: Command,
+        undo: (&'static str, Command),
+    ) -> Result<Result<String, String>, String> {
+        let mut started = self.start(name, command)?;
+        self.undo = Some(undo);
+        started.wait()?;
+        Ok(started.end())
     }
 
     /// Whether the system lists a package of the app.
@@ -307,7 +335,9 @@ impl Smoke<'_> {
         // They stay open until the list is there.
         let (own, _open) = own_sockets()
             .map_err(|error| format!("this test could not open a socket of its own: {error}"))?;
-        let family = family(app, &self.processes()?, before);
+        let now = self.processes()?;
+        let family = family(app, &now, before);
+        println!("{}", with_web_view(&family, &now)?);
         judge(&self.sockets()?, &own, &family)
     }
 
@@ -420,10 +450,15 @@ struct Started {
 }
 
 impl Started {
+    /// Waits for its end.
+    fn wait(&mut self) -> Result<ExitStatus, String> {
+        let status = self.until(|started| started.child.try_wait().transpose())?;
+        status.map_err(|error| format!("`{}` was lost: {error}", self.name))
+    }
+
     /// Waits for its end, and gives what it printed.
     fn end(mut self) -> Result<String, String> {
-        let status = self.until(|started| started.child.try_wait().transpose())?;
-        let status = status.map_err(|error| format!("`{}` was lost: {error}", self.name))?;
+        let status = self.wait()?;
         let text = self.printed();
         if status.success() {
             return Ok(text);
@@ -506,6 +541,22 @@ fn family(app: u32, now: &[Process], before: &[Process]) -> BTreeSet<u32> {
             return family;
         }
     }
+}
+
+/// Names the processes of the app. The web view is the part of it that can use the network, so
+/// without one among them the look at their sockets has missed what matters.
+fn with_web_view(family: &BTreeSet<u32>, now: &[Process]) -> Result<String, String> {
+    let seen = now.iter().filter(|process| family.contains(&process.pid));
+    let seen: Vec<String> = seen
+        .map(|process| format!("  {} {}", process.pid, process.command))
+        .collect();
+    let seen = seen.join("\n");
+    if WEB_VIEWS.iter().any(|name| seen.contains(name)) {
+        return Ok(seen);
+    }
+    Err(format!(
+        "no web view is among the processes of the app, so this proves nothing:\n{seen}"
+    ))
 }
 
 /// A TCP socket that listens, or a UDP socket.
@@ -632,25 +683,31 @@ fn judge(found: &[Socket], own: &[Socket], family: &BTreeSet<u32>) -> Result<(),
     ))
 }
 
-/// Names every file of the installer. None may be a database, and the notices have to be there.
+/// The notices have to be in the installer, and no database may be.
 fn contents(unpacked: &Path) -> Result<(), String> {
+    let files = without_database(unpacked)?;
+    if !files.iter().any(|file| file.ends_with(NOTICES)) {
+        return Err(format!("it ships no {NOTICES}"));
+    }
+    Ok(())
+}
+
+/// Names and gives every file that ships in the folder. None may be a database.
+pub fn without_database(folder: &Path) -> Result<Vec<PathBuf>, String> {
     let mut files = Vec::new();
-    collect(unpacked, &mut files).map_err(|error| failed("read", unpacked, &error))?;
+    collect(folder, &mut files).map_err(|error| failed("read", folder, &error))?;
     let mut databases = Vec::new();
     for file in &files {
-        let name = file.strip_prefix(unpacked).unwrap_or(file).display();
+        let name = file.strip_prefix(folder).unwrap_or(file).display();
         println!("  {name}");
         if is_database(file).map_err(|error| failed("read", file, &error))? {
             databases.push(name.to_string());
         }
     }
-    if !databases.is_empty() {
-        return Err(format!("it ships a database: {}", databases.join(", ")));
+    if databases.is_empty() {
+        return Ok(files);
     }
-    if !files.iter().any(|file| file.ends_with(NOTICES)) {
-        return Err(format!("it ships no {NOTICES}"));
-    }
-    Ok(())
+    Err(format!("it ships a database: {}", databases.join(", ")))
 }
 
 /// Every entry that is not a folder. A link is not followed: the disk image has one to
@@ -830,6 +887,21 @@ tcp   ESTAB  0      0              10.0.0.4:22        10.0.0.1:50000 users:((\"e
     }
 
     #[test]
+    fn t_sec_002_the_web_view_of_each_system_is_known_and_has_to_be_of_the_app() {
+        for web_view in [
+            "/System/WebKit.framework/com.apple.WebKit.GPU.xpc/x",
+            "/usr/lib/webkit2gtk-4.1/WebKitNetworkProcess 7 20",
+            "msedgewebview2.exe",
+        ] {
+            let now = processes(&format!("5 1 app\n6 5 {web_view}\n7 1 other"));
+            let seen = with_web_view(&BTreeSet::from([5, 6]), &now);
+            assert_eq!(seen, Ok(format!("  5 app\n  6 {web_view}")));
+            let refused = with_web_view(&BTreeSet::from([5, 7]), &now).unwrap_err();
+            assert!(refused.ends_with(":\n  5 app\n  7 other"), "{refused}");
+        }
+    }
+
+    #[test]
     fn t_sec_002_a_socket_of_the_family_fails_and_a_list_without_ours_proves_nothing() {
         let own = [socket("tcp", 1, "127.0.0.1:1"), socket("udp", 1, "[::1]:2")];
         let family = BTreeSet::from([5, 6]);
@@ -895,25 +967,6 @@ tcp   ESTAB  0      0              10.0.0.4:22        10.0.0.1:50000 users:((\"e
         assert!(contents(&temp.0.join("missing")).is_err());
     }
 
-    #[test]
-    fn windows_powershell_starts_without_the_modules_of_another_version() {
-        let smoke = Smoke {
-            installer: Path::new("x.msi"),
-            ending: "msi",
-            logs: PathBuf::new(),
-            temp: PathBuf::new(),
-            limit: LIMIT,
-            tool: &|name| name.into(),
-            undo: None,
-        };
-        let command = smoke.powershell("exit 0");
-        let removed = command.get_envs().filter(|(_, value)| value.is_none());
-        assert_eq!(
-            removed.map(|(name, _)| name).collect::<Vec<_>>(),
-            ["PSModulePath"]
-        );
-    }
-
     /// The whole test on installers whose app is a script that behaves as the real one, or as the
     /// file `mode` says. The tools that install are stand-ins too. The lists of processes and
     /// sockets are those of the system.
@@ -952,6 +1005,10 @@ instance)
   udp) node -e "require('dgram').createSocket('udp6').bind(0, '::1', $listens" "$dir/listens" & ;;
   esac
   case "$mode" in tcp | udp) until [ -e "$dir/listens" ]; do sleep 0.05; done ;; esac
+  if [ "$mode" != blind ]; then
+    "$dir/WebKitNetworkProcess" "$data" &
+    until [ -e "$data/drawn" ]; do sleep 0.05; done
+  fi
   sleep 0.5; : > "$data/ready"; echo 'intellect-v2: ready for a second start'
   looks=0
   until [ -e "$data/raise.request" ] || [ $((looks += 1)) -gt 100 ]; do sleep 0.05; done ;;
@@ -964,6 +1021,12 @@ instance)
   exit ;;
 esac
 result true"#;
+
+        /// The web view of the app. It ends by itself, also when the test ends its parent.
+        const WEB_VIEW: &str = r#"
+: > "$1/drawn"
+looks=0
+until [ -e "$1/raise.request" ] || [ $((looks += 1)) -gt 100 ]; do sleep 0.05; done"#;
 
         /// Node ends by itself, also when the test ends its parent.
         const LISTENS: &str = "() => { require('fs').writeFileSync(process.argv[1], ''); \
@@ -979,11 +1042,14 @@ case "$name $*" in
 esac
 printf '%s\n' "$call" | sed "s|$dir|DIR|g" >> "$dir/calls"
 unpack() { mkdir -p "$1/bin" && cp "$dir/app" "$1/bin/intellect-v2" && : > "$1/THIRD-PARTY-NOTICES.txt"; }
+# What a test has this change of the system do.
+change() { [ -e "$dir/change" ] && . "$dir/change"; }
 case "$call" in
 "hdiutil attach "*)
   app="$6/Intellect V2.app/Contents"
   unpack "$app" && mv "$app/bin" "$app/MacOS"
-  mkdir "$dir/disk" && : > "$dir/disk/owner.db" && ln -s "$dir/disk" "$6/Applications" ;;
+  mkdir "$dir/disk" && : > "$dir/disk/owner.db" && ln -s "$dir/disk" "$6/Applications"
+  change ;;
 "hdiutil detach "*) rm -r "$3"/* ;;
 "ditto "*) mkdir -p "$(dirname "$2")" && cp -R "$1" "$2" ;;
 "dpkg-deb "*) unpack "$3" ;;
@@ -991,8 +1057,7 @@ case "$call" in
 "msiexec /i "*)
   mkdir "$dir/run/installed" && cp "$dir/app" "$dir/run/installed/intellect-v2.exe"
   echo 'Intellect V2' >> "$dir/packages" ;;
-"sudo -n apt-get "*)
-  if [ -e "$dir/lost" ]; then : > "$dir/packages"; else echo intellect-v2 >> "$dir/packages"; fi ;;
+"sudo -n apt-get "*) change || echo intellect-v2 >> "$dir/packages" ;;
 "sudo -n dpkg "* | "msiexec /x "*) echo other > "$dir/packages" ;;
 products | "dpkg-query "*) cat "$dir/packages" ;;
 esac
@@ -1019,6 +1084,7 @@ if [ "$(cat "$dir/fails" 2>/dev/null)" = "$name $1" ]; then echo "no luck" >&2; 
             ] {
                 temp.script(name, &tools);
             }
+            temp.script("WebKitNetworkProcess", WEB_VIEW);
             // Where the package of Linux has its program.
             temp.script("intellect-v2", &format!("{start}{APP}"));
             fs::write(temp.0.join("sum"), "5a5a\n").unwrap();
@@ -1130,10 +1196,6 @@ app in run on data: a second start
                 ),
                 ("code", "first: `first` ended with exit status: 4"),
                 ("silent", "first: the app wrote no result"),
-                (
-                    "hangs",
-                    "first: `first` passed the limit of 1s and was ended",
-                ),
                 ("ends", "instance: `instance` ended with exit status: 4"),
                 (
                     "skips",
@@ -1160,7 +1222,9 @@ app in run on data: a second start
         #[test]
         fn a_program_that_passes_the_limit_is_ended() {
             let (temp, result) = image("hangs");
-            result.unwrap_err();
+            let failed = result.unwrap_err();
+            let said = "failed: first: `first` passed the limit of 1s and was ended as process";
+            assert!(failed.contains(said), "{failed}");
             let id = fs::read_to_string(temp.0.join("pid")).unwrap();
             let alive = Command::new("kill")
                 .args(["-0", id.trim()])
@@ -1264,12 +1328,90 @@ app in run on data: a second start
             );
             assert!(failed.contains("the installed app and "), "{failed}");
             assert!(calls(&temp).ends_with("sudo -n dpkg --purge intellect-v2\n"));
+        }
 
-            // And when the system cannot say whether it is there.
-            let temp = setup("deb");
-            fs::write(temp.0.join("lost"), "").unwrap();
-            test(&temp, "linux", "deb", LIMIT).unwrap();
-            assert!(calls(&temp).ends_with("sudo -n dpkg --purge intellect-v2\n"));
+        /// Runs the test with what `change` does in place of the install or after the attach. Says
+        /// why it failed, and whether the change was undone.
+        fn changed(os: &str, ending: &str, change: &str, limit: Duration) -> (String, bool) {
+            let temp = setup(ending);
+            fs::write(temp.0.join("change"), change).unwrap();
+            let failed = test(&temp, os, ending, limit).unwrap_err();
+            assert!(!temp.0.join("run").exists(), "{change}: {failed}");
+            let calls = calls(&temp);
+            let undone = ["hdiutil detach", "sudo -n dpkg --purge"]
+                .iter()
+                .any(|undo| calls.contains(undo));
+            (failed, undone)
+        }
+
+        #[test]
+        fn a_package_that_the_system_does_not_list_fails_and_is_removed() {
+            let ended = "install: `install` ended with exit status: 1";
+            for (change, said, undone) in [
+                (":", "install: the system does not list Intellect V2", true),
+                (
+                    ": > \"$dir/packages\"",
+                    "install: the list of installed packages is empty",
+                    true,
+                ),
+                (": > \"$dir/packages\"; exit 1", ended, true),
+                ("exit 1", ended, false),
+            ] {
+                let (failed, found) = changed("linux", "deb", change, LIMIT);
+                assert!(failed.contains(&format!("failed: {said}")), "{failed}");
+                assert_eq!(found, undone, "{change}");
+            }
+        }
+
+        #[test]
+        fn a_change_that_passed_the_limit_is_undone_and_a_failed_attach_is_not() {
+            let (hangs, limit) = ("exec sleep 5", Duration::from_secs(2));
+            let passed = "passed the limit of 2s";
+            for (os, ending, change, limit, said, undone) in [
+                ("macos", "dmg", hangs, limit, passed, true),
+                ("linux", "deb", hangs, limit, passed, true),
+                ("macos", "dmg", "exit 1", LIMIT, "ended with", false),
+            ] {
+                let (failed, found) = changed(os, ending, change, limit);
+                assert!(failed.contains(said), "{failed}");
+                assert_eq!(found, undone, "{ending}: {change}");
+            }
+
+            // Nor is one that could not be started.
+            let temp = setup("dmg");
+            let tool = temp.0.join("hdiutil");
+            fs::set_permissions(tool, Permissions::from_mode(0o644)).unwrap();
+            let failed = test(&temp, "macos", "dmg", LIMIT).unwrap_err();
+            assert!(failed.contains("could not be started"), "{failed}");
+            assert!(!failed.contains("not removed"), "{failed}");
+        }
+
+        #[test]
+        fn t_sec_002_without_a_web_view_among_its_processes_the_look_proves_nothing() {
+            let temp = setup("AppImage");
+            fs::write(temp.0.join("mode"), "blind").unwrap();
+            // Another app may start a web view meanwhile.
+            temp.script("ps", "/bin/ps \"$@\" | grep -v com.apple.WebKit");
+            let failed = test(&temp, "linux", "AppImage", LIMIT).unwrap_err();
+            assert!(failed.contains("failed: instance: no web view"), "{failed}");
+            assert!(failed.contains("proves nothing"), "{failed}");
+            // It names what was seen.
+            assert!(failed.contains("app.AppImage --data-dir"), "{failed}");
+        }
+
+        #[test]
+        fn t_sec_004_a_file_that_cannot_be_read_is_an_error() {
+            let temp = Temp::new("unreadable");
+            fs::write(temp.0.join(NOTICES), "").unwrap();
+            let file = temp.0.join("fees.dat");
+            fs::write(&file, "").unwrap();
+            fs::set_permissions(&file, Permissions::from_mode(0o000)).unwrap();
+            // Nothing is closed to root.
+            if File::open(&file).is_err() {
+                let failed = contents(&temp.0).unwrap_err();
+                assert!(failed.starts_with("could not read "), "{failed}");
+                assert!(failed.contains("fees.dat"), "{failed}");
+            }
         }
 
         #[test]

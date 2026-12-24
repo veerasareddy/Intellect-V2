@@ -2,6 +2,7 @@
 //! the owner, so each one is an OWNER BUILD (25 §1).
 
 use crate::arch::field;
+use crate::smoke::without_database;
 use crate::{NOT_FROM_CARGO, notices, step_result, workspace_root};
 use serde_json::{Value, json};
 use std::env;
@@ -27,9 +28,10 @@ pub const CHECKSUMS: &str = "SHA256SUMS";
 /// The notices of third parties inside an installer.
 pub const NOTICES: &str = "THIRD-PARTY-NOTICES.txt";
 
-/// The variables that steer the bundler, its signing or the signing of an AppImage begin so. One
-/// of them, `TAURI_CONFIG`, would replace the window policy of the app.
-const REFUSED: [&str; 3] = ["APPLE_", "LDAI_SIGN", "TAURI_"];
+/// The variables that steer the bundler, its signing, the signing of an AppImage, the profile of
+/// cargo or the build of the UI begin so. `TAURI_CONFIG` would replace the window policy of the
+/// app, and debug assertions in the profile turn its inspector on.
+const REFUSED: [&str; 5] = ["APPLE_", "CARGO_PROFILE_", "LDAI_SIGN", "TAURI_", "VITE_"];
 
 const SHA256: &str = "for (const file of process.argv.slice(1)) { \
     const hash = require('node:crypto').createHash('sha256'); \
@@ -68,6 +70,14 @@ fn release(
     if !ui.join("node_modules").is_dir() {
         return Err("xtask: the packages of the UI are missing: run `npm ci` in `ui/`".to_owned());
     }
+    for entry in fs::read_dir(&ui).map_err(|error| failed("read", &ui, &error))? {
+        let entry = entry.map_err(|error| failed("read", &ui, &error))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        // Vite reads its variables, and the mark of a changed tree does not show it.
+        if name.to_lowercase().starts_with(".env") {
+            return Err(format!("xtask: `ui/{name}` would change what is built"));
+        }
+    }
     let ask = |name, args: &[&str]| output(Command::new(tool(name)).args(args).current_dir(root));
     bundler(ask("cargo", &["tauri", "--version"]))?;
     let commit = ask("git", &["rev-parse", "HEAD"])?;
@@ -82,6 +92,8 @@ fn release(
 
     let mut build_ui = Command::new(tool("npm"));
     step(build_ui.args(["run", "build"]).current_dir(&ui))?;
+    // It is embedded in the program, where the smoke test cannot see a file that `ui/public` held.
+    without_database(&ui.join("dist")).map_err(|error| format!("xtask: the built UI: {error}"))?;
 
     let bundle = target.join("release").join("bundle");
     let folder = target.join("installers");
@@ -117,7 +129,10 @@ fn release(
 fn refuse(mut set: impl Iterator<Item = OsString>) -> Result<(), String> {
     let refused = set.find(|name| {
         let name = name.to_string_lossy().to_uppercase();
-        name == "SIGN" || REFUSED.iter().any(|start| name.starts_with(start))
+        ["NODE_ENV", "SIGN"].contains(&name.as_str())
+            // Cargo knows several, one of them for each system.
+            || name.contains("RUSTFLAGS")
+            || REFUSED.iter().any(|start| name.starts_with(start))
     });
     refused.map_or(Ok(()), |name| {
         let name = name.to_string_lossy();
@@ -243,6 +258,13 @@ mod tests {
             "LDAI_SIGN",
             "LDAI_SIGN_KEY",
             "SIGN",
+            "VITE_DATA_SOURCE",
+            "NODE_ENV",
+            "CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS",
+            "RUSTFLAGS",
+            "CARGO_ENCODED_RUSTFLAGS",
+            "CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS",
+            "RUSTFLAGS_BOOTSTRAP",
             // The names of Windows know no case.
             "Tauri_Config",
         ] {
@@ -254,6 +276,7 @@ mod tests {
             "LDAI_RUNTIME_FILE",
             "SIGNAL",
             "MY_TAURI_",
+            "NODE_ENVIRONMENT",
         ] {
             assert_eq!(refuse(name), Ok(()), "{name}");
         }
@@ -282,6 +305,25 @@ mod tests {
         assert_eq!(ci.matches("CARGO_TAURI_VERSION:").count(), 1);
         // The job has the variable set while it builds.
         assert_eq!(refuse(["CARGO_TAURI_VERSION".into()].into_iter()), Ok(()));
+    }
+
+    /// A new advisory says nothing about the build, so it must not hide the result of it.
+    #[test]
+    fn ci_looks_for_advisories_after_all_else_and_also_when_a_step_failed() {
+        let ci = include_str!("../../.github/workflows/ci.yml");
+        let (_, last) = ci.rsplit_once("\n      - ").unwrap();
+        let condition = "if: ${{ !cancelled() && runner.os == 'Linux' }}\n";
+        assert!(last.starts_with(condition), "{last}");
+        assert!(last.contains("run: npm audit --audit-level=critical\n"));
+        assert_eq!(ci.matches("npm audit").count(), 1);
+    }
+
+    /// The image of Linux has no such folder.
+    #[test]
+    fn ci_makes_the_folder_of_the_appimage_tools_before_it_enters_it() {
+        let ci = include_str!("../../.github/workflows/ci.yml");
+        assert!(ci.contains("          mkdir -p ~/.cache\n          cd ~/.cache\n"));
+        assert_eq!(ci.matches("cd ~/.cache").count(), 1);
     }
 
     /// Neither the window nor a feature of Tauri turns the inspector on in the shipped app.
@@ -345,6 +387,7 @@ case "$name $*" in
 "git rev-parse HEAD") echo 0f1e2d ;;
 "git status --porcelain") cat "$dir/status" ;;
 "rustc --print sysroot") echo "$dir/sysroot" ;;
+"npm run build") rm -rf dist && cp -R public dist ;;
 "node -e "*) shift 2; for file; do echo "sum of $(basename "$file")"; done ;;
 esac
 if [ -e "$dir/fails" ]; then case "$called" in "$(cat "$dir/fails")"*) exit 1 ;; esac; fi"#;
@@ -371,6 +414,8 @@ if [ -e "$dir/fails" ]; then case "$called" in "$(cat "$dir/fails")"*) exit 1 ;;
                 ("metadata.json", &metadata.to_string()),
                 ("checkout/ui/node_modules/x", ""),
                 ("checkout/ui/package-lock.json", r#"{ "packages": {} }"#),
+                ("checkout/ui/public/index.html", ""),
+                ("checkout/ui/env.d.ts", ""),
                 ("checkout/desktop/tauri.conf.json", ""),
                 ("target/installers/earlier.deb", ""),
                 (EARLIER, ""),
@@ -493,6 +538,31 @@ if [ -e "$dir/fails" ]; then case "$called" in "$(cat "$dir/fails")"*) exit 1 ;;
                 assert!(failed.contains(program), "{step}: {failed}");
                 assert!(!temp.0.join("target/installers/SHA256SUMS").exists());
             }
+        }
+
+        /// Vite reads them, and git ignores them.
+        #[test]
+        fn a_file_with_variables_of_the_ui_is_refused_before_the_ui_is_built() {
+            for name in [".env", ".env.local", ".Env.production"] {
+                let temp = checkout();
+                fs::write(temp.0.join("checkout/ui").join(name), "").unwrap();
+                let refused = release_of(&temp, "linux").unwrap_err();
+                assert!(refused.contains(&format!("`ui/{name}`")), "{refused}");
+                assert_eq!(calls(&temp), "", "{name}");
+            }
+        }
+
+        /// It would be inside the program, where the smoke test cannot see it.
+        #[test]
+        fn t_sec_004_a_database_in_the_built_ui_ends_the_release() {
+            let temp = checkout();
+            fs::create_dir(temp.0.join("checkout/ui/public/data")).unwrap();
+            let file = temp.0.join("checkout/ui/public/data/fees.dat");
+            fs::write(file, "SQLite format 3\0").unwrap();
+            let refused = release_of(&temp, "linux").unwrap_err();
+            let said = "xtask: the built UI: it ships a database: data/fees.dat";
+            assert_eq!(refused, said);
+            assert!(calls(&temp).ends_with("ui: npm run build\n"));
         }
 
         /// The stand-in makes no `.dmg` and no `.msi`.
