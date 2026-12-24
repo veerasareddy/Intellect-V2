@@ -1,0 +1,14 @@
+.starting { margin: 0; padding: var(--space-4); color: var(--text-muted); }
+.screen {
+  min-height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: var(--space-3); padding: var(--space-4); text-align: center;
+}
+.heading { margin: 0; font-size: 16px; color: var(--tone-bad); }
+.reason { margin: 0; max-width: 640px; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-muted); }
+.versions {
+  margin: 0; max-width: 640px; padding: var(--space-3) var(--space-4); text-align: left;
+  background: var(--bg-panel-flat); border: 1px solid var(--border); border-radius: var(--radius-card);
+}
+.row + .row { margin-top: var(--space-2); }
+.name { color: var(--text-muted); }
+.value { margin: 0; font-family: var(--font-mono); overflow-wrap: anywhere; }

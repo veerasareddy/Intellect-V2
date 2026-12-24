@@ -13,6 +13,7 @@ import { TradeStoryPage } from '@/features/trade-story/TradeStoryPage'
 import { WealthPage } from '@/features/wealth/WealthPage'
 import { ShellContext, type Shell } from '@/shared/shell'
 import { SimulatedBanner } from '@/shared/SimulatedBanner'
+import { EngineGate } from './EngineGate'
 import { PAGES, type PageKey } from './route'
 import { Sidebar } from './Sidebar'
 import { navigate, useRoute } from './useRoute'
@@ -37,7 +38,7 @@ function Page({ page }: { page: PageKey }) {
   return <ConfigPage />
 }
 
-export function App() {
+function Workstation() {
   const { session, signedIn, signOut } = useSession()
   const { page, params } = useRoute()
   const username = session?.username ?? ''
@@ -53,5 +54,13 @@ export function App() {
         <Page page={page} />
       </main>
     </ShellContext.Provider>
+  )
+}
+
+export function App() {
+  return (
+    <EngineGate>
+      <Workstation />
+    </EngineGate>
   )
 }
