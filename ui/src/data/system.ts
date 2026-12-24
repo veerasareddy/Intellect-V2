@@ -1,6 +1,39 @@
-// Commands that change the running system. Each one is a deliberate user action, confirmed in the UI.
+// The running system: the contract check at start, and commands that change the system. Each command
+// is a deliberate user action, confirmed in the UI.
 import { z } from 'zod'
+import type { SystemVersion } from '@/contract/types'
+import { CONTRACT_VERSION } from '@/contract/version'
+import { contractSchema, createBridge, insideApp, type Transport } from './bridge'
 import { getJson, postJson, type ApiResult } from './http'
+
+const version = contractSchema<SystemVersion>()(z.strictObject({ build_version: z.string(), build_commit: z.string(), contract_version: z.string() }))
+
+/** What the engine's answer means for the UI (19 §1). Only `match` lets the app show. */
+export type EngineCheck =
+  | { readonly kind: 'match' }
+  | { readonly kind: 'mismatch'; readonly ui: string; readonly engine: SystemVersion }
+  | { readonly kind: 'unanswered'; readonly ui: string; readonly reason: string }
+
+async function askEngine(transport: Transport | undefined): Promise<EngineCheck> {
+  const answer = await createBridge(transport).query('system.version', {}, version)
+  if (answer.kind === 'refused') {
+    return { kind: 'unanswered', ui: CONTRACT_VERSION, reason: `${answer.refusal.reason_code}: ${answer.refusal.message}` }
+  }
+  if (answer.kind === 'bridge_error') return { kind: 'unanswered', ui: CONTRACT_VERSION, reason: answer.message }
+  if (answer.data.contract_version !== CONTRACT_VERSION) return { kind: 'mismatch', ui: CONTRACT_VERSION, engine: answer.data }
+  return { kind: 'match' }
+}
+
+/**
+ * The start check. Inside the app the engine is asked once, and every read gets that one answer.
+ * In a browser there is no engine: no call is made and the result is null.
+ */
+export function engineCheck(inside: () => boolean = insideApp, transport?: Transport) {
+  let asked: Promise<EngineCheck> | null = null
+  return (): Promise<EngineCheck> | null => (inside() ? (asked ??= askEngine(transport)) : null)
+}
+
+export const checkEngine = engineCheck()
 
 const ack = z.object({ status: z.string().optional(), message: z.string().optional() })
 
