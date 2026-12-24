@@ -12,8 +12,10 @@ compile_error!(
      without it the window loads the dev server (21 §4)"
 );
 
+pub mod bridge;
+
 use tauri::webview::NewWindowResponse;
-use tauri::{Config, Context, Url, WebviewWindowBuilder};
+use tauri::{Config, Context, Runtime, Url, WebviewWindowBuilder};
 
 /// Starts the app and returns when it has quit.
 pub fn run() -> tauri::Result<()> {
@@ -32,8 +34,9 @@ pub fn run() -> tauri::Result<()> {
         .run(context())
 }
 
-/// The configuration, the icons and the built UI, compiled in. The macro may stand only once.
-fn context() -> Context {
+/// The configuration, the capability, the icons and the built UI, compiled in. The macro may stand
+/// only once, so the tests of the bridge get it from here.
+pub fn context<R: Runtime>() -> Context<R> {
     tauri::generate_context!()
 }
 
@@ -119,7 +122,7 @@ mod tests {
 
     #[test]
     fn a_release_build_knows_no_dev_server() {
-        let context = context();
+        let context = context::<tauri::Wry>();
         assert_eq!(dev_server(context.config(), true), Some(url(DEV)));
         assert_eq!(dev_server(context.config(), false), None);
     }
@@ -127,7 +130,7 @@ mod tests {
     /// The values of the task's row. The policy allows no remote origin (21 §4).
     #[test]
     fn the_app_is_configured_as_specified() {
-        let context = context();
+        let context = context::<tauri::Wry>();
         let (config, package) = (context.config(), context.package_info());
         assert_eq!(config.identifier, "com.intellect.v2");
         assert_eq!(package.name, "Intellect V2");
