@@ -6,9 +6,13 @@
 **Open at the freeze:** CR-24, V1 trigger behaviours with no catalogue condition (ADR-0035).
 **Freeze renewed on 2026-12-23 (decision D-47):** with ADR-0036, the M0 readings and the corrections of the independent reviews (decisions D-45 and D-46).
 **Freeze renewed on 2026-12-24 (decision D-51):** with ADR-0037, the corrections after the comparison with V1 (decision D-50). Its section B lists accepted decisions whose text is not written yet; until a row's text is written and frozen, this text stands.
+**Changed since that freeze, freeze not yet renewed (decision D-52, 2026-12-24):** ADR-0038, one configuration version per save and values that wait to take effect (change register rows CR-114 and CR-115). Its section A names every changed text; its section B lists what is accepted and not yet written. The change was read by Claude Opus 5.6 on 2026-12-24: a first read (one blocker, five major and seven minor points), a confirming read (two major and six minor points) and a final read (four minor points), all worked in.
+
+**Changed since that freeze, freeze not yet renewed (decision D-48, 2026-12-23):** ADR-0039, the readings of the M1b task list. No run of the capability spike happens before the renewal.
 
 A change to this specification needs a decision record, the owner's approval and a new freeze
-(`../adr/README.md`).
+(`../adr/README.md`). Writing a result into a cell or a licence row of 31 is not such a change:
+it needs the strict review and the owner's merge (31 §2, §6).
 
 ## How to review
 

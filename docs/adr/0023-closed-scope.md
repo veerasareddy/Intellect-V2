@@ -1,5 +1,7 @@
 # ADR-0023 — Closed scope: two brokers, three tradeable instruments, VIX for analytics
 
+> **Amended by ADR-0039 on 2026-12-24** (owner decision D-48): for the market-data rows of tastytrade's DXLink stream, evidence may also come from a data-only session on the owner's live tastytrade account (point 5). Where the two differ, the later record wins.
+
 **Status:** Accepted — owner decision D-40, 2026-12-23 (change register rows CR-01 and CR-15).
 **Supersedes:** ADR-0006 (venue classes B and C), the four-broker and six-instrument scope of the
 2026-11-14 freeze. **Amends:** ADR-0015, ADR-0017, ADR-0021.

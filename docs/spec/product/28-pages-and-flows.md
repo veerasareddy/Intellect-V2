@@ -151,8 +151,8 @@ net, % of max, breach distance → exits close the combo → Spreads history →
 tagged SPREAD.
 
 **F6 End-of-day review.** Analytics (what happened, what to change) →
-Configuration draft → validate → apply. The new version applies to the next trade; open trades
-keep their entry version (REQ-CFG-005).
+Configuration draft → validate → apply: one draft, one new version. Each changed setting takes
+effect by its class (18 §Activation); open trades keep their entry version (REQ-CFG-005).
 
 **F7 Something breaks.** Broker down, feed stale or engine link lost → the Dashboard turns
 amber or red and names the cause, and the top bar reads `DEGRADED` with the scope → entries stop

@@ -143,14 +143,17 @@ contract reference of every contract the order names, and the risk reservation, 
 `ExecutionCorrected`, `LedgerEntryPosted`, `ProtectionChanged`, `ShieldStateChanged`,
 `TradeStateChanged`, `AllocationChanged`, `BrokerPositionObserved`, `RiskReservationReleased`,
 `ReceiptIssued` (one per receipt revision, 09 §4), `WealthPosted`, `DecisionRecorded`,
-`ReconcileMismatch`, `ReconcileResolved`, `ConfigVersionApplied`, the definition lifecycle
+`ReconcileMismatch`, `ReconcileResolved`, `ConfigVersionApplied`, `ConfigFieldsActivated` (a
+waiting value of the configuration took effect, §3a), the definition lifecycle
 events of §3b, `StrategyLiveApproved` and its withdrawal (16 §8), `ModeChanged` (includes the
 HALTED latch and the owner's Resume, REQ-SAF-002), `VenueStateChanged`, `FeedQualityChanged`,
 `TradeWindowCaptured` (§3c), `AlertIntentCreated`, `AlertDelivery`, and the install events of §3a.
 
 **The ConfigReceipt has no record of its own.** It is written inside the `DecisionRecorded` record
 of the trade's entry decision, so the decision and the configuration it was judged under commit
-together or not at all (REQ-CFG-009). A later adjustment (REQ-CFG-010) is carried by the record of
+together or not at all (REQ-CFG-009). Its resolved values are the values in force at that
+decision, not the body of the version it names, and it names the fields that were waiting then
+(18 §Activation). A later adjustment (REQ-CFG-010) is carried by the record of
 the action that made it and is added to the trade's `adjustments_json` (§3); the resolved and
 observed values are never changed.
 
@@ -391,7 +394,8 @@ CREATE TABLE wealth_postings (
 CREATE TABLE config_receipts (
   trade_id TEXT PRIMARY KEY REFERENCES trades, decision_id TEXT NOT NULL,
   config_version INTEGER NOT NULL, config_hash TEXT NOT NULL,
-  resolved_json TEXT NOT NULL,      -- every setting that mattered, with value and source
+  resolved_json TEXT NOT NULL,      -- every setting that mattered, with the value in force at the entry decision and its source
+  waiting_json TEXT NOT NULL,       -- [field id]: the fields whose value in config_version was still waiting then (18 §Activation)
   observed_json TEXT NOT NULL,      -- what each gate compared against it
   adjustments_json TEXT NOT NULL);  -- [{field, configured, applied, reason_code}]
 
@@ -425,8 +429,8 @@ the content.
 | Table | Holds | Built from | Content defined in |
 |---|---|---|---|
 | `config_versions` | Every applied configuration version: number, hash, the whole body, cause, time. Never updated (REQ-CFG-003). The cause is `DEFAULTS` for version 1, which the engine writes at its first start (19 §4), and `OWNER_EDIT` for an applied draft; rollback and import name theirs when they are built | `ConfigVersionApplied` | 18 |
-| `config_effective` | The one effective version number | `ConfigVersionApplied` | 18 |
-| `config_audit` | Per change: field, old value, new value, time, reason | `ConfigVersionApplied` | 18 |
+| `config_effective` | One row per field whose applied value is not yet in force: the value in force, the value waiting, the version that holds it and what it waits for. Empty when nothing waits (defined below) | `ConfigVersionApplied`, `ConfigFieldsActivated` | 18 §Activation |
+| `config_audit` | Per change of a version: field, old value, new value, time, reason, what the new value waits for (nothing, `NEXT_FLAT` or `RESTART`), and whether the old value was itself still waiting | `ConfigVersionApplied` | 18 |
 | `strategy_live_approvals` | Per strategy version: approval or withdrawal, the study and reports it names, time. Append-only (REQ-RSH-006) | `StrategyLiveApproved` and its withdrawal | 16 §8 |
 | `owner_profile` | One row: when the password was last changed and whether TOTP is on. No hash and no secret: the Argon2id hash and the TOTP secret are in the OS keychain (§1, REQ-SEC-001) | `OwnerProfileChanged`. It records that the password or the TOTP setting changed, never a hash or a secret, so no old hash stays in the journal or in a backup | 21 |
 | `linked_venues` | Per linked account: venue, environment, account, label, link state. No secret | `VenueLinked`, `VenueUnlinked` | 21, 31 |
@@ -437,6 +441,45 @@ The instrument registry is the configuration section `instruments` (11 §1): it 
 `config_versions` body and has no table of its own. Its starting values, the option-series
 registry, the calendars, the fee schedules and the wealth plans are data files under `content/`
 (REQ-SEC-004); they are not stored in a database.
+
+**The latest version and its waiting fields (18 §Activation, ADR-0038).** There is one version
+number for the whole configuration, and no number per section. The latest version is the highest
+number in `config_versions`. Its values are in force, with two exceptions. A field that has a
+row in the table below uses that row's `in_force` value. And the state the ModeController holds
+(16 §1: the environment, Dry Run per environment, the manual route per environment) is not read
+from a version: for those fields the value in force is the ModeController's state, because the
+engine forces two of them at every start (16 §4a) and the mode commands change them without
+making a version (18 §Activation).
+
+```sql
+-- One row per field whose applied value is not yet in force. No row: the field's value in the
+-- latest version is in force, except for the state the ModeController holds (above).
+-- The table is empty when nothing waits.
+CREATE TABLE config_effective (
+  field TEXT PRIMARY KEY,           -- the field id of the manifest, its items filled in (instrument.SPX.strike_window)
+  in_force TEXT NOT NULL,           -- the value the engine uses, written as in a change line
+  waiting TEXT NOT NULL,            -- the value that waits: the field's value in the latest version
+  version INTEGER NOT NULL,         -- the version that set the waiting value (config_versions)
+  waits_for TEXT NOT NULL CHECK (waits_for IN ('NEXT_FLAT','RESTART')));
+```
+
+Two records write it, and a rebuild replays them in journal order to the same rows (REQ-A-007):
+
+1. **`ConfigVersionApplied`.** Each change line of the record carries the field, the old value,
+   the new value, the reason, what the new value waits for (nothing, `NEXT_FLAT` or `RESTART`)
+   and whether the old value was itself still waiting, that is, never took effect. A line whose
+   new value waits writes the field's row: the new value as `waiting`, this version as
+   `version`, and what it waits for as `waits_for`. A row the field already had keeps its
+   `in_force` value; when the field had no row, `in_force` is the line's old value. A line whose
+   new value does not wait deletes the field's row, if it has one. The ConfigAuthority decides
+   what a value waits for when it applies the version; the projection reads it from the record
+   and never from the manifest.
+2. **`ConfigFieldsActivated`** (stream `config`). It lists each field whose waiting value took
+   effect at that moment, with the version that holds the value. The row of each listed field
+   is deleted. The engine makes this record itself, so its idempotency key is a content hash
+   (05 §1): the SHA-256 of the listed fields with their versions, the fields in the order of
+   their field ids. The byte form is fixed with the event's registry entry, in M1. A waiting
+   value takes effect at most once, so no two records share a key.
 
 ## 3b. Scanner and strategy definitions (REQ-STU-001, REQ-STU-010, REQ-STU-011, ADR-0020, ADR-0033)
 

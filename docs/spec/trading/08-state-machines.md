@@ -373,7 +373,7 @@ A quote is execution-qualified only when each side carries its own fresh evidenc
 | BOOTING | Any live account is linked | live Auto Dry Run ON and live manual route SIM, journaled `ModeChanged(START_SAFE)`; transition continues | T-FSM-170 |
 | READY (live, Dry Run ON) | Owner issues Go Live: re-authenticated, typed confirmation names each live account | live Auto Dry Run OFF for this session, journaled `ModeChanged(GO_LIVE)` | T-FSM-171 |
 | READY (live, Go Live active) | Engine restart | back to START_SAFE (live Dry Run ON) at BOOTING | T-FSM-172 |
-| BOOTING | Integrity fails | HALTED | T-FSM-093 |
+| BOOTING | Integrity fails, or a record of start-up step 1 cannot be committed (04 §6) | HALTED | T-FSM-093 |
 | REPLAYING | Journal replayed, shield state restored | RECONCILING | T-FSM-094 |
 | RECONCILING | All linked venues past SYNCING, the boot readiness gate passes and no HALTED latch is held | READY | T-FSM-095 |
 | REPLAYING, RECONCILING, READY or EXIT_ONLY | HALT-tier invariant fires (REQ-A-022) | HALTED: latched and journaled; new exposure refused; protection and exits continue (16 §7) | T-FSM-096 |
@@ -391,16 +391,30 @@ The safety state (NORMAL, DEGRADED, HALTED) is derived from this machine, the sc
 the invariants. 16 §7 is the one place that says what each state permits (REQ-SAF-001). Leaving
 HALTED has exactly one path, the owner's Resume (T-FSM-097); no timer and no recovery ends it.
 
-### Config version (ConfigAuthority, per section)
+### Config version (ConfigAuthority, one machine for the configuration; ADR-0038)
+
+A draft is one set of edits across any sections, and a version is one version of the whole
+configuration (19 §4). No section has a machine or a version number of its own.
 
 | From | Event | To | Test |
 |---|---|---|---|
 | — | Draft saved | DRAFT | T-FSM-101 |
-| DRAFT | Validation passes (schema, bounds, cross-field, venue capability) | VALIDATED | T-FSM-102 |
-| DRAFT | Validation fails | REJECTED(reason) | T-FSM-103 |
-| VALIDATED | Apply at atomic boundary | APPLIED (effective, new version) | T-FSM-104 |
+| DRAFT | Validation of the whole draft passes (schema, bounds, cross-field, venue capability) | VALIDATED | T-FSM-102 |
+| DRAFT | Validation fails for any value of the draft, or the draft changes nothing. A draft that carries `mode.environment`, `mode.dry_run.paper` or `mode.dry_run.live` fails it: only the mode commands write these fields (REQ-A-005) | REJECTED(reason): no version is made and no value of the draft is applied | T-FSM-103 |
+| VALIDATED | Apply: one `ConfigVersionApplied` record for the whole draft, journaled at once whatever the classes of its fields | APPLIED: a new version, the latest. Each field it changes takes effect by its class (the table below) | T-FSM-104 |
 | APPLIED | Newer version applied | SUPERSEDED | T-FSM-105 |
-| SUPERSEDED | Owner rolls back to it | APPLIED (as a new version number) | T-FSM-106 |
+| SUPERSEDED | Owner rolls back to it | APPLIED as a new version number. Its fields take effect by their class like those of any other version; `mode.environment` and the `mode.dry_run.*` fields stay as they are: the new version takes them from the latest version (19 §4). What a rollback does with a manual route is not written here (18). A rollback whose new version would differ from the latest version in no value makes no version and ends REJECTED, as a draft that changes nothing does | T-FSM-106 |
+
+Applied is not yet in force. A field of the latest version is IN_FORCE or WAITING (18
+§Activation):
+
+| From | Event | To | Test |
+|---|---|---|---|
+| IN_FORCE | A version changes the field, and its class is `HOT` or `NEXT_TRADE`, or it is `NEXT_FLAT` and its condition holds | IN_FORCE with the new value, from the version's journal record on, that is, once the record is committed (18 §Activation) | T-FSM-235 |
+| IN_FORCE | A version changes the field, and its class is `RESTART`, or it is `NEXT_FLAT` and its condition does not hold | WAITING: the old value stays in force and the new value waits; both are kept and published | T-FSM-236 |
+| WAITING | The moment of the class comes: the condition of `NEXT_FLAT` holds, or the engine starts (`RESTART`) | IN_FORCE with the value that waited, once the journaled `ConfigFieldsActivated` is committed (18 §Activation) | T-FSM-237 |
+| WAITING (`NEXT_FLAT`) | The engine restarts and the condition still does not hold | WAITING, with both values rebuilt from the journal | T-FSM-238 |
+| WAITING | A later version changes the field again | The value that waited never takes effect, and the record of the later version says so. The later value is WAITING or IN_FORCE by the field's class; when it equals the value in force the field is IN_FORCE and nothing waits | T-FSM-239 |
 
 ### Scanner or strategy definition (ConfigAuthority, per ScannerId or StrategyId; REQ-STU-001, ADR-0033)
 Four states. `PAUSED` is the owner's on/off switch. `ARCHIVED` is **never stored as a config

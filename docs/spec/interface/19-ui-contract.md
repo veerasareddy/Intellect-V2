@@ -146,14 +146,14 @@ unique in this file. A keyed topic (`quotes`, `chain`, `bars`) has one row; its 
 | `QUERY dashboard.summary` | api (read model) | Return the Dashboard readiness and today summary | T-API-061 |
 | `QUERY risk.settings` | RiskAuthority | Return the risk settings in force with the risk capital they apply to (30 §3) | T-API-130 |
 | `QUERY config.schema` | ConfigAuthority | Return the field manifest | T-API-064 |
-| `QUERY config.section` | ConfigAuthority | Return effective values with version | T-API-065 |
-| `COMMAND config.save_draft` | ConfigAuthority | Save a draft | T-API-066 |
-| `COMMAND config.validate` | ConfigAuthority | Validate a draft | T-API-067 |
-| `COMMAND config.apply` | ConfigAuthority | Apply a validated draft as a new version | T-API-068 |
+| `QUERY config.section` | ConfigAuthority | Return one section's values in force with its waiting values and the latest version | T-API-065 |
+| `COMMAND config.save_draft` | ConfigAuthority | Save a draft: one set of edits across any sections | T-API-066 |
+| `COMMAND config.validate` | ConfigAuthority | Validate a draft as a whole | T-API-067 |
+| `COMMAND config.apply` | ConfigAuthority | Apply a validated draft as one new version or none | T-API-068 |
 | `COMMAND config.rollback` | ConfigAuthority | Roll back to an earlier version | T-API-069 |
 | `QUERY config.versions` | ConfigAuthority | Return version history with diffs | T-API-070 |
 | `QUERY config.export` | ConfigAuthority | Export the config bundle with its checksum (REQ-CFG-007) | T-API-071 |
-| `COMMAND config.import` | ConfigAuthority | Import a config bundle as drafts | T-API-072 |
+| `COMMAND config.import` | ConfigAuthority | Import a config bundle as one draft | T-API-072 |
 | `QUERY studio.catalogue` | ConfigAuthority | Return the versioned rule catalogue the builder is generated from | T-API-098 |
 | `QUERY studio.definitions` | ConfigAuthority | Return definitions filtered by kind and state | T-API-099 |
 | `QUERY studio.definition` | ConfigAuthority | Return one definition with its versions and lifecycle history | T-API-100 |
@@ -223,7 +223,7 @@ unique in this file. A keyed topic (`quotes`, `chain`, `bars`) has one row; its 
 | `EVENT topic.alerts` | notify | Publish unacknowledged in-app alerts | T-API-162 |
 | `EVENT topic.health` | engine | Publish the readiness strip, invariants, feed ages and Doctor summary | T-API-163 |
 | `EVENT topic.latency` | engine | Publish histogram summaries | T-API-164 |
-| `EVENT topic.config` | ConfigAuthority | Publish effective versions per section | T-API-165 |
+| `EVENT topic.config` | ConfigAuthority | Publish the latest version with every waiting field | T-API-165 |
 | `EVENT topic.research` | research | Publish the progress and result of each run | T-API-166 |
 | `EVENT topic.player` | replay adapter | Publish the session player's state (REQ-UI-046) | T-API-167 |
 
@@ -285,7 +285,7 @@ can answer with or show. A code of another spec keeps the meaning that spec give
 | `COMBO_UNSUPPORTED` | The venue cannot send the spread as a native combo | REQ-SPR-003 |
 | `INVALID_SPREAD_CLOSE_PRICE` | A spread close price is outside 0 … width plus tolerance | REQ-SPR-005 |
 | `LEG_EXPOSURE` | Spread entries are blocked on the account after a leg divergence | REQ-SPR-007 |
-| `CONFIG_VALIDATION_FAILED` | A config or Studio draft fails validation | REQ-CFG-003 |
+| `CONFIG_VALIDATION_FAILED` | A config or Studio draft fails validation. A settings draft that carries `mode.environment` or a `mode.dry_run.*` field fails it (§4) | REQ-CFG-003, REQ-A-005 |
 | `RULE_UNSUPPORTED`, `RULE_PARAMETER_INVALID` | A definition uses a primitive or a value the catalogue does not allow | REQ-STU-003, REQ-STU-006 |
 | `PREVIEW_REQUIRED` | Apply names a draft that changed since its preview | REQ-STU-006 |
 | `SLOT_CAPACITY_EXCEEDED` | The plan would need more market-data subscriptions than the provider's certified capacity | REQ-STU-014 |
@@ -411,18 +411,121 @@ A decision and a signal-tape row carry `instrument` and `contract_id`, read by t
 
 ### Config apply
 
-`COMMAND config.apply` `{ "section": "shields", "draft_version": 43 }` →
-accepted `{ "command_id": … }`, then on the `config` topic:
-`{ "section": "shields", "version": 43, "state": "APPLIED", "effective_ts_ns": … }` or
-`{ "state": "REJECTED", "reason_code": "CONFIG_VALIDATION_FAILED", "evidence": { … } }`.
+**One draft, one version or none (REQ-UI-040, REQ-CFG-003, ADR-0038).** A settings draft is one
+set of edits across any sections. The engine checks it as a whole and makes one new version of
+the configuration, or none. The configuration has one version number; a section has none of
+its own.
+
+`COMMAND config.save_draft` `{ "values": { "backups.keep": 15, "market.option_bar_sessions": 7 } }` →
+accepted `{ "command_id": "01JD…", "draft_hash": "9f1c…" }`. `values` maps field ids of the
+manifest (18) to their new values. The fields may belong to different sections; the command
+names no section. `draft_hash` names the draft in the commands that follow.
+
+**The name of a draft.** A draft is named by a hash of its content, never by a number.
+`draft_hash` is the SHA-256, in lower-case hex, of the draft: the number of the latest version
+when the draft was saved, then the draft's values in the order of their field ids. The engine
+computes it; a screen treats it as a name and never computes it. An equal base and equal values
+give the equal hash; any difference gives another. The bytes that are hashed are fixed, with a
+test vector, by the task that builds the ConfigAuthority (the M0 task list, M0-32).
+
+**The life of a draft.** The ConfigAuthority holds one settings draft, in memory. It is lost
+when the engine stops; only an applied version is journaled.
+
+- A new `config.save_draft`, or the draft a `config.import` makes, replaces the held draft.
+- When another version is applied, the held draft is dropped: its base is no longer the latest
+  version, so an apply of it would rest on a stale review and is refused.
+- An apply that names a hash the ConfigAuthority does not hold is refused with `UNKNOWN_ID`.
+- An apply that the engine accepts ends the draft, whether its outcome is `APPLIED` or
+  `REJECTED`. An apply that is refused before it is accepted, for example with
+  `REAUTH_REQUIRED`, leaves the draft held.
+- A draft that fails `config.validate` is no longer held either: the owner corrects the edits
+  and saves again.
+- A field id the manifest does not hold fails the check, like a value outside its bounds.
+- A change line is written only for a value that differs from the latest version. A draft none
+  of whose values differs makes no version: the apply ends `REJECTED` with
+  `CONFIG_VALIDATION_FAILED`, and `problems` names each field with the problem that it changes
+  nothing. This rule does not speak for the two `mode.manual_route.*` fields: what their value
+  is compared with is part of the text that is not written here (below).
+
+`COMMAND config.validate` takes the draft and checks it as a whole (08).
+
+`COMMAND config.apply` `{ "draft_hash": "9f1c…" }` → accepted `{ "command_id": "01JD…" }`. The
+command names the draft and no section. It makes one version from the whole draft, or none:
+when any value of the draft is refused, no value of it is applied. The outcome arrives on the
+`config` topic.
+
+**Applied is not yet in force (18 §Activation).** An applied version is journaled at once,
+whatever the classes of its fields, as one `ConfigVersionApplied` record. Each field it changes
+then takes effect by its own class. A field that waits has two values, the value in force and
+the value waiting; the engine publishes both. Because the version is journaled when it is
+applied, a waiting change survives a restart.
+
+A **waiting item**, the same wherever it appears:
+`{ "field": "market.option_bar_sessions", "in_force": 5, "value": 7, "version": 44, "waits_for": "RESTART" }`.
+`in_force` is the value the engine uses, `value` the value that waits, `version` the version
+that holds it, and `waits_for` is `NEXT_FLAT` or `RESTART`.
+
+**The `config` topic.** The shapes below are the `data` of the event envelope (§5).
+
+Snapshot: `{ "version": 43, "waiting": [] }`. `version` is the latest version of the
+configuration. `waiting` lists every field that waits, each as a waiting item; it is empty when
+every value of the latest version is in force.
+
+Deltas, one per outcome. There are three:
+
+- **Applied.**
+  `{ "state": "APPLIED", "version": 44, "applied_ts_ns": …, "waiting": [ { "field": "market.option_bar_sessions", "in_force": 5, "value": 7, "version": 44, "waits_for": "RESTART" } ] }`
+  `version` is the new latest version and `applied_ts_ns` the time of its journal record.
+  `waiting` is the whole list, as a snapshot taken after this version would give it. A field
+  the version changed that is not in the list is in force from that record on. The list also
+  shows a replacement, which has no delta of its own. A waiting item whose `version` is this
+  version replaced whatever waited for that field before. A field that waited and is absent
+  from the list was changed by this version to a value that is in force from this record on.
+  The journal records the replacement in the change line of this version (10 §3a).
+- **Rejected.**
+  `{ "state": "REJECTED", "reason_code": "CONFIG_VALIDATION_FAILED", "evidence": { "target": "config", "problems": [ { "field": "backups.keep", "problem": "2 is outside the bounds 3 to 90" } ] } }`
+  No version was made. The evidence is that of the reason code (05 §5).
+- **A waiting value took effect.**
+  `{ "state": "IN_FORCE", "fields": [ { "field": "market.option_bar_sessions", "value": 7, "version": 44 } ] }`
+  The engine has journaled `ConfigFieldsActivated` (10 §3a), and the listed fields leave the
+  waiting list.
+
+`QUERY config.section` `{ "section": "Instruments" }` →
+`{ "version": 44, "values": { "instrument.SPX.strike_window": 20, "market.option_bar_sessions": 5 }, "waiting": [ { "field": "market.option_bar_sessions", "in_force": 5, "value": 7, "version": 44, "waits_for": "RESTART" } ] }`.
+A section is named by its heading in 18. The example shows two of the section's fields:
+`values` holds the value in force of every field of the section, and `waiting` the waiting
+items of its fields. `version` is the latest version of the configuration, the same number in
+every section's answer. The answer does not repeat the section it was asked for. For the state
+the ModeController holds (the environment, Dry Run per environment and the manual route per
+environment, 16 §1), the value in force in `values` is that state, not the value in the latest
+version (18 §Activation).
+
+**Fields the mode commands own (REQ-A-005).** `mode.environment` and the two `mode.dry_run.*`
+fields, `mode.dry_run.paper` and `mode.dry_run.live`, are written only by the ModeController,
+through the mode commands. A draft that carries one of them fails the check as a whole with
+`CONFIG_VALIDATION_FAILED`, the field named in `problems`, and `config.apply` makes no version.
+A draft across sections can therefore never carry a change of the environment or of Dry Run
+past the Go Live checks (REQ-DRY-010).
+
+The two manual routes aside, every other field of the Mode section stays a setting, among them
+`mode.auto_dry_run_after_live_trade`, `mode.fee_final_timeout_min` and `mode.operating_mode`
+(18). Whether a settings draft or a rollback may carry a manual route, how such a change
+reaches the ModeController and what its value is compared with are not written here (ADR-0038,
+section C). The frozen rules on the routes stand (16 §1, 16 §4a, 21 §5, REQ-DRY-009).
+
+**Rollback and import.** `COMMAND config.rollback` makes a new version; its fields take effect
+by their class like those of any other version. A rollback or an import leaves
+`mode.environment` and the `mode.dry_run.*` fields as they are, so a version saved in another
+environment is not refused whole. For a rollback this means: the new version takes these three
+fields from the latest version, not from the earlier version, and so has no change line for
+them. For an import it means: the draft that `config.import` makes does not carry them,
+whatever the bundle holds. A rollback whose new version would differ from the latest version
+in no value makes no version: it ends `REJECTED` in the same way as a draft that changes
+nothing.
 
 `config.apply` and `config.rollback` carry `reauth` in the cases 21 §5 lists (the result raises a
 risk limit, sets the live manual route to `ACCOUNT` or enables automatic buyback); without a
 valid one they are refused with `REAUTH_REQUIRED`.
-
-A settings draft is held in memory by the ConfigAuthority and is lost when the engine stops;
-only an applied version is journaled. An apply that names a draft the ConfigAuthority does not
-hold is refused with `UNKNOWN_ID`.
 
 At the first start on an empty data directory the ConfigAuthority journals version 1 with the
 manifest defaults (cause `DEFAULTS`). The engine makes this record itself, so its idempotency
@@ -591,7 +694,7 @@ Event envelope:
 | `alerts` | — | unacknowledged in-app alerts | new, acked |
 | `health` | — | readiness strip, invariants, feed ages, recorder state, Doctor summary | changes |
 | `latency` | — | histogram summaries | every 5 s |
-| `config` | — | effective versions per section | applied, rejected |
+| `config` | — | the latest version, and every waiting field with its value in force and its value waiting | applied, rejected, a waiting value took effect |
 | `research` | — | runs in progress | progress, finished, failed |
 | `player` | — | loaded session, position, playing or paused | each change |
 

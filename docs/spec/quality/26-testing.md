@@ -19,7 +19,7 @@ their own spec (§5).
 | 6 | Replay | Recorded sessions, every 17b lesson fixture and the scenarios of §3 produce the expected journal | replay harness on the simulator | REQ-TEST-004 |
 | 7 | Three-path equivalence | T-TEST-014: one recorded session gives identical decisions, trades and P&L through backtest, replay and Dry Run | replay harness, headless binary | REQ-TEST-014, REQ-RSH-003 |
 | 8 | Safety-state table | T-SAF-001: one test per cell of the permitted-actions table in 16 §7 (each action in NORMAL, in DEGRADED in scope and in HALTED); T-SAF-002 … T-SAF-005 for the latch, the scoped blocks, risk reduction and the rule that an acknowledgement is not a fill | `cargo test`, replay | REQ-SAF-001, REQ-SAF-002, REQ-SAF-003, REQ-SAF-004, REQ-SAF-005 |
-| 9 | Venue conformance | Each capability row of §2, per venue | adapter suites against the IBKR paper account and the tastytrade sandbox | REQ-TEST-005 |
+| 9 | Venue conformance | Each capability row of §2, per venue | adapter suites against the IBKR paper account, the tastytrade sandbox and the DXLink data session of §2 | REQ-TEST-005 |
 | 10 | Fault injection | Power loss at every row of the crash matrix of 04 §5 (before commit; committed, bytes not written; bytes written, no ack; acked), restart twice, disk full, venue disconnect mid-replace, feed stall, alert provider down | fault harness with a power-cut block device | REQ-TEST-006 |
 | 11 | Performance | Internal budgets in 03 and its load cases (reference, bursts of 10× and 20×, reconnect, durable commit on each OS). A miss is decided by the owner; nothing is optimised ahead of a measurement | `criterion`, HDR histograms | REQ-PERF-006, REQ-PERF-009 |
 | 12 | UI | Components, every control, every scenario, visual baselines 1440/1280 px, axe, render budget, network guard. Browser tests replay contract fixtures recorded from the Rust engine by a provider that holds no logic (T-UI-057); a lint fails on rule, sizing, ledger, protection or fill logic under `ui/` (T-UI-056) | Vitest, RTL, fast-check, Playwright, axe-core | REQ-TEST-010, REQ-UI-056, REQ-UI-057 |
@@ -45,11 +45,38 @@ UNSUPPORTED or NOT_TESTED per venue and row. A row here and a row in 31 carry th
 - Every cell starts NOT_TESTED. No cell is set from an assumption or from reading notes.
 - A cell changes only with official API documentation **and** evidence stored with the test
   run: date, adapter commit, account kind, the requests and the venue's replies.
-- IBKR: the paper account, through IB Gateway.
+- A run of M1b has no adapter (27 §3). Its evidence names, in place of the adapter commit, the
+  content hash of the spike program, the toolchain and the client-library versions. The
+  adapters repeat their rows under their own commit: the IBKR rows in M2, the IBKR combination
+  rows T-CONF-006 and T-CONF-018 in M4, and the tastytrade rows in M5. A cell the adapter
+  cannot repeat there goes back to NOT_TESTED.
+- Evidence is kept in two layers. The evidence note, one per cell, is in the repository under
+  `testdata/conformance/`, in one file per venue or provider; the answers to the licence rows
+  of 31 §6 have a file of their own beside them, `licences.md`. A note holds no account number,
+  no secret, no price and no quote value, and it carries the SHA-256 of its raw capture. The
+  raw capture, which holds the requests and the venue's replies, stays on the owner's machine,
+  outside the project folder. It never holds a credential or a token, and it holds a
+  placeholder in place of every account number: the capture writer removes them before
+  anything reaches the disk (REQ-SEC-003). A capture writer is shown to remove planted values
+  before its first run, and an evidence note is scanned for every account number and keychain
+  value before it is committed.
+- No program stores a market-data value, in any run, until that provider's storing question is
+  VERIFIED in 31 §6: the IBKR row on storing quotes and bars for IBKR data, the DXLink row for
+  the DXLink stream, and the DXFeed direct row on storing for a direct subscription. Until then a capture keeps message types, field names, presence, times and
+  counts; for market data this narrows "the venue's replies" above. The limit price of our own order and
+  the price, fee and cash of our own execution are order records, not market data: the raw
+  capture keeps them, and the note never does. Once the row is VERIFIED, the raw capture of
+  that provider's data may be kept in full.
+- IBKR: the paper account, through IB Gateway; a live order only as 27 §3 allows in M7.
 - tastytrade: the sandbox first. A smallest-size live order, approved by the owner one order at
   a time, is used only for what the sandbox cannot show, and only under the start-safe rule
   (REQ-DRY-001).
-- A recorded session may repeat a certified result in CI. It never certifies a cell.
+- DXLink stream: a data-only session on the owner's live tastytrade account is evidence for
+  the market-data rows T-CONF-021 … T-CONF-030. Such a session sends no order and no
+  account-changing request.
+- A recorded session may repeat a certified result in CI. It never certifies a cell. A recorded
+  session committed for CI follows the note's rule: no account number, no secret, no price and
+  no quote value from a venue; synthetic values stand in their place.
 - Order: IBKR then tastytrade; SPX, then SPY, then QQQ (REQ-TEST-009). The VIX index has data
   rows only.
 
@@ -133,7 +160,7 @@ and the Studio's removed retirement machinery: ADR-0029, ADR-0023, ADR-0024, ADR
 | 17 | `STALE_FEED_BLOCKS_ENTRY` | Feed stale 15 s → entries blocked on that instrument, exits continue | REQ-MD-002 |
 | 18 | `BROKER_DISCONNECT_WITH_OPEN_ORDER` | Venue DOWN with working order; reconnect → SYNCING → sweep → READY | REQ-PRT-014 |
 | 19 | `INSTRUMENT_SWITCH_PINNED_PROTECTION` | Switch SPX → SPY with open SPX position: conflict list returned, confirm, SPX protection unchanged | REQ-MD-012 |
-| 20 | `CONFIG_APPLY_REJECT_ROLLBACK` | Invalid hard stop rejected; valid one applied; rollback restores; open trade keeps its version | REQ-CFG-003, REQ-CFG-005 |
+| 20 | `CONFIG_APPLY_REJECT_ROLLBACK` | One draft with edits in two sections, an invalid hard stop among them → refused whole: no version is made, no value of the draft is applied, and the draft is no longer held, so a second apply of its `draft_hash` is refused with `UNKNOWN_ID`; the edits saved again with a valid hard stop get another `draft_hash` → one new version that holds the edits of both sections; rollback restores both as one new version; open trade keeps its version | REQ-CFG-003, REQ-CFG-005, REQ-UI-040 |
 | 21 | `WEALTH_5_PLAN_TRACKING` | Each plan's book moves only through postings of closed real trades and the owner's audited actions. Tracking only: no plan target, shortfall or journey state changes a quantity, an approval or a block; a refused, unsized or partly filled entry is explained by its Decision record and is not a plan event | REQ-WM-002, REQ-WM-012, REQ-WM-015 |
 | 22 | `LATE_FEE_CORRECTION_REVISED` | Fee correction → receipt REVISED, revision 2; wealth corrected once | REQ-ACC-005, REQ-WM-006 |
 | 23 | `ALERT_TELEGRAM_FAIL_RETRY` | Telegram down: retries, FAILED_PERMANENT; protection timing unaffected | REQ-ALR-003 |
@@ -157,7 +184,7 @@ and the Studio's removed retirement machinery: ADR-0029, ADR-0023, ADR-0024, ADR
 | 43 | `LIVE_STARTS_IN_DRY_RUN` | Live Go Live active with Dry Run OFF and an open live position; engine restarts → live Dry Run ON and route SIM after boot; the open position's protection keeps working; automated entries go to the SimBroker; manual orders go to SIM; INFO `mode.started_safe` | REQ-DRY-001 |
 | 44 | `GO_LIVE_NEEDS_REAUTH` | Go Live attempted with wrong password, missing TOTP, wrong typed account name, platform not READY, or in paper → each refused with its reason; Dry Run stays ON; success only when all hold; nothing survives a restart | REQ-DRY-010, REQ-UI-051 |
 | 45 | `LIVE_ONLY_VENUE_ENVIRONMENT` | Only tastytrade linked; no IBKR → no paper environment exists for it; the account shows LIVE; the startup rule applies; the first-run wizard does not offer paper trading on it | REQ-G-009 |
-| 46 | `CONFIG_RECEIPT_TRUTH` | Lane with VIX-bucket target, custom delta tolerance, a lowered risk fraction and a cost cap; config edited mid-trade → the receipt holds every resolved value and source (risk capital, risk fraction and loss per unit included); the open trade keeps its version; the UI shows saved, effective and open-trade versions apart | REQ-CFG-009, REQ-CFG-011 |
+| 46 | `CONFIG_RECEIPT_TRUTH` | Lane with VIX-bucket target, custom delta tolerance, a lowered risk fraction and a cost cap; config edited mid-trade → the receipt holds every resolved value and source (risk capital, risk fraction and loss per unit included); the open trade keeps its version; the UI shows saved, effective and open-trade versions apart; with a changed `instrument.SPX.strike_window` still waiting at the entry decision, the receipt holds the value in force, not the value of the version it names, and names the field as waiting | REQ-CFG-009, REQ-CFG-011 |
 | 47 | `NO_SILENT_CLAMP` | Invalid target, missing delta, price off the tick, sizing that rounds down, quantity above a rail → invalid or missing: refusal with a named reason, nothing substituted; tick snap and rounding down recorded as adjustments `{configured, applied, reason}`; the quantity above a rail is refused, never reduced | REQ-CFG-010, REQ-SIG-012 |
 | 48 | `WEALTH_LADDER_ORACLE_5_PLANS` | Scripted wins, losses, partial exits, fee corrections and a loss that takes the book below its opening balance on WM231K, WM232K, WM235K, WM2310K, WM2320K → engine equals the independent reference calculator to the cent for every week; the Plan Statement identity holds; closing book of a week = next opening book; every posting is real money | REQ-WM-003, REQ-WM-011, REQ-WM-014 |
 | 50 | `WEALTH_PLAN_JOURNEY_COMPLETE` | Run a plan from week 1 to its final week → states move per T-FSM-173 … 180; COMPLETE only after the final roll posting; the completion report equals the postings; no text implies assured completion | REQ-WM-013 |
@@ -184,6 +211,8 @@ and the Studio's removed retirement machinery: ADR-0029, ADR-0023, ADR-0024, ADR
 | 77 | `HALT_LATCHED_RESUME` | A HALT-tier invariant fires with a position open (a journal commit failure is injected); the condition recovers; the engine restarts → entries are refused `HALTED_RESUME_REQUIRED`; protection and exits keep working, through `emergency.log` while the journal cannot commit; the platform is still HALTED after the recovery and after the restart; Resume without re-authentication is refused; Resume while a HALT condition is unhealthy is refused; a re-authenticated Resume with every condition healthy ends HALTED | REQ-SAF-001, REQ-SAF-002, REQ-SAF-004 |
 | 78 | `STRATEGY_NOT_LIVE_APPROVED_DRY_ONLY` | Live environment after Go Live; strategy version n is approved; an edit creates version n+1; a signal fires for n+1 → the entry runs in Dry Run only, on the SimBroker; a live entry is refused `STRATEGY_NOT_LIVE_APPROVED`; the Studio labels n+1 `DRY RUN ONLY`; approval is refused below the forward minimums; after the owner's re-authenticated approval naming the study, the out-of-sample report and the forward report, n+1 sends live entries; a rename needs no new approval | REQ-RSH-006, REQ-RSH-007, REQ-UI-059 |
 | 79 | `DRY_RUN_MEASURED_RESULT` | Dry Run on; an automated entry is approved and filled by the SimBroker on live quotes; later its target or a shield fires → the simulated trade is protected, shielded and closed by the same rules as a real one; entry and exit fills come from the one fill model with fees; the receipt in the DRY book carries a measured P&L that counts toward the version's forward report; nothing posts to wealth and nothing reaches a broker | REQ-DRY-003, REQ-RSH-001, REQ-RSH-007, REQ-WM-005 |
+| 80 | `CONFIG_WAITING_VALUES` | A position is open; one draft changes `backups.keep` (`HOT`), `instrument.SPX.strike_window` (`NEXT_FLAT`) and `market.option_bar_sessions` (`RESTART`) → one version, journaled at once; `backups.keep` is in force, the other two wait with both values on the `config` topic and in `config.section`; an entry decision made now has a receipt with the values in force that names the two waiting fields; the engine restarts with the position still open → the `RESTART` value is in force, journaled `ConfigFieldsActivated`, and the `NEXT_FLAT` value still waits; a later version changes `instrument.SPX.strike_window` again → the first waiting value never takes effect and the journal says so; the position closes and no exposure is left → the later value is in force, journaled `ConfigFieldsActivated`; a rebuild from the journal gives the same `config_effective` rows at every step | REQ-CFG-004, REQ-CFG-009, REQ-A-007 |
+| 81 | `CONFIG_MODE_FIELDS_REFUSED` | A draft with a valid edit in another section and `mode.environment` → refused whole with `CONFIG_VALIDATION_FAILED` naming the field, no version; the same with `mode.dry_run.paper` and with `mode.dry_run.live`; the owner rolls back to a version saved in the other environment with Dry Run off, which also differs in another setting → the rollback is not refused, and the environment and Dry Run in force are unchanged after the rollback; an import of a bundle from the other environment makes a draft that does not carry `mode.environment`, `mode.dry_run.paper` or `mode.dry_run.live` | REQ-A-005, REQ-CFG-003, REQ-CFG-007 |
 
 ### 3a. Second-review adversarial tests (2026-11-14)
 
@@ -413,6 +442,9 @@ test table in their own spec. "From" is the milestone (27) that builds the featu
 | T-SIG-018 | REQ-SIG-018 | A session with no qualifying setup ends with no trade; after a FAIL nothing is evaluated again with looser values; every configured condition, filter, window and threshold is unchanged at the end of the run; a rule changes only through a version the owner applied | M1 |
 | T-WM-015 | REQ-WM-015 | `trading::wealth` returns no quantity, approval or block, and `trading::risk`, `trading::signal` and `trading::account` do not import it (06 L19); replaying one session under each of the five plans gives identical quantities, approvals and refusals | M1 (imports), M6 |
 | T-WM-016 | REQ-WM-016 | The ladder is labelled hypothetical; the projection is computed from the owner's closed trades with its sample size and includes losing weeks; below `wealth.projection_min_trades` the page shows "not enough trades" and no number | M6 |
+| T-CFG-003 | REQ-CFG-003 | One draft with edits in two sections makes exactly one version; a draft with one invalid value makes none and applies no value of it; a draft that carries `mode.environment` or a `mode.dry_run.*` field is refused `CONFIG_VALIDATION_FAILED` and makes none; a draft or a rollback that changes nothing makes none; a draft is named by the hash of its content, and an apply that names a replaced or dropped draft is refused `UNKNOWN_ID`; a rollback makes one new version (scenarios 20 and 81, T-FSM-103, T-FSM-106) | M0 (one field), M1 |
+| T-CFG-004 | REQ-CFG-004 | Per class: a `HOT` or `NEXT_TRADE` value is in force from the version's committed record and not before; a `NEXT_FLAT` or `RESTART` value waits with both values kept and published; no new exposure in the field's scope is approved while a `NEXT_FLAT` value takes effect; a waiting value survives a restart; `ConfigFieldsActivated` is journaled when it takes effect; a later version replaces a waiting value and its record says so; a rollback's fields take effect by class (scenario 80, T-FSM-235 … T-FSM-239) | M1 |
+| T-CFG-009 | REQ-CFG-009 | The receipt is in the record of the entry decision; its resolved values are the values in force at that decision and not the body of the version it names; it names every field that was waiting then (scenarios 46 and 80) | M1 |
 | T-RSH-001 | REQ-RSH-001 | Each row of the one fill model: no fill on an unqualified quote, never at the mid, never more than the displayed size, latency respected; backtest, replay, Dry Run and simulated manual orders use the same model (33 §8) | M1 |
 | T-RSH-002 | REQ-RSH-002 | The recorder writes every scanned contract, the underlying and the VIX for a session; a replay of the file reproduces the quotes in order (33 §8) | M2 |
 | T-RSH-003 | REQ-RSH-003 | A study reproduces its results exactly from its commit, checksums and settings, through the same engine code as live trading (33 §8) | M3 |

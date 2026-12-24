@@ -1,7 +1,7 @@
 # 12 — Rules and signals
 
 Everything in this document is a **pure function** (REQ-A-006): the input is a MarketHub snapshot,
-the effective config version and the active evaluation plan; the output is a Decision record and,
+the configuration in force (18 §Activation) and the active evaluation plan; the output is a Decision record and,
 when every signal gate passes, a `TradeProposal` (30 §1). Nothing here sends an order, sizes a
 trade or writes state.
 
@@ -223,8 +223,9 @@ A strategy lane does exactly what its configuration says, and the record proves 
   (10 `config_receipts`): config version and hash, the resolved value and source of every
   setting that mattered (lane rules, delta target and tolerance, VOG options, shield, target and
   its source, risk capital, risk fraction, loss per unit, caps, windows, cooldown) and what each
-  gate observed against it. Trade Story shows it with a configured-versus-executed comparison
-  (REQ-UI-052).
+  gate observed against it. The resolved values are the values in force at that moment, not the
+  body of the version, and the receipt names the fields that were waiting (18 §Activation).
+  Trade Story shows it with a configured-versus-executed comparison (REQ-UI-052).
 - **Named adjustments only.** A configured value may change only through a registered
   adjustment: entry price snapped **down** to the tick, target snapped **up**, quantity rounded
   **down** by the RiskAuthority (30 §3), a venue increment. Each is recorded as
@@ -234,9 +235,10 @@ A strategy lane does exactly what its configuration says, and the record proves 
 - **No hidden strategy logic.** A lane has no rule that is not in its definition or in the
   manifest. A new behavior becomes a catalogue primitive or a manifest field with a behavior
   test first (REQ-CFG-011).
-- **Saved ≠ effective.** The UI shows the saved version, the engine's effective version and the
-  version each open trade runs under; a setting is shown as active only after the engine
-  acknowledges it (REQ-CFG-011, REQ-CFG-003).
+- **Saved ≠ in force.** The UI shows the latest saved version, which of its values still wait
+  beside the values in force (18 §Activation), and the version each open trade runs under; a
+  setting is shown as active only after the engine says it is in force (REQ-CFG-011,
+  REQ-CFG-003).
 - **Not a plan event.** An entry that a rail or the broker refuses, that sizes below one
   contract or that fills in part is explained by its Decision record. It is never a wealth-plan
   event (REQ-WM-012).

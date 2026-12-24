@@ -22,7 +22,8 @@ and the owner's approval first.
 The owner froze the specification on 2026-12-23 (`DESIGN_FROZEN`, decision D-44; ADR-0023 …
 ADR-0035), renewed the freeze the same day with ADR-0036 (decision D-47) and again on 2026-12-24
 with ADR-0037 (decision D-51). A change to it needs an ADR, the owner's approval and a new
-freeze.
+freeze; writing a result into a cell or a licence row of 31 is not such a change: it needs the
+strict review and the owner's merge (31 §2, §6).
 
 The owner approved the M0 task list on 2026-12-23 (decision D-45;
 `docs/proposals/2026-12-23-m0-task-list.md`). **M0 is the active milestone**: only the tasks of

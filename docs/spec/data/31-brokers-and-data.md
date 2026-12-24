@@ -22,13 +22,33 @@ DXFeed is a data source. It is never an execution venue (REQ-G-003).
 | Status | Meaning | Who sets it |
 |---|---|---|
 | NOT_TESTED | Nothing proven | Default |
-| CERTIFIED | Official documentation and stored evidence from the IBKR paper account or the tastytrade sandbox agree | The certification run, reviewed |
+| CERTIFIED | Official documentation and stored evidence of a kind REQ-TEST-005 allows agree | The certification run, reviewed |
 | LIMITED | Works with a stated restriction; the policy column says how the engine behaves | Same |
 | UNSUPPORTED | Proven not to work; the engine refuses the action with a reason code | Same |
 
 Evidence is the stored test run: date, adapter commit, account kind, the request and the venue's
-replies. Owner-approved smallest-size live orders are used only for what paper and sandbox cannot
-show (REQ-TEST-005). Certification order: IBKR then tastytrade; SPX, SPY, QQQ (REQ-TEST-009).
+replies. A run of M1b has no adapter and names, in place of the adapter commit, the content hash
+of the spike program, the toolchain and the client-library versions; the adapters repeat their
+rows under their own commit, and a cell an adapter cannot repeat goes back to NOT_TESTED
+(26 §2). Owner-approved smallest-size live orders are used only for what paper and sandbox cannot
+show (REQ-TEST-005). A data-only session on the owner's live tastytrade account is evidence for
+the market-data rows T-CONF-021 … T-CONF-030 of the DXLink stream. Certification order: IBKR
+then tastytrade; SPX, SPY, QQQ (REQ-TEST-009).
+
+**Where evidence lives (ADR-0039).** A cell that has a result links to its evidence note under
+`testdata/conformance/`. The rule is in 26 §2.
+
+**Writing a result (ADR-0039).** Writing a status, its policy or reason and its evidence link
+into a cell of §4 or §5 is the use this file is made for. It needs a strict review by a model
+that did not write the cell, which checks every claim against its capture, the documentation
+and the specification, and then the owner's merge. It needs no further decision record and no
+new freeze. A policy that only applies a rule or a setting the specification already has enters
+with its cell. A policy that would add or change engine behaviour is written as proposed and
+binds nothing until a decision record and a renewed freeze adopt it. A proposed policy is not a
+stated policy: until it is adopted, the engine and every exit treat its cell as NOT_TESTED. The
+owner may name in advance a provider that rests on such a cell; it becomes the chosen provider
+only when the policy is adopted. Changing a rule, a default or a requirement because of a result needs a
+decision record and a renewed freeze.
 
 ## 3. Environments (REQ-G-009)
 
@@ -74,6 +94,16 @@ uses CANCEL_THEN_PLACE, because ADR-0012 counts a broker cancel-replace as two s
 is recorded as evidence and switches no mode on. Counting a certified broker replace as one sell
 is an open owner decision, revisited with that evidence.
 
+**Policy, reason and evidence of a cell (ADR-0039).** The matrix above holds each cell's status.
+The table below holds the rest, one line per cell: the policy of a LIMITED cell; for a
+NOT_TESTED cell whose result was written, or that went back to NOT_TESTED, the reason and the
+milestone that tests it (§8); the reason code of the refusal, or "—", for an UNSUPPORTED cell;
+"—" for a CERTIFIED cell; and the link to the cell's evidence
+note (§2). A line is added when a cell's result is written. There is none yet.
+
+| Test | Venue | Policy, or reason and milestone | Evidence note |
+|---|---|---|---|
+
 ## 5. Market-data capability matrix
 
 | Test | Capability | IBKR data | DXLink (tastytrade) | Documentation says (unverified) |
@@ -92,6 +122,12 @@ is an open owner decision, revisited with that evidence.
 Consequence already known: because history for expired options may not be available from either
 source, the recorder runs from the first live-data session (REQ-RSH-002) and research on older
 option data depends on a data set the owner supplies (32 §2).
+
+**Policy, reason and evidence of a cell (ADR-0039).** As in §4: one line per cell, added when
+the cell's result is written. There is none yet.
+
+| Test | Provider | Policy, or reason and milestone | Evidence note |
+|---|---|---|---|
 
 ## 5a. Behaviour to verify in M1b
 
@@ -118,11 +154,28 @@ A provider's data is recorded or stored only when its row is VERIFIED.
 | IBKR market data | Which subscriptions does the account hold (OPRA, Cboe indexes)? Are they API-enabled? | NOT_VERIFIED | — |
 | tastytrade DXLink | May data received over the Open API be stored and reused for personal research? | NOT_VERIFIED | — |
 | DXFeed direct | Does the owner hold a subscription, and under what terms? | NOT_VERIFIED | — |
+| DXFeed direct | May data received over the subscription be stored and reused for personal research? | NOT_VERIFIED | — |
 | Owner's historical data sets | Vendor, licence, period, fields (registered in `research/datasets.toml`, 32 §2) | NOT_VERIFIED | — |
 
 The owner answers these rows; the terms document and the date are stored as evidence. Until a
 row is VERIFIED the recorder does not write that provider's data, and the engine says so on the
 Dashboard.
+
+**Statuses (ADR-0039).** VERIFIED means that the terms were read and allow the use. A third
+status, NOT_PERMITTED, means that they were read and do not allow it; the recorder treats such a
+row as NOT_VERIFIED. A row that asks for a fact and not for a permission (which subscriptions
+the account holds, whether a direct subscription exists, the owner's data sets) is VERIFIED
+when the fact is recorded with its document, "none held" included. A fact row that is VERIFIED
+permits nothing: a provider's data is recorded or stored only when a row that asks for the
+permission to store it is VERIFIED. For the owner's historical data sets, that permission is the
+`licence` field of `research/datasets.toml` (32 §2).
+
+**Writing an answer (ADR-0039).** Writing the owner's answer into a row, with its status and its
+evidence, is the use this file is made for. It needs the review and the owner's merge that §2
+names, and no further decision record and no new freeze. A row counts from the day its answer
+is merged. The evidence is an entry in `testdata/conformance/licences.md`: a pointer to the
+document, its date and a one-line paraphrase. The document itself stays with the owner; the
+entry holds no account number and no copied text.
 
 ## 7. Client libraries
 
@@ -137,4 +190,7 @@ No broker type leaves `adapters` (06 L2).
 
 For every row of §4, §5 and §6: a status other than NOT_TESTED or NOT_VERIFIED, with evidence, or
 a written reason why it cannot be tested before a later milestone. The owner then chooses the
-data provider for M2 from the certified cells.
+data provider for M2 from the providers that REQ-MD-004 allows: every cell of §5 that the engine
+depends on (T-CONF-021 … 028, and T-CONF-030 for the DXLink stream) is CERTIFIED, or LIMITED
+with a stated policy. T-CONF-029 is information for research planning (26 §2b) and never decides
+the choice.
