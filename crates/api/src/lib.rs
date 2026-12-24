@@ -8,5 +8,7 @@
 #![doc(test(attr(forbid(unsafe_code))))]
 #![cfg_attr(test, allow(clippy::float_arithmetic))]
 
+pub mod contract;
+pub mod contract_version;
 pub mod envelope;
 pub mod ops;
