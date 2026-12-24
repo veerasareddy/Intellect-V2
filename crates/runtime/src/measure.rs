@@ -1851,11 +1851,8 @@ checkpoint threshold 250
         }
         // A copy of the source tree need not be a Git repository, and a virtual machine need not
         // have a model.
-        let may_be = |name: &str| match name {
-            "source_commit" => true,
-            "model" => cfg!(target_os = "linux"),
-            _ => false,
-        };
+        let may_be =
+            |name: &str| name == "source_commit" || (cfg!(target_os = "linux") && name == "model");
         unknown.retain(|name| !may_be(name));
         assert_eq!(unknown, [""; 0], "{environment:?}");
         // Each value is in its place.
