@@ -42,7 +42,8 @@ const KEEP: u64 = 15;
 /// Another origin, at a name that never resolves (RFC 2606).
 const AWAY: &str = "https://self-check.invalid/";
 
-const READ_BANNER: &str = r#"document.querySelector('[role="note"][aria-label="Simulated data notice"]')?.textContent ?? null"#;
+/// The text of the notice that can be seen: `textContent` alone also reads a hidden one.
+const READ_BANNER: &str = r#"[...document.querySelectorAll('[role="note"][aria-label="Simulated data notice"]')].find((notice) => notice.checkVisibility({ opacityProperty: true, visibilityProperty: true }))?.textContent ?? null"#;
 const LEAVE: &str = r#"(() => { window.__selfCheckPage = true; window.location.assign("https://self-check.invalid/"); return true })()"#;
 const STILL_HERE: &str = "window.__selfCheckPage === true";
 const OUTCOME: &str =
@@ -199,6 +200,8 @@ pub(crate) struct Check {
 
 impl Check {
     pub(crate) fn new(step: Step, file: PathBuf, dev: bool) -> Self {
+        // The result of an earlier run must not stand for this one.
+        let _ = fs::remove_file(&file);
         Self {
             step,
             file,
@@ -208,6 +211,13 @@ impl Check {
             refused: AtomicBool::new(false),
             report: Mutex::default(),
         }
+    }
+
+    /// `first` saves a setting, so it takes only a folder without a database, never the owner's
+    /// (25 §4).
+    pub(crate) fn may_use(&self, data_dir: &Path) -> bool {
+        let is_new = matches!(data_dir.join("intellect.db").try_exists(), Ok(false));
+        self.step != Step::First || is_new
     }
 
     /// The engine as the bridge gets it, watched for the page's own call.
@@ -881,7 +891,7 @@ mod tests {
         assert_eq!(code(good.finish()), code(ExitCode::SUCCESS));
 
         type Spoil = fn(&mut Fake);
-        let cases: [(Spoil, usize, &str); 4] = [
+        let cases: [(Spoil, usize, &str); 5] = [
             // Still shown after the close: nothing hides it.
             (
                 |page| *page.visible.borrow_mut() = vec![Some(true)],
@@ -901,6 +911,12 @@ mod tests {
             ),
             (
                 |page| *page.visible.borrow_mut() = vec![Some(false)],
+                1,
+                "no second start showed the window",
+            ),
+            // Hidden, and then gone.
+            (
+                |page| *page.visible.borrow_mut() = vec![None, Some(false)],
                 1,
                 "no second start showed the window",
             ),
@@ -946,6 +962,26 @@ mod tests {
         let nowhere = Arc::new(nowhere);
         nowhere.run(&Fake::new(&nowhere), &temp.0, || Ok(()));
         assert_eq!(code(nowhere.finish()), code(ExitCode::FAILURE));
+    }
+
+    #[test]
+    fn a_new_check_removes_the_result_of_an_earlier_one() {
+        let temp = Temp::new("earlier");
+        fs::write(temp.result(), "held").unwrap();
+        check(&temp, Step::First);
+        assert!(!temp.result().exists());
+    }
+
+    #[test]
+    fn only_the_step_that_saves_needs_a_folder_without_a_database() {
+        let temp = Temp::new("owner");
+        let may_use = |dir: &Path| Step::ALL.map(|step| check(&temp, step).may_use(dir));
+        assert_eq!(may_use(&temp.0), [true; 3]);
+        assert_eq!(may_use(&temp.0.join("missing")), [true; 3]);
+        let dir = DataDir::open(Some(&temp.0)).unwrap();
+        let clock = Arc::new(SystemClock::start());
+        drop(Engine::start(&dir, clock, Box::new(RandomIds)).unwrap());
+        assert_eq!(may_use(&temp.0), [false, true, true]);
     }
 
     #[test]

@@ -116,3 +116,7 @@ jobs:
           done
           "$app" --data-dir "$data"
           wait "$first"
+          # A check that does not hold has to say so: `first` never takes a folder with a database.
+          status=0; "$app" --data-dir "$data" --self-check first "$results/refused.json" || status=$?
+          test "$status" = 1
+          grep -q '"held":false' "$results/refused.json"

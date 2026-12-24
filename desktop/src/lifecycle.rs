@@ -44,6 +44,12 @@ pub fn run() -> ExitCode {
     };
     let check = options.check;
     let check = check.map(|(step, file)| Arc::new(Check::new(step, file, tauri::is_dev())));
+    if let (Some(check), Some(dir)) = (&check, &options.data_dir)
+        && !check.may_use(dir)
+    {
+        check.fail("the data directory is new", "it has a database".to_owned());
+        return check.finish();
+    }
     let (engine, raise_request, bridge) = match start(options.data_dir.as_deref()) {
         Start::Elsewhere => {
             return check.map_or(ExitCode::SUCCESS, |check| {
@@ -391,25 +397,18 @@ mod tests {
         assert!(log.contains("no tray"), "{log}");
     }
 
-    /// The source of `run` and `build` without its spaces. The mock runtime takes neither handler
-    /// of a window from its builder and no test may open a real one, so this pins the wiring. What
-    /// the handler of the navigation does on the real window, the self-check shows.
+    /// The source of `run` and `build` without its spaces: the wiring that neither the mock runtime
+    /// nor the self-check on the real window shows.
     #[test]
-    fn the_window_is_built_with_the_navigation_rule_and_without_new_windows() {
+    fn the_window_opens_no_other_and_keeps_nothing_beside_a_given_data_directory() {
         let source = include_str!("lifecycle.rs");
         let source = source.split("#[cfg(test)]").next().unwrap();
         let source: String = source.split_whitespace().collect();
-        let window = "WebviewWindowBuilder::from_config(app,window)?.title(&title)\
-                      .incognito(private).on_navigation(move|url|{\
-                      letallowed=may_navigate(url,dev_server.as_ref());seen.as_ref()\
-                      .map_or(allowed,|check|check.navigated(url,allowed))})\
-                      .on_new_window(|_,_|NewWindowResponse::Deny).build()?;";
-        assert!(source.contains(window), "{source}");
         assert_eq!(source.matches("WebviewWindowBuilder::").count(), 1);
         assert_eq!(source.matches("WebviewWindow::builder").count(), 0);
-        assert!(source.contains("start(options.data_dir.as_deref())"));
+        assert!(source.contains(".on_new_window(|_,_|NewWindowResponse::Deny).build()?;"));
+        assert!(source.contains(".incognito(private)"));
         assert!(source.contains("letprivate=options.data_dir.is_some();"));
-        assert!(source.contains("Check::new(step,file,tauri::is_dev())"));
         assert!(source.contains("pubfnrun()->ExitCode{log_panics();"));
         let quit = "letfailed=self_check::quits_a_failed_check(&event,seen.as_deref());\
                     on_event(app,event,kept.as_deref());iffailed{process::exit(1);}";

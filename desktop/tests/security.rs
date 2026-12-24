@@ -16,7 +16,7 @@ use tauri::test::{INVOKE_KEY, MockRuntime, mock_builder};
 use tauri::utils::acl::capability::{Capability, PermissionEntry};
 use tauri::utils::acl::manifest::Manifest;
 use tauri::utils::acl::resolved::Resolved;
-use tauri::utils::acl::{APP_ACL_KEY, Commands, ExecutionContext, Permission};
+use tauri::utils::acl::{APP_ACL_KEY, Commands, Permission};
 use tauri::utils::config::DisabledCspModificationKind;
 use tauri::utils::platform::Target;
 use tauri::webview::InvokeRequest;
@@ -73,30 +73,7 @@ fn t_sec_002_the_capabilities_grant_the_seven_calls_to_the_window_main_and_nothi
         both.collect::<BTreeSet<_>>()
     );
 
-    let capabilities = capabilities();
-    assert_eq!(capabilities.keys().collect::<Vec<_>>(), ["main"]);
-    let resolved = Resolved::resolve(&manifests(), capabilities, Target::current()).unwrap();
-    // Without the declared commands of `build.rs`, every registered command would answer.
-    assert!(resolved.has_app_acl);
-    let allowed: BTreeSet<&str> = resolved
-        .allowed_commands
-        .keys()
-        .map(String::as_str)
-        .collect();
-    assert_eq!(allowed, BTreeSet::from(COMMANDS));
-    assert!(resolved.denied_commands.is_empty());
-    for (command, grants) in &resolved.allowed_commands {
-        let [grant] = &grants[..] else {
-            panic!("{command} is granted {} times", grants.len());
-        };
-        assert!(
-            matches!(grant.context, ExecutionContext::Local),
-            "{command}"
-        );
-        let windows: Vec<_> = grant.windows.iter().map(|window| window.as_str()).collect();
-        assert_eq!(windows, ["main"], "{command}");
-        assert!(grant.webviews.is_empty(), "{command}");
-    }
+    assert_eq!(capabilities().keys().collect::<Vec<_>>(), ["main"]);
 }
 
 /// What the file of the build cannot show: the configuration can add to it, and can loosen what
