@@ -175,10 +175,7 @@ impl ConfigAuthority {
                 Some(fault) => (Answer::Refused(fault.refused()), None),
                 None => first(self),
             },
-            Err(error) => {
-                let fault = self.halt.get_or_insert(Fault::NotRead(error));
-                (Answer::Refused(fault.refused()), None)
-            }
+            Err(error) => (Answer::Refused(self.stop(Fault::NotRead(error))), None),
         };
         let answer = Arc::new(answer);
         self.answers.insert(key, Arc::clone(&answer));
@@ -205,6 +202,7 @@ impl ConfigAuthority {
         };
         match self.recorder.commit(Some(command_id.into()), key, applied) {
             Ok(applied_ts_ns) => {
+                tracing::info!("configuration version {version} is applied");
                 self.latest = Latest { version, values };
                 Ok(ConfigOutcome::Applied {
                     version,
@@ -212,8 +210,20 @@ impl ConfigAuthority {
                     waiting: Vec::new(),
                 })
             }
-            Err(fault) => Err(self.halt.insert(fault).refused()),
+            Err(fault) => Err(self.stop(fault)),
         }
+    }
+
+    /// Halts and logs it. A later fault neither takes the place of the first nor leaves a line.
+    fn stop(&mut self, fault: Fault) -> Refused {
+        let fault = self.halt.get_or_insert_with(|| {
+            tracing::error!(
+                "the command is not confirmed, and no more changes are taken until a restart: \
+                 {fault}"
+            );
+            fault
+        });
+        fault.refused()
     }
 }
 

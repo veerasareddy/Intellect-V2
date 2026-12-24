@@ -11,3 +11,4 @@
 
 pub mod config_authority;
 pub mod engine;
+pub mod log;

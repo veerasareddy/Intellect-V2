@@ -93,6 +93,7 @@ impl Engine {
             .spawn(move || core.work(&queue))
             .map_err(StartError::Thread)?;
         let to_core = jobs.clone();
+        tracing::info!("the engine started: {:?}", version(BUILD, COMMIT));
         Ok(Self {
             jobs,
             end: LazyLock::new(Box::new(move || end(&to_core, thread))),
@@ -207,10 +208,15 @@ fn end(
 ) -> Result<(), ShutdownError> {
     // An error says that the core has ended already.
     let _ = jobs.send(None);
-    match core.join() {
+    let ended = match core.join() {
         Ok(ended) => ended.map_err(|error| ShutdownError::Journal(Arc::new(error))),
         Err(_) => Err(ShutdownError::Panicked),
+    };
+    match &ended {
+        Ok(()) => tracing::info!("the engine ended"),
+        Err(error) => tracing::error!("the engine ended early: {error}"),
     }
+    ended
 }
 
 /// One request as `dispatch` takes it.
