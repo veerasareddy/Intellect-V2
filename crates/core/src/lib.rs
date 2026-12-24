@@ -3,9 +3,11 @@
 #![doc(test(attr(forbid(unsafe_code))))]
 #![cfg_attr(test, allow(clippy::float_arithmetic))]
 
+pub mod config;
 pub mod contract;
 pub mod definition;
 pub mod enums;
+pub mod event;
 pub mod id;
 pub mod num;
 pub mod reason;

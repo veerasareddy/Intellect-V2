@@ -10,7 +10,7 @@ unsound = "all"
 
 # The task that adds a dependency adds its licence here, so the owner sees it in that pull request.
 [licenses]
-allow = ["MIT"]
+allow = ["MIT", "Unicode-3.0"]
 include-dev = true
 
 # The workspace's own crates name no licence. They carry no version, so cargo counts them as
