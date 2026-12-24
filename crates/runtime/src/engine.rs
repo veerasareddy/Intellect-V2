@@ -1,0 +1,1102 @@
+//! The engine handle: starts and ends the engine, answers the operations of the contract and
+//! publishes its topic (19 §1, §5). The headless binary and the shell call it and nothing else.
+//!
+//! One core thread owns the ConfigAuthority and everything that changes. The requests reach it
+//! through a bounded queue and are handled one at a time, in the order of their arrival. The
+//! journal writer is the second thread.
+
+use crate::config_authority::{self, Answer, ConfigAuthority};
+use api::contract_version::CONTRACT_VERSION;
+use api::envelope::{CommandEnvelope, EventEnvelope, Refusal, read_request};
+use api::ops::config::{ConfigApply, ConfigOutcome, ConfigSaveDraft, ConfigSectionRequest};
+use api::ops::system::{SystemVersion, SystemVersionRequest};
+use api::ops::transport::Topic;
+use api::read::config::{ConfigReadError, section};
+use intellect_core::id::IdSource;
+use intellect_core::reason::ReasonCode;
+use intellect_core::time::Clock;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::fmt;
+use std::io;
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::{Arc, LazyLock};
+use std::thread::{self, JoinHandle};
+use storage::boot::{self, IntegrityError};
+use storage::instance::InstanceError;
+use storage::journal::{CHECKPOINT_THRESHOLD, JournalError, JournalWriter};
+use storage::open::OpenError;
+use storage::read::Reader;
+
+// What a caller of `start` needs. The shell depends on no crate that defines them (04 §3).
+pub use intellect_core::id::RandomIds;
+pub use intellect_core::time::SystemClock;
+pub use storage::paths::DataDir;
+
+/// How many requests can wait for the core. A caller waits for room when there is none.
+const REQUESTS: usize = 64;
+
+/// How many messages of a topic can wait for one subscriber.
+const MESSAGES: usize = 64;
+
+const CONFIG: &str = "config";
+
+// The build that makes a release sets the two variables.
+const BUILD: Option<&str> = option_env!("INTELLECT_BUILD_VERSION");
+const COMMIT: Option<&str> = option_env!("INTELLECT_BUILD_COMMIT");
+
+/// Work for the core thread. It sends its result to the caller itself.
+type Job = Box<dyn FnOnce(&mut Core) + Send>;
+
+/// How the engine ended. The first use ends it, and every other one waits for that and gets the
+/// same.
+type End =
+    LazyLock<Result<(), ShutdownError>, Box<dyn FnOnce() -> Result<(), ShutdownError> + Send>>;
+
+/// The running engine. Dropping it is a shutdown.
+pub struct Engine {
+    /// `None` ends the core.
+    jobs: SyncSender<Option<Job>>,
+    end: End,
+}
+
+impl Engine {
+    /// Starts the engine on this data directory. After an error everything is closed again and
+    /// nothing stored was repaired or replaced.
+    pub fn start(
+        dir: &DataDir,
+        clock: Arc<dyn Clock>,
+        mut ids: Box<dyn IdSource>,
+    ) -> Result<Self, StartError> {
+        let journal = JournalWriter::start(dir, CHECKPOINT_THRESHOLD).map_err(StartError::of)?;
+        let journal = Arc::new(journal);
+        boot::check(dir).map_err(StartError::Integrity)?;
+        // Every record has drawn one id.
+        ids.continue_at(journal.durable_seq());
+        let (writer, time) = (Arc::clone(&journal), Arc::clone(&clock));
+        let authority = ConfigAuthority::start(dir, writer, time, ids);
+        let authority = authority.map_err(StartError::Config)?;
+        let reader = Reader::open(dir).map_err(config_authority::StartError::NotOpened);
+        let core = Core {
+            authority,
+            reader: reader.map_err(StartError::Config)?,
+            journal,
+            clock,
+            seq: 0,
+            subscribers: BTreeMap::new(),
+            next_subscriber: 0,
+        };
+        let (jobs, queue) = sync_channel(REQUESTS);
+        let thread = thread::Builder::new()
+            .name("engine-core".to_owned())
+            .spawn(move || core.work(&queue))
+            .map_err(StartError::Thread)?;
+        let to_core = jobs.clone();
+        Ok(Self {
+            jobs,
+            end: LazyLock::new(Box::new(move || end(&to_core, thread))),
+        })
+    }
+
+    /// Answers one request, `{"op": <name of the operation>, "request": <its body>}`. The body is
+    /// the request of a query or the envelope of a command. A refusal is an answer too; an error
+    /// says that there is none.
+    pub fn dispatch(&self, request: &str) -> Result<String, EngineError> {
+        match self.answer(request) {
+            Ok(answer) => Ok(answer),
+            Err(NoAnswer::Refused(refusal)) => written(&refusal),
+            Err(NoAnswer::Failed(error)) => Err(error),
+        }
+    }
+
+    fn answer(&self, request: &str) -> Result<String, NoAnswer> {
+        let request: Value = serde_json::from_str(request)
+            .map_err(|error| Refusal::invalid_shape("request", &error.to_string()))?;
+        let Request { op, request } = read_request(request)?;
+        let answer = match op.as_str() {
+            "system.version" => {
+                let SystemVersionRequest {} = read_request(request)?;
+                return Ok(written(&self.ask(|_| version(BUILD, COMMIT))?)?);
+            }
+            "config.section" => {
+                let ConfigSectionRequest { section: name } = read_request(request)?;
+                return match self.ask(move |core| section(&mut core.reader, &name))? {
+                    Ok(section) => Ok(written(&section)?),
+                    Err(ConfigReadError::UnknownSection(name)) => Err(unknown_section(name).into()),
+                    Err(error) => Err(EngineError::NotRead(error).into()),
+                };
+            }
+            "config.save_draft" => {
+                let command = CommandEnvelope::<ConfigSaveDraft>::read(request)?;
+                self.ask(|core| core.authority.save_draft(command))?
+            }
+            "config.apply" => {
+                let command = CommandEnvelope::<ConfigApply>::read(request)?;
+                self.ask(|core| core.apply(command))?
+            }
+            other => {
+                let problem = format!("no operation `{other}`");
+                return Err(Refusal::invalid_shape("op", &problem).into());
+            }
+        };
+        match &*answer {
+            Answer::DraftSaved(saved) => Ok(written(saved)?),
+            Answer::Accepted(accepted) => Ok(written(accepted)?),
+            Answer::Refused(refused) => {
+                Err(Refusal::new(refused.reason_code, refused.evidence.clone()).into())
+            }
+        }
+    }
+
+    /// The messages of the topic from now on, the snapshot first.
+    pub fn subscribe(&self, topic: Topic) -> Result<Subscription, EngineError> {
+        let Topic::Config = topic;
+        self.ask(Core::subscribe)
+    }
+
+    /// Ends the subscription. One that has ended already is no error.
+    pub fn unsubscribe(&self, id: SubscriberId) -> Result<(), EngineError> {
+        self.ask(move |core| {
+            core.subscribers.remove(&id);
+        })
+    }
+
+    /// Sends the subscriber a new snapshot, in its place among the deltas.
+    pub fn resync(&self, id: SubscriberId) -> Result<(), EngineError> {
+        if self.ask(move |core| core.send_snapshot(id))? {
+            Ok(())
+        } else {
+            Err(EngineError::NotSubscribed)
+        }
+    }
+
+    /// Finishes the requests that were accepted, ends both threads and frees the data directory.
+    /// When it returns, the last commit is done. The error is the one that ended a thread early.
+    pub fn shutdown(&self) -> Result<(), ShutdownError> {
+        LazyLock::force(&self.end).clone()
+    }
+
+    /// Runs `work` on the core thread and waits for its result. When the core ends first, the queue
+    /// is dropped with every job in it, so no caller waits for ever.
+    fn ask<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut Core) -> T + Send + 'static,
+    ) -> Result<T, EngineError> {
+        let (reply, result) = sync_channel(1);
+        let job: Job = Box::new(move |core| {
+            // The caller waits below, so it is there.
+            let _ = reply.send(work(core));
+        });
+        let sent = self.jobs.send(Some(job));
+        sent.map_err(|_| EngineError::Stopped)?;
+        result.recv().map_err(|_| EngineError::Stopped)
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        // Nobody is left to take the error. A caller that wants it calls `shutdown` first.
+        let _ = self.shutdown();
+    }
+}
+
+fn end(
+    jobs: &SyncSender<Option<Job>>,
+    core: JoinHandle<Result<(), JournalError>>,
+) -> Result<(), ShutdownError> {
+    // An error says that the core has ended already.
+    let _ = jobs.send(None);
+    match core.join() {
+        Ok(ended) => ended.map_err(|error| ShutdownError::Journal(Arc::new(error))),
+        Err(_) => Err(ShutdownError::Panicked),
+    }
+}
+
+/// One request as `dispatch` takes it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Request {
+    op: String,
+    request: Value,
+}
+
+/// What the build was told about itself. It says so when it was told nothing.
+fn version(build: Option<&str>, commit: Option<&str>) -> SystemVersion {
+    SystemVersion {
+        build_version: build.unwrap_or("unknown").to_owned(),
+        build_commit: commit.unwrap_or("unknown").to_owned(),
+        contract_version: CONTRACT_VERSION.to_owned(),
+    }
+}
+
+fn unknown_section(name: String) -> Refusal {
+    let evidence = [("kind", "section".to_owned()), ("id", name)];
+    let evidence = evidence.map(|(field, value)| (field.to_owned(), value.into()));
+    Refusal::new(ReasonCode::UnknownId, evidence.into_iter().collect())
+}
+
+fn written(message: &impl Serialize) -> Result<String, EngineError> {
+    serde_json::to_string(message).map_err(EngineError::NotWritten)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SubscriberId(u64);
+
+/// One subscriber's messages, each an event envelope as JSON: a snapshot, then every delta with the
+/// next `seq`.
+///
+/// The messages end when the subscription or the engine ends. They also end, after those that wait,
+/// when the subscriber is so far behind that a message finds no room. Nothing is left out before
+/// the end, and a new subscription starts with a new snapshot.
+///
+/// `unsubscribe` ends it at once; that `messages` was dropped is noticed only at the next message.
+#[derive(Debug)]
+pub struct Subscription {
+    pub id: SubscriberId,
+    pub messages: Receiver<String>,
+}
+
+/// What the core thread owns.
+struct Core {
+    authority: ConfigAuthority,
+    /// For the queries.
+    reader: Reader,
+    journal: Arc<JournalWriter>,
+    clock: Arc<dyn Clock>,
+    /// The `seq` of the last delta of the topic `config`, 0 before the first.
+    seq: u64,
+    subscribers: BTreeMap<SubscriberId, SyncSender<String>>,
+    next_subscriber: u64,
+}
+
+impl Core {
+    /// The body of the thread.
+    fn work(mut self, queue: &Receiver<Option<Job>>) -> Result<(), JournalError> {
+        while let Ok(Some(job)) = queue.recv() {
+            job(&mut self);
+        }
+        let journal = Arc::clone(&self.journal);
+        // The readers close first: the last connection to close moves the log into the file.
+        drop(self);
+        journal.shutdown()
+    }
+
+    /// Publishes the outcome once `apply` has returned it, so an applied version is durable.
+    fn apply(&mut self, command: CommandEnvelope<ConfigApply>) -> Arc<Answer> {
+        let (answer, outcome) = self.authority.apply(command);
+        if let Some(outcome) = outcome {
+            self.publish(outcome);
+        }
+        answer
+    }
+
+    /// Never waits: a subscriber without room for the message is ended.
+    fn publish(&mut self, outcome: ConfigOutcome) {
+        self.seq += 1;
+        let delta = EventEnvelope::delta(CONFIG, self.seq, self.clock.ts_ns(), outcome);
+        let delta = written(&delta);
+        self.subscribers
+            .retain(|_, subscriber| was_sent(subscriber, &delta));
+    }
+
+    fn subscribe(&mut self) -> Subscription {
+        let id = SubscriberId(self.next_subscriber);
+        self.next_subscriber += 1;
+        let (subscriber, messages) = sync_channel(MESSAGES);
+        self.subscribers.insert(id, subscriber);
+        self.send_snapshot(id);
+        Subscription { id, messages }
+    }
+
+    /// `false` says that there is no such subscriber, or none any more.
+    fn send_snapshot(&mut self, id: SubscriberId) -> bool {
+        let state = self.authority.snapshot();
+        let snapshot = EventEnvelope::snapshot(CONFIG, self.seq, self.clock.ts_ns(), state);
+        let snapshot = written(&snapshot);
+        let subscriber = self.subscribers.get(&id);
+        let sent = subscriber.is_some_and(|subscriber| was_sent(subscriber, &snapshot));
+        if !sent {
+            self.subscribers.remove(&id);
+        }
+        sent
+    }
+}
+
+fn was_sent(subscriber: &SyncSender<String>, message: &Result<String, EngineError>) -> bool {
+    let message = message.as_ref();
+    message.is_ok_and(|message| subscriber.try_send(message.clone()).is_ok())
+}
+
+/// Why `answer` gives none.
+enum NoAnswer {
+    Refused(Refusal),
+    Failed(EngineError),
+}
+
+impl From<Refusal> for NoAnswer {
+    fn from(refusal: Refusal) -> Self {
+        Self::Refused(refusal)
+    }
+}
+
+impl From<EngineError> for NoAnswer {
+    fn from(error: EngineError) -> Self {
+        Self::Failed(error)
+    }
+}
+
+/// Why a call has no answer. No registered reason code stands for these.
+#[derive(Debug)]
+pub enum EngineError {
+    /// The core has ended. Whether a change of this request is stored is not known; the next start
+    /// shows it.
+    Stopped,
+    /// The subscription has ended.
+    NotSubscribed,
+    /// The stored configuration cannot be read, or it does not fit this build.
+    NotRead(ConfigReadError),
+    /// The answer could not be written as JSON.
+    NotWritten(serde_json::Error),
+}
+
+impl fmt::Display for EngineError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Stopped => {
+                f.write_str("the engine has stopped, and the request is not confirmed")
+            }
+            Self::NotSubscribed => f.write_str("the subscription has ended"),
+            Self::NotRead(error) => write!(f, "the configuration cannot be read: {error}"),
+            Self::NotWritten(error) => write!(f, "the answer cannot be written: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for EngineError {}
+
+/// Why a thread of the engine ended before the shutdown.
+#[derive(Clone, Debug)]
+pub enum ShutdownError {
+    /// The journal writer had failed. What it did not confirm may be stored all the same; the next
+    /// start shows it.
+    Journal(Arc<JournalError>),
+    /// A request made the core panic.
+    Panicked,
+}
+
+impl fmt::Display for ShutdownError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Journal(error) => error.fmt(f),
+            Self::Panicked => f.write_str("the engine core panicked"),
+        }
+    }
+}
+
+impl std::error::Error for ShutdownError {}
+
+/// Why the engine did not start.
+#[derive(Debug)]
+pub enum StartError {
+    /// Another engine runs on this data directory, and it was asked to show its window.
+    AlreadyRunning,
+    /// A fault of `database_integrity` (20): the database cannot be opened, or it is damaged.
+    Integrity(IntegrityError),
+    /// The journal writer did not start for another reason.
+    Journal(JournalError),
+    /// `VersionsNotInTables` is one of these; only a rebuild of the projections mends it.
+    Config(config_authority::StartError),
+    /// The system did not start the core thread.
+    Thread(io::Error),
+}
+
+impl StartError {
+    fn of(error: JournalError) -> Self {
+        match error {
+            JournalError::Instance(InstanceError::AlreadyRunning) => Self::AlreadyRunning,
+            // The writer opens the file before `boot::check` can look at it.
+            JournalError::Open(error @ OpenError::Sqlite(_)) => {
+                Self::Integrity(IntegrityError::Open(error))
+            }
+            other => Self::Journal(other),
+        }
+    }
+}
+
+impl fmt::Display for StartError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::AlreadyRunning => InstanceError::AlreadyRunning.fmt(f),
+            Self::Integrity(error) => error.fmt(f),
+            Self::Journal(error) => error.fmt(f),
+            Self::Config(error) => error.fmt(f),
+            Self::Thread(error) => write!(f, "cannot start the engine core: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for StartError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use intellect_core::event::{ConfigCause, ConfigVersionApplied, Event, Record, Stream};
+    use intellect_core::id::{EventId, IdempotencyKey, PayloadHash, SeededIds};
+    use intellect_core::reason::Kind;
+    use intellect_core::time::{MonoNs, TsNs, VirtualClock};
+    use serde_json::json;
+    use std::fs;
+    use std::sync::mpsc::{TryRecvError, channel};
+
+    const KEEP: &str = "backups.keep";
+    const BACKUPS: &str = "Updates & Backups";
+    /// 2026-01-01.
+    const NOW: i64 = 1_767_225_600_000_000_000;
+
+    /// A fresh data directory under the system's temporary folder, removed at the end of the test.
+    struct Temp(DataDir);
+
+    impl Temp {
+        fn new(test: &str) -> Self {
+            let name = format!("intellect-engine-{}-{test}", std::process::id());
+            let dir = std::env::temp_dir().join(name);
+            fs::create_dir(&dir).unwrap();
+            Self(DataDir::open(Some(&dir)).unwrap())
+        }
+
+        fn try_start(&self) -> Result<Engine, StartError> {
+            Engine::start(&self.0, clock(), Box::new(SeededIds::new(7)))
+        }
+
+        fn start(&self) -> Engine {
+            self.try_start().unwrap()
+        }
+
+        /// The latest committed version and its body, read beside the engine.
+        fn stored(&self) -> (u64, String) {
+            let stored = Reader::open(&self.0).unwrap().configuration();
+            let stored = stored.unwrap().unwrap();
+            (stored.version, stored.body)
+        }
+
+        /// The hash over every column of every row of the journal.
+        fn journal(&self) -> PayloadHash {
+            let folder = self.0.path().join("rebuilt");
+            fs::create_dir(&folder).unwrap();
+            let rebuilt = storage::rebuild::rebuild(&self.0, &folder).unwrap();
+            let journal = rebuilt.tables.iter().find(|table| table.table == "journal");
+            journal.unwrap().live.unwrap()
+        }
+
+        /// Changes the content of the database while no engine runs.
+        fn edit(&self, change: impl FnOnce(&mut Vec<u8>)) {
+            let mut content = fs::read(self.0.intellect_db()).unwrap();
+            change(&mut content);
+            fs::write(self.0.intellect_db(), content).unwrap();
+        }
+    }
+
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(self.0.path());
+        }
+    }
+
+    fn clock() -> Arc<VirtualClock> {
+        Arc::new(VirtualClock::new(TsNs(NOW), MonoNs(5)))
+    }
+
+    fn id(n: u32) -> String {
+        format!("019b76da-a87b-7f5a-875c-{n:012x}")
+    }
+
+    fn call(op: &str, request: Value) -> String {
+        json!({"op": op, "request": request}).to_string()
+    }
+
+    /// Command `n` has an id and a key of its own.
+    fn command(n: u32, op: &str, body: Value) -> String {
+        let key = format!("{n:064x}");
+        let envelope = json!({"command_id": id(n), "idempotency_key": key, "body": body});
+        call(op, envelope)
+    }
+
+    fn send(engine: &Engine, request: &str) -> Value {
+        serde_json::from_str(&engine.dispatch(request).unwrap()).unwrap()
+    }
+
+    fn save(engine: &Engine, n: u32, keep: i64) -> Value {
+        let body = json!({"values": {KEEP: keep}});
+        send(engine, &command(n, "config.save_draft", body))
+    }
+
+    fn apply(engine: &Engine, n: u32, hash: &Value) -> Value {
+        let body = json!({"draft_hash": hash});
+        send(engine, &command(n, "config.apply", body))
+    }
+
+    /// Saves the value with command `n` and applies it with command `n + 1`.
+    fn change(engine: &Engine, n: u32, keep: i64) {
+        let hash = &save(engine, n, keep)["draft_hash"];
+        assert_eq!(apply(engine, n + 1, hash), json!({"command_id": id(n + 1)}));
+    }
+
+    fn section(engine: &Engine) -> Value {
+        send(engine, &call("config.section", json!({"section": BACKUPS})))
+    }
+
+    fn section_with(version: u64, keep: i64) -> Value {
+        json!({"version": version, "values": {KEEP: keep}, "waiting": []})
+    }
+
+    fn subscribe(engine: &Engine) -> Subscription {
+        engine.subscribe(Topic::Config).unwrap()
+    }
+
+    /// The next message, which is there already.
+    fn next(subscription: &Subscription) -> Value {
+        serde_json::from_str(&subscription.messages.try_recv().unwrap()).unwrap()
+    }
+
+    fn nothing_more(subscription: &Subscription) -> TryRecvError {
+        subscription.messages.try_recv().unwrap_err()
+    }
+
+    fn message(kind: &str, seq: u64, ts_ns: i64, data: Value) -> Value {
+        json!({"v": 1, "topic": "config", "kind": kind, "seq": seq, "ts_ns": ts_ns, "data": data})
+    }
+
+    fn snapshot(seq: u64, version: u64) -> Value {
+        let data = json!({"version": version, "waiting": []});
+        message("snapshot", seq, NOW, data)
+    }
+
+    fn applied(seq: u64, version: u64) -> Value {
+        let data = json!({
+            "state": "APPLIED", "version": version, "applied_ts_ns": NOW, "waiting": [],
+        });
+        message("delta", seq, NOW, data)
+    }
+
+    fn assert_stopped<T: fmt::Debug>(result: Result<T, EngineError>) {
+        assert!(matches!(result, Err(EngineError::Stopped)), "{result:?}");
+    }
+
+    /// The record of version 2 that somebody else hands over.
+    fn foreign() -> Record {
+        Record {
+            event_id: EventId::draw(&mut SeededIds::new(8), TsNs(NOW)).unwrap(),
+            stream: Stream::Config,
+            ts_ns: TsNs(NOW),
+            mono_ns: MonoNs(5),
+            causation_id: None,
+            correlation_id: None,
+            idempotency_key: IdempotencyKey::from_bytes([250; 32]),
+            event: Event::ConfigVersionApplied(ConfigVersionApplied {
+                number: 2,
+                body: r#"{"backups.keep":20}"#.to_owned(),
+                cause: ConfigCause::OwnerEdit,
+                changes: Vec::new(),
+            }),
+        }
+    }
+
+    #[test]
+    fn an_applied_value_is_there_after_a_shutdown_and_a_new_start() {
+        let temp = Temp::new("again");
+        let engine = temp.start();
+        assert_eq!(section(&engine), section_with(1, 14));
+        change(&engine, 1, 15);
+        assert_eq!(section(&engine), section_with(2, 15));
+        engine.shutdown().unwrap();
+        // Everything is closed although the handle still exists: the writer closed last, so its
+        // log is in the file.
+        assert!(!temp.0.path().join("intellect.db-wal").exists());
+        let again = temp.start();
+        assert_eq!(section(&again), section_with(2, 15));
+        // A dropped handle ends in the same way.
+        change(&again, 3, 16);
+        drop(again);
+        assert_eq!(section(&temp.start()), section_with(3, 16));
+    }
+
+    #[test]
+    fn a_shutdown_finishes_what_was_accepted_and_returns_after_the_last_commit() {
+        let temp = Temp::new("shutdown");
+        let engine = temp.start();
+        let subscription = subscribe(&engine);
+        let (open, gate) = channel::<()>();
+        let (answer, answers) = channel();
+        let wait: Job = Box::new(move |_| gate.recv().unwrap());
+        engine.jobs.send(Some(wait)).unwrap();
+        // Accepted while the core is busy, and nobody waits for them yet.
+        for n in 1..=20 {
+            let answer = answer.clone();
+            let work: Job = Box::new(move |core| {
+                let hash = |saved: &Answer| match saved {
+                    Answer::DraftSaved(saved) => saved.draft_hash.clone(),
+                    other => panic!("{other:?}"),
+                };
+                let envelope = |n: u32, body: Value| {
+                    let key = format!("{n:064x}");
+                    json!({"command_id": id(n), "idempotency_key": key, "body": body})
+                };
+                let values = json!({"values": {KEEP: 20 + n}});
+                let draft = CommandEnvelope::read(envelope(n, values)).unwrap();
+                let hash = hash(&core.authority.save_draft(draft));
+                let body = json!({"draft_hash": hash});
+                core.apply(CommandEnvelope::read(envelope(100 + n, body)).unwrap());
+                answer.send(n).unwrap();
+            });
+            engine.jobs.send(Some(work)).unwrap();
+        }
+        open.send(()).unwrap();
+        thread::scope(|scope| {
+            for _ in 0..2 {
+                scope.spawn(|| {
+                    engine.shutdown().unwrap();
+                    assert_eq!(temp.stored(), (21, r#"{"backups.keep":40}"#.to_owned()));
+                });
+            }
+        });
+        assert_eq!(answers.try_iter().count(), 20);
+        // The subscription has every message and then its end.
+        assert_eq!(next(&subscription), snapshot(0, 1));
+        for seq in 1..=20 {
+            assert_eq!(next(&subscription), applied(seq, seq + 1));
+        }
+        assert_eq!(nothing_more(&subscription), TryRecvError::Disconnected);
+    }
+
+    #[test]
+    fn after_a_shutdown_every_call_is_an_error_and_a_second_shutdown_does_nothing() {
+        let temp = Temp::new("stopped");
+        let engine = temp.start();
+        let id = subscribe(&engine).id;
+        engine.shutdown().unwrap();
+        engine.shutdown().unwrap();
+        let section = json!({"section": BACKUPS});
+        for request in [
+            call("system.version", json!({})),
+            call("config.section", section),
+            command(1, "config.save_draft", json!({"values": {}})),
+            command(2, "config.apply", json!({"draft_hash": ""})),
+        ] {
+            assert_stopped(engine.dispatch(&request));
+        }
+        assert_stopped(engine.subscribe(Topic::Config));
+        assert_stopped(engine.resync(id));
+        assert_stopped(engine.unsubscribe(id));
+    }
+
+    #[test]
+    fn an_error_says_no_more_than_is_known() {
+        let text = "the engine has stopped, and the request is not confirmed";
+        assert_eq!(EngineError::Stopped.to_string(), text);
+        let text = "the subscription has ended";
+        assert_eq!(EngineError::NotSubscribed.to_string(), text);
+        let error = serde_json::from_str::<Value>("x").unwrap_err();
+        let text = format!("the answer cannot be written: {error}");
+        assert_eq!(EngineError::NotWritten(error).to_string(), text);
+        let error = StartError::of(JournalError::Panicked);
+        assert_eq!(error.to_string(), "the journal writer panicked");
+        let error = StartError::Thread(io::Error::other("why"));
+        assert_eq!(error.to_string(), "cannot start the engine core: why");
+    }
+
+    #[test]
+    fn a_second_start_on_the_same_directory_is_already_running() {
+        let temp = Temp::new("second");
+        let engine = temp.start();
+        let error = temp.try_start().err().unwrap();
+        assert!(matches!(error, StartError::AlreadyRunning), "{error:?}");
+        assert_eq!(error.to_string(), "already running");
+        change(&engine, 1, 15);
+    }
+
+    /// Two settings, one refused draft and a query, one request at a time. The clock moves before
+    /// each. After the first setting the engine starts again if `restart` says so.
+    fn run(name: &str, seed: u64, restart: bool) -> PayloadHash {
+        let temp = Temp::new(name);
+        let clock = clock();
+        let start = || {
+            let ids = Box::new(SeededIds::new(seed));
+            Engine::start(&temp.0, Arc::clone(&clock) as _, ids).unwrap()
+        };
+        let mut engine = start();
+        for (n, keep) in [(1, 15), (3, 91), (5, 16)] {
+            clock.set(TsNs(NOW + i64::from(n)), MonoNs(i64::from(n)));
+            change(&engine, n, keep);
+            section(&engine);
+            if restart && n == 1 {
+                engine.shutdown().unwrap();
+                engine = start();
+            }
+        }
+        engine.shutdown().unwrap();
+        assert_eq!(temp.stored(), (3, r#"{"backups.keep":16}"#.to_owned()));
+        // The third record has the third id of the source.
+        let mut ids = SeededIds::new(seed);
+        ids.continue_at(2);
+        let third = EventId::draw(&mut ids, TsNs(NOW + 5)).unwrap();
+        let key = format!("{:064x}", 6).parse().unwrap();
+        let found = Reader::open(&temp.0).unwrap().record_by_key(&key);
+        let (seq, record) = found.unwrap().unwrap();
+        assert_eq!((seq, record.event_id), (3, third));
+        temp.journal()
+    }
+
+    #[test]
+    fn t_a_012_the_same_requests_clock_and_seed_give_the_same_journal_rows() {
+        let journal = run("run-1", 7, true);
+        assert_eq!(run("run-2", 7, true), journal);
+        // The ids go on exactly where the journal ended.
+        assert_eq!(run("run-3", 7, false), journal);
+        assert_ne!(run("run-4", 8, true), journal);
+    }
+
+    #[test]
+    fn the_four_operations_are_answered_in_the_shapes_of_the_contract() {
+        let temp = Temp::new("operations");
+        let engine = temp.start();
+        let versions = |build: &str, commit: &str| {
+            json!({
+                "build_version": build,
+                "build_commit": commit,
+                "contract_version": CONTRACT_VERSION,
+            })
+        };
+        let known = |told: Option<&'static str>| told.unwrap_or("unknown");
+        let served = versions(known(BUILD), known(COMMIT));
+        assert_eq!(send(&engine, &call("system.version", json!({}))), served);
+        let told = version(Some("2.0.0"), Some("15767d9"));
+        assert_eq!(json!(told), versions("2.0.0", "15767d9"));
+        assert_eq!(json!(version(None, None)), versions("unknown", "unknown"));
+        assert_eq!(section(&engine), section_with(1, 14));
+        // SHA-256 of `1 {"backups.keep":15}`, computed outside this program.
+        let hash = "b6bc3bfc36ef8eccf95294926e77af8e8c7215be84ddc8b7da83964b0fd0a635";
+        let saved = json!({"command_id": id(1), "draft_hash": hash});
+        assert_eq!(save(&engine, 1, 15), saved);
+        let accepted = json!({"command_id": id(2)});
+        assert_eq!(apply(&engine, 2, &saved["draft_hash"]), accepted);
+        assert_eq!(section(&engine), section_with(2, 15));
+    }
+
+    #[test]
+    fn t_a_018_every_refusal_has_a_registered_code_and_the_evidence_of_its_schema() {
+        let temp = Temp::new("refusals");
+        let engine = temp.start();
+        let shape = |field: &str| ("INVALID_SHAPE", "field", field.to_owned());
+        let unknown = |kind: &str| ("UNKNOWN_ID", "kind", kind.to_owned());
+        let deep = "[".repeat(100_000);
+        let draft = json!({"draft_hash": "none"});
+        for (request, (code, name, value)) in [
+            (String::new(), shape("request")),
+            ("\0{".to_owned(), shape("request")),
+            (deep, shape("request")),
+            ("[\"system.version\", {}]".to_owned(), shape("request")),
+            (
+                json!({"op": "system.version"}).to_string(),
+                shape("request"),
+            ),
+            (
+                json!({"op": 7, "request": {}}).to_string(),
+                shape("request"),
+            ),
+            (
+                json!({"op": "system.version", "request": {}, "more": 1}).to_string(),
+                shape("request"),
+            ),
+            (call("topic.config", json!({})), shape("op")),
+            (
+                call("subscribe", json!({"topics": ["config"]})),
+                shape("op"),
+            ),
+            (call("", json!({})), shape("op")),
+            (call("system.version", json!({"more": 1})), shape("request")),
+            (call("config.section", json!({})), shape("request")),
+            (call("config.save_draft", json!({})), shape("command_id")),
+            (
+                command(1, "config.save_draft", draft.clone()),
+                shape("body"),
+            ),
+            (
+                command(1, "config.apply", json!({"values": {}})),
+                shape("body"),
+            ),
+            (
+                call("config.section", json!({"section": "None"})),
+                unknown("section"),
+            ),
+            (command(1, "config.apply", draft), unknown("draft")),
+        ] {
+            let refusal = send(&engine, &request);
+            let shown = request.get(..80).unwrap_or(&request);
+            assert_eq!(refusal["reason_code"], code, "{shown}");
+            assert_eq!(refusal["evidence"][name], value, "{shown}");
+            let registered: ReasonCode = code.parse().unwrap();
+            let schema = registered.entry().evidence_schema;
+            assert_eq!(refusal["evidence"].as_object().unwrap().len(), schema.len());
+            for field in schema {
+                assert!(matches!(field.kind, Kind::Text));
+                assert!(refusal["evidence"][field.name].is_string(), "{shown}");
+            }
+        }
+        let refusal = send(&engine, &call("config.section", json!({"section": "None"})));
+        assert_eq!(refusal["message"], "No section with id None");
+        let refusal = send(&engine, &call("orders.place", json!({})));
+        assert_eq!(
+            refusal["evidence"]["problem"],
+            "no operation `orders.place`"
+        );
+    }
+
+    #[test]
+    fn a_subscriber_gets_the_snapshot_and_then_every_outcome_once() {
+        let temp = Temp::new("topic");
+        let clock = clock();
+        let ids = Box::new(SeededIds::new(7));
+        let engine = Engine::start(&temp.0, Arc::clone(&clock) as _, ids).unwrap();
+        let first = subscribe(&engine);
+        assert_eq!(next(&first), snapshot(0, 1));
+        // A draft that is saved is no outcome.
+        change(&engine, 1, 15);
+        assert_eq!(next(&first), applied(1, 2));
+        // The key comes again, and an apply is refused.
+        apply(&engine, 2, &json!("any"));
+        apply(&engine, 3, &json!("any"));
+        assert_eq!(nothing_more(&first), TryRecvError::Empty);
+
+        let second = subscribe(&engine);
+        assert_eq!(next(&second), snapshot(1, 2));
+        clock.set(TsNs(NOW + 1), MonoNs(6));
+        change(&engine, 5, 2);
+        let problem = json!({"field": KEEP, "problem": "2 is outside the bounds 3 to 90"});
+        let rejected = json!({
+            "state": "REJECTED",
+            "reason_code": "CONFIG_VALIDATION_FAILED",
+            "evidence": {"target": "config", "problems": [problem]},
+        });
+        let rejected = message("delta", 2, NOW + 1, rejected);
+        assert_eq!([next(&first), next(&second)], [rejected.clone(), rejected]);
+
+        clock.set(TsNs(NOW), MonoNs(7));
+        engine.resync(first.id).unwrap();
+        assert_eq!(next(&first), snapshot(2, 2));
+        assert_eq!(nothing_more(&second), TryRecvError::Empty);
+
+        engine.unsubscribe(first.id).unwrap();
+        assert_eq!(nothing_more(&first), TryRecvError::Disconnected);
+        let error = engine.resync(first.id).unwrap_err();
+        assert!(matches!(error, EngineError::NotSubscribed), "{error:?}");
+        engine.unsubscribe(first.id).unwrap();
+        change(&engine, 7, 16);
+        assert_eq!(next(&second), applied(3, 3));
+    }
+
+    #[test]
+    fn a_subscriber_that_does_not_read_is_ended_and_holds_nobody_up() {
+        let temp = Temp::new("slow");
+        let engine = temp.start();
+        let slow = subscribe(&engine);
+        let resynced = subscribe(&engine);
+        let gone = subscribe(&engine);
+        drop(gone);
+        // Rejected, so there is no commit to wait for.
+        let deltas = u32::try_from(MESSAGES).unwrap();
+        for n in 0..deltas - 1 {
+            change(&engine, 2 * n, 2);
+        }
+        // Both are full now. One more delta ends the one, one more snapshot the other.
+        let error = engine.resync(resynced.id).unwrap_err();
+        assert!(matches!(error, EngineError::NotSubscribed), "{error:?}");
+        // The room that comes back is not used any more: that would leave a gap.
+        assert_eq!(next(&resynced)["seq"], 0);
+        change(&engine, 2 * deltas, 2);
+        assert!(engine.ask(|core| core.subscribers.is_empty()).unwrap());
+        for (first, full) in [(0, slow), (1, resynced)] {
+            for seq in first..u64::from(deltas) {
+                assert_eq!(next(&full)["seq"], seq);
+            }
+            assert_eq!(nothing_more(&full), TryRecvError::Disconnected);
+        }
+        assert_eq!(next(&subscribe(&engine)), snapshot(u64::from(deltas), 1));
+    }
+
+    #[test]
+    fn a_subscription_has_no_gap_while_two_threads_change_the_settings() {
+        let temp = Temp::new("threads");
+        let engine = &temp.start();
+        let subscriptions = thread::scope(|scope| {
+            let changes = [1_000, 2_000].map(|first| {
+                scope.spawn(move || {
+                    for n in 0..10 {
+                        let n = first + 2 * n;
+                        let saved = save(engine, n, i64::from(3 + n % 80));
+                        // The other thread can have replaced the draft: that apply is refused.
+                        apply(engine, n + 1, &saved["draft_hash"]);
+                    }
+                })
+            });
+            let reader = scope.spawn(|| (0..20).map(|_| subscribe(engine)).collect::<Vec<_>>());
+            for change in changes {
+                change.join().unwrap();
+            }
+            reader.join().unwrap()
+        });
+        let last = next(&subscribe(engine));
+        assert!(last["data"]["version"].as_u64().unwrap() > 1);
+        for subscription in subscriptions {
+            let mut state = next(&subscription);
+            assert_eq!(state["kind"], "snapshot");
+            while let Ok(message) = subscription.messages.try_recv() {
+                let message: Value = serde_json::from_str(&message).unwrap();
+                assert_eq!(message["kind"], "delta");
+                let seq = state["seq"].as_u64().unwrap();
+                assert_eq!(message["seq"], seq + 1);
+                if message["data"]["state"] == "APPLIED" {
+                    let version = state["data"]["version"].as_u64().unwrap();
+                    assert_eq!(message["data"]["version"], version + 1);
+                    state["data"] = message["data"].clone();
+                }
+                state["seq"] = message["seq"].clone();
+            }
+            assert_eq!(state["seq"], last["seq"]);
+            assert_eq!(state["data"]["version"], last["data"]["version"]);
+        }
+    }
+
+    #[test]
+    fn a_start_that_fails_says_why_changes_nothing_and_frees_the_lock() {
+        let temp = Temp::new("failed");
+        let engine = temp.start();
+        change(&engine, 1, 15);
+        engine.shutdown().unwrap();
+        let good = fs::read(temp.0.intellect_db()).unwrap();
+        // The lock is free after each failure: the next start gets as far.
+        let error = |damage: &dyn Fn(&mut Vec<u8>)| {
+            temp.edit(damage);
+            let errors = [(); 2].map(|()| temp.try_start().err().unwrap());
+            temp.edit(|content| content.clone_from(&good));
+            let [first, second] = errors;
+            assert_eq!(first.to_string(), second.to_string());
+            second
+        };
+        let find = |content: &[u8], bytes: &[u8]| {
+            let mut windows = content.windows(bytes.len());
+            windows.position(|at| at == bytes).unwrap()
+        };
+
+        let damaged = error(&|content| content[..16].fill(b'x'));
+        let opened = matches!(damaged, StartError::Integrity(IntegrityError::Open(_)));
+        assert!(opened, "{damaged:?}");
+        // Another schema version is no damage.
+        let newer = error(&|content| content[63] = 9);
+        let StartError::Journal(JournalError::Open(OpenError::UnknownVersion(_))) = newer else {
+            panic!("{newer:?}");
+        };
+        // The id of the command is only in the journal row.
+        let row = error(&|content| {
+            let command_id = 0x019b_76da_a87b_7f5a_875c_0000_0000_0002_u128.to_be_bytes();
+            let at = find(content, &command_id);
+            content[at + 15] ^= 0x10;
+        });
+        let checksum = StartError::Integrity(IntegrityError::Checksum { seq: 2 });
+        assert_eq!(format!("{row:?}"), format!("{checksum:?}"));
+        assert_eq!(row.to_string(), "the checksum of journal row 2 is wrong");
+        // The leaf of `config_versions`, found by a hash that only this table holds, gets no cell.
+        let emptied = error(&|content| {
+            const PAGE: usize = 4096;
+            assert_eq!(content[16..18], [16, 0]);
+            // SHA-256 of `{"backups.keep":14}`, computed outside this program.
+            let hash = b"e54282c7a313e017ee84b6fe4bc702f0fac6fc8775a8ea26a37bf06d9718924c";
+            let page = find(content, hash) / PAGE * PAGE;
+            assert_eq!(content[page], 0x0d);
+            content[page + 1..page + 8].copy_from_slice(&[0, 0, 0, 0, 16, 0, 0]);
+        });
+        let config = config_authority::StartError::VersionsNotInTables;
+        let expected = StartError::Config(config);
+        assert_eq!(format!("{emptied:?}"), format!("{expected:?}"));
+        let text = "the journal holds configuration versions and the tables hold none";
+        assert_eq!(emptied.to_string(), text);
+
+        assert_eq!(section(&temp.start()), section_with(2, 15));
+    }
+
+    #[test]
+    fn a_damaged_file_without_a_record_is_refused_before_version_1_is_written() {
+        let temp = Temp::new("check-first");
+        drop(JournalWriter::start(&temp.0, CHECKPOINT_THRESHOLD).unwrap());
+        // The count of the free pages, which is 0.
+        temp.edit(|content| content[39] = 1);
+        let error = temp.try_start().err().unwrap();
+        let damaged = matches!(error, StartError::Integrity(IntegrityError::Damaged(_)));
+        assert!(damaged, "{error:?}");
+        let stored = Reader::open(&temp.0).unwrap().configuration();
+        assert_eq!(stored.unwrap(), None);
+    }
+
+    #[test]
+    fn after_a_commit_error_commands_are_refused_and_the_shutdown_reports_it() {
+        let temp = Temp::new("commit-error");
+        let engine = temp.start();
+        let subscription = subscribe(&engine);
+        next(&subscription);
+        // Somebody else takes the number 2, so the commit of the authority's own fails.
+        // Durable first: in one transaction both would be rolled back.
+        let other = engine.ask(|core| {
+            let seq = core.journal.append(foreign())?;
+            core.journal.wait_durable(seq)
+        });
+        other.unwrap().unwrap();
+        change(&engine, 1, 15);
+        let halted = json!({"halt_reason": "journal_append_failures"});
+        let delta = next(&subscription);
+        assert_eq!(delta["data"]["reason_code"], "HALTED_RESUME_REQUIRED");
+        assert_eq!(delta["data"]["evidence"], halted);
+        let refused = json!({
+            "reason_code": "HALTED_RESUME_REQUIRED",
+            "message": "The platform is halted: journal_append_failures",
+            "evidence": halted,
+        });
+        assert_eq!(save(&engine, 3, 15), refused);
+        assert_eq!(section(&engine)["version"], 2);
+        let cause = "the journal commit failed: configuration version 2 does not follow 2";
+        for _ in 0..2 {
+            assert_eq!(engine.shutdown().unwrap_err().to_string(), cause);
+        }
+        change(&temp.start(), 1, 15);
+        assert_eq!(temp.stored().0, 3);
+    }
+
+    #[test]
+    fn a_section_that_cannot_be_read_is_an_error_without_a_value_or_a_code() {
+        let temp = Temp::new("not-read");
+        let empty = Temp::new("not-read-empty");
+        JournalWriter::start(&empty.0, CHECKPOINT_THRESHOLD).unwrap();
+        let engine = temp.start();
+        let other = Reader::open(&empty.0).unwrap();
+        engine.ask(|core| core.reader = other).unwrap();
+        let request = call("config.section", json!({"section": BACKUPS}));
+        let error = engine.dispatch(&request).unwrap_err();
+        assert!(matches!(error, EngineError::NotRead(_)), "{error:?}");
+        let text = "the configuration cannot be read: no configuration version is stored";
+        assert_eq!(error.to_string(), text);
+        change(&engine, 1, 15);
+    }
+
+    #[test]
+    fn a_core_that_panicked_leaves_no_caller_waiting_and_no_lock() {
+        let temp = Temp::new("panicked");
+        let engine = temp.start();
+        change(&engine, 1, 15);
+        assert_stopped(engine.ask(|_| panic!("on purpose")));
+        assert_stopped(engine.dispatch(&call("system.version", json!({}))));
+        for _ in 0..2 {
+            let error = engine.shutdown().unwrap_err();
+            assert_eq!(error.to_string(), "the engine core panicked");
+        }
+        assert_eq!(section(&temp.start()), section_with(2, 15));
+    }
+}
