@@ -15,3 +15,5 @@ pub mod config_authority;
 pub mod contract_suite;
 pub mod engine;
 pub mod log;
+#[cfg(feature = "measure")]
+pub mod measure;

@@ -9,6 +9,7 @@ path = "src/bin/headless.rs"
 [dependencies]
 api = { path = "../api" }
 core = { path = "../core" }
+hdrhistogram = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 storage = { path = "../storage" }
@@ -19,6 +20,8 @@ tracing-subscriber.workspace = true
 # For tests only: the contract test suite, which `desktop` runs over its bridge. The tests of this
 # crate include the file by its path, so `cargo test` runs them without the feature.
 contract-suite = []
+# `intellect-headless measure-commit` (M0-52). No build that trades has it.
+measure = ["dep:hdrhistogram", "storage/measure"]
 
 [lints]
 workspace = true

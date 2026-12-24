@@ -11,5 +11,9 @@ rusqlite_migration.workspace = true
 serde.workspace = true
 tracing.workspace = true
 
+[features]
+# The stand-in journal of the commit measurement (M0-52). Only that measurement switches it on.
+measure = []
+
 [lints]
 workspace = true

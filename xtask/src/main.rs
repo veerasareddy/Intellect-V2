@@ -41,12 +41,23 @@ const NODE_NOT_FOUND: &str =
 const SPEC_CHECK_NOT_RUN: &str =
     "xtask: the spec check was NOT run: node was not found on the PATH";
 
-const CHECK: [&[&str]; 5] = [
+/// Clippy and the tests run twice: as every build of the app is, without a feature, and with all of
+/// them, because code behind a feature is not even compiled without it.
+const CHECK: [&[&str]; 7] = [
     &["fmt", "--check"],
     &[
         "clippy",
         "--workspace",
         "--all-targets",
+        "--",
+        "-D",
+        "warnings",
+    ],
+    &[
+        "clippy",
+        "--workspace",
+        "--all-targets",
+        "--all-features",
         "--",
         "-D",
         "warnings",
@@ -61,6 +72,7 @@ const CHECK: [&[&str]; 5] = [
         "check",
     ],
     &["test", "--workspace"],
+    &["test", "--workspace", "--all-features"],
     &["deny", "check"],
 ];
 
@@ -313,6 +325,20 @@ mod tests {
         let compared = position("run --package api --bin gen-contract -- check").unwrap();
         assert!(compared < position("test --workspace").unwrap());
         assert!(CHECK.iter().all(|args| !args.contains(&"write")));
+    }
+
+    #[test]
+    fn check_lints_and_tests_every_package_without_the_features_and_with_all_of_them() {
+        for (step, more) in [
+            ("clippy --workspace --all-targets", " -- -D warnings"),
+            ("test --workspace", ""),
+        ] {
+            for features in ["", " --all-features"] {
+                let step = format!("{step}{features}{more}");
+                let found = CHECK.iter().filter(|args| args.join(" ") == step);
+                assert_eq!(found.count(), 1, "{step}");
+            }
+        }
     }
 
     #[test]

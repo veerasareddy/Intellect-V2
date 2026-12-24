@@ -1,0 +1,31 @@
+# Measures how long a commit of the journal takes on the disks of the three CI systems (M0-53). It is
+# started by hand, and its results are committed under `testdata/perf/m0/`. A hosted disk is not the
+# disk of the machine that trades: that one is measured there, with the same command.
+name: measure
+on:
+  workflow_dispatch:
+jobs:
+  commit:
+    name: commit (${{ matrix.system }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: linux-x64, image: ubuntu-26.04 }
+          - { system: macos-arm64, image: macos-26 }
+          - { system: windows-x64, image: windows-2025 }
+    runs-on: ${{ matrix.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # With no name given, it installs what `rust-toolchain.toml` pins and prints the version.
+      - run: rustup toolchain install
+      - shell: bash
+        timeout-minutes: 60
+        run: >
+          cargo run --release --package runtime --features measure --bin intellect-headless --
+          measure-commit "$RUNNER_TEMP/measure-commit"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: measure-commit-${{ matrix.system }}
+          path: ${{ runner.temp }}/measure-commit/results
+          if-no-files-found: error
