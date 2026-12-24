@@ -14,7 +14,7 @@ const MAIN: &[M] = &[M::up(MAIN_0001)];
 
 /// The connection of the journal writer, on a file that has every migration of this build. The
 /// file is created if it is missing.
-pub fn write_connection(path: &Path) -> Result<Connection, OpenError> {
+pub(crate) fn write_connection(path: &Path) -> Result<Connection, OpenError> {
     let db = Connection::open(path)?;
     // SQLite opens a file that it may not write for reading, without an error.
     if db.is_readonly("main")? {
