@@ -14,19 +14,21 @@ export type SystemVersion = { build_version: string, build_commit: string, contr
 
 export type SettingValue = number;
 
+export type ConfigWaitingItem = { field: string, in_force: SettingValue, value: SettingValue, version: number, waits_for: "NEXT_FLAT" | "RESTART", };
+
 export type ConfigSectionRequest = { section: string, };
 
-export type ConfigSection = { section: string, version: number, values: { [key in string]: SettingValue }, };
+export type ConfigSection = { version: number, values: { [key in string]: SettingValue }, waiting: Array<ConfigWaitingItem>, };
 
-export type ConfigSaveDraft = { section: string, values: { [key in string]: SettingValue }, };
+export type ConfigSaveDraft = { values: { [key in string]: SettingValue }, };
 
-export type ConfigDraftSaved = { draft_version: number, command_id: string, };
+export type ConfigDraftSaved = { draft_hash: string, command_id: string, };
 
-export type ConfigApply = { section: string, draft_version: number, };
+export type ConfigApply = { draft_hash: string, };
 
-export type ConfigSnapshot = { versions: { [key in string]: number }, };
+export type ConfigSnapshot = { version: number, waiting: Array<ConfigWaitingItem>, };
 
-export type ConfigOutcome = { "state": "APPLIED", section: string, version: number, effective_ts_ns: number, } | { "state": "REJECTED", reason_code: string, evidence: Record<string, unknown>, };
+export type ConfigOutcome = { "state": "APPLIED", version: number, applied_ts_ns: number, waiting: Array<ConfigWaitingItem>, } | { "state": "REJECTED", reason_code: string, evidence: Record<string, unknown>, };
 
 export type TopicCall = { "op": "subscribe" } & TopicList | { "op": "unsubscribe" } & TopicList | { "op": "resync" } & OneTopic;
 
