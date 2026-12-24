@@ -9,4 +9,5 @@
 #![cfg_attr(test, allow(clippy::float_arithmetic))]
 
 pub mod instance;
+pub mod open;
 pub mod paths;
