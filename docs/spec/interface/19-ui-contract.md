@@ -14,14 +14,18 @@ app's own window and the operations of this file (REQ-SEC-002). The UI is the on
 - **Three kinds.** A `COMMAND` asks an owner to change something. A `QUERY` reads. An `EVENT`
   is a topic the engine publishes.
 - **Command envelope.** Every command carries `command_id` (UUIDv7) and `idempotency_key`
-  beside its body. The answer is either accepted, `{"command_id": …}` plus the ids the command
+  beside its body. The UI makes the key once per user action, 32 random bytes written as 64
+  hexadecimal characters, and reuses it only to send that same action again (05 §1). The answer
+  is either accepted, `{"command_id": …}` plus the ids the command
   created, or refused, `{"reason_code", "message", "evidence"}` (REQ-API-001). The outcome
   (fill, reject, applied) arrives as an event on the topic of the command's domain.
 - **Check commands.** `orders.preflight`, `spreads.preflight` and `studio.preview` change
   nothing but the token or the remembered draft hash. Their accepted answer carries the result
   of the check, and no outcome event follows.
 - A repeated idempotency key returns the original answer and has no second effect
-  (REQ-A-017).
+  (REQ-A-017). A resend carries the same `command_id` and key as the first send. A new user
+  action always has a new key, so a deliberate repeat (the kill switch engaged again, a setting
+  saved back to an earlier value) takes effect.
 - **Queries** read projections only and change no state (REQ-API-003).
 - **Event topics** send a snapshot, then sequenced deltas. When the UI sees a sequence gap it
   resyncs that topic (REQ-API-004, §5).
@@ -29,19 +33,21 @@ app's own window and the operations of this file (REQ-SEC-002). The UI is the on
   gives the first screen or a detail view; the topic keeps it current.
 - Handlers are thin: check the owner session → validate the shape → send one typed message
   to one owner → return. Business rules live in the owner, not the handler.
-- Money, prices and quantities are decimal strings (REQ-A-016). Times are `ts_ns` integers
-  (UTC) plus ISO strings for display.
+- Money, prices and quantities are decimal strings (REQ-A-016). A number with more than six
+  decimals is refused with `INVALID_SHAPE`, never rounded. Times are `ts_ns` integers (UTC)
+  plus ISO strings for display. A `ts_ns` is larger than a browser reads exactly, so the UI
+  shows times from the ISO string, never sends a `ts_ns` back and never uses one as a key;
+  order comes from `seq`.
 - **One contract version.** The UI and the engine ship in one app. `QUERY system.version`
-  returns the contract version and the UI checks it when it starts. CI fails when the
-  generated TypeScript types differ from the committed ones (REQ-API-008).
+  returns the contract version and the UI checks it when it starts. The contract version is the
+  SHA-256 of the generated type files; the generator writes it as a constant for both sides. CI
+  fails when the generated TypeScript types differ from the committed ones (REQ-API-008).
 - **Owner session.** `COMMAND session.login` unlocks the app for the owner (REQ-SEC-001).
   While the app is locked, only the operations the Login page needs are served
   (`owner.create` on first run, `session.login`, `system.status`, `system.version`).
 - **Re-authentication.** A command marked re-authenticated carries
-  `"reauth": {"password": …, "totp": …}` and is checked afresh, whatever the session's age:
-  `mode.go_live`, `safety.resume`, `studio.approve_live`, `studio.restore`,
-  `orders.owner_resolution`, and a `config.apply` that raises a risk limit (REQ-RSK-008) or
-  sets the live manual route to `ACCOUNT` (REQ-DRY-009).
+  `"reauth": {"password": …, "totp": …}` and is checked afresh, whatever the session's age.
+  The one list of these commands is 21 §5.
 
 Refusal envelope:
 
@@ -157,7 +163,7 @@ unique in this file. A keyed topic (`quotes`, `chain`, `bars`) has one row; its 
 | `COMMAND studio.rename` | ConfigAuthority | Rename the display name without changing the plan | T-API-104 |
 | `COMMAND studio.discard_draft` | ConfigAuthority | Discard the draft saved beside an applied definition | T-API-119 |
 | `COMMAND studio.validate` | ConfigAuthority | Validate a draft against the catalogue, its references and the provider's subscription capacity | T-API-105 |
-| `COMMAND studio.preview` | research (read-only replay) | Replay a validated draft over recorded bars, read-only | T-API-106 |
+| `COMMAND studio.preview` | runtime backtest runner (read-only replay) | Replay a validated draft over recorded bars, read-only | T-API-106 |
 | `COMMAND studio.apply` | ConfigAuthority | Apply a validated, previewed draft as the next version and swap the plan | T-API-107 |
 | `COMMAND studio.pause` | ConfigAuthority | Pause a definition (Disable) | T-API-108 |
 | `COMMAND studio.resume` | ConfigAuthority | Resume a paused definition | T-API-109 |
@@ -168,7 +174,7 @@ unique in this file. A keyed topic (`quotes`, `chain`, `bars`) has one row; its 
 | `COMMAND studio.withdraw_live_approval` | ConfigAuthority | Withdraw the live approval of one strategy version (16 §8) | T-API-132 |
 | `QUERY studio.live_approval` | ConfigAuthority | Return the approval status of one strategy version with the evidence it names (REQ-UI-059) | T-API-133 |
 | `QUERY studio.forward_report` | research | Return the forward report of one strategy version, generated from the journal (REQ-RSH-007) | T-API-134 |
-| `COMMAND research.start_run` | research | Start one backtest or study run on recorded sessions (33) | T-API-135 |
+| `COMMAND research.start_run` | runtime backtest runner | Start one backtest or study run on recorded sessions (33) | T-API-135 |
 | `QUERY research.runs` | research | List runs with their state | T-API-136 |
 | `QUERY research.report` | research | Return the report of one run (REQ-RSH-005) | T-API-137 |
 | `QUERY recorder.status` | Recorder | Return the recorder's state with its last write per instrument (REQ-RSH-002) | T-API-138 |
@@ -250,7 +256,7 @@ can answer with or show. A code of another spec keeps the meaning that spec give
 | `NOT_LOGGED_IN` | The app is locked and the operation needs the owner session | REQ-SEC-001 |
 | `UNKNOWN_ID` | The id named by the operation does not exist | REQ-A-018 |
 | `REAUTH_REQUIRED` | A re-authenticated command came without valid `reauth` | REQ-DRY-010, REQ-SAF-002, REQ-RSH-006 |
-| `NOT_READY` | The owner component has not finished its boot gate | 16 §7 |
+| `PLATFORM_NOT_READY` | The owner component has not finished its boot gate | 16 §7 |
 | `CONFIRMATION_REQUIRED` | Live Dry Run is turned off without `confirm` | REQ-DRY-002 |
 | `RTH_RESTART_BLOCKED` | A restart or quit inside the session window does not confirm the open positions and working orders | REQ-API-007 |
 | `OUT_OF_SCOPE` | A venue, instrument or option class outside the closed sets is named | REQ-G-010 |
@@ -272,7 +278,7 @@ can answer with or show. A code of another spec keeps the meaning that spec give
 | `FEED_STALE` | The feed of the instrument or its underlying is STALE or DOWN | REQ-MD-002 |
 | `HISTORY_NOT_READY` | Option history is below the readiness gate | REQ-MD-022 |
 | `VENUE_NOT_READY` | The venue is not READY | REQ-PRT-014 |
-| `ORDER_STATE_UNKNOWN`, `RECONCILING`, `SELL_OVERLAP` | New exposure is blocked on that ExposureKey | REQ-SAF-003 |
+| `ORDER_UNKNOWN`, `EXPOSURE_RECONCILING`, `SELL_OVERLAP` | New exposure is blocked on that ExposureKey | REQ-SAF-003 |
 | `SELL_WOULD_EXCEED_LONG` | A sell would exceed the attributable long | REQ-PRT-015 |
 | `OPPOSING_ALLOCATION_ON_CONTRACT` | An order would create allocations of opposite sign on one contract | REQ-A-025 |
 | `PROTECTION_STATE_UNKNOWN` | Protection state is unknown, so nothing is placed | REQ-PRT-005 |
@@ -284,7 +290,7 @@ can answer with or show. A code of another spec keeps the meaning that spec give
 | `PREVIEW_REQUIRED` | Apply names a draft that changed since its preview | REQ-STU-006 |
 | `SLOT_CAPACITY_EXCEEDED` | The plan would need more market-data subscriptions than the provider's certified capacity | REQ-STU-014 |
 | `DEFINITION_REFERENCED` | Archive of a scanner that an ACTIVE or PAUSED strategy uses | REQ-STU-008 |
-| `DEFINITION_ARCHIVED` | A lifecycle command other than restore names an archived definition | REQ-STU-010 |
+| `DEFINITION_ARCHIVED` | A lifecycle command other than restore names an archived definition; a rollback or import would restore a strategy version that names an archived scanner | REQ-STU-010 |
 | `NO_DRAFT`, `NEVER_APPLIED` | Discard of a draft that does not wait, or with no applied version to return to | REQ-STU-006 |
 
 ## 4. Key payloads
@@ -410,6 +416,20 @@ accepted `{ "command_id": … }`, then on the `config` topic:
 `{ "section": "shields", "version": 43, "state": "APPLIED", "effective_ts_ns": … }` or
 `{ "state": "REJECTED", "reason_code": "CONFIG_VALIDATION_FAILED", "evidence": { … } }`.
 
+`config.apply` and `config.rollback` carry `reauth` in the cases 21 §5 lists (the result raises a
+risk limit, sets the live manual route to `ACCOUNT` or enables automatic buyback); without a
+valid one they are refused with `REAUTH_REQUIRED`.
+
+A settings draft is held in memory by the ConfigAuthority and is lost when the engine stops;
+only an applied version is journaled. An apply that names a draft the ConfigAuthority does not
+hold is refused with `UNKNOWN_ID`.
+
+At the first start on an empty data directory the ConfigAuthority journals version 1 with the
+manifest defaults (cause `DEFAULTS`). The engine makes this record itself, so its idempotency
+key is a content hash (05 §1): the SHA-256 of the cause and the body hash. Every version a
+trade or a receipt names then has a stored body (REQ-CFG-005), and `QUERY config.section`
+always answers with a version.
+
 ### Spread exits and working spread orders (REQ-UI-027)
 
 `QUERY spreads.exits_preview` `{ "trade_id", "take_profit_pct", "stop_loss_pct" }` returns the
@@ -474,10 +494,11 @@ new DRAFT must pass validation and apply again (REQ-STU-010).
 **Rename** `COMMAND studio.rename {"name":"My SPX scalper"}` → `{"state":"RENAMED"}`; no plan swap, no new rule version.
 **Discard draft** `COMMAND studio.discard_draft` is refused `NO_DRAFT` when none waits and `NEVER_APPLIED` when the definition has no applied version to return to.
 **`studio` topic delta** (every event): `{"id","kind","name","state","version","live_approved?","open_trades?","reason_code?"}`.
-`COMMAND config.rollback` and `COMMAND config.import` never edit a stored version. A strategy version that
-names an ARCHIVED scanner is applied as a **new** version without it (`cause = ROLLBACK` or
-`IMPORT`); each exclusion is listed in `evidence.excluded` and shown as a diff before confirmation
-(REQ-STU-010).
+`COMMAND config.rollback` and `COMMAND config.import` never edit a stored version and are
+validated as a whole before apply. A strategy version they would restore that names an ARCHIVED
+scanner is not restored: it is refused with `DEFINITION_ARCHIVED` and listed in `evidence`, and
+everything else is restored. The owner changes the scanner list or restores the scanner first
+(12 §9.7, 26 scenario 64, REQ-STU-010).
 
 ### Strategy live approval (REQ-RSH-006, REQ-RSH-007, 16 §8)
 

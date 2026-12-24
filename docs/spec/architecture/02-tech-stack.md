@@ -9,12 +9,13 @@ A new dependency needs an ADR (ADR-0034).
 | Layer | Choice | Rule | Why |
 |---|---|---|---|
 | Language | Rust stable, edition 2024, pinned toolchain | `unsafe` is forbidden in the workspace (`#![forbid(unsafe_code)]`); `clippy -D warnings` | Memory safety without a garbage collector; the borrow checker enforces the single-writer design (REQ-A-001, REQ-G-007) |
-| Trading core | Plain OS threads and bounded channels from the standard library | One trading-core thread owns every account's state (ADR-0031); time comes from the input, never from the clock (REQ-A-012) | Simple to reason about, deterministic, replayable |
+| Trading core | Plain OS threads and bounded channels from the standard library | One trading-core thread owns every account's state (ADR-0031); time and new identifiers come from injected sources, never from the system clock or a random generator inside the logic (REQ-A-012, 04 §4) | Simple to reason about, deterministic, replayable |
 | Edge I/O | Tokio | Bounded channels only; no blocking call inside async code; no Tokio type in `trading` | Mature async runtime for sockets and HTTP |
 | UI bridge | Tauri 2 commands and events, in `desktop` | Handlers are thin: validate → send one typed message to one owner → return (REQ-API-002). No listening socket (REQ-SEC-002) | One process, one contract (ADR-0025) |
-| Contract | `serde` types in `api`; `ts-rs` generates TypeScript | CI fails when generated UI types differ from committed ones (REQ-API-008) | One source of truth for UI and engine |
-| Numbers | `Px` = i64 micro-dollars, `Qty` = i64, `Money` = i128 micro-dollars with its currency | No floats in price, quantity or money (REQ-A-016) | V1 lost 2.40 → 2.35 to float rounding |
-| Journal and projections | SQLite via `rusqlite` (bundled), WAL mode, `synchronous=FULL` (`fullfsync` on macOS); one append-only `journal` table and its projections in one file | The only source of truth; one writer thread; every venue mutation waits for its commit (REQ-A-007, REQ-A-008, REQ-A-013, ADR-0031) | A proven durable store instead of a hand-written log |
+| Contract | `serde` types in `api`, sent as JSON with `serde_json`; `ts-rs` generates TypeScript | CI fails when generated UI types differ from committed ones (REQ-API-008) | One source of truth for UI and engine |
+| Identifiers and hashes | `uuid` (version 7 only), `sha2` | Every identifier the engine creates comes from the injected id source (05 §1): random in production, seeded in replay, backtest and tests. Security randomness comes from the operating system and is never seeded | The same input gives the same journal bytes (33 §1) |
+| Numbers | `Px` = i64 micro-dollars, `Qty` = i64, `Money` = i128 micro-dollars with its currency | No floats in price, quantity or money (REQ-A-016). Float arithmetic is denied by lint in every crate and allowed only in tests and in the analysis modules this specification names: Greeks and IV (05 §2) and research statistics | V1 lost 2.40 → 2.35 to float rounding |
+| Journal and projections | SQLite via `rusqlite` (bundled), WAL mode, `synchronous=FULL` (`fullfsync` on macOS); one append-only `journal` table and its projections in one file. Journal payloads are encoded with `postcard` and framed with `crc32c` (10 §2) | The only source of truth; one writer thread; every venue mutation waits for its commit (REQ-A-007, REQ-A-008, REQ-A-013, ADR-0031) | A proven durable store instead of a hand-written log |
 | Bar cache, recordings | SQLite files (`market.db`, one file per recorded session and instrument) | One writer; refillable or append-only; never on the trading path | Same dependency, queryable |
 | Migrations | `rusqlite_migration` | Forward only; backup first (REQ-REL-012) | |
 | IBKR | `ibapi` crate (TWS API through IB Gateway) | Spike first (D-06); fallback is a small owned TWS socket client | No official Rust SDK exists |
@@ -22,11 +23,11 @@ A new dependency needs an ADR (ADR-0034).
 | Simulator | `adapters::sim` (SimBroker, the one fill model), `adapters::replay` (recorded data as a feed) | The only fill model; used by backtest, replay, Dry Run and simulated manual orders (REQ-RSH-001) | One engine for research and trading |
 | Alerts | Telegram Bot API over `reqwest`; SMTP via `lettre` | Never on the trading path (REQ-ALR-003) | |
 | Time | `chrono`, `chrono-tz`, calendar data files, monotonic clock | All timestamps i64 nanoseconds; session dates in the calendar's named zone (REQ-A-032) | |
-| Observability | `tracing`, `hdrhistogram`; figures shown in the Dashboard Diagnostics drawer | Every pipeline stage stamped (REQ-PERF-005). No metrics endpoint, no telemetry (REQ-SEC-007) | |
+| Observability | `tracing` with `tracing-subscriber`, `hdrhistogram`; figures shown in the Dashboard Diagnostics drawer | Every pipeline stage stamped (REQ-PERF-005). No metrics endpoint, no telemetry (REQ-SEC-007) | |
 | Secrets | OS keychain via `keyring` | Never in a file, log or database (REQ-SEC-003) | |
 | Desktop | Tauri 2; the engine is linked into the app | Closing the window hides it and never stops the engine (REQ-REL-004) | Small installer, native webview, no service |
 | Updates | Tauri updater with an ed25519-signed manifest; one channel | Owner-started; applied only in a safe window; rolled back on a failed health check (REQ-REL-002, REQ-REL-003) | |
-| Build | `cargo xtask` (check, test, bench, spec-check, release, rebuild-projections) | Single entry point | |
+| Build | `cargo xtask` (check, test, bench, spec-check, release, rebuild-projections). Tools that are run and never linked: `tauri-cli`, `cargo-deny` | Single entry point. `xtask` depends on no workspace crate | |
 
 Third-party code compiled into the binary that is not Rust: SQLite (C, bundled by `rusqlite`) and
 the operating system's webview used by Tauri. The project writes no C, C++, Python or Zig
@@ -45,7 +46,7 @@ screen moves to the generated contract (ADR-0028); the screens themselves stay.
 | Charts | Hand-drawn SVG candles, lines and Moxy in `src/shared/chart`, one component for Manual, the Strike chart and the trade study | When ticks stream, move the drawing to canvas behind the same component; no page changes |
 | Forms | The Config forms are generated from the config manifest (18); the Studio's condition builder is generated from the rule catalogue | No hand-written config forms (REQ-CFG-001) |
 | Validation | `zod` at the data boundary: every response is checked against a schema before a screen sees it | A bad reply is a visible error, never a silent default; a missing value shows as "—", never zero |
-| Data access | Typed functions in `src/data/*` over the generated contract in `src/contract/` | Pages never call the bridge directly; lint enforces it. No rule, sizing, ledger, protection or fill logic under `ui/` (REQ-UI-056) |
+| Data access | Typed functions in `src/data/*` over the generated contract in `src/contract/`; the bridge is called through `@tauri-apps/api` | Pages never call the bridge directly; lint enforces it. No rule, sizing, ledger, protection or fill logic under `ui/` (REQ-UI-056) |
 | Styling | CSS Modules and design tokens (`theme/tokens.css`); data-driven values reach CSS through one hook, never inline `style` | No inline `style`; files at most 300 lines, functions at most 60, complexity at most 12 |
 | Fonts | Bundled locally (`@fontsource`) | No network request of any kind (REQ-UI-043) |
 

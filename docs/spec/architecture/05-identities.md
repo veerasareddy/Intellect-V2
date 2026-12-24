@@ -17,12 +17,12 @@ generated into the UI contract (REQ-API-008).
 | AccountRef | `venue:environment:account_number` | `ibkr:paper:DU1234567` | Environment is part of the identity (R02): the same account text in paper and live is two accounts. Masked to last 4 digits in alerts and logs |
 | ExposureKey | `venue:environment:account:ContractId` | `ibkr:paper:DU1234567:SPXW:SPX:20261112:5900:C` | Scope of the broker position, quarantine and reconciliation. Trades hold **allocations** on it (10 §3). For stock delivered by exercise or assignment (09 §5a) the last part is `STK:<UnderlyingId>`; such a key is never tradeable |
 | AllocationId | `ExposureKey` + `trade_id` (+ `leg_id` for a spread leg) | `…:5900:C#T-7F3K2Q` | Scope of protection, lots and P&L for one trade |
-| TradeId | UUIDv7; display `T-` + 6 base32 chars | `T-7F3K2Q` | Created only when an order is about to be sent (REQ-A-021) |
+| TradeId | UUIDv7; display `T-` + 6 base32 chars | `T-7F3K2Q` | Created only when an order is about to be sent (REQ-A-021). The six characters come from the id's random part, because a version-7 id starts with the time |
 | OrderId | UUIDv7 | `01J…` | Intellect's identity of an order. **Never sent as a native broker ID** and never truncated into one (R03); the venue sees a NativeOrderIdentity (§1a) |
 | NativeOrderIdentity | Per venue: native order ID, stable host ID, client reference, connection | `{ibkr, paper, DU…, order_id 30412, perm_id 1840023391, order_ref "I2K7Q3M9X1P", client_id 701}` | Allocated and journaled **before** the order's durable commit (§1a) |
 | ExecKey | `(venue, environment, account, native_exec_id, correction_seq)` | `(ibkr, paper, DU1234567, 0000e0d5.6730f1a2.01, 1)` | Dedupe key (REQ-ACC-001). Native execution IDs are unique only inside one broker account, so they are never deduplicated across venue, environment or account (R02). A correction keeps the base ID, increments `correction_seq` and links `corrects` to the key it replaces |
 | CommandId | UUIDv7 | | One per command of the UI contract (19) |
-| IdempotencyKey | SHA-256 of the logical operation (`trade_id`, action, params) | | Same key twice → original outcome, no second effect (REQ-A-017) |
+| IdempotencyKey | For what the engine produces (a signal, an action on a trade): SHA-256 of the logical operation (`trade_id`, action, params). For an owner command: 32 random bytes made by the UI once per user action, written as 64 hexadecimal characters on the wire. Both forms are 32 bytes, the one form the journal stores (10 §2) | | Same key twice → original outcome, no second effect (REQ-A-017). The UI reuses a key only to send the same action again, with the same `command_id`; a new action always has a new key, so a deliberate repeat (engaging the kill switch twice, saving a setting back to an earlier value) is a new command. Where a processed key is remembered is stated below the table |
 | EventId | UUIDv7 per journal record | | Distinct from idempotency key and payload hash |
 | PayloadHash | SHA-256 of canonical payload bytes | | Conflict detection only |
 | DecisionId | UUIDv7 per signal evaluation | | Suppressed signals create no trade |
@@ -31,6 +31,21 @@ generated into the UI contract (REQ-API-008).
 | ScannerId | `[a-z][a-z0-9_]{2,39}`; user-created: `sc_` + 8 base32 | `sc_7f3k2q4m`, template `spx_oss_call_2m` | **Immutable**, assigned at creation, unique for the life of the install, **never reused**, also after the scanner is archived (12 §9.1, REQ-STU-001). The display name is separate and may change |
 | StrategyId (= LaneId) | Same format; user-created: `st_` + 8 base32 | `st_m2x9d1ab`, template `spx_oss_2m` | Same rules as ScannerId. `LaneId` in this spec means the StrategyId of a strategy lane |
 | DefinitionVersion | Integer from 1, per ScannerId or StrategyId | `v3` | Every applied change is a new version; a version is never edited. A TradeProposal carries `(strategy_id, strategy_version, scanner_id, scanner_version, decision_id)` (REQ-STU-007), and a trade stores the strategy id and version it entered under |
+
+**Where an identifier comes from (REQ-A-012).** Every identifier the engine creates (the UUIDv7
+ids of this table, and the random part of a new ScannerId or StrategyId) is drawn from one **id
+source** that the wiring injects beside the clock (04 §4): random in production, seeded in
+replay, backtest and tests. No other engine code creates an identifier. A drawn id is journaled
+with its record, so recovery reads it and never draws it again. An id made by the UI (a
+`command_id`, the key of an owner command) is part of the input and is recorded with it.
+Randomness for security (password salts, encryption nonces, pairing tokens: 21) comes from the
+operating system and is never seeded.
+
+**Where a processed key is remembered (REQ-A-017).** A command that changes state writes a
+journal record that carries its key (10 §2). The answer to a resend is rebuilt from that record,
+also after a restart. A command that wrote no record (a refusal, a check, a settings draft held
+in memory) changed nothing durable: its answer is kept until the engine stops, and after a
+restart a resend is handled as a new command, which cannot apply an effect twice.
 
 ### 1a. Native order identity and execution scope (REQ-A-028, REQ-A-029)
 
@@ -140,6 +155,11 @@ Rules:
 - Rounding to a tick is integer division on micro-dollars against the tier's tick, so an
   on-tick price is unchanged (REQ-MD-008).
 - Greeks and IV are display/analysis values and may be f64; they never enter money math.
+- A decimal string in a UI command or a configuration value with more than six decimals is
+  refused with `INVALID_SHAPE`. It is never rounded, because rounding would change a price
+  without the owner seeing it. This rule covers the owner's input only. A value reported by a
+  venue is a broker fact and is always stored (10 §3); how an adapter converts a venue value
+  with more decimals is defined with the first adapter, in M2.
 
 ## 3. Time
 
@@ -206,7 +226,24 @@ One registry (`core::reason`) holds every reason code (REQ-A-018). Each entry ha
 | `evidence_schema` | `{bars: Qty, required: Qty, contract: ContractId}` |
 
 A CI test asserts every refusal path returns a registered code with evidence matching its
-schema (T-A-018). Representative codes:
+schema (T-A-018).
+
+**A code enters the registry only with its full entry written here first.** The implementer
+never invents a category, a text or an evidence schema. Entries are added milestone by
+milestone, each with the refusal path that returns it. The entries of M0:
+
+| `code` | `category` | `text` (template) | `evidence_schema` |
+|---|---|---|---|
+| `INVALID_SHAPE` | `SYSTEM` | "The request does not match the contract: {field}" | `{field: text, problem: text}` |
+| `UNKNOWN_ID` | `SYSTEM` | "No {kind} with id {id}" | `{kind: text, id: text}` |
+| `OUT_OF_SCOPE` | `SYSTEM` | "{value} is outside the closed set of {kind}" | `{kind: text, value: text}` |
+| `CONFIG_VALIDATION_FAILED` | `CONFIG` | "{target} was refused: {count} value(s) are not valid" | `{target: text, problems: list of {field: text, problem: text}}`. `target` is the config section or the definition id |
+| `HALTED_RESUME_REQUIRED` | `MODE` | "The platform is halted: {halt_reason}" | `{halt_reason: text}`, an invariant name of 20 |
+
+Every other code named in this specification is a reserved name: it keeps the meaning of the
+section that uses it and gets its entry here in the milestone that builds its refusal path. A
+code has one name in every spec file. The list below is not complete: it holds the reserved
+names used by more than one section, and 19 §3 lists the ones a UI operation can show.
 
 `SESSION_CLOSED`, `TRADE_WINDOW_CLOSED`, `SIGNAL_COOLING`, `STRATEGY_RULE_FAILED`,
 `NO_STRIKE_IN_TOLERANCE`, `VOG_NO_GO`, `VOG_INSUFFICIENT_DATA`, `SIZE_BELOW_ONE_CONTRACT`,
@@ -215,12 +252,12 @@ schema (T-A-018). Representative codes:
 `ENTRIES_DISABLED`, `VENUE_NOT_READY`, `VENUE_ADAPTER_UNAVAILABLE`, `EXPOSURE_RECONCILING`,
 `ORDER_UNKNOWN`, `PROTECTION_STATE_UNKNOWN`, `TARGET_PROVENANCE_BROKEN`, `COMBO_UNSUPPORTED`,
 `INVALID_SPREAD_CLOSE_PRICE`, `FEED_STALE`, `PREFLIGHT_TOKEN_INVALID`, `RTH_RESTART_BLOCKED`,
-`CONFIG_VALIDATION_FAILED`, `DUPLICATE_COMMAND`, `CRASH_BEFORE_SEND`, `OUT_OF_SCOPE`,
-`STRATEGY_NOT_LIVE_APPROVED`, `HALTED_RESUME_REQUIRED`, `RISK_MAX_QTY`, `QUOTE_NOT_QUALIFIED`,
+`DUPLICATE_COMMAND`, `CRASH_BEFORE_SEND`,
+`STRATEGY_NOT_LIVE_APPROVED`, `RISK_MAX_QTY`, `QUOTE_NOT_QUALIFIED`,
 `HISTORY_NOT_READY`, `SELL_OVERLAP`, `LEG_EXPOSURE`, `BROKER_SUMMARY_STALE`, `PLATFORM_NOT_READY`,
 `MANUAL_ROUTE_UNCONFIRMED`, `CALENDAR_UNKNOWN`, `WEALTH_EXCLUDED_BOOK`, `HALT_CONDITION_UNHEALTHY`,
 `LIVE_EVIDENCE_INSUFFICIENT`, `NOT_SIMULATOR_MODE`.
-Contract codes (19 §conventions): `INVALID_SHAPE`, `NOT_LOGGED_IN`, `UNKNOWN_ID`, `REAUTH_REQUIRED`.
+Contract codes (19 §conventions): `NOT_LOGGED_IN`, `REAUTH_REQUIRED`.
 Studio codes (the STU requirements of 01): `STRATEGY_NOT_ACTIVE`, `SCANNER_NOT_ACTIVE`,
 `DEFINITION_ARCHIVED`, `DEFINITION_REFERENCED`, `SLOT_CAPACITY_EXCEEDED`, `RULE_UNSUPPORTED`,
 `RULE_PARAMETER_INVALID`, `PREVIEW_REQUIRED`.

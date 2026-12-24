@@ -48,7 +48,9 @@ first (27).
 **Not in V2.0:** AI features (postmortem, discovery, Ask-AI), Charts, Live Feed and Labs pages,
 the daily system report, session time machine, mobile companion, SMS, an automated spread lane
 (D-05), partial targets and a trailing stop (ADR-0035, 32 §7), the 0DTE option flow panel
-(ADR-0035). Nothing in this list is
+(ADR-0035). Also not in V2.0, deferred by D-14: scanner fusion and candidate ranking, Strategy
+DNA, pattern mining, a strategy drift monitor, a live-track view, the theatre replay and an
+integration-test page. Nothing in this list is
 added without an ADR and a new freeze.
 
 ## 2. Success criteria
@@ -119,10 +121,10 @@ added without an ADR and a new freeze.
 - **REQ-RSK-001** An automated entry SHALL pass through exactly three immutable records: a TradeProposal from the signal pipeline (contract, direction, entry and exit terms, strategy and config versions, market snapshot; no risk claim), an ApprovedIntent from the RiskAuthority (the proposal's terms unchanged, plus quantity, the risk reserved and every rail checked), and an order from the AccountAuthority; an intent whose terms differ from its proposal SHALL be refused with `INTENT_TERMS_CHANGED`.
 - **REQ-RSK-002** The RiskAuthority SHALL size every automated entry as `floor(risk_capital × risk.per_trade_risk_pct ÷ loss_per_unit)`, where risk_capital is the execution account's real equity limited by `risk.capital_cap` (30 §3), and loss_per_unit is entry limit × multiplier × the shield's hard-stop fraction for a long option (the full premium when `risk.size_on_full_premium` is on) and the maximum loss per unit for a spread; a strategy MAY lower the risk fraction and SHALL NOT raise it.
 - **REQ-RSK-003** Sizing SHALL round down only; WHEN the result is below one contract the entry SHALL end as NO_TRADE with `SIZE_BELOW_ONE_CONTRACT`, and WHEN the order price moves more than one tick after sizing the intent SHALL be void and the proposal SHALL be sized again.
-- **REQ-RSK-004** An approved quantity SHALL satisfy `qty × loss_per_unit ≤ risk budget`, `qty × entry limit × multiplier ≤ risk.max_position_cost_pct × risk_capital`, and the broker's buying power after committed reservations; otherwise the entry SHALL be refused with `RISK_BUDGET_EXCEEDED`, `POSITION_COST_EXCEEDED` or `INSUFFICIENT_BUYING_POWER` and the evidence.
+- **REQ-RSK-004** An approved quantity SHALL satisfy, for an automated entry, `qty × loss_per_unit ≤ risk budget` (a manual order is not held to this budget, REQ-RSK-007) and, for every entry, `qty × entry limit × multiplier ≤ risk.max_position_cost_pct × risk_capital` and the broker's buying power after committed reservations; otherwise the entry SHALL be refused with `RISK_BUDGET_EXCEEDED`, `POSITION_COST_EXCEEDED` or `INSUFFICIENT_BUYING_POWER` and the evidence.
 - **REQ-RSK-005** Every working entry SHALL hold a journaled risk reservation equal to its worst-case loss, released only when the order is terminal with evidence; the RiskAuthority SHALL keep `risk_capital − Σ committed risk ≥ 0` across all accounts, where committed risk (open allocations, working entry reservations, UNKNOWN orders, late-fill watches) is rebuilt from the journal on restart, and SHALL refuse approval on a broker summary older than its venue's limit (`venue.{venue}.account_summary_max_age_s`).
 - **REQ-RSK-006** An ApprovedIntent SHALL expire after `risk.intent_ttl_ms`; the AccountAuthority MAY refuse an intent for an operational reason (REQ-API-009) and SHALL NOT change its contract, side, quantity, price or exit terms.
-- **REQ-RSK-007** A manual order SHALL pass through the same RiskAuthority: the owner's quantity SHALL be checked against every rail and refused with a reason when it breaks one, never resized.
+- **REQ-RSK-007** A manual order SHALL pass through the same RiskAuthority: the owner's quantity SHALL be checked against every rail except the per-trade risk budget, which sizes automated entries only and is shown in the ticket as information (30 §6), and SHALL be refused with a reason when it breaks one, never resized.
 - **REQ-RSK-008** No risk setting SHALL rise automatically: the engine SHALL NOT increase size after a loss, after a win, to recover a drawdown or to reach a wealth-plan target, and SHALL NOT force or hurry a trade; raising a risk limit SHALL be an owner command with re-authentication.
 
 ### SAF — Safety states (ADR-0030)
@@ -267,7 +269,7 @@ added without an ADR and a new freeze.
 - **REQ-ALR-003** A slow or failing alert provider SHALL NOT delay any fill handling, protection or journal write; a full queue SHALL record the alert as SUPPRESSED with a reason.
 - **REQ-ALR-004** Telegram SHALL be paired to this install's owner with a single-use token, and email destinations SHALL be verified before use.
 - **REQ-ALR-005** Messages SHALL be rendered from typed templates with per-channel escaping, and account numbers SHALL be masked in external messages.
-- **REQ-ALR-006** Alerts SHALL be rate-limited and deduplicated per (event, channel), and every delivery attempt SHALL be audited with one of QUEUED, SENDING, SENT_TO_PROVIDER, RETRY_SCHEDULED, FAILED_PERMANENT, SUPPRESSED.
+- **REQ-ALR-006** Alerts SHALL be rate-limited and deduplicated per (event, channel, recipient), and every delivery attempt SHALL be audited with one of QUEUED, SENDING, SENT_TO_PROVIDER, RETRY_SCHEDULED, FAILED_PERMANENT, SUPPRESSED.
 - **REQ-ALR-007** The alert catalogue SHALL contain the event keys listed in 17, each with a fixed default severity.
 - **REQ-ALR-008** The owner SHALL be able to enroll several receive-only recipients per channel; each SHALL be verified before use and SHALL have no command authority.
 

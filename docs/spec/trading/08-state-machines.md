@@ -491,7 +491,7 @@ A display state only. It never sizes, approves, blocks, delays or forces a trade
 
 | From | Event / guard | To | Test |
 |---|---|---|---|
-| — | Spread approved by the RiskAuthority (an automated lane is sized; a manual quantity is checked and never resized) and the venue is certified for the combo structure (31) | PLANNED | T-FSM-125 |
+| — | Spread approved by the RiskAuthority (the owner's quantity is checked against the rails and never resized) and the venue is certified for the combo structure (31) | PLANNED | T-FSM-125 |
 | — | Venue not certified for the combo structure | refused `COMBO_UNSUPPORTED` (no legging) | T-FSM-126 |
 | PLANNED | Combo order written | COMBO_WORKING | T-FSM-127 |
 | COMBO_WORKING | All legs filled in ratio | OPEN | T-FSM-128 |

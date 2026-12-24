@@ -27,7 +27,7 @@ p50, p95, p99 and p99.9.
 | Burst 10× | Ten times the reference rate | 60 s | During a burst of 50 fills |
 | Burst 20× | Twenty times the reference rate | 60 s | During a burst of 50 fills |
 | Reconnect | Reference | 5 min | One venue drops and resyncs mid-run |
-| Durable commit | Reference | One trading day | SQLite full-sync commit on Linux, macOS (`F_FULLFSYNC`) and Windows, each as its own histogram. This run decides ADR-0031 §7 |
+| Durable commit | Reference. In M0, before recorded sessions exist, a declared synthetic day (10 §2a); repeated in M2 at the recorded rate | One trading day | SQLite full-sync commit on Linux, macOS (`F_FULLFSYNC`) and Windows, each as its own histogram, with the records that waited behind a checkpoint reported separately. This run decides ADR-0031 §7. Results are stored under `testdata/perf/` |
 
 The reference rate is taken from the first recorded live-data sessions, not assumed.
 

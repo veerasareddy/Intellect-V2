@@ -100,8 +100,8 @@ price moves more than one tick after sizing, the intent is void and the proposal
    rails for the owner's quantity, and a single-use token (REQ-API-006).
 3. Owner confirms (or Quick mode skips the dialog) and the UI sends the order command with the
    token (19).
-4. The RiskAuthority checks the owner's quantity against every rail and refuses with a reason
-   when it breaks one. It never resizes a manual order (REQ-RSK-007).
+4. The RiskAuthority checks the owner's quantity against every rail except the per-trade risk
+   budget (30 §6) and refuses with a reason when it breaks one. It never resizes a manual order (REQ-RSK-007).
 5. AccountAuthority creates the trade with origin `MANUAL`, policy `USER_MANAGED`.
 6. Fills follow the same path as an automated trade, except: no shield rules and no
    automatic exits. When the owner turned **TRG** on, a target sell is attached at
@@ -119,7 +119,7 @@ sequenceDiagram
   participant AA as AccountAuthority
   participant V as Venue adapter
   UI->>RA: place spread (iron condor, 4 legs, net credit 1.20, owner quantity)
-  RA->>AA: approved: manual quantity checked against the rails, never resized (an automated lane is sized here)
+  RA->>AA: approved: manual quantity checked against the rails, never resized
   AA->>AA: venue capability: native combo?
   alt combo supported
     AA->>V: PlaceComboOrder (one order, 4 legs)

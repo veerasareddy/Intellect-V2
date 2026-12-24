@@ -21,7 +21,7 @@ Pages that are not in V2.0 (01 §1) are not in the sidebar.
 | 5 | Positions | Manage open single-leg exposure | Single-leg positions and their working orders | Positions |
 | 6 | Wealth | Where the book stands against the plan | The tracker: wealth plans, the ladder as a hypothetical target line, wealth journal, withdrawals. The projection from the owner's own closed trades. No sizing figure (ADR-0024, REQ-UI-033, REQ-WM-016) | Wealth |
 | 7 | Analytics | What to change | Actionable statistics and attribution (statistics only: the trade list lives in Portfolio and Trade Story, REQ-UI-038) | Trade Logs + Tracking (stats part) |
-| 8 | Manual | Place a trade as fast and safely as possible | Underlying chart, option chain, ticket (single-leg; spread ticket as in V1) | Manual |
+| 8 | Manual | Place a trade as fast and safely as possible | Underlying chart, option chain, ticket (single-leg; a spread ticket is optional, REQ-UI-015) | Manual |
 | 9 | Spreads (Spread Command Center) | Everything multi-leg after entry | Open spreads, spread orders, spread history, spread stats | Spread Manager |
 | 10 | Config | Change behaviour safely | All settings, versions, rollback; Connect; the Scanner & Strategy Studio (A18) | Configuration |
 
@@ -76,7 +76,8 @@ milestone (27).
 
 ### 1c. V1 behaviour kept on purpose
 
-- The Manual page keeps V1's spread ticket (SINGLE / MULTI). Open spreads, spread orders and
+- The Manual page may offer V1's spread ticket (SINGLE / MULTI); V2 offers it on the Spreads
+  page as Quick spread (REQ-UI-009, REQ-UI-015, REQ-UI-028). Open spreads, spread orders and
   spread history are tables only in Spreads; Manual shows V1's one-line "Spread positions &
   orders" strip that links there (REQ-UI-009). The engine-side Spread Desk separation
   (14 §9) is unchanged.
@@ -86,9 +87,10 @@ milestone (27).
 ## 2. Spread separation (REQ-UI-009, REQ-SPR-008 … REQ-SPR-011)
 
 Spreads have their own engine desk (14 §9), their own live topics, their own
-statistics and one owning page (Spreads). Their results count toward the wealth plan their lane
-names (14 §10). Positions and Analytics never list spreads; single-leg stats never count
-them. Manual offers V1's spread ticket and a one-line summary; the Dashboard and Portfolio show
+statistics and one owning page (Spreads). Their results count toward the wealth plan chosen in
+the ticket, by default the active plan (REQ-SPR-010, 14 §10). Positions and Analytics never list spreads; single-leg stats never count
+them. Manual carries a one-line summary and may offer V1's spread ticket (REQ-UI-009); the
+Dashboard and Portfolio show
 one "Spreads" summary line each.
 
 ## 3. Scalper Grade (Manual page) (REQ-UI-015 … REQ-UI-025)
@@ -110,8 +112,8 @@ It is measured, not described.
 
 Preflight runs continuously (REQ-UI-018): venue ready, kill switch, safety state, feed fresh,
 tick grid, fat-finger band, max quantity, max positions, position cost and broker buying power.
-The RiskAuthority checks the owner's quantity against every rail and never resizes it
-(REQ-RSK-007). The single-use preflight token (REQ-API-006) is refreshed in the background, so
+The RiskAuthority checks the owner's quantity against every rail except the per-trade risk
+budget, which the ticket shows as information (30 §6), and never resizes it (REQ-RSK-007). The single-use preflight token (REQ-API-006) is refreshed in the background, so
 pressing BUY never waits on a round trip.
 
 ## 4. Product flows
@@ -191,7 +193,8 @@ and attribution by VIX and hour (owner-approved trim, 2026-11-13).
 Not provided in V2.0 (D-14): weekday heatmap, conversion funnel
 (blocked-signals covers it), timing-intelligence grid, daily system report, MFE/MAE excursion
 panel, AI postmortem, per-trade bar chart, trade heatmap, hold-time histogram, regime
-attribution, HTML export. GEX walls, max pain and IV rank are still computed by the engine
+attribution, an HTML export of the single-leg trades (the spread history keeps its own,
+REQ-UI-031). GEX walls, max pain and IV rank are still computed by the engine
 (REQ-MD-010) and shown in the Dashboard market-context strip and on the Options page (D-36,
 REQ-UI-055).
 
@@ -202,7 +205,7 @@ REQ-UI-055).
 | 0DTE on six instruments | SPX, SPY and QQQ; VIX for analytics only | REQ-G-004. ADR-0023 excludes ES, NQ and IWM; remove them from the site |
 | VIX regime filter | Yes | Strategy rules, Analytics stat |
 | 10-year yield (TNX) regime axis | **No** | Owner decision 2026-11-13: dropped. Remove from the site. |
-| Scanner catalogue (MACD, EMA, Fib, SMI, ADX, ORB, VWAP …) | Yes, ported one by one | Claim a count only after the port is counted |
+| Scanner catalogue (MACD, EMA, Fib, SMI, ADX, ORB, VWAP …) | Yes, for the conditions of the rule catalogue (12 §9.2), ported one by one. Fib and SMI have no condition there and are not offered | Claim a count only after the port is counted; remove Fib and SMI from the site until a condition exists |
 | Delta strike selection, liquidity gate | Yes | 12 |
 | Veera Rules | Yes | Ported rule by rule |
 | Single authority, one protective sell, broker-zero close, durable outbox | Yes | 06, 13; V2 names differ from V1 Python names |

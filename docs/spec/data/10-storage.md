@@ -9,6 +9,8 @@ The data directory is on the owner's machine and never in the repository (04 §1
 
 ```
 <app data>/IntellectV2/
+├── instance.lock    locked by the running engine: one instance per data directory (21 §3)
+├── raise.request    left by a second start; the running app raises its window and removes it
 ├── intellect.db     the journal and its projections
 ├── market.db        bar cache
 ├── emergency.log    risk-reducing commands when the journal cannot commit
@@ -34,7 +36,7 @@ SQLite settings:
 
 | File | Mode | `synchronous` | Meaning |
 |---|---|---|---|
-| `intellect.db` | WAL, `foreign_keys = ON` | `FULL`, with `fullfsync = ON` on macOS so every commit uses `F_FULLFSYNC` | A commit returns only when its bytes are on stable storage |
+| `intellect.db` | WAL, `foreign_keys = ON`, `wal_autocheckpoint = 0` on the write connection | `FULL`, with `fullfsync = ON` on macOS so every commit uses `F_FULLFSYNC` | A commit returns only when its bytes are on stable storage. No commit carries a checkpoint (§2) |
 | `market.db` | WAL | `NORMAL` | A lost tail is refilled from the provider |
 | A recording file | WAL | `NORMAL` | A crash can lose the last moments of the session; at the session's end the file is checkpointed, closed and never written again |
 
@@ -92,6 +94,15 @@ CREATE TRIGGER journal_no_delete BEFORE DELETE ON journal
   leaves the engine until its record is inside `durable_seq` (REQ-A-013, 04 §5).
 - **What others see.** Queries read the projection tables, so they see committed state only.
   Alerts are created from committed records (REQ-ALR-001).
+- **Checkpoint.** SQLite's automatic checkpoint is off on the write connection, because it runs
+  inside a commit and makes that one commit much slower. The journal writer runs the checkpoint
+  itself, in `PASSIVE` mode, after a commit, and only when no record waits and more frames
+  than a threshold are not yet checkpointed. `PASSIVE` never waits for a reader: while a long
+  reader (the backup copy, an integrity check) holds an older snapshot it moves what it can, and
+  the rest follows at a later idle moment. A checkpoint that fails or cannot finish is not a
+  journal failure: no commit depends on it; it is logged and tried again. The threshold comes
+  from the M0 measurement, which also shows whether the file needs a hard bound. Nothing more
+  is built before that (§2a, ADR-0031).
 - **Crash.** SQLite rolls back a transaction that did not finish. A record is either in the
   journal together with its projection rows, or absent. Nothing is truncated by hand.
 - **Failure.** A commit that returns an error raises HALT `journal_append_failures`: the
@@ -149,7 +160,13 @@ Before the first trading milestone (27) the durable commit is measured on macOS,
 Linux for one day of the reference load, and the histograms are stored (REQ-PERF-009). The 35 ms
 hand-off targets stay (REQ-PERF-001, REQ-PERF-002). The same M0 run records, on a journal of
 that day's size, the journal's growth per session, the size and the duration of a backup (§5),
-and the cost of `quick_check` and `integrity_check` (§4). Until then no figure is assumed.
+and the cost of `quick_check` and `integrity_check` (§4). It reports the duration of each
+checkpoint, the longest time a record waited behind one and the largest size the write-ahead
+file reached, and from them the checkpoint threshold of §2. Until then
+no figure is assumed. Before recorded sessions exist (M2) the day is a declared synthetic one,
+with stand-in projection rows so that a commit carries a realistic write; the run is repeated in
+M2 at recorded rates. The backup figure of M0 is the consistent copy of the file; compression
+and encryption are chosen by an ADR when the backup feature is built (ADR-0036).
 
 If the commit misses them, the fallbacks are these, in this order. The owner decides on the
 stored histograms. Neither is built ahead of the measurement.
@@ -386,7 +403,9 @@ CREATE TABLE trade_windows (
 
 CREATE TABLE alert_outbox (
   alert_id TEXT PRIMARY KEY, event_id TEXT NOT NULL, severity TEXT NOT NULL, lane TEXT NOT NULL,
-  channel TEXT NOT NULL, template_id TEXT NOT NULL, template_version INTEGER NOT NULL,
+  channel TEXT NOT NULL,
+  recipient TEXT NOT NULL,          -- 'owner' for the owner's own destination (always, for in-app), else the enrolled recipient (17 §4); part of the dedupe key
+  template_id TEXT NOT NULL, template_version INTEGER NOT NULL,
   status TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT,
   provider_ref TEXT, created_ts INTEGER NOT NULL, updated_ts INTEGER NOT NULL);
 ```
@@ -405,7 +424,7 @@ the content.
 
 | Table | Holds | Built from | Content defined in |
 |---|---|---|---|
-| `config_versions` | Every applied configuration version: number, hash, the whole body, cause, time. Never updated (REQ-CFG-003) | `ConfigVersionApplied` | 18 |
+| `config_versions` | Every applied configuration version: number, hash, the whole body, cause, time. Never updated (REQ-CFG-003). The cause is `DEFAULTS` for version 1, which the engine writes at its first start (19 §4), and `OWNER_EDIT` for an applied draft; rollback and import name theirs when they are built | `ConfigVersionApplied` | 18 |
 | `config_effective` | The one effective version number | `ConfigVersionApplied` | 18 |
 | `config_audit` | Per change: field, old value, new value, time, reason | `ConfigVersionApplied` | 18 |
 | `strategy_live_approvals` | Per strategy version: approval or withdrawal, the study and reports it names, time. Append-only (REQ-RSH-006) | `StrategyLiveApproved` and its withdrawal | 16 §8 |
@@ -538,7 +557,8 @@ itself built wrongly stops a commit, and that is a HALT.
   `backups/`.
 - The full `PRAGMA integrity_check` runs first (§4). If it fails, no backup is written and the
   earlier backups are kept.
-- One backup a day (`backups.daily_time_et`), keeping the last 14 (REQ-REL-008).
+- One backup a day (`backups.daily_time`, read in `owner.timezone`), keeping the last 14
+  (REQ-REL-008).
 - An extra backup before every update and every migration (REQ-REL-012).
 - Encryption key held in the OS keychain.
 - `market.db` is not backed up; it is refilled. Recording files are not part of these backups

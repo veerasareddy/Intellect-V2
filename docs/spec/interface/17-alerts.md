@@ -7,8 +7,8 @@ Alerts observe the trading system; they never take part in it (REQ-ALR-003).
 1. **Fact** — an authority commits a journal event (REQ-ALR-001).
 2. **Policy** — Notify maps the event key to severity, lane, template and channels using the
    effective alert config version.
-3. **Intent** — one alert intent per channel is written to `alert_outbox` (QUEUED) with a
-   dedupe key `hash(event_id, channel, template_version)`.
+3. **Intent** — one alert intent per channel and recipient is written to `alert_outbox`
+   (QUEUED) with a dedupe key `hash(event_id, channel, recipient, template_version)`.
 4. **Delivery** — lane workers send with a 5 s timeout, rate limit and retry (08 alert FSM).
 5. **Audit** — every attempt is stored with status, provider reference and error.
 
@@ -19,7 +19,7 @@ causes retries with backoff; nothing upstream waits.
 
 | Lane | Queue size | Workers | Rate limit | Contents |
 |---|---|---|---|---|
-| critical | 256 | 2 | 30/min per channel | Coverage gaps, unknown orders, disconnects, reconcile mismatch, journal lag, a HALTED safety state |
+| critical | 256 | 2 | 30/min per channel | Coverage gaps, shield actions, unknown orders, disconnects, reconcile mismatch, journal lag, a HALTED safety state, the warning before the computer sleeps |
 | trade | 1,024 | 2 | 20/min per channel | Entries, fills, protection, exits, receipts |
 | info | 1,024 | 1 | 10/min per channel; scanner events digested every 60 s | Signals, decisions, no-trade outcomes, strategy approvals, config, wealth, updates, the recorder |
 
@@ -31,13 +31,13 @@ causes retries with backoff; nothing upstream waits.
 | `strategy.suppressed` | INFO | info | in-app (digest) | — |
 | `vog.go` | INFO | info | in-app, Telegram | a fill |
 | `vog.no_go` | INFO | info | in-app (first per setup only) | — |
-| `vog.insufficient` | WARNING | info | in-app, Telegram | — |
+| `vog.insufficient` | INFO | info | in-app, Telegram | — |
 | `order.entry.submitted` | INFO | trade | in-app, Telegram | a fill |
 | `order.entry.partial` | INFO | trade | in-app, Telegram | full fill |
 | `order.entry.filled` | INFO | trade | in-app, Telegram | — |
 | `order.entry.rejected` | WARNING | trade | in-app, Telegram | — |
 | `protection.working` | INFO | trade | in-app | — |
-| `shield.action` | WARNING | trade | in-app, Telegram | that the exit filled |
+| `shield.action` | CRITICAL | critical | in-app, Telegram | that the exit filled |
 | `order.exit.filled` | INFO | trade | in-app, Telegram | final P&L before fees |
 | `trade.provisional` | INFO | trade | in-app | final |
 | `trade.final` | INFO | trade | in-app, Telegram, email | — |
@@ -70,6 +70,7 @@ causes retries with backoff; nothing upstream waits.
 | `update.applied` | INFO | info | in-app | — |
 | `update.rolled_back` | WARNING | info | in-app, email | — |
 | `doctor.warning` | WARNING | info | in-app | — |
+| `system.sleep_imminent` | CRITICAL | critical | in-app, Telegram, email | that stops and shields keep running while the computer sleeps |
 | `safety.halted` | CRITICAL | critical | in-app, Telegram, email | that it will clear by itself; only the owner's Resume ends it |
 | `safety.resumed` | INFO | critical | in-app, Telegram | that every block is gone; the state that follows is named |
 | `safety.degraded` | WARNING | info | in-app | that every entry is blocked; the scope is named |
@@ -91,6 +92,7 @@ The safety, approval, sizing and recorder keys come from the states added on 202
 | `strategy.not_live_approved_entry_refused` | A live entry of a version without approval was refused with `STRATEGY_NOT_LIVE_APPROVED`; the version keeps running in Dry Run | REQ-RSH-006 |
 | `risk.size_below_one_contract` | Sizing rounded down to less than one contract and the Decision ended as NO_TRADE with `SIZE_BELOW_ONE_CONTRACT` | REQ-RSK-003 |
 | `recorder.stopped` | The recorder stopped writing during a session with live market data; the message names the reason | REQ-RSH-002, REQ-MD-024 |
+| `system.sleep_imminent` | The operating system announced sleep while a position is open whose stops are engine-side; the message names each such position (added 2026-12-24, ADR-0037) | REQ-REL-013, 25 §10 |
 
 `strategy.approved` is a different event: the signal pipeline accepted a setup. It says nothing
 about the owner's live approval.
@@ -138,7 +140,8 @@ Plan {wealth_plan} · Receipt {receipt_ref} v{revision}
 
 ## 6. Delivery rules (REQ-ALR-006)
 
-- Dedupe: same `(event_id, channel, template_version)` is sent once.
+- Dedupe: same `(event_id, channel, recipient, template_version)` is sent once, so every
+  enrolled recipient gets the message (REQ-ALR-008).
 - Distinct fills are never merged; repeated partial fills may be coalesced into one message
   only when the in-app record keeps every fill.
 - Retries: backoff 1 s, 4 s, 16 s, 60 s, 300 s with jitter; then FAILED_PERMANENT.
@@ -244,8 +247,17 @@ as §12.2 allows):
 | `strategy.not_live_approved_entry_refused.v1` | INFO | REQ-RSH-006; `STRATEGY_NOT_LIVE_APPROVED` |
 | `risk.size_below_one_contract.v1` | INFO | REQ-RSK-003; `SIZE_BELOW_ONE_CONTRACT` |
 | `recorder.stopped.v1` | WARNING | REQ-RSH-002; the recorder stopped in a live-data session |
+| `risk.protection.over_coverage.v1` | CRITICAL | REQ-PRT-003; working protection exceeds the open quantity (short key `protection.over`) |
+| `engine.mode.started_safe.v1` | INFO | REQ-DRY-001; the engine started with live Auto Dry Run on (short key `mode.started_safe`) |
+| `engine.mode.dry_run_changed.v1` | WARNING | REQ-DRY-002; a Dry Run switch changed (short key `mode.dry_run_changed`) |
+| `engine.update.applied.v1` | INFO | REQ-REL-002; an update the owner started was installed (short key `update.applied`) |
+| `engine.doctor.warning.v1` | WARNING | REQ-REL-009; a Doctor check reports WARN or FAIL (short key `doctor.warning`) |
+| `engine.sleep.imminent.v1` | CRITICAL | REQ-REL-013, 25 §10; sleep announced while a position is open whose stops are engine-side (short key `system.sleep_imminent`) |
 
 The alert regression tests AT-01 … AT-36 are written out in 26 §3c, where AT-05 and AT-12 are
 retired. They are the M6 alert acceptance suite and test behaviours, not single keys: which test
 covers which key is mapped in the M6 task list (27). The seven keys added on 2026-12-23 are tested with their
-requirements (T-SAF-001, T-SAF-002, T-RSH-006, T-RSK-003, T-RSH-002).
+requirements (T-SAF-001, T-SAF-002, T-RSH-006, T-RSK-003, T-RSH-002). The six keys added on
+2026-12-24 (ADR-0037) are five short keys of §3 that had no canonical key and the warning
+before sleep, whose short key `system.sleep_imminent` is, like the others, only the name §3
+uses; their tests are mapped in the M6 task list with the others.
