@@ -12,8 +12,12 @@ const NO_DATA = { group: ['@/data/**'], message: 'Shared UI is presentational an
 const NO_SHARED = { group: ['@/shared/**'], message: 'This layer cannot import shared UI.' }
 const NO_ESCAPE = { group: ['../../*', '../../../*'], message: 'A feature cannot reach outside its own folder. Use @/shared or @/data.' }
 const NO_OTHER_FEATURE = { group: ['@/features/**'], message: 'Features cannot import each other. Move shared code to @/shared.' }
+const NO_TAURI = { group: ['@tauri-apps/**'], message: 'Only src/data/bridge.ts may import Tauri.' }
 
-const restrict = (...patterns) => ({ 'no-restricted-imports': ['error', { patterns }] })
+// A later block replaces the rule of an earlier one, so every list but the bridge's names NO_TAURI.
+const imports = (...patterns) => ({ 'no-restricted-imports': ['error', { patterns }] })
+const restrict = (...patterns) => imports(NO_TAURI, ...patterns)
+const DATA_LAYER = [NO_MOCK, NO_APP, NO_FEATURES, NO_SHARED]
 
 export default tseslint.config(
   { ignores: ['dist', 'node_modules', 'test-results', 'playwright-report', 'coverage', '*.config.js', '*.config.ts'] },
@@ -25,6 +29,7 @@ export default tseslint.config(
     plugins: { 'react-hooks': reactHooks },
     rules: {
       ...reactHooks.configs.recommended.rules,
+      ...restrict(),
       '@typescript-eslint/no-explicit-any': 'error',
       '@typescript-eslint/no-non-null-assertion': 'error',
       '@typescript-eslint/consistent-type-imports': 'error',
@@ -46,13 +51,15 @@ export default tseslint.config(
       'no-restricted-syntax': ['error',
         { selector: "JSXAttribute[name.name='style']", message: 'No inline styles. Use a CSS Module and the tokens in theme/tokens.css.' },
         { selector: "JSXOpeningElement[name.name='div'] > JSXAttribute[name.name='onClick']", message: 'A clickable div is not accessible. Use a <button>.' },
+        { selector: 'ImportExpression[source.value=/^@tauri-apps/]', message: 'Only src/data/bridge.ts may import Tauri.' },
       ],
     },
   },
   // Layer boundaries (one-way: app → features → shared / data → contract).
   { files: ['src/features/**'], rules: restrict(NO_MOCK, NO_ENGINE, NO_APP, NO_OTHER_FEATURE, NO_ESCAPE) },
   { files: ['src/shared/**'], rules: restrict(NO_MOCK, NO_ENGINE, NO_APP, NO_FEATURES, NO_DATA) },
-  { files: ['src/data/**'], rules: restrict(NO_MOCK, NO_APP, NO_FEATURES, NO_SHARED) },
+  { files: ['src/data/**'], rules: restrict(...DATA_LAYER) },
+  { files: ['src/data/bridge.ts'], rules: imports(...DATA_LAYER) },
   { files: ['src/app/**'], rules: restrict(NO_MOCK, NO_ENGINE) },
   { files: ['src/engine/**'], rules: restrict({ group: ['@/**', 'react', 'react-dom'], message: 'The engine is pure TypeScript and depends on nothing else.' }) },
   { files: ['src/mock/**'], rules: restrict(NO_FEATURES, NO_SHARED, NO_APP) },

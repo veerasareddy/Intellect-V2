@@ -1,0 +1,349 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { z } from 'zod'
+import type { ConfigDraftSaved, ConfigOutcome, ConfigSection, ConfigSnapshot, SystemVersion } from '@/contract/types'
+import { ACCEPTED, contractSchema, createBridge, insideApp } from './bridge'
+import type { Answer, TopicEvent, Transport } from './bridge'
+
+const tauri = vi.hoisted(() => ({
+  invoke: vi.fn<(command: string, args: Record<string, unknown>) => Promise<unknown>>(() => Promise.resolve(null)),
+  isTauri: vi.fn(() => false),
+  channels: [] as ((message: unknown) => void)[],
+}))
+vi.mock('@tauri-apps/api/core', () => ({
+  invoke: tauri.invoke,
+  isTauri: tauri.isTauri,
+  Channel: class {
+    readonly id: number
+    constructor(onMessage: (message: unknown) => void) { this.id = tauri.channels.push(onMessage) }
+  },
+}))
+const callsAtImport = tauri.invoke.mock.calls.length + tauri.isTauri.mock.calls.length
+
+// The schemas a caller writes: one query, one command and the `config` topic.
+const VERSION = contractSchema<SystemVersion>()(z.strictObject({ build_version: z.string(), build_commit: z.string(), contract_version: z.string() }))
+const SECTION = contractSchema<ConfigSection>()(z.strictObject({ section: z.string(), version: z.int(), values: z.record(z.string(), z.number()) }))
+const SAVED = contractSchema<ConfigDraftSaved>()(z.strictObject({ draft_version: z.int(), command_id: z.string() }))
+const CONFIG = {
+  snapshot: contractSchema<ConfigSnapshot>()(z.strictObject({ versions: z.record(z.string(), z.int()) })),
+  delta: contractSchema<ConfigOutcome>()(z.discriminatedUnion('state', [
+    z.strictObject({ state: z.literal('APPLIED'), section: z.string(), version: z.int(), effective_ts_ns: z.number() }),
+    z.strictObject({ state: z.literal('REJECTED'), reason_code: z.string(), evidence: z.record(z.string(), z.unknown()) }),
+  ])),
+}
+
+const version: SystemVersion = { build_version: '2.0.0', build_commit: 'abc', contract_version: 'def' }
+const refusal = { reason_code: 'INVALID_SHAPE', message: 'body does not match', evidence: { field: 'body' } }
+const draft = { section: 'backups', values: { keep: 15 } }
+const NOW = 0x019b76daa87b
+
+interface Call { command: string; args: Record<string, unknown> }
+
+function fake(reply: (call: Call) => unknown = () => null, byte?: number) {
+  const calls: Call[] = []
+  const channels: ((message: unknown) => void)[] = []
+  let draws = 0
+  const transport: Transport = {
+    invoke: (command, args) => {
+      const call = { command, args }
+      calls.push(call)
+      return new Promise((resolve) => { resolve(reply(call)) })
+    },
+    channel: (onMessage) => { channels.push(onMessage); return `channel ${channels.length}` },
+    now: () => NOW,
+    randomBytes: (length) => { draws += 1; return new Uint8Array(length).fill(byte ?? draws) },
+  }
+  const send = (message: unknown) => { channels.forEach((channel) => { channel(message) }) }
+  const sent = (command: string) => calls.filter((call) => call.command === command).map((call) => call.args)
+  return { bridge: createBridge(transport), calls, send, sent }
+}
+
+const fail = (value: unknown) => (): never => { throw value }
+const flush = () => new Promise<void>((resolve) => { setTimeout(resolve) })
+
+function errorOf<T>(answer: Answer<T>): string {
+  expect(answer).toEqual({ kind: 'bridge_error', message: expect.any(String) as string })
+  return answer.kind === 'bridge_error' ? answer.message : ''
+}
+
+const envelopeSent = z.object({ request: z.object({ command_id: z.string(), idempotency_key: z.string(), body: z.unknown() }) })
+const envelopes = (args: Record<string, unknown>[]) => args.map((arg) => envelopeSent.parse(arg).request)
+
+describe('query', () => {
+  it('sends the operation under its command name and gives the checked answer', async () => {
+    const { bridge, calls } = fake(() => version)
+    expect(await bridge.query('system.version', {}, VERSION)).toEqual({ kind: 'answer', data: version })
+    await bridge.query('config.section', { section: 'backups' }, SECTION)
+    expect(calls).toEqual([
+      { command: 'system_version', args: { request: {} } },
+      { command: 'config_section', args: { request: { section: 'backups' } } },
+    ])
+  })
+
+  it.each([
+    ['a missing field', { build_version: '2.0.0', build_commit: 'abc' }],
+    ['a wrong type', { ...version, build_commit: 7 }],
+    ['an unknown field', { ...version, extra: true }],
+    ['null', null],
+    ['nothing', undefined],
+    ['a text', 'ok'],
+  ])('reports %s as a bridge error, never a default', async (_name, reply) => {
+    const { bridge } = fake(() => reply)
+    expect(errorOf(await bridge.query('system.version', {}, VERSION))).toContain('system.version')
+  })
+
+  it.each([['resolves', () => refusal], ['rejects', fail(refusal)]])('gives a refusal as a value when the transport %s with it', async (_how, reply) => {
+    const { bridge } = fake(reply)
+    expect(await bridge.query('system.version', {}, VERSION)).toEqual({ kind: 'refused', refusal })
+  })
+
+  it.each([
+    ['an error', fail(new Error('ipc down')), 'ipc down'],
+    ['a text', fail('Command not allowed by ACL'), 'not allowed'],
+    ['a refusal with an unknown field', fail({ ...refusal, extra: 1 }), 'system.version'],
+    ['a refusal without its evidence', () => ({ reason_code: 'X', message: 'y' }), 'system.version'],
+  ])('reports a transport failure with %s as a bridge error', async (_name, reply, text) => {
+    const { bridge } = fake(reply)
+    expect(errorOf(await bridge.query('system.version', {}, VERSION))).toContain(text)
+  })
+})
+
+describe('the answer types', () => {
+  it('takes only the schema of the operation or topic, which the compiler checks', () => {
+    const { bridge, calls } = fake()
+    // @ts-expect-error the schema of system.version is not the one of config.section
+    void bridge.query('config.section', { section: 'backups' }, VERSION)
+    // @ts-expect-error one field more than the answer of system.version
+    void bridge.query('system.version', {}, VERSION.extend({ extra: z.string() }))
+    // @ts-expect-error an accepted answer is not a saved draft
+    bridge.command('config.save_draft', draft, ACCEPTED)
+    // @ts-expect-error a saved draft has a field that an accepted answer has not
+    bridge.command('config.apply', { section: 'backups', draft_version: 2 }, SAVED)
+    // @ts-expect-error the snapshot and delta schemas are swapped
+    bridge.subscribe('config', { snapshot: CONFIG.delta, delta: CONFIG.snapshot }, () => undefined)
+    expect(calls.map((call) => call.command)).toEqual(['config_section', 'system_version', 'subscribe'])
+  })
+})
+
+describe('a rejection that cannot be written as text', () => {
+  const circular: Record<string, unknown> = {}
+  circular.self = circular
+
+  it.each([['a circular object', circular], ['a big integer', 1n]])('is still a bridge error, not an exception, for %s', async (_name, rejection) => {
+    const { bridge } = fake(fail(rejection))
+    expect(errorOf(await bridge.query('system.version', {}, VERSION))).toContain('system.version')
+  })
+})
+
+describe('command', () => {
+  const answered = () => ({ draft_version: 2, command_id: 'any' })
+
+  it('sends the envelope and checks the answer', async () => {
+    const { bridge, calls } = fake(answered)
+    const result = await bridge.command('config.save_draft', draft, SAVED).send()
+    expect(result).toEqual({ kind: 'answer', data: answered() })
+    expect(calls.map((call) => call.command)).toEqual(['config_save_draft'])
+    expect(envelopes(calls.map((call) => call.args))[0]?.body).toEqual(draft)
+  })
+
+  it('checks an accepted answer', async () => {
+    const good = fake(() => ({ command_id: 'x' }))
+    expect(await good.bridge.command('config.apply', { section: 'backups', draft_version: 2 }, ACCEPTED).send()).toEqual({ kind: 'answer', data: { command_id: 'x' } })
+    expect(good.calls[0]?.command).toBe('config_apply')
+    const bad = fake(() => ({ accepted: true }))
+    errorOf(await bad.bridge.command('config.apply', { section: 'backups', draft_version: 2 }, ACCEPTED).send())
+  })
+
+  it.each([
+    [0xff, '019b76da-a87b-7fff-bfff-ffffffffffff', 'ff'.repeat(32)],
+    [0x00, '019b76da-a87b-7000-8000-000000000000', '00'.repeat(32)],
+  ])('writes the known time and the random byte %i as a version-7 id and a 32-byte key', async (byte, id, key) => {
+    const { bridge, calls } = fake(answered, byte)
+    await bridge.command('config.save_draft', draft, SAVED).send()
+    expect(envelopes(calls.map((call) => call.args))).toEqual([{ command_id: id, idempotency_key: key, body: draft }])
+  })
+
+  it('keeps id, key and body when the same action is sent again after a bridge error', async () => {
+    let attempts = 0
+    const { bridge, calls } = fake(() => {
+      attempts += 1
+      if (attempts === 1) throw new Error('ipc down')
+      return answered()
+    })
+    const body = structuredClone(draft)
+    const action = bridge.command('config.save_draft', body, SAVED)
+    errorOf(await action.send())
+    body.values.keep = 99
+    expect((await action.send()).kind).toBe('answer')
+    const [first, second] = envelopes(calls.map((call) => call.args))
+    expect(second).toEqual(first)
+    expect(second?.body).toEqual(draft)
+  })
+
+  it('gives the same body a new id and key when it is a new action', async () => {
+    const { bridge, calls } = fake(answered)
+    await bridge.command('config.save_draft', draft, SAVED).send()
+    await bridge.command('config.save_draft', draft, SAVED).send()
+    const [first, second] = envelopes(calls.map((call) => call.args))
+    expect(second?.command_id).not.toBe(first?.command_id)
+    expect(second?.idempotency_key).not.toBe(first?.idempotency_key)
+  })
+})
+
+const message = (kind: string, seq: number, data: unknown) => ({ v: 1, topic: 'config', kind, seq, ts_ns: 1_762_960_000_123_000_000, data })
+const snapshot = (seq: number) => message('snapshot', seq, { versions: { backups: seq } })
+const delta = (seq: number) => message('delta', seq, { state: 'APPLIED', section: 'backups', version: seq, effective_ts_ns: 1_762_960_000_123_000_000 })
+
+function listening(reply?: (call: Call) => unknown) {
+  const transport = fake(reply)
+  const events: TopicEvent<ConfigSnapshot, ConfigOutcome>[] = []
+  const unsubscribe = transport.bridge.subscribe('config', CONFIG, (event) => { events.push(event) })
+  const seen = () => events.map((event) => {
+    if (event.kind === 'snapshot') return `snapshot ${event.data.versions.backups ?? '?'}`
+    if (event.kind === 'delta') return `delta ${event.data.state === 'APPLIED' ? event.data.version : '?'}`
+    return event.kind
+  })
+  const resyncs = () => transport.sent('resync')
+  const push = (...messages: unknown[]) => { messages.forEach(transport.send) }
+  return { ...transport, events, seen, resyncs, push, unsubscribe }
+}
+
+const RESYNC = { request: { op: 'resync', topic: 'config' } }
+
+describe('subscribe', () => {
+  it('subscribes with a channel and delivers a snapshot and its deltas', () => {
+    const topic = listening()
+    topic.push(snapshot(5), delta(6), delta(7))
+    expect(topic.calls).toEqual([{ command: 'subscribe', args: { request: { op: 'subscribe', topics: ['config'] }, channel: 'channel 1' } }])
+    expect(topic.seen()).toEqual(['snapshot 5', 'delta 6', 'delta 7'])
+  })
+
+  it('asks once for a resync at a gap and drops deltas until the next snapshot', () => {
+    const topic = listening()
+    topic.push(snapshot(1), delta(3), delta(4), delta(2))
+    expect(topic.seen()).toEqual(['snapshot 1', 'stale'])
+    expect(topic.resyncs()).toEqual([RESYNC])
+    topic.push(snapshot(9), delta(10))
+    expect(topic.seen()).toEqual(['snapshot 1', 'stale', 'snapshot 9', 'delta 10'])
+    topic.push(delta(12))
+    expect(topic.resyncs()).toEqual([RESYNC, RESYNC])
+  })
+
+  it('says once, at the gap, that the data is not current until the next snapshot', () => {
+    const topic = listening()
+    topic.push(snapshot(1), delta(3))
+    expect(topic.events.at(-1)).toEqual({ kind: 'stale' })
+    topic.push(delta(4), delta(5))
+    expect(topic.seen()).toEqual(['snapshot 1', 'stale'])
+    topic.push(snapshot(8), delta(20))
+    expect(topic.seen()).toEqual(['snapshot 1', 'stale', 'snapshot 8', 'stale'])
+  })
+
+  it.each([['an equal', 5], ['a lower', 4]])('treats %s seq in a delta as a gap', (_name, seq) => {
+    const topic = listening()
+    topic.push(snapshot(4), delta(5), delta(seq), delta(6))
+    expect(topic.seen()).toEqual(['snapshot 4', 'delta 5', 'stale'])
+    expect(topic.resyncs()).toEqual([RESYNC])
+  })
+
+  it('takes a snapshot with any seq as the new start', () => {
+    const topic = listening()
+    topic.push(snapshot(9), snapshot(2), delta(3))
+    expect(topic.seen()).toEqual(['snapshot 9', 'snapshot 2', 'delta 3'])
+    expect(topic.resyncs()).toEqual([])
+  })
+
+  it('asks for a resync, with nothing to mark as stale, when the first message is a delta', () => {
+    const topic = listening()
+    topic.push(delta(1), delta(2))
+    expect(topic.seen()).toEqual([])
+    expect(topic.resyncs()).toEqual([RESYNC])
+  })
+
+  it.each([
+    ['another version', { ...delta(2), v: 2 }],
+    ['another topic', { ...delta(2), topic: 'orders' }],
+    ['another kind', { ...delta(2), kind: 'patch' }],
+    ['an unknown field', { ...delta(2), extra: 1 }],
+    ['a text as ts_ns', { ...delta(2), ts_ns: '1' }],
+    ['a seq with a fraction', { ...delta(2), seq: 1.5 }],
+    ['the data of the other kind', message('delta', 2, { versions: {} })],
+    ['an unknown field in the data', message('snapshot', 2, { versions: {}, extra: 1 })],
+    ['no envelope', 'hello'],
+  ])('shows a message with %s as an error, delivers nothing of it and resyncs', (_name, bad) => {
+    const topic = listening()
+    topic.push(snapshot(1), bad, delta(2))
+    expect(topic.seen()).toEqual(['snapshot 1', 'bridge_error'])
+    expect(topic.events[1]).toEqual({ kind: 'bridge_error', message: expect.stringContaining('config') as string })
+    expect(topic.resyncs()).toEqual([RESYNC])
+  })
+
+  it.each([['a failure', fail(new Error('ipc down')), 'bridge_error'], ['a refusal', fail(refusal), 'refused']])('shows %s of the subscribe call to the listener', async (_name, reply, kind) => {
+    const topic = listening(reply)
+    await flush()
+    expect(topic.seen()).toEqual([kind])
+  })
+
+  it('shows a failed resync and asks again at the next delta', async () => {
+    const topic = listening((call) => (call.command === 'resync' ? fail(new Error('ipc down'))() : null))
+    topic.push(snapshot(1), delta(3))
+    await flush()
+    expect(topic.seen()).toEqual(['snapshot 1', 'stale', 'bridge_error'])
+    topic.push(delta(4))
+    expect(topic.resyncs()).toEqual([RESYNC, RESYNC])
+  })
+
+  it('stops delivering at unsubscribe and sends the call', async () => {
+    const topic = listening()
+    topic.push(snapshot(1))
+    const stopped = topic.unsubscribe()
+    topic.push(delta(2), delta(9), 'hello')
+    expect(await stopped).toEqual({ kind: 'answer', data: null })
+    expect(topic.seen()).toEqual(['snapshot 1'])
+    expect(topic.calls.map((call) => call.command)).toEqual(['subscribe', 'unsubscribe'])
+    expect(topic.sent('unsubscribe')).toEqual([{ request: { op: 'unsubscribe', topics: ['config'] } }])
+  })
+
+  it('reports an unexpected answer of a transport call as a bridge error', async () => {
+    const topic = listening((call) => (call.command === 'unsubscribe' ? 'done' : null))
+    errorOf(await topic.unsubscribe())
+  })
+})
+
+describe('the Tauri transport', () => {
+  beforeEach(() => { tauri.invoke.mockClear() })
+
+  it('is not touched by the import', () => {
+    expect(callsAtImport).toBe(0)
+  })
+
+  it('says whether the page runs inside the app', () => {
+    expect(insideApp()).toBe(false)
+    tauri.isTauri.mockReturnValueOnce(true)
+    expect(insideApp()).toBe(true)
+  })
+
+  it('calls invoke and a Channel, with ids from the clock and Web Crypto', async () => {
+    const bridge = createBridge()
+    const before = Date.now()
+    await bridge.command('config.apply', { section: 'backups', draft_version: 1 }, ACCEPTED).send()
+    await bridge.command('config.apply', { section: 'backups', draft_version: 1 }, ACCEPTED).send()
+    const after = Date.now()
+    const sent = envelopes(tauri.invoke.mock.calls.map(([, args]) => args))
+    for (const envelope of sent) {
+      expect(envelope.command_id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+      expect(envelope.idempotency_key).toMatch(/^[0-9a-f]{64}$/)
+      const time = Number.parseInt(envelope.command_id.replace('-', '').slice(0, 12), 16)
+      expect(time).toBeGreaterThanOrEqual(before)
+      expect(time).toBeLessThanOrEqual(after)
+    }
+    expect(new Set(sent.map((envelope) => envelope.command_id)).size).toBe(2)
+    expect(new Set(sent.map((envelope) => envelope.idempotency_key)).size).toBe(2)
+  })
+
+  it('delivers what the channel receives', () => {
+    const events: string[] = []
+    void createBridge().subscribe('config', CONFIG, (event) => { events.push(event.kind) })
+    tauri.channels.at(-1)?.(snapshot(1))
+    expect(events).toEqual(['snapshot'])
+  })
+})
