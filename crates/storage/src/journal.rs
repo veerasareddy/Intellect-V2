@@ -14,6 +14,7 @@
 use crate::instance::{InstanceError, InstanceLock};
 use crate::open::{OpenError, write_connection};
 use crate::paths::DataDir;
+use crate::projection::project;
 use intellect_core::event::{Event, LinkedId, Record};
 use rusqlite::{Connection, Transaction, TransactionBehavior, ffi, params};
 use serde::Serialize;
@@ -223,11 +224,6 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 trait Project: FnMut(&Transaction, &Record) -> rusqlite::Result<()> + Send + 'static {}
 
 impl<T: FnMut(&Transaction, &Record) -> rusqlite::Result<()> + Send + 'static> Project for T {}
-
-/// No event has a projection yet.
-fn project(_: &Transaction, _: &Record) -> rusqlite::Result<()> {
-    Ok(())
-}
 
 /// What the thread owns.
 struct Writer<P> {
@@ -680,11 +676,13 @@ mod tests {
             let writer = JournalWriter::start(&temp.0, CHECKPOINT_THRESHOLD).unwrap();
             assert_eq!(writer.durable_seq(), start);
             for seq in start + 1..=end {
-                assert_eq!(writer.append(record(seq)).unwrap(), seq);
+                assert_eq!(writer.append(record(seq - 1)).unwrap(), seq);
             }
             writer.shutdown().unwrap();
             assert_eq!(writer.durable_seq(), end);
         }
+        // The writer of production has the projection.
+        assert_eq!(numbers(&temp.reader(), VERSIONS), [1, 2, 3, 4]);
         let sql = "SELECT format('%d %s %d', seq, stream, stream_seq) FROM journal ORDER BY seq";
         let found = rows(&temp.reader(), sql).concat();
         let expected = [
@@ -764,7 +762,8 @@ mod tests {
         let mut second = record(2);
         second.correlation_id = Some(linked(8));
 
-        let mut writer = temp.writer(1, project);
+        // No projection: these two do not follow each other as versions.
+        let mut writer = temp.writer(1, |_: &Transaction, _: &Record| Ok(()));
         let batch = [(1, first), (2, second)];
         writer.commit(batch.into_iter()).unwrap();
 
@@ -979,6 +978,7 @@ mod tests {
         let temp = Temp::new("known");
         let mut writer = temp.writer(1, project);
         writer.commit([(1, record(1))].into_iter()).unwrap();
+        assert_eq!(committed(&temp), [[1]; 2]);
         let before = rows(&writer.db, "SELECT * FROM journal");
         for (seq, number, column) in [(2, 1, "event_id"), (1, 2, "seq")] {
             let batch = [(seq, record(number))];
@@ -986,6 +986,7 @@ mod tests {
             let message = format!("UNIQUE constraint failed: journal.{column}");
             assert_eq!(error.to_string(), message);
             assert_eq!(rows(&writer.db, "SELECT * FROM journal"), before);
+            assert_eq!(numbers(&writer.db, VERSIONS), [1]);
             assert_eq!(durable(&writer), 1);
         }
     }
@@ -1026,7 +1027,7 @@ mod tests {
             [format!("ERROR the journal writer had failed: {REFUSED}")]
         );
         let writer = JournalWriter::start(&temp.0, 0).unwrap();
-        assert_eq!(writer.append(record(5)).unwrap(), 2);
+        assert_eq!(writer.append(record(2)).unwrap(), 2);
         writer.wait_durable(2).unwrap();
     }
 

@@ -12,3 +12,4 @@ pub mod instance;
 pub mod journal;
 pub mod open;
 pub mod paths;
+mod projection;
