@@ -8,4 +8,5 @@ pub mod enums;
 pub mod id;
 pub mod num;
 pub mod reason;
+pub mod scope;
 pub mod time;
