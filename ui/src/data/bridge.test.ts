@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
-import type { ConfigDraftSaved, ConfigOutcome, ConfigSection, ConfigSnapshot, SystemVersion } from '@/contract/types'
+import type { ConfigApply, ConfigDraftSaved, ConfigOutcome, ConfigSaveDraft, ConfigSection, ConfigSnapshot, ConfigWaitingItem, SystemVersion } from '@/contract/types'
 import { ACCEPTED, contractSchema, createBridge, insideApp } from './bridge'
 import type { Answer, TopicEvent, Transport } from './bridge'
 
@@ -21,19 +21,22 @@ const callsAtImport = tauri.invoke.mock.calls.length + tauri.isTauri.mock.calls.
 
 // The schemas a caller writes: one query, one command and the `config` topic.
 const VERSION = contractSchema<SystemVersion>()(z.strictObject({ build_version: z.string(), build_commit: z.string(), contract_version: z.string() }))
-const SECTION = contractSchema<ConfigSection>()(z.strictObject({ section: z.string(), version: z.int(), values: z.record(z.string(), z.number()) }))
-const SAVED = contractSchema<ConfigDraftSaved>()(z.strictObject({ draft_version: z.int(), command_id: z.string() }))
+const WAITING = contractSchema<ConfigWaitingItem>()(z.strictObject({ field: z.string(), in_force: z.number(), value: z.number(), version: z.int(), waits_for: z.enum(['NEXT_FLAT', 'RESTART']) }))
+const SECTION = contractSchema<ConfigSection>()(z.strictObject({ version: z.int(), values: z.record(z.string(), z.number()), waiting: z.array(WAITING) }))
+const SAVED = contractSchema<ConfigDraftSaved>()(z.strictObject({ draft_hash: z.string(), command_id: z.string() }))
+const APPLIED = z.strictObject({ state: z.literal('APPLIED'), version: z.int(), applied_ts_ns: z.number(), waiting: z.array(WAITING) })
 const CONFIG = {
-  snapshot: contractSchema<ConfigSnapshot>()(z.strictObject({ versions: z.record(z.string(), z.int()) })),
+  snapshot: contractSchema<ConfigSnapshot>()(z.strictObject({ version: z.int(), waiting: z.array(WAITING) })),
   delta: contractSchema<ConfigOutcome>()(z.discriminatedUnion('state', [
-    z.strictObject({ state: z.literal('APPLIED'), section: z.string(), version: z.int(), effective_ts_ns: z.number() }),
+    APPLIED,
     z.strictObject({ state: z.literal('REJECTED'), reason_code: z.string(), evidence: z.record(z.string(), z.unknown()) }),
   ])),
 }
 
 const version: SystemVersion = { build_version: '2.0.0', build_commit: 'abc', contract_version: 'def' }
 const refusal = { reason_code: 'INVALID_SHAPE', message: 'body does not match', evidence: { field: 'body' } }
-const draft = { section: 'backups', values: { keep: 15 } }
+const draft: ConfigSaveDraft = { values: { 'backups.keep': 15 } }
+const apply: ConfigApply = { draft_hash: '9f1c' }
 const NOW = 0x019b76daa87b
 
 interface Call { command: string; args: Record<string, unknown> }
@@ -117,7 +120,7 @@ describe('the answer types', () => {
     // @ts-expect-error an accepted answer is not a saved draft
     bridge.command('config.save_draft', draft, ACCEPTED)
     // @ts-expect-error a saved draft has a field that an accepted answer has not
-    bridge.command('config.apply', { section: 'backups', draft_version: 2 }, SAVED)
+    bridge.command('config.apply', apply, SAVED)
     // @ts-expect-error the snapshot and delta schemas are swapped
     bridge.subscribe('config', { snapshot: CONFIG.delta, delta: CONFIG.snapshot }, () => undefined)
     expect(calls.map((call) => call.command)).toEqual(['config_section', 'system_version', 'subscribe'])
@@ -135,7 +138,7 @@ describe('a rejection that cannot be written as text', () => {
 })
 
 describe('command', () => {
-  const answered = () => ({ draft_version: 2, command_id: 'any' })
+  const answered = () => ({ draft_hash: '9f1c', command_id: 'any' })
 
   it('sends the envelope and checks the answer', async () => {
     const { bridge, calls } = fake(answered)
@@ -147,10 +150,10 @@ describe('command', () => {
 
   it('checks an accepted answer', async () => {
     const good = fake(() => ({ command_id: 'x' }))
-    expect(await good.bridge.command('config.apply', { section: 'backups', draft_version: 2 }, ACCEPTED).send()).toEqual({ kind: 'answer', data: { command_id: 'x' } })
+    expect(await good.bridge.command('config.apply', apply, ACCEPTED).send()).toEqual({ kind: 'answer', data: { command_id: 'x' } })
     expect(good.calls[0]?.command).toBe('config_apply')
     const bad = fake(() => ({ accepted: true }))
-    errorOf(await bad.bridge.command('config.apply', { section: 'backups', draft_version: 2 }, ACCEPTED).send())
+    errorOf(await bad.bridge.command('config.apply', apply, ACCEPTED).send())
   })
 
   it.each([
@@ -172,7 +175,7 @@ describe('command', () => {
     const body = structuredClone(draft)
     const action = bridge.command('config.save_draft', body, SAVED)
     errorOf(await action.send())
-    body.values.keep = 99
+    body.values['backups.keep'] = 99
     expect((await action.send()).kind).toBe('answer')
     const [first, second] = envelopes(calls.map((call) => call.args))
     expect(second).toEqual(first)
@@ -190,15 +193,16 @@ describe('command', () => {
 })
 
 const message = (kind: string, seq: number, data: unknown) => ({ v: 1, topic: 'config', kind, seq, ts_ns: 1_762_960_000_123_000_000, data })
-const snapshot = (seq: number) => message('snapshot', seq, { versions: { backups: seq } })
-const delta = (seq: number) => message('delta', seq, { state: 'APPLIED', section: 'backups', version: seq, effective_ts_ns: 1_762_960_000_123_000_000 })
+const applied = (version: number, waiting: unknown[] = []) => ({ state: 'APPLIED', version, applied_ts_ns: 1_794_508_200_000_000_000, waiting })
+const snapshot = (seq: number) => message('snapshot', seq, { version: seq, waiting: [] })
+const delta = (seq: number) => message('delta', seq, applied(seq))
 
 function listening(reply?: (call: Call) => unknown) {
   const transport = fake(reply)
   const events: TopicEvent<ConfigSnapshot, ConfigOutcome>[] = []
   const unsubscribe = transport.bridge.subscribe('config', CONFIG, (event) => { events.push(event) })
   const seen = () => events.map((event) => {
-    if (event.kind === 'snapshot') return `snapshot ${event.data.versions.backups ?? '?'}`
+    if (event.kind === 'snapshot') return `snapshot ${event.data.version}`
     if (event.kind === 'delta') return `delta ${event.data.state === 'APPLIED' ? event.data.version : '?'}`
     return event.kind
   })
@@ -266,8 +270,9 @@ describe('subscribe', () => {
     ['an unknown field', { ...delta(2), extra: 1 }],
     ['a text as ts_ns', { ...delta(2), ts_ns: '1' }],
     ['a seq with a fraction', { ...delta(2), seq: 1.5 }],
-    ['the data of the other kind', message('delta', 2, { versions: {} })],
-    ['an unknown field in the data', message('snapshot', 2, { versions: {}, extra: 1 })],
+    ['the data of the other kind', message('delta', 2, { version: 2, waiting: [] })],
+    ['an unknown field in the data', message('snapshot', 2, { version: 2, waiting: [], extra: 1 })],
+    ['an applied delta that names a section', message('delta', 2, { ...applied(2), section: 'backups' })],
     ['no envelope', 'hello'],
   ])('shows a message with %s as an error, delivers nothing of it and resyncs', (_name, bad) => {
     const topic = listening()
@@ -309,6 +314,51 @@ describe('subscribe', () => {
   })
 })
 
+describe('the config shapes of 19 §4', () => {
+  const item: ConfigWaitingItem = { field: 'market.option_bar_sessions', in_force: 5, value: 7, version: 44, waits_for: 'RESTART' }
+  const section: ConfigSection = { version: 44, values: { 'instrument.SPX.strike_window': 20, 'market.option_bar_sessions': 5 }, waiting: [item] }
+  const asked = (reply: unknown) => fake(() => reply).bridge.query('config.section', { section: 'Instruments' }, SECTION)
+
+  it('gives the answer of config.section as it was sent', async () => {
+    expect(await asked(section)).toEqual({ kind: 'answer', data: section })
+  })
+
+  it.each([
+    ['without its version', { values: section.values, waiting: section.waiting }],
+    ['without its waiting list', { version: section.version, values: section.values }],
+    ['that still names its section', { ...section, section: 'Instruments' }],
+  ])('reports an answer of config.section %s as a bridge error', async (_name, reply) => {
+    expect(errorOf(await asked(reply))).toContain('config.section')
+  })
+
+  it('delivers a snapshot and an applied delta with a waiting item as they were sent', () => {
+    const topic = listening()
+    const held: ConfigSnapshot = { version: 44, waiting: [item] }
+    topic.push(message('snapshot', 1, held), message('delta', 2, applied(45, [{ ...item, waits_for: 'NEXT_FLAT' }])))
+    expect(topic.events).toEqual([
+      { kind: 'snapshot', data: held },
+      { kind: 'delta', data: applied(45, [{ ...item, waits_for: 'NEXT_FLAT' }]) },
+    ])
+  })
+
+  it('reads the waiting item with one schema in the three lists', () => {
+    for (const list of [SECTION.shape.waiting, CONFIG.snapshot.shape.waiting, APPLIED.shape.waiting]) expect(list.element).toBe(WAITING)
+  })
+
+  it.each([
+    ['an unknown field', { ...item, extra: 1 }],
+    ['an unknown wait', { ...item, waits_for: 'NEVER' }],
+    ['no value in force', { field: item.field, value: item.value, version: item.version, waits_for: item.waits_for }],
+  ])('refuses a waiting item with %s', async (_name, bad) => {
+    errorOf(await asked({ ...section, waiting: [bad] }))
+    for (const sent of [message('snapshot', 1, { version: 44, waiting: [bad] }), message('delta', 1, applied(44, [bad]))]) {
+      const topic = listening()
+      topic.push(sent)
+      expect(topic.seen()).toEqual(['bridge_error'])
+    }
+  })
+})
+
 describe('the Tauri transport', () => {
   beforeEach(() => { tauri.invoke.mockClear() })
 
@@ -325,8 +375,8 @@ describe('the Tauri transport', () => {
   it('calls invoke and a Channel, with ids from the clock and Web Crypto', async () => {
     const bridge = createBridge()
     const before = Date.now()
-    await bridge.command('config.apply', { section: 'backups', draft_version: 1 }, ACCEPTED).send()
-    await bridge.command('config.apply', { section: 'backups', draft_version: 1 }, ACCEPTED).send()
+    await bridge.command('config.apply', apply, ACCEPTED).send()
+    await bridge.command('config.apply', apply, ACCEPTED).send()
     const after = Date.now()
     const sent = envelopes(tauri.invoke.mock.calls.map(([, args]) => args))
     for (const envelope of sent) {
