@@ -1,0 +1,25 @@
+# By default a dependency behind a feature that is off would not be checked at all.
+[graph]
+all-features = true
+
+# Vulnerabilities are always denied. For these two kinds the default covers only the direct
+# dependencies of the workspace.
+[advisories]
+unmaintained = "all"
+unsound = "all"
+
+# The task that adds a dependency adds its licence here, so the owner sees it in that pull request.
+[licenses]
+allow = []
+include-dev = true
+
+# The workspace's own crates name no licence. They carry no version, so cargo counts them as
+# unpublished, and this setting skips them. It also skips any other path crate without a version or
+# with `publish = false`.
+[licenses.private]
+ignore = true
+
+# crates.io is the one registry allowed by default.
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
