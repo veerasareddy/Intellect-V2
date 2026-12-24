@@ -22,6 +22,60 @@ reference page from it. CI fails if any field is not read by the engine (REQ-CFG
 `{venue}` is `ibkr` or `tastytrade`. `{instrument}` is an instrument of the registry
 (REQ-G-004). `{side}` is `call` or `put`.
 
+## Activation: when an applied value takes effect (REQ-CFG-004, ADR-0038)
+
+An apply journals the new version at once, whatever the classes of its fields (19 §4). That
+version is then the **latest version** of the configuration. Each field it changes takes effect
+by its own class:
+
+| Class | The new value is in force | It waits |
+|---|---|---|
+| `HOT` | From the version's journal record on: the next event the engine handles reads it | Never |
+| `NEXT_TRADE` | From the version's journal record on, for every entry decision made after it. An open trade keeps the values of its ConfigReceipt (REQ-CFG-005, REQ-CFG-009) | Never |
+| `NEXT_FLAT` | When no exposure, as the entry format says. If that holds when the version is journaled, the value is in force from that record on | Until then |
+| `RESTART` | At the next engine start, before any component reads the configuration (04 §6) | Until then |
+
+**"From the record on" means a committed record.** A value is in force once the journal has
+committed the record that puts it in force, that is, once `durable_seq` covers that record
+(10 §2). Until then every decision uses the earlier version and its values, and its receipt
+names them.
+
+For a field that waits:
+
+- **Two values.** The engine keeps the value in force and the value waiting, and uses the value
+  in force. Both are stored (10 §3a, `config_effective`) and both are published, on the `config`
+  topic and by `QUERY config.section` (19 §4).
+- **The moment it takes effect is a journal record of its own**, `ConfigFieldsActivated`
+  (10 §2). It names the field and the version that holds the value. The value is in force from
+  that record on.
+- **A waiting value survives a restart.** The version was journaled when it was applied, so the
+  waiting value is rebuilt from the journal with everything else. After a start a `NEXT_FLAT`
+  value goes on waiting until its moment comes.
+- **A later version replaces a waiting value.** When a later version changes the field again
+  before the waiting value took effect, that value never takes effect, and the record of the
+  later version says so. The later value takes effect by the field's class. If it equals the
+  value in force, nothing waits for that field any more.
+- **A rollback is a new version** (08). Its fields take effect by their class like those of any
+  other version.
+- **A trade's ConfigReceipt** holds the values in force at its entry decision, not the body of
+  the version it names, and names the fields that were waiting (REQ-CFG-009).
+- **A `NEXT_FLAT` value never takes effect under new exposure.** Between the moment the
+  condition of a `NEXT_FLAT` field is found to hold and the commit of the record that puts the
+  value in force (`ConfigVersionApplied` or `ConfigFieldsActivated`), no new exposure in the
+  field's scope is approved.
+
+**The state the ModeController holds is not read from a version.** A field with no waiting
+value has the value of the latest version in force. That rule does not hold for the state the
+ModeController holds (16 §1): the environment, Dry Run per environment and the manual route per
+environment, which are `mode.environment`, the two `mode.dry_run.*` fields and the two
+`mode.manual_route.*` fields of the Mode table. For those fields the value in force is the
+ModeController's state, not the body of the latest version: the engine forces two of them at
+every start (16 §4a), and the mode commands change them without making a version.
+`QUERY config.section` returns that state as their value in force (19 §4). For the two manual
+routes, the table's "in force from the version's journal record on" is not asserted here
+either: what a version does to a manual route is not written here (the paragraph under the
+Mode table).
+
 ## Brokers & Routing
 
 | Field id | Type | Default | Bounds | Activation | Req |
@@ -33,7 +87,7 @@ reference page from it. CI fails if any field is not read by the engine (REQ-CFG
 | `venue.ibkr.port_live` | int | 4001 | 1–65535 | RESTART | REQ-G-003 |
 | `venue.ibkr.client_id_base` | int | 700 | 500–999 | RESTART | REQ-G-008 |
 | `venue.{venue}.ack_timeout_ms` | int | 3000 (IBKR), 5000 (tastytrade) | 500–15000 | HOT | REQ-A-013 |
-| `routing.data_venue` | enum venue | tastytrade | linked venues whose data cells are CERTIFIED (31); one for every instrument (ADR-0021) | NEXT_FLAT | REQ-MD-004 |
+| `routing.data_venue` | enum venue | tastytrade | linked venues for which every data cell the engine depends on is CERTIFIED, or LIMITED with a stated policy (31; the requirement names the cells); one for every instrument (ADR-0021) | NEXT_FLAT | REQ-MD-004 |
 | `routing.execution_venue` | enum venue | ibkr | linked venues; one for every instrument and lane (ADR-0021) | NEXT_TRADE | REQ-A-019 |
 | `protection.replace_gap_max_ms` | ms | 2000 | 250–10,000 | HOT | REQ-PRT-016 |
 | `order.unknown_escalate_s` | seconds | 30 | 5–300 | HOT | REQ-A-026 |
@@ -254,6 +308,18 @@ re-authentication (REQ-RSK-008).
 | `mode.operating_mode` | enum | ATTENDED | ATTENDED/UNATTENDED_ALWAYS_ON | HOT | REQ-REL-013 |
 | `sim.slippage_ticks` | int | 1 | ≥ 0; ticks against the order in the one fill model (33 §2), used by backtest, replay, Dry Run and simulated manual orders | NEXT_TRADE | REQ-RSH-001 |
 | `sim.latency_ms` | ms | 250 | ≥ 0; the delay before the one fill model may fill, cancel or replace an order (33 §2). The shipped value is replaced by the broker acknowledgement time measured in M1b (31); a study may raise it, never lower it below the measured value | NEXT_TRADE | REQ-RSH-001 |
+
+`mode.environment`, `mode.dry_run.paper` and `mode.dry_run.live` are written only by the
+ModeController, through the mode commands (REQ-A-005, 16). A settings draft that carries one of
+them is refused. A rollback or an import leaves them as they are: the new version takes these
+three fields from the latest version, not from the earlier version or the bundle, so it has no
+change line for them (19 §4, ADR-0038).
+
+The two manual routes aside, every other field of this table stays a setting, among them
+`mode.auto_dry_run_after_live_trade`, `mode.fee_final_timeout_min` and `mode.operating_mode`.
+Whether a settings draft or a rollback may carry a manual route, how such a change reaches the
+ModeController and what its value is compared with are not written here (ADR-0038, section C).
+The frozen rules on the routes stand (16 §1, 16 §4a, 21 §5, REQ-DRY-009).
 
 ## Updates & Backups
 

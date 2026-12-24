@@ -60,7 +60,9 @@ files. They are not working documents any more.
 - Requirements (`REQ-…`) are defined only in `spec/product/01`; every one has a test id in
   `spec/quality/26` or beside its rule. Retired ids are listed in 01 §4 and never reused.
 - A change to the specification needs a decision record in `adr/`, the owner's approval and a
-  new freeze. Proposals wait in `proposals/` until then.
+  new freeze. Proposals wait in `proposals/` until then. Writing a result into a cell or a
+  licence row of 31 is not such a change: it needs the strict review and the owner's merge
+  (31 §2, §6).
 - `node scripts/check-spec.mjs` checks ids, tests, operations, config fields and the closed
   scope. A passing check proves the documents are consistent, not that the system works.
 - Write for a reader who has no other context: short sentences, plain words, one table instead

@@ -18,48 +18,99 @@ pub enum SettingValue {
     Int(i64),
 }
 
+/// A field with an applied value that is not yet in force (18 §Activation).
+#[derive(Debug, Serialize, TS)]
+pub struct ConfigWaitingItem {
+    field: String,
+    in_force: SettingValue,
+    value: SettingValue,
+    version: u64,
+    #[ts(inline)]
+    waits_for: WaitsFor,
+}
+
+#[derive(Debug, Serialize, TS)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum WaitsFor {
+    NextFlat,
+    Restart,
+}
+
+impl ConfigWaitingItem {
+    /// The engine uses `in_force`. `value`, which `version` holds, waits for `NEXT_FLAT`.
+    pub fn next_flat(
+        field: &str,
+        in_force: SettingValue,
+        value: SettingValue,
+        version: u64,
+    ) -> Self {
+        Self::new(field, in_force, value, version, WaitsFor::NextFlat)
+    }
+
+    /// The engine uses `in_force`. `value`, which `version` holds, waits for `RESTART`.
+    pub fn restart(field: &str, in_force: SettingValue, value: SettingValue, version: u64) -> Self {
+        Self::new(field, in_force, value, version, WaitsFor::Restart)
+    }
+
+    fn new(
+        field: &str,
+        in_force: SettingValue,
+        value: SettingValue,
+        version: u64,
+        waits_for: WaitsFor,
+    ) -> Self {
+        Self {
+            field: field.to_owned(),
+            in_force,
+            value,
+            version,
+            waits_for,
+        }
+    }
+}
+
 #[derive(Debug, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 pub struct ConfigSectionRequest {
     pub section: String,
 }
 
-/// The effective values of a section and the version they belong to.
+/// The values in force of a section, its waiting items and the latest version of the
+/// configuration.
 #[derive(Debug, Serialize, TS)]
 pub struct ConfigSection {
-    pub section: String,
     pub version: u64,
     pub values: BTreeMap<String, SettingValue>,
+    pub waiting: Vec<ConfigWaitingItem>,
 }
 
 /// The body of `config.save_draft`.
 #[derive(Debug, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 pub struct ConfigSaveDraft {
-    pub section: String,
     pub values: BTreeMap<String, SettingValue>,
 }
 
-/// The answer to an accepted `config.save_draft`. `config.apply` names the draft by its version.
+/// The answer to an accepted `config.save_draft`. `config.apply` names the draft by its hash.
 #[derive(Debug, Serialize, TS)]
 pub struct ConfigDraftSaved {
     #[serde(flatten)]
     pub accepted: Accepted,
-    pub draft_version: u64,
+    pub draft_hash: String,
 }
 
 /// The body of `config.apply`. Its accepted answer is `Accepted`.
 #[derive(Debug, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 pub struct ConfigApply {
-    pub section: String,
-    pub draft_version: u64,
+    pub draft_hash: String,
 }
 
-/// The snapshot of the topic: the effective version of each section.
+/// The snapshot of the topic: the latest version of the configuration and every waiting item.
 #[derive(Debug, Serialize, TS)]
 pub struct ConfigSnapshot {
-    pub versions: BTreeMap<String, u64>,
+    pub version: u64,
+    pub waiting: Vec<ConfigWaitingItem>,
 }
 
 /// A delta of the topic: how an apply ended.
@@ -67,11 +118,11 @@ pub struct ConfigSnapshot {
 #[serde(tag = "state", rename_all = "UPPERCASE")]
 pub enum ConfigOutcome {
     Applied {
-        section: String,
         version: u64,
         #[serde(with = "crate::envelope::ts_ns_integer")]
         #[ts(as = "i64")]
-        effective_ts_ns: TsNs,
+        applied_ts_ns: TsNs,
+        waiting: Vec<ConfigWaitingItem>,
     },
     Rejected {
         #[serde(with = "crate::envelope::code_text")]
@@ -89,34 +140,52 @@ mod tests {
     use intellect_core::config::{MANIFEST, ValueType};
     use intellect_core::id::CommandId;
     use serde::de::DeserializeOwned;
-    use serde_json::{from_value, json, to_string, to_value};
+    use serde_json::{from_str, from_value, json, to_string, to_value};
+    use std::fmt::Debug;
 
     const SPEC: &str = include_str!("../../../../docs/spec/interface/19-ui-contract.md");
     const SECTION: &str = "Updates & Backups";
+    const ID: &str = "019b76da-a87b-7f5a-875c-a9ea93f1edc5";
 
-    /// The code spans of 19 §4 "Config apply" that are JSON objects, without the ellipses.
-    fn examples() -> Vec<Value> {
+    /// The code spans of 19 §4 "Config apply" that are JSON objects, as serde writes them: without
+    /// the spaces between their parts. A 7 stands for each ellipsis.
+    fn examples() -> Vec<String> {
         let (_, after) = SPEC.split_once("\n### Config apply\n").unwrap();
         let section = after.split("\n### ").next().unwrap();
+        assert!(!section.contains("```"), "an example that is not a span");
         let spans = section.split('`').skip(1).step_by(2);
         let objects = spans.filter(|span| span.starts_with('{'));
         objects
-            .map(|text| {
-                let text = text.replace("{ … }", "{}").replace('…', "7");
-                serde_json::from_str(&text).unwrap()
+            .map(|span| {
+                let mut example = span.replace('…', "7");
+                let mut in_text = false;
+                example.retain(|symbol| {
+                    in_text ^= symbol == '"';
+                    in_text || !symbol.is_whitespace()
+                });
+                example
             })
             .collect()
     }
 
-    fn values(keep: i64) -> BTreeMap<String, SettingValue> {
-        [("backups.keep".to_owned(), SettingValue::Int(keep))].into()
+    fn values<const N: usize>(values: [(&str, i64); N]) -> BTreeMap<String, SettingValue> {
+        let values = values.map(|(field, value)| (field.to_owned(), SettingValue::Int(value)));
+        values.into()
     }
 
-    fn refuses_an_unknown_field<T: DeserializeOwned + std::fmt::Debug>(mut body: Value) {
+    fn accepted_answer() -> Accepted {
+        let bytes = 0x019b_76da_a87b_7f5a_875c_a9ea_93f1_edc5_u128.to_be_bytes();
+        let command_id = CommandId::from_bytes(bytes).unwrap();
+        Accepted { command_id }
+    }
+
+    /// `body` is read as it is, and refused once it also carries `field`.
+    fn refuses_an_unknown_field<T: DeserializeOwned + Debug>(mut body: Value, field: &str) {
         from_value::<T>(body.clone()).unwrap();
-        body["reauth"] = json!({});
+        body[field] = json!(7);
         let problem = from_value::<T>(body).unwrap_err().to_string();
-        assert!(problem.starts_with("unknown field `reauth`"), "{problem}");
+        let expected = format!("unknown field `{field}`");
+        assert!(problem.starts_with(&expected), "{problem}");
     }
 
     #[test]
@@ -124,67 +193,170 @@ mod tests {
         let request = json!({"section": SECTION});
         let read: ConfigSectionRequest = from_value(request.clone()).unwrap();
         assert_eq!(read.section, SECTION);
-        refuses_an_unknown_field::<ConfigSectionRequest>(request);
+        refuses_an_unknown_field::<ConfigSectionRequest>(request, "reauth");
 
         let answer = ConfigSection {
-            section: SECTION.to_owned(),
             version: 3,
-            values: values(14),
+            values: values([("backups.keep", 14)]),
+            waiting: vec![],
         };
         assert_eq!(
             to_string(&answer).unwrap(),
-            r#"{"section":"Updates & Backups","version":3,"values":{"backups.keep":14}}"#
+            r#"{"version":3,"values":{"backups.keep":14},"waiting":[]}"#
         );
     }
 
     #[test]
-    fn a_draft_is_saved_with_its_values_and_answered_with_its_version() {
-        let body = json!({"section": SECTION, "values": {"backups.keep": 15}});
+    fn a_draft_is_saved_with_its_values_and_answered_with_its_hash() {
+        let body = json!({"values": {"backups.keep": 15}});
         let read: ConfigSaveDraft = from_value(body.clone()).unwrap();
-        assert_eq!((read.section.as_str(), read.values), (SECTION, values(15)));
-        refuses_an_unknown_field::<ConfigSaveDraft>(body);
+        assert_eq!(read.values, values([("backups.keep", 15)]));
+        refuses_an_unknown_field::<ConfigSaveDraft>(body, "reauth");
 
-        let bytes = 0x019b_76da_a87b_7f5a_875c_a9ea_93f1_edc5_u128.to_be_bytes();
-        let command_id = CommandId::from_bytes(bytes).unwrap();
         let answer = ConfigDraftSaved {
-            accepted: Accepted { command_id },
-            draft_version: 43,
+            accepted: accepted_answer(),
+            draft_hash: "9f1c".to_owned(),
         };
         assert_eq!(
             to_string(&answer).unwrap(),
-            r#"{"command_id":"019b76da-a87b-7f5a-875c-a9ea93f1edc5","draft_version":43}"#
+            r#"{"command_id":"019b76da-a87b-7f5a-875c-a9ea93f1edc5","draft_hash":"9f1c"}"#
         );
     }
 
     #[test]
     fn an_apply_and_its_outcomes_have_the_shapes_of_19() {
-        let [apply, _accepted, applied, rejected] = &examples()[..] else {
+        let examples = examples();
+        let [
+            draft,
+            saved,
+            apply,
+            accepted,
+            item,
+            snapshot,
+            applied,
+            rejected,
+            in_force,
+            request,
+            answer,
+        ] = &examples[..]
+        else {
             panic!("19 §4 has other examples");
         };
-        let read: ConfigApply = from_value(apply.clone()).unwrap();
-        assert_eq!((read.section.as_str(), read.draft_version), ("shields", 43));
-        refuses_an_unknown_field::<ConfigApply>(apply.clone());
+        let [keep, sessions] = ["backups.keep", "market.option_bar_sessions"];
+        let read: ConfigSaveDraft = from_str(draft).unwrap();
+        assert_eq!(read.values, values([(keep, 15), (sessions, 7)]));
+        let read: ConfigApply = from_str(apply).unwrap();
+        assert_eq!(read.draft_hash, "9f1c7");
+        let read: ConfigSectionRequest = from_str(request).unwrap();
+        assert_eq!(read.section, "Instruments");
 
-        let outcome = ConfigOutcome::Applied {
-            section: "shields".to_owned(),
-            version: 43,
-            effective_ts_ns: TsNs(7),
-        };
-        assert_eq!(&to_value(outcome).unwrap(), applied);
-        let outcome = ConfigOutcome::Rejected {
+        // The examples cut the command id short.
+        let with_id = |example: &str| example.replace("01JD7", ID);
+        let written = to_string(&ConfigDraftSaved {
+            accepted: accepted_answer(),
+            draft_hash: "9f1c7".to_owned(),
+        });
+        assert_eq!(written.unwrap(), with_id(saved));
+        assert_eq!(to_string(&accepted_answer()).unwrap(), with_id(accepted));
+
+        let version: u64 = 44;
+        let [five, seven] = [5, 7].map(SettingValue::Int);
+        let waits = || ConfigWaitingItem::restart(sessions, five, seven, version);
+        assert_eq!(&to_string(&waits()).unwrap(), item);
+        let written = to_string(&ConfigSnapshot {
+            version: version - 1,
+            waiting: vec![],
+        });
+        assert_eq!(&written.unwrap(), snapshot);
+        let written = to_string(&ConfigOutcome::Applied {
+            version,
+            applied_ts_ns: TsNs(7),
+            waiting: vec![waits()],
+        });
+        assert_eq!(&written.unwrap(), applied);
+        let written = to_string(&ConfigSection {
+            version,
+            values: values([("instrument.SPX.strike_window", 20), (sessions, 5)]),
+            waiting: vec![waits()],
+        });
+        assert_eq!(&written.unwrap(), answer);
+
+        // Compared as values: the evidence is a map, which has an order of its own.
+        let rejected: Value = from_str(rejected).unwrap();
+        let written = to_value(ConfigOutcome::Rejected {
             reason_code: ReasonCode::ConfigValidationFailed,
-            evidence: Map::new(),
-        };
-        assert_eq!(&to_value(outcome).unwrap(), rejected);
+            evidence: rejected["evidence"].as_object().unwrap().clone(),
+        });
+        assert_eq!(written.unwrap(), rejected);
+
+        // M0 does not serve this delta: none of its fields can wait. M1 adds it.
+        let not_served = r#"{"state":"IN_FORCE","fields":["#;
+        assert!(in_force.starts_with(not_served), "{in_force}");
     }
 
     #[test]
-    fn the_snapshot_has_the_effective_version_of_each_section() {
-        let versions = [(SECTION.to_owned(), 3)].into();
+    fn an_outcome_has_all_its_fields_when_its_list_or_its_evidence_is_empty() {
+        let applied = ConfigOutcome::Applied {
+            version: 2,
+            applied_ts_ns: TsNs(7),
+            waiting: vec![],
+        };
         assert_eq!(
-            to_string(&ConfigSnapshot { versions }).unwrap(),
-            r#"{"versions":{"Updates & Backups":3}}"#
+            to_string(&applied).unwrap(),
+            r#"{"state":"APPLIED","version":2,"applied_ts_ns":7,"waiting":[]}"#
         );
+        let rejected = ConfigOutcome::Rejected {
+            reason_code: ReasonCode::ConfigValidationFailed,
+            evidence: Map::new(),
+        };
+        assert_eq!(
+            to_string(&rejected).unwrap(),
+            r#"{"state":"REJECTED","reason_code":"CONFIG_VALIDATION_FAILED","evidence":{}}"#
+        );
+    }
+
+    #[test]
+    fn a_request_without_its_field_is_refused() {
+        fn refuses_an_empty_body<T: DeserializeOwned + Debug>(field: &str) {
+            let problem = from_value::<T>(json!({})).unwrap_err().to_string();
+            assert_eq!(problem, format!("missing field `{field}`"));
+        }
+        refuses_an_empty_body::<ConfigSectionRequest>("section");
+        refuses_an_empty_body::<ConfigSaveDraft>("values");
+        refuses_an_empty_body::<ConfigApply>("draft_hash");
+    }
+
+    #[test]
+    fn a_draft_that_still_names_a_section_is_refused() {
+        let body = json!({"values": {"backups.keep": 15}});
+        refuses_an_unknown_field::<ConfigSaveDraft>(body, "section");
+    }
+
+    #[test]
+    fn an_apply_that_still_names_a_section_is_refused() {
+        refuses_an_unknown_field::<ConfigApply>(json!({"draft_hash": "9f1c"}), "section");
+    }
+
+    #[test]
+    fn an_apply_that_still_names_a_draft_version_is_refused() {
+        refuses_an_unknown_field::<ConfigApply>(json!({"draft_hash": "9f1c"}), "draft_version");
+    }
+
+    #[test]
+    fn the_snapshot_has_the_latest_version_and_every_waiting_item() {
+        let [five, seven] = [5, 7].map(SettingValue::Int);
+        let snapshot = ConfigSnapshot {
+            version: 4,
+            waiting: vec![
+                ConfigWaitingItem::restart("a", five, seven, 3),
+                ConfigWaitingItem::next_flat("b", seven, five, 2),
+            ],
+        };
+        let expected = json!({"version": 4, "waiting": [
+            {"field": "a", "in_force": 5, "value": 7, "version": 3, "waits_for": "RESTART"},
+            {"field": "b", "in_force": 7, "value": 5, "version": 2, "waits_for": "NEXT_FLAT"},
+        ]});
+        assert_eq!(to_value(snapshot).unwrap(), expected);
     }
 
     #[test]
@@ -209,36 +381,41 @@ mod tests {
         for (written, expected) in [
             (SettingValue::decl(cfg), "type SettingValue = number;"),
             (
+                ConfigWaitingItem::decl(cfg),
+                "type ConfigWaitingItem = { field: string, in_force: SettingValue, \
+                 value: SettingValue, version: number, waits_for: \"NEXT_FLAT\" | \"RESTART\", };",
+            ),
+            (
                 ConfigSectionRequest::decl(cfg),
                 "type ConfigSectionRequest = { section: string, };",
             ),
             (
                 ConfigSection::decl(cfg),
-                "type ConfigSection = { section: string, version: number, \
-                 values: { [key in string]: SettingValue }, };",
+                "type ConfigSection = { version: number, \
+                 values: { [key in string]: SettingValue }, waiting: Array<ConfigWaitingItem>, };",
             ),
             (
                 ConfigSaveDraft::decl(cfg),
-                "type ConfigSaveDraft = { section: string, \
-                 values: { [key in string]: SettingValue }, };",
+                "type ConfigSaveDraft = { values: { [key in string]: SettingValue }, };",
             ),
             (
                 ConfigDraftSaved::decl(cfg),
-                "type ConfigDraftSaved = { draft_version: number, command_id: string, };",
+                "type ConfigDraftSaved = { draft_hash: string, command_id: string, };",
             ),
             (
                 ConfigApply::decl(cfg),
-                "type ConfigApply = { section: string, draft_version: number, };",
+                "type ConfigApply = { draft_hash: string, };",
             ),
             (
                 ConfigSnapshot::decl(cfg),
-                "type ConfigSnapshot = { versions: { [key in string]: number }, };",
+                "type ConfigSnapshot = { version: number, waiting: Array<ConfigWaitingItem>, };",
             ),
             (
                 ConfigOutcome::decl(cfg),
-                "type ConfigOutcome = { \"state\": \"APPLIED\", section: string, \
-                 version: number, effective_ts_ns: number, } | { \"state\": \"REJECTED\", \
-                 reason_code: string, evidence: Record<string, unknown>, };",
+                "type ConfigOutcome = { \"state\": \"APPLIED\", version: number, \
+                 applied_ts_ns: number, waiting: Array<ConfigWaitingItem>, } | \
+                 { \"state\": \"REJECTED\", reason_code: string, \
+                 evidence: Record<string, unknown>, };",
             ),
         ] {
             assert_eq!(written, expected);
@@ -249,15 +426,15 @@ mod tests {
     fn the_bodies_are_read_through_the_command_envelope() {
         let command = |body: Value| {
             json!({
-                "command_id": "019b76da-a87b-7f5a-875c-a9ea93f1edc5",
+                "command_id": ID,
                 "idempotency_key": "0123456789abcdef".repeat(4),
                 "body": body,
             })
         };
-        let apply = command(json!({"section": SECTION, "draft_version": 2}));
+        let apply = command(json!({"draft_hash": "9f1c"}));
         let read = CommandEnvelope::<ConfigApply>::read(apply).unwrap();
-        assert_eq!(read.body.draft_version, 2);
-        let draft = command(json!({"section": SECTION, "values": {"backups.keep": "15"}}));
+        assert_eq!(read.body.draft_hash, "9f1c");
+        let draft = command(json!({"values": {"backups.keep": "15"}}));
         let refusal = CommandEnvelope::<ConfigSaveDraft>::read(draft).unwrap_err();
         assert_eq!(to_value(refusal).unwrap()["evidence"]["field"], "body");
     }

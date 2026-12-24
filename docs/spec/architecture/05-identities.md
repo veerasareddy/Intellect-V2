@@ -237,7 +237,7 @@ milestone, each with the refusal path that returns it. The entries of M0:
 | `INVALID_SHAPE` | `SYSTEM` | "The request does not match the contract: {field}" | `{field: text, problem: text}` |
 | `UNKNOWN_ID` | `SYSTEM` | "No {kind} with id {id}" | `{kind: text, id: text}` |
 | `OUT_OF_SCOPE` | `SYSTEM` | "{value} is outside the closed set of {kind}" | `{kind: text, value: text}` |
-| `CONFIG_VALIDATION_FAILED` | `CONFIG` | "{target} was refused: {count} value(s) are not valid" | `{target: text, problems: list of {field: text, problem: text}}`. `target` is the config section or the definition id |
+| `CONFIG_VALIDATION_FAILED` | `CONFIG` | "{target} was refused: {count} value(s) are not valid" | `{target: text, problems: list of {field: text, problem: text}}`. `target` is the definition id, or the text `config` for a settings draft: such a draft can span sections (19 §4), so each problem names its field |
 | `HALTED_RESUME_REQUIRED` | `MODE` | "The platform is halted: {halt_reason}" | `{halt_reason: text}`, an invariant name of 20 |
 
 Every other code named in this specification is a reserved name: it keeps the meaning of the

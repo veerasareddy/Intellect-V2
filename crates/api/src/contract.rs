@@ -4,7 +4,7 @@
 use crate::envelope::{Accepted, CommandEnvelope, EventEnvelope, Refusal, typescript_config};
 use crate::ops::config::{
     ConfigApply, ConfigDraftSaved, ConfigOutcome, ConfigSaveDraft, ConfigSection,
-    ConfigSectionRequest, ConfigSnapshot, SettingValue,
+    ConfigSectionRequest, ConfigSnapshot, ConfigWaitingItem, SettingValue,
 };
 use crate::ops::system::{SystemVersion, SystemVersionRequest};
 use crate::ops::transport::{OneTopic, Topic, TopicCall, TopicList};
@@ -23,7 +23,7 @@ const FOLDER: &str = "ui/src/contract";
 
 /// Every type of the contract, in the order of the file. The type given to a generic one does not
 /// show.
-fn declarations() -> [String; 18] {
+fn declarations() -> [String; 19] {
     let cfg = &typescript_config();
     [
         CommandEnvelope::<()>::decl(cfg),
@@ -33,6 +33,7 @@ fn declarations() -> [String; 18] {
         SystemVersionRequest::decl(cfg),
         SystemVersion::decl(cfg),
         SettingValue::decl(cfg),
+        ConfigWaitingItem::decl(cfg),
         ConfigSectionRequest::decl(cfg),
         ConfigSection::decl(cfg),
         ConfigSaveDraft::decl(cfg),

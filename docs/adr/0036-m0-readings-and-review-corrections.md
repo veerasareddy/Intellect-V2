@@ -1,5 +1,7 @@
 # ADR-0036 — M0 readings and corrections after the independent reviews
 
+> **Amended by ADR-0038 on 2026-12-24** (owner decision D-52): a settings draft is one set of edits across any sections and an apply makes one version or none; reading 4 stands. The correction RV-15 is written there, for the three fields only the mode commands write (`mode.environment`, `mode.dry_run.paper`, `mode.dry_run.live`), and no longer waits for the M1 planning. Where the two differ, the later record wins.
+
 **Status:** Accepted — owner decisions D-45 ("Approve M0 list": the sixteen readings of the M0
 task list) and D-46 ("Approve register": `docs/proposals/2026-12-23-m0-review-findings.md`),
 both on 2026-12-23. Section F holds the points that go beyond those two approvals; the owner

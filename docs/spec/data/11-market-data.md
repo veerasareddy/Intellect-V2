@@ -41,8 +41,9 @@ analytics-only: it feeds the regime and context figures and never appears in an 
 | — | VIX | index | CBOE | 100 | 1 | — | rth | no (analytics only) |
 
 **Provider (REQ-MD-004, ADR-0021).** One market-data provider serves every instrument:
-`routing.data_venue`. It may be set only to a provider whose capability cells are CERTIFIED in
-31. When tastytrade's DXLink stream is the provider it owns option quotes, Greeks and option
+`routing.data_venue`. It may be set only to a provider for which every capability cell the
+engine depends on is CERTIFIED, or LIMITED with a stated policy, in 31; the requirement names
+those cells. When tastytrade's DXLink stream is the provider it owns option quotes, Greeks and option
 history, and IBKR is the named fallback, shown in the UI whenever it is in use (REQ-MD-023). The
 bars of one series never mix providers (§4). When no provider can supply a contract, **that
 contract** is `VENDOR_UNAVAILABLE`, and entries are blocked only where it is required

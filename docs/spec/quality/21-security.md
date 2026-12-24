@@ -84,7 +84,7 @@ the app has open. No plugin, no socket and no other inter-process channel is use
   - recording the owner's resolution of an UNKNOWN order: `orders.owner_resolution` (REQ-A-026);
   - a `config.apply` or a `config.rollback` whose result raises a risk limit (REQ-RSK-008),
     sets the live manual route to `ACCOUNT` (REQ-DRY-009) or enables automatic buyback
-    (REQ-SPR-012). A `config.import` only makes drafts; applying them is a `config.apply`.
+    (REQ-SPR-012). A `config.import` only makes a draft; applying it is a `config.apply`.
 - Going live does not survive an engine restart, so every start returns live Auto Dry Run to ON
   and the live manual route to SIM (ADR-0015, REQ-DRY-001, scenario `LIVE_STARTS_IN_DRY_RUN`).
 - **Prototype boundary.** The UI prototype in `ui/` signs in against simulated data and accepts

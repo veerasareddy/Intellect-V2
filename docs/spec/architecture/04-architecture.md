@@ -145,6 +145,11 @@ A venue order carrying an Intellect reference or a journaled native id but no jo
 
 1. Take the single-instance lock (REQ-REL-016). Verify database integrity
    (`PRAGMA integrity_check`) and replay `emergency.log` into the journal. Failure → HALTED.
+   Then, before step 2, the engine journals `ConfigFieldsActivated` for every waiting value of
+   the class `RESTART`, so those values are in force before any component reads the
+   configuration (18 §Activation, ADR-0038). The records of `emergency.log` come first
+   (10 §2). If that record cannot be committed, the engine is HALTED and the values in force
+   stay.
 2. Load state from the journal and its projections; a HALTED latch that was set before the
    restart is still set (REQ-SAF-002).
 3. Restore shield state for open trades before the first evaluation (REQ-PRT-010).
@@ -226,6 +231,7 @@ Intellect-V2/
 │   ├── sessions/              small recorded or synthetic sessions for replay
 │   ├── incidents/             one fixture per V1 lesson
 │   ├── ledger/                worked examples
+│   ├── conformance/           evidence notes for the cells of 31, one file per venue or provider (26 §2), and licences.md for its §6
 │   └── perf/                  measurement results that a decision rests on (03 §1a)
 ├── research/                  reproducible evidence only
 │   ├── registry.md            every hypothesis, including the failed ones
@@ -243,7 +249,8 @@ Rules that keep it clean:
 - Nothing generated is hand-edited: `ui/src/contract/` comes from `api`, config forms from the
   manifest (18).
 - Experiments, scratch scripts, raw datasets, databases and recordings stay outside the
-  repository. Only fixtures, permanent tests and registered studies are committed.
+  repository. Only fixtures, permanent tests, evidence notes and registered studies are
+  committed.
 
 ## 10. Data directory on the owner's machine (never in the repository)
 
