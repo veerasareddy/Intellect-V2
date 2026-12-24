@@ -5,10 +5,10 @@ import { failureText } from '@/shared/failureText'
 import { useModal } from '@/shared/useModal'
 import styles from './Dialog.module.css'
 type State = { readonly status: 'loading' } | { readonly status: 'ready'; readonly versions: SettingsHistory } | { readonly status: 'failed'; readonly message: string }
-interface Props { readonly open: boolean; readonly version: number; readonly onClose: () => void; readonly onRestore: (version: number) => void }
+interface Props { readonly open: boolean; readonly version: number; readonly aside: string; readonly onClose: () => void; readonly onRestore: (version: number) => void }
 const show = (v: string | boolean): string => (typeof v === 'boolean' ? (v ? 'on' : 'off') : v === '' ? '—' : v)
 /** Every saved version, newest first, with what each one changed. Restoring one saves its values as a new version; the old one is never edited (REQ-CFG-003). */
-export function HistoryDialog({ open, version, onClose, onRestore }: Props) {
+export function HistoryDialog({ open, version, aside, onClose, onRestore }: Props) {
   const ref = useModal(open)
   const [state, setState] = useState<State>({ status: 'loading' })
   useEffect(() => {
@@ -21,7 +21,7 @@ export function HistoryDialog({ open, version, onClose, onRestore }: Props) {
   return (
     <dialog ref={ref} className={styles.dialog} aria-labelledby="history-title" onCancel={(e) => { e.preventDefault(); onClose() }}>
       <h2 id="history-title" className={styles.title}>History</h2>
-      <p className={styles.note}>Each save is a new version. Open a version to see what it changed.</p>
+      <p className={styles.note}>Each save is a new version. Open a version to see what it changed.{aside}</p>
       {state.status === 'loading' ? <p className={styles.note} role="status">Loading the history…</p> : null}
       {state.status === 'failed' ? <p className={styles.problem} role="alert">{state.message}</p> : null}
       {state.status === 'ready' ? (

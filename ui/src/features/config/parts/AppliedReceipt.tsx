@@ -9,12 +9,12 @@ const GROUPS = [
   { state: 'SAVED_ONLY', title: 'Saved, not used by the simulator yet', note: 'Kept in the configuration. The simulated engine does not read these; the real engine will.' },
 ] as const
 /** What happened to each change after it was saved, by when it takes effect, and the time the engine confirmed it. Nothing is called active before the engine says so. */
-export function AppliedReceipt({ applied, onClose }: { applied: Applied; onClose: () => void }) {
+export function AppliedReceipt({ applied, without, onClose }: { applied: Applied; without: string | null; onClose: () => void }) {
   const items = applied.applied ?? []
   return (
     <section className={styles.panel} aria-label="Applied changes">
       <header className={styles.head}>
-        <strong>✓ Saved as version {applied.version}{applied.at ? `, confirmed by the engine at ${etClock(applied.at)}` : ''}</strong>
+        <strong>✓ Saved as version {applied.version}{applied.at && without === null ? `, confirmed by the engine at ${etClock(applied.at)}` : ''}{without === null ? '' : `. ${without} is not part of it`}</strong>
         <button type="button" className={styles.close} aria-label="Dismiss" onClick={onClose}>✕</button>
       </header>
       <div className={styles.groups}>
