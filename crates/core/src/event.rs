@@ -63,7 +63,8 @@ macro_rules! registry {
 }
 
 // A number is permanent: it is never changed and never used again. 0 stays unused, so that an
-// empty row has no valid type. A changed payload gets the next version.
+// empty row has no valid type. From the first build that writes a journal on, a changed payload
+// gets the next version.
 registry! {
     ConfigVersionApplied = 1, version 1;
 }
@@ -87,7 +88,7 @@ impl EventType {
     }
 }
 
-/// A configuration version took effect. The time is that of the record.
+/// A configuration version was applied. The time is that of the record.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConfigVersionApplied {
     pub number: u64,
@@ -131,6 +132,18 @@ pub struct ConfigChange {
     pub old: String,
     pub new: String,
     pub reason: Option<String>,
+    pub waits_for: WaitsFor,
+    /// The old value was itself still waiting: it never took effect.
+    pub old_was_waiting: bool,
+}
+
+/// What the new value of a change waits for before it is in force (10 §3a). The journal stores the
+/// position in this list, so its order is permanent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WaitsFor {
+    Nothing,
+    NextFlat,
+    Restart,
 }
 
 /// The key of the version that the engine makes itself at its first start (19 §4): the SHA-256 of
@@ -220,19 +233,27 @@ mod tests {
     const BODY: &str = r#"{"backups.keep":14}"#;
 
     fn applied() -> ConfigVersionApplied {
-        let change = |field: &str, old: &str, new: &str, reason: Option<&str>| ConfigChange {
-            field: field.to_owned(),
-            old: old.to_owned(),
-            new: new.to_owned(),
-            reason: reason.map(str::to_owned),
-        };
         ConfigVersionApplied {
             number: 2,
             body: BODY.to_owned(),
             cause: ConfigCause::OwnerEdit,
             changes: vec![
-                change("z.last", "15", "14", None),
-                change("a.first", "1", "2", Some("why")),
+                ConfigChange {
+                    field: "z.last".to_owned(),
+                    old: "15".to_owned(),
+                    new: "14".to_owned(),
+                    reason: None,
+                    waits_for: WaitsFor::Nothing,
+                    old_was_waiting: false,
+                },
+                ConfigChange {
+                    field: "a.first".to_owned(),
+                    old: "1".to_owned(),
+                    new: "2".to_owned(),
+                    reason: Some("why".to_owned()),
+                    waits_for: WaitsFor::NextFlat,
+                    old_was_waiting: true,
+                },
             ],
         }
     }
@@ -287,12 +308,45 @@ mod tests {
         // The journal's encoding stores no field name, so the order of the fields is permanent too.
         let expected = concat!(
             r#"{"number":2,"body":"{\"backups.keep\":14}","cause":"OwnerEdit","changes":["#,
-            r#"{"field":"z.last","old":"15","new":"14","reason":null},"#,
-            r#"{"field":"a.first","old":"1","new":"2","reason":"why"}]}"#,
+            r#"{"field":"z.last","old":"15","new":"14","reason":null,"#,
+            r#""waits_for":"Nothing","old_was_waiting":false},"#,
+            r#"{"field":"a.first","old":"1","new":"2","reason":"why","#,
+            r#""waits_for":"NextFlat","old_was_waiting":true}]}"#,
         );
         assert_eq!(String::from_utf8(bytes).unwrap(), expected);
         let read: ConfigVersionApplied = serde_json::from_str(expected).unwrap();
         assert_eq!(read, applied());
+    }
+
+    #[test]
+    fn a_line_that_waits_and_one_that_does_not_differ_in_their_bytes() {
+        let mut written = BTreeSet::new();
+        for waits_for in [WaitsFor::Nothing, WaitsFor::NextFlat, WaitsFor::Restart] {
+            for old_was_waiting in [false, true] {
+                let mut line = applied().changes.remove(0);
+                line.waits_for = waits_for;
+                line.old_was_waiting = old_was_waiting;
+                let bytes = serde_json::to_vec(&line).unwrap();
+                let read: ConfigChange = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(read, line);
+                assert!(written.insert(bytes), "the same bytes twice: {line:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn what_a_value_waits_for_is_the_closed_list_of_10_with_permanent_positions() {
+        // Without a wildcard arm, so that a fourth case does not compile.
+        let text = |waits_for| match waits_for {
+            WaitsFor::Nothing => "nothing",
+            WaitsFor::NextFlat => "`NEXT_FLAT`",
+            WaitsFor::Restart => "`RESTART`",
+        };
+        let all = [WaitsFor::Nothing, WaitsFor::NextFlat, WaitsFor::Restart];
+        assert_eq!(all.map(|waits_for| waits_for as u32), [0, 1, 2]);
+        let [nothing, next_flat, restart] = all.map(text);
+        let list = format!("what the new value waits for ({nothing}, {next_flat} or {restart})");
+        assert!(SPEC.contains(&list), "10 §3a has no: {list}");
     }
 
     #[test]

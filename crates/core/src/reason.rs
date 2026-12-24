@@ -86,7 +86,8 @@ registry! {
     OutOfScope: "OUT_OF_SCOPE", System,
         "{value} is outside the closed set of {kind}",
         &[text("kind"), text("value")];
-    // `target` is the config section or the definition id.
+    // `target` is the definition id, or the text `config` for a settings draft: such a draft can
+    // span sections (19 §4), so each problem names its field.
     ConfigValidationFailed: "CONFIG_VALIDATION_FAILED", Config,
         "{target} was refused: {count} value(s) are not valid",
         &[
