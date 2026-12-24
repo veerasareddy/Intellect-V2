@@ -25,6 +25,7 @@ const CRATE_TABLE: &[(&str, &[&str])] = &[
             "core", "market", "trading", "adapters", "storage", "research", "api",
         ],
     ),
+    ("desktop", &["runtime", "api"]),
     ("xtask", &[]),
 ];
 
@@ -449,6 +450,7 @@ mod tests {
                 "runtime",
                 "core market trading adapters storage research api",
             ),
+            ("desktop", "runtime api"),
             ("xtask", ""),
         ];
         let table = CRATE_TABLE.iter().map(|(name, _)| *name);

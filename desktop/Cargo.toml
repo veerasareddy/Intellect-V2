@@ -1,0 +1,28 @@
+[package]
+name = "desktop"
+version = "2.0.0"
+publish = false
+edition.workspace = true
+
+[[bin]]
+name = "intellect-v2"
+path = "src/main.rs"
+
+[dependencies]
+api = { path = "../crates/api" }
+runtime = { path = "../crates/runtime" }
+serde.workspace = true
+serde_json.workspace = true
+tauri = { workspace = true, features = ["tray-icon"] }
+tracing.workspace = true
+
+[dev-dependencies]
+# Neither feature reaches the shipped app: the mock runtime and the contract test suite.
+runtime = { path = "../crates/runtime", features = ["contract-suite"] }
+tauri = { workspace = true, features = ["test"] }
+
+[build-dependencies]
+tauri-build.workspace = true
+
+[lints]
+workspace = true

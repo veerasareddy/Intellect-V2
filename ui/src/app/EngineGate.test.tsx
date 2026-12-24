@@ -51,13 +51,12 @@ describe('what the gate shows', () => {
     const markup = view({ kind: 'unanswered', ui: 'ui-contract', reason: 'The call system.version failed: ipc down' })
     expect(markup).toMatch(/^<div [^>]*role="alert"/)
     expect(text(markup)).toEqual([
-      'The app cannot start: its two parts could not be checked',
+      'The app cannot start: the engine did not answer',
       'The call system.version failed: ipc down',
       'Contract version of the screens', 'ui-contract',
       'Contract version of the engine', '—',
       'Engine build version', '—',
       'Engine build commit', '—',
-      'To fix this, install the app again.',
     ])
     expect(markup).not.toMatch(/the whole app|<nav|<button|<a /)
   })

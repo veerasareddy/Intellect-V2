@@ -1,0 +1,14 @@
+{
+  "identifier": "main",
+  "description": "The app's own window: the four operations and the three transport calls of 19 §5.",
+  "windows": ["main"],
+  "permissions": [
+    "allow-system-version",
+    "allow-config-section",
+    "allow-config-save-draft",
+    "allow-config-apply",
+    "allow-subscribe",
+    "allow-unsubscribe",
+    "allow-resync"
+  ]
+}

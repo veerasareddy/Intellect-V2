@@ -10,6 +10,7 @@ export default defineConfig({
   plugins: [react()],
   resolve: { alias: { '@engine': src('./src/engine'), '@': src('./src') } },
   server: { host: '127.0.0.1', port: 5373, strictPort: true },
-  build: { outDir: 'dist', sourcemap: false },
+  // No file is inlined as `data:`; the content policy of the desktop shell refuses it (21 §4).
+  build: { outDir: 'dist', sourcemap: false, assetsInlineLimit: 0 },
   test: { include: ['src/**/*.test.{ts,tsx}'], environment: 'node' },
 })

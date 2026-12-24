@@ -10,12 +10,23 @@ unsound = "all"
 
 # The task that adds a dependency adds its licence here, so the owner sees it in that pull request.
 [licenses]
-allow = ["Apache-2.0", "MIT", "Unicode-3.0"]
+allow = ["Apache-2.0", "Apache-2.0 WITH LLVM-exception", "MIT", "Unicode-3.0", "Zlib"]
 include-dev = true
+# MPL-2.0 is copyleft for its own files only. It is allowed for these crates, which Tauri brings,
+# and for no other: a new one is refused until someone has looked at it.
+exceptions = [
+    { allow = ["MPL-2.0"], crate = "cssparser" },
+    { allow = ["MPL-2.0"], crate = "cssparser-macros" },
+    { allow = ["MPL-2.0"], crate = "dtoa-short" },
+    { allow = ["MPL-2.0"], crate = "option-ext" },
+    { allow = ["MPL-2.0"], crate = "selectors" },
+    # The tray of Linux loads the system's indicator library with it.
+    { allow = ["ISC"], crate = "libloading" },
+]
 
-# The workspace's own crates name no licence. They carry no version, so cargo counts them as
-# unpublished, and this setting skips them. It also skips any other path crate without a version or
-# with `publish = false`.
+# The workspace's own crates name no licence. Cargo counts them as unpublished, because they carry
+# no version or say `publish = false`, and this setting skips them. It skips any other such path
+# crate too.
 [licenses.private]
 ignore = true
 
