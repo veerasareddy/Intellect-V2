@@ -4,9 +4,9 @@
 use crate::journal::{RecordError, STORED_ROWS, checked_row};
 use crate::open::OpenError;
 use crate::paths::DataDir;
-use intellect_core::event::{Record, Stream};
-use intellect_core::id::IdempotencyKey;
-use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction};
+use intellect_core::event::{Event, EventType, Record, Stream};
+use intellect_core::id::{ConfigVersion, IdempotencyKey};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Params, Transaction, params};
 use std::fmt;
 use std::path::Path;
 
@@ -58,16 +58,25 @@ impl Reader {
         hash.map_err(|error| ReadError(Cause::Configuration(error)))
     }
 
-    /// Whether the journal holds any record of this stream.
-    pub fn has_record_of(&self, stream: &Stream) -> Result<bool, ReadError> {
-        let stream = stream.to_string();
-        let found = self.0.query_row(HAS_RECORD_OF, [stream], |row| row.get(0));
-        found.map_err(|error| ReadError(Cause::Journal(error)))
+    /// The newest configuration version of the journal, `None` when it holds none.
+    pub fn journaled_version(&self) -> Result<Option<ConfigVersion>, ReadError> {
+        let stream = Stream::Config.to_string();
+        let kind = EventType::ConfigVersionApplied.number();
+        let newest = self.record(&newest_of(), params![stream, kind])?;
+        Ok(newest.map(|(_, record)| {
+            let Event::ConfigVersionApplied(applied) = record.event;
+            applied.version()
+        }))
     }
 
     /// The first record that carries this key, with its `seq`.
     pub fn record_by_key(&self, key: &IdempotencyKey) -> Result<Option<(u64, Record)>, ReadError> {
-        let found = self.0.query_row(&by_key(), [key.as_bytes()], |row| {
+        self.record(&by_key(), [key.as_bytes()])
+    }
+
+    /// The record that this query for one of `STORED_ROWS` finds, with its `seq`.
+    fn record(&self, sql: &str, values: impl Params) -> Result<Option<(u64, Record)>, ReadError> {
+        let found = self.0.query_row(sql, values, |row| {
             Ok((row.get(0)?, checked_row(row, |stored| stored.record())?))
         });
         let found = found.optional();
@@ -117,7 +126,13 @@ fn waiting_rows(tx: &Transaction) -> rusqlite::Result<Vec<WaitingRow>> {
     rows.collect()
 }
 
-const HAS_RECORD_OF: &str = "SELECT EXISTS (SELECT 1 FROM journal WHERE stream = ?1)";
+/// The newest of `STORED_ROWS` with a stream and a type, found through the index of the streams.
+fn newest_of() -> String {
+    format!(
+        "SELECT * FROM ({STORED_ROWS}) WHERE stream = ?1 AND type = ?2 \
+         ORDER BY stream_seq DESC LIMIT 1"
+    )
+}
 
 /// The first of `STORED_ROWS` with a key, found through the index of the keys.
 fn by_key() -> String {
@@ -370,37 +385,43 @@ mod tests {
         assert_eq!(error, message);
     }
 
-    /// The steps of SQLite's plan for a query with one parameter.
-    fn plan(reader: &Reader, sql: &str, parameter: impl rusqlite::ToSql) -> Vec<String> {
+    /// The steps of SQLite's plan for a query.
+    fn plan(reader: &Reader, sql: &str, values: impl Params) -> Vec<String> {
         let plan = format!("EXPLAIN QUERY PLAN {sql}");
         let mut query = reader.0.prepare(&plan).unwrap();
-        let steps = query.query_map([parameter], |row| row.get(3)).unwrap();
+        let steps = query.query_map(values, |row| row.get(3)).unwrap();
         steps.map(Result::unwrap).collect()
     }
 
-    /// M0 has no event of another stream, so the row of one is written by hand.
+    /// M0 has no other event and no other stream, so the rows of these are written by hand.
     #[test]
-    fn a_record_of_another_stream_is_not_one_of_the_asked_stream() {
-        let temp = Temp::new("stream");
-        let mut writer = write_connection(&temp.file()).unwrap();
+    fn the_newest_version_of_the_journal_is_that_of_the_last_record_of_a_version() {
+        let temp = Temp::new("newest");
+        let dir = DataDir::open(Some(&temp.0)).unwrap();
+        let journal = JournalWriter::start(&dir, CHECKPOINT_THRESHOLD).unwrap();
         let reader = temp.reader().unwrap();
-        let has_config = || reader.has_record_of(&Stream::Config).unwrap();
-        assert!(!has_config());
-        // The neighbours of the name in the index are not it either.
-        for (seq, stream, expected) in [
-            (1, "mode", false),
-            (2, "confi", false),
-            (3, "config2", false),
-            (4, "config", true),
-            (5, "mode2", true),
+        let newest = || reader.journaled_version().unwrap();
+        assert_eq!(newest(), None);
+        for number in 1..=10 {
+            journal.append(record(number, 7)).unwrap();
+        }
+        journal.shutdown().unwrap();
+        let last = Some(ConfigVersion::of(10, b"{}"));
+        assert_eq!(newest(), last);
+
+        let mut writer = write_connection(&temp.file()).unwrap();
+        for (seq, stream, stream_seq, event_type) in [
+            (11, "config", 11, 9),
+            (12, "mode", 1, 1),
+            (13, "config2", 12, 1),
         ] {
             let tx = writer.transaction().unwrap();
             let row = Row {
                 seq,
                 event_id: &[u8::try_from(seq).unwrap(); 16],
                 stream,
-                stream_seq: 1,
-                event_type: 9,
+                stream_seq,
+                event_type,
                 schema_version: 1,
                 ts_ns: 5,
                 mono_ns: 6,
@@ -411,17 +432,15 @@ mod tests {
             };
             row.insert(&tx).unwrap();
             tx.commit().unwrap();
-            assert_eq!(has_config(), expected, "{stream}");
+            assert_eq!(newest(), last, "{stream}");
         }
 
-        let steps = plan(&reader, HAS_RECORD_OF, "config").join("\n");
-        // The index of `UNIQUE (stream, stream_seq)`.
-        let index = "SEARCH journal USING COVERING INDEX sqlite_autoindex_journal_2 (stream=?)";
-        assert!(steps.contains(index), "{steps}");
-        assert!(!steps.contains("SCAN journal"), "{steps}");
+        // The index of `UNIQUE (stream, stream_seq)`, which also gives the order.
+        let index = "SEARCH journal USING INDEX sqlite_autoindex_journal_2 (stream=?)";
+        assert_eq!(plan(&reader, &newest_of(), params!["config", 1]), [index]);
 
         writer.execute_batch("DROP TABLE journal").unwrap();
-        let error = reader.has_record_of(&Stream::Config).unwrap_err();
+        let error = reader.journaled_version().unwrap_err();
         let start = "cannot read the journal: no such table: journal";
         assert!(error.to_string().starts_with(start), "{error}");
     }
@@ -466,7 +485,7 @@ mod tests {
 
         // Every command asks, and the journal only grows.
         let index = "SEARCH journal USING INDEX journal_idempotency (idempotency_key=?)";
-        assert_eq!(plan(&reader, &by_key(), [8; 32]), [index]);
+        assert_eq!(plan(&reader, &by_key(), [[8; 32]]), [index]);
     }
 
     #[test]

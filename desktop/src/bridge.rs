@@ -295,7 +295,10 @@ impl Worker {
         let subscription = engine.subscribe(Topic::Config)?;
         let current = Arc::new(Mutex::new(Some(subscription.id)));
         let (engine, followed) = (Arc::clone(engine), Arc::clone(&current));
-        let thread = thread::spawn(move || forward(&*engine, &followed, subscription, send));
+        let thread = thread::spawn(move || {
+            let subscribe = || engine.subscribe(Topic::Config);
+            subscription.follow(&followed, send, subscribe, |id| engine.unsubscribe(id));
+        });
         let forwarder = Forwarder { current, thread };
         self.topics.insert(window.to_owned(), forwarder);
         Ok(())
@@ -319,36 +322,6 @@ impl Drop for Worker {
         while let Some(window) = self.topics.keys().next().cloned() {
             let _ = self.stop(&window);
         }
-    }
-}
-
-/// Sends the messages until the bridge ends the subscription, the engine stops or the page takes
-/// no more. The engine also ends a subscription that has fallen too far behind. Then a new one
-/// follows, and its snapshot is the whole state.
-fn forward(
-    engine: &dyn Backend,
-    current: &Mutex<Option<SubscriberId>>,
-    mut subscription: Subscription,
-    send: impl Fn(String) -> bool,
-) {
-    loop {
-        let taken = subscription.messages.into_iter().all(&send);
-        // Held until the new id is in place, or `stop` would end the old one and wait for ever.
-        let mut current = locked(current);
-        if current.is_none() {
-            return;
-        }
-        if !taken {
-            if let Some(id) = current.take() {
-                let _ = engine.unsubscribe(id);
-            }
-            return;
-        }
-        subscription = match engine.subscribe(Topic::Config) {
-            Ok(subscription) => subscription,
-            Err(_) => return,
-        };
-        *current = Some(subscription.id);
     }
 }
 

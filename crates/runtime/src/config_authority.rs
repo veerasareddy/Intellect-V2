@@ -230,16 +230,19 @@ impl ConfigAuthority {
 /// The latest version of the tables, `None` when there is no version.
 fn stored(reader: &mut Reader) -> Result<Option<Latest>, StartError> {
     let not_read = |error| StartError::Fault(Fault::NotRead(error));
-    let Some(stored) = reader.configuration().map_err(not_read)? else {
-        // Without this the defaults would silently replace the owner's values.
-        if reader.has_record_of(&Stream::Config).map_err(not_read)? {
-            return Err(StartError::VersionsNotInTables);
-        }
+    let stored = reader.configuration().map_err(not_read)?;
+    let tables = stored.map(|stored| ConfigVersion::of(stored.version, stored.body.as_bytes()));
+    let journal = reader.journaled_version().map_err(not_read)?;
+    // Without this an earlier version or the defaults would silently replace the owner's values.
+    if tables != journal {
+        let [tables, journal] = [tables, journal].map(|newest| newest.map(|one| one.number));
+        return Err(StartError::NotThatOfTheJournal { tables, journal });
+    }
+    let Some(newest) = tables else {
         return Ok(None);
     };
-    let version = stored.version;
-    let hash = ConfigVersion::of(version, stored.body.as_bytes()).hash;
-    if reader.stored_hash(version).map_err(not_read)? != hex(&hash) {
+    let version = newest.number;
+    if reader.stored_hash(version).map_err(not_read)? != hex(&newest.hash) {
         return Err(StartError::OtherHash { version });
     }
     let mut values = Values::new();
@@ -442,8 +445,12 @@ pub enum StartError {
     NotOpened(OpenError),
     /// The database could not be read, or the journal did not confirm version 1.
     Fault(Fault),
-    /// The journal holds configuration versions and the tables hold none.
-    VersionsNotInTables,
+    /// The newest version of the tables, by its number and its body, is not that of the journal.
+    /// These are the numbers, `None` where there is no version.
+    NotThatOfTheJournal {
+        tables: Option<u64>,
+        journal: Option<u64>,
+    },
     /// The stored hash of this version is not that of its body.
     OtherHash {
         version: u64,
@@ -461,8 +468,15 @@ impl fmt::Display for StartError {
         match self {
             Self::NotOpened(error) => error.fmt(f),
             Self::Fault(fault) => fault.fmt(f),
-            Self::VersionsNotInTables => {
-                f.write_str("the journal holds configuration versions and the tables hold none")
+            Self::NotThatOfTheJournal { tables, journal } => {
+                let number = |newest: &Option<u64>| newest.map_or("none".into(), |n| n.to_string());
+                write!(
+                    f,
+                    "the newest configuration version of the tables, {}, is not that of the \
+                     journal, {}, by its number or its body",
+                    number(tables),
+                    number(journal)
+                )
             }
             Self::OtherHash { version } => write!(
                 f,
@@ -555,29 +569,27 @@ mod tests {
             fs::write(&file, content).unwrap();
         }
 
-        /// Empties `config_versions` and `config_audit` in the file and leaves the journal as it
-        /// is. The database is sound afterwards. The journal must have a record of command `n`.
-        fn empty_the_tables(&self, n: u8) {
+        /// Removes the last cell of each of these pages in the file, if it has one. That is the
+        /// newest row of a small table, and in an index its entry when the keys rise.
+        fn remove_newest(&self, pages: &[usize]) {
             const PAGE: usize = 4096;
             drop(self.journal());
             let file = self.0.intellect_db();
             let mut content = fs::read(&file).unwrap();
-            // The size of a page, and no page that is free.
             assert_eq!(content[16..18], [16, 0]);
-            assert_eq!(content[36..40], [0; 4]);
-            let holds = |page: &[u8], bytes: &[u8]| page.windows(bytes.len()).any(|at| at == bytes);
-            let mut emptied = 0;
-            for page in content.chunks_mut(PAGE) {
-                // A leaf of a table or of an index.
-                let leaf = matches!(page[0], 0x0d | 0x0a);
-                if leaf && holds(page, KEEP.as_bytes()) && !holds(page, key(n).as_bytes()) {
-                    // No free block, no cell, and the free space goes to the end of the page.
-                    page[1..8].copy_from_slice(&[0, 0, 0, 0, 16, 0, 0]);
-                    emptied += 1;
-                }
+            for number in pages {
+                let page = content.chunks_mut(PAGE).nth(number - 1).unwrap();
+                // A leaf of a table or of an index, with fewer than 256 cells.
+                assert!(matches!(page[0], 0x0d | 0x0a) && page[3] == 0);
+                let Some(left) = page[4].checked_sub(1) else {
+                    continue;
+                };
+                page[4] = left;
+                // The free space now ends at the cell before it, or at the end of the page.
+                let before = 6 + 2 * usize::from(left);
+                let start = [page[before], page[before + 1]];
+                page[5..7].copy_from_slice(if left == 0 { &[16, 0] } else { &start });
             }
-            // The two tables and the index of the second.
-            assert_eq!(emptied, 3);
             fs::write(&file, content).unwrap();
         }
     }
@@ -1066,7 +1078,11 @@ mod tests {
     #[test]
     fn a_record_that_gets_no_id_halts_like_a_commit_error() {
         let temp = Temp::new("no-id");
-        assert_eq!(change(&mut temp.start(), 11, [(KEEP, 20)]), applied(2));
+        let mut authority = temp.start();
+        assert_eq!(change(&mut authority, 11, [(KEEP, 20)]), applied(2));
+        // The start reads the newest record itself.
+        assert_eq!(change(&mut authority, 13, [(KEEP, 21)]), applied(3));
+        drop(authority);
         temp.damage(command_id(12).as_bytes());
         let clock = Arc::new(VirtualClock::new(TsNs(NOW), MonoNs(5)));
         let time: Arc<dyn Clock> = Arc::clone(&clock) as _;
@@ -1081,7 +1097,7 @@ mod tests {
         assert_eq!(apply(&mut authority, 12, "any").0, refused);
         let cause = "an identifier cannot hold a time before 1970";
         assert_eq!(authority.halt().unwrap().to_string(), cause);
-        assert_eq!(temp.stored().0, 2);
+        assert_eq!(temp.stored().0, 3);
     }
 
     #[test]
@@ -1089,6 +1105,8 @@ mod tests {
         let temp = Temp::new("damaged");
         let mut authority = temp.start();
         assert_eq!(change(&mut authority, 1, [(KEEP, 15)]), applied(2));
+        // The start reads the newest record itself.
+        assert_eq!(change(&mut authority, 11, [(KEEP, 17)]), applied(3));
         drop(authority);
         // The id of the command is only in the journal row.
         temp.damage(command_id(2).as_bytes());
@@ -1101,7 +1119,7 @@ mod tests {
         let cause = "the checksum of journal row 2 is wrong";
         assert_eq!(authority.halt().unwrap().to_string(), cause);
         assert_eq!(apply(&mut authority, 4, &hash), (halted, Value::Null));
-        assert_eq!(temp.stored().0, 2);
+        assert_eq!(temp.stored().0, 3);
     }
 
     #[test]
@@ -1117,17 +1135,51 @@ mod tests {
     }
 
     #[test]
-    fn versions_in_the_journal_and_none_in_the_tables_are_an_error_and_never_the_defaults() {
-        let temp = Temp::new("emptied");
+    fn the_newest_version_of_the_tables_is_that_of_the_journal_or_there_is_no_start() {
+        // The pages of the tables of the versions and their lines with its index, and those of the
+        // journal with its indexes.
+        let (tables, journal) = ([7, 10, 11], [2, 3, 4, 5, 6]);
+        for (name, pages, newest) in [
+            ("tables", &tables[..], [["1", "2"], ["none", "2"]]),
+            ("journal", &journal, [["2", "1"], ["2", "none"]]),
+        ] {
+            let temp = Temp::new(&format!("newest-{name}"));
+            let clock = Arc::new(VirtualClock::new(TsNs(NOW), MonoNs(5)));
+            let (time, ids): (Arc<dyn Clock>, _) = (Arc::clone(&clock) as _, Box::new(RandomIds));
+            let mut authority = ConfigAuthority::start(&temp.0, temp.journal(), time, ids).unwrap();
+            // The id and the key of the second record are higher than those of the first.
+            clock.set(TsNs(NOW + 1_000_000), MonoNs(6));
+            let outcome = change(&mut authority, 254, [(KEEP, 15)]);
+            assert_eq!(outcome["version"], 2);
+            drop(authority);
+            for [tables, journal] in newest {
+                temp.remove_newest(pages);
+                let writer = temp.journal();
+                // The integrity checks of the start find nothing.
+                storage::boot::check(&temp.0).unwrap();
+                let seq = writer.durable_seq();
+                let message = format!(
+                    "the newest configuration version of the tables, {tables}, is not that of the \
+                     journal, {journal}, by its number or its body"
+                );
+                assert_eq!(temp.start_error(&writer), message);
+                assert_eq!(writer.durable_seq(), seq);
+            }
+        }
+
+        // The same number with another body is another version.
+        let temp = Temp::new("newest-body");
         assert_eq!(change(&mut temp.start(), 1, [(KEEP, 15)]), applied(2));
-        temp.empty_the_tables(2);
-        let journal = temp.journal();
-        // The integrity checks of the start find nothing.
-        storage::boot::check(&temp.0).unwrap();
-        assert_eq!(temp.reader().configuration().unwrap(), None);
-        let message = "the journal holds configuration versions and the tables hold none";
-        assert_eq!(temp.start_error(&journal), message);
-        assert_eq!(journal.durable_seq(), 2);
+        // The hash, computed outside this program, stands before the body only in the tables.
+        let hash = "6547b9d35408c9df916aa2c3d86f1605550eea469d902c89b065e4ce1050a273";
+        temp.damage(format!(r#"{hash}{{"backups.keep":15"#).as_bytes());
+        let message = "the newest configuration version of the tables, 2, is not that of the \
+                       journal, 2, by its number or its body";
+        assert_eq!(temp.start_error(&temp.journal()), message);
+        // Without its record nothing says that it is the newest.
+        temp.damage(command_id(2).as_bytes());
+        let message = "the checksum of journal row 2 is wrong";
+        assert_eq!(temp.start_error(&temp.journal()), message);
     }
 
     #[test]

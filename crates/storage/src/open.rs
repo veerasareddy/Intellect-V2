@@ -334,6 +334,15 @@ mod tests {
         assert_eq!(rows(&db, "config_audit"), before);
     }
 
+    /// `write_connection` applies at once what is missing. The first migration only finds an empty
+    /// file.
+    #[test]
+    fn a_second_migration_waits_for_the_check_and_the_backup_before_it() {
+        let message = "before a second migration the start must first run the integrity check, then \
+                       make the backup and only then migrate (10 §5, §10, REQ-REL-012)";
+        assert_eq!(MAIN.len(), 1, "{message}");
+    }
+
     #[test]
     fn a_second_open_applies_nothing_and_keeps_every_row() {
         let temp = Temp::new("twice");
