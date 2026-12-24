@@ -13,6 +13,8 @@ import { Connections } from './connect/Connections'
 import { countBySection } from './logic/edits'
 import { search } from './logic/search'
 import { AppliedReceipt } from './parts/AppliedReceipt'
+import { EngineNotice } from './parts/EngineNotice'
+import { EngineRowContext } from './parts/engineRow'
 import { HistoryDialog } from './parts/HistoryDialog'
 import { ImportDialog } from './parts/ImportDialog'
 import { Nav } from './parts/Nav'
@@ -20,6 +22,7 @@ import { Results } from './parts/Results'
 import { ReviewDialog } from './parts/ReviewDialog'
 import { SectionView } from './parts/SectionView'
 import { StudioWorkspace } from './studio/StudioWorkspace'
+import { useKeep } from './useKeep'
 import { useSettings } from './useSettings'
 import styles from './ConfigPage.module.css'
 type Dialog = 'review' | 'history' | 'import' | null
@@ -54,53 +57,71 @@ function Toolbar({ s, unsaved, query, onQuery, onDialog, onExport }: ToolbarProp
 function extraFor(key: string, notice: (kind: 'ok' | 'error', text: string) => void): ReactNode {
   return key === 'alerts' ? <AlertsPanel /> : key === 'connections' ? <Connections onNotice={notice} /> : undefined
 }
-function Body({ s, reload }: { s: Settings; reload: () => void }) {
+/** Saves the bundle of the page's settings as a file, and says what happened. */
+function exportBundle(notice: (kind: 'ok' | 'error', text: string) => void, aside: string): void {
+  void fetchBundle().then((r) => {
+    if (!r.ok) { notice('error', `Export: ${failureText(r.failure)}`); return }
+    downloadText(`intellect-config-v${String(r.data.config_version)}.json`, JSON.stringify(r.data, null, 2), 'application/json')
+    notice('ok', `Exported version ${String(r.data.config_version)} with its checksum ${r.data.checksum}.${aside}`)
+  })
+}
+/** What an import says: how much of the bundle became edits, and what did not. */
+function imported(changes: Edits, skipped: number, aside: string): Banner {
+  return { kind: 'ok', text: `Read ${String(Object.keys(changes).length)} changes from the bundle${skipped === 0 ? '' : `, skipped ${String(skipped)} that cannot be applied here`}. Review & save to apply them.${aside}` }
+}
+function Body({ s: given, reload }: { s: Settings; reload: () => void }) {
   const [edits, setEdits] = useState<Edits>({})
   const [problems, setProblems] = useState<Readonly<Record<string, string>>>({})
+  const engine = useKeep(given, edits, setEdits)
+  const s = engine.s
+  const shown = engine.problems(problems)
   const wanted = useShell().params.get('section')
   const [section, setSection] = useState(() => { const all = s.groups.flatMap((g) => g.sections); return wanted === 'studio' ? 'studio' : (all.find((x) => x.key === wanted)?.key ?? all[0]?.key ?? '') })
   const [query, setQuery] = useState('')
   const [dialog, setDialog] = useState<Dialog>(null)
   const [restoring, setRestoring] = useState<number | null>(null)
   const [banner, setBanner] = useState<Banner | null>(null)
-  const [applied, setApplied] = useState<Applied | null>(null)
+  const [applied, setApplied] = useState<{ readonly receipt: Applied; readonly without: string | null } | null>(null)
   const sections = useMemo(() => s.groups.flatMap((g) => g.sections), [s.groups])
   const unsaved = Object.keys(edits).length
   const matches = useMemo(() => search(s.fields, query, (k) => sections.find((x) => x.key === k)?.label ?? k), [s.fields, query, sections])
-  const edit = (next: Edits): void => { setEdits(next); setProblems((p) => Object.fromEntries(Object.entries(p).filter(([id]) => id in next))) }
+  const edit = (next: Edits): void => { engine.typing(next); setEdits(next); setProblems((p) => Object.fromEntries(Object.entries(p).filter(([id]) => id in next))) }
+  /** The review is done: what the page saved has its receipt, and the engine's part goes to the engine. */
+  const saved = (receipt: Applied | null): void => {
+    const without = engine.change?.label ?? null
+    setEdits(engine.send()); setProblems({}); setDialog(null); setBanner(null)
+    setApplied(receipt && { receipt, without })
+    if (receipt) reload()
+  }
   const notice = (kind: 'ok' | 'error', text: string): void => { setBanner({ kind, text }) }
   const current = sections.find((x) => x.key === section) ?? sections[0]
-  const exportBundle = (): void => {
-    void fetchBundle().then((r) => {
-      if (!r.ok) { setBanner({ kind: 'error', text: `Export: ${failureText(r.failure)}` }); return }
-      downloadText(`intellect-config-v${String(r.data.config_version)}.json`, JSON.stringify(r.data, null, 2), 'application/json')
-      setBanner({ kind: 'ok', text: `Exported version ${String(r.data.config_version)} with its checksum ${r.data.checksum}.` })
-    })
-  }
   const restore = (): void => {
     if (restoring === null) return
     const v = restoring
     void restoreVersion(v).then((r) => {
       setRestoring(null)
-      if (r.ok) { setDialog(null); setBanner({ kind: 'ok', text: `Version ${String(v)} was put back as the new version ${String(r.data.version)}. Your unsaved edits are still here.` }); reload() } else setBanner({ kind: 'error', text: `Restore: ${failureText(r.failure)}` })
+      if (r.ok) { setDialog(null); notice('ok', `Version ${String(v)} was put back as the new version ${String(r.data.version)}. Your unsaved edits are still here.${engine.aside(`${engine.label} was not changed.`)}`); reload() } else notice('error', `Restore: ${failureText(r.failure)}`)
     })
   }
   return (
     <div className={styles.body}>
       <CommandBanner banner={banner} onClose={() => { setBanner(null) }} />
-      {applied ? <AppliedReceipt applied={applied} onClose={() => { setApplied(null) }} /> : null}
-      <Toolbar s={s} unsaved={unsaved} query={query} onQuery={setQuery} onDialog={setDialog} onExport={exportBundle} />
+      {applied ? <AppliedReceipt applied={applied.receipt} without={applied.without} onClose={() => { setApplied(null) }} /> : null}
+      <EngineNotice label={engine.label} value={engine.value} save={engine.save} onClose={engine.dismiss} />
+      <Toolbar s={s} unsaved={unsaved} query={query} onQuery={setQuery} onDialog={setDialog} onExport={() => { exportBundle(notice, engine.aside(`Its value for ${engine.label} is not the engine’s.`)) }} />
       <div className={styles.layout}>
         <Nav groups={s.groups} current={section} pending={countBySection(edits, s.fields)} onPick={(k) => { setSection(k); setQuery('') }} />
         <main className={styles.main}>
-          {query.trim() !== '' ? <Results query={query.trim()} matches={matches} groups={s.groups} edits={edits} problems={problems} onEdit={edit} onOpen={(k) => { setSection(k); setQuery('') }} />
-            : section === 'studio' ? <StudioWorkspace />
-            : current ? <SectionView key={current.key} section={current} fields={s.fields.filter((f) => f.section === current.key)} edits={edits} problems={problems} onEdit={edit} extra={extraFor(current.key, notice)} /> : null}
+          <EngineRowContext.Provider value={engine.row}>
+            {query.trim() !== '' ? <Results query={query.trim()} matches={matches} groups={s.groups} edits={edits} problems={shown} onEdit={edit} onOpen={(k) => { setSection(k); setQuery('') }} />
+              : section === 'studio' ? <StudioWorkspace />
+              : current ? <SectionView key={current.key} section={current} fields={s.fields.filter((f) => f.section === current.key)} edits={edits} problems={shown} onEdit={edit} extra={extraFor(current.key, notice)} /> : null}
+          </EngineRowContext.Provider>
         </main>
       </div>
-      <ReviewDialog open={dialog === 'review'} edits={edits} onClose={(p) => { setProblems(p); setDialog(null) }} onSaved={(a) => { setEdits({}); setProblems({}); setDialog(null); setBanner(null); setApplied(a); reload() }} />
-      <HistoryDialog open={dialog === 'history'} version={s.versions.saved} onClose={() => { setDialog(null) }} onRestore={setRestoring} />
-      <ImportDialog open={dialog === 'import'} onClose={() => { setDialog(null) }} onRead={(changes, skipped) => { setEdits({ ...edits, ...changes }); setDialog(null); setBanner({ kind: 'ok', text: `Read ${String(Object.keys(changes).length)} changes from the bundle${skipped.length === 0 ? '' : `, skipped ${String(skipped.length)} that cannot be applied here`}. Review & save to apply them.` }) }} />
+      <ReviewDialog open={dialog === 'review'} edits={engine.others} engine={engine.change} onClose={(p) => { setProblems(p); setDialog(null) }} onSaved={saved} />
+      <HistoryDialog open={dialog === 'history'} version={s.versions.saved} aside={engine.aside(`Changes of ${engine.label} are not listed here.`)} onClose={() => { setDialog(null) }} onRestore={setRestoring} />
+      <ImportDialog open={dialog === 'import'} onClose={() => { setDialog(null) }} onRead={(changes, skipped) => { const taken = engine.taken(changes); setEdits({ ...edits, ...taken }); setDialog(null); setBanner(imported(taken, skipped.length, engine.aside(`${engine.label} is not taken from a bundle.`))) }} />
       <ConfirmDialog open={restoring !== null} title={`Restore version ${String(restoring ?? '')}?`} confirmLabel="Restore" message={`Its settings are saved as a new version. Version ${String(restoring ?? '')} itself is never edited, and trades already open keep the settings they entered under.`} onConfirm={restore} onCancel={() => { setRestoring(null) }} />
     </div>
   )
