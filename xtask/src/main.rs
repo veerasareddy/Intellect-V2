@@ -5,6 +5,8 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::float_arithmetic))]
 
+mod arch;
+
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::io;
@@ -15,7 +17,8 @@ const USAGE: &str = "\
 usage: cargo xtask <subcommand>
 
 subcommands:
-  check         format, clippy, tests, cargo-deny, and spec-check when Node is present
+  check         format, clippy, tests, cargo-deny, the architecture test, and
+                spec-check when Node is present
   spec-check    the specification checker; needs Node";
 
 const NOT_FROM_CARGO: &str = "xtask: start it with `cargo xtask`";
@@ -63,7 +66,7 @@ fn check() -> Result<(), String> {
     // Cargo names itself and the folder at run time; a path compiled in would go stale in a copied
     // checkout.
     let (cargo, manifest_dir) = (env::var_os("CARGO"), env::var_os("CARGO_MANIFEST_DIR"));
-    if let Some(note) = check_from(cargo, manifest_dir, OsStr::new("node"))? {
+    if let Some(note) = check_from(cargo, manifest_dir, arch::check, OsStr::new("node"))? {
         eprintln!("{note}");
     }
     Ok(())
@@ -73,11 +76,13 @@ fn check() -> Result<(), String> {
 fn check_from(
     cargo: Option<OsString>,
     manifest_dir: Option<OsString>,
+    architecture: fn(&OsStr, &Path) -> Result<(), String>,
     node: &OsStr,
 ) -> Result<Option<&'static str>, String> {
     let cargo = cargo.ok_or(NOT_FROM_CARGO)?;
     let root = workspace_root(manifest_dir)?;
     run_steps(&CHECK, |step| run_step(&cargo, &root, step))?;
+    architecture(&cargo, &root)?;
     match run_checker(node, &root) {
         Some(result) => result.map(|()| None),
         None => Ok(Some(SPEC_CHECK_NOT_RUN)),
@@ -146,6 +151,9 @@ fn checker(node: &OsStr, root: &Path) -> Command {
 mod tests {
     use super::*;
 
+    /// Stands in for the architecture test, which has its own tests.
+    const ARCHITECTURE_HOLDS: fn(&OsStr, &Path) -> Result<(), String> = |_, _| Ok(());
+
     #[test]
     fn a_missing_or_unknown_subcommand_lists_the_subcommands() {
         for args in [
@@ -162,11 +170,15 @@ mod tests {
     fn check_runs_its_steps_with_the_cargo_it_is_given() {
         // `true` and `false` stand in for cargo, and the steps run in the folder of the test.
         let node = OsStr::new("true");
-        let check = |cargo: &str| check_from(Some(cargo.into()), Some("./xtask".into()), node);
+        let check = |cargo: &str| {
+            let cargo = Some(cargo.into());
+            check_from(cargo, Some("./xtask".into()), ARCHITECTURE_HOLDS, node)
+        };
         assert_eq!(check("true"), Ok(None));
         assert!(check("false").unwrap_err().contains("`cargo fmt --check`"));
         // No such folder: if a real cargo is ever started here, it must not run this test again.
-        let refused = check_from(None, Some("no-such-folder/xtask".into()), node);
+        let folder = Some("no-such-folder/xtask".into());
+        let refused = check_from(None, folder, ARCHITECTURE_HOLDS, node);
         assert_eq!(refused, Err(NOT_FROM_CARGO.to_owned()));
     }
 
@@ -186,7 +198,8 @@ mod tests {
         // `true` stands in for cargo, and the other programs for node.
         let check = |node: &str| {
             let cargo = Some("true".into());
-            check_from(cargo, Some("./xtask".into()), OsStr::new(node))
+            let node = OsStr::new(node);
+            check_from(cargo, Some("./xtask".into()), ARCHITECTURE_HOLDS, node)
         };
         let spec_check = |node: &str| spec_check_from(Some("./xtask".into()), OsStr::new(node));
 
@@ -212,13 +225,18 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_failed_cargo_step_is_reported_before_the_checker_is_considered() {
-        // With `false` for node too, the message tells which of the two ran first.
+    fn a_failed_step_is_reported_before_the_next_is_considered() {
+        // The architecture step fails too, and with false for node the checker as well, so the
+        // message tells which ran first.
         for node in ["no-such-program", "false"] {
-            let cargo = Some("false".into());
-            let result = check_from(cargo, Some("./xtask".into()), OsStr::new(node));
-            let message = result.unwrap_err();
+            let check = |cargo: &str| {
+                let (cargo, folder) = (Some(cargo.into()), Some("./xtask".into()));
+                let broken = |_: &OsStr, _: &Path| Err("architecture".to_owned());
+                check_from(cargo, folder, broken, OsStr::new(node)).unwrap_err()
+            };
+            let message = check("false");
             assert!(message.contains("`cargo fmt --check`"), "{node}: {message}");
+            assert_eq!(check("true"), "architecture", "{node}");
         }
     }
 
