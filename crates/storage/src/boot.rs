@@ -1,0 +1,417 @@
+//! The integrity checks of a start (10 §4, "Boot integrity"). No backup exists yet, so the
+//! checksum of every journal row is checked.
+
+use crate::journal::Row;
+use crate::open::OpenError;
+use crate::paths::DataDir;
+use rusqlite::{Connection, OpenFlags};
+use std::fmt;
+use std::path::Path;
+
+/// Checks `intellect.db` and changes nothing in it. Run it when the journal writer has started and
+/// before the first record. Any error is a failure of `database_integrity` (20).
+pub fn check(dir: &DataDir) -> Result<(), IntegrityError> {
+    let db = connection(&dir.intellect_db()).map_err(IntegrityError::Open)?;
+    let result: String = db
+        .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+        .map_err(IntegrityError::NotChecked)?;
+    if result != "ok" {
+        return Err(IntegrityError::Damaged(result));
+    }
+    let mut seq = 1;
+    match first_fault(&db, &mut seq) {
+        Ok(None) => Ok(()),
+        Ok(Some(fault)) => Err(fault),
+        Err(error) => Err(IntegrityError::NotRead { seq, error }),
+    }
+}
+
+/// Not `read_connection`: on a file opened read-only SQLite leaves the `CHECK` constraints out of
+/// the schema it loads, so `integrity_check` would not test them. `query_only` refuses every change
+/// of a table, and while the writer is open the close makes no checkpoint. A missing file is not
+/// created.
+fn connection(path: &Path) -> Result<Connection, OpenError> {
+    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    db.pragma_update(None, "query_only", true)?;
+    if !db.pragma_query_value(None, "query_only", |row| row.get(0))? {
+        return Err(OpenError::SettingNotTaken("query_only"));
+    }
+    Ok(db)
+}
+
+/// Reads the journal row by row and never holds more than one. `seq` is the row that must come
+/// next, so after an error it names the row that was not read.
+fn first_fault(db: &Connection, seq: &mut u64) -> rusqlite::Result<Option<IntegrityError>> {
+    let mut query = db.prepare(
+        "SELECT seq, event_id, stream, stream_seq, type, schema_version, ts_ns, mono_ns, \
+         causation_id, correlation_id, idempotency_key, payload, crc32c \
+         FROM journal ORDER BY seq",
+    )?;
+    let mut rows = query.query([])?;
+    while let Some(row) = rows.next()? {
+        let expected = *seq;
+        let found: i64 = row.get(0)?;
+        if u64::try_from(found) != Ok(expected) {
+            return Ok(Some(IntegrityError::Gap { expected, found }));
+        }
+        let (causation_id, correlation_id): (Option<_>, Option<_>) = (row.get(8)?, row.get(9)?);
+        let fields = Row {
+            seq: expected,
+            event_id: &row.get(1)?,
+            stream: &row.get::<_, String>(2)?,
+            stream_seq: row.get(3)?,
+            event_type: row.get(4)?,
+            schema_version: row.get(5)?,
+            ts_ns: row.get(6)?,
+            mono_ns: row.get(7)?,
+            causation_id: causation_id.as_ref(),
+            correlation_id: correlation_id.as_ref(),
+            idempotency_key: &row.get(10)?,
+            payload: &row.get::<_, Vec<u8>>(11)?,
+        };
+        if fields.crc32c()? != row.get::<_, u32>(12)? {
+            return Ok(Some(IntegrityError::Checksum { seq: expected }));
+        }
+        *seq += 1;
+    }
+    Ok(None)
+}
+
+#[derive(Debug)]
+pub enum IntegrityError {
+    Open(OpenError),
+    /// SQLite's `integrity_check` did not finish. Damage can be the cause.
+    NotChecked(rusqlite::Error),
+    /// The first message of `integrity_check`.
+    Damaged(String),
+    /// The row that follows `expected - 1` has another `seq`.
+    Gap {
+        expected: u64,
+        found: i64,
+    },
+    /// The fields of the row do not give the checksum that is stored with them.
+    Checksum {
+        seq: u64,
+    },
+    /// SQLite cannot read the row, or a field holds a value that the writer never stores.
+    NotRead {
+        seq: u64,
+        error: rusqlite::Error,
+    },
+}
+
+impl fmt::Display for IntegrityError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Open(error) => error.fmt(f),
+            Self::NotChecked(error) => {
+                write!(
+                    f,
+                    "the integrity check of the database did not finish: {error}"
+                )
+            }
+            Self::Damaged(message) => {
+                write!(f, "the integrity check of the database failed: {message}")
+            }
+            Self::Gap { expected, found } => write!(
+                f,
+                "the journal has a gap: row {expected} is missing, and row {found} is in its place"
+            ),
+            Self::Checksum { seq } => write!(f, "the checksum of journal row {seq} is wrong"),
+            Self::NotRead { seq, error } => {
+                write!(f, "journal row {seq} cannot be read: {error}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for IntegrityError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::journal::{CHECKPOINT_THRESHOLD, JournalWriter};
+    use intellect_core::event::{ConfigCause, ConfigVersionApplied, Event, Record, Stream};
+    use intellect_core::id::{CommandId, EventId, IdempotencyKey};
+    use intellect_core::time::{MonoNs, TsNs};
+    use rusqlite::params;
+    use std::fs;
+
+    /// A fresh data directory under the system's temporary folder, removed at the end of the test.
+    struct Temp(DataDir);
+
+    impl Temp {
+        fn new(test: &str) -> Self {
+            let name = format!("intellect-boot-{}-{test}", std::process::id());
+            let dir = std::env::temp_dir().join(name);
+            fs::create_dir(&dir).unwrap();
+            Self(DataDir::open(Some(&dir)).unwrap())
+        }
+
+        /// A directory whose journal has the rows 1 to 3. No connection is open.
+        fn with_rows(test: &str) -> Self {
+            let temp = Self::new(test);
+            let writer = temp.writer();
+            append(&writer);
+            writer.shutdown().unwrap();
+            temp
+        }
+
+        fn writer(&self) -> JournalWriter {
+            JournalWriter::start(&self.0, CHECKPOINT_THRESHOLD).unwrap()
+        }
+
+        /// Changes the database behind the writer's back, in spite of the triggers.
+        fn tamper(&self, sql: &str) {
+            let db = Connection::open(self.0.intellect_db()).unwrap();
+            let triggers = "DROP TRIGGER IF EXISTS journal_no_update; \
+                            DROP TRIGGER IF EXISTS journal_no_delete;";
+            db.execute_batch(triggers).unwrap();
+            db.execute_batch(sql).unwrap();
+        }
+
+        fn error(&self) -> String {
+            check(&self.0).unwrap_err().to_string()
+        }
+    }
+
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(self.0.path());
+        }
+    }
+
+    const BODY: &str = r#"{"a":1}"#;
+
+    /// The record of configuration version `number`. Only the second one names what caused it.
+    fn record(number: u8) -> Record {
+        let uuid = |last| {
+            let mut bytes = 0x019b_76da_a87b_7f5a_875c_0000_0000_0000_u128.to_be_bytes();
+            bytes[15] = last;
+            bytes
+        };
+        let linked = |last| CommandId::from_bytes(uuid(last)).unwrap().into();
+        Record {
+            event_id: EventId::from_bytes(uuid(number)).unwrap(),
+            stream: Stream::Config,
+            ts_ns: TsNs(1_000),
+            mono_ns: MonoNs(-5),
+            causation_id: (number == 2).then(|| linked(7)),
+            correlation_id: (number == 2).then(|| linked(8)),
+            idempotency_key: IdempotencyKey::from_bytes([number; 32]),
+            event: Event::ConfigVersionApplied(ConfigVersionApplied {
+                number: number.into(),
+                body: BODY.to_owned(),
+                cause: ConfigCause::OwnerEdit,
+                changes: Vec::new(),
+            }),
+        }
+    }
+
+    fn append(writer: &JournalWriter) {
+        for number in 1..=3 {
+            let seq = writer.append(record(number)).unwrap();
+            writer.wait_durable(seq).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_sound_database_passes_empty_or_not_and_while_the_writer_runs() {
+        let temp = Temp::new("sound");
+        let writer = temp.writer();
+        check(&temp.0).unwrap();
+        append(&writer);
+        check(&temp.0).unwrap();
+        drop(writer);
+        check(&temp.0).unwrap();
+    }
+
+    #[test]
+    fn a_sound_row_passes_when_no_two_columns_hold_the_same_value() {
+        let temp = Temp::new("columns");
+        let _writer = temp.writer();
+        let row = Row {
+            seq: 1,
+            event_id: &[2; 16],
+            stream: "mode",
+            stream_seq: 3,
+            event_type: 4,
+            schema_version: 5,
+            ts_ns: 6,
+            mono_ns: -7,
+            causation_id: Some(&[8; 16]),
+            correlation_id: Some(&[9; 16]),
+            idempotency_key: &[10; 32],
+            payload: &[11],
+        };
+        let values = params![
+            row.seq,
+            row.event_id,
+            row.stream,
+            row.stream_seq,
+            row.event_type,
+            row.schema_version,
+            row.ts_ns,
+            row.mono_ns,
+            row.causation_id,
+            row.correlation_id,
+            row.idempotency_key,
+            row.payload,
+            row.crc32c().unwrap(),
+        ];
+        let db = Connection::open(temp.0.intellect_db()).unwrap();
+        let sql =
+            "INSERT INTO journal VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)";
+        assert_eq!(db.execute(sql, values).unwrap(), 1);
+        check(&temp.0).unwrap();
+    }
+
+    #[test]
+    fn a_corrupted_byte_of_a_journal_row_in_the_file_is_found_at_the_next_start() {
+        let temp = Temp::with_rows("byte");
+        let file = temp.0.intellect_db();
+        let mut bytes = fs::read(&file).unwrap();
+        // The payload follows the key only in the row itself: the number, the length of the body
+        // and the body.
+        let row = [&[2; 32][..], &[2, 7], BODY.as_bytes()].concat();
+        let found = bytes.windows(row.len()).enumerate();
+        let places: Vec<usize> = found.filter(|(_, at)| *at == row).map(|(i, _)| i).collect();
+        assert_eq!(places.len(), 1);
+        let last = places[0] + row.len() - 1;
+        bytes[last] ^= 1;
+        fs::write(&file, bytes).unwrap();
+
+        let _writer = temp.writer();
+        assert_eq!(temp.error(), "the checksum of journal row 2 is wrong");
+    }
+
+    #[test]
+    fn a_changed_value_in_any_column_is_found_by_the_checksum() {
+        for change in [
+            "event_id = zeroblob(16)",
+            "stream = 'mode'",
+            "stream_seq = 9",
+            "type = 2",
+            "schema_version = 2",
+            "ts_ns = 1001",
+            "mono_ns = 5",
+            "causation_id = NULL",
+            "correlation_id = NULL",
+            "idempotency_key = zeroblob(32)",
+            "payload = x''",
+            "crc32c = crc32c - 1",
+        ] {
+            let column = change.split(' ').next().unwrap();
+            let temp = Temp::with_rows(column);
+            temp.tamper(&format!("UPDATE journal SET {change} WHERE seq = 2"));
+            let message = "the checksum of journal row 2 is wrong";
+            assert_eq!(temp.error(), message, "{change}");
+        }
+    }
+
+    #[test]
+    fn the_first_row_is_1_and_each_next_is_one_higher() {
+        // After a DELETE every row that stays still has its right checksum.
+        for (name, change, expected, found) in [
+            ("first", "DELETE FROM journal WHERE seq = 1", 1, 2),
+            ("middle", "DELETE FROM journal WHERE seq = 2", 2, 3),
+            ("zero", "UPDATE journal SET seq = 0 WHERE seq = 1", 1, 0),
+            ("minus", "UPDATE journal SET seq = -1 WHERE seq = 1", 1, -1),
+        ] {
+            let temp = Temp::with_rows(name);
+            temp.tamper(change);
+            let message = format!(
+                "the journal has a gap: row {expected} is missing, and row {found} is in its place"
+            );
+            assert_eq!(temp.error(), message);
+        }
+    }
+
+    #[test]
+    fn a_row_with_a_value_that_no_writer_stores_is_an_error_that_names_the_row() {
+        for change in [
+            "event_id = x'01'",
+            "stream_seq = -1",
+            "payload = 'text'",
+            // Its lower 32 bits are still right.
+            "crc32c = crc32c + 4294967296",
+        ] {
+            let column = change.split(' ').next().unwrap();
+            let temp = Temp::with_rows(&format!("value-{column}"));
+            temp.tamper(&format!("UPDATE journal SET {change} WHERE seq = 2"));
+            let error = temp.error();
+            let start = "journal row 2 cannot be read: ";
+            assert!(error.starts_with(start), "{change}: {error}");
+            assert!(error.len() > start.len(), "no cause: {error}");
+        }
+    }
+
+    #[test]
+    fn a_damaged_index_is_found_by_the_integrity_check_before_any_row_is_read() {
+        let temp = Temp::with_rows("index");
+        // The entries of the index are no longer those that its definition asks for.
+        temp.tamper(
+            "PRAGMA writable_schema = ON; \
+             UPDATE sqlite_schema SET sql = replace(sql, '(idempotency_key)', '(event_id)') \
+             WHERE name = 'journal_idempotency'",
+        );
+        // The shorter check does not compare an index with its table.
+        let db = Connection::open(temp.0.intellect_db()).unwrap();
+        let quick: String = db
+            .query_row("PRAGMA quick_check", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(quick, "ok");
+        drop(db);
+
+        let message = "the integrity check of the database failed: \
+                       row 1 missing from index journal_idempotency";
+        assert_eq!(temp.error(), message);
+        temp.tamper("UPDATE journal SET crc32c = 0 WHERE seq = 1");
+        assert_eq!(temp.error(), message);
+    }
+
+    #[test]
+    fn a_value_that_a_check_of_the_schema_forbids_is_found() {
+        let temp = Temp::with_rows("forbidden");
+        temp.tamper(
+            "PRAGMA ignore_check_constraints = ON; \
+             INSERT INTO config_effective VALUES ('a', '1', '2', 2, 'HOT')",
+        );
+        let message = "the integrity check of the database failed: \
+                       CHECK constraint failed in config_effective";
+        assert_eq!(temp.error(), message);
+    }
+
+    #[test]
+    fn the_check_changes_neither_the_database_nor_its_log_and_its_connection_refuses_a_write() {
+        let temp = Temp::new("unchanged");
+        let writer = temp.writer();
+        append(&writer);
+        let bytes = || {
+            let names = ["intellect.db", "intellect.db-wal"];
+            names.map(|name| fs::read(temp.0.path().join(name)).unwrap())
+        };
+        let before = bytes();
+        // The log holds frames, so a checkpoint would have something to move.
+        assert!(!before[1].is_empty());
+        check(&temp.0).unwrap();
+        assert!(bytes() == before);
+
+        let db = connection(&temp.0.intellect_db()).unwrap();
+        let error = db.execute("DELETE FROM config_versions", []).unwrap_err();
+        let message = "attempt to write a readonly database";
+        assert_eq!(error.to_string(), message);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_checked_is_an_error() {
+        let temp = Temp::new("not-checked");
+        let start = "cannot open the database: unable to open database file";
+        assert!(temp.error().starts_with(start), "{}", temp.error());
+        assert_eq!(fs::read_dir(temp.0.path()).unwrap().count(), 0);
+
+        fs::write(temp.0.intellect_db(), "not a database\n".repeat(100)).unwrap();
+        let message = "the integrity check of the database did not finish: file is not a database";
+        assert_eq!(temp.error(), message);
+    }
+}
