@@ -1,0 +1,433 @@
+//! The envelopes of the UI contract (19 §1, §5): a command, its two answers, and an event.
+//!
+//! The values inside are the types of `core`. Their text on the wire is made and read here, because
+//! the serde form in `core` is that of the journal.
+
+use intellect_core::id::{CommandId, IdError, IdempotencyKey};
+use intellect_core::num::{NumError, Px};
+use intellect_core::reason::ReasonCode;
+use intellect_core::time::TsNs;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::{Map, Value};
+use ts_rs::TS;
+
+const NOT_AN_OBJECT: &str = "not an object";
+
+/// How the contract is written in TypeScript: a 64-bit integer is a `number` (19 §1, R14).
+pub fn typescript_config() -> ts_rs::Config {
+    ts_rs::Config::new().with_large_int("number")
+}
+
+/// A command with its body.
+#[derive(Debug, TS)]
+pub struct CommandEnvelope<B> {
+    #[ts(type = "string")]
+    pub command_id: CommandId,
+    #[ts(type = "string")]
+    pub idempotency_key: IdempotencyKey,
+    pub body: B,
+}
+
+impl<B: DeserializeOwned> CommandEnvelope<B> {
+    /// Reads a command; whatever does not match the contract is refused with `INVALID_SHAPE`.
+    ///
+    /// An unknown field inside the body is refused only if the body type denies unknown fields.
+    pub fn read(command: Value) -> Result<Self, Refusal> {
+        let Value::Object(mut fields) = command else {
+            return Err(Refusal::invalid_shape("command", NOT_AN_OBJECT));
+        };
+        let command_id = read_text(&mut fields, "command_id", read_command_id)?;
+        let idempotency_key = read_text(&mut fields, "idempotency_key", |text| {
+            text.parse().map_err(|error: IdError| error.to_string())
+        })?;
+        let body = take(&mut fields, "body")?;
+        if let Some(unknown) = fields.keys().next() {
+            return Err(Refusal::invalid_shape(unknown, "unknown field"));
+        }
+        // serde would also read a list, as the fields in their order.
+        if !body.is_object() {
+            return Err(Refusal::invalid_shape("body", NOT_AN_OBJECT));
+        }
+        let body = serde_json::from_value(body)
+            .map_err(|error| Refusal::invalid_shape("body", &error.to_string()))?;
+        Ok(Self {
+            command_id,
+            idempotency_key,
+            body,
+        })
+    }
+}
+
+fn take(fields: &mut Map<String, Value>, name: &str) -> Result<Value, Refusal> {
+    let value = fields.remove(name);
+    value.ok_or_else(|| Refusal::invalid_shape(name, "missing"))
+}
+
+fn read_text<T>(
+    fields: &mut Map<String, Value>,
+    name: &str,
+    read: fn(&str) -> Result<T, String>,
+) -> Result<T, Refusal> {
+    let value = take(fields, name)?;
+    let text = value.as_str().ok_or("not a text".to_owned());
+    text.and_then(read)
+        .map_err(|problem| Refusal::invalid_shape(name, &problem))
+}
+
+/// Accepts only the text that `command_id_text` writes.
+fn read_command_id(text: &str) -> Result<CommandId, String> {
+    let number = u128::from_str_radix(&text.replace('-', ""), 16).ok();
+    let id = number.and_then(|number| CommandId::from_bytes(number.to_be_bytes()).ok());
+    id.filter(|id| command_id_text(id) == text)
+        .ok_or_else(|| "not the lower-case text of a version-7 UUID".to_owned())
+}
+
+/// The canonical text of a UUID: lower-case, in groups of 8, 4, 4, 4 and 12.
+fn command_id_text(id: &CommandId) -> String {
+    let number = u128::from_be_bytes(*id.as_bytes());
+    let group = |shift: u32| (number >> shift) & 0xffff;
+    format!(
+        "{:08x}-{:04x}-{:04x}-{:04x}-{:012x}",
+        number >> 96,
+        group(80),
+        group(64),
+        group(48),
+        number & 0xffff_ffff_ffff
+    )
+}
+
+// `with` modules and not `serialize_with`: `ts-rs` knows only `with`.
+
+/// Reads a price of a command body, with `#[serde(with = "px_text")]`: a decimal string, never a
+/// JSON number.
+pub mod px_text {
+    use super::{Deserialize, Deserializer, NumError, Px};
+    use serde::de::Error;
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Px, D::Error> {
+        let text = String::deserialize(from)?;
+        text.parse()
+            .map_err(|error: NumError| D::Error::custom(error))
+    }
+}
+
+mod uuid_text {
+    use super::{CommandId, Serializer, command_id_text};
+
+    pub fn serialize<S: Serializer>(id: &CommandId, to: S) -> Result<S::Ok, S::Error> {
+        to.serialize_str(&command_id_text(id))
+    }
+}
+
+mod code_text {
+    use super::{ReasonCode, Serializer};
+
+    pub fn serialize<S: Serializer>(code: &ReasonCode, to: S) -> Result<S::Ok, S::Error> {
+        to.collect_str(code)
+    }
+}
+
+mod ts_ns_integer {
+    use super::{Serializer, TsNs};
+
+    pub fn serialize<S: Serializer>(ts_ns: &TsNs, to: S) -> Result<S::Ok, S::Error> {
+        to.serialize_i64(ts_ns.0)
+    }
+}
+
+/// The answer to an accepted command. A command that creates ids answers with a type of its own.
+#[derive(Debug, Serialize, TS)]
+pub struct Accepted {
+    #[serde(with = "uuid_text")]
+    #[ts(type = "string")]
+    pub command_id: CommandId,
+}
+
+/// The one answer of everything that is refused: a registered code, its text and its evidence.
+#[derive(Debug, Serialize, TS)]
+pub struct Refusal {
+    #[serde(with = "code_text")]
+    #[ts(type = "string")]
+    reason_code: ReasonCode,
+    message: String,
+    #[ts(type = "Record<string, unknown>")]
+    evidence: Map<String, Value>,
+}
+
+impl Refusal {
+    /// `field` does not match the contract; `problem` says why.
+    pub fn invalid_shape(field: &str, problem: &str) -> Self {
+        let reason_code = ReasonCode::InvalidShape;
+        let evidence = [("field", field), ("problem", problem)];
+        Self {
+            reason_code,
+            message: reason_code.entry().text.replace("{field}", field),
+            evidence: evidence
+                .map(|(name, value)| (name.to_owned(), value.into()))
+                .into_iter()
+                .collect(),
+        }
+    }
+}
+
+/// A message on a topic. `seq` has no gap inside a topic.
+#[derive(Debug, Serialize, TS)]
+pub struct EventEnvelope<D> {
+    v: u8,
+    topic: String,
+    #[ts(inline)]
+    kind: Kind,
+    seq: u64,
+    #[serde(with = "ts_ns_integer")]
+    #[ts(as = "i64")]
+    ts_ns: TsNs,
+    data: D,
+}
+
+#[derive(Debug, Serialize, TS)]
+#[serde(rename_all = "lowercase")]
+enum Kind {
+    Snapshot,
+    Delta,
+}
+
+impl<D> EventEnvelope<D> {
+    /// The whole state of the topic.
+    pub fn snapshot(topic: &str, seq: u64, ts_ns: TsNs, data: D) -> Self {
+        Self::new(topic, Kind::Snapshot, seq, ts_ns, data)
+    }
+
+    /// A change to the state that the message before it left.
+    pub fn delta(topic: &str, seq: u64, ts_ns: TsNs, data: D) -> Self {
+        Self::new(topic, Kind::Delta, seq, ts_ns, data)
+    }
+
+    fn new(topic: &str, kind: Kind, seq: u64, ts_ns: TsNs, data: D) -> Self {
+        Self {
+            v: 1,
+            topic: topic.to_owned(),
+            kind,
+            seq,
+            ts_ns,
+            data,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const SPEC: &str = include_str!("../../../docs/spec/interface/19-ui-contract.md");
+    const ID: &str = "019b76da-a87b-7f5a-875c-a9ea93f1edc5";
+    const ID_BYTES: [u8; 16] = 0x019b_76da_a87b_7f5a_875c_a9ea_93f1_edc5_u128.to_be_bytes();
+    const KEY: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+    #[derive(Debug, PartialEq, Deserialize, TS)]
+    #[serde(deny_unknown_fields)]
+    struct Order {
+        #[serde(with = "px_text")]
+        #[ts(type = "string")]
+        limit_px: Px,
+    }
+
+    /// The first JSON block of 19 after `heading`.
+    fn example(heading: &str) -> &'static str {
+        let (_, after) = SPEC.split_once(heading).unwrap();
+        let (_, block) = after.split_once("```json\n").unwrap();
+        block.split_once("```").unwrap().0
+    }
+
+    fn command() -> Value {
+        json!({"command_id": ID, "idempotency_key": KEY, "body": {"limit_px": "4.25"}})
+    }
+
+    /// The evidence of the refusal, after the checks that hold for every one.
+    fn refused(command: Value) -> (String, String) {
+        let refusal = CommandEnvelope::<Order>::read(command).unwrap_err();
+        let refusal = serde_json::to_value(refusal).unwrap();
+        assert_eq!(refusal["reason_code"], "INVALID_SHAPE");
+        let text = |name: &str| refusal["evidence"][name].as_str().unwrap().to_owned();
+        (text("field"), text("problem"))
+    }
+
+    fn refused_with(name: &str, value: Value) -> (String, String) {
+        let mut command = command();
+        command[name] = value;
+        refused(command)
+    }
+
+    #[test]
+    fn a_command_is_read_into_its_typed_values() {
+        let read = CommandEnvelope::<Order>::read(command()).unwrap();
+        assert_eq!(read.command_id.as_bytes(), &ID_BYTES);
+        assert_eq!(read.idempotency_key.to_string(), KEY);
+        let limit_px = Px::from_micros(4_250_000);
+        assert_eq!(read.body, Order { limit_px });
+    }
+
+    #[test]
+    fn a_command_with_another_shape_is_refused_and_names_the_field() {
+        for value in [
+            json!(null),
+            json!("x"),
+            json!([ID, KEY, {"limit_px": "4.25"}]),
+        ] {
+            assert_eq!(refused(value).0, "command");
+        }
+        for name in ["command_id", "idempotency_key", "body"] {
+            let mut without = command();
+            without.as_object_mut().unwrap().remove(name);
+            assert_eq!(refused(without), (name.into(), "missing".into()));
+            assert_eq!(refused_with(name, json!(7)).0, name);
+        }
+        let unknown = refused_with("reauth", json!({}));
+        assert_eq!(unknown, ("reauth".into(), "unknown field".into()));
+    }
+
+    #[test]
+    fn a_command_id_is_the_canonical_text_of_a_version_7_uuid() {
+        let version_4 = ID.replace("-7f5a-", "-4f5a-");
+        let other_variant = ID.replace("-875c-", "-c75c-");
+        let moved_hyphen = ID.replace("a87b-7", "a87-b7");
+        let signed = ID.replacen('0', "+", 1);
+        for text in [
+            "",
+            "01JD…",
+            &ID[..35],
+            &format!("{ID}0"),
+            &format!("{{{ID}}}"),
+            &ID.to_uppercase(),
+            &ID.replace('-', ""),
+            &version_4,
+            &other_variant,
+            &moved_hyphen,
+            &signed,
+        ] {
+            assert_eq!(refused_with("command_id", json!(text)).0, "command_id");
+        }
+    }
+
+    #[test]
+    fn a_key_of_another_length_is_refused() {
+        for text in ["", &KEY[..62], &KEY[..63], &format!("{KEY}ad")] {
+            let (field, problem) = refused_with("idempotency_key", json!(text));
+            assert_eq!(field, "idempotency_key");
+            assert_eq!(problem, IdError::NotAKey.to_string());
+        }
+    }
+
+    #[test]
+    fn t_a_016_a_price_is_a_decimal_string_of_at_most_six_decimals() {
+        let body = |px: Value| refused_with("body", json!({"limit_px": px}));
+        let (field, problem) = body(json!("4.2500000"));
+        assert_eq!(field, "body");
+        assert_eq!(problem, NumError::TooManyDecimals.to_string());
+        for number in [json!(4), json!(4.25)] {
+            let (field, problem) = body(number);
+            assert_eq!(field, "body");
+            assert!(problem.contains("expected a string"), "{problem}");
+        }
+    }
+
+    #[test]
+    fn a_body_that_does_not_match_is_refused_with_the_reason() {
+        for (body, reason) in [
+            (json!({}), "missing field `limit_px`"),
+            (json!({"limit_px": "4.25", "qty": 1}), "unknown field `qty`"),
+            // serde would read a list as the fields in their order.
+            (json!(["4.25"]), "not an object"),
+        ] {
+            let (field, problem) = refused_with("body", body);
+            assert_eq!(field, "body");
+            assert!(problem.starts_with(reason), "{problem}");
+        }
+    }
+
+    #[test]
+    fn an_accepted_answer_carries_the_command_id() {
+        let command_id = CommandId::from_bytes(ID_BYTES).unwrap();
+        let answer = serde_json::to_string(&Accepted { command_id }).unwrap();
+        assert_eq!(answer, format!(r#"{{"command_id":"{ID}"}}"#));
+    }
+
+    #[test]
+    fn a_refusal_has_the_shape_of_19_and_the_entry_of_the_registry() {
+        let refusal = Refusal::invalid_shape("body", "why");
+        let written = serde_json::to_string(&refusal).unwrap();
+        let expected = concat!(
+            r#"{"reason_code":"INVALID_SHAPE","#,
+            r#""message":"The request does not match the contract: body","#,
+            r#""evidence":{"field":"body","problem":"why"}}"#,
+        );
+        assert_eq!(written, expected);
+
+        let example: Value = serde_json::from_str(example("\nRefusal envelope:")).unwrap();
+        let written: Value = serde_json::from_str(&written).unwrap();
+        let names = |value: &Value| {
+            value
+                .as_object()
+                .unwrap()
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&written), names(&example));
+        assert!(example["evidence"].is_object());
+
+        let entry = ReasonCode::InvalidShape.entry();
+        let mut schema: Vec<_> = entry.evidence_schema.iter().map(|f| f.name).collect();
+        schema.sort_unstable();
+        assert_eq!(names(&written["evidence"]), schema);
+        assert_eq!(written["message"], entry.text.replace("{field}", "body"));
+    }
+
+    #[test]
+    fn the_events_are_written_as_in_19() {
+        #[derive(Serialize)]
+        struct Change {
+            upsert: [Value; 0],
+            remove: [Value; 0],
+        }
+        let (upsert, remove) = ([], []);
+        let ts_ns = TsNs(1_762_960_000_123_000_000);
+        let snapshot = EventEnvelope::snapshot("positions", 1042, ts_ns, json!({}));
+        let delta = EventEnvelope::delta("positions", 1043, ts_ns, Change { upsert, remove });
+        let snapshot = serde_json::to_string(&snapshot).unwrap();
+        let delta = serde_json::to_string(&delta).unwrap();
+        // The example leaves out the contents and the second time.
+        let mut expected = example("\nEvent envelope:")
+            .replace(r#""ts_ns": …"#, r#""ts_ns": 1762960000123000000"#)
+            .replace('…', "");
+        expected.retain(|symbol| !symbol.is_whitespace());
+        assert_eq!(format!("{snapshot}{delta}"), expected);
+    }
+
+    #[test]
+    fn the_typescript_types_are_what_the_page_receives() {
+        let cfg = &typescript_config();
+        assert_eq!(
+            CommandEnvelope::<Order>::decl(cfg),
+            "type CommandEnvelope<B> = \
+             { command_id: string, idempotency_key: string, body: B, };"
+        );
+        assert_eq!(
+            Accepted::decl(cfg),
+            "type Accepted = { command_id: string, };"
+        );
+        assert_eq!(
+            Refusal::decl(cfg),
+            "type Refusal = \
+             { reason_code: string, message: string, evidence: Record<string, unknown>, };"
+        );
+        assert_eq!(
+            EventEnvelope::<Order>::decl(cfg),
+            "type EventEnvelope<D> = { v: number, topic: string, \
+             kind: \"snapshot\" | \"delta\", seq: number, ts_ns: number, data: D, };"
+        );
+        let plain = EventEnvelope::<Order>::decl(&ts_rs::Config::new());
+        assert!(plain.contains("seq: bigint"), "{plain}");
+    }
+}
