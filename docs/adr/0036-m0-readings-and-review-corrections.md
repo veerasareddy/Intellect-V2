@@ -215,8 +215,8 @@ no check has ever run on GitHub, on `main` or on any branch. The fix is one step
 no change to what the jobs do. It belongs to task M0-01, whose check is "CI green on `main`".
 
 ## Verification
-The first spike (task M0-37) ran on 2026-12-24; its note is at the end of this section. Task
-M0-27 (the file lock) adds its note when it runs.
+The first spike (task M0-37) and the check of the file lock (task M0-27) ran on 2026-12-24; their
+notes are at the end of this section.
 
 Read in documentation by the second review on 2026-12-23, not yet run: Cargo workspace lints and
 clippy's test allowances (none exists for float arithmetic); the `uuid` constructor that takes
@@ -226,7 +226,7 @@ commands, its channel and its script evaluation with a result (from 2.11); `ts-r
 `bigint` for 64-bit integers unless configured; IB Gateway's ports. Run by that review: zod 4
 refuses a nanosecond timestamp as an integer and accepts it as a number; a SQLite checkpoint
 with a reader open moves almost nothing in passive mode and waits in the forcing modes. The
-three Tauri points were run on 2026-12-24 (below).
+three Tauri points and, on macOS only, the file lock were run on 2026-12-24 (below).
 
 ### The first spike (task M0-37), run on 2026-12-24
 
@@ -280,3 +280,26 @@ Not run: Windows and Linux, which the first CI run of the self-check proves (M0-
 bundled or signed app; the page loaded from the development address (M0-38); the npm package
 `@tauri-apps/api`; the second candidate of (a); the speed of the message path; whether
 `eval_with_callback` exists from 2.11 (only 2.13.1 was run).
+
+### The file lock (task M0-27), run on 2026-12-24
+
+Run on the developer's Mac (macOS 27.2, Apple Silicon) with rustc 1.100.1, by Claude Opus 5.6: a
+small program outside the repository, then the tests of `crates/storage/src/instance.rs`. The
+standard library's lock does what R8 needs on this system, so no locking crate is added.
+
+| Check | Result | What was run and seen |
+|---|---|---|
+| The lock exists without a feature | Holds | `File::try_lock` compiled on the pinned toolchain with no feature switched on |
+| A second holder in the same process | Refused | The same file, opened a second time while the first handle held the lock, gave `TryLockError::WouldBlock` at once |
+| A second holder in another process | Refused | While another process held the lock, the attempt gave `WouldBlock` |
+| The lock after its holder ends | Free | It could be taken after the handle was closed, and after the other process was killed with SIGKILL. The lock file stayed where it was |
+
+Read, not run: the documentation of 1.100.1 says that no other handle, in this or any other
+process, may hold a second lock, and names `flock` on Unix and `LockFileEx` on Windows. Microsoft's
+page on `LockFileEx` says that the system frees the locks of a closed file or an ended process, but
+that the time this takes depends on system resources. A start right after a stop could therefore
+be refused on Windows.
+
+Not run: Windows and Linux. The tests of the module mean the same on the three systems, and the
+`rust` CI job runs them on each. They take the lock twice in one process; two real processes are
+tested by the smoke test (M0-48).
