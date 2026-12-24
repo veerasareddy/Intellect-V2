@@ -11,6 +11,7 @@ use runtime::log;
 use std::fmt::Display;
 use std::fs;
 use std::io::{self, Write};
+use std::panic;
 use std::path::{Path, PathBuf};
 use std::process::{self, ExitCode};
 use std::sync::Arc;
@@ -30,6 +31,7 @@ const QUIT: &str = "quit";
 /// Starts the engine and then the app, and returns when the app has quit. A start beside a running
 /// app only asks that one for its window.
 pub fn run() -> ExitCode {
+    log_panics();
     let (engine, raise_request, bridge) = match start(None) {
         Start::Elsewhere => return ExitCode::SUCCESS,
         Start::Running {
@@ -83,6 +85,15 @@ fn build(bridge: &Bridge, raise_request: Option<PathBuf>) -> tauri::Result<App> 
             Ok(())
         })
         .build(context())
+}
+
+/// Writes every panic into the log: an installed app has no console. Tauri also panics when the
+/// window or the tray cannot be made.
+fn log_panics() {
+    panic::set_hook(Box::new(|panic| {
+        complain(panic);
+        tracing::error!("{panic}");
+    }));
 }
 
 enum Start {
@@ -314,6 +325,13 @@ mod tests {
 
         let why = failure(start(Some(Path::new("relative"))));
         assert!(why.contains("not an absolute path"), "{why}");
+
+        log_panics();
+        let panicked = thread::spawn(|| panic!("no tray")).join();
+        drop(panic::take_hook());
+        panicked.unwrap_err();
+        let log = fs::read_to_string(temp.0.join("logs").join("intellect.log")).unwrap();
+        assert!(log.contains("no tray"), "{log}");
     }
 
     #[test]

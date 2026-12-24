@@ -482,8 +482,12 @@ fn the_capability_grants_the_seven_commands_to_the_window_main_and_nothing_else(
         .iter()
         .map(|command| format!("allow-{}", command.replace('_', "-")))
         .collect();
-    assert_eq!(written["windows"], json!(["main"]));
-    assert_eq!(written["permissions"], json!(granted));
+    let mut expected = json!({"identifier": "main", "windows": ["main"], "permissions": granted});
+    expected["description"] = written["description"].clone();
+    assert_eq!(written, expected);
+    // Without this list every file in the folder counts.
+    let config: Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+    assert_eq!(config["app"]["security"]["capabilities"], json!(["main"]));
 
     let (spy, _, open) = Spy::new();
     drop(open);
@@ -570,6 +574,46 @@ fn a_call_without_an_answer_is_rejected_with_its_reason() {
     }
 }
 
+/// Stands where the engine stands and panics when it is asked for its version.
+struct Panics;
+
+impl Backend for Panics {
+    fn dispatch(&self, request: &str) -> Result<String, EngineError> {
+        assert!(!request.contains("system.version"), "a job panics");
+        Ok("{}".to_owned())
+    }
+
+    fn subscribe(&self, _: Topic) -> Result<Subscription, EngineError> {
+        Err(EngineError::Stopped)
+    }
+
+    fn unsubscribe(&self, _: SubscriberId) -> Result<(), EngineError> {
+        Ok(())
+    }
+
+    fn resync(&self, _: SubscriberId) -> Result<(), EngineError> {
+        Ok(())
+    }
+}
+
+/// The call that panicked, one that may have waited behind it and one that came later.
+#[test]
+fn after_a_panic_every_call_is_rejected() {
+    let page = Page::new(Bridge::new(Arc::new(Panics)));
+    let section = || InvokeBody::Json(json!({"request": good("config_section")}));
+    let version = InvokeBody::Json(json!({"request": {}}));
+    let waiting = [
+        page.send("system_version", version),
+        page.send("config_section", section()),
+    ];
+    let stopped = json!("the bridge has stopped, and the request is not confirmed").to_string();
+    for answers in waiting {
+        assert_eq!(answer(&answers), Err(stopped.clone()));
+    }
+    let later = page.send("config_section", section());
+    assert_eq!(answer(&later), Err(stopped));
+}
+
 #[test]
 fn a_subscription_is_followed_until_it_ends_and_leaves_no_thread_behind() {
     let dir = Temp::new("follows");
@@ -581,6 +625,12 @@ fn a_subscription_is_followed_until_it_ends_and_leaves_no_thread_behind() {
 
     assert_eq!(page.resync(), not_subscribed);
     page.unsubscribe();
+    // A topic that is named twice is one subscription.
+    let mut twice = subscribe_body();
+    twice["request"]["topics"] = json!(["config", "config"]);
+    assert_eq!(page.invoke("subscribe", twice).as_deref(), Ok("null"));
+    assert_eq!(page.next_step(), ("snapshot".to_owned(), 0));
+    page.nothing_more();
     page.subscribe();
     assert_eq!(page.next_step(), ("snapshot".to_owned(), 0));
     assert_eq!(Arc::strong_count(&engine), without + 1);
@@ -603,7 +653,25 @@ fn a_subscription_is_followed_until_it_ends_and_leaves_no_thread_behind() {
     assert_eq!(page.resync(), not_subscribed);
 }
 
-/// A reload and a window that goes end the subscription of their window, and of no other.
+#[test]
+fn the_answer_to_unsubscribe_comes_after_the_last_message() {
+    let dir = Temp::new("last-message");
+    let engine = dir.engine();
+    let (open, gate) = channel::<()>();
+    let gate = Mutex::new(gate);
+    let page = Page::with(Bridge::new(engine.clone()), move || {
+        let _ = gate.lock().unwrap().recv_timeout(LIMIT);
+    });
+    page.subscribe();
+    let call = json!({"request": good("unsubscribe")});
+    let answers = page.send("unsubscribe", InvokeBody::Json(call));
+    assert!(answers.recv_timeout(QUIET).is_err());
+    drop(open);
+    assert_eq!(answer(&answers).as_deref(), Ok("null"));
+    assert_eq!(page.events.try_iter().count(), 1);
+}
+
+/// A reload ends the subscription of its window, and of no other.
 #[test]
 fn the_end_of_a_page_ends_its_subscription() {
     let dir = Temp::new("page-end");

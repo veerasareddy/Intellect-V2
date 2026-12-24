@@ -17,9 +17,11 @@ use std::collections::BTreeMap;
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
-use tauri::ipc::{Invoke, InvokeBody, InvokeMessage, InvokeResponseBody, JavaScriptChannelId};
+use tauri::ipc::{
+    Invoke, InvokeBody, InvokeMessage, InvokeResolver, InvokeResponseBody, JavaScriptChannelId,
+};
 use tauri::webview::PageLoadEvent;
-use tauri::{Builder, Runtime, WindowEvent};
+use tauri::{Builder, Runtime};
 
 /// What the bridge calls: the engine handle. Only the tests put something else in its place.
 pub trait Backend: Send + Sync + 'static {
@@ -80,19 +82,14 @@ impl Bridge {
         Self { jobs }
     }
 
-    /// Registers the handlers, and ends the subscription of a page that is loaded again or goes.
+    /// Registers the handlers, and ends the subscription of a page that is loaded again.
     pub fn attach<R: Runtime>(&self, builder: Builder<R>) -> Builder<R> {
-        let (calls, loads, windows) = (self.clone(), self.clone(), self.clone());
+        let (calls, loads) = (self.clone(), self.clone());
         builder
             .invoke_handler(move |invoke| calls.handle(invoke))
             .on_page_load(move |webview, page| {
                 if page.event() == PageLoadEvent::Started {
                     loads.end(webview.label());
-                }
-            })
-            .on_window_event(move |window, event| {
-                if matches!(event, WindowEvent::Destroyed) {
-                    windows.end(window.label());
                 }
             })
     }
@@ -107,7 +104,8 @@ impl Bridge {
     }
 
     fn queue(&self, job: impl FnOnce(&mut Worker) + Send + 'static) {
-        // The thread lives as long as this handle.
+        // The thread lives as long as this handle, unless a job has panicked. Then the job is dropped,
+        // and with it the reply, which rejects the call.
         let _ = self.jobs.send(Box::new(job));
     }
 
@@ -116,13 +114,33 @@ impl Bridge {
         let Some(command) = Command::of(invoke.message.command()) else {
             return false;
         };
-        self.queue(move |worker| {
-            match worker.answer(command, &invoke.message) {
-                Ok(answer) => invoke.resolver.resolve(InvokeResponseBody::Json(answer)),
-                Err(why) => invoke.resolver.reject(why),
-            };
-        });
+        let Invoke {
+            message, resolver, ..
+        } = invoke;
+        let mut reply = Reply(Some(resolver));
+        self.queue(move |worker| reply.send(worker.answer(command, &message)));
         true
+    }
+}
+
+/// Where the answer of one call goes. A call that is dropped without one is rejected, or its page
+/// would wait for ever.
+struct Reply<R: Runtime>(Option<InvokeResolver<R>>);
+
+impl<R: Runtime> Reply<R> {
+    fn send(&mut self, answer: Result<String, String>) {
+        let Some(page) = self.0.take() else { return };
+        match answer {
+            Ok(answer) => page.resolve(InvokeResponseBody::Json(answer)),
+            Err(why) => page.reject(why),
+        }
+    }
+}
+
+impl<R: Runtime> Drop for Reply<R> {
+    fn drop(&mut self) {
+        let why = "the bridge has stopped, and the request is not confirmed";
+        self.send(Err(why.to_owned()));
     }
 }
 
@@ -231,7 +249,8 @@ impl Worker {
                 let Some(Ok(channel)) = channel.map(str::parse::<JavaScriptChannelId>) else {
                     return written(&Refusal::invalid_shape("channel", "not a channel"));
                 };
-                for Topic::Config in topics {
+                // Named twice, it is still one subscription.
+                for Topic::Config in topics.into_iter().take(1) {
                     let page = channel.channel_on(message.webview());
                     self.subscribe(engine, window, move |event| {
                         page.send(InvokeResponseBody::Json(event)).is_ok()
@@ -314,6 +333,7 @@ fn forward(
 ) {
     loop {
         let taken = subscription.messages.into_iter().all(&send);
+        // Held until the new id is in place, or `stop` would end the old one and wait for ever.
         let mut current = locked(current);
         if current.is_none() {
             return;
@@ -346,6 +366,8 @@ mod tests {
     use super::*;
     use runtime::engine::{DataDir, RandomIds, SystemClock};
     use std::fs;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc::Receiver;
     use std::time::Duration;
 
     /// A worker on a real engine whose data directory is removed at the end.
@@ -430,6 +452,64 @@ mod tests {
         assert_ends(forwarder);
         assert_eq!(*locked(&forwarder.current), None);
         assert_eq!(*locked(&ended), [id]);
+        remove(&engine, &dir);
+    }
+
+    /// The engine, whose subscriptions after the first are announced and wait for the gate.
+    struct Slow {
+        engine: Arc<Engine>,
+        subscribed: AtomicBool,
+        asked: Sender<()>,
+        gate: Mutex<Receiver<()>>,
+    }
+
+    impl Backend for Slow {
+        fn dispatch(&self, request: &str) -> Result<String, EngineError> {
+            self.engine.dispatch(request)
+        }
+
+        fn subscribe(&self, topic: Topic) -> Result<Subscription, EngineError> {
+            if self.subscribed.swap(true, Ordering::SeqCst) {
+                self.asked.send(()).unwrap();
+                let _ = locked(&self.gate).recv_timeout(Duration::from_secs(60));
+            }
+            self.engine.subscribe(topic)
+        }
+
+        fn unsubscribe(&self, id: SubscriberId) -> Result<(), EngineError> {
+            self.engine.unsubscribe(id)
+        }
+
+        fn resync(&self, id: SubscriberId) -> Result<(), EngineError> {
+            self.engine.resync(id)
+        }
+    }
+
+    /// The end of a subscription meets the moment in which its thread asks for a new one.
+    #[test]
+    fn a_subscription_that_is_being_renewed_ends_too() {
+        let (mut worker, engine, dir) = worker("renewed");
+        let (asked, asks) = channel();
+        let (open, gate) = channel::<()>();
+        worker.engine = Ok(Arc::new(Slow {
+            engine: engine.clone(),
+            subscribed: AtomicBool::new(false),
+            asked,
+            gate: Mutex::new(gate),
+        }));
+        subscribe(&mut worker, "main", |_| true);
+        let id = locked(&worker.topics["main"].current).unwrap();
+        engine.unsubscribe(id).unwrap();
+        asks.recv_timeout(Duration::from_secs(60)).unwrap();
+        let (done, stopped) = channel();
+        thread::spawn(move || {
+            worker.stop("main").unwrap();
+            done.send(()).unwrap();
+        });
+        // Time to take the old id, which must not be possible now.
+        thread::sleep(Duration::from_millis(100));
+        drop(open);
+        stopped.recv_timeout(Duration::from_secs(10)).unwrap();
         remove(&engine, &dir);
     }
 

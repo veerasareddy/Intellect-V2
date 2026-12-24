@@ -13,7 +13,7 @@ function StartError({ check }: { check: Failed }) {
     ['Engine build version', engine?.build_version],
     ['Engine build commit', engine?.build_commit],
   ] as const
-  const heading = check.kind === 'mismatch' ? 'its two parts do not match' : 'its two parts could not be checked'
+  const heading = check.kind === 'mismatch' ? 'its two parts do not match' : 'the engine did not answer'
   return (
     <div className={styles.screen} role="alert">
       <h1 className={styles.heading}>The app cannot start: {heading}</h1>
@@ -26,7 +26,7 @@ function StartError({ check }: { check: Failed }) {
           </div>
         ))}
       </dl>
-      <p>To fix this, install the app again.</p>
+      {check.kind === 'mismatch' ? <p>To fix this, install the app again.</p> : null}
     </div>
   )
 }
