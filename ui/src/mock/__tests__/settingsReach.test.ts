@@ -7,7 +7,7 @@ import { NOT_READ_YET } from '../settingsReach'
 // Config must be the dictator: a setting the page offers is read by the engine at the moment of use. This keeps the list of the ones that
 // are not read yet true, so the page never says "in force" about a setting nothing reads.
 const walk = (d: string): string[] => readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? (['__tests__', 'fixtures'].includes(e.name) ? [] : walk(join(d, e.name))) : e.name.endsWith('.ts') ? [join(d, e.name)] : []))
-const SOURCE = [...walk('src/engine'), ...walk('src/mock')].filter((f) => !/configRules|engine\/config\.ts|mock\/settings/.test(f)).map((f) => readFileSync(f, 'utf8')).join('\n')
+const SOURCE = [...walk('src/engine'), ...walk('src/mock')].filter((f) => !/configRules|engine[/\\]config\.ts|mock[/\\]settings/.test(f)).map((f) => readFileSync(f, 'utf8')).join('\n')
 const escape = (text: string): string => text.replace(/\./g, '\\.')
 function isRead(template: string): boolean {
   if (!template.includes('{')) return SOURCE.includes(`'${template}'`) || SOURCE.includes(`"${template}"`) || SOURCE.includes(`\`${template}\``)
