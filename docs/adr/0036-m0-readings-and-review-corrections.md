@@ -215,7 +215,8 @@ no check has ever run on GitHub, on `main` or on any branch. The fix is one step
 no change to what the jobs do. It belongs to task M0-01, whose check is "CI green on `main`".
 
 ## Verification
-Filled by task M0-37 (the first spike) and task M0-27 (the file lock) when they run.
+The first spike (task M0-37) ran on 2026-12-24; its note is at the end of this section. Task
+M0-27 (the file lock) adds its note when it runs.
 
 Read in documentation by the second review on 2026-12-23, not yet run: Cargo workspace lints and
 clippy's test allowances (none exists for float arithmetic); the `uuid` constructor that takes
@@ -224,4 +225,58 @@ standard library's file lock (stable since Rust 1.89); Tauri's access control fo
 commands, its channel and its script evaluation with a result (from 2.11); `ts-rs` emitting
 `bigint` for 64-bit integers unless configured; IB Gateway's ports. Run by that review: zod 4
 refuses a nanosecond timestamp as an integer and accepts it as a number; a SQLite checkpoint
-with a reader open moves almost nothing in passive mode and waits in the forcing modes.
+with a reader open moves almost nothing in passive mode and waits in the forcing modes. The
+three Tauri points were run on 2026-12-24 (below).
+
+### The first spike (task M0-37), run on 2026-12-24
+
+Run on the developer's Mac (macOS 27.2, Apple Silicon), outside the repository, in a throwaway
+window that loaded the built UI with its mock unchanged. Versions: rustc 1.100.1; tauri 2.13.1
+with tauri-build 2.8.1, tauri-macros 2.8.1, wry 0.58.2 and tao 0.38.0. Claude Sonnet 5.6 built
+and ran it. Claude Fable 5.2 then read the code, ran it again seven times, added controls and tried
+to refute each result. All six hold on this system, so the work goes on.
+
+| Check | Result | What was run and seen |
+|---|---|---|
+| (a) The shell reads the banner from its own page | Holds, with the first candidate | `WebviewWindow::eval_with_callback` evaluated the text of the banner element of the built UI and returned "SIMULATED DATA — NO LIVE TRADING / NO MESSAGES SENT" in debug and release builds. No command was used for it. The process held no listening socket (`lsof`, sampled). The direct dependencies were `tauri`, `tauri-build`, `serde` and `serde_json` only |
+| (b) A bridge call with the mock's network guard installed | Holds, by Tauri's second path | With `ui/src/mock/install.ts` unchanged, a call from the page reached the Rust handler and got its answer. The guard refuses Tauri's first path, a fetch to `ipc://localhost/…`. Tauri then logs a warning and uses its message path for the rest of that page load. No guard exception is needed, so by R15 the mock is not touched |
+| (c) Web Crypto in the app's window | Holds | `crypto.getRandomValues` on 32 bytes gave different data in each of seven runs; `crypto.randomUUID` gave a version 4 identifier; `crypto.subtle.digest` gave the published SHA-256 of "abc". The page is a secure context |
+| (d) A declared command that the capability does not grant | Holds | Three commands were declared in the build (`tauri_build::AppManifest::commands`) and registered; the capability granted two. The call to the third was refused by Tauri's access check ("Command probe not allowed by ACL" in a release build) and its handler did not run. Control: with the permission granted, the same call ran |
+| (e) A topic through a channel, with no event permission | Holds | With only the two command permissions, messages sent on a channel inside `subscribe` reached the page and listening to events was refused. In a variant with a third command, `topic`, and its permission, messages sent from another thread after the command had returned also arrived, and listening and emitting were refused. Neither capability held an event permission |
+| (f) `#![forbid(unsafe_code)]` with Tauri's macros | Holds | A shell crate with the attribute at its root and with `#[tauri::command]`, `generate_handler!` and `generate_context!` compiled from a clean state, in debug and release, without a warning. With an unsafe block added, the build failed |
+
+What the later tasks take from it:
+
+- **M0-38, M0-41.** A script evaluated before the page has loaded gets no callback, so the
+  reader of the banner needs a timeout and a retry. The answer arrives as a JSON string. Checks
+  (a) and (b) are run again under the product's own content security policy (21 §4); the spike
+  used a policy of its own.
+- **M0-38, M0-42.** The capability file governs the app's own commands only while the build
+  declares them. In a second control, with no command declared and an empty capability, every
+  registered command answered. The refusal test of M0-42 is what guards against that. The build
+  tool does not delete the permission file of a command that was removed. A release build words
+  the refusal of an unknown command and of an ungranted one alike, so a test matches "not
+  allowed" and proves the declaration with a granted control. The capability cannot use
+  `core:default`: in this version it includes the event permissions.
+- **M0-39.** The channel of a topic must be kept for as long as the topic runs. In the spike
+  the channel ended when the command dropped it on return.
+- **M0-44.** A message of 8192 bytes or more travels by a second request. Read with a raw
+  callback it arrived after later messages and after the end marker. The `Channel` class that
+  ships inside the tauri crate delivered in send order. The npm package `@tauri-apps/api`,
+  which M0-44 names, was not tested.
+- **The mock's list of blocked requests.** Inside the app, every page load leaves one
+  `ipc://localhost/…` entry in that list and one console warning for each bridge call started
+  before the first refusal returns. A check that expects the list to be empty fails in the app.
+- **What the attribute of (f) does not cover.** It does not reach code that a macro of another
+  crate writes into the shell crate. In a build without Tauri's `custom-protocol` feature
+  (development mode) on macOS, compiled but not run, Tauri's context macro adds a small unsafe
+  block that comes from `embed_plist`, and the compiler says nothing. On the path a shipped build
+  uses, none was found by reading the macro sources; the expanded code was not inspected. Check
+  (f) holds as the row words it. `CLAUDE.md` §5 rule 10 and 02 do not say whether they cover code
+  that a dependency's macro writes into our crate. The owner is asked to confirm that they cover
+  only the code this project writes.
+
+Not run: Windows and Linux, which the first CI run of the self-check proves (M0-41, R16); a
+bundled or signed app; the page loaded from the development address (M0-38); the npm package
+`@tauri-apps/api`; the second candidate of (a); the speed of the message path; whether
+`eval_with_callback` exists from 2.11 (only 2.13.1 was run).
