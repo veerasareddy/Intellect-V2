@@ -1,0 +1,6 @@
+[package]
+name = "adapters"
+edition.workspace = true
+
+[lints]
+workspace = true

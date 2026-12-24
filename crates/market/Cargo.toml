@@ -1,0 +1,6 @@
+[package]
+name = "market"
+edition.workspace = true
+
+[lints]
+workspace = true
