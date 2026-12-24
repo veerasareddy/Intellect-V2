@@ -17,8 +17,9 @@ const USAGE: &str = "\
 usage: cargo xtask <subcommand>
 
 subcommands:
-  check         format, clippy, tests, cargo-deny, the architecture test, and
-                spec-check when Node is present
+  check         format, clippy, the generated contract, tests, cargo-deny, the
+                architecture test, and spec-check when Node is present
+  gen-contract  writes the generated files of the UI contract
   spec-check    the specification checker; needs Node";
 
 const NOT_FROM_CARGO: &str = "xtask: start it with `cargo xtask`";
@@ -29,7 +30,7 @@ const NODE_NOT_FOUND: &str =
 const SPEC_CHECK_NOT_RUN: &str =
     "xtask: the spec check was NOT run: node was not found on the PATH";
 
-const CHECK: [&[&str]; 4] = [
+const CHECK: [&[&str]; 5] = [
     &["fmt", "--check"],
     &[
         "clippy",
@@ -39,8 +40,27 @@ const CHECK: [&[&str]; 4] = [
         "-D",
         "warnings",
     ],
+    &[
+        "run",
+        "--package",
+        "api",
+        "--bin",
+        "gen-contract",
+        "--",
+        "check",
+    ],
     &["test", "--workspace"],
     &["deny", "check"],
+];
+
+const GEN_CONTRACT: &[&str] = &[
+    "run",
+    "--package",
+    "api",
+    "--bin",
+    "gen-contract",
+    "--",
+    "write",
 ];
 
 fn main() -> ExitCode {
@@ -57,6 +77,7 @@ fn main() -> ExitCode {
 fn subcommand(args: &[OsString]) -> Result<fn() -> Result<(), String>, String> {
     match args {
         [name] if name == "check" => Ok(check),
+        [name] if name == "gen-contract" => Ok(gen_contract),
         [name] if name == "spec-check" => Ok(spec_check),
         _ => Err(USAGE.to_owned()),
     }
@@ -87,6 +108,18 @@ fn check_from(
         Some(result) => result.map(|()| None),
         None => Ok(Some(SPEC_CHECK_NOT_RUN)),
     }
+}
+
+fn gen_contract() -> Result<(), String> {
+    gen_contract_from(env::var_os("CARGO"), env::var_os("CARGO_MANIFEST_DIR"))
+}
+
+fn gen_contract_from(
+    cargo: Option<OsString>,
+    manifest_dir: Option<OsString>,
+) -> Result<(), String> {
+    let cargo = cargo.ok_or(NOT_FROM_CARGO)?;
+    run_step(&cargo, &workspace_root(manifest_dir)?, GEN_CONTRACT)
 }
 
 fn spec_check() -> Result<(), String> {
@@ -183,10 +216,36 @@ mod tests {
         assert_eq!(refused, Err(NOT_FROM_CARGO.to_owned()));
     }
 
+    #[cfg(unix)]
     #[test]
-    fn both_subcommands_are_known_and_listed() {
+    fn gen_contract_starts_the_generator_with_the_cargo_it_is_given() {
+        let gen_contract =
+            |cargo: &str| gen_contract_from(Some(cargo.into()), Some("./xtask".into()));
+        assert_eq!(gen_contract("true"), Ok(()));
+        let message = gen_contract("false").unwrap_err();
+        let step = "`cargo run --package api --bin gen-contract -- write`";
+        assert!(message.contains(step), "{message}");
+        let refused = gen_contract_from(None, Some("no-such-folder/xtask".into()));
+        assert_eq!(refused, Err(NOT_FROM_CARGO.to_owned()));
+    }
+
+    #[test]
+    fn check_compares_the_contract_and_does_it_before_the_tests() {
+        // The tests of `api` find a stale file too, but only the generator names every one.
+        let position = |step: &str| CHECK.iter().position(|args| args.join(" ") == step);
+        let compared = position("run --package api --bin gen-contract -- check").unwrap();
+        assert!(compared < position("test --workspace").unwrap());
+        assert!(CHECK.iter().all(|args| !args.contains(&"write")));
+    }
+
+    #[test]
+    fn every_subcommand_is_known_and_listed() {
         type Run = fn() -> Result<(), String>;
-        for (name, run) in [("check", check as Run), ("spec-check", spec_check)] {
+        for (name, run) in [
+            ("check", check as Run),
+            ("gen-contract", gen_contract),
+            ("spec-check", spec_check),
+        ] {
             let found = subcommand(&[name.into()]).unwrap();
             assert!(std::ptr::fn_addr_eq(found, run), "{name}");
             assert!(USAGE.contains(&format!("\n  {name} ")), "{name}");
