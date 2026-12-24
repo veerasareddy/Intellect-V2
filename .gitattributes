@@ -1,0 +1,3 @@
+# The contract diff and the contract version compare the bytes of the generated files, so they
+# must be the same on every system (REQ-API-008).
+/ui/src/contract/** text eol=lf

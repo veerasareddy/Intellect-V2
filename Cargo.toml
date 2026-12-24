@@ -1,0 +1,20 @@
+[workspace]
+resolver = "3"
+members = ["crates/core"]
+
+[workspace.package]
+edition = "2024"
+
+# A member gets these only through `[lints] workspace = true` in its own manifest.
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+# clippy.toml has no in-tests option for this one, so each crate root allows it for test builds.
+float_arithmetic = "deny"
+# Warns by default; the list is in clippy.toml.
+disallowed_methods = "deny"
