@@ -15,5 +15,10 @@ storage = { path = "../storage" }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
+[features]
+# For tests only: the contract test suite, which `desktop` runs over its bridge. The tests of this
+# crate include the file by its path, so `cargo test` runs them without the feature.
+contract-suite = []
+
 [lints]
 workspace = true

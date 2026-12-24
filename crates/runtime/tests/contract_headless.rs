@@ -1,0 +1,142 @@
+//! The contract test suite through the program `intellect-headless`, over its pipes. It is not in
+//! `contract.rs` because a child holds copies of the open files of its parent for a moment, also of
+//! the lock of a data directory: no process both runs an engine and starts children.
+
+#![cfg(test)]
+#![forbid(unsafe_code)]
+
+// As in `contract.rs`.
+#[path = "../src/contract_suite.rs"]
+mod contract_suite;
+
+use contract_suite::{Failure, Transport};
+use serde_json::Value;
+use std::error::Error;
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{Receiver, channel};
+use std::thread;
+use std::time::Duration;
+
+/// The limit only turns a wait for ever into a failed test.
+const LIMIT: Duration = Duration::from_secs(60);
+
+/// A fresh folder under the system's temporary folder, removed at the end of the test.
+struct Temp(PathBuf);
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The program, which ends with the test.
+struct Process(Child);
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        // Its own end is tested in `headless.rs`. This one cannot take for ever.
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+struct Headless {
+    _process: Process,
+    input: ChildStdin,
+    answers: Receiver<Value>,
+    events: Receiver<Value>,
+    /// After the program, so that its files are closed when they are removed.
+    _dir: Temp,
+}
+
+impl Headless {
+    fn answer(&mut self, line: &str) -> Result<String, Box<dyn Error>> {
+        writeln!(self.input, "{line}")?;
+        let line = self.answers.recv_timeout(LIMIT)?;
+        // Without an answer the line has an `error`.
+        let answer = line.get("answer").ok_or_else(|| line.to_string())?;
+        Ok(answer.to_string())
+    }
+}
+
+impl Transport for Headless {
+    fn start(test: &str) -> Result<Self, Box<dyn Error>> {
+        let name = format!("intellect-contract-suite-{}-{test}", std::process::id());
+        let dir = std::env::temp_dir().join(name);
+        fs::create_dir(&dir)?;
+        let dir = Temp(dir);
+        let mut program = Command::new(env!("CARGO_BIN_EXE_intellect-headless"));
+        program.arg("serve").arg(&dir.0);
+        program.stdin(Stdio::piped()).stdout(Stdio::piped());
+        let mut process = Process(program.spawn()?);
+        let input = process.0.stdin.take().ok_or("no input")?;
+        let output = process.0.stdout.take().ok_or("no output")?;
+        let (to_answers, answers) = channel();
+        let (to_events, events) = channel();
+        thread::spawn(move || {
+            for line in BufReader::new(output).lines() {
+                let line: Value = serde_json::from_str(&line.unwrap()).unwrap();
+                let is_event = line.get("topic").is_some();
+                let to = if is_event { &to_events } else { &to_answers };
+                let _ = to.send(line);
+            }
+        });
+        Ok(Self {
+            _process: process,
+            input,
+            answers,
+            events,
+            _dir: dir,
+        })
+    }
+
+    fn request(&mut self, operation: &str, request: &str) -> Result<String, Box<dyn Error>> {
+        self.answer(&format!(r#"{{"op":"{operation}","request":{request}}}"#))
+    }
+
+    fn call(&mut self, call: &str) -> Result<String, Box<dyn Error>> {
+        self.answer(call)
+    }
+
+    fn event(&mut self) -> Result<String, Box<dyn Error>> {
+        Ok(self.events.recv_timeout(LIMIT)?.to_string())
+    }
+}
+
+#[test]
+fn t_api_006_system_version_headless() -> Result<(), Failure> {
+    contract_suite::t_api_006_system_version::<Headless>()
+}
+
+#[test]
+fn t_api_065_config_section_headless() -> Result<(), Failure> {
+    contract_suite::t_api_065_config_section::<Headless>()
+}
+
+#[test]
+fn t_api_066_config_save_draft_headless() -> Result<(), Failure> {
+    contract_suite::t_api_066_config_save_draft::<Headless>()
+}
+
+#[test]
+fn t_api_068_config_apply_headless() -> Result<(), Failure> {
+    contract_suite::t_api_068_config_apply::<Headless>()
+}
+
+#[test]
+fn t_api_165_topic_config_headless() -> Result<(), Failure> {
+    contract_suite::t_api_165_topic_config::<Headless>()
+}
+
+#[test]
+fn t_apireq_010_every_operation_headless() -> Result<(), Failure> {
+    contract_suite::t_apireq_010_every_operation::<Headless>()
+}
+
+#[test]
+fn t_a_018_refusals_headless() -> Result<(), Failure> {
+    contract_suite::t_a_018_refusals::<Headless>()
+}
