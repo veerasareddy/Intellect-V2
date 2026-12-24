@@ -4,5 +4,6 @@
 #![cfg_attr(test, allow(clippy::float_arithmetic))]
 
 pub mod enums;
+pub mod num;
 pub mod reason;
 pub mod time;
