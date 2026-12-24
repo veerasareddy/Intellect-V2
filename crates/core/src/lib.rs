@@ -11,5 +11,6 @@ pub mod event;
 pub mod id;
 pub mod num;
 pub mod reason;
+pub mod rule;
 pub mod scope;
 pub mod time;
