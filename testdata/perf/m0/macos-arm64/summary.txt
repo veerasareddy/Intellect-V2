@@ -1,0 +1,58 @@
+Commit time of the journal (M0-52). result.json says what each figure is.
+source commit f39e7336c7ccb73780bebc97f1c8ad6dcd53f356, release build, SQLite 3.54.1
+VirtualMac2,1, Apple M1 (Virtual), aarch64, memory 7516192768 bytes
+macOS 26.7.3, kernel 25.6.0, file system apfs
+
+checkpoint threshold 250
+  in ms                      count       p50       p95       p99     p99.9       max
+  around_checkpoints           708     6.426    27.197    36.962    83.034    83.034
+  checkpoint_durations         693     4.325    11.313    22.102    53.903    53.903
+  commits                    10300     1.199     6.877    13.221    37.027    89.718
+  commits_during_copy         1770     1.323     3.504    14.786    25.853    46.530
+  fills                        100     2.516     6.529    13.557    21.364    21.364
+  commits with 1 records: 10200
+  commits with 4 records: 100
+  fills in 1 commits: 100
+  longest wait for a checkpoint: 53.763 ms
+  largest write-ahead file: 1157752 bytes
+  growth of the database: 29863936 bytes
+  consistent copy: 123.266 ms, 29945856 bytes
+  integrity_check: 74.727 ms
+  quick_check: 28.184 ms
+
+checkpoint threshold 1000
+  in ms                      count       p50       p95       p99     p99.9       max
+  around_checkpoints           183    10.051    18.644    30.703    43.941    43.941
+  checkpoint_durations         178     7.790    14.721    22.249    26.607    26.607
+  commits                    10298     1.169     2.891    11.624    21.446    74.973
+  commits_during_copy         2088     1.385     3.229    14.819    26.230    29.392
+  fills                        100     2.713    12.148    14.221    15.056    15.056
+  commits with 1 records: 10196
+  commits with 2 records: 2
+  commits with 4 records: 100
+  fills in 1 commits: 100
+  longest wait for a checkpoint: 26.507 ms
+  largest write-ahead file: 4251872 bytes
+  growth of the database: 29863936 bytes
+  consistent copy: 83.968 ms, 29945856 bytes
+  integrity_check: 69.752 ms
+  quick_check: 27.708 ms
+
+checkpoint threshold 4000
+  in ms                      count       p50       p95       p99     p99.9       max
+  around_checkpoints            44    12.001    19.873    38.699    38.699    38.699
+  checkpoint_durations          44    10.584    17.170    36.896    36.896    36.896
+  commits                    10301     1.101     2.101     6.799    17.596    38.699
+  commits_during_copy         1910     1.574     3.217     5.939    12.525    16.564
+  fills                        100     2.435    10.420    18.956    21.839    21.839
+  commits with 1 records: 10201
+  commits with 3 records: 1
+  commits with 4 records: 99
+  fills in 1 commits: 99
+  fills in 2 commits: 1
+  longest wait for a checkpoint: 36.841 ms
+  largest write-ahead file: 16574792 bytes
+  growth of the database: 29863936 bytes
+  consistent copy: 112.213 ms, 29945856 bytes
+  integrity_check: 66.629 ms
+  quick_check: 35.252 ms

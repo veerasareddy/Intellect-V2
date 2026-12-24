@@ -1,0 +1,55 @@
+Commit time of the journal (M0-52). result.json says what each figure is.
+source commit f39e7336c7ccb73780bebc97f1c8ad6dcd53f356, release build, SQLite 3.54.1
+m8id.xlarge, Intel(R) Xeon(R) 6975P-C, x86_64, memory 16077508 kB
+Ubuntu 26.04.1 LTS, kernel 7.0.0-1021-aws, file system ext4
+
+checkpoint threshold 250
+  in ms                      count       p50       p95       p99     p99.9       max
+  around_checkpoints           708     0.685     0.823     0.958     3.123     3.123
+  checkpoint_durations         693     0.445     0.582     0.702     2.707     2.707
+  commits                    10300     0.129     0.642     0.763     1.013     3.123
+  commits_during_copy         1728     0.269     6.848    38.895    70.582    70.713
+  fills                        100     0.645     1.022     1.151     1.246     1.246
+  commits with 1 records: 10200
+  commits with 4 records: 100
+  fills in 1 commits: 100
+  longest wait for a checkpoint: 2.696 ms
+  largest write-ahead file: 1157752 bytes
+  growth of the database: 29863936 bytes
+  consistent copy: 32.637 ms, 29945856 bytes
+  integrity_check: 42.332 ms
+  quick_check: 18.113 ms
+
+checkpoint threshold 1000
+  in ms                      count       p50       p95       p99     p99.9       max
+  around_checkpoints           184     0.913     2.570     3.160     3.659     3.659
+  checkpoint_durations         178     0.684     2.119     2.277     2.312     2.312
+  commits                    10300     0.142     0.669     0.942     2.625    19.578
+  commits_during_copy         1609     0.284     8.183    39.288    71.565    71.630
+  fills                        100     0.728     1.061     1.169     1.173     1.173
+  commits with 1 records: 10200
+  commits with 4 records: 100
+  fills in 1 commits: 100
+  longest wait for a checkpoint: 2.295 ms
+  largest write-ahead file: 4251872 bytes
+  growth of the database: 29863936 bytes
+  consistent copy: 27.779 ms, 29945856 bytes
+  integrity_check: 43.193 ms
+  quick_check: 18.796 ms
+
+checkpoint threshold 4000
+  in ms                      count       p50       p95       p99     p99.9       max
+  around_checkpoints            44     1.741     4.915     5.431     5.431     5.431
+  checkpoint_durations          44     1.433     4.640     4.800     4.800     4.800
+  commits                    10300     0.140     0.624     0.841     4.485     5.431
+  commits_during_copy         1181     0.415     6.160    72.613    73.662   106.037
+  fills                        100     0.652     1.039     1.172     1.209     1.209
+  commits with 1 records: 10200
+  commits with 4 records: 100
+  fills in 1 commits: 100
+  longest wait for a checkpoint: 4.788 ms
+  largest write-ahead file: 16574792 bytes
+  growth of the database: 29863936 bytes
+  consistent copy: 31.001 ms, 29945856 bytes
+  integrity_check: 42.813 ms
+  quick_check: 18.982 ms
