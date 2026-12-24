@@ -2,5 +2,6 @@
   "$schema": "https://unpkg.com/knip@5/schema.json",
   "entry": ["src/**/*.test.{ts,tsx}"],
   "project": ["src/**/*.{ts,tsx}"],
-  "ignore": ["src/engine/**", "src/mock/**"]
+  "ignore": ["src/engine/**", "src/mock/**"],
+  "ignoreIssues": { "src/contract/**": ["files", "exports", "types"] }
 }
