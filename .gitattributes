@@ -1,3 +1,8 @@
-# The contract diff and the contract version compare the bytes of the generated files, so they
-# must be the same on every system (REQ-API-008).
-/ui/src/contract/** text eol=lf
+# Tests and hashes read files as bytes: the specification, test data, and the generated contract,
+# whose diff and version compare bytes (REQ-API-008). So every text file has the same line endings
+# on every system. Without this rule Git on Windows checks text files out with CRLF.
+* text=auto eol=lf
+
+# The wealth fixtures of the frozen mock are stored as they were made, three of them with CRLF,
+# and stay that way (ADR-0028).
+/ui/src/engine/fixtures/wealth/*.csv -text
