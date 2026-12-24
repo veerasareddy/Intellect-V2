@@ -3,4 +3,6 @@
 #![doc(test(attr(forbid(unsafe_code))))]
 #![cfg_attr(test, allow(clippy::float_arithmetic))]
 
+pub mod enums;
 pub mod reason;
+pub mod time;
