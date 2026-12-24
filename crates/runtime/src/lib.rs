@@ -10,5 +10,8 @@
 #![cfg_attr(test, allow(clippy::float_arithmetic))]
 
 pub mod config_authority;
+// With `test` the gate also checks it as a module of this library.
+#[cfg(any(test, feature = "contract-suite"))]
+pub mod contract_suite;
 pub mod engine;
 pub mod log;

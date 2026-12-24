@@ -1,0 +1,436 @@
+//! The contract test suite: one function per operation of this build, one for the refusals and one
+//! for the list of operations, over any transport (REQ-API-002, REQ-API-010).
+//!
+//! It checks the wire. What is sent and what must come back is written out here and never made with
+//! the types of `api`, so a shape that changes on both sides fails. It follows 19, and the contract
+//! as it was built where 19 fixes no name: the two build fields of `system.version`, the field that
+//! a refusal names, the kinds of an unknown id, and the `null` that answers a transport call. Every
+//! function starts an engine of its own, so they run in any order and at the same time.
+
+use api::ops::{Kind as OperationKind, OPERATIONS};
+use intellect_core::reason::{Field, Kind, ReasonCode};
+use serde_json::{Value, json};
+use std::error::Error;
+use std::fmt;
+
+/// How the page reaches the engine. Dropping it ends the engine and removes its data directory.
+pub trait Transport: Sized {
+    /// Starts an engine on a new, empty data directory. `test` is another text in every call.
+    fn start(test: &str) -> Result<Self, Box<dyn Error>>;
+
+    /// Sends the request of an operation, one line of JSON, and gives its answer as JSON. A refusal
+    /// is an answer.
+    fn request(&mut self, operation: &str, request: &str) -> Result<String, Box<dyn Error>>;
+
+    /// Makes one of the three transport calls of 19 §5, one line of JSON. The answer is `null`, or
+    /// the refusal.
+    fn call(&mut self, call: &str) -> Result<String, Box<dyn Error>>;
+
+    /// The next event, as JSON. A wait that is too long is an error.
+    fn event(&mut self) -> Result<String, Box<dyn Error>>;
+}
+
+/// Why a function of the suite failed.
+pub enum Failure {
+    /// The transport brought no message.
+    Transport(Box<dyn Error>),
+    /// This message is not JSON.
+    NotJson(String),
+    /// A message or a part of it is not what 19 says.
+    Different { expected: Value, found: Value },
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Transport(error) => write!(f, "the transport failed: {error}"),
+            Self::NotJson(message) => write!(f, "not JSON: {message}"),
+            Self::Different { expected, found } => write!(f, "expected {expected}, found {found}"),
+        }
+    }
+}
+
+/// The text above: a test that returns the failure prints this one.
+impl fmt::Debug for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
+    }
+}
+
+impl Error for Failure {}
+
+/// The file that the page compares the answer of `system.version` with.
+const VERSION_OF_THE_PAGE: &str = include_str!("../../../ui/src/contract/version.ts");
+
+/// SHA-256 of `1 {"backups.keep":15}`, computed outside this program.
+const DRAFT_15: &str = "b6bc3bfc36ef8eccf95294926e77af8e8c7215be84ddc8b7da83964b0fd0a635";
+/// SHA-256 of `1 {"backups.keep":16}`, computed outside this program.
+const DRAFT_16: &str = "263655c15687bdbba2a2988f499086dbcd03c16bc119353a71fe5661bb124b6e";
+
+/// 2026-01-01 in nanoseconds. A time in another unit is far below it.
+const START_OF_2026: i64 = 1_767_225_600_000_000_000;
+
+pub fn t_api_006_system_version<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::start("t-api-006")?;
+    let found = page.request("system.version", json!({}))?;
+    // This build does not know what the one that made the engine was told.
+    let expected = json!({
+        "build_version": is_text(part(&found, "/build_version"))?,
+        "build_commit": is_text(part(&found, "/build_commit"))?,
+        "contract_version": VERSION_OF_THE_PAGE.split('"').nth(1),
+    });
+    same(&found, expected)
+}
+
+pub fn t_api_065_config_section<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::start("t-api-065")?;
+    page.section_is(1, 14)?;
+    page.change(1, 15)?;
+    page.section_is(2, 15)
+}
+
+pub fn t_api_066_config_save_draft<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::start("t-api-066")?;
+    let saved = |n: u32, hash: &str| json!({"command_id": id(n), "draft_hash": hash});
+    let keep = |keep: i64| json!({"backups.keep": keep});
+    same(&page.save(1, keep(15))?, saved(1, DRAFT_15))?;
+    // An equal draft has the equal name.
+    same(&page.save(2, keep(15))?, saved(2, DRAFT_15))?;
+    same(&page.save(3, keep(16))?, saved(3, DRAFT_16))?;
+    // The first command again: its first answer, and the held draft stays.
+    same(&page.save(1, keep(15))?, saved(1, DRAFT_15))?;
+    // A draft that is held changes nothing.
+    page.section_is(1, 14)?;
+    same(&page.apply(4, DRAFT_15)?, no_draft(DRAFT_15))?;
+    same(&page.apply(5, DRAFT_16)?, accepted(5))?;
+    page.section_is(2, 16)
+}
+
+pub fn t_api_068_config_apply<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::start("t-api-068")?;
+    page.save(1, json!({"backups.keep": 15}))?;
+    // An apply that is refused leaves the draft held.
+    same(&page.apply(2, "none")?, no_draft("none"))?;
+    same(&page.apply(3, DRAFT_15)?, accepted(3))?;
+    page.section_is(2, 15)?;
+    // The same command again has the first answer; a new one finds no draft any more.
+    same(&page.apply(3, DRAFT_15)?, accepted(3))?;
+    same(&page.apply(4, DRAFT_15)?, no_draft(DRAFT_15))?;
+    page.section_is(2, 15)?;
+    // One value of the draft is refused, so no value is applied. That ends the draft too.
+    let saved = page.save(5, json!({"backups.keep": 16, "no.such_field": 1}))?;
+    let hash = is_text(part(&saved, "/draft_hash"))?;
+    same(&page.apply(6, hash)?, accepted(6))?;
+    page.section_is(2, 15)?;
+    same(&page.apply(7, hash)?, no_draft(hash))
+}
+
+pub fn t_api_165_topic_config<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::start("t-api-165")?;
+    let snapshot = |version: u64| json!({"version": version, "waiting": []});
+    let rejected = json!({
+        "state": "REJECTED",
+        "reason_code": "CONFIG_VALIDATION_FAILED",
+        "evidence": {
+            "target": "config",
+            "problems": [{"field": "backups.keep", "problem": "2 is outside the bounds 3 to 90"}],
+        },
+    });
+    page.done(json!({"op": "subscribe", "topics": ["config"]}))?;
+    let first = page.next_event()?;
+    // 19 does not say where the numbers start.
+    let seq = part(&first, "/seq");
+    let seq = seq.as_u64().ok_or_else(|| different("a number", seq))?;
+    is_event(&first, "snapshot", seq, snapshot(1))?;
+
+    page.change(1, 15)?;
+    let event = page.next_event()?;
+    let applied_ts_ns = is_time(part(&event, "/data/applied_ts_ns"))?;
+    let applied = json!({
+        "state": "APPLIED", "version": 2, "applied_ts_ns": applied_ts_ns, "waiting": [],
+    });
+    is_event(&event, "delta", seq + 1, applied)?;
+
+    // The same apply again and an apply that is refused have no outcome: the next number is that of
+    // the next outcome.
+    same(&page.apply(2, DRAFT_15)?, accepted(2))?;
+    same(&page.apply(3, "none")?, no_draft("none"))?;
+    page.change(4, 2)?;
+    is_event(&page.next_event()?, "delta", seq + 2, rejected)?;
+
+    page.done(json!({"op": "resync", "topic": "config"}))?;
+    is_event(&page.next_event()?, "snapshot", seq + 2, snapshot(2))?;
+
+    // The outcome in between is not sent, and the next snapshot counts it.
+    page.done(json!({"op": "unsubscribe", "topics": ["config"]}))?;
+    page.change(6, 16)?;
+    page.done(json!({"op": "subscribe", "topics": ["config"]}))?;
+    is_event(&page.next_event()?, "snapshot", seq + 3, snapshot(3))
+}
+
+pub fn t_apireq_010_every_operation<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::start("t-apireq-010")?;
+    // The functions above.
+    let tested = json!([
+        "T-API-006",
+        "T-API-065",
+        "T-API-066",
+        "T-API-068",
+        "T-API-165"
+    ]);
+    same(&OPERATIONS.iter().map(|o| o.test_id).collect(), tested)?;
+    for operation in OPERATIONS {
+        // What is no object is refused with the name of the envelope that this kind has.
+        let field = match operation.kind {
+            OperationKind::Query => "request",
+            OperationKind::Command => "command",
+            OperationKind::Event => continue,
+        };
+        let found = page.request(operation.name, json!([]))?;
+        is_invalid_shape(&found, field)?;
+    }
+    Ok(())
+}
+
+pub fn t_a_018_refusals<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::start("t-a-018")?;
+    let save = "config.save_draft";
+    let apply = "config.apply";
+    let section = "Updates & Backups";
+    for (operation, request, field) in [
+        ("system.version", json!({"more": 1}), "request"),
+        ("config.section", json!({}), "request"),
+        (
+            "config.section",
+            json!({"section": section, "more": 1}),
+            "request",
+        ),
+        (save, json!({}), "command_id"),
+        (
+            save,
+            json!({"command_id": id(1).to_uppercase()}),
+            "command_id",
+        ),
+        (save, json!({"command_id": id(1)}), "idempotency_key"),
+        (
+            save,
+            json!({"command_id": id(1), "idempotency_key": "none"}),
+            "idempotency_key",
+        ),
+        (
+            save,
+            json!({
+                "command_id": id(1),
+                "idempotency_key": "0".repeat(64),
+                "body": {"values": {}},
+                "more": 1,
+            }),
+            "more",
+        ),
+        // A draft and an apply name no section.
+        (
+            save,
+            command(1, json!({"section": section, "values": {}})),
+            "body",
+        ),
+        (
+            save,
+            command(1, json!({"values": {"backups.keep": "15"}})),
+            "body",
+        ),
+        (apply, json!({}), "command_id"),
+        (
+            apply,
+            command(1, json!({"section": section, "draft_hash": DRAFT_15})),
+            "body",
+        ),
+    ] {
+        let found = page.request(operation, request)?;
+        is_invalid_shape(&found, field)?;
+        is_registered(&found)?;
+    }
+    for call in [
+        json!({"op": "subscribe", "topics": ["orders"]}),
+        json!({"op": "unsubscribe", "topics": ["orders"]}),
+        json!({"op": "resync", "topic": "orders"}),
+        json!({"op": "subscribe", "topics": ["config"], "more": 1}),
+    ] {
+        let found = page.call(call)?;
+        is_invalid_shape(&found, "request")?;
+        is_registered(&found)?;
+    }
+
+    let found = page.request("config.section", json!({"section": "None"}))?;
+    let no_section = json!({
+        "reason_code": "UNKNOWN_ID",
+        "message": "No section with id None",
+        "evidence": {"kind": "section", "id": "None"},
+    });
+    same(&found, no_section)?;
+    is_registered(&found)?;
+    let found = page.apply(1, "none")?;
+    same(&found, no_draft("none"))?;
+    is_registered(&found)?;
+
+    // The one refusal that comes as an event.
+    page.done(json!({"op": "subscribe", "topics": ["config"]}))?;
+    page.next_event()?;
+    page.change(2, 2)?;
+    let event = page.next_event()?;
+    let code = json!("CONFIG_VALIDATION_FAILED");
+    same(part(&event, "/data/reason_code"), code)?;
+    is_registered(part(&event, "/data"))
+}
+
+/// The page's side of a transport.
+struct Page<T>(T);
+
+impl<T: Transport> Page<T> {
+    fn start(test: &str) -> Result<Self, Failure> {
+        T::start(test).map(Self).map_err(Failure::Transport)
+    }
+
+    fn request(&mut self, operation: &str, request: Value) -> Result<Value, Failure> {
+        read(self.0.request(operation, &request.to_string()))
+    }
+
+    fn call(&mut self, call: Value) -> Result<Value, Failure> {
+        read(self.0.call(&call.to_string()))
+    }
+
+    fn done(&mut self, call: Value) -> Result<(), Failure> {
+        same(&self.call(call)?, Value::Null)
+    }
+
+    fn next_event(&mut self) -> Result<Value, Failure> {
+        read(self.0.event())
+    }
+
+    fn save(&mut self, n: u32, values: Value) -> Result<Value, Failure> {
+        self.request("config.save_draft", command(n, json!({"values": values})))
+    }
+
+    fn apply(&mut self, n: u32, hash: &str) -> Result<Value, Failure> {
+        self.request("config.apply", command(n, json!({"draft_hash": hash})))
+    }
+
+    /// Saves the value with command `n` and applies it with command `n + 1`.
+    fn change(&mut self, n: u32, keep: i64) -> Result<(), Failure> {
+        let saved = self.save(n, json!({"backups.keep": keep}))?;
+        let found = self.apply(n + 1, is_text(part(&saved, "/draft_hash"))?)?;
+        same(&found, accepted(n + 1))
+    }
+
+    fn section_is(&mut self, version: u64, keep: i64) -> Result<(), Failure> {
+        let request = json!({"section": "Updates & Backups"});
+        let found = self.request("config.section", request)?;
+        let expected = json!({"version": version, "values": {"backups.keep": keep}, "waiting": []});
+        same(&found, expected)
+    }
+}
+
+fn read(message: Result<String, Box<dyn Error>>) -> Result<Value, Failure> {
+    let message = message.map_err(Failure::Transport)?;
+    serde_json::from_str(&message).map_err(|_| Failure::NotJson(message))
+}
+
+fn id(n: u32) -> String {
+    format!("019b76da-a87b-7f5a-875c-{n:012x}")
+}
+
+/// Command `n` has an id and a key of its own.
+fn command(n: u32, body: Value) -> Value {
+    json!({"command_id": id(n), "idempotency_key": format!("{n:064x}"), "body": body})
+}
+
+fn accepted(n: u32) -> Value {
+    json!({"command_id": id(n)})
+}
+
+fn no_draft(hash: &str) -> Value {
+    json!({
+        "reason_code": "UNKNOWN_ID",
+        "message": format!("No draft with id {hash}"),
+        "evidence": {"kind": "draft", "id": hash},
+    })
+}
+
+fn same(found: &Value, expected: Value) -> Result<(), Failure> {
+    if *found == expected {
+        return Ok(());
+    }
+    let found = found.clone();
+    Err(Failure::Different { expected, found })
+}
+
+fn different(expected: &str, found: &Value) -> Failure {
+    let (expected, found) = (expected.into(), found.clone());
+    Failure::Different { expected, found }
+}
+
+/// The value at this JSON pointer, `null` when there is none.
+fn part<'a>(message: &'a Value, pointer: &str) -> &'a Value {
+    static NONE: Value = Value::Null;
+    message.pointer(pointer).unwrap_or(&NONE)
+}
+
+/// The text, which is not empty.
+fn is_text(found: &Value) -> Result<&str, Failure> {
+    let text = found.as_str().filter(|text| !text.is_empty());
+    text.ok_or_else(|| different("a text", found))
+}
+
+fn is_time(found: &Value) -> Result<i64, Failure> {
+    let ts_ns = found.as_i64().filter(|ts_ns| *ts_ns > START_OF_2026);
+    ts_ns.ok_or_else(|| different("a time in nanoseconds", found))
+}
+
+fn is_event(found: &Value, kind: &str, seq: u64, data: Value) -> Result<(), Failure> {
+    let ts_ns = is_time(part(found, "/ts_ns"))?;
+    let expected = json!({
+        "v": 1, "topic": "config", "kind": kind, "seq": seq, "ts_ns": ts_ns, "data": data,
+    });
+    same(found, expected)
+}
+
+/// The text of the problem is for a person, and 19 does not fix it.
+fn is_invalid_shape(found: &Value, field: &str) -> Result<(), Failure> {
+    let problem = is_text(part(found, "/evidence/problem")).unwrap_or("a text");
+    let expected = json!({
+        "reason_code": "INVALID_SHAPE",
+        "message": format!("The request does not match the contract: {field}"),
+        "evidence": {"field": field, "problem": problem},
+    });
+    same(found, expected)
+}
+
+/// The code is in the registry, and the evidence has the fields of its schema and no other.
+fn is_registered(refusal: &Value) -> Result<(), Failure> {
+    let code = part(refusal, "/reason_code");
+    let registered = is_text(code)?.parse::<ReasonCode>();
+    let registered = registered.map_err(|_| different("a registered code", code))?;
+    let schema = registered.entry().evidence_schema;
+    matches_schema(part(refusal, "/evidence"), schema)
+}
+
+fn matches_schema(evidence: &Value, schema: &[Field]) -> Result<(), Failure> {
+    let fields = evidence.as_object();
+    if fields.is_none_or(|fields| fields.len() != schema.len()) {
+        return Err(different(&format!("the fields {schema:?}"), evidence));
+    }
+    for field in schema {
+        let value = part(evidence, &format!("/{}", field.name));
+        match field.kind {
+            Kind::Text => {
+                is_text(value)?;
+            }
+            Kind::ListOf(schema) => {
+                let items = value.as_array().filter(|items| !items.is_empty());
+                for item in items.ok_or_else(|| different("a list with items", value))? {
+                    matches_schema(item, schema)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
