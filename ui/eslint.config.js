@@ -70,6 +70,7 @@ export default tseslint.config(
       'max-lines': 'off',
       '@typescript-eslint/consistent-type-definitions': 'off',
       '@typescript-eslint/consistent-indexed-object-style': 'off',
+      '@typescript-eslint/array-type': 'off',
     },
   },
 )
