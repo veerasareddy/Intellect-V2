@@ -45,18 +45,28 @@ impl<B: DeserializeOwned> CommandEnvelope<B> {
         if let Some(unknown) = fields.keys().next() {
             return Err(Refusal::invalid_shape(unknown, "unknown field"));
         }
-        // serde would also read a list, as the fields in their order.
-        if !body.is_object() {
-            return Err(Refusal::invalid_shape("body", NOT_AN_OBJECT));
-        }
-        let body = serde_json::from_value(body)
-            .map_err(|error| Refusal::invalid_shape("body", &error.to_string()))?;
         Ok(Self {
             command_id,
             idempotency_key,
-            body,
+            body: read_object("body", body)?,
         })
     }
+}
+
+/// Reads the request of a query or a transport call; whatever does not match the contract is
+/// refused with `INVALID_SHAPE`.
+///
+/// An unknown field is refused only if the type denies unknown fields.
+pub fn read_request<T: DeserializeOwned>(request: Value) -> Result<T, Refusal> {
+    read_object("request", request)
+}
+
+fn read_object<T: DeserializeOwned>(field: &str, value: Value) -> Result<T, Refusal> {
+    // serde would also read a list, as the fields in their order.
+    if !value.is_object() {
+        return Err(Refusal::invalid_shape(field, NOT_AN_OBJECT));
+    }
+    serde_json::from_value(value).map_err(|error| Refusal::invalid_shape(field, &error.to_string()))
 }
 
 fn take(fields: &mut Map<String, Value>, name: &str) -> Result<Value, Refusal> {
@@ -120,7 +130,7 @@ mod uuid_text {
     }
 }
 
-mod code_text {
+pub(crate) mod code_text {
     use super::{ReasonCode, Serializer};
 
     pub fn serialize<S: Serializer>(code: &ReasonCode, to: S) -> Result<S::Ok, S::Error> {
@@ -128,7 +138,7 @@ mod code_text {
     }
 }
 
-mod ts_ns_integer {
+pub(crate) mod ts_ns_integer {
     use super::{Serializer, TsNs};
 
     pub fn serialize<S: Serializer>(ts_ns: &TsNs, to: S) -> Result<S::Ok, S::Error> {
@@ -218,6 +228,8 @@ impl<D> EventEnvelope<D> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ops::config::ConfigSectionRequest;
+    use crate::ops::transport::{OneTopic, Topic, TopicCall};
     use serde_json::json;
 
     const SPEC: &str = include_str!("../../../docs/spec/interface/19-ui-contract.md");
@@ -344,6 +356,37 @@ mod tests {
             assert_eq!(field, "body");
             assert!(problem.starts_with(reason), "{problem}");
         }
+    }
+
+    #[test]
+    fn a_query_request_and_a_transport_call_are_read_into_their_types() {
+        let request = json!({"section": "x"});
+        let request = read_request::<ConfigSectionRequest>(request).unwrap();
+        assert_eq!(request.section, "x");
+        let call = read_request::<TopicCall>(json!({"op": "resync", "topic": "config"}));
+        let topic = Topic::Config;
+        assert_eq!(call.unwrap(), TopicCall::Resync(OneTopic { topic }));
+    }
+
+    #[test]
+    fn a_request_that_does_not_match_is_refused_with_the_reason() {
+        fn problem<T: DeserializeOwned + std::fmt::Debug>(request: Value) -> String {
+            let refusal = read_request::<T>(request).unwrap_err();
+            assert_eq!(refusal.reason_code, ReasonCode::InvalidShape);
+            assert_eq!(refusal.evidence["field"], "request");
+            refusal.evidence["problem"].as_str().unwrap().to_owned()
+        }
+        // serde would read each list as the fields in their order.
+        let list = problem::<ConfigSectionRequest>(json!(["x"]));
+        assert_eq!(list, "not an object");
+        let list = problem::<TopicCall>(json!(["resync", "config"]));
+        assert_eq!(list, "not an object");
+        let unknown = problem::<ConfigSectionRequest>(json!({"section": "x", "at": 1}));
+        assert!(unknown.starts_with("unknown field `at`"), "{unknown}");
+        let topic = problem::<TopicCall>(json!({"op": "resync", "topic": "orders"}));
+        assert!(topic.starts_with("unknown variant `orders`"), "{topic}");
+        let call = problem::<TopicCall>(json!({"op": "publish", "topic": "config"}));
+        assert!(call.starts_with("unknown variant `publish`"), "{call}");
     }
 
     #[test]

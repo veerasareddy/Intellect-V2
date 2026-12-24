@@ -9,3 +9,4 @@
 #![cfg_attr(test, allow(clippy::float_arithmetic))]
 
 pub mod envelope;
+pub mod ops;
