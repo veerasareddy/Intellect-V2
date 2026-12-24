@@ -1,5 +1,7 @@
 # ADR-0034 — Repository layout, governance and delivery order
 
+> **Amended by ADR-0036 on 2026-12-23** (owner decisions D-45, D-46): the capability spike M1b may run beside M0; `research` and `runtime` hold what spec 04 §3 now says; the layout gains `testdata/perf/`; three rules return to the always-on file and engine sessions also load specs 05 and 06. Where the two differ, the later record wins.
+
 **Status:** Accepted — owner decision D-40, 2026-12-23 (change register rows CR-14 and CR-16).
 **Supersedes:** the slice order S0 … S11 of 27 (installers last), the steering files as the place
 of the rules, spec 24 as a second decision list, `docs/handoff/`, `docs/baseline/` and spec 29 as

@@ -40,9 +40,13 @@ fence marker (IBKR: a client ID claim within V2's range; tastytrade: an order re
 fence from another install refuses to trade that account with `ACCOUNT_FENCED`. V2 also refuses
 an account that V1 is actively trading unless the owner enables it explicitly (17b §3).
 
-**One instance per data directory.** The app takes a lock in its data directory at start. A
-second start finds the lock, brings the running window to the front and exits without starting
-an engine or opening a database.
+**One instance per data directory.** The app takes an exclusive operating-system lock on a file
+in its data directory at start, before any database is opened, and holds it for the life of the
+process. A second start finds the lock, leaves a request file in the data directory and exits
+without starting an engine or opening a database; the running app sees the request and brings
+its window to the front and removes the request. A request file left by an earlier run is
+removed at start. The headless binary takes the same lock, so it never opens a data directory
+the app has open. No plugin, no socket and no other inter-process channel is used (ADR-0036).
 
 ## 4. The app bridge (REQ-SEC-002)
 
@@ -51,7 +55,12 @@ an engine or opening a database.
 - **One bridge.** The UI talks to the engine only through the Tauri commands and events that
   `desktop` maps from the `api` crate (19). `desktop` holds no business logic (REQ-API-010).
 - **Allowlist.** The bridge is granted to the app's own window only, and only for the operations
-  of 19. No capability beyond those operations is granted to the web view.
+  of 19 that the build serves and the three transport calls of 19 §5. No capability beyond those operations is granted to the web view. The allowlist is
+  enforced by the shell, not only written down: a call that it does not name, from any window,
+  is refused before it reaches a handler, and a test proves it (T-SEC-002). A topic is
+  carried so that the window needs no general event permission (the "events" of REQ-API-010 are
+  the topics of the contract, whatever carries them). The first spike of M0 proves
+  both points before the bridge is built (ADR-0036).
 - **Content security policy.** The window loads only the assets bundled in the app: no remote
   script, style, font, frame or connection, no inline script, and no navigation to another
   origin. The UI makes no request to any network host (REQ-UI-043). A development build also
@@ -67,10 +76,15 @@ an engine or opening a database.
 - Sign out ends the session in the engine.
 - Commands are accepted only through the bridge of §4 and only while a session is open.
 - **Re-authentication** (password, and TOTP when enabled) is asked again, whatever the session's
-  age, for: Go Live (REQ-DRY-010); Resume from HALTED (REQ-SAF-002); raising a risk limit
-  (REQ-RSK-008); approving a strategy version for live entries (REQ-RSH-006); setting the live
-  manual route to `ACCOUNT` (REQ-DRY-009); recording an off-platform resolution of an UNKNOWN
-  order (REQ-A-026); enabling automatic buyback (REQ-SPR-012).
+  age. This is the one list of the commands that need it; 19 §1 points here:
+  - Go Live: `mode.go_live` (REQ-DRY-010);
+  - Resume from HALTED: `safety.resume` (REQ-SAF-002);
+  - approving a strategy version for live entries: `studio.approve_live` (REQ-RSH-006);
+  - restoring an archived definition: `studio.restore` (REQ-STU-010, 19 §4);
+  - recording the owner's resolution of an UNKNOWN order: `orders.owner_resolution` (REQ-A-026);
+  - a `config.apply` or a `config.rollback` whose result raises a risk limit (REQ-RSK-008),
+    sets the live manual route to `ACCOUNT` (REQ-DRY-009) or enables automatic buyback
+    (REQ-SPR-012). A `config.import` only makes drafts; applying them is a `config.apply`.
 - Going live does not survive an engine restart, so every start returns live Auto Dry Run to ON
   and the live manual route to SIM (ADR-0015, REQ-DRY-001, scenario `LIVE_STARTS_IN_DRY_RUN`).
 - **Prototype boundary.** The UI prototype in `ui/` signs in against simulated data and accepts
@@ -95,7 +109,7 @@ an engine or opening a database.
 | Test | Proves |
 |---|---|
 | T-SEC-001 | The stored password is an Argon2id hash with the stated parameters; the lockout applies after 5 failures; TOTP is checked when enabled |
-| T-SEC-002 | The running app has no listening socket; the allowlist equals the operation list of 19; a page from another origin cannot load in the window or call the bridge |
+| T-SEC-002 | The running app has no listening socket; the allowlist equals the operations of 19 that the build serves plus the three transport calls of 19 §5; a call the allowlist does not name is refused before any handler; a page from another origin cannot load in the window or call the bridge |
 | T-SEC-003 | No secret appears in any file, journal record, database, log, support bundle or config bundle (scan after a full scenario run with known secret values) |
 | T-SEC-004 | A release artefact contains no database file; every shipped data file is plain and versioned |
 | T-SEC-005 | An installer or update whose signature or manifest does not verify is refused; an OWNER BUILD is marked as such and is absent from the update manifest |

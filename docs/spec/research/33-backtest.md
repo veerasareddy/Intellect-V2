@@ -18,8 +18,9 @@ There is no second implementation of a rule, in any language (REQ-UI-056).
 ## 1. Determinism
 
 Time comes from the input (REQ-A-012). The replay adapter emits each quote with its recorded
-timestamp, and timer events are generated from the same virtual clock. The same session, config
-version and fill-model settings give byte-identical journals. One recorded session produces the
+timestamp, and timer events are generated from the same virtual clock. Identifiers come from a
+seeded id source (05 §1). The same session, config version, fill-model settings and seed give
+byte-identical journals. The seed of a run is written with its results (§6). One recorded session produces the
 same decisions, trades and P&L through backtest, replay and Dry Run (T-TEST-014).
 
 ## 2. The one fill model (REQ-RSH-001)
@@ -54,7 +55,11 @@ format.
 
 ## 4. Runner
 
-The headless binary runs a study:
+The runner is part of `runtime`. It builds the engine from the same components as the app (the
+evaluator, the RiskAuthority, the AccountAuthority, the journal writer), with the replay feed,
+the SimBroker, a virtual clock and a seeded id source in place of the live ones. No component
+has a second implementation. `research` holds the statistics, the reports and the study workflow
+that read what a run wrote; it starts no engine (04 §3). The headless binary runs a study:
 
 ```
 intellect backtest --study H-001 --variant v3 --from 2027-01-04 --to 2027-03-31
@@ -82,7 +87,7 @@ from the UI with play, pause and step. Both run on this engine; there is no stub
 | Journal of the run | The same record types as live, in a scratch database |
 | Decisions | Every signal with each gate's result, including every no-trade and its reason |
 | Trades and receipts | From the same ledger code (09) |
-| `results.json` | The statistics of 32 §5, the settings, the commit hash, data checksums |
+| `results.json` | The statistics of 32 §5, the settings, the seed, the commit hash, data checksums |
 | Forward report | The same statistics computed from the owner's journal for a strategy version's Dry Run or paper trades (REQ-RSH-007) |
 
 ## 7. What a backtest cannot show

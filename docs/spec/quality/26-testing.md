@@ -13,7 +13,7 @@ their own spec (§5).
 |---|---|---|---|---|
 | 1 | Unit | Every FSM transition (the T-FSM ids of 08), shield rule, ladder step, tick rounding, posting rule | `cargo test` | REQ-TEST-001 |
 | 2 | Property | Balanced ledger; no oversell; ≤ 1 protective order per ExposureKey; duplicate fill has no effect; ≤ 1 trade per signal; spread leg conservation; deterministic replay | `proptest` | REQ-TEST-002 |
-| 3 | Risk authority properties | T-RSK-002 … T-RSK-008: an approved quantity never exceeds the risk budget, the cost cap or buying power; rounding is down and a result below one contract is NO_TRADE; committed risk never exceeds risk capital; an intent's terms are never altered; a manual quantity is refused, never resized; no risk setting rises by itself (30 §8) | `proptest`, replay | REQ-RSK-002, REQ-RSK-003, REQ-RSK-004, REQ-RSK-005, REQ-RSK-006, REQ-RSK-007, REQ-RSK-008 |
+| 3 | Risk authority properties | T-RSK-002 … T-RSK-008: an automated quantity never exceeds the risk budget, and no approved quantity exceeds the cost cap or buying power; rounding is down and a result below one contract is NO_TRADE; committed risk never exceeds risk capital; an intent's terms are never altered; a manual quantity is refused, never resized; no risk setting rises by itself (30 §8) | `proptest`, replay | REQ-RSK-002, REQ-RSK-003, REQ-RSK-004, REQ-RSK-005, REQ-RSK-006, REQ-RSK-007, REQ-RSK-008 |
 | 4 | Golden vectors | Indicators, the evaluator, VOG and sizing equal vectors that each record their provenance: the published definition worked by hand, or a named independent reference with its version. CI rejects a vector with no provenance or with provenance V1 (T-TEST-003) | `insta`, provenance check in CI | REQ-TEST-003, REQ-MD-009 |
 | 5 | Truth tables and mutation run | T-TEST-013: for every relation of every catalogue primitive the cases true, false, exactly equal, missing data, stale data and the inverse relation, each mirrored for calls and puts; a sign test for every exit rule (target, hard stop, soft stop, time stop, profit lock, spread take-profit and stop-loss). A mutation run flips each comparison in turn; a surviving mutant fails CI | `cargo test`; `cargo-mutants` on `trading::signal` and the exit rules | REQ-TEST-013 |
 | 6 | Replay | Recorded sessions, every 17b lesson fixture and the scenarios of §3 produce the expected journal | replay harness on the simulator | REQ-TEST-004 |
@@ -78,6 +78,7 @@ UNSUPPORTED or NOT_TESTED per venue and row. A row here and a row in 31 carry th
 | T-CONF-019 | Expiry: exercise, assignment and cash-settlement reporting | The events the venue reports for an expired, exercised, assigned and cash-settled lot, and when (REQ-ACC-013); what the venue gives for a cash-settled index lot when it sends no event (31 §5a) |
 | T-CONF-020 | Rate and pacing limits for orders | The measured limit and the venue's reply when it is exceeded; the adapter's declared pacing matches it (REQ-A-031) |
 | T-CONF-031 | Account summary: equity, buying power and how often they refresh | Net liquidation value and buying power are reported with a time; the refresh interval is measured, because the RiskAuthority accepts a summary only inside its age limit (REQ-RSK-005, 30 §3) |
+| T-CONF-032 | A sell accepted while a buy on the same contract works | With one contract held and a limit buy for the same contract working below the market, a limit sell of the held contract above the market is accepted, or is refused with a stated code. The sell never exceeds the held quantity (REQ-PRT-001, ADR-0037) |
 
 ### 2b. Market-data capabilities (31 §5)
 
@@ -146,7 +147,7 @@ and the Studio's removed retirement machinery: ADR-0029, ADR-0023, ADR-0024, ADR
 | 31 | `CONTRACT_ID_SERIES` | SPX AM monthly and SPXW PM on the same date and strike; adjusted SPY class → distinct ContractIds, no chart cross-linking; an order on a class outside the tradeable set is refused `OUT_OF_SCOPE` | REQ-A-015, REQ-G-010 |
 | 32 | `MARKETABLE_BUY_NO_FILL` | Every L-26 case in 17b | REQ-TEST-012 |
 | 33 | `QUOTE_SIDE_STALE` | Fresh ask with a 6 s old bid → not qualified; unchanged quote with feed liveness → qualified; epoch change → not qualified | REQ-MD-014, REQ-MD-015 |
-| 34 | `SPREAD_LEG_EXPOSURE_OWNER_AWAY` | Combo leg diverges, owner silent 60 s → remainder cancelled, naked short bought back, long leg held | REQ-SPR-012 |
+| 34 | `SPREAD_LEG_EXPOSURE_OWNER_AWAY` | Automatic buyback is enabled for the venue and account. Combo leg diverges, owner silent 60 s → remainder cancelled, naked short bought back, long leg held | REQ-SPR-012 |
 | 36 | `PREFLIGHT_STALE_AT_DISPATCH` | Token issued, then quote, config or mode changes before send → dispatch re-check refuses; Quick mode re-checks too | REQ-API-009 |
 | 37 | `EXPIRY_CASH_SETTLEMENT_SPX` | SPXW long held to PM settlement (lane allows) → receipt PROVISIONAL until the settlement value is recorded; one FINAL; no wealth posting before it | REQ-ACC-013 |
 | 38 | `EXPIRY_PHYSICAL_SPY_ASSIGNMENT` | SPY put credit spread, short leg ITM at the close, assigned overnight → combo closed inside the liquidation window when possible; if assigned, stock lot imported as EXTERNAL/UNRESOLVED, CRITICAL, never traded automatically | REQ-ACC-013 |
@@ -368,7 +369,7 @@ never reused:
 | `T-PRT-019 … T-PRT-021` | Further replace-race case of scenario `REPRICE_RACES` | ADR-0012 |
 | `T-STU-nnn` | Studio acceptance test | §3e |
 | `T-STUDY-nnn`, `T-INTEL-nnn` | Trade study and Options page test | §3f |
-| `T-CONF-nnn` | Capability row (001 … 020 and 031 execution, 021 … 030 market data) | §2 |
+| `T-CONF-nnn` | Capability row (001 … 020, 031 and 032 execution, 021 … 030 market data) | §2 |
 | `T-L-nnn` | Lesson row | 17b §1 |
 | `AT-nn` | Alert test | §3c |
 | `R2-…`, `R3-…` | Adversarial test | §3a |

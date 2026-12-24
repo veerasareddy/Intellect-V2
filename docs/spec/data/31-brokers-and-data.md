@@ -63,6 +63,7 @@ show (REQ-TEST-005). Certification order: IBKR then tastytrade; SPX, SPY, QQQ (R
 | T-CONF-019 | Expiry: exercise, assignment and cash-settlement reporting | NOT_TESTED | NOT_TESTED | SPX is cash-settled, European. SPY and QQQ are physically settled, American |
 | T-CONF-020 | Rate and pacing limits for orders | NOT_TESTED | NOT_TESTED | IBKR: about 50 messages a second per connection. tastytrade: to be read |
 | T-CONF-031 | Account summary: equity, buying power and how often they refresh | NOT_TESTED | NOT_TESTED | IBKR: the account summary is reported to refresh about every three minutes; account updates arrive more often. tastytrade: balances by request and on the account stream. The measured interval replaces the shipped `venue.{venue}.account_summary_max_age_s` (30 §3) |
+| T-CONF-032 | A sell accepted while a buy on the same contract works | NOT_TESTED | NOT_TESTED | Neither venue's documentation was read for this. Protection is placed at the first fill while the rest of the entry still works (REQ-PRT-001, 07), so a venue that refuses needs a rule of its own, written after this row is tested (ADR-0037) |
 
 How each cell is tested is in 26 §2, row by row under the same test id. A cell changes here and nowhere else.
 Where neither certified mode exists the engine uses CANCEL_THEN_PLACE, which needs only row T-CONF-005

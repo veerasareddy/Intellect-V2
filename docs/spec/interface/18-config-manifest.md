@@ -29,8 +29,8 @@ reference page from it. CI fails if any field is not read by the engine (REQ-CFG
 | `venue.{venue}.enabled` | bool | false | — | RESTART | REQ-G-003 |
 | `venue.{venue}.environment` | enum paper/live | paper (IBKR), live (tastytrade) | IBKR: paper or live. tastytrade: live only; its sandbox is for adapter certification and is never a trading environment (31) | NEXT_FLAT | REQ-G-009 |
 | `venue.ibkr.host` | text | 127.0.0.1 | — | RESTART | REQ-G-003 |
-| `venue.ibkr.port_paper` | int | 7497 | 1–65535 | RESTART | REQ-G-003 |
-| `venue.ibkr.port_live` | int | 7496 | 1–65535 | RESTART | REQ-G-003 |
+| `venue.ibkr.port_paper` | int | 4002 | 1–65535 | RESTART | REQ-G-003 |
+| `venue.ibkr.port_live` | int | 4001 | 1–65535 | RESTART | REQ-G-003 |
 | `venue.ibkr.client_id_base` | int | 700 | 500–999 | RESTART | REQ-G-008 |
 | `venue.{venue}.ack_timeout_ms` | int | 3000 (IBKR), 5000 (tastytrade) | 500–15000 | HOT | REQ-A-013 |
 | `routing.data_venue` | enum venue | tastytrade | linked venues whose data cells are CERTIFIED (31); one for every instrument (ADR-0021) | NEXT_FLAT | REQ-MD-004 |
@@ -236,7 +236,6 @@ re-authentication (REQ-RSK-008).
 | `alerts.in_app.show_risk_feed` | bool | true | — | HOT | REQ-UI-013 |
 | `alerts.email.smtp_host` | text | — | — | HOT | REQ-ALR-004 |
 | `alerts.email.smtp_port` | int | 587 | 1–65535 | HOT | REQ-ALR-004 |
-| `alerts.mask_account` | bool | true | — | HOT | REQ-ALR-005 |
 | `alerts.recipients.{channel}` | list | [] | verified only | HOT | REQ-ALR-008 |
 | `entry.marketable_unfilled_alert_ms` | ms | 2000 | 500–30,000 | HOT | REQ-TEST-012 |
 
@@ -263,7 +262,7 @@ setting.
 
 | Field id | Type | Default | Bounds | Activation | Req |
 |---|---|---|---|---|---|
-| `backups.daily_time_et` | time | 17:30 | — | HOT | REQ-REL-008 |
+| `backups.daily_time` | time | 17:30 | read in `owner.timezone` | HOT | REQ-REL-008 |
 | `backups.keep` | int | 14 | 3–90 | HOT | REQ-REL-008 |
 
 ## Owner Profile

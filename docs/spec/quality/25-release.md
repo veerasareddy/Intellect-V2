@@ -20,7 +20,8 @@ One desktop app, one installer per target, one release channel. The engine is in
 - At most one instance runs per data directory; a second start brings the running window to the
   front (REQ-REL-016).
 - A build without the owner's certificates is marked OWNER BUILD and is never offered by the
-  updater (REQ-SEC-005, 21 §6, D-42).
+  updater (REQ-SEC-005, 21 §6, D-42). Until D-42 is decided, an OWNER BUILD is updated by
+  installing the next build by hand.
 - The headless binary of ADR-0025 (replay, backtest, projection rebuild, Doctor, CI smoke tests)
   is built from the same commit. It is not a trading service and installs nothing.
 
@@ -69,6 +70,16 @@ A failure on any target blocks the change. The release pipeline of §3 runs the 
 tagged build before it publishes. The test uses the simulator only: no broker, no credentials,
 no network.
 
+**How it runs (ADR-0036).** The steps are a self-check mode of the shipped app: the real shell,
+the real window and the real engine, on a temporary data directory, run the steps and exit with
+a result. No WebDriver and no listening socket are used: the official driver does not drive
+macOS directly, and the route that does puts a WebDriver server inside the app, which is a
+listening socket (REQ-SEC-002). The self-check saves the setting through the same
+command handler the window uses, not by pressing the Save button; the button is covered by the
+UI tests and once by hand at each milestone sign-off. The self-check runs on the temporary data
+directory it is given and never on the owner's. From M1 the app has a login: the M1 task list
+states how the self-check runs without weakening the owner session.
+
 ## 5. Update on the owner's machine (REQ-REL-003)
 
 Follows the update state machine (08): offered → the owner starts it → download and verify →
@@ -95,6 +106,8 @@ migrate or health check restores the previous binary and the backup automaticall
 
 ```
 <app data>/IntellectV2/
+├── instance.lock    locked by the running engine: one instance per data directory (21 §3)
+├── raise.request    left by a second start; the running app raises its window and removes it
 ├── intellect.db     the journal (the only truth) and its projections
 ├── market.db        bar cache; refilled from the provider at any time
 ├── emergency.log    risk-reducing commands when the journal cannot commit
@@ -110,7 +123,7 @@ the OS keychain (REQ-SEC-003).
 
 ## 8. Backups and support (REQ-REL-007, REQ-REL-008)
 
-- Encrypted daily backup at 17:30 in `owner.timezone` (configurable), keep 14; extra backup before each update and each migration.
+- Encrypted daily backup at `backups.daily_time` (17:30 by default), read in `owner.timezone`; keep 14; extra backup before each update and each migration.
 - One-action restore. What a backup holds and how a restore runs are in 10 §5.
 - Support bundle: redacted logs (last 3 days), config versions, journal extract for the
   selected trades, Doctor report, versions. Shown to the owner before saving. The app sends it
@@ -143,7 +156,7 @@ V2 says so plainly instead of implying otherwise.
 
 | Mode | Requirements | Behaviour |
 |---|---|---|
-| ATTENDED (default) | — | The engine inhibits nothing. Before the OS sleeps (power event), the engine raises CRITICAL `doctor.warning` naming each open position whose stops are engine-side |
+| ATTENDED (default) | — | The engine inhibits nothing. Before the OS sleeps (power event), the engine raises the CRITICAL alert `system.sleep_imminent` (17 §3) naming each open position whose stops are engine-side |
 | UNATTENDED_ALWAYS_ON | AC power; the engine holds an OS sleep inhibitor (`caffeinate`-equivalent assertion on macOS, `SetThreadExecutionState` on Windows, `systemd-inhibit` on Linux) | Entries are refused (`UNATTENDED_REQUIREMENTS_UNMET`) while on battery or when the inhibitor cannot be held; existing protection continues |
 
 The Positions page and the top bar show a permanent line while exposure is open:

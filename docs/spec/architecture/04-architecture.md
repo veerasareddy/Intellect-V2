@@ -67,9 +67,9 @@ A ninth engine crate or a new dependency needs an ADR.
 | `trading` | `signal` (the evaluator, scanners, strategy gates, VOG, strike selection, proposals; pure) · `risk` (the RiskAuthority: sizing, rails, reservations, approval) · `account` (AccountAuthority: orders, protection, shields, ladder, ledger, closure, receipts, reconciliation, Spread Desk) · `wealth` (tracker and projection; reads the ledger) · `alert_policy` (pure) | core, market (snapshot types only) |
 | `adapters` | `ExecutionVenue` and `MarketFeed` traits; `ibkr`, `tastytrade` (includes the DXLink stream), `sim` (SimBroker and the one fill model), `replay` (recorded data as a feed), `messaging` (Telegram, SMTP) | core |
 | `storage` | Journal and projections in `intellect.db`, bar cache in `market.db`, recorder files, emergency log, migrations, backups | core |
-| `research` | Backtest runner, statistics, reports; drives the engine through `sim` and `replay` (33) | core, market, trading, adapters, storage |
+| `research` | Statistics, reports and the study workflow over the journals and recordings a run produced (32). Holds no wiring and starts no engine | core, market, storage |
 | `api` | The UI contract: command, query and event types, generated to TypeScript; read models over the projections. No transport | core, storage (read side) |
-| `runtime` | Wiring: supervisor, ModeController, ConfigAuthority, recovery, scheduler, Doctor, updater, alert workers. Library for `desktop`, and the headless binary | all |
+| `runtime` | Wiring: supervisor, ModeController, ConfigAuthority, recovery, scheduler, Doctor, updater, alert workers. The backtest runner: the same wiring with the replay feed, the SimBroker and a virtual clock (33 §4). Library for `desktop`, and the headless binary | all |
 | `desktop` (shell, not an engine crate) | Tauri 2 app: window, tray, the bridge that maps `api` operations to Tauri commands and events. No business logic | runtime, api |
 | `xtask` | The one developer entry point: check, test, bench, spec-check, release, rebuild-projections | — |
 
@@ -103,8 +103,13 @@ depends on it is judged.
 
 **Determinism (REQ-A-012).** An AccountAuthority is a pure function of its ordered input:
 `(state, input) → (state', [journal records], [venue commands])`. Time comes from the input
-(timer events carry a timestamp), never from reading the clock inside the logic. The same input
-log reproduces the same state, which is what replay, backtest and crash recovery rely on.
+(timer events carry a timestamp), never from reading the clock inside the logic. New identifiers
+come the same way, from an id source that the wiring injects (05 §1): random in production,
+seeded in replay, backtest and tests. No logic creates an identifier itself, and an identifier
+that was drawn is journaled, so it belongs to the record and is never drawn again. The same input
+log reproduces the same state, which is what replay and crash recovery rely on. The same input
+with the same seed also reproduces the same journal bytes, which is what a backtest relies on
+(33 §1).
 
 **Why one trading-core thread.** One owner and one execution broker at a time (ADR-0021) do not
 need a thread per account. One thread gives the single-writer guarantee, one ordering of plan
@@ -202,9 +207,9 @@ Intellect-V2/
 │   │   └── messaging/         Telegram, email
 │   ├── storage/               journal, projections, recorder, backups
 │   │   └── migrations/        main/NNNN_name.sql  market/…  recording/…   (forward only)
-│   ├── research/              backtest runner, statistics, reports
+│   ├── research/              statistics, reports, the study workflow
 │   ├── api/                   the UI contract types and read models; no transport
-│   └── runtime/               wiring, recovery, scheduler; library and headless binary
+│   └── runtime/               wiring, recovery, scheduler, the backtest runner; library and headless binary
 ├── desktop/                   Tauri 2 shell. No business logic
 ├── xtask/                     the one developer entry point
 ├── ui/                        React and TypeScript
@@ -220,7 +225,8 @@ Intellect-V2/
 │   ├── golden/                indicator and evaluator vectors, each with its provenance
 │   ├── sessions/              small recorded or synthetic sessions for replay
 │   ├── incidents/             one fixture per V1 lesson
-│   └── ledger/                worked examples
+│   ├── ledger/                worked examples
+│   └── perf/                  measurement results that a decision rests on (03 §1a)
 ├── research/                  reproducible evidence only
 │   ├── registry.md            every hypothesis, including the failed ones
 │   ├── datasets.toml          name, vendor, licence, range, schema, checksum; the data is outside the repository
@@ -246,6 +252,8 @@ Rules that keep it clean:
 ├── intellect.db     the journal (the only truth) and its projections; one writer
 ├── market.db        bar cache; refilled from the provider at any time
 ├── emergency.log    preallocated; risk-reducing commands when the journal cannot commit
+├── instance.lock    locked by the running engine: one instance per data directory (21 §3)
+├── raise.request    left by a second start; the running app raises its window and removes it
 ├── recordings/      quotes of the scanned chains, by date and instrument: the research dataset
 ├── backups/         encrypted, daily, 14 kept
 └── logs/

@@ -20,12 +20,24 @@ and the owner's approval first.
 ## 2. Current gate
 
 The owner froze the specification on 2026-12-23 (`DESIGN_FROZEN`, decision D-44; ADR-0023 …
-ADR-0035). A change to it needs an ADR, the owner's approval and a new freeze.
+ADR-0035), renewed the freeze the same day with ADR-0036 (decision D-47) and again on 2026-12-24
+with ADR-0037 (decision D-51). A change to it needs an ADR, the owner's approval and a new
+freeze.
 
 The owner approved the M0 task list on 2026-12-23 (decision D-45;
 `docs/proposals/2026-12-23-m0-task-list.md`). **M0 is the active milestone**: only the tasks of
-that list are worked, in its order (`docs/spec/plan/27-roadmap.md`). Rust code starts after its
-task M0-02: ADR-0036 approved by the owner and the freeze renewed.
+that list are worked, in its order (`docs/spec/plan/27-roadmap.md`).
+
+An independent review followed, and the owner approved its register of corrections on 2026-12-23
+(decision D-46). ADR-0036 holds them together with the M0 readings; the renewed freeze covers
+it. **Rust code is written only inside a task of the M0 list, in the order of that list.**
+The capability spike M1b is the one piece of work that may run beside the active milestone, on
+its own approved task list and outside the product code.
+
+A comparison with V1 followed (decision D-50). ADR-0037 holds its corrections. Its section B
+lists accepted decisions whose text is not written yet: **until a row's text is written and
+frozen, the frozen specification stands, and no code or test relies on that row.** The author of
+a task list reads that section first.
 
 Only the UI and the specification exist today. The UI runs on a frozen in-browser TypeScript mock
 (`ui/src/engine`, `ui/src/mock`) that is deleted screen by screen as the Rust simulator takes over
@@ -58,13 +70,15 @@ redesigns an approved interface.
 | Indicators | `market` | Opus | Astra (definitions), Fable |
 | Risk: sizing, rails, approval | `trading/risk` | Opus | Fable |
 | Orders, protection, ledger, reconciliation | `trading/account` | Opus | Fable |
-| Safety state, config versions, recovery | `runtime` | Opus | Fable |
+| Safety state, config versions, recovery, the backtest runner | `runtime` | Opus | Fable |
 | Journal and projections | `storage` | Opus | Fable |
 | Broker and feed I/O | `adapters` | Opus | Fable |
-| Fill model, backtest, statistics | `adapters/sim`, `research` | Opus | Astra, Fable |
-| UI contract types | `api` | Opus | Sonnet |
+| Fill model, statistics and reports | `adapters/sim`, `research` | Opus | Astra, Fable |
+| UI contract types; the generated folder `ui/src/contract/`, written only by the generator | `api` | Opus | Sonnet |
+| Build entry point and CI workflows | `xtask`, `.github/workflows/` | Opus | Fable |
 | Screens, Tauri shell, UI tests | `ui`, `desktop` | Sonnet | Fable |
 | Hypotheses and study plans | `research/` | Astra | Fable |
+| Milestone task lists, exit reports, the pull-request template | `docs/proposals/`, `.github/pull_request_template.md` | Fable | A model that did not write it, before the owner signs |
 | Scope, architecture, strategy approval, live use | — | Veera | — |
 
 ## 5. Rules that do not bend
@@ -93,7 +107,15 @@ redesigns an approved interface.
     is not a test oracle (ADR-0026).
 12. **No secrets in the repository.** Broker credentials live only in the OS keychain.
 13. **Nothing rough in the repository.** Experiments, generated scripts and scratch output stay
-    outside this folder. Permanent tests and reproducibility evidence are committed.
+    outside this folder. Permanent tests and reproducibility evidence are committed. The one
+    exception is the owner's `Work bench/` folder: git ignores it, and no code, test or CI job
+    may use anything in it.
+14. **Live starts in Dry Run.** Go Live is an explicit, re-authenticated owner command and does
+    not survive a restart (ADR-0015).
+15. **Adapters declare their capabilities.** The engine checks the declaration before routing and
+    never emulates a missing capability (REQ-A-031).
+16. **One identity each.** A ContractId is the only identity of an option. An account is venue,
+    environment and number. Nothing is derived from another by matching text (05).
 
 ## 6. Change checklist
 
@@ -138,5 +160,7 @@ outside `src/data`, files at most 300 lines, functions at most 60, complexity at
 exports; layers one way, `app → features → shared / data`; a feature never imports another
 feature (`docs/ui/README.md`).
 
-Rust code rules (gates from M0): `#![forbid(unsafe_code)]`; deny `unwrap`, `expect`, `panic`,
-indexing and float arithmetic outside tests; `cargo xtask` is the one entry point.
+Rust code rules (gates from M0): `#![forbid(unsafe_code)]`; deny `unwrap`, `expect`, `panic`
+and indexing outside tests; deny float arithmetic outside tests and the analysis modules the
+specification names (02: Greeks and IV, research statistics); time and new identifiers come only
+from the injected clock and id source; `cargo xtask` is the one entry point.

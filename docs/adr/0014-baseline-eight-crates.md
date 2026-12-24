@@ -1,6 +1,7 @@
 # ADR-0014 — Adopt the baseline eight crates
 
 > **Amended by ADR-0025, ADR-0031 and ADR-0034 on 2026-12-23** (owner decision D-40): the eight crates stay; `desktop` hosts the engine, and what each crate holds is in spec 04 §3. Where the two differ, the later record wins.
+> **Amended by ADR-0036 on 2026-12-23** (owner decision D-46): the backtest runner is part of `runtime`; `research` holds statistics, reports and the study workflow and depends on `core`, `market` and `storage` only. Where the two differ, the later record wins.
 
 **Status:** Accepted (D-15 signed with `DESIGN_FROZEN`, 2026-11-14) · **Date:** 2026-11-14
 **Supersedes:** the nine-crate table in spec 04 §3 (2026-11-12)

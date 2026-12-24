@@ -1,0 +1,227 @@
+# ADR-0036 — M0 readings and corrections after the independent reviews
+
+**Status:** Accepted — owner decisions D-45 ("Approve M0 list": the sixteen readings of the M0
+task list) and D-46 ("Approve register": `docs/proposals/2026-12-23-m0-review-findings.md`),
+both on 2026-12-23. Section F holds the points that go beyond those two approvals; the owner
+confirmed them by renewing the freeze. **The owner renewed the freeze on 2026-12-23 by typing
+`DESIGN_FROZEN`, after the reviews of this record (decision D-47).**
+**Amends:** ADR-0014 and ADR-0034 (what `research` and `runtime` hold; the dependency set; M1b
+may run beside M0, which changes the delivery order of ADR-0034), ADR-0027 (where the backtest
+runner lives), ADR-0031 (checkpoint of the journal file).
+**Keeps unchanged:** every requirement of 01. None is added, changed or retired.
+
+## Context
+Planning the first milestone showed sixteen points that the frozen text left open or that could
+not be met as written. The owner approved one reading for each (D-45). The owner then asked for an
+independent review of the frozen specification and the M0 plan by another model (Claude Opus 5.6)
+before any code. It judged the architecture sound and reported eight points to settle before the
+first Rust code, more to settle before M1, and notes. The register holds them as 21 rows. Each was
+checked against the text: nineteen were confirmed there, and two (RV-08, RV-16) rest on tool or
+operating-system behaviour. The owner approved the register of fixes (D-46). The owner also asked
+where the old always-on rule files went, which showed three rules that had dropped out of the
+always-on file.
+
+A second independent review (two Opus 5.6 readers, on the uncommitted change set) then checked
+this record, its edits and the updated M0 task list, and read the tool behaviour the tasks rely
+on in current documentation. It found four blockers: a refusal rule that the first draft of this
+record had added against REQ-A-017, and three tasks that could not pass as written. It also found
+edits that were half applied or contradicted another file. All are corrected in the text this
+record now describes. RV-08 is now confirmed by Tauri's documentation and source; the first spike
+still proves it by running.
+
+## Decision
+
+### A. Readings for M0 (D-45)
+
+1. **Dependencies.** M0 adds `serde_json`, `uuid` (version 7 only), `sha2`, `tracing-subscriber`
+   and the UI package `@tauri-apps/api`, beside the crates 02 and 10 §2 already name (`postcard`,
+   `crc32c`). The tools `tauri-cli` and `cargo-deny` are run, not linked. Nothing else: no async
+   runtime in an engine crate, no Tauri plugin, no WebDriver package, no TOML parser, no
+   random-number crate.
+2. **Smoke test.** The installer smoke test (25 §4) is a self-check mode of the shipped app, with
+   no WebDriver and no listening socket. A spike proves first that the shell can read the banner
+   from its own window; if it cannot, work stops and the owner chooses.
+3. **What the self-check does not click.** It saves the setting through the command handler, not
+   the Save button. The button is covered by UI tests and once by hand at sign-off.
+4. **A settings draft** is held in memory by the ConfigAuthority and is lost on a restart. Only
+   an applied version is journaled.
+5. **The commit measurement** runs on a declared synthetic day until recorded sessions exist, with
+   stand-in projection rows so that a commit carries a realistic write. It is repeated in M2.
+6. **Backup size** in that measurement is the consistent copy of `intellect.db`. Compression and
+   encryption are chosen by an ADR when the backup feature is built.
+7. **Single instance** is an exclusive operating-system lock on a file in the data directory,
+   with the standard library. A second start leaves a request file and exits; the running app
+   raises its window. No plugin and no socket.
+8. **Measurements are stored** under `testdata/perf/`.
+9. **A number with more than six decimals** in a UI command or a configuration value is refused
+   with `INVALID_SHAPE`, never rounded.
+10. **Nanosecond time on the wire** stays a JSON integer (19 §1). A browser cannot read it
+    exactly, so the UI shows times from the ISO string, never sends a `ts_ns` back and never uses
+    one as a key.
+11. **Owners.** Opus implements `xtask` and the CI workflows; Fable reviews. Fable writes the
+    pull-request template. Only the generator writes `ui/src/contract/`.
+12. **The first spike runs on the developer's Mac, outside the repository.** macOS is the one
+    system with no other test tool. Windows and Linux are proven by the first CI run of the
+    self-check from the built binary.
+
+### B. Corrections before the first Rust code (D-46)
+
+13. **Idempotency of owner commands (RV-01).** An owner command carries a random key made by the
+    UI once per user action and reused only to send that same action again. A deliberate repeat
+    is a new action with a new key, so it takes effect. A key that was already processed always
+    returns the first answer, as REQ-A-017 says. Content keys stay for what the engine produces.
+14. **`research` holds no wiring (RV-02).** The backtest runner is part of `runtime` and builds
+    the engine from the same components as the app, with the replay feed, the SimBroker, a
+    virtual clock and a seeded id source. `research` keeps statistics, reports and the study
+    workflow and may depend on `core`, `market` and `storage`. In the contract, `runtime` owns
+    `research.start_run` and `studio.preview`.
+15. **Identifiers are injected (RV-04).** Every identifier the engine creates comes from an id
+    source injected beside the clock: random in production, seeded in replay, backtest and tests.
+    A drawn id is journaled and never drawn again. The same input with the same seed gives the
+    same journal bytes. Randomness for security comes from the operating system and is never
+    seeded.
+16. **Reason codes (RV-05).** 19 §3 uses the names of 05 (`ORDER_UNKNOWN`,
+    `EXPOSURE_RECONCILING`). A code enters the registry only with its full entry written in 05 §5
+    first. Entries are added milestone by milestone; M0 adds five: `INVALID_SHAPE`, `UNKNOWN_ID`,
+    `OUT_OF_SCOPE`, `CONFIG_VALIDATION_FAILED`, `HALTED_RESUME_REQUIRED`.
+17. **The float rule (RV-06).** Float arithmetic is denied in every crate and allowed only in
+    tests and in the analysis modules the specification names: Greeks and IV (05 §2) and research
+    statistics. The number type of indicators is decided before M1 with the definitions reviewer.
+18. **Checkpoint of the journal file (RV-07).** SQLite's automatic checkpoint is off on the write
+    connection, so no commit carries a checkpoint. The journal writer runs it itself, in a mode
+    that never waits for a reader, after a commit and only when no record waits and more
+    frames than a threshold are not yet checkpointed. A checkpoint that fails or cannot finish is not a
+    journal failure. The threshold comes from the M0 measurement, which also shows whether the
+    file needs a hard bound; the result is recorded with the storage decision of ADR-0031 §7.
+19. **The bridge allowlist must be enforced, not only listed (RV-08).** A call that the allowlist
+    does not name is refused by the shell before any handler, and a test proves it with a
+    declared but ungranted probe command. A topic is carried so that the window needs no general
+    event permission. The first spike proves both by running.
+20. **The M0 task list (RV-03)** is corrected: each workspace member is added by the task that
+    creates it, and a task installs the toolchain and the two tools. The lint configuration names
+    the system clock and the UUID constructors as disallowed outside the injected clock and id
+    source, so point 15 and REQ-A-012 are enforced by the build.
+
+### C. Corrections taken now
+
+21. **M1b may start beside M0 (RV-14).** The broker and data capability spike is outside the
+    product code and its results shape the order rules of M1. Its gate is the freeze and its own
+    approved task list, no longer "M0 done". It is the one exception to "one milestone at a time".
+22. **Rollback and an archived scanner (RV-18).** One rule in 12, 19 and 26: a strategy version
+    that a rollback or import would restore and that names an archived scanner is not restored.
+    It is refused with `DEFINITION_ARCHIVED` and listed, and everything else is restored. 19 §4
+    said such a version was applied without the scanner, and is corrected.
+23. **IB Gateway ports (RV-21).** The defaults of `venue.ibkr.port_paper` and
+    `venue.ibkr.port_live` are 4002 and 4001. The earlier values were TWS ports.
+
+### D. Rules for agents
+
+24. **Three always-on rules return to `CLAUDE.md` §5 (ST-1):** live starts in Dry Run and Go
+    Live does not survive a restart (ADR-0015); adapters declare their capabilities and the
+    engine never emulates a missing one (REQ-A-031); a ContractId is the only identity of an
+    option, and an account is venue, environment and number (05).
+25. **Engine work loads the laws (ST-2).** From M0, a session that works on engine code also
+    loads the authority laws (06) and the identities (05), through pointer files that include
+    those spec files. No rule text is copied.
+26. **Independent review (ST-3).** Every milestone task list and every exit report is reviewed by
+    a model that did not write it before the owner signs.
+
+### E. Exceptions that hold for M0 only
+
+27. **No owner login in M0.** 19 §1 says every handler checks the owner session; the login is M1
+    work. M0 serves four operations and one topic, none of which can trade or read an account,
+    and CI fails if it serves anything else. The session check is the first task of M1.
+28. **The one setting, `backups.keep`,** is stored and served in M0 but nothing acts on it until
+    the backup feature exists. The coverage test of REQ-CFG-002 starts in M1 and carries this
+    field as its one named exception until then.
+29. **Option classes.** In M0 an OptionClass is a checked text and a ContractId parses by shape.
+    Refusals that need the option-series registry arrive with its data files in M1.
+30. **The mock's network guard** may get one exception for the app's own bridge address, only if
+    the first spike shows the bridge cannot work without it.
+31. **A journal commit failure in M0.** The safety states and the Resume command are M1 work. In
+    M0 a commit failure makes the engine refuse every later command with
+    `HALTED_RESUME_REQUIRED` until the app is restarted and its boot checks pass.
+
+### F. Points beyond the two approvals
+
+These were needed to make the approved rows buildable, or were found while applying them. None
+changes a requirement. The owner confirmed them by renewing the freeze (D-47).
+
+| Point | What it says | Where |
+|---|---|---|
+| A third reason code had two names | 19 §3 said `NOT_READY` where 05 and 16 §7 say `PLATFORM_NOT_READY`; 19 now uses the name of 05 | 19 §3 |
+| The form of the owner-command key | 32 random bytes, written as 64 hexadecimal characters, so the journal's 32-byte key field keeps one form | 05 §1, 19 §1 |
+| Where a processed key is remembered | In the journal record of a command that changed state, also after a restart. For a command that journaled nothing, until the engine stops; its resend after a restart is a new command, which cannot apply an effect twice | 05 §1 |
+| Security randomness | Salts, nonces and tokens come from the operating system, never from the seeded id source | 05 §1, 02 |
+| The six-decimal rule covers the owner's input only | A venue's value is a broker fact and is always stored; its conversion is defined with the first adapter in M2 | 05 §2 |
+| A trade's display id | The six characters come from the id's random part | 05 §1 |
+| An apply that names a draft the engine does not hold | Refused with `UNKNOWN_ID` | 19 §4 |
+| Evidence of `CONFIG_VALIDATION_FAILED` | One target (a section or a definition) and a list of problems, as the approved Config and Studio screens show them | 05 §5 |
+| The first configuration version | At the first start on an empty data directory the engine journals version 1 with the manifest defaults and the cause `DEFAULTS`. The engine makes the record itself, so its key is a content hash of the cause and the body hash. Every version a trade names then has a stored body, also after an update changes a default (REQ-CFG-005) | 19 §4, 10 §3a |
+| The form of the contract version | The SHA-256 of the generated type files, written by the generator as a constant for both sides, so no one has to remember to raise a number | 19 §1 |
+| Journal failure in M0 | Point 31 | 27 §2 |
+| The seed of a backtest run | Written with the run's results | 33 §1, §6 |
+| Lock and request files | `instance.lock` and `raise.request` in the data directory; the headless binary takes the same lock | 04 §10, 21 §3 |
+| The self-check after M0 | It never runs on the owner's data directory; the M1 task list states how it runs once a login exists | 25 §4 |
+| The owner's `Work bench/` folder | A local playground the owner made on 2026-12-23. Git ignores it; no project code, test or CI job may use anything in it. It is the one exception to the rule that rough work stays outside the project folder | `CLAUDE.md` §5 |
+
+## Left for the M1 planning
+Rows RV-09 … RV-13, RV-15 … RV-17, RV-19 and RV-20 of the register (order and protection table
+rows, Resume after a journal failure, the kill switch across a restart, what a live approval
+binds, the mode flags and `config.apply`, timer throttling by the operating system, the
+heartbeat watcher, the scope of DEGRADED for one bad quote, the scope of the risk budget) wait
+there. Nine are confirmed in the text; RV-16 is not verified yet. They get their own decision
+record before the M1 task list. The same record settles the number type of indicators
+(point 17).
+
+The second review added five inputs for that planning: the milestone that builds backups, which
+the first migration after M0 needs (REQ-REL-012); the backtest path that the M1 exit test
+T-TEST-014 needs while 27 places the runner in M3; what an app update does to the stored
+configuration when it changes a default; how the self-check runs once a login exists; and
+whether the reserved reason-code name `DUPLICATE_COMMAND` still has a use under REQ-A-017.
+One point waits for the M3 task list: which module publishes the progress of a run on
+`topic.research`, now that the runner is in `runtime` and the reports are in `research`.
+
+## Consequences
+- The frozen text changes in 02, 03, 04, 05, 10, 18, 19, 21, 25, 27 and 33, in the index `00`,
+  in `CLAUDE.md` and in `README.md`. ADR-0014, 0027, 0031 and 0034 carry a dated note. The owner
+  renewed the freeze on 2026-12-23 (D-47).
+- The M0 task list is updated to match (58 tasks). The findings of the second review and where
+  each was settled are in the register, under "Second review".
+- The architecture test of M0 encodes the corrected crate table.
+- The first spike gains three checks: allowlist enforcement, the topic stream, and the shell
+  compiling with unsafe code forbidden.
+
+## Alternatives rejected
+- **Let `research` depend on `runtime`.** `runtime` depends on every crate, so this is a cycle.
+- **A second, simpler wiring for backtests.** Two wirings can drift, and T-TEST-014 requires the
+  same decisions through backtest, replay and Dry Run.
+- **Keep content hashes for owner commands and add a time window.** A window is a guess; a key
+  per action says exactly what the owner did.
+- **Refuse a reused key that arrives with a different body.** REQ-A-017 has no such exception,
+  and it would need the body of every command stored, passwords included.
+- **A second, forced checkpoint threshold.** A forced checkpoint has to wait for readers, which
+  would stall the only writer. Whether the file needs a hard bound is decided on the measurement.
+- **Write the full entry of every reason code now.** Most have no refusal path yet; entries
+  written without one would be guesses.
+- **Separate always-on files for architecture, identities and engineering rules.** They would
+  copy the specification, and two copies drift, which was a V1 fault (ADR-0034).
+- **WebDriver for the smoke test.** The official driver does not drive macOS directly, and the
+  route that does puts a WebDriver server inside the app, which is a listening socket.
+
+## Found while writing this record
+The CI workflow file has been invalid since its first push (a YAML error in its last step), so
+no check has ever run on GitHub, on `main` or on any branch. The fix is one step rewritten, with
+no change to what the jobs do. It belongs to task M0-01, whose check is "CI green on `main`".
+
+## Verification
+Filled by task M0-37 (the first spike) and task M0-27 (the file lock) when they run.
+
+Read in documentation by the second review on 2026-12-23, not yet run: Cargo workspace lints and
+clippy's test allowances (none exists for float arithmetic); the `uuid` constructor that takes
+time and random bits from the caller; SQLite's checkpoint modes and `wal_autocheckpoint`; the
+standard library's file lock (stable since Rust 1.89); Tauri's access control for an app's own
+commands, its channel and its script evaluation with a result (from 2.11); `ts-rs` emitting
+`bigint` for 64-bit integers unless configured; IB Gateway's ports. Run by that review: zod 4
+refuses a nanosecond timestamp as an integer and accepts it as a number; a SQLite checkpoint
+with a reader open moves almost nothing in passive mode and waits in the forcing modes.

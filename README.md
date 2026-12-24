@@ -5,9 +5,11 @@ Tauri 2 desktop app, with a React and TypeScript UI. Intellect owns every tradin
 two brokers (IBKR through IB Gateway, and tastytrade) only transport orders and report events.
 Instruments: SPX, SPY and QQQ are traded; the VIX is read for context and never traded.
 
-**Status (2026-12-23):** the specification is frozen at the final scope (ADR-0023 … ADR-0035).
-The owner approved the task list of the first milestone on the same day
-(`docs/proposals/2026-12-23-m0-task-list.md`). Only the UI and the specification exist. There is no
+**Status (2026-12-24):** the specification is frozen at the final scope (ADR-0023 … ADR-0035).
+The owner approved the task list of the first milestone on 2026-12-23
+(`docs/proposals/2026-12-23-m0-task-list.md`). Independent reviews followed; their corrections
+are in ADR-0036, and the owner renewed the freeze with it. A comparison with V1 followed; its
+corrections are in ADR-0037, and the owner renewed the freeze again on 2026-12-24. Only the UI and the specification exist. There is no
 Rust engine, no broker connection and no network call yet. Now: milestone **M0**, an installable
 shell with CI on three operating systems (`docs/spec/plan/27-roadmap.md`).
 

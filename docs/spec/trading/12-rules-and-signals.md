@@ -57,8 +57,8 @@ with origin TEMPLATE, installed once from `content/templates/`. Those that remai
 |---|---|
 | `spx_oss_call_2m` | Scanner. Calls on SPX. The option strike · 2m · EMA 8 crosses above EMA 21. Premium band 2.50–5.00 |
 | `spx_oss_put_2m` | Scanner. Puts on SPX. The same condition: a put scanner reads the put's own price, so "above" is unchanged (§10) |
-| `spy_5pt_move_call` | Scanner. Calls on SPY. SPY · 5m · Price has moved up by at least 5 points within the last 1 bar |
-| `spy_5pt_move_put` | Scanner. Puts on SPY. SPY · 5m · Price has moved down by at least 5 points within the last 1 bar |
+| `spy_move_call_5m` | Scanner. Calls on SPY. SPY · 5m · Price has moved up by at least 5 points within the last 1 bar |
+| `spy_move_put_5m` | Scanner. Puts on SPY. SPY · 5m · Price has moved down by at least 5 points within the last 1 bar |
 | `spx_sr_zone_call` | Scanner. Calls on SPX at a support and resistance zone. Open item: the catalogue has no zone condition, so this template ships only when one is added (§9.2) |
 | `spx_oss_2m` | Strategy. Listens to the two SPX strike scanners, trades calls and puts, Only if off (§3), Confirm at STANDARD (§6), Day Shield |
 
