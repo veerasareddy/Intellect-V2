@@ -1,0 +1,11 @@
+[package]
+name = "core"
+edition.workspace = true
+
+# The library is not called `core` too: a crate that depends on it, without renaming it, would see
+# it in place of Rust's own `core`.
+[lib]
+name = "intellect_core"
+
+[lints]
+workspace = true
