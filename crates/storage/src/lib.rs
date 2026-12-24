@@ -8,8 +8,10 @@
 #![doc(test(attr(forbid(unsafe_code))))]
 #![cfg_attr(test, allow(clippy::float_arithmetic))]
 
+pub mod boot;
 pub mod instance;
 pub mod journal;
 pub mod open;
 pub mod paths;
 mod projection;
+pub mod read;
