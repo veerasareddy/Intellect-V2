@@ -1,0 +1,6 @@
+{
+  "identifier": "main",
+  "description": "The app's own window. It needs no permission to show the screens.",
+  "windows": ["main"],
+  "permissions": []
+}
