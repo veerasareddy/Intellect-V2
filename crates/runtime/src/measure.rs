@@ -819,7 +819,8 @@ fn linux(folder: &Path) -> Machine {
 /// One question to PowerShell. The registry calls Windows 11 "Windows 10", and the words of `fsutil`
 /// change with the language of the system.
 fn windows(folder: &Path) -> Machine {
-    let drive = folder.ancestors().last().unwrap_or(folder).display();
+    // A drive is asked for by its letter. A network path has none: its file system stays unknown.
+    let drive: String = folder.to_string_lossy().chars().take(1).collect();
     let script = format!(
         "[Console]::OutputEncoding = [Text.UTF8Encoding]::new(); \
          $machine = Get-CimInstance Win32_ComputerSystem; \
@@ -827,7 +828,7 @@ fn windows(folder: &Path) -> Machine {
          $system = Get-CimInstance Win32_OperatingSystem; \
          'model=' + $machine.Model; \
          'processor=' + $processor.Name; \
-         'memory=' + $machine.TotalPhysicalMemory + ' bytes'; \
+         if ($machine) {{ 'memory=' + $machine.TotalPhysicalMemory + ' bytes' }}; \
          'system=' + $system.Caption; \
          'kernel=' + $system.Version; \
          'file system=' + [IO.DriveInfo]::new('{drive}').DriveFormat; \
