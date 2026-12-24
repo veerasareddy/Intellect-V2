@@ -13,26 +13,10 @@ compile_error!(
 );
 
 pub mod bridge;
+mod lifecycle;
 
-use tauri::webview::NewWindowResponse;
-use tauri::{Config, Context, Runtime, Url, WebviewWindowBuilder};
-
-/// Starts the app and returns when it has quit.
-pub fn run() -> tauri::Result<()> {
-    tauri::Builder::default()
-        .setup(|app| {
-            let dev_server = dev_server(app.config(), tauri::is_dev());
-            for window in &app.config().app.windows {
-                let dev_server = dev_server.clone();
-                WebviewWindowBuilder::from_config(app, window)?
-                    .on_navigation(move |url| may_navigate(url, dev_server.as_ref()))
-                    .on_new_window(|_, _| NewWindowResponse::Deny)
-                    .build()?;
-            }
-            Ok(())
-        })
-        .run(context())
-}
+pub use lifecycle::run;
+use tauri::{Config, Context, Runtime, Url};
 
 /// The configuration, the capability, the icons and the built UI, compiled in. The macro may stand
 /// only once, so the tests of the bridge get it from here.

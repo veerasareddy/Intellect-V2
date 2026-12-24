@@ -20,6 +20,8 @@ exceptions = [
     { allow = ["MPL-2.0"], crate = "dtoa-short" },
     { allow = ["MPL-2.0"], crate = "option-ext" },
     { allow = ["MPL-2.0"], crate = "selectors" },
+    # The tray of Linux loads the system's indicator library with it.
+    { allow = ["ISC"], crate = "libloading" },
 ]
 
 # The workspace's own crates name no licence. Cargo counts them as unpublished, because they carry

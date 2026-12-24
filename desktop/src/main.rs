@@ -6,11 +6,5 @@
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    match desktop::run() {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("intellect-v2: {error}");
-            ExitCode::FAILURE
-        }
-    }
+    desktop::run()
 }
