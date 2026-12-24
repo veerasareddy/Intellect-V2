@@ -1,0 +1,506 @@
+//! The program `intellect-headless` as a caller starts it: over its arguments, its pipes and its
+//! exit code.
+
+#![cfg(test)]
+#![forbid(unsafe_code)]
+
+use serde_json::{Value, json};
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
+
+const BACKUPS: &str = "Updates & Backups";
+
+/// SHA-256 of `1 {"backups.keep":15}`, computed outside this program.
+const DRAFT: &str = "b6bc3bfc36ef8eccf95294926e77af8e8c7215be84ddc8b7da83964b0fd0a635";
+
+/// SHA-256 of `{"backups.keep":14}`, computed outside this program. Only `config_versions` has it.
+const HASH_OF_VERSION_1: &[u8] =
+    b"e54282c7a313e017ee84b6fe4bc702f0fac6fc8775a8ea26a37bf06d9718924c";
+
+/// A fresh folder under the system's temporary folder, removed at the end of the test.
+struct Temp(PathBuf);
+
+impl Temp {
+    fn new(test: &str) -> Self {
+        let name = format!("intellect-headless-{}-{test}", std::process::id());
+        let dir = std::env::temp_dir().join(name);
+        fs::create_dir(&dir).unwrap();
+        fs::create_dir(dir.join("new")).unwrap();
+        Self(dir)
+    }
+
+    /// `serve` creates it.
+    fn data(&self) -> PathBuf {
+        self.0.join("data")
+    }
+
+    /// The target folder of a rebuild.
+    fn folder(&self) -> PathBuf {
+        self.0.join("new")
+    }
+
+    fn new_file(&self) -> PathBuf {
+        self.folder().join("intellect-rebuilt.db")
+    }
+
+    fn start(&self) -> Child {
+        start(&["serve".as_ref(), &self.data()])
+    }
+
+    /// One session: writes all the lines, ends the input and reads the output to its end.
+    fn serve(&self, lines: &[String]) -> Session {
+        let mut child = self.start();
+        let mut input = child.stdin.take().unwrap();
+        input.write_all(lines.join("\n").as_bytes()).unwrap();
+        drop(input);
+        let ended = End::of(child);
+        assert_eq!((ended.code, ended.errors.as_str()), (Some(0), ""));
+        Session::read(&ended.output)
+    }
+
+    fn rebuild(&self) -> End {
+        let command = "rebuild-projections";
+        End::of(start(&[command.as_ref(), &self.data(), &self.folder()]))
+    }
+
+    /// The lines of the log without their times.
+    fn log(&self) -> Vec<String> {
+        let text = fs::read_to_string(self.data().join("logs").join("intellect.log")).unwrap();
+        let lines = text.lines().map(|line| line.split_once("Z ").unwrap().1);
+        lines.map(|line| line.trim_start().to_owned()).collect()
+    }
+}
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn start(args: &[&Path]) -> Child {
+    start_with(args, Stdio::piped, Stdio::piped)
+}
+
+/// One start at a time. On macOS a process that another test starts can inherit a pipe that is
+/// just being made, and then a pipe that is closed here stays open there.
+fn start_with(args: &[&Path], output: fn() -> Stdio, errors: fn() -> Stdio) -> Child {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _guard = ONE_AT_A_TIME.lock().unwrap();
+    let mut program = Command::new(env!("CARGO_BIN_EXE_intellect-headless"));
+    program.args(args).stdin(Stdio::piped());
+    program.stdout(output()).stderr(errors());
+    program.spawn().unwrap()
+}
+
+/// An output, or a standard error, that nobody reads.
+fn closed() -> Stdio {
+    let (_, writer) = std::io::pipe().unwrap();
+    writer.into()
+}
+
+/// What a process has left. Its input is closed first, so the wait ends.
+struct End {
+    code: Option<i32>,
+    output: String,
+    errors: String,
+}
+
+impl End {
+    fn of(child: Child) -> Self {
+        let ended = child.wait_with_output().unwrap();
+        Self {
+            code: ended.status.code(),
+            output: String::from_utf8(ended.stdout).unwrap(),
+            errors: String::from_utf8(ended.stderr).unwrap(),
+        }
+    }
+}
+
+/// The two kinds of lines of a session, each in its order.
+struct Session {
+    answers: Vec<Value>,
+    events: Vec<Value>,
+}
+
+impl Session {
+    fn read(output: &str) -> Self {
+        let lines = output
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap());
+        let (events, answers) = lines.partition(|line: &Value| line.get("topic").is_some());
+        Self { answers, events }
+    }
+
+    /// The kind and the `seq` of each event, and the version in it.
+    fn steps(&self) -> Vec<Value> {
+        let step = |event: &Value| json!([event["kind"], event["seq"], event["data"]["version"]]);
+        self.events.iter().map(step).collect()
+    }
+}
+
+fn id(n: u32) -> String {
+    format!("019b76da-a87b-7f5a-875c-{n:012x}")
+}
+
+/// Command `n` has an id and a key of its own.
+fn command(n: u32, op: &str, body: Value) -> String {
+    let key = format!("{n:064x}");
+    let envelope = json!({"command_id": id(n), "idempotency_key": key, "body": body});
+    json!({"op": op, "request": envelope}).to_string()
+}
+
+fn save(n: u32, keep: i64) -> String {
+    command(
+        n,
+        "config.save_draft",
+        json!({"values": {"backups.keep": keep}}),
+    )
+}
+
+fn apply(n: u32) -> String {
+    command(n, "config.apply", json!({"draft_hash": DRAFT}))
+}
+
+fn section() -> String {
+    json!({"op": "config.section", "request": {"section": BACKUPS}}).to_string()
+}
+
+fn topics(op: &str) -> String {
+    json!({"op": op, "topics": ["config"]}).to_string()
+}
+
+fn section_with(version: u64, keep: i64) -> Value {
+    json!({"answer": {"version": version, "values": {"backups.keep": keep}, "waiting": []}})
+}
+
+fn accepted(n: u32) -> Value {
+    json!({"answer": {"command_id": id(n)}})
+}
+
+fn saved(n: u32) -> Value {
+    json!({"answer": {"command_id": id(n), "draft_hash": DRAFT}})
+}
+
+#[test]
+fn a_session_applies_a_setting_and_the_next_one_reads_it_back() {
+    let temp = Temp::new("again");
+    let first = temp.serve(&[section(), save(1, 15), apply(2), section()]);
+    let expected = [
+        section_with(1, 14),
+        saved(1),
+        accepted(2),
+        section_with(2, 15),
+    ];
+    assert_eq!(first.answers, expected);
+    assert!(first.events.is_empty());
+    // The key comes again, now in another process.
+    let second = temp.serve(&[section(), apply(2), section()]);
+    let expected = [section_with(2, 15), accepted(2), section_with(2, 15)];
+    assert_eq!(second.answers, expected);
+}
+
+#[test]
+fn what_was_read_before_the_input_ended_is_answered_with_its_events() {
+    let temp = Temp::new("end");
+    // The same command twice: one effect, and the same answer.
+    let lines = [topics("subscribe"), save(1, 15), apply(2), apply(2)];
+    let session = temp.serve(&lines);
+    let done = json!({"answer": null});
+    assert_eq!(session.answers, [done, saved(1), accepted(2), accepted(2)]);
+    let steps = [json!(["snapshot", 0, 1]), json!(["delta", 1, 2])];
+    assert_eq!(session.steps(), steps);
+}
+
+#[test]
+fn every_bad_line_has_its_answer_in_its_place_and_the_session_goes_on() {
+    let temp = Temp::new("bad");
+    let mut child = temp.start();
+    let mut input = child.stdin.take().unwrap();
+    let list = json!({"op": "subscribe", "request": {"topics": ["config"]}}).to_string();
+    let bad: [&[u8]; 6] = [
+        b"",
+        b"no JSON",
+        b"\"\xff\"",
+        b"7",
+        b"{\"op\":\"none\"}",
+        list.as_bytes(),
+    ];
+    for line in bad {
+        input.write_all(line).unwrap();
+        input
+            .write_all(format!("\n{}\n", section()).as_bytes())
+            .unwrap();
+    }
+    drop(input);
+    let ended = End::of(child);
+    assert_eq!((ended.code, ended.errors.as_str()), (Some(0), ""));
+    let session = Session::read(&ended.output);
+    assert!(session.events.is_empty());
+    assert_eq!(session.answers.len(), 12);
+    for pair in session.answers.chunks(2) {
+        assert_eq!(pair[0]["answer"]["reason_code"], "INVALID_SHAPE");
+        assert_eq!(pair[0]["answer"]["evidence"]["field"], "request");
+        assert_eq!(pair[1], section_with(1, 14));
+    }
+    let problem = |n: usize| session.answers[2 * n]["answer"]["evidence"]["problem"].as_str();
+    let not_utf_8 = "not UTF-8: invalid utf-8 sequence of 1 bytes from index 1";
+    assert_eq!(problem(2), Some(not_utf_8));
+    // Read as the call that it names, and not as an operation.
+    assert!(problem(5).unwrap().contains("`request`"));
+}
+
+#[test]
+fn only_one_process_uses_a_data_directory() {
+    let temp = Temp::new("second");
+    let mut first = temp.start();
+    let mut input = first.stdin.take().unwrap();
+    writeln!(input, "{}", section()).unwrap();
+    // With the answer the first engine runs.
+    let mut output = BufReader::new(first.stdout.take().unwrap());
+    let mut line = String::new();
+    output.read_line(&mut line).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&line).unwrap(),
+        section_with(1, 14)
+    );
+
+    for second in [End::of(temp.start()), temp.rebuild()] {
+        assert_eq!((second.code, second.output.as_str()), (Some(1), ""));
+        assert_eq!(second.errors, "intellect-headless: already running\n");
+    }
+    assert!(!temp.new_file().exists());
+    // The rebuild writes no log, and a second start is no error of the engine.
+    let second = "INFO intellect_headless: the engine did not start: already running";
+    assert_eq!(temp.log()[1..], [second]);
+    drop(input);
+    assert_eq!(End::of(first).code, Some(0));
+    assert_eq!(temp.rebuild().code, Some(0));
+}
+
+#[test]
+fn a_session_leaves_its_start_the_applied_version_and_its_end_in_the_log() {
+    let temp = Temp::new("log");
+    temp.serve(&[save(1, 15), apply(2)]);
+    let log = temp.log();
+    let start = "INFO runtime::engine: the engine started: ";
+    assert!(log[0].starts_with(start), "{log:?}");
+    let more = [
+        "INFO runtime::config_authority: configuration version 2 is applied",
+        "INFO runtime::engine: the engine ended",
+    ];
+    assert_eq!(log[1..], more);
+}
+
+#[test]
+fn a_log_that_cannot_be_opened_is_reported_and_the_session_works() {
+    let temp = Temp::new("no-log");
+    let logs = temp.data().join("logs");
+    fs::create_dir(temp.data()).unwrap();
+    fs::write(&logs, "a file").unwrap();
+    for errors in [Stdio::piped, closed] {
+        let mut child = start_with(&["serve".as_ref(), &temp.data()], Stdio::piped, errors);
+        let mut input = child.stdin.take().unwrap();
+        input.write_all(section().as_bytes()).unwrap();
+        drop(input);
+        let is_read = child.stderr.is_some();
+        let ended = End::of(child);
+        assert_eq!(ended.code, Some(0));
+        assert_eq!(Session::read(&ended.output).answers, [section_with(1, 14)]);
+        if is_read {
+            let start = format!(
+                "intellect-headless: cannot open the log \"{}\": ",
+                logs.display()
+            );
+            assert!(ended.errors.starts_with(&start), "{}", ended.errors);
+            assert_eq!(ended.errors.lines().count(), 1);
+        }
+    }
+}
+
+#[test]
+fn a_start_that_fails_is_reported_and_is_an_error_in_the_log() {
+    let temp = Temp::new("failed");
+    fs::create_dir(temp.data()).unwrap();
+    let database = temp.data().join("intellect.db");
+    fs::write(database, "not a database\n".repeat(100)).unwrap();
+    let ended = End::of(temp.start());
+    assert_eq!((ended.code, ended.output.as_str()), (Some(1), ""));
+    let error = ended.errors.strip_prefix("intellect-headless: ").unwrap();
+    assert!(error.contains("not a database"), "{error}");
+    let line = format!("ERROR intellect_headless: the engine did not start: {error}");
+    assert_eq!(temp.log().join("\n") + "\n", line);
+}
+
+/// Every entry of the folder with its content, `None` for a folder.
+fn entries(folder: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
+    let paths = fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().path());
+    let mut entries: Vec<_> = paths
+        .map(|path| (path.clone(), fs::read(path).ok()))
+        .collect();
+    entries.sort();
+    entries
+}
+
+#[test]
+fn a_rebuild_changes_nothing_in_a_folder_that_is_no_data_directory() {
+    let temp = Temp::new("other");
+    let data = temp.data();
+    fs::create_dir(&data).unwrap();
+    fs::write(data.join("raise.request"), "somebody's").unwrap();
+    let database = data.join("intellect.db");
+    let message = format!(
+        "intellect-headless: \"{}\" is not a data directory: \"{}\" is not a file\n",
+        data.display(),
+        database.display()
+    );
+    for has_folder in [false, true] {
+        if has_folder {
+            fs::create_dir(&database).unwrap();
+        }
+        let before = entries(&data);
+        let ended = temp.rebuild();
+        assert_eq!((ended.code, ended.output.as_str()), (Some(1), ""));
+        assert_eq!(ended.errors, message);
+        assert_eq!(entries(&data), before);
+        assert!(entries(&temp.folder()).is_empty());
+    }
+}
+
+#[test]
+fn a_closed_output_ends_the_process_with_an_error_and_without_a_panic() {
+    let temp = Temp::new("closed");
+    let mut child = start_with(&["serve".as_ref(), &temp.data()], closed, Stdio::piped);
+    let mut input = child.stdin.take().unwrap();
+    // The process can be gone before the last line.
+    let lines = [save(1, 15), apply(2), section()].join("\n");
+    let _ = input.write_all(lines.as_bytes());
+    drop(input);
+    let ended = End::of(child);
+    assert_eq!(ended.code, Some(1));
+    let start = "intellect-headless: cannot write the output: ";
+    assert!(ended.errors.starts_with(start), "{}", ended.errors);
+    assert_eq!(ended.errors.lines().count(), 1);
+    let help = End::of(start_with(&["--help".as_ref()], closed, Stdio::piped));
+    assert_eq!((help.code, help.errors), (Some(1), ended.errors));
+    // Nor does a standard error that nobody reads change the exit code.
+    let usage = End::of(start_with(&[], Stdio::piped, closed));
+    assert_eq!((usage.code, usage.output.as_str()), (Some(2), ""));
+    // The lock is free, and the database is whole.
+    assert_eq!(temp.serve(&[section()]).answers, [section_with(1, 14)]);
+}
+
+#[test]
+fn a_rebuild_removes_an_equal_file_and_keeps_and_names_one_that_differs() {
+    let temp = Temp::new("rebuild");
+    temp.serve(&[save(1, 15), apply(2)]);
+    let equal = "config_audit: equal\nconfig_effective: equal\n\
+                 config_versions: equal\njournal: equal\n";
+    let logs = temp.data().join("logs");
+    fs::remove_dir_all(&logs).unwrap();
+    for _ in 0..2 {
+        let ended = temp.rebuild();
+        assert_eq!((ended.code, ended.errors.as_str()), (Some(0), ""));
+        assert_eq!(ended.output, equal);
+        assert!(entries(&temp.folder()).is_empty());
+    }
+    assert!(!logs.exists());
+
+    let database = temp.data().join("intellect.db");
+    let mut content = fs::read(&database).unwrap();
+    let mut windows = content.windows(HASH_OF_VERSION_1.len());
+    let at = windows
+        .position(|bytes| bytes == HASH_OF_VERSION_1)
+        .unwrap();
+    content[at] = b'f';
+    fs::write(&database, content).unwrap();
+    let ended = temp.rebuild();
+    assert_eq!(ended.code, Some(1));
+    let one_differs = "config_versions: different";
+    assert_eq!(
+        ended.output,
+        equal.replace("config_versions: equal", one_differs)
+    );
+    let new = temp.new_file();
+    let message = format!(
+        "intellect-headless: the tables are not equal; the new file is kept: \"{}\"\n",
+        new.display()
+    );
+    assert_eq!(ended.errors, message);
+
+    // Now it is in the way of the next run, as the file of a killed one is.
+    let kept = fs::read(&new).unwrap();
+    let ended = temp.rebuild();
+    assert_eq!((ended.code, ended.output.as_str()), (Some(1), ""));
+    let message = format!(
+        "intellect-headless: \"{}\" is there from an earlier run; if no other rebuild is \
+         running, it can be removed\n",
+        new.display()
+    );
+    assert_eq!(ended.errors, message);
+    assert!(fs::read(&new).unwrap() == kept);
+}
+
+#[test]
+fn a_rebuild_without_a_data_directory_or_a_folder_is_an_error_and_creates_nothing() {
+    let temp = Temp::new("nothing");
+    let ended = temp.rebuild();
+    assert_eq!((ended.code, ended.output.as_str()), (Some(1), ""));
+    let data = temp.data();
+    let message = format!(
+        "intellect-headless: there is no data directory \"{}\"\n",
+        data.display()
+    );
+    assert_eq!(ended.errors, message);
+    assert!(!data.exists());
+
+    temp.serve(&[]);
+    fs::remove_dir(temp.folder()).unwrap();
+    let ended = temp.rebuild();
+    assert_eq!((ended.code, ended.output.as_str()), (Some(1), ""));
+    let start = format!(
+        "intellect-headless: cannot create \"{}\": ",
+        temp.new_file().display()
+    );
+    assert!(ended.errors.starts_with(&start), "{}", ended.errors);
+}
+
+#[test]
+fn wrong_arguments_have_their_own_exit_code_and_one_line() {
+    let temp = Temp::new("usage");
+    let data = &*temp.data();
+    let (serve, rebuild) = (Path::new("serve"), Path::new("rebuild-projections"));
+    let usage = "usage: intellect-headless serve <data directory> | \
+                 rebuild-projections <data directory> <folder> | --help";
+    let relative = "not an absolute path: \"data\"";
+    for (args, message) in [
+        (&[][..], usage),
+        (&["sevre".as_ref(), data], usage),
+        (&[serve], usage),
+        (&[serve, data, data], usage),
+        (&[rebuild, data], usage),
+        (&[rebuild, data, data, data], usage),
+        (&[serve, "data".as_ref()], relative),
+        (&[rebuild, "data".as_ref(), data], relative),
+        (&[rebuild, data, "data".as_ref()], relative),
+    ] {
+        let ended = End::of(start(args));
+        assert_eq!(
+            (ended.code, ended.output.as_str()),
+            (Some(2), ""),
+            "{args:?}"
+        );
+        assert_eq!(ended.errors, format!("intellect-headless: {message}\n"));
+    }
+    assert!(!data.exists());
+
+    for args in [&["--help".as_ref()][..], &[rebuild, "--help".as_ref()]] {
+        let help = End::of(start(args));
+        assert_eq!((help.code, help.errors.as_str()), (Some(0), ""));
+        assert!(help.output.contains("about twice the size of the database"));
+    }
+}

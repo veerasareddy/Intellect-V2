@@ -20,7 +20,10 @@ subcommands:
   check         format, clippy, the generated contract, tests, cargo-deny, the
                 architecture test, and spec-check when Node is present
   gen-contract  writes the generated files of the UI contract
-  spec-check    the specification checker; needs Node";
+  spec-check    the specification checker; needs Node
+  rebuild-projections <data directory> <folder>
+                rebuilds the database from its journal and compares every table;
+                `--help` says more";
 
 const NOT_FROM_CARGO: &str = "xtask: start it with `cargo xtask`";
 
@@ -63,15 +66,44 @@ const GEN_CONTRACT: &[&str] = &[
     "write",
 ];
 
+const REBUILD_PROJECTIONS: [&str; 8] = [
+    "run",
+    "--quiet",
+    "--package",
+    "runtime",
+    "--bin",
+    "intellect-headless",
+    "--",
+    "rebuild-projections",
+];
+
 fn main() -> ExitCode {
     let args: Vec<OsString> = env::args_os().skip(1).collect();
-    match subcommand(&args).and_then(|run| run()) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(message) => {
-            eprintln!("{message}");
-            ExitCode::FAILURE
-        }
+    let ended = match &args[..] {
+        [name, args @ ..] if name == "rebuild-projections" => rebuild_projections(args),
+        _ => subcommand(&args)
+            .and_then(|run| run())
+            .map(|()| ExitCode::SUCCESS),
+    };
+    ended.unwrap_or_else(|message| {
+        eprintln!("{message}");
+        ExitCode::FAILURE
+    })
+}
+
+/// The program has said what is wrong, so its exit code is all that is left to pass on.
+fn rebuild_projections(args: &[OsString]) -> Result<ExitCode, String> {
+    let cargo = env::var_os("CARGO").ok_or(NOT_FROM_CARGO)?;
+    let root = workspace_root(env::var_os("CARGO_MANIFEST_DIR"))?;
+    let mut command = Command::new(cargo);
+    command.args(REBUILD_PROJECTIONS).args(args);
+    let status = command.current_dir(root).status();
+    let code = status.as_ref().ok().and_then(ExitStatus::code);
+    if let Some(code) = code.and_then(|code| u8::try_from(code).ok()) {
+        return Ok(ExitCode::from(code));
     }
+    let name = format!("cargo {}", REBUILD_PROJECTIONS.join(" "));
+    step_result(&name, status).map(|()| ExitCode::SUCCESS)
 }
 
 fn subcommand(args: &[OsString]) -> Result<fn() -> Result<(), String>, String> {
