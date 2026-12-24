@@ -13,6 +13,7 @@ dependencies = [
  "core",
  "serde",
  "serde_json",
+ "storage",
  "ts-rs",
 ]
 
