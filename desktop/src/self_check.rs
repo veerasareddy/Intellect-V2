@@ -1,0 +1,1048 @@
+//! The self-check of the shipped app, which stands where a test driver would (25 §4, ADR-0036):
+//! `--self-check <step> <result file>` runs the real shell, window and engine on the data directory
+//! of `--data-dir`, writes what held and ends the app. It reaches the engine only as the page does,
+//! through the page's own bridge, and the page cannot reach it.
+
+use std::ffi::OsString;
+use std::fmt;
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{RecvTimeoutError, channel};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread;
+use std::time::Duration;
+
+use api::ops::transport::Topic;
+use runtime::engine::{Engine, EngineError, SubscriberId, Subscription};
+use serde_json::{Value, json};
+use tauri::{AppHandle, Manager, RunEvent, Runtime, Url, WebviewWindow};
+
+use crate::bridge::Backend;
+
+/// The exit code of arguments that are refused.
+pub(crate) const REFUSED: u8 = 2;
+
+/// The limit of every wait of a self-check.
+const LIMIT: Duration = Duration::from_secs(60);
+/// How long one script has to answer before it is sent again: a page that is still loading gives
+/// no answer at all.
+const ATTEMPT: Duration = Duration::from_secs(1);
+/// The pause between two looks.
+const LOOK: Duration = Duration::from_millis(50);
+
+/// What `instance` prints once its window is closed, and a second start may come.
+const READY: &str = "intellect-v2: ready for a second start";
+/// The notice of REQ-UI-005.
+const BANNER: &str = "SIMULATED DATA — NO LIVE TRADING / NO MESSAGES SENT";
+/// The value that `first` saves and `second` reads.
+const KEEP: u64 = 15;
+/// Another origin, at a name that never resolves (RFC 2606).
+const AWAY: &str = "https://self-check.invalid/";
+
+const READ_BANNER: &str = r#"document.querySelector('[role="note"][aria-label="Simulated data notice"]')?.textContent ?? null"#;
+const LEAVE: &str = r#"(() => { window.__selfCheckPage = true; window.location.assign("https://self-check.invalid/"); return true })()"#;
+const STILL_HERE: &str = "window.__selfCheckPage === true";
+const OUTCOME: &str =
+    r#"window.__selfCheck?.events?.find((message) => message.kind === "delta")?.data ?? null"#;
+const SUBSCRIBE: &str = r#"{ request: { op: "subscribe", topics: ["config"] }, channel: "__CHANNEL__:" + window.__TAURI_INTERNALS__.transformCallback((raw) => { if (raw.message !== undefined) (s.events ??= []).push(raw.message) }) }"#;
+const SECTION: &str = r#"{ request: { section: "Updates & Backups" } }"#;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Step {
+    First,
+    Second,
+    Instance,
+}
+
+impl Step {
+    const ALL: [Self; 3] = [Self::First, Self::Second, Self::Instance];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::First => "first",
+            Self::Second => "second",
+            Self::Instance => "instance",
+        }
+    }
+}
+
+/// What the command line asked for.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Options {
+    pub data_dir: Option<PathBuf>,
+    pub check: Option<(Step, PathBuf)>,
+}
+
+/// Why the command line is refused.
+#[derive(Debug, PartialEq)]
+pub(crate) enum BadArguments {
+    /// Not an option, or one that was given before.
+    Unexpected(OsString),
+    NoValue(&'static str),
+    NoStep(PathBuf),
+    NoDataDir,
+}
+
+impl fmt::Display for BadArguments {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unexpected(argument) => write!(f, "unexpected argument {argument:?}"),
+            Self::NoValue(option) => write!(f, "{option} lacks a value"),
+            Self::NoStep(step) => write!(f, "no self-check step {step:?}"),
+            Self::NoDataDir => f.write_str("--self-check needs --data-dir"),
+        }?;
+        f.write_str(
+            "; usage: intellect-v2 [--data-dir <path>] \
+             [--self-check <first|second|instance> <result file>]",
+        )
+    }
+}
+
+impl std::error::Error for BadArguments {}
+
+/// Reads the arguments after the program's name.
+pub(crate) fn options(args: impl IntoIterator<Item = OsString>) -> Result<Options, BadArguments> {
+    let mut args = args.into_iter();
+    let mut options = Options {
+        data_dir: None,
+        check: None,
+    };
+    while let Some(argument) = args.next() {
+        if argument == "--data-dir" && options.data_dir.is_none() {
+            options.data_dir = Some(value(&mut args, "--data-dir")?);
+        } else if argument == "--self-check" && options.check.is_none() {
+            let named = value(&mut args, "--self-check")?;
+            let mut steps = Step::ALL.into_iter();
+            let step = steps.find(|step| named.as_os_str() == step.name());
+            let step = step.ok_or(BadArguments::NoStep(named))?;
+            options.check = Some((step, value(&mut args, "--self-check")?));
+        } else {
+            return Err(BadArguments::Unexpected(argument));
+        }
+    }
+    if options.check.is_some() && options.data_dir.is_none() {
+        return Err(BadArguments::NoDataDir);
+    }
+    Ok(options)
+}
+
+/// The next argument, which is not empty and not the name of an option.
+fn value(
+    args: &mut impl Iterator<Item = OsString>,
+    option: &'static str,
+) -> Result<PathBuf, BadArguments> {
+    let value = args.next().filter(|value| {
+        let bytes = value.as_encoded_bytes();
+        !bytes.is_empty() && !bytes.starts_with(b"--")
+    });
+    value
+        .map(PathBuf::from)
+        .ok_or(BadArguments::NoValue(option))
+}
+
+/// What the check asks of the window.
+pub(crate) trait Page {
+    /// The value of `script` as JSON, if the page gives one within `limit`.
+    fn eval(&self, script: &str, limit: Duration) -> Option<String>;
+    /// Asks the window to close, as its close button does.
+    fn close(&self) -> Result<(), String>;
+    /// `None` when there is no window to ask.
+    fn is_visible(&self) -> Option<bool>;
+}
+
+impl<R: Runtime> Page for WebviewWindow<R> {
+    fn eval(&self, script: &str, limit: Duration) -> Option<String> {
+        let (answered, answers) = channel();
+        let sent = self.eval_with_callback(script, move |value| {
+            let _ = answered.send(value);
+        });
+        sent.ok()?;
+        answers.recv_timeout(limit).ok()
+    }
+
+    fn close(&self) -> Result<(), String> {
+        WebviewWindow::close(self).map_err(|error| error.to_string())
+    }
+
+    fn is_visible(&self) -> Option<bool> {
+        WebviewWindow::is_visible(self).ok()
+    }
+}
+
+/// A check did not hold, and no further one is made.
+struct Stopped;
+
+#[derive(Default)]
+struct Report {
+    /// Each check by name, with the reason if it did not hold.
+    checks: Vec<(&'static str, Option<String>)>,
+    /// Set when the result file is written, which happens once.
+    passed: Option<bool>,
+}
+
+/// One self-check.
+pub(crate) struct Check {
+    step: Step,
+    file: PathBuf,
+    /// Whether this is a development build, which loads the dev server.
+    dev: bool,
+    limit: Duration,
+    /// The page's own `system.version` call was answered.
+    asked: AtomicBool,
+    /// The window refused to go to `AWAY`.
+    refused: AtomicBool,
+    report: Mutex<Report>,
+}
+
+impl Check {
+    pub(crate) fn new(step: Step, file: PathBuf, dev: bool) -> Self {
+        Self {
+            step,
+            file,
+            dev,
+            limit: LIMIT,
+            asked: AtomicBool::new(false),
+            refused: AtomicBool::new(false),
+            report: Mutex::default(),
+        }
+    }
+
+    /// The engine as the bridge gets it, watched for the page's own call.
+    pub(crate) fn watched(self: &Arc<Self>, engine: Arc<dyn Backend>) -> Arc<dyn Backend> {
+        let check = Arc::clone(self);
+        Arc::new(Watched { engine, check })
+    }
+
+    /// Notes what the window decided about `url`, and gives the decision back.
+    pub(crate) fn navigated(&self, url: &Url, allowed: bool) -> bool {
+        if !allowed && url.as_str() == AWAY {
+            self.refused.store(true, Ordering::SeqCst);
+        }
+        allowed
+    }
+
+    /// Makes the checks of the step, ends the engine with `end` and writes the result.
+    fn run(
+        &self,
+        page: &impl Page,
+        raise_request: &Path,
+        end: impl FnOnce() -> Result<(), String>,
+    ) {
+        // A check that did not hold is in the report.
+        let _ = self.steps(page, raise_request);
+        let _ = self.record("the engine ended cleanly", end());
+        self.write();
+    }
+
+    /// Writes the result of a check that could not be made.
+    pub(crate) fn fail(&self, name: &'static str, why: String) {
+        let _ = self.record(name, Err::<(), _>(why));
+        self.write();
+    }
+
+    /// Whether every check held. A check that has no result yet did not finish, and gets one.
+    fn settle(&self) -> bool {
+        if self.report().passed.is_none() {
+            let why = "the app ended before the check was done".to_owned();
+            self.fail("the check finished", why);
+        }
+        self.report().passed == Some(true)
+    }
+
+    /// The exit code of the process.
+    pub(crate) fn finish(&self) -> ExitCode {
+        if self.settle() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        }
+    }
+
+    fn report(&self) -> MutexGuard<'_, Report> {
+        self.report.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn record<T>(&self, name: &'static str, result: Result<T, String>) -> Result<T, Stopped> {
+        let why = result.as_ref().err().cloned();
+        self.report().checks.push((name, why));
+        result.map_err(|_| Stopped)
+    }
+
+    /// Writes the file complete or not at all, and only the first time.
+    fn write(&self) {
+        let mut report = self.report();
+        if report.passed.is_some() {
+            return;
+        }
+        let checks = report.checks.iter().map(|(name, why)| match why {
+            None => json!({"name": name, "held": true}),
+            Some(why) => json!({"name": name, "held": false, "reason": why}),
+        });
+        let checks: Vec<Value> = checks.collect();
+        let text = json!({"step": self.step.name(), "checks": checks}).to_string();
+        let mut temporary = self.file.clone().into_os_string();
+        temporary.push(".tmp");
+        let written = fs::write(&temporary, text).and_then(|()| fs::rename(&temporary, &self.file));
+        if let Err(error) = &written {
+            let _ = writeln!(io::stderr(), "intellect-v2: no result file: {error}");
+        }
+        let held = report.checks.iter().all(|(_, why)| why.is_none());
+        report.passed = Some(held && written.is_ok());
+    }
+
+    fn steps(&self, page: &impl Page, raise_request: &Path) -> Result<(), Stopped> {
+        if self.step == Step::First {
+            let built = (!self.dev).then_some(());
+            let built = built.ok_or("tauri::is_dev() is true".to_owned());
+            self.record("the app is not a development build", built)?;
+        }
+        let asked = self.until(|| self.asked.load(Ordering::SeqCst).then_some(()));
+        self.record("the page asked for system.version", asked)?;
+        match self.step {
+            Step::First => {
+                self.record("the simulated-data banner is shown", self.banner(page))?;
+                self.record("the window stayed on the bundled pages", self.stays(page))?;
+                self.record("backups.keep = 15 is applied", self.applies(page))
+            }
+            Step::Second => self.record("backups.keep is 15", self.kept(page)),
+            Step::Instance => self.instance(page, raise_request),
+        }
+    }
+
+    fn banner(&self, page: &impl Page) -> Result<(), String> {
+        let text = self.value(page, READ_BANNER);
+        let text = text.map_err(|late| format!("no banner on the page {late}"))?;
+        if text == BANNER {
+            Ok(())
+        } else {
+            Err(format!("the banner reads {text}"))
+        }
+    }
+
+    /// Sends the window away. It has to refuse, and the page has to be the one it was.
+    fn stays(&self, page: &impl Page) -> Result<(), String> {
+        self.value(page, LEAVE)?;
+        let refused = self.until(|| self.refused.load(Ordering::SeqCst).then_some(()));
+        refused.map_err(|late| format!("going to {AWAY} was not refused {late}"))?;
+        if self.value(page, STILL_HERE)? == true {
+            Ok(())
+        } else {
+            Err("the page is not the one it was".to_owned())
+        }
+    }
+
+    /// Saves and applies the setting. An accepted apply is not yet a stored one, so the outcome
+    /// is awaited on the topic.
+    fn applies(&self, page: &impl Page) -> Result<(), String> {
+        self.call(page, "subscribe", "subscribe", SUBSCRIBE)?;
+        let body = format!(r#"{{ values: {{ "backups.keep": {KEEP} }} }}"#);
+        let saved = self.call(page, "save", "config_save_draft", &envelope(&body))?;
+        let hash = saved.get("draft_hash").ok_or("the draft has no hash")?;
+        let body = format!("{{ draft_hash: {hash} }}");
+        self.call(page, "apply", "config_apply", &envelope(&body))?;
+        let outcome = self.value(page, OUTCOME);
+        let outcome = outcome.map_err(|late| format!("no outcome on the topic config {late}"))?;
+        if outcome.get("state").is_some_and(|state| state == "APPLIED") {
+            Ok(())
+        } else {
+            Err(format!("the apply ended with {outcome}"))
+        }
+    }
+
+    fn kept(&self, page: &impl Page) -> Result<(), String> {
+        let section = self.call(page, "read", "config_section", SECTION)?;
+        match section.pointer("/values/backups.keep") {
+            Some(value) if *value == KEEP => Ok(()),
+            _ => Err(format!("the section is {section}")),
+        }
+    }
+
+    fn instance(&self, page: &impl Page, raise_request: &Path) -> Result<(), Stopped> {
+        let closed = page.close().and_then(|()| {
+            let hidden = self.until(|| (page.is_visible() == Some(false)).then_some(()));
+            hidden.map_err(|late| format!("the window was not hidden {late}"))
+        });
+        self.record("the closed window is hidden and the app runs", closed)?;
+        let _ = writeln!(io::stdout(), "{READY}");
+        let raised = self.until(|| (page.is_visible() == Some(true)).then_some(()));
+        let raised = raised.map_err(|late| format!("no second start showed the window {late}"));
+        self.record("the second start raised the window", raised)?;
+        let removed = self.until(|| (!raise_request.exists()).then_some(()));
+        let removed = removed.map_err(|late| format!("raise.request is still there {late}"));
+        self.record("the raise request is removed", removed)
+    }
+
+    /// Calls a command through the page's bridge, once, and gives its answer. A refusal of the
+    /// engine and a rejection of the shell are both a failure.
+    fn call(
+        &self,
+        page: &impl Page,
+        key: &str,
+        command: &str,
+        arguments: &str,
+    ) -> Result<Value, String> {
+        let got = self.value(page, &invoke(key, command, arguments));
+        let got = got.map_err(|late| format!("no answer to {command} {late}"))?;
+        match got.get("answer") {
+            Some(answer) if answer.get("reason_code").is_none() => Ok(answer.clone()),
+            _ => Err(format!("{command} answered {got}")),
+        }
+    }
+
+    /// The first value of `script` that is not `null`.
+    fn value(&self, page: &impl Page, script: &str) -> Result<Value, String> {
+        self.until(|| {
+            let text = page.eval(script, ATTEMPT.min(self.limit))?;
+            let value: Value = serde_json::from_str(&text).ok()?;
+            (!value.is_null()).then_some(value)
+        })
+    }
+
+    /// Looks again and again until there is something or the limit has passed. A thread tells
+    /// the time, because the clock is not read here.
+    fn until<T>(&self, mut look: impl FnMut() -> Option<T>) -> Result<T, String> {
+        let (tell, passed) = channel();
+        let limit = self.limit;
+        thread::spawn(move || {
+            thread::sleep(limit);
+            let _ = tell.send(());
+        });
+        loop {
+            if let Some(found) = look() {
+                return Ok(found);
+            }
+            if passed.recv_timeout(LOOK) != Err(RecvTimeoutError::Timeout) {
+                return Err(format!("within {limit:?}"));
+            }
+        }
+    }
+}
+
+/// A script that calls `command` through the bridge of the page the first time it runs, and gives
+/// `null` until the answer is there. `arguments` is JavaScript and may use the store `s`.
+fn invoke(key: &str, command: &str, arguments: &str) -> String {
+    format!(
+        r#"(() => {{ const s = (window.__selfCheck ??= {{}}); if (!("{key}" in s)) {{ s.{key} = null; window.__TAURI_INTERNALS__.invoke("{command}", {arguments}).then((answer) => {{ s.{key} = {{ answer }} }}, (error) => {{ s.{key} = {{ error: String(error) }} }}) }} return s.{key} }})()"#
+    )
+}
+
+/// The arguments of a command: a new id and key, made as the page makes them (05 §1).
+fn envelope(body: &str) -> String {
+    format!(
+        r#"(() => {{ const hex = (n) => Array.from(crypto.getRandomValues(new Uint8Array(n)), (b) => b.toString(16).padStart(2, "0")).join(""); const t = Date.now().toString(16).padStart(12, "0"); const r = hex(9); return {{ request: {{ command_id: `${{t.slice(0, 8)}}-${{t.slice(8)}}-7${{r.slice(0, 3)}}-8${{r.slice(3, 6)}}-${{r.slice(6)}}`, idempotency_key: hex(32), body: {body} }} }} }})()"#
+    )
+}
+
+/// The engine behind the bridge of a self-check.
+struct Watched {
+    engine: Arc<dyn Backend>,
+    check: Arc<Check>,
+}
+
+impl Backend for Watched {
+    fn dispatch(&self, request: &str) -> Result<String, EngineError> {
+        let answer = self.engine.dispatch(request);
+        let asked: Option<Value> = serde_json::from_str(request).ok();
+        let asked = asked.as_ref().and_then(|request| request.get("op"));
+        if answer.is_ok() && asked.is_some_and(|op| op == "system.version") {
+            self.check.asked.store(true, Ordering::SeqCst);
+        }
+        answer
+    }
+
+    fn subscribe(&self, topic: Topic) -> Result<Subscription, EngineError> {
+        self.engine.subscribe(topic)
+    }
+
+    fn unsubscribe(&self, id: SubscriberId) -> Result<(), EngineError> {
+        self.engine.unsubscribe(id)
+    }
+
+    fn resync(&self, id: SubscriberId) -> Result<(), EngineError> {
+        self.engine.resync(id)
+    }
+}
+
+/// Runs the check on the window `main`, on a thread of its own, and then ends the app.
+pub(crate) fn drive<R: Runtime>(
+    check: Arc<Check>,
+    app: AppHandle<R>,
+    raise_request: PathBuf,
+    engine: Arc<Engine>,
+) {
+    thread::spawn(move || {
+        on_window(&check, &app, &raise_request, &engine);
+        app.exit(0);
+    });
+}
+
+fn on_window<R: Runtime>(check: &Check, app: &AppHandle<R>, raise_request: &Path, engine: &Engine) {
+    match app.get_webview_window("main") {
+        Some(window) => check.run(&window, raise_request, || {
+            engine.shutdown().map_err(|error| error.to_string())
+        }),
+        None => check.fail("the window opened", "there is no window main".to_owned()),
+    }
+}
+
+/// The system's own quit ends the process right after its last event, with the exit code 0. So a
+/// check that has not held by then ends it itself.
+pub(crate) fn quits_a_failed_check(event: &RunEvent, check: Option<&Check>) -> bool {
+    matches!(event, RunEvent::Exit) && check.is_some_and(|check| !check.settle())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use runtime::engine::{DataDir, RandomIds, SystemClock};
+    use std::cell::RefCell;
+    use std::sync::atomic::AtomicU32;
+    use tauri::test::{MockRuntime, mock_builder, mock_context, noop_assets};
+    use tauri::{App, WebviewWindowBuilder};
+
+    /// A fresh folder under the system's temporary folder, removed at the end of the test.
+    struct Temp(PathBuf);
+
+    impl Temp {
+        fn new(test: &str) -> Self {
+            static FOLDERS: AtomicU32 = AtomicU32::new(0);
+            let number = FOLDERS.fetch_add(1, Ordering::Relaxed);
+            let name = format!("intellect-check-{}-{number}-{test}", std::process::id());
+            let dir = std::env::temp_dir().join(name);
+            fs::create_dir(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn result(&self) -> PathBuf {
+            self.0.join("result.json")
+        }
+    }
+
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn words(line: &str) -> Vec<OsString> {
+        line.split_whitespace().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn the_arguments_are_read_in_any_order() {
+        let none = options(Vec::new()).unwrap();
+        assert_eq!((none.data_dir, none.check), (None, None));
+        let data = options(words("--data-dir /d")).unwrap();
+        assert_eq!((data.data_dir, data.check), (Some("/d".into()), None));
+        for step in Step::ALL {
+            let name = step.name();
+            for line in [
+                format!("--data-dir /d --self-check {name} r.json"),
+                format!("--self-check {name} r.json --data-dir /d"),
+            ] {
+                let read = options(words(&line)).unwrap();
+                assert_eq!(read.data_dir, Some("/d".into()), "{line}");
+                assert_eq!(read.check, Some((step, "r.json".into())), "{line}");
+            }
+        }
+        assert_eq!(Step::ALL.map(Step::name), ["first", "second", "instance"]);
+    }
+
+    #[test]
+    fn anything_else_is_refused_with_one_line() {
+        use BadArguments::{NoDataDir, NoStep, NoValue, Unexpected};
+        let unexpected = |word: &str| Unexpected(word.into());
+        let cases = [
+            ("--nonsense", unexpected("--nonsense")),
+            ("/d", unexpected("/d")),
+            ("--data-dir /d more", unexpected("more")),
+            ("--data-dir=/d", unexpected("--data-dir=/d")),
+            ("--data-dir /d --data-dir /e", unexpected("--data-dir")),
+            (
+                "--data-dir /d --self-check first r --self-check first r",
+                unexpected("--self-check"),
+            ),
+            ("--data-dir", NoValue("--data-dir")),
+            ("--data-dir --self-check first r", NoValue("--data-dir")),
+            ("--data-dir /d --self-check", NoValue("--self-check")),
+            ("--data-dir /d --self-check first", NoValue("--self-check")),
+            ("--self-check first --data-dir /d", NoValue("--self-check")),
+            ("--data-dir /d --self-check third r", NoStep("third".into())),
+            ("--self-check first r", NoDataDir),
+        ];
+        for (line, expected) in cases {
+            let refused = options(words(line)).unwrap_err();
+            assert_eq!(refused, expected, "{line}");
+            let said = refused.to_string();
+            assert!(!said.contains('\n') && said.contains("usage: "), "{said}");
+        }
+        let empty = vec![OsString::from("--data-dir"), OsString::new()];
+        assert_eq!(options(empty).unwrap_err(), NoValue("--data-dir"));
+    }
+
+    /// A page that answers each script as the real one would, unless a test says otherwise.
+    struct Fake {
+        check: Arc<Check>,
+        banner: Option<Value>,
+        refuses: bool,
+        still_here: bool,
+        subscribe: Value,
+        save: Value,
+        apply: Value,
+        read: Value,
+        outcome: Option<Value>,
+        /// What `close` does to the window.
+        close: Result<(), String>,
+        visible: RefCell<Vec<Option<bool>>>,
+        scripts: RefCell<Vec<String>>,
+    }
+
+    impl Fake {
+        fn new(check: &Arc<Check>) -> Self {
+            Self {
+                check: check.clone(),
+                banner: Some(json!(BANNER)),
+                refuses: true,
+                still_here: true,
+                subscribe: json!({"answer": null}),
+                save: json!({"answer": {"command_id": "c", "draft_hash": "9f"}}),
+                apply: json!({"answer": {"command_id": "c"}}),
+                read: json!({"answer": {"values": {"backups.keep": 15}}}),
+                outcome: Some(json!({"state": "APPLIED", "version": 2})),
+                close: Ok(()),
+                // Taken from the end; the last one stays.
+                visible: RefCell::new(vec![Some(true), Some(false), Some(true)]),
+                scripts: RefCell::default(),
+            }
+        }
+    }
+
+    impl Page for Fake {
+        fn eval(&self, script: &str, _: Duration) -> Option<String> {
+            self.scripts.borrow_mut().push(script.to_owned());
+            let value = if script == READ_BANNER {
+                self.banner.clone()?
+            } else if script == LEAVE {
+                let away = Url::parse(AWAY).unwrap();
+                if self.refuses {
+                    self.check.navigated(&away, false);
+                }
+                json!(true)
+            } else if script == STILL_HERE {
+                json!(self.still_here)
+            } else if script == OUTCOME {
+                self.outcome.clone()?
+            } else if script.contains(r#"invoke("subscribe""#) {
+                self.subscribe.clone()
+            } else if script.contains(r#"invoke("config_save_draft""#) {
+                self.save.clone()
+            } else if script.contains(r#"invoke("config_apply""#) {
+                self.apply.clone()
+            } else if script.contains(r#"invoke("config_section""#) {
+                self.read.clone()
+            } else {
+                panic!("{script}")
+            };
+            Some(value.to_string())
+        }
+
+        fn close(&self) -> Result<(), String> {
+            self.close.clone()
+        }
+
+        fn is_visible(&self) -> Option<bool> {
+            let mut visible = self.visible.borrow_mut();
+            if visible.len() > 1 {
+                visible.pop().unwrap()
+            } else {
+                visible[0]
+            }
+        }
+    }
+
+    fn check(temp: &Temp, step: Step) -> Arc<Check> {
+        let mut check = Check::new(step, temp.result(), false);
+        assert_eq!(check.limit, LIMIT);
+        check.limit = Duration::from_millis(200);
+        check.asked.store(true, Ordering::SeqCst);
+        Arc::new(check)
+    }
+
+    /// The checks of the written result.
+    fn written(temp: &Temp, step: &str) -> Vec<(String, bool, String)> {
+        let text = fs::read_to_string(temp.result()).unwrap();
+        let result: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(result["step"], step);
+        assert!(!temp.0.join("result.json.tmp").exists());
+        let checks = result["checks"].as_array().unwrap().iter();
+        checks
+            .map(|check| {
+                let name = check["name"].as_str().unwrap().to_owned();
+                let held = check["held"].as_bool().unwrap();
+                let reason = check["reason"].as_str().unwrap_or_default().to_owned();
+                assert_eq!(held, check.get("reason").is_none(), "{text}");
+                (name, held, reason)
+            })
+            .collect()
+    }
+
+    fn code(code: ExitCode) -> String {
+        format!("{code:?}")
+    }
+
+    const FIRST: [&str; 6] = [
+        "the app is not a development build",
+        "the page asked for system.version",
+        "the simulated-data banner is shown",
+        "the window stayed on the bundled pages",
+        "backups.keep = 15 is applied",
+        "the engine ended cleanly",
+    ];
+
+    #[test]
+    fn every_check_of_the_first_step_holds_on_a_good_page() {
+        let temp = Temp::new("good");
+        let check = check(&temp, Step::First);
+        let page = Fake::new(&check);
+        check.run(&page, &temp.0.join("raise.request"), || Ok(()));
+        let checks = written(&temp, "first");
+        let names: Vec<_> = checks.iter().map(|(name, ..)| name.as_str()).collect();
+        assert_eq!(names, FIRST);
+        assert!(checks.iter().all(|(_, held, _)| *held), "{checks:?}");
+        assert_eq!(code(check.finish()), code(ExitCode::SUCCESS));
+
+        let scripts = page.scripts.borrow().join("\n");
+        // The page's own bridge, with the setting and the hash of the saved draft.
+        assert!(scripts.contains(r#"body: { values: { "backups.keep": 15 } }"#));
+        assert!(scripts.contains(r#"body: { draft_hash: "9f" }"#));
+        let order = ["subscribe", "config_save_draft", "config_apply"];
+        let at = order.map(|command| scripts.find(&format!(r#"invoke("{command}""#)).unwrap());
+        assert!(at[0] < at[1] && at[1] < at[2], "{at:?}");
+        assert!(LEAVE.contains(AWAY));
+    }
+
+    /// Each row: what is wrong, the check that fails and a part of its reason.
+    #[test]
+    fn a_step_stops_at_the_first_check_that_does_not_hold_and_says_why() {
+        type Spoil = fn(&mut Fake);
+        let cases: [(Spoil, usize, &str); 13] = [
+            (
+                |page| page.banner = None,
+                2,
+                "no banner on the page within 200ms",
+            ),
+            (
+                |page| page.banner = Some(json!("SIMULATED DATA")),
+                2,
+                "the banner reads",
+            ),
+            (
+                |page| page.refuses = false,
+                3,
+                "was not refused within 200ms",
+            ),
+            (|page| page.still_here = false, 3, "not the one it was"),
+            (
+                |page| page.subscribe = json!({"error": "not allowed"}),
+                4,
+                "subscribe answered",
+            ),
+            (
+                |page| page.save = json!({"answer": {"reason_code": "INVALID_SHAPE"}}),
+                4,
+                "config_save_draft answered",
+            ),
+            (
+                |page| page.save = json!({"answer": {"command_id": "c"}}),
+                4,
+                "the draft has no hash",
+            ),
+            (
+                |page| page.save = json!(null),
+                4,
+                "no answer to config_save_draft within",
+            ),
+            (
+                |page| page.apply = json!({"answer": {"reason_code": "UNKNOWN_ID"}}),
+                4,
+                "config_apply answered",
+            ),
+            (
+                |page| page.outcome = None,
+                4,
+                "no outcome on the topic config within",
+            ),
+            (|page| page.outcome = Some(json!(null)), 4, "no outcome"),
+            (
+                |page| page.outcome = Some(json!({"state": "REJECTED"})),
+                4,
+                "the apply ended with",
+            ),
+            (
+                |page| page.outcome = Some(json!({"version": 2})),
+                4,
+                "the apply ended with",
+            ),
+        ];
+        for (spoil, failed, reason) in cases {
+            let temp = Temp::new("spoilt");
+            let check = check(&temp, Step::First);
+            let mut page = Fake::new(&check);
+            spoil(&mut page);
+            check.run(&page, &temp.0.join("raise.request"), || Ok(()));
+            let checks = written(&temp, "first");
+            // The failed check, and after it only the end of the engine.
+            assert_eq!(checks.len(), failed + 2, "{reason}: {checks:?}");
+            let (name, held, why) = &checks[failed];
+            assert_eq!((name.as_str(), *held), (FIRST[failed], false), "{reason}");
+            assert!(why.contains(reason), "{reason}: {why}");
+            assert!(checks[failed + 1].1, "{checks:?}");
+            assert_eq!(code(check.finish()), code(ExitCode::FAILURE), "{reason}");
+        }
+    }
+
+    #[test]
+    fn a_development_build_a_silent_page_and_a_bad_end_fail() {
+        let temp = Temp::new("dev");
+        let mut dev = Check::new(Step::First, temp.result(), true);
+        dev.limit = Duration::from_millis(200);
+        let dev = Arc::new(dev);
+        dev.run(&Fake::new(&dev), &temp.0, || Ok(()));
+        let checks = written(&temp, "first");
+        assert_eq!((checks[0].0.as_str(), checks[0].1), (FIRST[0], false));
+        assert_eq!(checks.len(), 2, "{checks:?}");
+
+        let temp = Temp::new("silent");
+        let silent = check(&temp, Step::Second);
+        silent.asked.store(false, Ordering::SeqCst);
+        silent.run(&Fake::new(&silent), &temp.0, || Ok(()));
+        let checks = written(&temp, "second");
+        assert_eq!((checks[0].0.as_str(), checks[0].1), (FIRST[1], false));
+        assert_eq!(code(silent.finish()), code(ExitCode::FAILURE));
+
+        let temp = Temp::new("end");
+        let badly = check(&temp, Step::Second);
+        badly.run(&Fake::new(&badly), &temp.0, || {
+            Err("the core panicked".to_owned())
+        });
+        let checks = written(&temp, "second");
+        let last = checks.last().unwrap();
+        assert_eq!(
+            (last.0.as_str(), last.1),
+            ("the engine ended cleanly", false)
+        );
+        assert_eq!(last.2, "the core panicked");
+        assert_eq!(code(badly.finish()), code(ExitCode::FAILURE));
+    }
+
+    #[test]
+    fn the_second_step_reads_the_setting_through_the_handler() {
+        let temp = Temp::new("second");
+        let check_15 = check(&temp, Step::Second);
+        let page = Fake::new(&check_15);
+        check_15.run(&page, &temp.0, || Ok(()));
+        let checks = written(&temp, "second");
+        assert_eq!(
+            checks[1],
+            ("backups.keep is 15".to_owned(), true, String::new())
+        );
+        assert_eq!(code(check_15.finish()), code(ExitCode::SUCCESS));
+        let scripts = page.scripts.borrow().join("\n");
+        assert!(scripts.contains(r#"request: { section: "Updates & Backups" }"#));
+
+        for values in [json!({"backups.keep": 14}), json!({})] {
+            let temp = Temp::new("other");
+            let check = check(&temp, Step::Second);
+            let mut page = Fake::new(&check);
+            page.read = json!({"answer": {"values": values}});
+            check.run(&page, &temp.0, || Ok(()));
+            let checks = written(&temp, "second");
+            assert!(!checks[1].1 && checks[1].2.starts_with("the section is"));
+        }
+    }
+
+    #[test]
+    fn the_instance_step_closes_waits_for_the_window_and_for_the_request_to_go() {
+        const CHECKS: [&str; 3] = [
+            "the closed window is hidden and the app runs",
+            "the second start raised the window",
+            "the raise request is removed",
+        ];
+        let temp = Temp::new("instance");
+        let request = temp.0.join("raise.request");
+        let good = check(&temp, Step::Instance);
+        good.run(&Fake::new(&good), &request, || Ok(()));
+        let checks = written(&temp, "instance");
+        let names: Vec<_> = checks.iter().map(|(name, ..)| name.as_str()).collect();
+        assert_eq!(names[1..4], CHECKS);
+        assert_eq!(code(good.finish()), code(ExitCode::SUCCESS));
+
+        type Spoil = fn(&mut Fake);
+        let cases: [(Spoil, usize, &str); 4] = [
+            // Still shown after the close: nothing hides it.
+            (
+                |page| *page.visible.borrow_mut() = vec![Some(true)],
+                0,
+                "was not hidden within",
+            ),
+            // The window is gone.
+            (
+                |page| *page.visible.borrow_mut() = vec![None],
+                0,
+                "was not hidden within",
+            ),
+            (
+                |page| page.close = Err("no such window".to_owned()),
+                0,
+                "no such window",
+            ),
+            (
+                |page| *page.visible.borrow_mut() = vec![Some(false)],
+                1,
+                "no second start showed the window",
+            ),
+        ];
+        for (spoil, failed, reason) in cases {
+            let temp = Temp::new("not-raised");
+            let check = check(&temp, Step::Instance);
+            let mut page = Fake::new(&check);
+            spoil(&mut page);
+            check.run(&page, &temp.0.join("raise.request"), || Ok(()));
+            let checks = written(&temp, "instance");
+            let (name, held, why) = &checks[failed + 1];
+            assert_eq!((name.as_str(), *held), (CHECKS[failed], false), "{reason}");
+            assert!(why.contains(reason), "{reason}: {why}");
+            assert_eq!(checks.len(), failed + 3, "{checks:?}");
+        }
+
+        let temp = Temp::new("request-stays");
+        let request = temp.0.join("raise.request");
+        fs::write(&request, "").unwrap();
+        let stays = check(&temp, Step::Instance);
+        stays.run(&Fake::new(&stays), &request, || Ok(()));
+        let checks = written(&temp, "instance");
+        assert_eq!((checks[3].0.as_str(), checks[3].1), (CHECKS[2], false));
+        assert!(checks[3].2.contains("raise.request is still there"));
+    }
+
+    #[test]
+    fn a_result_is_written_once_and_a_check_without_one_or_without_a_file_fails() {
+        let temp = Temp::new("once");
+        let ended = check(&temp, Step::Instance);
+        assert_eq!(code(ended.finish()), code(ExitCode::FAILURE));
+        let checks = written(&temp, "instance");
+        assert_eq!(checks[0].0, "the check finished");
+        assert!(checks[0].2.contains("ended before the check was done"));
+        ended.fail("late", "too late".to_owned());
+        assert_eq!(written(&temp, "instance").len(), 1);
+
+        let temp = Temp::new("nowhere");
+        let mut nowhere = Check::new(Step::Second, temp.0.join("missing/result"), false);
+        nowhere.limit = Duration::from_millis(200);
+        nowhere.asked.store(true, Ordering::SeqCst);
+        let nowhere = Arc::new(nowhere);
+        nowhere.run(&Fake::new(&nowhere), &temp.0, || Ok(()));
+        assert_eq!(code(nowhere.finish()), code(ExitCode::FAILURE));
+    }
+
+    #[test]
+    fn only_the_refusal_of_the_other_origin_counts_and_the_decision_is_passed_on() {
+        let temp = Temp::new("navigated");
+        let check = check(&temp, Step::First);
+        let away = Url::parse(AWAY).unwrap();
+        let other = Url::parse("https://example.com/").unwrap();
+        assert!(check.navigated(&away, true));
+        assert!(!check.navigated(&other, false));
+        assert!(!check.refused.load(Ordering::SeqCst));
+        assert!(!check.navigated(&away, false));
+        assert!(check.refused.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn the_engine_behind_the_bridge_notes_the_answered_system_version() {
+        let temp = Temp::new("watched");
+        let dir = DataDir::open(Some(&temp.0)).unwrap();
+        let clock = Arc::new(SystemClock::start());
+        let engine = Arc::new(Engine::start(&dir, clock, Box::new(RandomIds)).unwrap());
+        let check = Arc::new(Check::new(Step::First, temp.result(), false));
+        let watched = check.watched(engine.clone());
+        let section = r#"{"op":"config.section","request":{"section":"Updates & Backups"}}"#;
+        assert!(watched.dispatch(section).unwrap().contains("backups.keep"));
+        assert!(!check.asked.load(Ordering::SeqCst));
+        let version = r#"{"op":"system.version","request":{}}"#;
+        assert!(
+            watched
+                .dispatch(version)
+                .unwrap()
+                .contains("contract_version")
+        );
+        assert!(check.asked.load(Ordering::SeqCst));
+
+        let subscription = watched.subscribe(Topic::Config).unwrap();
+        subscription.messages.recv().unwrap();
+        watched.resync(subscription.id).unwrap();
+        subscription.messages.recv().unwrap();
+        watched.unsubscribe(subscription.id).unwrap();
+        assert!(subscription.messages.recv().is_err());
+
+        engine.shutdown().unwrap();
+        check.asked.store(false, Ordering::SeqCst);
+        assert!(watched.dispatch(version).is_err());
+        assert!(!check.asked.load(Ordering::SeqCst), "no answer, no call");
+    }
+
+    fn mock(label: &str) -> App<MockRuntime> {
+        let app = mock_builder().build(mock_context(noop_assets())).unwrap();
+        let window = WebviewWindowBuilder::new(&app, label, Default::default());
+        window.build().unwrap();
+        app
+    }
+
+    /// The window of the mock answers no script and is always visible; the real one is checked by
+    /// the CI step.
+    #[test]
+    fn a_quit_of_the_system_does_not_end_a_failed_check_well() {
+        let temp = Temp::new("quit");
+        let running = check(&temp, Step::First);
+        assert!(!quits_a_failed_check(&RunEvent::Ready, Some(&running)));
+        assert!(!quits_a_failed_check(&RunEvent::Exit, None));
+        assert!(!temp.result().exists());
+        assert!(quits_a_failed_check(&RunEvent::Exit, Some(&running)));
+        assert_eq!(written(&temp, "first")[0].0, "the check finished");
+
+        let temp = Temp::new("held");
+        let held = check(&temp, Step::Second);
+        held.run(&Fake::new(&held), &temp.0, || Ok(()));
+        assert!(!quits_a_failed_check(&RunEvent::Exit, Some(&held)));
+    }
+
+    /// The mock ends no app on `exit`, so the thread's work is called here without its end.
+    #[test]
+    fn the_window_of_tauri_is_asked_and_the_engine_is_ended_after_the_check() {
+        let app = mock("main");
+        let window = app.get_webview_window("main").unwrap();
+        assert_eq!(Page::eval(&window, "1", Duration::from_millis(20)), None);
+        assert_eq!(Page::is_visible(&window), Some(true));
+        assert_eq!(Page::close(&window), Ok(()));
+
+        for (label, name) in [("main", FIRST[0]), ("other", "the window opened")] {
+            let temp = Temp::new(label);
+            let dir = DataDir::open(Some(&temp.0)).unwrap();
+            let clock = Arc::new(SystemClock::start());
+            let engine = Arc::new(Engine::start(&dir, clock, Box::new(RandomIds)).unwrap());
+            let check = Arc::new(Check::new(Step::First, temp.result(), true));
+            let app = mock(label);
+            on_window(&check, app.handle(), &temp.0.join("raise.request"), &engine);
+            let checks = written(&temp, "first");
+            assert_eq!(checks[0].0, name);
+            // A window that is not there leaves the engine to the end of the app.
+            let asked = engine.dispatch(r#"{"op":"system.version","request":{}}"#);
+            assert_eq!(asked.is_err(), label == "main", "{asked:?}");
+            assert_eq!(code(check.finish()), code(ExitCode::FAILURE));
+            engine.shutdown().unwrap();
+        }
+    }
+}

@@ -14,6 +14,7 @@ compile_error!(
 
 pub mod bridge;
 mod lifecycle;
+mod self_check;
 
 pub use lifecycle::run;
 use tauri::{Config, Context, Runtime, Url};

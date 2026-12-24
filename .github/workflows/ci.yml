@@ -87,3 +87,32 @@ jobs:
         run: xvfb-run -a cargo xtask check
       - if: runner.os != 'Linux'
         run: cargo xtask check
+      # The smoke test of the built app is its own self-check, on a fresh data directory (25 §4,
+      # ADR-0036). The feature compiles the built UI in; without it the window wants the dev server.
+      - run: npm run build
+        working-directory: ui
+      - run: cargo build -p desktop --features tauri/custom-protocol
+      - name: self-check
+        shell: bash
+        timeout-minutes: 10
+        run: |
+          app=target/debug/intellect-v2
+          data="$RUNNER_TEMP/self-check-data"
+          results="$RUNNER_TEMP/self-check-results"
+          mkdir -p "$results"
+          trap 'find "$results" -type f -print -exec cat {} \; -exec echo \;' EXIT
+          if [ "$RUNNER_OS" = Linux ]; then display="xvfb-run -a"; else display=; fi
+          check() { $display "$app" --data-dir "$data" --self-check "$1" "$results/$1.json"; }
+          status=0; "$app" --data-dir "$data" --nonsense || status=$?
+          test "$status" = 2
+          check first
+          check second
+          # The second start may come only once the first has closed its window and says so.
+          check instance > "$results/instance.out" &
+          first=$!
+          until grep -qs 'ready for a second start' "$results/instance.out"; do
+            kill -0 "$first"
+            sleep 1
+          done
+          "$app" --data-dir "$data"
+          wait "$first"

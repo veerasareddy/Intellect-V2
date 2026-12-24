@@ -3,11 +3,14 @@
 //! window of the first (REQ-REL-016).
 //!
 //! An engine that cannot start still gets a window: the start screen of the page shows why.
+//! A self-check is this same app, and ends with its result instead.
 
-use crate::bridge::Bridge;
+use crate::bridge::{Backend, Bridge};
+use crate::self_check::{self, Check};
 use crate::{context, dev_server, may_navigate};
 use runtime::engine::{DataDir, Engine, RandomIds, StartError, SystemClock};
 use runtime::log;
+use std::env;
 use std::fmt::Display;
 use std::fs;
 use std::io::{self, Write};
@@ -29,41 +32,85 @@ const SHOW: &str = "show";
 const QUIT: &str = "quit";
 
 /// Starts the engine and then the app, and returns when the app has quit. A start beside a running
-/// app only asks that one for its window.
+/// app only asks that one for its window. The arguments are those of `self_check::options`.
 pub fn run() -> ExitCode {
     log_panics();
-    let (engine, raise_request, bridge) = match start(None) {
-        Start::Elsewhere => return ExitCode::SUCCESS,
+    let options = match self_check::options(env::args_os().skip(1)) {
+        Ok(options) => options,
+        Err(error) => {
+            complain(&error);
+            return ExitCode::from(self_check::REFUSED);
+        }
+    };
+    let check = options.check;
+    let check = check.map(|(step, file)| Arc::new(Check::new(step, file, tauri::is_dev())));
+    let (engine, raise_request, bridge) = match start(options.data_dir.as_deref()) {
+        Start::Elsewhere => {
+            return check.map_or(ExitCode::SUCCESS, |check| {
+                let why = "another app runs on this data directory".to_owned();
+                check.fail("the engine started", why);
+                check.finish()
+            });
+        }
         Start::Running {
             engine,
             raise_request,
         } => {
-            let bridge = Bridge::new(engine.clone());
-            (Some(engine), Some(raise_request), bridge)
+            let backend: Arc<dyn Backend> = engine.clone();
+            let backend = match &check {
+                Some(check) => check.watched(backend),
+                None => backend,
+            };
+            (Some(engine), Some(raise_request), Bridge::new(backend))
         }
-        Start::Failed(why) => (None, None, Bridge::unavailable(why)),
+        Start::Failed(why) => {
+            if let Some(check) = check {
+                check.fail("the engine started", why);
+                return check.finish();
+            }
+            (None, None, Bridge::unavailable(why))
+        }
     };
-    match build(&bridge, raise_request) {
+    // A given data directory holds all that the app keeps, so the web view keeps nothing of its own.
+    let private = options.data_dir.is_some();
+    let checked = check.clone().zip(engine.clone());
+    match build(&bridge, raise_request, private, checked) {
         Ok(app) => {
-            let kept = engine.clone();
-            app.run_return(move |app, event| on_event(app, event, kept.as_deref()));
+            let (kept, seen) = (engine.clone(), check.clone());
+            app.run_return(move |app, event| {
+                let failed = self_check::quits_a_failed_check(&event, seen.as_deref());
+                on_event(app, event, kept.as_deref());
+                if failed {
+                    process::exit(1);
+                }
+            });
         }
         Err(error) => {
             complain(&error);
             tracing::error!("the app did not start: {error}");
+            if let Some(check) = check {
+                check.fail("the app started", error.to_string());
+            }
             return ExitCode::FAILURE;
         }
     }
     // It has ended already, and says how.
-    match engine.map(|engine| engine.shutdown()) {
-        Some(Ok(())) => ExitCode::SUCCESS,
+    let ended = engine.map(|engine| engine.shutdown());
+    match (check, ended) {
+        (Some(check), _) => check.finish(),
+        (None, Some(Ok(()))) => ExitCode::SUCCESS,
         _ => ExitCode::FAILURE,
     }
 }
 
 /// The app with its window. With a `raise_request` to watch, which only a running engine has, it
-/// also has the tray entry.
-fn build(bridge: &Bridge, raise_request: Option<PathBuf>) -> tauri::Result<App> {
+/// also has the tray entry and makes the checks of a self-check.
+fn build(
+    bridge: &Bridge,
+    raise_request: Option<PathBuf>,
+    private: bool,
+    checked: Option<(Arc<Check>, Arc<Engine>)>,
+) -> tauri::Result<App> {
     bridge
         .attach(tauri::Builder::default())
         .setup(move |app| {
@@ -71,13 +118,23 @@ fn build(bridge: &Bridge, raise_request: Option<PathBuf>) -> tauri::Result<App> 
             let title = title(&app.package_info().version);
             for window in &app.config().app.windows {
                 let dev_server = dev_server.clone();
+                let seen = checked.as_ref().map(|(check, _)| check.clone());
                 WebviewWindowBuilder::from_config(app, window)?
                     .title(&title)
-                    .on_navigation(move |url| may_navigate(url, dev_server.as_ref()))
+                    .incognito(private)
+                    .on_navigation(move |url| {
+                        let allowed = may_navigate(url, dev_server.as_ref());
+                        seen.as_ref()
+                            .map_or(allowed, |check| check.navigated(url, allowed))
+                    })
                     .on_new_window(|_, _| NewWindowResponse::Deny)
                     .build()?;
             }
             if let Some(raise_request) = raise_request {
+                if let Some((check, engine)) = &checked {
+                    let (check, engine) = (check.clone(), engine.clone());
+                    self_check::drive(check, app.handle().clone(), raise_request.clone(), engine);
+                }
                 tray(app.handle(), &title)?;
                 let handle = app.handle().clone();
                 thread::spawn(move || watch(&handle, &raise_request));
@@ -332,6 +389,31 @@ mod tests {
         panicked.unwrap_err();
         let log = fs::read_to_string(temp.0.join("logs").join("intellect.log")).unwrap();
         assert!(log.contains("no tray"), "{log}");
+    }
+
+    /// The source of `run` and `build` without its spaces. The mock runtime takes neither handler
+    /// of a window from its builder and no test may open a real one, so this pins the wiring. What
+    /// the handler of the navigation does on the real window, the self-check shows.
+    #[test]
+    fn the_window_is_built_with_the_navigation_rule_and_without_new_windows() {
+        let source = include_str!("lifecycle.rs");
+        let source = source.split("#[cfg(test)]").next().unwrap();
+        let source: String = source.split_whitespace().collect();
+        let window = "WebviewWindowBuilder::from_config(app,window)?.title(&title)\
+                      .incognito(private).on_navigation(move|url|{\
+                      letallowed=may_navigate(url,dev_server.as_ref());seen.as_ref()\
+                      .map_or(allowed,|check|check.navigated(url,allowed))})\
+                      .on_new_window(|_,_|NewWindowResponse::Deny).build()?;";
+        assert!(source.contains(window), "{source}");
+        assert_eq!(source.matches("WebviewWindowBuilder::").count(), 1);
+        assert_eq!(source.matches("WebviewWindow::builder").count(), 0);
+        assert!(source.contains("start(options.data_dir.as_deref())"));
+        assert!(source.contains("letprivate=options.data_dir.is_some();"));
+        assert!(source.contains("Check::new(step,file,tauri::is_dev())"));
+        assert!(source.contains("pubfnrun()->ExitCode{log_panics();"));
+        let quit = "letfailed=self_check::quits_a_failed_check(&event,seen.as_deref());\
+                    on_event(app,event,kept.as_deref());iffailed{process::exit(1);}";
+        assert!(source.contains(quit), "{source}");
     }
 
     #[test]
