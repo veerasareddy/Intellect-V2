@@ -15,9 +15,16 @@ const USAGE: &str = "\
 usage: cargo xtask <subcommand>
 
 subcommands:
-  check    format, clippy, tests, cargo-deny";
+  check         format, clippy, tests, cargo-deny, and spec-check when Node is present
+  spec-check    the specification checker; needs Node";
 
 const NOT_FROM_CARGO: &str = "xtask: start it with `cargo xtask`";
+
+const NODE_NOT_FOUND: &str =
+    "xtask: `node scripts/check-spec.mjs` could not be started: node was not found on the PATH";
+
+const SPEC_CHECK_NOT_RUN: &str =
+    "xtask: the spec check was NOT run: node was not found on the PATH";
 
 const CHECK: [&[&str]; 4] = [
     &["fmt", "--check"],
@@ -47,6 +54,7 @@ fn main() -> ExitCode {
 fn subcommand(args: &[OsString]) -> Result<fn() -> Result<(), String>, String> {
     match args {
         [name] if name == "check" => Ok(check),
+        [name] if name == "spec-check" => Ok(spec_check),
         _ => Err(USAGE.to_owned()),
     }
 }
@@ -54,13 +62,35 @@ fn subcommand(args: &[OsString]) -> Result<fn() -> Result<(), String>, String> {
 fn check() -> Result<(), String> {
     // Cargo names itself and the folder at run time; a path compiled in would go stale in a copied
     // checkout.
-    check_from(env::var_os("CARGO"), env::var_os("CARGO_MANIFEST_DIR"))
+    let (cargo, manifest_dir) = (env::var_os("CARGO"), env::var_os("CARGO_MANIFEST_DIR"));
+    if let Some(note) = check_from(cargo, manifest_dir, OsStr::new("node"))? {
+        eprintln!("{note}");
+    }
+    Ok(())
 }
 
-fn check_from(cargo: Option<OsString>, manifest_dir: Option<OsString>) -> Result<(), String> {
+/// The spec check comes last, so the note that it was not run is the last line of the run.
+fn check_from(
+    cargo: Option<OsString>,
+    manifest_dir: Option<OsString>,
+    node: &OsStr,
+) -> Result<Option<&'static str>, String> {
     let cargo = cargo.ok_or(NOT_FROM_CARGO)?;
     let root = workspace_root(manifest_dir)?;
-    run_steps(&CHECK, |step| run_step(&cargo, &root, step))
+    run_steps(&CHECK, |step| run_step(&cargo, &root, step))?;
+    match run_checker(node, &root) {
+        Some(result) => result.map(|()| None),
+        None => Ok(Some(SPEC_CHECK_NOT_RUN)),
+    }
+}
+
+fn spec_check() -> Result<(), String> {
+    spec_check_from(env::var_os("CARGO_MANIFEST_DIR"), OsStr::new("node"))
+}
+
+fn spec_check_from(manifest_dir: Option<OsString>, node: &OsStr) -> Result<(), String> {
+    let root = workspace_root(manifest_dir)?;
+    run_checker(node, &root).ok_or(NODE_NOT_FOUND)?
 }
 
 /// `cargo fmt` covers only the current package when it starts inside one, so the steps run in the
@@ -83,17 +113,33 @@ fn run_steps(
 
 fn run_step(cargo: &OsStr, root: &Path, step: &[&str]) -> Result<(), String> {
     let status = Command::new(cargo).args(step).current_dir(root).status();
-    step_result(&step.join(" "), status)
+    step_result(&format!("cargo {}", step.join(" ")), status)
 }
 
 fn step_result(name: &str, status: io::Result<ExitStatus>) -> Result<(), String> {
     let status =
-        status.map_err(|error| format!("xtask: `cargo {name}` could not be started: {error}"))?;
+        status.map_err(|error| format!("xtask: `{name}` could not be started: {error}"))?;
     // A child killed by a signal has no exit code and does not count as a success.
     if !status.success() {
-        return Err(format!("xtask: `cargo {name}` failed: {status}"));
+        return Err(format!("xtask: `{name}` failed: {status}"));
     }
     Ok(())
+}
+
+/// `None` when there is no `node` to start: each command decides what that means for it.
+fn run_checker(node: &OsStr, root: &Path) -> Option<Result<(), String>> {
+    match checker(node, root).status() {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        status => Some(step_result("node scripts/check-spec.mjs", status)),
+    }
+}
+
+fn checker(node: &OsStr, root: &Path) -> Command {
+    let mut command = Command::new(node);
+    command
+        .arg(Path::new("scripts").join("check-spec.mjs"))
+        .current_dir(root);
+    command
 }
 
 #[cfg(test)]
@@ -115,12 +161,76 @@ mod tests {
     #[test]
     fn check_runs_its_steps_with_the_cargo_it_is_given() {
         // `true` and `false` stand in for cargo, and the steps run in the folder of the test.
-        let check = |cargo: &str| check_from(Some(cargo.into()), Some("./xtask".into()));
-        assert_eq!(check("true"), Ok(()));
+        let node = OsStr::new("true");
+        let check = |cargo: &str| check_from(Some(cargo.into()), Some("./xtask".into()), node);
+        assert_eq!(check("true"), Ok(None));
         assert!(check("false").unwrap_err().contains("`cargo fmt --check`"));
         // No such folder: if a real cargo is ever started here, it must not run this test again.
-        let refused = check_from(None, Some("no-such-folder/xtask".into()));
+        let refused = check_from(None, Some("no-such-folder/xtask".into()), node);
         assert_eq!(refused, Err(NOT_FROM_CARGO.to_owned()));
+    }
+
+    #[test]
+    fn both_subcommands_are_known_and_listed() {
+        type Run = fn() -> Result<(), String>;
+        for (name, run) in [("check", check as Run), ("spec-check", spec_check)] {
+            let found = subcommand(&[name.into()]).unwrap();
+            assert!(std::ptr::fn_addr_eq(found, run), "{name}");
+            assert!(USAGE.contains(&format!("\n  {name} ")), "{name}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_checker_decides_in_both_commands() {
+        // `true` stands in for cargo, and the other programs for node.
+        let check = |node: &str| {
+            let cargo = Some("true".into());
+            check_from(cargo, Some("./xtask".into()), OsStr::new(node))
+        };
+        let spec_check = |node: &str| spec_check_from(Some("./xtask".into()), OsStr::new(node));
+
+        assert_eq!(check("true"), Ok(None));
+        assert_eq!(spec_check("true"), Ok(()));
+
+        // `src` is there and no folder can be started, so it is not the same as an absent node.
+        for (node, reason) in [("false", "failed: "), ("./src", "could not be started: ")] {
+            let named = format!("xtask: `node scripts/check-spec.mjs` {reason}");
+            assert!(check(node).unwrap_err().starts_with(&named), "{node}");
+            assert!(spec_check(node).unwrap_err().starts_with(&named), "{node}");
+        }
+
+        assert_eq!(check("no-such-program"), Ok(Some(SPEC_CHECK_NOT_RUN)));
+    }
+
+    // Not only for unix: each system reports an absent program in its own way.
+    #[test]
+    fn spec_check_fails_when_node_is_absent() {
+        let result = spec_check_from(Some("./xtask".into()), OsStr::new("no-such-program"));
+        assert_eq!(result, Err(NODE_NOT_FOUND.to_owned()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_cargo_step_is_reported_before_the_checker_is_considered() {
+        // With `false` for node too, the message tells which of the two ran first.
+        for node in ["no-such-program", "false"] {
+            let cargo = Some("false".into());
+            let result = check_from(cargo, Some("./xtask".into()), OsStr::new(node));
+            let message = result.unwrap_err();
+            assert!(message.contains("`cargo fmt --check`"), "{node}: {message}");
+        }
+    }
+
+    #[test]
+    fn the_checker_is_the_script_of_the_folder_given() {
+        // Built and not started, so no test runs the real checker.
+        let command = checker(OsStr::new("node"), Path::new(".."));
+        assert_eq!(command.get_program(), "node");
+        assert_eq!(command.get_current_dir(), Some(Path::new("..")));
+        let args: Vec<&OsStr> = command.get_args().collect();
+        assert_eq!(args, [Path::new("scripts/check-spec.mjs")]);
+        assert!(Path::new("../scripts/check-spec.mjs").is_file());
     }
 
     #[test]
@@ -164,7 +274,7 @@ mod tests {
     #[test]
     fn a_step_that_ends_non_zero_or_by_a_signal_is_a_failure_and_is_named() {
         use std::os::unix::process::ExitStatusExt;
-        let ended = |wait_status| step_result("fmt", Ok(ExitStatus::from_raw(wait_status)));
+        let ended = |wait_status| step_result("cargo fmt", Ok(ExitStatus::from_raw(wait_status)));
         let (exit_1, killed) = (1 << 8, 9);
         assert_eq!(ended(0), Ok(()));
         assert!(ended(exit_1).unwrap_err().contains("`cargo fmt` failed"));
