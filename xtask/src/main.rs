@@ -152,6 +152,7 @@ mod tests {
     use super::*;
 
     /// Stands in for the architecture test, which has its own tests.
+    #[cfg(unix)]
     const ARCHITECTURE_HOLDS: fn(&OsStr, &Path) -> Result<(), String> = |_, _| Ok(());
 
     #[test]
