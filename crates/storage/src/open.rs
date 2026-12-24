@@ -1,0 +1,458 @@
+//! Opens `intellect.db` for its one writer: the settings of 10 §1 and the migrations of 10 §10.
+
+use rusqlite::Connection;
+use rusqlite::types::{FromSql, ToSql};
+use rusqlite_migration::{M, Migrations};
+use std::env::consts::OS;
+use std::fmt;
+use std::path::Path;
+
+const MAIN_0001: &str = include_str!("../migrations/main/0001_journal_and_config.sql");
+
+/// In the order of their numbers. The file holds in `user_version` how many it has.
+const MAIN: &[M] = &[M::up(MAIN_0001)];
+
+/// The connection of the journal writer, on a file that has every migration of this build. The
+/// file is created if it is missing.
+pub fn write_connection(path: &Path) -> Result<Connection, OpenError> {
+    let db = Connection::open(path)?;
+    // SQLite opens a file that it may not write for reading, without an error.
+    if db.is_readonly("main")? {
+        return Err(OpenError::ReadOnly);
+    }
+    let mut db = configured(db, OS)?;
+    Migrations::from_slice(MAIN).to_latest(&mut db)?;
+    // Last, because the mode is written into the file, and a file of an unknown version is
+    // refused before that.
+    set(&db, "journal_mode", "wal".to_owned())?;
+    Ok(db)
+}
+
+/// The settings that hold for the connection only. `system` is a name of `std::env::consts::OS`.
+fn configured(db: Connection, system: &str) -> Result<Connection, OpenError> {
+    const FULL: i64 = 2;
+    set(&db, "synchronous", FULL)?;
+    // Only macOS has `F_FULLFSYNC`.
+    set(&db, "fullfsync", i64::from(system == "macos"))?;
+    set(&db, "foreign_keys", 1)?;
+    set(&db, "wal_autocheckpoint", 0)?;
+    Ok(db)
+}
+
+/// SQLite can leave a setting as it was without an error, so each one is read back.
+fn set<T>(db: &Connection, name: &'static str, value: T) -> Result<(), OpenError>
+where
+    T: ToSql + FromSql + PartialEq,
+{
+    db.pragma_update(None, name, &value)?;
+    let taken: T = db.pragma_query_value(None, name, |row| row.get(0))?;
+    if taken == value {
+        Ok(())
+    } else {
+        Err(OpenError::SettingNotTaken(name))
+    }
+}
+
+#[derive(Debug)]
+pub enum OpenError {
+    /// SQLite failed. A migration that did not finish left nothing in the file.
+    Sqlite(rusqlite::Error),
+    /// The file can be read but not written.
+    ReadOnly,
+    /// SQLite reported no error, but this setting does not read back as it was set.
+    SettingNotTaken(&'static str),
+    /// The file has a schema version that this build does not know. No migration was applied and
+    /// no schema or row was changed. SQLite may have moved a write-ahead log into the file.
+    UnknownVersion(rusqlite_migration::Error),
+}
+
+impl From<rusqlite::Error> for OpenError {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Sqlite(error)
+    }
+}
+
+impl From<rusqlite_migration::Error> for OpenError {
+    fn from(error: rusqlite_migration::Error) -> Self {
+        match error {
+            rusqlite_migration::Error::RusqliteError { err, .. } => Self::Sqlite(err),
+            other => Self::UnknownVersion(other),
+        }
+    }
+}
+
+impl fmt::Display for OpenError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Sqlite(error) => write!(f, "cannot open the database: {error}"),
+            Self::ReadOnly => f.write_str("the database file is read-only"),
+            Self::SettingNotTaken(name) => {
+                write!(f, "the database did not take the setting `{name}`")
+            }
+            Self::UnknownVersion(error) => write!(
+                f,
+                "this build does not know the schema version of the database: {error}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for OpenError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::Params;
+    use rusqlite::config::DbConfig;
+    use rusqlite::types::Value;
+    use std::fs;
+    use std::path::PathBuf;
+
+    const SPEC: &str = include_str!("../../../docs/spec/data/10-storage.md");
+
+    /// A fresh folder under the system's temporary folder, removed at the end of the test.
+    struct Temp(PathBuf);
+
+    impl Temp {
+        fn new(test: &str) -> Self {
+            let name = format!("intellect-open-{}-{test}", std::process::id());
+            let dir = std::env::temp_dir().join(name);
+            fs::create_dir(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn file(&self) -> PathBuf {
+            self.0.join("intellect.db")
+        }
+    }
+
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn pragma<T: FromSql>(db: &Connection, name: &str) -> T {
+        db.pragma_query_value(None, name, |row| row.get(0)).unwrap()
+    }
+
+    /// `synchronous` (2 is FULL), `fullfsync`, `foreign_keys` and `wal_autocheckpoint`.
+    fn settings(db: &Connection) -> [i64; 4] {
+        let names = [
+            "synchronous",
+            "fullfsync",
+            "foreign_keys",
+            "wal_autocheckpoint",
+        ];
+        names.map(|name| pragma(db, name))
+    }
+
+    /// Every table, index and trigger, without the indexes SQLite makes for a key.
+    fn objects(db: &Connection) -> Vec<String> {
+        let sql = "SELECT type || ' ' || name FROM sqlite_schema WHERE sql NOT NULL ORDER BY 1";
+        let mut query = db.prepare(sql).unwrap();
+        let names = query.query_map([], |row| row.get(0)).unwrap();
+        names.map(Result::unwrap).collect()
+    }
+
+    fn rows(db: &Connection, table: &str) -> Vec<Vec<Value>> {
+        let mut query = db.prepare(&format!("SELECT * FROM {table}")).unwrap();
+        let columns = query.column_count();
+        let row = query.query_map([], |row| (0..columns).map(|i| row.get(i)).collect());
+        row.unwrap().map(Result::unwrap).collect()
+    }
+
+    /// The message with which SQLite refuses the statement.
+    fn refused(db: &Connection, sql: &str, values: impl Params) -> String {
+        db.execute(sql, values).unwrap_err().to_string()
+    }
+
+    fn add_journal_row(db: &Connection) {
+        let sql = "INSERT INTO journal VALUES (1, x'01', 'config', 1, 1, 1, 5, 6, x'02', NULL, \
+                   x'03', x'04', 7)";
+        assert_eq!(db.execute(sql, []).unwrap(), 1);
+    }
+
+    #[test]
+    fn the_bundled_sqlite_has_the_fix_of_the_write_ahead_reset() {
+        let version = rusqlite::version_number();
+        assert!(version >= 3_051_003, "{version}");
+    }
+
+    #[test]
+    fn every_setting_reads_back_as_set() {
+        let temp = Temp::new("settings");
+        let db = write_connection(&temp.file()).unwrap();
+        assert_eq!(pragma::<String>(&db, "journal_mode"), "wal");
+        let full_fsync = i64::from(cfg!(target_os = "macos"));
+        assert_eq!(settings(&db), [2, full_fsync, 1, 0]);
+    }
+
+    #[test]
+    fn no_setting_rests_on_a_default_and_only_macos_asks_for_fullfsync() {
+        let temp = Temp::new("defaults");
+        for (system, full_fsync) in [("macos", 1), ("windows", 0), ("linux", 0)] {
+            let db = Connection::open(temp.file()).unwrap();
+            let opposite = [
+                ("synchronous", 1),
+                ("fullfsync", 1 - full_fsync),
+                ("foreign_keys", 0),
+                ("wal_autocheckpoint", 1000),
+            ];
+            for (name, value) in opposite {
+                db.pragma_update(None, name, value).unwrap();
+            }
+            assert_eq!(settings(&db), opposite.map(|(_, value)| value));
+            let db = configured(db, system).unwrap();
+            assert_eq!(settings(&db), [2, full_fsync, 1, 0], "{system}");
+        }
+    }
+
+    #[test]
+    fn a_setting_that_sqlite_does_not_take_is_an_error() {
+        // A database in memory has no write-ahead log, and SQLite does not call that an error.
+        let error = write_connection(Path::new(":memory:")).unwrap_err();
+        let message = "the database did not take the setting `journal_mode`";
+        assert_eq!(error.to_string(), message);
+    }
+
+    #[test]
+    fn the_schema_holds_the_statements_of_10_word_for_word_and_nothing_unnamed() {
+        for start in ["CREATE TABLE journal (", "CREATE TABLE config_effective ("] {
+            let (_, statements) = SPEC.split_once(start).unwrap();
+            let (statements, _) = statements.split_once("```").unwrap();
+            assert!(MAIN_0001.contains(&format!("\n{start}{statements}")));
+        }
+        let temp = Temp::new("schema");
+        let db = write_connection(&temp.file()).unwrap();
+        let expected = [
+            "index journal_correlation",
+            "index journal_idempotency",
+            "table config_audit",
+            "table config_effective",
+            "table config_versions",
+            "table journal",
+            "trigger journal_no_delete",
+            "trigger journal_no_update",
+        ];
+        assert_eq!(objects(&db), expected);
+    }
+
+    #[test]
+    fn a_journal_row_cannot_be_changed_or_deleted() {
+        let temp = Temp::new("journal");
+        let db = write_connection(&temp.file()).unwrap();
+        add_journal_row(&db);
+        let before = rows(&db, "journal");
+        for sql in ["UPDATE journal SET crc32c = 8", "DELETE FROM journal"] {
+            assert_eq!(refused(&db, sql, []), "journal is append-only", "{sql}");
+            assert_eq!(rows(&db, "journal"), before, "{sql}");
+        }
+    }
+
+    #[test]
+    fn a_waiting_field_has_one_row_and_waits_for_one_of_two_things() {
+        let temp = Temp::new("effective");
+        let db = write_connection(&temp.file()).unwrap();
+        let sql = "INSERT INTO config_effective VALUES (?1, '1', '2', 2, ?2)";
+        for (field, waits_for) in [("a", "NEXT_FLAT"), ("b", "RESTART")] {
+            assert_eq!(db.execute(sql, [field, waits_for]).unwrap(), 1);
+        }
+        let before = rows(&db, "config_effective");
+        for waits_for in ["HOT", "NEXT_TRADE", "next_flat", ""] {
+            let message = refused(&db, sql, ["c", waits_for]);
+            assert!(message.starts_with("CHECK constraint failed"), "{message}");
+        }
+        let message = refused(&db, sql, ["a", "RESTART"]);
+        assert_eq!(message, "UNIQUE constraint failed: config_effective.field");
+        assert_eq!(rows(&db, "config_effective"), before);
+    }
+
+    #[test]
+    fn the_version_and_audit_tables_have_the_columns_that_10_describes() {
+        let temp = Temp::new("columns");
+        let db = write_connection(&temp.file()).unwrap();
+        let columns = |table: &str| -> Vec<String> {
+            let sql = "SELECT concat_ws(' ', name, type, iif(\"notnull\", 'NOT NULL', NULL), \
+                       'DEFAULT ' || dflt_value, iif(pk, 'KEY ' || pk, NULL)) \
+                       FROM pragma_table_info(?1)";
+            let mut query = db.prepare(sql).unwrap();
+            let columns = query.query_map([table], |row| row.get(0)).unwrap();
+            columns.map(Result::unwrap).collect()
+        };
+        let versions = [
+            "version INTEGER KEY 1",
+            "hash TEXT NOT NULL",
+            "body TEXT NOT NULL",
+            "cause TEXT NOT NULL",
+            "ts_ns INTEGER NOT NULL",
+        ];
+        assert_eq!(columns("config_versions"), versions);
+        let audit = [
+            "version INTEGER NOT NULL KEY 1",
+            "field TEXT NOT NULL KEY 2",
+            "old_value TEXT NOT NULL",
+            "new_value TEXT NOT NULL",
+            "ts_ns INTEGER NOT NULL",
+            "reason TEXT",
+            "waits_for TEXT",
+            "old_waiting INTEGER NOT NULL",
+        ];
+        assert_eq!(columns("config_audit"), audit);
+    }
+
+    #[test]
+    fn an_audit_line_belongs_to_a_version_and_says_what_waits() {
+        let temp = Temp::new("audit");
+        let db = write_connection(&temp.file()).unwrap();
+        let version = "INSERT INTO config_versions VALUES (1, 'h', '{}', 'OWNER_EDIT', 5)";
+        assert_eq!(db.execute(version, []).unwrap(), 1);
+
+        let sql = "INSERT INTO config_audit VALUES (?1, ?2, '1', '2', 5, NULL, ?3, ?4)";
+        for line in [
+            (1, "a", None, 0),
+            (1, "b", Some("NEXT_FLAT"), 1),
+            (1, "c", Some("RESTART"), 0),
+        ] {
+            assert_eq!(db.execute(sql, line).unwrap(), 1);
+        }
+        let before = rows(&db, "config_audit");
+        for (line, message) in [
+            ((1, "a", None, 0), "UNIQUE constraint failed"),
+            ((2, "d", None, 0), "FOREIGN KEY constraint failed"),
+            (
+                (1, "d", Some("HOT"), 0),
+                "CHECK constraint failed: waits_for",
+            ),
+            ((1, "d", Some(""), 0), "CHECK constraint failed: waits_for"),
+            ((1, "d", None, 2), "CHECK constraint failed: old_waiting"),
+            ((1, "d", None, -1), "CHECK constraint failed: old_waiting"),
+        ] {
+            let refusal = refused(&db, sql, line);
+            assert!(refusal.starts_with(message), "{refusal}");
+        }
+        assert_eq!(rows(&db, "config_audit"), before);
+    }
+
+    #[test]
+    fn a_second_open_applies_nothing_and_keeps_every_row() {
+        let temp = Temp::new("twice");
+        let db = write_connection(&temp.file()).unwrap();
+        add_journal_row(&db);
+        let before = (objects(&db), rows(&db, "journal"));
+        assert_eq!(pragma::<i64>(&db, "user_version"), 1);
+        drop(db);
+
+        let db = write_connection(&temp.file()).unwrap();
+        assert_eq!((objects(&db), rows(&db, "journal")), before);
+        assert_eq!(pragma::<i64>(&db, "user_version"), 1);
+    }
+
+    #[test]
+    fn a_file_of_an_unknown_version_is_refused_and_not_written() {
+        let temp = Temp::new("unknown");
+        for version in [2, i32::MAX, -1] {
+            let db = Connection::open(temp.file()).unwrap();
+            db.pragma_update(None, "user_version", version).unwrap();
+            drop(db);
+            let before = fs::read(temp.file()).unwrap();
+
+            let error = write_connection(&temp.file()).unwrap_err();
+            assert!(matches!(error, OpenError::UnknownVersion(_)), "{error}");
+            let start = "this build does not know the schema version of the database: ";
+            let message = error.to_string();
+            assert!(message.starts_with(start), "{message}");
+            assert!(message.len() > start.len(), "no cause: {message}");
+
+            assert!(fs::read(temp.file()).unwrap() == before, "{version}");
+            assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 1);
+        }
+    }
+
+    #[test]
+    fn a_refused_file_keeps_what_its_write_ahead_log_holds() {
+        let temp = Temp::new("log");
+        let db = Connection::open(temp.file()).unwrap();
+        // As after a crash: the log stays beside the file when the connection closes.
+        db.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
+            .unwrap();
+        let sql = "PRAGMA journal_mode = wal; CREATE TABLE newer (value); \
+                   PRAGMA user_version = 2; INSERT INTO newer VALUES (7)";
+        db.execute_batch(sql).unwrap();
+        drop(db);
+        let log = temp.0.join("intellect.db-wal");
+        assert!(fs::metadata(log).unwrap().len() > 0);
+
+        let error = write_connection(&temp.file()).unwrap_err();
+        assert!(matches!(error, OpenError::UnknownVersion(_)), "{error}");
+
+        let db = Connection::open(temp.file()).unwrap();
+        assert_eq!(pragma::<i64>(&db, "user_version"), 2);
+        assert_eq!(objects(&db), ["table newer"]);
+        assert_eq!(rows(&db, "newer"), [[Value::Integer(7)]]);
+    }
+
+    #[test]
+    fn a_read_only_file_is_refused() {
+        let temp = Temp::new("read-only");
+        drop(write_connection(&temp.file()).unwrap());
+        let writable = fs::metadata(temp.file()).unwrap().permissions();
+        let mut read_only = writable.clone();
+        read_only.set_readonly(true);
+        fs::set_permissions(temp.file(), read_only).unwrap();
+        let result = write_connection(&temp.file());
+        // Before any check, because Windows does not remove a read-only file.
+        fs::set_permissions(temp.file(), writable).unwrap();
+
+        let error = result.unwrap_err();
+        assert!(matches!(error, OpenError::ReadOnly), "{error}");
+        assert_eq!(error.to_string(), "the database file is read-only");
+        write_connection(&temp.file()).unwrap();
+    }
+
+    #[test]
+    fn two_versions_can_have_one_body_and_a_cause_can_be_new() {
+        let temp = Temp::new("versions");
+        let db = write_connection(&temp.file()).unwrap();
+        // An owner who sets a value back, and a cause that only a later build writes.
+        let sql = "INSERT INTO config_versions VALUES (?1, 'h', '{}', ?2, 5)";
+        for (version, cause) in [(2, "OWNER_EDIT"), (4, "OWNER_EDIT"), (5, "ROLLBACK")] {
+            assert_eq!(db.execute(sql, (version, cause)).unwrap(), 1);
+        }
+    }
+
+    #[test]
+    fn a_migration_that_fails_leaves_nothing_in_the_file() {
+        let temp = Temp::new("fails");
+        let db = Connection::open(temp.file()).unwrap();
+        // The last table of the migration, so the statements before it have already run.
+        db.execute("CREATE TABLE config_audit (other)", []).unwrap();
+        drop(db);
+
+        let error = write_connection(&temp.file()).unwrap_err();
+        assert!(matches!(error, OpenError::Sqlite(_)), "{error}");
+        let start = "cannot open the database: table config_audit already exists";
+        assert!(error.to_string().starts_with(start), "{error}");
+
+        let db = Connection::open(temp.file()).unwrap();
+        assert_eq!(objects(&db), ["table config_audit"]);
+        assert_eq!(pragma::<i64>(&db, "user_version"), 0);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_opened_is_an_error() {
+        let temp = Temp::new("not-opened");
+        let other = "not a database\n".repeat(100);
+        fs::write(temp.file(), &other).unwrap();
+        for (path, cause) in [
+            (temp.0.clone(), "unable to open database file"),
+            (temp.file(), "file is not a database"),
+        ] {
+            let error = write_connection(&path).unwrap_err();
+            assert!(matches!(error, OpenError::Sqlite(_)), "{error}");
+            let start = format!("cannot open the database: {cause}");
+            assert!(error.to_string().starts_with(&start), "{error}");
+        }
+        assert_eq!(fs::read(temp.file()).unwrap(), other.as_bytes());
+    }
+}
