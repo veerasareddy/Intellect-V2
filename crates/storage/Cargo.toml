@@ -1,0 +1,6 @@
+[package]
+name = "storage"
+edition.workspace = true
+
+[lints]
+workspace = true
