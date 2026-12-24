@@ -233,8 +233,7 @@ I give no recommendation on a risk figure.
 
 | What | When |
 |---|---|
-| Say the freeze word for ADR-0038 (CR-114, CR-115); its independent reviews are done. It changes one requirement by name, REQ-CFG-009 | now: the rest of M0 waits for it |
-| **M1b-01:** read the decision record of the M1b readings (ADR-0039) and renew the freeze. It changes REQ-TEST-005 and REQ-MD-004, each confirmed by you by name. **No spike run happens before that** (D-48) | now, together with ADR-0038 |
+| The freeze word for ADR-0038 (REQ-CFG-009) and ADR-0039 (REQ-TEST-005, REQ-MD-004; task M1b-01) | **done on 2026-12-24 (D-56)** |
 | **M1b answers:** of Q6, two points are still open: which market-data subscriptions the IBKR account holds and whether they are enabled for the API, and whether the DXFeed subscription is your own with DXFeed. M1b-04 and M1b-08 are answered for you above (the repository stays as it is; the spike folder and the stay-awake rule), and you can change either | now: M1b has waits of whole days (an expiry day and the day after; providers' written answers on licences), so a late start costs calendar time |
 | M1b-03: write into the guard file of that folder the ports, client ids and hours V1 uses, and tell the agent three things without names: whether the spike's sign-ins and API application differ from V1's; on which device V1's live IBKR session runs; whether V1 shares this Mac's internet address | after M1b-08 |
 | M1b-05 … M1b-07: sign in to IB Gateway (paper) and tastytrade (the sandbox, and a read-only grant for data), and write the hours in which a data run may happen into the guard file; credentials go into the keychain by your hand only | M1b, after M1b-03 |

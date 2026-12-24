@@ -3,8 +3,7 @@
 **Status:** Accepted — owner decision D-48 ("Approve M1b list", 2026-12-23), for the nineteen
 readings B1 … B19 of `docs/proposals/2026-12-23-m1b-task-list.md` §3. Section F holds the points
 that go beyond that approval. The record has had its independent review (Verification). **The
-freeze is not yet renewed.** The record waits for the owner, who confirms the two reworded
-requirements by name. No run of the spike happens before the renewal.
+owner renewed the freeze with this record on 2026-12-24** (decision D-56).
 **Changes the wording of two requirements:** REQ-TEST-005 (B17) and REQ-MD-004 (B18). No
 requirement is added or retired.
 **Amends:** ADR-0023 (point 5: for the market-data rows of the DXLink stream, evidence may also

@@ -5,9 +5,8 @@
 M0-21" of its §7 point 4. This record and its edits were read by Claude Opus 5.6 on
 2026-12-24: a first read (one blocker, five major and seven minor points), a confirming
 read (two major and six minor points) and a final read (four minor points), all worked in
-(Verification). **The freeze is not yet
-renewed.** This record and its edits wait for the owner's `DESIGN_FROZEN`. Until then the
-specification as frozen by D-51 stands, and no code and no test relies on this record.
+(Verification). **The owner renewed the freeze with this record on 2026-12-24** (decision
+D-56).
 **Changes the wording of one requirement:** REQ-CFG-009 (CR-115). No requirement is added or
 retired.
 **Amends:** ADR-0016 (what a ConfigReceipt holds); ADR-0036 (the correction RV-15 is written
@@ -520,8 +519,8 @@ at the end of section C, which this record does not decide.
 - No UI gate was run on the changed text: no file outside `docs/` is changed by this record.
 - Claude Opus 5.6 read this record and its edits on 2026-12-24, read-only, three times: a
   first read (one blocker, five major and seven minor points), a confirming read (two major
-  and six minor points) and a final read (four minor points), all worked in. The freeze is not
-  yet renewed.
+  and six minor points) and a final read (four minor points), all worked in. The owner renewed
+  the freeze after them (D-56).
 - The first read. The blocker: the text gave the manual routes a reason that is untrue of the
   live route ("no command of its own"), and its rule for the value in force did not hold for
   the state the ModeController holds. The major ones: M0-60 and section E left out two built

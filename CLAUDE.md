@@ -20,10 +20,10 @@ and the owner's approval first.
 ## 2. Current gate
 
 The owner froze the specification on 2026-12-23 (`DESIGN_FROZEN`, decision D-44; ADR-0023 …
-ADR-0035), renewed the freeze the same day with ADR-0036 (decision D-47) and again on 2026-12-24
-with ADR-0037 (decision D-51). A change to it needs an ADR, the owner's approval and a new
-freeze; writing a result into a cell or a licence row of 31 is not such a change: it needs the
-strict review and the owner's merge (31 §2, §6).
+ADR-0035), renewed the freeze the same day with ADR-0036 (decision D-47) and twice on 2026-12-24,
+with ADR-0037 (decision D-51) and with ADR-0038 and ADR-0039 (decision D-56). A change to it
+needs an ADR, the owner's approval and a new freeze; writing a result into a cell or a licence
+row of 31 is not such a change: it needs the strict review and the owner's merge (31 §2, §6).
 
 The owner approved the M0 task list on 2026-12-23 (decision D-45;
 `docs/proposals/2026-12-23-m0-task-list.md`). **M0 is the active milestone**: only the tasks of
@@ -35,12 +35,12 @@ it. **Rust code is written only inside a task of the M0 list, in the order of th
 The capability spike M1b is the one piece of work that may run beside the active milestone, on
 its own approved task list and outside the product code.
 
-A comparison with V1 followed (decision D-50). ADR-0037 holds its corrections. Its section B
-lists accepted decisions whose text is not written yet: **until a row's text is written and
-frozen, the frozen specification stands, and no code or test relies on that row.** The author of
-a task list reads that section first.
+A comparison with V1 followed (decision D-50). ADR-0037 holds its corrections. Its section B and
+that of ADR-0038 list accepted decisions whose text is not written yet: **until a row's text is
+written and frozen, the frozen specification stands, and no code or test relies on that row.** The
+author of a task list reads those sections first.
 
-Only the UI and the specification exist today. The UI runs on a frozen in-browser TypeScript mock
+The Rust workspace grows task by task. The UI runs on a frozen in-browser TypeScript mock
 (`ui/src/engine`, `ui/src/mock`) that is deleted screen by screen as the Rust simulator takes over
 (ADR-0028). Do not add logic to it.
 

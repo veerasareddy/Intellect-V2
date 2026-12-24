@@ -1,7 +1,7 @@
 # The pages, the system controls and the Config screen: change register
 
 **Status:** ACCEPTED AS RECOMMENDED on 2026-12-24: rows CR-114 and CR-115 by the owner (decision D-52), every other row by his delegation (decision D-54) · **Written by:** Claude Fable 5.2 · **Reviewed by:** Claude Opus 5.6, read-only, three reads (§9) · **Decides:** Veera
-**2026-12-24:** the owner accepted rows CR-114 and CR-115 as recommended, by the way "Before M0-21" of §7 point 4 (decision D-52). They are written down as ADR-0038; the freeze is not yet renewed. The text of every other row is not written, and the frozen specification stands until it is written and frozen. One sentence of CR-101 is replaced: the live manual route is reached only through Go Live (the decision sheet, part B1).
+**2026-12-24:** the owner accepted rows CR-114 and CR-115 as recommended, by the way "Before M0-21" of §7 point 4 (decision D-52). They are written down as ADR-0038, and the freeze is renewed with it (decision D-56). The text of every other row is not written, and the frozen specification stands until it is written and frozen. One sentence of CR-101 is replaced: the live manual route is reached only through Go Live (the decision sheet, part B1).
 
 The owner asked on 2026-12-24 whether the built pages are well connected to the specification
 and what could be simpler. He added two points of his own: the Restart, Shutdown, Dry Run and
