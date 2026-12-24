@@ -826,38 +826,38 @@ fn linux(folder: &Path) -> Machine {
     ]
 }
 
-/// The size of the memory stays unknown: the registry does not have it as a number.
+/// One question to PowerShell. The registry calls Windows 11 "Windows 10", and the words of `fsutil`
+/// change with the language of the system.
 fn windows(folder: &Path) -> Machine {
-    let read = |key: &str, name: &str| {
-        let args = ["query", &format!("HKLM\\{key}"), "/v", name];
-        field(
-            &output("C:\\Windows\\System32\\reg.exe", &args)?,
-            name,
-            "REG_SZ",
-        )
-    };
-    let hardware = "HARDWARE\\DESCRIPTION\\System";
-    let version = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion";
-    let drive = folder.ancestors().last().and_then(Path::to_str);
-    let volume = |drive| {
-        let args = ["fsinfo", "volumeinfo", drive];
-        output("C:\\Windows\\System32\\fsutil.exe", &args)
-    };
+    let drive = folder.ancestors().last().unwrap_or(folder).display();
+    let script = format!(
+        "[Console]::OutputEncoding = [Text.UTF8Encoding]::new(); \
+         $machine = Get-CimInstance Win32_ComputerSystem; \
+         $processor = Get-CimInstance Win32_Processor | Select-Object -First 1; \
+         $system = Get-CimInstance Win32_OperatingSystem; \
+         'model=' + $machine.Model; \
+         'processor=' + $processor.Name; \
+         'memory=' + $machine.TotalPhysicalMemory + ' bytes'; \
+         'system=' + $system.Caption; \
+         'kernel=' + $system.Version; \
+         'file system=' + [IO.DriveInfo]::new('{drive}').DriveFormat; \
+         exit 0"
+    );
+    let program = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
+    let printed = output(
+        program,
+        &["-NoProfile", "-NonInteractive", "-Command", &script],
+    );
+    let printed = printed.unwrap_or_default();
     [
-        read(&format!("{hardware}\\BIOS"), "SystemProductName"),
-        read(
-            &format!("{hardware}\\CentralProcessor\\0"),
-            "ProcessorNameString",
-        ),
-        None,
-        read(version, "ProductName"),
-        read(version, "CurrentBuild"),
-        field(
-            &drive.and_then(volume).unwrap_or_default(),
-            "File System Name",
-            ":",
-        ),
+        "model",
+        "processor",
+        "memory",
+        "system",
+        "kernel",
+        "file system",
     ]
+    .map(|name| field(&printed, name, "="))
 }
 
 #[derive(Serialize)]
@@ -1822,12 +1822,9 @@ checkpoint threshold 250
             "Ubuntu 26.04 LTS"
         );
         assert_eq!(field(release, "EMPTY", "="), None);
-        let registry = "\r\nHKEY_LOCAL_MACHINE\\HARDWARE\\DESCRIPTION\\System\\BIOS\r\n    \
-                        SystemProductName    REG_SZ    Virtual Machine\r\n\r\n";
-        let model = field(registry, "SystemProductName", "REG_SZ");
-        assert_eq!(model.unwrap(), "Virtual Machine");
-        let volume = "Volume Name : \r\nFile System Name : NTFS\r\nIs ReadWrite\r\n";
-        assert_eq!(field(volume, "File System Name", ":").unwrap(), "NTFS");
+        let windows = "model=\r\nmemory=17179869184 bytes\r\nfile system=NTFS\r\n";
+        assert_eq!(field(windows, "model", "="), None);
+        assert_eq!(field(windows, "file system", "=").unwrap(), "NTFS");
     }
 
     #[test]
@@ -1880,11 +1877,10 @@ checkpoint threshold 250
             }
         }
         // A copy of the source tree need not be a Git repository, and a virtual machine need not
-        // have a model. Windows does not tell the size of the memory.
+        // have a model.
         let may_be = |name: &str| match name {
             "source_commit" => true,
             "model" => cfg!(target_os = "linux"),
-            "memory" => cfg!(windows),
             _ => false,
         };
         unknown.retain(|name| !may_be(name));
@@ -1892,8 +1888,13 @@ checkpoint threshold 250
         // Each value is in its place.
         if cfg!(target_os = "macos") {
             assert!(environment.model.contains("Mac"), "{environment:?}");
-            assert!(environment.memory.ends_with(" bytes"), "{environment:?}");
             assert!(environment.system.starts_with("macOS "));
+        }
+        if cfg!(windows) {
+            assert!(environment.system.contains("Windows"), "{environment:?}");
+        }
+        if !cfg!(target_os = "linux") {
+            assert!(environment.memory.ends_with(" bytes"), "{environment:?}");
         }
         if cfg!(unix) {
             assert_eq!(environment.kernel, output("uname", &["-r"]).unwrap());
