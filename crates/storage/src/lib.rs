@@ -16,3 +16,4 @@ pub mod open;
 pub mod paths;
 mod projection;
 pub mod read;
+pub mod rebuild;

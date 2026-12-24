@@ -1,7 +1,7 @@
 //! The integrity checks of a start (10 §4, "Boot integrity"). No backup exists yet, so the
 //! checksum of every journal row is checked.
 
-use crate::journal::Row;
+use crate::journal::{STORED_ROWS, checked_row};
 use crate::open::OpenError;
 use crate::paths::DataDir;
 use rusqlite::{Connection, OpenFlags};
@@ -42,11 +42,7 @@ fn connection(path: &Path) -> Result<Connection, OpenError> {
 /// Reads the journal row by row and never holds more than one. `seq` is the row that must come
 /// next, so after an error it names the row that was not read.
 fn first_fault(db: &Connection, seq: &mut u64) -> rusqlite::Result<Option<IntegrityError>> {
-    let mut query = db.prepare(
-        "SELECT seq, event_id, stream, stream_seq, type, schema_version, ts_ns, mono_ns, \
-         causation_id, correlation_id, idempotency_key, payload, crc32c \
-         FROM journal ORDER BY seq",
-    )?;
+    let mut query = db.prepare(STORED_ROWS)?;
     let mut rows = query.query([])?;
     while let Some(row) = rows.next()? {
         let expected = *seq;
@@ -54,22 +50,7 @@ fn first_fault(db: &Connection, seq: &mut u64) -> rusqlite::Result<Option<Integr
         if u64::try_from(found) != Ok(expected) {
             return Ok(Some(IntegrityError::Gap { expected, found }));
         }
-        let (causation_id, correlation_id): (Option<_>, Option<_>) = (row.get(8)?, row.get(9)?);
-        let fields = Row {
-            seq: expected,
-            event_id: &row.get(1)?,
-            stream: &row.get::<_, String>(2)?,
-            stream_seq: row.get(3)?,
-            event_type: row.get(4)?,
-            schema_version: row.get(5)?,
-            ts_ns: row.get(6)?,
-            mono_ns: row.get(7)?,
-            causation_id: causation_id.as_ref(),
-            correlation_id: correlation_id.as_ref(),
-            idempotency_key: &row.get(10)?,
-            payload: &row.get::<_, Vec<u8>>(11)?,
-        };
-        if fields.crc32c()? != row.get::<_, u32>(12)? {
+        if checked_row(row, |_| ())?.is_none() {
             return Ok(Some(IntegrityError::Checksum { seq: expected }));
         }
         *seq += 1;
@@ -130,7 +111,7 @@ impl std::error::Error for IntegrityError {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::journal::{CHECKPOINT_THRESHOLD, JournalWriter};
+    use crate::journal::{CHECKPOINT_THRESHOLD, JournalWriter, Row};
     use intellect_core::event::{ConfigCause, ConfigVersionApplied, Event, Record, Stream};
     use intellect_core::id::{CommandId, EventId, IdempotencyKey};
     use intellect_core::time::{MonoNs, TsNs};

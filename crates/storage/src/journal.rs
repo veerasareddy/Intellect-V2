@@ -15,9 +15,12 @@ use crate::instance::{InstanceError, InstanceLock};
 use crate::open::{OpenError, write_connection};
 use crate::paths::DataDir;
 use crate::projection::project;
-use intellect_core::event::{Event, LinkedId, Record};
+use intellect_core::event::{Event, EventError, EventType, LinkedId, Record};
+use intellect_core::id::{EventId, IdError, IdempotencyKey};
+use intellect_core::time::{MonoNs, TsNs};
 use rusqlite::{Connection, Transaction, TransactionBehavior, ffi, params};
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 use std::fmt;
 use std::io;
 use std::iter;
@@ -307,7 +310,7 @@ impl<P: Project> Writer<P> {
 
 /// The frames in the write-ahead log and how many of them are checkpointed, after a checkpoint in
 /// this mode. `NOOP` only counts.
-fn wal_checkpoint(db: &Connection, mode: &str) -> rusqlite::Result<(i64, i64)> {
+pub(crate) fn wal_checkpoint(db: &Connection, mode: &str) -> rusqlite::Result<(i64, i64)> {
     let sql = format!("PRAGMA wal_checkpoint({mode})");
     db.query_row(&sql, [], |row| {
         // SQLite reports in a column, not as an error, that another connection blocked it.
@@ -360,8 +363,27 @@ impl Row<'_> {
         Ok(crc32c::crc32c(&encoded(self)?))
     }
 
+    /// The record that was stored, the counterpart of the function `insert`. When a type gets a
+    /// second schema version, it needs one arm for each.
+    pub(crate) fn record(&self) -> Result<Record, RecordError> {
+        let event = match EventType::from_row(self.event_type, self.schema_version)? {
+            EventType::ConfigVersionApplied => Event::ConfigVersionApplied(decoded(self.payload)?),
+        };
+        let linked = |id: Option<&[u8; 16]>| id.map(|id| LinkedId::from_bytes(*id)).transpose();
+        Ok(Record {
+            event_id: EventId::from_bytes(*self.event_id)?,
+            stream: self.stream.parse()?,
+            ts_ns: TsNs(self.ts_ns),
+            mono_ns: MonoNs(self.mono_ns),
+            causation_id: linked(self.causation_id)?,
+            correlation_id: linked(self.correlation_id)?,
+            idempotency_key: IdempotencyKey::from_bytes(*self.idempotency_key),
+            event,
+        })
+    }
+
     /// Never `INSERT OR REPLACE`: it would overwrite a row in spite of the triggers.
-    fn insert(&self, tx: &Transaction) -> rusqlite::Result<()> {
+    pub(crate) fn insert(&self, tx: &Transaction) -> rusqlite::Result<()> {
         let values = params![
             self.seq,
             self.event_id,
@@ -401,6 +423,85 @@ pub(crate) struct Row<'a> {
     pub payload: &'a [u8],
 }
 
+/// The whole journal in its order, for `checked_row`.
+pub(crate) const STORED_ROWS: &str = "SELECT seq, event_id, stream, stream_seq, type, \
+     schema_version, ts_ns, mono_ns, causation_id, correlation_id, idempotency_key, payload, \
+     crc32c FROM journal ORDER BY seq";
+
+/// Reads one of `STORED_ROWS` and hands it to `then`. `None` says that its checksum is wrong.
+pub(crate) fn checked_row<T>(
+    row: &rusqlite::Row,
+    then: impl FnOnce(&Row) -> T,
+) -> rusqlite::Result<Option<T>> {
+    let (causation_id, correlation_id): (Option<_>, Option<_>) = (row.get(8)?, row.get(9)?);
+    let stored = Row {
+        seq: row.get(0)?,
+        event_id: &row.get(1)?,
+        stream: &row.get::<_, String>(2)?,
+        stream_seq: row.get(3)?,
+        event_type: row.get(4)?,
+        schema_version: row.get(5)?,
+        ts_ns: row.get(6)?,
+        mono_ns: row.get(7)?,
+        causation_id: causation_id.as_ref(),
+        correlation_id: correlation_id.as_ref(),
+        idempotency_key: &row.get(10)?,
+        payload: &row.get::<_, Vec<u8>>(11)?,
+    };
+    let right = stored.crc32c()? == row.get::<_, u32>(12)?;
+    Ok(right.then(|| then(&stored)))
+}
+
+/// Reads a whole payload. Bytes that are left over are an error.
+fn decoded<T: DeserializeOwned>(payload: &[u8]) -> Result<T, RecordError> {
+    match postcard::take_from_bytes(payload)? {
+        (value, []) => Ok(value),
+        (_, rest) => Err(RecordError::LeftOver(rest.len())),
+    }
+}
+
+/// Why a stored row with a right checksum is not a record of this build.
+#[derive(Debug, PartialEq)]
+pub enum RecordError {
+    /// The type, its schema version or the stream is not known.
+    Event(EventError),
+    Id(IdError),
+    Payload(postcard::Error),
+    /// The payload goes on for this many bytes after its event.
+    LeftOver(usize),
+}
+
+impl From<EventError> for RecordError {
+    fn from(error: EventError) -> Self {
+        Self::Event(error)
+    }
+}
+
+impl From<IdError> for RecordError {
+    fn from(error: IdError) -> Self {
+        Self::Id(error)
+    }
+}
+
+impl From<postcard::Error> for RecordError {
+    fn from(error: postcard::Error) -> Self {
+        Self::Payload(error)
+    }
+}
+
+impl fmt::Display for RecordError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Event(error) => error.fmt(f),
+            Self::Id(error) => error.fmt(f),
+            Self::Payload(error) => write!(f, "the payload cannot be decoded: {error}"),
+            Self::LeftOver(count) => write!(f, "the payload has {count} bytes left over"),
+        }
+    }
+}
+
+impl std::error::Error for RecordError {}
+
 #[derive(Debug)]
 pub enum JournalError {
     /// The lock of the data directory was not taken. No database was opened.
@@ -437,8 +538,7 @@ mod tests {
     use intellect_core::event::{
         ConfigCause, ConfigChange, ConfigVersionApplied, Stream, WaitsFor,
     };
-    use intellect_core::id::{CommandId, EventId, IdempotencyKey};
-    use intellect_core::time::{MonoNs, TsNs};
+    use intellect_core::id::CommandId;
     use rusqlite::types::Value;
     use std::fs;
     use std::sync::OnceLock;
@@ -883,6 +983,84 @@ mod tests {
         // Computed outside this program, from the wire format of `postcard` and the polynomial.
         assert_eq!(row(Some(&id), None), 0xbcc3_eb99);
         assert_eq!(row(None, Some(&id)), 0xe956_343d);
+    }
+
+    #[test]
+    fn a_stored_row_gives_its_record_back_and_never_one_that_was_not_written() {
+        let temp = Temp::new("record");
+        let mut writer = temp.writer(1, |_: &Transaction, _: &Record| Ok(()));
+        let mut records = [record(1), record(2)];
+        records[0].causation_id = Some(linked(7));
+        records[1].correlation_id = Some(linked(8));
+        let batch = (1..).zip(records.clone());
+        writer.commit(batch).unwrap();
+        let mut query = writer.db.prepare(STORED_ROWS).unwrap();
+        let stored = query.query_map([], |row| checked_row(row, |stored| stored.record()));
+        let stored: Vec<_> = stored.unwrap().map(Result::unwrap).collect();
+        assert_eq!(stored, records.map(|record| Some(Ok(record))));
+
+        let (id, zero) = (uuid(1), [0; 16]);
+        let row = Row {
+            seq: 1,
+            event_id: &id,
+            stream: "config",
+            stream_seq: 1,
+            event_type: 1,
+            schema_version: 1,
+            ts_ns: 1_000,
+            mono_ns: -5,
+            causation_id: None,
+            correlation_id: None,
+            idempotency_key: &[9; 32],
+            payload: b"\x01\x07{\"a\":1}\x01\x00",
+        };
+        assert_eq!(row.record(), Ok(record(1)));
+        let refused = |row: Row, message: &str| {
+            assert_eq!(row.record().unwrap_err().to_string(), message);
+        };
+        let event_type = 2;
+        let message = "no event type has the number 2";
+        refused(Row { event_type, ..row }, message);
+        let schema_version = 2;
+        let message = "ConfigVersionApplied has no schema version 2";
+        let version = Row {
+            schema_version,
+            ..row
+        };
+        refused(version, message);
+        let stream = "mode";
+        refused(
+            Row { stream, ..row },
+            "the text is not a stream of the journal",
+        );
+        let not_an_id = "the identifier is not a version-7 UUID";
+        let event_id = &zero;
+        refused(Row { event_id, ..row }, not_an_id);
+        let causation_id = Some(&zero);
+        let causation = Row {
+            causation_id,
+            ..row
+        };
+        refused(causation, not_an_id);
+        let correlation_id = Some(&zero);
+        let correlation = Row {
+            correlation_id,
+            ..row
+        };
+        refused(correlation, not_an_id);
+        let longer = Row {
+            payload: b"\x01\x07{\"a\":1}\x01\x00\x00\x00",
+            ..row
+        };
+        refused(longer, "the payload has 2 bytes left over");
+        // The last byte is missing, and a cause that no build has.
+        for payload in [&b"\x01\x07{\"a\":1}\x01"[..], b"\x01\x07{\"a\":1}\x09\x00"] {
+            let error = Row { payload, ..row }.record().unwrap_err();
+            assert!(matches!(error, RecordError::Payload(_)), "{error}");
+            let start = "the payload cannot be decoded: ";
+            assert!(error.to_string().len() > start.len());
+            assert!(error.to_string().starts_with(start), "{error}");
+        }
     }
 
     #[test]
