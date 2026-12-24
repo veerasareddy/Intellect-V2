@@ -2,7 +2,17 @@
 # An action is pinned by commit id, because a tag can be moved. A matrix job is named by system, not
 # by image, so a required check keeps its name when the image changes.
 name: ci
-on: [push, pull_request, workflow_dispatch]
+# A push starts the checks only on `main`. Any other branch is checked through its pull request, so
+# that a commit is not checked twice.
+on:
+  push: { branches: [main] }
+  pull_request:
+  workflow_dispatch:
+# On a pull request, a newer commit stops the run of the older one, so it does not hold runners.
+# Any other run has a group of its own, so every commit on `main` is checked and no run is dropped.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 jobs:
   spec:
     runs-on: ubuntu-26.04
