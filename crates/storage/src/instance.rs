@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 /// frees it when the process ends, also after a crash.
 #[derive(Debug)]
 pub struct InstanceLock {
-    _file: File,
+    file: File,
 }
 
 impl InstanceLock {
@@ -19,18 +19,29 @@ impl InstanceLock {
     pub fn take(dir: &DataDir) -> Result<Self, InstanceError> {
         let (lock, request) = (dir.instance_lock(), dir.raise_request());
         match open_locked(&lock) {
-            Ok(file) => match fs::remove_file(&request) {
-                Err(error) if error.kind() != ErrorKind::NotFound => {
-                    Err(InstanceError::RequestNotRemoved(request, error))
+            Ok(file) => {
+                let lock = Self { file };
+                match fs::remove_file(&request) {
+                    Err(error) if error.kind() != ErrorKind::NotFound => {
+                        Err(InstanceError::RequestNotRemoved(request, error))
+                    }
+                    _ => Ok(lock),
                 }
-                _ => Ok(Self { _file: file }),
-            },
+            }
             Err(error) if error.kind() == ErrorKind::WouldBlock => match fs::write(&request, "") {
                 Ok(()) => Err(InstanceError::AlreadyRunning),
                 Err(error) => Err(InstanceError::RequestNotWritten(request, error)),
             },
             Err(error) => Err(InstanceError::LockNotTaken(lock, error)),
         }
+    }
+}
+
+impl Drop for InstanceLock {
+    fn drop(&mut self) {
+        // Closing the file is not enough: a child process that is being started holds a copy of it
+        // for a moment, and the lock would stay until that copy is closed too.
+        let _ = self.file.unlock();
     }
 }
 
@@ -138,6 +149,16 @@ mod tests {
         // The lock file is read after the lock is free: on Windows a held lock blocks readers.
         drop(first);
         assert_eq!(fs::read(temp.0.instance_lock()).unwrap(), b"kept");
+    }
+
+    #[test]
+    fn a_dropped_lock_is_free_although_a_copy_of_the_file_is_open() {
+        let temp = Temp::new("copy");
+        let lock = InstanceLock::take(&temp.0).unwrap();
+        // What a child process that is being started holds for a moment.
+        let _copy = lock.file.try_clone().unwrap();
+        drop(lock);
+        InstanceLock::take(&temp.0).unwrap();
     }
 
     #[test]
