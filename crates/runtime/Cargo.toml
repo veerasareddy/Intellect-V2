@@ -2,6 +2,10 @@
 name = "runtime"
 edition.workspace = true
 
+[[bin]]
+name = "intellect-headless"
+path = "src/bin/headless.rs"
+
 [dependencies]
 api = { path = "../api" }
 core = { path = "../core" }
