@@ -330,6 +330,7 @@ version = "0.0.0"
 dependencies = [
  "api",
  "core",
+ "serde",
  "serde_json",
  "storage",
 ]

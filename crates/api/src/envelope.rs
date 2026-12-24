@@ -166,19 +166,40 @@ pub struct Refusal {
 }
 
 impl Refusal {
-    /// `field` does not match the contract; `problem` says why.
-    pub fn invalid_shape(field: &str, problem: &str) -> Self {
-        let reason_code = ReasonCode::InvalidShape;
-        let evidence = [("field", field), ("problem", problem)];
+    /// `evidence` has the fields of the code's schema (05 §5).
+    pub fn new(reason_code: ReasonCode, evidence: Map<String, Value>) -> Self {
         Self {
             reason_code,
-            message: reason_code.entry().text.replace("{field}", field),
-            evidence: evidence
-                .map(|(name, value)| (name.to_owned(), value.into()))
-                .into_iter()
-                .collect(),
+            message: message(reason_code.entry().text, &evidence),
+            evidence,
         }
     }
+
+    /// `field` does not match the contract; `problem` says why.
+    pub fn invalid_shape(field: &str, problem: &str) -> Self {
+        let evidence = [("field", field), ("problem", problem)];
+        let evidence = evidence.map(|(name, value)| (name.to_owned(), value.into()));
+        Self::new(ReasonCode::InvalidShape, evidence.into_iter().collect())
+    }
+}
+
+/// The template with the values of the evidence in their places. `{count}`, which no schema has, is
+/// the length of the list in the evidence.
+fn message(template: &str, evidence: &Map<String, Value>) -> String {
+    let count = evidence.values().find_map(Value::as_array).map(Vec::len);
+    let mut parts = template.split('{');
+    let mut text = parts.next().unwrap_or_default().to_owned();
+    // Each part starts with a name. One pass, so nothing inside a value is replaced.
+    for part in parts {
+        let (name, rest) = part.split_once('}').unwrap_or((part, ""));
+        match (evidence.get(name).and_then(Value::as_str), count) {
+            (Some(value), _) => text.push_str(value),
+            (None, Some(count)) => text.push_str(&count.to_string()),
+            (None, None) => text.push('—'),
+        }
+        text.push_str(rest);
+    }
+    text
 }
 
 /// A message on a topic. `seq` has no gap inside a topic.
@@ -425,6 +446,30 @@ mod tests {
         schema.sort_unstable();
         assert_eq!(names(&written["evidence"]), schema);
         assert_eq!(written["message"], entry.text.replace("{field}", "body"));
+    }
+
+    #[test]
+    fn t_a_018_the_text_of_a_refusal_is_the_template_with_the_values_of_the_evidence() {
+        let message = |code, evidence: Value| {
+            let refusal = Refusal::new(code, evidence.as_object().unwrap().clone());
+            let refusal = serde_json::to_value(refusal).unwrap();
+            assert_eq!(refusal["reason_code"], code.to_string());
+            assert_eq!(refusal["evidence"], evidence);
+            refusal["message"].as_str().unwrap().to_owned()
+        };
+        // A value that looks like a place in the template stays as it is.
+        let unknown = json!({"kind": "{id}", "id": "{kind}"});
+        let unknown = message(ReasonCode::UnknownId, unknown);
+        assert_eq!(unknown, "No {id} with id {kind}");
+        let halted = json!({"halt_reason": "database_integrity"});
+        let halted = message(ReasonCode::HaltedResumeRequired, halted);
+        assert_eq!(halted, "The platform is halted: database_integrity");
+        let problem = json!({"field": "f", "problem": "p"});
+        let failed = json!({"target": "config", "problems": [problem, problem]});
+        let failed = message(ReasonCode::ConfigValidationFailed, failed);
+        assert_eq!(failed, "config was refused: 2 value(s) are not valid");
+        let missing = message(ReasonCode::UnknownId, json!({"kind": "draft"}));
+        assert_eq!(missing, "No draft with id —");
     }
 
     #[test]
