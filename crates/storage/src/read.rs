@@ -1,8 +1,11 @@
 //! The read side: read-only connections (10 §1) and what other crates read through them. Under the
 //! write-ahead log a reader never blocks the writer.
 
+use crate::journal::{RecordError, STORED_ROWS, checked_row};
 use crate::open::OpenError;
 use crate::paths::DataDir;
+use intellect_core::event::{Record, Stream};
+use intellect_core::id::IdempotencyKey;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction};
 use std::fmt;
 use std::path::Path;
@@ -44,7 +47,36 @@ impl Reader {
 
     /// The configuration of one moment, `None` when there is no version yet.
     pub fn configuration(&mut self) -> Result<Option<Configuration>, ReadError> {
-        self.configuration_with(|| ()).map_err(ReadError)
+        let read = self.configuration_with(|| ());
+        read.map_err(|error| ReadError(Cause::Configuration(error)))
+    }
+
+    /// The hash that is stored beside the body of this version. Whether it fits is not checked.
+    pub fn stored_hash(&self, version: u64) -> Result<String, ReadError> {
+        let sql = "SELECT hash FROM config_versions WHERE version = ?1";
+        let hash = self.0.query_row(sql, [version], |row| row.get(0));
+        hash.map_err(|error| ReadError(Cause::Configuration(error)))
+    }
+
+    /// Whether the journal holds any record of this stream.
+    pub fn has_record_of(&self, stream: &Stream) -> Result<bool, ReadError> {
+        let stream = stream.to_string();
+        let found = self.0.query_row(HAS_RECORD_OF, [stream], |row| row.get(0));
+        found.map_err(|error| ReadError(Cause::Journal(error)))
+    }
+
+    /// The first record that carries this key, with its `seq`.
+    pub fn record_by_key(&self, key: &IdempotencyKey) -> Result<Option<(u64, Record)>, ReadError> {
+        let found = self.0.query_row(&by_key(), [key.as_bytes()], |row| {
+            Ok((row.get(0)?, checked_row(row, |stored| stored.record())?))
+        });
+        let found = found.optional();
+        let Some((seq, record)) = found.map_err(|error| ReadError(Cause::Journal(error)))? else {
+            return Ok(None);
+        };
+        let record = record.ok_or(ReadError(Cause::Checksum { seq }))?;
+        let record = record.map_err(|error| ReadError(Cause::NotARecord { seq, error }))?;
+        Ok(Some((seq, record)))
     }
 
     /// Both reads are in one transaction, so what is committed between them is in neither.
@@ -85,14 +117,43 @@ fn waiting_rows(tx: &Transaction) -> rusqlite::Result<Vec<WaitingRow>> {
     rows.collect()
 }
 
-/// SQLite could not read the tables, or a column holds a value that the projection never stores.
+const HAS_RECORD_OF: &str = "SELECT EXISTS (SELECT 1 FROM journal WHERE stream = ?1)";
+
+/// The first of `STORED_ROWS` with a key, found through the index of the keys.
+fn by_key() -> String {
+    format!("SELECT * FROM ({STORED_ROWS}) WHERE idempotency_key = ?1 ORDER BY seq LIMIT 1")
+}
+
+/// SQLite could not read a row, or the row holds what the writer never stores.
 /// The cause is only shown.
 #[derive(Debug)]
-pub struct ReadError(rusqlite::Error);
+pub struct ReadError(Cause);
+
+#[derive(Debug)]
+enum Cause {
+    Configuration(rusqlite::Error),
+    Journal(rusqlite::Error),
+    /// The fields of the row do not give the checksum that is stored with them.
+    Checksum {
+        seq: u64,
+    },
+    NotARecord {
+        seq: u64,
+        error: RecordError,
+    },
+}
 
 impl fmt::Display for ReadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "cannot read the configuration: {}", self.0)
+        match &self.0 {
+            Cause::Configuration(error) => write!(f, "cannot read the configuration: {error}"),
+            Cause::Journal(error) => write!(f, "cannot read the journal: {error}"),
+            Cause::Checksum { seq } => write!(f, "the checksum of journal row {seq} is wrong"),
+            Cause::NotARecord { seq, error } => write!(
+                f,
+                "journal row {seq} is not a record of this build: {error}"
+            ),
+        }
     }
 }
 
@@ -101,7 +162,11 @@ impl std::error::Error for ReadError {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::journal::{CHECKPOINT_THRESHOLD, JournalWriter, Row};
     use crate::open::write_connection;
+    use intellect_core::event::{ConfigCause, ConfigVersionApplied, Event};
+    use intellect_core::id::EventId;
+    use intellect_core::time::{MonoNs, TsNs};
     use std::fs;
     use std::path::PathBuf;
 
@@ -289,6 +354,160 @@ mod tests {
         assert_eq!(read.unwrap(), Some(committed(1)));
         // The read has ended, so the next one sees the new version.
         assert_eq!(reader.configuration().unwrap(), Some(committed(2)));
+    }
+
+    #[test]
+    fn the_stored_hash_is_that_of_the_asked_version() {
+        let temp = Temp::new("hash");
+        let writer = write_connection(&temp.file()).unwrap();
+        let sql = "INSERT INTO config_versions VALUES (1, 'one', '{}', 'DEFAULTS', 5), \
+                   (2, 'two', '{}', 'OWNER_EDIT', 6), (4, 'four', '{}', 'OWNER_EDIT', 7)";
+        writer.execute(sql, []).unwrap();
+        let reader = temp.reader().unwrap();
+        assert_eq!(reader.stored_hash(2).unwrap(), "two");
+        let error = reader.stored_hash(3).unwrap_err().to_string();
+        let message = "cannot read the configuration: Query returned no rows";
+        assert_eq!(error, message);
+    }
+
+    /// The steps of SQLite's plan for a query with one parameter.
+    fn plan(reader: &Reader, sql: &str, parameter: impl rusqlite::ToSql) -> Vec<String> {
+        let plan = format!("EXPLAIN QUERY PLAN {sql}");
+        let mut query = reader.0.prepare(&plan).unwrap();
+        let steps = query.query_map([parameter], |row| row.get(3)).unwrap();
+        steps.map(Result::unwrap).collect()
+    }
+
+    /// M0 has no event of another stream, so the row of one is written by hand.
+    #[test]
+    fn a_record_of_another_stream_is_not_one_of_the_asked_stream() {
+        let temp = Temp::new("stream");
+        let mut writer = write_connection(&temp.file()).unwrap();
+        let reader = temp.reader().unwrap();
+        let has_config = || reader.has_record_of(&Stream::Config).unwrap();
+        assert!(!has_config());
+        // The neighbours of the name in the index are not it either.
+        for (seq, stream, expected) in [
+            (1, "mode", false),
+            (2, "confi", false),
+            (3, "config2", false),
+            (4, "config", true),
+            (5, "mode2", true),
+        ] {
+            let tx = writer.transaction().unwrap();
+            let row = Row {
+                seq,
+                event_id: &[u8::try_from(seq).unwrap(); 16],
+                stream,
+                stream_seq: 1,
+                event_type: 9,
+                schema_version: 1,
+                ts_ns: 5,
+                mono_ns: 6,
+                causation_id: None,
+                correlation_id: None,
+                idempotency_key: &[8; 32],
+                payload: &[],
+            };
+            row.insert(&tx).unwrap();
+            tx.commit().unwrap();
+            assert_eq!(has_config(), expected, "{stream}");
+        }
+
+        let steps = plan(&reader, HAS_RECORD_OF, "config").join("\n");
+        // The index of `UNIQUE (stream, stream_seq)`.
+        let index = "SEARCH journal USING COVERING INDEX sqlite_autoindex_journal_2 (stream=?)";
+        assert!(steps.contains(index), "{steps}");
+        assert!(!steps.contains("SCAN journal"), "{steps}");
+
+        writer.execute_batch("DROP TABLE journal").unwrap();
+        let error = reader.has_record_of(&Stream::Config).unwrap_err();
+        let start = "cannot read the journal: no such table: journal";
+        assert!(error.to_string().starts_with(start), "{error}");
+    }
+
+    /// The record of configuration version `number`, with a key of this byte.
+    fn record(number: u64, key: u8) -> Record {
+        let id = 0x019b_76da_a87b_7f5a_875c_0000_0000_0000 + u128::from(number);
+        Record {
+            event_id: EventId::from_bytes(id.to_be_bytes()).unwrap(),
+            stream: Stream::Config,
+            ts_ns: TsNs(1_000),
+            mono_ns: MonoNs(-5),
+            causation_id: None,
+            correlation_id: None,
+            idempotency_key: IdempotencyKey::from_bytes([key; 32]),
+            event: Event::ConfigVersionApplied(ConfigVersionApplied {
+                number,
+                body: "{}".to_owned(),
+                cause: ConfigCause::OwnerEdit,
+                changes: Vec::new(),
+            }),
+        }
+    }
+
+    #[test]
+    fn a_key_finds_the_first_record_that_carries_it_and_its_seq() {
+        let temp = Temp::new("key");
+        let dir = DataDir::open(Some(&temp.0)).unwrap();
+        let writer = JournalWriter::start(&dir, CHECKPOINT_THRESHOLD).unwrap();
+        for (number, key) in [(1, 7), (2, 8), (3, 9), (4, 8)] {
+            writer.append(record(number, key)).unwrap();
+        }
+        writer.shutdown().unwrap();
+        let reader = temp.reader().unwrap();
+        let find = |key| {
+            let key = IdempotencyKey::from_bytes([key; 32]);
+            reader.record_by_key(&key).unwrap()
+        };
+        assert_eq!(find(8), Some((2, record(2, 8))));
+        assert_eq!(find(9), Some((3, record(3, 9))));
+        assert_eq!(find(6), None);
+
+        // Every command asks, and the journal only grows.
+        let index = "SEARCH journal USING INDEX journal_idempotency (idempotency_key=?)";
+        assert_eq!(plan(&reader, &by_key(), [8; 32]), [index]);
+    }
+
+    #[test]
+    fn a_record_that_is_damaged_or_unknown_is_an_error_and_not_a_missing_one() {
+        let temp = Temp::new("key-error");
+        let mut writer = write_connection(&temp.file()).unwrap();
+        let reader = temp.reader().unwrap();
+        let find = || {
+            let found = reader.record_by_key(&IdempotencyKey::from_bytes([8; 32]));
+            found.unwrap_err().to_string()
+        };
+        let tx = writer.transaction().unwrap();
+        let row = Row {
+            seq: 3,
+            event_id: &[1; 16],
+            stream: "config",
+            stream_seq: 1,
+            event_type: 9,
+            schema_version: 1,
+            ts_ns: 5,
+            mono_ns: 6,
+            causation_id: None,
+            correlation_id: None,
+            idempotency_key: &[8; 32],
+            payload: &[],
+        };
+        row.insert(&tx).unwrap();
+        tx.commit().unwrap();
+        let unknown = "journal row 3 is not a record of this build: no event type has the number 9";
+        assert_eq!(find(), unknown);
+
+        let sql = "DROP TRIGGER journal_no_update; UPDATE journal SET mono_ns = 7";
+        writer.execute_batch(sql).unwrap();
+        assert_eq!(find(), "the checksum of journal row 3 is wrong");
+
+        writer
+            .execute("UPDATE journal SET mono_ns = 'x'", [])
+            .unwrap();
+        let error = find();
+        let start = "cannot read the journal: Invalid column type Text";
+        assert!(error.starts_with(start), "{error}");
     }
 
     #[test]

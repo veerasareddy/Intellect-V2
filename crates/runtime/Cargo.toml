@@ -2,5 +2,11 @@
 name = "runtime"
 edition.workspace = true
 
+[dependencies]
+api = { path = "../api" }
+core = { path = "../core" }
+serde_json.workspace = true
+storage = { path = "../storage" }
+
 [lints]
 workspace = true
