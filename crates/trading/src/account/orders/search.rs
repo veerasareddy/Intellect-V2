@@ -1,9 +1,9 @@
 //! Every order of events up to a bound: the account against a model of its venue.
 //!
 //! The model holds what is true at the venue. The account only hears of it: late, twice or not at
-//! all, and of an execution before or after what is said about its order. Whatever happens, no
-//! command may leave that must not, and the account may never count less than what the venue can
-//! still fill.
+//! all. Messages, answers to questions and executions each have a way of their own, and what comes
+//! on one can overtake what is on another. Whatever happens, no command may leave that must not,
+//! and the account may never count less than what the venue can still fill.
 
 use super::super::tests::{MS, a_sell_of, execution, heard, reason, report, shown, step_at};
 use super::super::tests::{terms, with_an_entry};
@@ -32,6 +32,8 @@ struct Bound {
     syncs: u8,
     /// How many messages about the order can be on their way at once.
     unheard: usize,
+    /// How often one of them comes twice.
+    repeats: u8,
     /// Why somebody wants the order dead, each once and in this order.
     causes: &'static [CancelCause],
     /// How often other terms are asked for, and which.
@@ -40,7 +42,7 @@ struct Bound {
 }
 
 /// The quantity, and the limit in cents.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Terms(u32, i64);
 
 /// What is true at the venue, and what is on its way there and back.
@@ -53,11 +55,17 @@ struct World {
     filled: u32,
     /// What the venue has said about the order and nobody has heard yet, oldest first.
     said: VecDeque<Said>,
+    /// The answers to questions about it, in the same way.
+    answers: VecDeque<Said>,
+    /// The account has heard one refusal of a cancel twice. It has no name, so the second one is
+    /// taken for that of the next cancel.
+    a_refusal_came_again: bool,
     /// Which executions the account has been told of.
     told: Vec<bool>,
     order_is_asked: bool,
     history_is_asked: bool,
     syncs_left: u8,
+    repeats_left: u8,
     causes_left: &'static [CancelCause],
     changes_left: u8,
     is_wanted_dead: bool,
@@ -115,8 +123,12 @@ enum Action {
     CommandIsLost,
     OneContractFills,
     TheVenueEndsIt(End),
-    MessageArrives,
-    MessageIsLost,
+    /// The oldest message or answer comes, for the last time or not.
+    Arrives {
+        way: ReportSource,
+        again: bool,
+    },
+    IsLost(ReportSource),
     ExecutionArrives(usize),
     /// The venue answers a question about the order, or about every execution.
     OrderIsAnswered,
@@ -125,7 +137,7 @@ enum Action {
     OrderSync,
 }
 
-const EVERY_ACTION: [Action; 18] = [
+const EVERY_ACTION: [Action; 22] = [
     Action::Release { late: false },
     Action::Release { late: true },
     Action::Withdraw,
@@ -138,8 +150,24 @@ const EVERY_ACTION: [Action; 18] = [
     Action::TheVenueEndsIt(End::Cancelled),
     Action::TheVenueEndsIt(End::Rejected),
     Action::TheVenueEndsIt(End::Expired),
-    Action::MessageArrives,
-    Action::MessageIsLost,
+    Action::Arrives {
+        way: ReportSource::Stream,
+        again: false,
+    },
+    Action::Arrives {
+        way: ReportSource::Stream,
+        again: true,
+    },
+    Action::Arrives {
+        way: ReportSource::Query,
+        again: false,
+    },
+    Action::Arrives {
+        way: ReportSource::Query,
+        again: true,
+    },
+    Action::IsLost(ReportSource::Stream),
+    Action::IsLost(ReportSource::Query),
     Action::OrderIsAnswered,
     Action::TheAnswerDoesNotNameIt,
     Action::HistoryIsAnswered,
@@ -171,10 +199,13 @@ impl World {
             order: AtVenue::NeverSeen,
             filled: 0,
             said: VecDeque::new(),
+            answers: VecDeque::new(),
+            a_refusal_came_again: false,
             told: Vec::new(),
             order_is_asked: false,
             history_is_asked: false,
             syncs_left: bound.syncs,
+            repeats_left: bound.repeats,
             causes_left: bound.causes,
             changes_left: bound.changes,
             is_wanted_dead: false,
@@ -199,10 +230,18 @@ impl World {
         self.told.iter().filter(|told| !**told).count()
     }
 
+    fn way(&mut self, source: ReportSource) -> &mut VecDeque<Said> {
+        match source {
+            ReportSource::Stream => &mut self.said,
+            ReportSource::Query => &mut self.answers,
+        }
+    }
+
     fn says(&mut self, source: ReportSource, word: Word) {
-        self.said.push_back(Said {
+        let filled = self.filled;
+        self.way(source).push_back(Said {
             word,
-            filled: self.filled,
+            filled,
             source,
         });
     }
@@ -298,11 +337,17 @@ impl World {
                 };
                 self.turns(AtVenue::Over(end));
             }
-            Action::MessageIsLost => {
-                self.said.pop_front()?;
+            Action::IsLost(way) => {
+                self.way(way).pop_front()?;
             }
-            Action::MessageArrives => {
-                let said = self.said.pop_front()?;
+            Action::Arrives { way, again } => {
+                let said = *self.way(way).front()?;
+                if again {
+                    self.repeats_left = self.repeats_left.checked_sub(1)?;
+                    self.a_refusal_came_again |= matches!(said.word, Word::CancelRefused);
+                } else {
+                    self.way(way).pop_front();
+                }
                 let report = VenueReport::Order(self.in_words(order.id(), said));
                 return Some(Told::What(heard(report)));
             }
@@ -405,21 +450,31 @@ impl Node {
             state,
             terms,
             change,
+            past_terms,
+            change_was_refused,
             held,
             answer_by,
             asked,
+            hinted,
             wanted_dead,
             fills,
             host_ids,
             recorded_host_ids,
         } = self.order();
-        assert!(host_ids.is_empty() && *recorded_host_ids == 0);
-        assert!(self.account.orders.unmatched.is_empty());
+        assert!(host_ids.is_empty() && *recorded_host_ids == 0 && !hinted);
+        let Orders {
+            orders: _,
+            unmatched,
+            submit_hold,
+        } = &self.account.orders;
+        assert!(unmatched.is_empty() && !submit_hold);
         let filled: Vec<_> = fills.keys().collect();
         let held = held.as_ref().map(|held| held.command);
-        let terms = (in_short(terms), change.as_ref().map(in_short));
-        // How often a cancel was refused says how long the next one waits, and here no wait has a
-        // length.
+        let mut past: Vec<_> = past_terms.iter().map(in_short).collect();
+        past.sort_unstable();
+        past.dedup();
+        let change = (change.as_ref().map(in_short), change_was_refused, past);
+        let terms = (in_short(terms), change);
         let wanted_dead = wanted_dead.map(|wanted| (wanted.cause, wanted.not_before));
         let account = (state, terms, held, answer_by, asked, wanted_dead, filled);
         let World {
@@ -428,17 +483,21 @@ impl Node {
             order,
             filled: _,
             said,
+            answers,
+            a_refusal_came_again,
             told,
             order_is_asked,
             history_is_asked,
             syncs_left,
+            repeats_left,
             causes_left,
             changes_left,
             is_wanted_dead: _,
         } = &self.world;
+        let ways = (said, answers, repeats_left, a_refusal_came_again);
         let asked = (order_is_asked, history_is_asked, syncs_left);
         let left = (causes_left.len(), changes_left);
-        format!("{account:?} {sent:?} {order:?} {said:?} {told:?} {asked:?} {left:?}")
+        format!("{account:?} {sent:?} {order:?} {ways:?} {told:?} {asked:?} {left:?}")
     }
 
     fn tell(&mut self, what: What, at: i64, seed: u64) -> Step {
@@ -453,7 +512,10 @@ impl Node {
         let before = self.order();
         let told = next.world.moves(action, before)?;
         let (what, at) = match told {
-            Told::Nothing => return (next.world.said.len() <= self.unheard).then_some(next),
+            Told::Nothing => {
+                let unheard = next.world.said.len() + next.world.answers.len();
+                return (unheard <= self.unheard).then_some(next);
+            }
             Told::What(what) => (what, 0),
             Told::Late(what) => (what, 1_000_000 * MS),
         };
@@ -501,7 +563,8 @@ impl Node {
             }
             VenueCommand::Cancel { .. } => {
                 assert!(before.is_settled());
-                assert!(!self.world.sent.contains(&Sent::Cancel), "two at once");
+                let is_alone = !self.world.sent.contains(&Sent::Cancel);
+                assert!(is_alone || self.world.a_refusal_came_again, "two at once");
                 Sent::Cancel
             }
             VenueCommand::Replace { terms, .. } => {
@@ -750,6 +813,7 @@ fn t_fsm_023_no_order_of_events_sends_twice_or_frees_what_can_still_fill() {
         qty: 2,
         syncs: 1,
         unheard: 4,
+        repeats: 1,
         causes: &[],
         changes: 0,
         wishes: &[],
@@ -759,29 +823,28 @@ fn t_fsm_023_no_order_of_events_sends_twice_or_frees_what_can_still_fill() {
 
 const STOP_THEN_OWNER: &[CancelCause] = &[CancelCause::PlatformStopping, CancelCause::Owner];
 
-#[test]
-fn t_fsm_035_no_order_of_events_loses_a_cancel_or_sends_two_at_once() {
-    let bound = Bound {
-        side: Side::Buy,
-        qty: 2,
-        syncs: 0,
-        unheard: 2,
-        causes: STOP_THEN_OWNER,
-        changes: 0,
-        wishes: &[],
-    };
-    search_finds(bound, &[&OF_A_NEW_ORDER, &OF_A_CANCEL]);
-}
-
-/// Fewer contracts, another price, and more contracts, which an entry never gets.
-const A_CHANGED_ENTRY: Bound = Bound {
+const A_CANCEL: Bound = Bound {
     side: Side::Buy,
     qty: 2,
     syncs: 0,
     unheard: 2,
+    repeats: 0,
+    causes: STOP_THEN_OWNER,
+    changes: 0,
+    wishes: &[],
+};
+
+#[test]
+fn t_fsm_035_no_order_of_events_loses_a_cancel_or_sends_two_at_once() {
+    search_finds(A_CANCEL, &[&OF_A_NEW_ORDER, &OF_A_CANCEL]);
+}
+
+/// Fewer contracts, the terms that it has, and more contracts, which an entry never gets.
+const A_CHANGED_ENTRY: Bound = Bound {
     causes: &[CancelCause::Owner],
     changes: 1,
-    wishes: &[Terms(1, 110), Terms(2, 100), Terms(3, 120)],
+    wishes: &[Terms(1, 110), Terms(2, 120), Terms(3, 120)],
+    ..A_CANCEL
 };
 
 /// More can have filled than the smaller total before the venue takes the change.
@@ -802,10 +865,11 @@ fn t_fsm_146_no_order_of_events_counts_less_than_a_changed_entry_can_fill() {
     search_finds(A_CHANGED_ENTRY, &expected);
 }
 
-/// Fewer contracts and more of them.
+/// More contracts, and the terms that it has.
 const A_CHANGED_SELL: Bound = Bound {
     side: Side::Sell,
-    wishes: &[Terms(1, 150), Terms(3, 160)],
+    qty: 1,
+    wishes: &[Terms(2, 160), Terms(1, 160)],
     ..A_CHANGED_ENTRY
 };
 
@@ -815,16 +879,47 @@ fn t_fsm_146_no_order_of_events_counts_less_than_a_changed_sell_can_fill() {
     search_finds(A_CHANGED_SELL, &expected);
 }
 
-/// The same with one change after the other, two causes of a cancel and an order sync.
+/// More contracts and the way back: a word about the one change can come when the other has left.
+const TWO_CHANGES: Bound = Bound {
+    repeats: 1,
+    causes: &[],
+    changes: 2,
+    ..A_CHANGED_SELL
+};
+
 #[test]
-#[ignore = "it takes half a minute in a release build"]
-fn t_fsm_146_the_same_with_two_changes_and_two_causes() {
-    let expected: [&[&str]; 3] = [&OF_A_NEW_ORDER, &OF_A_CANCEL, &OF_A_CHANGE];
-    let deeper = Bound {
+fn t_fsm_147_no_order_of_events_takes_the_answer_to_one_change_for_that_to_another() {
+    search_finds(TWO_CHANGES, &[&OF_A_NEW_ORDER, &OF_A_CHANGE]);
+}
+
+/// The same with a message that comes twice, an order sync and other limits.
+#[test]
+#[ignore = "it takes minutes in a release build"]
+fn t_fsm_146_the_deeper_searches() {
+    let cancel = Bound {
         syncs: 1,
-        causes: STOP_THEN_OWNER,
-        changes: 2,
+        repeats: 1,
+        ..A_CANCEL
+    };
+    search_finds(cancel, &[&OF_A_NEW_ORDER, &OF_A_CANCEL]);
+    let all: [&[&str]; 3] = [&OF_A_NEW_ORDER, &OF_A_CANCEL, &OF_A_CHANGE];
+    let entry = Bound {
+        repeats: 1,
+        wishes: &[Terms(1, 110), Terms(2, 100)],
+        ..A_CHANGED_ENTRY
+    };
+    search_finds(entry, &all);
+    let sell = Bound {
+        qty: 2,
+        repeats: 1,
+        wishes: &[Terms(1, 150), Terms(2, 150), Terms(3, 160)],
         ..A_CHANGED_SELL
     };
-    search_finds(deeper, &expected);
+    search_finds(sell, &all);
+    let two_changes = Bound {
+        causes: &[CancelCause::Owner],
+        wishes: &[Terms(2, 160), Terms(1, 160), Terms(2, 150)],
+        ..TWO_CHANGES
+    };
+    search_finds(two_changes, &all);
 }

@@ -2,6 +2,7 @@
 
 use super::*;
 use intellect_core::event::{OrderCancelled, OrderExpired, OrderRejected};
+use intellect_core::scope::UnderlyingId;
 use intellect_core::trading_types::VenueText;
 
 const CLASSES: [RejectClass; 3] = [
@@ -87,10 +88,7 @@ fn a_report_is_applied_to_the_order_that_its_ids_name() {
     let (mut desk, order_id) = Desk::with_order(OrderState::Submitting);
     let by_its_number = || OrderReport {
         order_id: None,
-        ids: ReportedIds {
-            native_order_id: Some(native("1")),
-            ..ReportedIds::default()
-        },
+        ids: numbered("1"),
         ..report(order_id, ReportedStatus::Working, 0)
     };
     let elsewhere = OrderReport {
@@ -101,13 +99,136 @@ fn a_report_is_applied_to_the_order_that_its_ids_name() {
         ids: ReportedIds::default(),
         ..by_its_number()
     };
-    for other in [elsewhere, unknown] {
-        let step = desk.step(heard(VenueReport::Order(other)));
-        assert_eq!(step, Step::default());
+    // The same number can be that of another order in another connection.
+    let of_no_connection = OrderReport {
+        ids: ReportedIds {
+            connection: None,
+            ..numbered("1")
+        },
+        ..by_its_number()
+    };
+    for other in [elsewhere, unknown, of_no_connection] {
+        assert_eq!(desk.step(told(other)), Step::default());
         assert_eq!(desk.state(order_id), OrderState::Submitting);
     }
-    desk.step(heard(VenueReport::Order(by_its_number())));
+    desk.step(told(by_its_number()));
     assert_eq!(desk.state(order_id), OrderState::Acked);
+}
+
+/// An id is wrong then. The report is treated like one of an order that is not ours.
+#[test]
+fn a_report_of_another_contract_or_side_is_not_about_the_order() {
+    let of = |holding: Holding| ReportedContract {
+        native: "1".to_owned(),
+        holding: Some(holding),
+    };
+    let own = || of(Holding::Contract(CONTRACT.parse().unwrap()));
+    let another_strike = "SPY:SPY:20261112:600:C".parse().unwrap();
+    for (contract, side) in [
+        (own(), Side::Sell),
+        (of(Holding::Contract(another_strike)), Side::Buy),
+        (of(Holding::DeliveredStock(UnderlyingId::Spy)), Side::Buy),
+    ] {
+        for state in LIVE {
+            let (mut desk, order_id) = Desk::with_order(state);
+            let sums = desk.sums(order_id);
+            let filled = i64::from(sums.0);
+            let other = |status, named, ids| OrderReport {
+                order_id: named,
+                ids,
+                terms: Some(ReportedTerms {
+                    contract: contract.clone(),
+                    side,
+                    qty: Qty::new(20),
+                    price: None,
+                    placed_ts: None,
+                }),
+                ..report(order_id, status, filled)
+            };
+            let mut reports = Vec::new();
+            for status in every_status() {
+                reports.push(other(status.clone(), Some(order_id), numbered("9")));
+                reports.push(other(status.clone(), None, numbered("1")));
+                reports.push(other(status, None, marked(1)));
+            }
+            let listed_one = reports[0].clone();
+            for report in reports {
+                assert_eq!(desk.step(told(report)), Step::default());
+                assert_eq!(desk.state(order_id), state);
+                assert_eq!(desk.sums(order_id), sums);
+            }
+            // So a list that has no other order of these ids does not have it.
+            desk.step(listed(vec![listed_one]));
+            if !waits(state) {
+                let attempt = NonZeroU32::MIN;
+                let cause = UnknownCause::NotFound { attempt };
+                assert_eq!(desk.state(order_id), OrderState::Unknown(cause));
+            }
+        }
+    }
+
+    // A reference that the mapping does not know contradicts nothing.
+    let (mut desk, order_id) = Desk::with_order(OrderState::Submitting);
+    let mut report = shown(order_id, ReportSource::Stream, terms(Side::Buy, 10, 120), 0);
+    report
+        .terms
+        .iter_mut()
+        .for_each(|terms| terms.contract.holding = None);
+    desk.step(told(report));
+    assert_eq!(desk.state(order_id), OrderState::Acked);
+}
+
+/// 05 §1a: "It is a correlation hint, not an identity".
+#[test]
+fn the_mark_of_the_engine_alone_changes_nothing_and_leads_to_one_question() {
+    let by_mark = |order_id, status| OrderReport {
+        order_id: None,
+        ids: marked(1),
+        ..report(order_id, status, 0)
+    };
+    for lookup in [
+        OrderLookup::ByHostId,
+        OrderLookup::ByNativeId,
+        OrderLookup::HistoryOnly,
+        OrderLookup::ByNothing,
+    ] {
+        for state in LIVE {
+            for by_list in [false, true] {
+                let (mut desk, order_id) = Desk::with_order(state);
+                desk.capabilities.lookup = lookup;
+                let sums = desk.sums(order_id);
+                let question = || only_asks(vec![asked_for(order_id, 1, &[])]);
+                let hint = |status| {
+                    let report = by_mark(order_id, status);
+                    if by_list {
+                        listed(vec![report])
+                    } else {
+                        told(report)
+                    }
+                };
+                assert_eq!(desk.step(hint(ReportedStatus::Cancelled)), question());
+                // The answer can name the mark alone too, and it must not ask for ever.
+                for status in every_status() {
+                    assert_eq!(desk.step(hint(status)), Step::default());
+                }
+                let mut execution = execution("a", 10);
+                execution.ids = marked(1);
+                let step = desk.step(heard(VenueReport::Execution(execution)));
+                assert_eq!(step.queries, []);
+                assert_eq!(desk.state(order_id), state);
+                assert_eq!(desk.sums(order_id), sums);
+                // Something that is about the order by an identity makes the next hint a new one.
+                desk.step(said(order_id, ReportedStatus::CancelRefused, 0));
+                assert_eq!(desk.step(hint(ReportedStatus::Working)), question());
+            }
+        }
+    }
+
+    // A venue that is certified to find an order by its mark.
+    let (mut desk, order_id) = Desk::with_order(OrderState::Acked);
+    desk.capabilities.lookup = OrderLookup::ByClientRef;
+    desk.step(told(by_mark(order_id, ReportedStatus::Cancelled)));
+    assert_eq!(desk.state(order_id), OrderState::Cancelled);
 }
 
 #[test]
@@ -153,6 +274,20 @@ fn t_fsm_025_a_submit_without_an_answer_is_unknown_and_is_asked_for_and_not_sent
     desk.now += 86_400_000 * MS;
     assert_eq!(desk.step(What::Tick), Step::default());
     assert_eq!(desk.sums(order_id), (0, 10, 240));
+}
+
+#[test]
+fn t_fsm_025_every_submit_whose_time_is_over_is_unknown() {
+    let mut desk = Desk::new();
+    let orders = [10, 10].map(|qty| {
+        let (order_id, record) = desk.enter(intent(qty));
+        desk.step(What::Release(record));
+        order_id
+    });
+    let step = desk.wait(ACK_TIMEOUT);
+    let cause = UnknownCause::SubmitUnanswered;
+    assert_eq!(events(&step), orders.map(|id| unknown(id, cause)));
+    assert_eq!(step.queries.len(), 2);
 }
 
 /// The comparison of 05 §1a finds such an order, and no query can.
@@ -397,31 +532,48 @@ fn t_fsm_256_an_acknowledged_order_stays_acknowledged() {
     assert_eq!(desk.sums(order_id), (4, 6, 144));
 }
 
-/// The engine counts more than the venue, and nothing says why. So the order goes on counting, and
-/// a message is checked with a question.
+/// "Filled" says that the whole order has, and the venue names less than that, or less than the
+/// ledger has. Nothing says why, so the order is asked for and goes on counting.
 #[test]
-fn a_filled_order_of_which_the_venue_names_less_than_the_terms_is_not_filled() {
-    for state in LIVE {
-        for (source, asked) in [(ReportSource::Stream, 1), (ReportSource::Query, 0)] {
+fn t_fsm_256_a_filled_order_that_does_not_add_up_is_unknown_and_not_left_hanging() {
+    let sources = [(ReportSource::Stream, true), (ReportSource::Query, false)];
+    for (state, part) in LIVE.into_iter().flat_map(|state| [(state, 0), (state, 2)]) {
+        for (source, asks) in sources {
             let (mut desk, order_id) = Desk::with_order(state);
+            if part > 0 {
+                desk.step(filled("b", part));
+            }
             let sums = desk.sums(order_id);
-            let status = OrderReport {
-                source,
-                ..report(order_id, ReportedStatus::Filled, i64::from(sums.0))
-            };
-            let step = desk.step(heard(VenueReport::Order(status)));
-            assert_eq!(events(&step), []);
-            assert_eq!(step.queries.len(), asked);
-            assert_eq!(desk.state(order_id), state);
-            assert_eq!(desk.sums(order_id), sums);
+            for counted in 0..=sums.0 {
+                let mut desk = desk.copy();
+                let status = || OrderReport {
+                    source,
+                    ..report(order_id, ReportedStatus::Filled, i64::from(counted))
+                };
+                let step = desk.step(told(status()));
+                let cause = UnknownCause::ExecutionsMissing;
+                assert_eq!(events(&step), [unknown(order_id, cause)]);
+                // The answer to that question asks for the history alone, so it ends.
+                let mut queries = vec![history()];
+                queries.extend(asks.then(|| asked_for(order_id, 1, &[])));
+                assert_eq!(step.queries, queries);
+                assert_eq!(desk.state(order_id), OrderState::Unknown(cause));
+                assert_eq!(desk.sums(order_id), sums);
+                assert_eq!(events(&desk.step(told(status()))), []);
+
+                // The rest of the executions explains it.
+                let left = i64::from(sums.1);
+                desk.step(filled("c", left));
+                assert_eq!(desk.state(order_id), OrderState::Filled);
+            }
         }
     }
 }
 
-/// The owner can change an order at the broker itself. What the engine does then is the matter of
-/// the reconciliation; the order goes on counting with the terms that the engine gave it.
+/// The owner can change an order at the broker itself. The order goes on counting with the terms
+/// that the engine gave it.
 #[test]
-fn other_terms_in_a_report_change_nothing_when_no_change_is_open() {
+fn fewer_contracts_in_a_report_free_nothing_when_no_change_is_open() {
     let (mut desk, order_id) = Desk::with_order(OrderState::Acked);
     let smaller = OrderReport {
         terms: Some(ReportedTerms {

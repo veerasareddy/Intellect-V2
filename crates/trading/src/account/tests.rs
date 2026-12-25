@@ -5,6 +5,8 @@ mod changes;
 mod create;
 mod entries;
 mod fills;
+mod hold;
+mod random;
 
 use super::*;
 use intellect_core::contract::Holding;
@@ -235,11 +237,16 @@ impl Desk {
         })
     }
 
-    /// A sell of `qty` contracts at 1.60 that rests as the target. Only the protection creates one
-    /// (M1-29), so no input does yet.
+    /// A sell of `qty` contracts at 1.60 that rests as the target.
     fn protect(&mut self, qty: u32) -> (OrderId, EventId) {
+        created(&self.sell(OrderPurpose::Protect(OrderMark::FillProtection), qty))
+    }
+
+    /// Asks for a sell at 1.60. Only the protection and the exits create one (M1-29, M1-31), so no
+    /// input does yet.
+    fn sell(&mut self, purpose: OrderPurpose, qty: u32) -> Step {
         let (ts_ns, mono_ns) = (TsNs(START + self.now), MonoNs(self.now));
-        let step = self.with_wiring(|account, wiring| {
+        self.with_wiring(|account, wiring| {
             let trade_id = TradeId::draw(wiring.ids, ts_ns).unwrap();
             let new = NewOrder {
                 contract: OrderContract {
@@ -247,7 +254,7 @@ impl Desk {
                     series_version: NonZeroU32::MIN,
                     reference: reference(),
                 },
-                purpose: OrderPurpose::Protect(OrderMark::FillProtection),
+                purpose,
                 terms: terms(Side::Sell, qty, 160),
                 wealth_plan: None,
                 reservation: usd(0),
@@ -263,8 +270,7 @@ impl Desk {
             };
             account.orders.create(trade_id, new, &mut turn).unwrap();
             turn.step
-        });
-        created(&step)
+        })
     }
 
     /// What comes of it when time passes.
@@ -352,6 +358,38 @@ pub(super) fn terms(side: Side, qty: u32, cents: i64) -> OrderTerms {
 
 pub(super) fn heard(report: VenueReport) -> What {
     What::Report(Box::new(report))
+}
+
+fn told(report: OrderReport) -> What {
+    heard(VenueReport::Order(report))
+}
+
+fn listed(orders: Vec<OrderReport>) -> What {
+    let account = ACCOUNT.parse().unwrap();
+    heard(VenueReport::Orders { account, orders })
+}
+
+fn sold(id: &str, qty: i64) -> What {
+    heard(VenueReport::Execution(ExecutionReport {
+        side: Side::Sell,
+        ..execution(id, qty)
+    }))
+}
+
+/// The step of an input that the account does not follow. Nothing has changed.
+fn not_done(refusal: Refusal) -> Step {
+    Step {
+        refused: Some(refusal),
+        ..Step::default()
+    }
+}
+
+/// The step of an input that only leads to questions.
+fn only_asks(queries: Vec<VenueQuery>) -> Step {
+    Step {
+        queries,
+        ..Step::default()
+    }
 }
 
 /// An account whose only order is a created entry of `qty` contracts.
@@ -474,14 +512,28 @@ fn unknown(order_id: OrderId, cause: UnknownCause) -> Event {
     })
 }
 
+/// The ids of an order that is named by its number, in the connection that gave it.
+fn numbered(number: &str) -> ReportedIds {
+    ReportedIds {
+        connection: Some(native("7")),
+        native_order_id: Some(native(number)),
+        ..ReportedIds::default()
+    }
+}
+
+/// The ids of an order that is named by the mark of the engine alone.
+fn marked(number: u32) -> ReportedIds {
+    ReportedIds {
+        client_ref: identity(number).client_ref,
+        ..ReportedIds::default()
+    }
+}
+
 /// An execution at 1.20 of the first order that was identified.
 pub(super) fn execution(id: &str, qty: i64) -> ExecutionReport {
     ExecutionReport {
         key: ExecKey::new(ACCOUNT.parse().unwrap(), id, NonZeroU32::MIN).unwrap(),
-        ids: ReportedIds {
-            native_order_id: Some(native("1")),
-            ..ReportedIds::default()
-        },
+        ids: numbered("1"),
         contract: ReportedContract {
             native: "756733".to_owned(),
             holding: Some(Holding::Contract(CONTRACT.parse().unwrap())),

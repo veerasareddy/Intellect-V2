@@ -211,6 +211,43 @@ fn a_correction_takes_the_place_of_what_it_corrects() {
 }
 
 #[test]
+fn a_correction_that_completes_the_order_ends_it() {
+    let (mut desk, order_id) = Desk::with_order(OrderState::Partial);
+    let step = desk.step(heard(VenueReport::Execution(corrected(2, 10, px(120)))));
+    let [Event::ExecutionCorrected(corrected), release] = &only_records(&step)[..] else {
+        panic!("{step:?}");
+    };
+    let BrokerFact::Fill { order, .. } = &corrected.now.fact else {
+        panic!("{corrected:?}");
+    };
+    assert_eq!(order.state, OrderState::Filled);
+    assert_eq!(*release, released(order_id));
+    assert_eq!(desk.sums(order_id), (10, 0, 0));
+}
+
+/// It is a fact of the broker, and it opens nothing: the venue had ended the order.
+#[test]
+fn a_correction_after_the_end_is_recorded_and_the_order_stays_ended() {
+    let (mut desk, order_id) = Desk::with_order(OrderState::Acked);
+    desk.step(filled("a", 10));
+    let now = corrected(2, 4, px(120));
+    let step = desk.step(heard(VenueReport::Execution(now.clone())));
+    let order = OrderFill {
+        order_id,
+        state: OrderState::Filled,
+        filled_qty: 4,
+        avg_px: px(120),
+        reservation: usd(0),
+    };
+    let record = Event::ExecutionCorrected(ExecutionCorrected {
+        now: fact(now, order, trade_of(&step)),
+        corrects: NonZeroU32::MIN,
+    });
+    assert_eq!(only_records(&step), [record]);
+    assert_eq!(desk.sums(order_id), (4, 0, 0));
+}
+
+#[test]
 fn the_average_price_is_that_of_every_contract_to_the_nearest_micro_dollar() {
     let (mut desk, _) = Desk::with_order(OrderState::Submitting);
     let mut average = |id, qty, micros| {
@@ -257,9 +294,10 @@ fn what_is_held_for_the_open_part_is_never_rounded_down() {
     assert_eq!(held(&desk), 0);
 }
 
+/// Ids in the connection of every order of a test.
 fn ids(native_order_id: Option<&str>, host_ids: &[&str], client_ref: Option<u32>) -> ReportedIds {
     ReportedIds {
-        connection: None,
+        connection: Some(native("7")),
         native_order_id: native_order_id.map(native),
         host_ids: host_ids.iter().map(|id| native(id)).collect(),
         client_ref: client_ref.and_then(|number| identity(number).client_ref),
@@ -284,31 +322,40 @@ fn two_orders() -> (Desk, [OrderId; 2]) {
 
 #[test]
 fn an_execution_belongs_to_the_order_that_one_of_its_ids_names() {
-    let on = |connection: &str, ids| ReportedIds {
-        connection: Some(native(connection)),
+    let on = |connection: Option<&str>, ids| ReportedIds {
+        connection: connection.map(native),
         ..ids
     };
+    let by_number = OrderLookup::ByNativeId;
+    let by_mark = OrderLookup::ByClientRef;
     let cases = [
-        (ids(Some("2"), &[], None), Some(1)),
-        (ids(None, &["H2"], None), Some(1)),
-        (ids(None, &["H9", "H2"], None), Some(1)),
-        (ids(None, &[], Some(2)), Some(1)),
+        (by_number, ids(Some("2"), &[], None), Some(1)),
+        (by_number, ids(None, &["H2"], None), Some(1)),
+        (by_number, ids(None, &["H9", "H2"], None), Some(1)),
         // The venue's own id decides over the others, and the mark of the engine comes last.
-        (ids(Some("1"), &["H2"], Some(1)), Some(1)),
-        (ids(None, &["H2"], Some(1)), Some(1)),
-        (ids(Some("2"), &[], Some(1)), Some(1)),
+        (by_number, ids(Some("1"), &["H2"], Some(1)), Some(1)),
+        (by_mark, ids(None, &["H2"], Some(1)), Some(1)),
+        (by_mark, ids(Some("2"), &[], Some(1)), Some(1)),
         // The number of an order counts in its own connection only.
-        (on("7", ids(Some("2"), &[], None)), Some(1)),
-        (on("8", ids(Some("2"), &[], None)), None),
-        (on("8", ids(None, &["H2"], None)), Some(1)),
-        (on("8", ids(Some("9"), &[], Some(2))), Some(1)),
-        // The mark is a hint: not against another number.
-        (ids(Some("9"), &[], Some(2)), None),
-        (ids(Some("9"), &["H9"], None), None),
-        (ids(None, &[], None), None),
+        (by_number, on(None, ids(Some("2"), &[], None)), None),
+        (by_number, on(Some("8"), ids(Some("2"), &[], None)), None),
+        (by_number, on(Some("8"), ids(None, &["H2"], None)), Some(1)),
+        // The mark counts where the venue finds an order by it, and not against another number.
+        (by_number, ids(None, &[], Some(2)), None),
+        (by_mark, ids(None, &[], Some(2)), Some(1)),
+        (by_mark, on(None, ids(Some("9"), &[], Some(2))), Some(1)),
+        (
+            by_mark,
+            on(Some("8"), ids(Some("9"), &[], Some(2))),
+            Some(1),
+        ),
+        (by_mark, ids(Some("9"), &[], Some(2)), None),
+        (by_mark, ids(Some("9"), &["H9"], None), None),
+        (by_mark, ids(None, &[], None), None),
     ];
-    for (ids, expected) in cases {
+    for (lookup, ids, expected) in cases {
         let (mut desk, orders) = two_orders();
+        desk.capabilities.lookup = lookup;
         let execution = ExecutionReport {
             ids: ids.clone(),
             ..execution("a", 4)
@@ -318,10 +365,13 @@ fn an_execution_belongs_to_the_order_that_one_of_its_ids_names() {
         if let Some(index) = expected {
             open[index] = 6;
         } else {
-            assert_eq!(only_records(&step), [unmatched(execution)]);
+            assert_eq!(events(&step), [unmatched(execution)]);
+            // Only the mark is a hint, and a hint leads to a question.
+            let is_hint = lookup == by_number && ids.client_ref.is_some();
+            assert_eq!(step.queries.len(), usize::from(is_hint));
         }
         let found = orders.map(|order_id| desk.sums(order_id).1);
-        assert_eq!(found, open, "{ids:?}");
+        assert_eq!(found, open, "{lookup}, {ids:?}");
     }
 }
 
@@ -442,6 +492,83 @@ fn t_fsm_243_an_execution_that_came_before_the_id_of_its_order_is_not_lost() {
     // The other one is still known, and one record of it is enough.
     let again = heard(VenueReport::Execution(of_host("H2", "b", 1)));
     assert_eq!(desk.step(again), Step::default());
+}
+
+/// Several can wait for the id of their order, and a correction of one of them too.
+#[test]
+fn t_fsm_243_every_execution_that_came_before_the_id_is_taken_with_its_corrections() {
+    let (mut desk, order_id) = Desk::with_order(OrderState::Submitting);
+    let of_host = |execution| ExecutionReport {
+        ids: ids(None, &["H1"], None),
+        ..execution
+    };
+    for execution in [
+        of_host(execution("a", 4)),
+        of_host(execution("b", 2)),
+        of_host(corrected(2, 3, px(120))),
+    ] {
+        let what = || heard(VenueReport::Execution(execution.clone()));
+        assert_eq!(
+            only_records(&desk.step(what())),
+            [unmatched(execution.clone())]
+        );
+        assert_eq!(desk.step(what()), Step::default());
+    }
+    let ack = report(order_id, ReportedStatus::Working, 5);
+    let step = desk.step(with_host_ids(ack, &["H1"]));
+    assert_eq!(desk.sums(order_id), (5, 5, 120));
+    let kinds = events(&step);
+    assert!(matches!(
+        kinds.as_slice(),
+        [
+            Event::ExecutionConfirmed(_),
+            Event::ExecutionConfirmed(_),
+            Event::ExecutionCorrected(_),
+        ]
+    ));
+}
+
+/// 05 §1a: the ids are a list, oldest first, and each of them names the order.
+#[test]
+fn an_order_goes_to_the_venue_with_every_id_and_is_found_by_each() {
+    let (mut desk, order_id) = Desk::with_order(OrderState::Acked);
+    for host_id in ["H1", "H2", "H3"] {
+        let ack = report(order_id, ReportedStatus::Working, 0);
+        desk.step(with_host_ids(ack, &[host_id]));
+    }
+    let every_id = || asked_for(order_id, 1, &["H1", "H2", "H3"]);
+    let has_every_id = |step: &Step| {
+        let [VenueCommand::Replace { order, .. } | VenueCommand::Cancel { order }] =
+            step.commands.as_slice()
+        else {
+            panic!("{step:?}");
+        };
+        assert_eq!(VenueQuery::Order(order.clone()), every_id());
+    };
+    let mut changed = desk.copy();
+    let step = changed.wants_changed(order_id, 5, 110);
+    has_every_id(&changed.step(What::Release(record_of(&step))));
+    assert_eq!(changed.wait(ACK_TIMEOUT).queries, [every_id()]);
+    let mut dead = desk.copy();
+    let step = dead.wants_dead(order_id, CancelCause::Owner);
+    has_every_id(&dead.step(What::Release(record_of(&step))));
+
+    for (number, host_id) in ["H1", "H2", "H3"].into_iter().enumerate() {
+        let execution = ExecutionReport {
+            ids: ids(None, &[host_id], None),
+            ..execution(host_id, 1)
+        };
+        desk.step(heard(VenueReport::Execution(execution)));
+        assert_eq!(desk.sums(order_id).0 as usize, number + 1);
+        let end = OrderReport {
+            order_id: None,
+            ids: ids(None, &[host_id], None),
+            ..report(order_id, ReportedStatus::Cancelled, 1)
+        };
+        let mut ended = desk.copy();
+        ended.step(told(end));
+        assert_eq!(ended.state(order_id), OrderState::Cancelled);
+    }
 }
 
 /// An execution too can be the first to name an id.

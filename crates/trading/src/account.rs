@@ -156,11 +156,15 @@ pub enum Refusal {
     NothingHeld(EventId),
     /// There is no such order here, or it has ended.
     NoOpenOrder(OrderId),
-    /// The order waits for its release or for an answer of the venue, or somebody wants it dead.
-    /// Whoever wants the change asks again when the state has changed (08 §Order).
+    /// The order waits for its release or for an answer of the venue, somebody wants it dead, or
+    /// another submit of the account has no answer yet. Whoever wants the step asks again when the
+    /// state has changed (08 §Order).
     NotNow(OrderId),
-    /// The order works and cannot be changed in place: its venue cannot do that, or an earlier
-    /// change is not settled. What is wanted is reached by a cancel and a new order (T-FSM-147).
+    /// The order has these terms already, and no change of it is open.
+    NothingToChange(OrderId),
+    /// The order works and cannot be changed in place: its venue cannot do that, or an answer to
+    /// this change could be taken for that to an earlier one. What is wanted is reached by a cancel
+    /// and a new order (T-FSM-147).
     NotInPlace(OrderId),
 }
 
@@ -283,7 +287,10 @@ impl Account {
 
     fn report(&mut self, report: VenueReport, turn: &mut Turn) -> Result<(), IdError> {
         match report {
-            VenueReport::Order(report) => self.orders.reported(&report, turn),
+            VenueReport::Order(report) => {
+                self.orders.reported(&report, turn)?;
+                Ok(())
+            }
             VenueReport::Orders { account, orders } => self.orders.listed(&account, &orders, turn),
             VenueReport::Execution(execution) => self.executed(execution, turn),
             VenueReport::Executions { executions, .. } => executions

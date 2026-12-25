@@ -5,7 +5,7 @@ mod search;
 
 use super::{OwnerCommand, Refusal, Turn};
 use intellect_core::contract::Holding;
-use intellect_core::enums::WealthPlan;
+use intellect_core::enums::{Side, WealthPlan};
 use intellect_core::event::{
     BrokerFact, Event, ExecutionConfirmed, ExecutionCorrected, OrderAcked, OrderCancelRequested,
     OrderCancelled, OrderCreated, OrderExpired, OrderFill, OrderNotSent, OrderRejected,
@@ -18,9 +18,9 @@ use intellect_core::scope::AccountRef;
 use intellect_core::signal_types::OrderPrice;
 use intellect_core::time::{MonoNs, TsNs};
 use intellect_core::trading_types::{
-    AckOutcome, CancelCause, ExecutionReport, NativeId, OrderContract, OrderMark, OrderPurpose,
-    OrderReport, OrderState, OrderTerms, ReplaceMode, ReportSource, ReportedIds, ReportedStatus,
-    UnknownCause, VenueCommand, VenueOrder, VenueQuery, WorkingState,
+    AckOutcome, CancelCause, ExecutionReport, NativeId, OrderContract, OrderLookup, OrderMark,
+    OrderPurpose, OrderReport, OrderState, OrderTerms, ReplaceMode, ReportSource, ReportedContract,
+    ReportedIds, ReportedStatus, UnknownCause, VenueCommand, VenueOrder, VenueQuery, WorkingState,
 };
 use std::collections::BTreeMap;
 use std::mem;
@@ -33,6 +33,9 @@ pub(super) struct Orders {
     /// Executions that no order had an id for. A venue can report one before it has answered with
     /// the id of its order.
     unmatched: Vec<ExecutionReport>,
+    /// A submit got no answer from a venue that names an order only there. Nothing is created until
+    /// the comparison of 05 §1a, rule 3, has run, and nothing else ends this.
+    submit_hold: bool,
 }
 
 /// What a new order is to be.
@@ -58,11 +61,18 @@ pub struct Order {
     /// The terms of a change that has left, until the venue confirms or refuses it. That the old
     /// terms are shown does not settle it (08 §Order, "An unsettled change").
     change: Option<OrderTerms>,
+    /// The terms that were in force before. What a venue says about a change does not name it, so a
+    /// late word about these would be taken for the answer to a change back to them.
+    past_terms: Vec<OrderTerms>,
+    /// In the same way, a refusal that comes twice would be taken for that of the next change.
+    change_was_refused: bool,
     held: Option<Held>,
     /// The end of the time that the venue has for its answer.
     answer_by: Option<MonoNs>,
     /// The order was asked for, and the answer settles its state.
     asked: bool,
+    /// A hint has led to a question, and nothing that is surely about the order has come since.
+    hinted: bool,
     wanted_dead: Option<WantedDead>,
     /// Every execution once, by the venue's id of it.
     fills: BTreeMap<String, Fill>,
@@ -96,13 +106,8 @@ enum Waiting {
 struct WantedDead {
     cause: CancelCause,
     command: Option<OwnerCommand>,
-    /// How often the venue has refused it.
-    refusals: u32,
     not_before: MonoNs,
 }
-
-/// After so many refusals the cancel comes again in the interval of 13 §5c, point 7.
-const PATIENT_REFUSALS: u32 = 3;
 
 #[derive(Debug)]
 #[cfg_attr(test, derive(Clone))]
@@ -124,6 +129,10 @@ impl Orders {
         new: NewOrder,
         turn: &mut Turn,
     ) -> Result<(), IdError> {
+        if self.submit_hold {
+            turn.refuse(submit_hold(turn));
+            return Ok(());
+        }
         let order_id = OrderId::draw(turn.wiring.ids, turn.ts_ns)?;
         let Some(identity) = (turn.wiring.identify)(order_id) else {
             turn.refuse(turn.not_ready("not connected"));
@@ -147,6 +156,8 @@ impl Orders {
             created_at: turn.ts_ns,
             state: OrderState::Created,
             change: None,
+            past_terms: Vec::new(),
+            change_was_refused: false,
             held: Some(Held {
                 record,
                 command: Waiting::Place {
@@ -155,6 +166,7 @@ impl Orders {
             }),
             answer_by: None,
             asked: false,
+            hinted: false,
             wanted_dead: None,
             fills: BTreeMap::new(),
             host_ids: Vec::new(),
@@ -165,6 +177,10 @@ impl Orders {
 
     /// Lets the command of a record leave.
     pub(super) fn release(&mut self, record: EventId, turn: &mut Turn) -> Result<(), IdError> {
+        if let Some(id) = self.waits_in_line(record, turn) {
+            turn.step.refused = Some(Refusal::NotNow(id));
+            return Ok(());
+        }
         let Some((order, waiting)) = self.take_held(record, turn) else {
             return Ok(());
         };
@@ -211,6 +227,19 @@ impl Orders {
         Ok(())
     }
 
+    /// The created order of this record, while another submit has no answer from a venue that names
+    /// an order only there. The comparison of 05 §1a is evidence only when one alone was on its way.
+    fn waits_in_line(&self, record: EventId, turn: &Turn) -> Option<OrderId> {
+        let is_on_its_way = |order: &Order| order.state == OrderState::Submitting;
+        if !names_in_the_answer(turn) || !self.orders.iter().any(is_on_its_way) {
+            return None;
+        }
+        let is_it = |held: &Held| held.record == record;
+        let mut created = self.orders.iter().filter(|order| order.is_created());
+        let order = created.find(|order| order.held.as_ref().is_some_and(is_it))?;
+        Some(order.id())
+    }
+
     /// Takes the command of a record back before it has left.
     pub(super) fn withdraw(
         &mut self,
@@ -224,9 +253,7 @@ impl Orders {
         if let Waiting::Place { .. } = waiting {
             return order.not_sent(reason, turn);
         }
-        if let Some(wanted) = &mut order.wanted_dead {
-            wanted.not_before = turn.after(turn.wiring.waits.rung_interval);
-        }
+        order.cancel_later(turn);
         order.look_up(turn);
         Ok(())
     }
@@ -250,26 +277,43 @@ impl Orders {
         let now = turn.mono_ns;
         for order in &mut self.orders {
             if order.answer_by.take_if(|end| end.0 <= now.0).is_some() {
+                let is_submit = order.state == OrderState::Submitting;
+                self.submit_hold |= is_submit && names_in_the_answer(turn);
                 order.unanswered(turn)?;
             }
         }
-        Ok(())
+        if !self.submit_hold {
+            return Ok(());
+        }
+        // An order that waits behind a lost answer does not wait without an end (05 §1a).
+        let mut created = self.orders.iter_mut().filter(|order| order.is_created());
+        created.try_for_each(|order| order.not_sent(submit_hold(turn), turn))
     }
 
-    /// Takes over what the venue says about an order.
+    /// Takes over what the venue says about an order, and gives the order that it was about.
     pub(super) fn reported(
         &mut self,
         report: &OrderReport,
         turn: &mut Turn,
-    ) -> Result<(), IdError> {
+    ) -> Result<Option<OrderId>, IdError> {
         if report.account != turn.account {
-            return Ok(());
+            return Ok(None);
         }
-        let Some(order) = find(&mut self.orders, report.order_id, &report.ids) else {
-            return Ok(());
+        let named = report.terms.as_ref();
+        let own = |order: &Order| named.is_none_or(|it| order.is_for(&it.contract, it.side));
+        let found = find(&mut self.orders, report.order_id, &report.ids, turn);
+        let Some((order, by)) = found.filter(|(order, _)| own(order)) else {
+            return Ok(None);
         };
-        order.learn(&report.ids, &mut self.unmatched, turn)?;
-        order.answered(report, turn)
+        match by {
+            FoundBy::Hint => order.follow_hint(turn),
+            FoundBy::Identity => {
+                order.hinted = false;
+                order.learn(&report.ids, &mut self.unmatched, turn)?;
+                order.answered(report, turn)?;
+            }
+        }
+        Ok(Some(order.id()))
     }
 
     /// Takes over the list of every order that the venue has. One that is not in it was not found.
@@ -284,9 +328,7 @@ impl Orders {
         }
         let mut found = Vec::new();
         for report in reports {
-            self.reported(report, turn)?;
-            let order = find(&mut self.orders, report.order_id, &report.ids);
-            found.extend(order.map(|order| order.id()));
+            found.extend(self.reported(report, turn)?);
         }
         let missing = |order: &&mut Order| !found.contains(&order.id());
         let mut missing = self.orders.iter_mut().filter(missing);
@@ -313,7 +355,7 @@ impl Orders {
         let Some(order) = self.open(order_id, turn) else {
             return Ok(());
         };
-        if order.state == OrderState::Created {
+        if order.is_created() {
             let cause = EvidenceValue::Text("NOT_WANTED".to_owned());
             let reason = Reason::new(ReasonCode::IntentVoid, [("cause", cause)]);
             return order.not_sent(reason, turn);
@@ -321,7 +363,6 @@ impl Orders {
         let first = WantedDead {
             cause,
             command: turn.command,
-            refusals: 0,
             not_before: turn.mono_ns,
         };
         match &mut order.wanted_dead {
@@ -360,12 +401,20 @@ impl Orders {
             turn.refuse(reason);
             return Ok(());
         }
-        let in_place = turn.wiring.capabilities.replace_mode == ReplaceMode::AtomicAmend;
         if order.wanted_dead.is_some() || !order.is_settled() {
             turn.step.refused = Some(Refusal::NotNow(order_id));
             return Ok(());
         }
-        if order.change.is_some() || !in_place {
+        if terms == order.terms && order.change.is_none() {
+            // Then nobody wants a change either that has not left.
+            if order.held.is_none() {
+                turn.step.refused = Some(Refusal::NothingToChange(order_id));
+            }
+            order.take_back(turn);
+            return Ok(());
+        }
+        let in_place = turn.wiring.capabilities.replace_mode == ReplaceMode::AtomicAmend;
+        if !in_place || !order.would_know_the_answer(&terms) {
             turn.step.refused = Some(Refusal::NotInPlace(order_id));
             return Ok(());
         }
@@ -395,10 +444,14 @@ impl Orders {
         execution: ExecutionReport,
         turn: &mut Turn,
     ) -> Result<(), IdError> {
-        let order = find(&mut self.orders, None, &execution.ids);
-        if let Some(order) = order.filter(|order| order.can_have(&execution)) {
-            order.learn(&execution.ids, &mut self.unmatched, turn)?;
-            return order.fill(execution, turn);
+        let found = find(&mut self.orders, None, &execution.ids, turn);
+        match found.filter(|(order, _)| order.can_have(&execution)) {
+            Some((order, FoundBy::Identity)) => {
+                order.learn(&execution.ids, &mut self.unmatched, turn)?;
+                return order.fill(execution, turn);
+            }
+            Some((order, FoundBy::Hint)) => order.follow_hint(turn),
+            None => {}
         }
         let is_known = |known: &ExecutionReport| known.key == execution.key;
         if !self.unmatched.iter().any(is_known) {
@@ -412,13 +465,22 @@ impl Orders {
     }
 }
 
+/// What a report says that finds its order.
+enum FoundBy {
+    Identity,
+    /// Only the engine's own mark. It proves nothing by itself (05 §1a).
+    Hint,
+}
+
 /// The order that a report is about: the one that it answers, or the one that an id of the venue
-/// names. The engine's own mark is a hint and comes last (05 §1a).
+/// names. The engine's own mark comes last, and is an identity only where the venue is certified to
+/// find an order by it (05 §1a).
 fn find<'a>(
     orders: &'a mut [Order],
     order_id: Option<OrderId>,
     ids: &ReportedIds,
-) -> Option<&'a mut Order> {
+    turn: &Turn,
+) -> Option<(&'a mut Order, FoundBy)> {
     let by_order = |order: &Order| Some(order.id()) == order_id;
     let by_host = |order: &Order| order.has_host_id(ids);
     let by_number = |order: &Order| order.number_in(ids) == Some(true);
@@ -426,14 +488,32 @@ fn find<'a>(
         let mark = &order.created.identity.client_ref;
         mark.is_some() && *mark == ids.client_ref && order.number_in(ids).is_none()
     };
-    let ways: [&dyn Fn(&Order) -> bool; 4] = [&by_order, &by_host, &by_number, &by_mark];
+    let mark = match turn.wiring.capabilities.lookup {
+        OrderLookup::ByClientRef => FoundBy::Identity,
+        _ => FoundBy::Hint,
+    };
     // Nothing of a created order is at the venue, so nothing there is about it.
-    let sent = |order: &Order| order.state != OrderState::Created;
-    let place = ways.iter().find_map(|is_it| {
+    let first = |is_it: &dyn Fn(&Order) -> bool| {
         let mut orders = orders.iter();
-        orders.position(|order| sent(order) && is_it(order))
-    })?;
-    orders.get_mut(place)
+        orders.position(|order| !order.is_created() && is_it(order))
+    };
+    let named = first(&by_order)
+        .or_else(|| first(&by_host))
+        .or_else(|| first(&by_number))
+        .map(|place| (place, FoundBy::Identity));
+    let (place, by) = named.or_else(|| Some((first(&by_mark)?, mark)))?;
+    Some((orders.get_mut(place)?, by))
+}
+
+/// Whether the venue names an order only in its answer to the submit. It gets one submit at a time
+/// (05 §1a, rule 2).
+fn names_in_the_answer(turn: &Turn) -> bool {
+    turn.wiring.capabilities.lookup == OrderLookup::HistoryOnly
+}
+
+fn submit_hold(turn: &Turn) -> Reason {
+    let venue = EvidenceValue::Text(turn.venue().to_owned());
+    Reason::new(ReasonCode::AccountSubmitHold, [("venue", venue)])
 }
 
 /// Whether the report names these terms. One that leaves the price open names none.
@@ -505,6 +585,10 @@ impl Order {
         self.created.order_id
     }
 
+    const fn is_created(&self) -> bool {
+        matches!(self.state, OrderState::Created)
+    }
+
     const fn has_ended(&self) -> bool {
         matches!(
             self.state,
@@ -540,13 +624,21 @@ impl Order {
         }
     }
 
-    /// Where the answer to a change leaves the order: a cancel that is on its way stays so.
-    fn after_change(&self) -> WorkingState {
-        if self.state == OrderState::CancelPending {
-            WorkingState::CancelPending
-        } else {
-            self.working()
+    /// Where a word of the venue about the terms leaves the order. A cancel that is on its way stays
+    /// so until the answer to a question settles it.
+    fn settled_by(&mut self, is_answer: bool) -> WorkingState {
+        if is_answer {
+            self.asked = false;
+        } else if self.state == OrderState::CancelPending {
+            return WorkingState::CancelPending;
         }
+        self.working()
+    }
+
+    /// Whether only the answer to a change to these terms could be taken for it.
+    fn would_know_the_answer(&self, terms: &OrderTerms) -> bool {
+        let is_first = self.change.is_none() && !self.change_was_refused;
+        is_first && !self.past_terms.contains(terms)
     }
 
     /// The reason against terms with which an entry could cost more than it can now (30 §5).
@@ -591,21 +683,24 @@ impl Order {
     /// a number counts only in the connection that gave it.
     fn number_in(&self, ids: &ReportedIds) -> Option<bool> {
         let identity = &self.created.identity;
-        let connection = ids.connection.as_ref();
-        if connection.is_some_and(|connection| *connection != identity.connection) {
+        if ids.connection.as_ref() != Some(&identity.connection) {
             return None;
         }
         Some(identity.native_order_id.as_ref()? == ids.native_order_id.as_ref()?)
     }
 
-    /// Whether the execution can be one of this order. One of another contract or side says that an
-    /// id is wrong.
-    fn can_have(&self, execution: &ExecutionReport) -> bool {
+    /// Whether what a venue names is the contract and the side of this order. Another one says that
+    /// an id is wrong. A reference that the mapping does not know contradicts nothing.
+    fn is_for(&self, contract: &ReportedContract, side: Side) -> bool {
         let contract_id = &self.created.contract.contract_id;
         let own = |holding: &Holding| matches!(holding, Holding::Contract(id) if id == contract_id);
+        side == self.created.terms.side && contract.holding.as_ref().is_none_or(own)
+    }
+
+    /// Whether the execution can be one of this order.
+    fn can_have(&self, execution: &ExecutionReport) -> bool {
         *execution.key.account() == self.created.account
-            && execution.side == self.created.terms.side
-            && execution.contract.holding.as_ref().is_none_or(own)
+            && self.is_for(&execution.contract, execution.side)
             && u32::try_from(execution.qty.get()).is_ok()
     }
 
@@ -676,6 +771,14 @@ impl Order {
         }
     }
 
+    /// Asks for the order that a hint points at: the answer brings the ids that prove it. One
+    /// question serves until something is surely about the order, or it would lead to the next.
+    fn follow_hint(&mut self, turn: &mut Turn) {
+        if !mem::replace(&mut self.hinted, true) {
+            self.ask(turn);
+        }
+    }
+
     /// Asks for the order, and lets the answer settle its state.
     fn look_up(&mut self, turn: &mut Turn) {
         self.asked = true;
@@ -690,13 +793,9 @@ impl Order {
         }
     }
 
-    /// Asks whether a change took effect. The first question gives the venue the time of one more
-    /// answer, and no other does.
+    /// Asks whether a change took effect. The time that the venue has for a word about it runs on.
     fn ask_about_change(&mut self, turn: &mut Turn) {
-        if self.state == OrderState::ReplacePending && !self.asked {
-            self.asked = true;
-            self.answer_by = Some(turn.after(turn.wiring.waits.ack_timeout));
-        }
+        self.asked |= self.state == OrderState::ReplacePending;
         self.ask(turn);
     }
 
@@ -710,7 +809,9 @@ impl Order {
     /// The venue has not answered in time.
     fn unanswered(&mut self, turn: &mut Turn) -> Result<(), IdError> {
         let cause = match self.state {
+            // The answer to the question has its own time.
             OrderState::ReplacePending if !self.asked => {
+                self.answer_by = Some(turn.after(turn.wiring.waits.ack_timeout));
                 self.ask_about_change(turn);
                 return Ok(());
             }
@@ -721,6 +822,13 @@ impl Order {
         self.become_unknown(cause, turn)?;
         self.ask(turn);
         Ok(())
+    }
+
+    /// A cancel that did not work is decided again after a step of the ladder (13 §5c, point 7).
+    fn cancel_later(&mut self, turn: &Turn) {
+        if let Some(wanted) = &mut self.wanted_dead {
+            wanted.not_before = turn.after(turn.wiring.waits.rung_interval);
+        }
     }
 
     fn decide_cancel(&mut self, turn: &mut Turn) -> Result<(), IdError> {
@@ -813,6 +921,28 @@ impl Order {
         Ok(())
     }
 
+    /// Puts terms in force. An old message can still show the ones before them.
+    fn set_terms(&mut self, terms: OrderTerms) {
+        self.past_terms.push(mem::replace(&mut self.terms, terms));
+    }
+
+    /// Takes over the terms that the venue shows, when they have more contracts than those in force.
+    /// Whoever changed the order, and however old the word is, too much counts then and never too
+    /// little. No report brings the count down like this.
+    fn raise(&mut self, report: &OrderReport) -> bool {
+        let shown = report.terms.as_ref().and_then(|named| {
+            let qty = NonZeroU32::new(u32::try_from(named.qty.get()).ok()?)?;
+            let price = named.price.unwrap_or(self.terms.price);
+            Some(OrderTerms {
+                qty,
+                price,
+                ..self.terms
+            })
+        });
+        let more = shown.filter(|shown| shown.qty > self.terms.qty);
+        more.map(|more| self.set_terms(more)).is_some()
+    }
+
     /// The venue shows the order working. That proves something about a cancel or a change only in
     /// the answer to a question that came after it.
     fn shown_working(&mut self, report: &OrderReport, turn: &mut Turn) -> Result<(), IdError> {
@@ -820,11 +950,11 @@ impl Order {
         if let Some(change) = self.change.filter(|change| shows(report, change)) {
             return self.changed(change, is_answer, report, turn);
         }
-        if self.state != OrderState::Submitting && !is_answer {
+        let is_more = self.raise(report);
+        if self.state != OrderState::Submitting && !is_answer && !is_more {
             return Ok(());
         }
-        self.asked = false;
-        let state = self.working();
+        let state = self.settled_by(is_answer);
         let outcome = if self.change.is_some() {
             let venue = EvidenceValue::Text(turn.venue().to_owned());
             let reason = Reason::new(ReasonCode::ChangeUnanswered, [("venue", venue)]);
@@ -852,17 +982,12 @@ impl Order {
             self.ask_history(turn);
             return Ok(());
         }
-        self.terms = terms;
+        self.set_terms(terms);
         self.change = None;
         if has_filled {
             return self.acknowledge(AckOutcome::SmallerTotalFilled, turn);
         }
-        let state = if is_answer {
-            self.asked = false;
-            self.working()
-        } else {
-            self.after_change()
-        };
+        let state = self.settled_by(is_answer);
         self.stand(state.into());
         let replaced = OrderReplaced {
             order_id: self.id(),
@@ -881,16 +1006,7 @@ impl Order {
         if self.state != OrderState::CancelPending || self.asked {
             return;
         }
-        if let Some(wanted) = &mut self.wanted_dead {
-            let waits = turn.wiring.waits;
-            let wait = if wanted.refusals < PATIENT_REFUSALS {
-                waits.ack_timeout
-            } else {
-                waits.rung_interval
-            };
-            wanted.refusals = wanted.refusals.saturating_add(1);
-            wanted.not_before = turn.after(wait);
-        }
+        self.cancel_later(turn);
         self.look_up(turn);
     }
 
@@ -905,11 +1021,13 @@ impl Order {
             return Ok(());
         }
         self.change = None;
+        self.change_was_refused = true;
+        self.raise(report);
         let code = report.venue_code.as_deref().unwrap_or("none");
         let text = |text: &str| EvidenceValue::Text(text.to_owned());
         let evidence = [("venue", text(turn.venue())), ("venue_code", text(code))];
         let outcome = AckOutcome::ChangeRefused {
-            state: self.after_change(),
+            state: self.settled_by(false),
             reason: Reason::new(ReasonCode::VenueRejected, evidence),
             venue_text: report.venue_text.clone(),
         };
@@ -935,9 +1053,7 @@ impl Order {
     /// to the venue's own count.
     fn reported_over(&mut self, report: &OrderReport, turn: &mut Turn) -> Result<(), IdError> {
         if !self.ledger_has_all(report) {
-            self.become_unknown(UnknownCause::ExecutionsMissing, turn)?;
-            self.ask_history(turn);
-            return Ok(());
+            return self.lacks_executions(turn);
         }
         let order_id = self.id();
         let (state, event) = match &report.status {
@@ -973,6 +1089,13 @@ impl Order {
         self.end(state, turn)
     }
 
+    /// The venue says that the order has ended, and the ledger does not add up to that.
+    fn lacks_executions(&mut self, turn: &mut Turn) -> Result<(), IdError> {
+        self.become_unknown(UnknownCause::ExecutionsMissing, turn)?;
+        self.ask_history(turn);
+        Ok(())
+    }
+
     /// The venue calls the order filled, with less than the engine counts. An open change can
     /// explain that.
     fn reported_filled(&mut self, report: &OrderReport, turn: &mut Turn) -> Result<(), IdError> {
@@ -986,6 +1109,7 @@ impl Order {
             // Nothing explains it, so the order goes on counting. A message is checked with a
             // question.
             _ => {
+                self.lacks_executions(turn)?;
                 if report.source == ReportSource::Stream {
                     self.ask(turn);
                 }
