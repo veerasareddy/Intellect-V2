@@ -335,7 +335,8 @@ fn a_file_with_a_damaged_page_is_set_aside() {
 }
 
 /// The newest bars are still in the log when SQLite could not write them into the file. Here
-/// another connection keeps it from that.
+/// another connection keeps it from that. Windows renames no file that is held: there the open is
+/// an error, and nothing has moved.
 #[test]
 fn the_log_of_a_file_is_set_aside_with_it() {
     let temp = Temp::new("log");
@@ -343,18 +344,26 @@ fn the_log_of_a_file_is_set_aside_with_it() {
     held.save(&[(mid(CALL), vec![bar(9, 9, BarOrigin::Live)])])
         .unwrap();
     held.db.pragma_update(None, "user_version", 99).unwrap();
-    let (db, set_aside) = MarketDb::open(&temp.file()).unwrap();
-    assert_eq!(closes(&db, &mid(CALL)), []);
-    drop(db);
-    let expected = [
-        "market.db",
-        "market.db.aside1",
-        "market.db.aside1-shm",
-        "market.db.aside1-wal",
-    ];
-    assert_eq!(temp.files(), expected);
-    let aside = Connection::open(set_aside.unwrap().to).unwrap();
-    let rows: i64 = aside
+    let opened = MarketDb::open(&temp.file());
+    let (old, files) = if cfg!(windows) {
+        let error = opened.unwrap_err();
+        assert!(matches!(error, MarketDbError::NotSetAside(_)), "{error:?}");
+        let files = vec!["market.db", "market.db-shm", "market.db-wal"];
+        (temp.file(), files)
+    } else {
+        let (db, set_aside) = opened.unwrap();
+        assert_eq!(closes(&db, &mid(CALL)), []);
+        let files = vec![
+            "market.db",
+            "market.db.aside1",
+            "market.db.aside1-shm",
+            "market.db.aside1-wal",
+        ];
+        (set_aside.unwrap().to, files)
+    };
+    assert_eq!(temp.files(), files);
+    let old = Connection::open(old).unwrap();
+    let rows: i64 = old
         .query_row("SELECT count(*) FROM bars", [], |row| row.get(0))
         .unwrap();
     assert_eq!(rows, 1);
