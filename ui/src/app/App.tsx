@@ -44,7 +44,7 @@ function Workstation() {
   const username = session?.username ?? ''
   const shell = useMemo<Shell>(() => ({ current: page, params, items: PAGES, go, username, signOut }), [page, params, username, signOut])
 
-  const banner = isSimulated() ? <SimulatedBanner /> : null
+  const banner = isSimulated() ? null : <SimulatedBanner />
   if (!session) return <>{banner}<LoginPage onSignedIn={signedIn} /></>
   return (
     <ShellContext.Provider value={shell}>
