@@ -1,6 +1,6 @@
 # tastytrade execution: documentation notes and run sheets
 
-Task M1b-11 of `docs/proposals/2026-12-23-m1b-task-list.md`. Rows T-CONF-001 … 020, 031 and 032
+Task M1b-11 of `docs/proposals/2026-12-23-m1b-task-list.md`. Rows T-CONF-001 … 020 and 031 … 033
 of 31 §4, with the tastytrade row of 31 §5a. Written on 2026-12-24 by Claude Opus 5.6.
 
 **Nothing was run and no broker was contacted.** Each row has a documentation note and a run sheet,
@@ -67,8 +67,8 @@ that source and, by its own words, was mostly not observed.
 | Run | Task | Program | Rows | When |
 |---|---|---|---|---|
 | A, read side | M1b-24 | No order request in its code | 014, 015, 016 (read), 031 | One regular session |
-| B, single leg: B-SPX, then B-SPY, then B-QQQ | M1b-25 | Order program | 001 … 005, 007 … 010, 012, 013, 016, 017, 020, 031, 032 | Each start inside one regular session, 10:00 to 15:30 America/New_York. The first day ends after step 9a (§3.4) |
-| C, multi-leg | M1b-26 | Order program | 006, 010, 013, 018 | Same window, on a day of its own; its last dry runs until 15:55 |
+| B, single leg: B-SPX, then B-SPY, then B-QQQ | M1b-25 | Order program | 001 … 005, 007 … 010, 012, 013, 016, 017, 020, 031 … 033 | Each start inside one regular session, 10:00 to 15:30 America/New_York. The first day ends after step 9a (§3.4) |
+| C, multi-leg | M1b-26 | Order program | 006, 010, 013, 018, 033 | Same window, on a day of its own; its last dry run at 15:55, its day order until 16:30 at the latest |
 | D, flat check, then reset watch | M1b-26 | No order request in its code | 010 (window) | Straight after each B and after C; the watch once, in the night after the first run that had a fill, so that the later runs avoid the hour |
 
 - **Account kind:** sandbox, in every run. There is no read-only setting as at IBKR. Runs A and D ask
@@ -118,7 +118,7 @@ beside sandbox orders as a common pattern. A stream value is used in memory and 
 | Why strict | By default a `Sell to Close` with no position is routed as `Sell to Open` [S6]. With the flag it is refused [S6, S16] |
 | Opening quantity | 1 per leg. Run B: 2 in step 5, 10 in step 13 |
 | Closing quantity | At most the position just read, on a contract of this run. No other figure limits it, so that a larger holding can always be closed |
-| Number of orders | Run B: at most 18 buys to open per instrument, changed orders included. Run C: at most 6 opening orders. Cancels and closing orders are not counted |
+| Number of orders | Run B: at most 18 buys to open per instrument, changed orders included. Run C: at most 7 opening orders, 6 with several legs and the day order of step 9. Cancels and closing orders are not counted |
 | Written first | Each request is on disk, with its reference, contract, side and quantity, before it is sent. The order id follows as soon as it is known |
 | Hour of the reset | Until it is known, run B ends after step 9a on that day: what is held is sold the same day by step 16, with the reading of steps 14 and 15 beside it. Run C does only its dry runs. Once it is known, no opening order is sent from one hour before it to one hour after it (chosen) |
 | One program at a time | An order program and the clean-up program take the same lock before they connect. The one that does not get it stops. The lock ends with its process, so a program that still runs cannot be cleaned up behind its back (shared parts, M1b-14) |
@@ -185,6 +185,11 @@ The names, order and times of all messages; status and error codes; which fields
 For B16, the **acknowledgement time** of each order: from handing the submit to the connection to the
 first message that names the order. The reply and the stream message are timed separately; the
 earlier one counts.
+
+For CR-188, a time that can check the computer's clock: the `Date` header of each reply and the
+`timestamp` of each stream message [S7], against this Mac's clock, less half the answer time for a
+reply. The page does not say who sets `timestamp` or when; it counts only if the runs show that it is set
+at sending. The time of a fill or of a balance does not count.
 
 ## 4. Run A, read side
 
@@ -262,8 +267,8 @@ moment, and a venue that keeps to its documentation. "Works" is what a dead prog
 ## 6. Run C, multi-leg
 
 SPX first. An order that does not fill in five minutes is cancelled; if it ends unfilled, the same is
-tried on SPY, then on QQQ, inside the limit of six opening orders. The gate of §3.4 stands before every
-order. "Spread" below is one contract of each leg.
+tried on SPY, then on QQQ, inside the limit of six opening orders with several legs. Step 9 is the
+exception to both. The gate of §3.4 stands before every order. "Spread" below is one contract of each leg.
 
 | Step | Starts with | What is sent | Price | Rows |
 |---|---|---|---|---|
@@ -275,6 +280,7 @@ order. "Spread" below is one contract of each leg.
 | 6 | 2 long, 2 short | Close it with one order of four legs. If it ends unfilled: leg by leg, both short legs first | Net MID and two ticks, `Debit`; without a quote the strike distance less one tick | 006 |
 | 7 | 0 held | Read the transactions and the total fees of the day | — | 010, 013 |
 | 8 | 0 held | After run D: the dry run of step 1 at 15:30, 15:45 and 15:55 (chosen), for the code `too_close_to_expiration` | As step 1 | 006 |
+| 9 | 0 held | Straight after step 8: limit buy to open, 1, the single leg of §3.2 in SPXW, left working until its session ends by itself. Read it each minute. If it still works at 16:25, cancel it and wait for the end | LOW | 033 |
 
 If step 3 does not fill as a limit order, it is sent once more as a market order. If the short leg is
 still open then, step 4 is not sent and §3.5 follows.
@@ -287,6 +293,7 @@ still open then, step 4 is not sent and §3.5 follows.
 | 4 | 1 long leg | 1 sell |
 | 5 | 1 condor; the loss is limited to the wider strike distance less the credit | 1 order of four legs |
 | 6 | 1 condor, or what is left of it; never more short legs than long ones | 1 closing order, of four legs or of one |
+| 9 | 1 call, if the order fills at one tick, which is not expected. If the session is over by then, it stays until the reset or the clean-up program of the next day | 1 buy at one tick; a dead program leaves it, and it ends with the session |
 
 A leg may show its fill later than another although the order is `Filled` [S5]; the gate waits for all of
 them. A lost reply leaves the holding as it is, and nothing is sent until the order is found.
@@ -303,7 +310,7 @@ them. A lost reply leaves the holding as it is, and nothing is sent until the or
   it, short legs first.
 
 **Ends** flat as in §3.5. **Run D** reads orders and positions with the scope `read` straight after
-step 7 and again after step 8. In its night watch it reads the transactions every ten minutes until the
+step 7 and again after step 9. In its night watch it reads the transactions every ten minutes until the
 list is empty. That is the hour of the reset, to ten minutes.
 
 ## 7. The rows
@@ -326,6 +333,7 @@ order later becomes `Rejected` with `reject-reason` [S5, S16].
 | Filled or left working at the stated price | Status, `remaining-quantity`, fill count; whether the fill was at the limit or better (yes or no, never the price) |
 | Reported with its native identity | The same `id` in reply, stream and lookups |
 | Which codes that carry an order id are terminal | Whether a 422 leaves an order id behind and shows in today's orders; whether `Rejected` carries `terminal-at` |
+| Whether trying again can help, for each terminal code (31 §5a, ADR-0041) | Temporary or permanent: our own classification, made from the recorded code or `reject-reason` and the step that caused it. No order is sent for it |
 
 **LIMITED:** accepted and filled only for some class or time in force. **UNSUPPORTED:** limit orders on
 options are refused by rule. **Unclear:** the simulator fills at its rounded mid, not at the limit [S1].
@@ -503,9 +511,9 @@ the time until the transaction appears.
 bust found is that a promotion's counter may fall after one [S17]. How a correction reaches the order,
 its fills or the stream: not found.
 
-**No run can show it.** Neither can be provoked, and the reset leaves no later day. **Milestone: M5**,
-as M1b-26 says, where the adapter watches for it; ADR-0039 adds that only live use, in M7, can bring
-one. Runs B, C and D record any transaction with `reverses-id`.
+**No run can show it.** Neither can be provoked, and the reset leaves no later day. **Milestone: M7**, live
+use (ADR-0039); the adapter watches for one from M5 on. Runs B, C and D record any transaction with
+`reverses-id`.
 
 ### T-CONF-012 — Late fill after a confirmed cancel
 
@@ -513,7 +521,7 @@ one. Runs B, C and D record any transaction with `reverses-id`.
 impossible is not said.
 
 **No run can force it.** Run B, steps 4, 13 and 14, watches every cancelled order until the run ends: status,
-fills, `updated-at`. **Milestone: M5**, watched by the adapter, then live use in M7 (ADR-0039).
+fills, `updated-at`. **Milestone: M7**, live use (ADR-0039); the adapter watches for one from M5 on.
 
 ### T-CONF-013 — Commission reports
 
@@ -647,6 +655,26 @@ read again before any other sell.
 **LIMITED:** accepted only in some state of the buy. **UNSUPPORTED:** refused; the code goes to the rule
 that CR-36 still has to write.
 
+### T-CONF-033 — Day order for every order class
+
+**Documentation.** `Day`: "Works until filled or the market closes" [S6]. An unfilled day order becomes
+`Expired`, a final status that the venue sets by itself [S5]. A market order may not be `GTC` [S6]. The
+page's example with several legs is a `Day` order [S6]. In which sessions a `Day` order works beyond that:
+not found.
+
+**Every order of the spike is sent with `Day`** (§3.4). **Run B, steps 1, 9 and 11; run C, steps 2, 5
+and 9.**
+
+| 26 §2a asks | Observed |
+|---|---|
+| A limit, a market and a combination order are accepted as day orders | Limit: run B step 1. Market: run B steps 9 and 11. Combination: run C steps 2 and 5. The `time-in-force` that the order gives back |
+| How the venue names it, and in which sessions it works | `Day`; the time the order of step 9 ended, against the close of SPXW |
+| The status of an unfilled one at the end of the session | Run C, step 9: the status, `terminal-at`, the filled quantity, and whether the stream reports it |
+
+**LIMITED:** one class takes no `Day` order, or it ends at another time than the session; the policy names
+it. **UNSUPPORTED:** a limit `Day` order is refused. If the hour of the reset is unknown or near the close,
+step 9 is not sent and that item waits for M5.
+
 ## 8. Contradictions between the documentation and the frozen specification
 
 For the owner. Nothing is resolved here. **X7 comes first:** it is the one that can open a position nobody
@@ -664,11 +692,6 @@ asked for. X7, X9 and X10 are gaps in the specification, the others are differen
 | X9 | An administrator can end an order as `Removed` or `Partially Removed` [S5] | No order state answers to them | 08 §Order |
 | X10 | An opening sell is refused near the close on the day of expiry; the time is not published [S15] | 0DTE spreads have no such limit | 14, 31 §4 T-CONF-006 |
 | X11 | A fill has no fee field; fees are on the transaction [S16, S17] | "Fees on the fill and the transaction" in one place, "not on the fill" in the other. The documentation agrees with the second | 31 §4 T-CONF-013, against 31 §5a |
-
-Two points concern the approved list, not the frozen text. M1b-25 asks for the life cycle of M1b-17,
-which holds a change of quantity; the documentation rules it out, so run B sends it as the change to be
-refused. M1b-26 gives M5 as the milestone for corrections; ADR-0039 ("Found while writing this
-record") says a bust can name only live use, in M7.
 
 The venue's pages disagree with each other on two points: what the sandbox tool can do (S1, S2), and whether
 ceilings per endpoint are published (S4, S23).

@@ -1,6 +1,7 @@
 # IBKR market data: documentation notes and run sheets
 
-Task M1b-10. Rows T-CONF-021 … 029 of 31 §5. Written 2026-12-24, corrected the same day after an independent review.
+Task M1b-10. Rows T-CONF-021 … 029 of 31 §5. Written 2026-12-24, corrected the same day after an independent review, then
+brought in line with D-54.
 
 **What this is.** For each row: what the documentation says, and the exact plan of the run that will test it. Nothing
 has been run and no broker was contacted. No cell is proposed. The evidence notes (task list §5) are added after the
@@ -125,9 +126,9 @@ After them the reader runs once with the read-only setting off (RUN-16B there, f
 | RUN-21C | Time between two updates | 12:00 and 15:25 | 2 × 30 minutes | 022, 023, 026 |
 | RUN-21D | Number of subscriptions at once | 10:15 | 5 to 20 minutes | 024, 025 |
 | RUN-21E | Our own connection closed and opened | 10:40 | 10 minutes | 027 |
-| RUN-21F | History, small | 11:00 | 25 minutes | 028, 029 |
+| RUN-21F | History, small, 70 requests | 11:00 | 30 minutes, stopped at 11:55 | 028, 029 |
 | RUN-21G | History, one full window, about 1,210 requests | 13:00 | 20 to 60 minutes, stopped at 60 | 028 |
-| RUN-21H | Indexes over the day, 4 subscriptions | 09:15 to 16:45 | 7.5 hours, in the same process as the others | 026 |
+| RUN-21H | Indexes over the day, 4 subscriptions; 3 options beside them outside the session | 09:15 to 16:45 | 7.5 hours, in the same process as the others | 026 |
 
 RUN-21D needs RUN-21H paused, so that the count starts at zero. If the owner can free the gateway only for a part of the
 day, 21A, 21B, 21D and 21E come first: one hour (estimate).
@@ -186,16 +187,22 @@ request, counts it as "no answer in time" and does not ask again.
 1. The earliest bar time the venue names for: SPX, VIX, SPY, QQQ and one option of each class at the money.
 2. One option contract per class: 2-minute bars of the mid (`MIDPOINT`), regular hours, for the last 10 regular sessions,
    **in five requests of 2 days each**. Then the same 10 sessions once in a single request, for information. Then 5-minute
-   and 15-minute bars for the last 5 sessions, one request each.
+   and 15-minute bars for the same 10 sessions, in two requests of 5 days each for each frame.
 3. SPX, SPY and QQQ: the same with trades (`TRADES`).
 4. Recorded: requests needed, answer time, bars per session against the expected number, first and last bar time with its
    zone, gaps, whether the single request gives the same bars as the five, and whether today's unfinished bar is marked.
 5. Row 029: 2-minute bars of the mid for one option of each class that expired on the session before. Once each.
 
+*Number and time.* 7 requests in step 1, 30 in step 2, 30 in step 3 and 3 in step 5: **70 in all**. In 30 minutes each may
+take about 25 seconds (estimate). The hard limits of the page, 60 requests in ten minutes among them, are for bars of 30
+seconds or less; for ours a soft slow-down is left (R12). If every request ran into its time limit, the run would take 82
+minutes. So no new request goes out after 11:55 (chosen), because RUN-21C starts at 12:00, and the note names what is missing.
+
 *Why five requests.* The step table of the older reference allows 2-minute bars for up to 2 days in one request; for a
-week the smallest bar is 3 minutes. The page gives the table as an example of a rule: only a few thousand bars at a time
-(R12). The crate's author saw much longer requests answered, for a stock: a year of 1-minute bars in 15 seconds, on a
-paper gateway (W1). The plan follows the table; the single request shows whether the split is needed.
+week the smallest bar is 3 minutes, so two requests are enough for 5- and 15-minute bars. The page gives the table as an
+example of a rule: only a few thousand bars at a time (R12). The crate's author saw much longer requests answered, for a
+stock: a year of 1-minute bars in 15 seconds, on a paper gateway (W1). The plan follows the table; the single request
+shows whether the split is needed.
 
 *The expected number of bars* is computed for each class and day from its regular hours in the exchange calendar (11), and
 never from a fixed figure. The contract details list hours for the week around the request only (W3); they check the
@@ -203,7 +210,7 @@ calendar for those days. 195, 78 and 26 bars of 2, 5 and 15 minutes hold for a s
 trade until 16:15 (W3): 203, 81 and 27. For QQQ the crate's author saw a last trade fifteen minutes after the early close of
 a short day (W3), so the same is likely there.
 
-Ten sessions are taken because task M1b-21 asks for them; 26 §2b asks for five. A contract that was listed later than
+Ten sessions are taken for every frame because 26 §2b asks for them (ADR-0040). A contract that was listed later than
 ten sessions ago has fewer; its first bar time shows that.
 
 ### RUN-21G: history, one full window
@@ -230,6 +237,13 @@ SPX, VIX, SPY and QQQ, from before the open until after the close, on a second c
 of `execution-ibkr.md` §2 would end the day's runs if this were a process of its own. Recorded: tick types that come for
 an index, time between two updates, any venue time, first message after the open, last after the close, the longest
 silence.
+
+**The closed session (CR-184, CR-185).** The same connection also holds one option of each class at the money, expiring
+today, from 09:15 to 09:45 and from 15:55 to 16:45, so that these three lines are free again before RUN-21B. Recorded for
+each of the seven, before the open and after the close: what comes (type, tick type, present or marked "not available"),
+the longest silence, and the time of the first quote with both sides. A server-time request each minute shows whether the
+link is alive while no quote comes, and how far the gateway's time is from this Mac's clock (CR-188, row 015 of
+`execution-ibkr.md`). No extra time. **Not shown:** what comes before 09:15, in the night and at a weekend.
 
 ## 5. Rows
 
@@ -335,8 +349,10 @@ a reset (C1, C5). Its author cut the internet several times and saw 1102, never 
 
 **Run:** RUN-21E. **Must be observed:** the end of our own connection is seen, so the adapter can start a new
 epoch; no quote comes without a new request; no message under an old request id is taken as current; whether the first
-quote after a new request is fresh or a stored one. 1101 and 1102 cannot be caused without cutting the gateway's link; if
-they do not come by themselves, that item stays "could not be provoked", with M2 as its next milestone. **LIMITED:** the venue gives no epoch and no sequence number; the policy says that the adapter makes both.
+quote after a new request is fresh or a stored one. 1101 and 1102 cannot be caused without cutting the gateway's link, and
+RUN-16A step 7a, which does that, holds no quotes; if they do not come by themselves, that item stays "could not be
+provoked", with M2 as its next milestone. **LIMITED:** the venue gives no epoch and no sequence number; the policy says
+that the adapter makes both.
 **UNSUPPORTED:** old and new quotes cannot be told apart.
 
 ### T-CONF-028 Intraday candle history for premium charts
@@ -352,7 +368,7 @@ step table allows 2-minute bars for up to 2 days in one request (R12); longer re
 
 | Must be observed | How |
 |---|---|
-| Candles of each frame's own basis over 5 sessions | 2, 5 and 15 minutes: bars received against bars expected, per session; mid for options, trades for the underlyings |
+| Candles of each frame's own basis over 10 sessions | 2, 5 and 15 minutes: bars received against bars expected, per session; mid for options, trades for the underlyings |
 | Ten sessions of 2-minute history for one option contract | Same count; first bar time; five requests against one |
 | Pacing measured | RUN-21G: time to fill one instrument's largest window, answers per minute, any slow-down, any pacing message |
 
@@ -375,7 +391,7 @@ came. No rule depends on it. **LIMITED:** only for some days after expiry. **UNS
 |---|---|---|
 | 021 … 028 | Only if the paper user has no live data (§3, point 2) | The milestone the owner names with the subscription; M2 needs them |
 | 021, the look of a missing entitlement | Only if every kind is entitled | M2 |
-| 027, codes 1101 and 1102 | No run cuts the gateway's link | M2 |
+| 027, codes 1101 and 1102 | No run cuts the gateway's link while it holds quotes | M2 |
 
 ## 7. Contradictions with the specification, for the owner
 
@@ -386,7 +402,7 @@ numbers are those of the first version; what was no contradiction moved to §8.
 |---|---|---|
 | Y1 | **Tick-by-tick is no way out for option times.** Row 022's note allows for it. The older reference offers it for options only for the past, and with one time in whole seconds for both sides (R6) | 31 §5 row 022 |
 | Y2 | **No times for quotes and Greeks.** The specification wants a time of the source for each side and for Greeks. No page that was read names one (R4, R5). For Greeks the fallback of "our time of receipt" is written only for quotes | 11 §3a; REQ-MD-014; 26 §2b row 023 |
-| Y6 | **Five or ten sessions.** The frozen 26 §2b asks for 5 sessions of candles, task M1b-21 for 10 of 2-minute bars. ADR-0040 settles it at 10. This file runs both | 26 §2b row 028; CR-30 |
+| Y6 | **Five or ten sessions.** Settled: since ADR-0040 the frozen 26 §2b asks for 10 sessions of every frame, and this file runs 10 | 26 §2b row 028; CR-30 |
 | Y9 | **Ten sessions do not come in one request.** By the step table (R12) one contract needs five requests, one instrument's largest window 1,210 and all three 3,630. The seeding and top-up rules name a number of parallel requests and an interval, and no number of requests per contract | 11 §4; 18 `md.history.max_parallel`, `md.history.topup_interval_min`; REQ-MD-020, REQ-MD-023 |
 | Y10 | **One budget for data and orders.** Reported: the message limit is about the data lines divided by two, for all clients of one gateway together (C2). The specification says 50 a second per connection. History requests then use the same budget as orders | 31 §4 row 020; REQ-A-031; X13 of `execution-ibkr.md` |
 

@@ -191,13 +191,26 @@ asked for during a session reach back more than 14 days (T-CONF-028).
 when quotes stream. If the reply shows another `expires-at`, the start moves so that it falls between
 11:00 and 14:00.
 
-1. Connect with a new token (T1) and one quote subscription each for SPX, SPY, QQQ and the VIX.
+1. Connect with a new token (T1) and one quote subscription each for SPX, SPY, QQQ and the VIX. For the
+   closed session also: `Trade` for SPX and the VIX, and the quote of one option of each class at the
+   money, next expiry.
 2. One hour before `expires-at`: ask for a token again; note whether it is the same one and what its
    `expires-at` is.
 3. Open a second connection with it, subscribe to the same symbols, and only then rely on it.
 4. Leave the first connection open until two hours after its token's `expires-at`: does it go on, end, or
    go silent?
 5. Close both.
+
+**For the rows of D-54,** without extra time. They decide no cell.
+
+- **The closed session (CR-184, CR-185).** Run B shows 15 minutes on each side of the session, run D the
+  evening, the night and the morning before the open. Recorded for each symbol and event type: what comes
+  while the market is closed, the longest silence, whether `KEEPALIVE` goes on meanwhile, and the time of
+  the first value after the open. Not shown: a weekend.
+- **The clock (CR-188).** `SETUP` and `KEEPALIVE` name no time [D10], and the time of an event is not a
+  source. So runs A, B and D record the `Date` header of the reply to the token request and of the reply
+  that opens the stream: whether it is there, and how far it is from this Mac's clock, less half the
+  answer time.
 
 ## 5. The rows
 
@@ -341,14 +354,14 @@ do so after the close too, beyond the documented depth.**
 | 26 §2b asks | Observed |
 |---|---|
 | Candles of each frame's own basis | The symbol the server echoes; that the times lie on the grid of the session |
-| Over 5 sessions | Oldest candle's time; candles found against intervals of the regular session, per session; the same for 10 (CR-30) |
+| Over 10 regular-hours sessions | Oldest candle's time; candles found against intervals of the regular session, per session; the same for 5, for information |
 | The pacing measured | Time from request to the end of the snapshot; time to fill one instrument's window at 60; refusals |
 | Beyond the row | Step 5, for the 82 contracts of run B: two-minute intervals without a candle in which the middle price had changed, by count, and the share of contracts that have one. None: Y1 falls away. Any: Y1 is real |
 
 Whether a mark candle lies within one tick of our own middle price (11 §4) needs recorded sessions. It is
 not shown here; the first milestone that records this feed shows it.
 
-**LIMITED:** less than 5 sessions, or holes where quotes changed; the policy is written as proposed (31 §2).
+**LIMITED:** less than 10 sessions, or holes where quotes changed; the policy is written as proposed (31 §2).
 **UNSUPPORTED:** no mark candles for options.
 
 ### T-CONF-029 — History for expired options
@@ -390,7 +403,7 @@ For the owner. Nothing is resolved here. Y1 is open until run C; Y9 is a gap in 
 | Y2 | Quote times come in whole seconds by default, and mark the last change [D11] | Each side's age is judged against 2,000 ms, with values down to 250 ms allowed. A clock of whole seconds cannot carry that | 11 §3a, 18 `md.exec_quote_max_age_ms` |
 | Y5 | Sizes have no time of their own [D10] | Separate source times for bid, ask, **sizes** and Greeks | REQ-MD-014 |
 | Y6 | Caps differ by kind: 25,000 against 100 [D2] | One "measured number of concurrent subscriptions" that the engine reads | 26 §2b T-CONF-024, REQ-STU-014 |
-| Y7 | Mark candles reach back about 14 calendar days [D17] | Up to 10 sessions may be set, and CR-30 (accepted, not written) makes ten the rule. A holiday puts that out of reach | 18 `market.option_bar_sessions`, REQ-MD-007 |
+| Y7 | Mark candles reach back about 14 calendar days [D17] | Up to 10 sessions may be set, and 26 §2b asks for ten (ADR-0040). A holiday puts that out of reach | 18 `market.option_bar_sessions`, REQ-MD-007 |
 | Y8 | The stream needs a fully onboarded customer [D3]; "funded" is said of the request-based data [D4] | "DXLink needs a funded tastytrade account" | 31 §5 T-CONF-021 |
 | Y9 | The time to expiry stands still for the last 30 minutes [D21] | Strike selection reads the provider's delta, without a note on that half hour | 11 §4b, 12 (delta range) |
 | Y10 | Quotes skip values in between [D19] | Live bars are built "from ticks"; the high and low of a bar may miss a value | 11 §4 |

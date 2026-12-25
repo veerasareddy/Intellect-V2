@@ -1,7 +1,7 @@
 # IBKR execution: documentation notes and run sheets
 
-Task M1b-09. Rows T-CONF-001 … 020, 031 and 032 of 31 §4, with 31 §5a. Written 2026-12-24, corrected the same day after
-an independent review.
+Task M1b-09. Rows T-CONF-001 … 020 and 031 … 033 of 31 §4, with 31 §5a. Written 2026-12-24, corrected the same day after
+an independent review, then brought in line with D-54, ADR-0040 and ADR-0043.
 
 **What this is.** For each row: what the documentation says, and the exact plan of the run that will test it. Nothing
 has been run and no broker was contacted. No cell is proposed. The evidence notes (task list §5) are added after the
@@ -45,7 +45,7 @@ deprecated and points to its new site, which could not be read (§3, point 1).
 | R9 | `account_summary.html` | R21 | `classIBApi_1_1Execution.html`, `classIBApi_1_1ExecutionFilter.html`, `classIBApi_1_1Contract.html` |
 | R10 | `account_updates.html` | R22 | `support.html` |
 | R11 | `positions.html` | R23 | `market_data.html` |
-| R12 | `connection.html` | | |
+| R12 | `connection.html` | R24 | `classIBApi_1_1Order.html` |
 
 **C and W: the `ibapi` crate**, a community library and not IBKR. Version 6.2.0 of 2026-12-06, licence MIT. The W pages
 are dated observations by its author, mostly on paper accounts. They are hints for what to look for, never evidence for
@@ -92,10 +92,11 @@ account could not be compared before the first request. The program makes a new 
 B11 asks only that the caller can handle a disconnect.
 
 **Only the owner starts an order program**, through the launcher. Every program ends on code 326 (client id in use) and on
-code 10141 (paper disclaimer not accepted; exception: RUN-16A step 8), and does not try again. Both come at the connect,
-before any order. Code 10197 (another session took preference, R6) can come in the middle of a run: there it is a fault,
-and the working orders are cancelled (see "The gate"). All programs together stay at 25 messages a second through the
-crate's limiter; the crate has none by default, and the limit counts for all clients of one gateway together (C2).
+code 10141 (paper disclaimer not accepted; exceptions: RUN-16A step 8 and RUN-20B, which only read), and does not try
+again. Both come at the connect, before any order. Code 10197 (another session took preference, R6) can come in the
+middle of a run: there it is a fault, and the working orders are cancelled (see "The gate"). All programs together stay
+at 25 messages a second through the crate's limiter; the crate has none by default, and the limit counts for all clients
+of one gateway together (C2).
 
 **What was there before.** The account may hold positions and orders that the spike did not open. The reader lists them
 before and after every order run; the order program asks again at its start and stops if its list differs from the
@@ -198,8 +199,8 @@ steps, and starts the clean-up program or buys the leg back by hand.
 | RUN-20D parts 1 and 2 | Two buys of one OCA group work together |
 | RUN-20A | Each order obeys the gate, but the run does not end flat |
 | RUN-20C | Delivered stock counts as ours, also without an execution (ADR-0043 point 4). The bound is the position less the first list, read twice at least 60 seconds apart with the same result, and never more than the sheet says |
-| RUN-20D, the delivered SPY stock | Its executions show only the sale, so they never net to zero. The gate asks only that its position equals the first list |
-| E1 to E4 after their expiry | They are left out of the gate's sum, also if the account still shows them. They do not hold up RUN-20C and RUN-20D |
+| RUN-20D, the delivered SPY and QQQ stock | Its executions show only the sale, so they never net to zero. The gate asks only that its position equals the first list |
+| E1 to E5 after their expiry | They are left out of the gate's sum, also if the account still shows them. They do not hold up RUN-20C and RUN-20D |
 | The clean-up program | Condition 2 does not hold it up: it often runs because the numbers disagree. Its bound is given under "A run that died" |
 
 **Contracts.** Never one that stands in the first list.
@@ -217,6 +218,7 @@ so. Delayed or frozen data never prices an order.
 | Name | Rule |
 |---|---|
 | Resting buy | Five ticks below the bid, never below one tick |
+| Lowest buy | One tick |
 | Filling buy | SPXW: two ticks above the ask. SPY and QQQ: the ask rounded up to a five-cent step, plus one such step |
 | Filling sell | SPXW: two ticks below the bid. SPY and QQQ: the bid rounded down to a five-cent step, less one such step. Never below one tick (one step) |
 | Far sell | Ten ticks above the ask |
@@ -245,7 +247,7 @@ twice: the crate's author saw the first request after a start of TWS return fewe
 
 **"Ends flat" means:** what the spike opened is closed, and what was there before is unchanged. The reader shows it by
 three checks. (1) No open order carries the spike's marks. (2) For every contract the spike used, its executions net to
-zero and the position equals the first list; for E1 to E4 and the stock they delivered the position alone counts. (3)
+zero and the position equals the first list; for E1 to E5 and the stock they delivered the position alone counts. (3)
 Every other position and order equals the first list. A difference in (3) that the account's executions show to be not
 ours (an old order that filled, an old option that expired) is noted and not repaired.
 
@@ -269,7 +271,7 @@ else is touched. While this lasts the gateway is not usable.
 | 1 | **IBKR's current API reference was not read.** `https://www.interactivebrokers.com/docs/tws-api/` answers the reading tool with "403 Forbidden". No way round it was tried | Rule 9 asks for the current documentation. The statements that rest only on R pages must be confirmed there by a person before a sheet is used. Pages seen in a search and not read: `/doc/pacing-limitations/introduction`, `/doc/pacing-limitations/pacing-behavior`, `/doc/error/codes`, `/doc/connectivity/introduction`, `/doc/md/market-data-limitations` | Reviewer or owner |
 | 2 | **Which live user's market data can the paper user receive, and when does it stop?** | Subscriptions belong to a live user name, not to an account. A paper user gets live data by sharing, switched on in the paper account settings (G5, R23); a change takes up to 24 hours (R23). **Which live user** can be chosen if there are several: not found; IBKR's page on it (https://www.ibkrguides.com/kb/en-us/article-1719.htm) redirects to the site of point 1. **It stops** while that live user is signed in on a different computer (R23), and it may stop while that live user is signed in to Client Portal (R13). Signed in on the same computer: not found. Code 10197 reports that a live session took preference (R6) | Owner |
 | 3 | Does the paper session receive live option quotes now? | Open. Every row that needs a fill needs them (table below) | Shown by the first step of the data runs |
-| 4 | What does the read-only setting hide? | IBKR's two texts disagree (§8, X1) | Shown by RUN-16A and RUN-16B |
+| 4 | What does the read-only setting hide, and what tells a program that it is on (CR-160)? | IBKR's two texts disagree on the first (§8, X1). The second: not found | Shown by RUN-16A and RUN-16B |
 | 5 | **First the number of data lines, then the message limit** | R6 and R7: 50 messages a second. The crate's documentation says IBKR ties the limit to the data lines, about lines divided by two, for all clients of one gateway together (C2). 100 lines, the default (R23), give 50. The formula was not found on an IBKR page that could be read | The formula: a person, on the site of point 1. The lines: RUN-21D of `data-ibkr.md`. Both before RUN-20E |
 | 6 | Option and combination permissions of the paper account | G4: permissions are those of the regular account, and combination trading on paper is limited. What that limit is: not found | Owner; else RUN-19 shows it |
 | 7 | The sign of a combination's price | Not found on an IBKR page. §2 rests on the crate (C5, W1) | Reviewer, on the site of point 1 |
@@ -279,7 +281,7 @@ else is touched. While this lasts the gateway is not usable.
 | 11 | Who reads the captures of RUN-17 and writes go or no-go | A reader who did not write the programs, free on that day from about 12:15 New York time (ADR-0043 point 7) | Architect |
 
 **Rows that need live quotes** (points 2 and 3): 001 (fill), 002, 003 (partly filled), 006, 007, 010, 012, 013, 017 (fill),
-018, 019, 032. Without them no price can be formed, and these rows keep that reason.
+018, 019, 032, 033. Without them no price can be formed, and these rows keep that reason.
 
 **Rows that what was there before can spoil:**
 
@@ -299,10 +301,10 @@ can stop the data (R13). In group 3 the reader also runs between any two order r
 
 | Group | Runs, in this order | Read-only: before, during, after | Length (estimate) | Gateway unusable |
 |---|---|---|---|---|
-| 1 | RUN-16A | As found → **on** → stays on for group 2, else as found | 8.5 hours: 09:00 to 17:30 | Once: its daily restart, at a time the owner sets, best 16:45. 2 to 20 minutes (estimate) |
+| 1 | RUN-16A | As found → **on** → stays on for group 2, else as found | 8.5 hours: 09:00 to 17:30 | Once: its daily restart, at a time the owner sets, best 16:45. 2 to 20 minutes (estimate). Before it, ten minutes without its own link, if the owner agrees on the day (step 7a) |
 | 2 | The runs of `data-ibkr.md`; then RUN-16B, the reader's first run with the setting off | As found → **on**, then **off** for RUN-16B → as found | 7.75 hours: 09:15 to 17:00 | No |
-| 3, first day | Reader; RUN-17; **go or no-go**; RUN-18; RUN-19; RUN-20A; reader | As found → **off** → stays off overnight | 9 hours: 09:30 to 18:30 | Once: its daily restart, best 17:15. 2 to 20 minutes (estimate) |
-| 3, next trading day | RUN-20B; RUN-20C; RUN-20D; RUN-20E; reader; then the reader once more with the setting on | **Off** → **on** for the last reader → as found | 4.5 hours: 08:00 to 12:30 | No |
+| 3, first day | Reader; RUN-17; **go or no-go**; RUN-18; RUN-19; RUN-20A; RUN-20B in the evening | As found → **off** → stays off overnight | 9 hours: 09:30 to 18:30 | Once: its daily restart, best 17:15. 2 to 20 minutes (estimate) |
+| 3, next trading day | RUN-20B in the morning; RUN-20C; RUN-20D; RUN-20E; reader; then the reader once more with the setting on | **Off** → **on** for the last reader → as found | 4.5 hours: 08:00 to 12:30 | No |
 | 4 | The last check of M1b-38 | As found → **off** → as found | 15 minutes | No |
 
 **Suggested order.** Groups 1, 2 and 3 on four trading days in a row, Monday to Thursday, so that the owner frees the
@@ -322,14 +324,18 @@ position ever failed to agree within 60 seconds, or if RUN-17 did not end flat. 
 start.
 
 **Each run starts only when the one before has ended as its sheet says.** Planned times of the first day, all estimates:
-RUN-17 10:00 to 12:15, reading to 13:00, RUN-18 to 13:30, RUN-19 to 14:15, RUN-20A at 15:00. If RUN-19 has not ended flat
-by 15:00, RUN-20A is not started; the day ends flat, and the owner chooses another two days for M1b-20.
+RUN-17 10:00 to 12:15, reading to 13:00, RUN-18 to 13:30, RUN-19 to 14:15, RUN-20A 15:00 to 16:30, the evening part of
+RUN-20B from then to 18:30. If RUN-19 has not ended flat by 15:00, RUN-20A is not started; the day ends flat, and the
+owner chooses another two days for M1b-20.
 
-**The restart.** No run restarts the gateway beyond the daily restart it has anyway, and no run cuts its link to IBKR or
-the computer's network. Runs only close their own connection, which leaves the gateway usable. How long a restart takes:
-not found on an IBKR page. The crate's author measured it on TWS, not on the gateway: under a minute three times, and once
-still blocked after 19 minutes, because a person had to accept the paper disclaimer (W2). So the owner stays near, and the
-estimate holds only if the disclaimer is accepted at once.
+**The restart.** No run restarts the gateway beyond the daily restart it has anyway. **Only a program that reads crosses
+it:** RUN-16A and RUN-20B. An order program ends before it and leaves no order working, because it ends when IBKR reports
+a lost session (ADR-0043 point 3). No program cuts the gateway's link to IBKR or the computer's network; the owner may do
+it once by hand, in RUN-16A step 7a, when nothing of the spike is open. Otherwise runs only close their own connection,
+which leaves the gateway usable. How long a restart takes: not found on an IBKR page. The crate's author measured it on
+TWS, not on the gateway: under a minute three times, and once still blocked after 19 minutes, because a person had to
+accept the paper disclaimer (W2). So the owner stays near, and the estimate holds only if the disclaimer is accepted at
+once.
 
 | Run | Task | Account | Largest quantity | Planned orders | Opening orders at most |
 |---|---|---|---|---|---|
@@ -338,9 +344,9 @@ estimate holds only if the disclaimer is accepted at once.
 | RUN-17 | M1b-17 | paper | 5 | 22: 14 buys, 8 sells | 14 |
 | RUN-18 | M1b-18 | paper | 2 | Per class 3: 2 buys, 1 sell | 2 per class |
 | RUN-19 | M1b-19 | paper | 1 of each leg | 7: 3 opening, 4 closing | 3 |
-| RUN-20A | M1b-20 | paper | 1 of each leg | 4 | 4 |
+| RUN-20A | M1b-20 | paper | 1 of each leg | 6 | 6 |
 | RUN-20B, the reader | M1b-20 | paper | — | 0; no order request in the code | 0 |
-| RUN-20C | M1b-20 | paper | What the expiry delivered, 200 shares at most | 2, closing | 0 |
+| RUN-20C | M1b-20 | paper | What the expiry delivered: 200 shares of SPY and 100 of QQQ at most | For each stock 2, closing | 0 |
 | RUN-20D | M1b-20 | paper | 1 for an opening order, 2 for the last sell | 6: 4 buys, 2 sells | 4 |
 | RUN-20E | M1b-20 | paper | — | 0; no order request in the code | 0 |
 
@@ -370,9 +376,10 @@ never starts with more than the row above has left, because the gate stands betw
 | RUN-19, 1 and 2 | One combination; or one buy of 1 that buys a lone short leg back | −1 and +1 put. If the legs fill apart: −1 put alone | Bought back at once if the numbers agree. If not: alarm, and it stands alone until the owner acts |
 | 3 and 4 | As above, one order at a time | −1 and +1 put, −1 and +1 call. If the legs fill apart: −1 put and −1 call alone | As above, one leg after the other |
 | 5 | One combination, then one buy of 1, then one sell of 1 | −1 and +1 put; then +1 put | The long put is sold only when two answers show the short one at 0. If the buyback does not fill, the covered vertical stays |
-| RUN-20A | One order at a time, 1 of each leg | E1 +1, E2 +1, E3 +1, E4 −1 and +1. If the legs of E4 fill apart: −1 put alone | Held on purpose, also if the guard fails. A lone short leg of E4: as RUN-19 |
-| After the expiry | None | 0 to +200 SPY shares; −100 if only the long put of E4 is processed. E1 to E4 may still be shown | At most 100 for each of E3 and E4 |
-| RUN-20C | One order, 200 shares at most | As above, then 0 | The second order waits for the first |
+| RUN-20A, 1 | One order at a time, 1 of each leg | E1 +1, E2 +1, E3 +1, E5 +1, E4 −1 and +1. If the legs of E4 fill apart: −1 put alone | Held on purpose, also if the guard fails. A lone short leg of E4: as RUN-19 |
+| RUN-20A, 2 | One buy of 1 at one tick. If the program dies, it works until the session ends | As above, and 0 to +1 call | A fill at one tick is not expected. It is sold at once, or by RUN-20C the next day; its cost is one tick |
+| After the expiry, RUN-20B | None | 0 to +200 SPY shares; −100 if only the long put of E4 is processed. 0 to +100 QQQ shares. E1 to E5 may still be shown | At most 100 for each of E3, E4 and E5 |
+| RUN-20C | One order: 200 shares of SPY or 100 of QQQ at most | As above, then 0 | Every order waits for the one before |
 | RUN-20D, 1 | Two buys of 1 | 0 to +2 | OCA type 1 should allow one fill (R15). The plan does not rely on it. Anything filled is sold before part 2 |
 | 2 | Two buys of 1 | 0 to +2 | As above |
 | 3 | One stop sell of 1 | 0 to +2 | Only if at least 1 is held and no buy works |
@@ -382,12 +389,15 @@ never starts with more than the row above has left, because the gate stands betw
 
 ### RUN-16A: read side
 
-**The gateway's daily restart falls into this run** (step 8). Read-only: as found → on → on or as found. Everything runs in
-one process, the second connection of step 7 included; the guard refuses any other.
+**The gateway's daily restart falls into this run** (step 8), **and, if the owner agrees on the day, ten minutes without a
+network** (step 7a). Read-only: as found → on → on or as found. Everything runs in one process, the second connection of
+step 7 included; the guard refuses any other.
 
-1. Connect with the crate's notice stream open from the start (C2). Record every message until 10 seconds of silence:
-   order, type, time, number of accounts, next valid id, server version, farm notices.
-2. Ask once for open orders and once for completed orders. Record the reply or its code (§3, point 4).
+1. Before the connect, ask macOS, without administrator rights and changing nothing, whether it sets its clock from the
+   network and when it last did (CR-188). Connect with the crate's notice stream open from the start (C2). Record every
+   message until 10 seconds of silence: order, type, time, number of accounts, next valid id, server version, farm notices.
+2. Ask once for open orders and once for completed orders. Record the reply or its code (§3, point 4). With step 1 this is
+   what a program sees while the setting is on (CR-160).
 3. Contract details, for today's expiry: every strike within 20 of the money, calls and puts, for SPXW, SPY and QQQ.
    Then the same contracts by contract id alone. Record the trading hours, the last trade time and the price grid.
 4. Contract details for SPX on the next third Friday, one strike and one right: without a trading class, then with
@@ -397,8 +407,18 @@ one process, the second connection of step 7 included; the guard refuses any oth
    row's arrival time, whether its value changed, and any time the venue gives.
 7. A second connection with another client id, through a byte stream of our own (C2, `connector`) that stops passing
    bytes in both directions without closing. Record what the crate reports, and after how long, up to 30 minutes. On the
-   first connection, record the longest silence of a healthy link, and the answer time of a server-time request each
-   minute. The gateway stays usable.
+   first connection, record the longest silence of a healthy link, and for a server-time request each minute its answer
+   time and how far the time it names is from this Mac's clock, less half the answer time (CR-188). The gateway stays
+   usable.
+
+   7a. **The gateway without its own link (CR-171): the owner's choice on the day.** At 16:20, when steps 6 and 7 have
+   ended, the owner switches this Mac's network off by hand, and on again after ten minutes (chosen). Everything on this
+   Mac is without a network meanwhile. If the owner does not want that, the step is skipped, the item keeps the reason "not
+   shown" and names M2, and nothing else in the run changes. Our connection to the gateway is local and does not need the
+   network. Record: every message and code, 1100, 1101, 1102 and 2110 among them, and how long after the cut or the return
+   it came; whether our connection stays open; whether a server-time request and a new position request are still answered.
+   A server time that comes during the cut comes from the gateway alone. Worst case: the gateway does not find its link
+   again and the owner signs in by hand. Nothing of the spike is open. No extra time: the run waits for the restart anyway.
 8. Stay connected until the daily restart (G2), then connect again with a new client. Record: the end of the socket, each
    refused attempt, codes 1100, 1101, 1102, 1104, 2110 and 10141, the first accepted connection, the next valid id before
    and after, and whether the account name comes again. In this step only, code 10141 does not stop the program: it tries
@@ -410,6 +430,11 @@ It ends by cancelling the subscriptions and disconnecting. A run that died leave
 
 At the end of group 2, 10 minutes (estimate). Read-only: on → **off** → as found. The reader of §2, once. It shows what
 the setting hides, against step 2 of RUN-16A, and it closes the read side of row 016.
+
+It also records the messages of the connect, as step 1 of RUN-16A does. A message, a code or a missing reply that comes only
+while the setting is on is the sign that tells a program so (CR-160). The last reader of group 3 checks that sign with the
+setting on, when orders of ours are known to exist. If there is no such sign, the note says so: an empty order list then
+proves nothing.
 
 ### RUN-17: SPX, single leg
 
@@ -474,9 +499,13 @@ requests is the finest lag it can see, and the note gives it.
 
 ### RUN-20A to 20C: expiry
 
-**20A.** Read-only: off before, off, off after. **The gateway's daily restart falls into this run.** 15:00 to 15:30,
-contracts that expire the same day, 1 each, one after the other, each behind the gate. The owner is at the computer until
-E4 is opened. "First list" is the one made before this run, so E1 does not stand in the way of E2, nor E3 of E4:
+**20A**, the order program. Read-only: off before, off, off after. 15:00 to 16:30. **It ends before the gateway's daily
+restart and leaves no order working.**
+
+*Part 1,* 15:00 to 15:30: contracts that expire the same day, 1 each, one after the other, each behind the gate. The owner
+is at the computer until E4 is opened. It comes last, after E5, because the program opens nothing more if a short leg of
+E4 stands alone. By the time limits of §2 the five need 26 minutes at most. "First list" is the one made before this run,
+so E1 does not stand in the way of E2, nor E3 of E4:
 
 | Position | Contract | Meant to show | Not opened if the first list shows |
 |---|---|---|---|
@@ -484,28 +513,51 @@ E4 is opened. "First list" is the one made before this run, so E1 does not stand
 | E2 | SPXW call, bought, 10 strikes in the money | Ends in the money, cash-settled | An option on SPX |
 | E3 | SPY call, bought, 5 strikes in the money | Exercise, stock delivered | SPY or an option on it |
 | E4 | SPY put vertical as one combination: sell the put 5 strikes in the money, buy the put 5 strikes out of the money | Assignment of the short leg | SPY or an option on it |
+| E5 | QQQ call, bought, 5 strikes in the money | Exercise, stock delivered | QQQ or an option on it |
 
-E3 and E4 both deliver long stock, at different strikes, so neither hides the other. The program sends no other order. It
-stays connected until the restart and records every execution, status, position, account and error message with its time,
-and whether the venue sells or exercises one of them by itself, and when. The account summary is subscribed during the
-whole run (row 031). **This run does not end flat: the sheet holds these four positions for the expiry row.** If the guard
-fails, the program opens nothing more, cancels its working orders and ends, and what is held for the expiry row stays. A
-short leg of E4 that stands alone is not held for that row: it is bought back first (§2). What was there before is
-unchanged all the same. Nothing else connects to the gateway until they are closed.
+E3 and E4 both deliver long stock, at different strikes, so neither hides the other. E5 is there because 31 §5a asks what
+the broker does with an expiring long in SPY, QQQ and SPXW.
 
-**20B**, the reader. Read-only: off before, off, off after. On the evening after the restart, then on the next trading day
-at 08:00, 09:00 and 10:00. It asks for executions in three forms: with no day filter, with the crate's `last_n_days` at 2
-(it counts today, W1), and with `specific_dates` for the day before. After the last run of the group the owner opens the
-paper account's activity statement for that day and tells which of these it shows for each position: expiration,
-exercise, assignment, cash settlement (G9). No figure is told.
+*Part 2, the day order that nobody fills (row 033).* Behind the gate, and not if a short leg of E4 stands alone: contract A
+in SPXW, limit buy 1 at "lowest buy", left working until its session ends by itself. The end expected is that of the
+regular hours in the contract details. Record the status, the code, the time and the filled quantity of the end. If the
+order still works ten minutes after that end, or at 16:25, it is cancelled, and the item is "not shown". If the order
+fills, the contract is sold at once with "filling sell"; if the session is over by then, RUN-20C sells it first.
 
-**20C**, next trading day after 10:00. Read-only: off before, off, off after. It sells the delivered stock with one limit
-order at "filling sell": the position less the first list, read twice at least 60 seconds apart with the same result, and
-never above 100 shares for each of E3 and E4. **A second order goes out only when the first is terminal and its
-executions and two new position requests agree;** it sells what is left. If the account is short, the same rule buys at
-most 100 shares back. If one of the expired options still shows as a position, it can no longer be traded and holds up no
-later run: the reader runs again on the next two trading days, the note says how long it stayed, and the owner decides.
-By hand: the same order in IBKR's own application.
+The program sends no other order. It stays connected until the day order has ended, 16:30 at the latest, and records every
+execution, status, position, account and error message with its time, and whether the venue sells or exercises one of E1
+to E5 by itself, and when. The account summary is subscribed during the whole run (row 031). **This run does not end flat:
+the sheet holds these five positions for the expiry row.** If the guard fails, the program opens nothing more, cancels its
+working orders and ends, and what is held for the expiry row stays. A short leg of E4 that stands alone is not held for
+that row: it is bought back first (§2). What was there before is unchanged all the same. Nothing else connects to the
+gateway until they are closed.
+
+*When 20A has ended:* E1 to E5 are open and no order works. The reader is the only program that runs until RUN-20C, which
+closes what the expiry delivered.
+
+**20B**, the reader. Read-only: off before, off, off after. **The gateway's daily restart falls into this run**; it only
+reads, so it may cross it.
+
+*In the evening* it starts as soon as 20A has ended, stays connected until the restart, connects again with a new client as
+in step 8 of RUN-16A, reads once more and ends, 18:30 at the latest. It records what 20A records. IBKR may send an event
+only to the client that sent the order, so the reader also asks for positions, executions and account values every five
+minutes (chosen). *On the next trading day* it reads at 08:00, 09:00 and 10:00.
+
+After the restart and on the next day it asks for executions in three forms: with no day filter, with the crate's
+`last_n_days` at 2 (it counts today, W1), and with `specific_dates` for the day before. **For each form it records whether
+the commission reports of the day before come too** (CR-190). After the last run of the group the owner opens the paper
+account's activity statement for that day and tells which of these it shows for each position: expiration, exercise,
+assignment, cash settlement (G9). No figure is told.
+
+**20C**, next trading day after 10:00. Read-only: off before, off, off after. If the day order of 20A has filled and its
+contract is still held, that one contract is sold first, behind the gate. Then it sells the delivered stock, SPY first and
+then QQQ, each with one limit order at "filling sell": the position less the first list, read twice at least 60 seconds
+apart with the same result, and never above 100 shares for each of E3, E4 and E5. **A second order for the same stock goes
+out only when the first is terminal and its executions and two new position requests agree;** it sells what is left. QQQ
+starts only when SPY has ended. If the account is short, the same rule buys at most 100 shares back. If one of the
+expired options still shows as a position, it can no longer be traded and holds up no later run: the reader runs again on
+the next two trading days, the note says how long it stayed, and the owner decides. By hand: the same orders in IBKR's own
+application.
 
 ### RUN-20D: OCA and stop, for information
 
@@ -554,6 +606,7 @@ Its author saw 201 come after a status message, and 103, 110 and 200 without any
 | Filled or left working at the stated price | Buy: step 5 fills, step 1 works. Sell: step 7 fills, step 6 works if row 032 allows it. An execution is never worse than the limit |
 | Reported with its native identity | Order id, permanent id and client id on each |
 | Which codes that carry an order id are terminal | For each code seen in steps 1, 3, 4 and 5: the order's status after it, or that none came; and two reads of the open list, and the completed list. A code is on the terminal list only if the order is dead after it |
+| Whether trying again can help, for each terminal code (31 §5a, ADR-0041) | Temporary or permanent: our own classification, made from the recorded code, its text and the step that caused it. No order is sent for it |
 
 **LIMITED:** the price must be a five-cent step or another form; or a refusal carries no order id. **UNSUPPORTED:** a
 limit order on a class is refused.
@@ -564,10 +617,12 @@ limit order on a class is refused.
 market order is rejected, and a market order without an opposite quote is held (G4). A market order that fills at once
 often sends no status message (R1).
 
-**Run:** RUN-17 step 8. **Must be observed:** accepted; an execution for 1 contract; every status and code; and whether
-the end shows only through the execution. If the buy before it does not fill, the row keeps that reason. **LIMITED:** a
-restriction by time, class or missing bid; it becomes the policy. **UNSUPPORTED:** refused in regular hours with a
-two-sided market. A live venue may behave otherwise than the simulated fill; the note says so.
+**Run:** RUN-17 step 8. **Must be observed:** accepted; an execution for 1 contract; every status and code; the time
+from the release of the order to that execution, from the capture, for `ladder.market_order_wait_ms` (ADR-0041); and whether
+the end shows only through the execution. A refusal gets its class as in row 001. If the buy before it does not fill, the
+row keeps that reason. **LIMITED:** a restriction by time, class or missing bid; it becomes the policy. **UNSUPPORTED:**
+refused in regular hours with a two-sided market. A live venue may behave otherwise than the simulated fill, its time
+included; the note says so.
 
 ### T-CONF-003 Change a working order in place
 
@@ -711,9 +766,10 @@ identity it carries. **If not:** "could not be provoked"; next milestone M7 (ADR
 Its author saw it on paper TWS 1 to 20 ms after the execution of an option (W1).
 
 **Runs:** RUN-17, 18, 19; RUN-20B. **Must be observed:** one report for each single-leg and leg execution, joined by
-execution id, and its delay; the same reports in the next-day request, equal or changed (yes or no); whether commission
-and fees come as one amount. **LIMITED:** a report is missing for some executions, or changes later. **UNSUPPORTED:** no
-report. Paper commissions are simulated; the note says that the final amount on a live account is not shown.
+execution id, and its delay; whether the same reports come with the next-day request (CR-190), for each of its three
+forms, and equal or changed; whether commission and fees come as one amount. **LIMITED:** a report is missing for some
+executions, or changes later. **UNSUPPORTED:** no report. Paper commissions are simulated; the note says that the final
+amount on a live account is not shown.
 
 ### T-CONF-014 Option contract mapping
 
@@ -749,9 +805,20 @@ store: not applicable, because the gateway holds the session and the program hol
 from documentation; no planned run spans a Sunday. **LIMITED:** the owner must act after a restart or each week; the
 policy says so. **UNSUPPORTED:** no unattended restart.
 
+**Recorded beside the row,** for the rows of D-54. They decide no cell.
+
+| Question | Where | Recorded |
+|---|---|---|
+| CR-160: which steps does a person do at the gateway? | M1b-05 and the restart of RUN-16A | Each step in the owner's own words, and whether a second factor was asked for. No port, no account, no name |
+| CR-160: what tells a program that the setting is read-only? | RUN-16A steps 1 and 2; RUN-16B; the last reader of group 3 | The message, code or missing reply that comes only while the setting is on; or that there is none |
+| CR-169: does one gateway serve the paper and the live account at once? | M1b-05; RUN-16A step 1 | Whether the sign-in window asks for one of the two; that one account is reported. No run signs in to a live account (ADR-0043 point 1) |
+| CR-188: does the gateway give a time that can check the computer's clock? | RUN-16A steps 7 and 7a; RUN-21H | Difference and answer time, as a distribution. The older reference says the time follows the server, "not local computer" (R20). If the runs contradict that, it is no source. The time of an execution or of an account update is none either |
+| CR-188: does the system say whether its clock is right? | RUN-16A step 1 | What macOS answers. No run is on Windows or Linux. No run changes this Mac's clock, so none shows a wrong one |
+
 ### T-CONF-016 Reconnect and resync
 
-**Uses the same restart as row 015.** Its other disconnects close only our own connection; the gateway stays usable.
+**Uses the same restart as row 015,** and the ten minutes without a network of RUN-16A step 7a. Its other disconnects
+close only our own connection; the gateway stays usable.
 
 **Documentation.** Code 1100: the gateway lost its link to IBKR. 1101: restored, market data lost. 1102: restored, market
 data kept (R6). The client must notice a broken socket itself (R12, R20). A keep-alive message of the API: not found. The
@@ -760,7 +827,7 @@ crate ends every open stream at a reset and does not resume it (C1, C7); order e
 again on a new connection to a paper gateway 3 seconds later (W1). Code 1104 names orders not created during such an
 outage (C4).
 
-**Runs:** RUN-16A steps 7 and 8; RUN-16B; RUN-17 steps 10 and 11.
+**Runs:** RUN-16A steps 7, 7a and 8; RUN-16B; RUN-17 steps 10 and 11.
 
 | Must be observed | How |
 |---|---|
@@ -768,9 +835,10 @@ outage (C4).
 | Nothing is sent again | The capture of our own bytes holds no order message between the disconnect and our next step; the venue shows one order of ours |
 | Orders of the earlier session can still be cancelled | Step 10: the cancel, sent by the new connection under the same client id |
 | How and after how long a dead connection shows (CR-50) | RUN-16A step 7: the silent stream; the first request that fails, and when |
+| A gateway that runs while its own link is down (CR-171) | RUN-16A step 7a: codes 1100 to 1102 and their times; what is still answered. This is what "no broker can be reached" rests on |
 
-Codes 1100 to 1102 cannot be caused without cutting the gateway's link. If 1100 comes by itself, an order run treats it
-as a fault (§2): it looks up, cancels and stops, and the note gives the codes, their times and what the lookup showed.
+If 1100 comes by itself, an order run treats it as a fault (§2): it looks up, cancels and stops, and the note gives the
+codes, their times and what the lookup showed.
 **LIMITED:** the resync works but a dead link shows only through a request of our own; the policy is a regular request.
 **UNSUPPORTED:** an order or an execution of the session stays invisible after a reconnect.
 
@@ -803,7 +871,7 @@ executions, and it names the longest lag seen. One run without a lag does not pr
 
 ### T-CONF-019 Expiry reporting
 
-**The gateway's daily restart falls into RUN-20A** (§4): 2 to 20 minutes unusable (estimate).
+**The gateway's daily restart falls into RUN-20B** (§4): 2 to 20 minutes unusable (estimate).
 
 **Documentation.** IBKR's statement has a section for exercises, assignments, expirations, and cash settlement of index
 options (G9). A message over the API for any of these: not found. The crate has a field for an exercise or lapse on an
@@ -813,11 +881,12 @@ X10).
 
 **Runs:** RUN-20A, 20B, 20C.
 
-| Must be observed, for each of E1 … E4 | How |
+| Must be observed, for each of E1 … E5 | How |
 |---|---|
 | The events, and when | Every message after the close that names the contract: type, fields, time. None is a result too |
 | What there is without an event | The time the position is gone or zero; the change of cash (yes or no, sign, matches the settlement or not); stock delivered, and its quantity against the first list; the statement line |
-| Which of these arrives first, and whether it is the same for all four | From the readings of the evening and the next trading day |
+| Which of these arrives first, and whether it is the same for all five | From the readings of the evening and the next trading day |
+| What IBKR does by itself (31 §5a, ADR-0041) | For SPXW (E1, E2), SPY (E3) and QQQ (E5): whether it exercises the option in the money, and whether it sells the position before the close, and when |
 
 **LIMITED:** no event, but a combination of position, cash and statement line that is certain; the policy names it.
 **UNSUPPORTED:** the outcome of a lot cannot be known from the venue. A paper account may not process expiry as a live
@@ -845,7 +914,7 @@ interval cannot be set; two summary subscriptions at most (R9). Account updates 
 a position changes (R10), with a time of the last update (R20). A summary row has account, tag, value and currency, and
 no time (C6). The crate's documentation says rows also come when nothing changed (C1).
 
-**Runs:** RUN-16A step 6, and the subscription held during RUN-20A.
+**Runs:** RUN-16A step 6, and the subscription held during RUN-20A and then by the reader until the restart.
 
 | Must be observed | How |
 |---|---|
@@ -872,6 +941,23 @@ accepted and working, or refused with a code and its text; the state of the buy 
 the held quantity read again before any other sell. The sell is never above 1. **LIMITED:** accepted only in some form.
 **UNSUPPORTED:** refused; the code is the reason. The rule for that case is not written (CR-36).
 
+### T-CONF-033 Day order for every order class
+
+**Documentation.** The time in force is a field of the order; `DAY` is "Valid for the day only" (R24). A flag lets an order
+also work outside the regular hours (R24). Which status an unfilled day order gets when its session ends: not found.
+
+**Runs:** RUN-17 steps 1 and 8; RUN-18; RUN-19 steps 1 and 2; RUN-16A step 3; RUN-20A part 2. No order is sent for this row
+alone but the last one.
+
+| Must be observed | How |
+|---|---|
+| Accepted as a day order | A limit order, a market order and a combination order, each sent with `DAY`: accepted, and the time in force that the open or the completed order gives back |
+| In which sessions it works | The hours in the contract details, against the moment the order of RUN-20A ended. The runs see the regular session only; the others stay documentation |
+| The end of an unfilled one | RUN-20A part 2: status, code, time and filled quantity; and whether the reader finds the order in the completed list |
+
+**LIMITED:** one order class takes no day order, or it ends at another time than the session; the policy names it.
+**UNSUPPORTED:** a limit day order is refused. The part on combinations is certified by the adapter in M4 (26 §2).
+
 ## 6. Behaviour of 31 §5a, and where it is shown
 
 | Documented behaviour | Run and row |
@@ -881,6 +967,8 @@ the held quantity read again before any other sell. The sell is never above 1. *
 | Executions of the current day only | RUN-20B; row 010 |
 | Error callbacks with an order id include warnings | RUN-17 steps 3 and 4; rows 001, 003 |
 | The quantity of a change is the total | RUN-17 step 9; row 003 |
+| A terminal code says whether trying again can help | RUN-17 steps 3 to 5 and 8; rows 001, 002 |
+| What the broker itself does with an expiring long | RUN-20A, 20B; row 019 |
 
 ## 7. Rows that no run in M1b can show
 
@@ -891,9 +979,10 @@ the held quantity read again before any other sell. The sell is never above 1. *
 | 004 | Nothing to run: the venue has no such request, as far as was read | — |
 | 007, and the partly filled part of 003 | Only if no partial fill comes in three tries | M2 |
 | 015, the weekly sign-in | No planned run spans a Sunday | M2 |
-| 016, codes 1101 and 1102 | No run cuts the gateway's link | M2 |
+| 016, codes 1101 and 1102, and the gateway without its own link (CR-171) | The code that does not come in RUN-16A step 7a; all of it, as "not shown", if the owner skips the step | M2 |
 | 019, a live account's expiry processing | Paper trades do not settle at a clearing house (G4) | M7 |
 | 020 | Only if the burst cannot be sized | M2 |
+| 033, the end of an unfilled day order | Only if RUN-20A part 2 is not sent or is cancelled | M2 |
 
 ## 8. Contradictions with the specification and the task list, for the owner
 
