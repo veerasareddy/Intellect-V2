@@ -1,8 +1,8 @@
 # M0 — Exit report
 
 **Task:** M0-55 · **Written:** 2026-12-24 by Claude Opus 5.6, in the place of Claude Fable 5.2, whose
-task it is and who is not available before 2026-12-30 · **Reviewed:** @REVIEW ·
-**Signs:** Veera ("M0 done", M0-56)
+task it is and who is not available before 2026-12-30 · **Reviewed:** by Claude Sonnet 5.6, which did
+not write it (twelve points, all worked in; @REREAD) · **Signs:** Veera ("M0 done", M0-56)
 
 **State:** `main` at @SHA. Of the 61 tasks, 59 are done. Open are this report (M0-55) and the sign-off
 (M0-56).
@@ -14,15 +14,19 @@ PC and see the approved screens on simulated data. One setting, "Backups kept", 
 Rust engine and is still there after a restart. Nothing trades, nothing connects to a broker, and there
 is no real login yet.
 
-**No promise is unproven. Five are proven in part,** and section 3 says what is missing. None of them
-can cost money, because M0 cannot trade.
+**Everything on the list was checked. Five things were checked only partly;** section 3 names them. None
+of them can cost money, because this version cannot trade.
 
 **What you should know before you sign**
 
 - **Fable has not read most of the code yet.** You decided that it reads all of it before you sign
   (D-57). It is back on 2026-12-30.
-- **GitHub often had no Mac available.** Many changes were merged without a macOS check of their own.
-  All of them were later in a version whose macOS checks passed (section 4).
+- **Not every change was tested on its own.** GitHub often had no Mac free, so many changes were
+  accepted before GitHub had tested them on a Mac. Some early ones were tested only together with the
+  changes built on top of them, on Linux and Windows too. Every change is in a later version that was
+  tested on all three systems (section 4).
+- **Your Mac needs much more free disk space before Intellect trades on it.** On 2026-12-24 it had about
+  4 GB. The storage report has the figures.
 - **The installers are for you only.** They are not signed, so macOS and Windows warn you at the first
   start. Some licence texts are missing too, which must be settled before anyone else gets one.
 
@@ -47,7 +51,8 @@ each one:
 | A stale generated type | [51697791329](https://github.com/veerasareddy/Intellect-V2/actions/runs/51697791329) | The contract check |
 | The simulated-data banner removed | [51699564976](https://github.com/veerasareddy/Intellect-V2/actions/runs/51699564976) | The self-check of the built app and the smoke tests of Linux and Windows |
 
-No macOS job was red in these runs, so the refusals are shown on Linux and Windows.
+No macOS job was red in these runs. The refusals are shown on Linux and Windows, that of the dependency
+on Windows only.
 
 ## 3. The other tests of the list
 
@@ -76,27 +81,36 @@ Both go to the M1 list.
 ## 4. Where the work departed from its rules
 
 1. **Reviews.** Since Fable's limit ended, another Claude Opus 5.6 session that did not write the change
-   has reviewed engine and UI code (D-57). Fable reads all of it before the sign-off.
-2. **macOS checks that did not pass on the merged version itself.** In most cases GitHub never provided
-   a machine, or the agent cancelled the job to free the queue. Point 3 names the two that failed:
-   - no macOS check passed: #1, #10, #12 to #18, #20, #22 to #30, #32, #34, #36, #39, #41 and #42;
-   - one of the Rust and UI checks is missing: #21, #31, #33, #37, #40, #43 to #46, #51, #55 and #58.
+   has reviewed engine and UI code (D-57). Fable reads all of it before the sign-off. The storage report
+   and this report are Fable's tasks; Opus wrote them, and another model read them. D-57 speaks of code
+   reviews only, so no decision covers this.
+2. **Changes that were not tested on their own.** The list below names the last version of each pull
+   request. Where a check is missing, GitHub had no machine or the agent cancelled the job.
+   - No check passed on any system: #18, #26 and #27. Only the spec check: #17, #20 and #22.
+   - No UI check on Linux and Windows: #14 to #16, #21, #23, #24 and #29 to #31.
+   - No macOS check passed: #1, #10, #12 to #18, #20, #22 to #30, #32, #34, #36, #39, #41 and #42.
+   - One of the macOS checks of Rust and the UI is missing: #21, #31, #33, #37, #40, #43 to #46, #51,
+     #55 and #58.
 
-   Everything up to #53 is contained in `9bc5ce4`, whose ten checks all passed (run 51684030509). #55
-   is contained in `0c8e6d6`, whose Rust and installer checks passed on macOS; its UI is that of #55,
-   whose UI check passed. From D-53 on, the full gate on the owner's Mac stood in before each merge,
-   for #26 to #29 without the browser tests.
-3. **Two pull requests were merged after a macOS UI check had failed.** #1: UI tests that depended on
-   timing, corrected in #2. #13: one property test ran out of time on a slow machine; #12 had raised
-   that limit, and #13 did not contain it yet.
-4. **The safety checklist (REQ-TEST-011) was not answered** in #1 to #4 and #29 to #52. On 2026-12-24 a
+   The changes #14 to #31 were built on top of each other. The Linux and Windows checks of the top one
+   had passed before they were merged: #19 for #14 to #18, #25 for #20 to #24, #28 for #26, #27 and #29,
+   #32 for #30 and #31. On macOS everything up to #53 is in `9bc5ce4`, whose ten checks all passed (run
+   51684030509). #55 is in `0c8e6d6` (#58), whose Rust and installer checks passed on macOS; the UI is
+   the same in both, and its macOS check passed on #55. From D-53 on, the full gate on the owner's Mac
+   stood in for a missing macOS check, for #26 to #29 without the browser tests.
+3. **Two pull requests were merged after a UI check had failed.** #1 on macOS and on Windows: tests that
+   depended on timing and on the path separator, corrected in #2. #13 on macOS: one property test ran
+   out of time on a slow machine; #12 had raised that limit, and #13 did not contain it yet.
+4. **The safety checklist (REQ-TEST-011) was not answered** in #1 to #3 and #29 to #52. On 2026-12-24 a
    separate reviewer put the 17 questions to the whole code; the findings were corrected in #55. Pull
-   requests since then answer it.
+   requests since then answer it, except #57, which changes no code and says so.
 5. **Last corrections that no reviewer read again:** in M0-34, M0-35, M0-46, #49, #51, #52 and #55.
 6. **`main` is not guarded on macOS.** The macOS checks are not required (D-60), which departs from M0-08
    and M0-49 as written. A direct push to `main` was never tried; the protection settings refuse it for
    administrators too.
 7. **#18 holds one merge commit too many** (`69f0538`). It changes nothing.
+8. **Some tasks differ from their row:** more files, another order, or a reading the row does not state.
+   D-59 lists them, under the owner's delegation.
 
 **"Done when" lines without a record**
 
@@ -137,16 +151,23 @@ Both go to the M1 list.
 
 ## 7. The sign-off (M0-56)
 
-On the owner's Mac, with the installer that CI built from `main`:
+Not before Fable has read the code (from 2026-12-30). On the owner's Mac:
 
-1. Install it and start it. macOS refuses the first start: choose Done, then System Settings, Privacy &
-   Security, Open Anyway.
-2. Look through the screens. Every page shows the banner "simulated data".
-3. In Config set "Backups kept" to 15 and save.
-4. Close the window. The app stays in the menu bar. Choose Show there.
-5. Choose Quit there, start the app again and see 15.
-6. Start it a second time while its window is behind another one. The first window comes forward.
-7. Press one export button and say whether a file arrives.
+1. On GitHub open Actions and there @MAINRUN. Download `installer-macos-arm64`, unzip it, open the
+   `.dmg` and drag the app to Applications. Let it replace the older test version. GitHub deletes the
+   download after 14 days.
+2. Start it. macOS refuses the first start: choose Done, then System Settings, Privacy & Security, Open
+   Anyway.
+3. On the sign-in page type any name and a made-up password, never a real one. This page is still a
+   stand-in and accepts anything.
+4. Look through the screens. Every one shows the banner "SIMULATED DATA — NO LIVE TRADING / NO MESSAGES
+   SENT".
+5. In Config, Updates & Backups, set "Backups kept" to 15. Press Review & save, then Save and apply.
+6. Close the window. The app stays in the menu bar. Choose Show there.
+7. Choose Quit there, start the app again and see 15.
+8. Put another window in front of it and type `open -n -a "Intellect V2"` in Terminal. This starts the
+   app a second time. The first window comes forward, and no second one stays.
+9. Press one export button and say whether a file arrives.
 
 By writing "M0 done" the owner also approves the figures of the synthetic day (M0-51,
 `testdata/perf/m0-load.json`), which the storage decision D-62 already rests on.
