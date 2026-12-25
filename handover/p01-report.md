@@ -31,6 +31,20 @@ On this Mac, in the copy.
 - `npm run check` in `ui/`: passed, 137 test files, 1,180 tests. Nothing in `ui/` changed after it.
 - Not run: `npm run test:e2e`, `cargo xtask smoke`, anything on Linux or Windows.
 
+## The independent review, and what stands now
+
+An independent Opus session read the change (not passed, two faults and missing tests). The lead put the corrections in:
+
+| Point | What stands now |
+|---|---|
+| After a sign-out and a new sign-in on the same page the topic was dead, and `resync` answered without a snapshot and without an error | `Subscription::follow` empties `current` when the renewal is refused, so the call says that there is no subscription (`engine.rs`). Tests: `a_resync_after_a_new_sign_in_is_never_silent` (headless), `a_sign_out_ends_the_subscription_and_a_resync_says_so` (shell) |
+| A session that had run out while the computer slept opened again when the clock was set back | `check_session` ends it at the first refused call. Test: `a_session_that_is_over_stays_over_when_the_clock_is_set_back` |
+| Wrong changes that no test caught | New tests: entries that come together are judged one after the other; a clock that is set forward ends no wait; the items of the keychain last and keep their account; `OWNER_EXISTS` comes before the rule for the password; a password counts with the blanks at its ends |
+
+With the first two faults and another account put back once each, the new tests failed. `runtime` 154 and the shell's contract tests 23 passed
+with all features; the whole gate ran before the corrections, not after them. **For later:** M1-47 (a slow secret store holds up every other call
+of the bridge), M1-65 (a locked Linux wallet may look like a missing item), M1-69 (a page subscribes anew after each sign-in).
+
 ## How it is built
 
 - **The check of the session** is in one place, `Engine::answer` in `crates/runtime/src/engine.rs`. It

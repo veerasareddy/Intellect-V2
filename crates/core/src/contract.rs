@@ -542,12 +542,12 @@ mod tests {
     #[test]
     fn t_a_041_an_underlying_or_a_class_outside_the_form_is_out_of_scope() {
         for (text, kind, value) in [
-            ("SPXW:VIX:20261112:5900:C", "UnderlyingId", "VIX"),
-            ("ES:ES:20261112:5900:C", "UnderlyingId", "ES"),
-            ("SPXW:spx:20261112:5900:C", "UnderlyingId", "spx"),
-            ("spxw:SPX:20261112:5900:C", "OptionClass", "spxw"),
-            (" SPXW:SPX:20261112:5900:C", "OptionClass", " SPXW"),
-            (":SPX:20261112:5900:C", "OptionClass", ""),
+            ("SPXW:VIX:20261112:5900:C", "underlying", "VIX"),
+            ("ES:ES:20261112:5900:C", "underlying", "ES"),
+            ("SPXW:spx:20261112:5900:C", "underlying", "spx"),
+            ("spxw:SPX:20261112:5900:C", "option class", "spxw"),
+            (" SPXW:SPX:20261112:5900:C", "option class", " SPXW"),
+            (":SPX:20261112:5900:C", "option class", ""),
         ] {
             let value = value.to_owned();
             let error = ScopeError::OutOfScope { kind, value };

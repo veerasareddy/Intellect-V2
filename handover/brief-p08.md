@@ -34,6 +34,10 @@ the rows name leaves the page: the username, and the two untrue lines of CR-153.
    password, the wait, a sign-out. No secret of the recording may be a real one, and the recorder keeps its rule that no password
    or code stands in a file: ask the lead if a scenario needs one.
 
+5a. A sign-out ends the subscriptions of the page in the engine. So the page subscribes anew after each sign-in, also without a reload,
+   and a test shows that a settings change after the second sign-in still arrives. A page where nobody clicks does not learn by itself
+   that its session has ended: the next call gets `NOT_LOGGED_IN`, and any such answer brings the sign-in card.
+
 **M1-87**
 6. The self-check makes a throwaway owner in its own temporary folder, signs in like a person, and opens every page that has moved to
    the engine: today Login, the Config row "Backups kept", Updates and backups. It uses the stand-in for the keychain that M1-01

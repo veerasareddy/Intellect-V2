@@ -1,8 +1,8 @@
 # P02: M1-02, then M1-105, then M1-05
 
 Working report. Whoever goes on needs nothing but this file, `common.md` and the copy
-(`<old scratch folder>/m1/p02`, saved by the lead as the branch
-`m1-p02-market-types`).
+`<old scratch folder>/m1/p02j`. It is `main` with M1-02, M1-105, ADR-0049 and M1-03, and
+holds M1-05. The older copy `p02` stays as it was when the lead took M1-02 and M1-105 from it.
 
 ## Where it stands
 
@@ -10,13 +10,89 @@ Working report. Whoever goes on needs nothing but this file, `common.md` and the
 |---|---|
 | M1-02 | Done. The eight points of its independent review are worked in, each with its trial (below) |
 | M1-105 | Done: code, tests, break trials |
-| M1-05 | Begun: nothing written yet |
+| M1-05 | Done but for one list that needs `trading.rs` of P03 (the topic `events`, below): types, tests, break trials |
 
-**Checked on this state:** `cargo xtask check` ended with "all checks green": format, clippy with and without all
-features, contract check, 1,010 tests over both feature sets, `cargo deny`, architecture test, `check-spec`.
-**Red, and not mine:** the typecheck of `npm run check`, in the three files of the section "UI" below.
+**Checked on `p02j`:** `cargo xtask check` went through to its last step and ended with "all checks green": format, clippy
+with and without all features, contract check, 1,205 tests over both feature sets, `cargo deny`, architecture test,
+`check-spec`. After it one comment in `studio.rs` changed, and format and the 98 tests of `api` ran again.
+`npm run check`: typecheck, lint, dead code and 1,330 tests passed. **Not run:** `npm run test:e2e`.
 
-**Next step:** M1-05, the types of the market operations of 19 in `crates/api/src/types/market.rs`.
+**Next step:** when `api/types/trading.rs` of P03 stands, the list of the topic `events` in `studio.rs`, its line in
+`declarations`, and the generator. No independent review of M1-05 has taken place yet.
+
+## M1-05: what it is
+
+- `api/types/text.rs`: how a type of `core` stands in a text (`Text`, `Masked`), a closed list of `core` as a union in
+  TypeScript (`Word`, `words!`), `OptionSide` (CALL, PUT) and the empty request `NoFields`.
+- `api/types/market.rs`: `market.*`, `player.*` and the topics `quotes`, `chain`, `bars` and `player` (T-API-020 to 024,
+  026, 116 to 118, 123, 139, 140, 147 to 149, 167).
+- `api/types/studio.rs`: `scanners.list`, `decisions.list`, `decisions.get`, `signals.tape`, the topics `decisions`,
+  `scanners` and `studio`, `config.schema`, `validate`, `rollback`, `versions`, `export`, `import`, and all
+  operations of the Studio that M1 serves (054 to 056, 129, 158 to 160, 064, 067, 069 to 072, 098 to 112, 119, 179).
+- `Reauth { password }` stands in `ops/session.rs`, as agreed. The catalogue goes out as `core::rule::Primitive` writes
+  it; `CatalogueRule` is its form in TypeScript, and a test holds the two equal.
+- Nothing is served and the allowlist is unchanged. The files under `ui/src/contract` come from the generator alone. The
+  three recordings in `ui/tests/fixtures` carry the contract version, so they were written anew with the command
+  that their test names; nothing else in them changed.
+
+**What the tests prove.** The examples of 19 are read from 19 itself and compared with what the types write, so a change of
+either one fails. The closed lists of the settings are compared with the table of 18, the causes of a version with 10 §3a
+and 12 §9.1, and each of the 33 fields that 18 has of a scanner or a strategy has its place in a body. A request is
+read, and it is refused without each field that it needs and with one that it does not know.
+
+**Left out, because M1 does not serve them.** M2 and M3 find them here: `market.set_focus` (T-API-025),
+`studio.approve_live`, `studio.withdraw_live_approval`, `studio.live_approval`, `studio.forward_report` (131 to 134),
+`recorder.status` (138).
+
+**Waits for `api/types/trading.rs` of P03:** the snapshot of the topic `events` (T-API-157), a list of the one type for
+a journal event that P03 writes there. The delta is that type itself. It is one struct and one line.
+
+**Owed by later tasks.**
+
+| What | Where in the specification | Task |
+|---|---|---|
+| `ConfigOutcome`: `command_id` (or null, directly after `state`) and `{"state": "IN_FORCE", "fields": [{"field", "value", "version"}]}` | 19 §4 Config apply, ADR-0040 | M1-53 |
+| `ConfigApply`: `reauth`. A password that is accepted and that nobody checks would be wrong. `config.rollback` and `studio.restore` have it | 19 §4 Config check, 21 §5 | M1-54 |
+| `CatalogueRule`: `label`, `family` and `sentence` of a rule, which the approved builder shows. They enter the entry of the catalogue first | 12 §9.2, a row of the next ADR | M1-14 |
+| `DecisionRow`: the readings of the strike at the signal (EMA 8, 21, 50, Moxy, Heikin-Ashi). The approved log shows them, and the Decision must record them first. `bars` is there | a row of the next ADR | M1-16, M1-17 |
+| The entry prices of the ticket (BID, MID, ASK and the discounts) have no place in 19 | REQ-UI-017 | open |
+
+**An unknown field and a malformed `idempotency_key`.** Where both got through, found with two trials on the tests of M0:
+
+- The key was tested for its length only. A reading that takes capital letters or a wrong character passed all tests of
+  `api`, the engine and the headless transport. Now the suite sends a key of 64 capitals and one of 64 wrong letters.
+- The shell checks a command itself before the engine is called. A shell that left an unknown field and a wrong key to
+  the engine passed all its tests, because the engine refused them. Now `malformed()` in `desktop/tests/contract.rs` has
+  both, and an unknown `command_id`, and sees that the engine is not called.
+- The types that nobody serves yet are reached by no transport test. `every_type_that_a_page_sends_refuses_an_unknown_field`
+  in `contract.rs` reads the sources, so a type of P03 or of a later task without the attribute fails.
+
+**Readings.**
+
+- Times are ISO texts with the offset of the exchange. Where 19 has a number, the text stands beside it: `applied_ts_ns` and
+  `applied` in the list of versions.
+- What 19 marks as optional (`live_approved?`, `open_trades?`, `reason_code?`) is sent as null or not in that state,
+  because the UI knows no optional keys.
+- `version` of a definition is the applied one, and in the state DRAFT that of the draft. `draft_version` is the draft that
+  waits. So a page can validate after a save.
+- The editor gets one `body`: the draft, or the applied version when none waits. Every applied version comes with its body,
+  for the comparison of REQ-STU-011.
+- A value of a body may be null, because a draft may be unfinished. Closed words are typed; an instrument, a scanner id, a
+  window and a zone are plain texts, because `studio.validate` names what is wrong in them.
+- Create and duplicate answer with the `id` of the new definition. The exported bundle is one text in both directions.
+- `config.schema` carries the sentence of each fixed label and leaves out `affects_open_trades`, which is always false.
+- `config.schema` gives a field of a definition once, with `{lane}` or `{scanner}`; M1-52 decides it.
+- A missing password is null in the type, so that the refusal is `REAUTH_REQUIRED` and not a refused shape.
+- A row of the tape is a signal as one strategy heard it. `cooling_until` is a time and not a number of seconds, so it does
+  not grow old and is right in a played session.
+- The chain and the bars send the snapshot's type as the delta. `implied` of a quote is REQ-MD-013. `market.feed_health`
+  gives the quality only.
+- Left out because no approved screen shows them: `origin` and `updated` of a definition, the time and the base of a
+  draft, a rename in the history, the strikes that a signal left out, the plan epoch and the quota meters
+  (ADR-0033).
+- Notes on fields are `//` comments. A `///` would enter the TypeScript and change the contract version.
+- `text.rs` differs from the copy of P03 by one shorter comment; take this one. `identity.rs` has no list, because its
+  TypeScript is written by hand.
 
 ## M1-105: what it is
 
@@ -80,7 +156,30 @@ and the words: M1-52, 53, 109, 111.
 
 ## Files (SHA-256)
 
-Mine:
+**M1-05, in `p02j`:**
+
+```
+92575039d5cbe306b378e84df2f5bf65171a8c3745e1bd75233e37e9c8cdf481  crates/api/src/contract.rs
+c88c0935aba132122995843383aa060acc89da787d0aec918f5539070fad9247  crates/api/src/contract_version.rs (generated)
+3af4a40954cbec88115ffd90687cd86f1a7549e38c6d07ab7a2edc467d487f0b  crates/api/src/ops/session.rs
+7549030fa4f5e4223fde40859c389959c4acd5448fff1d47be73bb41528a793c  crates/api/src/types/market.rs
+bfc4b6876ce851e4a4cfb05a0a17379ddc3bc989b0bec1d2832e684d84ec3886  crates/api/src/types/mod.rs
+794a50b369733d95a77b9bea313cdd2a8b2f758be6d10c71204d5df0f49d8399  crates/api/src/types/studio.rs
+f4aba83395a531e4ad4e3b266ce6086c2c12a5edc3241599928736657a233b9e  crates/api/src/types/text.rs
+55f671a9918b0542ed9b6bf166609f31e189910b5ddefbf488729302f72b87da  crates/runtime/src/contract_suite.rs
+a01548850497696a14162112007d81239ee00e5838f6652c514aeba4d6f02e68  desktop/tests/contract.rs
+fb444993c92ed120540e03925b89449354b9a13326c33028c0d3f98bdab892bb  ui/src/contract/types.ts (generated)
+ae95733006ab909cc98f22c886d9550c248bad456523390d7008adc1a5749dea  ui/src/contract/version.ts (generated)
+66a610678bab2a53e2d1c2d0123db4065323b7b2b6b7f61cd3955a70819552f2  ui/tests/fixtures/config-apply.json (generated)
+153f36959c3ef0f4933c6ecdfc83c266f91ff8fbfdaeb5b6b5eb1b8d3b97bf7b  ui/tests/fixtures/config-refused.json (generated)
+eafef86967010cf130cf7e6b0f01dbfd07d524d3a3d2fc4e9f631cfbcfea1e62  ui/tests/fixtures/config-rejected.json (generated)
+```
+
+`contract_suite.rs` and `desktop/tests/contract.rs` got the cases for an unknown field and a wrong key; P03 has lines in
+the first one too. Every join changes the contract version, so the generator and the recordings run again after it:
+`cargo xtask gen-contract`, then `cargo test -p runtime --test recordings -- --ignored`.
+
+**M1-02 and M1-105, as the lead took them from `p02`:**
 
 ```
 9bcf2215a1318a92b2edc4836ac00cf918c26bdaea003966497574f786af491d  Cargo.lock
@@ -208,12 +307,98 @@ minute 60 as well. The check was double, so it was taken out and the reading of 
 | `config_authority` | the line of a change not JSON; the text of "is its value already" as JSON; a refused value not reported; the values of the draft not given back | `a_setting_of_each_type_goes_the_whole_way…`, `a_line_is_made…`, `t_cfg_003_…`, `the_newest_version…` |
 | The contract suite | a refused value not reported (in process, headless, shell); a text taken as a whole number; a list taken as a whole number | `t_api_165_topic_config`, `t_a_018_refusals` |
 
+**M1-05** (38 changes; several ran together, each aimed at a test of its own)
+
+| Place | Wrong change | Caught by |
+|---|---|---|
+| `types/studio.rs`, 19 changes | a name of 19, 18 or 12 written another way (`type`, `reads`, `in_force_version`, `no_go_cooldown_s`, `bundle`, `UPDATE`, `ONLY_IF_SKIPPED`, `RENAMED`, the kinds of a parameter, the two cases of a scanner delta) | each by the test of its operation: `t_api_064…`, `t_api_179…`, `t_api_110…`, `a_body_has_a_place…`, `t_api_071…`, `t_api_070…`, `t_api_106…`, `t_api_160…`, `t_api_098…`, `t_api_159…` |
+| | the parts of a flattened type no longer beside the others | `t_api_067_a_check…`, `t_api_099_and_100…`, `t_api_055_and_056…` |
+| | an unknown field accepted in `CheckRollback`, `ConfigRollback`, `ScannerBody`, `ConditionGroup`, `CreateBlank`, `StudioValidate` | the test of the operation, and `every_type_that_a_page_sends…`, which named exactly these six |
+| `types/market.rs`, 12 changes | a missing value left out instead of null; a renamed Greek, line, list or bucket; the two cases of `Known`; `action` renamed; a flattened type not flattened, twice; a capital of zero accepted; an unknown field accepted in `ContractBars` | the test of the operation |
+| | an unknown field accepted in `QuotesRequest` | `every_type_that_a_page_sends…` alone |
+| `types/text.rs`, `ops/session.rs` | call and put exchanged; an unknown field accepted in `NoFields` and in `Reauth` | `a_side_is_call_or_put…`, `a_request_without_fields…`, `a_password_asked_again…` |
+| `api/envelope.rs` (restored) | a key in capitals accepted; a key with a wrong character accepted | passed all tests before; now `t_a_018_refusals` over every transport |
+| `desktop/src/bridge.rs` (restored) | an unknown field and a wrong key left to the engine; the wrong key alone | passed all tests before; now `a_malformed_body_is_refused_by_each_command_and_the_engine_is_not_called` |
+
 ## Lines no test runs
 
-None known in M1-02 and M1-105. The words at `FeedEpoch` and at the trait `MarketFeed` bind the adapters and have no
+None known in M1-02, M1-105 and M1-05. The words at `FeedEpoch` and at the trait `MarketFeed` bind the adapters and have no
 code yet.
 
 ## A slip
 
 Once the output of `cargo xtask check` went into a file through the shell (`target-b/check.log`, in the build folder),
 which `common.md` forbids. It holds the log only. It was not done again.
+
+## Corrections after the second reader
+
+By another session than the author. Written by hand: `types/market.rs` and `types/studio.rs` with their tests. All other
+changed files are generated.
+
+| Point | What changed | Tests, each seen to fail first |
+|---|---|---|
+| 1 | `BarsRequest`, `ConfigValidate`, `StudioCreate` and `ConditionNode` are no longer read as `untagged`. `read_either` in `market.rs` looks for the field that tells the case (`symbol` or `contract_id`; `draft_hash` or `rollback_to`; `template` or `kind`; `type` or `group`) and reads this type only. `Fields` puts the name of a field before the refusal of its value, which serde leaves out. The parameters of a condition are checked by name before, because serde reads flattened fields without their names. No new crate; the four unions in TypeScript are unchanged | `a_chart_is_asked_for…`, `t_api_067_a_draft_or_an_earlier_version…`, `t_api_101…`, `a_refused_condition_names_its_field_however_deep_it_stands` (new, through `StudioSaveDraft`). `reads_only` now asks every type of `studio.rs` to name a missing and an unknown field |
+| 2 | `PreviewCount.key` is `PreviewCountKey`: a `PreviewStep` (`moments`, `passed`, `cooled`, `fired`, `heard`) or a `PreviewOutcome`. `PreviewSkipped.code` is the closed list `SkipReason` of `core` | `t_api_106_what_a_preview_counts_and_why_it_skips_are_the_closed_lists_of_19` (new) reads the words from 19. Before the types existed it did not compile |
+| 3 | `GammaExposure` has `currency` beside `net_gex` and `top_calls`, as the curves of 19 have it beside their amounts | `the_gamma_exposure_is_a_plain_amount_beside_its_currency` (new). It also holds the formula of 11 §6. Before the field existed it did not compile |
+
+**Checked on the final state.** `cargo xtask check`: "all checks green", exit code 0, 1,211 tests passed over both feature
+sets, none failed, 2 ignored (the writer of the recordings, once per feature set). `cargo xtask gen-contract` and the recordings
+ran before it. `npm run check`: typecheck, lint, dead code, 1,330 tests in 142 files; after it only two comments in
+`market.rs` changed. **Not run:** `npm run test:e2e`, and everything that opens a window.
+
+**How a refusal reads now.** "unknown field `limit`, expected one of `symbol`, `tf`, `sessions`" · "`tf`: unknown variant
+`3m`, expected one of …" · "missing field `type` or `group`" · three groups deep, one name for each level below the outermost
+group: "`members`: `members`: `time_frame`: unknown variant `3m`, …".
+
+**Break trials** (8 changes in three rounds; afterwards the checksums were those from before):
+
+| Wrong change | Caught by |
+|---|---|
+| The first type is read whenever the field of the second is missing | the four tests of point 1 |
+| The name before a refused value left out | the four tests of point 1 |
+| The parameters of a condition not checked | `a_refused_condition…` |
+| The steps in capitals; the key of a count not a plain text | both `t_api_106…`, each time |
+| Two codes of `SkipReason` exchanged | `t_api_106_what_a_preview_counts…` |
+| `currency` left out; `gex` under another name | `the_gamma_exposure…`, each time |
+
+The deepest tree that the JSON parser lets through (60 groups) was read on a stack of 512 kB in a debug build; 256 kB was
+too little. A thread has 2 MB or more. This was a trial and is no test.
+
+**Readings.**
+
+- **GEX.** 11 §6 does not leave the unit open: `gamma × open interest × 100 × spot² × 0.01` is an amount of money, in plain
+  dollars and not in millions, for a move of 1 %. `core` says the same at `net_gex`. The approved page shows $M per 1 %, so it
+  shortens the amount when it shows it. The wire says the currency. That the amount is for a move of 1 % stands in 11 §6 and in
+  the comment only. `currency` of `Intelligence` stays, for the prices and the premiums.
+- **Skip codes.** 19 §4 names seven. The union has an eighth, `RULE_UNSUPPORTED`: 12 §10 lets the one evaluator give it, and
+  a preview could not write it otherwise.
+- **Keys of the counts.** 19 says "each outcome", so `SIGNAL` is in the union, though no signal of a strategy ends in it.
+- With both telling fields the first decides, and the other one is the unknown field. With neither, both are named. A node
+  with `type` is a condition, also when a parameter is called `group`, as before. A node that is a list is refused.
+- `read_either` stands in `market.rs` because only the two files were to change. `text.rs` would be the better place.
+
+**Open, for the lead.**
+
+- `field` in the evidence is still `body`, and the name stands in `problem`, as for every type since M0. `read_object` in
+  `api/envelope.rs` writes it.
+- In a type that is no union, a wrong value is still refused without its name: `expiry` of `market.chain`, a field of a
+  scanner body, the `group` of the outermost group. `read_object` could read through `Fields` too.
+- `SettingValue` in `ops/config.rs` is `untagged` as well. `config.save_draft` with `1.5` names no setting, and
+  `config.validate` names `values` but not the setting in it.
+- These corrections have had no independent review.
+
+**Files (SHA-256).** They replace the lines of the same files in "M1-05, in `p02j`" above; the other files there are unchanged.
+
+```
+ca9df51e601bc04b5e2d0e0b6d844019d3187656b2386332e8171ef40a3bc959  crates/api/src/contract_version.rs (generated)
+87b539cedd801485704439ae1309291851a0e0668049f440c6538da9b54e2ff0  crates/api/src/types/market.rs
+0a6c75ebb9c3c11d51fcea254b2e882b9980c9d8a55830e6550f643a490729b6  crates/api/src/types/studio.rs
+f22780565b7f5aeed4203ff27f62290276021cfc2f98397022a5ac4601443f31  ui/src/contract/types.ts (generated)
+ab72a26d7f439d021221cf5a80ca3e13297b4645ce4867a5ee1d4a14e96f184a  ui/src/contract/version.ts (generated)
+d429f35630b74f48e69bfb10b9b27479ef0bf74f235d809fdd3ddeb6d2895ff1  ui/tests/fixtures/config-apply.json (generated)
+f591fb56e732eaab52ffc3a3dedc441ee1e7b35eed8d0decaf34167a06689cd4  ui/tests/fixtures/config-refused.json (generated)
+168471568a7271d1eadce3de9cd5888946842082a1f1d2ba930f23132f2f50f6  ui/tests/fixtures/config-rejected.json (generated)
+```
+
+For the comparison of the two TypeScript files a copy of the old one was made with `cp` in the scratchpad, outside the
+tree, and removed again.

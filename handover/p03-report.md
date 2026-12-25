@@ -1,10 +1,11 @@
 # P03, tasks M1-03 and M1-06: the types of the trading side
 
-**State: M1-03 is whole: code, tests, break trials, gates, and the join with M1-02 and M1-105. M1-06 not started.** This
-file is kept current after each step, so that somebody who knows nothing of our messages can go on from it.
+**State: M1-03 is whole, joined with M1-02 and M1-105, corrected after its first review, and its gate is green. M1-06 is
+written in groups; the table in its section says which ones stand.** This file is kept current after each step, so that somebody who knows nothing of our
+messages can go on from it.
 
-**Next step in one sentence:** M1-06, the contract types of `api/types/trading` and `api/types/system`, once the lead has
-taken M1-03 out of the folder.
+**Next step in one sentence:** the rest of `api/types/trading.rs`, group by group: orders first, then positions, then trades and
+receipts, then portfolio, statistics and the study (section "M1-06" below says what stands).
 
 ## How to go on
 
@@ -15,8 +16,9 @@ taken M1-03 out of the folder.
   `cargo xtask check` at the end.
 - The task: types only, no logic. An impossible state should not be expressible. A type that a later task has to
   change is a mistake of this package, and so is a field that nobody named needs.
-- M1-03 gets its own review and pull request, on top of number 70. **No file of M1-06 goes into the folder before the lead
-  says that M1-03 was taken from it.**
+- M1-03 gets its own review and pull request, on top of number 70. The corrections of its first review touch nothing but
+  `crates/core`; the files of M1-06 that stand in the folder touch nothing but `crates/api` and `ui/src/contract`. So the
+  two can be taken one without the other.
 
 ## Done
 
@@ -42,7 +44,95 @@ taken M1-03 out of the folder.
 - `npx playwright test tests/replay.spec.ts`, headless, on the built pages, in a scratch copy on port 5391: 8 of 8. The
   other browser tests were not run; nothing else under `ui/` changed.
 
-## Break trials of M1-03
+These are the runs before the review. Those after its corrections stand in the next section.
+
+## The first review of M1-03, and what stands now
+
+| Point of the review | What stands now |
+|---|---|
+| 1. The ids of the venue | `host_ids` stands in `OrderAcked`, `OrderReplaced`, `OrderRejected`, `OrderCancelled`, `OrderExpired`, `OrderUnknown` and in the evidence `OrderEnded` of `LateFillWatchReleased`. It means the same everywhere: the ids that no record of the order has yet. So an id that came with a report that changes nothing (T-FSM-253, a watch that is kept) stands in the next record of the order; until its end the order is asked for again, also after a restart, and the record of the end has all the rest. An execution has its ids in `ReportedIds`, and `OrderNotAccepted` needs none |
+| 2. and 3. A change that did not take effect | `OrderAcked.outcome` is the closed enum `AckOutcome`: `Works`, `ChangeRefused` with reason and the venue's text, `ChangeUnsettled` with its reason, `IncreaseNeverTookEffect`. Only the last one means FILLED (T-FSM-306), and `WorkingState` has no FILLED any more. An unsettled change is written as such in every `OrderAcked` until it is settled, because `Works` says that no change is open |
+| 4. Why an order is cancelled | `OrderCancelRequested.cause` is the closed enum `CancelCause`, below |
+| 5. Adjustments after the decision | `ProtectionChanged.adjustments`, and `ShieldStateChanged.adjustments` for the one other place in 08 and 13: a hard stop level that is not valid gives way to the last valid one or to the default (13 §4 rule 1, REQ-PRT-008). Nothing else after the decision changes a configured value: a rung is computed, the quantity for the room is no setting, and a limit price of the owner off the tick is refused. `spreads.set_exits` is M4 |
+| 6. An outcome at expiry | `ExecutionConfirmed.fact` is `Fill`, `Unmatched` or `Expiry`. An expiry holds the broker's report as it came and `closed_at`: the value per share at which the position is closed with the source of the settlement price behind it, or none yet. A true execution keeps its `px`. The entry `Settlement` names `S` and its source as before |
+| 7. The plan of a trade | It stands in `TradeSource`: always for a strategy, by the ticket's choice for the owner, never from outside. `TradePlanned.wealth_plan` is gone, `TradeSource::wealth_plan()` reads it. A continuation trade has the source of the trade that it continues, and with it the plan (15 §4) |
+| The small ones | A `compile_fail` doc test that nobody can copy a `DurableCommand`, and one that everybody can read it; samples of `Protect`, `Gap`, `CannotPlace` and of a known `broker_qty`; the comment at `ExecutionConfirmed.trade_id`; `ExecKey::full_text()` with its `FromStr` in `core/scope.rs` |
+
+**Beyond the list of the review:** `OrderUnknown.owner_acknowledged`. 08 lets such a record leave the order UNKNOWN or
+UNKNOWN_OWNER_ACKNOWLEDGED (T-FSM-041, T-FSM-256), so it says which. Before, an acknowledged order got no such record, and
+an id that came with the report had no place.
+
+**The causes of a cancel, in their permanent order.** HALTED, Dry Run, a change of the environment and 30 §4 cancel nothing.
+
+| Cause | Where the specification has it |
+|---|---|
+| `OWNER` | The owner cancels an entry or the owner's own limit exit, one or all: 13 §5c point 7, T-FSM-137, 19 §4 |
+| `OWNER_TAKES_OVER`, with the target of TRG or none | The owner cancels a sell that the engine placed for itself, or sets USER_MANAGED, which is the same command: 13 §5c points 6 and 7, T-FSM-269, 270, 296, 302. The policy stands in the cancel, because `emergency.log` takes no other record that says it (10 §2) |
+| `ENTRY_TIMEOUT` | `lane.{lane}.order_timeout_s`: 12 §4, 13 §5a |
+| `KILL_SWITCH` | 16 §4 |
+| `TRADE_WINDOW_CLOSED` | 13 §5d, T-FSM-341 |
+| `PLATFORM_STOPPING` | T-FSM-100, ADR-0044 |
+| `STRATEGY_NOT_ACTIVE` | Paused or archived: 12 §9.5, §9.7 |
+| `ENTRY_REMAINDER` | `trade.cancel_entry_remainder_on_flat`: T-FSM-137, 18 |
+| `REPLACEMENT` | A new order comes in its place: a new target on a venue that cancels first or over an unsettled change (13 §3, T-FSM-147, 304), an older sell (T-FSM-045, 257, 272), a changed entry on such a venue |
+| `STOP_LADDER` | Every step of an exit clears first: 13 §5, T-FSM-070 to 074, 281, 284, 290, 294, 303, 314 |
+| `EXCESS_RULE` | 13 §1, T-FSM-158 |
+| `CAME_BACK` | T-FSM-312, entries too |
+
+M4 adds at the end: `fill_timeout_s` of a combination (14 §3), the rest of one with a leg exposure (T-FSM-129), the
+buyback that clears first (14 §7).
+
+**For the lead, no row of 08 covers it:** a **decrease** whose confirmation comes when the fills have reached it already. A
+sell of 10 is changed to 7 while 7 have filled. T-FSM-037 leads to ACKED or PARTIAL only, and T-FSM-306 speaks of an
+increase, so nobody says FILLED, and the search of M1-36 will find it. It needs a row in 08 with the next change of that
+text. The type can wait: a fifth case at the end of `AckOutcome` changes no stored byte.
+
+**For M1-38 and M2**
+
+- `executions.px` is NOT NULL in 10 §3. M1 can live with it, because the simulator always knows the price; the text changes
+  before M2. The side and the quantity of the row come from the signed `ExpiryReport.qty`: plus gives SELL, minus BUY.
+- The projection of a cancel with `OWNER_TAKES_OVER` also sets policy and target of the order's trade. In the normal
+  journal `AllocationChanged` stands in the same item with the same values.
+- `config_receipts.adjustments_json` takes the adjustments of `ProtectionChanged` and `ShieldStateChanged` too. Each record
+  has only those that are new with it.
+- `orders` has no column for the cause of a cancel. `order.entry.cancelled` (17) and a restart (T-FSM-251, 252) need it.
+- M2: an order with the engine's own mark and no record (13 §1) has no `order_id` that `OrderCancelRequested` could name.
+
+**What ran after the corrections:** see "Gates after the review" below.
+
+**Break trials for the new places:** 42 wrong changes, each put back and proven by the hash of its file. None survived.
+
+| Changed | Caught by |
+|---|---|
+| Two fields swapped in `OrderAcked` (2 pairs), `OrderRejected`, `OrderUnknown` (2 pairs), `OrderCancelled`, `OrderExpired`, `OrderCancelRequested`, `WatchEvidence::OrderEnded`, `ChangeRefused`, `ChangeUnsettled`, both cases of `TradeSource`, `ProtectionChanged`, `ShieldStateChanged`, `ExecutionConfirmed`, `Fill`, `Expiry`; the cases of `AckOutcome` (2) and of `BrokerFact` in another order | `every_stored_sample_is_still_written_as_it_was`, which names each record |
+| `AckOutcome::state()`: each of the arms `ChangeRefused`, `ChangeUnsettled`, `IncreaseNeverTookEffect` | `t_fsm_306_no_other_word_of_a_venue_that_an_order_works_completes_it` |
+| `From<WorkingState>`: two pairs | `a_state_that_a_venue_names_is_a_state_of_the_order_by_the_same_name` |
+| `CancelCause`: two pairs of neighbours, a text | `every_closed_enum_of_the_trading_side_keeps_its_positions` |
+| `TradeSource::wealth_plan()`: each arm | `the_management_and_the_source_name_the_values_of_05` |
+| `ExecKey`: a masked account, the parts in another order, the canonical check left out, the broker's id split at its last colon, the account one colon too short, the correction read in front, another error, another text | `an_execution_is_read_from_its_canonical_form_only` |
+| `ScopeError::NotAnExecution` with a registered code | `t_g_010_an_out_of_scope_error_fills_the_entry_of_its_code` |
+| `Clone` for `DurableCommand` | its `compile_fail` doc test |
+
+The bytes of every new or changed sample were computed by hand first, and the first run confirmed all of them.
+
+### Gates after the review
+
+The gate has to judge M1-03 alone, and the folder holds the base of M1-06 too. So it ran on a scratch copy that I put
+together for it and have deleted since: `p03j` with `crates/api` and `ui/src/contract/{types,version}.ts` of M1-105 (from
+`p05`, contract version `94363da8…`) and with `crates/api/src/envelope.rs` of M1-03 (`4881148a…`). `diff -rq` showed no other
+difference, and the nine corrected files had the hashes of the list below.
+
+- **`cargo xtask check` on that copy ended with 0**: format, clippy without and with all features, the contract diff, all
+  tests without and with all features, `cargo deny`, the architecture test and the spec checker. Core has 151 tests now,
+  storage 109 (121 with the features), runtime 39 (61) and its six suites, api 49 + 1, xtask 73, adapters 4, trading 3; six
+  doc tests, two in core and four in trading (three with the feature, because the fourth proves that it is off).
+- **In `p03j` itself two things are red, and both belong to M1-06.** Clippy refuses `types/text.rs` of P02 at two places,
+  because nothing in this folder uses its macro `words!` before `system.rs` and `trading.rs` do. And
+  `t_ui_057_the_browser_tests_replay_what_this_engine_answers` fails, because the contract version of the M1-06 base is not
+  the one in the three recordings under `ui/tests/fixtures`. Everything else is green there too.
+- Not run after the corrections: `npm run check` and the browser tests in `ui/`. The corrections changed nothing there.
+
+## Break trials of M1-03 before the review
 
 116 wrong changes, 115 before the join and one after it, each put back; the hash over all files of `crates`, `xtask`, 05
 and `Cargo.lock` was the same before and after every run. **Three survived at first.** For each the test was made stronger, and the same change was then
@@ -98,6 +188,123 @@ The lead joined this package with P02's final M1-02 and with M1-105 in the folde
   `ui/tests/fixtures/config-refused.json` (written anew by its generator; only the two messages changed) and one expectation in
   `ui/tests/replay.spec.ts`. The lead agreed to both files under `ui/`.
 
+## M1-06
+
+The work goes in groups that are whole by themselves: types, tests, break trials, generated files. What is not listed here
+as done is not begun.
+
+| Group | State |
+|---|---|
+| The base: `types/text.rs` (P02's), `types/identity.rs`, `ops/session.rs`, `read_id` and `canonical_text` in `envelope.rs` | done, used by P02. `identity.rs` takes the texts of an account and of an execution from `core` now, on the lead's word |
+| `ShownReason` in `envelope.rs`: a reason as a page shows it | done |
+| `types/trading.rs`, the journal event: `JournalEvent`, `Fact`, `FactValue`, `Reject`, `Amount`, and `trades.timeline` with `TradeRequest` and `TradeTimeline` | done. P02 can write the list of the topic `events` round `JournalEvent` |
+| `types/system.rs`, modes and safety: `Mode`, `PerEnvironment`, `SetDryRun`, `SetKillSwitch`, `Safety`, `SafetyBlock`, `SafetyScope`, `PlanScope`, `Halt`, `HaltCondition`, `SafetyResume` | done |
+| `types/system.rs`, the stop and the topic `system`: `StopRequest`, `AnswerStop`, `QuitAnyway`, `StopList`, `StopPosition`, `StopOrder`, `SystemState`, `RunningStop`; for `system.status` `Stops`, `MarketSessions`, `InstrumentSession`, `SessionState`, `SessionReason`; in `types/trading.rs` `OrderState` and `PositionSide` | done |
+| `types/system.rs`, alerts: `AlertsRequest`, `Alerts`, `Alert`, `AlertScope`, `AckAlert` | done |
+| `types/system.rs`, venues, risk, Dashboard: `Venues`, `Venue`, `VenueState`, `VenueAccount`, `RiskSettings`, `AccountCapital`, `RiskCapital`, `PerBook`, `BookLoss`, `AccountLoss`, `DashboardSummary`, `ReadinessItem`, `Needed`, `Today` | done |
+| `types/system.rs`, health, latency, Doctor: `Health`, `FeedAge`, `Invariants`, `InvariantReading`, `Measured`, `Latency`, `StageLatency`, `Percentiles`, `DoctorReport`, `DoctorCheck`, `DoctorItem`, `DoctorResult`. With this group the file is whole | done |
+| The rest of `types/trading.rs`: orders, positions, trades, receipts, portfolio, statistics, the study | not begun |
+
+**How a group is added:** its types into the file, in the order of the topics; each public type into `declarations(cfg)` at the
+end of the file; the file has its line in `types/mod.rs` and in `contract.rs` (after `text`, `market`, `studio`: first
+`trading`, then `system`). Then `cargo xtask gen-contract`. The three recordings under `ui/tests/fixtures` hold the contract
+version and are written anew by `cargo test -p runtime --test recordings -- --ignored`; until then T-UI-057 is red. The
+lead writes all generated files again when P02's half joins.
+
+**Hashes of the finished groups** (contract version of this folder alone: `fa559240…`):
+
+```
+1687c495dc287924c960d842f826eb9f61eee3a7117a79a3099b3badd369db0f  crates/api/src/envelope.rs
+c1ee1218ac53a75b16a6cd132f1cff9c42f602c9baae2dc2747507dd0fe4111d  crates/api/src/contract.rs
+f31bea7d38deb799896f403cfccf2c24857396d399afc96bdd92248fb35d128e  crates/api/src/types/identity.rs
+49da55afb90dc738bdfb2ec269dc846df6b0a89db9816b9e774b525546c8b823  crates/api/src/types/mod.rs
+593261c8830371f1a0a23f1770873ed07ca7492abd7f5c8d19f89c86cd9d81b3  crates/api/src/types/system.rs
+f4aba83395a531e4ad4e3b266ce6086c2c12a5edc3241599928736657a233b9e  crates/api/src/types/text.rs
+74ee23f8af89475627c3cc3ca5f621b38e122ae2320743352599d2c854d7969a  crates/api/src/types/trading.rs
+```
+
+Ran on this state: format clean, `cargo test -p api` 95 + 1 passed, clippy of `api` with `-D warnings` clean, generated files
+written. Not run: the whole gate, and with it T-UI-057, which needs the recordings written anew.
+
+**At the join with P02:** the one block under `// from studio.rs` in `system.rs` (`Stage`, `WealthPlan`) goes out, and the
+imports stay.
+
+**Readings in modes, safety and stop:**
+
+- `mode.get` and the topic `mode` have one shape, and so have `safety.state` and the topic `safety`: a delta of a small state is
+  the whole state again.
+- A block has the scope of 16 §7 and 20 with its key: PLATFORM without one, VENUE, ACCOUNT and EXPOSURE (masked), INSTRUMENT,
+  PLAN (the plan and its environment), and STRATEGY for the two invariants of 20 that hold back the entries of one strategy.
+- A block has the words of its reason beside the code (19 §1). `since` stands beside `since_ts_ns` of the halt, for the page.
+- `confirm` may be missing and then means no; `enabled` and `engaged` may not. A missing `reauth` is read, so that the
+  engine can refuse it with `REAUTH_REQUIRED` and not with `INVALID_SHAPE`.
+- `platform_mode` in the topic `system` says all three of 19 §5: engine status, mode and readiness.
+- The running stop has `restarts`, and `asked` with the list or null: asked without a list cannot be written.
+- `halt` in the list of a stop has the shape of the safety state. An order for a combination, with its legs, comes with the
+  spreads in M2.
+- An alert is also each delta of its topic: one with `waits_for_owner: false` leaves the list. The last page of the inbox is
+  empty.
+- A broker that is not linked has `state: null` (REQ-UI-060). The account of a venue has two texts: the whole one, which an
+  order sends back, and the masked one, which a page shows. They are made from one account and cannot differ.
+- `risk.settings` has the values by the id of their field, like `config.section`, and beside them the risk capital of each
+  account in the environment in force, or the registered reason why it is not known. Without an account the list is empty.
+- The topic `risk` is `PerBook<BookLoss>`: the real and the Dry Run book apart, each with the owner's limit and with the
+  accounts, whose limit is null when it is off. A loss is null while delivered stock has no price (30 §4).
+- `dashboard.summary` has the readiness strip and the figures of today per book. The modes, the blocks and the loss counted today
+  have topics of their own and do not stand there a second time. An item of the strip says what it lacks as a reason, or
+  null when it is ready, so the page computes no verdict (M1-76).
+- An invariant has one row for each scope it is measured for, with the scopes of a block. Its limits and its value are texts
+  with their unit, because 20 has counts, times, amounts and "ok" side by side. What cannot be measured has the level
+  NOT_MEASURED and no value, so it cannot be written as healthy.
+- The topic `health` has no recorder state: the recorder comes with M2. The waiting time in a queue stands with the stage behind
+  the queue, as `core` records it.
+- `doctor.run` takes `NoFields` and is answered like every command; the report comes from `doctor.report` and the topic. The
+  report has the five rows of 25 §9 that need no broker (M1-56); the other three come with the brokers in M2. The sizes of
+  the stores stand in the words of the check of the disk.
+- `SystemStatus` stays in P01's file. The tasks that fill `stops` (M1-51), `alerts_waiting` (M1-55) and `sessions` (M1-59) add
+  the fields there and take `Stops` and `MarketSessions` from here.
+
+**The journal event, for M1-57, M1-72 and M1-75.** It has its id, its time with milliseconds, the name of its type (10 §2),
+the trade and the order that it belongs to, its facts, and `reject` where the venue rejected an order (19 §4).
+
+- The names of the types are an open list: each milestone adds some, and a page shows one without words of its own under its
+  name, as the approved page does.
+- A fact has the name of the field in the record of `core`, and a value by its kind: TEXT, COUNT, QTY, PRICE, PERCENT, MONEY,
+  REASON. So a page can write every value, also of a record that it does not know. An account in a text is masked.
+- What REQ-UI-039 lists beside the records comes from other queries: gates, scanner and Greeks from `decisions.get`, the
+  revisions from `receipts.get`, the configuration version from `trades.get`.
+
+**Break trials of M1-06 so far:** the evidence left out of a shown reason, another name for its code; the ids of trade and order
+exchanged, an unknown field taken in `TradeRequest`, two kinds of a fact exchanged, missing words of the venue left out. The last
+one survived at first, because a key that is not there reads as null too; the test compares the whole object now. Modes and
+safety: `enabled` with a default, an unknown field taken in each of the three commands, paper and live exchanged. Stop: an
+unknown field taken in `StopRequest` and `QuitAnyway`, two order states exchanged, a missing value left out in the running stop, in
+the topic, in a session and in a record of the journal. Alerts: an unknown field taken in both requests, two kinds of a scope
+exchanged, a missing end left out. Venues, risk, Dashboard: two venue states exchanged, value and unknown of the risk
+capital exchanged, a missing reason, limit and state left out. Health: not measured written as on target, two percentiles
+exchanged, a missing age, limit, report and waiting time left out. All were caught, and each file was as before by its hash.
+
+**Agreed for the wire:**
+
+- A page gets the words of 08 and 19, never a position. A quantity, a price and an amount are texts, a count is a number
+  (05 §2 gets the same words with the next text change). What is not known is `null`, never zero.
+- Every time that a page shows is an ISO text with the offset of the exchange's zone, named by the thing itself (`closed`).
+  `…_ts_ns` stands only where 19 has it, and there the text stands beside it (`since` beside `since_ts_ns`).
+- A reason is always its code with the text of the registry (`ShownReason`). A page adds no words of its own (19 §3).
+- The full number of an account goes out only where a page has to send the account back (`venues.list`). Everywhere else
+  the masked text stands, and no command can read it.
+- `venues.list`, `dashboard.summary` and `doctor.*` are in `system.rs`. One shape of a journal event for `trades.timeline`
+  and the topic `events` is in `trading.rs`; P02 writes the list of the topic around it.
+- `Stops` and `Sessions` of `system.status` are in `system.rs`; `SystemStatus` of P01 gets the fields from the tasks that fill
+  them (M1-51, M1-55, M1-59).
+- A closed enum of `core` is named by `words!` in one file only. P02 has `FeedQuality`, `TimeFrame`, `HistoryState`, `Provider`,
+  `BarOrigin`, `VixBucket` in `market.rs` and `DefinitionState`, `GroupKind`, `EntryBasis`, `Shield`, `WealthPlan`, `VogOutcome`,
+  `Book`, `Relation`, `AtEquality`, `Gate`, `Stage` in `studio.rs`. What this side needs of them stands under a comment
+  `// from market.rs` or `// from studio.rs`, and the lead takes those lines out at the join.
+
+**Not in the package, by 27:** the types of `mode.set_environment`, `mode.go_live`, `spreads.*`, `stats.spreads`, `wealth.*`,
+`venues.*` except the list, support, backups, updates and the alert channels.
+
 ## Agreements with the lead
 
 - `Reason` and `Evidence` are used everywhere a record or an answer carries a reason. The kinds of evidence are, in
@@ -124,8 +331,8 @@ The lead joined this package with P02's final M1-02 and with M1-105 in the folde
   payload. The lead's reading for that task: the deltas as variable-length integers of `postcard` are the
   compression, so that no crate is needed.
 - The outcome of an expiry is a case of `ExecutionConfirmed`, never inferred from a position that is gone (09 §5a).
-- `OrderAcked` means "the venue says that this order works, with these terms". It carries the terms in force, the state
-  after it, and the reason when a change was refused (T-FSM-038, T-FSM-232 old terms, T-FSM-306).
+- `OrderAcked` means "the venue says that this order works, with these terms". It carries the terms in force and what the
+  answer means for a change of the order (`AckOutcome`; T-FSM-038, T-FSM-039, T-FSM-232, T-FSM-306).
 - A holding outside the closed instruments has its row in `broker_positions` and an alert, and no trade.
 - TRG travels with the policy in `AllocationChanged`. **For M1-38:** `trades.target_pct` empty under USER_MANAGED means
   that TRG is off.
@@ -165,9 +372,15 @@ not behind a feature in `src`. In `trading_types/order.rs` the two small types `
 - The reservation that is left is in every record after which it can differ: `OrderCreated`, `OrderAcked`,
   `OrderReplaceRequested`, `OrderReplaced` and the order part of `ExecutionConfirmed` (30 §5). `RiskReservationReleased`
   ends it for every order, a sell too, because the row of `exposure_reservations` also holds the quantity.
-- An owner's cancel of a sell that the engine placed is two records: `AllocationChanged` (USER_MANAGED, TRG off) and
-  then `OrderCancelRequested`. Only the first says that the management changed.
-- `OrderUnknown` is not written for an order that the owner has acknowledged: it would lose that state.
+- An owner's cancel of a sell that the engine placed is two records in the normal journal: `AllocationChanged`
+  (USER_MANAGED, TRG off) and then `OrderCancelRequested` with `OWNER_TAKES_OVER`. Both say that the management changed,
+  with the same values. `emergency.log` takes only the second (10 §2).
+- **The text of an `ExecKey`** is `venue:environment:account_number:native_exec_id:correction_seq`, with the full number.
+  It is read from both ends, so the broker's own id can hold a colon. 05 §1 names only the five parts; the text of 05
+  follows with the next change of the specification. M1-38 stores this text (`lots.open_exec_key`, `ledger_entries.exec_key`).
+  In the journal the key stays its parts.
+- A trade that continues another one has the source of that one. 15 §4 asks for its plan and 08 for its policy;
+  `trades.origin` is NOT NULL, and nothing else says what it would be.
 - The revision of a receipt follows from its status, so a wrong pair cannot be written. A revised one holds the
   figures of the revision before it, which is `diff_from_previous` of 09 §4.
 - `Stream` has no `Display`: its text holds the full account number. `full_text()` writes it, for the journal alone.
@@ -202,11 +415,11 @@ not behind a feature in `src`. In `trading_types/order.rs` the two small types `
   The venue's own reference has to stand in for it there. `config_receipts.trade_id` comes from the trade whose
   `decision_id` is that of the decision. `ConfigFieldsActivated` needs its arm in `storage/src/projection.rs` once waiting
   values are projected.
-- For the lead: one `next_step` of `SESSION_CLOSED` in 05 §5 ends with a full stop ("Nothing to do: the protective sell is
-  placed when it opens."), against the writing rule of ADR-0047.
+- One `next_step` of `SESSION_CLOSED` in 05 §5 ends with a full stop ("Nothing to do: the protective sell is placed when it
+  opens."), against the writing rule of ADR-0047. The lead: it goes away with the next change of that text.
 - For M1-27: `ApprovedIntent::for_tests` and the feature `approve-for-tests` go when `trading/risk/approve` makes the intent.
-- `api` has no refusal built from a typed `Reason` yet. M0's `Refused` in `runtime/config_authority.rs` is the place left to
-  join.
+- M0's `Refused` in `runtime/config_authority.rs` is the place left to join with `Reason`. The lead: it stays until M1-53
+  builds the refusals of the configuration.
 
 ## Where I broke a working rule
 
@@ -237,7 +450,10 @@ from the first run, so they prove that the form does not change from here on, no
 
 ## Files of M1-03, with their SHA-256
 
-Against P02's final M1-02 with M1-105.
+Against P02's final M1-02 with M1-105. The corrections of the review changed nine of them: `core/src/event/{money,order,trade}.rs`,
+`core/src/scope.rs`, `core/src/trading_types.rs` and `core/src/trading_types/{ledger,order,trade,venue}.rs`. All others are
+as the first review read them. **`crates/api/src/envelope.rs` of M1-03 is `4881148a…`.** In the folder stands already the one of M1-06
+(`3a73e6a9…`, taken by the lead).
 
 ```
 8b45ba986068dd099da6afb97efd02d56f97707c5ab27e95c919eede8477c94e  Cargo.lock
@@ -246,27 +462,27 @@ f10fe56ef37cdbfb8e2069cbcc6ec1112f9de2b914df12afad52230f9112989d  crates/adapter
 4881148a715293d9c17fe9a7f2ab7c242be4cf541d727b110cf9b384c4f3094e  crates/api/src/envelope.rs
 2c154ff85b80c15d8620cef6ce53043e7ed42f07992d9ab09aa21f50f4b5e3e5  crates/core/src/contract.rs
 7c520b85f7c34a301f2efb924f4edf0e504649e9c3c21fc2da7d37d1f247ad42  crates/core/src/event.rs
-a38cf3ec043dd41075d580e14da133422bccb39807c34e38d8a173bddf57b847  crates/core/src/event/money.rs
-e614264823e6809fbddcc579738981b8209508b3a4090f10456af52fd7424a72  crates/core/src/event/order.rs
+47a0bad3bb6e0af2ecc20b2dcb0aa737b6c01b83d51bd813f36ed3127a48fbcb  crates/core/src/event/money.rs
+212c885d28bf42470cec210275b6760a13f4d33d03d2d1e1134e1ab6facea058  crates/core/src/event/order.rs
 d87d655816efce9e5a54f2e2ea829f06c578e3b372a1f14342069fe7df926380  crates/core/src/event/owner.rs
 9e7b9b9c2aad212f8feeacebf8933ce0fe9c9e8cd70d197ed40998c81f446b95  crates/core/src/event/samples.rs
 7a447f005bacd949274eff7eb0b27c6b490669e0cf6a37a514b7888081b8a3f2  crates/core/src/event/system.rs
-25732ede065e28a751c14550130954f5ffacb4f291bd4d65b50b6f9383de5cf2  crates/core/src/event/trade.rs
+613e7bbe0267750cc9257f0fe6f33aeeadfcabc6df1cea5e187f7d15be0c0355  crates/core/src/event/trade.rs
 ee7b1e8b60fbe2ce4985d8828c48011c1ceaed9044834c8314644a5a459bb01a  crates/core/src/id.rs
 03d33f2ed29a88de273179d5f9108cadaefa26c5b5cc4bb2e010d56b6971360f  crates/core/src/lib.rs
 225f5dff9a5da4f72bd0e6d7faac2bf0a3a660a638aa5fa04dd1bb78900ddcd6  crates/core/src/market_types.rs
 125b6509cdf1552599a46963295855373f3a697f13cc011fceeeeb718d4170d2  crates/core/src/reason.rs
-58fb0fc452ba54783f5f595c88887d8df6408be9639c03b25e80d279a107ef32  crates/core/src/scope.rs
+47daf21299e54a4d2e0b17386516e8eb40b58112b94be92b40b86294f60e26e4  crates/core/src/scope.rs
 90616f5ce1987121f88b35408ee1c6c42e965b821bc48e4505273b9f27547849  crates/core/src/signal_types.rs
 0bcef31ae0c5a5ebf624cb5a974669cb477ae085cd25b2055aed62c9946b67f8  crates/core/src/stored.rs
-c56b85d3646b2ce3317e0fe233aeef33a3f8b72cb00868dc80c728406eba03c6  crates/core/src/trading_types.rs
+0b595b470e55ee455562e097051e28dde4423bfacb636a1796ffebb57d53a34c  crates/core/src/trading_types.rs
 b1d17d6016513bf592b6833d82fe06ecabe0763384dbbbd58f8e5c7ee243bd5c  crates/core/src/trading_types/alert.rs
-b2f611fddf0de63c92ae6b3b942bdeecb081b61bdc0eaba8d0a11b107088871e  crates/core/src/trading_types/ledger.rs
+3a31c958117813bf02c5a5f6ac30734472943b4ef917a7c841b2c7661bf861f1  crates/core/src/trading_types/ledger.rs
 a5336ba4c0ac813ca3eeab599ef3644ad2a529f23c65892fb7b1e064f84b2305  crates/core/src/trading_types/mode.rs
-affcc4848c5e0cc15cbf27818455cabb07eaaf89e2ecbabfc298287f8e42e6a9  crates/core/src/trading_types/order.rs
+1f7f73d649988abd9ac56117451927ad56736e4d6605aeb1e46998277d36a105  crates/core/src/trading_types/order.rs
 b441c03424ebe38214c56a539f02720740d82f209c99630e3ca9e7c97db91f8d  crates/core/src/trading_types/protection.rs
-aacb1944b9318fa9b1d3dbe8d2bcef7c6cd775752e1926a7ef73c5559878f79c  crates/core/src/trading_types/trade.rs
-e3d34f402ed183cd134db44c2ef4aef86242ad762e2095a935e2f9a646c3e4d1  crates/core/src/trading_types/venue.rs
+c942e08729c22752da5a81e24806d80ff7019d1eb8362fb0419a41c674bd5057  crates/core/src/trading_types/trade.rs
+714594d1133dfa573a7376f0fab244429aaaa84b14e0a1343560420408caa31e  crates/core/src/trading_types/venue.rs
 4cb37481f16f545af13db11122f63036a350b7cef443ab0ef33e0fbe800c5c5f  crates/runtime/src/config_authority.rs
 6ab590f3187ed6902bf881f11abe30f8069ed7fccde54e92506b632404019257  crates/runtime/src/contract_suite.rs
 b9c5a40939293b05267a53ec41177ca1f3f8266997703d7cd88956ba9b33656d  crates/runtime/src/engine.rs

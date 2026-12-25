@@ -13,16 +13,17 @@ him for it first, read it, and save what it holds under `memory/` into your own 
 M0 is done (D-65). M1 is the active milestone (D-67): `docs/proposals/2026-12-24-m1-task-list.md`, 61
 packages in 16 rounds, at most four developers at a time. Round 1 is almost through. On `main` since the list was
 approved: ADR-0048 (D-68, D-69), the Manual page's one press for one order, P00 the gates of M1, P04 the data
-layer of the screens (M1-07), the file export of M1-86, the market types and the typed settings (M1-02, M1-105), and
-ADR-0049 (D-70), what a recorded day holds. `gh pr list` shows what is open.
+layer of the screens (M1-07), the file export of M1-86, the market types and the typed settings (M1-02, M1-105),
+ADR-0049 (D-70), what a recorded day holds, and the trading types (M1-03, pull request 71). The contract types of the market
+side (M1-05) are pull request 72. `gh pr list` shows what is open.
 
 | Package | Branch | Report |
 |---|---|---|
-| P01 owner and session (M1-01) | `m1-p01-owner-and-session` | `handover/p01-report.md` |
-| P02 the contract of the market side (M1-05); M1-02 and M1-105 are merged | `m1-p02-market-types` | `handover/p02-report.md` |
-| P03 the trading types (M1-03) and their contract (M1-06) | `m1-p03-trading-types` | `handover/p03-report.md` |
+| P01 owner and session (M1-01): reviewed, two faults corrected, joined with M1-03 and M1-05. It merges together with P08 | `m1-p01-owner-and-session` | `handover/p01-report.md` |
+| P02: M1-02, M1-105 merged; M1-05 is pull request 72 | `m1-p02-market-types` | `handover/p02-report.md` |
+| P03: M1-03 merged; M1-06 is in work. `types/system.rs` is whole, `types/trading.rs` in part | `m1-p03-trading-types` | `handover/p03-report.md` |
 | P08 the sign-in screens (M1-69, 87, 88) | not begun, or `m1-p08-sign-in-screens` | `handover/brief-p08.md` |
-| P05 instruments, calendars, fees (M1-08), the sample day (M1-09), the simulated broker (M1-21) | not begun, or `m1-p05-registry` | `handover/brief-p05.md`, `handover/facts-p05.md` |
+| P05: instruments, calendars and fees (M1-08) are written and tested, but not reviewed. `cargo deny` refuses `chrono` and `chrono-tz`, which nobody maintains any more. ADR-0050 puts `jiff` in their place; after the freeze about 15 lines change. M1-09 and M1-21 are not begun | `m1-p05-registry` | `handover/p05-report.md`, `handover/brief-p05.md`, `handover/facts-p05.md` |
 | P06 the calculations (M1-10, 11, 12) | not begun, or `m1-p06-indicators` | `handover/brief-p06.md` |
 | The owner's own unfinished Spreads page | `owner-spreads-page` | none; it is his. Do not merge or change it unasked |
 
@@ -30,17 +31,11 @@ A commit that begins with "Unfinished" is a safety copy: not reviewed, not gated
 report says what is done, what ran, what is open and the next step. The paths under `/private/tmp` in the
 reports and briefs are folders on the old computer: take the branch instead.
 
-**Joining P01.** In `core/reason.rs` and `api/envelope.rs` the text of M1-03 is the final one: it already holds the seven
-owner codes that P01 added, and `message()` writes every kind of evidence. In `runtime/tests/recordings.rs` the side of P01
-wins (it creates the owner before a recording starts). In `desktop/src/self_check.rs` P01's `engine(…)` and the third
-argument of `Check::new` from the file export both stay. Then `cargo xtask gen-contract` and
-`cargo test -p runtime --test recordings -- --ignored`, because each recording holds the version of the contract.
-
 **The contract types of P02 and P03** stand in `crates/api/src/types/`: `market` and `studio` (P02), `trading` and `system`
 (P03), and the helpers in `text.rs`. Each file ends with its own `declarations()`; `contract.rs` only strings them together,
 in that order. Sonnet reads them as second reader.
 
-**Order of the merges:** M1-03, then M1-05 and M1-06, then P01 together with P08.
+**Order of the merges:** M1-05, ADR-0050 after the owner's word, M1-08, M1-06, and P01 together with P08.
 
 ## 2. A new computer
 
@@ -83,6 +78,11 @@ For later rows of the M1 list:
 | M1-18, M1-39 | The events of the definitions (10 §3b) are registered by the first of the two that needs them, at the end of the numbers in `core/event` |
 | M1-29 | The scenario harness stands in `crates/runtime/tests/` or in a test module: the gate lets `DurableCommand::after_durable_record` be named only there and in the trading core |
 | M1-38 | `trades.target_pct` is empty under USER_MANAGED when TRG is off |
+| M1-47 | The bridge of the shell works on one thread. When the system asks the person for the keychain and nobody answers, every other call of the page waits behind it: the status, the sign-out, later the kill switch. The review of P01 has shown it (`handover/proof-m1-47-slow-secret-store.rs.txt`, a test for `desktop/tests/contract.rs` that fails today). With a second thread, the check of the session and the work after it (`Engine::answer`) have to be one job of the core |
+| M1-65 | On Linux a wallet that is locked may look like a missing item. Only read so far, never measured |
+| M1-69, in P08 | A page subscribes anew after each sign-in: the sign-out ends its subscriptions. A page where nobody clicks does not learn that its session has ended |
+| M1-103 | Writes the type of `owner.finish_setup` (T-API-178); no other row names it |
+| M1-36 | Before it, 08 needs a row for a decrease whose confirmation comes when the fills have reached it already (10 changed to 7 while 7 have filled): nobody says FILLED then. In the types it is a fifth case at the end of `AckOutcome` |
 | M1-52, M1-111 | The session of 12 hours is a constant of P01. It becomes the setting `owner.session_hours` here |
 | M1-52 | `config.schema` has to tell the page for each setting its type, unit, choices, bounds, currency and zone; before that M1-81 can show nothing but whole numbers. The manifest is tested for double ids, for a placeholder in an id that nothing fills, and for a name in `PerItem` that is none |
 | M1-53 | `ConfigOutcome` gets the id of its command, and the topic its delta IN_FORCE. The refusals of M0 in `runtime/config_authority.rs` are built from a typed `Reason` |
@@ -94,6 +94,13 @@ For later rows of the M1 list:
 | Every screen task | Some screens still work out figures themselves; the list is at the end of `handover/p04-report.md`. The task that moves a page to the engine removes its entries. The two guards before sending an order stay |
 | Before M2 | Where the at-the-money IV of 252 sessions is kept for the IV rank: 10 has no place. A rule for an emptied or damaged database file. A record for the crates of the TOTP code. The licences ISC and BSD-3-Clause of the spike's crates, which `deny.toml` does not allow |
 
+**ADR-0050** (`jiff`, and nine small corrections of the text) is written and waits for the owner's word. **For the ADR after it**, collected so
+far: 05 §5, a full stop at the end of the text of `SESSION_CLOSED`, together with `core/reason.rs`. A place in 19 for the entry prices of the
+ticket (REQ-UI-017), for the owner's trend decision (REQ-SIG-015) and for the data quality of the option chain (bars and reason for each
+contract, REQ-MD-022). What a settings draft does with a number that has more than six decimals (19 §1 against the check at
+apply). 10 §3 says that a venue's id is written "as it arrived": an id in a report that changes no state waits for the order's
+next record (M1-22). One report at expiry can end the lots of two trades, and `ExecutionConfirmed` has one `trade_id` (M1-26).
+
 In the text of 08, ADR-0049 names two causes: `SUBMIT_UNANSWERED` (T-FSM-025) and `CHANGE_UNANSWERED` (T-FSM-232).
 
 ## 5. The next packages
@@ -101,8 +108,8 @@ In the text of 08, ADR-0049 names two causes: `SUBMIT_UNANSWERED` (T-FSM-025) an
 A package starts only when all it needs is merged (§4 rule 2 of the list).
 
 - The briefs of P05, P06 and P08 are written: `handover/brief-*.md`. The rules for every developer: `handover/developer-rules.md`.
-- **P05** may start; its M1-21 waits for M1-03. **P06** may start. **P07** needs M1-03. **P08** works on the branch of P01 and merges
-  together with it.
+- **P08** comes first: the owner wants to see the sign-in in the app. It works on the branch of P01, which is joined and green, and merges
+  together with it. **P06**, **P07**, M1-09 and M1-21 may start: M1-03 is merged.
 - The question to Astra about the definitions of the indicators (M1-12) is unanswered; the row starts with the text as
   it is.
 
