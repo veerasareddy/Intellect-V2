@@ -1,0 +1,10 @@
+--- a/xtask/src/smoke.rs
++++ b/xtask/src/smoke.rs
+@@ -393,6 +393,7 @@
+             self.say("a second start", &result(second.and_then(Started::end)))?;
+             self.say("the running app after it", &result(running.end()))?;
+         }
++        let _ = fs::remove_dir_all(self.temp.join("data"));
+         let Err(why) = self.self_check(app, "over-data", "second") else {
+             return self.say("the data", "the installed app has read it back");
+         };
