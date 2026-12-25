@@ -12,6 +12,7 @@ use intellect_core::contract::{ContractId, ExposureKey};
 use intellect_core::definition::StrategyId;
 use intellect_core::enums::{Environment, InvariantTier, SafetyState, Side, WealthPlan};
 use intellect_core::id::{EventId, OrderId, TradeId};
+use intellect_core::num::Pct;
 use intellect_core::scope::{AccountRef, InstrumentId, UnderlyingId, VenueId};
 use intellect_core::signal_types::Stage;
 use intellect_core::time::TsNs;
@@ -421,6 +422,8 @@ pub struct BookLoss {
     // Over all accounts, beside the limit of the owner. `null` while delivered stock has no price.
     pub loss: Option<Amount>,
     pub limit: Amount,
+    // The loss as a share of that limit. `null` with the loss.
+    pub used_pct: Option<Text<Pct>>,
     pub accounts: Vec<AccountLoss>,
 }
 
@@ -1201,6 +1204,7 @@ mod tests {
         let real = BookLoss {
             loss: Some(money("250.5")),
             limit: money("1000"),
+            used_pct: Some(Text("0.2505".parse().unwrap())),
             accounts: vec![AccountLoss {
                 account: Masked(account()),
                 loss: Some(money("250.5")),
@@ -1210,6 +1214,7 @@ mod tests {
         let dry_run = BookLoss {
             loss: None,
             limit: money("1000"),
+            used_pct: None,
             accounts: vec![AccountLoss {
                 account: Masked(account()),
                 loss: None,
@@ -1222,12 +1227,12 @@ mod tests {
             to_value(PerBook { real, dry_run }).unwrap(),
             json!({
                 "real": {
-                    "loss": usd("250.50"), "limit": usd("1000.00"),
+                    "loss": usd("250.50"), "limit": usd("1000.00"), "used_pct": "0.2505",
                     "accounts": [
                         {"account": shown, "loss": usd("250.50"), "limit": usd("400.00")}],
                 },
                 "dry_run": {
-                    "loss": null, "limit": usd("1000.00"),
+                    "loss": null, "limit": usd("1000.00"), "used_pct": null,
                     "accounts": [{"account": shown, "loss": null, "limit": null}],
                 },
             })

@@ -248,7 +248,7 @@ pub struct AcknowledgeRisk {
 pub struct OffPlatformResolved {
     pub order_id: Id<OrderId>,
     pub reauth: Option<Reauth>,
-    // As above: the risk stays until the venue has reported the order as ended.
+    // As above: the risk stays until the watch for late fills has ended.
     #[ts(type = "string")]
     pub ack_text: OwnerText,
     // The number of the broker's ticket, chat or confirmation.
@@ -297,8 +297,8 @@ pub struct Order {
     // The venue's own words for that state, shown like `reject.venue_text` (REQ-UI-048).
     #[ts(as = "Option<String>")]
     pub venue_status: Option<VenueText>,
-    // What it can still cost at worst, as long as nobody knows what became of it. The owner repeats
-    // it in `ack_text`. `null` in every state but `UNKNOWN` and `UNKNOWN_OWNER_ACKNOWLEDGED`.
+    // What it can still cost at worst: as long as nobody knows what became of it, and then while the
+    // watch for its late fills lasts. The owner repeats it in `ack_text`. Otherwise `null`.
     pub worst_case: Option<Amount>,
     // Why the engine did not send it. `null` in every state but `NOT_SENT`.
     pub not_sent: Option<ShownReason>,
@@ -377,9 +377,11 @@ pub struct Positions {
     pub unassigned: Vec<UnassignedSale>,
 }
 
-/// A delta of the topic `positions`: whatever is other than in the message before.
+/// A delta of the topic `positions`. The totals and the sales that nobody can assign are always sent
+/// whole: a sale that is no longer in the list has been assigned.
 #[derive(Debug, Serialize, TS)]
 pub struct PositionsChanged {
+    // Those that are new or other than in the message before.
     pub upsert: Vec<Position>,
     // Those of trades that hold nothing any more.
     pub remove: Vec<Id<TradeId>>,
@@ -1782,6 +1784,7 @@ mod tests {
         };
         let unknown = to_value(unknown).unwrap();
         assert_eq!(unknown["worst_case"], money("4000.00"));
+        assert_eq!(unknown["state"], "UNKNOWN");
 
         let exit = trading_types::OrderPurpose::Exit(OrderMark::OwnerFlatten);
         assert_eq!(
@@ -2684,15 +2687,18 @@ mod tests {
         assert_eq!(to_value(summary(only_flat)).unwrap(), expected);
     }
 
-    #[test]
-    fn t_api_057_the_trades_are_grouped_by_what_they_have_in_common() {
-        let row = |definition| DefinitionStats {
+    fn row(definition: Option<EvaluatedDefinition>) -> DefinitionStats {
+        DefinitionStats {
             definition,
             figures: group(5),
             averages: averages(),
             net: usd("62.5"),
             last_20_expectancy: usd("11.5"),
-        };
+        }
+    }
+
+    #[test]
+    fn t_api_057_the_trades_are_grouped_by_what_they_have_in_common() {
         let mut expected = json!({
             "definition": {"id": "spx-trend", "version": 3, "name": "SPX trend"},
             "trades": 5, "win_pct": "0.60", "expectancy": money("12.50"),
@@ -2802,9 +2808,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn t_api_057_without_a_counted_trade_there_are_no_statistics() {
-        let nothing = Statistics {
+    fn no_statistics() -> Statistics {
+        Statistics {
             provisional: 2,
             other_currency: 1,
             summary: None,
@@ -2827,9 +2832,13 @@ mod tests {
                 brokers: Vec::new(),
                 fill_to_protection: None,
             },
-        };
+        }
+    }
+
+    #[test]
+    fn t_api_057_without_a_counted_trade_there_are_no_statistics() {
         assert_eq!(
-            to_value(nothing).unwrap(),
+            to_value(no_statistics()).unwrap(),
             json!({
                 "provisional": 2, "other_currency": 1, "summary": null, "curve": [],
                 "strategies": [], "scanners": [], "results": [], "exits": [], "sides": [],
@@ -2838,6 +2847,46 @@ mod tests {
                 "execution": {"brokers": [], "fill_to_protection": null},
             })
         );
+    }
+
+    #[test]
+    fn t_api_057_a_strategy_stands_among_the_strategies_and_a_scanner_among_the_scanners() {
+        let of_strategies = Statistics {
+            strategies: vec![row(Some(strategy()))],
+            ..no_statistics()
+        };
+        let shown = to_value(of_strategies).unwrap();
+        assert_eq!(shown["strategies"][0]["definition"]["id"], "spx-trend");
+        assert_eq!(shown["scanners"], json!([]));
+        let of_scanners = Statistics {
+            scanners: vec![row(Some(strategy()))],
+            ..no_statistics()
+        };
+        let shown = to_value(of_scanners).unwrap();
+        assert_eq!(shown["scanners"][0]["definition"]["id"], "spx-trend");
+        assert_eq!(shown["strategies"], json!([]));
+    }
+
+    #[test]
+    fn t_api_029_each_check_has_the_name_that_the_page_knows() {
+        assert_eq!(
+            CheckName::decl(&typescript_config()),
+            "type CheckName = \"venue_ready\" | \"kill_switch\" | \"safety_state\" | \
+             \"session_open\" | \"feed_fresh\" | \"tick_grid\" | \"fat_finger\" | \"max_qty\" | \
+             \"max_positions\" | \"order_rate\" | \"position_cost\" | \"buying_power\" | \
+             \"committed_risk\" | \"daily_loss\";"
+        );
+    }
+
+    #[test]
+    fn t_api_150_an_exit_that_waits_for_no_order_says_so() {
+        let wait = ExitWait {
+            reason: not_ready(),
+            order_id: None,
+            only_owner_can_end: false,
+        };
+        let shown = to_value(wait).unwrap();
+        assert_eq!(shown.get("order_id"), Some(&Value::Null));
     }
 
     #[test]

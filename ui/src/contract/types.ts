@@ -650,7 +650,7 @@ export type RiskCapital = { "value": Amount } | { "unknown": ShownReason };
 
 export type PerBook<T> = { real: T, dry_run: T, };
 
-export type BookLoss = { loss: Amount | null, limit: Amount, accounts: Array<AccountLoss>, };
+export type BookLoss = { loss: Amount | null, limit: Amount, used_pct: string | null, accounts: Array<AccountLoss>, };
 
 export type AccountLoss = { account: string, loss: Amount | null, limit: Amount | null, };
 
