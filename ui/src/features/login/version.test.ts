@@ -11,5 +11,6 @@ describe('formatVersionLabel', () => {
     expect(formatVersionLabel(undefined)).toBe('')
     expect(formatVersionLabel(null)).toBe('')
     expect(formatVersionLabel('  ')).toBe('')
+    expect(formatVersionLabel('unknown')).toBe('') // a build that was not given its version
   })
 })

@@ -107,6 +107,31 @@ impl Transport for Headless {
 }
 
 #[test]
+fn t_api_001_owner_create_headless() -> Result<(), Failure> {
+    contract_suite::t_api_001_owner_create::<Headless>()
+}
+
+#[test]
+fn t_api_002_session_login_headless() -> Result<(), Failure> {
+    contract_suite::t_api_002_session_login::<Headless>()
+}
+
+#[test]
+fn t_api_003_session_logout_headless() -> Result<(), Failure> {
+    contract_suite::t_api_003_session_logout::<Headless>()
+}
+
+#[test]
+fn t_api_005_system_status_headless() -> Result<(), Failure> {
+    contract_suite::t_api_005_system_status::<Headless>()
+}
+
+#[test]
+fn t_api_180_owner_confirm_recovery_code_headless() -> Result<(), Failure> {
+    contract_suite::t_api_180_owner_confirm_recovery_code::<Headless>()
+}
+
+#[test]
 fn t_api_006_system_version_headless() -> Result<(), Failure> {
     contract_suite::t_api_006_system_version::<Headless>()
 }

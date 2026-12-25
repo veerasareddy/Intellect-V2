@@ -9,7 +9,13 @@ import type { EngineRow } from './parts/engineRow'
 import type { EngineChange } from './parts/ReviewDialog'
 
 let shared: Keep | null | undefined
-/** One store for the whole run of the page: a topic has one subscription at a time. */
+/** Lets the store go with the session, so that the next sign-in subscribes anew (21 §5). */
+export function forgetKeep(): void {
+  shared?.end()
+  shared = undefined
+}
+
+/** One store for one session of the page: a topic has one subscription at a time. */
 function sharedKeep(): Keep | null {
   if (shared === undefined) {
     const engine = configEngine()

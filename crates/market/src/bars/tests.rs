@@ -107,15 +107,31 @@ fn side(price: &str) -> SideChange {
     }
 }
 
+fn sides(bid: SideChange, ask: SideChange) -> FeedEvent {
+    let key = call();
+    FeedEvent::Quote { key, bid, ask }
+}
+
 fn quote(bid: &str, ask: &str) -> FeedEvent {
-    FeedEvent::Quote {
-        key: call(),
-        bid: side(bid),
-        ask: side(ask),
-    }
+    sides(side(bid), side(ask))
+}
+
+/// The other side keeps the time at which it came.
+fn bid(price: &str) -> FeedEvent {
+    sides(side(price), SideChange::Unchanged)
 }
 
 fn last(key: SeriesKey, price: &str, day_volume: Option<i64>) -> FeedEvent {
+    last_of(key, price, day_volume, None)
+}
+
+/// A last price with the time that the provider gives it.
+fn last_of(
+    key: SeriesKey,
+    price: &str,
+    day_volume: Option<i64>,
+    source_ts: Option<TsNs>,
+) -> FeedEvent {
     let last = LastPrice {
         price: px(price),
         size: None,
@@ -124,7 +140,7 @@ fn last(key: SeriesKey, price: &str, day_volume: Option<i64>) -> FeedEvent {
     FeedEvent::Last {
         key,
         last,
-        source_ts: None,
+        source_ts,
     }
 }
 
@@ -206,9 +222,11 @@ impl Hub {
         }
     }
 
-    /// Live since five minutes before the open, with these series followed.
+    /// Live since five minutes before the open. Then the contract had a quote, and these series
+    /// were followed.
     fn before_the_open(all: &[BarSeries]) -> Self {
         let mut hub = Self::live_from(at(-5, 0));
+        hub.gets_alone(at(-5, 0), quote("9.00", "9.10"));
         for series in all {
             hub.bars.follow(series.clone(), &[], at(-5, 0));
         }
@@ -387,11 +405,6 @@ fn a_mid_bar_is_built_from_the_quotes_that_qualify() {
 #[test]
 fn a_quote_that_does_not_qualify_gives_no_price() {
     let mut hub = Hub::before_the_open(&[two_minutes()]);
-    let bid = |price| FeedEvent::Quote {
-        key: call(),
-        bid: side(price),
-        ask: SideChange::Unchanged,
-    };
     hub.gets(at(0, 1), quote("1.00", "1.10"));
     // The ask is old. These two never stood beside a fresh one.
     hub.gets(at(0, 30), bid("0.50"));
@@ -419,12 +432,7 @@ fn a_quote_that_becomes_good_by_waiting_counts_at_the_end() {
     ] {
         let mut hub = Hub::before_the_open(&[two_minutes()]);
         hub.gets(at(-1, 0), quote("1.00", "1.10"));
-        let bid = FeedEvent::Quote {
-            key: call(),
-            bid: side("1.02"),
-            ask: SideChange::Unchanged,
-        };
-        hub.gets(at(1, second), bid);
+        hub.gets(at(1, second), bid("1.02"));
         hub.gets_alone(at(1, 59), FeedEvent::Alive);
         hub.waits(look);
         let bar = live_bar(at(0, 0), "1.06 1.06 1.06 1.06");
@@ -432,6 +440,43 @@ fn a_quote_that_becomes_good_by_waiting_counts_at_the_end() {
         assert_eq!(hub.bars.bars(&two_minutes()), expected);
         assert_eq!(hub.has_all(&two_minutes(), at(0, 0), at(2, 0)), good);
     }
+}
+
+/// The same between two quotes: the one that stood is judged once more just before the next one.
+#[test]
+fn a_quote_that_becomes_good_before_the_next_one_counts() {
+    // The bid comes at ten seconds beside an old ask, and so does the next one.
+    let prices = |alive: Option<i64>, next: i64, event| {
+        let mut hub = Hub::before_the_open(&[two_minutes()]);
+        hub.gets(at(-1, 0), quote("1.00", "1.10"));
+        hub.gets(at(0, 10), bid("1.02"));
+        if let Some(second) = alive {
+            hub.gets_alone(at(0, second), FeedEvent::Alive);
+        }
+        hub.gets_alone(at(0, next), event);
+        hub.lives_to(at(2, 0));
+        hub.bars.bars(&two_minutes()).to_vec()
+    };
+    let both = live_bar(at(0, 0), "1.06 1.06 0.8 0.8");
+    let second_alone = live_bar(at(0, 0), "0.8 0.8 0.8 0.8");
+    assert_eq!(prices(Some(12), 13, bid("0.50")), [both]);
+    // It comes before the next one, also when that one is good at once.
+    assert_eq!(prices(Some(12), 13, quote("0.75", "0.85")), [both]);
+    // Two seconds are not more than the limit, so the bid is still fresh beside the old ask.
+    assert_eq!(prices(Some(12), 12, bid("0.50")), [second_alone]);
+    // The next quote shows that the feed lives now, and not that it lived until now.
+    assert_eq!(prices(None, 13, bid("0.50")), [second_alone]);
+
+    // It became good in one bucket, and the next one comes in a later bucket: it counts at the end
+    // of its own, and not in the other.
+    let mut hub = Hub::before_the_open(&[two_minutes()]);
+    hub.gets(at(-1, 0), quote("1.00", "1.10"));
+    hub.gets(at(1, 50), bid("1.02"));
+    hub.gets(at(2, 30), bid("0.50"));
+    hub.lives_to(at(4, 0));
+    let first = live_bar(at(0, 0), "1.06 1.06 1.06 1.06");
+    let second = live_bar(at(2, 0), "0.8 0.8 0.8 0.8");
+    assert_eq!(hub.bars.bars(&two_minutes()), [first, second]);
 }
 
 #[test]
@@ -521,6 +566,7 @@ fn a_bucket_that_runs_twice_has_the_prices_of_its_last_run_alone() {
         hub.gets(at(60, 5), quote("5.00", "5.10"));
         hub.gets_alone(at(50, 0), FeedEvent::Connected);
         hub.connects(at(50, 0));
+        hub.gets_alone(at(50, 0), quote("3.00", "3.10"));
         let mut bars = vec![live_bar(at(20, 0), "2.05 2.05 2.05 2.05")];
         if let Some(quote) = second_run {
             hub.gets(at(60, 30), quote);
@@ -550,8 +596,9 @@ fn a_feed_that_fell_silent_before_the_end_gives_no_bar() {
 
 #[test]
 fn a_series_is_seen_from_the_moment_it_is_followed() {
+    // The quote book holds a quote of the contract already.
     for (from, seen) in [(at(0, 0), true), (at(0, 1), false)] {
-        let mut hub = Hub::live_from(at(-5, 0));
+        let mut hub = Hub::before_the_open(&[]);
         hub.lives_to(from);
         hub.bars.follow(two_minutes(), &[], from);
         hub.gets(at(1, 0), quote("1.00", "1.10"));
@@ -563,10 +610,32 @@ fn a_series_is_seen_from_the_moment_it_is_followed() {
         let mut hub = Hub::new(at(-1, 0));
         hub.bars.follow(two_minutes(), &[], at(-1, 0));
         hub.connects(from);
-        hub.gets(at(1, 0), quote("1.00", "1.10"));
+        hub.gets_alone(from, quote("1.00", "1.10"));
         hub.lives_to(at(2, 0));
         assert_eq!(hub.bars.bars(&two_minutes()).len(), usize::from(seen));
     }
+    // The price that makes the feed LIVE is the first one that is seen.
+    let index = trades(SPX, TimeFrame::Min1);
+    let mut hub = Hub::new(at(0, 0));
+    hub.bars.follow(index.clone(), &[], at(0, 0));
+    let chain = FeedEvent::Chain {
+        underlying: UnderlyingId::Spx,
+        contracts: Vec::new(),
+    };
+    for event in [FeedEvent::Connected, chain, last(SPX, "6000", None)] {
+        hub.gets_alone(at(0, 0), event);
+    }
+    hub.gets(at(0, 30), last(SPX, "6001", None));
+    hub.lives_to(at(1, 0));
+    let first = live_bar(at(0, 0), "6000 6001 6000 6001");
+    assert_eq!(hub.bars.bars(&index), [first]);
+    // A stored bar of the bucket that runs is of another run of the engine.
+    let mut hub = Hub::before_the_open(&[]);
+    let stored = [live_bar(at(0, 0), "1.05 1.05 1.05 1.05")];
+    hub.lives_to(at(0, 0));
+    hub.bars.follow(two_minutes(), &stored, at(0, 0));
+    hub.lives_to(at(2, 0));
+    assert!(hub.bars.bars(&two_minutes()).is_empty());
     // A second call changes nothing.
     let mut hub = Hub::before_the_open(&[two_minutes()]);
     hub.gets(at(1, 0), quote("1.00", "1.10"));
@@ -576,6 +645,79 @@ fn a_series_is_seen_from_the_moment_it_is_followed() {
     // Nothing is left of what nobody follows any more.
     hub.bars.unfollow(&call());
     assert!(hub.bars.bars(&two_minutes()).is_empty());
+}
+
+/// Until its first quote nobody knows whether the subscription of a contract works. Neither a bar
+/// of that time nor its silence is taken for what the market did.
+#[test]
+fn a_contract_is_seen_from_its_first_quote_on() {
+    let two = two_minutes();
+    // The number of live bars after four minutes, and whether nothing is missing in the first two
+    // and in the second two.
+    let seen = |hub: &mut Hub| {
+        hub.lives_to(at(4, 0));
+        let whole = [(0, 2), (2, 4)].map(|(from, to)| hub.has_all(&two, at(from, 0), at(to, 0)));
+        (hub.bars.bars(&two).len(), whole)
+    };
+    let not_quoted = |followed| {
+        let mut hub = Hub::live_from(at(-5, 0));
+        hub.lives_to(followed);
+        hub.bars.follow(two.clone(), &[], followed);
+        hub
+    };
+    // Followed at the open, and the first quote comes nearly two minutes later.
+    let mut hub = not_quoted(at(0, 0));
+    hub.gets(at(1, 50), quote("1.00", "1.10"));
+    assert_eq!(seen(&mut hub), (0, [false, true]));
+    // The bar of the provider stands there.
+    let of_vendor = [vendor_bar(at(0, 0), "1")];
+    hub.gets(at(4, 0), answer(&two, at(0, 0), at(2, 0), &of_vendor, true));
+    assert_eq!(hub.bars.bars(&two), of_vendor);
+    assert!(hub.has_all(&two, at(0, 0), at(4, 0)));
+    // It comes at the open itself, or a second later. A last price is none.
+    for (second, whole) in [(0, true), (1, false)] {
+        let mut hub = not_quoted(at(-1, 0));
+        hub.gets(at(-1, 5), last(call(), "1", Some(5)));
+        hub.gets(at(0, second), quote("1.00", "1.10"));
+        assert_eq!(seen(&mut hub), (usize::from(whole), [whole, true]));
+    }
+    // One side is enough. A message that takes both away shows none.
+    for (bid, whole) in [(side("1.00"), true), (SideChange::Gone, false)] {
+        let mut hub = not_quoted(at(-1, 0));
+        hub.gets(at(-1, 5), sides(bid, SideChange::Gone));
+        assert_eq!(seen(&mut hub), (0, [whole, whole]));
+    }
+    // The first message after it was followed is its own quote. One that stood before decides.
+    for quoted in [true, false] {
+        let mut hub = if quoted {
+            Hub::before_the_open(&[])
+        } else {
+            Hub::live_from(at(-5, 0))
+        };
+        hub.lives_to(at(0, 0));
+        hub.bars.follow(two.clone(), &[], at(0, 0));
+        hub.gets_alone(at(0, 14), quote("1.00", "1.10"));
+        assert_eq!(seen(&mut hub), (usize::from(quoted), [quoted, true]));
+    }
+
+    // A new connection has shown nothing of the contract, and its old quote proves nothing.
+    let mut hub = Hub::before_the_open(std::slice::from_ref(&two));
+    hub.lives_to(at(0, 0));
+    hub.epoch = 2;
+    hub.connects(at(0, 0));
+    hub.gets(at(2, 0), quote("1.00", "1.10"));
+    assert_eq!(seen(&mut hub), (1, [false, true]));
+    // After a gap of a recording the quote has the time at which it once came.
+    let mut hub = Hub::before_the_open(std::slice::from_ref(&two));
+    hub.gets_alone(at(-4, 0), FeedEvent::Gap);
+    hub.connects(at(2, 1));
+    hub.gets_late(at(-1, 0), at(2, 1), quote("1.00", "1.10"));
+    assert_eq!(seen(&mut hub), (0, [false, false]));
+    // After a silence in the same connection it stands.
+    let mut hub = Hub::before_the_open(std::slice::from_ref(&two));
+    hub.gets_alone(at(-4, 0), FeedEvent::Alive);
+    hub.connects(at(0, 0));
+    assert_eq!(seen(&mut hub), (0, [true, true]));
 }
 
 #[test]
@@ -637,6 +779,7 @@ fn a_volume_that_is_not_known_is_not_zero() {
     // A new connection may have missed some.
     hub.epoch = 2;
     hub.connects(at(13, 0));
+    hub.gets_alone(at(13, 0), quote("1.00", "1.10"));
     hub.gets(at(14, 10), last(call(), "1", Some(60)));
     hub.gets(at(16, 10), last(call(), "1", Some(61)));
     hub.lives_to(at(18, 0));
@@ -690,6 +833,21 @@ fn the_volume_of_a_day_begins_with_its_first_hour() {
     ];
     let expected = [&first_day[..], &[None, Some(5)]].concat();
     assert_eq!(volumes(&hub, &minute), expected);
+
+    // After a break the count of before is forgotten, also when it ends just as a bucket opens.
+    for lost in [Some(at(1, 58)), None] {
+        let mut hub = Hub::before_the_open(std::slice::from_ref(&minute));
+        hub.gets(at(0, 10), last(SPY, "570", Some(1_000)));
+        if let Some(lost) = lost {
+            hub.gets(lost, FeedEvent::Disconnected);
+        }
+        hub.lives_to(at(1, 59));
+        hub.epoch = 2;
+        hub.connects(at(2, 0));
+        hub.gets(at(2, 10), last(SPY, "570", Some(5_000)));
+        hub.lives_to(at(3, 0));
+        assert_eq!(volumes(&hub, &minute), [None, None]);
+    }
 }
 
 #[test]
@@ -724,12 +882,9 @@ fn the_bars_are_the_same_however_often_time_is_told() {
         let mut hub = Hub::before_the_open(&all);
         hub.timer = timer;
         hub.gets(at(0, 1), quote("1.00", "1.10"));
-        let bid = FeedEvent::Quote {
-            key: call(),
-            bid: side("1.04"),
-            ask: SideChange::Unchanged,
-        };
-        hub.gets(at(1, 30), bid);
+        // Each bid comes beside an old ask, and becomes good between two calls of the timer.
+        hub.gets(at(1, 0), bid("0.80"));
+        hub.gets(at(1, 30), bid("1.04"));
         hub.gets(at(1, 40), last(SPY, "570", Some(100)));
         hub.gets(at(4, 59), quote("1.20", "1.30"));
         hub.gets(at(5, 1), last(SPY, "571", Some(130)));
@@ -748,6 +903,8 @@ fn the_bars_are_the_same_however_often_time_is_told() {
     let ((without, one), (with, other)) = (run(false), run(true));
     assert_eq!(without, with);
     assert!(without.iter().all(|bars| !bars.is_empty()));
+    let first = live_bar(at(0, 0), "1.05 1.07 0.95 1.07");
+    assert_eq!(without[0][0], first);
     for series in &all {
         let spans = |hub: &Hub| hub.bars.series(series).unwrap().whole.clone();
         assert_eq!(spans(&one), spans(&other));
@@ -764,26 +921,87 @@ fn a_price_counts_only_in_the_bucket_in_which_it_came() {
     hub.lives_to(at(2, 0));
     assert!(hub.bars.bars(&shares).is_empty());
     assert!(hub.has_all(&shares, at(1, 0), at(2, 0)));
-    // One that came out of order is not kept by the quote book, and moves no bar.
-    let with_source = |price: &str, source: TsNs| {
-        let FeedEvent::Last { key, last, .. } = last(SPY, price, None) else {
-            unreachable!()
-        };
-        FeedEvent::Last {
-            key,
-            last,
-            source_ts: Some(source),
-        }
-    };
-    hub.gets(at(2, 5), with_source("571", at(2, 4)));
-    hub.gets(at(2, 6), with_source("600", at(2, 3)));
-    // One of an older connection does not either.
+    // One of an older connection moves no bar.
+    hub.gets(at(2, 5), last(SPY, "571", None));
     hub.epoch = 0;
     hub.gets(at(2, 7), last(SPY, "601", None));
     hub.epoch = 1;
     hub.lives_to(at(3, 0));
     let only = live_bar(at(2, 0), "571 571 571 571");
     assert_eq!(hub.bars.bars(&shares), [only]);
+}
+
+/// The quote book does not keep a price that is older than the one that it holds, and no bar takes
+/// it, whatever the two have alike.
+#[test]
+fn a_price_that_came_out_of_order_is_in_no_bar() {
+    let shares = trades(SPY, TimeFrame::Min1);
+    let of = |price, count, source| last_of(SPY, price, Some(count), Some(source));
+    let mut hub = Hub::before_the_open(std::slice::from_ref(&shares));
+    hub.gets(at(0, 50), of("570", 1_000, at(0, 49)));
+    hub.gets(at(1, 5), of("571", 1_200, at(1, 4)));
+    // Another price later, and another one at the same moment.
+    hub.gets(at(1, 6), of("600", 1_100, at(1, 3)));
+    hub.gets_alone(at(1, 6), of("572", 1_300, at(1, 5)));
+    hub.gets_alone(at(1, 6), of("601", 1_250, at(1, 4)));
+    // The same one, as if it had come before the bucket.
+    hub.gets_alone(at(1, 6), of("572", 1_300, at(0, 59)));
+    hub.lives_to(at(2, 0));
+    let first = bar(at(1, 0), "571 572 571 572", Some(300), BarOrigin::Live);
+    assert_eq!(hub.bars.bars(&shares)[1..], [first]);
+    // In the next bucket the one that is held comes again with an older time: it is no news.
+    hub.gets(at(2, 5), of("572", 1_300, at(1, 3)));
+    hub.lives_to(at(3, 0));
+    assert_eq!(hub.bars.bars(&shares)[1..], [first]);
+    assert!(hub.has_all(&shares, at(2, 0), at(3, 0)));
+}
+
+/// A feed that runs behind the market sends its old prices now. They are the prices of another
+/// time, and delayed data never pass as live.
+#[test]
+fn a_price_older_than_the_bar_is_no_price_of_the_bar() {
+    let (minute, day) = (trades(SPY, TimeFrame::Min1), trades(SPY, TimeFrame::Day1));
+    let of = |price, count, source| last_of(SPY, price, Some(count), Some(source));
+    // Four minutes behind.
+    let mut hub = Hub::before_the_open(&[minute.clone(), day.clone()]);
+    for second in (0..300).step_by(5) {
+        let source = TsNs(at(0, second).0 - 240 * SECOND);
+        hub.gets(at(0, second), of("570", 1_000 + second, source));
+    }
+    hub.lives_to(at(5, 0));
+    assert!(hub.bars.bars(&minute).is_empty() && hub.saved.is_empty());
+    assert!(!hub.bars.current(&minute));
+    for from in 0..5 {
+        assert!(!hub.has_all(&minute, at(from, 0), at(from + 1, 0)));
+    }
+
+    // One nanosecond before the open, and the open itself. A time after the receipt is no reason.
+    let before = TsNs(at(1, 0).0 - 1);
+    let mut hub = Hub::before_the_open(&[minute.clone(), day.clone()]);
+    hub.gets(at(0, 5), of("569", 1_000, at(0, 4)));
+    hub.gets(at(1, 1), of("600", 1_200, before));
+    hub.gets(at(1, 2), of("571", 1_300, at(1, 0)));
+    hub.gets(at(1, 3), of("572", 1_350, at(1, 9)));
+    // Received before the bucket, and the provider names a time in it.
+    hub.lives_to(at(2, 1));
+    hub.gets_late(at(1, 59), at(2, 1), of("601", 1_400, at(2, 0)));
+    hub.gets(at(2, 30), of("573", 1_450, at(2, 29)));
+    hub.lives_to(at(3, 0));
+    // What was traded until the open is in no bar, as the price is not.
+    let second = bar(at(1, 0), "571 572 571 572", Some(150), BarOrigin::Live);
+    let third = bar(at(2, 0), "573 573 573 573", Some(50), BarOrigin::Live);
+    assert_eq!(hub.bars.bars(&minute)[1..], [second, third]);
+
+    // The first price of a day may be the last one of the day before, with its count.
+    let mut hub = Hub::before_the_open(&[minute.clone(), day.clone()]);
+    hub.gets(at(0, 1), of("560", 9_000_000, at(-DAY + 389, 0)));
+    hub.gets(at(0, 2), of("570", 9_500_000, at(0, 1)));
+    hub.lives_to(at(1, 0));
+    hub.gets(at(389, 0), of("571", 9_600_000, at(389, 0)));
+    hub.lives_to(at(390, 0));
+    let whole = bar(at(0, 0), "570 571 570 571", None, BarOrigin::Live);
+    assert_eq!(hub.bars.bars(&day), [whole]);
+    assert_eq!(volumes(&hub, &minute)[0], None);
 }
 
 /// The market thread may be behind. That changes no bar.
@@ -900,11 +1118,12 @@ fn t_fsm_183_every_one_of_the_conditions_is_needed() {
     hub.gets(hub.clock, failed);
     assert_eq!(hub.state(), HistoryState::Unfilled);
     // The feed lives, and has not shown this contract.
-    let mut hub = Hub::before_the_open(&FRAMES.map(mid_of_call));
+    let mut hub = Hub::live_from(at(-5, 0));
     for time_frame in FRAMES {
+        let series = mid_of_call(time_frame);
+        hub.bars.follow(series.clone(), &[], at(-5, 0));
         let bars = yesterdays(time_frame, 3);
-        let event = answer(&mid_of_call(time_frame), window(), at(0, 0), &bars, true);
-        hub.gets(hub.clock, event);
+        hub.gets(hub.clock, answer(&series, window(), at(0, 0), &bars, true));
     }
     assert_eq!(hub.state(), HistoryState::Gapped);
     hub.gets(hub.clock, quote("1.00", "1.10"));
@@ -1187,6 +1406,16 @@ fn an_answer_on_another_grid_explains_nothing() {
     // The next answer is judged by itself.
     hub.gets(hub.clock, part(&[], true));
     assert!(hub.has_all(&two_minutes(), at(-DAY, 0), at(0, 0)));
+    // The same when all of it comes in one message.
+    let mut hub = followed();
+    for time_frame in FRAMES {
+        let series = mid_of_call(time_frame);
+        let mut bars = yesterdays(time_frame, 3);
+        bars.push(vendor_bar(at(-DAY, 3 * time_frame.seconds() + 1), "1"));
+        hub.gets(hub.clock, answer(&series, window(), at(0, 0), &bars, true));
+        assert!(!hub.has_all(&series, window(), at(0, 0)));
+    }
+    assert_eq!(hub.state(), HistoryState::Gapped);
     // What was stored on another grid does not speak against the provider.
     let mut hub = Hub::live_from(at(-5, 0));
     hub.bars.follow(two_minutes(), &[beside], at(-5, 0));
@@ -1263,6 +1492,48 @@ fn a_replay_goes_on_with_the_running_bar_of_the_recording() {
     hub.lives_to(at(2, 0));
     let whole = live_bar(at(0, 0), "1.05 1.35 1.05 1.05");
     assert_eq!(hub.bars.bars(&two_minutes()), [whole]);
+
+    // At the gap nobody bids or offers, so the whole state has no quote. What stood before the gap
+    // is not the quote that stands.
+    let mut hub = Hub::before_the_open(&[two_minutes()]);
+    hub.gets(at(0, 5), quote("5.00", "5.10"));
+    hub.gets_alone(at(0, 6), FeedEvent::Gap);
+    hub.connects(at(1, 0));
+    let event = answer(&two_minutes(), at(0, 0), at(2, 0), &running, true);
+    hub.gets_alone(at(1, 0), event);
+    hub.gets(at(1, 30), quote("0.90", "1.00"));
+    hub.lives_to(at(2, 0));
+    let joined = live_bar(at(0, 0), "1.05 1.35 0.95 0.95");
+    assert_eq!(hub.bars.bars(&two_minutes()), [joined]);
+}
+
+/// The recorded bar says how much of it was traded before the gap. A part never stands for the
+/// whole.
+#[test]
+fn a_replay_keeps_the_volume_of_the_running_bar() {
+    let shares = trades(SPY, TimeFrame::Min1);
+    let volume = |of_bar: Option<i64>, count: Option<i64>| {
+        let mut hub = Hub::before_the_open(std::slice::from_ref(&shares));
+        hub.gets(at(0, 10), last(SPY, "570", Some(1_000)));
+        hub.gets(at(1, 10), last(SPY, "571", Some(1_200)));
+        hub.gets_alone(at(1, 11), FeedEvent::Gap);
+        hub.connects(at(1, 30));
+        // The state has the count of the moment at which the recording goes on, and then the bar.
+        hub.gets_alone(at(1, 30), last(SPY, "572", count));
+        let running = bar(at(1, 0), "571 572 571 572", of_bar, BarOrigin::Live);
+        let event = answer(&shares, at(1, 0), at(2, 0), &[running], true);
+        hub.gets_alone(at(1, 30), event);
+        hub.gets(at(1, 50), last(SPY, "571", Some(1_500)));
+        hub.gets(at(2, 10), last(SPY, "570", Some(1_600)));
+        hub.lives_to(at(3, 0));
+        let bars = hub.bars.bars(&shares);
+        assert_eq!(bars[1].high, px("572"));
+        volumes(&hub, &shares)[1..].to_vec()
+    };
+    assert_eq!(volume(Some(300), Some(1_300)), [Some(500), Some(100)]);
+    // Either of the two is not known.
+    assert_eq!(volume(None, Some(1_300)), [None, Some(100)]);
+    assert_eq!(volume(Some(300), None), [None, Some(100)]);
 }
 
 #[test]
@@ -1341,6 +1612,70 @@ fn the_window_moves_between_two_sessions_alone() {
     let mut again = book();
     again.follow(two.clone(), hub.bars.bars(&two), at(390, 0));
     assert_eq!(again.bars(&two), hub.bars.bars(&two));
+
+    // The shares go on after it, and their window moves then too. One session holds the hundred
+    // bars of the longest line, and from the close on it is that of today.
+    let minute = trades(SPY, TimeFrame::Min1);
+    let mut hub = Hub::live_from(at(389, 0));
+    let stored = every_bar(&minute, at(-2 * DAY, 0), at(389, 0));
+    hub.bars.follow(minute.clone(), &stored, at(389, 0));
+    for (moment, first) in [(at(389, 59), -DAY - 330), (at(390, 0), -330)] {
+        hub.lives_to(moment);
+        assert_eq!(hub.bars.bars(&minute)[0].ts, at(first, 0));
+        let (id, frame) = (InstrumentId::Spy, TimeFrame::Min1);
+        let limit = retention.underlying(&registry(), id, frame, moment, None);
+        assert_eq!(limit, Ok(at(first, 0)));
+    }
+}
+
+/// No figure and no condition reads the hours of the shares here. After the close the session of
+/// today is over, so the store deletes its bars, and the late ones are not kept either.
+#[test]
+fn a_frame_that_nobody_needs_keeps_no_late_bar() {
+    let hour = trades(SPY, TimeFrame::Hour1);
+    let late = |retention: Retention| {
+        let mut hub = Hub::live_from(at(329, 0));
+        hub.bars = BarBook::new(Provider::Tastytrade, registry(), retention);
+        hub.bars.follow(hour.clone(), &[], at(329, 0));
+        for minutes in [335, 370, 395] {
+            hub.gets(at(minutes, 0), last(SPY, "570", None));
+        }
+        hub.lives_to(at(450, 0));
+        let ts = |bars: &[Bar]| bars.iter().map(|bar| bar.ts).collect::<Vec<_>>();
+        let saved: Vec<_> = hub.saved.iter().flat_map(|(_, bars)| ts(bars)).collect();
+        (ts(hub.bars.bars(&hour)), saved, hub.bars.current(&hour))
+    };
+    let (last_of_day, after) = (at(360, 0), at(390, 0));
+    let nobody = Retention::new(&[], 10);
+    let limit = nobody.underlying(
+        &registry(),
+        InstrumentId::Spy,
+        TimeFrame::Hour1,
+        at(450, 0),
+        None,
+    );
+    assert!(after.0 < limit.unwrap().0);
+    assert_eq!(late(nobody), (Vec::new(), vec![last_of_day], false));
+    let on_spy = LookAt::Instrument(InstrumentId::Spy);
+    let one = Retention::new(&[condition(1, on_spy, &[TimeFrame::Hour1])], 10);
+    let both = vec![last_of_day, after];
+    assert_eq!(late(one), (both.clone(), both, true));
+}
+
+/// An answer explains the buckets that had ended at that moment. The book may have gone further
+/// before the clock was set back.
+#[test]
+fn an_answer_explains_nothing_beyond_the_present() {
+    let two = two_minutes();
+    let mut hub = Hub::before_the_open(std::slice::from_ref(&two));
+    hub.gets_alone(at(-4, 0), FeedEvent::Disconnected);
+    hub.waits(at(10, 0));
+    hub.gets_alone(at(5, 0), FeedEvent::Disconnected);
+    hub.gets_alone(at(5, 0), answer(&two, at(0, 0), at(10, 0), &[], true));
+    assert!(hub.has_all(&two, at(0, 0), at(4, 0)));
+    for from in [4, 6, 8] {
+        assert!(!hub.has_all(&two, at(from, 0), at(from + 2, 0)));
+    }
 }
 
 /// The first day of a calendar is not the first day of the market.

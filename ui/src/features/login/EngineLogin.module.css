@@ -1,0 +1,11 @@
+/* The space the environment picker left above the button. */
+.submit { margin-top: 24px; }
+.code {
+  display: block; margin-bottom: 18px; padding: 14px 8px; border-radius: 9px; text-align: center; user-select: text;
+  font: 700 15px/1.8 var(--font-mono); letter-spacing: 1px; color: var(--text); overflow-wrap: anywhere;
+  background: rgba(8, 15, 26, 0.8); border: 1px solid rgba(201, 168, 76, 0.2);
+}
+.later {
+  display: block; margin: 12px auto 0; padding: 4px 8px; border: 0; background: none; cursor: pointer;
+  font: 11px var(--font-ui); color: var(--text-muted); text-decoration: underline;
+}

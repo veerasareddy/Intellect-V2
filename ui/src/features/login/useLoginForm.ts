@@ -12,11 +12,10 @@ type Phase = { readonly name: 'editing' } | { readonly name: 'submitting' } | { 
 export function failureMessage(failure: ApiFailure): string {
   if (failure.kind === 'network') return 'Cannot reach server. Check the application is running.'
   if (failure.kind === 'invalid') return 'The server sent a reply this version does not understand.'
-  return failure.message.trim() === '' ? 'Invalid username or password' : failure.message
+  return failure.message.trim() === '' ? 'Invalid password' : failure.message
 }
 
 interface LoginForm {
-  readonly username: string
   readonly password: string
   readonly environment: Environment
   readonly showPassword: boolean
@@ -25,7 +24,6 @@ interface LoginForm {
   readonly submitting: boolean
   readonly welcome: boolean
   readonly canSubmit: boolean
-  readonly setUsername: (value: string) => void
   readonly setPassword: (value: string) => void
   readonly pickEnvironment: (value: Environment) => void
   readonly toggleShowPassword: () => void
@@ -39,7 +37,6 @@ export function useLoginForm(args: {
   onSignedIn: (session: Session) => void
 }): LoginForm {
   const { serverOnline, suggested, onSignedIn } = args
-  const [username, setUsernameRaw] = useState('')
   const [password, setPasswordRaw] = useState('')
   const [picked, setPicked] = useState<Environment | null>(null)
   const [showPassword, setShowPassword] = useState(false)
@@ -60,7 +57,7 @@ export function useLoginForm(args: {
   }, [phase, onSignedIn])
 
   const environment = picked ?? suggested ?? 'paper'
-  const ready = username.trim() !== '' && password !== ''
+  const ready = password !== ''
   const idle = phase.name === 'editing'
 
   const submit = (event: SyntheticEvent): void => {
@@ -68,7 +65,7 @@ export function useLoginForm(args: {
     if (!ready || !idle || !serverOnline) return
     setPhase({ name: 'submitting' })
     setError('')
-    const credentials: Credentials = { username: username.trim(), password, environment }
+    const credentials: Credentials = { password, environment }
     void signIn(credentials).then((result) => {
       if (result.ok) { setPhase({ name: 'welcome', session: result.data }); return }
       setError(failureMessage(result.failure))
@@ -78,11 +75,10 @@ export function useLoginForm(args: {
   }
 
   return {
-    username, password, environment, showPassword, error, shake,
+    password, environment, showPassword, error, shake,
     submitting: phase.name === 'submitting',
     welcome: phase.name === 'welcome',
     canSubmit: ready && idle && serverOnline,
-    setUsername: (value) => { setUsernameRaw(value); setError('') },
     setPassword: (value) => { setPasswordRaw(value); setError('') },
     pickEnvironment: setPicked,
     toggleShowPassword: () => { setShowPassword((s) => !s) },

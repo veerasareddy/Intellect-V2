@@ -266,13 +266,37 @@ fn synthetic_bars_are_only_in_the_scratch_file_of_a_run() {
     assert_eq!(closes(&db, &mid(CALL)), [(1, 1)]);
 }
 
-/// The bars that the file had are gone, a new file works, and the old one lies beside it.
+/// A failure in the middle, here of the second series, leaves nothing of the call in the file.
+#[test]
+fn bars_are_saved_together_or_not_at_all() {
+    let temp = Temp::new("together");
+    let mut db = open(&temp);
+    let refuses = "CREATE TRIGGER full BEFORE INSERT ON bars WHEN NEW.bar_ts_ns = 3 \
+        BEGIN SELECT RAISE(FAIL, 'the disk is full'); END";
+    db.db.execute(refuses, []).unwrap();
+    let bars = |all: &[i64]| all.iter().map(|ts| bar(*ts, 1, BarOrigin::Live)).collect();
+    let five = BarSeries {
+        time_frame: TimeFrame::Min5,
+        ..mid(CALL)
+    };
+    let sets = [(mid(CALL), bars(&[1])), (five, bars(&[2, 3]))];
+    assert!(matches!(db.save(&sets), Err(MarketDbError::Sqlite(_))));
+    for (series, _) in &sets {
+        assert_eq!(closes(&db, series), []);
+    }
+    // The next call works.
+    db.save(&[(mid(CALL), bars(&[1]))]).unwrap();
+    assert_eq!(closes(&db, &mid(CALL)), [(1, 1)]);
+}
+
+/// The bars that the file had are gone, a new file works, and the old one lies beside it, to the
+/// byte as it was.
 fn is_set_aside(temp: &Temp) -> MarketDbError {
     let before = fs::read(temp.file()).unwrap();
     let (mut db, set_aside) = MarketDb::open(&temp.file()).unwrap();
     let SetAside { to, why } = set_aside.unwrap();
     assert_eq!(to, temp.0.join("market.db.aside1"));
-    assert_eq!(fs::read(to).unwrap().len(), before.len());
+    assert!(fs::read(to).unwrap() == before, "the file has changed");
     assert_eq!(closes(&db, &mid(CALL)), []);
     db.save(&[(mid(CALL), vec![bar(1, 1, BarOrigin::Live)])])
         .unwrap();
@@ -284,13 +308,17 @@ fn is_set_aside(temp: &Temp) -> MarketDbError {
 /// T-REL-012, the part of `market.db`: the engine starts all the same.
 #[test]
 fn t_rel_012_a_file_of_a_newer_build_is_set_aside() {
-    let temp = Temp::new("newer");
-    let mut db = open(&temp);
-    db.save(&[(mid(CALL), vec![bar(9, 9, BarOrigin::Live)])])
-        .unwrap();
-    db.db.pragma_update(None, "user_version", 99).unwrap();
-    drop(db);
-    assert!(matches!(is_set_aside(&temp), MarketDbError::Schema(_)));
+    // The newer build may have another kind of log, and the file says which.
+    for log in ["wal", "delete"] {
+        let temp = Temp::new(&format!("newer-{log}"));
+        let mut db = open(&temp);
+        db.save(&[(mid(CALL), vec![bar(9, 9, BarOrigin::Live)])])
+            .unwrap();
+        db.db.pragma_update(None, "user_version", 99).unwrap();
+        db.db.pragma_update(None, "journal_mode", log).unwrap();
+        drop(db);
+        assert!(matches!(is_set_aside(&temp), MarketDbError::Schema(_)));
+    }
 }
 
 #[test]
@@ -332,6 +360,25 @@ fn a_file_with_a_damaged_page_is_set_aside() {
     assert!(why.to_string().starts_with("the bar cache is damaged: "));
     let why = opened_with("first-page", None);
     assert!(matches!(why, MarketDbError::Sqlite(_)), "{why:?}");
+
+    // One without a schema version, where the migrations would begin. A damaged file gets none.
+    let temp = Temp::new("no-version");
+    let mut db = Connection::open(temp.file()).unwrap();
+    db.execute("CREATE TABLE other (a TEXT)", []).unwrap();
+    let write = db.transaction().unwrap();
+    for _ in 0..2_000 {
+        write
+            .execute("INSERT INTO other VALUES ('a row of some length')", [])
+            .unwrap();
+    }
+    write.commit().unwrap();
+    drop(db);
+    let mut bytes = fs::read(temp.file()).unwrap();
+    let last_page = bytes.len() - 4_096;
+    bytes[last_page..last_page + 200].fill(0xFF);
+    fs::write(temp.file(), &bytes).unwrap();
+    let why = is_set_aside(&temp);
+    assert!(matches!(why, MarketDbError::Damaged(_)), "{why:?}");
 }
 
 /// The newest bars are still in the log when SQLite could not write them into the file. Here
