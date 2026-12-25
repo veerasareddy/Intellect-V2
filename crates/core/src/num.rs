@@ -37,6 +37,11 @@ impl fmt::Display for NumError {
 
 impl Error for NumError {}
 
+/// Half of an amount.
+pub fn half(amount: f64) -> f64 {
+    amount / 2.0
+}
+
 /// The one definition of the types that are a single `i64`.
 macro_rules! i64_number {
     ($(#[$doc:meta])* $name:ident, $new:ident, $get:ident, $parse:ident, $write:ident) => {
