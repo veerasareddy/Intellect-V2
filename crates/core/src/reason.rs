@@ -514,11 +514,11 @@ registry! {
     TradeWindowClosed: "TRADE_WINDOW_CLOSED", Signal,
         "No entry is made now, because {cause}. This is the rule working. Nothing to do",
         &[text("cause")];
-    // `last_trade` is the close of the bar whose signal gave that trade.
+    // `last_trade` is the close of the bar whose signal gave that trade or that proposal.
     SignalCooling: "SIGNAL_COOLING", Signal,
-        "This signal was not traded, because this strategy has traded the same signal less than \
-         {cooldown_minutes} minutes before. This is the rule working. Nothing to do: after that \
-         time the next signal counts again",
+        "This signal was not traded, because this strategy has traded the same signal, or was \
+         about to, less than {cooldown_minutes} minutes before. This is the rule working. Nothing \
+         to do: after that time the next signal counts again",
         &[
             field("strategy", Kind::Text("StrategyId")),
             field("scanner", Kind::Text("ScannerId")),
