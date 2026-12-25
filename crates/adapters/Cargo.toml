@@ -5,5 +5,9 @@ edition.workspace = true
 [dependencies]
 core = { path = "../core" }
 
+[features]
+# For tests only: what goes wrong at the simulated broker, and when.
+faults-for-tests = []
+
 [lints]
 workspace = true
