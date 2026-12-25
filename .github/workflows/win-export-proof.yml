@@ -1,12 +1,42 @@
 # TEMPORARY. For the branch `win-export-proof`, which is never merged. It opens the app's window, on
-# the runner only. The program is built once. Each of twelve new machines starts it once cold, then 40
-# times under load, each time without the web view's old profile. `old` is the check as it stands;
-# `turns` asks for the next download only when the one before was refused.
+# the runner only. Fourteen new machines install the installer of an earlier run of the main checks and
+# start the app once cold, as `cargo xtask smoke` does, and then five times warm. The app's own log says
+# what became of each download. Four more machines sweep the gaps between the three downloads that the
+# check asks for: is one lost that comes while the web view settles its question about several files?
 name: win-export-proof
 on:
   push: { branches: [win-export-proof] }
-permissions: { contents: read }
+permissions: { contents: read, actions: read }
 jobs:
+  cold:
+    name: cold (${{ matrix.machine }})
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - name: install, then start it cold
+        shell: bash
+        env: { GH_TOKEN: "${{ github.token }}", RUN: "51748201842" }
+        run: |
+          gh run download "$RUN" --repo "$GITHUB_REPOSITORY" -n installer-windows-x64 -D inst
+          msi=$(ls inst/*.msi); folder="$RUNNER_TEMP\\run\\app"; mkdir -p "$RUNNER_TEMP/run"
+          export SMOKE_ARGUMENTS="/i \"$(cygpath -w "$PWD/$msi")\" /qn /norestart INSTALLDIR=\"$folder\""
+          powershell -NoProfile -Command '$run = Start-Process msiexec.exe -ArgumentList $env:SMOKE_ARGUMENTS -Wait -PassThru; exit $run.ExitCode'
+          app=$(find "$RUNNER_TEMP/run/app" -iname 'intellect*.exe' | head -1); echo "app: $app"; lost=""
+          for n in 0 1 2 3 4 5; do
+            data="$RUNNER_TEMP/run/data-$n"; result="$RUNNER_TEMP/run/first-$n.json"
+            ok=0; begin=$(date +%s%N)
+            "$app" --data-dir "$data" --self-check first "$result" 2> "$RUNNER_TEMP/run/err-$n" || ok=$?
+            echo "=== start $n: exit $ok after $(( ($(date +%s%N) - begin) / 1000000 )) ms"
+            if [ "$ok" != 0 ] || [ "$n" = 0 ]; then
+              cat "$result"; echo; cat "$data"/logs/intellect.log "$RUNNER_TEMP/run/err-$n"; ls -la "$data/downloads"
+            fi
+            if grep -q '"held":false' "$result"; then lost="$lost $n"; fi
+          done
+          echo "RESULT ${{ matrix.machine }}: lost in start:$lost" | tee -a "$GITHUB_STEP_SUMMARY"
   build:
     runs-on: windows-2025
     timeout-minutes: 30
@@ -22,40 +52,30 @@ jobs:
       - run: cargo build -p desktop --features tauri/custom-protocol
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: app, path: target/debug/intellect-v2.exe, retention-days: 1 }
-  check:
+  sweep:
     needs: build
-    name: check (${{ matrix.variant }} ${{ matrix.machine }})
+    name: sweep (${{ matrix.variant }} ${{ matrix.machine }})
     strategy:
       fail-fast: false
-      max-parallel: 8
       matrix:
-        variant: [old, turns]
-        machine: [1, 2, 3, 4, 5, 6]
+        include: [{ variant: old, machine: 1 }, { variant: old, machine: 2 }, { variant: old, machine: 3 }, { variant: turns, machine: 1 }]
     runs-on: windows-2025
     timeout-minutes: 20
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { name: app, path: app }
-      - name: once cold, then 40 times under load
+      - name: sweep the gaps
         shell: bash
         env: { PROOF: "${{ matrix.variant }}" }
         run: |
-          app=app/intellect-v2.exe; failed=0; list=""
-          once() {
-            data="$RUNNER_TEMP/data-$1"; result="$RUNNER_TEMP/first-$1.json"
-            ok=0; "$app" --data-dir "$data" --self-check first "$result" 2>/dev/null || ok=$?
-            if [ "$ok" != 0 ] || [ "$1" = 0 ]; then
-              echo "=== run $1, exit $ok"; cat "$result"; echo; cat "$data"/logs/intellect.log
-            fi
-            if grep -q '"held":false,"name":"a second export' "$result"; then failed=$((failed+1)); list="$list $1"; fi
-          }
-          once 0
-          find "$LOCALAPPDATA" -maxdepth 3 -name EBWebView
-          for n in $(seq 1 12); do (while :; do :; done) & done
-          for run in $(seq 1 40); do
-            find "$LOCALAPPDATA" -maxdepth 3 -name EBWebView -exec rm -rf {} + 2>/dev/null || true
-            once "$run"
-            [ "$failed" -lt 4 ] || break
-          done
-          kill $(jobs -p) || true
-          echo "RESULT ${{ matrix.variant }} ${{ matrix.machine }}: lost in run:$list" | tee -a "$GITHUB_STEP_SUMMARY"
+          app=app/intellect-v2.exe; lost=""; count=0; runs=0
+          for round in 1 2; do for one in 0 2 4 6 8 10 12 14 16 18 20 25 30 40; do for two in 0 3 6 10 15; do
+            data="$RUNNER_TEMP/data"; rm -rf "$data"; result="$RUNNER_TEMP/first.json"; ok=0; runs=$((runs+1))
+            PROOF_GAP_1=$one PROOF_GAP_2=$two "$app" --data-dir "$data" --self-check first "$result" 2>/dev/null || ok=$?
+            if [ "$ok" != 0 ]; then
+              echo "=== gaps $one and $two, exit $ok"; grep -E "PROOF|download" "$data"/logs/intellect.log
+              if grep -q '"held":false,"name":"a second export' "$result"; then count=$((count+1)); lost="$lost $one/$two"; else cat "$result"; fi
+            elif [ "$runs" = 1 ]; then grep -E "PROOF|download" "$data"/logs/intellect.log; fi
+            [ "$count" -lt 15 ] || break 3
+          done; done; done
+          echo "RESULT ${{ matrix.variant }} ${{ matrix.machine }}: $count lost of $runs, at the gaps:$lost" | tee -a "$GITHUB_STEP_SUMMARY"

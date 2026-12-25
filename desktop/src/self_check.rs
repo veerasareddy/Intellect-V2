@@ -26,7 +26,7 @@ use crate::bridge::Backend;
 pub(crate) const REFUSED: u8 = 2;
 
 /// The limit of every wait of a self-check.
-const LIMIT: Duration = Duration::from_secs(25);
+const LIMIT: Duration = Duration::from_secs(12);
 /// How long one script has to answer before it is sent again: a page that is still loading gives
 /// no answer at all.
 const ATTEMPT: Duration = Duration::from_secs(1);
@@ -239,14 +239,16 @@ impl Check {
     }
 
     fn proof(&self, page: &impl Page, what: &str, script: &str, turn: u32) -> Result<(), String> {
-        let state = r#"[document.visibilityState, document.hasFocus(), navigator.userActivation?.isActive, navigator.userActivation?.hasBeenActive]"#;
-        let before = self.value(page, state)?;
-        tracing::warn!("PROOF asks for {what}, the page is {before}");
+        tracing::warn!("PROOF asks for {what}");
         self.value(page, script)?;
         tracing::warn!("PROOF asked for {what}");
         if turn > 0 && std::env::var("PROOF").is_ok_and(|variant| variant == "turns") {
             self.until(|| (self.turns.load(Ordering::SeqCst) >= turn).then_some(()))
                 .map_err(|late| format!("{what} was not refused {late}"))?;
+        }
+        let gap = std::env::var(format!("PROOF_GAP_{turn}")).ok();
+        if let Some(gap) = gap.and_then(|gap| gap.parse().ok()) {
+            std::thread::sleep(Duration::from_millis(gap));
         }
         Ok(())
     }
