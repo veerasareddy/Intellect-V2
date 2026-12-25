@@ -256,7 +256,7 @@ export type ConditionValue = number | string;
 
 export type StudioCatalogue = { version: number, rules: Array<CatalogueRule>, presets: GatePresets, };
 
-export type CatalogueRule = { type: string, params: Array<CatalogueParam>, inputs: Array<CatalogueInput>, relations: Array<CatalogueRelation>, warmup_bars: number, semantics: string, since: number, };
+export type CatalogueRule = { type: string, label: string, family: string, sentence: string, params: Array<CatalogueParam>, inputs: Array<CatalogueInput>, relations: Array<CatalogueRelation>, warmup_bars: number, semantics: string, since: number, };
 
 export type CatalogueParam = { name: string, label: string, value_type: CatalogueParamType, };
 

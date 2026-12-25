@@ -14,6 +14,12 @@ pub struct Primitive {
     /// The rule type key. A changed meaning is a new key.
     #[serde(rename = "type")]
     pub rule_type: String,
+    /// The name of the rule, as the builder and the lists show it.
+    pub label: String,
+    /// The group under which the builder offers it.
+    pub family: String,
+    /// The rule as one sentence, with a gap `{name}` for each parameter.
+    pub sentence: String,
     pub params: Vec<Param>,
     pub inputs: Vec<Input>,
     pub relations: Vec<OfferedRelation>,
@@ -384,6 +390,9 @@ mod tests {
         };
         Primitive {
             rule_type: "example".to_owned(),
+            label: "Example".to_owned(),
+            family: "Examples".to_owned(),
+            sentence: "{side} of {change} over {length} bars".to_owned(),
             params: vec![
                 param("length", "Length", whole_number()),
                 param("change", "Change", decimal_number()),
@@ -412,7 +421,8 @@ mod tests {
     #[test]
     fn an_entry_survives_its_json_text() {
         let expected = concat!(
-            r#"{"type":"example","params":["#,
+            r#"{"type":"example","label":"Example","family":"Examples","#,
+            r#""sentence":"{side} of {change} over {length} bars","params":["#,
             r#"{"name":"length","label":"Length","#,
             r#""value_type":{"int":{"min":2,"max":100,"default":14}}},"#,
             r#"{"name":"change","label":"Change","#,

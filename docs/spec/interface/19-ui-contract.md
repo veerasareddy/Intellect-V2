@@ -390,7 +390,7 @@ the only ones about the owner, the brokers and the market that a locked app is g
 `COMMAND orders.preflight`
 
 ```json
-{ "venue": "ibkr", "account": "DU1234567", "contract": "SPXW:SPX:20261112:5900:C",
+{ "account": "ibkr:paper:DU1234567", "contract": "SPXW:SPX:20261112:5900:C",
   "side": "BUY", "qty": "10", "type": "LMT", "limit_px": "4.00",
   "target": { "enabled": true, "pct": "0.25" } }
 ```
@@ -407,7 +407,7 @@ Accepted answer:
   "route": { "manual_route": "ACCOUNT", "destination": "ibkr:paper:DU…4567", "real_money": false },
   "warnings": [],
   "can_submit": true,
-  "summary": { "cost": "4000.00", "target_px": "5.00" } }
+  "summary": { "cost": { "amount": "4000.00", "currency": "USD" }, "target_px": "5.00" } }
 ```
 
 Preflight runs the RiskAuthority's rails for the owner's quantity and shows each as one check;
@@ -490,7 +490,7 @@ does not survive a restart.
 
 ```json
 { "state": "DEGRADED",
-  "blocks": [ { "scope": "INSTRUMENT", "key": "SPX", "reason_code": "FEED_STALE" } ],
+  "blocks": [ { "scope": "INSTRUMENT", "key": "SPX", "reason_code": "FEED_STALE", "message": "…" } ],
   "halt": null }
 ```
 
