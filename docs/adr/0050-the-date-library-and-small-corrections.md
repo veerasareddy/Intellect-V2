@@ -1,4 +1,4 @@
-# ADR-0050 — The date library, and nine small corrections
+# ADR-0050 — The date library, and ten small corrections
 
 **Status:** Proposed. It needs the owner's word and a new freeze.
 **Changes the wording of no requirement.** None is added or retired.
@@ -15,7 +15,7 @@ RUSTSEC-2026-0555), and our own check refuses a build that contains them. It doe
 of the time zones, and nobody will correct that table any more. A wrong clock change would be a wrong session. The first
 task that needs the two, the calendars (M1-08), is written and waits for this.
 
-**Nine places where the text is silent, or where two texts disagree.** The tasks of the first round of M1 found them
+**Ten places where the text is silent, or where two texts disagree.** The tasks of the first round of M1 found them
 while they wrote the types.
 
 ## The decision
@@ -26,9 +26,9 @@ while they wrote the types.
    repeats itself. A change of the clock rules reaches the app with an update, as the calendars do.
 2. **An entry of the rule catalogue names its rule.** It gets `label`, `family` and `sentence`. The approved builder shows
    them, and 12 §9.2 had no place for them.
-3. **A Decision records how the chosen strike stood at the signal:** the values of EMA 8, 21 and 50, the three states
-   of Moxy (momentum, speed, zero line), how many of the last Heikin-Ashi bars were green, and the number of bars. The
-   approved decision log shows them, and no record held them. They judge nothing.
+3. **A Decision records how the chosen strike stood at the signal:** the values of EMA 8, 21 and 50 and of SMA 18,
+   the states MOM, ACCEL and ZERO of Moxy, how many of the last Heikin-Ashi bars were green and of how many, and the number
+   of bars. The approved decision log shows them, and no record held them. They judge nothing.
 4. **The text of an ExecKey.** Its five parts are joined with colons. A native ID can hold a colon itself, so the text is
    read from both ends.
 5. **One name for a missing series record.** 05 §1 said `UNKNOWN_OPTION_SERIES`; REQ-MD-017, 11 §1 and 12 §4 say
@@ -36,7 +36,8 @@ while they wrote the types.
 6. **A quantity goes over the wire as a decimal string.** REQ-A-016 and 19 §1 say so; the table of 05 §2 said integer.
 7. **A smaller quantity that has filled already completes the order.** A sell of 10 is changed to 7, and when the venue
    confirms it, 7 have filled. No row of 08 said FILLED then, so the order would have counted as working for ever. The row
-   asks that the venue counts no fill that the ledger lacks.
+   asks that the venue itself names the smaller total, and that it counts no fill that the ledger lacks. A change to a larger
+   quantity that is still open never ends an order this way.
 8. **An outcome at expiry may stand in the ledger's table before its price.** The broker reports the delivery first, and the
    settlement price can follow later (09 §5a). Until then the price is missing, and no price is invented.
 9. **A block of the safety state brings its text.** 19 §3 wants a text beside every code that a page shows, and the
@@ -44,6 +45,9 @@ while they wrote the types.
 10. **Two reserved names for the adjustments of REQ-CFG-010,** which asks for "a registered reason" and names none:
     `ADJUSTED_TO_TICK` for a price that was put onto a price step, and `QTY_ROUNDED_DOWN` for a quantity that was rounded down.
     The tasks that make the first adjustment of each kind write the entries (05 §5).
+11. **The ticket names its account whole.** The example of 19 §4 gave the venue and the number, and not whether the account is
+    paper or live. 05 §1 makes the environment a part of the account, and the other places of 19 write it whole. The cost in
+    the answer of the preflight carries its currency, as 05 §2 asks.
 
 ## The changed words
 
@@ -54,7 +58,7 @@ while they wrote the types.
 | 08 | §Order, T-FSM-361 and "A late answer to a change" | Point 7 |
 | 10 | §2, `DecisionRecorded`; §3, `decisions.strike_json` and `executions.px` | Points 3 and 8 |
 | 12 | §9.2 | Point 2 |
-| 19 | §4, safety state | Point 9 |
+| 19 | §4, safety state; preflight | Points 9 and 11 |
 | M1 list | R1; M1-100 and the count of the rows of 08 | `jiff` in place of the two; T-FSM-361 has its task |
 
 ## Considered and not taken
