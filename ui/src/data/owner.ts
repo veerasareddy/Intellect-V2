@@ -4,7 +4,10 @@ import { z } from 'zod'
 import type { Accepted, SignedIn, SystemStatus, SystemVersion } from '@/contract/types'
 import { ACCEPTED, contractSchema, createBridge, insideApp, type Answer, type Transport } from './bridge'
 
-/** How long a question about the engine's state may take before the page says it got no answer. */
+/**
+ * How long the page waits for a call that it can make again, before it says it got no answer.
+ * A password that was sent is never given up, because it may still take effect.
+ */
 export const STATUS_LIMIT_MS = 10_000
 
 const status = contractSchema<SystemStatus>()(z.strictObject({
@@ -43,7 +46,7 @@ export function ownerEngine(inside: () => boolean = insideApp, transport?: Trans
     version: () => bridge.query('system.version', {}, version),
     create: (password, again) => bridge.command('owner.create', { password, password_again: again }, signedIn).send(),
     login: (password) => bridge.command('session.login', { password }, signedIn).send(),
-    logout: () => bridge.command('session.logout', {}, ACCEPTED).send(),
-    confirmCode: (code) => bridge.command('owner.confirm_recovery_code', { recovery_code: code }, ACCEPTED).send(),
+    logout: () => limited(bridge.command('session.logout', {}, ACCEPTED).send()),
+    confirmCode: (code) => limited(bridge.command('owner.confirm_recovery_code', { recovery_code: code }, ACCEPTED).send()),
   }
 }

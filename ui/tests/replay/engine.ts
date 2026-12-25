@@ -5,7 +5,11 @@ import { readFileSync } from 'node:fs'
 import { expect, test as base, type Page } from '@playwright/test'
 import { createReplay, readRecording } from './replay'
 
-type Options = Parameters<typeof createReplay>[1] & { readonly late?: boolean }
+type Options = Parameters<typeof createReplay>[1] & {
+  readonly late?: boolean
+  /** Holds an answer back until the promise it gives is done; a test chooses when that is. */
+  readonly before?: (command: string) => Promise<void> | undefined
+}
 interface Engine {
   /** Before the page is opened: the name of a file in `tests/fixtures`, or exchanges a test writes. */
   readonly play: (recording: string | object, options?: Options) => Promise<ReturnType<typeof createReplay>>
@@ -51,7 +55,11 @@ const fixture = (name: string): unknown => JSON.parse(readFileSync(new URL(`../f
 
 async function install(page: Page, recording: string | object, options?: Options) {
   const replay = createReplay(readRecording(typeof recording === 'string' ? fixture(recording) : recording), options)
-  await page.exposeFunction('replayCall', (command: string, request: unknown) => replay.call(command, request))
+  await page.exposeFunction('replayCall', async (command: string, request: unknown) => {
+    const reply = replay.call(command, request)
+    await options?.before?.(command)
+    return reply
+  })
   await page.addInitScript(shim, options?.late === true)
   return replay
 }

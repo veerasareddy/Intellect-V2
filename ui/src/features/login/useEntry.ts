@@ -12,7 +12,8 @@ type Phase =
   | { readonly name: 'entering' }
   | { readonly name: 'sending' }
   | { readonly name: 'code'; readonly code: string; readonly sending: boolean }
-  | { readonly name: 'welcome' }
+  /** With a `code` where the code card was up: it stays until the pages open. */
+  | { readonly name: 'welcome'; readonly code?: string }
 
 interface Entry {
   readonly password: string
@@ -92,7 +93,7 @@ export function useEntry(args: { engine: OwnerEngine; onSignedIn: () => void; on
     typed()
     void engine.confirmCode(code).then((answer) => {
       busy.current = false
-      if (answer.kind === 'answer') { setPhase({ name: 'welcome' }); return }
+      if (answer.kind === 'answer') { setPhase({ name: 'welcome', code }); return }
       refused(answer)
       // Without a session the code on the screen can never count.
       const over = answer.kind === 'refused' && answer.refusal.reason_code === 'NOT_LOGGED_IN'
@@ -105,6 +106,10 @@ export function useEntry(args: { engine: OwnerEngine; onSignedIn: () => void; on
     setPassword: (value) => { setPassword(value); typed() },
     setAgain: (value) => { setAgain(value); typed() },
     toggleShown: () => { setShown((s) => !s) },
-    later: () => { typed(); setPhase({ name: 'welcome' }) },
+    later: () => {
+      if (phase.name !== 'code') return
+      typed()
+      setPhase({ name: 'welcome', code: phase.code })
+    },
   }
 }

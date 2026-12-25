@@ -19,10 +19,11 @@ interface Moved {
   readonly name: string
   /** Opens the app and brings the page into its state. */
   readonly open: (page: Page, engine: Engine) => Promise<void>
-  /** Serious findings of axe on an approved page, which wait for the owner (CR-159): a change of a
-      text's colour or size there is theirs to decide. Such a rule has to be found still, so that
-      its line goes when the page is changed; every other rule fails the run. */
-  readonly waits?: readonly string[]
+  /** Pairs of text colour and ground on an approved page that are too faint to read well and wait
+      for the owner (CR-159): a change of a colour there is theirs to decide. Each pair has to be
+      found still, so that its line goes when the page is changed; every other pair, and every other
+      serious finding of axe, fails the run. */
+  readonly faint?: readonly (readonly [text: string, ground: string])[]
 }
 
 export const PAGES: readonly Moved[] = [
@@ -56,9 +57,9 @@ export const PAGES: readonly Moved[] = [
   },
   {
     name: 'config-backups',
-    // Grey #64748b on the dark panels, 3.3 to 4.0 to 1, in the section list and in the rows' small
-    // lines; and one gold text on a light ground, 2.2 to 1.
-    waits: ['color-contrast'],
+    // Grey on the dark panels, 3.3 to 4.0 to 1, in the section list and in the rows' small lines;
+    // and one gold text on a light ground, 2.2 to 1.
+    faint: [['#64748b', '#0b1424'], ['#64748b', '#1e2328'], ['#64748b', '#0a1120'], ['#c9a84c', '#fbf8f1']],
     open: async (page, engine) => {
       await engine.play('config-apply')
       await page.goto('/')

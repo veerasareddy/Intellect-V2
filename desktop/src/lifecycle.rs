@@ -156,10 +156,12 @@ fn build(
                 // A self-check's scripts save several files and click nothing, which WebView2
                 // would ask about. A person's click needs no such answer.
                 if checking {
-                    builder = builder.on_permission_request(|_, kind| match kind {
-                        PermissionKind::AutomaticDownloads => PermissionResponse::Allow,
-                        _ => PermissionResponse::Default,
-                    });
+                    builder = builder
+                        .initialization_script(self_check::PAGE_SCRIPT)
+                        .on_permission_request(|_, kind| match kind {
+                            PermissionKind::AutomaticDownloads => PermissionResponse::Allow,
+                            _ => PermissionResponse::Default,
+                        });
                 }
                 builder
                     .on_new_window(|_, _| NewWindowResponse::Deny)
@@ -490,7 +492,11 @@ mod tests {
         assert!(source.contains(folder), "{source}");
         // Only a self-check answers a question of the web view, and only that one.
         assert_eq!(source.matches("on_permission_request").count(), 1);
-        let asked = "ifchecking{builder=builder.on_permission_request(|_,kind|matchkind{\
+        // And only there does a script of ours run before the page's own.
+        assert_eq!(source.matches("initialization_script").count(), 1);
+        let asked = "ifchecking{builder=builder\
+                     .initialization_script(self_check::PAGE_SCRIPT)\
+                     .on_permission_request(|_,kind|matchkind{\
                      PermissionKind::AutomaticDownloads=>PermissionResponse::Allow,\
                      _=>PermissionResponse::Default,});}";
         assert!(source.contains(asked), "{source}");

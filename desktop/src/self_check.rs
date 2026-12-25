@@ -28,6 +28,10 @@ use tauri::{AppHandle, Manager, RunEvent, Runtime, Url, WebviewWindow};
 use crate::bridge::Backend;
 use store::FileStore;
 
+/// What the web view of a self-check runs before the page's own scripts: it hears each error from
+/// the first line on, and holds what `pages` asks and presses.
+pub(crate) const PAGE_SCRIPT: &str = include_str!("self_check/pages.js");
+
 /// The exit code of arguments that are refused.
 pub(crate) const REFUSED: u8 = 2;
 
@@ -825,9 +829,9 @@ mod tests {
                 json!(DRAWN)
             } else if script == pages::ERRORS {
                 self.errors.clone()
-            } else if [pages::LISTEN, pages::SIGNED_IN, pages::CONFIG_SHOWN].contains(&script)
-                || script.contains(r#"input[type="password"]"#)
-                || script.contains("button.click()")
+            } else if [pages::SIGNED_IN, pages::CONFIG_SHOWN].contains(&script)
+                || script.starts_with("window.__selfCheck.fill(")
+                || script.starts_with("window.__selfCheck.press(")
             {
                 json!(true)
             } else if script == READ_BANNER {
@@ -1084,37 +1088,34 @@ mod tests {
         type Spoil = fn(&mut Fake);
         let cases: [(Spoil, usize, &str); 21] = [
             (
-                |page| page.missing = Some("unhandledrejection"),
-                4,
+                // The script of the web view did not run, so nothing listened.
+                |page| page.missing = Some("?.errors"),
+                10,
                 "within 200ms",
             ),
+            (|page| page.missing = Some(".draw()"), 4, "within 200ms"),
             (
-                |page| page.missing = Some("getRandomValues(new Uint8Array(24))"),
-                4,
-                "within 200ms",
-            ),
-            (
-                |page| page.missing = Some(r#"input[type="password"]"#),
+                |page| page.missing = Some(".fill("),
                 4,
                 "no 2 password fields within 200ms",
             ),
             (
-                |page| page.missing = Some("Create Password"),
+                |page| page.missing = Some(r#"press("create")"#),
                 4,
-                "no button Create Password to press",
+                "no button to press for create",
             ),
             (
-                |page| page.missing = Some("I have written it down"),
+                |page| page.missing = Some(r#"press("written")"#),
                 4,
-                "no button I have written it down to press",
+                "no button to press for written",
             ),
             (
-                |page| page.missing = Some(r#"nav[aria-label="Pages"]') ?"#),
+                |page| page.missing = Some(".signedIn()"),
                 4,
                 "the pages did not open within 200ms",
             ),
             (
-                |page| page.missing = Some("Configuration Console"),
+                |page| page.missing = Some(".configShown()"),
                 9,
                 "no heading, or no Backups kept of 15",
             ),
@@ -1255,8 +1256,8 @@ mod tests {
         assert!(scripts.contains(r#"request: { section: "Updates & Backups" }"#));
         // It signs in with the password that the first step kept, and makes no owner.
         assert!(scripts.contains(&pages::fill(1, DRAWN)));
-        assert!(scripts.contains(&pages::press("sign_in", "button", "Sign In")));
-        assert!(!scripts.contains("Create Password") && !scripts.contains(pages::DRAW));
+        assert!(scripts.contains(&pages::press("sign_in")));
+        assert!(!scripts.contains(&pages::press("create")) && !scripts.contains(pages::DRAW));
 
         // Without that password, or without the stand-in, nothing is typed.
         for stored in [true, false] {
@@ -1309,35 +1310,22 @@ mod tests {
         let scripts = page.scripts.borrow();
         let filled = pages::fill(2, DRAWN);
         let order = [
-            pages::LISTEN.to_owned(),
             pages::DRAW.to_owned(),
             filled.clone(),
-            pages::press("create", "button", "Create Password"),
-            pages::press("written", "button", "I have written it down"),
+            pages::press("create"),
+            pages::press("written"),
             pages::SIGNED_IN.to_owned(),
-            pages::press("config", r#"nav[aria-label="Pages"] button"#, "Config"),
-            pages::press(
-                "section",
-                r#"nav[aria-label="Settings sections"] button"#,
-                "System & profile",
-            ),
-            pages::press("advanced", "button", "Advanced"),
+            pages::press("config"),
+            pages::press("section"),
+            pages::press("advanced"),
             pages::CONFIG_SHOWN.to_owned(),
             pages::ERRORS.to_owned(),
         ];
         let at = order.map(|script| scripts.iter().position(|one| *one == script).unwrap());
         assert!(at.is_sorted(), "{at:?}");
-        assert!(filled.contains(&format!(r#"set.call(input, "{DRAWN}")"#)));
-        assert!(filled.contains("inputs.length !== 2"));
-        // A script that is sent again presses nothing a second time, and nothing that is off.
-        let pressed = pages::press("create", "button", "Create Password");
-        assert!(pressed.contains("if (s.create) return true;"), "{pressed}");
-        assert!(
-            pressed.contains("s.create = true; button.click()"),
-            "{pressed}"
-        );
-        assert!(pressed.contains("!one.disabled && one.textContent.includes"));
-        assert!(pages::CONFIG_SHOWN.contains(&format!("=== \"{KEEP}\"")));
+        assert_eq!(filled, format!(r#"window.__selfCheck.fill(2, "{DRAWN}")"#));
+        // What these scripts do on a page is tried in a browser, on `pages.js` as it stands.
+        assert!(PAGE_SCRIPT.contains(&format!("=== '{KEEP}'")));
         assert!(!fs::read_to_string(temp.result()).unwrap().contains(DRAWN));
     }
 

@@ -1,6 +1,6 @@
 // The sign-in of the app, on the engine (21 §5, 19 §4). The page holds no rule of its own: the
 // engine says whether there is an owner, judges every entry and words every refusal.
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import type { SystemStatus } from '@/contract/types'
 import type { OwnerEngine } from '@/data/owner'
 import { EngineEntry } from './EngineEntry'
@@ -9,6 +9,7 @@ import { Notice } from './Notice'
 import { RecoveryCode } from './RecoveryCode'
 import { useEngineStatus } from './useEngineStatus'
 import { useEntry } from './useEntry'
+import { useHeld, useWaiting } from './useWaiting'
 import { formatVersionLabel } from './version'
 import styles from './LoginPage.module.css'
 
@@ -16,6 +17,8 @@ type State = ReturnType<typeof useEngineStatus>['state']
 
 const CODE = 'Write this code on paper, then press the button.'
 const SILENT = 'Intellect’s engine does not answer.'
+const SIGNING_OUT = 'Wait, Intellect is signing you out.'
+const UNCONFIRMED = 'Intellect’s engine has not confirmed the sign-out. This page keeps asking. If this stays, quit Intellect to make sure it is locked.'
 
 /** The one sentence under "Secure Access": what to do next. */
 function ledeFor(state: State): string {
@@ -31,6 +34,10 @@ function ledeFor(state: State): string {
 const ownerOf = (state: State): SystemStatus['owner'] | null =>
   (state.kind === 'status' && state.status.data_state === 'READY' ? state.status.owner : null)
 
+/** The recovery code while its card is up. */
+const codeOf = (phase: ReturnType<typeof useEntry>['phase']): string | undefined =>
+  (phase.name === 'code' || phase.name === 'welcome' ? phase.code : undefined)
+
 function useVersionLabel(engine: OwnerEngine): string {
   const [label, setLabel] = useState('')
   useEffect(() => {
@@ -45,28 +52,41 @@ interface EngineLoginProps {
   readonly engine: OwnerEngine
   /** Why the page is here again, in the engine's words; null when the person asked for it. */
   readonly notice: string | null
+  /** A sign-out that the engine has not yet confirmed: nothing is asked of the person meanwhile. */
+  readonly leaving: 'asking' | 'unconfirmed' | null
   readonly onSignedIn: () => void
 }
 
-export function EngineLogin({ engine, notice, onSignedIn }: EngineLoginProps) {
-  const { state, askNow } = useEngineStatus(engine)
-  const entry = useEntry({ engine, onSignedIn, onRefused: askNow })
+/** A card with nothing to type: what is wrong, where anything is. */
+function Told({ children }: { children: ReactNode }) {
+  return (
+    <div className={styles.form}>
+      <Notice tone="warn" icon="alert" role="alert">{children}</Notice>
+    </div>
+  )
+}
+
+export function EngineLogin({ engine, notice, leaving, onSignedIn }: EngineLoginProps) {
+  const status = useEngineStatus(engine)
+  const entry = useEntry({ engine, onSignedIn, onRefused: status.askNow })
   const versionLabel = useVersionLabel(engine)
-  const owner = ownerOf(state)
   const { phase, forget } = entry
+  // While the engine works on what was sent it may not answer a question: the card stays as it is.
+  const state = useHeld(status.state, phase.name === 'sending' || phase.name === 'welcome')
+  const waited = useWaiting(phase.name === 'sending')
+  const owner = leaving === null ? ownerOf(state) : null
   const fields = owner !== null
   useEffect(() => { if (!fields) forget() }, [fields, forget])
+  const code = codeOf(phase)
+  const lede = leaving !== null ? SIGNING_OUT : code !== undefined ? CODE : ledeFor(state)
 
   return (
-    <LoginFrame lede={phase.name === 'code' ? CODE : ledeFor(state)} shake={entry.shake} leaving={phase.name === 'welcome'} versionLabel={versionLabel} inApp>
-      {phase.name === 'code'
-        ? <RecoveryCode code={phase.code} sending={phase.sending} error={entry.error} onWritten={entry.confirm} onLater={entry.later} />
-        : owner !== null ? <EngineEntry owner={owner} entry={entry} notice={notice} />
-        : state.kind === 'silent' && (
-          <div className={styles.form}>
-            <Notice tone="warn" icon="alert" role="alert">{state.words === '' ? SILENT : state.words}<br />This page keeps asking by itself.</Notice>
-          </div>
-        )}
+    <LoginFrame lede={lede} shake={entry.shake} leaving={phase.name === 'welcome'} versionLabel={versionLabel} inApp>
+      {leaving !== null ? leaving === 'unconfirmed' && <Told>{UNCONFIRMED}</Told>
+        : code !== undefined
+          ? <RecoveryCode code={code} sending={phase.name === 'code' && phase.sending} welcome={phase.name === 'welcome'} error={entry.error} onWritten={entry.confirm} onLater={entry.later} />
+          : owner !== null ? <EngineEntry owner={owner} entry={entry} notice={notice} waited={waited} />
+          : state.kind === 'silent' && <Told>{state.words === '' ? SILENT : state.words}<br />This page keeps asking by itself.</Told>}
     </LoginFrame>
   )
 }

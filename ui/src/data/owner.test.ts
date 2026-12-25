@@ -44,6 +44,26 @@ describe('the owner of the engine', () => {
     ])
   })
 
+  it.each(['logout', 'confirmCode'] as const)('gives %s up as unanswered after the same limit', async (name) => {
+    vi.useFakeTimers()
+    const { engine } = fake(() => new Promise(() => undefined))
+    let got: string | null = null
+    void (name === 'logout' ? engine.logout() : engine.confirmCode('x')).then((answer) => { got = answer.kind })
+    await vi.advanceTimersByTimeAsync(STATUS_LIMIT_MS - 1)
+    expect(got).toBeNull()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(got).toBe('bridge_error')
+  })
+
+  it.each(['create', 'login'] as const)('never gives %s up, because it may still take effect', async (name) => {
+    vi.useFakeTimers()
+    const { engine } = fake(() => new Promise(() => undefined))
+    let got: string | null = null
+    void (name === 'create' ? engine.create('x', 'x') : engine.login('x')).then((answer) => { got = answer.kind })
+    await vi.advanceTimersByTimeAsync(STATUS_LIMIT_MS * 100)
+    expect(got).toBeNull()
+  })
+
   it('takes a recovery code when one comes, and refuses an answer with anything else', async () => {
     expect(await fake(() => ({ command_id: 'c', recovery_code: 'ABCD' })).engine.login('x')).toEqual({ kind: 'answer', data: { command_id: 'c', recovery_code: 'ABCD' } })
     expect(await fake(() => ({ command_id: 'c' })).engine.login('x')).toEqual({ kind: 'answer', data: { command_id: 'c' } })

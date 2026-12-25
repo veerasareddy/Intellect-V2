@@ -65,8 +65,8 @@ function Prototype() {
 
 /** Inside the app the engine alone answers for the session. */
 function Desktop({ engine }: { engine: OwnerEngine }) {
-  const { signedIn, notice, open, signOut } = useEngineSession(engine)
-  return signedIn ? <Pages username={OWNER_NAME} signOut={signOut} /> : <EngineLogin engine={engine} notice={notice} onSignedIn={open} />
+  const { signedIn, leaving, notice, open, signOut } = useEngineSession(engine)
+  return signedIn ? <Pages username={OWNER_NAME} signOut={signOut} /> : <EngineLogin engine={engine} notice={notice} leaving={leaving} onSignedIn={open} />
 }
 
 function Workstation() {

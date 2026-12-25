@@ -1,5 +1,5 @@
 //! What a self-check does on the pages, as a person would (25 §4): it types, presses and looks.
-//! Each script gives `null` until what it needs is there, and a press is made once.
+//! The page's side of it is `pages.js`; each question gives `null` until what it needs is there.
 
 use super::{Check, Page, Step};
 use api::ops::session::Secret;
@@ -7,33 +7,22 @@ use serde_json::{Value, json};
 
 /// Where the first step keeps its password for the later ones, in the stand-in for the store.
 pub(super) const PASSWORD_ITEM: &str = "self-check.password";
-/// Notes each error that the page does not catch, from here on.
-pub(super) const LISTEN: &str = r#"(() => { const s = (window.__selfCheck ??= {}); if (!s.errors) { s.errors = []; window.addEventListener("error", (event) => s.errors.push(String(event.message))); window.addEventListener("unhandledrejection", (event) => s.errors.push(String(event.reason))) } return true })()"#;
+/// The errors that the page did not catch, from its first line on.
 pub(super) const ERRORS: &str = "window.__selfCheck?.errors ?? null";
-/// A password made for this run: 48 characters, drawn at random.
-pub(super) const DRAW: &str = r#"(() => { const s = (window.__selfCheck ??= {}); return (s.password ??= Array.from(crypto.getRandomValues(new Uint8Array(24)), (b) => b.toString(16).padStart(2, "0")).join("")) })()"#;
+/// A password made for this run.
+pub(super) const DRAW: &str = "window.__selfCheck.draw()";
 /// The pages that need a session are there.
-pub(super) const SIGNED_IN: &str =
-    r#"document.querySelector('nav[aria-label="Pages"]') ? true : null"#;
+pub(super) const SIGNED_IN: &str = "window.__selfCheck.signedIn()";
 /// The heading of the page Config and, in its row, the value that the first step applied.
-pub(super) const CONFIG_SHOWN: &str = r#"[...document.querySelectorAll("h1")].some((heading) => heading.textContent.includes("Configuration Console")) && document.querySelector('input[aria-label="Backups kept"]')?.value === "15" ? true : null"#;
+pub(super) const CONFIG_SHOWN: &str = "window.__selfCheck.configShown()";
 
-/// The presses that open the row "Backups kept": a key, where the button is and a part of its text.
-const CONFIG: [(&str, &str, &str); 3] = [
-    ("config", r#"nav[aria-label="Pages"] button"#, "Config"),
-    (
-        "section",
-        r#"nav[aria-label="Settings sections"] button"#,
-        "System & profile",
-    ),
-    ("advanced", "button", "Advanced"),
-];
+/// The presses that open the row "Backups kept".
+const CONFIG: [&str; 3] = ["config", "section", "advanced"];
 
 impl Check {
     /// The first step makes the owner and says that the recovery code is written down; the second
     /// signs in with the password of the first.
     pub(super) fn enters(&self, page: &impl Page) -> Result<(), String> {
-        self.value(page, LISTEN)?;
         let first = self.step == Step::First;
         let (password, fields) = if first {
             (self.draw_password(page)?, 2)
@@ -43,10 +32,10 @@ impl Check {
         let filled = self.value(page, &fill(fields, &password));
         filled.map_err(|late| format!("no {fields} password fields {late}"))?;
         if first {
-            self.press(page, "create", "button", "Create Password")?;
-            self.press(page, "written", "button", "I have written it down")?;
+            self.press(page, "create")?;
+            self.press(page, "written")?;
         } else {
-            self.press(page, "sign_in", "button", "Sign In")?;
+            self.press(page, "sign_in")?;
         }
         let signed_in = self.value(page, SIGNED_IN);
         signed_in.map_err(|late| format!("the pages did not open {late}"))?;
@@ -55,8 +44,8 @@ impl Check {
 
     /// Opens each page that the milestone has built. A later screen task adds its page here.
     pub(super) fn opens_config(&self, page: &impl Page) -> Result<(), String> {
-        for (key, within, text) in CONFIG {
-            self.press(page, key, within, text)?;
+        for key in CONFIG {
+            self.press(page, key)?;
         }
         let shown = self.value(page, CONFIG_SHOWN);
         shown.map_err(|late| format!("no heading, or no Backups kept of 15, {late}"))?;
@@ -89,9 +78,9 @@ impl Check {
         Ok(item.text().to_owned())
     }
 
-    fn press(&self, page: &impl Page, key: &str, within: &str, text: &str) -> Result<(), String> {
-        let pressed = self.value(page, &press(key, within, text));
-        let pressed = pressed.map_err(|late| format!("no button {text} to press {late}"));
+    fn press(&self, page: &impl Page, key: &str) -> Result<(), String> {
+        let pressed = self.value(page, &press(key));
+        let pressed = pressed.map_err(|late| format!("no button to press for {key} {late}"));
         pressed.map(|_| ())
     }
 }
@@ -99,15 +88,11 @@ impl Check {
 /// Types `text` into each of the `fields` password fields of the page, once they are there.
 pub(super) fn fill(fields: usize, text: &str) -> String {
     let text = Value::from(text);
-    format!(
-        r#"(() => {{ const inputs = [...document.querySelectorAll('input[type="password"]')]; if (inputs.length !== {fields}) return null; const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set; for (const input of inputs) {{ set.call(input, {text}); input.dispatchEvent(new Event("input", {{ bubbles: true }})) }} return true }})()"#
-    )
+    format!("window.__selfCheck.fill({fields}, {text})")
 }
 
-/// Presses the first button in `within` that can be pressed and reads `text`.
-pub(super) fn press(key: &str, within: &str, text: &str) -> String {
-    let (within, text) = (Value::from(within), Value::from(text));
-    format!(
-        r#"(() => {{ const s = (window.__selfCheck ??= {{}}); if (s.{key}) return true; const button = [...document.querySelectorAll({within})].find((one) => !one.disabled && one.textContent.includes({text})); if (!button) return null; s.{key} = true; button.click(); return true }})()"#
-    )
+/// Presses the button that `pages.js` names `key`, once.
+pub(super) fn press(key: &str) -> String {
+    let key = Value::from(key);
+    format!("window.__selfCheck.press({key})")
 }
