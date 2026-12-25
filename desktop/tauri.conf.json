@@ -12,7 +12,8 @@
         "label": "main",
         "title": "Intellect V2",
         "width": 1440,
-        "height": 900
+        "height": 900,
+        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --host-resolver-rules=\"MAP * ^NOTFOUND, EXCLUDE *.localhost, EXCLUDE 127.0.0.1\""
       }
     ],
     "security": {
