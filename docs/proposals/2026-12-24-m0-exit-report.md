@@ -4,7 +4,7 @@
 task it is (D-63) · **Reviewed:** by Claude Sonnet 5.6, which did not write it: twelve points, all worked
 in, and a second reading. The sentences about D-63 came after it · **Signs:** Veera ("M0 done", M0-56)
 
-**State:** `main` at @SHA. Of the 61 tasks, 59 are done. Open are this report (M0-55) and the sign-off
+**State:** `main` at `220931e`. Of the 61 tasks, 59 are done. Open are this report (M0-55) and the sign-off
 (M0-56).
 
 ## 1. For the owner
@@ -36,7 +36,7 @@ of them can cost money, because this version cannot trade.
 
 | Criterion (27 §2) | Proof | Result |
 |---|---|---|
-| Installers built and smoke-tested on the three systems (T-REL-015) | `cargo xtask release`, then `cargo xtask smoke` on the `.dmg`, `.msi`, `.deb` and `.AppImage`: job `installer`, [run 51684030509](https://github.com/veerasareddy/Intellect-V2/actions/runs/51684030509) and @MAINRUN | Met |
+| Installers built and smoke-tested on the three systems (T-REL-015) | `cargo xtask release`, then `cargo xtask smoke` on the `.dmg`, `.msi`, `.deb` and `.AppImage`: job `installer`, [run 51684030509](https://github.com/veerasareddy/Intellect-V2/actions/runs/51684030509) and [run 51707423691](https://github.com/veerasareddy/Intellect-V2/actions/runs/51707423691) | Met |
 | Architecture test green (T-A-014) | `xtask/src/arch.rs`, a step of `cargo xtask check` on the three systems | Met |
 | Contract diff test green (T-APIREQ-008) | `crates/api/src/contract.rs` and the step `gen-contract check` on the three systems | Met |
 | Commit times stored per system; the storage decision confirmed or changed by the owner | `testdata/perf/m0/`: three CI systems ([run 51691163437](https://github.com/veerasareddy/Intellect-V2/actions/runs/51691163437)) and the owner's Mac. D-62: the design stays (`2026-12-24-m0-storage-report.md`) | Met |
@@ -90,15 +90,17 @@ Both go to the M1 list.
    - No UI check on Linux and Windows: #14 to #16, #21, #23, #24 and #29 to #31.
    - No macOS check passed: #1, #10, #12 to #18, #20, #22 to #30, #32, #34, #36, #39, #41 and #42.
    - One of the macOS checks of Rust and the UI is missing: #21, #31, #33, #37, #40, #43 to #46, #51,
-     #55 and #58.
+     #55, #58 and #59. The macOS check of the installer is missing too for #57 and #59.
 
    The changes #14 to #31 were built on top of each other. The Linux and Windows checks of the top one
    had passed before they were merged: #19 for #14 to #18, #25 for #20 to #24, #28 for #26, #27 and #29,
    #32 for #30 and #31. On macOS everything up to #53 is in `9bc5ce4`, whose ten checks all passed (run
    51684030509). #55 is in `0c8e6d6` (#58), whose Rust and installer checks passed on macOS; the UI is
-   the same in both, and its macOS check passed on #55. From D-53 on, the full gate on the owner's Mac
-   stood in for a missing macOS check, for #26 to #29 without the browser tests. For #30 to #32 the
-   browser tests ran there on the top one, 228 passed; the pull requests still say "not run locally".
+   the same in both, and its macOS check passed on #55. #54, #57 and #59 are in `220931e`, whose Rust and
+   installer checks passed on the three systems (run 51707423691). Its UI is the same as in #54, whose UI
+   checks passed on the three systems. From D-53 on, the full gate on the owner's Mac stood in for a
+   missing macOS check, for #26 to #29 without the browser tests. For #30 to #32 the browser tests ran
+   there on the top one, 228 passed; the pull requests still say "not run locally".
 3. **Two pull requests were merged after a UI check had failed.** #1 on macOS and on Windows: tests that
    depended on timing and on the path separator, corrected in #2. #13 on macOS: one property test ran
    out of time on a slow machine; #12 had raised that limit, and #13 did not contain it yet.
@@ -154,9 +156,10 @@ Both go to the M1 list.
 
 On the owner's Mac:
 
-1. On GitHub open Actions and there @MAINRUN. Download `installer-macos-arm64`, unzip it, open the
-   `.dmg` and drag the app to Applications. Let it replace the older test version. GitHub deletes the
-   download after 14 days.
+1. On GitHub open Actions and there
+   [run 51707423691](https://github.com/veerasareddy/Intellect-V2/actions/runs/51707423691).
+   Download `installer-macos-arm64` at the bottom of that page, unzip it, open the `.dmg` and drag the
+   app to Applications. Let it replace the older test version. GitHub deletes the download after 14 days.
 2. Start it. macOS refuses the first start: choose Done, then System Settings, Privacy & Security, Open
    Anyway.
 3. On the sign-in page type any name and a made-up password, never a real one. This page is still a
