@@ -1,9 +1,8 @@
 # M0 — Exit report
 
 **Task:** M0-55 · **Written:** 2026-12-24 by Claude Opus 5.6, in the place of Claude Fable 5.2, whose
-task it is and who is not available before 2026-12-30 · **Reviewed:** by Claude Sonnet 5.6, which did
-not write it (twelve points, all worked in), and read
-by it a second time · **Signs:** Veera ("M0 done", M0-56)
+task it is (D-63) · **Reviewed:** by Claude Sonnet 5.6, which did not write it: twelve points, all worked
+in, and a second reading. The sentences about D-63 came after it · **Signs:** Veera ("M0 done", M0-56)
 
 **State:** `main` at @SHA. Of the 61 tasks, 59 are done. Open are this report (M0-55) and the sign-off
 (M0-56).
@@ -20,8 +19,8 @@ of them can cost money, because this version cannot trade.
 
 **What you should know before you sign**
 
-- **Fable has not read most of the code yet.** You decided that it reads all of it before you sign
-  (D-57). It is back on 2026-12-30.
+- **Fable has not read most of the code yet.** You decided not to wait for it: it reads everything once
+  at the end (D-63). Until then a separate Opus session checks every change.
 - **Not every change was tested on its own.** GitHub often had no Mac free, so many changes were
   accepted before GitHub had tested them on a Mac. Some early ones were tested only together with the
   changes built on top of them, on Linux and Windows too. Every change is in a later version that was
@@ -82,9 +81,9 @@ Both go to the M1 list.
 ## 4. Where the work departed from its rules
 
 1. **Reviews.** Since Fable's limit ended, another Claude Opus 5.6 session that did not write the change
-   has reviewed engine and UI code (D-57). Fable reads all of it before the sign-off. The storage report
-   and this report are Fable's tasks; Opus wrote them, and another model read them. D-57 speaks of code
-   reviews only, so no decision covers this.
+   has reviewed engine and UI code (D-57). Fable reads all of it in one review at the end (D-63), so M0 is
+   signed without it. The storage report and this report are Fable's tasks; Opus wrote them, and another
+   model read them, as D-63 now allows.
 2. **Changes that were not tested on their own.** The list below names the last version of each pull
    request. Where a check is missing, GitHub had no machine or the agent cancelled the job.
    - No check passed on any system: #18, #26 and #27. Only the spec check: #17, #20 and #22.
@@ -153,7 +152,7 @@ Both go to the M1 list.
 
 ## 7. The sign-off (M0-56)
 
-Not before Fable has read the code (from 2026-12-30). On the owner's Mac:
+On the owner's Mac:
 
 1. On GitHub open Actions and there @MAINRUN. Download `installer-macos-arm64`, unzip it, open the
    `.dmg` and drag the app to Applications. Let it replace the older test version. GitHub deletes the

@@ -42,6 +42,11 @@ some of them. For every other row: **until a row's text is written and frozen, t
 specification stands, and no code or test relies on that row.** The author of a task list reads
 those sections first.
 
+**No work waits for Fable (decisions D-57 and D-63).** Where §4 names Fable as the reviewer, a
+separate session of Claude Opus 5.6 that did not write the change reviews it; what §4 gives Fable to
+write, Opus writes and another model reads. Fable reads everything once at the end, at the latest
+before the first order with real money.
+
 The Rust workspace stands; `market`, `trading`, `adapters` and `research` are still empty. The UI
 runs on a frozen in-browser TypeScript mock, except "Backups kept" and the version check inside the
 app. The mock (`ui/src/engine`, `ui/src/mock`) is deleted screen by screen as the Rust simulator
