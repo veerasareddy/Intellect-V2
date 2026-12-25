@@ -121,7 +121,8 @@ protocol. Each account is still a private module that no other code can mutate.
 ## 5. Durable intent before every broker side effect (REQ-A-013, ADR-0011)
 
 1. The AccountAuthority emits the mutation record (`OrderCreated`, `OrderCancelRequested` or
-   `OrderReplaceRequested`) and queues the matching `VenueCommand` with the record's `seq`.
+   `OrderReplaceRequested`) and queues the matching `VenueCommand` with the record's `seq`. The record of a
+   wish alone (08 §Order, "A wanted cancel") queues nothing.
 2. The journal writer commits with full synchronous durability and publishes `durable_seq`.
    Records waiting when a commit starts join it.
 3. **The trading core releases a command, once** (ADR-0041). It does so after it has seen in its own

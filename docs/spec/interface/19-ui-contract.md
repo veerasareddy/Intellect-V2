@@ -659,8 +659,9 @@ hard stop still protects the position.
 **Which trade was sold (ADR-0041).** `COMMAND positions.assign_execution`
 `{ "exec_key": "…", "trade_id": "01JD…" }` answers the alert `reconcile.mismatch` of 13 §1: a sale at the
 broker while more than one trade holds the contract. `exec_key` is the ExecKey of the execution (05 §1).
-The command is accepted for an execution of a sell that the engine did not send and that no trade owns yet,
-and for a trade that is open on the same ExposureKey; anything else is refused with `UNKNOWN_ID`. The
+The command is accepted for an execution of a sell that the engine did not send, or an outcome at expiry
+(09 §5a), that no trade owns yet, and for a trade that is open on the same ExposureKey or waits there in
+EXPIRY_PENDING_SETTLEMENT; anything else is refused with `UNKNOWN_ID`. The
 record is `AllocationChanged`. It changes only the allocation: the execution and the long of the
 ExposureKey stay as they are. It takes at most the trade's open quantity; for a rest the question stays
 open, or arithmetic answers it. No older command can carry this: `positions.set_policy` names no

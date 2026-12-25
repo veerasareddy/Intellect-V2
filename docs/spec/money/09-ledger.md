@@ -245,6 +245,12 @@ Policy (decision D-23):
 - **Closure barrier.** A trade holding a contract on its expiry day cannot become FINAL until the
   broker reports the outcome for every open lot (state EXPIRY_PENDING_SETTLEMENT, 08). The
   receipt stays PROVISIONAL until the settlement value is reported.
+- **One outcome for several trades (ADR-0051).** The broker reports an outcome for a contract and not for a
+  trade. It is divided among the lots that are open in this contract on the reported side: each trade closes its
+  own quantity at the same price. If the quantities of all outcomes reported for the contract together are
+  not the sum of these lots, nothing is booked, every receipt concerned stays PROVISIONAL, and the difference is
+  a mismatch (§6). When outcomes of two kinds are reported and several trades hold the contract, the owner says
+  which trade had which (19 §4). Until then nothing is booked.
 - **Pin risk.** A short leg within `expiry.pin_warning_points` of the underlying in the window
   raises CRITICAL `spread.pin_risk`; the owner is told that assignment may happen after the
   close.
