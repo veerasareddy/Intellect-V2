@@ -1,7 +1,8 @@
 //! `QUERY config.section`: one section of the configuration, as the tables hold it (19 §4, 10 §3a).
 
-use crate::ops::config::{ConfigSection, ConfigWaitingItem, SettingValue};
-use intellect_core::config::{ConfigError, Entry, MANIFEST, ValueType};
+use crate::ops::config::{self, ConfigSection, ConfigWaitingItem};
+use intellect_core::config::{ConfigError, Defined, Entry, Field, MANIFEST, SettingValue, fields};
+use serde::Deserialize;
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -21,7 +22,9 @@ pub fn section(reader: &mut Reader, section: &str) -> Result<ConfigSection, Conf
 }
 
 /// Reads everything that is stored, also what belongs to another section: a version is one whole.
-fn answer(
+///
+/// The settings of a scanner or a strategy are in the versions of its definition (18 §Scanners).
+pub fn answer(
     stored: &Configuration,
     manifest: &[Entry],
     section: &str,
@@ -29,6 +32,7 @@ fn answer(
     if !manifest.iter().any(|entry| entry.section == section) {
         return Err(ConfigReadError::UnknownSection(section.to_owned()));
     }
+    let fields = fields(manifest, &Defined::default());
     let version = stored.version;
     let body: Map<String, Value> = serde_json::from_str(&stored.body)
         .map_err(|error| ConfigReadError::BodyNotRead { version, error })?;
@@ -37,28 +41,30 @@ fn answer(
     if written != stored.body {
         return Err(ConfigReadError::BodyForm(version));
     }
-    for field in body.keys() {
-        declared(manifest, field)?;
+    for id in body.keys() {
+        declared(&fields, id)?;
     }
     let mut latest = BTreeMap::new();
     let mut values = BTreeMap::new();
-    for entry in manifest {
-        let value = body.get(entry.id).ok_or(ConfigReadError::NoValue {
-            version,
-            field: entry.id,
-        })?;
-        let value = setting(entry, value)?;
-        latest.insert(entry.id, value);
-        if entry.section == section {
-            values.insert(entry.id.to_owned(), value);
+    for field in &fields {
+        let value = body
+            .get(&field.id)
+            .ok_or_else(|| ConfigReadError::NoValue {
+                version,
+                field: field.id.clone(),
+            })?;
+        let value = setting(field, value)?;
+        if field.entry.section == section {
+            values.insert(field.id.clone(), value.clone());
         }
+        latest.insert(&field.id, value);
     }
     let mut waiting = Vec::new();
     for row in &stored.waiting {
-        let entry = declared(manifest, &row.field)?;
-        let (in_force, value, item) = waiting_item(entry, row)?;
-        let field = entry.id;
-        if latest.get(field) != Some(&value) {
+        let declared = declared(&fields, &row.field)?;
+        let (in_force, value, item) = waiting_item(declared, row)?;
+        let field = declared.id.clone();
+        if latest.get(&field) != Some(&value) {
             return Err(ConfigReadError::WaitingValue { version, field });
         }
         if row.version > version {
@@ -68,8 +74,8 @@ fn answer(
                 latest: version,
             });
         }
-        if entry.section == section {
-            values.insert(entry.id.to_owned(), in_force);
+        if declared.entry.section == section {
+            values.insert(field, in_force);
             waiting.push(item);
         }
     }
@@ -80,15 +86,14 @@ fn answer(
     })
 }
 
-fn declared<'m>(manifest: &'m [Entry], field: &str) -> Result<&'m Entry, ConfigReadError> {
-    let mut entries = manifest.iter();
-    let entry = entries.find(|entry| entry.id == field);
-    entry.ok_or_else(|| ConfigReadError::UnknownField(field.to_owned()))
+fn declared<'f>(fields: &'f [Field<'f>], id: &str) -> Result<&'f Field<'f>, ConfigReadError> {
+    let field = fields.iter().find(|field| field.id == id);
+    field.ok_or_else(|| ConfigReadError::UnknownField(id.to_owned()))
 }
 
 /// The value in force of a row, its waiting value and its item.
 fn waiting_item(
-    entry: &Entry,
+    field: &Field<'_>,
     row: &WaitingRow,
 ) -> Result<(SettingValue, SettingValue, ConfigWaitingItem), ConfigReadError> {
     let item = match row.waits_for.as_str() {
@@ -96,41 +101,37 @@ fn waiting_item(
         "RESTART" => ConfigWaitingItem::restart,
         other => {
             return Err(ConfigReadError::UnknownWaitsFor {
-                field: entry.id,
+                field: field.id.clone(),
                 waits_for: other.to_owned(),
             });
         }
     };
     let read = |text: &str| {
-        let value = serde_json::from_str(text).map_err(|_| not_a_value(entry, text))?;
-        setting(entry, &value)
+        let value = serde_json::from_str(text).map_err(|_| not_a_value(field, text))?;
+        setting(field, &value)
     };
     let in_force = read(&row.in_force)?;
     let value = read(&row.waiting)?;
-    let item = item(entry.id, in_force, value, row.version);
+    let item = item(&field.id, in_force.clone(), value.clone(), row.version);
     Ok((in_force, value, item))
 }
 
 /// Refuses a value that the manifest does not allow for the setting.
-fn setting(entry: &Entry, value: &Value) -> Result<SettingValue, ConfigReadError> {
-    match entry.value_type {
-        ValueType::Int { .. } => {
-            let number = value.as_i64();
-            let number = number.ok_or_else(|| not_a_value(entry, &value.to_string()))?;
-            entry
-                .check(number)
-                .map_err(|error| ConfigReadError::OutOfBounds {
-                    field: entry.id,
-                    error,
-                })?;
-            Ok(SettingValue::Int(number))
-        }
-    }
+fn setting(field: &Field<'_>, stored: &Value) -> Result<SettingValue, ConfigReadError> {
+    let not_a_value = || not_a_value(field, &stored.to_string());
+    let value = config::SettingValue::deserialize(stored).map_err(|_| not_a_value())?;
+    value.read(field).map_err(|error| match error {
+        ConfigError::WrongType | ConfigError::Unreadable { .. } => not_a_value(),
+        error => ConfigReadError::OutOfBounds {
+            field: field.id.clone(),
+            error: Box::new(error),
+        },
+    })
 }
 
-fn not_a_value(entry: &Entry, stored: &str) -> ConfigReadError {
+fn not_a_value(field: &Field<'_>, stored: &str) -> ConfigReadError {
     ConfigReadError::NotAValue {
-        field: entry.id,
+        field: field.id.clone(),
         stored: stored.to_owned(),
     }
 }
@@ -158,29 +159,26 @@ pub enum ConfigReadError {
     /// compact JSON, the field ids in ascending order.
     BodyForm(u64),
     /// The latest version has no value for a field of the manifest.
-    NoValue { version: u64, field: &'static str },
+    NoValue { version: u64, field: String },
     /// The latest version or a waiting row has a field that the manifest does not hold.
     UnknownField(String),
     /// A stored value is not of the type that the manifest gives the field.
-    NotAValue { field: &'static str, stored: String },
+    NotAValue { field: String, stored: String },
     /// A stored value is outside the bounds of the manifest.
     OutOfBounds {
-        field: &'static str,
-        error: ConfigError,
+        field: String,
+        error: Box<ConfigError>,
     },
     /// The waiting value of a row is not the field's value in the latest version (10 §3a).
-    WaitingValue { version: u64, field: &'static str },
+    WaitingValue { version: u64, field: String },
     /// A waiting row names a version above the latest.
     WaitingVersion {
-        field: &'static str,
+        field: String,
         version: u64,
         latest: u64,
     },
     /// A waiting row has a condition that this build does not know.
-    UnknownWaitsFor {
-        field: &'static str,
-        waits_for: String,
-    },
+    UnknownWaitsFor { field: String, waits_for: String },
 }
 
 impl fmt::Display for ConfigReadError {
@@ -238,7 +236,7 @@ impl std::error::Error for ConfigReadError {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use intellect_core::config::{Activation, Scope, Widget};
+    use intellect_core::config::{Activation, Range, Scope, Shipped, ValueType, Widget};
     use intellect_core::event::{
         ConfigCause, ConfigChange, ConfigVersionApplied, Event, Record, Stream, WaitsFor,
     };
@@ -357,11 +355,11 @@ mod tests {
             section,
             label: "",
             help: "",
-            value_type: ValueType::Int {
+            value_type: ValueType::Int(Range {
                 min: 0,
-                max: 9,
-                default: 9,
-            },
+                max: Some(9),
+                default: Shipped::One(9),
+            }),
             unit: None,
             scope: Scope::Global,
             activation: Activation::Hot,
@@ -446,6 +444,32 @@ mod tests {
             for values in [[value, "2"], ["0", value]] {
                 refused(BODY, vec![row("b", values, 7, "RESTART")], &message);
             }
+        }
+    }
+
+    #[test]
+    fn a_stored_text_that_the_type_of_its_field_refuses_is_an_error() {
+        let mut manifest = [entry("at", "One"), entry("basis", "One")];
+        manifest[0].value_type = ValueType::Time {
+            zone: "zone",
+            default: Shipped::Unset,
+        };
+        manifest[1].value_type = ValueType::Choice {
+            of: &["BID", "ASK"],
+            default: Shipped::Unset,
+        };
+        for (body, message) in [
+            (
+                r#"{"at":"24:00","basis":"BID"}"#,
+                "`at` cannot have the stored value `\"24:00\"`",
+            ),
+            (
+                r#"{"at":"09:35","basis":"MID"}"#,
+                "the stored value of `basis`: MID is not one of: BID, ASK",
+            ),
+        ] {
+            let error = answer(&stored(body, vec![]), &manifest, "One").unwrap_err();
+            assert_eq!(error.to_string(), message);
         }
     }
 

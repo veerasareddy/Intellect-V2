@@ -3,6 +3,9 @@
 use crate::id::TradeId;
 use crate::num::{CurrencyCode, Multiplier, Px};
 use crate::scope::{AccountRef, OptionClass, ScopeError, UnderlyingId, VenueId};
+use crate::stored::{native_id, stored_as_text};
+use crate::time::TsNs;
+use serde::{Deserialize, Serialize};
 use std::error::Error;
 use std::fmt;
 use std::num::NonZeroU32;
@@ -23,6 +26,10 @@ pub enum ContractError {
     NotARight,
     /// The venue's id is empty, so it identifies nothing.
     EmptyNativeId,
+    /// The price steps do not cover every price once, or a step is not above zero.
+    NotATickGrid,
+    /// The last trade has no time, or the settlement lies before it.
+    NotSeriesTimes,
 }
 
 impl fmt::Display for ContractError {
@@ -36,6 +43,11 @@ impl fmt::Display for ContractError {
             }
             Self::NotARight => "the right is not C or P",
             Self::EmptyNativeId => "the venue's contract id is empty",
+            Self::NotATickGrid => {
+                "the price steps need rising bounds on a step of both sides, steps above zero, \
+                 and a last step without a bound"
+            }
+            Self::NotSeriesTimes => "the series needs a last trade time and a settlement after it",
         })
     }
 }
@@ -43,7 +55,7 @@ impl fmt::Display for ContractError {
 impl Error for ContractError {}
 
 /// The expiry date in the exchange time zone, from year 1 to 9999. It holds no time and no zone.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ExpiryDate(u32);
 
 impl FromStr for ExpiryDate {
@@ -78,9 +90,11 @@ impl fmt::Display for ExpiryDate {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Right {
+    #[serde(rename = "C")]
     Call,
+    #[serde(rename = "P")]
     Put,
 }
 
@@ -183,6 +197,8 @@ impl fmt::Display for ContractId {
     }
 }
 
+stored_as_text!(ExpiryDate: ToString::to_string, ContractId: ToString::to_string);
+
 /// The text of a price always has a decimal point; a strike has one only before a digit that
 /// counts.
 fn strike_text(strike: Px) -> String {
@@ -192,9 +208,10 @@ fn strike_text(strike: Px) -> String {
 }
 
 /// How a venue names a contract, in one version of the mapping. Never an identity (REQ-A-015).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VenueContractRef {
     venue: VenueId,
+    #[serde(deserialize_with = "native_id")]
     native_id: String,
     mapping_version: NonZeroU32,
 }
@@ -228,8 +245,8 @@ impl VenueContractRef {
     }
 }
 
-/// What an account holds.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+/// What an account holds. The journal stores the position of the case, so its order is permanent.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Holding {
     Contract(ContractId),
     /// Stock from an exercise or an assignment (09 §5a). Never tradeable.
@@ -246,7 +263,7 @@ impl fmt::Display for Holding {
 }
 
 /// The scope of a broker position, of a quarantine and of reconciliation.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ExposureKey {
     pub account: AccountRef,
     pub holding: Holding,
@@ -260,7 +277,7 @@ impl fmt::Display for ExposureKey {
 }
 
 /// One trade's share of an exposure: the scope of its protection, lots and P&L.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct AllocationId {
     pub exposure: ExposureKey,
     pub trade_id: TradeId,
@@ -274,16 +291,107 @@ impl fmt::Display for AllocationId {
 }
 
 /// When the settlement value of a series is taken.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
 pub enum Settlement {
     Am,
     Pm,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
 pub enum ExerciseStyle {
     European,
     American,
+}
+
+/// What one contract delivers at its exercise.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Deliverable {
+    /// The difference to the settlement value (SPXW).
+    Cash,
+    /// Shares of the underlying (SPY, QQQ).
+    Shares(NonZeroU32),
+}
+
+/// The step of all prices below a bound, down to the bound of the tier before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TickTier {
+    /// `None` in the last tier only, which has no upper end.
+    pub below: Option<Px>,
+    pub tick: Px,
+}
+
+/// The price steps of a series (11 §2). Every price from zero on lies in exactly one tier. A bound
+/// is a step of the tier below it and of the tier above it, so a price that is rounded up to it is
+/// on a step there too.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TickGrid(Vec<TickTier>);
+
+impl TickGrid {
+    pub fn new(tiers: Vec<TickTier>) -> Result<Self, ContractError> {
+        // Where the next tier starts; `None` after the tier without an upper end.
+        let mut start = Some(0);
+        for tier in &tiers {
+            let tick = tier.tick.micros();
+            let end = tier.below.map(Px::micros);
+            let fits = |start| {
+                tick > 0
+                    && start % tick == 0
+                    && end.is_none_or(|end| end > start && end % tick == 0)
+            };
+            if !start.is_some_and(fits) {
+                return Err(ContractError::NotATickGrid);
+            }
+            start = end;
+        }
+        match start {
+            None => Ok(Self(tiers)),
+            Some(_) => Err(ContractError::NotATickGrid),
+        }
+    }
+
+    pub fn tiers(&self) -> &[TickTier] {
+        &self.0
+    }
+}
+
+/// When a series stops trading, and when its settlement value is taken. The first is the cut-off
+/// that every rule about its close reads (11 §1). Neither can be missing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SeriesTimes {
+    last_trade: TsNs,
+    settlement: TsNs,
+}
+
+impl SeriesTimes {
+    pub fn new(last_trade: TsNs, settlement: TsNs) -> Result<Self, ContractError> {
+        if last_trade.0 > 0 && settlement.0 >= last_trade.0 {
+            Ok(Self {
+                last_trade,
+                settlement,
+            })
+        } else {
+            Err(ContractError::NotSeriesTimes)
+        }
+    }
+
+    pub const fn last_trade(self) -> TsNs {
+        self.last_trade
+    }
+
+    pub const fn settlement(self) -> TsNs {
+        self.settlement
+    }
+}
+
+/// How a venue writes the contracts of a series, in one version of the mapping. The adapter of the
+/// venue fills it in; what comes out is the native id of a [`VenueContractRef`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SymbolTemplate {
+    pub venue: VenueId,
+    pub mapping_version: NonZeroU32,
+    pub template: String,
 }
 
 /// One version of the record of an option series, which is all contracts of one class and expiry.
@@ -299,11 +407,18 @@ pub struct OptionSeries {
     pub multiplier: Multiplier,
     pub settlement: Settlement,
     pub exercise_style: ExerciseStyle,
+    pub times: SeriesTimes,
+    pub deliverable: Deliverable,
+    pub tick_grid: TickGrid,
+    /// Of one venue the highest mapping version is in use.
+    pub symbology: Vec<SymbolTemplate>,
 }
 
 #[cfg(test)]
 mod tests {
-    use super::ContractError::{EmptyNativeId, NotADate, NotARight, NotAStrike, NotFiveParts};
+    use super::ContractError::{
+        EmptyNativeId, NotADate, NotARight, NotAStrike, NotATickGrid, NotFiveParts, NotSeriesTimes,
+    };
     use super::*;
     use crate::enums::Environment;
     use crate::reason::ReasonCode;
@@ -488,6 +603,59 @@ mod tests {
             assert_eq!(text.parse::<ExpiryDate>(), Err(NotADate), "{text:?}");
         }
         refused("SPXW:SPX:20260229:5900:C", NotADate);
+    }
+
+    /// Pairs of bound and step, in micros; a bound of 0 stands for none.
+    fn grid(tiers: &[(i64, i64)]) -> Result<TickGrid, ContractError> {
+        let tier = |&(below, tick): &(i64, i64)| TickTier {
+            below: (below != 0).then_some(Px::from_micros(below)),
+            tick: Px::from_micros(tick),
+        };
+        TickGrid::new(tiers.iter().map(tier).collect())
+    }
+
+    #[test]
+    fn a_tick_grid_covers_every_price_once() {
+        for tiers in [
+            &[(0, 10_000)][..],
+            &[(3_000_000, 50_000), (0, 100_000)],
+            &[(1_000_000, 10_000), (3_000_000, 50_000), (0, 100_000)],
+        ] {
+            assert_eq!(grid(tiers).unwrap().tiers().len(), tiers.len());
+        }
+        for tiers in [
+            &[][..],
+            // No step, or none above zero.
+            &[(3_000_000, 0), (0, 100_000)],
+            &[(3_000_000, 50_000), (0, 0)],
+            &[(0, -10_000)],
+            // Prices without a tier, and prices with two.
+            &[(3_000_000, 50_000)],
+            &[(0, 50_000), (0, 100_000)],
+            &[(0, 50_000), (3_000_000, 100_000), (0, 100_000)],
+            &[(3_000_000, 50_000), (3_000_000, 100_000), (0, 100_000)],
+            &[(3_000_000, 50_000), (2_000_000, 100_000), (0, 100_000)],
+            &[(-3_000_000, 50_000), (0, 100_000)],
+            // A bound beside the steps of the tier below it, and of the one above it.
+            &[(3_010_000, 50_000), (0, 10_000)],
+            &[(3_050_000, 50_000), (0, 100_000)],
+        ] {
+            assert_eq!(grid(tiers), Err(NotATickGrid), "{tiers:?}");
+        }
+    }
+
+    #[test]
+    fn a_series_has_its_cut_off_and_its_settlement() {
+        let times = |last, settlement| SeriesTimes::new(TsNs(last), TsNs(settlement));
+        // SPXW settles at its last trade; the monthly SPX on the morning after it.
+        for (last, settlement) in [(1, 1), (5, 9)] {
+            let times = times(last, settlement).unwrap();
+            assert_eq!(times.last_trade(), TsNs(last));
+            assert_eq!(times.settlement(), TsNs(settlement));
+        }
+        for (last, settlement) in [(0, 0), (0, 5), (-1, 5), (5, 4), (5, 0)] {
+            assert_eq!(times(last, settlement), Err(NotSeriesTimes));
+        }
     }
 
     #[test]

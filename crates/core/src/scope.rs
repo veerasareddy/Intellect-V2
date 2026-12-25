@@ -2,6 +2,8 @@
 
 use crate::enums::Environment;
 use crate::reason::ReasonCode;
+use crate::stored::{native_id, stored_as_text};
+use serde::{Deserialize, Serialize};
 use std::error::Error;
 use std::fmt;
 use std::num::NonZeroU32;
@@ -15,6 +17,8 @@ pub enum ScopeError {
     /// The text is empty or has a character other than an upper-case letter or a digit. The error
     /// does not repeat it, because it may be a real account number.
     NotAnAccountNumber,
+    /// The text is not `venue:environment:account_number`. It is not repeated either.
+    NotAnAccount,
     /// The venue's execution id is empty, so it identifies nothing.
     EmptyExecutionId,
 }
@@ -24,7 +28,7 @@ impl ScopeError {
     pub fn reason(&self) -> Option<ReasonCode> {
         match self {
             Self::OutOfScope { .. } => Some(ReasonCode::OutOfScope),
-            Self::NotAnAccountNumber | Self::EmptyExecutionId => None,
+            Self::NotAnAccountNumber | Self::NotAnAccount | Self::EmptyExecutionId => None,
         }
     }
 }
@@ -38,6 +42,7 @@ impl fmt::Display for ScopeError {
             Self::NotAnAccountNumber => {
                 f.write_str("an account number is upper-case letters and digits")
             }
+            Self::NotAnAccount => f.write_str("an account is venue:environment:account_number"),
             Self::EmptyExecutionId => f.write_str("the execution id is empty"),
         }
     }
@@ -45,13 +50,14 @@ impl fmt::Display for ScopeError {
 
 impl Error for ScopeError {}
 
-/// The one definition of the closed sets. Those of `enums` refuse with another error.
+/// The one definition of the closed sets. Those of `enums` refuse with another error. The journal
+/// stores the position of a value, so a new value goes at the end of its set.
 macro_rules! closed_sets {
     ($($(#[$doc:meta])* $name:ident { $($variant:ident = $text:literal),+ $(,)? })+) => {$(
         $(#[$doc])*
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
         pub enum $name {
-            $($variant),+
+            $(#[serde(rename = $text)] $variant),+
         }
 
         impl $name {
@@ -144,6 +150,8 @@ impl fmt::Display for OptionClass {
     }
 }
 
+stored_as_text!(OptionClass: ToString::to_string, AccountRef: AccountRef::full_text);
+
 /// One or more ASCII upper-case letters or digits.
 fn is_upper_case_or_digits(text: &str) -> bool {
     let allowed = |byte: u8| byte.is_ascii_uppercase() || byte.is_ascii_digit();
@@ -192,6 +200,21 @@ impl AccountRef {
     }
 }
 
+/// Reads the canonical form.
+impl FromStr for AccountRef {
+    type Err = ScopeError;
+
+    fn from_str(text: &str) -> Result<Self, ScopeError> {
+        let parts: Vec<_> = text.split(':').collect();
+        let &[venue, environment, number] = parts.as_slice() else {
+            return Err(ScopeError::NotAnAccount);
+        };
+        let venue = venue.parse().map_err(|_| ScopeError::NotAnAccount)?;
+        let environment = environment.parse().map_err(|_| ScopeError::NotAnAccount)?;
+        Self::new(venue, environment, number)
+    }
+}
+
 /// The canonical form with only the last 4 characters of the number, and none of a number that has
 /// no more than 4.
 impl fmt::Display for AccountRef {
@@ -211,9 +234,10 @@ impl fmt::Debug for AccountRef {
 
 /// The key that makes an execution count once (REQ-ACC-001). A venue's execution id is unique only
 /// inside one account.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ExecKey {
     account: AccountRef,
+    #[serde(deserialize_with = "native_id")]
     native_exec_id: String,
     correction_seq: NonZeroU32,
 }
@@ -325,7 +349,11 @@ mod tests {
         let text = entry.text.replace("{kind}", "InstrumentId");
         assert_eq!(error.to_string(), text.replace("{value}", "ES"));
 
-        for other in [ScopeError::NotAnAccountNumber, ScopeError::EmptyExecutionId] {
+        for other in [
+            ScopeError::NotAnAccountNumber,
+            ScopeError::NotAnAccount,
+            ScopeError::EmptyExecutionId,
+        ] {
             assert_eq!(other.reason(), None);
         }
     }
@@ -361,6 +389,26 @@ mod tests {
             paper,
             account(VenueId::Ibkr, Environment::Paper, "DU1234567")
         );
+    }
+
+    #[test]
+    fn an_account_is_read_from_its_canonical_form_only() {
+        let live = account(VenueId::Tastytrade, Environment::Live, "5WT00001");
+        assert_eq!(live.full_text().parse(), Ok(live));
+        for text in [
+            "",
+            "5WT00001",
+            "live:5WT00001",
+            "tastytrade:live:5WT00001:",
+            ":tastytrade:live:5WT00001",
+            "dxfeed:live:5WT00001",
+            "tastytrade:LIVE:5WT00001",
+        ] {
+            assert_eq!(text.parse::<AccountRef>(), Err(ScopeError::NotAnAccount));
+        }
+        // The masked form is for people and is not one of its texts.
+        let masked = "ibkr:live:••••4567".parse::<AccountRef>();
+        assert_eq!(masked, Err(ScopeError::NotAnAccountNumber));
     }
 
     #[test]
