@@ -1,7 +1,7 @@
 # Intellect V2 — rules for every agent and every session
 
-This is the one always-on rules file. `.kiro/steering/` only points here. If a rule here and a
-spec disagree, stop and tell the owner; do not pick one.
+This is the one always-on rules file. `.kiro/steering/` only points here, and to 05 and 06 for engine
+work. If a rule here and a spec disagree, stop and tell the owner; do not pick one.
 
 ## 1. What this is
 
@@ -37,13 +37,15 @@ The capability spike M1b is the one piece of work that may run beside the active
 its own approved task list and outside the product code.
 
 A comparison with V1 followed (decision D-50). ADR-0037 holds its corrections. Its section B and
-that of ADR-0038 list accepted decisions whose text is not written yet: **until a row's text is
-written and frozen, the frozen specification stands, and no code or test relies on that row.** The
-author of a task list reads those sections first.
+that of ADR-0038 list accepted decisions; ADR-0040, ADR-0041 and ADR-0042 have written the text of
+some of them. For every other row: **until a row's text is written and frozen, the frozen
+specification stands, and no code or test relies on that row.** The author of a task list reads
+those sections first.
 
-The Rust workspace grows task by task. The UI runs on a frozen in-browser TypeScript mock
-(`ui/src/engine`, `ui/src/mock`) that is deleted screen by screen as the Rust simulator takes over
-(ADR-0028). Do not add logic to it.
+The Rust workspace stands; `market`, `trading`, `adapters` and `research` are still empty. The UI
+runs on a frozen in-browser TypeScript mock, except "Backups kept" and the version check inside the
+app. The mock (`ui/src/engine`, `ui/src/mock`) is deleted screen by screen as the Rust simulator
+takes over (ADR-0028). Do not add logic to it.
 
 ## 3. Where things are
 

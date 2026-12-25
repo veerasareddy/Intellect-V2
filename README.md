@@ -10,9 +10,12 @@ The owner approved the task list of the first milestone on 2026-12-23
 (`docs/proposals/2026-12-23-m0-task-list.md`). Independent reviews followed; their corrections
 are in ADR-0036, and the owner renewed the freeze with it. A comparison with V1 followed; its
 corrections are in ADR-0037, and the owner renewed the freeze again on 2026-12-24, and twice
-more that day, with ADR-0038 and ADR-0039 and with ADR-0040 to ADR-0043. The UI, the specification and the first Rust crates exist.
-There is no trading engine, no broker connection and no network call yet. Now: milestone **M0**,
-an installable shell with CI on three operating systems (`docs/spec/plan/27-roadmap.md`).
+more that day, with ADR-0038 and ADR-0039 and with ADR-0040 to ADR-0043. The UI, the
+specification, the Rust workspace, the desktop app and its unsigned installers for three systems
+exist. The engine keeps a journal and serves one setting, "Backups kept"; every other screen runs on
+simulated data. There is no trading logic, no broker connection and no network call yet. Now: the
+end of milestone **M0**, an installable shell with CI on three operating systems
+(`docs/spec/plan/27-roadmap.md`; its report is `docs/proposals/2026-12-24-m0-exit-report.md`).
 
 Nothing here promises profit. No strategy trades live without evidence and the owner's approval.
 
@@ -40,17 +43,17 @@ market.
 | `ui/` | The approved UI (React, TypeScript, Vite). `ui/tests/` holds the Playwright browser tests |
 | `scripts/` | Spec checker, dev server, review bundle, and the frozen mock's manifest generator |
 | `.github/workflows/` | CI |
-| `.kiro/steering/` | One file that includes `CLAUDE.md` |
+| `.kiro/steering/` | Two files: one includes `CLAUDE.md`, one includes specs 05 and 06 for work under `crates/` |
+| `crates/` | The Rust engine: `core`, `storage`, `api` and `runtime`; `market`, `trading`, `adapters` and `research` are still empty |
+| `desktop/` | The Tauri 2 app that hosts the engine |
+| `xtask/` | The one build and check entry point (`cargo xtask`) |
+| `testdata/` | The measurement of the commit time (`perf/`). Golden vectors and small recorded sessions follow |
 
-Created by milestone M0 and later (the full tree is in spec 04 §9):
+Created by later milestones (the full tree is in spec 04 §9):
 
 | Path | What it will be |
 |---|---|
-| `crates/` | The Rust workspace: `core`, `market`, `trading`, `adapters`, `storage`, `research`, `api`, `runtime` |
-| `desktop/` | The Tauri 2 app that hosts the engine |
-| `xtask/` | The one build and check entry point (`cargo xtask`) |
 | `content/` | Data files shipped with the app: calendars, fee schedules, templates, wealth plans |
-| `testdata/` | Golden vectors and small recorded sessions used by tests |
 | `research/` | The hypothesis registry, data-set register and study reports |
 
 The owner's data (database, recordings, backups, logs) lives in the operating system's app-data
@@ -64,11 +67,14 @@ folder and never in this repository.
 | `node scripts/check-spec.mjs` | Spec checks: ids, tests, operations, config fields, scope |
 | `cd ui && npm run check` | Typecheck, lint, dead-code check and unit tests |
 | `cd ui && npm run test:e2e` | Browser tests: every page, main actions, no network |
+| `cargo xtask check` | Every check of the Rust code, with the spec check and the contract check |
+| `cargo xtask release` | Build the installers of this system into `target/installers/` |
+| `cargo xtask smoke <installer>` | Install it, test the app in a real window, remove it |
 | `./scripts/review-zip.sh` | Pack the project, and only the project, into one zip for review |
 
 Node 22 is required. `scripts/dev.sh` uses a private Node 22 in `~/.intellect-v2-tools/node`
 (outside this folder; set `INTELLECT_TOOLS` to move it) when present, otherwise the Node 22 on
-your PATH.
+your PATH. Rust work needs `rustup`, `cargo-deny` and `tauri-cli`.
 
 ## Rules
 
