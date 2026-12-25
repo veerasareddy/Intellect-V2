@@ -1,6 +1,6 @@
 # ADR-0053 — What the signals, the settlement and the update found
 
-**Status:** PROPOSED. **Nothing of it holds before the owner freezes it.**
+**Status:** Accepted. **The owner renewed the freeze with this record on 2026-12-25** (decision D-75).
 **Changes the wording of one requirement:** REQ-REL-003 (point 25). None is added or retired.
 **Amends:** 01 (that requirement), 04 §4, §7 and §7a, 05 §1a, §3a and one reason of §5, 08 §Order (T-FSM-256, T-FSM-312, T-FSM-362), §Feed quality (T-FSM-363, new),
 §Definition (T-FSM-208, T-FSM-365, new) and §Update by hand (T-FSM-330, T-FSM-360, T-FSM-364, new), 09 §3, §5, §5a and §6, 10 §2, §3, §3a, §3b and §10,

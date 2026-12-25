@@ -1,6 +1,6 @@
 # ADR-0054 — What the protection, the tables and the settings found
 
-**Status:** PROPOSED. **Nothing of it holds before the owner freezes it.**
+**Status:** Accepted. **The owner renewed the freeze with this record on 2026-12-25** (decision D-75).
 
 **What changes for you:**
 
@@ -8,7 +8,7 @@
   2 contracts at 1.20 and 2 at 1.40, then 2 are sold. The oldest go first, so you hold the two at 1.40. The proposal counts the stops from 1.30, the mean of all that
   the trade bought, as the target does already. A stop at 60 % then acts at 0.52. Counted from 1.40 it would act at 0.56. So here it comes later, and what you hold has
   lost about 63 % of its own cost. When the second purchase is the cheaper one, the stop comes sooner. After the time stop, the target can lie below what
-  you paid for what you still hold. **This is your choice; the other ways are at the end.**
+  you paid for what you still hold. **You chose this way with the freeze (D-75); the other ways are at the end.**
 - When several faults stop the app, it keeps all of them and names the first as the cause. An alert about too many sell orders names each order.
 - An update that fails never puts old data over newer records, also when the app updates itself one day. Intellect may then not start, and no stop runs, until a
   corrected build is there. What already rests at your broker, as a rule the target sell, works on until its trading session ends.
