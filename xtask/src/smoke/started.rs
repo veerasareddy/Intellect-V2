@@ -1,19 +1,25 @@
 //! A program that the smoke test has started. None can hold the test up: each has a limit, all of
-//! them together have one, and one that does not even die when it is killed is left behind.
+//! them together have one, and one that does not even die when it is killed is left behind. When
+//! the test is stopped, the app and the watch are ended at once.
 
 use std::cell::Cell;
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::thread;
 use std::time::Duration;
 
 /// The pause between two looks.
 pub(super) const LOOK: Duration = Duration::from_millis(100);
-/// How many looks a killed program has to be gone.
-const DYING: u32 = 50;
+/// How many looks a killed program has to be gone, and then its files.
+pub(super) const ENDING: u32 = 50;
+
+/// Whether the test was stopped.
+pub(super) type Stop = Arc<AtomicBool>;
 
 /// A program that runs. It is killed at the latest with this value.
 pub(super) struct Started {
@@ -24,6 +30,8 @@ pub(super) struct Started {
     limit: Duration,
     /// What the whole test has left, for this program and all others.
     left: Rc<Cell<Duration>>,
+    /// What ends it before its limit.
+    stop: Stop,
 }
 
 impl Started {
@@ -39,6 +47,8 @@ impl Started {
         let file = File::create(&log).map_err(|error| super::failed("create", &log, &error))?;
         let errors = file.try_clone();
         let errors = errors.map_err(|error| super::failed("open", &log, &error))?;
+        // One that asks a question ends then, and does not wait for an answer.
+        command.stdin(Stdio::null());
         let child = command.stdout(file).stderr(errors).spawn();
         let child = child.map_err(|error| {
             let program = command.get_program().display();
@@ -50,7 +60,15 @@ impl Started {
             log,
             limit,
             left: Rc::clone(left),
+            stop: Stop::default(),
         })
+    }
+
+    /// Without this a program goes on when the test is stopped. What installs or unpacks has to:
+    /// half of its work could not be undone.
+    pub(super) fn ends_with(mut self, stop: &Stop) -> Self {
+        self.stop = Arc::clone(stop);
+        self
     }
 
     pub(super) fn id(&self) -> u32 {
@@ -98,7 +116,7 @@ impl Started {
     fn until<T>(&mut self, mut look: impl FnMut(&mut Self) -> Option<T>) -> Result<T, String> {
         // The clock is not read here, so only the pauses count.
         let mut left = self.limit;
-        while !left.is_zero() && !self.left.get().is_zero() {
+        while !left.is_zero() && !self.left.get().is_zero() && !self.stop.load(SeqCst) {
             if let Some(found) = look(self) {
                 return Ok(found);
             }
@@ -107,9 +125,16 @@ impl Started {
             self.left.set(self.left.get().saturating_sub(LOOK));
         }
         let _ = self.child.kill();
-        let gone = gone(&mut self.child, DYING);
-        let limit = (!self.left.get().is_zero()).then_some(self.limit);
-        Err(passed(&self.name, self.id(), limit, gone))
+        let gone = gone(&mut self.child, ENDING);
+        let name = &self.name;
+        let why = if self.stop.load(SeqCst) {
+            format!("the test was stopped, and `{name}`")
+        } else if self.left.get().is_zero() {
+            format!("the whole test passed its limit, and `{name}`")
+        } else {
+            format!("`{name}` passed the limit of {:?} and", self.limit)
+        };
+        Err(broken_off(&why, self.id(), gone))
     }
 }
 
@@ -117,32 +142,32 @@ impl Drop for Started {
     fn drop(&mut self) {
         // Neither does anything once it has ended.
         let _ = self.child.kill();
-        gone(&mut self.child, DYING);
+        gone(&mut self.child, ENDING);
     }
 }
 
 /// Whether the program has ended within so many looks. A killed one can live on: one that belongs
 /// to another user, as `sudo` does, or one that waits for a disk that does not answer.
 fn gone(child: &mut Child, looks: u32) -> bool {
+    comes_true(looks, || !matches!(child.try_wait(), Ok(None)))
+}
+
+/// Looks at most so many times, with the pause after each look that was in vain.
+pub(super) fn comes_true(looks: u32, mut look: impl FnMut() -> bool) -> bool {
     (0..looks).any(|_| {
-        let gone = !matches!(child.try_wait(), Ok(None));
-        if !gone {
+        let found = look();
+        if !found {
             thread::sleep(LOOK);
         }
-        gone
+        found
     })
 }
 
-/// `limit` is that of the program, or `None` when the whole test has passed its own.
-fn passed(name: &str, id: u32, limit: Option<Duration>, gone: bool) -> String {
-    let passed = match limit {
-        Some(limit) => format!("`{name}` passed the limit of {limit:?} and"),
-        None => format!("the whole test passed its limit, and `{name}`"),
-    };
+fn broken_off(why: &str, id: u32, gone: bool) -> String {
     if gone {
-        format!("{passed} was ended as process {id}")
+        format!("{why} was ended as process {id}")
     } else {
-        format!("{passed} cannot be ended: process {id} still runs")
+        format!("{why} cannot be ended: process {id} still runs")
     }
 }
 
@@ -156,7 +181,7 @@ mod tests {
         let mut child = Command::new("sleep").arg("30").spawn().unwrap();
         assert!(!gone(&mut child, 2));
         child.kill().unwrap();
-        assert!(gone(&mut child, DYING));
+        assert!(gone(&mut child, ENDING));
         assert!(gone(&mut child, 1));
     }
 
@@ -177,26 +202,25 @@ mod tests {
     }
 
     #[test]
-    fn what_passed_a_limit_is_said_with_what_became_of_it() {
-        let limit = Some(Duration::from_secs(3));
-        for (limit, gone, said) in [
-            (
-                limit,
-                true,
-                "`x` passed the limit of 3s and was ended as process 7",
-            ),
-            (
-                limit,
-                false,
-                "`x` passed the limit of 3s and cannot be ended: process 7 still runs",
-            ),
-            (
-                None,
-                true,
-                "the whole test passed its limit, and `x` was ended as process 7",
-            ),
+    fn what_was_broken_off_is_said_with_what_became_of_it() {
+        let why = "`x` passed the limit of 3s and";
+        for (gone, said) in [
+            (true, "was ended as process 7"),
+            (false, "cannot be ended: process 7 still runs"),
         ] {
-            assert_eq!(passed("x", 7, limit, gone), said);
+            assert_eq!(broken_off(why, 7, gone), format!("{why} {said}"));
+        }
+    }
+
+    #[test]
+    fn a_look_is_taken_again_until_it_finds_something_or_there_were_enough() {
+        for (finds_at, looks, found) in [(1, 1, true), (3, 3, true), (4, 3, false)] {
+            let mut taken = 0;
+            let came = comes_true(3, || {
+                taken += 1;
+                taken == finds_at
+            });
+            assert_eq!((came, taken), (found, looks));
         }
     }
 }

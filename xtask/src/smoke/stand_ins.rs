@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::tests::Temp;
+use started::LOOK;
 use std::fs::Permissions;
 use std::net::{Ipv4Addr, TcpListener};
 use std::os::unix::fs::PermissionsExt;
@@ -28,7 +29,7 @@ case "$mode $step" in
 "silent first") exit 0 ;;
 "stuck first") mkdir -p "$data/kept/file"; chmod 500 "$data/kept"; exit 1 ;;
 "killed first") result true; kill -9 $$ ;;
-"hangs first") exec sleep 20 ;;
+"hangs first") echo $$ > "$dir/hangs"; exec sleep 20 ;;
 esac
 case "$mode $file" in
 "early "*/over.json) exit ;;
@@ -177,9 +178,39 @@ fn tool(temp: &Temp) -> impl Fn(&str) -> PathBuf {
 }
 
 fn test(temp: &Temp, os: &str, ending: &str) -> Result<(), String> {
+    test_until(temp, os, ending, Stop::default())
+}
+
+fn test_until(temp: &Temp, os: &str, ending: &str, stop: Stop) -> Result<(), String> {
     let installer = temp.0.join(format!("x.{ending}"));
     let run = temp.0.join("run");
-    smoke(&installer, os, run, limits(LONG, 10 * LONG), &tool(temp))
+    let limits = limits(LONG, 10 * LONG);
+    smoke(&installer, os, run, limits, stop, &tool(temp))
+}
+
+/// Runs the test and stops it as soon as the file `moment` is there. Says why it failed, and gives
+/// the calls after that moment.
+fn stopped(temp: &Temp, os: &str, ending: &str, moment: &str) -> (String, String) {
+    let (stop, file) = (Stop::default(), temp.0.join(moment));
+    let (there, before) = (Arc::clone(&stop), temp.0.join("calls"));
+    let stops = thread::spawn(move || {
+        let came = comes_true(600, || file.exists());
+        let before = fs::read_to_string(before).unwrap_or_default();
+        there.store(true, SeqCst);
+        assert!(came);
+        before
+    });
+    let failed = test_until(temp, os, ending, stop).unwrap_err();
+    let before = stops.join().unwrap();
+    let after = calls(temp).strip_prefix(&before).unwrap().to_owned();
+    (failed, after)
+}
+
+/// Whether the process whose id is in that file still runs.
+fn runs(temp: &Temp, file: &str) -> bool {
+    let id = fs::read_to_string(temp.0.join(file)).unwrap();
+    let asked = Command::new("kill").args(["-0", id.trim()]).output();
+    asked.unwrap().status.success()
 }
 
 /// The test on an AppImage, whose installer is its app.
@@ -357,12 +388,55 @@ fn a_program_that_passes_a_limit_is_ended() {
     }
 }
 
+/// The app is ended at once and no other start of it follows.
+#[test]
+fn a_test_that_is_stopped_ends_the_app_and_removes_everything() {
+    let temp = setup("deb");
+    fs::write(temp.0.join("mode"), "hangs").unwrap();
+    let watch = temp.0.join("watch");
+    temp.script("ps", &format!("echo $PPID > '{}'\n{PS}", watch.display()));
+    let (failed, after) = stopped(&temp, "linux", "deb", "hangs");
+    let said = "failed: first: the test was stopped, and `first` was ended as process ";
+    assert!(failed.contains(said), "{failed}");
+    assert_eq!(after, "sudo -n dpkg --purge intellect-v2\n");
+    assert!(!temp.0.join("run").exists());
+    assert!(!runs(&temp, "hangs"), "the app still runs");
+    let ended = comes_true(50, || !runs(&temp, "watch"));
+    assert!(ended, "the watch still runs");
+}
+
+/// What changes the system goes on to its end, since a half of it could not be undone. Then nothing
+/// new begins but the removal, which is not stopped.
+#[test]
+fn a_change_goes_on_when_the_test_is_stopped_and_is_then_undone() {
+    let slow = ": > \"$dir/changing\"; sleep 1; echo intellect-v2 >> \"$dir/packages\"
+        echo changed >> \"$dir/calls\"";
+    let temp = setup("deb");
+    fs::write(temp.0.join("change"), slow).unwrap();
+    let (failed, after) = stopped(&temp, "linux", "deb", "changing");
+    let said = "failed: install: the test was stopped\n";
+    assert!(failed.contains(said), "{failed}");
+    assert_eq!(after, "changed\nsudo -n dpkg --purge intellect-v2\n");
+    assert!(!temp.0.join("run").exists());
+
+    // So does the installer over the running app. The app is ended, and its data is not judged.
+    let temp = setup("deb");
+    fs::write(temp.0.join("over"), slow).unwrap();
+    let (failed, after) = stopped(&temp, "linux", "deb", "changing");
+    let said = "failed: over: the test was stopped\n";
+    assert!(failed.contains(said), "{failed}");
+    assert_eq!(after, "changed\nsudo -n dpkg --purge intellect-v2\n");
+    assert!(!runs(&temp, "pid"), "the app still runs");
+}
+
 /// A tool of the watch that hangs from the start, and one that hangs after the last look at the
 /// app.
 #[test]
 fn a_watch_that_hangs_ends_with_an_error() {
     let temp = setup("AppImage");
     temp.script("ps", "exec sleep 20");
+    // This watch lives so shortly that its flow could fall between two lists of another test.
+    temp.script("osascript", ":");
     let (app, run, tool) = (temp.0.join("x.AppImage"), temp.0.join("run"), tool(&temp));
     let smoke = Smoke::new(&app, "linux", run, limits(SHORT, LONG), &tool).unwrap();
     let failed = Watch::start(&smoke).err().unwrap();
@@ -396,6 +470,26 @@ fn a_watch_that_hangs_ends_with_an_error() {
     let failed = test(&temp, "linux", "AppImage").unwrap_err();
     let said = "failed: watch: the watch ended by itself: no such tool";
     assert!(failed.contains(said), "{failed}");
+}
+
+/// Windows keeps the files of a program for a moment after its end. Here the folder opens after two
+/// seconds, of the five that the removal waits.
+#[test]
+fn a_folder_that_opens_after_a_moment_is_removed() {
+    assert_eq!(ENDING * LOOK, Duration::from_secs(5));
+    let temp = setup("AppImage");
+    let (app, run, tool) = (temp.0.join("x.AppImage"), temp.0.join("run"), tool(&temp));
+    let mut smoke = Smoke::new(&app, "linux", run.clone(), limits(LONG, LONG), &tool).unwrap();
+    let kept = run.join("kept");
+    fs::create_dir_all(kept.join("file")).unwrap();
+    fs::set_permissions(&kept, Permissions::from_mode(0o500)).unwrap();
+    let opens = thread::spawn(move || {
+        thread::sleep(Duration::from_secs(2));
+        fs::set_permissions(kept, Permissions::from_mode(0o700)).unwrap();
+    });
+    assert_eq!(smoke.remove(), Ok(()));
+    assert!(!run.exists());
+    opens.join().unwrap();
 }
 
 #[test]
@@ -629,6 +723,12 @@ fn what_an_installer_does_over_the_running_app_is_measured() {
                  the running app: still runs\n";
     assert!(said.starts_with(first), "{said}");
 
+    // Windows can ask for a restart, because the running app keeps the old files until then.
+    let (result, said) = over(&format!("echo '{RESTART}'"));
+    assert_eq!(result, Ok(()));
+    let first = "the installer: it ended well, but a restart is needed\n";
+    assert!(said.starts_with(first), "{said}");
+
     // It ends the app and takes the program away, so an unpacked copy reads the data.
     let ends = "kill -9 \"$(cat \"$dir/pid\")\"; rm \"$dir/intellect-v2\"; sleep 0.5";
     let (result, said) = over(ends);
@@ -715,6 +815,50 @@ printf '\tservices = {\n\t\t   %s      - \t%s\n\t}\n\tservice stubs = {\n\t}\n}\
         let mut sh = Command::new("sh");
         sh.args(["-c", wait]).arg(temp.0.join("osascript.id"));
         assert!(sh.output().unwrap().status.success());
+    }
+}
+
+/// A process that begins after the first list of processes and ends before the last. Here it lives
+/// from a list of sockets with a gap until the next one is asked for.
+#[cfg(target_os = "macos")]
+#[test]
+fn t_sec_002_a_process_that_lives_only_while_macos_is_asked_again_is_named() {
+    let socket = "udp 127.0.0.1:7->127.0.0.1:9 of process 999997";
+    for (listed, said) in [
+        ("echo 999997 1 short", None),
+        (
+            "echo 999997 $(cat \"$dir/pid\") short",
+            Some(format!(
+                "sockets: `instance` holds a network socket: {socket} (short)"
+            )),
+        ),
+        // It ended before any list of processes, so it may have been the app's.
+        (
+            ":",
+            Some(format!(
+                "sockets: no list of processes has the owner of {socket},"
+            )),
+        ),
+    ] {
+        let temp = setup("AppImage");
+        let dir = format!("dir='{}'", temp.0.display());
+        let ps = format!("{dir}; [ ! -e \"$dir/lives\" ] || {listed}\n{PS}");
+        temp.script("ps", &ps);
+        let nettop = format!(
+            "{dir}; rm \"$dir/lives\" 2>/dev/null || [ ! -e \"$dir/pid\" ] &&
+            exec /usr/bin/nettop \"$@\"
+            : > \"$dir/lives\"; /usr/bin/nettop \"$@\" | grep -v '<->127.0.0.1:9,'
+            echo short.999997,,; echo 'udp4 127.0.0.1:7<->127.0.0.1:9,,'"
+        );
+        temp.script("nettop", &nettop);
+        let result = test(&temp, "linux", "AppImage");
+        match said {
+            None => assert_eq!(result, Ok(())),
+            Some(said) => {
+                let failed = result.unwrap_err();
+                assert!(failed.contains(&said), "{failed}");
+            }
+        }
     }
 }
 
