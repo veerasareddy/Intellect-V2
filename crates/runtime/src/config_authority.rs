@@ -1070,8 +1070,12 @@ mod tests {
         assert_eq!(lines, ids.iter().map(changed).collect::<Vec<_>>());
         let next = merged(&first, edits);
         assert_eq!(body(&next), stored.to_string());
-        let same = check(&next, &inside).unwrap_err();
-        assert_eq!(same.len(), ids.len());
+        let same = stored.as_object().unwrap().iter().map(|(id, value)| {
+            let value = value.as_str().map_or(value.to_string(), str::to_owned);
+            let problem = format!("{value} is its value already, so it changes nothing");
+            (id.clone(), problem)
+        });
+        assert_eq!(check(&next, &inside), Err(same.collect()));
 
         // A waiting row holds the two texts of its line, and the section the value in force.
         let served = |waiting| {

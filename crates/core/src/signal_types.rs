@@ -7,7 +7,7 @@
 use crate::config::SettingValue;
 use crate::contract::{ContractId, Right};
 use crate::definition::{DefinitionVersion, ScannerId, StrategyId};
-use crate::enums::{Book, Shield, VogOutcome, closed_enum};
+use crate::enums::{Book, Shield, VogOutcome, WealthPlan, closed_enum};
 use crate::id::{ConfigVersion, DecisionId};
 use crate::market_types::{Greeks, HistoryState, OptionFigures, Quote, Timed, Unqualified};
 use crate::num::{Pct, Px};
@@ -163,11 +163,23 @@ pub struct EntryTerms {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OrderPrice {
+    Limit(Px),
+    Market,
+}
+
+/// The profit target. It is resolved once: no later change of a setting reaches the trade
+/// (REQ-A-020, REQ-CFG-005).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Target {
+    pub pct: Pct,
+    pub source: TargetSource,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExitTerms {
     pub shield: Shield,
-    /// Resolved once: no later change of a setting reaches the trade (REQ-A-020, REQ-CFG-005).
-    pub target_pct: Pct,
-    pub target_source: TargetSource,
+    pub target: Target,
 }
 
 /// What the market looked like when an entry was decided. It is never worked out again.
@@ -176,6 +188,8 @@ pub struct EntryMarket {
     pub at: TsNs,
     /// The last price of the underlying.
     pub underlying: Option<Px>,
+    /// The listed strike nearest to it.
+    pub atm_strike: Option<Px>,
     /// The quote and the Greeks of the contract.
     pub quote: Quote,
     pub greeks: Option<Timed<Greeks>>,
@@ -198,6 +212,21 @@ pub struct TradeProposal {
     pub series_version: NonZeroU32,
     pub entry: EntryTerms,
     pub exit: ExitTerms,
+    pub market: EntryMarket,
+}
+
+/// What the owner's ticket proposes (30 §1, §6). It has no side: a ticket that sells is an exit,
+/// and an exit asks nobody for approval (REQ-SAF-004).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ticket {
+    pub contract: ContractId,
+    /// The owner's quantity. The rails check it, and nothing changes it.
+    pub qty: NonZeroU32,
+    pub price: OrderPrice,
+    /// `None`: the owner turned the target off.
+    pub target: Option<Target>,
+    /// `None`: the trade counts toward no plan.
+    pub wealth_plan: Option<WealthPlan>,
     pub market: EntryMarket,
 }
 
@@ -343,15 +372,14 @@ pub enum Judged {
     /// own (12 §9.3).
     Signal {
         strategy: StrategyRef,
-        signal: Signal,
+        signal: Box<Signal>,
+        /// The strike that the strategy chose. `None`: the selection was not reached or found none.
+        contract: Option<ContractId>,
         /// `None`: the signal pipeline ended it.
         proposal: Option<Box<TradeProposal>>,
     },
-    /// The owner's order from the ticket (30 §6).
-    Manual {
-        contract: ContractId,
-        market: Box<EntryMarket>,
-    },
+    /// The owner's order (30 §6).
+    Manual(Box<Ticket>),
 }
 
 /// How a Decision ended.
@@ -444,38 +472,47 @@ mod tests {
         }
     }
 
-    fn timed<T>(value: T) -> Option<Timed<T>> {
-        Some(Timed {
-            value,
-            source_ts: None,
-            recv_ts: TsNs(105),
-            epoch: FeedEpoch(2),
-            seq: Some(9),
-        })
-    }
-
+    /// Everything that can be there, and no two values alike: exchanged fields change the bytes.
     fn market() -> EntryMarket {
+        fn timed<T>(value: T, source_ts: Option<TsNs>) -> Option<Timed<T>> {
+            Some(Timed {
+                value,
+                source_ts,
+                recv_ts: TsNs(105),
+                epoch: FeedEpoch(2),
+                seq: Some(9),
+            })
+        }
         let price = Px::from_micros;
         let reading = |value| Some(Reading::from_millionths(value));
-        let side = |price, size| timed(QuoteSide { price, size });
+        let bid = QuoteSide {
+            price: price(4_000_000),
+            size: Some(Qty::new(12)),
+        };
+        let ask = QuoteSide {
+            price: price(4_100_000),
+            size: None,
+        };
+        let greeks = Greeks {
+            delta: reading(300_000),
+            gamma: reading(4_000),
+            theta: reading(-1_500_000),
+            vega: reading(210_000),
+            iv: reading(145_000),
+        };
         EntryMarket {
             at: TsNs(110),
             underlying: Some(price(5_890_250_000)),
+            atm_strike: Some(price(5_890_000_000)),
             quote: Quote {
-                bid: side(price(4_000_000), Some(Qty::new(12))),
-                ask: side(price(4_100_000), None),
+                bid: timed(bid, Some(TsNs(101))),
+                ask: timed(ask, None),
             },
-            greeks: timed(Greeks {
-                delta: reading(300_000),
-                gamma: None,
-                theta: reading(-1_500_000),
-                vega: None,
-                iv: reading(145_000),
-            }),
+            greeks: timed(greeks, Some(TsNs(99))),
             vix: Some(price(15_600_000)),
             figures: OptionFigures {
                 atm_iv: reading(150_000),
-                iv_rank: None,
+                iv_rank: reading(38_000_000),
                 expected_move: reading(24_515_860),
                 put_call: reading(910_000),
                 net_gex: reading(-2_000_000),
@@ -526,6 +563,11 @@ mod tests {
         ConfigVersion::of(43, b"{}")
     }
 
+    fn target(source: TargetSource) -> Target {
+        let pct = Pct::from_micros(250_000);
+        Target { pct, source }
+    }
+
     /// An approved entry of a strategy, with something at every place that can hold it.
     fn approved() -> Decision {
         let strike = |strike: &str, fault| SkippedStrike {
@@ -561,8 +603,7 @@ mod tests {
             },
             exit: ExitTerms {
                 shield: Shield::Day,
-                target_pct: Pct::from_micros(250_000),
-                target_source: TargetSource::LaneVixBucket,
+                target: target(TargetSource::LaneVixBucket),
             },
             market: market(),
         };
@@ -599,7 +640,8 @@ mod tests {
             book: Book::Paper,
             judged: Judged::Signal {
                 strategy: strategy(),
-                signal,
+                signal: Box::new(signal),
+                contract: Some(contract()),
                 proposal: Some(Box::new(proposal)),
             },
             gates: vec![
@@ -621,25 +663,65 @@ mod tests {
         }
     }
 
-    /// A manual order that a gate refused.
+    /// A signal without a contract. The strategy chose the strike, and Confirm refused it.
+    fn no_go() -> Decision {
+        let signal = Signal {
+            scanner: scanner(),
+            on: SignalOn::Instrument {
+                underlying: UnderlyingId::Qqq,
+                right: Right::Put,
+            },
+            price: None,
+            time_frame: TimeFrame::Min5,
+            bar_ts: TsNs(1_000),
+            bar_close: TsNs(301_000),
+            bar_count: 780,
+            conditions: vec![],
+            skipped: vec![],
+        };
+        Decision {
+            decision_id: id(),
+            plan_epoch: Some(7),
+            book: Book::Live,
+            judged: Judged::Signal {
+                strategy: strategy(),
+                signal: Box::new(signal),
+                contract: Some("QQQ:QQQ:20261112:610:P".parse().unwrap()),
+                proposal: None,
+            },
+            gates: vec![gate(Gate::Vog, Verdict::Fail, vec![])],
+            vog: Some(VogOutcome::NoGo),
+            receipt: None,
+            outcome: Outcome::Suppressed(Reason::new(ReasonCode::UnknownId, [])),
+            trace: vec![],
+        }
+    }
+
+    /// A manual order that a gate refused, with nothing known of the market.
     fn refused() -> Decision {
         let evidence = [("kind", EvidenceValue::Text("book".to_owned()))];
         let market = EntryMarket {
             at: TsNs(110),
             underlying: None,
+            atm_strike: None,
             quote: Quote::default(),
             greeks: None,
             vix: None,
             figures: OptionFigures::default(),
         };
+        let ticket = Ticket {
+            contract: contract(),
+            qty: NonZeroU32::new(10).unwrap(),
+            price: OrderPrice::Limit(Px::from_micros(4_000_000)),
+            target: Some(target(TargetSource::Ticket)),
+            wealth_plan: Some(WealthPlan::Wm235k),
+            market,
+        };
         Decision {
             decision_id: id(),
             plan_epoch: None,
             book: Book::Dry,
-            judged: Judged::Manual {
-                contract: contract(),
-                market: Box::new(market),
-            },
+            judged: Judged::Manual(Box::new(ticket)),
             gates: vec![gate(Gate::RiskRails, Verdict::Fail, vec![])],
             vog: None,
             receipt: None,
@@ -649,8 +731,13 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_decision_is_stored_in_the_bytes_of_its_first_version() {
+    fn a_refused_ticket_is_stored_in_the_bytes_of_its_first_version() {
         is_its_sample(&refused(), REFUSED);
+    }
+
+    #[test]
+    fn a_strike_that_confirm_refused_is_stored_in_the_bytes_of_its_first_version() {
+        is_its_sample(&no_go(), NO_GO);
     }
 
     #[test]
@@ -661,26 +748,31 @@ mod tests {
     // The records as the first version wrote them. Every later version reads these bytes.
     const REFUSED: &str = "\
         019b76daa87b7f5a875ca9ea93f1edc500020118535058573a5350583a32303236313131323a353930303a43\
-        dc010000000000000000000000010901010462617273019003000000020a554e4b4e4f574e5f494401046b69\
-        6e640004626f6f6b00";
+        0a0080a4e80301a0c21e000102dc01000000000000000000000000010901010462617273019003000000020a\
+        554e4b4e4f574e5f494401046b696e640004626f6f6b00";
+    const NO_GO: &str = "\
+        019b76daa87b7f5a875ca9ea93f1edc5010700000a7370785f6f73735f326d030f7370785f6f73735f63616c\
+        6c5f326d010102010002d00f90df248c06000001165151513a5151513a32303236313131323a3631303a5000\
+        01040101046261727301900300010100020a554e4b4e4f574e5f49440000";
     const APPROVED: &str = "\
         019b76daa87b7f5a875ca9ea93f1edc5010701000a7370785f6f73735f326d030f7370785f6f73735f63616c\
         6c5f326d010018535058573a5350583a32303236313131323a353930303a4301a0b1ee0301d00fd0e20e9e0f\
         0400000101000100010d4f5054494f4e5f535452494b45010472766f6c0001020401010103564958010c7072\
         6963655f76735f656d610103656d6105a0c9c50e01000202000002000318535058573a5350583a3230323631\
         3131323a353930353a43000318535058573a5350583a32303236313131323a353931303a4301051853505857\
-        3a5350583a32303236313131323a353931353a430201019b76daa87b7f5a875ca9ea93f1edc50a7370785f6f\
-        73735f326d030f7370785f6f73735f63616c6c5f326d012b44136fa355b3678a1146ad16f7e8649e94fb4fc2\
-        1fe77e8310c060f61caaff8a18535058573a5350583a32303236313131323a353930303a43010080a4e803ac\
-        0201a0c21e01dc0101a0d4b0f12b0180a4e803011800d20102010901c0bef4030000d2010201090101c0cf24\
-        0001bf8db7010001d0d91100d2010201090180a6f00e01e0a7120001a8d4b01701e08a6f01ff91f4010180ec\
-        d6fa2b0200000104626172730190030004000104626172730190030400000101000100010d4f5054494f4e5f\
-        535452494b45010472766f6c0001020401010103564958010c70726963655f76735f656d610103656d6105a0\
-        c9c50e01000202000002000103012b44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61c\
-        aaff8a020c7269736b5f6361706974616c0480c8afa025000e6163636f756e74206571756974790a74617267\
-        65745f70637402a0c21e1a6c616e652e7370785f6f73735f326d2e7461726765745f706374011c696e737472\
-        756d656e742e5350582e737472696b655f77696e646f77010b656e7472795f6c696d697403c0dcea030380a4\
-        e8030c4f55545f4f465f53434f5045000200020003500103";
+        3a5350583a32303236313131323a353931353a43020118535058573a5350583a32303236313131323a353930\
+        303a4301019b76daa87b7f5a875ca9ea93f1edc50a7370785f6f73735f326d030f7370785f6f73735f63616c\
+        6c5f326d012b44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a18535058573a\
+        5350583a32303236313131323a353930303a43010080a4e803ac0201a0c21e01dc0101a0d4b0f12b01809292\
+        f12b0180a4e803011801ca01d20102010901c0bef4030000d2010201090101c0cf2401c03e01bf8db70101a0\
+        d11901d0d91101c601d2010201090180a6f00e01e0a7120180d69e2401a8d4b01701e08a6f01ff91f4010180\
+        ecd6fa2b0200000104626172730190030004000104626172730190030400000101000100010d4f5054494f4e\
+        5f535452494b45010472766f6c0001020401010103564958010c70726963655f76735f656d610103656d6105\
+        a0c9c50e01000202000002000103012b44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f6\
+        1caaff8a020c7269736b5f6361706974616c0480c8afa025000e6163636f756e74206571756974790a746172\
+        6765745f70637402a0c21e1a6c616e652e7370785f6f73735f326d2e7461726765745f706374011c696e7374\
+        72756d656e742e5350582e737472696b655f77696e646f77010b656e7472795f6c696d697403c0dcea030380\
+        a4e8030c4f55545f4f465f53434f5045000200020003500103";
 
     #[test]
     fn a_verdict_and_an_outcome_are_their_registered_texts_in_json() {
@@ -714,6 +806,8 @@ mod tests {
         starts(&StrikeFault::History(HistoryState::Unfilled), 0);
         starts(&StrikeFault::Quote(Unqualified::Warming), 1);
         starts(&StrikeFault::GreeksStale, 2);
+        starts(&OrderPrice::Limit(Px::from_micros(1)), 0);
+        starts(&OrderPrice::Market, 1);
         let reason = || Reason::new(ReasonCode::UnknownId, []);
         starts(&Outcome::Approved, 0);
         starts(&Outcome::NoTrade(reason()), 1);

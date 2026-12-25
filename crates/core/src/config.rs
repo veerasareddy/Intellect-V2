@@ -668,6 +668,7 @@ mod tests {
             "instrument.{instrument}.on",
             ValueType::Flag(Shipped::One(true)),
         ),
+        entry("venue.{venue}.on", ValueType::Flag(Shipped::One(true))),
     ];
 
     /// The settings of `EVERY_KIND` with two strategies and a scanner.
@@ -694,6 +695,7 @@ mod tests {
     fn a_setting_stands_once_for_each_item_of_its_id_with_the_default_of_the_item() {
         use SettingValue::{Flag, Int, Unset};
         let instrument = |id: &str| vec![Item::Instrument(id.parse().unwrap())];
+        let venue = |id: &str| vec![Item::Venue(id.parse().unwrap())];
         let lane = |id: &str| Item::Strategy(id.parse().unwrap());
         let off = SettingValue::Text("OFF".to_owned());
         let expected = [
@@ -701,12 +703,8 @@ mod tests {
             ("instrument.SPY.tradeable", instrument("SPY"), Flag(true)),
             // The VIX is not in the list of the defaults, so it has no such setting.
             ("instrument.QQQ.tradeable", instrument("QQQ"), Flag(false)),
-            ("venue.ibkr.wait", vec![Item::Venue(VenueId::Ibkr)], Int(3)),
-            (
-                "venue.tastytrade.wait",
-                vec![Item::Venue(VenueId::Tastytrade)],
-                Int(5),
-            ),
+            ("venue.ibkr.wait", venue("ibkr"), Int(3)),
+            ("venue.tastytrade.wait", venue("tastytrade"), Int(5)),
             (
                 "shield.rapid.stop",
                 vec![Item::Shield(Shield::Rapid)],
@@ -782,6 +780,8 @@ mod tests {
             ("instrument.SPY.on", instrument("SPY"), Flag(true)),
             ("instrument.QQQ.on", instrument("QQQ"), Flag(true)),
             ("instrument.VIX.on", instrument("VIX"), Flag(true)),
+            ("venue.ibkr.on", venue("ibkr"), Flag(true)),
+            ("venue.tastytrade.on", venue("tastytrade"), Flag(true)),
         ];
         let fields = every_kind();
         let found = fields.iter().map(|field| {
@@ -808,7 +808,7 @@ mod tests {
             "instrument.IWM.on",
             "instrument.spx.on",
             "instrument.VIX.tradeable",
-            "venue.sim.wait",
+            "venue.sim.on",
             "shield.RAPID.stop",
             "lane.first.only_if.C",
             "lane.{lane}.scanners",
