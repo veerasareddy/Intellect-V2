@@ -1,0 +1,77 @@
+# SPX, the S&P 500 index, and the records of its option series.
+#
+# An entry has its source beside it: the page, the day on which it was read, and whether the page
+# itself says it (`confirmed`) or not quite (`provisional`). A change of this file is a new version.
+
+version = 1
+
+[instrument]
+symbol = "SPX"
+name = "S&P 500 Index"
+type = "index"
+exchange = "CBOE"
+currency = "USD"
+multiplier = 100
+lot_size = 1
+strike_step = "5"
+trading_class = "SPXW"
+session = "rth"
+calendar = "CBOE_INDEX_OPTIONS"
+fee_schedule = "US_OPTIONS_STD"
+display_order = 1
+color = "#c9a84c"
+icon = "🏛️"
+source = { page = "docs/spec/data/11-market-data.md", read = "20261224", status = "confirmed" }
+
+# A record holds for every expiry of its class from `from` on, until a newer version of the same
+# class does. A record is never changed or removed: orders, executions and trades name the version
+# that they were made under. A change is a new record at the end, with the next version of its
+# class and its reason. Another deliverable is another class.
+[[series]]
+class = "SPXW"
+version = 1
+reason = "The first record"
+from = "20261224"
+
+[series.terms]
+settlement = "PM"
+exercise_style = "EUROPEAN"
+multiplier = 100
+deliverable_shares = 0 # It pays the difference to the settlement value in cash.
+source = { page = "https://www.cboe.com/tradable_products/sp_500/spx_weekly_options/specifications/", read = "20261224", status = "confirmed" }
+
+# Clock times of the calendar's zone, on the expiry date.
+[series.last_trade]
+normal = "15:00"
+early_close = "12:00"
+source = { page = "https://www.cboe.com/tradable-products/sp-500/spx-options/spx-specifications/", read = "20261224", status = "confirmed" }
+
+[series.price_steps]
+steps = [{ below = "3.00", tick = "0.05" }, { tick = "0.10" }]
+source = { page = "https://www.cboe.com/tradable_products/sp_500/spx_options/specifications/", read = "20261224", status = "provisional" }
+
+# The monthly class, which settles at the opening of its expiry date. It is here so that nobody takes
+# one for the other (05 §1). It is not the trading class, so an order on it is refused.
+[[series]]
+class = "SPX"
+version = 1
+reason = "The first record"
+from = "20261224"
+
+[series.terms]
+settlement = "AM"
+exercise_style = "EUROPEAN"
+multiplier = 100
+deliverable_shares = 0 # It pays the difference to the settlement value in cash.
+source = { page = "https://www.cboe.com/tradable-products/sp-500/spx-options/spx-specifications/", read = "20261224", status = "confirmed" }
+
+# On the session before the expiry date. The page does not give the time on an early-close day; the
+# earliest one is taken.
+[series.last_trade]
+normal = "16:00"
+early_close = "12:00"
+source = { page = "https://www.cboe.com/tradable-products/sp-500/spx-options/spx-specifications/", read = "20261224", status = "provisional" }
+
+[series.price_steps]
+steps = [{ below = "3.00", tick = "0.05" }, { tick = "0.10" }]
+source = { page = "https://www.cboe.com/tradable_products/sp_500/spx_options/specifications/", read = "20261224", status = "provisional" }

@@ -325,6 +325,13 @@ The entries added by ADR-0046, each built with its refusal path in the milestone
 | `NO_SESSION_TO_REPLAY` | `CONFIG` | "No stored session holds everything this draft reads, so it could not be tried out. Missing: {missing}. Preview it again when such a session is stored; until then it cannot be applied" | `{missing: list of InstrumentId}`: every instrument the draft reads that no stored session holds; when each is held somewhere but never all in one session, all of them |
 | `RISK_COMMITTED_OVER_CAPITAL` | `RISK` | "The open trades on {account} can lose more than its risk capital allows now ({committed} of {capital}), so no new trade is taken on any account. Stops and exits go on. Nothing to do: entries start again when enough of these trades have closed" | `{account: text, committed: money, capital: money}` |
 
+The entries whose names were reserved, each written by the task that built its refusal path:
+
+| `code` | `category` | `text` (template) | `evidence_schema` |
+|---|---|---|---|
+| `CALENDAR_UNKNOWN` | `SYSTEM` | "Intellect has no trading hours of {instrument} for this date, so nothing is traded on it. Its calendar goes from {from} to {to}. If the date is not between them, install the newest version of Intellect. Otherwise there is nothing to do" | `{instrument: InstrumentId, from: date, to: date}`, the first and the last date of the instrument's calendar |
+| `SERIES_CHANGE_WITH_EXPOSURE` | `SYSTEM` | "A change of the {class} options that expire on {expiry} was refused, because you have an open position in them and it would settle, count or deliver in another way. The position keeps the terms it was opened with. This is the rule working. Nothing to do: the change can be used when the position is closed" | `{class: OptionClass, expiry: date, held: integer, newest: integer}`. `held` is the `series_version` of the position, `newest` that of the refused record (§1) |
+
 Every other code named in this specification is a reserved name: it keeps the meaning of the
 section that uses it and gets its entry here in the milestone that builds its refusal path. A
 code has one name in every spec file. The list below is not complete: it holds the reserved
@@ -341,7 +348,7 @@ names used by more than one section, and 19 §3 lists the ones a UI operation ca
 `DUPLICATE_COMMAND`, `CRASH_BEFORE_SEND`,
 `STRATEGY_NOT_LIVE_APPROVED`, `RISK_MAX_QTY`, `QUOTE_NOT_QUALIFIED`,
 `HISTORY_NOT_READY`, `SELL_OVERLAP`, `LEG_EXPOSURE`, `BROKER_SUMMARY_STALE`, `PLATFORM_NOT_READY`,
-`MANUAL_ROUTE_UNCONFIRMED`, `CALENDAR_UNKNOWN`, `WEALTH_EXCLUDED_BOOK`, `HALT_CONDITION_UNHEALTHY`,
+`MANUAL_ROUTE_UNCONFIRMED`, `WEALTH_EXCLUDED_BOOK`, `HALT_CONDITION_UNHEALTHY`,
 `LIVE_EVIDENCE_INSUFFICIENT`,
 `MARKET_SELL_REFUSED_LIVE_SELL`, `NO_DURABLE_RECORD`, `ACCOUNT_SUBMIT_HOLD`,
 `ORDER_OF_RUNNING_EXIT`.

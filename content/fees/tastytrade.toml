@@ -1,0 +1,91 @@
+# What tastytrade takes for an option (09 §2a). The simulated broker charges by it, and a fee that
+# tastytrade has not reported in time is estimated by it (09 §5). A fee of a real account is what
+# tastytrade reports.
+#
+# An amount has its source beside it: the page and the day on which it was read. All are `provisional`
+# until they have been compared with the reports of an account. Where two pages differ, the higher
+# amount stands here, so that no result looks better than it is. A fee that is waived for a time
+# stands here in full.
+#
+# An amount is in US dollars: `per_contract`, or `per_million` of the money that the contracts were
+# sold for. `below` is the premium under which it counts; the last amount has no bound. A line
+# without a `side` counts for buys and for sells. A change of this file is a new version.
+
+version = 1
+
+# Options on an index that one exchange lists: SPXW on Cboe Options.
+
+# The most per leg is for classes that more than one exchange lists, so there is none here.
+[schedule.US_OPTIONS_STD.commission]
+amounts = [{ per_contract = "1.00" }]
+closing_is_free = true
+source = { page = "https://tastytrade.com/pricing/", read = "20261225", status = "provisional" }
+
+# The clearing fee.
+[[schedule.US_OPTIONS_STD.exchange]]
+amounts = [{ per_contract = "0.10" }]
+source = { page = "https://tastytrade.com/commissions-and-fees/", read = "20261225", status = "provisional" }
+
+# The exchange fee for SPX. Another page has 0.60.
+[[schedule.US_OPTIONS_STD.exchange]]
+amounts = [{ per_contract = "0.65" }]
+source = { page = "https://tastytrade.com/learn/trading-products/other-products/indices/", read = "20261225", status = "provisional" }
+
+# The options regulatory fee. The exchange itself takes 0.01248.
+[[schedule.US_OPTIONS_STD.exchange]]
+amounts = [{ per_contract = "0.01925" }]
+source = { page = "https://support.tastytrade.com/support/s/solutions/articles/43000435233", read = "20261225", status = "provisional" }
+
+# The consolidated audit trail, from January 2027. Whether tastytrade passes it on is not said.
+[[schedule.US_OPTIONS_STD.exchange]]
+amounts = [{ per_contract = "0.0008" }]
+source = { page = "https://www.federalregister.gov/documents/2026/12/23/2026-26132/", read = "20261224", status = "provisional" }
+
+# The trading activity fee of FINRA. It is not taken before January 2027.
+[[schedule.US_OPTIONS_STD.exchange]]
+side = "SELL"
+amounts = [{ per_contract = "0.00329" }]
+source = { page = "https://www.finra.org/rules-guidance/rule-filings/sr-finra-2024-019/fee-adjustment-schedule", read = "20261224", status = "provisional" }
+
+# It is taken for the settlement in cash too.
+[schedule.US_OPTIONS_STD.exercise]
+amount = "5.00"
+source = { page = "https://support.tastyworks.com/support/solutions/articles/43000435308-settlement-and-expiration-of-cash-settled-index-options", read = "20261224", status = "provisional" }
+
+# Options on a fund that many exchanges list: SPY and QQQ. tastytrade names no fee of the exchange for
+# them beside the regulatory one.
+
+[schedule.US_ETF_OPTIONS.commission]
+amounts = [{ per_contract = "1.00" }]
+most_per_order = "10.00"
+closing_is_free = true
+source = { page = "https://tastytrade.com/pricing/", read = "20261225", status = "provisional" }
+
+[[schedule.US_ETF_OPTIONS.exchange]]
+amounts = [{ per_contract = "0.10" }]
+source = { page = "https://tastytrade.com/commissions-and-fees/", read = "20261225", status = "provisional" }
+
+# The options regulatory fee is that of the exchange. The filings of PHLX, NYSE Arca, MIAX, MIAX
+# Emerald, MIAX Pearl and MEMX were read; the highest is that of MIAX Pearl.
+[[schedule.US_ETF_OPTIONS.exchange]]
+amounts = [{ per_contract = "0.0240" }]
+source = { page = "https://www.federalregister.gov/documents/2026/07/16/2026-14264/", read = "20261225", status = "provisional" }
+
+[[schedule.US_ETF_OPTIONS.exchange]]
+amounts = [{ per_contract = "0.0008" }]
+source = { page = "https://www.federalregister.gov/documents/2026/12/23/2026-26132/", read = "20261224", status = "provisional" }
+
+[[schedule.US_ETF_OPTIONS.exchange]]
+side = "SELL"
+amounts = [{ per_contract = "0.00329" }]
+source = { page = "https://www.finra.org/rules-guidance/rule-filings/sr-finra-2024-019/fee-adjustment-schedule", read = "20261224", status = "provisional" }
+
+# The fee of the SEC (Section 31). Options on an index do not pay it.
+[[schedule.US_ETF_OPTIONS.exchange]]
+side = "SELL"
+amounts = [{ per_million = "20.60" }]
+source = { page = "https://www.sec.gov/rules-regulations/fee-rate-advisories/2026-2", read = "20261224", status = "provisional" }
+
+[schedule.US_ETF_OPTIONS.exercise]
+amount = "5.00"
+source = { page = "https://support.tastyworks.com/support/solutions/articles/43000435308-settlement-and-expiration-of-cash-settled-index-options", read = "20261224", status = "provisional" }
