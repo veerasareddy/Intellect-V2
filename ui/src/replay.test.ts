@@ -66,6 +66,11 @@ describe('the replay', () => {
     expect(replay.misses).toEqual([`${command} ${JSON.stringify(request)}`])
   })
 
+  it.each(['command_id', 'idempotency_key'])('has no answer for a command without its %s', (name) => {
+    const without = Object.fromEntries(Object.entries(envelope({ keep: 15 })).filter(([key]) => key !== name))
+    expect(replayed().call('config_save_draft', without)).toBeNull()
+  })
+
   it('does not take one command for another that carries the same body', () => {
     const apply = { line: { op: 'config.apply', request: envelope({ keep: 15 }) }, answer: 'applied', events: [] }
     const replay = createReplay(readRecording({ exchanges: [save(15, 'saved'), apply] }))

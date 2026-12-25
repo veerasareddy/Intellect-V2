@@ -36,7 +36,7 @@ test('a page inside the app reads, saves and hears the outcome from the replay',
   await expect(page.getByText('The engine holds 15.')).toBeVisible()
 })
 
-// The three tests below run on the engine's own recordings in `tests/fixtures`.
+// The four tests below run on the engine's own recordings in `tests/fixtures`.
 const applied = (page: Page, sent: number, version: number) => page.getByText(`Backups kept: ${String(sent)} was saved by the engine (its version ${String(version)}).`)
 
 test('config-apply: each save is shown as applied, with the version and value the engine gave', async ({ page, engine }) => {

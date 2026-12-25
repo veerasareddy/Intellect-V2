@@ -6,7 +6,7 @@ import type { TopicEvent } from './bridge'
 interface Copy<T> {
   /** As the engine last sent it; null while nothing has come. */
   readonly data: T | null
-  /** False while `data` is missing or may be old. */
+  /** False while `data` is missing or may be old. It stays true when messages just stop: M1-70. */
   readonly current: boolean
   /** Why the copy could not be kept up, in words. */
   readonly problem: string | null
@@ -28,11 +28,22 @@ const EMPTY = { data: null, current: false, problem: null } as const
 type Failure = Extract<TopicEvent<never, never>, { readonly kind: 'refused' | 'bridge_error' }>
 const why = (failure: Failure): string => (failure.kind === 'refused' ? `${failure.refusal.message} (${failure.refusal.reason_code})` : failure.message)
 
+/** A change that cannot be put in was missed, so the copy says that it is not current. */
+function changed<S, D>(held: Copy<S>, change: D, apply: (held: S, change: D) => S): Copy<S> {
+  // Only onto a current copy: nothing newer is applied to one that may have missed a change.
+  if (!held.current || held.data === null) return held
+  try {
+    return { ...held, data: apply(held.data, change) }
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : 'no reason given'
+    return { ...held, current: false, problem: `A change could not be applied: ${reason}` }
+  }
+}
+
 /** What the copy holds after one message. */
 function next<S, D>(held: Copy<S>, event: TopicEvent<S, D>, apply: (held: S, change: D) => S): Copy<S> {
   if (event.kind === 'snapshot') return { data: event.data, current: true, problem: null }
-  // Only onto a current copy: nothing newer is applied to one that may have missed a change.
-  if (event.kind === 'delta') return held.current && held.data !== null ? { ...held, data: apply(held.data, event.data) } : held
+  if (event.kind === 'delta') return changed(held, event.data, apply)
   if (event.kind === 'stale') return { ...held, current: false }
   return { ...held, current: false, problem: why(event) }
 }
@@ -41,9 +52,19 @@ function copyOf<S, D>(open: (listener: (event: TopicEvent<S, D>) => void) => () 
   let state: Copy<S> = EMPTY
   let close: (() => Promise<unknown>) | null = null
   const readers = new Set<{ readonly told: () => void }>()
+  // A reader that throws does not keep the news from the others; its error is still raised.
+  const tell = () => {
+    readers.forEach((reader) => {
+      try {
+        reader.told()
+      } catch (error) {
+        queueMicrotask(() => { throw error })
+      }
+    })
+  }
   const set = (value: Copy<S>) => {
     state = value
-    readers.forEach((reader) => { reader.told() })
+    tell()
   }
   const start = () => open((event) => { set(next(state, event, apply)) })
 
@@ -64,8 +85,9 @@ function copyOf<S, D>(open: (listener: (event: TopicEvent<S, D>) => void) => () 
     retry: () => {
       if (close === null) return
       void close()
-      set({ ...state, current: false, problem: null })
+      state = { ...state, current: false, problem: null }
       close = start()
+      tell() // after the new one stands: a reader that leaves now ends it
     },
   }
 }

@@ -28,8 +28,9 @@ const isObject = (value: unknown): value is Fields => typeof value === 'object' 
 const written = (value: unknown): string =>
   JSON.stringify(value, (_key, inner: unknown) => (isObject(inner) ? Object.fromEntries(Object.entries(inner).sort(([a], [b]) => (a < b ? -1 : 1))) : inner))
 
-const withoutPageMade = (request: unknown): unknown =>
-  isObject(request) ? Object.fromEntries(Object.entries(request).filter(([key]) => !PAGE_MADE.includes(key))) : request
+/** The keys stay, so that a command without one is not taken; only their values are passed over. */
+const masked = (request: unknown): unknown =>
+  isObject(request) ? Object.fromEntries(Object.entries(request).map(([key, value]) => [key, PAGE_MADE.includes(key) ? 'made by the page' : value])) : request
 
 function refuse(why: string): never {
   throw new Error(`Not a recording: ${why}`)
@@ -49,7 +50,7 @@ function exchange(value: unknown): Exchange {
   const request = transport ? line : line.request
   return {
     command: transport ? line.op : line.op.replace('.', '_'),
-    sent: written(withoutPageMade(request)),
+    sent: written(masked(request)),
     isCommand: isObject(request) && PAGE_MADE.every((key) => key in request),
     answer,
     events,
@@ -104,7 +105,7 @@ export function createReplay(recording: Recording, { loseChange }: Options = {})
     misses,
     /** Null when there is no recorded answer. */
     call(command: string, request: unknown): Reply | null {
-      const sent = written(withoutPageMade(request))
+      const sent = written(masked(request))
       const commands = recording.filter((one) => one.isCommand)
       const isCommand = commands.some((one) => one.command === command)
       const next = isCommand ? commands[answered] : stretch().find((one) => one.command === command && one.sent === sent)
