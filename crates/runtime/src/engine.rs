@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use storage::boot::{self, IntegrityError};
 use storage::instance::InstanceError;
@@ -125,7 +125,11 @@ impl Engine {
                 return match self.ask(move |core| section(&mut core.reader, &name))? {
                     Ok(section) => Ok(written(&section)?),
                     Err(ConfigReadError::UnknownSection(name)) => Err(unknown_section(name).into()),
-                    Err(error) => Err(EngineError::NotRead(error).into()),
+                    Err(error) => {
+                        let error = EngineError::NotRead(error);
+                        tracing::error!("{error}");
+                        Err(error.into())
+                    }
                 };
             }
             "config.save_draft" => {
@@ -261,6 +265,35 @@ pub struct SubscriberId(u64);
 pub struct Subscription {
     pub id: SubscriberId,
     pub messages: Receiver<String>,
+}
+
+impl Subscription {
+    /// Hands over the messages until `take` refuses one, the caller takes the id out of `current`
+    /// and ends it, or the engine stops. After one that fell behind a new one follows: the jump of
+    /// its `seq` shows how many deltas are missing, and only a stop of the engine hides that.
+    pub fn follow(
+        mut self,
+        current: &Mutex<Option<SubscriberId>>,
+        mut take: impl FnMut(String) -> bool,
+        subscribe: impl Fn() -> Result<Self, EngineError>,
+        unsubscribe: impl Fn(SubscriberId) -> Result<(), EngineError>,
+    ) {
+        loop {
+            let taken = self.messages.into_iter().all(&mut take);
+            // Held until the new id is in place, or the caller would end the old one and wait for
+            // this loop for ever.
+            let mut current = current.lock().unwrap_or_else(PoisonError::into_inner);
+            if !taken {
+                let _ = current.take().map(&unsubscribe);
+            }
+            if current.is_none() {
+                return;
+            }
+            let Ok(next) = subscribe() else { return };
+            *current = Some(next.id);
+            self = next;
+        }
+    }
 }
 
 /// What the core thread owns.
@@ -411,7 +444,7 @@ pub enum StartError {
     Integrity(IntegrityError),
     /// The journal writer did not start for another reason.
     Journal(JournalError),
-    /// `VersionsNotInTables` is one of these; only a rebuild of the projections mends it.
+    /// `NotThatOfTheJournal` is one of these; only a rebuild of the projections mends the tables.
     Config(config_authority::StartError),
     /// The system did not start the core thread.
     Thread(io::Error),
@@ -931,6 +964,42 @@ mod tests {
     }
 
     #[test]
+    fn a_followed_subscription_is_renewed_under_its_lock_and_ended_when_a_message_is_refused() {
+        let temp = Temp::new("follow");
+        let engine = temp.start();
+        let first = subscribe(&engine);
+        let current = Mutex::new(Some(first.id));
+        // As the engine itself ends one that has fallen behind.
+        engine.unsubscribe(first.id).unwrap();
+        let mut snapshots = 0;
+        let take = |_| {
+            snapshots += 1;
+            snapshots < 2
+        };
+        let renew = || {
+            assert!(
+                current.try_lock().is_err(),
+                "the caller could end the old one now"
+            );
+            engine.subscribe(Topic::Config)
+        };
+        first.follow(&current, take, renew, |id| engine.unsubscribe(id));
+        assert_eq!(snapshots, 2);
+        assert_eq!(*current.lock().unwrap(), None);
+        assert!(engine.ask(|core| core.subscribers.is_empty()).unwrap());
+
+        // After the end by the caller, who has taken the id, it asks the engine for nothing.
+        let ended = subscribe(&engine);
+        engine.unsubscribe(ended.id).unwrap();
+        ended.follow(
+            &current,
+            |_| true,
+            || panic!("renewed"),
+            |_| panic!("ended"),
+        );
+    }
+
+    #[test]
     fn a_subscription_has_no_gap_while_two_threads_change_the_settings() {
         let temp = Temp::new("threads");
         let engine = &temp.start();
@@ -1021,10 +1090,14 @@ mod tests {
             assert_eq!(content[page], 0x0d);
             content[page + 1..page + 8].copy_from_slice(&[0, 0, 0, 0, 16, 0, 0]);
         });
-        let config = config_authority::StartError::VersionsNotInTables;
+        let config = config_authority::StartError::NotThatOfTheJournal {
+            tables: None,
+            journal: Some(2),
+        };
         let expected = StartError::Config(config);
         assert_eq!(format!("{emptied:?}"), format!("{expected:?}"));
-        let text = "the journal holds configuration versions and the tables hold none";
+        let text = "the newest configuration version of the tables, none, is not that of the \
+                    journal, 2, by its number or its body";
         assert_eq!(emptied.to_string(), text);
 
         assert_eq!(section(&temp.start()), section_with(2, 15));

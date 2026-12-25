@@ -11,18 +11,26 @@ use std::path::Path;
 /// Checks `intellect.db` and changes nothing in it. Run it when the journal writer has started and
 /// before the first record. Any error is a failure of `database_integrity` (20).
 pub fn check(dir: &DataDir) -> Result<(), IntegrityError> {
-    let db = connection(&dir.intellect_db()).map_err(IntegrityError::Open)?;
-    let result: String = db
-        .query_row("PRAGMA integrity_check", [], |row| row.get(0))
-        .map_err(IntegrityError::NotChecked)?;
-    if result != "ok" {
-        return Err(IntegrityError::Damaged(result));
-    }
+    let db = sound(dir, "integrity_check")?;
     let mut seq = 1;
     match first_fault(&db, &mut seq) {
         Ok(None) => Ok(()),
         Ok(Some(fault)) => Err(fault),
         Err(error) => Err(IntegrityError::NotRead { seq, error }),
+    }
+}
+
+/// Runs this check of SQLite, `integrity_check` or `quick_check`, and gives the connection on which
+/// it found nothing.
+pub(crate) fn sound(dir: &DataDir, check: &str) -> Result<Connection, IntegrityError> {
+    let db = connection(&dir.intellect_db()).map_err(IntegrityError::Open)?;
+    let result: String = db
+        .pragma_query_value(None, check, |row| row.get(0))
+        .map_err(IntegrityError::NotChecked)?;
+    if result == "ok" {
+        Ok(db)
+    } else {
+        Err(IntegrityError::Damaged(result))
     }
 }
 

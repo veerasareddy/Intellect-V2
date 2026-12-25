@@ -15,6 +15,7 @@ mod tests {
     use runtime::engine::{Engine, EngineError, ShutdownError, StartError};
     use runtime::log::{self, LogError};
     use serde_json::{Value, json};
+    use std::io::{Seek, SeekFrom, Write};
     use std::path::{Path, PathBuf};
     use std::process::{Command, Output};
     use std::sync::Arc;
@@ -271,7 +272,11 @@ mod tests {
             authority.apply(CommandEnvelope::read(apply).unwrap());
         };
         let clock = clock();
-        change(&mut start(&clock), 1, 15);
+        let mut authority = start(&clock);
+        change(&mut authority, 1, 15);
+        // The start reads the newest record itself, so that one stays sound.
+        change(&mut authority, 7, 17);
+        drop(authority);
         // The writer, closing as the last connection, moves the write-ahead log into the file.
         drop(JournalWriter::start(&dir, CHECKPOINT_THRESHOLD).unwrap());
         // The id of command 2 is only in its journal row, which cannot be read after this.
@@ -307,6 +312,47 @@ mod tests {
         change(&mut authority, 1, 15);
         change(&mut authority, 5, 16);
         assert_eq!(errors(), [no_id, not_read]);
+    }
+
+    #[test]
+    fn a_section_that_cannot_be_read_is_logged() {
+        let Some(folder) = child_folder() else {
+            run_alone("a_section_that_cannot_be_read_is_logged");
+            return;
+        };
+        let dir = data(&folder, "data");
+        engine(&dir, clock()).shutdown().unwrap();
+        log::start(&dir, clock()).unwrap();
+        let engine = engine(&dir, clock());
+        // The first digit of the value. The hash before the body is only in the table, and the
+        // connection of the queries has not read it yet.
+        let content = fs::read(dir.intellect_db()).unwrap();
+        let row =
+            br#"e54282c7a313e017ee84b6fe4bc702f0fac6fc8775a8ea26a37bf06d9718924c{"backups.keep":1"#;
+        let mut windows = content.windows(row.len());
+        let at = windows.position(|bytes| bytes == row).unwrap() + row.len() - 1;
+        let mut file = fs::File::options()
+            .write(true)
+            .open(dir.intellect_db())
+            .unwrap();
+        file.seek(SeekFrom::Start(at.try_into().unwrap())).unwrap();
+        file.write_all(b"9").unwrap();
+
+        let request = json!({"section": "Updates & Backups"});
+        let error = try_send(&engine, "config.section", request).unwrap_err();
+        let cause = "the configuration cannot be read: the stored value of `backups.keep`: 94 is \
+                     outside the bounds 3 to 90";
+        assert_eq!(error.to_string(), cause);
+        let log = fs::read_to_string(dir.logs().join("intellect.log")).unwrap();
+        let line = format!("2026-01-01T00:00:00.000000000Z ERROR runtime::engine: {cause}");
+        assert_eq!(log.lines().skip(1).collect::<Vec<_>>(), [line]);
+        // A request that is refused is no fault.
+        let unknown = json!({"section": "None"});
+        try_send(&engine, "config.section", unknown).unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.logs().join("intellect.log")).unwrap(),
+            log
+        );
     }
 
     /// Makes every later write to this file fail once the log has it open. On Windows a lock of

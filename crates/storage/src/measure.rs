@@ -5,7 +5,7 @@
 //! It exists only with the feature `measure`, which no other build has: this writer skips the
 //! projections of production, and its record type is in no registry.
 
-use crate::boot::IntegrityError;
+use crate::boot::{IntegrityError, sound};
 use crate::instance::InstanceLock;
 use crate::journal::{
     CAPACITY, JournalError, JournalWriter, Project, Row, encoded, next_stream_seq,
@@ -464,17 +464,9 @@ pub fn stored(dir: &DataDir) -> Result<Stored, OpenError> {
 /// The checks of 10 §4.
 pub const CHECKS: [&str; 2] = ["quick_check", "integrity_check"];
 
-/// Runs one of the `CHECKS` on a read-only connection of its own.
+/// Runs one of the `CHECKS` as the start does, on a connection of its own.
 pub fn check(dir: &DataDir, name: &str) -> Result<(), IntegrityError> {
-    let db = read_connection(&dir.intellect_db()).map_err(IntegrityError::Open)?;
-    let result: String = db
-        .pragma_query_value(None, name, |row| row.get(0))
-        .map_err(IntegrityError::NotChecked)?;
-    if result == "ok" {
-        Ok(())
-    } else {
-        Err(IntegrityError::Damaged(result))
-    }
+    sound(dir, name).map(drop)
 }
 
 #[cfg(test)]
@@ -937,5 +929,20 @@ mod tests {
         change("(value)", "(value NOT NULL)", "odd");
         let error = check(&temp.0, "quick_check").unwrap_err().to_string();
         assert_eq!(error, format!("{start}NULL value in odd.value"));
+    }
+
+    #[test]
+    fn each_check_finds_a_value_that_a_check_of_the_schema_forbids() {
+        let temp = Temp::new("forbidden");
+        temp.journal(0).shutdown().unwrap();
+        let sql = "PRAGMA ignore_check_constraints = ON; \
+                   INSERT INTO config_effective VALUES ('a', '1', '2', 2, 'HOT')";
+        temp.db().execute_batch(sql).unwrap();
+        for name in CHECKS {
+            let error = check(&temp.0, name).unwrap_err().to_string();
+            let message = "the integrity check of the database failed: \
+                           CHECK constraint failed in config_effective";
+            assert_eq!(error, message, "{name}");
+        }
     }
 }
