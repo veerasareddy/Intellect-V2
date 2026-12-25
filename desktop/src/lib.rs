@@ -63,8 +63,9 @@ mod tests {
     }
 
     /// The web view of Windows also works on the network when the page asks for nothing, and may
-    /// then hold a UDP socket (21 §4, REQ-UI-043). So it resolves no host name but those of the
-    /// app and of the dev server. The value replaces that of wry, whose features it has to keep.
+    /// then hold a UDP socket (21 §4, REQ-UI-043), so it resolves no host but those of the app and
+    /// of the dev server. The value replaces the default of wry 0.58.2 and therefore repeats it
+    /// whole; compare the two again when wry changes.
     #[test]
     fn the_web_view_of_windows_resolves_no_network_host() {
         let context = context::<tauri::Wry>();
@@ -76,6 +77,7 @@ mod tests {
                 value,
                 Some(
                     "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
+                     --autoplay-policy=no-user-gesture-required \
                      --host-resolver-rules=\"MAP * ^NOTFOUND, EXCLUDE *.localhost, \
                      EXCLUDE 127.0.0.1\""
                 )
