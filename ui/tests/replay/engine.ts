@@ -8,7 +8,7 @@ import { createReplay, readRecording } from './replay'
 type Options = Parameters<typeof createReplay>[1]
 interface Engine {
   /** Before the page is opened: the name of a file in `tests/fixtures`, or exchanges a test writes. */
-  readonly play: (recording: string | object, options?: Options) => Promise<{ readonly misses: string[] }>
+  readonly play: (recording: string | object, options?: Options) => Promise<ReturnType<typeof createReplay>>
 }
 
 /** Runs in the page before its scripts. It can use nothing from outside its own body. */

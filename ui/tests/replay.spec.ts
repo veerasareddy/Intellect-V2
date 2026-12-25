@@ -36,6 +36,69 @@ test('a page inside the app reads, saves and hears the outcome from the replay',
   await expect(page.getByText('The engine holds 15.')).toBeVisible()
 })
 
+// The three tests below run on the engine's own recordings in `tests/fixtures`.
+const applied = (page: Page, sent: number, version: number) => page.getByText(`Backups kept: ${String(sent)} was saved by the engine (its version ${String(version)}).`)
+
+test('config-apply: each save is shown as applied, with the version and value the engine gave', async ({ page, engine }) => {
+  await engine.play('config-apply')
+  await openSystem(page)
+  await expect(page.getByText('The engine holds 14.')).toBeVisible()
+  await save(page, '15')
+  await expect(applied(page, 15, 2)).toBeVisible()
+  await expect(page.getByText('The engine holds 15.')).toBeVisible()
+  await save(page, '16')
+  await expect(applied(page, 16, 3)).toBeVisible()
+  await expect(page.getByText('The engine holds 16.')).toBeVisible()
+})
+
+// The first APPLIED is lost on the way. The second one's `seq` shows the gap, and the engine's
+// snapshot answers the one resync. Neither save was heard as applied, so neither is called saved.
+test('config-apply with a lost change: one resync, and nothing is called saved', async ({ page, engine }) => {
+  test.setTimeout(90_000)
+  const replay = await engine.play('config-apply', { loseChange: 1 })
+  const sent: string[] = []
+  const call = replay.call.bind(replay)
+  replay.call = (command, request) => { sent.push(command); return call(command, request) }
+  await openSystem(page)
+  await save(page, '15')
+  const unconfirmed = (value: number) => page.getByText(`Backups kept: it is not known whether ${String(value)} was saved. The engine’s value now: ${String(value)}.`)
+  await expect(unconfirmed(15)).toBeVisible({ timeout: 20_000 }) // the page waits 10 s for the outcome
+  expect(sent).not.toContain('resync')
+  await save(page, '16')
+  await expect(unconfirmed(16)).toBeVisible({ timeout: 20_000 })
+  await expect(page.getByText('The engine holds 16.')).toBeVisible()
+  await expect(page.getByText(/was saved by the engine/)).toHaveCount(0)
+  expect(sent.filter((command) => command === 'resync')).toHaveLength(1)
+})
+
+test('config-rejected: the engine refuses 2 in words, and 14 stays in force', async ({ page, engine }) => {
+  await engine.play('config-rejected')
+  await openSystem(page)
+  await expect(page.getByText('The engine holds 14.')).toBeVisible()
+  await save(page, '2')
+  await expect(page.getByText('Backups kept: 2 was refused by the engine. 2 is outside the bounds 3 to 90 (CONFIG_VALIDATION_FAILED)')).toBeVisible()
+  await expect(page.getByText('The engine holds 14.')).toBeVisible()
+  await expect(page.getByText(/was saved by the engine/)).toHaveCount(0)
+})
+
+// The page cannot ask for an unknown section or apply an unknown draft by itself. So the two calls
+// are made in the page on the transport under its bridge (the built page does not hand out the
+// bridge itself): the refusal comes back as the engine said it, and the page claims no success.
+test('config-refused: a refused call gives the engine’s message and the page stays as it was', async ({ page, engine }) => {
+  await engine.play('config-refused')
+  await openSystem(page)
+  await expect(page.getByText('The engine holds 14.')).toBeVisible()
+  const refusals = await page.evaluate(async () => {
+    const tauri = (window as unknown as { __TAURI_INTERNALS__: { invoke: (command: string, args: object) => Promise<{ message?: string }> } }).__TAURI_INTERNALS__
+    const section = await tauri.invoke('config_section', { request: { section: 'No such section' } })
+    const apply = await tauri.invoke('config_apply', { request: { command_id: 'x', idempotency_key: 'x', body: { draft_hash: 'none' } } })
+    return [section.message, apply.message]
+  })
+  expect(refusals).toEqual(['No section with id No such section', 'No draft with id none'])
+  await expect(page.getByText('The engine holds 14.')).toBeVisible()
+  await expect(page.getByText(/was saved by the engine/)).toHaveCount(0)
+})
+
 // Expected to fail: the fixture itself must fail a test that leaves such a call behind.
 test.fail('a test with a call that was not recorded fails at its end', async ({ page, engine }) => {
   const replay = await engine.play({ exchanges: [version, subscribe] })
