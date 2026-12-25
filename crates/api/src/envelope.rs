@@ -5,11 +5,12 @@
 
 use intellect_core::id::{CommandId, IdError, IdempotencyKey};
 use intellect_core::num::{NumError, Px};
-use intellect_core::reason::ReasonCode;
+use intellect_core::reason::{Reason, ReasonCode};
 use intellect_core::time::TsNs;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, to_value};
+use std::fmt;
 use ts_rs::TS;
 
 const NOT_AN_OBJECT: &str = "not an object";
@@ -85,17 +86,17 @@ fn read_text<T>(
         .map_err(|problem| Refusal::invalid_shape(name, &problem))
 }
 
-/// Accepts only the text that `command_id_text` writes.
+/// Accepts only the text that `canonical_text` writes.
 fn read_command_id(text: &str) -> Result<CommandId, String> {
     let number = u128::from_str_radix(&text.replace('-', ""), 16).ok();
     let id = number.and_then(|number| CommandId::from_bytes(number.to_be_bytes()).ok());
-    id.filter(|id| command_id_text(id) == text)
+    id.filter(|id| canonical_text(id.as_bytes()) == text)
         .ok_or_else(|| "not the lower-case text of a version-7 UUID".to_owned())
 }
 
 /// The canonical text of a UUID: lower-case, in groups of 8, 4, 4, 4 and 12.
-fn command_id_text(id: &CommandId) -> String {
-    let number = u128::from_be_bytes(*id.as_bytes());
+pub fn canonical_text(uuid: &[u8; 16]) -> String {
+    let number = u128::from_be_bytes(*uuid);
     let group = |shift: u32| (number >> shift) & 0xffff;
     format!(
         "{:08x}-{:04x}-{:04x}-{:04x}-{:012x}",
@@ -123,10 +124,10 @@ pub mod px_text {
 }
 
 mod uuid_text {
-    use super::{CommandId, Serializer, command_id_text};
+    use super::{CommandId, Serializer, canonical_text};
 
     pub fn serialize<S: Serializer>(id: &CommandId, to: S) -> Result<S::Ok, S::Error> {
-        to.serialize_str(&command_id_text(id))
+        to.serialize_str(&canonical_text(id.as_bytes()))
     }
 }
 
@@ -155,7 +156,7 @@ pub struct Accepted {
 }
 
 /// The one answer of everything that is refused: a registered code, its text and its evidence.
-#[derive(Debug, Serialize, TS)]
+#[derive(Clone, Debug, Serialize, TS)]
 pub struct Refusal {
     #[serde(with = "code_text")]
     #[ts(type = "string")]
@@ -183,6 +184,22 @@ impl Refusal {
     }
 }
 
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl From<Reason> for Refusal {
+    fn from(reason: Reason) -> Self {
+        let evidence = reason.evidence.into_iter().map(|(name, value)| {
+            // Every kind of evidence has a form in JSON, so none becomes the default, `null`.
+            (name, to_value(value).unwrap_or_default())
+        });
+        Self::new(reason.code, evidence.collect())
+    }
+}
+
 /// The template with the values of the evidence in their places. `{count}`, which no schema has, is
 /// the length of the list in the evidence.
 fn message(template: &str, evidence: &Map<String, Value>) -> String {
@@ -192,10 +209,11 @@ fn message(template: &str, evidence: &Map<String, Value>) -> String {
     // Each part starts with a name. One pass, so nothing inside a value is replaced.
     for part in parts {
         let (name, rest) = part.split_once('}').unwrap_or((part, ""));
-        match (evidence.get(name).and_then(Value::as_str), count) {
-            (Some(value), _) => text.push_str(value),
-            (None, Some(count)) => text.push_str(&count.to_string()),
-            (None, None) => text.push('—'),
+        match (evidence.get(name), count) {
+            (Some(Value::String(value)), _) => text.push_str(value),
+            (Some(Value::Number(number)), _) => text.push_str(&number.to_string()),
+            (_, Some(count)) => text.push_str(&count.to_string()),
+            (_, None) => text.push('—'),
         }
         text.push_str(rest);
     }
@@ -251,6 +269,7 @@ mod tests {
     use super::*;
     use crate::ops::config::ConfigSectionRequest;
     use crate::ops::transport::{OneTopic, Topic, TopicCall};
+    use intellect_core::reason::EvidenceValue;
     use serde_json::json;
 
     const SPEC: &str = include_str!("../../../docs/spec/interface/19-ui-contract.md");
@@ -470,6 +489,37 @@ mod tests {
         assert_eq!(failed, "config was refused: 2 value(s) are not valid");
         let missing = message(ReasonCode::UnknownId, json!({"kind": "draft"}));
         assert_eq!(missing, "No draft with id —");
+        let wait = message(ReasonCode::SignInWait, json!({"seconds_left": 30}));
+        assert_eq!(wait, "Too many wrong entries. Try again in 30 seconds");
+    }
+
+    #[test]
+    fn a_reason_becomes_the_refusal_with_its_code_and_its_values() {
+        let text = |text: &str| EvidenceValue::Text(text.to_owned());
+        let seconds = [("seconds_left", EvidenceValue::Integer(7))];
+        let operation = [("operation", text("config.apply"))];
+        for (reason, expected) in [
+            (
+                Reason::new(ReasonCode::SignInWait, seconds),
+                json!({
+                    "reason_code": "SIGN_IN_WAIT",
+                    "message": "Too many wrong entries. Try again in 7 seconds",
+                    "evidence": {"seconds_left": 7},
+                }),
+            ),
+            (
+                Reason::new(ReasonCode::NotLoggedIn, operation),
+                json!({
+                    "reason_code": "NOT_LOGGED_IN",
+                    "message": "The app is locked. Sign in to go on",
+                    "evidence": {"operation": "config.apply"},
+                }),
+            ),
+        ] {
+            let refusal = Refusal::from(reason);
+            assert_eq!(expected["message"], refusal.to_string());
+            assert_eq!(serde_json::to_value(refusal).unwrap(), expected);
+        }
     }
 
     #[test]

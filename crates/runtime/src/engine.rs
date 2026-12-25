@@ -3,18 +3,29 @@
 //!
 //! One core thread owns the ConfigAuthority and everything that changes. The requests reach it
 //! through a bounded queue and are handled one at a time, in the order of their arrival. The
-//! journal writer is the second thread.
+//! journal writer is the second thread. What the sign-in has to wait for is done by the threads of
+//! the callers (`owner`).
 
-use crate::config_authority::{self, Answer, ConfigAuthority};
+use crate::config_authority::{self, Answer, ConfigAuthority, Fault};
+use crate::owner::session::Session;
+use crate::owner::store::SecretStore;
+use crate::owner::{Owner, SecretError};
 use api::contract_version::CONTRACT_VERSION;
 use api::envelope::{CommandEnvelope, EventEnvelope, Refusal, read_request};
 use api::ops::config::{ConfigApply, ConfigOutcome, ConfigSaveDraft, ConfigSectionRequest};
-use api::ops::system::{SystemVersion, SystemVersionRequest};
+use api::ops::system::{
+    DataState, OwnerState, OwnerStatus, SystemStatus, SystemStatusRequest, SystemVersion,
+    SystemVersionRequest,
+};
 use api::ops::transport::Topic;
+use api::ops::{Kind, OPERATIONS, Operation};
 use api::read::config::{ConfigReadError, section};
-use intellect_core::id::IdSource;
-use intellect_core::reason::ReasonCode;
-use intellect_core::time::Clock;
+use intellect_core::event::{Event, OwnerProfileChanged, Record, Stream};
+use intellect_core::id::{
+    CommandId, EventId, IdError, IdSource, IdempotencyKey, InstallId, LinkedId,
+};
+use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
+use intellect_core::time::{Clock, TsNs};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -27,7 +38,8 @@ use storage::boot::{self, IntegrityError};
 use storage::instance::InstanceError;
 use storage::journal::{CHECKPOINT_THRESHOLD, JournalError, JournalWriter};
 use storage::open::OpenError;
-use storage::read::Reader;
+use storage::read::{ReadError, Reader};
+use uuid::Uuid;
 
 // What a caller of `start` needs. The shell depends on no crate that defines them (04 §3).
 pub use intellect_core::id::RandomIds;
@@ -68,6 +80,7 @@ impl Engine {
         dir: &DataDir,
         clock: Arc<dyn Clock>,
         mut ids: Box<dyn IdSource>,
+        _store: Arc<dyn SecretStore>,
     ) -> Result<Self, StartError> {
         let journal = JournalWriter::start(dir, CHECKPOINT_THRESHOLD).map_err(StartError::of)?;
         let journal = Arc::new(journal);
@@ -477,9 +490,11 @@ impl fmt::Display for StartError {
 
 impl std::error::Error for StartError {}
 
+/// The tests of the owner use the public parts too.
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use crate::memory_store::MemoryStore;
     use intellect_core::event::{ConfigCause, ConfigVersionApplied, Event, Record, Stream};
     use intellect_core::id::{EventId, IdempotencyKey, PayloadHash, SeededIds};
     use intellect_core::reason::Kind;
@@ -491,13 +506,13 @@ mod tests {
     const KEEP: &str = "backups.keep";
     const BACKUPS: &str = "Updates & Backups";
     /// 2026-01-01.
-    const NOW: i64 = 1_767_225_600_000_000_000;
+    pub const NOW: i64 = 1_767_225_600_000_000_000;
 
     /// A fresh data directory under the system's temporary folder, removed at the end of the test.
-    struct Temp(DataDir);
+    pub struct Temp(pub DataDir);
 
     impl Temp {
-        fn new(test: &str) -> Self {
+        pub fn new(test: &str) -> Self {
             let name = format!("intellect-engine-{}-{test}", std::process::id());
             let dir = std::env::temp_dir().join(name);
             fs::create_dir(&dir).unwrap();
@@ -505,7 +520,7 @@ mod tests {
         }
 
         fn try_start(&self) -> Result<Engine, StartError> {
-            Engine::start(&self.0, clock(), Box::new(SeededIds::new(7)))
+            start(self, 7, clock())
         }
 
         fn start(&self) -> Engine {
@@ -542,27 +557,38 @@ mod tests {
         }
     }
 
-    fn clock() -> Arc<VirtualClock> {
+    /// An engine whose store is empty.
+    fn start(temp: &Temp, seed: u64, clock: Arc<VirtualClock>) -> Result<Engine, StartError> {
+        let store = Arc::new(MemoryStore::default());
+        Engine::start(&temp.0, clock, Box::new(SeededIds::new(seed)), store)
+    }
+
+    pub fn clock() -> Arc<VirtualClock> {
         Arc::new(VirtualClock::new(TsNs(NOW), MonoNs(5)))
     }
 
-    fn id(n: u32) -> String {
+    pub fn id(n: u32) -> String {
         format!("019b76da-a87b-7f5a-875c-{n:012x}")
     }
 
-    fn call(op: &str, request: Value) -> String {
+    pub fn call(op: &str, request: Value) -> String {
         json!({"op": op, "request": request}).to_string()
     }
 
     /// Command `n` has an id and a key of its own.
-    fn command(n: u32, op: &str, body: Value) -> String {
+    pub fn command(n: u32, op: &str, body: Value) -> String {
         let key = format!("{n:064x}");
         let envelope = json!({"command_id": id(n), "idempotency_key": key, "body": body});
         call(op, envelope)
     }
 
-    fn send(engine: &Engine, request: &str) -> Value {
+    pub fn send(engine: &Engine, request: &str) -> Value {
         serde_json::from_str(&engine.dispatch(request).unwrap()).unwrap()
+    }
+
+    /// From now on no record can be made durable.
+    pub fn stop_journal(engine: &Engine) {
+        engine.ask(|core| core.journal.shutdown()).unwrap().unwrap();
     }
 
     fn save(engine: &Engine, n: u32, keep: i64) -> Value {
@@ -759,10 +785,7 @@ mod tests {
     fn run(name: &str, seed: u64, restart: bool) -> PayloadHash {
         let temp = Temp::new(name);
         let clock = clock();
-        let start = || {
-            let ids = Box::new(SeededIds::new(seed));
-            Engine::start(&temp.0, Arc::clone(&clock) as _, ids).unwrap()
-        };
+        let start = || start(&temp, seed, Arc::clone(&clock)).unwrap();
         let mut engine = start();
         for (n, keep) in [(1, 15), (3, 91), (5, 16)] {
             clock.set(TsNs(NOW + i64::from(n)), MonoNs(i64::from(n)));
@@ -895,8 +918,7 @@ mod tests {
     fn a_subscriber_gets_the_snapshot_and_then_every_outcome_once() {
         let temp = Temp::new("topic");
         let clock = clock();
-        let ids = Box::new(SeededIds::new(7));
-        let engine = Engine::start(&temp.0, Arc::clone(&clock) as _, ids).unwrap();
+        let engine = start(&temp, 7, Arc::clone(&clock)).unwrap();
         let first = subscribe(&engine);
         assert_eq!(next(&first), snapshot(0, 1));
         // A draft that is saved is no outcome.

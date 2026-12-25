@@ -6,7 +6,13 @@ use crate::ops::config::{
     ConfigApply, ConfigDraftSaved, ConfigOutcome, ConfigSaveDraft, ConfigSection,
     ConfigSectionRequest, ConfigSnapshot, ConfigWaitingItem, SettingValue,
 };
-use crate::ops::system::{SystemVersion, SystemVersionRequest};
+use crate::ops::session::{
+    OwnerConfirmRecoveryCode, OwnerCreate, SessionLogin, SessionLogout, SignedIn,
+};
+use crate::ops::system::{
+    DataState, OwnerState, OwnerStatus, SystemStatus, SystemStatusRequest, SystemVersion,
+    SystemVersionRequest,
+};
 use crate::ops::transport::{OneTopic, Topic, TopicCall, TopicList};
 use intellect_core::id::PayloadHash;
 use std::fmt;
@@ -23,7 +29,7 @@ const FOLDER: &str = "ui/src/contract";
 
 /// Every type of the contract, in the order of the file. The type given to a generic one does not
 /// show.
-fn declarations() -> [String; 19] {
+fn declarations() -> [String; 29] {
     let cfg = &typescript_config();
     [
         CommandEnvelope::<()>::decl(cfg),
@@ -32,6 +38,16 @@ fn declarations() -> [String; 19] {
         EventEnvelope::<()>::decl(cfg),
         SystemVersionRequest::decl(cfg),
         SystemVersion::decl(cfg),
+        SystemStatusRequest::decl(cfg),
+        SystemStatus::decl(cfg),
+        DataState::decl(cfg),
+        OwnerStatus::decl(cfg),
+        OwnerState::decl(cfg),
+        OwnerCreate::decl(cfg),
+        SessionLogin::decl(cfg),
+        SignedIn::decl(cfg),
+        SessionLogout::decl(cfg),
+        OwnerConfirmRecoveryCode::decl(cfg),
         SettingValue::decl(cfg),
         ConfigWaitingItem::decl(cfg),
         ConfigSectionRequest::decl(cfg),

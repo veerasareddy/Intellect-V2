@@ -17,7 +17,12 @@ members = [
 edition = "2024"
 
 [workspace.dependencies]
+# Only for the owner's password and recovery code (21 §1). `alloc` takes the memory of a hash from
+# the heap and brings no other crate.
+argon2 = { version = "0.6.0", default-features = false, features = ["alloc"] }
 crc32c = "0.6.9"
+# Only for salts and codes. Identifiers come from the id source.
+getrandom = "0.4.4"
 # `serialization` is the standard form in which a histogram is stored.
 hdrhistogram = { version = "7.6.0", default-features = false, features = ["serialization"] }
 postcard = { version = "1.2.0", default-features = false, features = ["alloc"] }
@@ -50,6 +55,10 @@ ts-rs = { version = "12.0.1", default-features = false, features = ["serde-compa
 # Without `std` it has no method that reads the clock. The shell's dependencies turn `std` on where
 # they are in the build; clippy.toml refuses those methods.
 uuid = { version = "1.30.0", default-features = false, features = ["v7"] }
+
+# A password hash is made to cost work. Without this one takes about a second in a test build.
+[profile.dev.package.argon2]
+opt-level = 3
 
 # A member gets these only through `[lints] workspace = true` in its own manifest.
 [workspace.lints.rust]

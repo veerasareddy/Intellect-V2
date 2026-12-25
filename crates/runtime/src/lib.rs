@@ -9,6 +9,10 @@
 #![doc(test(attr(forbid(unsafe_code))))]
 #![cfg_attr(test, allow(clippy::float_arithmetic))]
 
+// The tests of this crate include `memory_store` by its path too, so it names the crate as they do.
+#[cfg(any(test, feature = "contract-suite"))]
+extern crate self as runtime;
+
 pub mod config_authority;
 // With `test` the gate also checks it as a module of this library.
 #[cfg(any(test, feature = "contract-suite"))]
@@ -17,3 +21,6 @@ pub mod engine;
 pub mod log;
 #[cfg(feature = "measure")]
 pub mod measure;
+#[cfg(any(test, feature = "contract-suite"))]
+pub mod memory_store;
+pub mod owner;

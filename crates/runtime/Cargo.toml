@@ -8,7 +8,9 @@ path = "src/bin/headless.rs"
 
 [dependencies]
 api = { path = "../api" }
+argon2.workspace = true
 core = { path = "../core" }
+getrandom.workspace = true
 hdrhistogram = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true

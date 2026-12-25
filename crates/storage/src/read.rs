@@ -4,7 +4,7 @@
 use crate::journal::{RecordError, STORED_ROWS, checked_row};
 use crate::open::OpenError;
 use crate::paths::DataDir;
-use intellect_core::event::{Event, EventType, Record, Stream};
+use intellect_core::event::{Event, EventType, OwnerProfileChanged, Record, Stream};
 use intellect_core::id::{ConfigVersion, IdempotencyKey};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Params, Transaction, params};
 use std::fmt;
@@ -75,18 +75,42 @@ impl Reader {
         self.record(&by_key(), [key.as_bytes()])
     }
 
+    /// Every change of the owner's sign-in in the journal, the oldest first. The first one of a
+    /// journal that has an owner says that they were created.
+    pub fn owner_changes(&self) -> Result<Vec<OwnerProfileChanged>, ReadError> {
+        let stream = Stream::System.to_string();
+        let kind = EventType::OwnerProfileChanged.number();
+        let records = self.records(&all_of(), params![stream, kind])?;
+        let changes = records
+            .into_iter()
+            .filter_map(|(_, record)| match record.event {
+                Event::OwnerProfileChanged(change) => Some(change),
+                // The query asks for that type alone.
+                _ => None,
+            });
+        Ok(changes.collect())
+    }
+
     /// The record that this query for one of `STORED_ROWS` finds, with its `seq`.
     fn record(&self, sql: &str, values: impl Params) -> Result<Option<(u64, Record)>, ReadError> {
-        let found = self.0.query_row(sql, values, |row| {
+        Ok(self.records(sql, values)?.pop())
+    }
+
+    /// The records that this query for some of `STORED_ROWS` finds, each with its `seq`.
+    fn records(&self, sql: &str, values: impl Params) -> Result<Vec<(u64, Record)>, ReadError> {
+        let not_read = |error| ReadError(Cause::Journal(error));
+        let mut query = self.0.prepare(sql).map_err(not_read)?;
+        let rows = query.query_map(values, |row| {
             Ok((row.get(0)?, checked_row(row, |stored| stored.record())?))
         });
-        let found = found.optional();
-        let Some((seq, record)) = found.map_err(|error| ReadError(Cause::Journal(error)))? else {
-            return Ok(None);
-        };
-        let record = record.ok_or(ReadError(Cause::Checksum { seq }))?;
-        let record = record.map_err(|error| ReadError(Cause::NotARecord { seq, error }))?;
-        Ok(Some((seq, record)))
+        let mut records = Vec::new();
+        for row in rows.map_err(not_read)? {
+            let (seq, record) = row.map_err(not_read)?;
+            let record = record.ok_or(ReadError(Cause::Checksum { seq }))?;
+            let record = record.map_err(|error| ReadError(Cause::NotARecord { seq, error }))?;
+            records.push((seq, record));
+        }
+        Ok(records)
     }
 
     /// Both reads are in one transaction, so what is committed between them is in neither.
@@ -135,6 +159,12 @@ fn newest_of() -> String {
     )
 }
 
+/// All of `STORED_ROWS` with a stream and a type, found in their order through the index of the
+/// streams.
+fn all_of() -> String {
+    format!("SELECT * FROM ({STORED_ROWS}) WHERE stream = ?1 AND type = ?2 ORDER BY stream_seq")
+}
+
 /// The first of `STORED_ROWS` with a key, found through the index of the keys.
 fn by_key() -> String {
     format!("SELECT * FROM ({STORED_ROWS}) WHERE idempotency_key = ?1 ORDER BY seq LIMIT 1")
@@ -181,7 +211,7 @@ mod tests {
     use crate::journal::{CHECKPOINT_THRESHOLD, JournalWriter, Row};
     use crate::open::write_connection;
     use intellect_core::event::{ConfigCause, ConfigVersionApplied, Event};
-    use intellect_core::id::EventId;
+    use intellect_core::id::{EventId, InstallId};
     use intellect_core::time::{MonoNs, TsNs};
     use std::fs;
     use std::path::PathBuf;
@@ -444,6 +474,42 @@ mod tests {
         let error = reader.journaled_version().unwrap_err();
         let start = "cannot read the journal: no such table: journal";
         assert!(error.to_string().starts_with(start), "{error}");
+    }
+
+    #[test]
+    fn the_owner_changes_of_the_journal_come_in_their_order_and_without_any_other_record() {
+        let temp = Temp::new("owner");
+        let dir = DataDir::open(Some(&temp.0)).unwrap();
+        let writer = JournalWriter::start(&dir, CHECKPOINT_THRESHOLD).unwrap();
+        let reader = temp.reader().unwrap();
+        assert_eq!(reader.owner_changes().unwrap(), []);
+        let install_id = 0x019b_76da_a87b_7f5a_875c_0000_0000_0099_u128.to_be_bytes();
+        let install_id = InstallId::from_bytes(install_id).unwrap();
+        let changes = [
+            OwnerProfileChanged::Created { install_id },
+            OwnerProfileChanged::RecoveryCodeConfirmed,
+            OwnerProfileChanged::PasswordChanged,
+            OwnerProfileChanged::RecoveryCodeConfirmed,
+        ];
+        for (number, change) in (1..).zip(changes) {
+            writer.append(record(number, 7)).unwrap();
+            let owner = Record {
+                stream: Stream::System,
+                event: Event::OwnerProfileChanged(change),
+                ..record(number + 100, 8)
+            };
+            writer.append(owner).unwrap();
+        }
+        writer.shutdown().unwrap();
+        assert_eq!(reader.owner_changes().unwrap(), changes);
+
+        let index = "SEARCH journal USING INDEX sqlite_autoindex_journal_2 (stream=?)";
+        assert_eq!(plan(&reader, &all_of(), params!["system", 2]), [index]);
+        let writer = write_connection(&temp.file()).unwrap();
+        let sql = "DROP TRIGGER journal_no_update; UPDATE journal SET mono_ns = 7 WHERE seq = 6";
+        writer.execute_batch(sql).unwrap();
+        let error = reader.owner_changes().unwrap_err().to_string();
+        assert_eq!(error, "the checksum of journal row 6 is wrong");
     }
 
     /// The record of configuration version `number`, with a key of this byte.

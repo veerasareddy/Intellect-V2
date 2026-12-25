@@ -243,6 +243,33 @@ registry! {
     HaltedResumeRequired: "HALTED_RESUME_REQUIRED", Mode,
         "The platform is halted: {halt_reason}",
         &[text("halt_reason")];
+    // The sign-in (ADR-0045). No evidence of these holds a password or a code.
+    NotLoggedIn: "NOT_LOGGED_IN", System,
+        "The app is locked. Sign in to go on",
+        &[text("operation")];
+    SignInRefused: "SIGN_IN_REFUSED", System,
+        "That entry is not right. Check it and try again. If the password or the authenticator is \
+         lost, use your recovery code",
+        &[field("wrong_in_a_row", Kind::Integer)];
+    SignInWait: "SIGN_IN_WAIT", System,
+        "Too many wrong entries. Try again in {seconds_left} seconds",
+        &[field("seconds_left", Kind::Integer)];
+    OwnerExists: "OWNER_EXISTS", System,
+        "Intellect already has an owner on this computer. Sign in, or use the recovery code",
+        &[text("operation")];
+    PasswordNotAccepted: "PASSWORD_NOT_ACCEPTED", System,
+        "The new password was not accepted: {problem}. Enter it again",
+        &[text("problem")];
+    SecretStoreUnavailable: "SECRET_STORE_UNAVAILABLE", System,
+        "Intellect cannot use the password store of this computer: {problem}. {next_step}, then try \
+         again",
+        &[text("problem"), text("next_step")];
+    OwnerSecretMissing: "OWNER_SECRET_MISSING", System,
+        "The sign-in of this install is no longer stored on this computer, so neither the password \
+         nor the recovery code can work. If you have open positions, first cancel their resting \
+         orders and close them in your broker's own app. Then end Intellect, move its data folder \
+         away, keep it, and start again with a new one",
+        &[text("data_folder")];
 }
 
 impl fmt::Display for ReasonCode {
@@ -305,13 +332,18 @@ mod tests {
         section.split_once("\n## ").map_or(section, |(own, _)| own)
     }
 
-    /// The cells of the rows under `header`.
-    fn table<const N: usize>(header: &str) -> Vec<[&'static str; N]> {
-        let rows = section().lines().skip_while(|line| *line != header).skip(2);
-        rows.take_while(|line| line.starts_with('|'))
-            .map(|line| {
-                let cells = line.trim_matches('|').split('|').map(str::trim);
-                cells.collect::<Vec<_>>().try_into().unwrap()
+    /// The cells of the rows under each `header`, one list for every such table.
+    fn tables<const N: usize>(header: &str) -> Vec<Vec<[&'static str; N]>> {
+        let after_header = section().split(header).skip(1);
+        after_header
+            .map(|table| {
+                let rows = table.lines().skip(2);
+                rows.take_while(|line| line.starts_with('|'))
+                    .map(|line| {
+                        let cells = line.trim_matches('|').split('|').map(str::trim);
+                        cells.collect::<Vec<_>>().try_into().unwrap()
+                    })
+                    .collect()
             })
             .collect()
     }
@@ -489,11 +521,19 @@ mod tests {
         }
     }
 
+    /// The entries of the first table are all built. An entry of a later table is built with its
+    /// refusal path, so one that is missing here is no fault.
     #[test]
-    fn t_a_018_the_registry_holds_exactly_the_entries_of_the_table() {
+    fn t_a_018_the_registry_holds_exactly_the_entries_of_the_tables() {
         let header = "| `code` | `category` | `text` (template) | `evidence_schema` |";
-        let written = table(header).into_iter().map(|row: [_; 4]| {
-            let [code, category, text, schema] = row;
+        let first = tables::<4>(header)[0].len();
+        let is_built = |code: &str| {
+            let mut all = ReasonCode::ALL.iter();
+            all.any(|built| code == format!("`{built}`"))
+        };
+        let rows = tables(header).into_iter().flatten().enumerate();
+        let rows = rows.filter(|(at, row): &(usize, [&str; 4])| *at < first || is_built(row[0]));
+        let written = rows.map(|(_, [code, category, text, schema])| {
             // The schema is the first code span; a remark may follow it.
             let schema = schema.split('`').nth(1).unwrap();
             [code, category, text, &format!("`{schema}`")].map(str::to_owned)
@@ -527,7 +567,7 @@ mod tests {
             Category::System,
         ];
         let row = all.map(|category| format!("`{category}`")).join(" · ");
-        assert!(table("| Field | Example |").contains(&["`category`", &row]));
+        assert!(tables("| Field | Example |")[0].contains(&["`category`", &row]));
     }
 
     #[test]

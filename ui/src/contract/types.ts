@@ -12,6 +12,26 @@ export type SystemVersionRequest = Record<symbol, never>;
 
 export type SystemVersion = { build_version: string, build_commit: string, contract_version: string, };
 
+export type SystemStatusRequest = Record<symbol, never>;
+
+export type SystemStatus = { data_state: DataState, owner: OwnerStatus, };
+
+export type DataState = "CHECKING" | "UPDATING" | "READY";
+
+export type OwnerStatus = { state: OwnerState, earlier_install: boolean, };
+
+export type OwnerState = "NONE" | "PRESENT" | "SECRET_MISSING";
+
+export type OwnerCreate = { password: string, password_again: string, };
+
+export type SessionLogin = { password: string, };
+
+export type SignedIn = { recovery_code?: string, command_id: string, };
+
+export type SessionLogout = Record<symbol, never>;
+
+export type OwnerConfirmRecoveryCode = { recovery_code: string, };
+
 export type SettingValue = number;
 
 export type ConfigWaitingItem = { field: string, in_force: SettingValue, value: SettingValue, version: number, waits_for: "NEXT_FLAT" | "RESTART", };
