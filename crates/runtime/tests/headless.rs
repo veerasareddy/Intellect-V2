@@ -256,6 +256,29 @@ fn what_was_read_before_the_input_ended_is_answered_with_its_events() {
     assert_eq!(session.steps(), steps);
 }
 
+/// The sign-out ends the subscription. Whether the sign-in comes before the thread of the events
+/// has noticed is open, so the call brings a snapshot or it is an error, and never neither.
+#[test]
+fn a_resync_after_a_new_sign_in_is_never_silent() {
+    let temp = Temp::new("resync");
+    let lines = [
+        topics("subscribe"),
+        command(1, "session.logout", json!({})),
+        command(
+            2,
+            "session.login",
+            json!({"password": "correct horse battery"}),
+        ),
+        save(3, 15),
+        apply(4),
+        json!({"op": "resync", "topic": "config"}).to_string(),
+    ];
+    let session = temp.serve(&lines);
+    let answer = session.answers.last().unwrap();
+    let is_error = answer.get("error").is_some();
+    assert!(is_error || session.events.len() > 1, "{answer}");
+}
+
 #[test]
 fn every_bad_line_has_its_answer_in_its_place_and_the_session_goes_on() {
     let temp = Temp::new("bad");

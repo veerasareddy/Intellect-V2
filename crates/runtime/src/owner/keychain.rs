@@ -51,7 +51,21 @@ fn problem(error: &Error, system: &str) -> StoreError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use keyring::credential::CredentialPersistence;
     use std::io;
+
+    /// The library falls back to a store that forgets everything when the feature for a system is
+    /// missing. Only its builder is asked, so no store is opened.
+    #[test]
+    fn the_items_last_and_a_later_version_finds_them() {
+        let store = keyring::default::default_credential_builder();
+        assert!(matches!(
+            store.persistence(),
+            CredentialPersistence::UntilDelete
+        ));
+        // Under another account the owner's item would be missing after an update.
+        assert_eq!(ACCOUNT, "Intellect V2");
+    }
 
     #[test]
     fn a_missing_item_is_no_error_and_each_other_problem_has_its_own() {

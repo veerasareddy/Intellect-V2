@@ -389,7 +389,11 @@ impl Subscription {
             if current.is_none() {
                 return;
             }
-            let Ok(next) = subscribe() else { return };
+            // A locked app gets no new one. The old one is over then, and a resync has to say so.
+            let Ok(next) = subscribe() else {
+                *current = None;
+                return;
+            };
             *current = Some(next.id);
             self = next;
         }
@@ -443,10 +447,12 @@ impl Core {
 
     /// The check in front of a call of the transport. That is no use of the session: a window
     /// where nobody sits makes such calls too.
-    fn check_session(&self, call: &str) -> Result<(), Reason> {
+    fn check_session(&mut self, call: &str) -> Result<(), Reason> {
         if self.session.is_open(&*self.clock) {
             return Ok(());
         }
+        // Once over, it stays over: a clock that is set back opens nothing again.
+        self.end_session();
         let evidence = [("operation", EvidenceValue::Text(call.to_owned()))];
         Err(Reason::new(ReasonCode::NotLoggedIn, evidence))
     }

@@ -607,8 +607,9 @@ mod tests {
     fn a_second_owner_is_refused_also_while_the_app_is_locked() {
         let (mut install, _) = Install::with_owner("owner-second");
         let items = install.store.items();
-        for _ in 0..2 {
-            let refused = install.create("another good password");
+        // Whether the password would do is not said to somebody who may not set one.
+        for password in ["another good password", "short"] {
+            let refused = install.create(password);
             let evidence = json!({"operation": "owner.create"});
             assert_refused(&refused, "OWNER_EXISTS", evidence);
             install.restart();
@@ -639,6 +640,15 @@ mod tests {
         assert_eq!(install.changes(), []);
         offered(&install.create(&"ü".repeat(12)));
         offered(&Install::new("owner-password-long").create(&"ü".repeat(128)));
+    }
+
+    #[test]
+    fn a_password_counts_as_it_was_typed_with_the_blanks_at_its_ends() {
+        let mut install = Install::new("owner-blanks");
+        let typed = format!(" {PASSWORD} ");
+        offered(&install.create(&typed));
+        assert_wrong(&install.login(PASSWORD), 1);
+        assert!(install.login(&typed)["reason_code"].is_null());
     }
 
     #[test]
@@ -956,5 +966,48 @@ mod tests {
         assert!(install.is_open());
         assert_eq!(install.logout(), install.accepted());
         assert!(!install.is_open());
+    }
+
+    #[test]
+    fn a_session_that_is_over_stays_over_when_the_clock_is_set_back() {
+        let (install, _) = Install::with_owner("owner-set-back");
+        let mono = install.clock.mono_ns().0;
+        // The computer slept for 12 hours: only the clock of the day has moved.
+        install.clock.set(TsNs(NOW + 12 * HOUR), MonoNs(mono + 1));
+        assert!(!install.is_open());
+        install.clock.set(TsNs(NOW + 1), MonoNs(mono + 2));
+        assert!(!install.is_open());
+    }
+
+    #[test]
+    fn a_clock_that_is_set_forward_ends_no_wait() {
+        let (mut install, _) = Install::with_owner("owner-set-forward");
+        for in_a_row in 1..=5 {
+            assert_wrong(&install.login("wrong"), in_a_row);
+        }
+        let (ts, mono) = (install.clock.ts_ns().0, install.clock.mono_ns().0);
+        install.clock.set(TsNs(ts + HOUR), MonoNs(mono + 1));
+        assert_eq!(install.login(PASSWORD)["reason_code"], "SIGN_IN_WAIT");
+    }
+
+    #[test]
+    fn entries_that_come_together_are_judged_one_after_the_other() {
+        let (install, _) = Install::with_owner("owner-together");
+        let engine = &install.engine;
+        let compared = thread::scope(|scope| {
+            let enter = |n| {
+                scope.spawn(move || {
+                    let body = json!({"password": "wrong"});
+                    send(engine, &command(n, "session.login", body))
+                })
+            };
+            let entries: Vec<_> = (100..112).map(enter).collect();
+            let answers = entries.into_iter().map(|entry| entry.join().unwrap());
+            answers
+                .filter(|answer| answer["reason_code"] == "SIGN_IN_REFUSED")
+                .count()
+        });
+        // The wait begins with the fifth, and the others are compared with nothing.
+        assert_eq!(compared, 5);
     }
 }

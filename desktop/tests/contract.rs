@@ -773,3 +773,26 @@ fn a_subscription_that_fell_behind_goes_on_with_a_new_snapshot() {
     page.unsubscribe();
     assert_eq!(Arc::strong_count(&engine), 2);
 }
+
+/// The page signs out and in again without a reload.
+#[test]
+fn a_sign_out_ends_the_subscription_and_a_resync_says_so() {
+    let dir = Temp::new("sign-out");
+    let engine = dir.engine();
+    let page = Page::new(Bridge::new(engine.clone()));
+    page.subscribe();
+    assert_eq!(page.next_step(), ("snapshot".to_owned(), 0));
+    page.ask("session_logout", envelope(901, json!({})));
+    // The thread that forwards the topic has given up.
+    while Arc::strong_count(&engine) > 2 {
+        thread::sleep(Duration::from_millis(5));
+    }
+    let password = json!({"password": "correct horse battery"});
+    let signed_in = page.ask("session_login", envelope(902, password));
+    assert!(signed_in["reason_code"].is_null(), "{signed_in}");
+    assert!(page.resync().is_err());
+    // A new subscription goes on as before.
+    page.subscribe();
+    assert_eq!(page.next_step(), ("snapshot".to_owned(), 0));
+    page.unsubscribe();
+}
