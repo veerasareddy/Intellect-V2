@@ -1,5 +1,8 @@
 //! The closed enums (05 §4). Each prints and parses exactly the text of the table there.
+//!
+//! The journal stores the position of a value, so a new value goes at the end of its enum.
 
+use serde::{Deserialize, Serialize};
 use std::error::Error;
 use std::fmt;
 use std::str::FromStr;
@@ -23,9 +26,9 @@ impl Error for EnumError {}
 macro_rules! closed_enums {
     ($($name:ident { $($variant:ident = $text:literal),+ $(,)? })+) => {
         $(
-            #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
             pub enum $name {
-                $($variant),+
+                $(#[serde(rename = $text)] $variant),+
             }
 
             impl fmt::Display for $name {
