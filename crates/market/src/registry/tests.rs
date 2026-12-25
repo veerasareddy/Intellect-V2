@@ -612,6 +612,24 @@ fn the_session_moves_on_when_the_regular_hours_end() {
 }
 
 #[test]
+fn the_sessions_of_an_instrument_come_in_order() {
+    let registry = shipped();
+    let all = |id| registry.sessions(id).collect::<Vec<_>>();
+    let spy = all(InstrumentId::Spy);
+    assert!(spy.windows(2).all(|pair| pair[0].date < pair[1].date));
+    // The week of Good Friday, which has no session, and the Monday after it.
+    let from = spy.iter().position(|it| it.date == date("20270324"));
+    let dates = spy[from.unwrap()..].iter().map(|it| it.date.to_string());
+    let week: Vec<_> = dates.take(3).collect();
+    assert_eq!(week, ["20270324", "20270325", "20270329"]);
+    // Each instrument has those of its own calendar: only the shares have extended hours.
+    assert!(spy.iter().all(|it| it.extended.is_some()));
+    let spx = all(InstrumentId::Spx);
+    assert!(spx.iter().all(|it| it.extended.is_none()));
+    assert_eq!(spx.len(), spy.len());
+}
+
+#[test]
 fn a_series_without_a_session_is_unknown() {
     // With records of both classes that are as old as the calendar.
     let from = (SPX_FILE, "from = \"20261224\"", "from = \"20260102\"");
@@ -1155,4 +1173,56 @@ fn a_shipped_file_changes_only_with_its_version() {
         "content/instruments/vix.toml version = 1 c893ab668060e74d",
     ];
     assert_eq!(shown, pinned);
+}
+
+/// 33 §3: the sample day is a session day of a calendar that ships. So is every earlier day whose
+/// bars it holds, and its quotes stand on the price steps of their series. The same holds for the day
+/// that only tests play. The reader of these files is in `adapters` and cannot ask the registry.
+#[test]
+fn the_session_files_fit_the_shipped_calendar_and_series() {
+    let registry = shipped();
+    for text in [
+        include_str!("../../../../content/sessions/sample_day.txt"),
+        include_str!("../../../../testdata/sessions/stopped_trade.txt"),
+    ] {
+        let field = |name| text.lines().find_map(|line| line.strip_prefix(name));
+        let day = date(field("date ").unwrap());
+        let midnight = field("midnight ").unwrap();
+        let midnight = midnight.strip_suffix(" America/New_York").unwrap();
+        let midnight: i64 = midnight.parse().unwrap();
+        let at = |days: i64, clock: &str| {
+            let clock: ClockTime = clock.parse().unwrap();
+            let seconds = midnight + days * 86_400 + i64::from(clock.minutes()) * 60;
+            TsNs(seconds * 1_000_000_000)
+        };
+        let session = registry.session(InstrumentId::Spx, at(0, "00:00")).unwrap();
+        assert_eq!(session.date, day);
+        assert_eq!(session.regular.open, at(0, "09:30"));
+        assert_eq!(session.regular.close, at(0, "16:00"));
+
+        let mut days = 0;
+        for line in text.lines().filter_map(|line| line.strip_prefix("- ")) {
+            let (before, line) = line.split_once('/').unwrap();
+            let open = at(before.parse().unwrap(), line.split_once(' ').unwrap().0);
+            let session = registry.session(InstrumentId::Spx, open).unwrap();
+            assert_eq!(session.regular.open, open, "{before}");
+            days += 1;
+        }
+        assert!(days > 0);
+
+        assert_eq!(field("contracts "), Some("SPXW:SPX"));
+        let series = registry.series(UnderlyingId::Spx, &class("SPXW"), day);
+        let grid = series.unwrap().tick_grid;
+        let mut prices = 0;
+        let lines = text.lines().filter(|line| !line.starts_with('#'));
+        let sides = lines
+            .flat_map(|line| line.split(' '))
+            .filter_map(|it| it.split_once('x'));
+        for (price, _) in sides {
+            let price: Px = price.parse().unwrap();
+            assert_eq!(grid.down(price), Some(price));
+            prices += 1;
+        }
+        assert!(prices > 0);
+    }
 }

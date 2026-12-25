@@ -447,7 +447,7 @@ mod m1_gate {
 /// Only the trading core makes a `DurableCommand`, and tests do (06 L15). The type lies in `core`,
 /// where Rust cannot reserve its constructor for one other crate. So nothing else has its name, and
 /// the name is looked for in every source file: it stands there whatever the type is called.
-mod durable_command {
+pub mod durable_command {
     use super::{Workspace, json, read_text};
     use std::path::{Path, PathBuf};
     use std::{fs, io};
@@ -492,7 +492,7 @@ mod durable_command {
         Ok(found)
     }
 
-    fn sources(folder: &Path) -> io::Result<Vec<PathBuf>> {
+    pub fn sources(folder: &Path) -> io::Result<Vec<PathBuf>> {
         let mut found = Vec::new();
         for entry in fs::read_dir(folder)? {
             let path = entry?.path();
@@ -507,7 +507,7 @@ mod durable_command {
 
     /// The lines of a file without its module `tests`. `cargo fmt` puts the end of the module at
     /// the start of a line.
-    fn outside_tests(text: &str) -> Vec<&str> {
+    pub fn outside_tests(text: &str) -> Vec<&str> {
         let mut outside = Vec::new();
         let (mut lines, mut for_tests) = (text.lines(), false);
         while let Some(line) = lines.next() {
