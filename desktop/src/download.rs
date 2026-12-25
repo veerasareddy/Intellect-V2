@@ -93,7 +93,8 @@ fn place(
         return Err(Refused::Origin);
     }
     let folder = folder.filter(|folder| folder.is_absolute() && folder.is_dir());
-    let folder = folder.ok_or(Refused::NoFolder)?;
+    // Its parts are put together anew: WebView2 takes no `/` in a path, and `--data-dir` can hold one.
+    let folder: PathBuf = folder.ok_or(Refused::NoFolder)?.components().collect();
     let (stem, ending) = name(proposed)?;
     for number in 0..=NUMBERS {
         let path = folder.join(match number {
@@ -325,6 +326,15 @@ mod tests {
         rights(0o700).unwrap();
         let denied = Refused::Folder(io::ErrorKind::PermissionDenied);
         assert_eq!(placed, Err(denied));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_place_has_only_the_separators_of_windows() {
+        let temp = Temp::new("separators");
+        let folder = PathBuf::from(temp.0.to_str().unwrap().replace('\\', "/"));
+        let placed = place(&own(), None, Some(&folder), Path::new("a.json")).unwrap();
+        assert!(!placed.to_str().unwrap().contains('/'), "{placed:?}");
     }
 
     #[test]
