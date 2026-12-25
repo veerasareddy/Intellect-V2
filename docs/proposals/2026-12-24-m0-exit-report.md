@@ -2,10 +2,11 @@
 
 **Task:** M0-55 · **Written:** 2026-12-24 by Claude Opus 5.6, in the place of Claude Fable 5.2, whose
 task it is (D-63) · **Reviewed:** by Claude Sonnet 5.6, which did not write it: twelve points, all worked
-in, and a second reading. The sentences about D-63 came after it · **Signs:** Veera ("M0 done", M0-56)
+in, and a second reading. The sentences about D-63 came after it · **Signed:** by Veera on
+2026-12-24, "M0 done" (M0-56, decision D-65)
 
-**State:** `main` at `220931e`. Of the 61 tasks, 59 are done. Open are this report (M0-55) and the sign-off
-(M0-56).
+**State when it was written:** `main` at `220931e`, 59 of the 61 tasks done. This report (M0-55) and the
+sign-off (M0-56) followed the same day, so all 61 are done.
 
 ## 1. For the owner
 
@@ -166,12 +167,26 @@ On the owner's Mac:
    stand-in and accepts anything.
 4. Look through the screens. Every one shows the banner "SIMULATED DATA — NO LIVE TRADING / NO MESSAGES
    SENT".
-5. In Config, Updates & Backups, set "Backups kept" to 15. Press Review & save, then Save and apply.
+5. In Config, System & profile, set "Backups kept" to 15. Press Review & save, then Save and apply.
 6. Close the window. The app stays in the menu bar. Choose Show there.
 7. Choose Quit there, start the app again and see 15.
-8. Put another window in front of it and type `open -n -a "Intellect V2"` in Terminal. This starts the
+8. Put another window in front of it and type `open -n "/Applications/Intellect V2.app"` in Terminal. This starts the
    app a second time. The first window comes forward, and no second one stays.
 9. Press one export button and say whether a file arrives.
+
+**What happened on 2026-12-24.** Times in `America/New_York`. "Seen" means read by the lead in the app's log,
+its process list and a copy of its database.
+
+| Step | Result |
+|---|---|
+| 1 | Done by the lead, on the owner's yes: the build of run 51707423691, its checksum compared |
+| 2 | The owner started it at 21:56. Seen: one process, no error in the log |
+| 3, 4 | The owner: "Yes, looks right". He had the same screens open in the browser too, so which of the two he looked at is not certain for every page |
+| 5 | Seen: settings version 2 with 15, saved at 22:05 |
+| 6 | Not reported |
+| 7 | Seen: the app ended in order at 22:07, started three seconds later and still held 15. It was ended with the system's quit command, not with the Quit of the menu bar |
+| 8 | Seen: the second start at 22:08 was refused with "already running", and one process stayed. That the window came forward was not reported |
+| 9 | Not checked. The owner found the steps too hard to repeat exactly, and the lead took this one off his list. The app has no part yet that saves a download on macOS, so probably no file arrives. M1 builds and tests it |
 
 By writing "M0 done" the owner also approves the figures of the synthetic day (M0-51,
 `testdata/perf/m0-load.json`), which the storage decision D-62 already rests on.

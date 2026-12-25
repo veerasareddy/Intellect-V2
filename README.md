@@ -13,9 +13,10 @@ corrections are in ADR-0037, and the owner renewed the freeze again on 2026-12-2
 more that day, with ADR-0038 and ADR-0039 and with ADR-0040 to ADR-0043. The UI, the
 specification, the Rust workspace, the desktop app and its unsigned installers for three systems
 exist. The engine keeps a journal and serves one setting, "Backups kept"; every other screen runs on
-simulated data. There is no trading logic, no broker connection and no network call yet. Now: the
-end of milestone **M0**, an installable shell with CI on three operating systems
-(`docs/spec/plan/27-roadmap.md`; its report is `docs/proposals/2026-12-24-m0-exit-report.md`).
+simulated data. There is no trading logic, no broker connection and no network call yet. Milestone
+**M0**, an installable shell with CI on three operating systems, is done (its report is
+`docs/proposals/2026-12-24-m0-exit-report.md`). Next is **M1**, the vertical slice on replay
+(`docs/spec/plan/27-roadmap.md`).
 
 Nothing here promises profit. No strategy trades live without evidence and the owner's approval.
 

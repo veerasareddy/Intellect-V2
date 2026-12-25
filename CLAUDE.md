@@ -27,12 +27,13 @@ freeze; writing a result into a cell or a licence row of 31 is not such a change
 strict review and the owner's merge (31 §2, §6).
 
 The owner approved the M0 task list on 2026-12-23 (decision D-45;
-`docs/proposals/2026-12-23-m0-task-list.md`). **M0 is the active milestone**: only the tasks of
+`docs/proposals/2026-12-23-m0-task-list.md`) and signed M0 off on 2026-12-24 (decision D-65). **M0 is
+done. No milestone is active until the owner approves the M1 task list;** from then on only the tasks of
 that list are worked, in its order (`docs/spec/plan/27-roadmap.md`).
 
 An independent review followed, and the owner approved its register of corrections on 2026-12-23
 (decision D-46). ADR-0036 holds them together with the M0 readings; the renewed freeze covers
-it. **Rust code is written only inside a task of the M0 list, in the order of that list.**
+it. **Rust code is written only inside a task of the approved list of the active milestone, in its order.**
 The capability spike M1b is the one piece of work that may run beside the active milestone, on
 its own approved task list and outside the product code.
 
