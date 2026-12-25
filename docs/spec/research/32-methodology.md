@@ -72,7 +72,9 @@ that cites the old one.
 6. **Report** (§6), reviewed by Fable.
 7. **Forward:** the version runs in Dry Run or on a paper account on live data for at least
    `research.forward_min_sessions` sessions and `research.forward_min_trades` trades. The engine
-   writes the forward report from the journal (REQ-RSH-007).
+   writes the forward report from the journal (REQ-RSH-007). It says for each trade whether a wealth
+   plan was connected (30 §3a), and it counts the Decisions in which the plan's quantity was zero,
+   because the version made no trade there although the risk settings allowed one.
 8. **Owner decision** (16 §8). Approval is per version.
 
 Not allowed, and a reason to reject a study:
@@ -92,7 +94,7 @@ out-of-sample run and in the walk-forward aggregate.
 
 | Rule | Why |
 |---|---|
-| The interval is a bootstrap that resamples whole **sessions**, not single trades | 0DTE trades of one day share the day's move and are not independent |
+| The interval is a bootstrap that resamples whole **sessions**, not single trades | 0DTE trades of one day share the day's move and are not independent. Sessions must be independent of each other, so a backtest is sized by the risk settings alone and reads no wealth plan: a plan's stage would carry the result of one session into the size of the next (30 §3a, ADR-0042) |
 | The confidence level is `1 − 0.05 ÷ k`, where k is the number of variants tried for the hypothesis | The more variants tried, the more likely one passes by luck |
 | At least 30 out-of-sample trades on at least 20 sessions; below that the result is "insufficient", never a pass | A handful of trades proves nothing |
 | Fees and slippage at or above measured values; the decision-to-order delay at or above the measured handoff plus broker latency (33 §2) | A backtest that fills better than the market is worthless |
@@ -139,5 +141,5 @@ paper and produce forward evidence.
 |---|---|
 | T-RSH-004 | The backtest refuses to run a study whose hypothesis is not in the registry with a split and pass criteria |
 | T-RSH-005 | A report without a variant count, without separate out-of-sample figures or with fees below the fee schedule fails validation |
-| T-RSH-007 | The forward report is generated from the journal and matches the trades in it |
+| T-RSH-007 | The forward report is generated from the journal and matches the trades in it; it says for each trade whether a wealth plan was connected and counts the Decisions in which the plan's quantity was zero |
 | T-RSH-008 | No report or screen text states or implies an expected or guaranteed profit (text check over templates) |

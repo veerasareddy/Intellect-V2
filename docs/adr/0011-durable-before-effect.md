@@ -1,6 +1,7 @@
 # ADR-0011 — Durable intent before every broker side effect
 
 > **Amended by ADR-0031 on 2026-12-23** (owner decision D-40): the durable commit is a SQLite transaction, not a segment-log flush; the rule "durable before any broker side effect" is unchanged. Where the two differ, the later record wins.
+> **Amended by ADR-0041 on 2026-12-24** (owner decisions D-46 and D-50): the trading core releases a command, once, and may withdraw it before that; a withdrawn command is never released. A commit that hangs counts as one that failed. `emergency.log` has a writer of its own and admits more records. After a crash a cancel is not issued again under its old key; it is decided again while its reason stands. The owner renewed the freeze with that record the same day (D-61). Where the two differ, the later record wins.
 
 **Status:** Accepted (owner decision D-10, 2026-11-13) · **Supersedes:** ADR-0004 steps 2–3
 

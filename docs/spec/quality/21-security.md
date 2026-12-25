@@ -82,6 +82,8 @@ the app has open. No plugin, no socket and no other inter-process channel is use
   - approving a strategy version for live entries: `studio.approve_live` (REQ-RSH-006);
   - restoring an archived definition: `studio.restore` (REQ-STU-010, 19 §4);
   - recording the owner's resolution of an UNKNOWN order: `orders.owner_resolution` (REQ-A-026);
+  - opening, adjusting, resetting or repairing the book of a wealth plan: `wealth.adjust`, because
+    it can raise the stage capital that bounds an automated entry (15 §6, 30 §3a, ADR-0042);
   - a `config.apply` or a `config.rollback` whose result raises a risk limit (REQ-RSK-008),
     sets the live manual route to `ACCOUNT` (REQ-DRY-009) or enables automatic buyback
     (REQ-SPR-012). A `config.import` only makes a draft; applying it is a `config.apply`.

@@ -79,7 +79,7 @@ Cr `POS` 120.00. BUY 1 @ 0.60 closes it, Dr `POS` 120.00 / Cr `CASH` 60.00, Cr `
   |---|---|---|---|
   | Long single option, straddle, strangle, debit spread | `return_on_premium_pct` = net ÷ premium paid | `Σ entry qty × entry px × mult` (= max loss) | gross version `gross_return_on_premium_pct` |
   | Credit spread, iron condor | `return_on_risk_pct` = net ÷ defined risk at entry | `max_loss_at_entry = (width − credit) × qty × mult`; iron condor uses the wider wing | `credit_captured_pct` = (credit − debit to close) ÷ credit; `return_on_credit_pct` = net ÷ credit received |
-  | Any structure | `net_pnl`, `gross_pnl` in money | — | `return_on_plan_capital_pct` = net ÷ the wealth plan's book capital at entry (Wealth page only; a tracking figure, REQ-WM-015) |
+  | Any structure | `net_pnl`, `gross_pnl` in money | — | `return_on_plan_capital_pct` = net ÷ the book capital at entry of the trade's wealth plan in that environment (Wealth page only; a tracking figure, never an input to a size, REQ-WM-015). "—" for a trade with no plan |
 
   Denominators are fixed at entry from the entry executions and stored on the receipt, so a
   later price never changes a closed trade's percentage. Averaging in adds to the denominator
@@ -138,6 +138,14 @@ broker's report arrives, the difference to the estimate is posted as a fee corre
 REVISED receipt is issued and the wealth plan receives the difference, as for any late
 correction (§7). A report equal to the estimate posts no money; the revision only sets
 `fees_estimated` to 0.
+
+**Where a wealth posting goes (ADR-0042).** To the book of the plan stored on the trade, in the
+environment of the trade's account, and it stores that environment and that account (15 §2, 10 §3). A
+trade with no plan makes no wealth posting. Neither does a trade that became CLOSED_FINAL while that book
+was not opened, nor a later correction of it (15 §2). From the first closing fill until this posting, a
+realized loss of the trade counts as the pending loss of its plan. It is counted for each closing fill:
+the loss of the quantity it closes, with its own fees and the entry fees of that quantity; a fee not
+reported yet is taken from the fee schedule (§2a).
 
 Example with the fixture of §7: at 10:35:41 the report for E4 is still missing. Estimate for E4 =
 300 × (0.65 + 0.30) = 285.00. Revision 1 FINAL: fees 190.00 + 190.00 + 285.00 reported + 285.00
@@ -225,12 +233,15 @@ Both sides are 50,000.00 ✓. The option trade realizes (1.50 − 2.00) × 100 =
 - The stock lot belongs to its own EXTERNAL trade, never to the option's trade or its strategy.
 
 Policy (decision D-23):
-- **Avoid physical delivery.** For a system-managed long on a physically settled class, the
-  0DTE liquidation window (`expiry.liquidation_offset_min` before the contract's calendar
-  close, 11 §1) exits it through the stop ladder. The physically settled classes are the SPY
-  and QQQ options. A spread whose short leg is ITM inside the window closes as a combo. The
-  cash-settled class (SPXW) may be held to settlement only when the lane allows it
-  (`lane.{lane}.hold_to_cash_settlement`, default off).
+- **The liquidation window (13 §5d).** `expiry.liquidation_offset_min` before the contract's calendar
+  close (11 §1) the window opens, and every single-leg long with automatic close is exited through
+  the stop ladder, SPY, QQQ and SPXW alike. For the physically settled classes, the SPY and QQQ
+  options, this avoids delivery. The cash-settled class (SPXW) is held to settlement only when the
+  lane allows it (`lane.{lane}.hold_to_cash_settlement`, default off). A manual trade has no lane,
+  so nothing holds it to settlement. A spread whose short leg is ITM inside the window closes as a
+  combo.
+- **A position the owner manages is not sold.** CRITICAL `position.owner_managed_at_expiry` says so when
+  the window opens (REQ-PRT-013).
 - **Closure barrier.** A trade holding a contract on its expiry day cannot become FINAL until the
   broker reports the outcome for every open lot (state EXPIRY_PENDING_SETTLEMENT, 08). The
   receipt stays PROVISIONAL until the settlement value is reported.
@@ -252,6 +263,8 @@ Policy (decision D-23):
   fill from a position change.
 - If history cannot explain the difference, the key stays RECONCILING and the owner decides
   (adopt broker quantity as an EXTERNAL adjustment, or investigate).
+- If history shows a sale at the broker and more than one trade holds the contract, the owner says which
+  trade was sold, with `positions.assign_execution` (19 §4, 13 §1, ADR-0041).
 - Protection while RECONCILING (corrected 2026-11-14, R09): sells never exceed the sell bound
   (REQ-PRT-017). Broker **above** ledger (a fill not yet seen): protect the ledger quantity now,
   fetch execution history at once, and raise CRITICAL for the unexplained excess; a recovered

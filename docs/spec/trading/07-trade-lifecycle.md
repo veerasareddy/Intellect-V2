@@ -23,7 +23,7 @@ sequenceDiagram
   MH->>SG: bar close SPXW:SPX:20261112:5900:C (2m)
   SG->>SG: scanner trigger → lane spx_oss_call_2m conditions → strike Δ0.30 → VOG GO
   SG->>RA: TradeProposal(decision_id, contract, limit 4.00, shield DAY, target 3%, versions; no quantity)
-  RA->>RA: size = floor(risk budget 4,000 ÷ loss per unit 400) = 10; every rail PASS; risk reserved
+  RA->>RA: size = floor(risk budget 4,000 ÷ loss per unit 400) = 10; every rail PASS; plan step floor(free plan capital 5,000 ÷ 400) = 12, so 10 stays; risk reserved
   RA->>AA: ApprovedIntent(proposal terms unchanged, qty 10, reservation)
   AA->>AA: operational gates: mode, qualified quote, venue READY, intent unexpired
   AA->>J: TradePlanned + OrderCreated(ENTRY, order_id, native identity: IBKR order_id from nextValidId, orderRef)
@@ -66,7 +66,9 @@ Key rules shown:
   fill the same quantity never exist at once (REQ-PRT-004, REQ-PRT-015).
 - Closure needs broker-zero evidence, every order terminal and final fees (REQ-ACC-006).
 - The wealth posting is written in the same journal transaction as `TradeClosedFinal`
-  (REQ-WM-002). It is tracking only: the wealth plan never sizes a trade (REQ-WM-015).
+  (REQ-WM-002). It goes to the book of the trade's plan in that environment. The stage that book
+  has reached is an upper bound of the next automated entry's size; it never raises one and never
+  forces a trade (REQ-WM-015, 30 §3a).
 
 ## 2. Decision pipeline (before any trade exists)
 
@@ -74,28 +76,33 @@ Key rules shown:
 flowchart LR
   S[Signal] --> G1[Session & window] --> G2[Signal cooling] --> G3[Strategy conditions]
   G3 --> G4[Strike selection] --> G5[VOG] -->|TradeProposal| G6[Sizing] --> G7[Risk rails]
-  G7 -->|ApprovedIntent| G8[Mode] --> G9[Quote qualification] --> G10[Venue readiness]
+  G7 --> G7A[Plan step] -->|ApprovedIntent| G8[Mode] --> G9[Quote qualification] --> G10[Venue readiness]
   G10 -->|all PASS| OR[Order created → trade PLANNED]
-  G1 & G2 & G3 & G4 & G5 & G6 & G7 & G8 & G9 & G10 -->|any FAIL| SU[SUPPRESSED reason + evidence]
+  G1 & G2 & G3 & G4 & G5 & G6 & G7 & G7A & G8 & G9 & G10 -->|any FAIL| SU[SUPPRESSED or NO_TRADE, reason + evidence]
 ```
 
 | Gates | Judged by | Ends in |
 |---|---|---|
 | Session and trade window, signal cooling, strategy conditions, strike selection, VOG | Signal pipeline (pure) | `TradeProposal`: contract, direction, entry and exit terms, versions, market snapshot. No risk claim, no quantity |
-| Sizing, risk rails | RiskAuthority (30) | `ApprovedIntent`: the proposal's terms unchanged, quantity, the risk reserved, every rail with its value |
+| Sizing, risk rails, the plan step | RiskAuthority (30) | `ApprovedIntent`: the proposal's terms unchanged, quantity, the risk reserved, every rail with its value, the trade's wealth plan with the values of the plan step |
 | Mode, quote qualification, venue readiness | AccountAuthority | The order |
 
 Every gate records PASS, FAIL or SKIP with its values and the component that judged it in the
 Decision record (REQ-SIG-006). Before sizing, the trading core refuses a proposal whose strategy
 or scanner version is not ACTIVE in the plan it holds (REQ-STU-007), and a strategy version
-without the owner's live approval trades in Dry Run only (REQ-RSH-006, 16 §8). A SUPPRESSED decision never creates a trade (REQ-A-021). A size
-below one contract ends the decision as NO_TRADE with `SIZE_BELOW_ONE_CONTRACT`; when the order
+without the owner's live approval trades in Dry Run only (REQ-RSH-006, 16 §8). A SUPPRESSED decision never creates a trade (REQ-A-021). A
+session date on which no series of the instrument expires ends the decision as NO_TRADE with
+`NO_SERIES_TODAY` (12 §4). A size
+below one contract, by the risk settings or by the plan's free capital, ends the decision as NO_TRADE
+with `SIZE_BELOW_ONE_CONTRACT`; an unknown stage capital ends it as NO_TRADE with
+`PLAN_CAPITAL_UNKNOWN` (30 §3a); when the order
 price moves more than one tick after sizing, the intent is void and the proposal is sized again
 (REQ-RSK-003). No gate is ever relaxed to produce a trade (REQ-SIG-018).
 
 ## 3. Manual trade
 
-1. Owner selects contract and parameters on the Manual page.
+1. Owner selects contract and parameters on the Manual page, and the wealth plan the trade counts
+   toward: by default the active plan, or none. The plan changes no quantity (30 §6).
 2. The UI asks for a preflight (19); the engine returns the checks, including the RiskAuthority's
    rails for the owner's quantity, and a single-use token (REQ-API-006).
 3. Owner confirms (or Quick mode skips the dialog) and the UI sends the order command with the
@@ -139,7 +146,9 @@ If leg quantities diverge at any point, the plan enters `LEG_EXPOSURE_ALERT`
 
 ## 5. Dry Run trade
 
-1. Same decision pipeline as §2, sizing and rails included. The Mode gate notes `book = DRY`.
+1. Same decision pipeline as §2, sizing, rails and the plan step included. The plan step reads the
+   book of the plan in this environment, which a DRY trade never moves (REQ-WM-005). The Mode gate
+   notes `book = DRY`.
 2. AccountAuthority routes the ApprovedIntent to the **SimBroker** account for the DRY book.
 3. SimBroker fills it by the one fill model on live quotes: buy at the ask, sell at the bid, the
    venue's fees, slippage in ticks, a limit fills only when the quote reaches it, and no fill on
@@ -160,7 +169,11 @@ A strategy version that holds no live approval runs here only: its live entries 
 | Entry working, partial fill | Journal replay restores the trade as OPEN with filled qty; venue lookup by native identity returns the entry's true state; protection is checked against required qty and repaired if short |
 | Protection placed but not acknowledged | Lookup by native identity: found → adopt. Not found → the sell stays UNKNOWN and counts as executable (no second sell, REQ-PRT-015); it is placed again only after PROVEN_NOT_ACCEPTED or venue terminal evidence. The gap is alerted CRITICAL (`order.unknown`) |
 | Shield time stop already fired (profit lock) | Shield state restored from the journal before the first evaluation, so the time stop does not fire again (REQ-PRT-010) |
-| Exit ladder mid-rung | Ladder state is intentionally not persisted; on restart the hard stop re-evaluates; if still triggered, the ladder restarts at RUNG0 from the fresh bid |
+| Exit ladder mid-rung | Ladder state is intentionally not persisted; on restart the stop rules and the liquidation window are judged first, before a protective sell is placed. If one still stands, the ladder clears every sell that can still fill, the one of the ladder before the crash included, and starts at RUNG0 from the fresh bid (08 T-FSM-298) |
+| An exit order of the owner's own rests | It is looked up like every order. While it can still fill, the ladder is in OWNER_ORDER and no protective sell is placed. The stop rules, the liquidation window and an unfinished flatten are judged beside it: one that is newer than this order replaces it, an older one does not (13 §5c) |
+| A limit exit of the owner's own still waited for its creation | It is not taken up again, because no order of it exists. CRITICAL `position.exit_not_closed` says so (13 §5c) |
+| A flatten was accepted and is not finished | Its journaled command is read. In the same session of the contract the flatten stands again, under every policy: every order of the position is looked up first, then the ladder clears and decides anew. Nothing is sent again. A limit exit found working has replaced the flatten only when it was ordered after it; one ordered before it is cancelled. In a later session the flatten is dropped, with CRITICAL `position.exit_not_closed` (13 §5c) |
+| A create was withdrawn and the engine stopped before the refusal record was durable | The order is UNKNOWN(`POSSIBLY_SENT`) and counts as executable, although nothing was sent. It follows the UNKNOWN protocol (04 §5) |
 | Position flat but fees pending | Trade stays FLAT_PENDING_FINAL; fee timeout continues from the journaled flat time |
 | HALTED when the app stopped | The platform comes back HALTED; protection and exits run, new exposure waits for the owner's Resume (REQ-SAF-002, 16 §7) |
 

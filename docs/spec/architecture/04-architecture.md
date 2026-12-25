@@ -44,13 +44,13 @@ flowchart TB
 | MarketHub | Quotes, chains, Greeks, bars, feed quality, option-history completeness (REQ-A-003, REQ-MD-018) | Feed messages, vendor history | Trading decisions |
 | Recorder | The files under `recordings/` (REQ-RSH-002) | MarketHub quotes of the scan window | Anything on the trading path |
 | SignalEngine | Nothing; returns Decisions and `TradeProposal`s (REQ-A-006) | MarketHub snapshots, the active plan | I/O, state mutation, sizing, risk |
-| RiskAuthority | Sizing, rails, risk reservations, approval; issues `ApprovedIntent` (REQ-A-010, 30) | Proposals, account state, broker summaries, risk config | Changing a proposal's terms; gating exits |
+| RiskAuthority | Sizing, rails, risk reservations, approval; issues `ApprovedIntent` (REQ-A-010, 30) | Proposals, account state, broker summaries, risk config, the stage capital of the trade's wealth plan (30 §3a) | Changing a proposal's terms; gating exits |
 | AccountAuthority (one per venue + account + environment) | Orders, executions, positions, lots, protection, shield state, trade lifecycle, closure, receipts, ledger postings (REQ-A-001) | Approved intents, owner commands, venue events, quotes of held contracts | Touching another account's state; changing an intent's terms |
 | Venue adapters | Broker sessions and native API calls (REQ-A-002) | Durable commands from the dispatcher | Business decisions |
 | ConfigAuthority | Effective config versions (REQ-A-004); the lifecycle, versions and compiled plan of every scanner and strategy (REQ-STU-001); strategy live approvals (REQ-RSH-006) | Drafts from the UI, the rule catalogue | Trading, evaluating a rule |
 | ModeController | Environment, Dry Run, kill switch, safety state, global entry gates (REQ-A-005, REQ-SAF-001) | Commands, the invariant engine | Placing orders |
 | Journal writer | The journal and every projection table, in one transaction (REQ-A-007, REQ-A-008) | Records from the trading core and the authorities | Interpreting events |
-| WealthTracker | Nothing; a read model over ledger postings (REQ-WM-015) | The ledger | Sizing, approving, blocking |
+| WealthTracker | Nothing; a read model over ledger postings. It offers one value, the stage capital, to the RiskAuthority (REQ-WM-015, ADR-0042) | The ledger, the plan's ladder | Sizing, approving, blocking |
 | Notify | Alert outbox and delivery audit (REQ-ALR-001) | Committed events | Blocking anything |
 | Doctor | Health report | Clock, disk, venues, tokens | Changing state |
 
@@ -64,7 +64,7 @@ A ninth engine crate or a new dependency needs an ADR.
 |---|---|---|
 | `core` | Ids, fixed-point types, time, ContractId and option-series registry types, calendars, reason registry, errors, rule-language types, config schema types, event types. No I/O | — |
 | `market` | MarketHub: quote book, chains, bars with price basis, the one indicator library, option intelligence, VIX regime, history planning | core |
-| `trading` | `signal` (the evaluator, scanners, strategy gates, VOG, strike selection, proposals; pure) · `risk` (the RiskAuthority: sizing, rails, reservations, approval) · `account` (AccountAuthority: orders, protection, shields, ladder, ledger, closure, receipts, reconciliation, Spread Desk) · `wealth` (tracker and projection; reads the ledger) · `alert_policy` (pure) | core, market (snapshot types only) |
+| `trading` | `signal` (the evaluator, scanners, strategy gates, VOG, strike selection, proposals; pure) · `risk` (the RiskAuthority: sizing, rails, reservations, approval) · `account` (AccountAuthority: orders, protection, shields, ladder, ledger, closure, receipts, reconciliation, Spread Desk) · `wealth` (tracker, projection and the stage capital; reads the ledger) · `alert_policy` (pure) | core, market (snapshot types only) |
 | `adapters` | `ExecutionVenue` and `MarketFeed` traits; `ibkr`, `tastytrade` (includes the DXLink stream), `sim` (SimBroker and the one fill model), `replay` (recorded data as a feed), `messaging` (Telegram, SMTP) | core |
 | `storage` | Journal and projections in `intellect.db`, bar cache in `market.db`, recorder files, emergency log, migrations, backups | core |
 | `research` | Statistics, reports and the study workflow over the journals and recordings a run produced (32). Holds no wiring and starts no engine | core, market, storage |
@@ -93,8 +93,10 @@ Plain OS threads and bounded channels. No core pinning, no lock-free structures,
 |---|---|---|
 | Market | 1 | Receive feed messages → update the quote book, bars and indicators → publish immutable snapshots; send ticks of held contracts to the trading core; feed the recorder |
 | Signal | 1 | On bar close and on live triggers: evaluate the active plan on snapshots; emit `TradeProposal`s to the trading core. Pure: no I/O, no state outside its own cooldown memory, which is derived from Decisions |
-| Trading core | 1 | Drain one ordered queue in strict order: (1) venue events, (2) owner commands, (3) proposals, (4) quotes for held contracts, (5) timers (100 ms). Runs the RiskAuthority, every AccountAuthority, the ModeController and the plan swap. Every state change of every account happens here |
+| Trading core | 1 | Drain one ordered queue in strict order: (1) venue events, (2) the writers' answers: what is durable, what failed, what hangs, (3) owner commands, (4) proposals, (5) quotes for held contracts, (6) timers (100 ms). Runs the RiskAuthority, every AccountAuthority, the ModeController and the plan swap. Every state change of every account happens here, and here alone a command is released or withdrawn (§5). It never waits for a disk |
 | Journal writer | 1 | Commit pending records and their projection updates in one transaction; publish `durable_seq` (ADR-0011, ADR-0031) |
+| Emergency writer | 1 | Append records to `emergency.log`, sync, and answer the trading core (10 §2, ADR-0041). Idle while the journal commits |
+| Watchdog | 1 | Every second: the age of the oldest record that waits for its commit, and the age of the trading core's heartbeat (§7a). It decides nothing about an order |
 | Market-store writer | 1 | Write bars to `market.db` and recorder files |
 | Edge runtime | Tokio pool | Venue sockets, market feeds, alert delivery, Doctor |
 
@@ -122,7 +124,12 @@ protocol. Each account is still a private module that no other code can mutate.
    `OrderReplaceRequested`) and queues the matching `VenueCommand` with the record's `seq`.
 2. The journal writer commits with full synchronous durability and publishes `durable_seq`.
    Records waiting when a commit starts join it.
-3. The dispatcher writes a command to the venue only when `seq ≤ durable_seq`. The command
+3. **The trading core releases a command, once** (ADR-0041). It does so after it has seen in its own
+   queue that the record is durable (`seq ≤ durable_seq`, or synced in `emergency.log`) and after
+   the re-check before dispatch (REQ-API-009, 08 §Order). Release and withdrawal are one decision of
+   one thread: a released command can no longer be withdrawn, and a withdrawn one is never released,
+   also not when its record becomes durable later. The dispatcher holds no command back and judges
+   none; it writes to the venue what the core has released. The command
    carries the order's NativeOrderIdentity (05 §1a), allocated by the adapter and written into
    the same durable record; the Intellect id is never truncated into a native id.
 4. After a crash nothing is re-sent. Every non-terminal order is resolved by the UNKNOWN
@@ -132,6 +139,7 @@ protocol. Each account is still a private module that no other code can mutate.
 |---|---|---|---|
 | Before commit | No record | Nothing (send is gated on `durable_seq`) | Nothing to do |
 | Committed, bytes not written | Record | Nothing | UNKNOWN(`POSSIBLY_SENT`) → UNKNOWN protocol, never re-sent |
+| Withdrawn by the core, and the commit completes after that (ADR-0041) | Record, and in `emergency.log` or the journal the refusal record that names it | Nothing | A create: NOT_SENT when the refusal record is durable; without it UNKNOWN(`POSSIBLY_SENT`) → UNKNOWN protocol. A cancel or a change has no refusal record: its order is UNKNOWN(`RESTARTED`) until the order sync answers, like every order that worked (08 T-FSM-251, 10 §2) |
 | Bytes written, no ack | Record (with native identity) | Order may exist | UNKNOWN protocol: strongest certified lookup, execution history, position |
 | Acked | Record | Order | Lookup by native identity → adopt the true state |
 
@@ -161,6 +169,13 @@ A venue order carrying an Intellect reference or a journaled native id but no jo
 7. Entries open only when the boot readiness gate passes (REQ-MD-011) and the live start-safe
    rule allows them (REQ-DRY-001).
 
+**Halted before step 3 is done (ADR-0041).** The state and the shields are then not loaded and no venue is
+connected. Intellect knows no position, judges no stop and sends nothing. CRITICAL `safety.halted` says
+exactly this, names the fault, and says that what rests at the broker works on and that the owner must
+watch and close positions there; it is repeated every 60 s. Every page shows "—" for positions, never
+zero. The owner's Resume, once the storage is healthy, leads back to BOOTING, and every step above runs
+from the first (08 T-FSM-309). The same holds for a halt later in the start, up to its end. The platform never reaches READY without steps 2 and 3.
+
 ## 7. Failure behaviour
 
 What each action may do in each safety state is one table, 16 §7 (REQ-SAF-001). This table says
@@ -168,7 +183,8 @@ which state a failure leads to.
 
 | Failure | Safety state | Response |
 |---|---|---|
-| Journal commit fails | HALTED (latched) | No new entries. Risk-reducing commands go through `emergency.log` first (ADR-0031 §6); if that fails too, nothing is sent and resting broker orders stay in place; CRITICAL alert |
+| Journal commit fails, or hangs beyond `journal.hang_limit_ms` (10 §2, ADR-0041) | HALTED (latched) | Every command that waits is withdrawn. No new entries. Risk-reducing commands are decided again and go through `emergency.log` first (ADR-0031 §6); if that fails or hangs too, nothing is sent and resting broker orders stay in place; CRITICAL alert by the ways that need no disk |
+| The trading core stalls (§7a) | HALTED (latched) by the watchdog | Nothing can be released, because only the core releases. Resting broker orders stay in place; CRITICAL alert that says stops do not run. When the core moves again it finds the latch |
 | Database integrity fails | HALTED (latched) | At boot or at the hourly check |
 | Ledger entry does not balance | HALTED (latched) | The entry is rejected (REQ-ACC-002) |
 | One venue disconnects | DEGRADED (venue) | Its ExposureKeys keep their protection resting at the broker; entries on that venue blocked |
@@ -182,13 +198,36 @@ which state a failure leads to.
 **No fallback authority.** When the canonical path is unavailable the system fails closed for
 entries; it never routes through another venue, another component or a legacy path.
 
+## 7a. The watchdog (ADR-0041)
+
+A check that runs on the thread it watches cannot see that thread stand still. One watchdog thread
+therefore watches two others:
+
+| It watches | It sees a fault when | What it does |
+|---|---|---|
+| The journal writer | The oldest record that was handed over has waited longer than `journal.hang_limit_ms` | It puts the event "commit hangs" into the trading core's queue. The core withdraws, latches and decides again (10 §2) |
+| The trading core | Its heartbeat is older than the critical limit of `engine_heartbeat_age` (20) | It hands the HALTED latch to the emergency writer, sets the latch that the core reads before anything else, and raises CRITICAL `safety.halted` itself |
+
+Both are causes of invariants that 20 already lists as HALT: a hang counts as
+`journal_append_failures`, a stalled core is `engine_heartbeat_age`. There are still four HALT
+invariants. The watchdog touches no order, no position and no journal table. A stalled core sends
+nothing while it stalls. When it moves again it reads the latch first, then its queue in the usual
+order. An alert the watchdog raises goes to the channels from memory (17 §1).
+
+**The core watches the watchdog.** Each round of the watchdog leaves a time. The trading core reads it on
+its 100 ms timer. When it is older than the critical limit of `engine_heartbeat_age`, the core raises the
+same HALT itself: without the watchdog a hang of the journal would stay unseen. So one of the two
+threads can stand still and the other says so. When both stand still at once, nothing in the process
+can say so.
+
 ## 8. One risk budget (REQ-RSK-005)
 
 The RiskAuthority on the trading-core thread holds the only budget. There are no leases and no
 separate guard (ADR-0029, ADR-0031). Every working entry reserves its worst-case loss in its
 `OrderCreated` record; the reservation is released only when the order is terminal with
-evidence. Committed risk is rebuilt from the journal at start. The rules and the conservation
-invariant are in 30 §5.
+evidence. Committed risk is rebuilt from the journal at start. What a wealth plan has in use is the
+part of this committed risk that belongs to its trades, not a second budget (30 §3a, ADR-0042). The
+rules and the conservation invariant are in 30 §5.
 
 ## 9. Repository layout (ADR-0034)
 
@@ -204,7 +243,7 @@ Intellect-V2/
 │   │   ├── signal/            pure: the evaluator, scanners, gates, strike selection, proposals
 │   │   ├── risk/              the one risk authority
 │   │   ├── account/           per account: orders, protection, shields, ledger, receipts, reconcile, spreads
-│   │   └── wealth/            tracker and projection; reads the ledger, never sizes
+│   │   └── wealth/            tracker, projection and stage capital; reads the ledger, never sizes
 │   ├── adapters/
 │   │   ├── ibkr/  tastytrade/ the only code that speaks a broker's API
 │   │   ├── sim/               SimBroker and the one fill model

@@ -77,7 +77,9 @@ scanned on partial data (11 §4a).
 
 **Strike filter.** Only strikes inside the premium band (`oss.{scanner}.price_min` to
 `price_max`, default 2.50–5.00) and the delta range (`oss.{scanner}.delta_min` to `delta_max`)
-are evaluated. A zero-priced strike never qualifies.
+are evaluated. A zero-priced strike never qualifies. The delta range reads the provider's delta,
+so a strike whose Greeks are older than `md.greeks_max_age_ms` is not evaluated either: it is
+named in the Decision record with `GREEKS_STALE` (11 §3a).
 
 **History.** The completed bars a scanner needs on each chart are the largest warm-up of its
 conditions on that chart (§9.2). That one number drives both the bar fetch and the sufficiency
@@ -173,7 +175,7 @@ what must be true first, the order and the exit. A strategy never sets position 
 | `strike_selection` | Delta target (default 0.30) with the tolerance table below, or the strike the scanner chose when the scanner looks at the option strike |
 | `shield` | RAPID or DAY. The strategy chooses a shield; the shield's numbers stay in the Shields section (13 §4) |
 | `target_pct` | Profit target, resolved once at entry by the target resolution order below and persisted on the trade (REQ-A-020, REQ-SIG-017) |
-| `wealth_plan` | The wealth plan the strategy's results count toward (15). It tracks; it sizes nothing (REQ-WM-015) |
+| `wealth_plan` | The wealth plan the strategy's results count toward (15). Its stage capital is an upper bound the RiskAuthority applies after its own sizing (30 §3a, REQ-WM-015). The strategy never reads it |
 | `per_trade_risk_pct` | Optional. A risk fraction **lower** than the global one, for this strategy's entries. It can never raise it (REQ-RSK-002, 30 §3) |
 | `trade_windows` | Windows in the lane's `time_zone` (default `America/New_York`), e.g. `09:35–11:30, 13:30–15:30`, or `open+N`/`close−N` offsets (05 §3a). A window includes its start and excludes its end: with `09:35–11:30`, a signal evaluated at 09:35:00 is inside and one evaluated at 11:30:00 is outside. The time compared is the close of the signal's bar |
 | `cooldown_minutes` | Signal cooling (default 15) keyed by (lane, scanner, symbol, direction) (REQ-SIG-013) |
@@ -196,6 +198,23 @@ a lane setting. Every field's id, default and bounds are in 18.
 
 No strike within tolerance → `NO_STRIKE_IN_TOLERANCE` with the nearest strike and its delta. The
 tolerance is never widened to find a strike (REQ-SIG-018).
+
+**Which expiry a lane trades (ADR-0040).** A lane trades the series of its instrument's trading
+class (11 §1) that expires on the instrument's **current session date**, read from the
+instrument's calendar in the calendar's own zone (REQ-MD-017). When the registry names no trading
+class, the class is the instrument's symbol (`SPY`, `QQQ`; 05 §1); an adjusted class such as `SPY1`
+is never traded. A lane trades no other expiry. When no series expires on that date, the Decision
+ends as NO_TRADE with `NO_SERIES_TODAY` (08 T-FSM-240), which names the class that was used; the next
+expiry is never taken in its place (REQ-SIG-018). When the calendar has no valid record for the date,
+or the chain lists a series that has no record, the gate is FAIL with `CALENDAR_UNKNOWN` (11 §1), not
+`NO_SERIES_TODAY`. The strike selection gate judges this first, before it reads any delta.
+
+**The age of the Greeks (ADR-0040).** Strike selection reads the provider's delta, so it needs a
+delta that is not old. The strike the selection picks must have Greeks no older than
+`md.greeks_max_age_ms` (18, 11 §3a). When they are older, or have neither a source time nor a
+receive time, the gate is FAIL with `GREEKS_STALE`, which names the strike, the age and the limit. The selection does not
+move to another strike because the picked one's Greeks are old. A lane that takes the strike from
+its scanner passes the same check on that strike.
 
 ### Target resolution order (REQ-SIG-017, third review item 6)
 
@@ -223,12 +242,16 @@ A strategy lane does exactly what its configuration says, and the record proves 
   (10 `config_receipts`): config version and hash, the resolved value and source of every
   setting that mattered (lane rules, delta target and tolerance, VOG options, shield, target and
   its source, risk capital, risk fraction, loss per unit, caps, windows, cooldown) and what each
-  gate observed against it. The resolved values are the values in force at that moment, not the
-  body of the version, and the receipt names the fields that were waiting (18 §Activation).
+  gate observed against it. The wealth plan is one of these settings, and the plan step's values
+  (30 §3a) are observed values: the week in use, the milestone, the stage capital, what of it was in
+  use, both quantities and which one decided, or "plan not connected" or "no plan read". The resolved
+  values are the values in force at that moment, not the body of the version, and the receipt names the
+  fields that were waiting (18 §Activation).
   Trade Story shows it with a configured-versus-executed comparison (REQ-UI-052).
 - **Named adjustments only.** A configured value may change only through a registered
   adjustment: entry price snapped **down** to the tick, target snapped **up**, quantity rounded
-  **down** by the RiskAuthority (30 §3), a venue increment. Each is recorded as
+  **down** by the RiskAuthority (30 §3) or lowered by it to what the plan's free capital allows
+  (30 §3a), a venue increment. Each is recorded as
   `{field, configured, applied, reason_code}`. No silent clamp, no default substituted for a
   missing value, no setting ignored: an invalid or missing value refuses the action with its
   reason (REQ-A-018).
@@ -240,8 +263,8 @@ A strategy lane does exactly what its configuration says, and the record proves 
   setting is shown as active only after the engine says it is in force (REQ-CFG-011,
   REQ-CFG-003).
 - **Not a plan event.** An entry that a rail or the broker refuses, that sizes below one
-  contract or that fills in part is explained by its Decision record. It is never a wealth-plan
-  event (REQ-WM-012).
+  contract, that the plan step lowers or ends, or that fills in part is explained by its Decision
+  record. It is never a wealth-plan event (REQ-WM-012).
 
 ## 5. Decision record (REQ-SIG-006)
 
@@ -255,7 +278,7 @@ PASS, FAIL or SKIP, its values and the component that judged it.
 | Session and trade window | 1 | session state, window matched | `SESSION_CLOSED`, `TRADE_WINDOW_CLOSED` |
 | Signal cooling | 2 | last trade ts, cooldown | `SIGNAL_COOLING` |
 | Strategy conditions (Only if, §3) | 3 | each condition's result with values | `STRATEGY_RULE_FAILED` (condition list) |
-| Strike selection | 4 | contract, delta, tolerance | `NO_STRIKE_IN_TOLERANCE` |
+| Strike selection | 4 | session date and expiry, contract, delta, tolerance, age of the Greeks | `NO_STRIKE_IN_TOLERANCE`, `GREEKS_STALE`, `CALENDAR_UNKNOWN`; `NO_SERIES_TODAY` ends the Decision as NO_TRADE (§4) |
 | VOG (Confirm, §6) | 5 | outcome, bar count, indicator values | `VOG_NO_GO`, `VOG_INSUFFICIENT_DATA` |
 
 A gate that ends SKIP stops the Decision exactly as a FAIL does (§10). The `TradeProposal` holds
@@ -268,8 +291,8 @@ where their judge is defined, not here:
 | Judge | Gates | Ends in | Defined in |
 |---|---|---|---|
 | Trading core | The strategy and scanner versions are ACTIVE in the plan it holds (`STRATEGY_NOT_ACTIVE`, `SCANNER_NOT_ACTIVE`); the strategy version is approved for live entries, else it runs in Dry Run (`STRATEGY_NOT_LIVE_APPROVED`) | — | §9.5, 16 §8 |
-| RiskAuthority | Sizing, bounds, risk rails, reservation | `ApprovedIntent` | 30 §3 to §5 |
-| AccountAuthority | Mode and route, quote qualification, price band, venue readiness, an unexpired intent (`ENTRIES_DISABLED`, `VENUE_NOT_READY`, `EXPOSURE_RECONCILING`) | Order | 16, REQ-API-009 |
+| RiskAuthority | Sizing, bounds, risk rails, the plan step (`SIZE_BELOW_ONE_CONTRACT` and `PLAN_CAPITAL_UNKNOWN` end the Decision as NO_TRADE), reservation | `ApprovedIntent` | 30 §3 to §5 |
+| AccountAuthority | Mode and route, quote qualification, price band, venue readiness, an unexpired intent; and that the open liquidation window would not sell the position at once (13 §5d, ADR-0041) (`ENTRIES_DISABLED`, `VENUE_NOT_READY`, `EXPOSURE_RECONCILING`, `TRADE_WINDOW_CLOSED`) | Order | 16, REQ-API-009 |
 
 The Decision's `trace` holds the PipelineTrace stamps (REQ-PERF-005). A FAIL or SKIP at any gate
 ends the Decision with its named reason. Nothing is retried with looser values (REQ-SIG-018).
@@ -331,15 +354,16 @@ Outcomes:
 
 This document sizes nothing. The RiskAuthority sizes every automated entry from the account's
 real equity, the risk fraction and the loss per unit, rounds down only, and ends in NO_TRADE
-below one contract (30 §3, REQ-RSK-002, REQ-RSK-003). A wealth plan never sizes a trade
-(ADR-0024, REQ-WM-015). A strategy may only lower the risk fraction (§4).
+below one contract (30 §3, REQ-RSK-002, REQ-RSK-003). It then applies the plan step: the free capital
+of the lane's wealth plan can lower that quantity and never raise it (30 §3a, REQ-WM-015, ADR-0042).
+Nothing in this document reads the stage capital. A strategy may only lower the risk fraction (§4).
 
 ## 8. Risk rails
 
 The risk rails are judged by the RiskAuthority, after sizing and before the reservation (30 §4,
 REQ-SIG-012). They gate **new entries only**: protection, exits, cancels and the stop ladder are
 never blocked by a rail (REQ-SAF-004). A rail refuses with a reason and never reduces a
-quantity. Their settings are the Risk Rails section of 18.
+quantity; the plan step is not a rail (30 §3a). Their settings are the Risk Rails section of 18.
 
 ## 9. Scanner and Strategy Studio (REQ-STU-001 … REQ-STU-018, ADR-0020, ADR-0033, D-33)
 

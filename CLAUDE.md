@@ -20,10 +20,11 @@ and the owner's approval first.
 ## 2. Current gate
 
 The owner froze the specification on 2026-12-23 (`DESIGN_FROZEN`, decision D-44; ADR-0023 …
-ADR-0035), renewed the freeze the same day with ADR-0036 (decision D-47) and twice on 2026-12-24,
-with ADR-0037 (decision D-51) and with ADR-0038 and ADR-0039 (decision D-56). A change to it
-needs an ADR, the owner's approval and a new freeze; writing a result into a cell or a licence
-row of 31 is not such a change: it needs the strict review and the owner's merge (31 §2, §6).
+ADR-0035), renewed the freeze the same day with ADR-0036 (decision D-47) and three times on
+2026-12-24, with ADR-0037 (decision D-51), with ADR-0038 and ADR-0039 (decision D-56) and with
+ADR-0040 to ADR-0043 (decision D-61). A change to it needs an ADR, the owner's approval and a new
+freeze; writing a result into a cell or a licence row of 31 is not such a change: it needs the
+strict review and the owner's merge (31 §2, §6).
 
 The owner approved the M0 task list on 2026-12-23 (decision D-45;
 `docs/proposals/2026-12-23-m0-task-list.md`). **M0 is the active milestone**: only the tasks of
@@ -97,15 +98,17 @@ redesigns an approved interface.
 5. **No strategy goes live on a backtest or a model.** Live automated entries need registered
    evidence and the owner's approval of that strategy version (16 §8, 32).
 6. **No filter is relaxed to produce a trade.** Rules and configs are versioned data (REQ-SIG-018).
-7. **Wealth plans track; they never size, block or force a trade** (15, ADR-0024). They are
-   hypothetical planning objectives, never expected returns.
+7. **Wealth plans name capital, under the risk limits.** The stage a plan has reached is an upper bound
+   of a trade's size; a plan never raises size above the risk settings and never forces a trade (15,
+   ADR-0042). Plans are hypothetical planning objectives, never expected returns.
 8. **Numbers.** Money, prices and quantities are fixed-point integers, never floats. Money carries
    its currency. Every time of day names its zone.
 9. **Brokers stay in `adapters`.** No broker SDK type in any other crate (CI checks the graph).
 10. **Rust only** for the backend. No Python, C++ or Zig. No `unsafe`. No new crate, dependency,
     service or framework without an ADR.
 11. **V1 is off limits.** Never read from or write to a V1 folder, port, database or secret. V1
-    is not a test oracle (ADR-0026).
+    is not a test oracle (ADR-0026). One exception, for the capability spike only: what
+    ADR-0043 names, under its rules.
 12. **No secrets in the repository.** Broker credentials live only in the OS keychain.
 13. **Nothing rough in the repository.** Experiments, generated scripts and scratch output stay
     outside this folder. Permanent tests and reproducibility evidence are committed. The one

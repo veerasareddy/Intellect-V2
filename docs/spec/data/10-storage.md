@@ -25,9 +25,9 @@ The data directory is on the owner's machine and never in the repository (04 §1
 | Store | Contents | Single writer | Retention |
 |---|---|---|---|
 | `intellect.db` | The append-only `journal` table (§2) and every projection table (§3 to §3c) | Journal writer | Forever |
-| `market.db` | Option and underlying bars, history-run times, the cache of venue contract references (§8) | Market-store writer | Option bars: 5 sessions (REQ-MD-007); underlying bars: 30 days. The file can be deleted and refilled from the provider at any time |
+| `market.db` | Option and underlying bars, history-run times, the cache of venue contract references (§8) | Market-store writer | Option bars: 10 regular-hours sessions (REQ-MD-007); underlying and VIX bars: per frame, the longest history a condition or a figure needs on it (REQ-MD-025, 11 §4). The file can be deleted and refilled from the provider at any time |
 | `recordings/` | Recorded quotes of the scanned chains, the underlyings and the VIX (§9, REQ-RSH-002) | Market-store writer | No limit other than the owner's |
-| `emergency.log` | Records of risk-reducing commands written while the journal cannot commit (§2) | Journal writer | Reset after its records are replayed into the journal |
+| `emergency.log` | The records §2 lists, written while the journal cannot commit | Emergency writer | Reset after its records are replayed into the journal |
 | `backups/` | Encrypted copies of `intellect.db` (§5) | Backup task | The last 14 (`backups.keep`) |
 | `logs/` | Redacted text logs (REQ-SEC-003) | Logger | Rotated |
 | OS keychain | Broker tokens and keys, Telegram bot token, SMTP password, TOTP secret, the owner's Argon2id password hash | `keyring` | Until unlinked or replaced |
@@ -36,7 +36,7 @@ SQLite settings:
 
 | File | Mode | `synchronous` | Meaning |
 |---|---|---|---|
-| `intellect.db` | WAL, `foreign_keys = ON`, `wal_autocheckpoint = 0` on the write connection | `FULL`, with `fullfsync = ON` on macOS so every commit uses `F_FULLFSYNC` | A commit returns only when its bytes are on stable storage. No commit carries a checkpoint (§2) |
+| `intellect.db` | WAL, `foreign_keys = ON`, `recursive_triggers = ON` and `wal_autocheckpoint = 0` on the write connection | `FULL`, with `fullfsync = ON` on macOS so every commit uses `F_FULLFSYNC` | A commit returns only when its bytes are on stable storage. No commit carries a checkpoint (§2). Without `recursive_triggers` an `INSERT OR REPLACE` removes a stored row and no append-only trigger fires (§4) |
 | `market.db` | WAL | `NORMAL` | A lost tail is refilled from the provider |
 | A recording file | WAL | `NORMAL` | A crash can lose the last moments of the session; at the session's end the file is checkpointed, closed and never written again |
 
@@ -91,7 +91,9 @@ CREATE TRIGGER journal_no_delete BEFORE DELETE ON journal
   timer on this path. One commit covers a fill and the protective order it causes, because the
   journal is ordered.
 - **`durable_seq`** is the highest `seq` whose transaction has committed. No venue mutation
-  leaves the engine until its record is inside `durable_seq` (REQ-A-013, 04 §5).
+  leaves the engine until its record is inside `durable_seq` (REQ-A-013, 04 §5). The writer
+  publishes it as an answer in the trading core's queue; the core reads it there and then releases
+  the command, once.
 - **What others see.** Queries read the projection tables, so they see committed state only.
   Alerts are created from committed records (REQ-ALR-001).
 - **Checkpoint.** SQLite's automatic checkpoint is off on the write connection, because it runs
@@ -105,44 +107,122 @@ CREATE TRIGGER journal_no_delete BEFORE DELETE ON journal
   is built before that (§2a, ADR-0031).
 - **Crash.** SQLite rolls back a transaction that did not finish. A record is either in the
   journal together with its projection rows, or absent. Nothing is truncated by hand.
+- **An error does not prove absence (ADR-0040).** A commit can return an error after SQLite has
+  written it, for example when only the last sync fails. Until the owner's Resume or a restart its
+  records count as not durable: no command is released on them and no value of them is in force. The
+  replay after the Resume, or the next start, shows whether they are stored. A screen or an alert that reports such a failure says "not confirmed",
+  never "not saved".
 - **Failure.** A commit that returns an error raises HALT `journal_append_failures`: the
-  platform is HALTED and latched (REQ-SAF-002, 16 §7).
+  platform is HALTED and latched (REQ-SAF-002, 16 §7). For HALT the condition is healthy again when the
+  writer is idle and Doctor's disk check passes (ADR-0041). The proof is the commit in REPLAYING after
+  the Resume: when that one fails too, the platform halts again (08 T-FSM-096).
+- **Hang (ADR-0041).** A commit whose oldest record has waited longer than `journal.hang_limit_ms`
+  counts as a failed append, and the same HALT follows. The watchdog measures it, on a thread of
+  its own (04 §7a). For HALT the condition is healthy again when the commit has returned.
 
-**Emergency log (ADR-0031 §6, ADR-0011 §7).** `emergency.log` is a plain file of 16 MB,
+**When a commit fails or hangs (ADR-0041).** One rule serves both. The trading core does this, in one
+step, when it reads the answer or the watchdog's event:
+
+1. **It withdraws every command whose record is not durable.** A withdrawn command is never
+   released, also not when the commit completes later. A withdrawn **create** ends NOT_SENT. After
+   a withdrawn **cancel** or **change** the order keeps its state, still counts everywhere and
+   keeps its reservation (08 §Order). Its record may still become durable, and nothing in the journal
+   says that it was withdrawn. The tables therefore show the order as pending. That is no evidence of a
+   cancel: the engine looks the order up once, as soon as the venue can answer, and journals the answer
+   as its state (T-FSM-252). After a restart the order sync settles it (T-FSM-251). The time a cancel
+   may stay unanswered (T-FSM-248) runs from its release, never from its record.
+2. **It latches HALTED** (16 §7).
+3. **It decides again what reduces risk,** with new identifiers, through `emergency.log`. Entries
+   are not decided again.
+4. **It hands the journal writer nothing more** until the owner's Resume or a restart. The core keeps
+   every record until it has seen it durable. A record of the failed commit that is not a command
+   therefore waits too, in memory with the later ones, in the order made and with its own `event_id`.
+   The record of a withdrawn command is dropped.
+   **The record of an owner command that can add exposure, or that posts to wealth, does not wait:** a
+   config apply, rollback or import, a Studio apply or resume, a strategy approval, a Go Live, Dry Run
+   off, a change of environment or manual route, a kill-switch release, a wealth command. The owner was
+   told "not confirmed", so the core drops it. The replay looks up its `event_id`. Only when the journal
+   already holds it does it take effect, and an outcome that names the command says so.
+
+Until the Resume every admitted command goes through `emergency.log`, also when the commit has
+returned meanwhile.
+
+**Emergency log (ADR-0031 §6, ADR-0011 §7, ADR-0041).** `emergency.log` is a plain file of 16 MB,
 preallocated at install and again after each replay. Each record is the journal's fields
-`postcard`-encoded, framed by a length and a `crc32c`.
+`postcard`-encoded, framed by a length and a `crc32c`. The **emergency writer**, a thread of its
+own, writes it, so a hung journal writer does not block it.
 
-1. It is used only while the journal cannot commit, and only for the records of risk-reducing
-   commands: the cancel of an entry order, a protective or exit sell within the attributable long
-   quantity, and a buy that closes an attributable short spread leg (REQ-SAF-004).
+1. It is used only while the journal cannot commit, and for the latch of a stalled trading core (04
+   §7a), and only for these records:
+
+   | Record | Why it is admitted |
+   |---|---|
+   | The cancel of an entry order | Less exposure (REQ-SAF-004) |
+   | A protective or exit sell within the attributable long quantity | The same |
+   | A buy that closes an attributable short spread leg | The same |
+   | The cancel or the change of a sell the engine sent, when it serves an exit already decided | Without it no exit can start while the target rests: the ladder clears first (13 §5) |
+   | The cancel of a sell the engine sent that is above the long, in an exit or outside one, and of one that came back after its end (08 T-FSM-312) | The excess rule (13 §1): such a sell can only make the owner short |
+   | The cancel or the change of a protective sell whose quantity no longer fits the open quantity | Without it a part of the position stays uncovered, or the sell is above the long |
+   | A lower price of a protective sell, decided by `SOFT_STOP`, `TIME_STOP_PROFIT_LOCK`, `EXTENSION_LOSS` or `MAX_HOLD` | The order fills more easily. A higher price, and every other new target price, waits for the journal |
+   | The owner's cancel of a sell the engine sent (13 §5c) | The owner's word on an order that rests. For a sell the engine placed for itself the record also carries the policy USER_MANAGED |
+   | The cancel or the change of a buy that closes a short spread leg, in a buyback already decided | The buyback clears first too (14 §7) |
+   | The refusal record of a withdrawn create | It proves that no venue command was released. It is written before the record of the order that replaces the withdrawn one |
+   | The HALTED latch | 16 §7 |
+
+   The latch and the refusal records of one failure go in one append, the latch first. So a crash can
+   lose the refusal records, which leaves their orders UNKNOWN, but it cannot keep them and lose the
+   latch.
+
 2. The record is appended and synced, with the same full sync as the journal, before its command
-   is sent. If the append or the sync fails, nothing is sent; protective orders already resting
+   is released. If the append or the sync fails, nothing is sent; protective orders already resting
    at the broker stay in place and the owner is alerted.
-3. At the next start, before anything else is journaled, the records are inserted into the
-   journal in file order, with new `seq` values, their original `event_id`, timestamps and
-   idempotency key, and their projection changes. `UNIQUE (event_id)` makes a repeated replay
-   harmless. The file is reset only after that commit. A record whose CRC fails ends the replay
-   there; its command was never sent (rule 2), and the cut is logged and alerted.
-4. Venue events that arrive while the journal is down cannot be journaled. After the restart the
-   engine recovers them from the broker: the UNKNOWN protocol for orders and the execution
-   history for fills (08 §Order, REQ-ACC-008).
+3. **The trading core never waits for this file.** The answer comes back as an event. Without an
+   answer within `journal.hang_limit_ms` the append counts as failed: the command is withdrawn, no
+   further record is handed over until the writer answers, and what follows is in 08 (T-FSM-258
+   for protection, T-FSM-278 for the ladder).
+4. The records go into the journal at the next start, or at the owner's Resume, before anything
+   else is journaled: in file order, with new `seq` and `stream_seq` values that follow the last row
+   the journal really holds, their original `event_id`, timestamps and idempotency key, and their
+   projection changes. **A record can be in the journal already:** a repeated replay brings it again,
+   and a commit can be stored although it returned an error. The writer therefore looks up each
+   `event_id` inside the same transaction. A record that is there is skipped with its projection
+   changes, counts as durable with the `seq` it has, and takes effect no second time; a latch that a
+   later Resume has released is not set again. Only the others are inserted, so one duplicate never
+   fails the whole commit. `UNIQUE (event_id)` stays the last guard. The file is reset only after that
+   commit, and nothing waits for the reset. A record whose CRC fails ends the replay there; its command
+   was never sent (rule 2), and the cut is logged and alerted. A refusal record
+   whose order never reached the journal changes no row. A Resume finds the latch of a stalled core
+   there too, so it goes the same way and resets the file (T-FSM-299).
+5. Venue events that arrive while the journal is down cannot be journaled at once. They wait in
+   memory with the records of step 4 above. **At a Resume** the writer commits them together with the
+   records of the file, in the order in which all of them were made, and the Resume record last. **After
+   a restart** they are lost, and the engine recovers them from the broker: the UNKNOWN protocol for
+   orders and the execution history for fills (08 §Order, REQ-ACC-008).
 
-The file is on the same volume as `intellect.db`. It covers a full disk and a database fault; it
-does not cover the loss of the volume.
+**What the file does not cover.** It is on the same volume, and so on the same disk, as
+`intellect.db`. It covers a full disk, a database fault and a journal writer that hangs. It does not
+cover the loss of the volume, and it does not cover **a disk that stands still**: that stops both
+writers. Then nothing is sent, neither a stop nor a protective sell. What rests at the broker keeps
+working, and the owner gets CRITICAL by the ways that need no disk (17 §1).
 
 **Retention.** The journal is kept forever. Nothing is compacted or moved out of the file in
 V2.0, so the file only grows. No figure is assumed: its growth per session is measured in M0
 (§2a) and Doctor shows it (§5).
 
-Event families (types): `TradePlanned`, `OrderCreated` (carries the native identity, the venue
-contract reference of every contract the order names, and the risk reservation, 30 §5),
-`OrderSubmitted`, `OrderAcked`, `OrderRejected`, `OrderUnknown`,
-`OrderNotAccepted`, `OrderOwnerAcknowledged`, `OrderResolvedOffPlatform`,
-`LateFillWatchReleased`, `OrderCancelRequested`, `OrderCancelled`, `OrderReplaceRequested`,
-`OrderReplaced`, `OrderExpired`, `ExecutionConfirmed`, `CommissionReported`,
+Event families (types): `TradePlanned` (carries the VIX at entry and the trade's wealth plan, §3),
+`OrderCreated` (carries the native identity, the venue contract reference of every contract the order
+names, the time in force (13 §5a), the trade's wealth plan and the risk reservation, 30 §5),
+`OrderSubmitted`, `OrderAcked`, `OrderRejected` (carries the reason code with its evidence, and the
+venue's text, §3), `OrderUnknown`,
+`OrderNotSent` (the refusal record: the order, the reason, and that no venue command was released,
+08 T-FSM-233), `OrderNotAccepted`, `OrderOwnerAcknowledged`, `OrderResolvedOffPlatform`,
+`LateFillWatchReleased`, `OrderCancelRequested`, `OrderCancelled`, `OrderReplaceRequested` (carries the
+raised reservation of a change that adds exposure, 30 §5), `OrderReplaced`, `OrderExpired`,
+`ExecutionConfirmed`, `CommissionReported`,
 `ExecutionCorrected`, `LedgerEntryPosted`, `ProtectionChanged`, `ShieldStateChanged`,
 `TradeStateChanged`, `AllocationChanged`, `BrokerPositionObserved`, `RiskReservationReleased`,
-`ReceiptIssued` (one per receipt revision, 09 §4), `WealthPosted`, `DecisionRecorded`,
+`ReceiptIssued` (one per receipt revision, 09 §4), `WealthPosted` (carries its plan, venue,
+environment and account, 15 §2), `DecisionRecorded`,
 `ReconcileMismatch`, `ReconcileResolved`, `ConfigVersionApplied`, `ConfigFieldsActivated` (a
 waiting value of the configuration took effect, §3a), the definition lifecycle
 events of §3b, `StrategyLiveApproved` and its withdrawal (16 §8), `ModeChanged` (includes the
@@ -226,6 +306,8 @@ CREATE TABLE trades (
   strategy_id TEXT, strategy_version INTEGER, scanner_id TEXT, scanner_version INTEGER, plan_epoch INTEGER,
   decision_id TEXT, instrument TEXT NOT NULL, structure TEXT NOT NULL,
   state TEXT NOT NULL, shield TEXT, target_pct TEXT, config_version INTEGER NOT NULL,
+  vix_at_entry TEXT,                       -- the VIX index at the entry decision, an exact decimal, copied from TradePlanned; NULL when the VIX had no live value then, or when the engine decided no entry (EXTERNAL)
+  wealth_plan TEXT,                        -- the plan id fixed at entry (15 §4), copied from TradePlanned and never changed; NULL when the ticket chose none, or on a trade the engine did not open
   opened_ts INTEGER, closed_ts INTEGER, receipt_id TEXT, last_seq INTEGER NOT NULL);
 
 CREATE TABLE orders (
@@ -235,6 +317,10 @@ CREATE TABLE orders (
   side TEXT NOT NULL, type TEXT NOT NULL, qty INTEGER NOT NULL, limit_px TEXT,
   state TEXT NOT NULL, filled_qty INTEGER NOT NULL DEFAULT 0,
   avg_px TEXT, created_ts INTEGER NOT NULL, updated_ts INTEGER NOT NULL,
+  reject_reason TEXT,                      -- the engine's reason code for the rejection (05 §5); NULL on an order the venue did not reject
+  reject_evidence_json TEXT,               -- the evidence of that reason code (05 §5), from which its text is built; NULL when reject_reason is NULL
+  reject_venue_text TEXT,                  -- the venue's own words, as they arrived in OrderRejected; NULL when the venue sent none. A broker fact: no check
+  wealth_plan TEXT,                        -- the trade's wealth plan, copied from OrderCreated: the plan this order's reservation counts for (30 §5); NULL when the trade has none
   CHECK ((exposure_key IS NULL) = (allocation_id IS NULL)));
 
 -- The venue contract reference each order was sent with (VenueContractRef, 05 §1), copied from its
@@ -374,20 +460,29 @@ CREATE TABLE shield_state (
   profit_locked_ts INTEGER, soft_stop_done_ts INTEGER, extension_done_ts INTEGER,
   excursion_max TEXT, excursion_min TEXT);
 
+-- gates_json holds the plan step too (30 §3a): plan, environment, week in use, milestone, stage capital,
+-- what of it was in use, both quantities and which one decided, or the cause of an unknown stage, or
+-- "plan not connected" or "no plan read".
 CREATE TABLE decisions (
   decision_id TEXT PRIMARY KEY, ts_ns INTEGER NOT NULL, source TEXT NOT NULL,
   strategy_id TEXT, strategy_version INTEGER, scanner_id TEXT, scanner_version INTEGER, plan_epoch INTEGER,
   contract_id TEXT, outcome TEXT NOT NULL, reason_code TEXT,
   gates_json TEXT NOT NULL, trace_json TEXT NOT NULL, book TEXT NOT NULL);
 
--- Real money only: trade P&L, deposits, withdrawals, owner adjustments (REQ-WM-003, 15).
+-- Never a credit. By itself the engine posts only the net result of a closed trade of the environment's
+-- accounts and its later corrections; opening balance, deposits, withdrawals and adjustments are owner
+-- commands (REQ-WM-003, 15 §2). A book is one plan in one environment. A paper book is practice and is
+-- never called real money.
 CREATE TABLE wealth_postings (
   posting_id TEXT PRIMARY KEY, event_id TEXT NOT NULL UNIQUE, plan_id TEXT NOT NULL,
+  venue TEXT NOT NULL, environment TEXT NOT NULL CHECK (environment IN ('paper','live')),
+  account TEXT NOT NULL,                                       -- with venue and environment: the account of the trade, or the one the owner's command names
   kind TEXT NOT NULL, amount INTEGER NOT NULL,
   currency TEXT NOT NULL DEFAULT 'USD' CHECK (currency = 'USD'),
   ref_trade_id TEXT, ts_ns INTEGER NOT NULL,
   structure TEXT CHECK (structure IN ('SINGLE','SPREAD')),   -- of the trade (REQ-WM-008); NULL only on an owner posting, which has no trade
   lane TEXT,                                                   -- the trade's strategy lane, or 'MANUAL' for a trade the owner entered (REQ-WM-008); NULL only on an owner posting
+  CHECK (kind <> 'WITHDRAWAL' OR amount < 0),
   CHECK (kind <> 'TRADE_PNL' OR (ref_trade_id IS NOT NULL AND structure IS NOT NULL)));
 
 -- Truth of what the config said when the trade was decided (REQ-CFG-009, REQ-CFG-010).
@@ -416,6 +511,23 @@ CREATE TABLE alert_outbox (
 
 `plan_epoch` on `trades` and `decisions` names the evaluation plan in force (§3b). It is
 attribution only; nothing compares epochs (ADR-0033 §3).
+
+**VIX at entry (ADR-0040).** The AccountAuthority writes the VIX index value of the entry decision
+into `TradePlanned`, and the projection copies it to `trades.vix_at_entry`. The value is taken
+only when the feed quality of the VIX is LIVE at that moment (REQ-MD-002); otherwise the field is
+empty. It is never filled in later, never zero, and shown as "—" when it is empty. It is
+attribution for the results by VIX bucket (28 §5) and an input to nothing.
+
+**The venue's reject text (ADR-0040).** `OrderRejected` carries the engine's reason code with its
+evidence, and the venue's own text, unchanged. The projection stores all three on the order. The text decides nothing:
+the adapter takes the reason code from the venue's code and reads nothing from the text. Where the
+text leaves the app, in an alert, a log or a support bundle, account numbers in it are masked and
+secrets redacted as anywhere else (17 §5, REQ-SEC-003).
+
+**The broker's account summary has no history (ADR-0040).** The engine keeps only the latest
+summary of each account, with its time (30 §3). No table holds earlier ones, so no screen shows a
+history of the account's value. The trade-results curve is built from the ledger instead
+(`QUERY portfolio.growth`, 19 §4).
 
 There is no checkpoint table: a record and its rows commit together.
 
@@ -554,8 +666,7 @@ CREATE TABLE plan_members (
 
 A study is **computed when it is opened** and stores nothing of its own: the Hull and moving
 averages, Heikin-Ashi candles and every drawn shape are calculated from raw bars in
-milliseconds each time. Raw bars come from `market.db` while it still holds them (option bars 5
-sessions, underlying bars 30 days).
+milliseconds each time. Raw bars come from `market.db` while it still holds them (§8).
 
 `market.db` is a cache and is not part of the journal, so the bars that must outlive it travel
 through the journal. When a trade's CLOSED_FINAL is committed, the MarketHub emits one
@@ -577,13 +688,14 @@ itself built wrongly stops a commit, and that is a HALT.
 
 | Rule | Mechanism | Requirement |
 |---|---|---|
-| Journal is append-only | `BEFORE UPDATE` and `BEFORE DELETE` triggers on `journal` raise `ABORT` | REQ-A-007 |
+| Journal is append-only | `BEFORE UPDATE` and `BEFORE DELETE` triggers on `journal` raise `ABORT`. With `recursive_triggers = ON` (§1) they also stop an insert that would replace a row; this holds for every table below that has such triggers | REQ-A-007 |
 | Ledger is append-only | `BEFORE UPDATE` and `BEFORE DELETE` triggers on `ledger_entries`, `ledger_lines`, `wealth_postings`, `receipts` raise `ABORT`. A receipt therefore changes only by a new revision row: PROVISIONAL to FINAL is revision 0 to revision 1 (09 §4) | REQ-ACC-010, REQ-ACC-005 |
 | Entry balances | The AccountAuthority computes Σ debit and Σ credit before it emits the record; an unbalanced entry is never emitted and raises HALT `ledger_unbalanced_entries`. The journal writer repeats the check inside the transaction; a mismatch there aborts the commit (§2) | REQ-ACC-002 |
 | One wealth posting per event | `UNIQUE(event_id)` on `wealth_postings` | REQ-WM-006 |
 | Exactly-once projection | A journal row and its projection rows commit in one transaction; `UNIQUE (event_id)` on `journal` rejects a second copy | REQ-A-007 |
 | Boot integrity | `PRAGMA integrity_check` on `intellect.db`, the `seq` gap check and a CRC check of the journal rows written since the newest backup. A failure is HALT `database_integrity`. A `market.db` that fails its check is set aside and refilled from the provider | T-FSM-092 |
-| Integrity while running | `PRAGMA quick_check` on `intellect.db` every hour, and the full `PRAGMA integrity_check` before every backup (§5). Both run on a read-only connection, so the journal writer keeps committing. A failure is HALT `database_integrity`. The full check is not run hourly because its cost grows with the file; both costs are measured in M0 (§2a) | T-FSM-092 |
+| A key cannot be looked up (ADR-0040) | When the journal row of a command's key cannot be read (REQ-A-017), HALT `database_integrity` follows in every case and the command is not run. One exception: when the lookup itself fails, so that nobody knows whether the key was processed, a risk-reducing command (REQ-SAF-004) is judged as new, and its own bound, the attributable quantity, keeps a second run from closing more than is held. When a row with the key is found and is damaged, the command was processed before and is not run again; the answer says "not confirmed", and a new exit with a new key is judged as usual | T-A-017 |
+| Integrity while running | `PRAGMA quick_check` on `intellect.db` every hour, and the full `PRAGMA integrity_check` before every backup (§5). Both run on a connection of their own that refuses every change of a table or a row (`query_only`), so the journal writer keeps committing. It is not a connection that opened the file read-only: there SQLite does not test the `CHECK` constraints. A failure is HALT `database_integrity`. The full check is not run hourly because its cost grows with the file; both costs are measured in M0 (§2a) | T-FSM-092 |
 | Definition lifecycle matches the journal | The boot check of §3b; no id appears twice | REQ-STU-010, T-STU-027 |
 | Historical versions never change | Triggers abort an `UPDATE` or `DELETE` of versions, refs and plans; the boot check recomputes every `body_hash` | REQ-STU-001, REQ-STU-011 |
 | Rebuildability | `xtask rebuild-projections` copies the `journal` table into a new file, replays it through the same projection code and compares a hash of every table with the live file | T-A-007 |
@@ -622,7 +734,7 @@ itself built wrongly stops a commit, and that is a HALT.
 | File | Writer thread | Writers forbidden |
 |---|---|---|
 | `intellect.db` | journal writer | everything else; the authorities and Notify hand it records |
-| `emergency.log` | journal writer | everything else |
+| `emergency.log` | emergency writer (§2, ADR-0041) | everything else. The replay reads the file and commits through the journal writer; the emergency writer resets it after that commit |
 | `market.db` | market-store writer | everything else |
 | `recordings/` files | market-store writer (the recorder runs on it) | everything else |
 | `backups/` files | backup task; it reads `intellect.db` through a read-only connection | everything else |
@@ -643,6 +755,12 @@ owned what.
 | External fill found after reconnect | 1 row, qty 6 | T1 open 5 | Execution history explains it → posted to the owning trade; otherwise an EXTERNAL/UNRESOLVED allocation of 1, alerted, not managed (REQ-A-023) |
 
 Required tests: T-A-042 … T-A-046 (one per row).
+
+**The owner sells at the broker while two trades are open on the contract (ADR-0041).** No record says
+which trade was sold. The long of the ExposureKey falls with the execution, the key is RECONCILING, and no
+allocation is reduced until the owner says which trade it was, with `positions.assign_execution` (19 §4).
+Its record is `AllocationChanged`, and it changes the allocation only. When only one allocation is left
+open the sale is its own; when everything is sold, both are closed (13 §1, scenario 93 of 26).
 
 ## 8. `market.db`: the bar cache
 
@@ -682,8 +800,11 @@ CREATE TABLE contract_refs (
 
 - A bar replaces the stored bar of the same key only when its origin rank is equal or higher
   (REQ-MD-006).
-- Retention is applied by the market-store writer: option bars older than 5 sessions and
-  underlying bars older than 30 days are deleted (REQ-MD-007).
+- Retention is applied by the market-store writer. Option bars older than
+  `market.option_bar_sessions` regular-hours sessions (10) are deleted (REQ-MD-007). Underlying and
+  VIX bars are deleted per time frame, and only when they are older than the retention of their
+  frame, which the engine computes from the condition catalogue and the figures listed in 11 §4
+  (REQ-MD-025).
 - A contract's history state is never stored. It is recomputed from `bars` (REQ-MD-018,
   REQ-MD-019).
 - The bar cache is separate from the recordings of §9. A bar deleted here is not deleted there.
@@ -735,6 +856,10 @@ session did (11 §4b).
   `crates/storage/migrations/market/NNNN_name.sql` for `market.db`,
   `crates/storage/migrations/recording/NNNN_name.sql` for recording files.
 - A migration of `intellect.db` runs only after a successful backup (§5, REQ-REL-012).
+- An `intellect.db` whose schema version this build does not know, because a newer build made it, is
+  refused before any migration. No schema and no row is changed, the engine does not start on it, and
+  the start screen says that the file needs the newer app (ADR-0040). A `market.db` of a newer build is
+  set aside and refilled (§4). A recording file of a newer build is not read, and the screen names it.
 - The columns of `journal` do not change. An event's payload changes through its
   `schema_version`, and every old version stays readable.
 - After a migration of a projection table, a rebuild from the journal on the new schema must

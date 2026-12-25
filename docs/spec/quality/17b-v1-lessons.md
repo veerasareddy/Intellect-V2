@@ -86,7 +86,7 @@ column is named for the record and no V2 task opens those files (§3).
 | G-12 | Every refusal names its evidence; invariant tiers HALT/SCOPE/REPORT/HEAL; the pull-request review checklist (20) | `runtime-invariants.md` | REQ-A-018, REQ-A-022, REQ-TEST-011 | T-A-018 |
 | G-13 | UI: Quick Buy; preflight with live-bid drift (now inline, two-press); T/M/W spread pill; parity-implied underlying; instrument switch conflict with pinned protection; keep-alive pages; hotkeys | `ManualOrdersPage.tsx`, `ConfirmDialog.tsx`, `DeltaStrikeGrid.tsx`, `App.tsx` | REQ-UI-019, REQ-UI-022, REQ-UI-021, REQ-MD-013 | T-UI-019 |
 | G-14 | Per-stage PipelineTrace timing, now in nanoseconds with HDR histograms | `pipeline_telemetry.py` | REQ-PERF-005 | T-PERF-005 |
-| G-15 | Wealth plan ladders WM231K–WM2320K with weekly T1/T2/T3 milestones, as tracking targets | `modules/wealth_model/*.csv` | REQ-WM-001 | T-WM-001 |
+| G-15 | Wealth plan ladders WM231K–WM2320K with weekly T1/T2/T3 milestones, as tracking targets; a TradeStart, T1 or T2 that the book has reached also bounds a size, and only downward (ADR-0042) | `modules/wealth_model/*.csv` | REQ-WM-001 | T-WM-001 |
 | G-16 | Shield rule state survives restart; MKT-requested flags re-arm and dedupe | `_DURABLE_SHIELD_ATTRS` | REQ-PRT-010 | T-PRT-010 |
 
 ## 3. Isolation
