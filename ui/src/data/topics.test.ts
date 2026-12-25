@@ -1,6 +1,6 @@
 // The one copy of a topic (19 §5). It runs on the real bridge; only the transport is a stand-in, and
 // its messages are TEST MESSAGES written here, not recordings of the engine.
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import { createBridge, type TopicEvent, type Transport } from './bridge'
 import { topicCopies } from './topics'
@@ -219,6 +219,48 @@ describe('a lost connection', () => {
     send({ kind: 'stale' })
     send({ kind: 'delta', data: 10 })
     expect(sum.get()).toEqual({ data: 1, current: false, problem: null })
+  })
+
+  it('leaves no subscription open when the last reader leaves while retry tells it', () => {
+    const t = fake()
+    const copy = t.config()
+    let leaving = false
+    const leave: () => void = copy.subscribe(() => { if (leaving) leave() })
+    t.push(snapshot(1))
+    leaving = true
+    copy.retry()
+    expect(t.sent).toEqual(['subscribe config', 'unsubscribe config', 'subscribe config', 'unsubscribe config'])
+    expect(copy.get()).toEqual(EMPTY)
+  })
+
+  it('is not current after a change that could not be applied, until retry heals it', () => {
+    let send: (event: TopicEvent<number, number>) => void = () => undefined
+    const sum = topicCopies<number, number>((_key, listener) => { send = listener; return () => Promise.resolve() }, (held, change) => {
+      if (change === 0) throw new Error('no such row')
+      return held + change
+    })()
+    sum.subscribe(() => undefined)
+    send({ kind: 'snapshot', data: 1 })
+    send({ kind: 'delta', data: 0 })
+    expect(sum.get()).toEqual({ data: 1, current: false, problem: 'A change could not be applied: no such row' })
+    send({ kind: 'delta', data: 10 })
+    expect(sum.get().data).toBe(1)
+    sum.retry()
+    send({ kind: 'snapshot', data: 5 })
+    expect(sum.get()).toEqual({ data: 5, current: true, problem: null })
+  })
+
+  it('tells the readers after one that throws, and lets the error be seen', () => {
+    const later: (() => void)[] = []
+    vi.stubGlobal('queueMicrotask', (task: () => void) => { later.push(task) })
+    const t = fake()
+    t.config().subscribe(() => { throw new Error('a broken reader') })
+    const second = reader(t.config())
+    t.push(snapshot(1))
+    vi.unstubAllGlobals()
+    expect(second.seen).toEqual([held(1)])
+    expect(later).toHaveLength(1)
+    expect(later[0]).toThrow('a broken reader')
   })
 
   it('opens nothing on retry while nobody reads', () => {

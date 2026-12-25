@@ -39,7 +39,8 @@ function shim() {
         if (request.op === 'subscribe' && channel) channels.set(topic, channel.id)
         else channels.delete(topic)
       }
-      setTimeout(() => { reply.events.forEach(deliver) })
+      // Before the answer: the real shell can send a message before the call that caused it returns.
+      reply.events.forEach(deliver)
       return reply.answer
     },
   }

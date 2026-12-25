@@ -6,7 +6,7 @@
 const PRICE = ['price', 'premium', 'ask', 'bid', 'cost', 'debit', 'credit']
 const COUNT = ['qty', 'quantity', 'contracts', 'filled', 'multiplier']
 const MONEY_TO_SPEND = ['amount', 'budget', 'capital', 'balance', 'equity', 'risk']
-const STOP = ['stop', 'floor', 'ratchet', 'trail', 'trailing']
+const STOP = ['stop', 'sl', 'tp', 'floor', 'ratchet', 'trail', 'trailing']
 const MARKET = ['price', 'bid', 'ask', 'mark', 'last', 'mid', 'premium', 'high', 'low']
 const INDICATOR = ['vwap', 'ema', 'sma', 'rsi', 'macd', 'vix', 'vog', 'moxy', 'atr', 'adx']
 
@@ -25,18 +25,18 @@ const CALCULATIONS = [
   { kind: 'fill', operators: COMPARE, one: ['limit'], other: MARKET },
 ]
 
-/** Names a function of each kind would have, as its words written together. */
+/** Names a function of each kind would have, as whole words with a space between. */
 const FUNCTIONS = [
-  ['rule evaluation', /evaluate(rule|condition|signal|scanner|gate)|cross(es|ed)(above|below)|(rule|condition)(matches|holds|passes)/],
-  ['sizing', /positionsize|size(position|order|trade)|(compute|calc)size|(contracts|quantity|qty)for|max(contracts|qty)/],
-  ['ledger', /(realized|unrealized|compute|calc)pnl|costbasis|av(era)?gcost|(apply|book)fill|postledger/],
-  ['protection', /stop(price|level)|trail(ing)?stop|ratchet|protectivestop|shouldexit|exitdue/],
-  ['fill', /(simulate|try)fill|fillprice|fillorder|matchorder/],
+  ['rule evaluation', /\b(evaluate (rules?|conditions?|signals?|scanners?|gates?)|cross(es|ed) (above|below)|(rule|condition) (matches|holds|passes))\b/],
+  ['sizing', /\b(position size|size (position|order|trade)|(compute|calc) size|(contracts|quantity|qty) for|max (contracts|qty))\b/],
+  ['ledger', /\b((realized|unrealized|compute|calc) pnl|cost basis|av(era)?g cost|(apply|book) fill|post ledger)\b/],
+  ['protection', /\b(stop (price|level)|trail(ing)? stop|ratchet|protective stop|should exit|exit due)\b/],
+  ['fill', /\b((simulate|try) fill|fill price|fill order|match order)\b/],
 ]
 
 const wordsOf = (name) => name.split(/_|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])/).map((word) => word.toLowerCase())
 
-/** The words of every value named in an expression. Method names and property keys are not values. */
+/** The words of every value named in an expression, and of a function called by its own name. Method names and property keys are not read. */
 function wordsIn(node, found = new Set()) {
   if (node.type === 'Identifier') {
     for (const word of wordsOf(node.name)) found.add(word)
@@ -44,7 +44,8 @@ function wordsIn(node, found = new Set()) {
     wordsIn(node.computed ? node.object : node.property, found)
     if (node.computed) wordsIn(node.property, found)
   } else if (node.type === 'CallExpression') {
-    if (node.callee.type === 'MemberExpression') wordsIn(node.callee.object, found)
+    // `ema(…)` is read; `Math.floor` is not, or every rounding would name a protection floor.
+    wordsIn(node.callee.type === 'MemberExpression' ? node.callee.object : node.callee, found)
     node.arguments.forEach((argument) => { wordsIn(argument, found) })
   } else {
     for (const key of ['left', 'right', 'argument', 'expression', 'test', 'consequent', 'alternate']) {
@@ -62,7 +63,8 @@ function kindOfCalculation(operator, left, right) {
     && ((holds(a, c.one) && holds(b, c.other)) || (!c.ordered && holds(b, c.one) && holds(a, c.other))))?.kind
 }
 
-const kindOfFunction = (name) => FUNCTIONS.find(([, pattern]) => pattern.test(wordsOf(name).join('')))?.[0]
+/** A name with a capital first letter is a component, which shows and does not compute. */
+const kindOfFunction = (name) => (/^[A-Z]/.test(name) ? undefined : FUNCTIONS.find(([, pattern]) => pattern.test(wordsOf(name).join(' ')))?.[0])
 
 /** The name a function goes by, or null. */
 function functionName(node) {
