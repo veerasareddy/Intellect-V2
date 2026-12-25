@@ -47,16 +47,17 @@ One smaller gap: `market.db` takes the names of two providers, and the sample da
    recorded until its session ends. When the provider's capacity is limited it is the first to be given up, and then its
    quote is written as taken away. It belongs to no plan: no plan is refused and no apply is blocked for its sake.
 4. **The earlier bars belong to the day.** When the recording of a contract, of the underlying or of the VIX begins, and
-   again after a gap, the bars that the engine holds and the file lacks are written first. Bars that a provider sends later are written when they come, with
-   the span that was asked for and whether all of it was answered. A bar that the engine built from the rows of the file
-   is not written, because the replay builds it again.
+   again after a gap, the bars that the engine holds and the file lacks are written first. Bars that a provider sends
+   later are written when they come, with the span that was asked for and whether all of it was answered. A bar that the
+   engine built from the rows of the file is not written, because the replay builds it again.
 5. **No look into the future, and no trust across a gap.** A replay gives a bar only when it reaches the place at which
-   the engine had it. A request for history that is not yet covered stays open until then. A replay gives
-   every series from the place where its recording begins, also when the engine under test looks at it later. A file begins with the whole
-   state that the engine holds. Where messages are missing, because the recorder was off, lost one or was started again,
-   the event `GAP` stands, and the whole state follows when it goes on. At a `GAP` the replay forgets everything but the
-   bars, and until the whole state comes it counts the feed as not connected. Without this a price from before the gap
-   would look current for the rest of the day.
+   the engine had it. A request for history that is not yet covered stays open until then, and a time in which the feed
+   was not connected covers nothing. A replay gives every series from the place where its recording begins, also when the
+   engine under test looks at it later. A file begins with the whole state that the engine holds. Where messages are
+   missing, because the recorder was off, lost one or was started again, the event `GAP` stands, and the whole state
+   follows when it goes on. At a `GAP` the replay forgets everything but the finished bars, and until the whole state
+   comes it counts the feed as not connected. Without this a price from before the gap would look current for the rest
+   of the day.
 6. **`synthetic` is the third name of a provider in `market.db`.** It stands only in the scratch file of a run.
 7. **Four names.** An order that becomes UNKNOWN because its submit or its change was not answered has the cause
    `SUBMIT_UNANSWERED` or `CHANGE_UNANSWERED`, as the unanswered cancel has `CANCEL_UNANSWERED`. An approval that is
@@ -80,9 +81,9 @@ One smaller gap: `market.db` takes the names of two providers, and the sample da
 
 ## What it costs
 
-In a trial with SQLite a bar takes 47 bytes. A contract with its whole history has about 2,990 bars (1,950 of 2 minutes,
-780 of 5 and 260 of 15), so 0.14 MB a day; 250 contracts are about 35 MB a day and 9 GB in a year. The quotes are
-measured in M2, as before.
+In a trial with these tables a bar takes 40 bytes. A contract with its whole history has about 2,990 bars (1,950 of 2
+minutes, 780 of 5 and 260 of 15), so 0.12 MB a day; 250 contracts are about 30 MB a day and 8 GB in a year. The quotes
+are measured in M2, as before.
 
 ## The changed words
 
