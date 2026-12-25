@@ -2,7 +2,8 @@
 
 **Task:** M0-55 · **Written:** 2026-12-24 by Claude Opus 5.6, in the place of Claude Fable 5.2, whose
 task it is and who is not available before 2026-12-30 · **Reviewed:** by Claude Sonnet 5.6, which did
-not write it (twelve points, all worked in; @REREAD) · **Signs:** Veera ("M0 done", M0-56)
+not write it (twelve points, all worked in), and read
+by it a second time · **Signs:** Veera ("M0 done", M0-56)
 
 **State:** `main` at @SHA. Of the 61 tasks, 59 are done. Open are this report (M0-55) and the sign-off
 (M0-56).
@@ -97,7 +98,8 @@ Both go to the M1 list.
    #32 for #30 and #31. On macOS everything up to #53 is in `9bc5ce4`, whose ten checks all passed (run
    51684030509). #55 is in `0c8e6d6` (#58), whose Rust and installer checks passed on macOS; the UI is
    the same in both, and its macOS check passed on #55. From D-53 on, the full gate on the owner's Mac
-   stood in for a missing macOS check, for #26 to #29 without the browser tests.
+   stood in for a missing macOS check, for #26 to #29 without the browser tests. For #30 to #32 the
+   browser tests ran there on the top one, 228 passed; the pull requests still say "not run locally".
 3. **Two pull requests were merged after a UI check had failed.** #1 on macOS and on Windows: tests that
    depended on timing and on the path separator, corrected in #2. #13 on macOS: one property test ran
    out of time on a slow machine; #12 had raised that limit, and #13 did not contain it yet.
