@@ -1,20 +1,15 @@
 # TEMPORARY. For the branch `win-export-proof`, which is never merged. It opens the app's window, on
-# the runner only. The self-check `first` runs 30 times, each on a fresh data directory, and the log of
-# each failure is printed. `old` is the check as it stands; `turns` asks for the next download only
-# when the one before was refused; `without` asks for no refused one.
+# the runner only. The program is built once. Each of twelve new machines starts it once cold, then 40
+# times under load, each time without the web view's old profile. `old` is the check as it stands;
+# `turns` asks for the next download only when the one before was refused.
 name: win-export-proof
 on:
   push: { branches: [win-export-proof] }
 permissions: { contents: read }
 jobs:
-  check:
-    name: check (${{ matrix.variant }})
-    strategy:
-      fail-fast: false
-      matrix:
-        variant: [old, turns, without]
+  build:
     runs-on: windows-2025
-    timeout-minutes: 45
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -25,20 +20,42 @@ jobs:
       - run: npm run build
         working-directory: ui
       - run: cargo build -p desktop --features tauri/custom-protocol
-      - name: self-check, 30 times
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: app, path: target/debug/intellect-v2.exe, retention-days: 1 }
+  check:
+    needs: build
+    name: check (${{ matrix.variant }} ${{ matrix.machine }})
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        variant: [old, turns]
+        machine: [1, 2, 3, 4, 5, 6]
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: app, path: app }
+      - name: once cold, then 40 times under load
         shell: bash
         env: { PROOF: "${{ matrix.variant }}" }
         run: |
-          app=target/debug/intellect-v2; failed=0; list=""
-          for run in $(seq 1 30); do
-            data="$RUNNER_TEMP/data-$run"; result="$RUNNER_TEMP/first-$run.json"
-            if "$app" --data-dir "$data" --self-check first "$result" 2>/dev/null; then ok=1; else ok=0; fi
-            # `leaves_none` and `the engine ended cleanly` do not matter here: the variant `without`
-            # and the later steps are read from the lines below.
-            grep -q '"held":false,"name":"a second export' "$result" && { failed=$((failed+1)); list="$list $run"; }
-            if [ "$ok" = 0 ] || [ "$run" -le 2 ]; then
-              echo "=== run $run, ok $ok"; cat "$result"; echo; cat "$data"/logs/intellect.log; ls -la "$data/downloads"
+          app=app/intellect-v2.exe; failed=0; list=""
+          once() {
+            data="$RUNNER_TEMP/data-$1"; result="$RUNNER_TEMP/first-$1.json"
+            ok=0; "$app" --data-dir "$data" --self-check first "$result" 2>/dev/null || ok=$?
+            if [ "$ok" != 0 ] || [ "$1" = 0 ]; then
+              echo "=== run $1, exit $ok"; cat "$result"; echo; cat "$data"/logs/intellect.log
             fi
+            if grep -q '"held":false,"name":"a second export' "$result"; then failed=$((failed+1)); list="$list $1"; fi
+          }
+          once 0
+          find "$LOCALAPPDATA" -maxdepth 3 -name EBWebView
+          for n in $(seq 1 12); do (while :; do :; done) & done
+          for run in $(seq 1 40); do
+            find "$LOCALAPPDATA" -maxdepth 3 -name EBWebView -exec rm -rf {} + 2>/dev/null || true
+            once "$run"
+            [ "$failed" -lt 4 ] || break
           done
-          echo "RESULT ${{ matrix.variant }}: $failed of 30 without the second export:$list" | tee -a "$GITHUB_STEP_SUMMARY"
-          ls -la "$USERPROFILE/Downloads" || true
+          kill $(jobs -p) || true
+          echo "RESULT ${{ matrix.variant }} ${{ matrix.machine }}: lost in run:$list" | tee -a "$GITHUB_STEP_SUMMARY"
