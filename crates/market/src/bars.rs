@@ -3,13 +3,13 @@
 //!
 //! A bar is built from the messages of its own time frame, and never from shorter bars. Only a
 //! bucket that was seen whole gives one: the feed was LIVE without a break from its open to its
-//! end. For any other bucket the bar of the provider stands, when it comes, and until then the
-//! series has a hole.
+//! end, and before it opened the feed had shown a quote of the contract. For any other bucket the
+//! bar of the provider stands, when it comes, and until then the series has a hole.
 //!
 //! The caller keeps an order, so that a replay gives the bars of the live session:
-//! [`BarBook::advance`] with the time at which a message was received, then the quote book takes the
-//! message in, then [`BarBook::apply`]. When no message waits, it calls `advance` with the time of
-//! the clock, and only then that of the quote book.
+//! [`BarBook::advance`] with the time at which a message was received, then the quote book takes
+//! the message in, then [`BarBook::apply`]. When no message waits, it calls `advance` with the time
+//! of the clock, and only then that of the quote book.
 
 mod grid;
 mod retention;
@@ -19,7 +19,7 @@ mod tests;
 
 pub use retention::Retention;
 
-use crate::quotes::{FeedLimits, QuoteBook, Stretch, instrument, qualified};
+use crate::quotes::{Connection, FeedLimits, QuoteBook, Stretch, Values, instrument, qualified};
 use crate::registry::Registry;
 use grid::{Bucket, Grid, Phase};
 use intellect_core::calendar::Span;
@@ -56,6 +56,8 @@ pub struct BarBook {
     followed: HashMap<SeriesKey, Vec<Series>>,
     /// The stretch in which the feed of each instrument is LIVE, as it was seen last.
     feeds: [(InstrumentId, Option<Stretch>); 4],
+    /// As it was before the message that comes now.
+    connection: Connection,
     /// No bucket ends before this moment, so most messages need no look at the series.
     next_end: TsNs,
 }
@@ -69,6 +71,7 @@ impl BarBook {
             retention,
             followed: HashMap::new(),
             feeds: [Spx, Spy, Qqq, Vix].map(|id| (id, None)),
+            connection: Connection::default(),
             next_end: TsNs(i64::MAX),
         }
     }
@@ -79,10 +82,10 @@ impl BarBook {
         if self.series(&series).is_some() {
             return;
         }
-        let id = instrument(&series.key);
         let grid = Grid::new(Arc::clone(&self.registry), &series);
+        let shown = series.provider == self.provider && series.basis != PriceBasis::Mark;
         let mut new = Series {
-            shown: series.provider == self.provider && series.basis != PriceBasis::Mark,
+            shown,
             series,
             bucket: grid.next(now),
             grid,
@@ -91,20 +94,20 @@ impl BarBook {
             oldest: None,
             current: false,
             off_grid: false,
-            since: None,
+            since: shown.then_some(now),
+            new: true,
+            quote: None,
             running: None,
             arrived: false,
             count: None,
             count_at_open: None,
         };
-        new.sees_all_from(self.live(id).map(|_| now));
         new.moves_window(&self.retention);
         new.take(stored, now, false);
         // What was stored says nothing of the grid of an answer.
         new.off_grid = false;
-        if let Some(bucket) = new.bucket {
-            self.next_end = TsNs(self.next_end.0.min(bucket.end.0));
-        }
+        // The next call looks at it.
+        self.next_end = TsNs(i64::MIN);
         let of_key = self.followed.entry(new.series.key.clone()).or_default();
         of_key.push(new);
     }
@@ -128,6 +131,11 @@ impl BarBook {
         if self.next_end.0 <= now.0 {
             let mut next_end = i64::MAX;
             for series in self.followed.values_mut().flatten() {
+                // Nothing has come since it was followed, so what is shown now was shown then.
+                if mem::take(&mut series.new) && !is_shown(quotes, &series.series.key, now, limits)
+                {
+                    series.since = None;
+                }
                 let bars = series.close(now, quotes, limits, &self.retention);
                 if !bars.is_empty() {
                     closed.push((series.series.clone(), bars));
@@ -139,6 +147,7 @@ impl BarBook {
             self.next_end = TsNs(next_end);
         }
         self.look_at_feeds(now, quotes, limits);
+        self.connection = *quotes.connection();
         closed
     }
 
@@ -159,25 +168,41 @@ impl BarBook {
                 ..
             } => {}
             FeedEvent::Quote { key, .. } => {
-                let mid = mid(quotes, key, message.recv_ts, limits.quote_max_age);
+                let (at, max_age) = (message.recv_ts, limits.quote_max_age);
+                let (values, before) = (quotes.values(key), self.connection);
+                let comes = mid(values, quotes.connection(), at, max_age);
+                let shown = is_shown(quotes, key, now, limits);
                 for series in self.shown(key, message.epoch) {
+                    if shown {
+                        series.since.get_or_insert(now);
+                    }
                     if series.series.basis == PriceBasis::Mid {
-                        series.price_came(mid, message.recv_ts);
+                        // The one that stood until now may have become good by waiting.
+                        let stood = series.quote.replace(*values).filter(|_| series.arrived);
+                        let stood = stood.and_then(|it| mid(&it, &before, at, max_age));
+                        series.price_came(stood, at, at);
+                        series.price_came(comes, at, at);
                     }
                 }
             }
-            FeedEvent::Last { key, last, .. } => {
+            FeedEvent::Last {
+                key,
+                last,
+                source_ts,
+            } => {
+                // One that came out of order is not kept by the quote book, and is no news here. It
+                // has an earlier time of the provider than the one that is held.
                 let held = quotes.values(key).last;
-                // One that came out of order is not kept by the quote book, and is no news here.
-                if held.is_none_or(|it| (it.value, it.recv_ts) != (*last, message.recv_ts)) {
+                if held.is_none_or(|held| held.source_ts != *source_ts) {
                     return Vec::new();
                 }
-                let price = Some(last.price).filter(|price| price.micros() > 0);
+                let (at, price) = (message.recv_ts, last.price);
+                let of = source_ts.map_or(at, |source| TsNs(source.0.min(at.0)));
                 for series in self.shown(key, message.epoch) {
                     if series.series.basis == PriceBasis::Trade {
-                        series.price_came(price, message.recv_ts);
+                        series.price_came(Some(price).filter(|it| it.micros() > 0), at, of);
                     }
-                    series.volume_came(last.day_volume, message.recv_ts);
+                    series.volume_came(last.day_volume, of);
                 }
             }
             FeedEvent::Bars {
@@ -191,7 +216,7 @@ impl BarBook {
                 if let Some(held) = of_key.find(|it| it.series == *series) {
                     let changed = held.take(bars, now, *complete);
                     if *complete {
-                        held.answered(*from, *to);
+                        held.answered(*from, *to, now);
                     }
                     if !changed.is_empty() {
                         return vec![(series.clone(), changed)];
@@ -235,16 +260,9 @@ impl BarBook {
         let frames = [TimeFrame::Min2, TimeFrame::Min5, TimeFrame::Min15];
         let frames = frames.map(|frame| mids.clone().find(|it| it.series.time_frame == frame));
         let no_hole = |series: &Option<&Series>| series.is_some_and(Series::has_no_hole);
-
-        // The feed of the instrument lives, and it has shown this contract since it connected.
-        let live = quotes.live(instrument(&key), now, &limits.feed);
-        let quote = quotes.values(&key).quote.unwrap_or_default();
-        let mut sides = [quote.bid, quote.ask].into_iter().flatten();
-        let live = sides.any(|side| Some(side.epoch) == live.map(|it| it.epoch));
-
         let held = |series: &Series| u32::try_from(series.bars.len()).unwrap_or(u32::MAX);
         let [two_minutes, ..] = frames;
-        if live && frames.iter().all(no_hole) {
+        if is_shown(quotes, &key, now, limits) && frames.iter().all(no_hole) {
             if two_minutes.map_or(0, held) < min_bars {
                 HistoryState::ListedLate
             } else {
@@ -289,11 +307,25 @@ impl BarBook {
             }
             let all = self.followed.iter_mut();
             let of_feed = all.filter(|(key, _)| instrument(key) == *id);
-            for series in of_feed.flat_map(|(_, series)| series) {
-                series.sees_all_from(live.map(|_| now));
+            for (key, all) in of_feed {
+                let since = is_shown(quotes, key, now, limits).then_some(now);
+                for series in all {
+                    series.sees_all_from(since);
+                }
             }
         }
     }
+}
+
+/// Whether the feed of a series lives and has shown it since it connected. For a contract that
+/// takes a quote, and one side is enough: until then nobody knows whether it is subscribed.
+fn is_shown(quotes: &QuoteBook, key: &SeriesKey, now: TsNs, limits: &BarLimits) -> bool {
+    let live = quotes.live(instrument(key), now, &limits.feed);
+    let quote = quotes.values(key).quote.unwrap_or_default();
+    let mut sides = [quote.bid, quote.ask].into_iter().flatten();
+    live.is_some_and(|live| {
+        matches!(key, SeriesKey::Instrument(_)) || sides.any(|side| side.epoch == live.epoch)
+    })
 }
 
 #[derive(Debug)]
@@ -317,6 +349,10 @@ struct Series {
     bucket: Option<Bucket>,
     /// The moment since which every message was seen.
     since: Option<TsNs>,
+    /// Nobody has looked yet whether the feed showed it when it was followed.
+    new: bool,
+    /// Of a mid: the quote that stands since its last message.
+    quote: Option<Values>,
     running: Option<Bar>,
     /// Whether the running bucket had any message with a price, a good one or not.
     arrived: bool,
@@ -330,18 +366,21 @@ impl Series {
     /// more, and its prices are of another time then.
     fn sees_all_from(&mut self, moment: Option<TsNs>) {
         self.since = moment.filter(|_| self.shown);
-        (self.running, self.arrived) = (None, false);
+        (self.quote, self.running, self.arrived) = (None, None, false);
         (self.count, self.count_at_open) = (None, None);
     }
 
     /// `None`: a message came, and its price is not good enough. One that came before the bucket
     /// opened is not of it. None came after its end, because it would have been closed by then.
-    fn price_came(&mut self, price: Option<Px>, at: TsNs) {
+    ///
+    /// `of` is the moment of the price. A price that is older than the bar is no price of it, so
+    /// that delayed data never pass as live.
+    fn price_came(&mut self, price: Option<Px>, at: TsNs, of: TsNs) {
         let Some(bucket) = self.bucket.filter(|it| it.open.0 <= at.0) else {
             return;
         };
         self.arrived = true;
-        if let Some(price) = price {
+        if let Some(price) = price.filter(|_| bucket.open.0 <= of.0) {
             self.extend(price, bucket.open);
         }
     }
@@ -361,13 +400,13 @@ impl Series {
         bar.close = price;
     }
 
-    /// A count that came before the day began may still be that of the day before.
-    fn volume_came(&mut self, count: Option<Qty>, at: TsNs) {
-        let Some(bucket) = self.bucket.filter(|it| it.phase.day.0 <= at.0) else {
+    /// A count of a moment before the day began may still be that of the day before.
+    fn volume_came(&mut self, count: Option<Qty>, of: TsNs) {
+        let Some(bucket) = self.bucket.filter(|it| it.phase.day.0 <= of.0) else {
             return;
         };
         self.count = count;
-        if at.0 < bucket.open.0 {
+        if of.0 < bucket.open.0 {
             self.count_at_open = count;
         }
     }
@@ -384,8 +423,8 @@ impl Series {
         while let Some(bucket) = self.bucket.filter(|it| it.end.0 <= now.0) {
             // A side that was too old when the other one came may have become quiet since.
             if self.arrived && self.series.basis == PriceBasis::Mid {
-                let mid = mid(quotes, &self.series.key, bucket.end, limits.quote_max_age);
-                if let Some(mid) = mid {
+                let (values, connection) = (quotes.values(&self.series.key), quotes.connection());
+                if let Some(mid) = mid(values, connection, bucket.end, limits.quote_max_age) {
                     self.extend(mid, bucket.open);
                 }
             }
@@ -406,9 +445,12 @@ impl Series {
                     partial: self.grid.partial(&bucket),
                     ..bar
                 };
-                // No origin stands above a live one, so it is always kept.
-                self.keep(bar);
-                closed.push(bar);
+                // After the close the store deletes today's bars of a frame that nobody needs.
+                if self.is_in_window(bar.ts) {
+                    // No origin stands above a live one, so nothing keeps it out.
+                    self.keep(bar);
+                    closed.push(bar);
+                }
             }
             (self.bucket, self.arrived) = (next, false);
             self.count_at_open = self.count;
@@ -443,11 +485,16 @@ impl Series {
         }
     }
 
+    fn is_in_window(&self, ts: TsNs) -> bool {
+        self.oldest.is_none_or(|oldest| oldest.0 <= ts.0)
+    }
+
     /// Takes bars in, the oldest first. Gives those that changed something.
     ///
     /// A bar outside the hours of the series or older than its window is left out, and so is one
     /// that has not ended. The one exception is the running bar in a complete set of live bars: a
-    /// recording holds it after a gap, with all that the engine had seen of it (10 §9).
+    /// recording holds it after a gap, with all that the engine had seen of it (10 §9). While the
+    /// feed is not LIVE it goes nowhere: the next stretch begins without it.
     fn take(&mut self, bars: &[Bar], now: TsNs, complete: bool) -> Vec<Bar> {
         let mut changed = Vec::new();
         let mut before: Option<Bucket> = None;
@@ -459,8 +506,7 @@ impl Series {
                 Some(phase) => Some(self.grid.bucket(phase, bar.ts)),
                 None => self.grid.next(bar.ts),
             };
-            let kept = self.oldest.is_none_or(|oldest| oldest.0 <= bar.ts.0);
-            let inside = |it: &Bucket| kept && it.phase.open.0 <= bar.ts.0;
+            let inside = |it: &Bucket| self.is_in_window(bar.ts) && it.phase.open.0 <= bar.ts.0;
             let Some(bucket) = bucket.filter(inside) else {
                 continue;
             };
@@ -470,10 +516,13 @@ impl Series {
                 continue;
             }
             if now.0 < bucket.end.0 {
-                let own = complete && bar.origin == BarOrigin::Live && self.since.is_some();
+                let own = complete && bar.origin == BarOrigin::Live && self.shown;
                 if own && self.bucket == Some(bucket) {
                     (self.running, self.arrived) = (Some(*bar), true);
                     self.since = Some(bucket.open);
+                    let counts = self.count.zip(bar.volume);
+                    let at_open = counts.and_then(|(now, of_bar)| now.checked_sub(of_bar).ok());
+                    self.count_at_open = at_open;
                 }
                 continue;
             }
@@ -492,10 +541,12 @@ impl Series {
     }
 
     /// The provider has sent all that it has of the buckets that open from `from` up to but without
-    /// `to`, so what is missing there does not exist. An answer on another grid says nothing.
-    fn answered(&mut self, from: TsNs, to: TsNs) {
+    /// `to`, so what is missing there does not exist. An answer on another grid says nothing, and
+    /// none explains more than the buckets that have ended now. After a clock was set back the
+    /// series may be further than that.
+    fn answered(&mut self, from: TsNs, to: TsNs, now: TsNs) {
         let on_grid = !mem::take(&mut self.off_grid);
-        let Some(running) = self.bucket.filter(|_| on_grid) else {
+        let Some(running) = self.grid.next(now).filter(|_| on_grid) else {
             return;
         };
         let ended = TsNs(to.0.min(running.open.0));
@@ -554,9 +605,8 @@ impl Series {
 }
 
 /// Half of bid plus ask, when the quote is good enough to act on at this moment.
-fn mid(quotes: &QuoteBook, key: &SeriesKey, at: TsNs, max_age: Duration) -> Option<Px> {
-    let values = quotes.values(key);
-    qualified(values, quotes.connection(), at, max_age).ok()?;
+fn mid(values: &Values, connection: &Connection, at: TsNs, max_age: Duration) -> Option<Px> {
+    qualified(values, connection, at, max_age).ok()?;
     let quote = values.quote?;
     let (bid, ask) = quote.bid.zip(quote.ask)?;
     let [bid, ask] = [bid, ask].map(|side| Carried::from(side.value.price).trillionths());
