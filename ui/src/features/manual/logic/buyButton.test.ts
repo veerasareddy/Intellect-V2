@@ -4,7 +4,7 @@ import type { PreflightState } from '../usePreflight'
 import { buyState } from './buyButton'
 import type { Built } from './request'
 const request: TicketRequest = { contract_id: 'c', order_type: 'LMT', limit_px: '2.1', qty_mode: 'AUTO', qty: 0, capital: 5000, target: { enabled: true, pct: 25 } }
-const built: Built = { ok: true, price: '2.1', request }
+const built: Built = { ok: true, price: '2.1', request, choices: '' }
 const result = (over: Partial<Preflight> = {}): Preflight => ({
   token: 't', expires_in_ms: 10000, can_submit: true, blocking: null, checks: [], warnings: [], quote: { bid: 2, ask: 2.1, mid: 2.05, tick: 0.05 },
   resolved: { qty: 20, price: '2.10', cost: '4200.00', one_contract: '210.00', left_over: '0.00', capped: false, target_px: '2.65', target_gain: '1100.00', max_loss: '4200.00' }, ...over,
@@ -35,7 +35,7 @@ describe('buyState (REQ-UI-018)', () => {
     expect(buyState(input({ built: bad })).label).toBe('Complete the ticket')
   })
   it('says at market for a market order, and Sending while an order is going', () => {
-    const market: Built = { ok: true, price: null, request: { ...request, order_type: 'MKT' } }
+    const market: Built = { ok: true, price: null, request: { ...request, order_type: 'MKT' }, choices: '' }
     expect(buyState(input({ built: market })).label).toBe('BUY 20 SPX 5950C at market')
     expect(buyState(input({ busy: true }))).toMatchObject({ label: 'Sending…', enabled: false })
   })
