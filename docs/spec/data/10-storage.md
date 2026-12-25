@@ -648,7 +648,7 @@ these tables in the same transaction.
 ```sql
 -- One row per id, for ever. A row is never deleted; an id is never reused (REQ-STU-001).
 CREATE TABLE definitions (
-  id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('UNDERLYING','OSS','STRATEGY')),
+  id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('SCANNER','STRATEGY')),
   origin TEXT NOT NULL CHECK (origin IN ('USER','TEMPLATE','IMPORT')),
   name TEXT NOT NULL,
   state TEXT NOT NULL CHECK (state IN ('DRAFT','ACTIVE','PAUSED','ARCHIVED')),
@@ -871,12 +871,13 @@ subscribed SPXW contract; the VIX has its own file. What is recorded and why is 
 ```sql
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
   -- schema version, session date, instrument, provider (`synthetic` for an invented day), the 31 entry
-  -- that allows the recording (none for an invented day), sampling rule, app version, samples lost
+  -- that allows the recording (none for an invented day), what the feed declared that it can supply,
+  -- sampling rule, app version, samples lost
 CREATE TABLE series (series_id INTEGER PRIMARY KEY, series_key TEXT NOT NULL UNIQUE);
   -- ContractId, or InstrumentId for the underlying and the VIX
 CREATE TABLE feed_events (                                 -- the connection of the feed
   msg_no INTEGER PRIMARY KEY, recv_ts_ns INTEGER NOT NULL, feed_epoch INTEGER NOT NULL,
-  event TEXT NOT NULL CHECK (event IN ('CONNECTED','DISCONNECTED','ALIVE')));
+  event TEXT NOT NULL CHECK (event IN ('CONNECTED','DISCONNECTED','ALIVE','GAP')));    -- GAP: see below
 CREATE TABLE chains (                                      -- what the provider lists for the session date
   msg_no INTEGER PRIMARY KEY, recv_ts_ns INTEGER NOT NULL, feed_epoch INTEGER NOT NULL, feed_seq INTEGER);
 CREATE TABLE chain_contracts (
@@ -924,13 +925,19 @@ session did (11 §4b).
   looks current. An event of the connection concerns every instrument: it stands in each file, with the
   same number.
 - **A quote (ADR-0049)** has a row for a side only when the message changed that side or took it away. The
-  other side keeps its time and its epoch, as in the live engine (11 §3a).
-- **What may be left out (ADR-0049).** The sampling rule may leave out a side of a quote, a last price, Greeks or
-  an unfinished bar only when the file gets a newer one of the same series within the sampling interval. So the
-  last value before a rest always stands there. Nothing else is left out, and what the recorder loses is counted.
-- **The beginning of a file (ADR-0049).** It begins when its date becomes the session date (11 §3), or later at
-  the start of the engine, with what the engine then holds: the state of the connection, the listed contracts,
-  and the quotes, last prices, Greeks and open interest, each with its own times.
+  other side keeps its time and its epoch, as in the live engine (11 §3a). When the engine ends the
+  subscription of a contract (11 §3), both sides are written as taken away.
+- **What may be left out (ADR-0049).** The sampling rule may leave out a value only when the file gets a newer
+  value of the same thing within the sampling interval: of the same side of the same quote, of the same last
+  price, of the same Greeks, of the same unfinished bar. So the last value before a rest and the last state of
+  each bar always stand there. Nothing else is left out.
+- **The whole state (ADR-0049).** A file begins with what the engine then holds: the state of the connection,
+  the listed contracts, and the quotes, last prices, Greeks and open interest, each with its own times. It
+  begins when its date becomes the session date (11 §3), or later at the start of the engine.
+- **A gap (ADR-0049).** The event `GAP` says that messages are missing from there until the whole state is written
+  again. The recorder writes it when it is switched off, when it loses a message, and when it opens the file
+  after a restart. When it goes on it writes the whole state, and the bars of the time that is missing. What it
+  lost is counted.
 - **The earlier bars (ADR-0049).** When the recording of a series begins, once in a file, the bars that the
   engine holds of it are its first sets. Each is for the span from the oldest day that the engine keeps (§8) to
   that moment, and is complete when the engine knows of no gap in it. A set that a provider sends later is written

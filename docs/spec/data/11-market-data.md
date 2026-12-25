@@ -17,7 +17,7 @@ analytics-only: it feeds the regime and context figures and never appears in an 
 | `currency` | ISO code; `USD` only (REQ-A-016) | `USD` |
 | `multiplier` | integer | 100 |
 | `lot_size` | integer | 1 |
-| `exercise_style` | `european` · `american` | `european` |
+| `exercise_style` | `EUROPEAN` · `AMERICAN` (05 §1) | `EUROPEAN` |
 | `strike_step` | Px | 5 |
 | `trading_class` | text or null | `SPXW` |
 | `session` | `rth` · `eth` | `rth` |

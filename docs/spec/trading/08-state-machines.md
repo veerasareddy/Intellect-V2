@@ -44,8 +44,8 @@ stateDiagram-v2
 |---|---|---|---|
 | — | Signal arrives from scanner, OSS or schedule | RECEIVED | T-FSM-001 |
 | RECEIVED | Lane resolved for the signal; each ACTIVE strategy that lists the scanner has a signal of its own (12 §9.3) | EVALUATING | T-FSM-002 |
-| EVALUATING | Every gate of the signal pipeline is PASS or SKIP: session and trade window, signal cooling, strategy conditions, strike selection, VOG | PROPOSED (`TradeProposal` emitted: no quantity, no risk claim) | T-FSM-003 |
-| EVALUATING | Any gate FAIL, except the one of the next row | SUPPRESSED(reason, evidence) | T-FSM-004 |
+| EVALUATING | Every gate of the signal pipeline is PASS: session and trade window, signal cooling, strategy conditions, strike selection, VOG | PROPOSED (`TradeProposal` emitted: no quantity, no risk claim) | T-FSM-003 |
+| EVALUATING | Any gate FAIL or SKIP (12 §5), except the one of the next row | SUPPRESSED(reason, evidence) | T-FSM-004 |
 | EVALUATING | Strike selection: no series of the instrument's trading class expires on the instrument's current session date (12 §4) | NO_TRADE(`NO_SERIES_TODAY`, evidence); no other series is tried | T-FSM-240 |
 | RECEIVED | Duplicate idempotency key | SUPPRESSED(`DUPLICATE_SIGNAL`) | T-FSM-005 |
 | PROPOSED | The proposal's strategy or scanner version is not ACTIVE in the plan the trading core holds when the proposal arrives (REQ-STU-007) | SUPPRESSED(`STRATEGY_NOT_ACTIVE` or `SCANNER_NOT_ACTIVE`) | T-FSM-222 |

@@ -912,11 +912,11 @@ Every Studio command uses the command envelope of §1, and its outcome arrives o
 **Scanner definition body** (there is one kind of scanner, ADR-0022; the catalogue names every `type`):
 ```json
 { "kind": "SCANNER", "name": "My SPX momentum", "catalogue_version": 7,
-  "instrument": "SPX", "timeframe": "5m", "direction": "CALL",
+  "instrument": "SPX", "direction": "CALL",
   "condition": { "group": "ALL", "members": [
-    { "type": "ema_cross", "fast": 8, "slow": 21, "direction": "above" },
-    { "type": "rsi_threshold", "period": 14, "min": 55 },
-    { "type": "adx_threshold", "period": 14, "min": 20 } ] } }
+    { "type": "ema_cross", "look_at": "SPX", "time_frame": "5m", "fast": 8, "slow": 21, "direction": "above" },
+    { "type": "rsi_threshold", "look_at": "SPX", "time_frame": "5m", "period": 14, "min": 55 },
+    { "type": "adx_threshold", "look_at": "VIX", "time_frame": "15m", "period": 14, "min": 20 } ] } }
 ```
 **Strategy definition body** (the lane fields of 12 §4, with ids):
 ```json

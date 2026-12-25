@@ -4,7 +4,8 @@
 **Changes the wording of one requirement:** REQ-RSH-002. None is added or retired.
 **Amends:** ADR-0027 (its point on the recorder), ADR-0045 (the sample day in the recorder's format), the tables of
 10 §8 and §9, 11 §3 and §4b, 33 §3, the test T-RSH-002, one figure of 20 and one row of the M1 list. It also names four
-causes in 08 and says who writes the entry of a reserved reason code (05 §5).
+causes in 08, says who writes the entry of a reserved reason code (05 §5), and settles five places where two sections
+disagreed (08, 10 §3b, 11 §1, 12 §4, 18, 19).
 **Keeps unchanged:** how long a file is kept, the condition of REQ-MD-024 that the provider's terms must allow it, and
 every rule by which the engine trades.
 
@@ -39,18 +40,22 @@ One smaller gap: `market.db` takes the names of two providers, and the sample da
 1. **A recorded day is what the engine was given, message by message.** One number gives each message its place, over all
    tables and all files of the session, and a replay follows it. Of a quote only the side that changed gets a row, with
    its own time and epoch. So nothing renews the age of the other side.
-2. **What may be left out.** The sampling rule, which M2 sets by a measurement, may leave out a side of a quote, a last
-   price, Greeks or an unfinished bar only when a newer one of the same series follows within its interval. So the last
-   value before a rest is always there. Nothing else is left out.
+2. **What may be left out.** The sampling rule, which M2 sets by a measurement, may leave out a value only when a newer
+   value of the same thing follows within its interval: the same side of the same quote, the same bar. So the last value
+   before a rest is always there. Nothing else is left out.
 3. **A contract is followed to the end of its session.** One that has entered the scan window stays subscribed and
-   recorded until its session ends. When the provider's capacity is limited it is the first to be given up, and no plan
-   is refused for its sake.
+   recorded until its session ends. When the provider's capacity is limited it is the first to be given up, and then its
+   quote is written as taken away. It belongs to no plan: no plan is refused and no apply is blocked for its sake.
 4. **The earlier bars belong to the day.** When the recording of a contract, of the underlying or of the VIX begins, the
    bars that the engine holds of it are written first. Bars that a provider sends later are written when they come, with
    the span that was asked for and whether all of it was answered. A bar that the engine built from the rows of the file
    is not written, because the replay builds it again.
-5. **No look into the future.** A replay gives a bar only when it reaches the place at which the engine had it. A request
-   for history that is not yet covered stays open until then.
+5. **No look into the future, and no trust across a gap.** A replay gives a bar only when it reaches the place at which
+   the engine had it. A request for history that is not yet covered stays open until then. A file begins with the whole
+   state that the engine holds. Where messages are missing, because the recorder was off, lost one or was started again,
+   the event `GAP` stands, and the whole state follows when it goes on. At a `GAP` the replay forgets everything but the
+   bars, and until the whole state comes it counts the feed as not connected. Without this a price from before the gap
+   would look current for the rest of the day.
 6. **`synthetic` is the third name of a provider in `market.db`.** It stands only in the scratch file of a run.
 7. **Four names.** An order that becomes UNKNOWN because its submit or its change was not answered has the cause
    `SUBMIT_UNANSWERED` or `CHANGE_UNANSWERED`, as the unanswered cancel has `CANCEL_UNANSWERED`. An approval that is
@@ -58,7 +63,19 @@ One smaller gap: `market.db` takes the names of two providers, and the sample da
 8. **Who writes the entry of a reserved code.** 05 §5 lets a reason code into the registry only with its full entry, and
    gives a reserved name its entry "in the milestone that builds its refusal path". The task that builds the path
    writes it, by the rules of 05 §5, and the review of that task judges its words. It needs no ADR and no new freeze,
-   because the name and its meaning are frozen already. A code without a name in this specification still needs one.
+   because the name and its meaning are frozen already. A code without a name in this specification still needs one. 05
+   §5, 00, 27 and `CLAUDE.md` §2 say so.
+
+9. **Five places where two sections disagreed.** Writing the types showed them. The stricter text wins, or else the more
+   detailed one:
+
+   | Question | One section | The other | Now |
+   |---|---|---|---|
+   | May a gate that could not be judged (SKIP) let a signal pass? | 08 T-FSM-003: yes | 12 §5: it ends the Decision as a FAIL does | It ends the Decision |
+   | Which kinds of definition are stored? | 10 §3b: UNDERLYING, OSS, STRATEGY | 12 §9.1: SCANNER, STRATEGY; a scanner has no sub-kind | SCANNER, STRATEGY |
+   | Whose is the time frame? | 19: the scanner has one | 12 §1: each condition names its own, and what it looks at | The condition's |
+   | How is the exercise style written? | 11 §1: in small letters | 05 §1: EUROPEAN, AMERICAN | As in 05 |
+   | Which VIX buckets can a target have? | 18: not said | 28 §5: below 15, to 20, to 25, above | Four names; a value on a border belongs to the higher bucket. The VIX is shown after the three instruments |
 
 ## What it costs
 
@@ -79,15 +96,17 @@ New words:
 | File | Place | Change |
 |---|---|---|
 | 10 | §8, `bars.provider` | `synthetic` is allowed, with its limit |
-| 10 | §9 | `msg_no` gives each message its place. `quotes` has a row for each side that changed. New: `chains`, `last_prices`, `open_interest`, which leaves `greeks`, `bar_sets` with their `bars`, and `feed_events`. When a file begins, and what may be left out |
+| 10 | §9 | `msg_no` gives each message its place. The whole state and the event `GAP`. `quotes` has a row for each side that changed. New: `chains`, `last_prices`, `open_interest`, which leaves `greeks`, `bar_sets` with their `bars`, and `feed_events`. When a file begins, and what may be left out |
 | 11 | §3 | The last place in the order of subscriptions: contracts that have left the scan window |
 | 11 | §4b | "What" in the new words; new rows for the contracts and the earlier bars |
-| 33 | §3 | `storage` reads a file and the replay adapter plays it, because an adapter depends on `core` alone (04 §3). How a replay answers a request for history |
+| 33 | §3 | `storage` reads a file and the replay adapter plays it, because an adapter depends on `core` alone (04 §3). How a replay answers a request for history and a later subscription, and what it does in a gap |
+| 12 | §9.8 | The contracts kept for the recorder alone stand outside the sets that an apply compares |
 | 33, 26 | T-RSH-002 | The same messages in the same order, no renewed age and no bar before its time, with the cases that break it. The reading is proven in M1, the recorder in M2 |
 | 20 | `recorder_gap_s` | It counts what the feed sent and nobody wrote. Before, a strike in which nothing happened would have warned every day |
 | 04, 10, 25 | The recorder and its folder | "quotes" becomes "sessions" |
-| 05 | §5 | Who writes the entry of a reserved code; the two names of an approval |
+| 05, 00, 27 | §5; the word on changes; `DESIGN_FROZEN` | Who writes the entry of a reserved code; the two names of an approval |
 | 08 | T-FSM-025, 232, 227, 233 | The four names |
+| 08, 10, 11, 12, 18, 19 | T-FSM-003 and 004; §3b; §1; §4; `display_order`; the scanner body | The five places of point 9 |
 | M1 list | M1-09 | The replay adapter plays this format, and `storage` reads and writes it; T-RSH-002, the reading |
 
 ## Considered and not taken
@@ -101,6 +120,12 @@ New words:
   that expire today (11 §3), and tomorrow's are in no file of today.
 - **Record the indicators.** Then a changed indicator could not be tested, and 33 §3 precomputes nothing.
 - **Leave it to M2.** The sample day of M1 is written into the same format and needs the index values and earlier bars.
+
+## Tried before the freeze
+
+A model of the engine, the recorder and the replay ran on 6,000 random sessions through these tables, with pauses, lost
+messages, restarts, reconnects, contracts given up and late subscriptions. The replay always knew what the engine had
+known. With any one of the rules left out, between 426 and 1,489 of 1,500 sessions went wrong.
 
 ## Not decided here
 

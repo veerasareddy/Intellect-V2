@@ -250,9 +250,11 @@ the evidence, and for the text of an alert (17):
 - When the refusal is the rule working, it says so, so that nobody looks for a fault. It never advises to
   raise a limit or to loosen a filter to get a trade (REQ-SIG-018).
 
-**A code enters the registry only with its full entry written here first.** The implementer
-never invents a category, a text or an evidence schema. Entries are added milestone by
-milestone, each with the refusal path that returns it. The entries of M0:
+**A code enters the registry only with its full entry written here**, in the change that builds the
+refusal path which returns it. The implementer never invents a code. For a name that stands in this
+specification, the task that builds the path writes the category, the text and the evidence schema
+by the rules above, and the review of that task judges them. That needs no ADR and no new freeze,
+because the name and its meaning stand already (ADR-0049). The entries of M0:
 
 | `code` | `category` | `text` (template) | `evidence_schema` |
 |---|---|---|---|
@@ -337,9 +339,7 @@ The entries added by ADR-0046, each built with its refusal path in the milestone
 | `RISK_COMMITTED_OVER_CAPITAL` | `RISK` | "The open trades on {account} can lose more than its risk capital allows now ({committed} of {capital}), so no new trade is taken on any account. Stops and exits go on. Nothing to do: entries start again when enough of these trades have closed" | `{account: text, committed: money, capital: money}` |
 
 Every other code named in this specification is a reserved name: it keeps the meaning of the
-section that uses it and gets its entry here in the milestone that builds its refusal path. The task
-that builds the path writes the entry, by the rules above, and the review of that task judges its words.
-That needs no ADR and no new freeze, because the name and its meaning stand already (ADR-0049). A
+section that uses it and gets its entry here in the milestone that builds its refusal path. A
 code has one name in every spec file. The list below is not complete: it holds the reserved
 names used by more than one section, and 19 §3 lists the ones a UI operation can show.
 

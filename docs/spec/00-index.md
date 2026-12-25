@@ -13,7 +13,8 @@
 
 A change to this specification needs a decision record, the owner's approval and a new freeze
 (`../adr/README.md`). Writing a result into a cell or a licence row of 31 is not such a change:
-it needs the strict review and the owner's merge (31 §2, §6).
+it needs the strict review and the owner's merge (31 §2, §6). Neither is the entry of a reason code
+whose name stands here already: the task that builds its refusal path writes it (05 §5).
 
 ## How to review
 
