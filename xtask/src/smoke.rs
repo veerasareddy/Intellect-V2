@@ -11,7 +11,6 @@ use crate::release::{CHECKSUMS, INSTALLERS, NOTICES, Tool, sha256};
 use serde_json::Value;
 use started::{LOOK, Started};
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -93,26 +92,7 @@ fn smoke(
     tool: Tool,
 ) -> Result<(), String> {
     let name = installer.file_name().unwrap_or_default().to_string_lossy();
-    let known = INSTALLERS.iter().find(|(system, _, ending)| {
-        *system == os && installer.extension().is_some_and(|found| found == *ending)
-    });
-    let (.., ending) = known.ok_or_else(|| format!("xtask: {name} is no installer of {os}"))?;
-    // New for each run, so nothing that is there has to go. It is an error if there is one.
-    let logs = installer.with_file_name(format!("smoke-{ending}-{}", process::id()));
-    for folder in [&logs, &temp] {
-        fs::create_dir(folder).map_err(|error| failed("create", folder, &error))?;
-    }
-    let mut smoke = Smoke {
-        installer,
-        ending,
-        logs,
-        temp,
-        limits,
-        left: Rc::new(Cell::new(limits.together)),
-        tool,
-        undo: None,
-        apps: RefCell::default(),
-    };
+    let mut smoke = Smoke::new(installer, os, temp, limits, tool)?;
     let tested = smoke.test().err();
     let left = smoke.remove().err();
     let failures: Vec<String> = tested.into_iter().chain(left).collect();
@@ -144,7 +124,38 @@ struct Smoke<'a> {
     apps: RefCell<Vec<App>>,
 }
 
-impl Smoke<'_> {
+impl<'a> Smoke<'a> {
+    /// Refuses an installer that is not one of `os`, and makes the two folders of the run.
+    fn new(
+        installer: &'a Path,
+        os: &str,
+        temp: PathBuf,
+        limits: Limits,
+        tool: Tool<'a>,
+    ) -> Result<Self, String> {
+        let name = installer.file_name().unwrap_or_default().to_string_lossy();
+        let known = INSTALLERS.iter().find(|(system, _, ending)| {
+            *system == os && installer.extension().is_some_and(|found| found == *ending)
+        });
+        let (.., ending) = known.ok_or_else(|| format!("xtask: {name} is no installer of {os}"))?;
+        // New for each run, so nothing that is there has to go. It is an error if there is one.
+        let logs = installer.with_file_name(format!("smoke-{ending}-{}", process::id()));
+        for folder in [&logs, &temp] {
+            fs::create_dir(folder).map_err(|error| failed("create", folder, &error))?;
+        }
+        Ok(Self {
+            installer,
+            ending,
+            logs,
+            temp,
+            limits,
+            left: Rc::new(Cell::new(limits.together)),
+            tool,
+            undo: None,
+            apps: RefCell::default(),
+        })
+    }
+
     fn test(&mut self) -> Result<(), String> {
         step("checksum", self.checksum())?;
         let unpacked = step("unpack", self.unpack())?;
@@ -354,20 +365,16 @@ impl Smoke<'_> {
     }
 
     /// Runs the installer again while the app runs with its window hidden, and says what became of
-    /// the program, of the installed files and of the data (25 §5). It is a measurement: it fails
-    /// only if the data cannot be read back. `spare` is a program that no installer has touched.
+    /// the program and of the data (25 §5). It is a measurement: it fails only if the data cannot be
+    /// read back. `spare` is a program that no installer has touched.
     fn over(&self, app: &Path, spare: Option<&PathBuf>) -> Result<(), String> {
-        let folder = self.installed_folder();
-        // An AppImage is one file, and of a package on Linux this test knows only the program.
-        let place = if folder.exists() { &folder } else { app };
-        let before = files(place);
         let mut running = self.start_app(app, "over", Some("instance"))?;
         if !running.prints(|text| text.contains(READY))? {
             return Err("the app ended before the installer could run".to_owned());
         }
         let again = match self.ending {
             // `/i` of the same build does nothing. `/fa` installs every file anew.
-            "msi" => self.msiexec("fa", "INSTALLDIR", &folder),
+            "msi" => self.msiexec("fa", "INSTALLDIR", &self.installed_folder()),
             "deb" => self.apt_install(&["--reinstall"]),
             _ => self.copy(),
         };
@@ -380,7 +387,6 @@ impl Smoke<'_> {
             format!("ended with {status}: {}", result.err().unwrap_or_default())
         });
         self.say("the running app", &now)?;
-        self.say("the installed files", &changes(&before, &files(place)))?;
         if ended.is_none() {
             // It lets the running app show its window again and end by itself.
             let second = self.start_app(app, "over-second-start", None);
@@ -508,34 +514,6 @@ fn program(files: &[PathBuf]) -> Option<&PathBuf> {
     programs.next()
 }
 
-/// The content of the file `place`, or of each file below it.
-fn files(place: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
-    let mut names = Vec::new();
-    if collect(place, &mut names).is_err() {
-        names = vec![place.to_owned()];
-    }
-    let read = |file: PathBuf| fs::read(&file).ok().map(|content| (file, content));
-    names.into_iter().filter_map(read).collect()
-}
-
-/// Names each file that is not what it was.
-fn changes(before: &BTreeMap<PathBuf, Vec<u8>>, now: &BTreeMap<PathBuf, Vec<u8>>) -> String {
-    let mut changes = Vec::new();
-    for file in before.keys().chain(now.keys()).collect::<BTreeSet<_>>() {
-        let change = match (before.get(file), now.get(file)) {
-            (before, now) if before == now => continue,
-            (_, None) => "gone",
-            (None, _) => "new",
-            _ => "changed",
-        };
-        changes.push(format!("{} is {change}", file.display()));
-    }
-    if changes.is_empty() {
-        return format!("all {} are what they were", now.len());
-    }
-    changes.join(", ")
-}
-
 /// Gives the files of the installer. The notices have to be among them, and no database may be.
 fn contents(unpacked: &Path) -> Result<Vec<PathBuf>, String> {
     let files = without_database(unpacked)?;
@@ -660,6 +638,11 @@ mod tests {
         assert!(LIMITS.together + LIMITS.program < LAST);
         assert!(2 * LAST < minutes("\n      - name: smoke test\n"));
         assert!(minutes("\n      - name: smoke test\n") < minutes("\n  installer:\n"));
+        // The limit is around the whole test, and the job fails with it.
+        assert!(include_str!("smoke.rs").contains("\n    within(LAST, move || {\n"));
+        let fails =
+            "smoke \"$installer\" || status=1\n          done\n          exit \"$status\"\n";
+        assert!(ci.contains(fails));
     }
 
     #[test]
@@ -677,6 +660,9 @@ mod tests {
             within(long, || Err("why".to_owned())),
             Err("why".to_owned())
         );
+        // So does one that breaks off without a result.
+        let broken = within(long, || panic!("on purpose"));
+        assert!(broken.unwrap_err().contains("gave no result"));
     }
 
     #[test]
@@ -712,38 +698,6 @@ mod tests {
             let files = [&files[..], &[ours.clone()][..]].concat();
             assert_eq!(program(&files), Some(&ours));
         }
-    }
-
-    #[test]
-    fn each_installed_file_that_is_not_what_it_was_is_named() {
-        let temp = Temp::new("files");
-        let folder = temp.0.join("installed");
-        fs::create_dir_all(folder.join("a")).unwrap();
-        for name in ["a/same", "a/other", "old"] {
-            fs::write(folder.join(name), name).unwrap();
-        }
-        let before = files(&folder);
-        assert_eq!(
-            changes(&before, &files(&folder)),
-            "all 3 are what they were"
-        );
-        fs::write(folder.join("a/other"), "more").unwrap();
-        fs::remove_file(folder.join("old")).unwrap();
-        fs::write(folder.join("z"), "").unwrap();
-        let named =
-            |name: &str, change: &str| format!("{} is {change}", folder.join(name).display());
-        let expected = [
-            named("a/other", "changed"),
-            named("old", "gone"),
-            named("z", "new"),
-        ];
-        assert_eq!(changes(&before, &files(&folder)), expected.join(", "));
-        // One file stands for itself, also when it is gone.
-        let file = folder.join("z");
-        let one = files(&file);
-        assert_eq!(one, BTreeMap::from([(file.clone(), Vec::new())]));
-        fs::remove_file(&file).unwrap();
-        assert_eq!(changes(&one, &files(&file)), named("z", "gone"));
     }
 
     #[test]

@@ -27,7 +27,8 @@ case "$mode $step" in
 "skips instance") result true; exit ;;
 "silent first") exit 0 ;;
 "stuck first") mkdir -p "$data/kept/file"; chmod 500 "$data/kept"; exit 1 ;;
-"hangs first") echo $$ > "$dir/pid"; sleep 20; : > "$dir/ended-by-itself"; exit ;;
+"killed first") result true; kill -9 $$ ;;
+"hangs first") exec sleep 20 ;;
 esac
 case "$mode $file" in
 "early "*/over.json) exit ;;
@@ -116,7 +117,18 @@ if [ "$(cat "$dir/fails" 2>/dev/null)" = "$name $1" ]; then echo "no luck" >&2; 
 /// macOS names a script by its shell unless the whole command is asked for.
 const PS: &str = "exec /bin/ps -axww -o pid=,ppid=,command=";
 
+/// The watch of macOS holds its flow to this computer here.
+const OSASCRIPT: &str =
+    "echo $$ > \"$0.id\"; exec /usr/bin/osascript \"$1\" \"$2\" \"$3\" \"$4\" 127.0.0.1";
+
 const LONG: Duration = Duration::from_secs(60);
+/// Only for a program that hangs. Any other may need longer on a busy computer, so a test with this
+/// limit takes single steps.
+const SHORT: Duration = Duration::from_millis(300);
+
+fn limits(program: Duration, together: Duration) -> Limits {
+    Limits { program, together }
+}
 
 /// A folder with an installer of that ending, its checksum and the tools.
 fn setup(ending: &str) -> Temp {
@@ -140,6 +152,7 @@ fn setup(ending: &str) -> Temp {
         temp.script(name, &tools);
     }
     temp.script("ps", PS);
+    temp.script("osascript", OSASCRIPT);
     temp.script("WebKitNetworkProcess", WEB_VIEW);
     // Where the package of Linux has its program.
     temp.script("intellect-v2", &format!("{start}{APP}"));
@@ -150,17 +163,9 @@ fn setup(ending: &str) -> Temp {
     temp
 }
 
-fn test(temp: &Temp, os: &str, ending: &str, limit: Duration) -> Result<(), String> {
-    let limits = Limits {
-        program: limit,
-        together: 10 * limit,
-    };
-    test_within(temp, os, ending, limits)
-}
-
-fn test_within(temp: &Temp, os: &str, ending: &str, limits: Limits) -> Result<(), String> {
-    let installer = temp.0.join(format!("x.{ending}"));
-    smoke(&installer, os, temp.0.join("run"), limits, &|name| {
+/// Gives a tool as its stand-in, if it has one.
+fn tool(temp: &Temp) -> impl Fn(&str) -> PathBuf {
+    |name| {
         let name = Path::new(name).file_name().unwrap();
         let stand_in = temp.0.join(name);
         if stand_in.exists() {
@@ -168,14 +173,20 @@ fn test_within(temp: &Temp, os: &str, ending: &str, limits: Limits) -> Result<()
         } else {
             name.into()
         }
-    })
+    }
+}
+
+fn test(temp: &Temp, os: &str, ending: &str) -> Result<(), String> {
+    let installer = temp.0.join(format!("x.{ending}"));
+    let run = temp.0.join("run");
+    smoke(&installer, os, run, limits(LONG, 10 * LONG), &tool(temp))
 }
 
 /// The test on an AppImage, whose installer is its app.
 fn image(mode: &str) -> (Temp, Result<(), String>) {
     let temp = setup("AppImage");
     fs::write(temp.0.join("mode"), mode).unwrap();
-    let result = test(&temp, "linux", "AppImage", LONG);
+    let result = test(&temp, "linux", "AppImage");
     (temp, result)
 }
 
@@ -258,22 +269,17 @@ fn t_rel_015_each_installer_is_installed_checked_and_removed() {
         let earlier = temp.0.join(format!("smoke-{ending}-1")).join("first.json");
         fs::create_dir(earlier.parent().unwrap()).unwrap();
         fs::write(&earlier, "").unwrap();
-        assert_eq!(test(&temp, os, ending, LONG), Ok(()), "{ending}");
+        assert_eq!(test(&temp, os, ending), Ok(()), "{ending}");
         let expected = format!("{before}{RUNS}{again}{OVER}{after}");
         assert_eq!(calls(&temp), expected, "{ending}");
         assert!(!temp.0.join("run").exists(), "{ending}");
         assert!(earlier.exists());
         let over = fs::read_to_string(logs(&temp, ending).join("over.txt")).unwrap();
-        // The disk image also has the notices beside the program.
-        let files = if ending == "dmg" { 2 } else { 1 };
-        let expected = format!(
-            "the installer: it ended well\n\
-             the running app: still runs\n\
-             the installed files: all {files} are what they were\n\
-             a second start: it ended well\n\
-             the running app after it: it ended well\n\
-             the data: the installed app has read it back\n"
-        );
+        let expected = "the installer: it ended well\n\
+                        the running app: still runs\n\
+                        a second start: it ended well\n\
+                        the running app after it: it ended well\n\
+                        the data: the installed app has read it back\n";
         assert_eq!(over, expected, "{ending}");
     }
 }
@@ -291,6 +297,7 @@ fn a_failed_step_is_named_with_its_reason_and_leaves_nothing_behind() {
             "first: the check \"the banner\" did not hold: gone",
         ),
         ("code", "first: `first` ended with exit status: 4"),
+        ("killed", "first: `first` ended with signal: 9 (SIGKILL)"),
         ("silent", "first: the app wrote no result"),
         ("ends", "instance: `instance` ended with exit status: 4"),
         (
@@ -323,35 +330,30 @@ fn a_failed_step_is_named_with_its_reason_and_leaves_nothing_behind() {
 
 #[test]
 fn a_program_that_passes_a_limit_is_ended() {
-    let (short, long) = (Duration::from_secs(3), LONG);
-    for (program, together, said) in [
+    for (limits, said) in [
         (
-            short,
-            long,
-            "`first` passed the limit of 3s and was ended as process",
+            limits(SHORT, LONG),
+            "`first` passed the limit of 300ms and was ended as process ",
         ),
         (
-            long,
-            short,
-            "the whole test passed its limit, and `first` was ended as process",
+            limits(LONG, SHORT),
+            "the whole test passed its limit, and `first` was ended as process ",
         ),
     ] {
-        let temp = setup("deb");
+        let temp = setup("AppImage");
         fs::write(temp.0.join("mode"), "hangs").unwrap();
-        let limits = Limits { program, together };
-        let failed = test_within(&temp, "linux", "deb", limits).unwrap_err();
-        assert!(
-            failed.contains(&format!("failed: first: {said}")),
-            "{failed}"
-        );
-        let id = fs::read_to_string(temp.0.join("pid")).unwrap();
-        let mut alive = Command::new("kill");
-        let alive = alive.args(["-0", id.trim()]).output().unwrap();
+        let (app, run, tool) = (temp.0.join("x.AppImage"), temp.0.join("run"), tool(&temp));
+        let mut smoke = Smoke::new(&app, "linux", run, limits, &tool).unwrap();
+        let app = temp.0.join("app");
+        let failed = smoke.self_check(&app, "first", "first").unwrap_err();
+        let id = failed.strip_prefix(said).expect(&failed);
+        let alive = Command::new("kill").args(["-0", id]).output().unwrap();
         assert!(!alive.status.success(), "process {id} still runs");
-        assert!(!temp.0.join("ended-by-itself").exists());
         // The removal has time of its own.
-        assert!(!temp.0.join("run").exists(), "{failed}");
-        assert!(calls(&temp).ends_with("sudo -n dpkg --purge intellect-v2\n"));
+        smoke.limits.program = LONG;
+        smoke.undo = Some(("the installed app", smoke.tool("true")));
+        assert_eq!(smoke.remove(), Ok(()));
+        assert!(!temp.0.join("run").exists());
     }
 }
 
@@ -359,23 +361,39 @@ fn a_program_that_passes_a_limit_is_ended() {
 /// app.
 #[test]
 fn a_watch_that_hangs_ends_with_an_error() {
-    let limit = Duration::from_secs(5);
-    for (from, said) in [("mode", "watch"), ("run/data/ready", "sockets")] {
-        let temp = setup("AppImage");
-        fs::write(temp.0.join("mode"), "").unwrap();
-        let from = temp.0.join(from);
-        temp.script(
-            "ps",
-            &format!("[ ! -e '{}' ] || sleep 9\n{PS}", from.display()),
-        );
-        let failed = test(&temp, "linux", "AppImage", limit).unwrap_err();
-        let said = format!("failed: {said}: `watch` passed the limit of 5s and was ended");
-        assert!(failed.contains(&said), "{failed}");
-        assert!(!temp.0.join("run").exists());
-    }
+    let temp = setup("AppImage");
+    temp.script("ps", "exec sleep 20");
+    let (app, run, tool) = (temp.0.join("x.AppImage"), temp.0.join("run"), tool(&temp));
+    let smoke = Smoke::new(&app, "linux", run, limits(SHORT, LONG), &tool).unwrap();
+    let failed = Watch::start(&smoke).err().unwrap();
+    let said = "`watch` passed the limit of 300ms and was ended";
+    assert!(failed.starts_with(said), "{failed}");
+
+    let temp = setup("AppImage");
+    // It says that it hangs.
+    let hangs = "[ ! -e \"$0.hang\" ] || { : > \"$0.hangs\"; exec sleep 20; }";
+    temp.script("ps", &format!("{hangs}\n{PS}"));
+    let (app, run, tool) = (
+        temp.0.join("x.AppImage"),
+        temp.0.join("run"),
+        self::tool(&temp),
+    );
+    let smoke = Smoke::new(&app, "linux", run, limits(LONG, LONG), &tool).unwrap();
+    let watch = Watch::start(&smoke).unwrap_or_else(|error| panic!("{error}"));
+    fs::write(temp.0.join("ps.hang"), "").unwrap();
+    let hangs = (0..600).any(|_| {
+        thread::sleep(LOOK);
+        temp.0.join("ps.hangs").exists()
+    });
+    assert!(hangs);
+    smoke.left.set(SHORT);
+    let failed = watch.end(&[]).unwrap_err();
+    let said = "the whole test passed its limit, and `watch` was ended";
+    assert!(failed.starts_with(said), "{failed}");
+
     let temp = setup("AppImage");
     temp.script("sh", "echo 'no such tool'");
-    let failed = test(&temp, "linux", "AppImage", limit).unwrap_err();
+    let failed = test(&temp, "linux", "AppImage").unwrap_err();
     let said = "failed: watch: the watch ended by itself: no such tool";
     assert!(failed.contains(said), "{failed}");
 }
@@ -401,7 +419,7 @@ fn a_folder_that_this_run_did_not_make_is_refused_and_stays() {
         };
         fs::create_dir(&folder).unwrap();
         fs::write(folder.join("theirs"), "").unwrap();
-        let failed = test(&temp, "linux", "AppImage", LONG).unwrap_err();
+        let failed = test(&temp, "linux", "AppImage").unwrap_err();
         let said = format!("could not create {}: ", folder.display());
         assert!(failed.starts_with(&said), "{failed}");
         assert!(folder.join("theirs").exists());
@@ -440,8 +458,7 @@ fn t_sec_002_a_socket_that_the_app_opens_is_found_from_outside() {
     }
 }
 
-/// A process can still begin after the first list and end before the second. The list of sockets
-/// says on macOS whose child it was, and elsewhere it stays unknown. Both are a failure.
+/// A process can still begin after the first list and end before the second.
 #[test]
 fn t_sec_002_a_socket_of_a_process_that_no_list_of_processes_has_is_found() {
     if Command::new("node").arg("--version").output().is_err() {
@@ -450,12 +467,8 @@ fn t_sec_002_a_socket_of_a_process_that_no_list_of_processes_has_is_found() {
     let temp = setup("AppImage");
     fs::write(temp.0.join("mode"), "tcp@first").unwrap();
     temp.script("ps", &format!("({PS}) | grep -v 'node -e'"));
-    let failed = test(&temp, "linux", "AppImage", LONG).unwrap_err();
-    let said = if cfg!(target_os = "macos") {
-        "sockets: `first` holds a network socket: tcp 127.0.0.1:"
-    } else {
-        "sockets: no list of processes has the owner of tcp 127.0.0.1:"
-    };
+    let failed = test(&temp, "linux", "AppImage").unwrap_err();
+    let said = "sockets: no list of processes has the owner of tcp 127.0.0.1:";
     assert!(failed.contains(said), "{failed}");
 }
 
@@ -464,13 +477,13 @@ fn a_wrong_or_missing_checksum_stops_before_anything_is_started() {
     for (file, text) in [("sum", "5a5b\n"), (CHECKSUMS, "5a5a  y.deb\n")] {
         let temp = setup("deb");
         fs::write(temp.0.join(file), text).unwrap();
-        let failed = test(&temp, "linux", "deb", LONG).unwrap_err();
+        let failed = test(&temp, "linux", "deb").unwrap_err();
         assert!(failed.contains("failed: checksum: "), "{failed}");
         assert_eq!(calls(&temp), "");
         assert!(!temp.0.join("run").exists());
     }
     let temp = setup("deb");
-    let failed = test(&temp, "macos", "deb", LONG).unwrap_err();
+    let failed = test(&temp, "macos", "deb").unwrap_err();
     assert!(
         failed.contains("x.deb is no installer of macos"),
         "{failed}"
@@ -497,7 +510,7 @@ fn an_installed_app_is_neither_replaced_nor_removed() {
     ] {
         let temp = setup(ending);
         fs::write(temp.0.join("packages"), package).unwrap();
-        let failed = test(&temp, os, ending, LONG).unwrap_err();
+        let failed = test(&temp, os, ending).unwrap_err();
         assert!(failed.contains(said), "{failed}");
         let calls = calls(&temp);
         let changes = ["sudo", "msiexec /i", "msiexec /x", "app "];
@@ -509,7 +522,7 @@ fn an_installed_app_is_neither_replaced_nor_removed() {
 fn what_could_not_be_removed_is_said_and_a_broken_seal_fails() {
     let temp = setup("dmg");
     fs::write(temp.0.join("fails"), "hdiutil detach").unwrap();
-    let failed = test(&temp, "macos", "dmg", LONG).unwrap_err();
+    let failed = test(&temp, "macos", "dmg").unwrap_err();
     let left = temp.0.join("run").display().to_string();
     let said = format!("failed: the disk image and {left} are not removed: `remove`");
     assert!(failed.contains(&said), "{failed}");
@@ -518,14 +531,14 @@ fn what_could_not_be_removed_is_said_and_a_broken_seal_fails() {
 
     let temp = setup("dmg");
     fs::write(temp.0.join("fails"), "codesign --verify").unwrap();
-    let failed = test(&temp, "macos", "dmg", LONG).unwrap_err();
+    let failed = test(&temp, "macos", "dmg").unwrap_err();
     assert!(failed.contains("failed: install: `seal` ended"), "{failed}");
     assert!(calls(&temp).ends_with("hdiutil detach -force DIR/run/unpacked\n"));
 
     // An install that failed half-way is removed too.
     let temp = setup("deb");
     fs::write(temp.0.join("fails"), "sudo -n").unwrap();
-    let failed = test(&temp, "linux", "deb", LONG).unwrap_err();
+    let failed = test(&temp, "linux", "deb").unwrap_err();
     assert!(
         failed.contains("failed: install: `install` ended"),
         "{failed}"
@@ -536,10 +549,10 @@ fn what_could_not_be_removed_is_said_and_a_broken_seal_fails() {
 
 /// Runs the test with what `change` does in place of the install or after the attach. Says why it
 /// failed, and whether the change was undone.
-fn changed(os: &str, ending: &str, change: &str, limit: Duration) -> (String, bool) {
+fn changed(os: &str, ending: &str, change: &str) -> (String, bool) {
     let temp = setup(ending);
     fs::write(temp.0.join("change"), change).unwrap();
-    let failed = test(&temp, os, ending, limit).unwrap_err();
+    let failed = test(&temp, os, ending).unwrap_err();
     assert!(!temp.0.join("run").exists(), "{change}: {failed}");
     let calls = calls(&temp);
     let undone = ["hdiutil detach", "sudo -n dpkg --purge"]
@@ -561,7 +574,7 @@ fn a_package_that_the_system_does_not_list_fails_and_is_removed() {
         (": > \"$dir/packages\"; exit 1", ended, true),
         ("exit 1", ended, false),
     ] {
-        let (failed, found) = changed("linux", "deb", change, LONG);
+        let (failed, found) = changed("linux", "deb", change);
         assert!(failed.contains(&format!("failed: {said}")), "{failed}");
         assert_eq!(found, undone, "{change}");
     }
@@ -569,23 +582,30 @@ fn a_package_that_the_system_does_not_list_fails_and_is_removed() {
 
 #[test]
 fn a_change_that_passed_the_limit_is_undone_and_a_failed_attach_is_not() {
-    let (hangs, limit) = ("exec sleep 5", Duration::from_secs(2));
-    let passed = "passed the limit of 2s";
-    for (os, ending, change, limit, said, undone) in [
-        ("macos", "dmg", hangs, limit, passed, true),
-        ("linux", "deb", hangs, limit, passed, true),
-        ("macos", "dmg", "exit 1", LONG, "ended with", false),
-    ] {
-        let (failed, found) = changed(os, ending, change, limit);
-        assert!(failed.contains(said), "{failed}");
-        assert_eq!(found, undone, "{ending}: {change}");
+    for (os, ending) in [("macos", "dmg"), ("linux", "deb")] {
+        let temp = setup(ending);
+        fs::write(temp.0.join("change"), "exec sleep 20").unwrap();
+        let installer = temp.0.join(format!("x.{ending}"));
+        let (run, tool) = (temp.0.join("run"), tool(&temp));
+        let mut smoke = Smoke::new(&installer, os, run, limits(SHORT, LONG), &tool).unwrap();
+        let failed = if ending == "dmg" {
+            smoke.unpack().unwrap_err()
+        } else {
+            let (install, remove) = (smoke.apt_install(&[]), smoke.tool("true"));
+            smoke.install_package(install, remove).unwrap_err()
+        };
+        assert!(failed.contains("passed the limit of 300ms"), "{failed}");
+        assert!(smoke.undo.is_some(), "{ending}");
     }
+    let (failed, undone) = changed("macos", "dmg", "exit 1");
+    assert!(failed.contains("ended with"), "{failed}");
+    assert!(!undone);
 
     // Nor is one that could not be started.
     let temp = setup("dmg");
     let tool = temp.0.join("hdiutil");
     fs::set_permissions(tool, Permissions::from_mode(0o644)).unwrap();
-    let failed = test(&temp, "macos", "dmg", LONG).unwrap_err();
+    let failed = test(&temp, "macos", "dmg").unwrap_err();
     assert!(failed.contains("could not be started"), "{failed}");
     assert!(!failed.contains("not removed"), "{failed}");
 }
@@ -594,7 +614,7 @@ fn a_change_that_passed_the_limit_is_undone_and_a_failed_attach_is_not() {
 fn over(over: &str) -> (Result<(), String>, String) {
     let temp = setup("deb");
     fs::write(temp.0.join("over"), over).unwrap();
-    let result = test(&temp, "linux", "deb", LONG);
+    let result = test(&temp, "linux", "deb");
     assert!(calls(&temp).ends_with("sudo -n dpkg --purge intellect-v2\n"));
     let said = fs::read_to_string(logs(&temp, "deb").join("over.txt")).unwrap();
     (result, said.replace(&temp.0.display().to_string(), "DIR"))
@@ -616,7 +636,6 @@ fn what_an_installer_does_over_the_running_app_is_measured() {
     let first = "the installer: it ended well\n\
                  the running app: ended with signal: 9 (SIGKILL): the app wrote no result: \
                  No such file or directory (os error 2)\n\
-                 the installed files: DIR/intellect-v2 is gone\n\
                  the installed app: does not open the data: ";
     assert!(said.starts_with(first), "{said}");
     let last = "\nthe data: an unpacked copy of the app has read it back\n";
@@ -644,15 +663,25 @@ esac
 printf '%s = {\n\ttype = pid\n\tenvironment = {\n\t\tTOKEN => of-the-app-5a5a\n\t}\n' "$2"
 printf '\tservices = {\n\t\t   %s      - \t%s\n\t}\n\tservice stubs = {\n\t}\n}\n' $service $name"#;
     let (ours, all) = ("*) service=999999", "*) service=0");
-    let socket = "; echo p999998; echo f1; echo PTCP; echo 'n10.0.0.4:7->192.0.2.1:443'";
-    let held = "`first` holds a network socket: tcp 10.0.0.4:7->192.0.2.1:443 of process 999998 \
-                (com.apple.audio.SandboxHelper)";
-    for (launchctl, sockets, said) in [
-        (LAUNCHCTL.to_owned(), "", None),
-        (LAUNCHCTL.to_owned(), socket, Some(held)),
+    // Every second list has a gap: the flow of the watch, or the UDP sockets of this test.
+    let (flow, own) = ("<->127.0.0.1:9,", "udp. .*<->[*].[*],");
+    // One that nobody has answered yet, and one that is no socket for the system. Only the lists
+    // with the gap have it.
+    let tcp = "echo x.999998,,; echo 'tcp4 10.0.0.4:7<->192.0.2.1:443,SynSent,'";
+    let quic = "echo x.999998,,; echo 'quic4 10.0.0.4:8<->192.0.2.1:443,,'";
+    let held = |socket: &str| {
+        format!("{socket}->192.0.2.1:443 of process 999998 (com.apple.audio.SandboxHelper)")
+    };
+    let (held_tcp, held_quic) = (held("tcp 10.0.0.4:7"), held("quic 10.0.0.4:8"));
+    for (launchctl, gap, sockets, said) in [
+        (LAUNCHCTL.to_owned(), flow, ":", None),
+        (LAUNCHCTL.to_owned(), own, ":", None),
+        (LAUNCHCTL.to_owned(), flow, tcp, Some(&held_tcp[..])),
+        (LAUNCHCTL.to_owned(), own, quic, Some(&held_quic)),
         (
             LAUNCHCTL.replace(ours, all),
-            "",
+            flow,
+            ":",
             Some("no web view is among the processes of `first`"),
         ),
     ] {
@@ -660,13 +689,16 @@ printf '\tservices = {\n\t\t   %s      - \t%s\n\t}\n\tservice stubs = {\n\t}\n}\
         fs::write(temp.0.join("mode"), "blind").unwrap();
         temp.script("launchctl", &launchctl);
         // It is there from the first start of the app on.
-        let pgrep = format!(
-            "[ \"$1\" = -P ] && exec /usr/bin/pgrep \"$@\"; [ ! -e '{}' ] || echo 999999",
-            temp.0.join("calls").display()
-        );
+        let started = format!("[ -e '{}' ] || exit 0", temp.0.join("calls").display());
+        let pgrep =
+            format!("[ \"$1\" = -P ] && exec /usr/bin/pgrep \"$@\"; {started}; echo 999999");
         temp.script("pgrep", &pgrep);
-        temp.script("lsof", &format!("/usr/sbin/lsof \"$@\"{sockets}"));
-        let result = test(&temp, "linux", "AppImage", LONG);
+        let nettop = format!(
+            "[ -e \"$0.gap\" ] && rm \"$0.gap\" && exec /usr/bin/nettop \"$@\"
+            : > \"$0.gap\"; /usr/bin/nettop \"$@\" | grep -v '{gap}'; {started}; {sockets}"
+        );
+        temp.script("nettop", &nettop);
+        let result = test(&temp, "linux", "AppImage");
         match said {
             None => assert_eq!(result, Ok(())),
             Some(said) => {
@@ -678,6 +710,11 @@ printf '\tservices = {\n\t\t   %s      - \t%s\n\t}\n\tservice stubs = {\n\t}\n}\
         let log = fs::read_to_string(logs(&temp, "AppImage").join("watch.log")).unwrap();
         assert!(log.contains("\n\tservices = {\n"));
         assert!(!log.contains("of-the-app-5a5a"));
+        // The flow of the watch ends with it.
+        let wait = "for n in $(seq 9); do kill -0 $(cat \"$0\") || exit 0; sleep 1; done; exit 1";
+        let mut sh = Command::new("sh");
+        sh.args(["-c", wait]).arg(temp.0.join("osascript.id"));
+        assert!(sh.output().unwrap().status.success());
     }
 }
 
@@ -709,15 +746,20 @@ fn t_sec_004_a_file_that_cannot_be_read_is_an_error() {
 
 #[test]
 fn t_sec_002_a_list_that_misses_what_is_there_proves_nothing() {
-    for (tools, said) in [
-        (&["ps"][..], "sockets: a list of processes misses this test"),
-        (&["lsof", "ss"], "sockets: a list of sockets misses tcp"),
-    ] {
+    // On macOS every socket of this test is there, but of the flows only that of another watch.
+    let sockets = if cfg!(target_os = "macos") {
+        let said = "misses the flow to 192.0.2.1, so it proves nothing: there is no network route,";
+        let shows = "/usr/bin/nettop \"$@\" | grep -v '<->127.0.0.1:9,'
+            echo osascript.1,,; echo 'udp4 10.0.0.4:7<->192.0.2.1:9,,'";
+        ("nettop", shows, said)
+    } else {
+        ("ss", "true", "sockets: a list of sockets misses tcp")
+    };
+    let processes = "sockets: a list of processes misses this test";
+    for (tool, shows, said) in [("ps", "echo '1 0 other'", processes), sockets] {
         let temp = setup("AppImage");
-        for tool in tools {
-            temp.script(tool, "echo '1 0 other'");
-        }
-        let failed = test(&temp, "linux", "AppImage", LONG).unwrap_err();
+        temp.script(tool, shows);
+        let failed = test(&temp, "linux", "AppImage").unwrap_err();
         assert!(failed.contains(said), "{failed}");
     }
 }

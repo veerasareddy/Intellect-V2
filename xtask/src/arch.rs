@@ -374,7 +374,7 @@ fn features_from_other_files(
     read: ReadFile,
 ) -> Result<Vec<String>, String> {
     const CONFIG: &str = "tauri.conf.json";
-    const ALIAS: [&str; 2] = ["[alias]", "xtask = \"run --package xtask --\""];
+    const ALIAS: [&str; 2] = ["[alias]", "xtask = \"run --locked --package xtask --\""];
     let config = read_text(&desktop.manifest.with_file_name(CONFIG), read)?;
     let config: Value = serde_json::from_str(&config)
         .map_err(|error| format!("`{CONFIG}` of `desktop` is not JSON: {error}"))?;
@@ -634,7 +634,7 @@ mod tests {
         }
     }
 
-    const ALIAS: &str = "[alias]\nxtask = \"run --package xtask --\"\n";
+    const ALIAS: &str = "[alias]\nxtask = \"run --locked --package xtask --\"\n";
 
     /// Unlike the name, so that a rule that takes one for the other finds nothing.
     fn id(name: &str) -> String {
@@ -885,7 +885,10 @@ mod tests {
         }
 
         let flags = "[build]\nrustflags = [\"--cfg\", \"feature=\\\"contract-suite\\\"\"]\n";
-        for config in [format!("{ALIAS}{flags}"), flags.to_owned(), String::new()] {
+        // Without `--locked` cargo corrects `Cargo.lock` before any gate has read it.
+        let unlocked = ALIAS.replace("--locked ", "");
+        let more = format!("{ALIAS}{flags}");
+        for config in [more, flags.to_owned(), unlocked, String::new()] {
             let mut sample = Sample::new();
             sample.write(".cargo", "config.toml", &config);
             let refused = "`.cargo/config.toml` holds more or less than the alias `xtask`, and it \
