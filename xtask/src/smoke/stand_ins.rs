@@ -445,7 +445,7 @@ fn a_watch_that_hangs_ends_with_an_error() {
 
     let temp = setup("AppImage");
     // It says that it hangs.
-    let hangs = "[ ! -e \"$0.hang\" ] || { : > \"$0.hangs\"; exec sleep 20; }";
+    let hangs = "[ ! -e \"$0.hang\" ] || { echo $$ > \"$0.hangs\"; exec sleep 20; }";
     temp.script("ps", &format!("{hangs}\n{PS}"));
     let (app, run, tool) = (
         temp.0.join("x.AppImage"),
@@ -464,6 +464,8 @@ fn a_watch_that_hangs_ends_with_an_error() {
     let failed = watch.end(&[]).unwrap_err();
     let said = "the whole test passed its limit, and `watch` was ended";
     assert!(failed.starts_with(said), "{failed}");
+    let ended = comes_true(50, || !runs(&temp, "ps.hangs"));
+    assert!(ended, "the tool of the watch still runs");
 
     let temp = setup("AppImage");
     temp.script("sh", "echo 'no such tool'");

@@ -255,10 +255,11 @@ jobs:
           clean
           smoke "/installers/$deb" || status=1
           clean
-          # An `.AppImage` leaves out some libraries that every desktop has. These are on the list of
-          # its project, `excludelist` in github.com/AppImageCommunity/pkg2appimage.
+          # An `.AppImage` leaves out some libraries that a desktop has. These are on the list of its
+          # project, `excludelist` in github.com/AppImageCommunity/pkg2appimage. Only `libgles2` is
+          # not: the app opens it while it runs, so the program that packs does not see it.
           in_root apt-get install -y --no-install-recommends \
-            libegl1 libfontconfig1 libfribidi0 libharfbuzz0b libwayland-client0
+            libegl1 libfontconfig1 libfribidi0 libgles2 libharfbuzz0b libwayland-client0
           smoke "/installers/$image" || status=1
           exit "$status"
       # The installers, their checksums and the logs of the smoke test. Nothing is published.

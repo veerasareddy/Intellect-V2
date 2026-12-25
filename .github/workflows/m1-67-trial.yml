@@ -1,120 +1,13 @@
-# The second trial of M1-67, for its own branch only and never for `main`. It publishes nothing, uses
+# The third trial of M1-67, for its own branch only and never for `main`. It publishes nothing, uses
 # only the actions that `ci.yml` pins, and reads with the token of the run itself.
 name: m1-67-trial
 on:
   push: { branches: [m1-67-trial] }
-permissions: { contents: read, actions: read }
+permissions: { contents: read }
 jobs:
-  # The tests that this Mac cannot run: Windows, and Ctrl-C on Linux.
-  tests:
-    name: tests (${{ matrix.system }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { system: linux-x64, image: ubuntu-26.04 }
-          - { system: macos-arm64, image: macos-26 }
-          - { system: windows-x64, image: windows-2025 }
-    runs-on: ${{ matrix.image }}
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with: { node-version: 22 }
-      - run: rustup toolchain install
-      - run: "cargo test --locked --package xtask --bin xtask smoke::"
-      - if: ${{ !cancelled() }}
-        run: cargo test --locked --package xtask --test smoke
-      - if: ${{ !cancelled() }}
-        run: cargo clippy --locked --package xtask --all-targets -- -D warnings
-
-  # Ctrl-C while the real installers of an earlier run are tested.
-  interrupt:
-    name: interrupt (${{ matrix.system }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { system: linux-x64, image: ubuntu-26.04 }
-          - { system: macos-arm64, image: macos-26 }
-          - { system: windows-x64, image: windows-2025 }
-    runs-on: ${{ matrix.image }}
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with: { node-version: 22 }
-      - run: rustup toolchain install
-      - run: cargo build --locked --package xtask
-      - name: installers of an earlier run
-        shell: bash
-        env: { GH_TOKEN: "${{ github.token }}" }
-        run: |
-          gh run download 51852912451 --name installer-${{ matrix.system }} --dir installers
-          rm -rf installers/smoke-*
-          ls -l installers
-      - if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-0 libayatana-appindicator3-1 xvfb dbus-daemon at-spi2-core fuse3
-      - if: runner.os != 'Windows'
-        shell: bash
-        timeout-minutes: 20
-        run: |
-          set +e
-          if [ "$RUNNER_OS" = Linux ]; then display="xvfb-run -a dbus-run-session --"; else display=; fi
-          status=0
-          for installer in "$PWD"/installers/*_OWNER-BUILD.*; do
-            try() { $display bash .github/m1-67/interrupt.sh "$installer" "$@"; }
-            try INT 'smoke: watch: ok' 2 || status=1
-            try FIRST 'smoke: second: ok' 1 || status=1
-            try INT 'smoke: contents: ok' 0.8 || status=1
-            try INT 'smoke: checksum: ok' 0.1 || status=1
-          done
-          # A second process that is killed itself cannot clean up. But its watch has to end.
-          try SECOND 'smoke: watch: ok' 2
-          exit "$status"
-      - if: runner.os == 'Windows'
-        shell: pwsh
-        timeout-minutes: 20
-        run: |
-          $installer = (Get-ChildItem installers/*.msi).FullName
-          $number = 0
-          foreach ($try in @(
-              @('cargo', "xtask smoke $installer", 'smoke: watch: ok', 3000),
-              @('cargo', "xtask smoke $installer", 'smoke: contents: ok', 500),
-              @('cargo', "xtask smoke $installer", 'smoke: contents: ok', 2500),
-              @("$PWD\target\debug\xtask.exe", "smoke $installer", 'smoke: watch: ok', 3000))) {
-            $number++
-            $result = "$env:RUNNER_TEMP\interrupt-$number.txt"
-            $all = @("$PWD\.github\m1-67\interrupt.ps1") + $try + $result | ForEach-Object { "`"$_`"" }
-            $trial = Start-Process pwsh -ArgumentList (@('-NoProfile', '-File') + $all) `
-              -WindowStyle Hidden -PassThru
-            if (-not $trial.WaitForExit(240000)) { "the trial itself did not end" }
-            Get-Content $result
-          }
-
-  # The library of the tray, both ways, with the installers as they are built today.
-  clean:
-    runs-on: ubuntu-26.04
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with: { node-version: 22 }
-      - run: rustup toolchain install
-      - run: cargo build --locked --package xtask
-      - name: installers of an earlier run
-        env: { GH_TOKEN: "${{ github.token }}" }
-        run: |
-          gh run download 51852912451 --name installer-linux-x64 --dir installers
-          rm -rf installers/smoke-*
-          sudo apt-get update
-          sudo apt-get install -y debootstrap
-      - run: bash .github/m1-67/clean.sh
-
-  # A build with the settings that name the library, and then the step of `ci.yml` word for word.
-  repaired:
+  # The entry `tauri` stands in `desktop/Cargo.toml`. This is the job `installer` of `ci.yml` for
+  # Linux, step by step, so its minutes count too.
+  installers:
     runs-on: ubuntu-26.04
     timeout-minutes: 70
     env:
@@ -164,26 +57,28 @@ jobs:
           key: tauri-cli-${{ env.CARGO_TAURI_VERSION }}-ubuntu-26.04
       - if: steps.tauri-cli.outputs.cache-hit != 'true'
         run: cargo install --locked tauri-cli@${{ env.CARGO_TAURI_VERSION }}
-      - name: the settings to try
-        run: |
-          jq '.bundle.linux = {
-            deb: { depends: ["libayatana-appindicator3-1"] },
-            appimage: { files: {
-              "/usr/lib/libayatana-appindicator3.so.1": "/usr/lib/x86_64-linux-gnu/libayatana-appindicator3.so.1"
-            } }
-          }' desktop/tauri.conf.json > changed.json
-          mv changed.json desktop/tauri.conf.json
-          git diff --stat
       - run: cargo xtask release
+      # Trial 2 searched in what the unpacking prints and found nothing at all there, so this looks at
+      # the files.
       - name: what the installers name and carry
+        if: ${{ !cancelled() }}
         run: |
+          # The bundler rewrites the features of an entry that is not from the workspace if the
+          # settings of the app need others. Here it must leave every file as it was.
+          changed=$(git status --short)
+          echo "changed by the build: ${changed:-no file}"
           dpkg-deb --field target/installers/*.deb Depends
-          cp target/installers/*.AppImage "$RUNNER_TEMP/x.AppImage"
-          cd "$RUNNER_TEMP"
-          chmod +x x.AppImage
-          ./x.AppImage --appimage-extract > extracted.txt
-          grep -iE 'indicator|ido3|dbusmenu' extracted.txt
+          mkdir "$RUNNER_TEMP/image"
+          cp target/installers/*.AppImage "$RUNNER_TEMP/image/x"
+          cd "$RUNNER_TEMP/image"
+          chmod +x x
+          ./x --appimage-extract > printed.txt || echo "the unpacking ended with $?"
+          wc -l printed.txt
+          find . | wc -l
+          find . -iname '*indicator*' -o -iname '*ido3*' -o -iname '*dbusmenu*' -o -iname '*GLES*'
+          find . -name 'libayatana-appindicator3.so.1' | grep .
       - name: the step of ci.yml
+        if: ${{ !cancelled() }}
         shell: bash
         timeout-minutes: 50
         run: |
@@ -193,3 +88,51 @@ jobs:
             found && /run: \|$/ { lines = 1 }' .github/workflows/ci.yml > step.sh
           wc -l step.sh
           time bash --noprofile --norc -eo pipefail step.sh
+      # So that one more missing library does not need one more trial.
+      - name: what the .AppImage still misses
+        if: failure()
+        run: |
+          user=$(id -u)
+          image=$(basename target/installers/*.AppImage)
+          sudo apt-get install -y apt-file > /dev/null
+          sudo apt-file update > /dev/null
+          for turn in 1 2 3 4 5 6 7 8; do
+            sudo chroot /clean runuser -u tester -- env -i USER=tester HOME=/home/tester \
+              LANG=C.UTF-8 PATH=/usr/local/bin:/usr/sbin:/usr/bin XDG_RUNTIME_DIR="/run/user/$user" \
+              xvfb-run -a dbus-run-session -- xtask smoke "/installers/$image" > try.txt 2>&1 && break
+            grep '^xtask: the smoke' try.txt | cut -c1-400
+            library=$(grep -oE 'lib[A-Za-z0-9_+.-]+\.so\.[0-9]+: cannot open' try.txt | head -1)
+            library=${library%%:*}
+            [ -n "$library" ] || break
+            package=$(apt-file search --regexp "/${library//./\\.}\$" | head -1 | cut -d: -f1)
+            echo "## $library is in ${package:-no package}"
+            sudo chroot /clean apt-get install -y --no-install-recommends "$package" > /dev/null
+          done
+          tail -3 try.txt | cut -c1-400
+
+  # Two later changes of the tests: a tool that hangs is gone too, and no program waits for an answer.
+  tests:
+    name: tests (${{ matrix.system }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: linux-x64, image: ubuntu-26.04 }
+          - { system: macos-arm64, image: macos-26 }
+          - { system: windows-x64, image: windows-2025 }
+    runs-on: ${{ matrix.image }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 22 }
+      - run: rustup toolchain install
+      - run: "cargo test --locked --package xtask --bin xtask smoke::"
+      - if: ${{ !cancelled() }}
+        run: cargo test --locked --package xtask --test smoke
+      - if: ${{ !cancelled() }}
+        run: cargo clippy --locked --package xtask --all-targets -- -D warnings
+      - name: wrong changes that the test for Linux has to catch
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        timeout-minutes: 20
+        run: bash .github/m1-67/breaks.sh

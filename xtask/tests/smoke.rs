@@ -36,11 +36,12 @@ fn nothing_is_left_when_the_test_is_interrupted() {
     use std::os::unix::process::CommandExt;
     use std::{env, fs, process::Stdio, thread, time::Duration};
 
+    // It hangs for longer than this test waits, or it would end without the help of anybody.
     const APP: &str = r#"
 if [ "$1" = --appimage-extract ]; then
   mkdir squashfs-root && : > squashfs-root/THIRD-PARTY-NOTICES.txt; exit
 fi
-echo $$ > "$HOME/app"; exec sleep 30"#;
+echo $$ > "$HOME/app"; exec sleep 100"#;
     let comes_true = |look: &dyn Fn() -> bool| {
         (0..300).any(|_| {
             thread::sleep(Duration::from_millis(100));
@@ -58,7 +59,8 @@ echo $$ > "$HOME/app"; exec sleep 30"#;
         // Another process writes the scripts: Linux may refuse to start one that is open here.
         for (name, text) in [
             ("x.AppImage", APP),
-            ("node", "echo 5a5a"),
+            // No program waits for an answer, so this one ends at the end of its input.
+            ("node", "cat > /dev/null; echo 5a5a"),
             (
                 "ss",
                 "echo $PPID > \"$HOME/watch\"; PATH=${PATH#*:}; exec ss \"$@\"",

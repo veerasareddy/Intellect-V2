@@ -46,7 +46,7 @@ const LIMITS: Limits = Limits {
     together: Duration::from_secs(8 * 60),
 };
 /// For what is no program and still hangs, such as a disk image that does not answer. The CI job
-/// has time for two of these.
+/// has time for the three of these that Linux needs.
 const LAST: Duration = Duration::from_secs(15 * 60);
 
 /// `Start-Process` passes the arguments on as they are. Any other start quotes them in a way that
