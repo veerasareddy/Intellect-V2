@@ -1,5 +1,8 @@
 # ADR-0038 — One configuration version per save, and values that wait to take effect
 
+> **Amended by ADR-0044 on 2026-12-24**: section B, CR-115; reading D17 on `mode.rth_restart_blackout`; its two notes on the state of the ModeController. The owner renewed the freeze with that record the same day (D-66). Where the two differ, the later record wins.
+> **Amended by ADR-0047 on 2026-12-24**: the check of a draft gets its answer. The owner renewed the freeze with that record the same day (D-66). Where the two differ, the later record wins.
+
 **Status:** Accepted — owner decision D-52 (2026-12-24): rows CR-114 and CR-115 of
 `docs/proposals/2026-12-24-ui-and-controls-register.md` as recommended, by the way "Before
 M0-21" of its §7 point 4. This record and its edits were read by Claude Opus 5.6 on

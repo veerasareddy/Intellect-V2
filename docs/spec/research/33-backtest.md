@@ -9,7 +9,7 @@ differs is only the two adapters at the edge: where quotes come from, and who fi
 |---|---|---|---|
 | Live | Provider feed (11) | Broker | Real |
 | Paper | Provider feed | IBKR paper account | Real |
-| Dry Run | Provider feed | SimBroker | Real |
+| Dry Run | Provider feed; before M2 there is none, and `adapters::replay` takes its place (§4) | SimBroker | Real; with the replay feed its virtual clock |
 | Replay (session player, Preview) | `adapters::replay` | SimBroker | Virtual, at chosen speed |
 | Backtest | `adapters::replay` | SimBroker | Virtual, as fast as possible |
 
@@ -56,6 +56,22 @@ bars and indicators from them exactly as it does live; nothing is precomputed. V
 are converted once into the recorder's format by a registered converter, so the engine sees one
 format.
 
+**The sample day (ADR-0045).** The app ships one synthetic session of SPX and VIX in `content/sessions/`,
+a plain text file with a version. A rule with a written seed made it; it holds no value of any provider.
+- It carries the earlier bars that the shipped templates need to warm up, and it is dated on a session
+  day of a calendar that ships.
+- It is written so that, with the shipped settings and a capital that reaches one contract, the day shows at
+  least one trade from entry to receipt and one entry refused with its reason. If a later build finds
+  otherwise, the file is changed, never a rule or a setting.
+- With a smaller capital the automated entries end as `SIZE_BELOW_ONE_CONTRACT`. That is the rule working;
+  each Decision shows the budget, the loss of one contract and the capital that would have reached it, and
+  the page points to it (30 §3).
+- When it is loaded it is written once into the recorder's format, in the scratch folder of the run (§5).
+- For Preview it counts as a stored session (12 §9.5), so a fresh install can try out and apply a template.
+  Preview writes it into a temporary folder of its own and removes that folder when it ends.
+- It is labelled SYNTHETIC wherever it, a trade of it or a figure of it is shown. It shows how the app
+  works and says nothing about how a strategy performs.
+
 ## 4. Runner
 
 The runner is part of `runtime`. It builds the engine from the same components as the app (the
@@ -79,12 +95,63 @@ intellect backtest --study H-001 --variant v3 --from 2027-01-04 --to 2027-03-31
 
 The UI can start a run, list runs and read a report through the operations of 19.
 
+**What M1 builds of it, and what T-TEST-014 compares there (ADR-0046).** M1 builds the wiring above in
+`runtime`: the engine started headless on one thread, with the replay feed, the SimBroker and the virtual
+clock. It has no study command, no study folder and no registry check; M3 adds them on top. The three
+paths of T-TEST-014 in M1 read the same session file with the same seed:
+
+| Path | How the engine is wired |
+|---|---|
+| Backtest | The wiring above: headless, one thread, as fast as possible |
+| Replay | The session player (§5), at a chosen speed |
+| Dry Run | The app as the owner starts it, with its own threads and channels and Dry Run ON, fed by `adapters::replay` on its virtual clock instead of a provider, with a starting capital (§5) |
+
+From M2 on, a Dry Run on a provider feed is compared too, by replaying the session it recorded.
+
 ## 5. Preview and the session player
 
 Preview (REQ-STU-006) is a replay of a draft definition over recorded sessions: read-only, no
 order to any venue, no message sent. The session player (REQ-UI-046) is the same replay driven
 from the UI with play, pause and step. Both run on this engine; there is no stub (ADR-0028). Like a
 backtest, neither reads a wealth plan, and their Decisions say so.
+
+**Starting capital (ADR-0045).** A played session, a backtest and a study have no broker equity. Each is given
+a starting capital: an input of the run that the owner types, in USD, above zero. It is recorded with the
+run and shown with every result of it. There is no default, and no screen proposes a figure: the field
+is empty each time, also after a Decision that named a capital. The equity of the run follows from it
+(30 §3). Preview sizes nothing (19 §4) and needs none.
+
+**Playing a session in the app (ADR-0045).**
+
+1. **Entering.** Loading a session needs every linked account flat (18 §Activation) and a platform that is
+   not HALTED. Both are judged again when the old process is about to end. If a linked account is not flat
+   then, for example after "Quit anyway", or the platform is HALTED, the new process starts normally instead
+   and says why the session was not loaded. LOAD is a Restart (08 §Platform mode): the shell gives the new
+   process the session, the starting capital and the choice of point 3, which are stored nowhere. The new process holds the lock on
+   the data folder, connects no broker, and asks for the sign-in like every start. While a broker is linked,
+   the banner of REQ-UI-005 adds on every page: "Your broker is not watched."
+2. **Records.** The journal of the run is a new scratch database in a new folder among the temporary files
+   of the operating system, and the `emergency.log` and the `market.db` of the run lie beside it. The owner's
+   `market.db` is not written and the recorder is off, so no invented bar ever feeds a live indicator. The
+   owner's `intellect.db` is only read, once and before the run begins, and the owner's `emergency.log` is not touched. Nothing of
+   the run enters either of them or a backup. The folder is removed on leaving, and at the next start of
+   the app when it was left behind.
+3. **What runs.** Every run is in the paper environment with Dry Run ON and the manual route SIM, whatever
+   the copied settings say, so each order goes to the SimBroker. A recorded session runs with a copy of the owner's settings and ACTIVE definitions, in the
+   scratch database. For the sample day the owner chooses when loading it: the shipped settings and
+   templates, ACTIVE in the scratch database only, or that same copy of their own. The shipped ones are
+   preselected, and are the only choice while no strategy of the owner is ACTIVE; the page then says that
+   a strategy is applied in the Studio first. Beside the choice it says: "This day is invented. Its results
+   are never evidence for a strategy. It holds SPX and VIX only." A result of a synthetic session never
+   counts for the evidence of 32 or 16 §8. A definition that finds no data in the file is skipped with its
+   reason, as always (12).
+4. **Leaving.** "Leave" is on every page while a session is loaded, beside the banner of REQ-UI-005. It works
+   at any moment, also with a simulated position open. It is a Restart into a normal start (04 §6), which
+   connects the brokers. The confirmation of 19 §4 names what is open in the run as simulated. Once it is
+   given the run ends at once: its clock stands still, so the stop waits for nothing of it. The locked page
+   has "Leave" too: a forgotten password is then recovered after the normal start (21 §5).
+5. **Closing.** Closing the window hides it, as always. Quitting ends the run like leaving. The next start is
+   a normal start and never resumes a session, also after a crash.
 
 ## 6. Outputs
 
@@ -93,7 +160,7 @@ backtest, neither reads a wealth plan, and their Decisions say so.
 | Journal of the run | The same record types as live, in a scratch database |
 | Decisions | Every signal with each gate's result, including every no-trade and its reason |
 | Trades and receipts | From the same ledger code (09) |
-| `results.json` | The statistics of 32 §5, the settings, the seed, the commit hash, data checksums |
+| `results.json` | The statistics of 32 §5, the starting capital (§5), the settings, the seed, the commit hash, data checksums |
 | Forward report | The same statistics computed from the owner's journal for a strategy version's Dry Run or paper trades, with the plan facts of 32 §4 (REQ-RSH-007) |
 
 ## 7. What a backtest cannot show

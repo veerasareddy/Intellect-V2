@@ -1,6 +1,7 @@
 # ADR-0030 — Three safety states; HALTED latches
 
 > **Amended by ADR-0041 on 2026-12-24** (owner decisions D-46 and D-50): a journal commit that hangs counts as a failed append, and a watchdog on a thread of its own sees it and a stalled trading core. There are still four HALT invariants. After a journal failure or hang the owner's Resume passes through REPLAYING and RECONCILING. The owner renewed the freeze with that record the same day (D-61). Where the two differ, the later record wins.
+> **Amended by ADR-0044 on 2026-12-24**: the safety state during a planned stop, two new causes of a block, and a table row for each control that had none. The owner renewed the freeze with that record the same day (D-66). Where the two differ, the later record wins.
 
 **Status:** Accepted — owner decision D-40, 2026-12-23 (change register row CR-09).
 **Supersedes:** the automatic `HALTED → READY` transition of 08 (T-FSM-097) and the "clears

@@ -281,6 +281,13 @@ PASS, FAIL or SKIP, its values and the component that judged it.
 | Strike selection | 4 | session date and expiry, contract, delta, tolerance, age of the Greeks | `NO_STRIKE_IN_TOLERANCE`, `GREEKS_STALE`, `CALENDAR_UNKNOWN`; `NO_SERIES_TODAY` ends the Decision as NO_TRADE (§4) |
 | VOG (Confirm, §6) | 5 | outcome, bar count, indicator values | `VOG_NO_GO`, `VOG_INSUFFICIENT_DATA` |
 
+**A signal ends with its session (ADR-0046).** A signal belongs to the regular session of its bar. That
+session includes its start and excludes its end, as a trade window does (§4), and the time compared is the
+close of the bar. So the bar that closes exactly at the session end is outside, and its Decision ends
+`SESSION_CLOSED`; the session is judged before the window. When the session ends while a Decision waits at
+any later gate and no order exists yet, the Decision ends `SESSION_CLOSED` too (08 T-FSM-340). It is
+never carried into the next session, and no strike of that session's series is tried for it.
+
 A gate that ends SKIP stops the Decision exactly as a FAIL does (§10). The `TradeProposal` holds
 the contract, the direction, the entry and exit terms, the strategy and scanner ids and versions,
 the config version and the market snapshot. It holds no quantity and no risk claim (REQ-RSK-001).
@@ -415,7 +422,7 @@ The primitives of the current catalogue:
 | Family | Type keys | May look at |
 |---|---|---|
 | EMA, SMA, Hull, VWAP | `ema_cross`, `ema_cross_sustained`, `ema_relation`, `ema_slope`, `price_vs_ema`, `sma_relation`, `hull_direction`, `ema_distance` | An instrument, the VIX, the option strike |
-| EMA, SMA, Hull, VWAP | `vwap_relation` | SPY, QQQ, the option strike; SKIP on a series with no volume |
+| EMA, SMA, Hull, VWAP | `vwap_relation` | SPY, QQQ; SKIP on a series with no volume |
 | Veera Moxy | `moxy_momentum`, `moxy_accel`, `moxy_zero`, `moxy_cross_zero`, `moxy_cross_signal` | An instrument, the VIX, the option strike |
 | MACD | `macd_cross`, `macd_relation` | An instrument, the VIX, the option strike |
 | RSI | `rsi_threshold`, `rsi_cross` | An instrument, the VIX, the option strike |
@@ -430,6 +437,8 @@ The primitives of the current catalogue:
 Validate refuses a condition that looks at something its row does not allow. `vwap_relation`
 and `rvol` need volume, and an index reports none: on SPX or the VIX they are refused with
 `CONFIG_VALIDATION_FAILED`, not left to SKIP on every bar (the registry field `type`, 11 §1).
+`vwap_relation` on the option strike is refused the same way: VWAP is for the underlying only (11 §5,
+ADR-0046).
 
 Composition: conditions combine in groups `ALL`, `ANY` or `NOT`, nested to
 `studio.max_group_depth`, with at most `studio.max_conditions_per_scanner` conditions in one
@@ -449,6 +458,10 @@ A catalogue never changes a primitive's meaning in place: a changed meaning is a
 A strategy lists the ScannerIds it listens to (`lane.{lane}.scanner_ids`). The V1 regex list is
 removed because a rename or delete silently changed what it matched. There is no name pattern
 and no tag filter: the list is explicit.
+- **Every listener hears the fire (ADR-0046).** When a scanner fires, each ACTIVE strategy that lists it
+  receives a signal of its own, with a Decision of its own and an idempotency key of its own: the key of
+  the fire (§2) and the StrategyId. Preview counts them the same way (`heard`, 19 §4), and the RiskAuthority
+  judges the entries one after the other.
 - The id list is stored in the definition version. A scanner created or renamed later does not
   join or leave an existing version.
 - A stored version is **immutable**. Nothing rewrites a strategy version when a scanner changes
@@ -476,7 +489,10 @@ and no tag filter: the list is explicit.
 3. **Preview.** The engine replays the draft over recorded sessions, read-only: no order, no
    message, no subscription change. It returns what would have fired and each condition's value.
    Apply is refused without a preview of that exact draft hash (`PREVIEW_REQUIRED`). Preview always
-   runs on the Rust replay engine (§9.12).
+   runs on the Rust replay engine (§9.12). **With no session to replay it is a refusal and never a
+   pass (ADR-0046):** when no stored session holds every instrument the draft reads, Preview is refused
+   with `NO_SESSION_TO_REPLAY` and counts for no draft hash, so Apply stays refused. A synthetic session
+   counts as a session, and the result says how many of its sessions were synthetic.
 4. **Compile and activate.** In **one serialized step** (ConfigAuthority is the single writer) it
    journals the lifecycle event and the new version, compiles an immutable EvaluationPlan and
    journals `PlanActivated`. This journal record is **the linearization point of the command**:
@@ -592,7 +608,11 @@ Archived definitions need no subscription and do not count.
   copies no live approval.
 - **Templates** ship as definitions with `origin = TEMPLATE`, installed once from
   `content/templates/`. The owner may edit, pause, duplicate or archive them; an app update only
-  offers new templates as DRAFTs the owner may adopt.
+  offers new templates as DRAFTs the owner may adopt. **A template is installed as a DRAFT**, at first
+  run too (ADR-0046). It passes Validate, Preview and Apply like any other draft, and nothing of it runs
+  before. The scanners are applied first: the strategy draft names them, and it fails validation with
+  `CONFIG_VALIDATION_FAILED` until each of them is ACTIVE or PAUSED (18, `lane.{lane}.scanner_ids`). A CI
+  test validates every shipped template against the shipped catalogue, the scanners before the strategies.
 
 ### 9.12 Preview and the build mapping (REQ-STU-006)
 Preview is a replay of the draft over recorded sessions on the Rust replay engine, with the one

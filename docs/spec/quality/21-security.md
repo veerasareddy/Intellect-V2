@@ -23,14 +23,31 @@ owner's alerts, and nothing else.
 
 | Secret | Store | Never in |
 |---|---|---|
-| Broker API keys, OAuth refresh tokens, IB Gateway settings with credentials | Keychain item `com.intellect.v2.venue.<venue>` | files, journal, databases, logs, support bundle, config bundle |
-| Telegram bot token, chat ID | Keychain `com.intellect.v2.alerts.telegram` | same |
-| SMTP password | Keychain `com.intellect.v2.alerts.smtp` | same |
-| Owner password hash (Argon2id) | Keychain `com.intellect.v2.owner.password` | same |
-| TOTP secret | Keychain `com.intellect.v2.owner.totp` | same |
-| Backup encryption key | Keychain `com.intellect.v2.backup` | same |
+| Broker API keys, OAuth refresh tokens, IB Gateway settings with credentials | Keychain item `com.intellect.v2.<install_id>.venue.<venue>` | files, journal, databases, logs, support bundle, config bundle |
+| Telegram bot token, chat ID | Keychain `com.intellect.v2.<install_id>.alerts.telegram` | same |
+| SMTP password | Keychain `com.intellect.v2.<install_id>.alerts.smtp` | same |
+| The owner's sign-in, one item: the password hash and the recovery code hash (Argon2id), and the TOTP secret while TOTP is on (§5) | Keychain `com.intellect.v2.<install_id>.owner` | same. The code itself is stored nowhere |
+| Backup encryption key | Keychain `com.intellect.v2.<install_id>.backup` | same |
+
+**Every item carries the install id in its name (ADR-0045).** The journal holds that id (§5). So a data
+folder never reads, replaces or deletes an item of another one: not its sign-in, not its broker access,
+not its alert chat and not its backup key. The one item without an id is the marker
+`com.intellect.v2.marker`, which holds no secret (§5).
 
 The support bundle runs the same redaction filter and adds a manifest of what was removed.
+
+**When the computer's secret store is locked, missing or refuses (ADR-0045).**
+
+- The app's own reads and writes are the check. A call that fails is refused with
+  `SECRET_STORE_UNAVAILABLE`, which says what to do, and can be tried again.
+- No secret is ever put anywhere else (REQ-SEC-003). On a computer without a secret store no owner can
+  be created, and the first screen says so and what to install or unlock.
+- The engine never stops for it. Protection and exits go on wherever a venue is connected.
+- The owner's item is read at the start, and again at each sign-in until it is read. It then stays in
+  the engine's memory until the app ends, so a store that fails later blocks no sign-in.
+- A venue whose secret cannot be read stays not connected, so none of its stops run; its card and the
+  locked page say so (§5). The secret is read again with every attempt to connect. When the journal holds
+  a position or a working order there, the alert is CRITICAL `venue.disconnected`.
 
 ## 3. Fencing and single instance (REQ-SEC-006, REQ-REL-016)
 
@@ -42,11 +59,19 @@ an account that V1 is actively trading unless the owner enables it explicitly (1
 
 **One instance per data directory.** The app takes an exclusive operating-system lock on a file
 in its data directory at start, before any database is opened, and holds it for the life of the
-process. A second start finds the lock, leaves a request file in the data directory and exits
-without starting an engine or opening a database; the running app sees the request and brings
-its window to the front and removes the request. A request file left by an earlier run is
-removed at start. The headless binary takes the same lock, so it never opens a data directory
-the app has open. No plugin, no socket and no other inter-process channel is used (ADR-0036).
+process. A second start finds the lock and leaves a request file in the data directory, without
+starting an engine or opening a database; the running app sees the request and brings
+its window to the front and removes the request. The second start waits for that and exits. A request
+file left by an earlier run is removed at start. The headless binary takes the same lock, so it never
+opens a data directory the app has open. No plugin, no socket and no other inter-process channel is
+used (ADR-0036).
+
+**When the first instance does not answer (ADR-0045).** The window and the watch for the request file
+start as soon as the lock is taken, before the integrity check and a migration (04 §6). So a healthy
+first instance always answers, also while it updates its data. If the request file is still there after
+10 seconds, the second start shows the screen of 25 §7 for this case. It never takes the lock and never
+ends the other process. The new process of a Restart is not a second start: it waits up to 30 s for the
+lock and leaves no request (08 T-FSM-325, T-FSM-326).
 
 ## 4. The app bridge (REQ-SEC-002)
 
@@ -74,9 +99,15 @@ the app has open. No plugin, no socket and no other inter-process channel is use
   and asks for the password again. Locking, like closing the window, never stops the engine:
   protection and exits keep running (REQ-REL-004).
 - Sign out ends the session in the engine.
-- Commands are accepted only through the bridge of §4 and only while a session is open.
+- Commands are accepted only through the bridge of §4 and only while a session is open, except the
+  ones 19 §1 names for the locked app. Quit from the tray on a locked app therefore asks for the password
+  first and then for the confirmation; while no owner exists it asks nothing (19 §4).
+- **Sign-in asks for the password, and for the TOTP code when TOTP is on.** There is no username: an
+  install has one owner (REQ-G-002). The display name is shown only after sign-in.
 - **Re-authentication** (password, and TOTP when enabled) is asked again, whatever the session's
   age. This is the one list of the commands that need it; 19 §1 points here:
+  - changing how the owner signs in: `owner.set_password`, `owner.set_totp` and
+    `owner.new_recovery_code`;
   - Go Live: `mode.go_live` (REQ-DRY-010);
   - Resume from HALTED: `safety.resume` (REQ-SAF-002);
   - approving a strategy version for live entries: `studio.approve_live` (REQ-RSH-006);
@@ -94,6 +125,80 @@ the app has open. No plugin, no socket and no other inter-process channel is use
   goes away screen by screen as each screen moves to the engine (ADR-0028); no prototype session
   is expected to survive that move.
 
+**The owner and the first run (ADR-0045).**
+
+- **The journal alone says whether an owner exists,** and in the same way whether a broker is linked or
+  a channel is paired. First run means: the journal is readable and holds no owner. Nothing else is a
+  first run.
+- **`owner.create` draws a new install id from the id source** (a UUIDv7, 05 §1), writes the owner's item
+  under it, and then the journal record that holds it. The record is what counts: a stop in between is
+  still a first run, and the next try draws a new id. The item left behind opens nothing. The id never
+  changes, and a copy or a backup of the folder keeps it. Once an owner exists the command is refused with
+  `OWNER_EXISTS`.
+- `owner.create` is also accepted while the platform is HALTED, because a Resume needs an owner. While
+  the journal cannot commit it is refused with `HALTED_RESUME_REQUIRED`, and the screen says to quit and
+  open the app again.
+- **A new data folder opens no old one.** Its owner gets an item of their own, and an old folder that is
+  put back asks for its own password as before. The limit of this: whoever uses this account of the
+  computer and changes the files or the secret store by hand is held back by nothing in the app.
+- **The marker** says only that an owner was once created on this computer. It is written after the
+  record. A first run that finds it says: "Intellect was set up on this computer before. If your records
+  are missing, quit and put the data folder back. If you moved it away on purpose, go on." It asks nothing, and a marker that cannot be read or
+  written changes nothing.
+- **A database that fails its integrity check is never a first run.** The platform is HALTED (04 §6), and
+  sign-in works as always while the install id can be read. No Resume ends this halt, so the page then says
+  what 25 §7 says for a damaged database. When the id cannot be read, no engine starts
+  (25 §7), as on a database of a newer build (25 §5).
+- **One data folder and one secret store belong to one user account of the computer.** Another person
+  in the same account meets the locked app. Another account of the computer has its own folder, its own
+  store and its own first run; a broker account is still traded by one engine only (§3).
+
+**Password, code and attempts (ADR-0045).**
+
+- A new password has 12 to 128 characters of any kind and is typed twice; the engine compares the two.
+  There is no other rule.
+- TOTP is switched by `owner.set_totp` only. Switching on needs the password and a first valid code,
+  and only then is the secret stored. Switching off needs the password and a current code, and removes
+  the secret. A code is accepted once.
+- The engine counts every wrong password, TOTP code and recovery code together, in memory, at sign-in
+  and at re-authentication. From the fifth in a row on, each one starts a wait of 30 s, in which an entry
+  is refused unread. The wait never grows and is never a lock-out, and an open session goes on. A correct
+  entry or a restart of the app clears the count.
+- **The owner's item is what counts.** After `owner.create`, every change to the sign-in (a password, a
+  confirmed code, TOTP) is one write of the whole item, and the journal record follows it. The item alone
+  says whether TOTP is on. A record that cannot be made durable is missing from the history and changes
+  nothing else, so signing in and every one of these changes also work while the platform is HALTED.
+
+**The recovery code (ADR-0045).** It is the one way back from a forgotten password or a lost TOTP device.
+
+- It holds 24 characters of the base32 alphabet from the operating system's random source; case, spaces
+  and hyphens do not count. The screen says to write it down and to keep it away from this computer.
+- **A code counts from the moment the owner confirms it** with `owner.confirm_recovery_code`. Until then it
+  is held in memory only, and the code before it works on.
+- `owner.create` shows the first one. While no code is confirmed, and after a code was used, each sign-in
+  offers a new one. "Later" closes that screen and changes nothing. So neither a crash nor a closed window
+  locks anyone out. A signed-in owner makes a new one at any time with `owner.new_recovery_code`.
+- `owner.recover` takes the code and a new password. It sets the password, switches TOTP off and opens no
+  session. It returns the live environment to its start-safe state (16 §4a), is journaled and is alerted
+  on every channel. The code never serves for Go Live, Resume or any other command.
+- **When neither the password nor the code is left, or the store itself is lost,** there is no way into
+  this install until a restore has its text (25 §8). First cancel the resting orders and close the open
+  positions in the broker's own app. Quit asks for the password, so end Intellect with the computer's own
+  means or restart the computer. Then move the data folder away, keep it, and start again with a new one.
+
+**No sign-in problem touches an exit (ADR-0045).** Stops, shields, targets and running exits need no
+session. The locked page says what is true at that moment (`stops` of 19 §4), and nothing more:
+
+- "Stops and exits are running. They need no sign-in." only when the start has finished and every linked
+  and enabled broker is connected;
+- "{Broker} is not connected. Its stops do not run." for each one that is not;
+- "Your broker is not watched." while a session is played and a broker is linked (33 §5);
+- when the start has not finished, or was HALTED before it finished: that no stop is judged now and that
+  positions must be watched at the broker (04 §6).
+
+Wherever a text of the app sends the owner to close a position at the broker, it first says to cancel the
+resting orders there. A resting sell that fills later would sell what is already gone.
+
 ## 6. Supply chain and signing
 
 - `cargo deny` and `npm audit` in CI; builds fail on known critical advisories.
@@ -110,7 +215,7 @@ the app has open. No plugin, no socket and no other inter-process channel is use
 
 | Test | Proves |
 |---|---|
-| T-SEC-001 | The stored password is an Argon2id hash with the stated parameters; the lockout applies after 5 failures; TOTP is checked when enabled |
+| T-SEC-001 | The stored password and the stored recovery code are Argon2id hashes with the stated parameters; the delay applies from the fifth failure in a row, counts every kind of entry, never grows and is cleared by a correct entry or a restart; TOTP is checked when enabled, is stored only after a first valid code, and a code is accepted once; every rule of §2 and §5 for the first run, the store and the recovery code (scenario 104 of 26); the app ends, another data folder gets its own owner, broker, alert chat and backup key and removes them again, and the first folder comes back → no item of it was read, replaced or deleted, and only its own password opens it |
 | T-SEC-002 | The running app has no listening socket; the allowlist equals the operations of 19 that the build serves plus the three transport calls of 19 §5; a call the allowlist does not name is refused before any handler; a page from another origin cannot load in the window or call the bridge |
 | T-SEC-003 | No secret appears in any file, journal record, database, log, support bundle or config bundle (scan after a full scenario run with known secret values) |
 | T-SEC-004 | A release artefact contains no database file; every shipped data file is plain and versioned |

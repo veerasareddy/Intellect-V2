@@ -1,26 +1,68 @@
 # 18 — Config Manifest
 
-Every setting is declared once here (REQ-CFG-001). This table is the source of the manifest: a
-build step generates the Rust struct, the UI validation schema, the Config forms and the
-reference page from it. CI fails if any field is not read by the engine (REQ-CFG-002).
+Every setting is declared once here (REQ-CFG-001). These tables and the words file (§The words of a
+setting) are the source of the manifest: a build step generates the Rust struct, the UI validation
+schema, the Config forms and the reference page from them. CI fails if any field is not read by the
+engine (REQ-CFG-002).
 
 ## Manifest entry format
 
 | Key | Meaning |
 |---|---|
 | `id` | Dotted path, e.g. `shield.rapid.hard_stop_pct` |
-| `section` | Config page section |
-| `label`, `help` | UI text |
+| `section` | Config page section: the heading under which the field stands below |
+| `label`, `help`, `level`, `unit`, `factor` | What the page shows: the name, the explanation, `basic` or `advanced` (REQ-CFG-008), and the unit with the factor of a number; in the words file |
 | `type` | `bool`, `int`, `pct`, `px`, `money`, `minutes`, `seconds`, `enum`, `time`, `text`, `list` |
-| `unit`, `min`, `max`, `default` | Validation and default |
+| `min`, `max`, `default` | Validation and default |
 | `scope` | `global`, `instrument`, `strategy`, `scanner`, `venue` |
-| `activation` | `HOT` (next event), `NEXT_TRADE` (new trades only), `NEXT_FLAT` (when no exposure), `RESTART` (REQ-CFG-004) |
+| `activation` | `HOT` (next event), `NEXT_TRADE` (new trades only), `NEXT_FLAT` (when flat, §Activation), `RESTART` (REQ-CFG-004) |
 | `affects_open_trades` | Always `false`: trades keep their entry config version (REQ-CFG-005) |
 | `ui_widget` | `toggle`, `number`, `percent`, `select`, `time`, `chips`, `table` |
 
 `{lane}`, `{scanner}`, `{instrument}`, `{venue}` and `{shield}` in an ID mean one entry per item.
 `{venue}` is `ibkr` or `tastytrade`. `{instrument}` is an instrument of the registry
 (REQ-G-004). `{side}` is `call` or `put`.
+
+## The words of a setting (REQ-CFG-001, REQ-CFG-008, ADR-0047)
+
+The tables below say what a setting is. What the page says about it stands in one file beside them,
+`content/config/words.json`, with one entry per field id as it is written here. An entry holds `label`,
+`help`, `level` and `ui_widget`, for a number `unit` and `factor`, and for a choice the words of each
+value. `scope` follows from the item in the id: `{instrument}`, `{venue}` or a named broker, `{lane}` for a
+strategy, `{scanner}`, else global. So each key has one home, and no screen and no code holds a text of its
+own.
+
+The file also holds one plain sentence for each fixed label of the top bar and the Studio: the labels of
+16 §6, `DEGRADED`, `HALTED` and `DRY RUN ONLY`. The page shows it when the owner points at the label or
+opens it.
+
+**No words, no build.** The generator stops when a field of the build has no entry, when an entry has no
+field, or when an entry lacks a key (T-CFG-001).
+
+**The rule for the texts.** The reader trades, and knows nothing about the inside of Intellect.
+
+- The **label** says what the setting does. It holds no name from the inside of the product (lane, rung,
+  arm, shield family, TTL) and appears once in a section. Where a field repeats for an item, the page adds
+  the item.
+- The **help** is one or two whole sentences: what happens at this value, and what 0, off or empty means
+  where the table says it. Where a change can cost money, it says how.
+- The **unit** is a word the reader uses. The **factor** is the exact decimal, written as text, that turns
+  the stored number into the shown one, because the tables store a share in two ways: 100 where 0.20 is
+  shown as 20 %, 1 where 1.0 is shown as 1 %, 0.001 where milliseconds are shown as seconds. A refusal
+  names the value as it is shown.
+- The help does not repeat the default, the limits or when a change takes effect: the page shows these
+  beside it from the tables (REQ-UI-040).
+- No text promises a profit, advises to raise a limit or loosen a filter, or names a figure of another
+  setting.
+
+| Setting | Label | Help |
+|---|---|---|
+| `risk.max_daily_loss_owner` | Daily loss limit | While the loss counted today, open trades included, is at or above this amount, Intellect takes no new trade; at 0 it takes none at all. Stops and exits keep working, and trades that are open can still lose more than this amount. |
+| `ladder.rung_interval_ms` | Wait before a stop's sell order is lowered | When the sell order of a stop has not filled after this many seconds, Intellect looks at the newest bid and lowers the order if the bid has fallen. A longer wait can mean a lower price while the market falls. |
+| `manual.arm_window_s` | Time to confirm an order | After the first press on BUY or SELL you have this many seconds for the second press, which sends the order. When the time is over, nothing is sent and you start again. |
+
+A text field needs a widget `text`, which the entry format does not list yet. The M1 task that first shows
+such a field adds it there and in the code in one change, because a test compares the two.
 
 ## Activation: when an applied value takes effect (REQ-CFG-004, ADR-0038)
 
@@ -32,8 +74,25 @@ by its own class:
 |---|---|---|
 | `HOT` | From the version's journal record on: the next event the engine handles reads it | Never |
 | `NEXT_TRADE` | From the version's journal record on, for every entry decision made after it. An open trade keeps the values of its ConfigReceipt (REQ-CFG-005, REQ-CFG-009) | Never |
-| `NEXT_FLAT` | When no exposure, as the entry format says. If that holds when the version is journaled, the value is in force from that record on | Until then |
+| `NEXT_FLAT` | When the field's scope is flat (below). If that holds when the version is journaled, the value is in force from that record on | Until then |
 | `RESTART` | At the next engine start, before any component reads the configuration (04 §6) | Until then |
+
+**Flat (ADR-0044)** is defined here once, and every other text cites it. An environment, a venue or an
+account is flat when all of this holds in it:
+
+- no open position of any origin; an imported position the owner has not assigned counts;
+- no working order, no order UNKNOWN and no late-fill watch;
+- every venue in scope is connected and reconciled, with no open mismatch. What the engine cannot see is
+  not flat.
+
+A venue that is not linked or not enabled is out of scope, unless the journal holds a position, an order
+that can still fill or a late-fill watch there. Simulated positions and orders count, except where the scope
+is an environment, a linked venue or a linked account.
+
+The scope of a `NEXT_FLAT` field is its venue (`venue.{venue}.*`), its instrument
+(`instrument.{instrument}.*`: only positions and orders on that instrument count, in every environment), or
+else the whole platform. `mode.environment` changes through its own command, and what that command asks for
+is said in 16 §5.
 
 **"From the record on" means a committed record.** A value is in force once the journal has
 committed the record that puts it in force, that is, once `durable_seq` covers that record
@@ -75,6 +134,38 @@ every start (16 §4a), and the mode commands change them without making a versio
 routes, the table's "in force from the version's journal record on" is not asserted here
 either: what a version does to a manual route is not written here (the paragraph under the
 Mode table).
+
+## A new build and the stored values (ADR-0047)
+
+**An update never changes a setting of the owner by itself.** A stored value stays when the shipped default
+has changed, whether the owner ever set it or not. The page shows the shipped default beside the value, so
+the owner sees the new one and takes it or not.
+
+At every start the ConfigAuthority compares the latest version with the manifest of its build. When the body
+does not fit, it journals one version with the cause `UPDATE`, after this build's version and before
+`ConfigFieldsActivated` (04 §6). One change line stands for each difference, with its reason:
+
+| What differs | The new version holds | Reason |
+|---|---|---|
+| The body does not have the field | The value of the last earlier version that had it, which matters when an earlier build is installed again (10 §10 says when it may open the data). If a later `RENAMED` line names this field as the old id, the value stored under the new id. If none had it, the shipped default: it keeps the behaviour of the earlier build or is stricter, and the record that adds the field says so | `NEW_FIELD` |
+| The field has a new id | The stored value. The record that renames the field names the old id | `RENAMED` |
+| The build does not have the field | No such field; the earlier versions keep it | `FIELD_GONE` |
+| The stored value is outside the new bounds | The value that the record of the narrower bounds names for it, never one that raises exposure | `NEW_LIMITS` |
+| A field with the default "per seed" has another shipped value | The shipped value. It is a fact about the instrument and no setting of the owner: no page edits it (REQ-UI-040), so a wrong one would stay for ever. An open trade keeps the multiplier of its series version (05 §1) | `SHIPPED_FACT` |
+
+- **It is tried first.** An update tries it in CHECKING (08 §Update by hand), before this build's version is
+  journaled. A body that cannot be brought over, because no record names a value, undoes the update. When
+  that shows at any other start, for example of an earlier build that was installed again, the start ends
+  HALTED with `CONFIG_NOT_READABLE` and changes nothing.
+- **When the values take effect.** A new and a renamed field are in force at once. Every other line follows
+  its class, and the `ConfigFieldsActivated` of the same start puts a `RESTART` value in force. The rules
+  hold for both values of a field that waits.
+- **Not touched:** the state the ModeController holds (above), a version of a scanner or a strategy, which
+  never changes, and the ConfigReceipt of an open trade.
+- **What the receipt of an open trade lacks** because an earlier build wrote it: a renamed field is read under
+  its old id, and a field that this build adds has the value of the `UPDATE` version.
+- History shows the version as made by the update, and it raises `config.applied` (17 §3). Its idempotency
+  key is the SHA-256 of the cause, the version number and the body hash.
 
 ## Brokers & Routing
 
@@ -203,12 +294,35 @@ The strike filter of a scanner that has a condition looking at the option strike
 | `shield.{shield}.max_hold_custom_pct` | pct | 0 / 0 | −1–1 | NEXT_TRADE | REQ-PRT-009 |
 | `shield.{shield}.stale_sell_enabled` | bool | false / true | — | NEXT_TRADE | REQ-PRT-009 |
 | `shield.{shield}.stale_sell_gap_pct` | pct | 0.20 / 0.20 | 0–1 | NEXT_TRADE | REQ-PRT-009 |
-| `shield.fresh_bid_max_age_s` | seconds | 15 | 1–60 | HOT | REQ-PRT-008 |
-| `ladder.ticks_below_bid` | int | 2 | 0–10 | HOT | REQ-PRT-011 |
-| `ladder.rung_interval_ms` | int | 1000 | 200–5000 | HOT | REQ-PRT-011 |
-| `ladder.reprices` | int | 3 | 0–10 | HOT | REQ-PRT-011 |
-| `ladder.market_order_wait_ms` | ms | open (§Open figures) | > 0 | HOT | REQ-PRT-011 |
-| `ladder.round_pause_ms` | ms | open (§Open figures) | > 0 | HOT | REQ-PRT-011 |
+| `shield.fresh_bid_max_age_s` | seconds | 15 | 1–60 | NEXT_TRADE | REQ-PRT-008 |
+| `ladder.ticks_below_bid` | int | 2 | 0–10 | NEXT_TRADE | REQ-PRT-011 |
+| `ladder.rung_interval_ms` | int | 1000 | 200–5000 | NEXT_TRADE | REQ-PRT-011 |
+| `ladder.reprices` | int | 3 | 0–10 | NEXT_TRADE | REQ-PRT-011 |
+| `ladder.market_order_wait_ms` | ms | open (§Open figures) | > 0 | NEXT_TRADE | REQ-PRT-011 |
+| `ladder.round_pause_ms` | ms | open (§Open figures) | > 0 | NEXT_TRADE | REQ-PRT-011 |
+
+**An open trade exits by the values of its ConfigReceipt (ADR-0046, REQ-CFG-005).** Every `shield.*` and
+`ladder.*` value steers how a trade ends, so all of them are NEXT_TRADE. A ladder that runs while one of
+them is changed goes on with the values it started with, also after a restart. A continuation trade uses
+the receipt of the trade it continues. A position with no receipt (REQ-A-023) uses the values in force
+when the owner assigns its policy; they are stored in the record of that assignment. An exit that the
+owner commands on a position with no policy assigned uses the values in force when it is accepted, stored
+in the record of that exit. `expiry.liquidation_offset_min` follows the same rule; as long as no policy is
+assigned, the window only warns (13 §5d), at the value in force.
+
+**HOT fields that can act while a trade is open.** Each has its reason why it is no parameter of the trade:
+
+| Fields | Why a change acts at once |
+|---|---|
+| `venue.{venue}.ack_timeout_ms`, `venue.reconcile_interval_s`, `order.unknown_escalate_s`, `order.unknown_min_settle_s`, `protection.replace_gap_max_ms`, `protection.slow_retry_s`, `journal.hang_limit_ms` | Waits and limits of handling an order, a venue or the journal. They decide neither when a trade should end nor at which price |
+| `md.exec_quote_max_age_ms`, `market.feed_stale_s`, `market.feed_down_s` | When a quote or a feed counts as good. That is a fact about the data and the same for every position |
+| `mode.fee_final_timeout_min`, `expiry.settlement_report_timeout_h` | Waits for a report after the position is closed or has expired |
+| The HOT fields of Risk Rails, of the lanes and scanners, of the manual ticket, and `mode.dry_run.*`, `mode.auto_dry_run_after_live_trade` and `mode.manual_route.*` | They judge or route entries and changes that add exposure, never an exit (REQ-SIG-012) |
+| `spread.price_mode`, `spread.fill_timeout_s`, `spread.reprice_attempts`, `spread.close_price_tolerance_ticks`, `spread.leg_exposure_owner_window_s`, `spread.leg_exposure_auto_buyback.{venue}.{account}` | HOT until the M4 list decides each one: NEXT_TRADE, or a reason here. No spread is built before M4 |
+
+No other HOT field decides when a trade ends, at which price or by which order. The rest prepare or judge
+entries (`md.greeks_max_age_ms` too: only the choice of a strike reads the Greeks), or serve data collection,
+screens, messages, backups, sign-in, and the start and stop of the engine.
 
 ## Spreads
 
@@ -290,10 +404,10 @@ re-authentication (REQ-RSK-008).
 | `alerts.provider.timeout_ms` | ms | 5000 | 500–30,000 | HOT | REQ-ALR-003 |
 | `alerts.privacy.external_pnl` | enum | masked | masked / amounts / hidden | HOT | REQ-ALR-005 |
 | `alerts.template.preview_mode` | bool | false | — | HOT | REQ-ALR-005 |
-| `alerts.in_app.retention_days` | days | 90 | 7–3650 | HOT | REQ-ALR-006 |
+| `alerts.in_app.retention_days` | days | 90 | 7–3650; how far back the inbox shows finished alerts. Nothing is deleted (17 §1a) | HOT | REQ-UI-061 |
 | `alerts.telegram.pairing_ttl_seconds` | seconds | 600 | 60–3600 | HOT | REQ-ALR-004 |
 | `alerts.scanner.subscriptions` | list scanner ids | [] | — | HOT | REQ-ALR-007 |
-| `alerts.critical.ack_required` | bool | true | — | HOT | REQ-ALR-006 |
+| `alerts.critical.ack_required` | bool | true | the repeats on Telegram and email only (M6); in the app a CRITICAL alert always waits for the owner (17 §1a) | HOT | REQ-ALR-006 |
 | `alerts.in_app.show_risk_feed` | bool | true | — | HOT | REQ-UI-013 |
 | `alerts.email.smtp_host` | text | — | — | HOT | REQ-ALR-004 |
 | `alerts.email.smtp_port` | int | 587 | 1–65535 | HOT | REQ-ALR-004 |
@@ -305,12 +419,11 @@ re-authentication (REQ-RSK-008).
 | Field id | Type | Default | Bounds | Activation | Req |
 |---|---|---|---|---|---|
 | `mode.environment` | enum | paper | paper/live | NEXT_FLAT | REQ-A-005 |
-| `mode.dry_run.paper` | bool | false | — | HOT | REQ-DRY-001 |
+| `mode.dry_run.paper` | bool | false | false needs a READY paper account; set to true when first run ends without one (16 §4a) | HOT | REQ-DRY-001, REQ-REL-005 |
 | `mode.dry_run.live` | bool | true | **not persisted**: forced true at every start; Go Live clears it for the session (REQ-DRY-010) | HOT | REQ-DRY-001 |
 | `mode.auto_dry_run_after_live_trade` | bool | false | — | HOT | REQ-DRY-008 |
-| `mode.rth_restart_blackout` | bool | true | — | HOT | REQ-API-007 |
 | `mode.fee_final_timeout_min` | minutes | 30 | 1–1440 | HOT | REQ-ACC-006 |
-| `mode.manual_route.paper` | enum | ACCOUNT | ACCOUNT/SIM | HOT | REQ-DRY-009 |
+| `mode.manual_route.paper` | enum | ACCOUNT | ACCOUNT/SIM; ACCOUNT needs a READY paper account; set to SIM when first run ends without one (16 §4a) | HOT | REQ-DRY-009, REQ-REL-005 |
 | `mode.manual_route.live` | enum | SIM | ACCOUNT/SIM; forced SIM at every start (REQ-DRY-001); re-auth to ACCOUNT | HOT | REQ-DRY-009 |
 | `mode.operating_mode` | enum | ATTENDED | ATTENDED/UNATTENDED_ALWAYS_ON | HOT | REQ-REL-013 |
 | `sim.slippage_ticks` | int | 1 | ≥ 0; ticks against the order in the one fill model (33 §2), used by backtest, replay, Dry Run and simulated manual orders | NEXT_TRADE | REQ-RSH-001 |
@@ -340,12 +453,13 @@ setting.
 
 ## Owner Profile
 
+TOTP is not a setting: it is switched by `owner.set_totp` only (21 §5, ADR-0045).
+
 | Field id | Type | Default | Bounds | Activation | Req |
 |---|---|---|---|---|---|
 | `owner.display_name` | text | — | 1–40 chars | HOT | REQ-G-002 |
-| `owner.totp_enabled` | bool | false | — | HOT | REQ-SEC-001 |
 | `owner.session_hours` | int | 12 | 1–24; hours before the app locks and asks for the owner login again | HOT | REQ-SEC-001 |
-| `owner.timezone` | text | America/New_York | IANA; display, alert schedules and backup time only, never trading windows (05 §3a) | HOT | REQ-UI-001 |
+| `owner.timezone` | text | America/New_York | IANA, chosen from a list; the alert schedules and the backup time only, never a shown time (REQ-UI-047) and never a trading window (05 §3a) | HOT | REQ-UI-001 |
 | `manual.default_delta` | pct | 0.30 | 0.10–0.50 | HOT | REQ-UI-017 |
 | `manual.default_target_pct` | pct | 0.25 | 0.01–5.00 | HOT | REQ-SIG-017 |
 | `instrument.{instrument}.default_target_pct` | pct or unset | unset | 0.01–5.00 | NEXT_TRADE | REQ-SIG-017 |

@@ -63,7 +63,8 @@ for one close in two reconcilers; V2 has one source (REQ-MD-017).
   the expiry cut-off of the **exact contract**, not of the instrument: SPXW is PM cash-settled;
   SPY and QQQ options are physically settled.
 - Every time-of-day rule that refers to the close — spread EOD close, 0DTE liquidation window,
-  gamma shield, restart blackout, fee timeout start — is configured as an **offset from the
+  gamma shield, the window in which a stop of the app asks for a confirmation (REQ-API-007), fee timeout
+  start — is configured as an **offset from the
   contract's calendar close** (for example `close − 10 min`), so an early-close day moves it
   automatically. The rule's zone is the calendar's zone, by name (REQ-A-032).
 - A contract whose calendar or series record is missing, expired or ambiguous is not tradeable
@@ -271,14 +272,97 @@ Every indicator updates in O(1) per new bar or tick and has golden tests. Each g
 records its provenance: the published definition worked by hand, or a named independent
 reference. CI rejects a vector whose provenance is V1 output (REQ-MD-009, REQ-TEST-003).
 
+### 5a. Numbers: carried in trillionths, read in millionths (ADR-0046)
+
+One rule holds for every value of §5 and for HV20, the realised volatility of a shorter sample (§6b) and
+the expected move (§6). Two people who follow it get the same last digit.
+
+1. **Two scales.** Every value named in the table below is **carried** as a whole number of trillionths
+   (1e-12) in an i128. It is **read** as a whole number of millionths (1e-6) in an i64 (05 §2): it is rounded
+   once more when it leaves the library, for a condition, a screen or a record. What enters another fraction
+   is always the carried value. A price is in the unit of the price, an oscillator on its own scale (an RSI
+   of 70 reads `70.000000`). No float is used.
+2. **When.** Each named value is **one fraction**. Numerator and denominator are computed exactly in i128,
+   from inputs and from carried values. Then it is divided once and rounded to a trillionth. Nothing else is
+   rounded: sums, differences, products, the highest and the lowest are exact.
+3. **Which way.** To the nearest. Exactly half goes away from zero, as in 09 §3, so a value and its mirror
+   image keep the same digits. Both roundings follow this.
+4. **A root** is taken in whole numbers, of the whole fraction N ÷ D at once:
+   `root(N, D) = (isqrt((4 × N) div D) + 1) div 2`. `isqrt` is the largest whole number whose square is not
+   above its argument, and `div` drops the rest. The result is the root rounded by point 3.
+5. **No value.** When a divisor is zero, an input has no value, or there are fewer bars than the definition
+   needs, the indicator has no value on that bar, and a condition on it is SKIP (12 §10). **A divisor that
+   would read as zero millionths counts as zero:** the ATR under Moxy, ±DI and `atr_expansion`,
+   the sum of the two averages under RSI and DX. A market in which nothing moves has no momentum. An average
+   that feeds on its own last value starts again from its seed after a bar without an input.
+6. **Overflow.** When a step does not fit an i128 or a value that is read does not fit an i64, there is no
+   value either, and the log names it as a defect. Nothing wraps round and nothing is cut to the largest
+   number. The largest number on the way is `4 × N` of the expected move: 5.2e36 at spot 10,000, an IV of 3
+   and 1,440 minutes, where an i128 holds 1.7e38. Every other step stays below 1e31.
+7. **Where a series starts.** An average is seeded on the oldest bar that the retention window of the
+   current session holds (§4) and runs forward from there. The window moves only between sessions. When a
+   bar behind the newest one is filled in or replaced, the values are computed again from that oldest bar.
+   So a value depends on the stored bars alone, and a restart gives the same digits.
+
+`S` is 1,000,000,000,000. `x` is the newest input and `prev` the last value of the same average. Every price
+enters in trillionths, which is exact.
+
+| Named value | Its one fraction, in trillionths |
+|---|---|
+| SMA(n), and the seed of every average | `Σ x ÷ n` over the last n inputs |
+| EMA(n) | `(2 × x + (n − 1) × prev) ÷ (n + 1)` |
+| Wilder average (n) of RSI, ATR and ADX/DI | `((n − 1) × prev + x) ÷ n` |
+| WMA(k) | `Σ (i × x_i) ÷ (k × (k + 1) ÷ 2)`, with i = k for the newest and 1 for the oldest |
+| HMA(n) | WMA(√n) of `2 × WMA(n/2) − WMA(n)`; the periods n/2 and √n are rounded down |
+| Heikin-Ashi | `(o + h + l + c) ÷ 4` for the close, `(ha_open_prev + ha_close_prev) ÷ 2` for the open; the first open is `(o + c) ÷ 2` |
+| True range (exact) | The highest of `h − l`, `abs(h − c_prev)` and `abs(l − c_prev)`; the first bar of a series has none |
+| Moxy `mom` | `(ema12 − ema26) × S ÷ atr14`; its signal is the EMA(9) of `mom` |
+| RSI(14) | `100 × S × gain ÷ (gain + loss)`, with the Wilder averages of the rises and of the falls |
+| Directional movement +DM, −DM (exact) | With `up = h − h_prev` and `down = l_prev − l`: +DM is `up` when `up > down` and `up > 0`, else 0; −DM is `down` when `down > up` and `down > 0`, else 0. A tie gives 0 for both; the first bar of a series has none |
+| +DI, −DI | `100 × S × dm ÷ atr14`, with the Wilder average of that directional movement |
+| DX; ADX(14) | `100 × S × abs(a − b) ÷ (a + b)`, with a and b the carried Wilder averages of +DM and −DM: the ATR cancels out; the Wilder average of DX |
+| Stochastic(14,3,3) | `100 × S × (c − lowest low) ÷ (highest high − lowest low)`; %K is its SMA(3) and %D the SMA(3) of %K |
+| VWAP | `Σ ((h + l + c) × volume) ÷ (3 × Σ volume)` over the bars since the open of the regular session, also for SPY and QQQ, whose registry session is `eth`; bars of the frame that the condition or the chart reads |
+| `ema_distance` (12 §9.2) | `100 × S × abs(c − ema) ÷ ema`, in percent like its parameter |
+| `rvol`, `atr_expansion` (12 §9.2) | `n × volume × S ÷ Σ volume` and `(h − l) × S ÷ atr`. The sum and the ATR end with the bar before the one that is judged |
+| ROC(n), n bars back (`trend_decision`, 12 §3) | `100 × S × (c − c_n) ÷ c_n` |
+| Move from close to close, r | `(close − close_prev) × S ÷ close_prev` |
+| HV(n), n moves, at least two | `root(252 × (n × Σr² − (Σr)²), n × (n − 1))` |
+| ATM IV | `(iv_call + iv_put) ÷ 2`, each figure of the provider rounded once to a millionth when it comes in |
+| Move of a year | `spot × atm_iv ÷ S` |
+| Expected move, 0DTE | `root(year_move² × m, 365 × 1440)`, with m the minutes left in the regular session, a started minute counted (T-INTEL-001). The full-day expected move of §6b takes all minutes of that session |
+
+MACD, its histogram and the histogram of Moxy are differences of carried values and so are exact; the signal
+of MACD is the EMA(9) of MACD. A condition compares the values as read, and equal is equal (12 §10).
+
+**Four worked examples** (tests use them as golden vectors, provenance: this section by hand):
+
+1. **EMA(3)** over the closes 4.00, 4.05, 4.15, 4.10, 4.00. The seed `12.20 ÷ 3` is carried as
+   4.066666666667 and reads 4.066667. Then `(2 × 4.10 + 2 × 4.066666666667) ÷ 4` = 4.0833333333335, a half,
+   so 4.083333333334 is carried and 4.083333 is read. Then 4.041666666667, read 4.041667.
+2. **Moxy** with ema12 4.0215, ema26 4.10 and atr14 0.12: `−0.0785 ÷ 0.12` is carried as −0.654166666667
+   and reads −0.654167.
+3. **Expected move** with spot 6000.00 and ATM IV 0.15: the move of a year is 900. With all 390 minutes of a
+   session left `root(900² × 390, 525,600)` is carried as 24.515860116673 and reads 24.515860; with 97 left
+   it is 12.226459069161, read 12.226459.
+4. **Moxy with a very small ATR,** ema12 − ema26 = 0.000004. With atr14 0.000000500000, exactly half a
+   millionth, the ATR reads 0.000001, so it counts, and `mom` is 8.000000. With atr14 0.000000499999 it
+   reads 0.000000, and `mom` has no value.
+
+A vector worked by hand is equal to the last digit. A vector from an independent reference that computes in
+floating point states its tolerance. This rounding alone moves a carried EMA(n) by at most (n + 1) ÷ 4
+trillionths and a Wilder average by at most n ÷ 2; reading adds at most half a millionth. A quotient is at
+its worst when its ATR or its sum is just above the zero of point 5: there `mom` is off by less than 0.00003
+plus 0.002 % of itself, and ±DI, RSI, DX and ADX by less than 0.006.
+
 ## 6. Options intelligence (REQ-MD-010)
 
 | Metric | Definition |
 |---|---|
 | ATM IV | Mean of the Δ50 call and put IV for the active expiry |
 | IV rank | Percentile of ATM IV over 252 sessions |
-| HV20 | 20-session annualized close-to-close volatility of the underlying |
-| Expected move | `spot × ATM_IV × √(days_to_expiry / 365)`; 0DTE uses remaining session minutes |
+| HV20 | 20-session annualized close-to-close volatility of the underlying; computed as §5a says |
+| Expected move | `spot × ATM_IV × √(days_to_expiry / 365)`; 0DTE uses remaining session minutes; computed as §5a says |
 | Put/call ratio | Σ put premium ÷ Σ call premium over Δ10–70 strikes |
 | GEX profile | Per strike `gamma × open interest × 100 × spot² × 0.01`, calls positive, puts negative; walls = largest positive and negative strikes |
 | Strike zones | Highest-gamma strikes above spot (resistance) and below (support) |

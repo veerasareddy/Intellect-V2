@@ -48,6 +48,12 @@ Engaging the kill switch moves the platform to EXIT_ONLY: no new entries anywher
 **entry** orders are cancelled, protection and exits continue. Releasing it returns to READY
 unless the platform is HALTED. EXIT_ONLY is a DEGRADED state with platform scope (§7).
 
+**Engaging asks nothing (ADR-0044).** It is the safe direction, so it acts at once, in every platform mode
+and from the top bar of every page (REQ-UI-003). The message comes right after it: positions stay open, and
+Flatten All stands beside that sentence. **Releasing asks one confirmation** and no password. It says what
+starts again: the environment, the text of the Auto chip (§6) and the number of active strategies, all
+three from the engine (19 §4).
+
 ## 4a. Live starts safe, and venue environments (ADR-0015, ADR-0023)
 
 **Venue environments (REQ-G-009).** IBKR offers a paper and a live account. tastytrade is live
@@ -72,8 +78,17 @@ linked (an IBKR live account, or any tastytrade account):
 6. A restart in the middle of the day therefore pauses automated entries until the owner goes
    live again. This is intended; it costs a missed entry, never an unprotected position.
 
-If only paper accounts are linked, none of this applies and the paper switch persists. A
-first-run wizard with no live account starts in paper.
+If only paper accounts are linked, none of this applies and the paper switch persists. First run
+always starts in paper, whatever it links (REQ-REL-005).
+
+**Paper without a paper account (ADR-0044).** When first run ends and no paper account is linked, with
+tastytrade alone or with no broker, the ModeController sets paper Auto Dry Run ON and the paper manual
+route SIM, journaled as `ModeChanged(NO_PAPER_ACCOUNT)`. Automated entries and manual orders are then routed
+to the SimBroker, and the labels of §6 say so. While no account is linked in the environment in force there
+is no capital to judge an entry by, so each one is refused with `NO_EQUITY` until one is linked or a session
+is played (30 §3). This is a setting the owner sees, not the fallback REQ-A-019
+forbids. Turning paper Dry Run off, or setting the paper manual route to ACCOUNT, is refused with
+`VENUE_NOT_READY` while no paper account is READY.
 
 ## 5. Environment switch
 
@@ -98,6 +113,9 @@ When the route is a live account, the order confirmation is red and its first li
 
 Turning Dry Run **on** never asks for confirmation; it is the safe direction.
 
+Each of these labels, `DEGRADED`, `HALTED` and `DRY RUN ONLY` opens one plain sentence that says what it
+means. The sentences stand in the words file (18 §The words of a setting, ADR-0047).
+
 ## 7. Safety states (REQ-SAF-001 … REQ-SAF-005, ADR-0030)
 
 The platform is in exactly one safety state. The ModeController derives it; the top bar shows it
@@ -105,8 +123,8 @@ The platform is in exactly one safety state. The ModeController derives it; the 
 
 | State | When | How it ends |
 |---|---|---|
-| **NORMAL** | Platform mode READY and no block of any scope | — |
-| **DEGRADED** | Any of: a scoped entry block (ExposureKey, instrument, account, venue); the kill switch (EXIT_ONLY); platform mode BOOTING, REPLAYING or RECONCILING. It always names its scope and reason | By evidence: the block's cause is gone, the kill switch is released, the boot gate passes |
+| **NORMAL** | Platform mode READY and no block of any scope, except the refusals that ADR-0044 narrows below | — |
+| **DEGRADED** | Any of: a scoped entry block (ExposureKey, instrument, account, venue, platform), with the same exception; the kill switch (EXIT_ONLY); platform mode BOOTING, REPLAYING, RECONCILING or SHUTTING_DOWN. It always names its scope and reason | By evidence: the block's cause is gone, the kill switch is released, the boot gate passes |
 | **HALTED** | A HALT-tier invariant fired (20): journal commit failure or a commit that hangs (10 §2), database integrity, unbalanced ledger entry, engine heartbeat | Only by the owner's re-authenticated Resume command, refused with `HALT_CONDITION_UNHEALTHY` while any HALT condition is unhealthy. Survives a restart (REQ-SAF-002) |
 
 **Where the latch is stored.** The HALTED latch is a journal record. When the cause is that the
@@ -144,8 +162,17 @@ the broker.
 | Broker summary older than its venue's limit (`venue.{venue}.account_summary_max_age_s`, REQ-RSK-005) | Account | `BROKER_SUMMARY_STALE` |
 | The stage capital of a wealth plan is unknown (REQ-WM-015, 30 §3a): its `wealth_drift` is not zero; or an ACTIVE strategy names the plan and, in the environment in force, its book is not opened or its ladder is missing or failed its check | Automated entries on that plan in that environment | `PLAN_CAPITAL_UNKNOWN` |
 | Venue not READY (REQ-PRT-014) | Venue | `VENUE_NOT_READY` |
+| Committed risk above the risk capital of an account (30 §4, `risk_committed_over_capital` of 20) | Platform, all entries | `RISK_COMMITTED_OVER_CAPITAL` |
 | Kill switch | Platform | `KILL_SWITCH` |
 | Boot not finished | Platform | `PLATFORM_NOT_READY` |
+| The planned stop runs (08 §Platform mode) | Platform | `PLATFORM_STOPPING` |
+| Free disk space at or below the critical limit of `disk_free_mb` (20) | Platform | `DISK_SPACE_LOW` |
+
+**Two causes that are narrower than they look (ADR-0044).** A quote that is not execution-qualified always
+refuses an entry on its contract, but it makes the platform DEGRADED only for a contract with exposure or
+a pending entry. A broker that is not linked or not enabled raises no block, unless the journal holds a
+position, an order that can still fill or a late-fill watch there; an order routed to it is still refused
+with `VENUE_NOT_READY` and goes nowhere else.
 
 **The block of a wealth plan (ADR-0042).** In its scope are the automated entries on that plan in
 that environment, Dry Run entries included. Exits, protection, the other plans and every manual
@@ -170,7 +197,13 @@ wealth plan's block as stated above; outside the scope a DEGRADED platform behav
 | The owner's cancel of a sell the engine sent (13 §5c) | Allowed | Allowed | Allowed; through `emergency.log` if the journal cannot commit |
 | Cancel of a sell the engine sent that is above the long, in an exit or outside one, or that came back after its end (13 §1) | Allowed | Allowed | Allowed; through `emergency.log` if the journal cannot commit |
 | The owner's flatten and limit exit, under every policy (13 §5c) | Allowed | Allowed | Allowed; through `emergency.log` if the journal cannot commit |
-| Config apply | Allowed | Allowed | Refused, except turning Dry Run ON and engaging the kill switch |
+| Config apply | Allowed | Allowed | Refused, except turning Dry Run ON |
+| Engaging the kill switch | Allowed | Allowed | Allowed |
+| Releasing the kill switch | Allowed with the confirmation of §4 | Allowed with the confirmation of §4 | Refused, `HALTED_RESUME_REQUIRED` |
+| The planned stop: Shutdown, Quit, Restart (08 §Platform mode) | Allowed, with the confirmation of 19 §4 where it is needed | The same | The same |
+| Sign-in, sign-out, and every change of the password, the recovery code or TOTP (21 §5) | Allowed | Allowed | Allowed |
+| Acknowledging an alert (17 §1a) | Allowed | Allowed | Allowed |
+| Loading a session (33 §5) | Allowed when every linked account is flat | The same | Refused, `HALTED_RESUME_REQUIRED` |
 | Strategy live approval | Allowed | Allowed | Refused |
 | Wealth command: withdrawal, adjustment (a REPAIR included), active plan | Allowed | Allowed | Refused, `HALTED_RESUME_REQUIRED` |
 | Go Live | Allowed | Refused | Refused |

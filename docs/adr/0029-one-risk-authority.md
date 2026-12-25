@@ -1,6 +1,7 @@
 # ADR-0029 — One risk authority: proposal, approved intent, order
 
 > **Amended by ADR-0035 on 2026-12-23** (owner decision D-43): the age limit of the broker account summary is set per venue, and between two summaries the RiskAuthority lowers equity by realized losses and adds no gain. Where the two differ, the later record wins.
+> **Amended by ADR-0046 on 2026-12-24**: point 5: the sums of the risk budget belong to one account and one book, no longer to all accounts together. The owner renewed the freeze with that record the same day (D-66). Where the two differ, the later record wins.
 
 **Status:** Accepted — owner decision D-40, 2026-12-23 (change register row CR-07).
 **Supersedes:** gates 6 to 8 of 12 §5 as signal-pipeline gates, the earlier REQ-API-009 wording,

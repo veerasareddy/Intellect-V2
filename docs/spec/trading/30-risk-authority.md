@@ -54,11 +54,11 @@ qty_risk      = floor(risk_budget ÷ loss_per_unit)
 
 | Term | Definition |
 |---|---|
-| Account equity | The execution account's net liquidation value from the broker's last account summary, less every loss realized on that account since that summary (below). Accepted only while the summary is no older than `venue.{venue}.account_summary_max_age_s` and the account is not RECONCILING. In the paper environment it is the paper account's value; for the SimBroker DRY book it is the equity of the account the trade would have used |
+| Account equity | The execution account's net liquidation value from the broker's last account summary, less every loss realized on that account since that summary (below). Accepted only while the summary is no older than `venue.{venue}.account_summary_max_age_s` and the account is not RECONCILING. In the paper environment it is the paper account's value; for the SimBroker DRY book it is the equity of the account the trade would have used. In a simulated run (33 §4, §5) it is the starting capital of the run plus the net results realized in it, which the SimBroker reports as the account summary after each of them; that summary does not age. An engine that has neither a linked account in the environment in force nor a run has no equity: every entry is refused with `NO_EQUITY`, a manual one too, because §4 judges it against the same capital; and no figure is assumed (ADR-0045) |
 | `stop_fraction` | The shield's hard-stop fraction resolved for the trade (13 §4), or 1.0 when `risk.size_on_full_premium` is on. A long option can gap through its stop; sizing on the full premium is the conservative choice and the shipped default |
 | `max_loss_per_unit` | Credit spread: (width − credit) × multiplier. Debit spread: debit × multiplier (REQ-SPR-002, 14 §10) |
 | Rounding | Down, always. There is no rounding mode |
-| Below one contract | The Decision ends NO_TRADE with `SIZE_BELOW_ONE_CONTRACT` and its evidence (budget, loss per unit). This is a correct outcome |
+| Below one contract | The Decision ends NO_TRADE with `SIZE_BELOW_ONE_CONTRACT` and its evidence (budget, loss per unit). This is a correct outcome. In a played session (33 §5) the evidence also names the smallest risk capital with which this section and the cost bound of §4 would have given one contract at the settings in force. The RiskAuthority works it out; it is "—" when `risk.capital_cap` lies below it. It informs after the fact and fills no field (ADR-0045) |
 | Price moved | If the order price moves more than one tick after sizing, the intent is void and the proposal is sized again |
 
 All arithmetic is integer micro-dollars (REQ-A-016).
@@ -176,8 +176,8 @@ quantity is `qty_risk` or less, so it satisfies every row too.
 | Risk budget | `qty × loss_per_unit ≤ risk_budget` | `RISK_BUDGET_EXCEEDED` |
 | Position cost | `qty × entry_limit × multiplier ≤ risk.max_position_cost_pct × risk_capital` | `POSITION_COST_EXCEEDED` |
 | Buying power | Cost plus committed reservations ≤ the broker's buying power | `INSUFFICIENT_BUYING_POWER` |
-| Committed risk | `risk_capital − Σ committed risk − this reservation ≥ 0` (§5) | `RISK_BUDGET_EXCEEDED` |
-| Max daily loss | Realized plus open loss today against the limit | `RISK_DAILY_LOSS` |
+| Committed risk | `risk_capital − Σ committed risk − this reservation ≥ 0`, for the account and book of the entry (§5) | `RISK_BUDGET_EXCEEDED` |
+| Max daily loss | The loss counted today is below the limit (below this table) | `RISK_DAILY_LOSS` |
 | Max open positions | Single-leg positions only; spreads have their own count (REQ-SPR-008) | `RISK_MAX_POSITIONS` |
 | Max per-contract quantity | Against the configured cap | `RISK_MAX_QTY` |
 | Max orders per second | Against the configured rate | `RISK_ORDER_RATE` |
@@ -186,6 +186,38 @@ quantity is `qty_risk` or less, so it satisfies every row too.
 
 For an automated entry the sizing of §3 already satisfies the first row; the rest can still
 refuse it.
+
+**The loss counted today (ADR-0046).** The RiskAuthority computes it from the state of the trading core,
+at every entry it judges. "Today" is the calendar date in `America/New_York`.
+
+```
+open_loss     = max(0, cost and entry fees of the quantity still open − its value now),
+                for each open position by itself
+counted_today = max(0, Σ open_loss − Σ realized result of today's closing fills)
+```
+
+- **Realized result.** Every closing fill of today counts at once, a gain and a loss alike, with its own
+  fees and its share of the entry fees. It does not wait for a FINAL receipt. A fee that is not reported
+  yet is taken from the fee schedule of the venue. An expiry, an exercise, an assignment and a cash
+  settlement (09 §5a) count as closing fills.
+- **The day of a result is the day of its event,** whenever the report comes: the date of the fill, or the
+  expiry date for the four outcomes of 09 §5a. A correction belongs to the day of what it corrects. So a
+  report that comes overnight or the next morning belongs to the day before and takes nothing from the new
+  day.
+- **Open positions.** Each one counts, whatever its origin. An open gain counts as zero, so it never makes
+  room for an entry. A long option is valued by the price sources of the hard stop (13 §4). With no price
+  at all its whole cost counts as lost; a spread counts its `max_loss` then. Delivered stock, long or short,
+  is valued at the underlying's last price; without one, entries are refused. A position that waits for its
+  settlement has no price: it counts so on its expiry date and no longer after it. Its committed risk stays
+  until the settlement is recorded (§5).
+- **Two limits,** each with the sums over its own scope. `risk.max_daily_loss_owner` holds over all accounts
+  of one environment, and `risk.max_daily_loss_account` for one account, where 0 means off. The Dry Run
+  book is counted apart, against the same limits; real and simulated results never offset each other.
+- **At the limit** an entry is refused, not only above it. The rail is judged anew at each entry and
+  latches nothing. It blocks entries and added exposure only: no exit, cancel or protection waits for it
+  (REQ-SIG-012). The owner's limit has no "off": at 0 every entry is refused.
+- **On the contract.** `EVENT topic.risk` (19 §5) publishes this figure with its limit beside it. No
+  screen works it out.
 
 ## 5. Reservation and conservation (REQ-RSK-005)
 
@@ -207,8 +239,19 @@ committed_risk = Σ worst-case loss of open allocations
 invariant      : risk_capital − committed_risk ≥ 0 at every approval
 ```
 
+**One budget per account and per book (ADR-0046).** Both sides of the invariant belong to one account (venue,
+environment and number) and, in it, to one book: the real one or the Dry Run book. The risk of one account
+is never carried by the capital of another, and simulated risk never uses real capital or the reverse. So
+`risk.capital_cap` limits each account by itself: two accounts can each use it in full. Only what a wealth
+plan has in use (below) is summed over accounts.
+
+Two entries never share the same free capital. The RiskAuthority judges them one after the other on the
+trading-core thread and reserves with each approval, so the second one sees the reservation of the first,
+in its account and in its plan, before either order is sent.
+
 Committed risk falls only when its cause ends with evidence. The invariant
-`risk_committed_over_capital` (20) reports any breach; a breach blocks all entries.
+`risk_committed_over_capital` (20) reports any breach; a breach in one account blocks all entries with
+`RISK_COMMITTED_OVER_CAPITAL` (16 §7).
 
 **What a plan has in use (§3a, ADR-0042).** The same four terms, summed only over the trades whose
 stored plan is this one, in the same environment and book, whatever their origin or account. A
@@ -261,7 +304,7 @@ the plan's book is not opened in that environment, it says that the result will 
 | T-RSK-002 | Property: for every capital, fraction, price, multiplier and stop, `qty × loss_per_unit ≤ risk_budget`; for every stage capital and every amount in use, `qty = min(qty_risk, qty_plan)`; an entry that §4 refuses on `qty_risk` is refused with every plan |
 | T-RSK-003 | Property: rounding is down; a result below one contract is NO_TRADE, and its evidence names both quantities and which one decided; a one-tick move voids the intent |
 | T-RSK-004 | Property: cost never exceeds the cost bound or buying power; each refusal carries its evidence; a change that adds exposure to a manual entry or a spread is judged for the new total before it is sent, on an automated entry more quantity or a higher limit, each by itself, is refused with `INTENT_TERMS_CHANGED`, and a refused change leaves the order and its reservation as they were (§5) |
-| T-RSK-005 | Replay of a losing streak: committed risk never exceeds risk capital; reservations survive a restart; nothing is released on a timeout |
+| T-RSK-005 | Replay of a losing streak: committed risk never exceeds risk capital, in each account and each book by itself; reservations survive a restart; nothing is released on a timeout. Two accounts trade on one plan: neither uses the capital of the other, and what the plan has in use is the sum of both. The daily loss of §4 counts a closing fill at once, refuses at the limit, and never holds an exit back |
 | T-RSK-006 | An expired intent is refused; the account cannot alter a term |
 | T-RSK-007 | A manual quantity that breaks a rail is refused, never resized |
 | T-RSK-008 | After any sequence of wins and losses the risk settings are unchanged; a limit rises only by the re-authenticated command; on all five ladders no loss, withdrawal or negative correction raises the stage capital |

@@ -2,12 +2,13 @@
 
 **Status:** **FROZEN 2026-12-23** by the owner's `DESIGN_FROZEN` (decision D-44) · **Owner:** Veera Sareddy
 **Basis:** the freeze of 2026-11-14, changed by owner decisions D-40 and D-43 (ADR-0023 … ADR-0035).
-**Now:** milestone M0 by its task list (`../proposals/2026-12-23-m0-task-list.md`), approved by the owner on 2026-12-23 (decision D-45).
+**Now:** milestone M0 is done (decision D-65, 2026-12-24). M1 starts when the owner has approved its task list.
 **Open at the freeze:** CR-24, V1 trigger behaviours with no catalogue condition (ADR-0035).
 **Freeze renewed on 2026-12-23 (decision D-47):** with ADR-0036, the M0 readings and the corrections of the independent reviews (decisions D-45 and D-46).
 **Freeze renewed on 2026-12-24 (decision D-51):** with ADR-0037, the corrections after the comparison with V1 (decision D-50). Its section B lists accepted decisions whose text is not written yet; until a row's text is written and frozen, this text stands.
 **Freeze renewed on 2026-12-24 (decision D-56):** with ADR-0038, one configuration version per save and values that wait to take effect (decision D-52), and ADR-0039, the readings of the M1b task list (decision D-48). Section B of ADR-0038 lists accepted decisions whose text is not written yet; until a row's text is written and frozen, this text stands.
 **Freeze renewed on 2026-12-24 (decision D-61):** with ADR-0040, ten of the accepted rows due before the M1 task list (decision D-50); ADR-0041, the exit path (decisions D-46 and D-50); ADR-0042, the stage a wealth plan has reached as an upper bound of a trade's size, under the risk settings (decision D-58); and ADR-0043, the paper sign-in of the capability spike (decision D-60). Section A of the first three names every changed text. Section B of ADR-0040 names the rows still not written; until a row's text is written and frozen, this text stands. The figures that ADR-0040 and ADR-0041 leave open are the owner's.
+**Freeze renewed on 2026-12-24 (decision D-66):** with the texts M1 needs: ADR-0044, stopping, starting again and the safety controls; ADR-0045, the owner, the first run, the sample day and the update by hand; ADR-0046, the trading rules of the first slice; and ADR-0047, the words of settings and refusals and the alerts in the app. D-64 names the accepted rows that wait for a later list; until a row's text is written and frozen, this text stands. The figures left open stay the owner's.
 
 A change to this specification needs a decision record, the owner's approval and a new freeze
 (`../adr/README.md`). Writing a result into a cell or a licence row of 31 is not such a change:

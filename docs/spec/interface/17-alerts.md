@@ -7,7 +7,8 @@ Alerts observe the trading system; they never take part in it (REQ-ALR-003).
 1. **Fact** — an authority commits a journal event (REQ-ALR-001).
 2. **Policy** — Notify maps the event key to severity, lane, template and channels using the
    effective alert config version.
-3. **Intent** — one alert intent per channel and recipient is written to `alert_outbox`
+3. **Intent** — the alert is written to the inbox of the app (`alert_inbox`, §1a). For Telegram and
+   email one alert intent per channel and recipient is written to `alert_outbox`
    (QUEUED) with a dedupe key `hash(event_id, channel, recipient, template_version)`.
 4. **Delivery** — lane workers send with a 5 s timeout, rate limit and retry (08 alert FSM).
 5. **Audit** — every attempt is stored with status, provider reference and error.
@@ -19,7 +20,69 @@ causes retries with backoff; nothing upstream waits.
 and 3. Notify builds it from the event in memory and hands it at once to the ways that need no
 disk: the app's own window, Telegram and email. Its fact and its intents are written when the
 journal commits again, with the event id it was sent with, so the dedupe key prevents a second
-message. After a restart in between, its record is missing and the message has been sent.
+message. After a restart in between, its record is missing and the message has been sent; only the alert of a
+planned stop is raised again, from its mark (10 §2).
+
+## 1a. The alerts in the app (REQ-UI-061, ADR-0047)
+
+The app is the first channel, and until M6 the only one. It needs no provider and no delivery, so steps 4
+and 5 do not concern it. The inbox holds one row per alert, never one per repeat (10 §3), under the
+canonical key of §8 from the first day. The task that raises a key writes its in-app text, by the rule of
+05 §5.
+
+**An alert names a state or an event.** A state has a cause that stands and can end:
+
+| Alert | It closes when |
+|---|---|
+| The alerts of the ladder and of protection | §3 says so ("Open while its cause stands") |
+| `order.unknown`, `order.marketable_not_filled` | The order has left UNKNOWN; it has filled or ended |
+| `venue.disconnected`, `reconcile.mismatch` | The venue is READY again, is unlinked or is not enabled any more; the mismatch is resolved |
+| `marketdata.stale`, `recorder.stopped`, `doctor.warning` | The feed is LIVE or the instrument is disabled; the recorder writes again or the session has ended; the check passes |
+| `safety.halted`, `safety.degraded` | The owner's Resume; the block it names has ended |
+| `journal.flush_lag`, `latency.breach` and every other value of 20 | The value is back at its target |
+
+Every other key names an event, something that has happened and cannot end. Each event is an alert of its
+own, so two fills are never merged. A milestone that builds a further state adds its row here.
+
+**One open alert per cause and scope.** The scope is what the alert is about: a trade, an order, a contract,
+an instrument, a venue, an account, a plan or the platform. While the alert is open:
+
+- the same cause, and each repeat of §3, only raises its count and the time of the last one;
+- a state that gets worse (a larger open quantity, a higher severity) also gives it the new text and
+  severity, and a CRITICAL one waits for the owner again, also when it was acknowledged.
+
+When the cause is gone the alert closes and stays in the list. When the cause comes back, the last alert of
+that cause and scope opens again and counts on if it still waits for the owner, whatever the time, or if it
+first opened less than 5 minutes ago; otherwise a new one opens. A CRITICAL one that opens again waits for
+the owner again. So at most one alert waits per cause and scope, a value that keeps crossing its limit
+cannot fill the list, and a CRITICAL alert always shows.
+
+**Acknowledged** means "I have seen it". It ends the repeats and takes the alert out of the count. It
+changes no order, no block and no state, and the alert stays in the list.
+
+**A CRITICAL alert waits for the owner until it is acknowledged,** also when its cause has gone; it then says
+since when it is over, and it is not repeated. No setting changes that: `alerts.critical.ack_required`
+steers only the repeats on Telegram and email. While an alert waits:
+
+- it is counted in the top bar on every page and shown on the Dashboard (REQ-UI-013);
+- it is repeated where §3 says so;
+- when it was raised while the window was closed or minimized, the app brought the window forward,
+  once each time the alert starts to wait and not for each repeat (the step of a second start, REQ-REL-016). A window that is open stays where it is;
+- before M6 nobody is told outside the app. Until then an alert reaches only a person at the screen
+  (27 §3).
+
+An alert is **finished** when it does not wait for the owner and names no state that still stands. The
+inbox shows finished alerts of the last `alerts.in_app.retention_days` days. That is a window of the
+query: nothing is deleted, here or in the journal.
+
+| Case | What happens |
+|---|---|
+| Raised while the app is locked, or before the first sign-in after a start | It is stored as always, because the engine does not wait for a sign-in. The Login page says how many alerts wait and not what they say (19 §4). After the sign-in the owner sees them |
+| Raised around a restart | A stored alert comes back with its count and its acknowledgement. At a start Notify first reads the journal from the fact of its newest alert on, so a fact committed just before the end still gets its alert, and only one. When the start has finished, a state that this run has not found again is closed; a CRITICAL one still waits for the owner |
+| While a session is played (33 §5) | The inbox, the count and the acknowledgement are those of the run, and they go with its scratch folder. The owner's own alerts are not touched and are back after the normal start |
+| Raised twice for the same cause | One alert with its count, as above |
+| Its cause has gone | It closes. INFO and WARNING are then finished; CRITICAL waits |
+| The journal cannot commit | A CRITICAL alert is shown from memory (§1). An acknowledgement given then ends the repeats at once and is written when the journal commits again; if the app ends before that, the alert asks again |
 
 ## 2. Lanes (REQ-ALR-002)
 
@@ -42,6 +105,7 @@ message. After a restart in between, its record is missing and the message has b
 | `order.entry.partial` | INFO | trade | in-app, Telegram | full fill |
 | `order.entry.filled` | INFO | trade | in-app, Telegram | — |
 | `order.entry.rejected` | WARNING | trade | in-app, Telegram | — |
+| `order.entry.cancelled` | INFO | trade | in-app, Telegram | that nothing of the order has filled; the message names the reason |
 | `protection.working` | INFO | trade | in-app | — |
 | `shield.action` | CRITICAL | critical | in-app, Telegram | that the exit filled |
 | `order.exit.filled` | INFO | trade | in-app, Telegram | final P&L before fees |
@@ -74,11 +138,14 @@ message. After a restart in between, its record is missing and the message has b
 | `mode.dry_run_changed` | WARNING | info | in-app, Telegram | — |
 | `config.applied` | INFO | info | in-app | — |
 | `config.rejected` | WARNING | info | in-app | — |
+| `owner.password_recovered` | CRITICAL | critical | in-app, Telegram, email | that it was the owner |
 | `wealth.milestone` | INFO | info | in-app, email | — |
 | `update.applied` | INFO | info | in-app | — |
 | `update.rolled_back` | WARNING | info | in-app, email | — |
-| `doctor.warning` | WARNING | info | in-app | — |
+| `doctor.warning` | WARNING | info | in-app; for low disk space also Telegram | — |
 | `system.sleep_imminent` | CRITICAL | critical | in-app, Telegram, email | that stops and shields keep running while the computer sleeps |
+| `engine.stopped_with_exposure` | CRITICAL | critical | in-app, Telegram, email | that a stop still runs |
+| `engine.unplanned_stop` | CRITICAL; WARNING when nothing was open | critical | in-app, Telegram, email | when exactly the engine stopped |
 | `safety.halted` | CRITICAL | critical | in-app, Telegram, email | that it will clear by itself; only the owner's Resume ends it |
 | `safety.resumed` | INFO | critical | in-app, Telegram | that every block is gone; the state that follows is named |
 | `safety.degraded` | WARNING | info | in-app | that every entry is blocked; the scope is named |
@@ -100,7 +167,10 @@ The safety, approval, sizing and recorder keys come from the states added on 202
 | `strategy.not_live_approved_entry_refused` | A live entry of a version without approval was refused with `STRATEGY_NOT_LIVE_APPROVED`; the version keeps running in Dry Run | REQ-RSH-006 |
 | `risk.size_below_one_contract` | Sizing rounded down to less than one contract, or the free capital of the lane's wealth plan was less than one contract needs, and the Decision ended as NO_TRADE with `SIZE_BELOW_ONE_CONTRACT`; the message names both quantities and which one decided | REQ-RSK-003, 30 §3a |
 | `recorder.stopped` | The recorder stopped writing during a session with live market data; the message names the reason | REQ-RSH-002, REQ-MD-024 |
+| `owner.password_recovered` | The password was set again with the recovery code. The message says when, and that somebody else holds the code if it was not the owner (ADR-0045, ADR-0047) | REQ-SEC-001, 21 §5 |
 | `system.sleep_imminent` | The operating system announced sleep while a position is open whose stops are engine-side; the message names each such position (added 2026-12-24, ADR-0037) | REQ-REL-013, 25 §10 |
+| `engine.stopped_with_exposure` | A planned stop is about to end the process while a position is open or an order can still fill. The message names each position with what rests at the broker for it, calls the others unprotected, also one whose exit ran at "Quit anyway", and names each order that can still fill. A lot that only waits for settlement does not raise it and is not called unprotected. One attempt per channel is made and waited for, for at most 5 s; the in-app alert is shown again at the next start until it is acknowledged | REQ-REL-004, 08 §Platform mode |
+| `engine.unplanned_stop` | A start finds that the run before did not end by a planned stop (10 §2). It is raised when the protection sweep has ended or as soon as a venue cannot be reached, at the latest before this run writes its own mark, and says: no record since the time of the last record, and each position that had no engine-side stop since then. A lot that only waits for settlement counts as nothing open | REQ-REL-013, 10 §2 |
 
 `strategy.approved` is a different event: the signal pipeline accepted a setup. It says nothing
 about the owner's live approval.
@@ -143,7 +213,7 @@ closed), is sent once. A new cause is a new alert.
   to this install's owner. The chat ID is stored in the keychain.
 - **Email:** SMTP settings in Config → Connect; a verification code is mailed and must be
   entered before the address receives alerts.
-- **In-app:** always on; persisted inbox with read and acknowledge states.
+- **In-app:** always on; the inbox of §1a.
 - **Additional recipients (REQ-ALR-008, D-18):** one owner per install, but the owner may
   enroll several receive-only recipients per channel (a second Telegram chat, other email
   addresses). Each is verified the same way before use, can be removed in one action, and can
@@ -218,8 +288,8 @@ no V1 output is a test oracle (ADR-0026).
 The 37 stages in the baseline (the Alert Templates sheet of the A1 Master v3.1 workbook) are the
 **canonical V2 event keys**. The workbook is no longer in the tree; the tag
 `pre-rescope-2026-12-23` holds it (ADR-0034). They are proposed V2 events, not existing V1
-alerts. The short keys used in §3 above are retired aliases; milestone M6 implements the
-canonical keys (27). V1's 14 canonical steps
+alerts. The short keys used in §3 above are retired aliases. The code uses the canonical keys: the in-app
+path from M1 (§1a), Telegram and email from M6 (27). V1's 14 canonical steps
 (`canonical_alerts.py`, §7) map into this list or the additions below (`latency_breach` → `engine.latency.breach.v1`); 19 of
 the 37 have no V1 equivalent.
 
@@ -239,7 +309,7 @@ the 37 have no V1 equivalent.
 | 12 | `order.exit.partial_fill.v1` (TPL-ORDER-EXIT-PARTIAL_FILL) | INFO | order.exit.filled (partial) | sell_filled |
 | 13 | `order.exit.filled.v1` (TPL-ORDER-EXIT-FILLED) | INFO | order.exit.filled | sell_filled |
 | 14 | `order.cancel_replace.pending.v1` (TPL-ORDER-CANCEL_REPLACE-PENDING) | INFO | protection.working (change) | sell_amended |
-| 15 | `order.cancelled.v1` (TPL-ORDER-CANCELLED) | INFO | — (new) | — |
+| 15 | `order.cancelled.v1` (TPL-ORDER-CANCELLED) | INFO | order.entry.cancelled | — |
 | 16 | `order.rejected.v1` (TPL-ORDER-REJECTED) | WARNING | order.entry.rejected | margin_genuine |
 | 17 | `order.submission_unknown.v1` (TPL-ORDER-SUBMISSION_UNKNOWN) | CRITICAL | order.unknown | — |
 | 18 | `spread.partial_leg_exposure.v1` (TPL-SPREAD-PARTIAL_LEG_EXPOSURE) | CRITICAL | spread.leg_exposure | — |
@@ -288,6 +358,7 @@ as §12.2 allows):
 | `strategy.not_live_approved_entry_refused.v1` | INFO | REQ-RSH-006; `STRATEGY_NOT_LIVE_APPROVED` |
 | `risk.size_below_one_contract.v1` | INFO | REQ-RSK-003; `SIZE_BELOW_ONE_CONTRACT` |
 | `recorder.stopped.v1` | WARNING | REQ-RSH-002; the recorder stopped in a live-data session |
+| `security.owner_password.recovered.v1` | CRITICAL | REQ-SEC-001; the password was set again with the recovery code (short key `owner.password_recovered`, ADR-0045) |
 | `risk.protection.over_coverage.v1` | CRITICAL | REQ-PRT-003; working protection exceeds the open quantity (short key `protection.over`) |
 | `engine.mode.started_safe.v1` | INFO | REQ-DRY-001; the engine started with live Auto Dry Run on (short key `mode.started_safe`) |
 | `engine.mode.dry_run_changed.v1` | WARNING | REQ-DRY-002; a Dry Run switch changed (short key `mode.dry_run_changed`) |
@@ -296,6 +367,8 @@ as §12.2 allows):
 | `engine.sleep.imminent.v1` | CRITICAL | REQ-REL-013, 25 §10; sleep announced while a position is open whose stops are engine-side (short key `system.sleep_imminent`) |
 | `position.exit_not_closed.v1` | CRITICAL | REQ-PRT-011; an exit was decided and quantity is left (ADR-0041) |
 | `position.owner_managed_at_expiry.v1` | CRITICAL | REQ-ACC-013; a position the owner manages is open in the liquidation window (ADR-0041) |
+| `engine.stop.exposure_open.v1` | CRITICAL | REQ-REL-004; a planned stop ends with a position or an order open (short key `engine.stopped_with_exposure`, ADR-0044) |
+| `engine.stop.unplanned.v1` | CRITICAL; WARNING when nothing was open | REQ-REL-013; the run before did not end by a planned stop (short key `engine.unplanned_stop`, ADR-0044) |
 
 The alert regression tests AT-01 … AT-36 are written out in 26 §3c, where AT-05 and AT-12 are
 retired. They are the M6 alert acceptance suite and test behaviours, not single keys: which test
@@ -304,4 +377,5 @@ requirements (T-SAF-001, T-SAF-002, T-RSH-006, T-RSK-003, T-RSH-002). The six ke
 2026-12-24 (ADR-0037) are five short keys of §3 that had no canonical key and the warning
 before sleep, whose short key `system.sleep_imminent` is, like the others, only the name §3
 uses; their tests are mapped in the M6 task list with the others. The two keys of ADR-0041 are
-tested with the exit path (26 §3, scenarios 82, 84, 88, 89 and 90).
+tested with the exit path (26 §3, scenarios 82, 84, 88, 89 and 90), and the two keys of ADR-0044 with the
+planned stop (scenarios 99 to 101).

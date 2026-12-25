@@ -1,5 +1,8 @@
 # ADR-0041 — The exit path
 
+> **Amended by ADR-0044 on 2026-12-24**: the mark of the planned stop joins the records that `emergency.log` admits; T-FSM-097 and T-FSM-230 change. The owner renewed the freeze with that record the same day (D-66). Where the two differ, the later record wins.
+> **Amended by ADR-0046 on 2026-12-24**: two of the ladder settings it added take effect with the next trade. The owner renewed the freeze with that record the same day (D-66). Where the two differ, the later record wins.
+
 **Status:** Accepted — owner decision D-50 (2026-12-24) for the rows CR-37, CR-38, CR-44 and CR-91
 of `docs/proposals/2026-12-24-v1-comparison-register.md`, and owner decision D-46 (2026-12-23) for
 the findings RV-09, RV-10, RV-11 and RV-17 of `docs/proposals/2026-12-23-m0-review-findings.md`.
