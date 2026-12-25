@@ -110,6 +110,10 @@ In the text of 08, ADR-0049 names two causes: `SUBMIT_UNANSWERED` (T-FSM-025) an
 A package starts only when all it needs is merged (§4 rule 2 of the list).
 
 - The briefs of P05, P06 and P08 are written: `handover/brief-*.md`. The rules for every developer: `handover/developer-rules.md`.
+- **Open fault, cause unknown:** on 2026-12-25 the self-check "a second export keeps the first" (M1-86, `desktop/src/self_check.rs`) failed
+  once on Windows: `self-check-<pid> (1).json` did not arrive within 60 s, and the folder held only the first file. It passed in the other
+  runs of that hour. The job shows `logs/intellect.log` since pull request 72. In it, a third "a download was refused" names the reason,
+  "a download failed" means the web view, and neither means that the web view never asked. Find the cause before M1 ends (P12).
 - **P08** comes first: the owner wants to see the sign-in in the app. It works on the branch of P01, which is joined and green, and merges
   together with it. **P06**, **P07**, M1-09 and M1-21 may start: M1-03 is merged.
 - The question to Astra about the definitions of the indicators (M1-12) is unanswered; the row starts with the text as
