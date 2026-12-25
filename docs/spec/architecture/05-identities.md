@@ -254,7 +254,8 @@ the evidence, and for the text of an alert (17):
 refusal path which returns it. The implementer never invents a code. For a name that stands in this
 specification, the task that builds the path writes the category, the text and the evidence schema
 by the rules above, and the review of that task judges them. That needs no ADR and no new freeze,
-because the name and its meaning stand already (ADR-0049). The entries of M0:
+because the name and its meaning stand already (ADR-0049). The entries of M0, and after them those
+that M1 has built:
 
 | `code` | `category` | `text` (template) | `evidence_schema` |
 |---|---|---|---|
@@ -263,6 +264,8 @@ because the name and its meaning stand already (ADR-0049). The entries of M0:
 | `OUT_OF_SCOPE` | `SYSTEM` | "{value} is outside the closed set of {kind}" | `{kind: text, value: text}` |
 | `CONFIG_VALIDATION_FAILED` | `CONFIG` | "{target} was refused: {count} value(s) are not valid" | `{target: text, problems: list of {field: text, problem: text}}`. `target` is the definition id, or the text `config` for a settings draft: such a draft can span sections (19 §4), so each problem names its field |
 | `HALTED_RESUME_REQUIRED` | `MODE` | "The platform is halted: {halt_reason}" | `{halt_reason: text}`, an invariant name of 20 |
+| `CALENDAR_UNKNOWN` | `SYSTEM` | "Intellect has no trading hours of {instrument} for this date, so nothing is traded on it. Its calendar goes from {from} to {to}. If the date is not between them, install the newest version of Intellect. Otherwise there is nothing to do" | `{instrument: InstrumentId, from: date, to: date}`, the first and the last date of the instrument's calendar |
+| `SERIES_CHANGE_WITH_EXPOSURE` | `SYSTEM` | "A change of the {class} options that expire on {expiry} was refused, because you have an open position in them and it would settle, count or deliver in another way. The position keeps the terms it was opened with. This is the rule working. Nothing to do: the change can be used when the position is closed" | `{class: OptionClass, expiry: date, held: integer, newest: integer}`. `held` is the `series_version` of the position, `newest` that of the refused record (§1) |
 
 These are the texts as M0 built them, and a test compares the code with this table. The first M1 task that
 touches the registry puts the texts below into the table and the code in one change, writes each `kind` as
@@ -354,7 +357,7 @@ names used by more than one section, and 19 §3 lists the ones a UI operation ca
 `DUPLICATE_COMMAND`, `CRASH_BEFORE_SEND`,
 `STRATEGY_NOT_LIVE_APPROVED`, `RISK_MAX_QTY`, `QUOTE_NOT_QUALIFIED`,
 `HISTORY_NOT_READY`, `SELL_OVERLAP`, `LEG_EXPOSURE`, `BROKER_SUMMARY_STALE`, `PLATFORM_NOT_READY`,
-`MANUAL_ROUTE_UNCONFIRMED`, `CALENDAR_UNKNOWN`, `WEALTH_EXCLUDED_BOOK`, `HALT_CONDITION_UNHEALTHY`,
+`MANUAL_ROUTE_UNCONFIRMED`, `WEALTH_EXCLUDED_BOOK`, `HALT_CONDITION_UNHEALTHY`,
 `LIVE_EVIDENCE_INSUFFICIENT`,
 `MARKET_SELL_REFUSED_LIVE_SELL`, `NO_DURABLE_RECORD`, `ACCOUNT_SUBMIT_HOLD`,
 `ORDER_OF_RUNNING_EXIT`.
