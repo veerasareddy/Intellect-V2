@@ -1,8 +1,12 @@
 //! The records of the journal and the registry of their event types (10 §2).
 
+mod owner;
+
+pub use owner::OwnerProfileChanged;
+
 use crate::id::{CommandId, ConfigVersion, EventId, IdError, IdempotencyKey};
 use crate::time::{MonoNs, TsNs};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::error::Error;
 use std::fmt;
 use std::str::FromStr;
@@ -46,8 +50,10 @@ macro_rules! registry {
             }
         }
 
-        /// An event with its payload.
-        #[derive(Clone, Debug, PartialEq, Eq)]
+        /// An event with its payload. It is written as the payload alone, because the row names
+        /// the type.
+        #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+        #[serde(untagged)]
         pub enum Event {
             $($name($name)),+
         }
@@ -56,6 +62,16 @@ macro_rules! registry {
             pub const fn event_type(&self) -> EventType {
                 match self {
                     $(Self::$name(_) => EventType::$name),+
+                }
+            }
+
+            /// Reads the payload of a row of this type.
+            pub fn read<'de, D: Deserializer<'de>>(
+                kind: EventType,
+                payload: D,
+            ) -> Result<Self, D::Error> {
+                match kind {
+                    $(EventType::$name => $name::deserialize(payload).map(Self::$name)),+
                 }
             }
         }
@@ -67,6 +83,7 @@ macro_rules! registry {
 // gets the next version.
 registry! {
     ConfigVersionApplied = 1, version 1;
+    OwnerProfileChanged = 2, version 1;
 }
 
 impl EventType {
@@ -158,12 +175,15 @@ pub fn baseline_key(version: &ConfigVersion) -> IdempotencyKey {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Stream {
     Config,
+    /// The install itself: its owner, its versions and its backups.
+    System,
 }
 
 impl fmt::Display for Stream {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Config => f.write_str("config"),
+            Self::System => f.write_str("system"),
         }
     }
 }
@@ -174,6 +194,7 @@ impl FromStr for Stream {
     fn from_str(text: &str) -> Result<Self, EventError> {
         match text {
             "config" => Ok(Self::Config),
+            "system" => Ok(Self::System),
             _ => Err(EventError::UnknownStream),
         }
     }
@@ -232,6 +253,67 @@ mod tests {
     const SPEC: &str = include_str!("../../../docs/spec/data/10-storage.md");
     const BODY: &str = r#"{"backups.keep":14}"#;
 
+    /// The stored payloads that every later version must still read, in hexadecimal. They are
+    /// permanent: a changed line reads the journals of earlier builds wrongly.
+    fn samples() -> Vec<(Event, &'static str)> {
+        let applied = (
+            Event::ConfigVersionApplied(applied()),
+            "02137b226261636b7570732e6b656570223a31347d0102067a2e6c617374023135023134000000\
+             07612e66697273740131013201037768790101",
+        );
+        let mut all = vec![applied];
+        all.extend(owner::tests::samples());
+        all
+    }
+
+    fn bytes(hex: &str) -> Vec<u8> {
+        let digits = hex
+            .as_bytes()
+            .chunks(2)
+            .map(|two| str::from_utf8(two).unwrap());
+        digits
+            .map(|two| u8::from_str_radix(two, 16).unwrap())
+            .collect()
+    }
+
+    fn read(kind: EventType, bytes: &[u8]) -> Option<Event> {
+        let mut from = postcard::Deserializer::from_bytes(bytes);
+        let event = Event::read(kind, &mut from).ok()?;
+        from.finalize().unwrap().is_empty().then_some(event)
+    }
+
+    #[test]
+    fn every_stored_sample_is_still_read_and_written_as_it_was() {
+        for (event, hex) in samples() {
+            let stored = bytes(hex);
+            assert_eq!(postcard::to_allocvec(&event).unwrap(), stored, "{event:?}");
+            assert_eq!(read(event.event_type(), &stored), Some(event));
+        }
+    }
+
+    #[test]
+    fn every_event_type_has_a_stored_sample() {
+        let samples: Vec<_> = samples()
+            .iter()
+            .map(|(event, _)| event.event_type())
+            .collect();
+        for kind in EventType::ALL {
+            assert!(samples.contains(kind), "{kind:?} has no sample");
+        }
+    }
+
+    #[test]
+    fn a_payload_that_is_cut_or_has_an_unknown_case_is_refused() {
+        for (event, hex) in samples() {
+            let stored = bytes(hex);
+            for length in 0..stored.len() {
+                let cut = stored.get(..length).unwrap();
+                assert_eq!(read(event.event_type(), cut), None, "{event:?} {length}");
+            }
+        }
+        assert_eq!(read(EventType::OwnerProfileChanged, &[6]), None);
+    }
+
     fn applied() -> ConfigVersionApplied {
         ConfigVersionApplied {
             number: 2,
@@ -266,7 +348,11 @@ mod tests {
             (name, kind.number(), kind.schema_version())
         });
         // A released line of this list never changes; a new event type adds one.
-        let permanent = [("ConfigVersionApplied".to_owned(), 1, 1)];
+        let permanent = [
+            ("ConfigVersionApplied", 1, 1),
+            ("OwnerProfileChanged", 2, 1),
+        ]
+        .map(|(name, number, version)| (name.to_owned(), number, version));
         assert_eq!(registered.collect::<Vec<_>>(), permanent);
     }
 
@@ -289,7 +375,12 @@ mod tests {
                 assert_eq!(EventType::from_row(kind.number(), version), Err(refused));
             }
         }
-        for number in [0, 2, u16::MAX] {
+        let last = EventType::ALL
+            .iter()
+            .map(|kind| kind.number())
+            .max()
+            .unwrap();
+        for number in [0, last + 1, u16::MAX] {
             let refused = EventError::UnknownType(number);
             assert_eq!(EventType::from_row(number, 1), Err(refused));
         }
@@ -377,9 +468,11 @@ mod tests {
 
     #[test]
     fn a_stream_prints_and_parses_as_its_text() {
-        assert_eq!(Stream::Config.to_string(), "config");
-        assert_eq!("config".parse(), Ok(Stream::Config));
-        for text in ["", "Config", "config ", "mode"] {
+        for (stream, text) in [(Stream::Config, "config"), (Stream::System, "system")] {
+            assert_eq!(stream.to_string(), text);
+            assert_eq!(text.parse(), Ok(stream));
+        }
+        for text in ["", "Config", "config ", "owner"] {
             assert_eq!(text.parse::<Stream>(), Err(EventError::UnknownStream));
         }
     }
