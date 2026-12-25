@@ -39,6 +39,19 @@ describe('buildRequest', () => {
   it('refuses an entry price the contract does not offer', () => {
     expect(buildRequest(ticketReducer(base, { kind: 'entry', entry: 'D15' }), option).ok).toBe(false)
   })
+  it('keeps the same choices when only the price moves by itself, and changes them for every change the owner makes', () => {
+    const choices = (t = base, o = option, broker = 'ibkr'): string | null => { const b = buildRequest(t, o, broker); return b.ok ? b.choices : null }
+    const moved = { ...option, bid: 2.15, ask: 2.25, mid: 2.2, entry_prices: option.entry_prices.map((e) => ({ ...e, price: e.price + 0.15 })) }
+    expect(choices(base, moved)).toBe(choices())
+    const changes = [
+      { kind: 'entry', entry: 'MID' }, { kind: 'custom', text: '2.1' }, { kind: 'type', type: 'MKT' }, { kind: 'qtyMode', mode: 'MAN' },
+      { kind: 'capital', text: '4000' }, { kind: 'targetPct', text: '10' }, { kind: 'targetUsd', text: '500' }, { kind: 'target', on: false },
+    ] as const
+    for (const change of changes) expect(choices(ticketReducer(base, change))).not.toBe(choices())
+    expect(choices(ticketReducer(base, { kind: 'custom', text: '2.15' }))).not.toBe(choices(ticketReducer(base, { kind: 'custom', text: '2.1' })))
+    expect(choices(base, { ...option, contract_id: 'SPXW:SPX:20261112:5955:C' })).not.toBe(choices())
+    expect(choices(base, option, 'tastytrade')).not.toBe(choices())
+  })
   it('compares two requests field by field', () => {
     const a = buildRequest(base, option)
     const b = buildRequest(ticketReducer(base, { kind: 'capital', text: '4000' }), option)
