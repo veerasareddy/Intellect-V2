@@ -7,7 +7,7 @@ name = "adapters"
 version = "0.0.0"
 dependencies = [
  "core",
- "sha2",
+ "sha2 0.11.3",
 ]
 
 [[package]]
