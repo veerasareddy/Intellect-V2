@@ -14,7 +14,6 @@ const loginReply = z.object({
 })
 
 export interface Credentials {
-  readonly username: string
   readonly password: string
   readonly environment: Environment
 }

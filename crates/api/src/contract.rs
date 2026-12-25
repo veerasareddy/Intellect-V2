@@ -11,7 +11,10 @@ use crate::ops::config::{
 use crate::ops::session::{
     OwnerConfirmRecoveryCode, OwnerCreate, Reauth, SessionLogin, SessionLogout, SignedIn,
 };
-use crate::ops::system::{SystemVersion, SystemVersionRequest};
+use crate::ops::system::{
+    DataState, OwnerState, OwnerStatus, SystemStatus, SystemStatusRequest, SystemVersion,
+    SystemVersionRequest,
+};
 use crate::ops::transport::{OneTopic, Topic, TopicCall, TopicList};
 use crate::types::{market, studio, system, text, trading};
 use intellect_core::id::PayloadHash;
@@ -39,6 +42,11 @@ fn declarations() -> Vec<String> {
         EventEnvelope::<()>::decl(cfg),
         SystemVersionRequest::decl(cfg),
         SystemVersion::decl(cfg),
+        SystemStatusRequest::decl(cfg),
+        SystemStatus::decl(cfg),
+        DataState::decl(cfg),
+        OwnerStatus::decl(cfg),
+        OwnerState::decl(cfg),
         OwnerCreate::decl(cfg),
         SessionLogin::decl(cfg),
         SignedIn::decl(cfg),

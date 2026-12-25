@@ -146,7 +146,7 @@ function saver(engine: ConfigEngine, store: Cell, read: () => Promise<void>) {
   }
 }
 
-/** One store for the whole run of the page: it subscribes once and outlives the screen. */
+/** One store for the whole session: it subscribes once and outlives the screen. */
 // The engine holds one draft at a time: a second store would replace this one's draft, so the next setting joins this store.
 export function createKeep(engine: ConfigEngine) {
   const store = cell()
@@ -190,6 +190,11 @@ export function createKeep(engine: ConfigEngine) {
       void read()
     },
     save: (text: string): Promise<void> => saving.save(text, heard),
+    /** The session is over: stop following the topic. */
+    end: (): void => {
+      void stop?.()
+      stop = null
+    },
     /** Puts away the notice of a save that has ended. */
     dismiss: (): void => { if (!isBusy(store.get().save)) store.set({ save: null }) },
   }

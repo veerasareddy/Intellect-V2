@@ -136,7 +136,7 @@ test.describe('dashboard', () => {
 
   test('signing out from the control bar returns to login', async ({ page }) => {
     await page.getByRole('button', { name: 'Sign out' }).click()
-    await expect(page.getByLabel('Username', { exact: true })).toBeVisible()
+    await expect(page.getByLabel('Password', { exact: true })).toBeVisible()
   })
 
   test('remembers the last snapshot so a reload shows data at once', async ({ page }) => {

@@ -6,16 +6,16 @@ test.describe('login', () => {
     await page.goto('/')
     await expect(page.getByRole('heading', { level: 1, name: 'INTELLECT' })).toBeVisible()
     await expect(page.getByText('Authenticate to access the trading terminal')).toBeVisible()
-    await expect(page.getByText('Encrypted · Local Only')).toBeVisible()
+    await expect(page.getByText('Runs on this computer')).toBeVisible()
     await expect(page.getByText('v2.0 · mock engine')).toBeVisible()
+    await expect(page.getByText(/Encrypted|Powered by|Interactive Brokers|Username/)).toHaveCount(0)
   })
 
-  test('sign in stays disabled until both fields are filled', async ({ page }) => {
+  test('sign in stays disabled until the password is typed, and there is no username', async ({ page }) => {
     await openLogin(page)
     const button = page.getByRole('button', { name: 'Sign In' })
     await expect(button).toBeDisabled()
-    await page.getByLabel('Username', { exact: true }).fill('veera')
-    await expect(button).toBeDisabled()
+    await expect(page.getByLabel('Username')).toHaveCount(0)
     await page.getByLabel('Password', { exact: true }).fill('x')
     await expect(button).toBeEnabled()
   })
@@ -43,7 +43,7 @@ test.describe('login', () => {
   })
 
   test('signs in, lands on the Dashboard, and keeps the session across a reload', async ({ page }) => {
-    await signIn(page, 'veera')
+    await signIn(page)
     await expect(page).toHaveURL(/#dashboard$/)
     await expect(page.getByRole('heading', { level: 1, name: 'Dashboard' })).toBeVisible()
     await page.reload()
@@ -53,16 +53,15 @@ test.describe('login', () => {
   test('signing out returns to the login page and forgets the session', async ({ page }) => {
     await signIn(page)
     await page.getByRole('button', { name: 'Sign out' }).click()
-    await expect(page.getByLabel('Username', { exact: true })).toBeVisible()
+    await expect(page.getByLabel('Password', { exact: true })).toBeVisible()
     await page.reload()
-    await expect(page.getByLabel('Username', { exact: true })).toBeVisible()
+    await expect(page.getByLabel('Password', { exact: true })).toBeVisible()
   })
 
   test('shows a reconnecting banner and blocks sign-in while the server is unreachable', async ({ page }) => {
     await stubApi(page, { '/api/auth/tws-status': 'offline' })
     await openLogin(page)
     await expect(page.getByText(/Reconnecting to server… \(attempt \d+\)/)).toBeVisible()
-    await page.getByLabel('Username', { exact: true }).fill('veera')
     await page.getByLabel('Password', { exact: true }).fill('x')
     await expect(page.getByRole('button', { name: /Waiting for Server/ })).toBeDisabled()
   })
@@ -72,7 +71,6 @@ test.describe('login', () => {
     await openLogin(page)
     await expect(page.getByText(/TWS is offline — you can still sign in/)).toBeVisible()
     await expect(page.getByText('OPTIONAL', { exact: true })).toBeVisible()
-    await page.getByLabel('Username', { exact: true }).fill('veera')
     await page.getByLabel('Password', { exact: true }).fill('x')
     await expect(page.getByRole('button', { name: 'Sign In' })).toBeEnabled()
   })
@@ -80,11 +78,10 @@ test.describe('login', () => {
   test('shows the server message and shakes on a rejected sign-in', async ({ page }) => {
     await stubApi(page, { '/api/auth/login': { status: 401, json: { detail: 'Invalid username or password' } } })
     await openLogin(page)
-    await page.getByLabel('Username', { exact: true }).fill('veera')
     await page.getByLabel('Password', { exact: true }).fill('wrong')
     await page.getByRole('button', { name: 'Sign In' }).click()
     await expect(page.getByRole('alert')).toHaveText('Invalid username or password')
-    await expect(page.getByLabel('Username', { exact: true })).toBeEnabled()
+    await expect(page.getByLabel('Password', { exact: true })).toBeEnabled()
   })
 
   test('walks the environment-switch banner when the open TWS port changes', async ({ page }) => {
