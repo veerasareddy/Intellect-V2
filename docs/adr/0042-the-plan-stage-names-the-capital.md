@@ -1,5 +1,7 @@
 # ADR-0042 — The plan stage names the capital of a trade, under the risk limits
 
+> **Amended by ADR-0047 on 2026-12-24**: the texts of its reason codes follow the writing rule of 05 §5. The owner renewed the freeze with that record the same day (D-66). Where the two differ, the later record wins.
+
 **Status:** Accepted — owner decision D-58 (2026-12-24, CR-31, way (b)). It also
 writes the text of CR-62, CR-63, CR-64 and CR-65, which D-54 accepted, because the stage has no
 meaning without them. **The owner renewed the freeze with this record on 2026-12-24**

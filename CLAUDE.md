@@ -20,11 +20,11 @@ and the owner's approval first.
 ## 2. Current gate
 
 The owner froze the specification on 2026-12-23 (`DESIGN_FROZEN`, decision D-44; ADR-0023 …
-ADR-0035), renewed the freeze the same day with ADR-0036 (decision D-47) and three times on
-2026-12-24, with ADR-0037 (decision D-51), with ADR-0038 and ADR-0039 (decision D-56) and with
-ADR-0040 to ADR-0043 (decision D-61). A change to it needs an ADR, the owner's approval and a new
-freeze; writing a result into a cell or a licence row of 31 is not such a change: it needs the
-strict review and the owner's merge (31 §2, §6).
+ADR-0035), renewed the freeze the same day with ADR-0036 (decision D-47) and four times on
+2026-12-24, with ADR-0037 (decision D-51), with ADR-0038 and ADR-0039 (decision D-56), with
+ADR-0040 to ADR-0043 (decision D-61) and with ADR-0044 to ADR-0047 (decision D-66). A change to it
+needs an ADR, the owner's approval and a new freeze; writing a result into a cell or a licence row
+of 31 is not such a change: it needs the strict review and the owner's merge (31 §2, §6).
 
 The owner approved the M0 task list on 2026-12-23 (decision D-45;
 `docs/proposals/2026-12-23-m0-task-list.md`) and signed M0 off on 2026-12-24 (decision D-65). **M0 is
@@ -38,10 +38,10 @@ The capability spike M1b is the one piece of work that may run beside the active
 its own approved task list and outside the product code.
 
 A comparison with V1 followed (decision D-50). ADR-0037 holds its corrections. Its section B and
-that of ADR-0038 list accepted decisions; ADR-0040, ADR-0041 and ADR-0042 have written the text of
-some of them. For every other row: **until a row's text is written and frozen, the frozen
-specification stands, and no code or test relies on that row.** The author of a task list reads
-those sections first.
+that of ADR-0038 list accepted decisions; ADR-0040 to ADR-0042 and ADR-0044 to ADR-0047 have
+written the text of most of them, and D-64 names the rows that wait. For every other row: **until
+a row's text is written and frozen, the frozen specification stands, and no code or test relies on
+that row.** The author of a task list reads those sections first.
 
 **No work waits for Fable (decisions D-57 and D-63).** Where §4 names Fable as the reviewer, a
 separate session of Claude Opus 5.6 that did not write the change reviews it; what §4 gives Fable to

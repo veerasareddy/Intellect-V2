@@ -1,7 +1,7 @@
 # ADR-0044 — Stop, start again, and safety controls
 
-**Status:** Proposed. Accepted in substance by D-46 (RV-19), D-50 (CR-46), D-52 (CR-115) and D-54 (all
-other rows); the text waits for the owner's freeze.
+**Status:** Accepted — owner decisions D-46 (RV-19), D-50 (CR-46), D-52 (CR-115) and D-54 (all other
+rows). **The owner renewed the freeze with this record on 2026-12-24** (decision D-66).
 **Writes the text of:** CR-46, CR-98, CR-99, CR-100, CR-102 (only the meaning of "flat"), CR-103, CR-104,
 CR-106, CR-115 (the words that waited for "flat"), CR-155 (one sentence), CR-166, CR-190 (only the words),
 CR-195 and RV-19.

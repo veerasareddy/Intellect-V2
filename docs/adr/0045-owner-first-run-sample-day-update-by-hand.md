@@ -1,9 +1,9 @@
 # ADR-0045 — Owner, first run, sample day, update by hand
 
-**Status:** Proposed. Accepted in substance by D-50 (CR-76, CR-81, CR-84), D-54 (CR-143, CR-144, CR-145,
-CR-148 … CR-152, CR-154 … CR-156, CR-183) and D-64 (TOTP in M2); the text waits for the owner's freeze. It
-also writes three points that have no row of their own: the self-check once a login exists, two missing
-reason codes, and what an update does to stored settings.
+**Status:** Accepted — owner decisions D-50 (CR-76, CR-81, CR-84), D-54 (CR-143, CR-144, CR-145, CR-148 …
+CR-152, CR-154 … CR-156, CR-183) and D-64 (TOTP in M2). **The owner renewed the freeze with this record on
+2026-12-24** (decision D-66). It also writes three points that have no row of their own: the self-check
+once a login exists, two missing reason codes, and what an update does to stored settings.
 **Rests on:** ADR-0025 (engine inside the app), ADR-0031 (storage), ADR-0036 (self-check, backups need a
 record of their own), ADR-0040 (a newer database is refused), ADR-0044 (flat, the planned stop, its mark).
 **Changes the wording of four requirements:** REQ-SEC-001, REQ-REL-003, REQ-REL-009 and REQ-UI-010.

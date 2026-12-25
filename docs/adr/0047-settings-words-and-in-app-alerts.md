@@ -1,7 +1,7 @@
 # ADR-0047 — Settings, words and in-app alerts
 
-**Status:** Proposed. Accepted in substance by D-54 (CR-118, CR-119, CR-126, CR-127, CR-158, CR-181,
-CR-189 and the first half of CR-197); the text waits for the owner's freeze.
+**Status:** Accepted — owner decision D-54 (CR-118, CR-119, CR-126, CR-127, CR-158, CR-181, CR-189 and the
+first half of CR-197). **The owner renewed the freeze with this record on 2026-12-24** (decision D-66).
 **Also writes** a rule that no row asked for and M1 cannot do without: what happens to the stored
 settings when a new build changes the manifest (point 9).
 **Changes the wording of three requirements:** REQ-UI-026, REQ-UI-036 and REQ-UI-047. **Adds one:**

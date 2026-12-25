@@ -1,10 +1,11 @@
 # ADR-0046 — Trading rules of the first slice
 
-**Status:** Proposed. Accepted in substance by D-46 (RV-20) and D-54 (CR-42, CR-117, CR-128, CR-157);
-the text waits for the owner's freeze. Points d to i are questions that earlier records left to the
-planning of M1, and point j came up in it; they are answered here for the first time.
-**Review:** read once by a model that did not write it: "ready after corrections", and the corrections are
-worked in. Point d goes to the definitions reviewer (GPT Astra) as well.
+**Status:** Accepted — owner decisions D-46 (RV-20) and D-54 (CR-42, CR-117, CR-128, CR-157). **The owner
+renewed the freeze with this record on 2026-12-24** (decision D-66). The section "Waits for the owner's
+yes" is not part of it. Points d to i are questions that earlier records left to the planning of M1, and
+point j came up in it; they are answered here for the first time.
+**Review:** read twice by a model that did not write it, and once more together with the other three records;
+the corrections are worked in. Point d goes to the definitions reviewer (GPT Astra) as well.
 **Changes the wording of two requirements:** REQ-RSK-005 and REQ-API-006. None is added or retired.
 **Amends:** ADR-0029 (point 5: "across all accounts"), ADR-0036 (point 17, and three inputs of its section
 "Left for the M1 planning": RV-20, the number type of indicators, the backtest path of T-TEST-014) and
