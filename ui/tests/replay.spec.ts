@@ -94,7 +94,8 @@ test('config-refused: a refused call gives the engine’s message and the page s
     const apply = await tauri.invoke('config_apply', { request: { command_id: 'x', idempotency_key: 'x', body: { draft_hash: 'none' } } })
     return [section.message, apply.message]
   })
-  expect(refusals).toEqual(['No section with id No such section', 'No draft with id none'])
+  const text = (kind: string) => `Intellect cannot use this ${kind}: it is not there, or something newer has replaced it. The request changed nothing. Open the page again and repeat the step`
+  expect(refusals).toEqual([text('section'), text('draft')])
   await expect(page.getByText('The engine holds 14.')).toBeVisible()
   await expect(page.getByText(/was saved by the engine/)).toHaveCount(0)
 })
