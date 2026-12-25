@@ -53,7 +53,7 @@ carries a dated note at its top.
 | [0037](0037-corrections-after-the-v1-comparison.md) | Corrections and accepted decisions after the comparison with V1 | Accepted (D-50); freeze renewed (D-51); amended by 0040, 0041, 0042, 0044, 0045, 0047 |
 | [0038](0038-one-config-version-per-save-and-waiting-values.md) | One configuration version per save, and values that wait to take effect | Accepted (D-52); freeze renewed (D-56); amended by 0044, 0047 |
 | [0039](0039-m1b-readings.md) | Readings for the capability spike M1b: evidence, exits and when a result enters 31 | Accepted (D-48); freeze renewed (D-56); reading B15 amended by 0043 |
-| [0040](0040-accepted-rows-due-before-m1.md) | The accepted rows of the V1 comparison that are due before M1: ten written, eight waiting | Accepted (D-50); freeze renewed (D-61); amended by 0041, 0047 |
+| [0040](0040-accepted-rows-due-before-m1.md) | The accepted rows of the V1 comparison that are due before M1: ten written, eight waiting | Accepted (D-50); freeze renewed (D-61); amended by 0041, 0047, 0048 |
 | [0041](0041-the-exit-path.md) | The exit path: rounds, rejected protective sells, the owner's takeover, the liquidation window and a journal that hangs | Accepted (D-46, D-50); freeze renewed (D-61); three independent reviews: two said no, the third said yes after corrections that are written in its words; amended by 0044, 0046 |
 | [0042](0042-the-plan-stage-names-the-capital.md) | The plan stage names the capital of a trade, under the risk limits | Accepted (D-58, D-54); freeze renewed (D-61); three independent reads by a model that did not write it; the corrections of the third are in its own words; amended by 0047 |
 | [0043](0043-the-paper-sign-in-of-the-spike.md) | The capability spike uses the owner's existing IBKR paper sign-in | Accepted (D-60); freeze renewed (D-61); read twice by a model that did not write it |
@@ -61,6 +61,7 @@ carries a dated note at its top.
 | [0045](0045-owner-first-run-sample-day-update-by-hand.md) | Owner, first run, sample day, update by hand | Accepted (D-50, D-54, D-64); freeze renewed (D-66) |
 | [0046](0046-trading-rules-of-the-first-slice.md) | Trading rules of the first slice | Accepted (D-46, D-54); freeze renewed (D-66) |
 | [0047](0047-settings-words-and-in-app-alerts.md) | Settings, words and in-app alerts | Accepted (D-54); freeze renewed (D-66) |
+| [0048](0048-the-approval-of-the-screens.md) | The approval of the screens, and when each addition is proven | Proposed; waits for the freeze |
 
 ## 2. Owner decision register
 
