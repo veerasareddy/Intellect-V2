@@ -191,8 +191,11 @@ jobs:
       - if: steps.tauri-cli.outputs.cache-hit != 'true'
         run: cargo install --locked tauri-cli@${{ env.CARGO_TAURI_VERSION }}
       - run: cargo xtask release
+      # A run ends by itself after 15 minutes at the latest, and Linux has two of them. This holds if
+      # even that fails, and leaves time to upload the logs.
       - name: smoke test
         shell: bash
+        timeout-minutes: 35
         run: |
           if [ "$RUNNER_OS" = Linux ]; then display="xvfb-run -a dbus-run-session --"; else display=; fi
           status=0
