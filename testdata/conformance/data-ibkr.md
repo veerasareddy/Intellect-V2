@@ -238,12 +238,15 @@ of `execution-ibkr.md` §2 would end the day's runs if this were a process of it
 an index, time between two updates, any venue time, first message after the open, last after the close, the longest
 silence.
 
-**The closed session (CR-184, CR-185).** The same connection also holds one option of each class at the money, expiring
-today, from 09:15 to 09:45 and from 15:55 to 16:45, so that these three lines are free again before RUN-21B. Recorded for
-each of the seven, before the open and after the close: what comes (type, tick type, present or marked "not available"),
-the longest silence, and the time of the first quote with both sides. A server-time request each minute shows whether the
-link is alive while no quote comes, and how far the gateway's time is from this Mac's clock (CR-188, row 015 of
-`execution-ibkr.md`). No extra time. **Not shown:** what comes before 09:15, in the night and at a weekend.
+**The closed session (CR-184, CR-185).** The same connection also holds one option of each class at the money: from 09:15
+to 09:45 one that expires today, so that these three lines are free again before RUN-21B, and from 15:55 to 16:45 one of
+the next expiry, because one that expires today proves nothing after the close. At 09:15 the strike is the listed one
+nearest to the previous session's close of the underlying, which the venue sends as tick type 9 (R4); a class without it
+is left out in the morning. At 15:55 it is the one nearest to the underlying. Recorded for each of the seven, before the
+open and after the close: what comes (type, tick type, present or marked "not available"), the longest silence, and the
+time of the first quote with both sides. A server-time request each minute shows whether the link is alive while no quote
+comes, and how far the gateway's time is from this Mac's clock (CR-188, row 015 of `execution-ibkr.md`). No extra time.
+**Not shown:** what comes before 09:15, in the night and at a weekend.
 
 ## 5. Rows
 

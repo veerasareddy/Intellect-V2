@@ -1,7 +1,7 @@
 # tastytrade execution: documentation notes and run sheets
 
 Task M1b-11 of `docs/proposals/2026-12-23-m1b-task-list.md`. Rows T-CONF-001 … 020 and 031 … 033
-of 31 §4, with the tastytrade row of 31 §5a. Written on 2026-12-24 by Claude Opus 5.6.
+of 31 §4, with the rows of 31 §5a for tastytrade. Written on 2026-12-24 by Claude Opus 5.6.
 
 **Nothing was run and no broker was contacted.** Each row has a documentation note and a run sheet,
 or the reason why no run in M1b can show it. No cell is proposed. The runs are M1b-24, M1b-25 and
@@ -81,7 +81,10 @@ that source and, by its own words, was mostly not observed.
   answer is 401 [S15]. Order requests carry `Accept-Version: 20261012`. Without that header version
   20250813 is served, which goes away on or after 2027-04-12 [S10]. For orders, only a header older
   than every version still served gets 406 [S22].
-- **Start.** The owner starts B and C through the launcher, after reading this sheet (B6).
+- **Start.** The owner starts B and C through the launcher, after reading this sheet (B6). No program
+  starts outside the launcher.
+- **Ctrl-C is a halt** in B, in C and in the clean-up program: it opens and closes nothing more, cancels
+  what works and says what is open.
 
 ### 3.2 Contracts
 
@@ -167,6 +170,9 @@ the order has been read again [S3].
   cancelled too, and the program waits for its end **before** it stops. It then tells the owner what is
   held. If the end cannot be had, it says that this order may still work; the clean-up program decides.
   At the end run D reads it with a program that cannot send an order.
+- **The one exception: the day order of run C, step 9.** If it fills before the close, the contract is sold
+  at once, as above. If it fills after the close, no sale is sent: the program says what is held, and the
+  reset ends it.
 - **A reset in the middle.** S1 names trades, transactions and positions as cleared, not working
   orders. So the same is done: cancel first, then read, then close what is there. The run counts as
   not run.
@@ -174,7 +180,9 @@ the order has been read again [S3].
   it does not get it, the first program is alive, and it stops. It reads the requests on disk and today's
   orders. An order belongs to the run if its `external-identifier`, its id, or an id reached
   through `replaces-order-id` or `replacing-order-id` stands there. It then does the same as at the end
-  of a run. It reports an order or position it cannot match, and does not touch it.
+  of a run, but it closes with **market orders** only. A close that has not filled after 60 seconds is
+  cancelled, named to the owner and not repeated. A close whose end cannot be found is never sent a second
+  time. It reports an order or position it cannot match, and does not touch it.
 - **By hand.** A web page to trade a sandbox account was not found in the documentation. The owner
   starts the clean-up program again, or leaves it: day orders expire at the close, and the reset
   clears positions within 24 hours [S1]. Run D checks both the next day.
@@ -280,7 +288,7 @@ exception to both. The gate of §3.4 stands before every order. "Spread" below i
 | 6 | 2 long, 2 short | Close it with one order of four legs. If it ends unfilled: leg by leg, both short legs first | Net MID and two ticks, `Debit`; without a quote the strike distance less one tick | 006 |
 | 7 | 0 held | Read the transactions and the total fees of the day | — | 010, 013 |
 | 8 | 0 held | After run D: the dry run of step 1 at 15:30, 15:45 and 15:55 (chosen), for the code `too_close_to_expiration` | As step 1 | 006 |
-| 9 | 0 held | Straight after step 8: limit buy to open, 1, the single leg of §3.2 in SPXW, left working until its session ends by itself. Read it each minute. If it still works at 16:25, cancel it and wait for the end | LOW | 033 |
+| 9 | 0 held | Straight after step 8: limit buy to open, 1, the single leg of §3.2 in SPXW, left working until its session ends by itself. Read it each minute. If it still works at 16:25, cancel it and wait for the end. If it fills: §3.5 | LOW; SELL-OUT | 033 |
 
 If step 3 does not fill as a limit order, it is sent once more as a market order. If the short leg is
 still open then, step 4 is not sent and §3.5 follows.
@@ -293,7 +301,7 @@ still open then, step 4 is not sent and §3.5 follows.
 | 4 | 1 long leg | 1 sell |
 | 5 | 1 condor; the loss is limited to the wider strike distance less the credit | 1 order of four legs |
 | 6 | 1 condor, or what is left of it; never more short legs than long ones | 1 closing order, of four legs or of one |
-| 9 | 1 call, if the order fills at one tick, which is not expected. If the session is over by then, it stays until the reset or the clean-up program of the next day | 1 buy at one tick; a dead program leaves it, and it ends with the session |
+| 9 | 1 call, if the order fills at one tick, which is not expected. Before the close it is sold at once; after it, no sale is sent and it stays until the reset | 1 buy at one tick, or 1 sell; a dead program leaves it, and it ends with the session |
 
 A leg may show its fill later than another although the order is `Filled` [S5]; the gate waits for all of
 them. A lost reply leaves the holding as it is, and nothing is sent until the order is found.
@@ -396,7 +404,7 @@ has `cancelled-at` and `terminal-at` [S16].
 
 **Run B, steps 4, 5, 7.** Observed: `Cancel Requested` and `Cancelled` as two reports; the time between
 them, against the 2,000 ms of `protection.replace_gap_max_ms`; `cancellable` going false; the code of
-step 7.
+step 7; the final filled quantity the ended order reports, after step 13 too (31 §5a).
 
 **LIMITED:** the end is seen only by asking, not on the stream. **UNSUPPORTED:** the two states cannot
 be told apart.
@@ -531,7 +539,7 @@ fills, `updated-at`. **Milestone: M7**, live use (ADR-0039); the adapter watches
 estimated rather than final" [S17]. A total per day can be asked for [S17]. When an estimate becomes
 final: not found. See §8, X11.
 
-**Run B, step 15; run C, step 7** (row 6 of 31 §5a). Observed: that no fill carries a fee; the time from
+**Run B, step 15; run C, step 7** (row 9 of 31 §5a). Observed: that no fill carries a fee; the time from
 fill to transaction; which fee fields are present for SPXW, SPY and QQQ; `is-estimated-fee` at first and at
 the end of the run; whether transactions and the day's total agree (yes or no).
 
