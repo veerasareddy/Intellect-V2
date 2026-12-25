@@ -216,7 +216,9 @@ mod tests {
                 assert_eq!(read::<$id>(&[0; 16]), None);
             )+};
         }
-        check!(EventId, CommandId, DecisionId, OrderId, TradeId, ReceiptId);
+        check!(
+            EventId, CommandId, DecisionId, OrderId, TradeId, ReceiptId, InstallId
+        );
         let receipt_id = ReceiptId::from_bytes(ID).unwrap();
         let revision = ReceiptRevision {
             receipt_id,

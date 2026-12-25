@@ -13,7 +13,7 @@ use crate::market_types::{Greeks, HistoryState, OptionFigures, Quote, Timed, Unq
 use crate::num::{Pct, Px};
 use crate::reason::{Evidence, Reason, ReasonCode};
 use crate::rule::{LookAt, TimeFrame};
-use crate::scope::UnderlyingId;
+use crate::scope::{AccountRef, UnderlyingId};
 use crate::time::{MonoNs, TsNs};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -219,6 +219,9 @@ pub struct TradeProposal {
 /// and an exit asks nobody for approval (REQ-SAF-004).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ticket {
+    /// The account that the ticket names. Whether the order goes there or to the simulator, the
+    /// approval says.
+    pub account: AccountRef,
     pub contract: ContractId,
     /// The version of the option series that the ticket was made with (REQ-A-030).
     pub series_version: NonZeroU32,
@@ -712,6 +715,7 @@ mod tests {
             figures: OptionFigures::default(),
         };
         let ticket = Ticket {
+            account: "ibkr:paper:DU1234567".parse().unwrap(),
             contract: contract(),
             series_version: NonZeroU32::new(2).unwrap(),
             qty: NonZeroU32::new(10).unwrap(),
@@ -750,9 +754,9 @@ mod tests {
 
     // The records as the first version wrote them. Every later version reads these bytes.
     const REFUSED: &str = "\
-        019b76daa87b7f5a875ca9ea93f1edc500020118535058573a5350583a32303236313131323a353930303a43\
-        020a0080a4e80301a0c21e000102dc0100000000000000000000000001090101046261727301900300000002\
-        0a554e4b4e4f574e5f494401046b696e640004626f6f6b00";
+        019b76daa87b7f5a875ca9ea93f1edc50002011469626b723a70617065723a44553132333435363718535058\
+        573a5350583a32303236313131323a353930303a43020a0080a4e80301a0c21e000102dc0100000000000000\
+        0000000000010901010462617273019003000000020a554e4b4e4f574e5f494401046b696e640004626f6f6b00";
     const NO_GO: &str = "\
         019b76daa87b7f5a875ca9ea93f1edc5010700000a7370785f6f73735f326d030f7370785f6f73735f63616c\
         6c5f326d010102010002d00f90df248c06000001165151513a5151513a32303236313131323a3631303a5000\

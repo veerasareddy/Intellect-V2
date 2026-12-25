@@ -12,7 +12,7 @@ the product code, has its own list and runs beside M0 and M1 (ADR-0036).
 
 | Marker | Who | When | Unlocks |
 |---|---|---|---|
-| `DESIGN_FROZEN` | Owner types it. **Typed on 2026-12-23** (decision D-44) and **renewed on 2026-12-23** with ADR-0036 (decision D-47). A later change to the frozen text needs an ADR and a renewed freeze; writing a result into a cell or a licence row of 31 is not such a change: it needs the strict review and the owner's merge (31 §2, §6); the register (`docs/adr/README.md`) holds each renewal | After reading this specification as updated on 2026-12-23 (ADR-0023 … ADR-0035) | The M0 task list |
+| `DESIGN_FROZEN` | Owner types it. **Typed on 2026-12-23** (decision D-44) and **renewed on 2026-12-23** with ADR-0036 (decision D-47). A later change to the frozen text needs an ADR and a renewed freeze; writing a result into a cell or a licence row of 31 is not such a change: it needs the strict review and the owner's merge (31 §2, §6), and neither is the entry of a reason code whose name stands already (05 §5); the register (`docs/adr/README.md`) holds each renewal | After reading this specification as updated on 2026-12-23 (ADR-0023 … ADR-0035) | The M0 task list |
 | Milestone approval | Owner | After reading the milestone's task list | That milestone's implementation |
 | Milestone done | Owner | Its exit criteria pass in CI and the owner signs off | The next milestone's task list |
 | `UI_PROTOTYPE_APPROVED` | Owner types it. **Typed on 2026-12-24** (decision D-69) | After he has seen the pages on simulated data. It approves their look and layout and proves no addition of 28 §1b (REQ-UI-049) | Moving the first screen to the Rust engine (M1) |

@@ -449,6 +449,58 @@ mod tests {
         assert_eq!(temp.error(), "the checksum of journal row 500 is wrong");
     }
 
+    /// The rows and the tables are the literal ones of the first released build, so this fails when
+    /// a later build reads them in another way.
+    #[test]
+    fn a_journal_of_the_first_build_still_gives_the_same_tables() {
+        let temp = Temp::new("first-build");
+        // Opening it makes the tables.
+        temp.writer().shutdown().unwrap();
+        let payloads: [&[u8]; 3] = [
+            b"\x01\x07{\"a\":1}\x00\x00",
+            b"\x02\x07{\"a\":2}\x01\x02\x01a\x011\x012\x00\x00\x00\
+              \x01b\x013\x014\x01\x03why\x01\x00",
+            b"\x03\x07{\"a\":3}\x01\x01\x01b\x014\x015\x00\x02\x01",
+        ];
+        let mut live = Connection::open(temp.0.intellect_db()).unwrap();
+        let tx = live.transaction().unwrap();
+        for (seq, payload) in (1..).zip(payloads) {
+            let id = 0x019b_76da_a87b_7f5a_875c_0000_0000_0000 + u128::from(seq);
+            let row = Row {
+                seq,
+                event_id: &id.to_be_bytes(),
+                stream: "config",
+                stream_seq: seq,
+                event_type: 1,
+                schema_version: 1,
+                ts_ns: 7,
+                mono_ns: -5,
+                causation_id: None,
+                correlation_id: None,
+                idempotency_key: &[9; 32],
+                payload,
+            };
+            row.insert(&tx).unwrap();
+        }
+        tx.commit().unwrap();
+        // The hashes were computed outside this program with `shasum -a 256`.
+        temp.tamper(
+            r#"INSERT INTO config_versions VALUES
+                 (1, '015abd7f5cc57a2dd94b7590f04ad8084273905ee33ec5cebeae62276a97f862',
+                  '{"a":1}', 'DEFAULTS', 7),
+                 (2, '7e8059f495589fcd981232cc11d00b00da3802c01d688fa1cf1f6bed6e5bb33c',
+                  '{"a":2}', 'OWNER_EDIT', 7),
+                 (3, '70778ce01ad8d1a82c80a3500bee476f34651238edeb936c4a7b0161b1395169',
+                  '{"a":3}', 'OWNER_EDIT', 7);
+               INSERT INTO config_audit VALUES
+                 (2, 'a', '1', '2', 7, NULL, NULL, 0),
+                 (2, 'b', '3', '4', 7, 'why', 'NEXT_FLAT', 0),
+                 (3, 'b', '4', '5', 7, NULL, 'RESTART', 1);
+               INSERT INTO config_effective VALUES ('b', '3', '5', 3, 'RESTART')"#,
+        );
+        assert_eq!(temp.compare()[1], NONE);
+    }
+
     #[test]
     fn the_live_file_is_read_as_it_was_at_one_moment_while_the_writer_commits() {
         let temp = Temp::with_versions("moment", 3);
@@ -518,10 +570,10 @@ mod tests {
             (
                 "type",
                 Row {
-                    event_type: 2,
+                    event_type: 0,
                     ..row
                 },
-                "is not a record: no event type has the number 2",
+                "is not a record: no event type has the number 0",
             ),
             (
                 "version",

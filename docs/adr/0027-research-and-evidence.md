@@ -2,6 +2,7 @@
 
 > **Amended by ADR-0035 on 2026-12-23** (owner decision D-43): partial targets and a trailing stop join the first hypotheses to register; neither is in V2.0 until a study supports it. Where the two differ, the later record wins.
 > **Amended by ADR-0036 on 2026-12-23** (owner decision D-46): the backtest runner lives in `runtime`, not in `research`, so a backtest uses the same engine components as the app. Where the two differ, the later record wins.
+> **Amended by ADR-0049 (proposed):** a recording holds what the feed sent and the earlier bars, so that a replay reproduces every input of a decision. Where the two differ, the later record wins.
 
 **Status:** Accepted — owner decision D-40, 2026-12-23 (change register row CR-05).
 **Supersedes:** the deferral of research to V2.1 (01 §1 of the 2026-11-14 freeze, D-14 rows
