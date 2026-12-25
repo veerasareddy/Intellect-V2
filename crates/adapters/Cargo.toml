@@ -4,6 +4,7 @@ edition.workspace = true
 
 [dependencies]
 core = { path = "../core" }
+sha2.workspace = true
 
 [features]
 # For tests only: what goes wrong at the simulated broker, and when.
