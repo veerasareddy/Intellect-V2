@@ -9,9 +9,9 @@
  "answer":{"version":1,"values":{"backups.keep":14},"waiting":[]},
  "events":[]},
 {"line":{"op":"config.section","request":{"section":"No such section"}},
- "answer":{"reason_code":"UNKNOWN_ID","message":"No section with id No such section","evidence":{"id":"No such section","kind":"section"}},
+ "answer":{"reason_code":"UNKNOWN_ID","message":"Intellect cannot use this section: it is not there, or something newer has replaced it. The request changed nothing. Open the page again and repeat the step","evidence":{"id":"No such section","kind":"section"}},
  "events":[]},
 {"line":{"op":"config.apply","request":{"command_id":"019b76da-a87b-7f5a-875c-000000000001","idempotency_key":"0000000000000000000000000000000000000000000000000000000000000001","body":{"draft_hash":"none"}}},
- "answer":{"reason_code":"UNKNOWN_ID","message":"No draft with id none","evidence":{"id":"none","kind":"draft"}},
+ "answer":{"reason_code":"UNKNOWN_ID","message":"Intellect cannot use this draft: it is not there, or something newer has replaced it. The request changed nothing. Open the page again and repeat the step","evidence":{"id":"none","kind":"draft"}},
  "events":[]}
 ]}

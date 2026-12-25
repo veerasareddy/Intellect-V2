@@ -1037,7 +1037,8 @@ mod tests {
             "at": "24:00: the time of day is not HH:MM, from 00:00 to 23:59",
             "basis": "LAST is not one of: BID, MID, ASK",
             "cap": "0.99 is outside the bounds 1.00 to 1000000.00",
-            "classes": "spy: spy is outside the closed set of OptionClass",
+            "classes": "spy: Intellect does not work with the option class spy. The list is \
+                fixed on purpose. Choose one from the list",
             "flag": "the setting does not take such a value",
             // The settings of a strategy are in the versions of its definition.
             "lane.first.on": "the manifest has no such field",
