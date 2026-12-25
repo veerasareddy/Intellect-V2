@@ -41,6 +41,12 @@ impl Error for CalendarError {}
 pub struct ClockTime(u16);
 
 impl ClockTime {
+    /// The time so many minutes after midnight. After a whole day it is midnight again, so there is
+    /// always one, also for a time that stands in the code.
+    pub const fn from_minutes(minutes: u16) -> Self {
+        Self(minutes % 1440)
+    }
+
     /// The minutes since midnight, below 1440.
     pub const fn minutes(self) -> u16 {
         self.0
@@ -53,13 +59,10 @@ impl FromStr for ClockTime {
     fn from_str(text: &str) -> Result<Self, CalendarError> {
         let parts = text.split_once(':').ok_or(CalendarError::NotAClockTime)?;
         let number = |part: &str| part.parse().map_err(|_| CalendarError::NotAClockTime);
-        let (hours, minutes): (u16, u16) = (number(parts.0)?, number(parts.1)?);
-        if hours > 23 || minutes > 59 {
-            return Err(CalendarError::NotAClockTime);
-        }
-        let time = Self(hours * 60 + minutes);
-        // Reading a number also accepts a plus sign and any count of leading zeros.
-        if time.to_string() == text {
+        let (hours, minutes): (u8, u8) = (number(parts.0)?, number(parts.1)?);
+        let time = Self(u16::from(hours) * 60 + u16::from(minutes));
+        // A minute has one text, so `9:35`, `+9:35` and `08:95` are none.
+        if time.0 < 1440 && time.to_string() == text {
             Ok(time)
         } else {
             Err(CalendarError::NotAClockTime)
@@ -191,10 +194,12 @@ mod tests {
             let text = format!("{:02}:{:02}", minute / 60, minute % 60);
             assert_eq!(time(&text).minutes(), minute);
             assert_eq!(time(&text).to_string(), text);
+            assert_eq!(ClockTime::from_minutes(minute), time(&text));
+            assert_eq!(ClockTime::from_minutes(1440 + minute), time(&text));
         }
         for text in [
-            "", ":", "9:35", "09:5", "24:00", "23:60", "009:35", "09:035", "+9:35", "09:+5",
-            "09:35:00", "0935", " 09:35", "09:35 ", "-1:00", "09.35",
+            "", ":", "9:35", "09:5", "24:00", "23:60", "08:95", "009:35", "09:035", "+9:35",
+            "09:+5", "09:35:00", "0935", " 09:35", "09:35 ", "-1:00", "09.35",
         ] {
             assert_eq!(text.parse::<ClockTime>(), Err(NotAClockTime), "{text:?}");
         }

@@ -2,13 +2,13 @@
 //! (08 §Trade cycle, §Protection, §Shield).
 
 use crate::contract::AllocationId;
-use crate::enums::{Book, Structure};
+use crate::enums::{Book, Structure, WealthPlan};
 use crate::id::TradeId;
 use crate::num::{Px, Qty};
 use crate::scope::{AccountRef, ExecKey, UnderlyingId};
 use crate::trading_types::{
     DesiredTarget, Excursion, Lot, Management, ProtectionState, ShieldState, StandingExits,
-    StopPrice, TradeSource, TradeState, WealthPlan,
+    StopPrice, TradeSource, TradeState,
 };
 use serde::{Deserialize, Serialize};
 

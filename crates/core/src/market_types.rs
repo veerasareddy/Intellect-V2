@@ -95,8 +95,9 @@ impl FromStr for SeriesKey {
     }
 }
 
-/// Counts the connections of a feed. It grows with each reconnect and each new subscription, and a
-/// value of an earlier epoch does not qualify (REQ-MD-014).
+/// Counts the connections of a feed. It grows when the feed connects again or subscribes again to
+/// what it had, and never for a further series (11 §3a). A value of an earlier epoch does not
+/// qualify (REQ-MD-014).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct FeedEpoch(pub u32);
 
@@ -174,7 +175,9 @@ pub struct Bar {
     pub partial: bool,
 }
 
-/// One line of the indicator library (11 §5) with its parameters.
+/// One line of the indicator library (11 §5) with its parameters. The owner chooses the lengths in
+/// the condition catalogue (12 §9.2). Those that 11 §5 names are the lengths of the shipped content
+/// and of the option figures, and no fixed set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Indicator {
     Ema {
@@ -369,6 +372,27 @@ pub struct FeedQualityChanged {
     pub to: FeedQuality,
 }
 
+/// What a feed can do: the rows T-CONF-021 to T-CONF-029 of 31 §5. A recording keeps it, and the
+/// replay declares it again.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FeedCapabilities {
+    pub provider: Provider,
+    /// Option quotes in real time, with the size of each side.
+    pub option_quotes: bool,
+    /// The provider's own time for the bid and for the ask.
+    pub side_times: bool,
+    pub greeks: bool,
+    /// How many series it can send at once. `None`: it has no limit.
+    pub max_series: Option<u32>,
+    /// The instruments whose value it sends.
+    pub instruments: Vec<InstrumentId>,
+    /// Its messages carry a count, which shows a lost one.
+    pub sequence: bool,
+    /// The price bases in which it has the past bars of a listed contract.
+    pub history: Vec<PriceBasis>,
+    pub expired_history: bool,
+}
+
 /// The bars of one series that open from `from` up to but without `to`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HistoryRequest {
@@ -389,11 +413,15 @@ pub struct FeedMessage {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FeedEvent {
-    /// The connection stands and a new epoch begins.
+    /// The connection stands, in the epoch of this message.
     Connected,
     Disconnected,
     /// The connection lives, though no value changed.
     Alive,
+    /// Messages are missing from here until the whole state follows. Only a replay sends it. At it
+    /// the engine forgets everything but the finished bars and counts the feed as not connected
+    /// (10 §9, 33 §3).
+    Gap,
     /// What the provider lists of an underlying, in no order.
     Chain {
         underlying: UnderlyingId,
@@ -422,13 +450,18 @@ pub enum FeedEvent {
     /// Bars of one series, live ones or an answer to a [`HistoryRequest`], from the oldest on.
     Bars {
         series: BarSeries,
+        /// The span that was asked for, also when it comes in parts; of a live bar its own.
+        from: TsNs,
+        to: TsNs,
         bars: Vec<Bar>,
         /// The request is answered. Never set on a live bar.
         complete: bool,
     },
-    /// The provider did not answer the request, in its own words.
+    /// The provider did not answer the request for this span, in its own words.
     HistoryFailed {
         series: BarSeries,
+        from: TsNs,
+        to: TsNs,
         problem: String,
     },
 }
@@ -462,6 +495,80 @@ mod tests {
         };
         is_its_sample(&change(Some(FeedQuality::Live)), "0301010102");
         is_its_sample(&change(None), "03010002");
+    }
+
+    /// A recording keeps this JSON, so every later version reads it.
+    #[test]
+    fn a_declaration_is_stored_in_the_json_of_its_first_version() {
+        let declared = FeedCapabilities {
+            provider: Provider::Tastytrade,
+            option_quotes: true,
+            side_times: false,
+            greeks: true,
+            max_series: Some(100),
+            instruments: vec![InstrumentId::Spx, InstrumentId::Vix],
+            sequence: false,
+            history: vec![PriceBasis::Trade, PriceBasis::Mark],
+            expired_history: true,
+        };
+        let limitless = FeedCapabilities {
+            max_series: None,
+            ..declared.clone()
+        };
+        let json = concat!(
+            r#"{"provider":"tastytrade","option_quotes":true,"side_times":false,"greeks":true,"#,
+            r#""max_series":100,"instruments":["SPX","VIX"],"sequence":false,"#,
+            r#""history":["TRADE","MARK"],"expired_history":true}"#,
+        );
+        for (declared, json) in [
+            (declared, json.to_owned()),
+            (limitless, json.replace("100", "null")),
+        ] {
+            assert_eq!(serde_json::to_string(&declared).unwrap(), json);
+            let read: FeedCapabilities = serde_json::from_str(&json).unwrap();
+            assert_eq!(read, declared);
+        }
+    }
+
+    /// Two requests of one series can wait at once, and only the span tells their answers apart.
+    #[test]
+    fn an_answer_names_the_whole_request() {
+        let request = HistoryRequest {
+            series: BarSeries {
+                key: SeriesKey::Instrument(InstrumentId::Spx),
+                time_frame: TimeFrame::Min2,
+                basis: PriceBasis::Trade,
+                provider: Provider::Ibkr,
+            },
+            from: TsNs(100),
+            to: TsNs(200),
+        };
+        let HistoryRequest { series, from, to } = request.clone();
+        let bars = FeedEvent::Bars {
+            series: series.clone(),
+            from,
+            to,
+            bars: vec![],
+            complete: true,
+        };
+        let failed = FeedEvent::HistoryFailed {
+            series,
+            from,
+            to,
+            problem: "no permission".to_owned(),
+        };
+        let answered = |event| match event {
+            FeedEvent::Bars {
+                series, from, to, ..
+            }
+            | FeedEvent::HistoryFailed {
+                series, from, to, ..
+            } => Some(HistoryRequest { series, from, to }),
+            _ => None,
+        };
+        assert_eq!(answered(bars), Some(request.clone()));
+        assert_eq!(answered(failed), Some(request));
+        assert_eq!(answered(FeedEvent::Gap), None);
     }
 
     #[test]

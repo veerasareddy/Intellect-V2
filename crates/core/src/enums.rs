@@ -21,8 +21,8 @@ impl fmt::Display for EnumError {
 
 impl Error for EnumError {}
 
-/// The one definition of a closed enum. Those outside the table of 05 §4 stand in the module that
-/// needs them.
+/// The one definition of a closed enum. One outside the table of 05 §4 stands in the module that
+/// needs it, and here when several do.
 macro_rules! closed_enum {
     ($(#[$doc:meta])* $name:ident {
         $($(#[$note:meta])* $variant:ident = $text:literal),+ $(,)?
@@ -120,6 +120,17 @@ closed_enums! {
     }
 }
 
+closed_enum! {
+    /// The wealth plan that a trade counts toward (15 §1). It is chosen at the entry and stays.
+    WealthPlan {
+        Wm231k = "WM231K",
+        Wm232k = "WM232K",
+        Wm235k = "WM235K",
+        Wm2310k = "WM2310K",
+        Wm2320k = "WM2320K",
+    }
+}
+
 impl BarOrigin {
     /// Within one series, the bar of the higher rank wins (11 §4).
     pub fn rank(self) -> u8 {
@@ -201,6 +212,22 @@ mod tests {
             }
             assert_eq!((row.parse)(""), refused);
         }
+    }
+
+    #[test]
+    fn every_wealth_plan_is_a_row_of_15() {
+        let spec = include_str!("../../../docs/spec/money/15-wealth.md");
+        let rows = spec.lines().filter(|line| line.starts_with("| WM"));
+        let plans = rows.filter_map(|line| line.split(' ').nth(1));
+        let plans: Vec<_> = plans.map(|plan| plan.parse::<WealthPlan>()).collect();
+        let all = [
+            WealthPlan::Wm231k,
+            WealthPlan::Wm232k,
+            WealthPlan::Wm235k,
+            WealthPlan::Wm2310k,
+            WealthPlan::Wm2320k,
+        ];
+        assert_eq!(plans, all.map(Ok));
     }
 
     #[test]

@@ -331,8 +331,9 @@ mod tests {
     use crate::enums::{Book, Environment, FeedQuality};
     use crate::market_types::{OptionFigures, Provider, Quote};
     use crate::scope::{InstrumentId, VenueId};
-    use crate::signal_types::{EntryMarket, Judged, Outcome};
+    use crate::signal_types::{EntryMarket, Judged, OrderPrice, Outcome, Ticket};
     use std::collections::BTreeSet;
+    use std::num::NonZeroU32;
 
     const SPEC: &str = include_str!("../../../docs/spec/data/10-storage.md");
     const BODY: &str = r#"{"backups.keep":14}"#;
@@ -355,10 +356,10 @@ mod tests {
             applied,
             (
                 Event::DecisionRecorded(decision()),
-                "019b76daa87b7f5a875ca9ea93f1ed0300020118535058573a5350583a32303236313131323a3539\
-                 30303a4380a8d6b9070000000000000000000000000000021648414c5445445f524553554d455f52\
-                 45515549524544010b68616c745f726561736f6e001264617461626173655f696e74656772697479\
-                 00",
+                "019b76daa87b7f5a875ca9ea93f1ed030002010e73696d3a70617065723a53494d3118535058573a\
+                 5350583a32303236313131323a353930303a43010501000080a8d6b9070000000000000000000000\
+                 00000000021648414c5445445f524553554d455f5245515549524544010b68616c745f726561736f\
+                 6e001264617461626173655f696e7465677269747900",
             ),
             (Event::FeedQualityChanged(quality), "0301010102"),
         ];
@@ -370,23 +371,32 @@ mod tests {
         all
     }
 
-    /// A manual order that was refused. `signal_types` has a sample of the longest decision.
+    /// The smallest one: a ticket at the market that no gate judged. `signal_types` has samples of
+    /// all that a Decision can hold.
     fn decision() -> DecisionRecorded {
+        let ticket = Ticket {
+            account: samples::account(),
+            contract: samples::contract(),
+            series_version: NonZeroU32::MIN,
+            qty: NonZeroU32::new(5).unwrap(),
+            price: OrderPrice::Market,
+            target: None,
+            wealth_plan: None,
+            market: EntryMarket {
+                at: TsNs(1_000_000_000),
+                underlying: None,
+                atm_strike: None,
+                quote: Quote::default(),
+                greeks: None,
+                vix: None,
+                figures: OptionFigures::default(),
+            },
+        };
         DecisionRecorded {
             decision_id: samples::decision_id(),
             plan_epoch: None,
             book: Book::Dry,
-            judged: Judged::Manual {
-                contract: samples::contract(),
-                market: Box::new(EntryMarket {
-                    at: TsNs(1_000_000_000),
-                    underlying: None,
-                    quote: Quote::default(),
-                    greeks: None,
-                    vix: None,
-                    figures: OptionFigures::default(),
-                }),
-            },
+            judged: Judged::Manual(Box::new(ticket)),
             gates: vec![],
             vog: None,
             receipt: None,

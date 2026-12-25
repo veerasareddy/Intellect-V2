@@ -1,13 +1,14 @@
 //! What the journal keeps about an order (08 §Order). A record that tells of a state names it only
 //! where 08 allows more than one.
 
+use crate::enums::WealthPlan;
 use crate::id::{OrderId, TradeId};
 use crate::num::Money;
 use crate::reason::Reason;
 use crate::scope::AccountRef;
 use crate::trading_types::{
     NativeId, NativeOrderIdentity, OrderContract, OrderEnd, OrderMark, OrderPurpose, OrderTerms,
-    RejectClass, UnknownCause, VenueText, WealthPlan, WorkingState,
+    RejectClass, UnknownCause, VenueText, WorkingState,
 };
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -184,7 +185,8 @@ pub(super) mod tests {
     use crate::event::Event;
     use crate::event::samples::{account, contract, order_id, px, reason, trade_id, usd};
     use crate::scope::VenueId;
-    use crate::trading_types::{OrderPrice, TimeInForce};
+    use crate::signal_types::OrderPrice;
+    use crate::trading_types::TimeInForce;
     use std::num::NonZeroU32;
 
     fn terms(qty: u32, price: OrderPrice) -> OrderTerms {

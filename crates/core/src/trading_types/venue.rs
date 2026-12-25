@@ -3,13 +3,14 @@
 //! A report holds what the venue said and never what the engine makes of it. A value that the venue
 //! did not send is `None`.
 
-use super::order::{ClientRef, NativeId, NativeOrderIdentity, OrderPrice, OrderTerms, RejectClass};
+use super::order::{ClientRef, NativeId, NativeOrderIdentity, OrderTerms, RejectClass};
 use crate::contract::{ContractId, Holding, VenueContractRef};
 use crate::enums::{Side, closed_enum};
 use crate::id::OrderId;
 use crate::num::{Money, Px, Qty};
 use crate::reason::Reason;
 use crate::scope::{AccountRef, ExecKey, VenueId};
+use crate::signal_types::OrderPrice;
 use crate::time::{MonoNs, TsNs};
 use serde::{Deserialize, Serialize};
 use std::fmt;

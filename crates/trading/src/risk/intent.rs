@@ -2,15 +2,13 @@
 //! it: what it was judged by goes into the Decision, and its terms, its plan and its reservation go
 //! into the trade and the order.
 
-use intellect_core::contract::ContractId;
-use intellect_core::enums::Book;
+use intellect_core::enums::{Book, WealthPlan};
 use intellect_core::id::{ConfigVersion, DecisionId};
 use intellect_core::num::{Money, Pct};
 use intellect_core::reason::Evidence;
 use intellect_core::scope::AccountRef;
-use intellect_core::signal_types::{EntryMarket, TradeProposal};
+use intellect_core::signal_types::{Ticket, TradeProposal};
 use intellect_core::time::TsNs;
-use intellect_core::trading_types::{OrderPrice, WealthPlan};
 use std::fmt;
 use std::num::NonZeroU32;
 
@@ -78,10 +76,10 @@ impl ApprovedIntent {
 /// bound and rail is no intent.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Intent {
-    /// The account and the book whose capital carries the risk (30 §5).
-    pub account: AccountRef,
-    pub book: Book,
     pub entry: Entry,
+    /// The book whose capital carries the risk, in the account of the entry (30 §5). An order of
+    /// the DRY book goes to the simulator.
+    pub book: Book,
     /// The equity of the account, limited by `risk.capital_cap`. A manual entry is judged against
     /// it too.
     pub risk_capital: Money,
@@ -101,6 +99,8 @@ pub enum Entry {
     /// A strategy proposes no quantity: the RiskAuthority sized the entry (30 §3).
     Strategy {
         proposal: TradeProposal,
+        /// The proposal names none.
+        account: AccountRef,
         /// The evaluation plan in force, for the record of the trade (10 §3).
         plan_epoch: u64,
         qty: NonZeroU32,
@@ -111,14 +111,26 @@ pub enum Entry {
         /// The plan of the lane. A lane always has one.
         wealth_plan: WealthPlan,
     },
-    Manual(ManualOrder),
+    /// The owner's ticket is its own proposal. Its quantity is checked and never changed (30 §6).
+    Manual {
+        decision_id: DecisionId,
+        config: ConfigVersion,
+        ticket: Ticket,
+    },
 }
 
 impl Entry {
+    pub const fn account(&self) -> &AccountRef {
+        match self {
+            Self::Strategy { account, .. } => account,
+            Self::Manual { ticket, .. } => &ticket.account,
+        }
+    }
+
     pub const fn qty(&self) -> NonZeroU32 {
         match self {
             Self::Strategy { qty, .. } => *qty,
-            Self::Manual(order) => order.qty,
+            Self::Manual { ticket, .. } => ticket.qty,
         }
     }
 
@@ -126,27 +138,9 @@ impl Entry {
     pub const fn wealth_plan(&self) -> Option<WealthPlan> {
         match self {
             Self::Strategy { wealth_plan, .. } => Some(*wealth_plan),
-            Self::Manual(order) => order.wealth_plan,
+            Self::Manual { ticket, .. } => ticket.wealth_plan,
         }
     }
-}
-
-/// The owner's order from the ticket, which is its own proposal. Its quantity is the owner's: it is
-/// checked and never changed (30 §6).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ManualOrder {
-    pub decision_id: DecisionId,
-    pub config: ConfigVersion,
-    pub contract: ContractId,
-    /// The version of the option series that the order was made with (REQ-A-030).
-    pub series_version: NonZeroU32,
-    pub qty: NonZeroU32,
-    pub price: OrderPrice,
-    /// The target of TRG. `None`: TRG is off, and the engine places no sell.
-    pub target_pct: Option<Pct>,
-    /// `None`: the ticket named no plan.
-    pub wealth_plan: Option<WealthPlan>,
-    pub market: EntryMarket,
 }
 
 /// What the stage of the wealth plan did to the size of an automated entry (30 §3a). These are the
@@ -177,7 +171,8 @@ mod tests {
     use intellect_core::num::{CurrencyCode, Px};
     use intellect_core::reason::EvidenceValue;
     use intellect_core::signal_types::{
-        EntryBasis, EntryTerms, ExitTerms, ScannerRef, StrategyRef, TargetSource,
+        EntryBasis, EntryMarket, EntryTerms, ExitTerms, OrderPrice, ScannerRef, StrategyRef,
+        Target, TargetSource,
     };
 
     fn decision_id() -> DecisionId {
@@ -189,6 +184,7 @@ mod tests {
         EntryMarket {
             at: TsNs(110),
             underlying: None,
+            atm_strike: None,
             quote: Quote::default(),
             greeks: None,
             vix: None,
@@ -222,13 +218,16 @@ mod tests {
             },
             exit: ExitTerms {
                 shield: Shield::Rapid,
-                target_pct: Pct::from_micros(250_000),
-                target_source: TargetSource::Lane,
+                target: Target {
+                    pct: Pct::from_micros(250_000),
+                    source: TargetSource::Lane,
+                },
             },
             market: market(),
         };
         Entry::Strategy {
             proposal,
+            account: "ibkr:live:U7654321".parse().unwrap(),
             plan_epoch: 7,
             qty: NonZeroU32::new(2).unwrap(),
             risk_fraction: Pct::from_micros(10_000),
@@ -239,26 +238,28 @@ mod tests {
     }
 
     fn of_the_owner(wealth_plan: Option<WealthPlan>) -> Entry {
-        Entry::Manual(ManualOrder {
+        Entry::Manual {
             decision_id: decision_id(),
             config: ConfigVersion::of(43, b"{}"),
-            contract: "SPY:SPY:20261112:590:C".parse().unwrap(),
-            series_version: NonZeroU32::MIN,
-            qty: NonZeroU32::new(10).unwrap(),
-            price: OrderPrice::Limit(Px::from_micros(1_200_000)),
-            target_pct: None,
-            wealth_plan,
-            market: market(),
-        })
+            ticket: Ticket {
+                account: "ibkr:paper:DU1234567".parse().unwrap(),
+                contract: "SPY:SPY:20261112:590:C".parse().unwrap(),
+                series_version: NonZeroU32::MIN,
+                qty: NonZeroU32::new(10).unwrap(),
+                price: OrderPrice::Limit(Px::from_micros(1_200_000)),
+                target: None,
+                wealth_plan,
+                market: market(),
+            },
+        }
     }
 
     fn intent(entry: Entry) -> Intent {
         let cost = EvidenceValue::Money(usd(240));
         let open = EvidenceValue::Integer(0);
         Intent {
-            account: "sim:paper:SIM1".parse().unwrap(),
-            book: Book::Dry,
             entry,
+            book: Book::Dry,
             risk_capital: usd(5_000),
             bounds: Evidence::from([("position_cost".to_owned(), cost)]),
             rails: Evidence::from([("open_positions".to_owned(), open)]),
@@ -276,12 +277,14 @@ mod tests {
     }
 
     #[test]
-    fn the_quantity_and_the_plan_are_those_of_the_sizing_or_of_the_ticket() {
+    fn the_account_the_quantity_and_the_plan_are_those_of_the_approval_or_of_the_ticket() {
         let entry = of_a_strategy();
+        assert_eq!(entry.account().full_text(), "ibkr:live:U7654321");
         assert_eq!(entry.qty().get(), 2);
         assert_eq!(entry.wealth_plan(), Some(WealthPlan::Wm235k));
         for plan in [None, Some(WealthPlan::Wm231k)] {
             let entry = of_the_owner(plan);
+            assert_eq!(entry.account().full_text(), "ibkr:paper:DU1234567");
             assert_eq!(entry.qty().get(), 10);
             assert_eq!(entry.wealth_plan(), plan);
         }

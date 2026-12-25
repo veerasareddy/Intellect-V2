@@ -2,7 +2,7 @@
 //! §Order, 13 §2).
 
 use crate::enums::{Side, closed_enum};
-use crate::num::Px;
+use crate::signal_types::OrderPrice;
 use crate::stored::stored_as_text;
 use serde::{Deserialize, Serialize};
 use std::error::Error;
@@ -96,12 +96,6 @@ pub struct NativeOrderIdentity {
 closed_enum! {
     /// How long an order works. Every order of the engine is a day order (13 §5a).
     TimeInForce { Day = "DAY" }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum OrderPrice {
-    Limit(Px),
-    Market,
 }
 
 /// What an order asks for.

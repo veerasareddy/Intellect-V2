@@ -1,8 +1,7 @@
 //! An alert of the app (17 §1a).
 
-use super::trade::WealthPlan;
 use crate::contract::ExposureKey;
-use crate::enums::{Environment, closed_enum};
+use crate::enums::{Environment, WealthPlan, closed_enum};
 use crate::id::{OrderId, TradeId};
 use crate::scope::{AccountRef, InstrumentId, VenueId};
 use serde::{Deserialize, Serialize};

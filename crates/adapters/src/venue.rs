@@ -45,11 +45,12 @@ mod tests {
     use intellect_core::enums::Side;
     use intellect_core::num::Px;
     use intellect_core::scope::VenueId;
+    use intellect_core::signal_types::OrderPrice;
     use intellect_core::time::{MonoNs, TsNs};
     use intellect_core::trading_types::{
-        OrderClass, OrderContract, OrderLookup, OrderPrice, OrderReport, OrderTerms, ReplaceMode,
-        ReportSource, ReportedContract, ReportedIds, ReportedStatus, ReportedTerms, TimeInForce,
-        VenueCommand, VenueOrder, VenueReport,
+        OrderClass, OrderContract, OrderLookup, OrderReport, OrderTerms, ReplaceMode, ReportSource,
+        ReportedContract, ReportedIds, ReportedStatus, ReportedTerms, TimeInForce, VenueCommand,
+        VenueOrder, VenueReport,
     };
     use std::collections::VecDeque;
     use std::num::NonZeroU32;

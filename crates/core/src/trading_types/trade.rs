@@ -1,23 +1,12 @@
 //! A trade: where it came from, who manages it and where it stands (05 §4, 08 §Trade cycle, 13 §6).
 
-use crate::enums::{ManagementPolicy, Shield, TradeOrigin, closed_enum};
+use crate::enums::{ManagementPolicy, Shield, TradeOrigin};
 use crate::id::DecisionId;
 use crate::num::Pct;
 use crate::reason::Reason;
 use crate::signal_types::{ScannerRef, StrategyRef};
 use serde::{Deserialize, Serialize};
 use std::fmt;
-
-closed_enum! {
-    /// The wealth plan that a trade counts toward (15 §1). It is chosen at the entry and stays.
-    WealthPlan {
-        Wm231k = "WM231K",
-        Wm232k = "WM232K",
-        Wm235k = "WM235K",
-        Wm2310k = "WM2310K",
-        Wm2320k = "WM2320K",
-    }
-}
 
 /// Who opened a trade, with what is known about it only then.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -116,22 +105,6 @@ impl fmt::Display for TradeState {
 mod tests {
     use super::*;
     use crate::definition::DefinitionVersion;
-
-    #[test]
-    fn every_wealth_plan_is_a_row_of_15() {
-        let spec = include_str!("../../../../docs/spec/money/15-wealth.md");
-        let rows = spec.lines().filter(|line| line.starts_with("| WM"));
-        let plans = rows.filter_map(|line| line.split(' ').nth(1));
-        let plans: Vec<_> = plans.map(|plan| plan.parse::<WealthPlan>()).collect();
-        let all = [
-            WealthPlan::Wm231k,
-            WealthPlan::Wm232k,
-            WealthPlan::Wm235k,
-            WealthPlan::Wm2310k,
-            WealthPlan::Wm2320k,
-        ];
-        assert_eq!(plans, all.map(Ok));
-    }
 
     #[test]
     fn the_management_and_the_source_name_the_values_of_05() {

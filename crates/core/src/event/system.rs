@@ -116,13 +116,13 @@ pub struct AlertAcknowledged {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use crate::enums::Side;
+    use crate::enums::{Side, WealthPlan};
     use crate::event::Event;
     use crate::event::samples::{account, contract, event_id, exposure, order_id, trade_id};
     use crate::num::Qty;
     use crate::scope::InstrumentId;
     use crate::stored::is_its_sample;
-    use crate::trading_types::{OrderAtStop, OrderState, StopProtection, UnknownCause, WealthPlan};
+    use crate::trading_types::{OrderAtStop, OrderState, StopProtection, UnknownCause};
     use std::num::NonZeroU32;
 
     fn activated() -> ConfigFieldsActivated {
