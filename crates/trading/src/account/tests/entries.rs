@@ -231,6 +231,38 @@ fn the_mark_of_the_engine_alone_changes_nothing_and_leads_to_one_question() {
     assert_eq!(desk.state(order_id), OrderState::Cancelled);
 }
 
+/// Or a word about somebody else's order would end this one.
+#[test]
+fn an_id_that_comes_with_the_mark_alone_is_not_learnt() {
+    for state in LIVE {
+        let (mut desk, order_id) = Desk::with_order(state);
+        let sums = desk.sums(order_id);
+        let ids = || ReportedIds {
+            host_ids: vec![native("H9")],
+            ..marked(1)
+        };
+        let hint = OrderReport {
+            order_id: None,
+            ids: ids(),
+            ..report(order_id, ReportedStatus::Working, 0)
+        };
+        // The question does not carry the id either.
+        let question = only_asks(vec![asked_for(order_id, 1, &[])]);
+        assert_eq!(desk.step(told(hint)), question);
+        let mut execution = execution("a", 1);
+        execution.ids = ids();
+        desk.step(heard(VenueReport::Execution(execution)));
+
+        let ended = OrderReport {
+            order_id: None,
+            ..report(order_id, ReportedStatus::Cancelled, 0)
+        };
+        assert_eq!(desk.step(with_host_ids(ended, &["H9"])), Step::default());
+        assert_eq!(desk.state(order_id), state);
+        assert_eq!(desk.sums(order_id), sums);
+    }
+}
+
 #[test]
 fn a_late_ack_changes_nothing_and_its_new_id_waits_for_the_next_record() {
     for state in [OrderState::Acked, OrderState::Partial] {

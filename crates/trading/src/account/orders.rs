@@ -228,9 +228,13 @@ impl Orders {
     }
 
     /// The created order of this record, while another submit has no answer from a venue that names
-    /// an order only there. The comparison of 05 §1a is evidence only when one alone was on its way.
+    /// an order only there, or an answer without the name. The comparison of 05 §1a is evidence only
+    /// when one alone was on its way.
     fn waits_in_line(&self, record: EventId, turn: &Turn) -> Option<OrderId> {
-        let is_on_its_way = |order: &Order| order.state == OrderState::Submitting;
+        let is_on_its_way = |order: &Order| {
+            let is_at_venue = !order.is_created() && !order.has_ended();
+            order.state == OrderState::Submitting || is_at_venue && order.host_ids.is_empty()
+        };
         if !names_in_the_answer(turn) || !self.orders.iter().any(is_on_its_way) {
             return None;
         }
@@ -883,6 +887,10 @@ impl Order {
             _ if self.is_unknown() => Ok(()),
             ReportedStatus::Working => self.shown_working(report, turn),
             ReportedStatus::CancelRefused => {
+                if self.raise(report) {
+                    let state = self.settled_by(false);
+                    self.acknowledge(self.works(state, turn), turn)?;
+                }
                 self.cancel_refused(turn);
                 Ok(())
             }
@@ -955,14 +963,17 @@ impl Order {
             return Ok(());
         }
         let state = self.settled_by(is_answer);
-        let outcome = if self.change.is_some() {
-            let venue = EvidenceValue::Text(turn.venue().to_owned());
-            let reason = Reason::new(ReasonCode::ChangeUnanswered, [("venue", venue)]);
-            AckOutcome::ChangeUnsettled { state, reason }
-        } else {
-            AckOutcome::Works(state)
-        };
-        self.acknowledge(outcome, turn)
+        self.acknowledge(self.works(state, turn), turn)
+    }
+
+    /// The order works, and that says nothing about a change that is open.
+    fn works(&self, state: WorkingState, turn: &Turn) -> AckOutcome {
+        if self.change.is_none() {
+            return AckOutcome::Works(state);
+        }
+        let venue = EvidenceValue::Text(turn.venue().to_owned());
+        let reason = Reason::new(ReasonCode::ChangeUnanswered, [("venue", venue)]);
+        AckOutcome::ChangeUnsettled { state, reason }
     }
 
     /// The venue has the change in force.
@@ -1012,17 +1023,21 @@ impl Order {
 
     /// The venue refused the change, so it can never take effect.
     fn change_refused(&mut self, report: &OrderReport, turn: &mut Turn) -> Result<(), IdError> {
-        if self.change.is_none() {
-            return Ok(());
-        }
+        let is_more = self.raise(report);
         // The old quantity has filled, and only the venue can say that this was all (T-FSM-306).
-        if self.filled_qty() >= self.terms.qty.get() {
-            self.ask_about_change(turn);
+        let has_filled = self.filled_qty() >= self.terms.qty.get();
+        if self.change.is_none() || has_filled {
+            if is_more {
+                let state = self.settled_by(false);
+                self.acknowledge(self.works(state, turn), turn)?;
+            }
+            if self.change.is_some() {
+                self.ask_about_change(turn);
+            }
             return Ok(());
         }
         self.change = None;
         self.change_was_refused = true;
-        self.raise(report);
         let code = report.venue_code.as_deref().unwrap_or("none");
         let text = |text: &str| EvidenceValue::Text(text.to_owned());
         let evidence = [("venue", text(turn.venue())), ("venue_code", text(code))];

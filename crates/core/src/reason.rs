@@ -496,10 +496,10 @@ registry! {
          both quantities until it knows. Nothing to do",
         &[field("venue", Kind::Text("VenueId"))];
     AccountSubmitHold: "ACCOUNT_SUBMIT_HOLD", Venue,
-        "This order was not sent, because {venue} has not said what became of an earlier order on \
-         this account. No part of it can fill. Until Intellect has looked for the earlier one at \
-         the broker, no other order goes there, because the two could be taken for each other. \
-         Cancels still go out. This is the rule working. Nothing to do",
+        "This order was not sent, and no part of it can fill. {venue} has not said what became of \
+         an earlier order on this account, and that one can still fill. Until Intellect has \
+         looked for it at the broker, no other order goes there, because the two could be taken \
+         for each other. Cancels still go out. This is the rule working. Nothing to do",
         &[field("venue", Kind::Text("VenueId"))];
 }
 

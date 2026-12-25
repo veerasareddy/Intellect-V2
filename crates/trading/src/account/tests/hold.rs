@@ -67,6 +67,11 @@ fn t_fsm_025_the_next_submit_waits_for_the_answer_to_the_one_before_it() {
         ReportedStatus::Cancelled,
         ReportedStatus::Expired,
     ] {
+        // An order that has ended needs no name.
+        let host_ids: &[&str] = match answer {
+            ReportedStatus::Working => &["H2"],
+            _ => &[],
+        };
         let Line {
             mut desk,
             works,
@@ -88,7 +93,7 @@ fn t_fsm_025_the_next_submit_waits_for_the_answer_to_the_one_before_it() {
         withdrawn.step(What::Withdraw { record, reason });
         assert_eq!(withdrawn.state(behind[0].0), OrderState::NotSent);
 
-        desk.step(said(submitted, answer, 0));
+        desk.step(with_host_ids(report(submitted, answer, 0), host_ids));
         let [(first, record), (second, _)] = behind;
         let step = desk.step(What::Release(record));
         assert_eq!(step.commands.len(), 1);
@@ -146,7 +151,42 @@ fn t_fsm_025_what_waits_behind_a_lost_answer_is_not_sent_and_nothing_new_is_crea
     nothing_new(&mut desk);
 }
 
-/// One had an answer and lacks an execution, and the cancel of the other has none. So each has its
+/// The comparison could take such an order for the next one, whatever its state.
+#[test]
+fn t_fsm_025_an_answer_without_an_id_goes_on_holding_the_next_submit_back() {
+    for (answer, filled) in [
+        (ReportedStatus::Working, 0),
+        // An execution is missing, so this is no end.
+        (ReportedStatus::Cancelled, 4),
+    ] {
+        let Line {
+            mut desk,
+            submitted,
+            behind: [_, (protection, record)],
+            ..
+        } = in_line(nameless());
+        desk.step(said(submitted, answer, filled));
+        assert_ne!(desk.state(submitted), OrderState::Submitting);
+        let waits = not_done(Refusal::NotNow(protection));
+        assert_eq!(desk.step(What::Release(record)), waits);
+        desk.wait(100 * ACK_TIMEOUT);
+        assert_eq!(desk.step(What::Release(record)), waits);
+        assert_eq!(desk.state(protection), OrderState::Created);
+
+        // The id can come later, or the order can end.
+        let mut ended = desk.copy();
+        ended.step(said(submitted, ReportedStatus::Cancelled, 0));
+        assert_eq!(ended.state(submitted), OrderState::Cancelled);
+        let named = report(submitted, ReportedStatus::Working, 0);
+        desk.step(with_host_ids(named, &["H2"]));
+        for mut desk in [ended, desk] {
+            desk.step(What::Release(record));
+            assert_eq!(desk.state(protection), OrderState::Submitting);
+        }
+    }
+}
+
+/// One had an answer and lacks an execution, and the cancel of the other has none. Each has its
 /// name.
 #[test]
 fn t_fsm_025_an_unknown_order_that_the_venue_has_named_holds_nothing() {
@@ -156,7 +196,8 @@ fn t_fsm_025_an_unknown_order_that_the_venue_has_named_holds_nothing() {
         submitted,
         behind: [_, (protection, record)],
     } = in_line(nameless());
-    desk.step(said(submitted, ReportedStatus::Cancelled, 4));
+    let ended = report(submitted, ReportedStatus::Cancelled, 4);
+    desk.step(with_host_ids(ended, &["H2"]));
     let missing = OrderState::Unknown(UnknownCause::ExecutionsMissing);
     assert_eq!(desk.state(submitted), missing);
     desk.cancel(works);

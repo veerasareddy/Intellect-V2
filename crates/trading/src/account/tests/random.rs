@@ -440,13 +440,7 @@ impl Run {
         let state = self.desk.state(self.id);
         let (ledger, open, _) = self.desk.sums(self.id);
         let (most, at_venue) = (self.venue.at_most(), self.venue.state);
-        let ended = matches!(
-            state,
-            OrderState::Filled
-                | OrderState::Cancelled
-                | OrderState::Rejected(_)
-                | OrderState::Expired
-        );
+        let ended = has_ended(state);
         if ended && !matches!(at_venue, V::Over(_)) {
             return Err(format!("ENDED {state} while {at_venue:?}"));
         }
@@ -455,7 +449,7 @@ impl Run {
         }
         // The end of an order is proven by a count, and with a correction on its way two counts can
         // agree by chance. The order is over at the venue then, and what is missing still comes.
-        if ended && self.venue.rules.corrections {
+        if ended && self.venue.rules.corrections && !self.venue.exec_msgs.is_empty() {
             return Ok(());
         }
         if ledger + open < most {
@@ -714,6 +708,9 @@ impl Run {
         // hide fills, so it does not lower it either (T-FSM-361).
         let can_be_more = self.lost || channels_race || unordered || no_count;
         match self.venue.state {
+            _ if has_ended(state) && ledger != self.venue.filled() => {
+                Err(format!("ENDED with {ledger} of {}", self.venue.filled()))
+            }
             _ if !is_silent => Ok(()),
             V::Over(end) => Err(format!("HANGS in {state}, the venue has {end:?}")),
             V::Works(..) if self.wanted => Err(format!("NOT CANCELLED but {state}")),
@@ -723,6 +720,14 @@ impl Run {
             _ => Ok(()),
         }
     }
+}
+
+/// Whether the venue ended the order, as the account sees it.
+const fn has_ended(state: OrderState) -> bool {
+    matches!(
+        state,
+        OrderState::Filled | OrderState::Cancelled | OrderState::Rejected(_) | OrderState::Expired
+    )
 }
 
 fn cents(price: OrderPrice) -> i64 {

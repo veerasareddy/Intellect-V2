@@ -272,6 +272,124 @@ fn a_report_with_more_contracts_and_no_price_raises_the_count_too() {
     assert_eq!(desk.sums(order_id), (0, 11, 264));
 }
 
+/// Its refusal can be the only word that shows them.
+#[test]
+fn t_fsm_249_a_refused_cancel_that_shows_more_contracts_raises_the_count() {
+    let refused = |order_id, qty| {
+        told(OrderReport {
+            status: ReportedStatus::CancelRefused,
+            ..shown(
+                order_id,
+                ReportSource::Stream,
+                terms(Side::Sell, qty, 160),
+                0,
+            )
+        })
+    };
+    let (mut desk, order_id) = a_sell();
+    desk.cancel(order_id);
+    let step = desk.step(refused(order_id, 8));
+    let outcome = AckOutcome::Works(WorkingState::CancelPending);
+    let more = terms(Side::Sell, 8, 160);
+    assert_eq!(events(&step), [acked(&desk, order_id, outcome, more)]);
+    assert_eq!(step.queries, [asked_for(order_id, 1, &[])]);
+    assert_eq!(desk.sums(order_id), (0, 8, 0));
+    assert_eq!(desk.step(refused(order_id, 8)), Step::default());
+    desk.step(sold("a", 5));
+    assert_eq!(desk.state(order_id), OrderState::CancelPending);
+    assert_eq!(desk.sums(order_id), (5, 3, 0));
+
+    // It says nothing about a change that is open.
+    in_every_state(an_increase, |mut desk, order_id, state| {
+        let step = desk.step(refused(order_id, 10));
+        let outcome = AckOutcome::ChangeUnsettled {
+            state: working(state),
+            reason: unanswered(),
+        };
+        let more = terms(Side::Sell, 10, 160);
+        assert_eq!(events(&step), [acked(&desk, order_id, outcome, more)]);
+        assert_eq!(desk.sums(order_id), (0, 10, 0));
+    });
+}
+
+/// A refused change, and the sell of `qty` contracts at 1.60 that works all the same.
+fn refused_and_shown(order_id: OrderId, qty: u32, filled: i64) -> What {
+    let shown = shown(
+        order_id,
+        ReportSource::Stream,
+        terms(Side::Sell, qty, 160),
+        filled,
+    );
+    told(OrderReport {
+        status: ReportedStatus::ChangeRefused,
+        ..shown
+    })
+}
+
+/// It can come late or twice, and what it shows counts all the same.
+#[test]
+fn a_refusal_that_no_change_waits_for_raises_the_count_too() {
+    for cancelled in [false, true] {
+        let (mut desk, order_id) = a_sell();
+        if cancelled {
+            desk.cancel(order_id);
+        }
+        let state = desk.state(order_id);
+        let step = desk.step(refused_and_shown(order_id, 8, 0));
+        let outcome = AckOutcome::Works(working(state));
+        let more = terms(Side::Sell, 8, 160);
+        assert_eq!(only_records(&step), [acked(&desk, order_id, outcome, more)]);
+        assert_eq!(desk.state(order_id), state);
+        assert_eq!(desk.sums(order_id), (0, 8, 0));
+        for qty in [8, 5] {
+            let again = refused_and_shown(order_id, qty, 0);
+            assert_eq!(desk.step(again), Step::default());
+        }
+        desk.step(sold("a", 5));
+        assert_eq!(desk.sums(order_id), (5, 3, 0));
+    }
+}
+
+/// When more is in force than has filled, that was not all, and the refusal is the answer.
+#[test]
+fn t_fsm_306_a_refusal_after_the_old_quantity_has_filled_raises_the_count_first() {
+    in_every_state(an_increase, |mut desk, order_id, state| {
+        desk.step(sold("a", 5));
+        assert_eq!(desk.sums(order_id), (5, 3, 0));
+        let part = match state {
+            OrderState::CancelPending => WorkingState::CancelPending,
+            _ => WorkingState::Partial,
+        };
+        let mut more = desk.copy();
+        let step = more.step(refused_and_shown(order_id, 10, 5));
+        let text = |text: &str| EvidenceValue::Text(text.to_owned());
+        let evidence = [("venue", text("IBKR")), ("venue_code", text("none"))];
+        let outcome = AckOutcome::ChangeRefused {
+            state: part,
+            reason: Reason::new(ReasonCode::VenueRejected, evidence),
+            venue_text: None,
+        };
+        let in_force = terms(Side::Sell, 10, 160);
+        let expected = [acked(&more, order_id, outcome, in_force)];
+        assert_eq!(only_records(&step), expected);
+        assert_eq!(more.state(order_id), OrderState::from(part));
+        assert_eq!(more.sums(order_id), (5, 5, 0));
+
+        // More than was in force, and it has filled too: the question stays.
+        desk.step(sold("b", 2));
+        let step = desk.step(refused_and_shown(order_id, 6, 7));
+        let outcome = AckOutcome::ChangeUnsettled {
+            state: part,
+            reason: unanswered(),
+        };
+        let in_force = terms(Side::Sell, 6, 160);
+        let expected = [acked(&desk, order_id, outcome, in_force)];
+        assert_eq!(events(&step), expected);
+        assert_eq!(step.queries, [asked_for(order_id, 1, &[])]);
+        assert_eq!(desk.sums(order_id), (7, 1, 0));
+    });
+}
+
 /// The old quantity, the one that was asked for and the one that the venue shows.
 #[test]
 fn the_largest_of_three_quantities_counts_until_the_change_is_settled() {
