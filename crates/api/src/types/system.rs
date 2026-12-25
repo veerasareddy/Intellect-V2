@@ -422,7 +422,8 @@ pub struct BookLoss {
     // Over all accounts, beside the limit of the owner. `null` while delivered stock has no price.
     pub loss: Option<Amount>,
     pub limit: Amount,
-    // The loss as a share of that limit. `null` with the loss.
+    // The loss as a share of that limit. `null` with the loss, and at a limit of zero, which has no
+    // share and refuses every entry.
     pub used_pct: Option<Text<Pct>>,
     pub accounts: Vec<AccountLoss>,
 }
