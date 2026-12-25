@@ -19,7 +19,7 @@ Pages that are not in V2.0 (01 §1) are not in the sidebar.
 | 3 | Trade Story | Why each trade happened or did not | Decisions (scanner board, signal tape, decision log with every gate), Trade Story drawer, live trade timeline | Tracking (decisions part) |
 | 4 | Portfolio | Where the money is | Broker accounts, risk summary | Portfolio |
 | 5 | Positions | Manage open single-leg exposure | Single-leg positions and their working orders | Positions |
-| 6 | Wealth | Where the book stands against the plan | The tracker: wealth plans, the ladder as a hypothetical target line, wealth journal, withdrawals. The projection from the owner's own closed trades. No sizing figure (ADR-0024, REQ-UI-033, REQ-WM-016) | Wealth |
+| 6 | Wealth | Where the book stands against the plan | The tracker: wealth plans, the ladder as a hypothetical target line, wealth journal, withdrawals. The projection from the owner's own closed trades. The stage capital, what of it is in use and what is free, as upper bounds under the risk settings (ADR-0042, REQ-UI-033, REQ-WM-016) | Wealth |
 | 7 | Analytics | What to change | Actionable statistics and attribution (statistics only: the trade list lives in Portfolio and Trade Story, REQ-UI-038) | Trade Logs + Tracking (stats part) |
 | 8 | Manual | Place a trade as fast and safely as possible | Underlying chart, option chain, ticket (single-leg; a spread ticket is optional, REQ-UI-015) | Manual |
 | 9 | Spreads (Spread Command Center) | Everything multi-leg after entry | Open spreads, spread orders, spread history, spread stats | Spread Manager |
@@ -40,9 +40,41 @@ What the update of 2026-12-23 changed on a page:
 | Every page | Instrument tabs and lists name SPX, SPY and QQQ; VIX is shown as analytics only and never in a ticket | REQ-G-004, REQ-UI-015 |
 | Top bar | Safety state: nothing extra in NORMAL, `DEGRADED` with its scope and reason, `HALTED` with the cause and a Resume control that asks for re-authentication | REQ-UI-058, 16 §7 |
 | Top bar, simulator mode | Session player: choose a recorded or synthetic session, play, pause, step. Events drawer with the event stream | REQ-UI-046 |
-| Wealth | Tracker and projection. The ladder and the projection are labelled hypothetical; with too few closed trades the projection reads "not enough trades". Book capital and broker buying power are separate numbers. No figure sizes a trade | REQ-UI-033, REQ-WM-015, REQ-WM-016 |
+| Wealth | Tracker and projection. The ladder and the projection are labelled hypothetical; with too few closed trades the projection reads "not enough trades". Book capital and broker buying power are separate numbers. The stage figures were added by ADR-0042 (below) | REQ-UI-033, REQ-WM-015, REQ-WM-016 |
 | Config → Connect | Two broker cards, IBKR and tastytrade, each with one button. A connect attempt reports the stage it reached (reach, authenticate, entitlements, accounts found) and the exact reason for a failure | REQ-G-003, REQ-UI-041 |
 | Config → Studio | Four states: Draft, Active, Paused, Archived. The action is Archive; Restore creates a new Draft. Every strategy version shows whether it is approved for live entries, and reads `DRY RUN ONLY` without approval | REQ-STU-001, REQ-STU-010, REQ-UI-059 |
+
+What ADR-0040 changed on a page:
+
+| Page | Change | Requirement |
+|---|---|---|
+| Portfolio | The curve is named **trade results**, not account growth or account value: the running final result of the account's closed trades since the first trade the journal holds. A line under it says that deposits and withdrawals are not in it (19 §4) | REQ-ACC-004, REQ-DRY-004 |
+| Positions, Trade Story | A rejected order shows the reason and, beside it, the broker's own text | REQ-A-018 |
+| Trade Story, Analytics | VIX at entry from the trade's own record, "—" when it was not known | REQ-UI-037 |
+| Config → Studio | The Archive confirmation says what Archive does: the definition stops at once and its history stays | REQ-STU-010, REQ-STU-012 |
+
+What ADR-0041 changed on a page:
+
+| Page | Change | Requirement |
+|---|---|---|
+| Positions | An exit that has not closed shows its step, its round and what it waits for, with the order that holds it (19 §4) | REQ-PRT-011 |
+| Positions | A protective sell that is retried slowly or cannot be placed shows the broker's reason, the next try, and whether a hard stop is armed | REQ-PRT-001 |
+| Positions | A position the owner manages carries the line "Intellect does not sell this position before the close" on the contract's expiry day. For SPY and QQQ it adds that an option in the money can be exercised | REQ-ACC-013, REQ-PRT-013 |
+| Positions | The owner's own exit order over a stop that stood before it is marked: the stop is breached and this order is the only sell. The form says that a later stop replaces the order | REQ-PRT-011 |
+| Positions | The confirmation of a cancel says that the position moves to "You manage", and, when an exit runs, that this exit stops. The one for all orders names the exits that go on (19 §4) | REQ-PRT-013 |
+| Positions | A sale at the broker that no trade owns asks which trade was sold (19 §4) | REQ-PRT-017 |
+
+What ADR-0042 changed on a page:
+
+| Page | Change | Requirement |
+|---|---|---|
+| Wealth | The stage capital with its week and milestone, what of it is in use and what is free, each labelled "Upper bound under the risk settings"; for an unknown stage the cause, and that automated entries on this plan in this environment are blocked (15 §3a) | REQ-UI-033, REQ-WM-015 |
+| Wealth | The page shows the book of the environment in force and names that environment. A paper book is called practice and never real money | REQ-WM-003 |
+| Wealth | The owner opens a plan's book here. Opening, adjusting, resetting and repairing ask for re-authentication (21 §5). An opening and a reset are refused while a trade on the plan is unfinished (15 §6), and the page names the trades. The reset dialog shows the book capital of that moment and says that the held money of the weeks before is traded again. The withdrawal dialog shows the plan's figure as the planned amount | REQ-WM-013, REQ-WM-014 |
+| Trade Story | A sized Decision shows the plan step: plan, week, milestone, stage capital, what was in use, both quantities and which one decided; or "plan not connected"; or the cause of an unknown stage | REQ-SIG-006, REQ-UI-052 |
+| Manual, Spreads | The ticket names the wealth plan the trade counts toward, by default the active plan, or none, and shows the plan's free capital as information. It changes no quantity. While the plan's book is not opened, the ticket says that the result will not count | REQ-SPR-010, REQ-RSK-007 |
+| Positions, Manual | Modify of an automated entry shows a larger quantity and a higher limit as disabled, with the reason: "The engine sized this entry. To buy more, place your own order beside it. To pay more, cancel it and place your own order." | REQ-UI-025, REQ-RSK-001 |
+| Config | The setting for the weekly roll day is gone; a week completes with a posting | REQ-WM-013 |
 
 ### 1b. V2 additions to the V1 shell (REQ-UI-049)
 
@@ -60,7 +92,7 @@ Each is added in V1's visual language; none changes V1's layout beyond its own p
 | A7 | Protection badge (covered, partial n/m, none with reason), shield next rule with ETA, policy menu | Positions | REQ-UI-026 |
 | A8 | Order truth: SENT → WORKING → FILLED, press-to-ack ms, OrderTrace drawer | Manual, Positions | REQ-UI-020, REQ-UI-048 |
 | A9 | Spread exits shown as armed rules with trigger levels (not "NO EXIT"), max loss, breakevens, short-strike distance in points and expected moves | Spreads | REQ-UI-029 |
-| A10 | Book capital and broker buying power as two separate numbers; no sizing figure | Wealth, Portfolio | REQ-UI-033, REQ-WM-003 |
+| A10 | Book capital and broker buying power as two separate numbers; on Wealth the stage capital, in use and free, as upper bounds under the risk settings | Wealth, Portfolio | REQ-UI-033, REQ-WM-003 |
 | A11 | Engine-side vs broker-side protection notice while exposure is open | Positions, top bar | REQ-REL-013 |
 | A12 | Config forms generated from the manifest: plain-English names, essentials first, one Review & save, History and rollback | Config | REQ-UI-040 |
 | A13 | Session player (choose a recorded or synthetic session, play, pause, step) and events drawer, in simulator mode only | all | REQ-UI-046 |
@@ -71,8 +103,8 @@ Each is added in V1's visual language; none changes V1's layout beyond its own p
 | A14 | Manual route badge next to BUY/SELL and on every order row; `AUTO: …` Dry Run chip; red `REAL ORDER` confirmation for a live account | Manual, Positions, top bar | REQ-UI-050 |
 | A19 | Safety state in the top bar: `DEGRADED` with scope and reason, `HALTED` with the cause and a re-authenticated Resume control | top bar | REQ-UI-058 |
 
-A1–A17 are the prototype gate of REQ-UI-049. A18 and A19 need the engine and arrive with their
-milestone (27).
+A1–A17, except A13, are the prototype gate of REQ-UI-049. A13 is built in M1 and is an exit
+condition of M1 (27, ADR-0040). A18 and A19 need the engine and arrive with their milestone (27).
 
 ### 1c. V1 behaviour kept on purpose
 
@@ -88,7 +120,7 @@ milestone (27).
 
 Spreads have their own engine desk (14 §9), their own live topics, their own
 statistics and one owning page (Spreads). Their results count toward the wealth plan chosen in
-the ticket, by default the active plan (REQ-SPR-010, 14 §10). Positions and Analytics never list spreads; single-leg stats never count
+the ticket, by default the active plan, or toward none (REQ-SPR-010, 14 §10). Positions and Analytics never list spreads; single-leg stats never count
 them. Manual carries a one-line summary and may offer V1's spread ticket (REQ-UI-009); the
 Dashboard and Portfolio show
 one "Spreads" summary line each.
@@ -130,10 +162,11 @@ Dry Run and waits for the owner's Go Live (REQ-UI-051).
 
 **F3 Automated single-leg trade.** Scanner fires → Veera Rules → strike by delta → VOG
 (INSUFFICIENT_DATA rejects) → TradeProposal → the RiskAuthority sizes it from the risk settings
-and applies the rails (a size below one contract ends as NO_TRADE, 30 §3) → ApprovedIntent →
+and applies the rails, then lowers it to what the plan's free capital allows (a size below one
+contract ends as NO_TRADE, 30 §3, §3a) → ApprovedIntent →
 entry → fill → one protective target sell → shield (hard stop, time stop, max hold) → exit fill →
-broker-zero → receipt → one wealth posting. The wealth plan sizes nothing; it receives the
-result (REQ-WM-015). A strategy version without the owner's live approval runs this path in Dry
+broker-zero → receipt → one wealth posting. The wealth plan never raises a size and never forces a
+trade; it receives the result (REQ-WM-015). A strategy version without the owner's live approval runs this path in Dry
 Run only (16 §8). Seen in: Trade Story (decision) → Positions (open) → Analytics (closed) →
 Wealth (tracker).
 
@@ -141,7 +174,7 @@ Wealth (tracker).
 or 🧪 SIM, red `REAL ORDER` for a live account) → strip shows the order with its destination,
 then the position → exit with `X` or the strip button. Manual orders follow the manual route,
 not Auto Dry Run (16 DRY-9). Manual positions are USER_MANAGED unless TRG or PROTECTION_ONLY
-was chosen.
+was chosen. With TRG off the ticket says that nothing will protect the position.
 
 **F5 Spread trade.** Spreads (Quick spread, REQ-UI-028) or Manual (MULTI ticket) → structure,
 side, delta, width → quantity entered by the owner and checked by the RiskAuthority
@@ -183,7 +216,7 @@ range and book. A win is a receipt with `net > 0`. Expectancy = Σ net ÷ trades
 | VIX regime | win % and expectancy per VIX bucket at entry (< 15, 15–20, 20–25, ≥ 25) | Set the VIX gate | Analytics |
 | Execution quality | avg slippage (fill − limit, in ticks) per broker; fill-to-protection p50/p99 | Change entry discount or broker | Analytics |
 | Daily loss used | today's realized + open P&L vs `risk.max_daily_loss_owner` | Stop for the day | Dashboard |
-| Plan vs actual | this week's actual vs plan target for the active plan | See whether the book is ahead of or behind the plan; it changes no size (REQ-WM-015) | Portfolio |
+| Plan vs actual | this week's actual vs plan target for the active plan | See whether the book is ahead of or behind the plan; this comparison changes no size (REQ-WM-015) | Portfolio |
 | Spread table | per structure: trades, win %, avg credit kept %, breach count, exit mix | Tune width, delta and spread exits | Spreads |
 | Spreads account (D-38) | booked-P&L curve over a chosen range; win rate, profit factor, expectancy, average win and loss, best, worst, maximum drawdown, streak, average hold, trades; splits by direction, structure, exit and width | See which structures, directions and widths earn, and how deep the worst fall was | Spreads |
 
@@ -212,7 +245,7 @@ REQ-UI-055).
 | Rapid Shield / Day Shield | Yes, per position | Site copy is out of date (it says entry halt / daily ceiling) |
 | Daily loss ceiling | Yes, as a risk rail | `risk.max_daily_loss_owner`, Dashboard stat |
 | Multi-broker, one path | Yes: IBKR and tastytrade (REQ-G-003) | tastytrade is certified in its sandbox first, then by owner-approved smallest-size live orders (REQ-TEST-005) |
-| Wealth plans, plan vs actual, compounding curve, milestones, trade diary | Yes, as a tracker | Wealth, Analytics. A plan is a hypothetical objective, never an expected return, and sizes no trade (REQ-WM-001, REQ-WM-015) |
+| Wealth plans, plan vs actual, compounding curve, milestones, trade diary | Yes, as a tracker, and the reached stage as an upper bound of a trade's size | Wealth, Analytics. A plan is a hypothetical objective, never an expected return, and never raises a size or forces a trade (REQ-WM-001, REQ-WM-015) |
 | Paper/live isolation, simulated trades never touch capital | Yes | 16 |
 | Manual-trade sovereignty | Yes | REQ-PRT-013 |
 | Telegram and email alerts, live event feed, Trade Story | Yes | 17, Dashboard, Trade Story |

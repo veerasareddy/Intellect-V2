@@ -1,15 +1,17 @@
 # 30 — Risk authority
 
 One component decides how much may be risked on a new position: the RiskAuthority, in
-`trading::risk`, on the trading-core thread (ADR-0029, ADR-0024, REQ-A-010). Nothing else sizes,
-applies a rail, reserves risk or approves an entry. It never gates an exit (REQ-SAF-004).
+`trading::risk`, on the trading-core thread (ADR-0029, ADR-0024, ADR-0042, REQ-A-010). Nothing else
+sizes, applies a rail, reserves risk or approves an entry. It never gates an exit (REQ-SAF-004).
+The stage a wealth plan has reached is an upper bound of an automated entry's size: it can lower a
+quantity and never raise one (§3a).
 
 ## 1. The three records (REQ-RSK-001)
 
 | Record | Made by | Holds | Cannot hold |
 |---|---|---|---|
 | `TradeProposal` | Signal pipeline (pure, 12 §5) | `decision_id`, strategy id and version, scanner id and version, config version, ContractId, direction, entry terms (limit basis and price, timeout), exit terms (shield, target with its source), market snapshot | Any quantity or risk claim |
-| `ApprovedIntent` | RiskAuthority | The proposal, unchanged; quantity; `risk_capital`, risk fraction and `loss_per_unit` used; every rail with the value it compared; the reservation; `expires_at` | A term that differs from the proposal |
+| `ApprovedIntent` | RiskAuthority | The proposal, unchanged; quantity; `risk_capital`, risk fraction and `loss_per_unit` used; every rail with the value it compared; the trade's wealth plan; for an automated entry the values of the plan step (§3a): environment, week in use, milestone, stage capital, what of it was in use, `qty_risk`, `qty_plan` and which one decided, or "plan not connected" or "no plan read"; the reservation; `expires_at` | A term that differs from the proposal |
 | Order | AccountAuthority | The intent, unchanged; OrderId and NativeOrderIdentity | A changed contract, side, quantity, price or exit term |
 
 All three are immutable and journaled. An `ApprovedIntent` can be constructed only in
@@ -25,7 +27,8 @@ quantity in it (§6).
 signal pipeline : session and window → cooling → strategy conditions → strike selection → VOG
                   → TradeProposal                                   (12 §5)
 trading core    : plan version ACTIVE? (REQ-STU-007) → live approval? (16 §8, else Dry Run)
-RiskAuthority   : size (§3) → bounds (§4) → rails (§4) → reserve (§5)
+RiskAuthority   : size (§3) → bounds (§4) → rails (§4)
+                  → plan step (§3a, automated entries only) → reserve (§5)
                   → ApprovedIntent
 AccountAuthority: mode and route → quote qualified → price band → venue ready and capable
                   → intent unexpired, reservation held                (REQ-API-009)
@@ -44,8 +47,10 @@ risk_fraction = min(risk.per_trade_risk_pct, the strategy's own fraction if it s
 risk_budget   = floor_cents(risk_capital × risk_fraction)
 loss_per_unit = entry_limit × multiplier × stop_fraction     long option
               = max_loss_per_unit                            spread (14 §10)
-qty           = floor(risk_budget ÷ loss_per_unit)
+qty_risk      = floor(risk_budget ÷ loss_per_unit)
 ```
+
+`qty_risk` is the quantity the risk settings give. The approved quantity is never above it (§3a).
 
 | Term | Definition |
 |---|---|
@@ -82,10 +87,89 @@ The three defaults (`risk.per_trade_risk_pct`, `risk.max_position_cost_pct`,
 `risk.size_on_full_premium`) are the owner's to set (D-41). No value is ever chosen to reach a
 wealth-plan target.
 
+## 3a. The plan step: the stage bounds the size (REQ-RSK-002, REQ-WM-015, ADR-0042)
+
+This is the last step before the reservation, for automated entries only. §3 sizes the entry, and
+§4 judges every bound and rail on `qty_risk`. An entry that is refused there is refused, whatever
+the plan says. Only then:
+
+```
+free_plan_capital = stage_capital − in use, never below zero
+qty_plan          = floor(free_plan_capital ÷ (entry_limit × multiplier))
+qty               = min(qty_risk, qty_plan)
+```
+
+| Term | Definition |
+|---|---|
+| The plan of the trade | The lane's `wealth_plan` in force at the entry decision (18). It is fixed there and stored in the order record and on the trade (REQ-SIG-004, 10 §3) |
+| `stage_capital` | The capital of the stage the plan's book has reached in this environment, after the losses not posted yet (15 §2). It comes as one value with the week and the milestone behind it. The trading core computes it from its own state at that moment; it is never read from a projection table |
+| `in use` | The committed risk of the plan's trades (§5) |
+| Rounding | Down, always. There is no sizing credit and no floor credit |
+| Below one contract | The Decision ends NO_TRADE with `SIZE_BELOW_ONE_CONTRACT`. Its evidence names `qty_risk`, `qty_plan` and which one decided. When §3 alone gives less than one contract, the plan is not asked: `qty_plan` is recorded as "not judged" and the risk settings decided |
+| Reservation | For `qty` (§5) |
+| Price moved | A void intent is sized again from §3 on, this step included |
+
+**The stage is unknown.** The Decision ends NO_TRADE with `PLAN_CAPITAL_UNKNOWN` and its cause. No
+size is guessed. The scope of the block is in 16 §7.
+
+| Cause in the evidence | When |
+|---|---|
+| `BOOK_NOT_OPENED` | The plan has no opened book in this environment (15 §6) |
+| `LADDER_MISSING`, `LADDER_CHECK_FAILED` | The plan's ladder is missing, or it failed its check (15 §1) |
+| `WEALTH_DRIFT` | `wealth_drift` of this book is not zero (15 §7) |
+| `NOT_CONNECTED` | A live automated entry in a build that has no plan step yet (below) |
+
+A completed plan is not unknown: the row of its last week stays in use (15 §2).
+
+**Before the plan is connected.** The plan step is built with the task list that first writes a
+wealth posting, M6 at the latest (27). Until then an automated entry on the simulator or on a paper
+account is sized by §3 and §4 alone, and its Decision says "plan not connected". A live automated
+entry is refused with `PLAN_CAPITAL_UNKNOWN`. "Not connected" is a property of the build and no stored
+state: a build without the plan step says so at every automated entry, and a build with it judges every
+one. The state ends with the first build that has the step. A rollback to the build before it (25 §5)
+brings it back, and a live entry is refused there as before. In a build that has the step an automated
+entry ends NO_TRADE with the cause `BOOK_NOT_OPENED`, on paper too, until the owner has opened the book
+(15 §6). Earlier paper results are not carried into it (15 §2).
+
+**Dry Run and backtests.** A Dry Run entry uses the stage of its environment's book, which DRY trades
+never move (REQ-WM-005). A backtest reads no plan and is sized by §3 and §4 alone (33 §4).
+A backtest, a preview and the session player say "no plan read".
+
+**What a stage is worth.** Plan WM235K, amounts in US dollars, computed from the ladder file:
+
+| Case | Book capital | Week in use | Held | Traded part | Stage capital |
+|---|---|---|---|---|---|
+| Opened | 5,000 | 1 | 0 | 5,000 | 5,000 (TradeStart) |
+| A gain of 1,200 | 6,200 | 1 | 0 | 6,200 | 6,150 (T1) |
+| Then a loss of 700 | 5,500 | 1 | 0 | 5,500 | 5,000 (TradeStart) |
+| Below the seed | 4,500 | 1 | 0 | 4,500 | 4,500 |
+| Week 1 completes | 9,305 | 2 | 3,475 | 5,830 | 5,225 (T1) |
+| The planned withdrawal of 1,582 | 7,723 | 2 | 3,475 | 4,248 | 4,248 (TradeStart) |
+| Then a loss of 1 | 7,722 | 2 | 3,475 | 4,247 | 4,247 |
+
+**What it does to a size.** Full-premium sizing on, nothing open, book just opened:
+
+| Account equity | Option | `risk.per_trade_risk_pct` | Stage capital | `qty_risk` | `qty_plan` | Quantity | Capital used |
+|---|---|---|---|---|---|---|---|
+| $5,000 | SPY at 0.45 | 1.0, the proposed value | $5,000 | 1 | 111 | 1 | $45, 0.9% of the stage |
+| $5,000 | SPY at 0.45 | 5.0, the highest value 18 allows | $5,000 | 5 | 111 | 5 | $225, 4.5% of the stage |
+| $200,000 | SPX at 4.00 | 5.0 | $5,000 | 25 | 12 | 12 | $4,800, 96% of the stage |
+
+- The plan decides only when the free plan capital is below the risk budget divided by
+  `stop_fraction`: an account much larger than the plan, a low stage, or a stage that is mostly in
+  use. In the first two rows it changes no size.
+- Where the plan decides, a stage reached after a win raises the size of the next trade
+  (5,000 → 6,150 is +23%), never above the risk settings.
+- The values in these tables show the arithmetic. None of them is a recommendation, and no stage is
+  expected to be reached.
+
 ## 4. Bounds and rails (REQ-RSK-004, REQ-SIG-012)
 
 An approved quantity satisfies all of these, or the entry is refused with the named reason. A
-rail refuses; it never reduces a quantity silently.
+rail refuses; it never reduces a quantity silently. For an automated entry `qty` in this table is
+`qty_risk`, and "this reservation" is the one `qty_risk` would need: every row is judged before the
+plan step, so a plan never lets an entry pass that the risk settings alone would refuse. The approved
+quantity is `qty_risk` or less, so it satisfies every row too.
 
 | Check | Rule | Refusal |
 |---|---|---|
@@ -98,7 +182,7 @@ rail refuses; it never reduces a quantity silently.
 | Max per-contract quantity | Against the configured cap | `RISK_MAX_QTY` |
 | Max orders per second | Against the configured rate | `RISK_ORDER_RATE` |
 | Fat-finger band | Limit price against the NBBO | `RISK_FAT_FINGER` |
-| Kill switch, safety state | 16 §7 | The block's reason |
+| Kill switch, safety state | 16 §7; the block of a wealth plan is judged in §3a | The block's reason |
 
 For an automated entry the sizing of §3 already satisfies the first row; the rest can still
 refuse it.
@@ -107,9 +191,10 @@ refuse it.
 
 | Step | Record | Rule |
 |---|---|---|
-| Reserve | Inside `OrderCreated`: `reservation{amount}` | Amount = worst-case loss of the order: premium × qty × multiplier for a long option (the full premium, whatever the stop), `max_loss` for a spread |
+| Reserve | Inside `OrderCreated`: `reservation{amount}`, beside the trade's wealth plan | For the approved quantity. Amount = worst-case loss of the order: premium × qty × multiplier for a long option (the full premium, whatever the stop), `max_loss` for a spread |
 | Release | `RiskReservationReleased` | Only when the order is terminal with evidence. Never on a timeout; an UNKNOWN order keeps its reservation (L17) |
-| Refused before send | `RiskReservationReleased` | An order that was created and then refused locally before anything was written to the venue (a rail, a safety state, a void or expired intent) ends NOT_SENT (08 §Order, T-FSM-233). The refusal record is the evidence, and the reservation is released in full |
+| Refused before send | `RiskReservationReleased` | An order that was created and then refused locally before anything was written to the venue (a rail, a safety state, a void or expired intent), or withdrawn by the trading core because its record did not become durable in time (10 §2), ends NOT_SENT (08 §Order, T-FSM-233). Only a create ends so: a withdrawn cancel or change releases nothing. The refusal record is the evidence, and the reservation is released in full |
+| An order that comes back after its end (ADR-0041) | `OrderAcked` or `ExecutionConfirmed` | Its end was wrong (08 T-FSM-312). It holds its reservation again at once, for what can still fill, also when that takes committed risk above the capital: the invariant below then blocks entries. The engine cancels the order |
 | Fill | — | The filled part of a reservation becomes the committed risk of the open allocation |
 | Boot | — | Committed risk is rebuilt from allocations, reservations and watches in the journal. No approval until every venue is past SYNCING and its summary is fresh |
 
@@ -125,6 +210,24 @@ invariant      : risk_capital − committed_risk ≥ 0 at every approval
 Committed risk falls only when its cause ends with evidence. The invariant
 `risk_committed_over_capital` (20) reports any breach; a breach blocks all entries.
 
+**What a plan has in use (§3a, ADR-0042).** The same four terms, summed only over the trades whose
+stored plan is this one, in the same environment and book, whatever their origin or account. A
+manual trade and a spread count when their ticket named the plan. Real trades never count DRY
+trades, nor the reverse. This is a part of the committed risk and no second reservation: one
+reservation counts in both sums.
+
+**A change that adds exposure (ADR-0042).** It is any change to a working entry after which the
+worst-case loss of the order is higher: more quantity, a higher buy limit, a higher net debit or a lower
+net credit. On an automated entry more quantity or a higher limit, each by itself, is refused with
+`INTENT_TERMS_CHANGED`, because its quantity and limit come from its ApprovedIntent (§1); the order stays
+as it is. On a manual entry or a spread, the engine's repricing of a combo (14 §3) included, the
+RiskAuthority judges the new terms against the rows of §4 that §6 names, before the change is sent. `qty`
+is then the new total, and this order's own reservation and open fills are left out of the sums, because
+the new total counts them. A change that breaks a row is refused with that row's reason and never resized;
+the order stays as it is. The raised reservation is journaled in `OrderReplaceRequested`. It falls back
+only when the venue refused the change (T-FSM-038) or it was withdrawn before its release (T-FSM-252);
+while it is unanswered or unsettled the higher amount stays.
+
 ## 6. Manual orders (REQ-RSK-007)
 
 The owner chooses the quantity. The RiskAuthority checks it against every row of §4 except the
@@ -132,25 +235,33 @@ first (the per-trade risk budget is a sizing rule for automated entries and is s
 ticket as information). A broken rail refuses the order with its reason; the quantity is never
 changed. Preflight (19) runs the same checks and shows each one before the owner confirms.
 
+The ticket names the wealth plan the trade counts toward: by default the active plan, or none. The
+choice is stored with the order (§5). It changes no quantity and refuses no order, also when the
+plan's stage is unknown. The ticket shows the plan's free capital as information (§3a, ADR-0042). When
+the plan's book is not opened in that environment, it says that the result will not count (15 §2).
+
 ## 7. No escalation (REQ-RSK-008, REQ-WM-015)
 
-- No risk setting rises by itself. Size does not grow after a loss, after a win, to recover a
-  drawdown or to reach a plan week.
+- No risk setting rises by itself, and nothing is sized above what the risk settings allow. A loss,
+  a withdrawal, a negative correction, a drawdown or a shortfall against a plan never raises the
+  quantity above what the same proposal would have got immediately before it, with the same positions
+  open. A gain raises it only through real equity (§3) and through a stage the book has reached (§3a).
 - Raising `risk.per_trade_risk_pct`, `risk.max_position_cost_pct`, `risk.capital_cap` or a rail
   is an owner command with re-authentication, recorded with the old and new value.
 - No trade is forced or hurried. A session with no qualifying setup ends with no trade.
-- The wealth tracker (15) is not an input here. `trading::risk` does not import `trading::wealth`
-  (06 L19).
+- The wealth tracker (15) gives one value to §3a, the stage capital. No milestone the book has not
+  reached, no shortfall, no journey state and no week grade is an input. `trading::risk` imports only
+  the type of that value from `trading::wealth` (06 L19).
 
 ## 8. Tests
 
 | Test | Proves |
 |---|---|
 | T-RSK-001 | An intent whose terms differ from its proposal is refused; the account cannot be called without an `ApprovedIntent` (compile-fail test) |
-| T-RSK-002 | Property: for every capital, fraction, price, multiplier and stop, `qty × loss_per_unit ≤ risk_budget` |
-| T-RSK-003 | Property: rounding is down; a result below one contract is NO_TRADE; a one-tick move voids the intent |
-| T-RSK-004 | Property: cost never exceeds the cost bound or buying power; each refusal carries its evidence |
+| T-RSK-002 | Property: for every capital, fraction, price, multiplier and stop, `qty × loss_per_unit ≤ risk_budget`; for every stage capital and every amount in use, `qty = min(qty_risk, qty_plan)`; an entry that §4 refuses on `qty_risk` is refused with every plan |
+| T-RSK-003 | Property: rounding is down; a result below one contract is NO_TRADE, and its evidence names both quantities and which one decided; a one-tick move voids the intent |
+| T-RSK-004 | Property: cost never exceeds the cost bound or buying power; each refusal carries its evidence; a change that adds exposure to a manual entry or a spread is judged for the new total before it is sent, on an automated entry more quantity or a higher limit, each by itself, is refused with `INTENT_TERMS_CHANGED`, and a refused change leaves the order and its reservation as they were (§5) |
 | T-RSK-005 | Replay of a losing streak: committed risk never exceeds risk capital; reservations survive a restart; nothing is released on a timeout |
 | T-RSK-006 | An expired intent is refused; the account cannot alter a term |
 | T-RSK-007 | A manual quantity that breaks a rail is refused, never resized |
-| T-RSK-008 | After any sequence of wins and losses the risk settings are unchanged; a limit rises only by the re-authenticated command |
+| T-RSK-008 | After any sequence of wins and losses the risk settings are unchanged; a limit rises only by the re-authenticated command; on all five ladders no loss, withdrawal or negative correction raises the stage capital |

@@ -9,8 +9,8 @@ Instruments: SPX, SPY and QQQ are traded; the VIX is read for context and never 
 The owner approved the task list of the first milestone on 2026-12-23
 (`docs/proposals/2026-12-23-m0-task-list.md`). Independent reviews followed; their corrections
 are in ADR-0036, and the owner renewed the freeze with it. A comparison with V1 followed; its
-corrections are in ADR-0037, and the owner renewed the freeze again on 2026-12-24, and once more
-that day with ADR-0038 and ADR-0039. The UI, the specification and the first Rust crates exist.
+corrections are in ADR-0037, and the owner renewed the freeze again on 2026-12-24, and twice
+more that day, with ADR-0038 and ADR-0039 and with ADR-0040 to ADR-0043. The UI, the specification and the first Rust crates exist.
 There is no trading engine, no broker connection and no network call yet. Now: milestone **M0**,
 an installable shell with CI on three operating systems (`docs/spec/plan/27-roadmap.md`).
 

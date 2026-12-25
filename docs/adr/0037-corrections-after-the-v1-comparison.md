@@ -1,5 +1,9 @@
 # ADR-0037 — Corrections and accepted decisions after the comparison with V1
 
+> **Amended by ADR-0040 on 2026-12-24** (owner decision D-50): the text of ten rows of section B is written there: CR-30, CR-34, CR-45, CR-56, CR-57, CR-59, CR-92, CR-93, CR-95 and CR-96. The owner renewed the freeze with that record the same day (D-61). Of the rows due before the M1 task list, CR-36, CR-37, CR-38, CR-44, CR-46, CR-81, CR-84 and CR-91 stay in section B; ADR-0040 says what each waits for. Where the two differ, the later record wins.
+> **Amended by ADR-0041 on 2026-12-24** (owner decision D-50): the text of four more rows of section B is written there: CR-37, CR-38, CR-44 and CR-91. The owner renewed the freeze with that record the same day (D-61). Where the two differ, the later record wins.
+> **Amended by ADR-0042 on 2026-12-24** (owner decisions D-58 and D-54): the text of CR-64, a row of section B, is written there, with CR-31, CR-62, CR-63 and CR-65, which section C lists as open and the owner has decided since. The owner renewed the freeze with that record the same day (D-61). Where the two differ, the later record wins.
+
 **Status:** Accepted — owner decision D-50 ("Apply as recommended", 2026-12-24), for the 44 rows
 of `docs/proposals/2026-12-24-v1-comparison-register.md` that are not marked OWNER and for its
 twelve corrections of text. **The owner renewed the freeze on 2026-12-24 by typing

@@ -7,6 +7,7 @@
 **Freeze renewed on 2026-12-23 (decision D-47):** with ADR-0036, the M0 readings and the corrections of the independent reviews (decisions D-45 and D-46).
 **Freeze renewed on 2026-12-24 (decision D-51):** with ADR-0037, the corrections after the comparison with V1 (decision D-50). Its section B lists accepted decisions whose text is not written yet; until a row's text is written and frozen, this text stands.
 **Freeze renewed on 2026-12-24 (decision D-56):** with ADR-0038, one configuration version per save and values that wait to take effect (decision D-52), and ADR-0039, the readings of the M1b task list (decision D-48). Section B of ADR-0038 lists accepted decisions whose text is not written yet; until a row's text is written and frozen, this text stands.
+**Freeze renewed on 2026-12-24 (decision D-61):** with ADR-0040, ten of the accepted rows due before the M1 task list (decision D-50); ADR-0041, the exit path (decisions D-46 and D-50); ADR-0042, the stage a wealth plan has reached as an upper bound of a trade's size, under the risk settings (decision D-58); and ADR-0043, the paper sign-in of the capability spike (decision D-60). Section A of the first three names every changed text. Section B of ADR-0040 names the rows still not written; until a row's text is written and frozen, this text stands. The figures that ADR-0040 and ADR-0041 leave open are the owner's.
 
 A change to this specification needs a decision record, the owner's approval and a new freeze
 (`../adr/README.md`). Writing a result into a cell or a licence row of 31 is not such a change:
@@ -51,10 +52,10 @@ file by number.
 | 13 | [Protection](trading/13-protection.md) | The single-sell rule, shields, the stop ladder |
 | 14 | [Spreads](trading/14-spreads.md) | Multi-leg plans, combos, spread exits |
 | 16 | [Modes and safety states](trading/16-modes-and-safety-states.md) | Dry Run, environments, NORMAL / DEGRADED / HALTED, strategy live approval |
-| 30 | [Risk authority](trading/30-risk-authority.md) | Proposal → approved intent → order, sizing, rails, the risk budget |
+| 30 | [Risk authority](trading/30-risk-authority.md) | Proposal → approved intent → order, sizing, rails, the plan step, the risk budget |
 | | **money/** | |
 | 09 | [Ledger](money/09-ledger.md) | Double-entry ledger, FIFO lots, receipts, worked example |
-| 15 | [Wealth tracker](money/15-wealth.md) | Five plans as a tracker and a projection; never sizing |
+| 15 | [Wealth tracker](money/15-wealth.md) | Five plans as a tracker and a projection; the stage capital, an upper bound of a trade's size |
 | | **data/** | |
 | 10 | [Storage](data/10-storage.md) | The journal, projections, schema, integrity, backups |
 | 11 | [Market data](data/11-market-data.md) | Instrument registry, feeds, bars, indicators, history keeper, recorder |
@@ -86,7 +87,7 @@ Each row is a claim to be proven by the tests named beside it, not a promise.
 | Choice | Why it matters | Proven by |
 |---|---|---|
 | **One evaluator.** The scanner, validation, preview, replay, backtest, Dry Run, paper and live all run the same rule code | A rule cannot mean one thing in a backtest and another in live trading | REQ-SIG-014, T-TEST-013, T-TEST-014 |
-| **One risk authority.** A strategy proposes; only the RiskAuthority sizes and approves, on real capital | Size never comes from a plan target, and no path reaches an order without approval | REQ-RSK-001, T-RSK-002 |
+| **One risk authority.** A strategy proposes; only the RiskAuthority sizes and approves, on real capital | A plan can lower a size and never raise one, no plan target is an input, and no path reaches an order without approval | REQ-RSK-001, T-RSK-002 |
 | **One writer.** One trading-core thread owns orders, fills, positions, protection and the ledger | V1's worst incidents came from several components writing the same state | REQ-A-001, T-A-001 |
 | **Ledger first.** Every fill and fee is an immutable double-entry posting; positions, P&L and receipts are calculated from it | Accounting drift becomes impossible rather than detected afterwards | REQ-ACC-002, T-ACC-002 |
 | **Protection as desired state.** The engine computes what must be protected and converges the broker to exactly one live protective sell | Never unprotected, never oversold | REQ-PRT-002, T-PRT-002 |

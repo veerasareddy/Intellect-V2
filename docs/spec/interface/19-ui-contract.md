@@ -119,24 +119,25 @@ unique in this file. A keyed topic (`quotes`, `chain`, `bars`) has one row; its 
 | `QUERY spreads.state` | api (read model) | Return the Spreads page state over a range (D-38) | T-API-059 |
 | `QUERY spreads.closed` | api (read model) | Return closed spreads with receipts | T-API-060 |
 | `QUERY positions.list` | api (read model) | Return positions with protection state | T-API-037 |
-| `COMMAND positions.limit_exit` | AccountAuthority | Exit one position with a limit order | T-API-038 |
+| `COMMAND positions.limit_exit` | AccountAuthority | Exit one position, its whole open quantity, with one limit order of the owner's own (§4) | T-API-038 |
 | `COMMAND positions.flatten` | AccountAuthority | Exit one position at market via the ladder | T-API-039 |
 | `COMMAND positions.flatten_all` | AccountAuthority | Exit every position | T-API-040 |
 | `COMMAND positions.set_policy` | AccountAuthority | Set the management policy of one position | T-API-041 |
+| `COMMAND positions.assign_execution` | AccountAuthority | Say which trade a sale at the broker belongs to (§4) | T-API-168 |
 | `QUERY trades.list` | api (read model) | Return the filtered single-leg trade list | T-API-042 |
 | `QUERY trades.get` | api (read model) | Return one trade | T-API-043 |
 | `QUERY trades.timeline` | api (read model) | Return one trade's journal events in order | T-API-044 |
 | `QUERY trades.study` | api (read model) | Return one closed single-leg trade's study (REQ-UI-054) | T-API-115 |
 | `QUERY receipts.get` | api (read model) | Return one receipt with every revision | T-API-045 |
 | `QUERY portfolio.summary` | api (read model) | Return per-broker balances with today's P&L | T-API-046 |
-| `QUERY portfolio.growth` | api (read model) | Return the account growth series | T-API-047 |
+| `QUERY portfolio.growth` | api (read model) | Return the trade-results curve: per account, the running final result of its closed trades (§4) | T-API-047 |
 | `QUERY wealth.plans` | api (read model) | Return plans with current state | T-API-048 |
 | `QUERY wealth.ladder` | api (read model) | Return one plan's weekly ladder | T-API-049 |
 | `QUERY wealth.journal` | api (read model) | Return one plan's postings | T-API-050 |
 | `QUERY wealth.projection` | WealthTracker | Return the projection from the owner's closed trades with its sample size (REQ-WM-016) | T-API-128 |
 | `COMMAND wealth.set_active_plan` | AccountAuthority | Select the active plan | T-API-051 |
 | `COMMAND wealth.withdraw` | AccountAuthority | Record a withdrawal | T-API-052 |
-| `COMMAND wealth.adjust` | AccountAuthority | Record an audited adjustment, reset or repair | T-API-053 |
+| `COMMAND wealth.adjust` | AccountAuthority | Record a re-authenticated, audited opening, adjustment, reset or repair of one plan's book (15 §6) | T-API-053 |
 | `QUERY scanners.list` | SignalEngine read model | Return scanners and OSS with live status | T-API-054 |
 | `QUERY signals.tape` | SignalEngine read model | Return the most recent signal-tape rows (REQ-UI-035) | T-API-129 |
 | `QUERY decisions.list` | api (read model) | Return the filtered decision log | T-API-055 |
@@ -219,7 +220,7 @@ unique in this file. A keyed topic (`quotes`, `chain`, `bars`) has one row; its 
 | `EVENT topic.decisions` | SignalEngine read model | Publish the last 200 decisions | T-API-158 |
 | `EVENT topic.scanners` | SignalEngine read model | Publish scanner and OSS status with each signal | T-API-159 |
 | `EVENT topic.studio` | ConfigAuthority | Publish definitions with state, version and live approval | T-API-160 |
-| `EVENT topic.wealth` | WealthTracker | Publish the active plan state with each posting | T-API-161 |
+| `EVENT topic.wealth` | WealthTracker | Publish the active plan's state in the environment in force with each posting | T-API-161 |
 | `EVENT topic.alerts` | notify | Publish unacknowledged in-app alerts | T-API-162 |
 | `EVENT topic.health` | engine | Publish the readiness strip, invariants, feed ages and Doctor summary | T-API-163 |
 | `EVENT topic.latency` | engine | Publish histogram summaries | T-API-164 |
@@ -240,7 +241,7 @@ are never reused:
 | T-API-114 | Progress of a delete or pause in phases | Archive and pause are one step (ADR-0033) |
 
 T-API-027, T-API-028, T-API-062 and T-API-063 were dropped in earlier revisions and stay
-unused. New operations take ids above T-API-167.
+unused. New operations take ids above T-API-168.
 
 `QUERY spreads.state` takes an optional range: `today`, `7d`, `30d`, `all`, or `custom` with `from` and `to` days in the market's own zone. It returns open spreads with legs and result at expiry, working orders, the headline figures (including total today and session seconds left), book risk (most it can make, nearest short strike), the closed spreads in the range with direction, width, risk and per-leg fills in and out, the Spreads account over the range (curve, twelve figures, splits by direction and width) and the recent-form strip (last twenty results; it ignores the range). The engine computes every figure; the page only filters, pages and exports what it received (D-38).
 
@@ -255,18 +256,21 @@ can answer with or show. A code of another spec keeps the meaning that spec give
 | `INVALID_SHAPE` | The body does not match the contract type; `evidence` names the field | REQ-API-008 |
 | `NOT_LOGGED_IN` | The app is locked and the operation needs the owner session | REQ-SEC-001 |
 | `UNKNOWN_ID` | The id named by the operation does not exist | REQ-A-018 |
-| `REAUTH_REQUIRED` | A re-authenticated command came without valid `reauth` | REQ-DRY-010, REQ-SAF-002, REQ-RSH-006 |
+| `REAUTH_REQUIRED` | A re-authenticated command came without valid `reauth` | REQ-DRY-010, REQ-SAF-002, REQ-RSH-006, 21 §5 |
 | `PLATFORM_NOT_READY` | The owner component has not finished its boot gate | 16 §7 |
 | `CONFIRMATION_REQUIRED` | Live Dry Run is turned off without `confirm` | REQ-DRY-002 |
 | `RTH_RESTART_BLOCKED` | A restart or quit inside the session window does not confirm the open positions and working orders | REQ-API-007 |
 | `OUT_OF_SCOPE` | A venue, instrument or option class outside the closed sets is named | REQ-G-010 |
-| `HALTED_RESUME_REQUIRED` | An entry, Go Live, a config apply or an approval is asked while the safety state is HALTED | REQ-SAF-002, 16 §7 |
+| `HALTED_RESUME_REQUIRED` | An entry, Go Live, a config apply, a wealth command or an approval is asked while the safety state is HALTED, or the record of an accepted command of the list in 10 §2 could not be confirmed as stored (§4): a config apply, rollback or import, a Studio apply or resume, a strategy approval, a Go Live, Dry Run off, a change of environment or manual route, a kill-switch release, a wealth command | REQ-SAF-002, 16 §7 |
 | `KILL_SWITCH` | An entry is asked while the kill switch is engaged | 16 §4 |
 | `MANUAL_ROUTE_UNCONFIRMED` | The first live manual order after install or a route change | REQ-DRY-009 |
 | `SWITCH_CONFLICT` | An instrument switch meets open exposure and is not confirmed | REQ-MD-012 |
 | `PREFLIGHT_TOKEN_INVALID` | A preflight token is used twice, has expired, or a bound field changed | REQ-API-006 |
-| `INTENT_TERMS_CHANGED` | An ApprovedIntent differs from its TradeProposal | REQ-RSK-001 |
-| `SIZE_BELOW_ONE_CONTRACT` | Sizing rounds down to less than one contract; the Decision ends as NO_TRADE | REQ-RSK-003 |
+| `INTENT_TERMS_CHANGED` | An ApprovedIntent differs from its TradeProposal, or a change would give a working automated entry more quantity or a higher limit, each by itself; the order stays as it is | REQ-RSK-001, 30 §5 |
+| `SIZE_BELOW_ONE_CONTRACT` | Sizing rounds down to less than one contract, or the free capital of the lane's wealth plan is less than one contract needs; the Decision ends as NO_TRADE and names both quantities and which one decided | REQ-RSK-003, 30 §3a |
+| `PLAN_CAPITAL_UNKNOWN` | The stage capital of an automated entry's wealth plan is unknown in its environment, or a live automated entry has no connected plan; the Decision ends as NO_TRADE. Go Live is refused with it while such a block stands | REQ-WM-015, 30 §3a, 16 §7 |
+| `TRADES_NOT_FINAL` | The book of a wealth plan would be opened or reset while a trade that names the plan in that environment is unfinished (15 §6); `evidence` names the trades | REQ-WM-003, 15 §6 |
+| `WEALTH_COMMAND_REFUSED` | A command that posts comes before the opening of the plan's book, a book is opened a second time, or a REPAIR comes without a drift; `evidence` names the cause | REQ-WM-007, 15 §6 |
 | `RISK_BUDGET_EXCEEDED` | `qty × loss_per_unit` is above the risk budget | REQ-RSK-004 |
 | `POSITION_COST_EXCEEDED` | The position cost is above `risk.max_position_cost_pct` of risk capital | REQ-RSK-004 |
 | `INSUFFICIENT_BUYING_POWER` | The broker's buying power after committed reservations does not cover the order | REQ-RSK-004 |
@@ -276,10 +280,17 @@ can answer with or show. A code of another spec keeps the meaning that spec give
 | `STRATEGY_NOT_ACTIVE`, `SCANNER_NOT_ACTIVE` | A proposal names a version that is not ACTIVE in the plan in force | REQ-STU-007 |
 | `QUOTE_NOT_QUALIFIED` | The exact contract's quote is not execution-qualified | REQ-MD-015 |
 | `FEED_STALE` | The feed of the instrument or its underlying is STALE or DOWN | REQ-MD-002 |
+| `GREEKS_STALE` | The Greeks of a strike are older than `md.greeks_max_age_ms`, or have neither a source time nor a receive time; shown on a Decision and on a scanner's strike row | REQ-MD-014, 12 §2, §4 |
+| `NO_SERIES_TODAY` | No series of the instrument expires on its current session date; the Decision ends as NO_TRADE | REQ-SIG-005, 12 §4 |
+| `VENUE_REJECTED` | The venue rejected an order and the adapter maps its code to no other reason; the venue's own text is shown beside it (§4) | REQ-A-018, 10 §3 |
 | `HISTORY_NOT_READY` | Option history is below the readiness gate | REQ-MD-022 |
 | `VENUE_NOT_READY` | The venue is not READY | REQ-PRT-014 |
 | `ORDER_UNKNOWN`, `EXPOSURE_RECONCILING`, `SELL_OVERLAP` | New exposure is blocked on that ExposureKey | REQ-SAF-003 |
-| `SELL_WOULD_EXCEED_LONG` | A sell would exceed the attributable long | REQ-PRT-015 |
+| `SELL_WOULD_EXCEED_LONG` | A sell would exceed the attributable long. Also shown as the cause of an exit that has no room | REQ-PRT-015, 13 §1 |
+| `SESSION_CLOSED` | An exit of the owner's own is asked outside the contract's session; also shown as the state of a protective sell that waits for the session | 13 §5c, 08 T-FSM-267 |
+| `TRADE_WINDOW_CLOSED` | An entry is asked for a position that the open liquidation window would sell at once; also shown on a Decision | 13 §5d, 12 §5 |
+| `ORDER_OF_RUNNING_EXIT` | `orders.modify` names an order of the stop ladder | 13 §5c |
+| `MARKET_SELL_REFUSED_LIVE_SELL`, `NO_DURABLE_RECORD`, `ACCOUNT_SUBMIT_HOLD` | Shown as the cause of an exit that is HELD, or of a protective sell that waits (`exit.waits_for`, §4) | 13 §5, 05 §1a |
 | `OPPOSING_ALLOCATION_ON_CONTRACT` | An order would create allocations of opposite sign on one contract | REQ-A-025 |
 | `PROTECTION_STATE_UNKNOWN` | Protection state is unknown, so nothing is placed | REQ-PRT-005 |
 | `COMBO_UNSUPPORTED` | The venue cannot send the spread as a native combo | REQ-SPR-003 |
@@ -335,10 +346,10 @@ it is not permission to skip them. Immediately before dispatch, the AccountAutho
 every operational gate against current state: quote qualification (REQ-MD-015), the price band
 against the current quote, venue capability and readiness, mode, management policy, plan
 version, and an unexpired ApprovedIntent whose reservation is held. Sizing and the risk rails
-are judged once, by the RiskAuthority, when it issues the ApprovedIntent (30); the
-AccountAuthority never changes an order's terms (REQ-RSK-006). A failure refuses the order with
-its reason code; nothing is sent. `quick: true` skips only the token and the UI confirmation;
-it never skips a gate.
+are judged once, by the RiskAuthority, when it issues the ApprovedIntent (30); a change that adds
+exposure is judged again (30 §5). The AccountAuthority never changes an order's terms (REQ-RSK-006). A
+failure refuses the order with its reason code; nothing is sent. `quick: true` skips only the token and
+the UI confirmation; it never skips a gate.
 
 `COMMAND orders.owner_resolution`
 `{ "kind": "ACKNOWLEDGE_RISK" | "OFF_PLATFORM_RESOLVED", "reauth": {…}, "ack_text": "…",
@@ -349,7 +360,31 @@ reservation: ACKNOWLEDGE_RISK keeps everything; OFF_PLATFORM_RESOLVED ends the o
 LATE_FILL_WATCH that keeps quarantine and worst-case risk until the venue reports the order itself
 terminal, or the contract has expired with a matching post-expiry position; fill history alone never
 ends it
-(08 §Order T-FSM-160 … 162, REQ-A-026).
+(08 §Order T-FSM-160 … 162, REQ-A-026). When the venue later shows the order still working, the
+resolution is void and the order counts again as itself (T-FSM-255). A resolution never lets a held
+exit go on by itself: the order can still fill while its watch lasts (T-FSM-282), and the confirmation
+text says so.
+
+### The wealth plan (ADR-0042)
+
+- **On a ticket.** `orders.preflight`, `orders.place` and the two spread commands name the trade's
+  wealth plan: a plan id, or null for none. The ticket starts with the active plan (15 §4). The
+  preflight answers with the free capital of that plan in the account's environment, or with the cause
+  when it is unknown. It is information beside the checks and not one of them: it has no PASS and no
+  FAIL, and `can_submit` and the quantity never depend on it (30 §6). When the plan's book is not opened
+  there, the answer says that the result will not count (15 §2). The engine keeps the plan with the
+  token: a place command that names another plan is refused with `PREFLIGHT_TOKEN_INVALID`.
+- **A Decision** carries the values of the plan step (12 §4, ConfigReceipt).
+- **The state of a plan** (`QUERY wealth.plans`, topic `wealth`) is given per plan and environment:
+  journey state, book capital, week in use, milestone, stage capital, what of it is in use and what is
+  free, or the cause of an unknown stage. The engine computes every figure, and the page labels the
+  last three as upper bounds under the risk settings (REQ-UI-033).
+- **A command that posts** (`wealth.withdraw`, `wealth.adjust`) names the plan and the account the money
+  belongs to. `wealth.adjust` carries `reauth` for every kind (21 §5). The amount of a withdrawal is above
+  zero. For a RESET the command carries the new book capital, and for a REPAIR no amount: the engine
+  computes both postings (15 §6). When the record of such a command could not be confirmed as stored, its
+  outcome is that of an apply ("Config apply"): REJECTED with `HALTED_RESUME_REQUIRED`, "not confirmed". The
+  book shows the posting once the owner's Resume or the next start has found it stored, and only then.
 
 ### Dry Run and Go Live
 
@@ -408,6 +443,88 @@ history source, the last and next scheduled top-up and the oldest incomplete con
 (REQ-MD-022, REQ-UI-053).
 
 A decision and a signal-tape row carry `instrument` and `contract_id`, read by the engine from the contract identity (05 §3), so a screen filters and links by them and never parses a contract's text.
+
+### Orders, trades and the trade-results curve (ADR-0040)
+
+**A rejected order.** An order carries `reject`, null when the venue did not reject it, wherever
+an order is shown: the `orders` and `spreads` topics, `QUERY trades.timeline` and
+`QUERY orders.trace`.
+
+```json
+{ "reject": { "reason_code": "VENUE_REJECTED", "message": "ibkr rejected the order (code 201)",
+              "venue_text": "The broker's own words, unchanged" } }
+```
+
+`message` is the text of the reason code's registry entry with its evidence filled in (05 §5).
+`venue_text` is null when the venue sent none. It is plain text: the UI shows it as text beside
+the reason, never as markup, and reads nothing from it.
+
+**VIX at entry.** A trade carries `vix_at_entry`, a decimal string, or null when the VIX had no
+live value at the entry decision (10 §3).
+
+**The trade-results curve.** `QUERY portfolio.growth` takes no parameter and returns one curve per
+account:
+
+```json
+{ "curves": [ { "account": "ibkr:paper:DU…", "currency": "USD",
+                "points": [ { "trade_id": "…", "closed_ts_ns": 1794508200000000000,
+                              "closed": "2026-11-12T13:30:00-05:00", "total": "128.40" } ] } ] }
+```
+
+Each point is one trade that is CLOSED_FINAL, in the order they closed, then by `trade_id`, and `total` is the sum of
+the net results, fees included, of that trade and every earlier one, each at its current receipt
+revision. The first point is the first closed trade the journal holds; the curve shows nothing
+from before it. Trades of the DRY book are not in it (REQ-DRY-004). It is **not** the account's
+value: deposits and withdrawals are not in it, and the broker's own figure is the latest summary in
+`QUERY portfolio.summary` (10 §3). An account with no closed trade has no point.
+
+### An exit that has not closed (ADR-0041)
+
+A position carries `exit`, null when no exit was decided, wherever a position is shown. The engine
+fills every field; the UI words them and decides nothing.
+
+| Field | Meaning |
+|---|---|
+| `step` | The state of the stop ladder (08): `CLEARING`, `RUNG0` … `RUNG3`, `MKT`, `ROUND_PAUSE`, `HELD`, `OWNER_ORDER` or `ENDED` |
+| `reason` | Why the exit was decided: a reason of 13 §2 |
+| `round` | The number of the round, from 1 |
+| `waits_for` | Null, or what the exit waits for: the reason code of the cause of 13 §5, the order it names, and whether only the owner can end that order at the broker |
+| `next_try_ts_ns` | Null, or the time of the next round |
+| `stop_stands` | True when the owner's own order rests over a stop exit that stood before it (13 §5c) |
+
+The protection state of a position is a state of 08 §Protection. `SLOW_RETRY` and `CANNOT_PLACE` carry
+the rejection as an order does (`reject`, above), its class (`TEMPORARY`, `PERMANENT` or
+`UNCLASSIFIED`) and, for `SLOW_RETRY`, the time of the next try. `hard_stop_armed` says whether a
+hard stop still protects the position.
+
+- `COMMAND positions.limit_exit` is accepted when the engine has taken over the task, not when the
+  order works: other sells are ended first (13 §5c). It is refused with `SESSION_CLOSED` outside the
+  contract's session, and with `SELL_WOULD_EXCEED_LONG` while an earlier one is waiting or rests. It is
+  for the whole open quantity, and for less only while a sell the engine did not send takes the room. A
+  stop exit that is decided after it replaces it (13 §5c), and the confirmation says so.
+- `COMMAND positions.flatten` on a ladder that runs is accepted and changes nothing. On an ended ladder
+  it starts a new round.
+- `COMMAND orders.cancel` and `COMMAND orders.cancel_all` on a sell the engine placed for itself, a target
+  or an order of the ladder, are also the command USER_MANAGED with TRG off for that position (13 §5c).
+  The confirmation says that nothing will protect the position and, when an exit runs, that this exit
+  stops. For cancel all it also names each exit that runs without a working order, because that exit goes
+  on. On the owner's own limit exit they end that order and nothing else.
+- `COMMAND orders.modify` on a target sets a new target price. On the owner's own limit exit it takes a new
+  price and no quantity. On an order of the ladder it is refused with `ORDER_OF_RUNNING_EXIT`.
+- Both commands are accepted under every management policy (13 §6). An order of a flatten carries the
+  reason `OWNER_FLATTEN`, the owner's own limit order `OWNER_LIMIT_EXIT`.
+- A flatten that was accepted and is not finished is taken up again after a restart in the same session
+  (13 §5c); `exit` then shows it again. Before the state is loaded a position's fields are "—".
+
+**Which trade was sold (ADR-0041).** `COMMAND positions.assign_execution`
+`{ "exec_key": "…", "trade_id": "01JD…" }` answers the alert `reconcile.mismatch` of 13 §1: a sale at the
+broker while more than one trade holds the contract. `exec_key` is the ExecKey of the execution (05 §1).
+The command is accepted for an execution of a sell that the engine did not send and that no trade owns yet,
+and for a trade that is open on the same ExposureKey; anything else is refused with `UNKNOWN_ID`. The
+record is `AllocationChanged`. It changes only the allocation: the execution and the long of the
+ExposureKey stay as they are. It takes at most the trade's open quantity; for a rest the question stays
+open, or arithmetic answers it. No older command can carry this: `positions.set_policy` names no
+execution, and `orders.owner_resolution` is for an order that is UNKNOWN.
 
 ### Config apply
 
@@ -484,11 +601,24 @@ Deltas, one per outcome. There are three:
   The journal records the replacement in the change line of this version (10 §3a).
 - **Rejected.**
   `{ "state": "REJECTED", "reason_code": "CONFIG_VALIDATION_FAILED", "evidence": { "target": "config", "problems": [ { "field": "backups.keep", "problem": "2 is outside the bounds 3 to 90" } ] } }`
-  No version was made. The evidence is that of the reason code (05 §5).
+  With `CONFIG_VALIDATION_FAILED` no version was made. An apply that was accepted can also end
+  REJECTED with `HALTED_RESUME_REQUIRED`, when its record could not be confirmed as stored. The
+  version is then not in force until the owner's Resume or the next start shows that it was stored
+  (10 §2). When a Resume shows it, an outcome APPLIED that names the command follows. Until then
+  the screen says "not confirmed", never "not saved". The same words serve an apply that is sent again
+  and refused with this code, because its first run may have stored it. The evidence is that of the reason code (05 §5).
 - **A waiting value took effect.**
   `{ "state": "IN_FORCE", "fields": [ { "field": "market.option_bar_sessions", "value": 7, "version": 44 } ] }`
   The engine has journaled `ConfigFieldsActivated` (10 §3a), and the listed fields leave the
   waiting list.
+
+**Which command an outcome answers (ADR-0040).** An outcome APPLIED or REJECTED also carries
+`command_id`, the id of the command it answers, or null when the engine made the version itself. A
+screen takes an outcome for its own only when the id is that of its own command; any other outcome is
+another change. Without it a late outcome of an earlier save can be shown as the outcome of the newer
+one. The shapes above are those built in M0, without the field. The task that adds it to the code
+puts it directly after `state` in both examples; ADR-0040 covers that change. It is done before the
+first field that limits risk is saved through `config.apply` or `config.rollback`.
 
 `QUERY config.section` `{ "section": "Instruments" }` →
 `{ "version": 44, "values": { "instrument.SPX.strike_window": 20, "market.option_bar_sessions": 5 }, "waiting": [ { "field": "market.option_bar_sessions", "in_force": 5, "value": 7, "version": 44, "waits_for": "RESTART" } ] }`.
@@ -563,7 +693,8 @@ Every Studio command uses the command envelope of §1, and its outcome arrives o
   "vog": { } }
 ```
 `scanner_ids` is an explicit list stored in the version (REQ-STU-005). `wealth_plan` names the
-plan the strategy's results count toward; it sizes nothing (REQ-SIG-004, REQ-WM-015).
+plan the strategy's results count toward and whose stage capital bounds its size; it never raises one
+(REQ-SIG-004, REQ-WM-015).
 **Validate** `COMMAND studio.validate {"draft_version": 4}` → accepted, then on `studio`:
 `{"id":"st_m2x9d1ab","draft_version":4,"state":"VALIDATED","warmup_bars":{"sc_7f3k2q4m":34},"slot_use":{"current":61,"adds":8,"limit":95},"draft_hash":"9f1c…"}`
 or `{"state":"REJECTED","reason_code":"RULE_PARAMETER_INVALID","evidence":{"path":"condition.members[1].min","allowed":"0–100","got":155}}`.
@@ -690,7 +821,7 @@ Event envelope:
 | `decisions` | — | last 200 decisions | new decision |
 | `scanners` | — | scanners and OSS status | status, signal |
 | `studio` | — | definitions with state, version and live approval | created, draft saved, renamed, applied, paused, resumed, archived, restored, approval granted or withdrawn, refused |
-| `wealth` | — | active plan state | postings |
+| `wealth` | — | the active plan's state in the environment in force | postings, a change of what is in use |
 | `alerts` | — | unacknowledged in-app alerts | new, acked |
 | `health` | — | readiness strip, invariants, feed ages, recorder state, Doctor summary | changes |
 | `latency` | — | histogram summaries | every 5 s |

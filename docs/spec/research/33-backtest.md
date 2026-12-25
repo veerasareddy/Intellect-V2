@@ -21,7 +21,10 @@ Time comes from the input (REQ-A-012). The replay adapter emits each quote with 
 timestamp, and timer events are generated from the same virtual clock. Identifiers come from a
 seeded id source (05 §1). The same session, config version, fill-model settings and seed give
 byte-identical journals. The seed of a run is written with its results (§6). One recorded session produces the
-same decisions, trades and P&L through backtest, replay and Dry Run (T-TEST-014).
+same decisions, trades and P&L through backtest, replay and Dry Run when the three are given the same
+equity and no wealth plan lowers a size or refuses an entry (REQ-RSH-003, T-TEST-014). A Dry Run entry
+is judged with its plan and a backtest is not (30 §3a), so the comparison leaves the values of the plan
+step out.
 
 ## 2. The one fill model (REQ-RSH-001)
 
@@ -66,7 +69,9 @@ intellect backtest --study H-001 --variant v3 --from 2027-01-04 --to 2027-03-31
 ```
 
 - It refuses a study that is not registered with a split and pass criteria (T-RSH-004).
-- A 0DTE session starts flat and ends flat or expired, so sessions are independent units.
+- A 0DTE session starts flat and ends flat or expired, so sessions are independent units. To keep them
+  so, a backtest reads no wealth plan and is sized by the risk settings alone, and its Decisions say so
+  (REQ-WM-015, 32 §5, ADR-0042).
 - It runs single-threaded and deterministic. Parallel sessions are an optimisation to add only
   when run time is measured to matter.
 - It writes into the study folder (32 §6) and nowhere else; it never touches the owner's
@@ -78,7 +83,8 @@ The UI can start a run, list runs and read a report through the operations of 19
 
 Preview (REQ-STU-006) is a replay of a draft definition over recorded sessions: read-only, no
 order to any venue, no message sent. The session player (REQ-UI-046) is the same replay driven
-from the UI with play, pause and step. Both run on this engine; there is no stub (ADR-0028).
+from the UI with play, pause and step. Both run on this engine; there is no stub (ADR-0028). Like a
+backtest, neither reads a wealth plan, and their Decisions say so.
 
 ## 6. Outputs
 
@@ -88,7 +94,7 @@ from the UI with play, pause and step. Both run on this engine; there is no stub
 | Decisions | Every signal with each gate's result, including every no-trade and its reason |
 | Trades and receipts | From the same ledger code (09) |
 | `results.json` | The statistics of 32 §5, the settings, the seed, the commit hash, data checksums |
-| Forward report | The same statistics computed from the owner's journal for a strategy version's Dry Run or paper trades (REQ-RSH-007) |
+| Forward report | The same statistics computed from the owner's journal for a strategy version's Dry Run or paper trades, with the plan facts of 32 §4 (REQ-RSH-007) |
 
 ## 7. What a backtest cannot show
 
@@ -109,4 +115,4 @@ That is why forward evidence on live data is required before approval (16 §8).
 | T-RSH-001 | Each row of §2: no fill on an unqualified quote, never at the mid, never more than displayed size, latency respected |
 | T-RSH-002 | The recorder writes every scanned contract, the underlying and the VIX for a session; a replay of the file reproduces the quotes in order |
 | T-RSH-003 | A study reproduces `results.json` exactly from its commit, checksums and settings |
-| T-TEST-014 | One session: identical decisions, trades and P&L through backtest, replay and Dry Run |
+| T-TEST-014 | One session: identical decisions, trades and P&L through backtest, replay and Dry Run, when the three are given the same equity and no wealth plan lowers a size or refuses an entry; the values of the plan step are left out of the comparison |
