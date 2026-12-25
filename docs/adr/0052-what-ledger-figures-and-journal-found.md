@@ -1,6 +1,6 @@
 # ADR-0052 — What the ledger, the option figures and the journal found
 
-**Status:** Proposed. It takes effect when the owner renews the freeze with it.
+**Status:** Accepted. **The owner renewed the freeze with this record on 2026-12-25** (decision D-74).
 **Changes the wording of no requirement.** None is added or retired.
 **Amends:** 05 §1 and §1a, 08 §Trade (T-FSM-021, T-FSM-139, T-FSM-313) and §Update by hand (T-FSM-339), 09 §2a, §3 and §5, 10 §2, §3 and §4, 11 §5a and §6,
 16 §7, 19 §4, 20 (one cell), 33 §3.
