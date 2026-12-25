@@ -1,6 +1,6 @@
 # ADR-0051 — What the first engine parts found: orders, expiry, bars and the replay
 
-**Status:** Proposed. It takes effect when the owner renews the freeze with it.
+**Status:** Accepted. **The owner renewed the freeze with this record on 2026-12-25** (decision D-73).
 **Changes the wording of no requirement.** None is added or retired.
 **Amends:** 04 §5, two reserved names in 05 §5, §Order, §Protection and the feed and quote tables of 08, 09 §5a, 10 §2 and §9, 11 §4
 and §4a, 19 §4, 30 §5, 33 §3, and in the M1 list M1-23, the count of the rows of 08 and the needs of P21.

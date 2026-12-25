@@ -12,6 +12,7 @@
 **Freeze renewed on 2026-12-24 (decision D-68):** with ADR-0048: the owner's approval of the screens covers their look and layout, and each addition of 28 §1b is an exit condition of the milestone that builds it.
 **Freeze renewed on 2026-12-25 (decision D-70):** with ADR-0049: a recorded day holds everything that the engine was given, in the order in which it came, so that a replay judges as the engine did.
 **Freeze renewed on 2026-12-25 (decision D-71):** with ADR-0050: `jiff` is the date library, and ten small places are exact.
+**Freeze renewed on 2026-12-25 (decision D-73):** with ADR-0051: thirteen places that the first engine parts found, on orders, expiry, bars and the replay, are exact.
 
 A change to this specification needs a decision record, the owner's approval and a new freeze
 (`../adr/README.md`). Writing a result into a cell or a licence row of 31 is not such a change:
