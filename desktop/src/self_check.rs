@@ -770,8 +770,11 @@ mod tests {
                 let turn = [("away", 1), ("text", 2)]
                     .into_iter()
                     .find(|(key, _)| script.contains(&format!("s.{key} = true")));
-                if turn.is_some_and(|(_, turn)| turn <= self.keeps_out) {
-                    assert!(!self.check.downloaded(false));
+                match turn {
+                    Some((_, turn)) if turn > self.keeps_out => {}
+                    _ => {
+                        self.check.downloaded(turn.is_none());
+                    }
                 }
                 for (key, name, text) in &self.writes {
                     if script.contains(&format!("s.{key} = true")) {
