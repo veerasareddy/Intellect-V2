@@ -43,5 +43,8 @@
  "events":[]},
 {"line":{"op":"session.login","request":{"body":{"password":"not stored"},"command_id":"019b76da-a87b-7f5a-875c-000000000007","idempotency_key":"0000000000000000000000000000000000000000000000000000000000000007"}},
  "answer":{"command_id":"019b76da-a87b-7f5a-875c-000000000007"},
+ "events":[]},
+{"line":{"op":"system.status","request":{}},
+ "answer":{"data_state":"READY","owner":{"state":"PRESENT","earlier_install":false}},
  "events":[]}
 ]}

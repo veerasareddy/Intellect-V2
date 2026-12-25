@@ -47,7 +47,8 @@ const SETUP: u64 = 1000;
 /// What the Config page sends when it is shown.
 const OPENED: [&str; 2] = [r#"{"op":"subscribe","topics":["config"]}"#, SECTION];
 
-/// What the sign-in card asks.
+/// What the sign-in card asks. It asks for the state every few seconds until the pages open, so an
+/// answer stands after each of its commands, also after the last one.
 const STATUS: &str = r#"{"op":"system.status","request":{}}"#;
 const VERSION: &str = r#"{"op":"system.version","request":{}}"#;
 
@@ -73,6 +74,7 @@ const RECORDINGS: [(&str, Before, Script); 7] = [
         engine.send(STATUS);
         let body = format!(r#"{{"recovery_code":{code}}}"#);
         engine.command("owner.confirm_recovery_code", &body);
+        engine.send(STATUS);
     }),
     ("sign-in-wrong-and-wait.json", Before::SignedOut, |engine| {
         engine.send(VERSION);
@@ -85,6 +87,7 @@ const RECORDINGS: [(&str, Before, Script); 7] = [
         engine.send(STATUS);
         engine.later(31_000_000_000);
         engine.login(PASSWORD);
+        engine.send(STATUS);
     }),
     ("sign-in-and-out.json", Before::SignedOut, |engine| {
         engine.sign_in();
@@ -195,6 +198,7 @@ impl Recorder {
         self.send(VERSION);
         self.send(STATUS);
         self.login(PASSWORD);
+        self.send(STATUS);
     }
 
     fn create(&mut self, password: &str, again: &str) -> Value {

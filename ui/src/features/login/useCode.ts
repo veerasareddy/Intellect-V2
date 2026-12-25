@@ -38,7 +38,8 @@ export function useCode({ engine, phase, setPhase, busy, refusal }: CodeArgs) {
       }
       refusal.refused(answer)
       if (answer.kind === 'refused') open.current = null
-      // Without a session the code on the screen can never count.
+      // Without a session this card can confirm nothing any more. If the code does not count, the next
+      // sign-in offers a new one.
       const over = answer.kind === 'refused' && answer.refusal.reason_code === 'NOT_LOGGED_IN'
       setPhase(over ? { name: 'entering' } : { name: 'code', code, sending: false, unanswered: answer.kind !== 'refused' })
     }
