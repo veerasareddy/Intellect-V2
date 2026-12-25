@@ -1,6 +1,6 @@
 # ADR-0050 — The date library, and ten small corrections
 
-**Status:** Proposed. It needs the owner's word and a new freeze.
+**Status:** Accepted. **The owner renewed the freeze with this record on 2026-12-25** (decision D-71).
 **Changes the wording of no requirement.** None is added or retired.
 **Amends:** the row "Time" of 02, 05 §1, §2 and §5, two rows of 08, 10 §2 and §3, 12 §9.2, 19 §4, and in the M1 list R1,
 M1-100 and the count of the rows of 08.
