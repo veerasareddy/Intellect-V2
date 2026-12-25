@@ -878,7 +878,7 @@ mod tests {
             let schema = registered.entry().evidence_schema;
             assert_eq!(refusal["evidence"].as_object().unwrap().len(), schema.len());
             for field in schema {
-                assert!(matches!(field.kind, Kind::Text));
+                assert!(matches!(field.kind, Kind::Text(_)));
                 assert!(refusal["evidence"][field.name].is_string(), "{shown}");
             }
         }

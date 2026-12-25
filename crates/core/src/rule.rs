@@ -1,6 +1,6 @@
 //! The schema of the rule catalogue: what one primitive declares (12 §9.2, REQ-STU-003).
 
-use crate::num::{NumError, Pct};
+use crate::num::{NumError, Pct, Reading};
 use crate::scope::{InstrumentId, ScopeError};
 use serde::{Deserialize, Serialize};
 use std::error::Error;
@@ -113,6 +113,13 @@ impl From<Decimal> for String {
     }
 }
 
+/// A parameter and the value it is compared with have one scale.
+impl From<Decimal> for Reading {
+    fn from(value: Decimal) -> Self {
+        Self::from_millionths(value.0.micros())
+    }
+}
+
 impl fmt::Display for Decimal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(f)
@@ -159,7 +166,7 @@ impl From<LookAt> for String {
 }
 
 /// The time frame of a condition (12 §1).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum TimeFrame {
     #[serde(rename = "1m")]
     Min1,
@@ -177,6 +184,22 @@ pub enum TimeFrame {
     Hour1,
     #[serde(rename = "1d")]
     Day1,
+}
+
+impl TimeFrame {
+    /// The length of a bar. That of `1d` is a calendar day and not the hours of its session.
+    pub const fn seconds(self) -> i64 {
+        match self {
+            Self::Min1 => 60,
+            Self::Min2 => 120,
+            Self::Min5 => 300,
+            Self::Min10 => 600,
+            Self::Min15 => 900,
+            Self::Min30 => 1_800,
+            Self::Hour1 => 3_600,
+            Self::Day1 => 86_400,
+        }
+    }
 }
 
 /// A relation of the evaluator contract (12 §10).
@@ -498,6 +521,33 @@ mod tests {
         let (_, after) = SPEC.split_once("An instrument or the VIX: ").unwrap();
         let (written, _) = after.split_once(". ").unwrap();
         assert_eq!(accepted::<TimeFrame>().join(", "), written);
+    }
+
+    #[test]
+    fn a_time_frame_has_the_seconds_of_its_name() {
+        for name in accepted::<TimeFrame>() {
+            let (count, unit) = name.split_at(name.len() - 1);
+            let unit = match unit {
+                "m" => 60,
+                "h" => 3_600,
+                "d" => 86_400,
+                other => panic!("a new unit: {other}"),
+            };
+            let frame: TimeFrame = read(&*name).unwrap();
+            assert_eq!(
+                frame.seconds(),
+                count.parse::<i64>().unwrap() * unit,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_decimal_is_compared_with_a_reading_in_millionths() {
+        for (text, millionths) in [("70", 70_000_000), ("-0.000001", -1)] {
+            let level = Reading::from(decimal(text));
+            assert_eq!(level, Reading::from_millionths(millionths));
+        }
     }
 
     #[test]

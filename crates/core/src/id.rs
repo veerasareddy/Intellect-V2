@@ -1,6 +1,8 @@
 //! Identifiers and hashes, and the one place an identifier is made (05 §1, 04 §4).
 
 use crate::time::TsNs;
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 use std::error::Error;
 use std::fmt;
@@ -127,6 +129,19 @@ macro_rules! uuid_v7 {
                 self.0.as_bytes()
             }
         }
+
+        impl Serialize for $name {
+            fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+                self.as_bytes().serialize(to)
+            }
+        }
+
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+                let bytes = <[u8; 16]>::deserialize(from)?;
+                Self::from_bytes(bytes).map_err(D::Error::custom)
+            }
+        }
     )+};
 }
 
@@ -173,7 +188,7 @@ impl fmt::Display for TradeId {
 }
 
 /// One revision of a receipt: 0 is provisional, 1 is final or void, 2 and up are revised.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ReceiptRevision {
     pub receipt_id: ReceiptId,
     pub revision: u32,
@@ -183,7 +198,7 @@ pub struct ReceiptRevision {
 macro_rules! sha_256 {
     ($(#[$doc:meta])* $name:ident) => {
         $(#[$doc])*
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
         pub struct $name([u8; 32]);
 
         impl $name {
@@ -245,7 +260,7 @@ impl fmt::Display for IdempotencyKey {
 }
 
 /// A configuration version: a number that only grows, and the SHA-256 of the version's body.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ConfigVersion {
     pub number: u64,
     pub hash: [u8; 32],
