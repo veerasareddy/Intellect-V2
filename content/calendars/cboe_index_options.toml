@@ -14,11 +14,12 @@ to = "20271231"
 
 # A contract that expires on the day trades until 15:00, so this is the session here. Other index
 # options go on until 15:15, or 12:15 on an early-close day, then until 16:00, and at night. None of
-# that is part of a session.
+# that is part of a session. The page names 15:15 as the regular close, and 15:00 only for the
+# contracts that expire on the day.
 [regular]
 open = "08:30"
 close = "15:00"
-source = { page = "https://www.cboe.com/tradable-products/sp-500/spx-options/spx-specifications/", read = "20261224", status = "confirmed" }
+source = { page = "https://www.cboe.com/tradable-products/sp-500/spx-options/spx-specifications/", read = "20261224", status = "provisional" }
 
 # Weekdays without a session.
 [holidays]

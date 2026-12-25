@@ -193,7 +193,26 @@ fn t_a_018_every_refusal_has_its_registered_reason() {
         held: NonZeroU32::MIN,
         newest: NonZeroU32::new(3).unwrap(),
     };
+    let calendar = || {
+        vec![
+            ("instrument", text("SPX")),
+            ("from", text("20261224")),
+            ("to", text("20271231")),
+        ]
+    };
     for (refusal, shown, code, evidence) in [
+        (
+            no_record("20270201", NonZeroU32::new(2)).unwrap_err(),
+            "there is no record 2 of SPXW 20270201",
+            "CALENDAR_UNKNOWN",
+            calendar(),
+        ),
+        (
+            no_record("20270201", None).unwrap_err(),
+            "there is no record of SPXW 20270201",
+            "CALENDAR_UNKNOWN",
+            calendar(),
+        ),
         (
             out_of_scope,
             "options of the class SPXW are not traded",
@@ -251,11 +270,26 @@ fn t_a_039_the_weekly_and_the_monthly_class_are_two_series() {
     assert_eq!(weekly.times.settlement(), utc("2027-01-15T15:00:00-06:00"));
     assert_eq!(monthly.times.last_trade(), utc("2027-01-14T16:00:00-06:00"));
     assert_eq!(monthly.times.settlement(), utc("2027-01-15T08:30:00-06:00"));
+    let ends = |expiry| {
+        let monthly = registry.series(UnderlyingId::Spx, &class("SPX"), date(expiry));
+        monthly.unwrap().times.last_trade()
+    };
     // The Friday of June 2027 is a holiday, so the monthly class ends on Wednesday.
-    let june = registry
-        .series(UnderlyingId::Spx, &class("SPX"), date("20270617"))
-        .unwrap();
-    assert_eq!(june.times.last_trade(), utc("2027-06-16T16:00:00-05:00"));
+    assert_eq!(ends("20270617"), utc("2027-06-16T16:00:00-05:00"));
+    // The early close that counts is that of the last day on which it is traded, 2027-11-26, and
+    // not that of the expiry date.
+    assert_eq!(ends("20271129"), utc("2027-11-26T12:00:00-06:00"));
+    assert_eq!(ends("20271126"), utc("2027-11-24T16:00:00-06:00"));
+}
+
+/// The table of the zones is read at the start and not for every series.
+#[test]
+fn a_series_takes_the_clocks_that_were_read_with_its_calendar() {
+    let mut registry = shipped();
+    registry.spx.clocks = TimeZone::UTC;
+    let series = registry.series(UnderlyingId::Spx, &class("SPXW"), date("20270115"));
+    let last_trade = series.unwrap().times.last_trade();
+    assert_eq!(last_trade, utc("2027-01-15T15:00:00Z"));
 }
 
 /// The records as they were shipped. A line here is never changed: a new version is a new line.
@@ -397,8 +431,60 @@ fn t_areq_030_a_new_version_leaves_the_old_one_as_it_was() {
     // What was made under the first version keeps its meaning, on the same expiry.
     let first = version("20270201", NonZeroU32::MIN).unwrap();
     assert_eq!(first.times.last_trade(), utc("2027-02-01T15:00:00-06:00"));
-    assert!(version("20270129", two).is_err());
-    assert!(version("20270201", NonZeroU32::new(3).unwrap()).is_err());
+    // An order is made under the newest one.
+    let order = |text: &str| registry.for_order(&text.parse().unwrap()).unwrap();
+    assert_eq!(order("SPXW:SPX:20270201:5900:C"), newest("20270201"));
+    assert_eq!(order("SPXW:SPX:20270129:5900:C"), newest("20270129"));
+    // These days have a session, so it is the record that is missing.
+    let three = NonZeroU32::new(3).unwrap();
+    assert_eq!(version("20270129", two), no_record("20270129", Some(two)));
+    assert_eq!(
+        version("20270201", three),
+        no_record("20270201", Some(three))
+    );
+}
+
+fn no_record(expiry: &str, version: Option<NonZeroU32>) -> Result<OptionSeries, Refusal> {
+    Err(Refusal::NoRecord {
+        class: class("SPXW"),
+        expiry: date(expiry),
+        version,
+        instrument: InstrumentId::Spx,
+        from: date("20261224"),
+        to: date("20271231"),
+    })
+}
+
+#[test]
+fn a_record_that_is_missing_is_not_a_missing_session() {
+    let (spxw, two) = (class("SPXW"), NonZeroU32::new(2).unwrap());
+    let registry = shipped();
+    let version = |day| registry.series_version(UnderlyingId::Spx, &spxw, date(day), two);
+    assert_eq!(version("20270115"), no_record("20270115", Some(two)));
+    // A Saturday has neither of them, and the session is asked for first.
+    let saturday = version("20270116").unwrap_err();
+    assert!(matches!(saturday, Refusal::CalendarUnknown { .. }));
+    // The first record begins after the calendar.
+    let from = ("from = \"20261224\"", "from = \"20270104\"");
+    let registry = changed(SPX_FILE, from.0, from.1).unwrap();
+    let series = |day| registry.series(UnderlyingId::Spx, &spxw, date(day));
+    assert_eq!(series("20261231"), no_record("20261231", None));
+    assert!(series("20270104").is_ok());
+}
+
+#[test]
+fn the_instrument_has_the_multiplier_of_the_newest_record() {
+    let ten = SECOND_RECORD.replace("multiplier = 100", "multiplier = 10");
+    let record = (SPX_FILE, "\n# The monthly class", &*ten);
+    // Its first place in the file is that of the instrument.
+    changed_in(&[record, (SPX_FILE, "multiplier = 100", "multiplier = 10")]).unwrap();
+    refused(
+        record.0,
+        record.1,
+        record.2,
+        "trading_class",
+        "needs a record",
+    );
 }
 
 #[test]
@@ -810,6 +896,36 @@ fn a_wrong_instrument_is_refused_with_its_line_and_the_reason() {
             "after the settlement",
         ),
         (
+            "normal = \"15:00\"",
+            "normal = \"03:00\"",
+            "[[series]]",
+            "not after the open",
+        ),
+        (
+            "early_close = \"12:00\"",
+            "early_close = \"08:30\"",
+            "[[series]]",
+            "not after the open",
+        ),
+        (
+            "session = \"rth\"",
+            "session = \"eth\"",
+            "session",
+            "no extended hours",
+        ),
+        (
+            "class = \"SPX\"\n",
+            "class = \"SPY\"\n",
+            "class = \"SPY\"",
+            "SPY has a record of this class too",
+        ),
+        (
+            "display_order = 1",
+            "display_order = 3",
+            "display_order",
+            "QQQ has the same display order",
+        ),
+        (
             "class = \"SPXW\"\nversion = 1",
             "class = \"SPXW\"\nversion = 2",
             "[[series]]",
@@ -826,7 +942,15 @@ fn a_wrong_instrument_is_refused_with_its_line_and_the_reason() {
         "symbol",
         "the VIX has none",
     );
+    // On the first day of the calendar too, here the only one that closes early.
+    let friday = "    \"20271126\", # Friday, the day after Thanksgiving\n";
+    let early = ("early_close = \"12:00\"", "early_close = \"03:00\"");
+    let error = changed_in(&[(CBOE_FILE, friday, ""), (SPX_FILE, early.0, early.1)]);
+    let error = error.unwrap_err().to_string();
+    assert!(error.contains("not after the open"), "{error}");
+
     let record = SECOND_RECORD.replace("version = 2", "version = 1");
+    let record = record.replace("SPXW", "VIX");
     let (_, vix) = SHIPPED.iter().find(|(name, _)| *name == VIX_FILE).unwrap();
     let last = vix.lines().last().unwrap();
     refused(
@@ -913,6 +1037,12 @@ fn a_wrong_fee_file_is_refused_with_its_line_and_the_reason() {
             "{ below = \"9\", per_contract = \"0.0022\" }",
             "\"9\"",
             "do not rise",
+        ),
+        (
+            audit,
+            "{ below = \"-1\", per_contract = \"9\" }, { per_contract = \"0.0022\" }",
+            "\"-1\"",
+            "do not rise from above zero",
         ),
         (audit, "{}", "[{}]", "either for a contract or"),
         (
@@ -1007,7 +1137,7 @@ fn a_shipped_file_changes_only_with_its_version() {
         })
         .collect();
     let pinned = [
-        "content/calendars/cboe_index_options.toml version = 1 5f9106c1303c4edc",
+        "content/calendars/cboe_index_options.toml version = 1 a746b473bbb7bd28",
         "content/calendars/us_equity_options.toml version = 1 f11ec5dad8dbc8ba",
         "content/fees/ibkr.toml version = 1 9b6305368b0e7b94",
         "content/fees/tastytrade.toml version = 1 53c14245fd6b5800",

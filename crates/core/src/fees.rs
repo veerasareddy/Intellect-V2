@@ -61,13 +61,15 @@ pub struct Fees {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FeeError {
-    /// Some premium would have no amount, or two.
+    /// Some premium would have no amount, or two, or some amount no premium.
     Bands,
 }
 
 impl fmt::Display for FeeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("the bounds of the premiums do not rise to a last amount without a bound")
+        f.write_str(
+            "the bounds of the premiums do not rise from above zero to a last amount without a bound",
+        )
     }
 }
 
@@ -84,8 +86,11 @@ impl Charge {
             },
             _ => false,
         };
+        // A premium is never below zero, so a band up to there would count for none.
+        let above_zero = |first: &Band| first.below.is_none_or(|below| below.micros() > 0);
+        let starts = bands.first().is_some_and(above_zero);
         let ends = bands.last().is_some_and(|last| last.below.is_none());
-        if ends && bands.windows(2).all(rise) {
+        if starts && ends && bands.windows(2).all(rise) {
             Ok(Self { side, bands })
         } else {
             Err(FeeError::Bands)
@@ -262,7 +267,10 @@ mod tests {
         }
         let [low, middle, end] = bands;
         for wrong in [
-            &[][..],
+            // No premium lies below zero.
+            &[band(Some("0"), "0.25"), end][..],
+            &[band(Some("-1"), "0.25"), low, end],
+            &[],
             &[low],
             &[middle, low, end],
             &[low, low, end],
@@ -288,6 +296,25 @@ mod tests {
             let of = |side| last(&fees, (side, false), &[fill(qty, px)]);
             assert_eq!(of(Sell), both(commission, exchange));
             assert_eq!(of(Buy), both(commission, "0"));
+        }
+        // The value grows with the multiplier of the contract: here they bring 100,000.
+        let sold = fill(10_000, "1.00");
+        let small = fees.of_execution((Sell, false), Multiplier::new(10), &[], sold);
+        assert_eq!(small, both("6500", "2.06"));
+    }
+
+    #[test]
+    fn each_execution_counts_at_its_own_premium() {
+        let bands = [band(Some("0.05"), "0.25"), band(None, "0.70")];
+        let fees = FeeSchedule {
+            commission: charge(None, &bands),
+            least_per_order: Some(money("1.00")),
+            ..plain()
+        };
+        // 0.50 and 0.70 are 1.20 for the order, and the first of them has paid 1.00 already.
+        let (cheap, dear) = (fill(2, "0.04"), fill(1, "0.20"));
+        for (order, exchange) in [([cheap, dear], "0.30"), ([dear, cheap], "0.60")] {
+            assert_eq!(last(&fees, (Buy, false), &order), both("0.20", exchange));
         }
     }
 
