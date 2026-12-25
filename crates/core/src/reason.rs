@@ -223,26 +223,227 @@ macro_rules! registry {
 // A code is added here only after its full entry is written in 05 §5.
 registry! {
     InvalidShape: "INVALID_SHAPE", System,
-        "The request does not match the contract: {field}",
+        "Intellect could not read a part of this request, so the request changed nothing. If you \
+         typed a value, correct it; if not, open the page again",
         &[text("field"), text("problem")];
+    // `kind` is a plain noun, here and in the next one.
     UnknownId: "UNKNOWN_ID", System,
-        "No {kind} with id {id}",
+        "Intellect cannot use this {kind}: it is not there, or something newer has replaced it. \
+         The request changed nothing. Open the page again and repeat the step",
         &[text("kind"), text("id")];
     OutOfScope: "OUT_OF_SCOPE", System,
-        "{value} is outside the closed set of {kind}",
+        "Intellect does not work with the {kind} {value}. The list is fixed on purpose. Choose one \
+         from the list",
         &[text("kind"), text("value")];
     // `target` is the definition id, or the text `config` for a settings draft: such a draft can
     // span sections (19 §4), so each problem names its field.
     ConfigValidationFailed: "CONFIG_VALIDATION_FAILED", Config,
-        "{target} was refused: {count} value(s) are not valid",
+        "Nothing was changed: {count} value(s) cannot be used as they are. Each one is named with \
+         its reason. Correct them and save again",
         &[
             text("target"),
             field("problems", Kind::Items(&[text("field"), text("problem")])),
         ];
     // `halt_reason` is an invariant name of 20.
     HaltedResumeRequired: "HALTED_RESUME_REQUIRED", Mode,
-        "The platform is halted: {halt_reason}",
+        "Intellect has halted, because one of its own checks failed. It takes no new entry and no \
+         change until you press Resume at the top of the page. You can still close positions and \
+         cancel orders. The cause is shown there and has to be gone first. If you have just sent a \
+         change, check after the Resume whether it was stored",
         &[text("halt_reason")];
+
+    // `age` is "no time" when the Greeks have neither a source time nor a receive time.
+    GreeksStale: "GREEKS_STALE", Signal,
+        "The Greeks of this strike are too old to judge it by ({age}; the limit is {limit_ms} ms), \
+         so it is not traded. This is the rule working. Nothing to do: the next signal is checked \
+         again",
+        &[
+            field("contract", Kind::Text("ContractId")),
+            text("age"),
+            field("limit_ms", Kind::Integer),
+        ];
+    NoSeriesToday: "NO_SERIES_TODAY", Signal,
+        "{instrument} has no {trading_class} options that expire on {session_date}, so nothing is \
+         traded on it in this session. This is the rule working. Nothing to do",
+        &[
+            field("instrument", Kind::Text("InstrumentId")),
+            text("trading_class"),
+            field("session_date", Kind::Text("date")),
+        ];
+    // `venue_code` is "none" when the venue sent no code. Its own text is a field of the order.
+    VenueRejected: "VENUE_REJECTED", Venue,
+        "{venue} did not accept the order (code {venue_code}). Read what the broker wrote beside \
+         this message, and ask the broker when it is not clear",
+        &[field("venue", Kind::Text("VenueId")), text("venue_code")];
+
+    // `plan` is the plan's id, in the next two as well. 05 §5 lists the values of each `cause`.
+    PlanCapitalUnknown: "PLAN_CAPITAL_UNKNOWN", Risk,
+        "Intellect does not know how much money the wealth plan {plan} may use in {environment}, \
+         so it starts no automated trade on it. The Wealth page names the cause and what to do",
+        &[text("plan"), text("environment"), text("cause")];
+    TradesNotFinal: "TRADES_NOT_FINAL", Accounting,
+        "{count} trade(s) on the wealth plan {plan} in {environment} are not finished, and its \
+         book can be opened or reset only when all are. This is the rule working. Try again when \
+         they are closed and their fees are final",
+        &[
+            text("plan"),
+            text("environment"),
+            field("trades", Kind::Texts("TradeId")),
+        ];
+    WealthCommandRefused: "WEALTH_COMMAND_REFUSED", Accounting,
+        "This step does not fit the book of the wealth plan {plan} in {environment} as it stands, \
+         so nothing was posted. The Wealth page shows whether the book is open and whether there \
+         is a difference to repair",
+        &[text("plan"), text("environment"), text("kind"), text("cause")];
+
+    BundleNotReadable: "BUNDLE_NOT_READABLE", Config,
+        "This file is not a complete settings export of Intellect, or it was damaged. Nothing was \
+         changed. Choose another file, or export the settings again",
+        &[text("problem")];
+
+    // The list of what is open, with the token that confirms it (19 §4). An account stands in it
+    // in its masked form only.
+    StopNeedsConfirmation: "STOP_NEEDS_CONFIRMATION", Mode,
+        "When Intellect closes, it no longer watches your positions, and only what rests at the \
+         broker stays. Check the list of what is open, then confirm, or let Intellect run on",
+        &[
+            text("token"),
+            field("in_session_window", Kind::Flag),
+            field("state_known", Kind::Flag),
+            field("positions", Kind::Items(&[
+                field("position", Kind::Text("ExposureKey")),
+                text("side"),
+                field("qty", Kind::Text("Qty")),
+                field("simulated", Kind::Flag),
+                text("protection"),
+            ])),
+            field("orders", Kind::Items(&[
+                field("order_id", Kind::Text("OrderId")),
+                field("account", Kind::Text("AccountRef")),
+                field("contract", Kind::Text("ContractId")),
+                text("side"),
+                field("open_qty", Kind::Text("Qty")),
+                field("simulated", Kind::Flag),
+                text("state"),
+                text("at_stop"),
+            ])),
+            field("venues_not_ready", Kind::Texts("VenueId")),
+            Field { name: "halt", kind: Kind::Text("text"), may_be_absent: true },
+            field("fees_not_final", Kind::Integer),
+        ];
+    // `action` is "Releasing the kill switch" or "Turning live Dry Run off", and `auto_orders` the
+    // text of the Auto chip as it will be (16 §6).
+    ConfirmationRequired: "CONFIRMATION_REQUIRED", Mode,
+        "{action} lets new entries start again ({environment}, {auto_orders}, {active_strategies} \
+         active strategies). Confirm it, or leave it as it is",
+        &[
+            text("action"),
+            text("environment"),
+            text("auto_orders"),
+            field("active_strategies", Kind::Integer),
+        ];
+    PlatformStopping: "PLATFORM_STOPPING", Mode,
+        "Intellect is stopping, so this is not possible now. If its window asks whether to quit or \
+         to keep running, answer there; otherwise there is nothing to do",
+        &[field("began_ts_ns", Kind::Integer)];
+    DiskSpaceLow: "DISK_SPACE_LOW", System,
+        "Only {free_mb} MB are free on the disk that holds Intellect's data. At {limit_mb} MB or \
+         less no new entry is taken, so that every order can still be recorded; exits go on. Free \
+         some disk space",
+        &[field("free_mb", Kind::Integer), field("limit_mb", Kind::Integer)];
+    // `venue` is the broker's name, or "The paper account" when a paper setting needs one (16 §4a).
+    // `state` says in plain words where the connection stands.
+    VenueNotReady: "VENUE_NOT_READY", Venue,
+        "{venue} is not ready: {state}. No new order goes there, and none is sent anywhere else. \
+         Nothing to do while it connects; otherwise connect it in Config, Brokers & Routing",
+        &[text("venue"), text("state")];
+
+    // No text and no evidence from here to `OWNER_SECRET_MISSING` holds a password, a code or a
+    // secret.
+    NotLoggedIn: "NOT_LOGGED_IN", System,
+        "The app is locked. Sign in to go on",
+        &[text("operation")];
+    ReauthRequired: "REAUTH_REQUIRED", System,
+        "This step asks for your password again, and for the code of your authenticator app if you \
+         use one. Enter them to go on",
+        &[text("operation")];
+    SignInRefused: "SIGN_IN_REFUSED", System,
+        "That entry is not right. Check it and try again. If the password or the authenticator is \
+         lost, use your recovery code",
+        &[field("wrong_in_a_row", Kind::Integer)];
+    SignInWait: "SIGN_IN_WAIT", System,
+        "Too many wrong entries. Try again in {seconds_left} seconds",
+        &[field("seconds_left", Kind::Integer)];
+    OwnerExists: "OWNER_EXISTS", System,
+        "Intellect already has an owner on this computer. Sign in, or use the recovery code",
+        &[text("operation")];
+    // 05 §5 lists the values of `problem`, and in the next one its pairs with `next_step`.
+    PasswordNotAccepted: "PASSWORD_NOT_ACCEPTED", System,
+        "The new password was not accepted: {problem}. Enter it again",
+        &[text("problem")];
+    SecretStoreUnavailable: "SECRET_STORE_UNAVAILABLE", System,
+        "Intellect cannot use the password store of this computer: {problem}. {next_step}, then \
+         try again",
+        &[text("problem"), text("next_step")];
+    OwnerSecretMissing: "OWNER_SECRET_MISSING", System,
+        "The sign-in of this install is no longer stored on this computer, so neither the password \
+         nor the recovery code can work. If you have open positions, first cancel their resting \
+         orders and close them in your broker's own app. Then end Intellect, move its data folder \
+         away, keep it, and start again with a new one",
+        &[text("data_folder")];
+    NotSimulatorMode: "NOT_SIMULATOR_MODE", Mode,
+        "No sample day or recorded session is open. Choose one first",
+        &[text("action")];
+    SessionLoaded: "SESSION_LOADED", Mode,
+        "This cannot be changed while a session is played. Leave the session first, or quit the \
+         app and open it again",
+        &[text("operation"), text("session")];
+    // `blocking` has one line for each account with what keeps it from being flat.
+    ReplayNotFlat: "REPLAY_NOT_FLAT", Mode,
+        "A session can be played only while every linked broker is connected and has nothing open, \
+         because the app watches no broker during it. This is the rule working. Try again when \
+         that is so",
+        &[field("blocking", Kind::Texts("text"))];
+    EngineStopped: "ENGINE_STOPPED", System,
+        "The engine has stopped. Stops are not running. Check your positions at your broker now. \
+         It is not known whether your request was carried out. Quit the app, open it again and \
+         check",
+        &[text("operation")];
+    // `version` is 0 when no version could be found.
+    ConfigNotReadable: "CONFIG_NOT_READABLE", Config,
+        "The stored settings could not be read, and nothing was changed. Quit the app and open it \
+         again. If this comes back, keep the data folder as it is and save a support bundle",
+        &[field("version", Kind::Integer), text("problem")];
+    NoEquity: "NO_EQUITY", Risk,
+        "No {environment} account of a broker is linked and no session is played, so there is no \
+         capital to judge this trade by. Connect one, or play a session with a capital that you \
+         type",
+        &[field("instrument", Kind::Text("InstrumentId")), text("environment")];
+
+    // `session_date` is the session that has ended, and `next_open` has its time and zone in it.
+    // 05 §5 lists the values of `next_step`.
+    SessionClosed: "SESSION_CLOSED", System,
+        "{instrument} has no open session now. The next one opens at {next_open}. {next_step}",
+        &[
+            field("instrument", Kind::Text("InstrumentId")),
+            field("session_date", Kind::Text("date")),
+            text("next_open"),
+            text("next_step"),
+        ];
+    NoSessionToReplay: "NO_SESSION_TO_REPLAY", Config,
+        "No stored session holds everything this draft reads, so it could not be tried out. \
+         Missing: {missing}. Preview it again when such a session is stored; until then it cannot \
+         be applied",
+        &[field("missing", Kind::Texts("InstrumentId"))];
+    RiskCommittedOverCapital: "RISK_COMMITTED_OVER_CAPITAL", Risk,
+        "The open trades on {account} can lose more than its risk capital allows now ({committed} \
+         of {capital}), so no new trade is taken on any account. Stops and exits go on. Nothing to \
+         do: entries start again when enough of these trades have closed",
+        &[
+            text("account"),
+            field("committed", Kind::Money),
+            field("capital", Kind::Money),
+        ];
 }
 
 impl fmt::Display for ReasonCode {
@@ -305,15 +506,17 @@ mod tests {
         section.split_once("\n## ").map_or(section, |(own, _)| own)
     }
 
-    /// The cells of the rows under `header`.
-    fn table<const N: usize>(header: &str) -> Vec<[&'static str; N]> {
-        let rows = section().lines().skip_while(|line| *line != header).skip(2);
-        rows.take_while(|line| line.starts_with('|'))
-            .map(|line| {
-                let cells = line.trim_matches('|').split('|').map(str::trim);
-                cells.collect::<Vec<_>>().try_into().unwrap()
-            })
-            .collect()
+    /// The cells of the rows of every table with this header.
+    fn rows<const N: usize>(header: &str) -> Vec<[&'static str; N]> {
+        let parts = section().split("\n\n");
+        let tables = parts.filter_map(|part| part.strip_prefix(header));
+        // The end of the header's own line comes first, then the line under it.
+        let rows = tables.flat_map(|table| table.lines().skip(2));
+        rows.map(|line| {
+            let cells = line.trim_matches('|').split('|').map(str::trim);
+            cells.collect::<Vec<_>>().try_into().unwrap()
+        })
+        .collect()
     }
 
     /// The schema in the notation of 05 §5.
@@ -490,21 +693,30 @@ mod tests {
     }
 
     #[test]
-    fn t_a_018_the_registry_holds_exactly_the_entries_of_the_table() {
+    fn t_a_018_the_registry_holds_exactly_the_entries_of_the_tables() {
         let header = "| `code` | `category` | `text` (template) | `evidence_schema` |";
-        let written = table(header).into_iter().map(|row: [_; 4]| {
+        let written = rows(header).into_iter().map(|row: [_; 4]| {
             let [code, category, text, schema] = row;
-            // The schema is the first code span; a remark may follow it.
-            let schema = schema.split('`').nth(1).unwrap();
-            [code, category, text, &format!("`{schema}`")].map(str::to_owned)
+            // The schema is the first code span; a remark may follow it. One cell has none.
+            let schema = schema.split('`').nth(1).unwrap_or(schema);
+            [code, category, text, schema].map(str::to_owned)
         });
         let registered = ReasonCode::ALL.iter().map(|code| {
             let entry = code.entry();
+            let schema = match code {
+                // The next test reads its fields there.
+                ReasonCode::StopNeedsConfirmation => {
+                    "The list and its token, with the fields of 19 §4 (Stop, restart and kill \
+                     switch)"
+                        .to_owned()
+                }
+                _ => notation(entry.evidence_schema),
+            };
             [
                 format!("`{}`", entry.code),
                 format!("`{}`", entry.category),
                 format!("\"{}\"", entry.text),
-                format!("`{}`", notation(entry.evidence_schema)),
+                schema,
             ]
         });
         assert_eq!(
@@ -512,6 +724,94 @@ mod tests {
             written.collect::<Vec<_>>(),
             "left: the registry, right: 05 §5"
         );
+    }
+
+    #[test]
+    fn t_a_018_the_evidence_of_a_stop_is_the_list_of_19() {
+        let spec = include_str!("../../../docs/spec/interface/19-ui-contract.md");
+        let heading = "\n### Stop, restart and kill switch";
+        let (_, section) = spec.split_once(heading).unwrap();
+        let (_, block) = section.split_once("```json\n").unwrap();
+        let (example, _) = block.split_once("```").unwrap();
+        let example: serde_json::Value = serde_json::from_str(example).unwrap();
+
+        let text = |text: &str| EvidenceValue::Text(text.to_owned());
+        let flag = EvidenceValue::Flag;
+        let item = |fields: Vec<(&str, EvidenceValue)>| {
+            let named = |(name, value): (&str, _)| (name.to_owned(), value);
+            EvidenceValue::Items(vec![fields.into_iter().map(named).collect()])
+        };
+        let positions = item(vec![
+            ("position", text("ibkr:paper:DU…:SPXW:SPX:20261112:5900:C")),
+            ("side", text("LONG")),
+            ("qty", text("10")),
+            ("simulated", flag(false)),
+            ("protection", text("AT_BROKER")),
+        ]);
+        let orders = item(vec![
+            ("order_id", text("01JD…")),
+            ("account", text("ibkr:paper:DU…")),
+            ("contract", text("SPXW:SPX:20261112:5950:C")),
+            ("side", text("BUY")),
+            ("open_qty", text("5")),
+            ("simulated", flag(false)),
+            ("state", text("ACKED")),
+            ("at_stop", text("CANCELLED")),
+        ]);
+        let evidence = [
+            ("token", text("st_01JD…")),
+            ("in_session_window", flag(true)),
+            ("state_known", flag(true)),
+            ("positions", positions),
+            ("orders", orders),
+            ("venues_not_ready", EvidenceValue::Texts(vec![])),
+            ("halt", EvidenceValue::Absent),
+            ("fees_not_final", EvidenceValue::Integer(0)),
+        ];
+        let reason = Reason::new(ReasonCode::StopNeedsConfirmation, evidence);
+        assert!(reason.fits_schema(), "{reason:?}");
+        assert_eq!(example["reason_code"], reason.code.to_string());
+        let written = serde_json::to_value(&reason.evidence).unwrap();
+        assert_eq!(written, example["evidence"]);
+    }
+
+    /// The part of the writing rule of ADR-0047 that a program can check.
+    #[test]
+    fn t_a_018_every_text_is_written_by_the_rule_and_names_only_its_evidence() {
+        for code in ReasonCode::ALL {
+            let entry = code.entry();
+            let schema = entry.evidence_schema;
+            assert!(!schema.is_empty(), "{code}");
+            let is_list = |field: &&Field| matches!(field.kind, Kind::Texts(_) | Kind::Items(_));
+            let lists = schema.iter().filter(is_list).count();
+            let mut parts = entry.text.split('{');
+            let mut words = parts.next().unwrap().to_owned();
+            for part in parts {
+                let (name, rest) = part.split_once('}').unwrap();
+                words.push_str(rest);
+                // The one name that no schema has: the length of the list.
+                if name == "count" {
+                    assert_eq!(lists, 1, "{code}");
+                    continue;
+                }
+                let named = schema.iter().find(|field| field.name == name);
+                let field = named.unwrap_or_else(|| panic!("{code} has no {name}"));
+                // `api` writes these kinds into a text. Another one needs its form there first.
+                let has_a_form = match field.kind {
+                    Kind::Text(_) | Kind::Integer | Kind::Money | Kind::Texts(_) => true,
+                    Kind::Price | Kind::Percent | Kind::Reading | Kind::At => false,
+                    Kind::Flag | Kind::Items(_) => false,
+                };
+                assert!(has_a_form && !field.may_be_absent, "{code}: {field:?}");
+            }
+            assert!(words.starts_with(char::is_alphabetic) || entry.text.starts_with('{'));
+            assert!(!entry.text.ends_with('.'), "{code}");
+            // A name from inside the engine has a `_`. The long dash says that a value is missing.
+            assert!(!words.contains(['_', '}', '—']), "{code}: {words}");
+            let mut words = words.split(|symbol: char| !symbol.is_alphanumeric());
+            let short = ["VOG", "OSS", "lane", "rung", "intent"];
+            assert!(!words.any(|word| short.contains(&word)), "{code}");
+        }
     }
 
     #[test]
@@ -527,7 +827,7 @@ mod tests {
             Category::System,
         ];
         let row = all.map(|category| format!("`{category}`")).join(" · ");
-        assert!(table("| Field | Example |").contains(&["`category`", &row]));
+        assert!(rows("| Field | Example |").contains(&["`category`", &row]));
     }
 
     #[test]

@@ -261,12 +261,7 @@ pub fn t_a_018_refusals<T: Transport>() -> Result<(), Failure> {
     }
 
     let found = page.request("config.section", json!({"section": "None"}))?;
-    let no_section = json!({
-        "reason_code": "UNKNOWN_ID",
-        "message": "No section with id None",
-        "evidence": {"kind": "section", "id": "None"},
-    });
-    same(&found, no_section)?;
+    same(&found, unknown("section", "None"))?;
     is_registered(&found)?;
     let found = page.apply(1, "none")?;
     same(&found, no_draft("none"))?;
@@ -348,10 +343,17 @@ fn accepted(n: u32) -> Value {
 }
 
 fn no_draft(hash: &str) -> Value {
+    unknown("draft", hash)
+}
+
+fn unknown(kind: &str, id: &str) -> Value {
     json!({
         "reason_code": "UNKNOWN_ID",
-        "message": format!("No draft with id {hash}"),
-        "evidence": {"kind": "draft", "id": hash},
+        "message": format!(
+            "Intellect cannot use this {kind}: it is not there, or something newer has replaced \
+             it. The request changed nothing. Open the page again and repeat the step"
+        ),
+        "evidence": {"kind": kind, "id": id},
     })
 }
 
@@ -398,7 +400,8 @@ fn is_invalid_shape(found: &Value, field: &str) -> Result<(), Failure> {
     let problem = is_text(part(found, "/evidence/problem")).unwrap_or("a text");
     let expected = json!({
         "reason_code": "INVALID_SHAPE",
-        "message": format!("The request does not match the contract: {field}"),
+        "message": "Intellect could not read a part of this request, so the request changed \
+                    nothing. If you typed a value, correct it; if not, open the page again",
         "evidence": {"field": field, "problem": problem},
     });
     same(found, expected)

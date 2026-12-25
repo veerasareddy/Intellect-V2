@@ -184,22 +184,42 @@ impl Refusal {
 }
 
 /// The template with the values of the evidence in their places. `{count}`, which no schema has, is
-/// the length of the list in the evidence.
+/// the length of the list in the evidence. A dash stands for a value that is missing.
 fn message(template: &str, evidence: &Map<String, Value>) -> String {
-    let count = evidence.values().find_map(Value::as_array).map(Vec::len);
     let mut parts = template.split('{');
     let mut text = parts.next().unwrap_or_default().to_owned();
     // Each part starts with a name. One pass, so nothing inside a value is replaced.
     for part in parts {
         let (name, rest) = part.split_once('}').unwrap_or((part, ""));
-        match (evidence.get(name).and_then(Value::as_str), count) {
-            (Some(value), _) => text.push_str(value),
-            (None, Some(count)) => text.push_str(&count.to_string()),
-            (None, None) => text.push('—'),
-        }
+        let value = if name == "count" {
+            let list = evidence.values().find_map(Value::as_array);
+            list.map(|list| list.len().to_string())
+        } else {
+            evidence.get(name).and_then(in_words)
+        };
+        let value = value.filter(|value| !value.is_empty());
+        text.push_str(value.as_deref().unwrap_or("—"));
         text.push_str(rest);
     }
     text
+}
+
+/// How a value stands in a text. A kind that no registered text names has no form here.
+fn in_words(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) => Some(text.clone()),
+        Value::Number(number) => Some(number.to_string()),
+        Value::Array(texts) => {
+            let texts: Option<Vec<_>> = texts.iter().map(Value::as_str).collect();
+            texts.map(|texts| texts.join(", "))
+        }
+        // An amount of money (05 §2).
+        Value::Object(money) => {
+            let part = |name: &str| money.get(name).and_then(Value::as_str);
+            Some(format!("{} {}", part("amount")?, part("currency")?))
+        }
+        Value::Null | Value::Bool(_) => None,
+    }
 }
 
 /// A message on a topic. `seq` has no gap inside a topic.
@@ -423,7 +443,8 @@ mod tests {
         let written = serde_json::to_string(&refusal).unwrap();
         let expected = concat!(
             r#"{"reason_code":"INVALID_SHAPE","#,
-            r#""message":"The request does not match the contract: body","#,
+            r#""message":"Intellect could not read a part of this request, so the request changed "#,
+            r#"nothing. If you typed a value, correct it; if not, open the page again","#,
             r#""evidence":{"field":"body","problem":"why"}}"#,
         );
         assert_eq!(written, expected);
@@ -445,7 +466,7 @@ mod tests {
         let mut schema: Vec<_> = entry.evidence_schema.iter().map(|f| f.name).collect();
         schema.sort_unstable();
         assert_eq!(names(&written["evidence"]), schema);
-        assert_eq!(written["message"], entry.text.replace("{field}", "body"));
+        assert_eq!(written["message"], entry.text);
     }
 
     #[test]
@@ -458,18 +479,61 @@ mod tests {
             refusal["message"].as_str().unwrap().to_owned()
         };
         // A value that looks like a place in the template stays as it is.
-        let unknown = json!({"kind": "{id}", "id": "{kind}"});
-        let unknown = message(ReasonCode::UnknownId, unknown);
-        assert_eq!(unknown, "No {id} with id {kind}");
-        let halted = json!({"halt_reason": "database_integrity"});
-        let halted = message(ReasonCode::HaltedResumeRequired, halted);
-        assert_eq!(halted, "The platform is halted: database_integrity");
+        let scope = json!({"kind": "{value}", "value": "{kind}"});
+        let scope = message(ReasonCode::OutOfScope, scope);
+        assert_eq!(
+            scope,
+            "Intellect does not work with the {value} {kind}. The list is fixed on purpose. Choose \
+             one from the list"
+        );
+        let wait = message(ReasonCode::SignInWait, json!({"seconds_left": 30}));
+        assert_eq!(wait, "Too many wrong entries. Try again in 30 seconds");
+        // An amount stands with its currency, a list of texts with a comma between them.
+        let usd = |amount: &str| json!({"amount": amount, "currency": "USD"});
+        let evidence = json!({"account": "ibkr", "committed": usd("1250.50"), "capital": usd("0")});
+        let committed = message(ReasonCode::RiskCommittedOverCapital, evidence);
+        let start = "The open trades on ibkr can lose more than its risk capital allows now \
+                     (1250.50 USD of 0 USD), so ";
+        assert!(committed.starts_with(start), "{committed}");
+        let missing = message(
+            ReasonCode::NoSessionToReplay,
+            json!({"missing": ["SPX", "VIX"]}),
+        );
+        assert!(missing.contains("Missing: SPX, VIX. "), "{missing}");
+        // `count` is the length of the list, whatever its items are.
         let problem = json!({"field": "f", "problem": "p"});
         let failed = json!({"target": "config", "problems": [problem, problem]});
         let failed = message(ReasonCode::ConfigValidationFailed, failed);
-        assert_eq!(failed, "config was refused: 2 value(s) are not valid");
-        let missing = message(ReasonCode::UnknownId, json!({"kind": "draft"}));
-        assert_eq!(missing, "No draft with id —");
+        let start = "Nothing was changed: 2 value(s) cannot";
+        assert!(failed.starts_with(start), "{failed}");
+        let trades = json!({"plan": "WM231K", "environment": "live", "trades": ["a", "b", "c"]});
+        let trades = message(ReasonCode::TradesNotFinal, trades);
+        let start = "3 trade(s) on the wealth plan WM231K in live are";
+        assert!(trades.starts_with(start), "{trades}");
+    }
+
+    #[test]
+    fn t_a_018_a_value_that_is_missing_or_has_no_form_never_leaves_a_gap_in_the_text() {
+        let message = |kind: Option<Value>| {
+            let kind = kind.map(|kind| ("kind".to_owned(), kind));
+            let list = ("problems".to_owned(), json!(["a", "b"]));
+            let evidence = kind.into_iter().chain([list]).collect();
+            Refusal::new(ReasonCode::UnknownId, evidence).message
+        };
+        let of_draft = message(Some(json!("draft")));
+        assert!(of_draft.starts_with("Intellect cannot use this draft: it is not there"));
+        for kind in [
+            None,
+            Some(json!("")),
+            Some(json!([])),
+            Some(json!(null)),
+            Some(json!(true)),
+            Some(json!([{"field": "f"}])),
+            Some(json!({"amount": "1.00"})),
+        ] {
+            let text = message(kind.clone());
+            assert_eq!(text, of_draft.replace("draft", "—"), "{kind:?}");
+        }
     }
 
     #[test]
