@@ -1,0 +1,108 @@
+# A trial of M1-67, for its own branch only and never for `main`. It takes the Linux installers of an
+# earlier run and tries them in a small Ubuntu made from Ubuntu's own archive.
+name: m1-67-trial
+on:
+  push: { branches: [m1-67-trial] }
+permissions: { contents: read, actions: read }
+jobs:
+  clean:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 22 }
+      - run: rustup toolchain install
+      - run: cargo build --locked --package xtask
+      - name: installers of an earlier run
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh run download 51852912451 --name installer-linux-x64 --dir installers
+          rm -rf installers/smoke-*
+          ls -l installers
+          dpkg-deb --field installers/*.deb
+      - name: a plain Ubuntu
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y debootstrap
+          . /etc/os-release
+          root=/clean
+          time sudo debootstrap --variant=minbase --components=main,universe "$VERSION_CODENAME" "$root" \
+            http://azure.archive.ubuntu.com/ubuntu
+          sudo mount --rbind /dev "$root/dev"
+          sudo mount --rbind /sys "$root/sys"
+          sudo mount -t proc proc "$root/proc"
+          sudo cp -L /etc/resolv.conf /etc/machine-id "$root/etc/"
+          # What the test itself needs: the display, the buses, the lists of processes and sockets.
+          time sudo chroot "$root" apt-get install -y --no-install-recommends \
+            sudo procps iproute2 xvfb xauth dbus-daemon at-spi2-core fuse3
+          sudo chroot "$root" useradd --create-home tester
+          echo 'tester ALL=(ALL) NOPASSWD: ALL' | sudo tee "$root/etc/sudoers.d/tester"
+          sudo cp "$(command -v node)" target/debug/xtask "$root/usr/local/bin/"
+          sudo cp -r installers "$root/home/tester/installers"
+          sudo chroot "$root" chown -R tester: /home/tester
+          sudo chroot "$root" dpkg-query --show --showformat='${Package}\n' > packages.txt
+          wc -l packages.txt
+          cat packages.txt | paste -sd ' '
+          echo "of these the app needs, or are for developers:"
+          grep -E -- '-dev(:|$)|webkit|gtk|indicator|soup|^gcc|^g\+\+|^make$|^pkg' packages.txt || echo none
+      - name: everything in it
+        shell: bash
+        run: |
+          set +e
+          root=/clean
+          inside() { sudo chroot "$root" runuser -u tester -- env HOME=/home/tester USER=tester "$@"; }
+          smoke() { inside xvfb-run -a dbus-run-session -- xtask smoke "$1"; echo "#### $1 ended with $?"; }
+          missing() {
+            echo "#### libraries that $1 does not find"
+            inside sh -c 'cd "$1" && find . -type f \( -name "*.so*" -o -perm -u+x \) | while read -r file; do
+              LD_LIBRARY_PATH="$2" ldd "$file" 2>/dev/null | grep "not found" | sed "s|$| in $file|"
+            done | awk "{print \$1}" | sort | uniq -c' sh "$1" "$2"
+          }
+          home=/home/tester/installers
+          image=$home/$(cd installers && ls *.AppImage)
+          deb=$home/$(cd installers && ls *.deb)
+
+          echo "######## the .AppImage as it is"
+          inside sh -c 'mkdir ~/out && cd ~/out && chmod +x "$1" && "$1" --appimage-extract > /dev/null' sh "$image"
+          missing /home/tester/out/squashfs-root /home/tester/out/squashfs-root/usr/lib:/home/tester/out/squashfs-root/usr/lib/x86_64-linux-gnu
+          smoke "$image"
+
+          for name in libwebkit2gtk-4.1-0 libayatana-appindicator3-1 none; do
+            echo "######## the .deb without the dependency: $name"
+            sudo chroot "$root" apt-get autoremove -y --purge > /dev/null
+            sudo chroot "$root" dpkg-query --show --showformat='${Package}\n' | sort > now.txt
+            sort packages.txt | comm -13 - now.txt | paste -sd ' '
+            inside sh -c 'rm -rf ~/work ~/less && mkdir ~/less && dpkg-deb -R "$1" ~/work
+              grep ^Depends ~/work/DEBIAN/control
+              sed -i "/^Depends:/ { s/$2,\{0,1\} \{0,1\}//; s/, *$//; }" ~/work/DEBIAN/control
+              grep ^Depends ~/work/DEBIAN/control
+              dpkg-deb --root-owner-group -b ~/work ~/less/x.deb && cd ~/less && sha256sum x.deb > SHA256SUMS' \
+              sh "$deb" "$name"
+            time smoke /home/tester/less/x.deb
+            inside sh -c 'for log in ~/less/smoke-*/first.log; do echo "## $log"; tail -20 "$log"; done'
+          done
+
+          echo "######## the .AppImage once more, with what every desktop has"
+          sudo chroot "$root" apt-get autoremove -y --purge > /dev/null
+          sudo chroot "$root" apt-get install -y --no-install-recommends libgl1 libegl1 libgles2 libgbm1 \
+            libdrm2 libfontconfig1 libfreetype6 libharfbuzz0b libfribidi0 libthai0 libasound2t64 \
+            libwayland-client0 libx11-xcb1 libxcb1 libsm6 libice6 libgpg-error0 libp11-kit0 fonts-dejavu-core | tail -40
+          missing /home/tester/out/squashfs-root /home/tester/out/squashfs-root/usr/lib:/home/tester/out/squashfs-root/usr/lib/x86_64-linux-gnu
+          smoke "$image"
+          echo "######## what is left"
+          ps -ef | grep -iE 'intellect|webkit|xvfb' | grep -v grep
+          grep -i intellect /proc/mounts
+          ls -la "$root/tmp"
+          sudo cp -r "$root/home/tester" logs && sudo chown -R "$USER" logs && rm -rf logs/out logs/work
+          true
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: m1-67-trial
+          path: |
+            logs/installers/smoke-*
+            logs/less/smoke-*
+          retention-days: 5
+          if-no-files-found: ignore
