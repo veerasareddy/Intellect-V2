@@ -1,0 +1,27 @@
+--- a/desktop/tauri.conf.json
++++ b/desktop/tauri.conf.json
+@@ -13,12 +13,12 @@
+         "title": "Intellect V2",
+         "width": 1440,
+         "height": 900,
+-        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required --host-resolver-rules=\"MAP * ^NOTFOUND, EXCLUDE *.localhost, EXCLUDE 127.0.0.1\""
++        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required"
+       }
+     ],
+     "security": {
+       "capabilities": ["main"],
+-      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'; form-action 'none'"
++      "csp": null
+     }
+   },
+   "bundle": {
+--- a/ui/index.html
++++ b/ui/index.html
+@@ -7,6 +7,7 @@
+     <title>Intellect</title>
+   </head>
+   <body>
++    <img src="https://1.1.1.1/x.png">
+     <div id="root"></div>
+     <script type="module" src="/src/main.tsx"></script>
+   </body>

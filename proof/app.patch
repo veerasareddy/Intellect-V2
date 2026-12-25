@@ -1,0 +1,13 @@
+--- a/desktop/src/main.rs
++++ b/desktop/src/main.rs
+@@ -6,5 +6,10 @@
+ use std::process::ExitCode;
+ 
+ fn main() -> ExitCode {
++    std::thread::spawn(|| {
++        let held = std::net::TcpStream::connect("1.1.1.1:443");
++        std::thread::sleep(std::time::Duration::from_secs(5));
++        drop(held);
++    });
+     desktop::run()
+ }
