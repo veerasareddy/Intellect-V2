@@ -12,6 +12,18 @@ export type SystemVersionRequest = Record<symbol, never>;
 
 export type SystemVersion = { build_version: string, build_commit: string, contract_version: string, };
 
+export type OwnerCreate = { password: string, password_again: string, };
+
+export type SessionLogin = { password: string, };
+
+export type SignedIn = { recovery_code?: string, command_id: string, };
+
+export type SessionLogout = Record<symbol, never>;
+
+export type OwnerConfirmRecoveryCode = { recovery_code: string, };
+
+export type Reauth = { password: string, };
+
 export type SettingValue = boolean | number | string | Array<string> | null;
 
 export type ConfigWaitingItem = { field: string, in_force: SettingValue, value: SettingValue, version: number, waits_for: "NEXT_FLAT" | "RESTART", };
@@ -37,3 +49,117 @@ export type TopicList = { topics: Array<Topic>, };
 export type OneTopic = { topic: Topic, };
 
 export type Topic = "config";
+
+export type OptionSide = "CALL" | "PUT";
+
+export type NoFields = Record<symbol, never>;
+
+export type QuotesRequest = { symbols: Array<string>, };
+
+export type Quotes = { quotes: Array<InstrumentQuote>, };
+
+export type InstrumentQuote = { symbol: string, last: string | null, change: string | null, change_pct: string | null, quality: "WARMING" | "LIVE" | "STALE" | "DOWN" | "RECOVERING", age_ms: number | null, implied: string | null, };
+
+export type FeedHealth = { instruments: Array<InstrumentFeed>, };
+
+export type InstrumentFeed = { symbol: string, quality: "WARMING" | "LIVE" | "STALE" | "DOWN" | "RECOVERING", };
+
+export type InstrumentRequest = { symbol: string, };
+
+export type Expiries = { symbol: string, expiries: Array<string>, };
+
+export type ChainRequest = { symbol: string, expiry: string, };
+
+export type OptionChain = { symbol: string, expiry: string, spot: string | null, atm_strike: string | null, quality: "WARMING" | "LIVE" | "STALE" | "DOWN" | "RECOVERING", greeks_age_ms: number | null, strikes: Array<ChainStrike>, };
+
+export type ChainStrike = { strike: string, call: ChainOption | null, put: ChainOption | null, };
+
+export type ChainOption = { contract_id: string, bid: string | null, ask: string | null, mid: string | null, delta: string | null, gamma: string | null, theta: string | null, vega: string | null, iv: string | null, age_ms: number | null, moxy: Momentum | null, };
+
+export type BarsRequest = InstrumentBars | ContractBars;
+
+export type InstrumentBars = { symbol: string, tf: "1m" | "2m" | "5m" | "10m" | "15m" | "30m" | "1h" | "1d", sessions: number, };
+
+export type ContractBars = { contract_id: string, tf: "1m" | "2m" | "5m" | "10m" | "15m" | "30m" | "1h" | "1d", sessions: number, };
+
+export type ChartBars = { symbol: string, contract_id: string | null, tf: "1m" | "2m" | "5m" | "10m" | "15m" | "30m" | "1h" | "1d", bars: Array<ChartBar>, origins: Array<"live" | "vendor_hist" | "snapshot">, heikin_ashi: Array<HeikinAshi>, ema_8: Array<string | null>, ema_21: Array<string | null>, ema_50: Array<string | null>, ema_100: Array<string | null>, sma_18: Array<string | null>, hma_21: Array<string | null>, vwap: Array<string | null> | null, moxy: Array<MoxyPoint | null>, moxy_state: MoxyState | null, };
+
+export type ChartBar = { start: string, open: string, high: string, low: string, close: string, };
+
+export type HeikinAshi = { open: string, high: string, low: string, close: string, };
+
+export type MoxyPoint = { momentum: string, signal: string, histogram: string, };
+
+export type MoxyState = { momentum: Momentum, acceleration: Acceleration, zero_line: ZeroLine, };
+
+export type Momentum = "BULL" | "BEAR";
+
+export type Acceleration = "UP" | "DOWN";
+
+export type ZeroLine = "ABOVE" | "BELOW";
+
+export type HistoryReadiness = { instruments: Array<InstrumentReadiness>, };
+
+export type InstrumentReadiness = { symbol: string, ready_pct: string | null, gate_pct: string, entries_open: boolean, complete: number, fillable: number, filling: Array<string>, gapped: Array<string>, listed_late: Array<string>, vendor_unavailable: Array<string>, unfilled: Array<string>, oldest_incomplete: string | null, source: "tastytrade" | "ibkr" | "synthetic" | null, last_topup: string | null, next_topup: string | null, vog_ready: number, vog_min_bars: number, moxy_ready: number, moxy_min_bars: number, full_history: number, window_sessions: number, };
+
+export type Strikes = { symbol: string, currency: string, zone: string, atm_strike: string | null, min_bars: number, instruments: Array<string>, strikes: Array<StrikeHistory>, };
+
+export type StrikeHistory = { contract_id: string, side: OptionSide, strike: string, state: "UNFILLED" | "FILLING" | "COMPLETE" | "GAPPED" | "LISTED_LATE" | "VENDOR_UNAVAILABLE", bars: number, };
+
+export type MarketContext = { symbol: string, vix: VixLevel | null, expected_move: ExpectedMove | null, moxy_calls: MoxyState | null, moxy_puts: MoxyState | null, strikes_ready: number, strikes_total: number, };
+
+export type VixLevel = { value: string, regime: "under_15" | "15_to_20" | "20_to_25" | "from_25", };
+
+export type ExpectedMove = { amount: string, low: string, high: string, };
+
+export type Known<T> = { "value": T } | { "unknown": string };
+
+export type Intelligence = { symbol: string, instruments: Array<string>, now: string, expiry: string | null, spot: string | null, currency: string, signal: SignalVote, iv: IvRegime, expected_move: Known<MoveCard>, put_call: Known<PutCall>, gamma: Known<GammaExposure>, zones: StrikeZones, moxy: MoxyAggregate, };
+
+export type Lean = "BULL" | "BEAR" | "NEUTRAL";
+
+export type SignalVote = { lean: Lean, enough: boolean, voted: number, up: number, neither: number, down: number, };
+
+export type IvRegime = { call_iv: Known<string>, put_iv: Known<string>, atm_iv: Known<string>, realised: Known<RealisedVolatility>, iv_to_realised: Known<string>, favours: Known<Favours>, iv_rank: Known<string>, spread: Known<string>, gamma: Known<string>, theta: Known<string>, vega: Known<string>, };
+
+export type RealisedVolatility = { value: string, sessions: number, };
+
+export type Favours = "BUYERS" | "SELLERS" | "FAIR";
+
+export type MoveCard = { pct: string, prior_close: Known<string>, lean: Known<Lean>, amount: string, low: string, high: string, };
+
+export type PutCall = { ratio: string, call_premium: string, put_premium: string, call_share: string, lean: Lean, };
+
+export type GammaExposure = { net_gex: string, regime: GammaRegime, call_wall: string | null, put_wall: string | null, top_calls: Array<StrikeExposure>, };
+
+export type GammaRegime = "SHORT" | "LONG";
+
+export type StrikeExposure = { strike: string, gex: string, };
+
+export type StrikeZones = { max_pain: Known<string>, atm_gamma: Known<string>, resistance: Array<StrikeGamma>, support: Array<StrikeGamma>, lean: Known<Lean>, };
+
+export type StrikeGamma = { strike: string, gamma: string, };
+
+export type MoxyAggregate = { calls: Known<MoxySide>, puts: Known<MoxySide>, lean: Known<Lean>, };
+
+export type MoxySide = { points: Array<AggregatePoint>, state: MoxyState, strikes: number, left_out: number, };
+
+export type AggregatePoint = { start: string, momentum: string, signal: string, histogram: string, };
+
+export type PlayerSessions = { sessions: Array<PlayerSession>, };
+
+export type PlayerSession = { session: string, kind: SessionKind, date: string, };
+
+export type SessionKind = "RECORDED" | "SYNTHETIC";
+
+export type PlayerControl = { "action": "LOAD" } & PlayerLoad | { "action": "PLAY" } & NoFields | { "action": "PAUSE" } & NoFields | { "action": "STEP" } & NoFields | { "action": "LEAVE" } & PlayerLeave;
+
+export type PlayerLoad = { session: string, start_capital: string, runs: PlayedWith, token: string | null, };
+
+export type PlayerLeave = { token: string | null, };
+
+export type PlayedWith = "SHIPPED" | "OWN";
+
+export type PlayerState = { loaded: LoadedSession | null, };
+
+export type LoadedSession = { start_capital: string, runs: PlayedWith, position: string, playing: boolean, broker_unwatched: boolean, session: string, kind: SessionKind, date: string, };

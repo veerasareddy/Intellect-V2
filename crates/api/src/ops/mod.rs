@@ -1,6 +1,7 @@
 //! The operations this build serves (19 §2) and the types of their messages.
 
 pub mod config;
+pub mod session;
 pub mod system;
 pub mod transport;
 
