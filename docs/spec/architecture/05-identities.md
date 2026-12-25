@@ -250,9 +250,11 @@ the evidence, and for the text of an alert (17):
 - When the refusal is the rule working, it says so, so that nobody looks for a fault. It never advises to
   raise a limit or to loosen a filter to get a trade (REQ-SIG-018).
 
-**A code enters the registry only with its full entry written here first.** The implementer
-never invents a category, a text or an evidence schema. Entries are added milestone by
-milestone, each with the refusal path that returns it. The entries of M0:
+**A code enters the registry only with its full entry written here**, in the change that builds the
+refusal path which returns it. The implementer never invents a code. For a name that stands in this
+specification, the task that builds the path writes the category, the text and the evidence schema
+by the rules above, and the review of that task judges them. That needs no ADR and no new freeze,
+because the name and its meaning stand already (ADR-0049). The entries of M0:
 
 | `code` | `category` | `text` (template) | `evidence_schema` |
 |---|---|---|---|
@@ -344,6 +346,7 @@ names used by more than one section, and 19 §3 lists the ones a UI operation ca
 `TRADE_WINDOW_CLOSED`, `SIGNAL_COOLING`, `STRATEGY_RULE_FAILED`,
 `NO_STRIKE_IN_TOLERANCE`, `VOG_NO_GO`, `VOG_INSUFFICIENT_DATA`, `SIZE_BELOW_ONE_CONTRACT`,
 `RISK_BUDGET_EXCEEDED`, `POSITION_COST_EXCEEDED`, `INSUFFICIENT_BUYING_POWER`, `INTENT_TERMS_CHANGED`,
+`INTENT_VOID`, `INTENT_EXPIRED`,
 `RISK_DAILY_LOSS`, `RISK_MAX_POSITIONS`, `RISK_ORDER_RATE`, `RISK_FAT_FINGER`, `KILL_SWITCH`,
 `ENTRIES_DISABLED`, `VENUE_ADAPTER_UNAVAILABLE`, `EXPOSURE_RECONCILING`,
 `ORDER_UNKNOWN`, `PROTECTION_STATE_UNKNOWN`, `TARGET_PROVENANCE_BROKEN`, `COMBO_UNSUPPORTED`,
