@@ -78,7 +78,7 @@ guard checks it.
 |---|---|---|
 | The port is the one port the settings file names for the spike | Before the run connects | The run does not start |
 | The client id is not 0 and not on the file's list of refused ids | Before the run connects | The run does not start |
-| The operating system shows no established connection of another client to that port, that is, none that does not belong to the run's own process. The gateway's own end of a connection and closed sockets do not count | Before the run connects; before every opening order; at least every two seconds during the run | Before the start: the run does not start. During the run: it opens nothing more, cancels its own working orders, closes what it opened, and ends. **Positions held for the expiry row stay** (RUN-20A). No answer from the system counts as a failure |
+| The operating system shows no established connection of another client to that port, that is, none that does not belong to the run's own process. The gateway's own end of a connection and closed sockets do not count | Before the run connects; before every opening order; at least every two seconds during the run | Before the start: the run does not start. During the run: it opens nothing more, cancels its own working orders, closes what it opened, and ends. **Positions held for the expiry row stay** (RUN-20A). No answer from the system counts as a failure. In a program that only reads, which can send no order, the question is asked again at once, and the third in a row without an answer, after six seconds at most, ends the run; an answer that names another client ends it at once |
 | The gateway reports exactly one account, and it is the noted paper account | At every connect, before any other request | The program ends |
 | The quantity and the number of opening orders are inside the sheet's figures | Before every order | The order is not sent |
 
@@ -411,7 +411,8 @@ step 7 included; the guard refuses any other.
 3. Contract details, for today's expiry: every strike within 20 of the money, calls and puts, for SPXW, SPY and QQQ.
    Then the same contracts by contract id alone. Record the trading hours, the last trade time and the price grid.
 4. Contract details for SPX on the next third Friday, one strike and one right: without a trading class, then with
-   class SPXW, then with class SPX.
+   class SPXW, then with class SPX. Ask all three for the Thursday before it too: a contract that is settled in the morning
+   can have the day before as its last trading day. Record for each of the six questions how many contracts answer.
 5. Positions, until the end marker.
 6. Account summary (net liquidation value, buying power) and account updates, both open from 09:25 to 16:15. Record each
    row's arrival time, whether its value changed, and any time the venue gives.

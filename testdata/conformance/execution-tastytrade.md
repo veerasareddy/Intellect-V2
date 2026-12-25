@@ -182,7 +182,9 @@ the order has been read again [S3].
   through `replaces-order-id` or `replacing-order-id` stands there. It then does the same as at the end
   of a run, but it closes with **market orders** only. A close that has not filled after 60 seconds is
   cancelled, named to the owner and not repeated. A close whose end cannot be found is never sent a second
-  time. It reports an order or position it cannot match, and does not touch it.
+  time. It reports an order or position it cannot match, and does not touch it. If the daily reset has taken
+  away a position whose fill stands in a capture, the program cannot show how it ended: it says "not complete"
+  until the day after the contract's expiry, and for shares always.
 - **By hand.** A web page to trade a sandbox account was not found in the documentation. The owner
   starts the clean-up program again, or leaves it: day orders expire at the close, and the reset
   clears positions within 24 hours [S1]. Run D checks both the next day.
