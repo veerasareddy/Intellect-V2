@@ -1,10 +1,25 @@
 //! The records of the journal and the registry of their event types (10 §2).
 
+mod money;
+mod order;
 mod owner;
+#[cfg(test)]
+mod samples;
+mod system;
+mod trade;
 
+pub use money::*;
+pub use order::*;
 pub use owner::OwnerProfileChanged;
+pub use system::*;
+pub use trade::*;
 
-use crate::id::{CommandId, ConfigVersion, EventId, IdError, IdempotencyKey};
+use crate::id::{
+    CommandId, ConfigVersion, DecisionId, EventId, IdError, IdempotencyKey, TradeId,
+};
+use crate::market_types::FeedQualityChanged;
+use crate::scope::AccountRef;
+use crate::signal_types::Decision as DecisionRecorded;
 use crate::time::{MonoNs, TsNs};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::error::Error;
@@ -80,10 +95,47 @@ macro_rules! registry {
 
 // A number is permanent: it is never changed and never used again. 0 stays unused, so that an
 // empty row has no valid type. From the first build that writes a journal on, a changed payload
-// gets the next version.
+// gets the next version. 37 is kept for `TradeWindowCaptured`.
 registry! {
     ConfigVersionApplied = 1, version 1;
     OwnerProfileChanged = 2, version 1;
+    TradePlanned = 3, version 1;
+    OrderCreated = 4, version 1;
+    OrderSubmitted = 5, version 1;
+    OrderAcked = 6, version 1;
+    OrderRejected = 7, version 1;
+    OrderUnknown = 8, version 1;
+    OrderNotSent = 9, version 1;
+    OrderNotAccepted = 10, version 1;
+    OrderOwnerAcknowledged = 11, version 1;
+    OrderResolvedOffPlatform = 12, version 1;
+    LateFillWatchReleased = 13, version 1;
+    OrderCancelRequested = 14, version 1;
+    OrderCancelled = 15, version 1;
+    OrderReplaceRequested = 16, version 1;
+    OrderReplaced = 17, version 1;
+    OrderExpired = 18, version 1;
+    ExecutionConfirmed = 19, version 1;
+    CommissionReported = 20, version 1;
+    ExecutionCorrected = 21, version 1;
+    LedgerEntryPosted = 22, version 1;
+    ProtectionChanged = 23, version 1;
+    ShieldStateChanged = 24, version 1;
+    TradeStateChanged = 25, version 1;
+    AllocationChanged = 26, version 1;
+    BrokerPositionObserved = 27, version 1;
+    RiskReservationReleased = 28, version 1;
+    ReceiptIssued = 29, version 1;
+    DecisionRecorded = 30, version 1;
+    ReconcileMismatch = 31, version 1;
+    ReconcileResolved = 32, version 1;
+    ConfigFieldsActivated = 33, version 1;
+    ModeChanged = 34, version 1;
+    VenueStateChanged = 35, version 1;
+    FeedQualityChanged = 36, version 1;
+    AlertIntentCreated = 38, version 1;
+    AlertClosed = 39, version 1;
+    AlertAcknowledged = 40, version 1;
 }
 
 impl EventType {
@@ -174,16 +226,28 @@ pub fn baseline_key(version: &ConfigVersion) -> IdempotencyKey {
 /// A sequence of records with its own gap-free `stream_seq`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Stream {
+    /// One account: its trades, orders, positions and money.
+    Account(AccountRef),
     Config,
+    Mode,
+    Market,
     /// The install itself: its owner, its versions and its backups.
     System,
 }
 
-impl fmt::Display for Stream {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Stream {
+    /// The text that the journal stores. It has the full number of the account, so it is for the
+    /// journal alone. There is no other text of a stream.
+    pub fn full_text(&self) -> String {
         match self {
-            Self::Config => f.write_str("config"),
-            Self::System => f.write_str("system"),
+            Self::Account(account) => {
+                let (venue, environment) = (account.venue(), account.environment());
+                format!("acct:{venue}:{}:{environment}", account.number())
+            }
+            Self::Config => "config".to_owned(),
+            Self::Mode => "mode".to_owned(),
+            Self::Market => "market".to_owned(),
+            Self::System => "system".to_owned(),
         }
     }
 }
@@ -194,10 +258,22 @@ impl FromStr for Stream {
     fn from_str(text: &str) -> Result<Self, EventError> {
         match text {
             "config" => Ok(Self::Config),
+            "mode" => Ok(Self::Mode),
+            "market" => Ok(Self::Market),
             "system" => Ok(Self::System),
-            _ => Err(EventError::UnknownStream),
+            _ => account_of(text)
+                .map(Self::Account)
+                .ok_or(EventError::UnknownStream),
         }
     }
+}
+
+/// Reads `acct:<venue>:<account>:<env>`, which has another order than the text of the account.
+fn account_of(stream: &str) -> Option<AccountRef> {
+    let (venue, rest) = stream.strip_prefix("acct:")?.split_once(':')?;
+    let (number, environment) = rest.split_once(':')?;
+    let (venue, environment) = (venue.parse().ok()?, environment.parse().ok()?);
+    AccountRef::new(venue, environment, number).ok()
 }
 
 /// The id of what a record refers to. The journal stores only the id, not what kind of id it is.
@@ -215,11 +291,17 @@ impl LinkedId {
     }
 }
 
-impl From<CommandId> for LinkedId {
-    fn from(id: CommandId) -> Self {
-        Self(*id.as_bytes())
-    }
+macro_rules! linked_from {
+    ($($id:ident),+) => {$(
+        impl From<$id> for LinkedId {
+            fn from(id: $id) -> Self {
+                Self(*id.as_bytes())
+            }
+        }
+    )+};
 }
+
+linked_from!(CommandId, EventId, TradeId, DecisionId);
 
 /// Why a stored row was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -248,6 +330,10 @@ impl Error for EventError {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::enums::{Book, Environment, FeedQuality};
+    use crate::market_types::{OptionFigures, Provider, Quote};
+    use crate::scope::{InstrumentId, VenueId};
+    use crate::signal_types::{EntryMarket, Judged, Outcome};
     use std::collections::BTreeSet;
 
     const SPEC: &str = include_str!("../../../docs/spec/data/10-storage.md");
@@ -261,9 +347,52 @@ mod tests {
             "02137b226261636b7570732e6b656570223a31347d0102067a2e6c617374023135023134000000\
              07612e66697273740131013201037768790101",
         );
-        let mut all = vec![applied];
+        let quality = FeedQualityChanged {
+            instrument: InstrumentId::Vix,
+            provider: Provider::Ibkr,
+            from: Some(FeedQuality::Live),
+            to: FeedQuality::Stale,
+        };
+        let mut all = vec![
+            applied,
+            (Event::DecisionRecorded(decision()), ""),
+            (Event::FeedQualityChanged(quality), "0301010102"),
+        ];
         all.extend(owner::tests::samples());
+        all.extend(trade::tests::samples());
+        all.extend(order::tests::samples());
+        all.extend(money::tests::samples());
+        all.extend(system::tests::samples());
         all
+    }
+
+    /// A manual order that was refused. `signal_types` has a sample of the longest decision.
+    fn decision() -> DecisionRecorded {
+        DecisionRecorded {
+            decision_id: samples::decision_id(),
+            plan_epoch: None,
+            book: Book::Dry,
+            judged: Judged::Manual {
+                contract: samples::contract(),
+                market: Box::new(EntryMarket {
+                    at: TsNs(1_000_000_000),
+                    underlying: None,
+                    quote: Quote::default(),
+                    greeks: None,
+                    vix: None,
+                    figures: OptionFigures::default(),
+                }),
+            },
+            gates: vec![],
+            vog: None,
+            receipt: None,
+            outcome: Outcome::Suppressed(samples::reason()),
+            trace: vec![],
+        }
+    }
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
     }
 
     fn bytes(hex: &str) -> Vec<u8> {
@@ -283,11 +412,19 @@ mod tests {
     }
 
     #[test]
-    fn every_stored_sample_is_still_read_and_written_as_it_was() {
-        for (event, hex) in samples() {
-            let stored = bytes(hex);
-            assert_eq!(postcard::to_allocvec(&event).unwrap(), stored, "{event:?}");
-            assert_eq!(read(event.event_type(), &stored), Some(event));
+    fn every_stored_sample_is_still_written_as_it_was() {
+        let changed = samples().into_iter().filter_map(|(event, stored)| {
+            let written = hex(&postcard::to_allocvec(&event).unwrap());
+            let kind = event.event_type();
+            (written != stored).then(|| format!("{kind:?} is written as {written}"))
+        });
+        assert_eq!(changed.collect::<Vec<_>>(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn every_stored_sample_is_still_read_as_it_was() {
+        for (event, stored) in samples() {
+            assert_eq!(read(event.event_type(), &bytes(stored)), Some(event));
         }
     }
 
@@ -351,6 +488,43 @@ mod tests {
         let permanent = [
             ("ConfigVersionApplied", 1, 1),
             ("OwnerProfileChanged", 2, 1),
+            ("TradePlanned", 3, 1),
+            ("OrderCreated", 4, 1),
+            ("OrderSubmitted", 5, 1),
+            ("OrderAcked", 6, 1),
+            ("OrderRejected", 7, 1),
+            ("OrderUnknown", 8, 1),
+            ("OrderNotSent", 9, 1),
+            ("OrderNotAccepted", 10, 1),
+            ("OrderOwnerAcknowledged", 11, 1),
+            ("OrderResolvedOffPlatform", 12, 1),
+            ("LateFillWatchReleased", 13, 1),
+            ("OrderCancelRequested", 14, 1),
+            ("OrderCancelled", 15, 1),
+            ("OrderReplaceRequested", 16, 1),
+            ("OrderReplaced", 17, 1),
+            ("OrderExpired", 18, 1),
+            ("ExecutionConfirmed", 19, 1),
+            ("CommissionReported", 20, 1),
+            ("ExecutionCorrected", 21, 1),
+            ("LedgerEntryPosted", 22, 1),
+            ("ProtectionChanged", 23, 1),
+            ("ShieldStateChanged", 24, 1),
+            ("TradeStateChanged", 25, 1),
+            ("AllocationChanged", 26, 1),
+            ("BrokerPositionObserved", 27, 1),
+            ("RiskReservationReleased", 28, 1),
+            ("ReceiptIssued", 29, 1),
+            ("DecisionRecorded", 30, 1),
+            ("ReconcileMismatch", 31, 1),
+            ("ReconcileResolved", 32, 1),
+            ("ConfigFieldsActivated", 33, 1),
+            ("ModeChanged", 34, 1),
+            ("VenueStateChanged", 35, 1),
+            ("FeedQualityChanged", 36, 1),
+            ("AlertIntentCreated", 38, 1),
+            ("AlertClosed", 39, 1),
+            ("AlertAcknowledged", 40, 1),
         ]
         .map(|(name, number, version)| (name.to_owned(), number, version));
         assert_eq!(registered.collect::<Vec<_>>(), permanent);
@@ -467,23 +641,53 @@ mod tests {
     }
 
     #[test]
-    fn a_stream_prints_and_parses_as_its_text() {
-        for (stream, text) in [(Stream::Config, "config"), (Stream::System, "system")] {
-            assert_eq!(stream.to_string(), text);
+    fn a_stream_is_stored_and_read_as_its_text() {
+        let account = AccountRef::new(VenueId::Ibkr, Environment::Paper, "DU1234567").unwrap();
+        for (stream, text) in [
+            (Stream::Account(account), "acct:ibkr:DU1234567:paper"),
+            (Stream::Config, "config"),
+            (Stream::Mode, "mode"),
+            (Stream::Market, "market"),
+            (Stream::System, "system"),
+        ] {
+            assert_eq!(stream.full_text(), text);
             assert_eq!(text.parse(), Ok(stream));
         }
-        for text in ["", "Config", "config ", "owner"] {
-            assert_eq!(text.parse::<Stream>(), Err(EventError::UnknownStream));
+        for text in [
+            "",
+            "Config",
+            "config ",
+            "owner",
+            "acct:ibkr:paper:DU1234567",
+            "acct:ibkr:DU1234567",
+            "acct:ibkr::paper",
+            "acct:ibkr:DU1234567:paper:",
+            "acct:nyse:DU1234567:paper",
+            "ibkr:DU1234567:paper",
+        ] {
+            let read = text.parse::<Stream>();
+            assert_eq!(read, Err(EventError::UnknownStream), "{text}");
         }
+    }
+
+    #[test]
+    fn the_stream_of_an_account_does_not_show_its_number() {
+        let stream: Stream = "acct:ibkr:DU1234567:paper".parse().unwrap();
+        assert!(!format!("{stream:?}").contains("1234567"), "{stream:?}");
     }
 
     #[test]
     fn a_linked_id_survives_its_bytes_and_only_a_version_7_uuid_is_one() {
         let bytes = 0x019b76da_a87b_7f5a_875c_a9ea93f1edc5_u128.to_be_bytes();
-        let command = CommandId::from_bytes(bytes).unwrap();
-        let linked = LinkedId::from(command);
-        assert_eq!(linked.as_bytes(), &bytes);
-        assert_eq!(LinkedId::from_bytes(bytes), Ok(linked));
+        for linked in [
+            LinkedId::from(CommandId::from_bytes(bytes).unwrap()),
+            LinkedId::from(EventId::from_bytes(bytes).unwrap()),
+            LinkedId::from(TradeId::from_bytes(bytes).unwrap()),
+            LinkedId::from(DecisionId::from_bytes(bytes).unwrap()),
+        ] {
+            assert_eq!(linked.as_bytes(), &bytes);
+            assert_eq!(LinkedId::from_bytes(bytes), Ok(linked));
+        }
         assert_eq!(LinkedId::from_bytes([0; 16]), Err(IdError::NotVersion7));
     }
 }

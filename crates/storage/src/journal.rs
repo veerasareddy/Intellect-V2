@@ -378,7 +378,7 @@ pub(crate) fn next_stream_seq(tx: &Transaction, stream: &str) -> rusqlite::Resul
 }
 
 fn insert(tx: &Transaction, seq: u64, record: &Record) -> rusqlite::Result<()> {
-    let stream = record.stream.to_string();
+    let stream = record.stream.full_text();
     let stream_seq = next_stream_seq(tx, &stream)?;
     let event_type = record.event.event_type();
     let payload = encoded(&record.event)?;

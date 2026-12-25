@@ -230,9 +230,76 @@ impl fmt::Display for OrderState {
     }
 }
 
+closed_enum! {
+    /// Where an order can stand after its venue said that it works.
+    WorkingState {
+        Acked = "ACKED",
+        Partial = "PARTIAL",
+        /// A cancel is on its way, and an earlier change was answered late.
+        CancelPending = "CANCEL_PENDING",
+        /// All of its terms in force had filled already: a raised quantity never took effect
+        /// (T-FSM-306).
+        Filled = "FILLED",
+    }
+}
+
+impl From<WorkingState> for OrderState {
+    fn from(state: WorkingState) -> Self {
+        match state {
+            WorkingState::Acked => Self::Acked,
+            WorkingState::Partial => Self::Partial,
+            WorkingState::CancelPending => Self::CancelPending,
+            WorkingState::Filled => Self::Filled,
+        }
+    }
+}
+
+/// The ends of an order that a venue names (T-FSM-162).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OrderEnd {
+    Filled,
+    Cancelled,
+    Rejected(RejectClass),
+    Expired,
+}
+
+impl From<OrderEnd> for OrderState {
+    fn from(end: OrderEnd) -> Self {
+        match end {
+            OrderEnd::Filled => Self::Filled,
+            OrderEnd::Cancelled => Self::Cancelled,
+            OrderEnd::Rejected(class) => Self::Rejected(class),
+            OrderEnd::Expired => Self::Expired,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_state_that_a_venue_names_is_a_state_of_the_order_by_the_same_name() {
+        for state in [
+            WorkingState::Acked,
+            WorkingState::Partial,
+            WorkingState::CancelPending,
+            WorkingState::Filled,
+        ] {
+            assert_eq!(OrderState::from(state).to_string(), state.to_string());
+        }
+        let class = RejectClass::Permanent;
+        let ends = [
+            (OrderEnd::Filled, 0, OrderState::Filled),
+            (OrderEnd::Cancelled, 1, OrderState::Cancelled),
+            (OrderEnd::Rejected(class), 2, OrderState::Rejected(class)),
+            (OrderEnd::Expired, 3, OrderState::Expired),
+        ];
+        for (end, position, state) in ends {
+            assert_eq!(OrderState::from(end), state);
+            assert_eq!(postcard::to_allocvec(&end).unwrap()[0], position);
+        }
+    }
 
     #[test]
     fn an_id_of_a_venue_is_any_text_but_an_empty_one() {

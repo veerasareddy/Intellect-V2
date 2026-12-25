@@ -24,7 +24,9 @@ impl Error for EnumError {}
 /// The one definition of a closed enum. Those outside the table of 05 §4 stand in the module that
 /// needs them.
 macro_rules! closed_enum {
-    ($(#[$doc:meta])* $name:ident { $($(#[$note:meta])* $variant:ident = $text:literal),+ $(,)? }) => {
+    ($(#[$doc:meta])* $name:ident {
+        $($(#[$note:meta])* $variant:ident = $text:literal),+ $(,)?
+    }) => {
         $(#[$doc])*
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
         pub enum $name {
