@@ -248,6 +248,9 @@ pub struct AcknowledgeRisk {
 pub struct OffPlatformResolved {
     pub order_id: Id<OrderId>,
     pub reauth: Option<Reauth>,
+    // As above: the risk stays until the venue has reported the order as ended.
+    #[ts(type = "string")]
+    pub ack_text: OwnerText,
     // The number of the broker's ticket, chat or confirmation.
     #[ts(type = "string")]
     pub broker_reference: OwnerText,
@@ -294,6 +297,9 @@ pub struct Order {
     // The venue's own words for that state, shown like `reject.venue_text` (REQ-UI-048).
     #[ts(as = "Option<String>")]
     pub venue_status: Option<VenueText>,
+    // What it can still cost at worst, as long as nobody knows what became of it. The owner repeats
+    // it in `ack_text`. `null` in every state but `UNKNOWN` and `UNKNOWN_OWNER_ACKNOWLEDGED`.
+    pub worst_case: Option<Amount>,
     // Why the engine did not send it. `null` in every state but `NOT_SENT`.
     pub not_sent: Option<ShownReason>,
     pub reject: Option<Reject>,
@@ -374,9 +380,9 @@ pub struct Positions {
 /// A delta of the topic `positions`: whatever is other than in the message before.
 #[derive(Debug, Serialize, TS)]
 pub struct PositionsChanged {
-    pub changed: Vec<Position>,
+    pub upsert: Vec<Position>,
     // Those of trades that hold nothing any more.
-    pub removed: Vec<Id<TradeId>>,
+    pub remove: Vec<Id<TradeId>>,
     pub totals: PerBook<PositionTotals>,
     pub unassigned: Vec<UnassignedSale>,
 }
@@ -1461,6 +1467,7 @@ mod tests {
             created: AT.to_owned(),
             state: OrderState::Partial,
             venue_status: Some(VenueText("PreSubmitted".to_owned())),
+            worst_case: None,
             not_sent: None,
             reject: Some(rejected()),
             quote: quote("4.9", "5"),
@@ -1652,7 +1659,8 @@ mod tests {
         });
         let resolved = json!({
             "kind": "OFF_PLATFORM_RESOLVED", "order_id": ORDER,
-            "reauth": {"password": "x"}, "broker_reference": words, "note": "no such order",
+            "reauth": {"password": "x"}, "ack_text": words, "broker_reference": words,
+            "note": "no such order",
         });
         let read = |body: &Value| from_value::<OwnerResolution>(body.clone()).unwrap();
         for body in [&acknowledge, &resolved] {
@@ -1671,6 +1679,7 @@ mod tests {
         };
         assert_eq!(ended.order_id, id(ORDER));
         assert!(ended.reauth.is_some());
+        assert_eq!(ended.ack_text.0, words);
         assert_eq!(ended.broker_reference.0, words);
         assert_eq!(ended.note.0, "no such order");
 
@@ -1682,6 +1691,7 @@ mod tests {
         for (body, field) in [
             (&acknowledge, "ack_text"),
             (&acknowledge, "order_id"),
+            (&resolved, "ack_text"),
             (&resolved, "broker_reference"),
             (&resolved, "note"),
             (&resolved, "order_id"),
@@ -1689,8 +1699,8 @@ mod tests {
             let message = refused::<OwnerResolution>(&without(body.clone(), field));
             assert_eq!(message, format!("missing field `{field}`"));
         }
-        for (mut body, field) in [(acknowledge, "note"), (resolved, "ack_text")] {
-            body[field] = json!("of the other kind");
+        for (mut body, field) in [(acknowledge, "note"), (resolved, "qty")] {
+            body[field] = json!("not of this kind");
             let message = refused::<OwnerResolution>(&body);
             let start = format!("unknown field `{field}`");
             assert!(message.starts_with(&start), "{message}");
@@ -1715,7 +1725,8 @@ mod tests {
                 "role": "PROTECT", "reason": "FILL_PROTECTION",
                 "side": "SELL", "qty": "10", "filled_qty": "4",
                 "limit_px": "5.00", "avg_px": "5.05", "created": AT,
-                "state": "PARTIAL", "venue_status": "PreSubmitted", "not_sent": null,
+                "state": "PARTIAL", "venue_status": "PreSubmitted",
+                "worst_case": null, "not_sent": null,
                 "reject": to_value(rejected()).unwrap(),
                 "quote": {"bid": "4.90", "ask": "5.00", "age_ms": 120},
                 "entry_px": "4.00", "over_entry_pct": "0.25",
@@ -1752,7 +1763,7 @@ mod tests {
                 "route": {"manual_route": "SIM"}, "role": "ENTRY",
                 "side": "BUY", "qty": "10", "filled_qty": "0",
                 "limit_px": null, "avg_px": null, "created": AT,
-                "state": "NOT_SENT", "venue_status": null,
+                "state": "NOT_SENT", "venue_status": null, "worst_case": null,
                 "not_sent": {
                     "reason_code": "SIGN_IN_WAIT",
                     "message": "Too many wrong entries. Try again in 7 seconds",
@@ -1762,6 +1773,15 @@ mod tests {
                 "entry_px": null, "over_entry_pct": null,
             })
         );
+
+        // Of an order whose fate nobody knows, the page shows what the owner has to repeat.
+        let unknown = Order {
+            state: OrderState::Unknown,
+            worst_case: Some(usd("4000")),
+            ..order()
+        };
+        let unknown = to_value(unknown).unwrap();
+        assert_eq!(unknown["worst_case"], money("4000.00"));
 
         let exit = trading_types::OrderPurpose::Exit(OrderMark::OwnerFlatten);
         assert_eq!(
@@ -2013,15 +2033,15 @@ mod tests {
         }
         expected["origin"] = json!("EXTERNAL");
         let change = PositionsChanged {
-            changed: vec![bare],
-            removed: vec![id(TRADE)],
+            upsert: vec![bare],
+            remove: vec![id(TRADE)],
             totals: totals(),
             unassigned: Vec::new(),
         };
         assert_eq!(
             to_value(change).unwrap(),
             json!({
-                "changed": [expected], "removed": [TRADE], "totals": written_totals(),
+                "upsert": [expected], "remove": [TRADE], "totals": written_totals(),
                 "unassigned": [],
             })
         );
@@ -2919,7 +2939,7 @@ mod tests {
         assert_eq!(
             OffPlatformResolved::decl(cfg),
             "type OffPlatformResolved = { order_id: string, reauth: Reauth | null, \
-             broker_reference: string, note: string, };"
+             ack_text: string, broker_reference: string, note: string, };"
         );
         let order = Order::decl(cfg);
         assert!(order.contains(" venue_status: string | null, "), "{order}");
