@@ -30,7 +30,7 @@ fn expected(
         order_id,
         state,
         filled_qty,
-        avg_px: px(120),
+        avg_px: Some(px(120)),
         reservation,
     };
     let mut events = vec![Event::ExecutionConfirmed(fact(
@@ -184,22 +184,22 @@ fn a_correction_takes_the_place_of_what_it_corrects() {
         (4, 2, 5, px(130), OrderState::Partial),
         (5, 4, 0, px(130), OrderState::Acked),
     ];
-    for (seq, corrects, qty, avg_px, state) in cases {
-        let now = corrected(seq, qty, avg_px);
+    for (seq, corrects, qty, price, state) in cases {
+        let now = corrected(seq, qty, price);
         let step = desk.step(what(now.clone()));
         let filled_qty = u32::try_from(qty).unwrap();
         let order = OrderFill {
             order_id,
             state,
             filled_qty,
-            avg_px,
+            avg_px: (qty != 0).then_some(price),
             reservation: usd(24 * i128::from(10 - qty)),
         };
         let record = Event::ExecutionCorrected(ExecutionCorrected {
             now: fact(now, order, trade_of(&step)),
             corrects: NonZeroU32::new(corrects).unwrap(),
         });
-        assert_eq!(only_records(&step), [record]);
+        assert_eq!(events(&step), [record]);
         assert_eq!(desk.state(order_id), state);
         // The same one again, and the ones before it, are old.
         for old in 1..=seq {
@@ -236,7 +236,7 @@ fn a_correction_after_the_end_is_recorded_and_the_order_stays_ended() {
         order_id,
         state: OrderState::Filled,
         filled_qty: 4,
-        avg_px: px(120),
+        avg_px: Some(px(120)),
         reservation: usd(0),
     };
     let record = Event::ExecutionCorrected(ExecutionCorrected {
@@ -265,12 +265,14 @@ fn the_average_price_is_that_of_every_contract_to_the_nearest_micro_dollar() {
         else {
             panic!("{step:?}");
         };
-        order.avg_px.micros()
+        order.avg_px.unwrap().micros()
     };
     assert_eq!(average("a", 1, 100), 100);
     // 100.5 and 100.4
     assert_eq!(average("b", 1, 101), 101);
     assert_eq!(average("c", 3, 100), 100);
+    // Of 9 contracts and not of 4 fills, which would be 126.
+    assert_eq!(average("d", 4, 200), 145);
 }
 
 #[test]

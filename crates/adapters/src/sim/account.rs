@@ -16,6 +16,8 @@ pub(super) struct Account {
     equity: Money,
     /// In the order in which they were opened, so that every run reports them alike.
     positions: Vec<Position>,
+    /// Everything that was held in this run, in the same order, whether it still is or not.
+    ever_held: Vec<Holding>,
 }
 
 #[derive(Clone, Debug)]
@@ -37,6 +39,7 @@ impl Account {
             cash: capital,
             equity: capital,
             positions: Vec::new(),
+            ever_held: Vec::new(),
         }
     }
 
@@ -50,6 +53,12 @@ impl Account {
 
     pub fn positions(&self) -> &[Position] {
         &self.positions
+    }
+
+    /// What an answer about the positions names. One that it leaves out is not known to be closed
+    /// (09 §5), so what was closed is named too.
+    pub fn ever_held(&self) -> &[Holding] {
+        &self.ever_held
     }
 
     /// What is held of it, plus when it was bought.
@@ -106,6 +115,9 @@ impl Account {
             });
         }
         (self.cash, self.equity) = (cash, equity);
+        if !self.ever_held.contains(holding) {
+            self.ever_held.push(holding.clone());
+        }
         let mut positions = self.positions.iter_mut();
         match positions.find(|held| held.holding == *holding) {
             Some(held) => held.lots = lots,

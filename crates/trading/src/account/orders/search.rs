@@ -6,7 +6,7 @@
 //! and the account may never count less than what the venue can still fill.
 
 use super::super::tests::{MS, a_sell_of, execution, heard, reason, report, shown, step_at};
-use super::super::tests::{terms, with_an_entry};
+use super::super::tests::{is_of_the_trade, terms, with_an_entry};
 use super::super::{Account, Refusal, Step, What};
 use super::*;
 use intellect_core::enums::Side;
@@ -448,6 +448,7 @@ impl Node {
             created: _,
             created_at: _,
             state,
+            not_sent: _,
             terms,
             change,
             past_terms,
@@ -462,12 +463,8 @@ impl Node {
             recorded_host_ids,
         } = self.order();
         assert!(host_ids.is_empty() && *recorded_host_ids == 0 && !hinted);
-        let Orders {
-            orders: _,
-            unmatched,
-            submit_hold,
-        } = &self.account.orders;
-        assert!(unmatched.is_empty() && !submit_hold);
+        // The ledger follows from the executions that the order has counted.
+        assert!(!self.account.orders.submit_hold);
         let filled: Vec<_> = fills.keys().collect();
         let held = held.as_ref().map(|held| held.command);
         let mut past: Vec<_> = past_terms.iter().map(in_short).collect();
@@ -611,6 +608,7 @@ impl Node {
                 Event::RiskReservationReleased(_)
                 | Event::OrderCancelRequested(_)
                 | Event::OrderReplaceRequested(_) => return None,
+                event if is_of_the_trade(event) => return None,
                 event => panic!("{event:?}"),
             })
         });

@@ -659,10 +659,10 @@ impl SimBroker {
                 source: ReportSource::Query,
                 positions: self
                     .account
-                    .positions()
+                    .ever_held()
                     .iter()
                     .filter(|_| !names_nothing)
-                    .map(|position| self.position(&position.holding))
+                    .map(|holding| self.position(holding))
                     .collect(),
             },
             VenueQuery::AccountSummary(asked) if *asked == account && !names_nothing => {
@@ -2127,6 +2127,38 @@ mod tests {
         // It is flat again, and only the fees are gone.
         let told = bench.told();
         assert_eq!(told.last().unwrap(), "300 account 9998.10 cash 9998.10");
+    }
+
+    /// A position that is missing in an answer is not zero (09 §5), so an answer has to say the zero.
+    #[test]
+    fn an_answer_names_what_was_held_before_with_a_zero() {
+        let mut bench = Bench::new();
+        let holds = |bench: &mut Bench| {
+            let answer = bench.answer(VenueQuery::Positions(account("RUN1")));
+            let lines: Vec<_> = answer.iter().map(line).collect();
+            let [line] = lines.as_slice() else {
+                panic!("{lines:?}");
+            };
+            line.split_once(" positions QUERY").unwrap().1.to_owned()
+        };
+        assert_eq!(holds(&mut bench), "");
+        let put = Holding::Contract(PUT.parse().unwrap());
+        bench.broker.hold(put, Qty::new(1), px("3.00")).unwrap();
+        bench.quote(("4.00", 50), ("4.10", 50));
+        bench.place(Buy, 2, "MKT");
+        bench.at(bench.ms + 500).told();
+        assert_eq!(
+            holds(&mut bench),
+            format!(" {PUT} 1 @ 3.00 {CALL} 2 @ 4.20")
+        );
+        bench.place(Sell, 2, "MKT");
+        bench.at(bench.ms + 500).told();
+        assert_eq!(holds(&mut bench), format!(" {PUT} 1 @ 3.00 {CALL} 0"));
+        bench.at(LAST_TRADE + 1);
+        let (class, expiry) = ("SPXW".parse().unwrap(), "20261224".parse().unwrap());
+        bench.broker.settle(&class, expiry, px("5890.00")).unwrap();
+        bench.told();
+        assert_eq!(holds(&mut bench), format!(" {PUT} 0 {CALL} 0"));
     }
 
     /// Holds these, settles their series, and gives what was told.

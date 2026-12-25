@@ -653,7 +653,7 @@ fn t_fsm_038_a_refused_increase_no_longer_counts() {
 fn t_fsm_146_a_fill_before_the_answer_counts_against_the_larger_quantity() {
     let (mut desk, order_id) = a_decrease();
     let step = desk.step(filled("a", 4));
-    assert_eq!((step.records.len(), &step.queries), (1, &vec![]));
+    assert_eq!((events(&step).len(), &step.queries), (1, &vec![]));
     assert_eq!(desk.state(order_id), OrderState::ReplacePending);
     assert_eq!(desk.sums(order_id), (4, 6, 144));
     // The time of the change runs on.

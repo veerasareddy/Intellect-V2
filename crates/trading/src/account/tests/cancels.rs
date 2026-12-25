@@ -72,7 +72,7 @@ fn t_fsm_034_only_the_word_of_the_venue_ends_a_cancelled_order() {
 fn t_fsm_035_a_fill_can_come_before_the_cancel() {
     let (mut desk, order_id) = Desk::with_order(OrderState::CancelPending);
     let step = desk.step(filled("a", 4));
-    assert_eq!(step.records.len(), 1);
+    assert_eq!(events(&step).len(), 1);
     assert_eq!(desk.state(order_id), OrderState::CancelPending);
     assert_eq!(desk.sums(order_id), (4, 6, 144));
 
@@ -410,7 +410,7 @@ fn a_fill_and_its_correction_leave_a_decided_cancel_as_it_is() {
         (filled("a", 4), OrderState::Partial),
         (heard(VenueReport::Execution(none)), OrderState::Acked),
     ] {
-        assert_eq!(desk.step(what).records.len(), 1);
+        assert_eq!(events(&desk.step(what)).len(), 1);
         assert_eq!(desk.state(order_id), state);
     }
     let step = desk.step(What::Release(record_of(&step)));

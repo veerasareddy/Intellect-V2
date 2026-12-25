@@ -765,7 +765,9 @@ mod tests {
     #[test]
     fn the_answer_to_a_question_ends_with_its_connection() {
         let (mut bench, order) = working(0);
+        let positions = || VenueQuery::Positions(account("RUN1"));
         bench.broker.ask(VenueQuery::Order(order.clone()));
+        bench.broker.ask(positions());
         bench.cancel(&order);
         bench.at(400).broker.act(Act::ConnectionLost).unwrap();
         bench.at(500).broker.connect(None);
@@ -778,6 +780,8 @@ mod tests {
                 "550 order 1 Cancelled 0/10 BUY @ 4.10",
             ]
         );
+        // An answer does not name its question, so there is one for each of this connection.
+        assert_eq!(lines(&bench.answer(positions())), ["1250 positions QUERY"]);
     }
 
     #[test]

@@ -1,0 +1,636 @@
+//! The trade cycle (08 §Trade cycle): where each trade stands. That is read off its orders, its
+//! executions and the broker's own word on the position, at the end of every step, so nobody ever
+//! sees an order or the ledger without the state that belongs to it.
+//!
+//! A trade that has ended is never opened again (REQ-ACC-012). An execution that comes after its
+//! end opens a trade that continues it, and every later one goes to the newest of that chain.
+
+mod position;
+
+use super::ledger::{Allocation, Booked, Counts, Ledger};
+use super::orders::{Orders, Standing};
+use super::settlement::{self, Ending, Judged, Outcome, Part};
+use super::{Turn, management_of, receipt};
+use crate::risk::intent::{Entry, Intent};
+use intellect_core::contract::{AllocationId, ExposureKey, Holding, OptionSeries};
+use intellect_core::enums::Structure;
+use intellect_core::event::{
+    AllocationChanged, BrokerFact, Event, ExecutionConfirmed, ExecutionCorrected, ReceiptIssued,
+    TradePlanned, TradeStateChanged,
+};
+use intellect_core::id::{IdError, OrderId, ReceiptId, TradeId};
+use intellect_core::num::Px;
+use intellect_core::scope::AccountRef;
+use intellect_core::time::TsNs;
+use intellect_core::trading_types::{
+    ExecutionReport, ExpiryReport, Management, PositionReport, ReceiptStatus, TradeSource,
+    TradeState,
+};
+use position::{Moment, Positions, Unsettled};
+use std::mem;
+use std::num::NonZeroU32;
+
+#[derive(Debug, Default)]
+#[cfg_attr(test, derive(Clone))]
+pub(super) struct Trades {
+    pub(super) ledger: Ledger,
+    trades: Vec<Trade>,
+    positions: Positions,
+}
+
+#[derive(Debug)]
+#[cfg_attr(test, derive(Clone))]
+struct Trade {
+    planned: TradePlanned,
+    /// The trades that this one continues, and itself. What the orders of all of them still fill
+    /// comes here.
+    chain: Vec<TradeId>,
+    exposure: ExposureKey,
+    state: TradeState,
+    seen: Seen,
+    /// Since when none of its orders can fill any more. Those of a trade that it continues have
+    /// ended before that one did.
+    quiet: Option<Moment>,
+    /// The time of the record that said that the trade is flat. The wait for the fees runs from it.
+    flat_at: TsNs,
+    /// The newest revision.
+    receipt: Option<ReceiptIssued>,
+}
+
+/// What the last step has left, so that this one knows what is new.
+#[derive(Clone, Copy, Debug, Default)]
+struct Seen {
+    counts: Counts,
+    exits: usize,
+}
+
+/// The plan of a new trade, as its approval names it.
+pub(super) fn planned(trade_id: TradeId, account: AccountRef, intent: &Intent) -> TradePlanned {
+    let (contract, source, config, market) = match &intent.entry {
+        Entry::Strategy {
+            proposal,
+            plan_epoch,
+            wealth_plan,
+            ..
+        } => {
+            let source = TradeSource::Strategy {
+                strategy: proposal.strategy.clone(),
+                scanner: proposal.scanner.clone(),
+                plan_epoch: *plan_epoch,
+                decision_id: proposal.decision_id,
+                wealth_plan: *wealth_plan,
+            };
+            (
+                &proposal.contract,
+                source,
+                proposal.config,
+                &proposal.market,
+            )
+        }
+        Entry::Manual {
+            decision_id,
+            config,
+            ticket,
+        } => {
+            let source = TradeSource::Manual {
+                decision_id: *decision_id,
+                wealth_plan: ticket.wealth_plan,
+            };
+            (&ticket.contract, source, *config, &ticket.market)
+        }
+    };
+    TradePlanned {
+        trade_id,
+        account,
+        book: intent.book,
+        continuation_of: None,
+        source,
+        management: management_of(&intent.entry),
+        instrument: contract.underlying(),
+        structure: Structure::Single,
+        config_version: config.number,
+        vix_at_entry: market.vix,
+    }
+}
+
+impl Trades {
+    pub(super) fn open(&mut self, planned: TradePlanned, allocation: Allocation) {
+        let before = planned.continuation_of.and_then(|id| self.newest(id));
+        let mut chain = before.map_or_else(Vec::new, |trade| trade.chain.clone());
+        chain.push(planned.trade_id);
+        self.trades.push(Trade {
+            planned,
+            chain,
+            exposure: allocation.id.exposure.clone(),
+            state: TradeState::Planned,
+            seen: Seen::default(),
+            quiet: None,
+            flat_at: TsNs(0),
+            receipt: None,
+        });
+        self.ledger.open(allocation);
+    }
+
+    /// The newest trade that takes what an order of this trade fills.
+    fn newest(&self, trade_id: TradeId) -> Option<&Trade> {
+        let mut trades = self.trades.iter().rev();
+        trades.find(|trade| trade.chain.contains(&trade_id))
+    }
+
+    /// Takes an execution of an order of this trade. `None` when the ledger has it already.
+    pub(super) fn book(
+        &mut self,
+        trade_id: TradeId,
+        order_id: OrderId,
+        report: &ExecutionReport,
+        turn: &mut Turn,
+    ) -> Result<Option<Booked>, IdError> {
+        if self.ledger.has(&report.key) {
+            return Ok(None);
+        }
+        let Some(newest) = self.newest(trade_id) else {
+            return Ok(None);
+        };
+        let mut chain = newest.chain.clone();
+        let exposure = newest.exposure.clone();
+        if self.ledger.needs_another(&chain, report) {
+            chain.extend(self.go_on_after(newest.planned.trade_id, turn)?);
+        }
+        let booked = self.ledger.book(&chain, order_id, report, turn.ts_ns);
+        if booked.as_ref().is_some_and(|booked| booked.moves) {
+            self.positions.moved(&exposure);
+        }
+        Ok(booked)
+    }
+
+    /// Opens a trade that continues one that has ended, with the same source and the same policy
+    /// (T-FSM-139, T-FSM-313).
+    fn go_on_after(&mut self, ended: TradeId, turn: &mut Turn) -> Result<Option<TradeId>, IdError> {
+        let (Some(trade), Some(allocation)) = (self.newest(ended), self.ledger.get(ended)) else {
+            return Ok(None);
+        };
+        let trade_id = TradeId::draw(turn.wiring.ids, turn.ts_ns)?;
+        let planned = TradePlanned {
+            trade_id,
+            continuation_of: Some(ended),
+            management: allocation.management,
+            ..trade.planned.clone()
+        };
+        turn.record(Some(trade_id), Event::TradePlanned(planned.clone()))?;
+        let id = AllocationId {
+            exposure: trade.exposure.clone(),
+            trade_id,
+        };
+        let series = allocation.series.clone();
+        let allocation = Allocation::new(id, allocation.book, allocation.management, series);
+        self.open(planned, allocation);
+        Ok(Some(trade_id))
+    }
+
+    /// Takes what the broker says about the end of a position at its expiry. The report is recorded
+    /// at once, and it is booked when it fits what the trades hold.
+    pub(super) fn expired(&mut self, report: ExpiryReport, turn: &mut Turn) -> Result<(), IdError> {
+        if self.ledger.has_outcome(&report.key) {
+            return Ok(());
+        }
+        let exposure = settlement::exposure_of(&report);
+        let holders = exposure.as_ref().map(|it| self.ledger.holders(it));
+        // Of several nobody knows yet whose it is.
+        let trade_id = match holders.as_deref() {
+            Some([(trade_id, _)]) => Some(*trade_id),
+            _ => None,
+        };
+        let series = exposure.as_ref().and_then(|it| self.ledger.series_in(it));
+        let ending = series.and_then(|it| Ending::of(&report, it, official_close(it, turn)));
+        let fact = BrokerFact::Expiry {
+            report: report.clone(),
+            closed_at: ending.map(|it| it.closed_at()),
+        };
+        let now = ExecutionConfirmed { fact, trade_id };
+        let event = match self.ledger.corrects(&report.key) {
+            Some(corrects) => Event::ExecutionCorrected(ExecutionCorrected { now, corrects }),
+            None => Event::ExecutionConfirmed(now),
+        };
+        let record = turn.record(trade_id, event)?;
+        self.ledger.keep_outcome(Outcome {
+            ts: report.venue_ts.unwrap_or(turn.ts_ns),
+            report,
+            record,
+        });
+        Ok(())
+    }
+
+    /// The connection to the venue is lost or made.
+    pub(super) fn connection(&mut self, is_lost: bool) {
+        self.positions.connection(is_lost);
+    }
+
+    /// The broker has answered what it holds.
+    pub(super) fn answered(
+        &mut self,
+        positions: &[PositionReport],
+        turn: &mut Turn,
+    ) -> Result<(), IdError> {
+        self.positions.answered(positions, &self.ledger, turn)
+    }
+
+    /// Lets every trade go where its orders and the ledger stand now, and asks the broker what it
+    /// holds when that decides something.
+    pub(super) fn follow(&mut self, orders: &mut Orders, turn: &mut Turn) -> Result<(), IdError> {
+        let mut lacks = self.follow_each(orders, turn)?;
+        if self.settle(turn)? {
+            lacks = self.follow_each(orders, turn)?;
+        }
+        self.positions.ask(lacks, turn);
+        Ok(())
+    }
+
+    fn follow_each(
+        &mut self,
+        orders: &mut Orders,
+        turn: &mut Turn,
+    ) -> Result<Vec<Moment>, IdError> {
+        let Self {
+            ledger,
+            trades,
+            positions,
+        } = self;
+        let mut lacks = Vec::new();
+        for trade in trades {
+            lacks.extend(trade.follow(orders, ledger, positions, turn)?);
+        }
+        Ok(lacks)
+    }
+
+    /// Books the ends of the positions whose contract has expired, as far as they are known, and
+    /// says of the others that they are open. Gives whether anything was booked.
+    fn settle(&mut self, turn: &mut Turn) -> Result<bool, IdError> {
+        let pending = self.trades.iter();
+        let pending = pending.filter(|it| it.state == TradeState::ExpiryPendingSettlement);
+        let mut exposures: Vec<_> = pending.map(|it| it.exposure.clone()).collect();
+        exposures.extend(self.ledger.outcomes().iter().filter_map(Outcome::exposure));
+        let mut is_booked = false;
+        for (at, exposure) in exposures.iter().enumerate() {
+            if !exposures.iter().take(at).any(|it| it == exposure) {
+                is_booked |= self.settle_in(exposure, turn)?;
+            }
+        }
+        Ok(is_booked)
+    }
+
+    fn settle_in(&mut self, exposure: &ExposureKey, turn: &mut Turn) -> Result<bool, IdError> {
+        let Some(series) = self.ledger.series_in(exposure) else {
+            return Ok(false);
+        };
+        let over_for = turn.ts_ns.0.saturating_sub(series.times.last_trade().0);
+        if over_for < 0 {
+            return Ok(false);
+        }
+        let Judged { parts, differs } =
+            settlement::judge(exposure, &self.ledger, series, official_close(series, turn));
+        let holders = self.ledger.holders(exposure);
+        for part in &parts {
+            let follows = self.ledger.end(part);
+            turn.record_after(part.outcome.record, Some(part.trade_id), follows)?;
+            for (trade_id, entry) in self.ledger.charge_what_waited() {
+                turn.record_after(part.outcome.record, Some(trade_id), [entry])?;
+            }
+            self.deliver(part, turn)?;
+        }
+        let left = self.ledger.holders(exposure);
+        if left != holders {
+            self.positions.moved(exposure);
+        }
+        let wait = i64::try_from(turn.wiring.waits.settlement_report.as_nanos());
+        let is_late = over_for >= wait.unwrap_or(i64::MAX) && !left.is_empty();
+        let unsettled = match differs {
+            None if is_late => Some(Unsettled(None)),
+            differs => differs.map(|ended| Unsettled(Some(ended))),
+        };
+        self.positions
+            .expired(exposure, unsettled, &self.ledger, turn)?;
+        Ok(!parts.is_empty())
+    }
+
+    /// The shares that come with an outcome are a position of their own. Nobody planned it and no
+    /// order ever touches it (09 §5a, REQ-A-023).
+    fn deliver(&mut self, part: &Part, turn: &mut Turn) -> Result<(), IdError> {
+        let Some((known, lot)) = self.ledger.delivery(part) else {
+            return Ok(());
+        };
+        let Some(trade) = self.newest(part.trade_id) else {
+            return Ok(());
+        };
+        let cause = part.outcome.record;
+        let exposure = ExposureKey {
+            account: trade.exposure.account.clone(),
+            holding: Holding::DeliveredStock(trade.planned.instrument),
+        };
+        let trade_id = match known {
+            Some(trade_id) => trade_id,
+            None => {
+                let trade_id = TradeId::draw(turn.wiring.ids, turn.ts_ns)?;
+                let planned = TradePlanned {
+                    trade_id,
+                    continuation_of: None,
+                    source: TradeSource::External,
+                    management: Management::Unresolved,
+                    vix_at_entry: None,
+                    ..trade.planned.clone()
+                };
+                let state = TradeState::Open;
+                let opened = TradeStateChanged { trade_id, state };
+                let events = [
+                    Event::TradePlanned(planned),
+                    Event::TradeStateChanged(opened),
+                ];
+                turn.record_after(cause, Some(trade_id), events)?;
+                self.positions.moved(&exposure);
+                trade_id
+            }
+        };
+        let changed = AllocationChanged {
+            allocation: AllocationId { exposure, trade_id },
+            management: Management::Unresolved,
+            open_qty: lot.qty_open,
+            avg_cost: lot.cost,
+            lots: vec![lot],
+            execution: Some(part.outcome.report.key.clone()),
+        };
+        self.ledger.keep_delivered(changed.clone());
+        turn.record_after(cause, Some(trade_id), [Event::AllocationChanged(changed)])
+    }
+}
+
+/// The official close of the day on which a series expires, as the market data has it.
+fn official_close(series: &OptionSeries, turn: &Turn) -> Option<Px> {
+    (turn.wiring.official_close)(series.underlying, series.expiry)
+}
+
+impl Trade {
+    const fn is_over(&self) -> bool {
+        matches!(
+            self.state,
+            TradeState::ClosedFinal | TradeState::Abandoned(_)
+        )
+    }
+
+    /// Goes through the rows of the table as long as one applies. Gives since when an answer of the
+    /// broker is needed that is not there.
+    fn follow(
+        &mut self,
+        orders: &mut Orders,
+        ledger: &mut Ledger,
+        positions: &mut Positions,
+        turn: &mut Turn,
+    ) -> Result<Option<Moment>, IdError> {
+        let trade_id = self.planned.trade_id;
+        let Some(allocation) = ledger.get(trade_id) else {
+            return Ok(None);
+        };
+        let counts = allocation.counts();
+        if self.is_over() {
+            if counts != self.seen.counts {
+                self.seen.counts = counts;
+                self.revise(ledger, turn)?;
+            }
+            return Ok(None);
+        }
+        let standing = orders.standing(trade_id);
+        self.quiet = match self.quiet {
+            _ if standing.can_fill => None,
+            None => Some(positions.begin()),
+            quiet => quiet,
+        };
+        self.estimate(ledger, positions, turn)?;
+        let mut has_moved = counts.moves > self.seen.counts.moves;
+        // The money of an execution was missing when the trade went flat.
+        if self.state == TradeState::FlatPendingFinal && self.receipt.is_none() && !has_moved {
+            self.issue(ReceiptStatus::Provisional, ledger, turn)?;
+        }
+        while let Some(state) = self.next(&standing, has_moved, ledger, positions, turn.ts_ns) {
+            // It opens a trade once in a step. No other row goes back, so this comes to an end.
+            has_moved &= state != TradeState::Open;
+            self.go(state, orders, ledger, positions, turn)?;
+        }
+        self.seen = Seen {
+            counts: ledger.get(trade_id).map_or(counts, Allocation::counts),
+            exits: standing.exits,
+        };
+        Ok(self.lacks(&standing, ledger, positions))
+    }
+
+    /// The state that the trade goes to, by the rows of 08 §Trade cycle. `has_moved` says that what
+    /// it holds has changed since the last step.
+    fn next(
+        &self,
+        standing: &Standing,
+        has_moved: bool,
+        ledger: &Ledger,
+        positions: &Positions,
+        now: TsNs,
+    ) -> Option<TradeState> {
+        let allocation = ledger.get(self.planned.trade_id)?;
+        let is_expired = now.0 >= allocation.series.times.last_trade().0;
+        let counts = allocation.counts();
+        let is_flat = || self.is_flat(Moment::default(), ledger, positions);
+        let can_be_final = || self.can_be_final(ledger, positions);
+        let is_sold = counts.sells > self.seen.counts.sells;
+        let is_exiting = is_sold || standing.exits > self.seen.exits;
+        match &self.state {
+            // It opens with an execution.
+            TradeState::Planned if self.planned.continuation_of.is_some() => Some(TradeState::Open),
+            TradeState::Planned if standing.not_sent.is_some() => {
+                Some(TradeState::Abandoned(standing.not_sent.clone()))
+            }
+            TradeState::Planned if standing.is_sent => Some(TradeState::EntryWorking),
+            TradeState::EntryWorking if counts.moves > 0 => Some(TradeState::Open),
+            TradeState::EntryWorking if !standing.entry_can_fill => {
+                Some(TradeState::Abandoned(None))
+            }
+            TradeState::FlatEntryWorking | TradeState::FlatPendingFinal if has_moved => {
+                Some(TradeState::Open)
+            }
+            TradeState::Open | TradeState::Exiting if standing.entry_can_fill && is_flat() => {
+                Some(TradeState::FlatEntryWorking)
+            }
+            TradeState::Open
+            | TradeState::Exiting
+            | TradeState::FlatEntryWorking
+            | TradeState::ExpiryPendingSettlement
+                if can_be_final() =>
+            {
+                Some(TradeState::FlatPendingFinal)
+            }
+            // Nothing can be sold any more. What is left ends as the broker says.
+            TradeState::Open | TradeState::Exiting if is_expired && allocation.held() != 0 => {
+                Some(TradeState::ExpiryPendingSettlement)
+            }
+            TradeState::Open if is_exiting && allocation.held() > 0 => Some(TradeState::Exiting),
+            TradeState::FlatPendingFinal
+                if ledger.is_charged(allocation) && self.can_end(ledger, positions) =>
+            {
+                Some(TradeState::ClosedFinal)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether everything is sold again, and the broker, asked at `since` or later and after the
+    /// last execution, holds what the trades hold.
+    fn is_flat(&self, since: Moment, ledger: &Ledger, positions: &Positions) -> bool {
+        let allocation = ledger.get(self.planned.trade_id);
+        allocation.is_some_and(Allocation::is_closed)
+            && positions.agrees(&self.exposure, since, ledger)
+    }
+
+    /// The closure barrier (REQ-ACC-011): it is flat, no order can fill any more, and the broker
+    /// was asked after the last one had ended.
+    fn can_be_final(&self, ledger: &Ledger, positions: &Positions) -> bool {
+        let quiet = self.quiet;
+        quiet.is_some_and(|quiet| self.is_flat(quiet, ledger, positions))
+    }
+
+    /// Whether the trade ends as soon as its fees are known: all its other money is in the books,
+    /// and nobody has taken an execution in its contract, which can turn out to be its own.
+    fn can_end(&self, ledger: &Ledger, positions: &Positions) -> bool {
+        let allocation = ledger.get(self.planned.trade_id);
+        self.can_be_final(ledger, positions)
+            && allocation.is_some_and(|it| it.work_out().is_booked)
+            && !ledger.has_unmatched_in(&self.exposure)
+    }
+
+    /// Books an estimate for the fees that no report has named in time (09 §5).
+    fn estimate(
+        &self,
+        ledger: &mut Ledger,
+        positions: &Positions,
+        turn: &mut Turn,
+    ) -> Result<(), IdError> {
+        let wait = i64::try_from(turn.wiring.waits.fee_report.as_nanos()).unwrap_or(i64::MAX);
+        let is_time = turn.ts_ns.0 >= self.flat_at.0.saturating_add(wait);
+        let is_waiting = self.state == TradeState::FlatPendingFinal;
+        if !is_waiting || !is_time || !self.can_end(ledger, positions) {
+            return Ok(());
+        }
+        let schedule = (turn.wiring.fees)(self.planned.instrument);
+        let entries = schedule.and_then(|schedule| ledger.estimate(&self.chain, &schedule));
+        for entry in entries.into_iter().flatten() {
+            turn.record(Some(self.planned.trade_id), entry)?;
+        }
+        Ok(())
+    }
+
+    fn go(
+        &mut self,
+        state: TradeState,
+        orders: &mut Orders,
+        ledger: &mut Ledger,
+        positions: &mut Positions,
+        turn: &mut Turn,
+    ) -> Result<(), IdError> {
+        let trade_id = self.planned.trade_id;
+        if state == TradeState::ClosedFinal {
+            self.issue(ReceiptStatus::Final, ledger, turn)?;
+        }
+        let was = mem::replace(&mut self.state, state.clone());
+        let changed = TradeStateChanged { trade_id, state };
+        turn.record(Some(trade_id), Event::TradeStateChanged(changed))?;
+        match &self.state {
+            TradeState::FlatPendingFinal => {
+                self.flat_at = turn.ts_ns;
+                self.issue(ReceiptStatus::Provisional, ledger, turn)?;
+            }
+            TradeState::Open if was == TradeState::FlatPendingFinal => {
+                self.void(turn)?;
+                positions.reopened(&self.exposure, ledger, turn)?;
+            }
+            // The version of the entry decides, whatever is in force now.
+            TradeState::FlatEntryWorking
+                if (turn.wiring.cancels_remainder)(self.planned.config_version) =>
+            {
+                orders.cancel_remainder(trade_id, turn)?;
+            }
+            TradeState::ClosedFinal | TradeState::Abandoned(_) => ledger.close(trade_id),
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Since when an answer of the broker is needed that is not there.
+    fn lacks(&self, standing: &Standing, ledger: &Ledger, positions: &Positions) -> Option<Moment> {
+        let allocation = ledger.get(self.planned.trade_id)?;
+        let since = match self.quiet {
+            _ if self.is_over() || !allocation.is_closed() => return None,
+            Some(quiet) => quiet,
+            // A sell that still works has to end first.
+            None if !standing.entry_can_fill => return None,
+            None => Moment::default(),
+        };
+        positions.lacks(&self.exposure, since)
+    }
+
+    /// A correction after the end is a new revision, and no earlier one is changed (REQ-ACC-005).
+    fn revise(&mut self, ledger: &Ledger, turn: &mut Turn) -> Result<(), IdError> {
+        let Some(last) = &self.receipt else {
+            return Ok(());
+        };
+        let allocation = ledger.get(self.planned.trade_id);
+        if allocation.and_then(receipt::figures).as_ref() == Some(&last.figures) {
+            return Ok(());
+        }
+        let correction = match &last.status {
+            ReceiptStatus::Revised { correction, .. } => correction.saturating_add(1),
+            _ => NonZeroU32::MIN,
+        };
+        let before = Box::new(last.figures.clone());
+        let status = ReceiptStatus::Revised { correction, before };
+        self.issue(status, ledger, turn)
+    }
+
+    /// The trade was opened again, so its receipt ends. The next one is another receipt (09 §4).
+    fn void(&mut self, turn: &mut Turn) -> Result<(), IdError> {
+        if let Some(last) = self.receipt.take() {
+            let void = ReceiptIssued {
+                status: ReceiptStatus::Void,
+                ..last
+            };
+            turn.record(Some(void.trade_id), Event::ReceiptIssued(void))?;
+        }
+        Ok(())
+    }
+
+    fn issue(
+        &mut self,
+        status: ReceiptStatus,
+        ledger: &Ledger,
+        turn: &mut Turn,
+    ) -> Result<(), IdError> {
+        let allocation = ledger.get(self.planned.trade_id);
+        let Some(figures) = allocation.and_then(receipt::figures) else {
+            return Ok(());
+        };
+        let receipt_id = match &self.receipt {
+            Some(last) => last.receipt_id,
+            None => ReceiptId::draw(turn.wiring.ids, turn.ts_ns)?,
+        };
+        let trade_id = self.planned.trade_id;
+        let strategy = match &self.planned.source {
+            TradeSource::Strategy { strategy, .. } => Some(strategy.clone()),
+            TradeSource::Manual { .. } | TradeSource::External => None,
+        };
+        let issued = ReceiptIssued {
+            receipt_id,
+            trade_id,
+            status,
+            figures,
+            account: self.planned.account.clone(),
+            book: self.planned.book,
+            strategy,
+            config_version: self.planned.config_version,
+        };
+        self.receipt = Some(issued.clone());
+        turn.record(Some(trade_id), Event::ReceiptIssued(issued))?;
+        Ok(())
+    }
+}

@@ -3,6 +3,8 @@
 #[cfg(test)]
 mod search;
 
+use super::ledger::{Booked, average_price};
+use super::trade::Trades;
 use super::{OwnerCommand, Refusal, Turn};
 use intellect_core::contract::Holding;
 use intellect_core::enums::{Side, WealthPlan};
@@ -10,6 +12,7 @@ use intellect_core::event::{
     BrokerFact, Event, ExecutionConfirmed, ExecutionCorrected, OrderAcked, OrderCancelRequested,
     OrderCancelled, OrderCreated, OrderExpired, OrderFill, OrderNotSent, OrderRejected,
     OrderReplaceRequested, OrderReplaced, OrderSubmitted, OrderUnknown, RiskReservationReleased,
+    TradePlanned,
 };
 use intellect_core::id::{EventId, IdError, OrderId, TradeId};
 use intellect_core::num::{Money, Px};
@@ -30,9 +33,6 @@ use std::num::NonZeroU32;
 #[cfg_attr(test, derive(Clone))]
 pub(super) struct Orders {
     orders: Vec<Order>,
-    /// Executions that no order had an id for. A venue can report one before it has answered with
-    /// the id of its order.
-    unmatched: Vec<ExecutionReport>,
     /// A submit got no answer from a venue that names an order only there. Nothing is created until
     /// the comparison of 05 §1a, rule 3, has run, and nothing else ends this.
     submit_hold: bool,
@@ -49,6 +49,19 @@ pub(super) struct NewOrder {
     pub(super) expires_at: Option<TsNs>,
 }
 
+/// What the trade cycle reads of the orders of a trade.
+pub(super) struct Standing {
+    /// Why the entry was never sent.
+    pub(super) not_sent: Option<Reason>,
+    /// The entry has left.
+    pub(super) is_sent: bool,
+    pub(super) entry_can_fill: bool,
+    /// Whether any order can still fill.
+    pub(super) can_fill: bool,
+    /// How many exits it has had.
+    pub(super) exits: usize,
+}
+
 /// An order as the engine knows it. It counts for all that can still fill until its end is proven.
 #[derive(Debug)]
 #[cfg_attr(test, derive(Clone))]
@@ -56,6 +69,8 @@ pub struct Order {
     created: OrderCreated,
     created_at: TsNs,
     state: OrderState,
+    /// Why it was never sent.
+    not_sent: Option<Reason>,
     /// The terms in force at the venue.
     terms: OrderTerms,
     /// The terms of a change that has left, until the venue confirms or refuses it. That the old
@@ -112,9 +127,9 @@ struct WantedDead {
 #[derive(Debug)]
 #[cfg_attr(test, derive(Clone))]
 struct Fill {
-    correction_seq: NonZeroU32,
     qty: u32,
-    px: Px,
+    /// The price that counts in an average, as the ledger says it (09 §3).
+    px: Option<Px>,
 }
 
 impl Orders {
@@ -122,10 +137,42 @@ impl Orders {
         self.orders.iter().find(|order| order.id() == id)
     }
 
-    /// Records a new order. Its command waits for that record.
+    pub(super) fn standing(&self, trade_id: TradeId) -> Standing {
+        let own = || self.of_trade(trade_id);
+        let entry = || own().filter(|order| order.is_entry());
+        let is_exit = |order: &&Order| matches!(order.created.purpose, OrderPurpose::Exit(_));
+        Standing {
+            not_sent: entry().find_map(|order| order.not_sent.clone()),
+            is_sent: entry().any(|order| !order.is_created()),
+            entry_can_fill: entry().any(|order| !order.has_ended()),
+            can_fill: own().any(|order| !order.has_ended()),
+            exits: own().filter(is_exit).count(),
+        }
+    }
+
+    fn of_trade(&self, trade_id: TradeId) -> impl Iterator<Item = &Order> {
+        let is_own = move |order: &&Order| order.created.trade_id == trade_id;
+        self.orders.iter().filter(is_own)
+    }
+
+    /// Ends what is left of the entry of a trade that holds nothing (T-FSM-137).
+    pub(super) fn cancel_remainder(
+        &mut self,
+        trade_id: TradeId,
+        turn: &mut Turn,
+    ) -> Result<(), IdError> {
+        let entry = self.of_trade(trade_id).find(|order| order.is_entry());
+        match entry.map(Order::id) {
+            Some(entry) => self.cancel(entry, CancelCause::EntryRemainder, turn),
+            None => Ok(()),
+        }
+    }
+
+    /// Records a new order, after the trade that it opens. Its command waits for that record.
     pub(super) fn create(
         &mut self,
         trade_id: TradeId,
+        opens: Option<TradePlanned>,
         new: NewOrder,
         turn: &mut Turn,
     ) -> Result<(), IdError> {
@@ -138,6 +185,9 @@ impl Orders {
             turn.refuse(turn.not_ready("not connected"));
             return Ok(());
         };
+        if let Some(planned) = opens {
+            turn.record(Some(trade_id), Event::TradePlanned(planned))?;
+        }
         let created = OrderCreated {
             order_id,
             trade_id,
@@ -155,6 +205,7 @@ impl Orders {
             created,
             created_at: turn.ts_ns,
             state: OrderState::Created,
+            not_sent: None,
             change: None,
             past_terms: Vec::new(),
             change_was_refused: false,
@@ -298,6 +349,7 @@ impl Orders {
     pub(super) fn reported(
         &mut self,
         report: &OrderReport,
+        trades: &mut Trades,
         turn: &mut Turn,
     ) -> Result<Option<OrderId>, IdError> {
         if report.account != turn.account {
@@ -313,7 +365,7 @@ impl Orders {
             FoundBy::Hint => order.follow_hint(turn),
             FoundBy::Identity => {
                 order.hinted = false;
-                order.learn(&report.ids, &mut self.unmatched, turn)?;
+                order.learn(&report.ids, trades, turn)?;
                 order.answered(report, turn)?;
             }
         }
@@ -325,6 +377,7 @@ impl Orders {
         &mut self,
         account: &AccountRef,
         reports: &[OrderReport],
+        trades: &mut Trades,
         turn: &mut Turn,
     ) -> Result<(), IdError> {
         if *account != turn.account {
@@ -332,7 +385,7 @@ impl Orders {
         }
         let mut found = Vec::new();
         for report in reports {
-            found.extend(self.reported(report, turn)?);
+            found.extend(self.reported(report, trades, turn)?);
         }
         let missing = |order: &&mut Order| !found.contains(&order.id());
         let mut missing = self.orders.iter_mut().filter(missing);
@@ -446,20 +499,32 @@ impl Orders {
     pub(super) fn executed(
         &mut self,
         execution: ExecutionReport,
+        trades: &mut Trades,
         turn: &mut Turn,
     ) -> Result<(), IdError> {
+        // Once it is booked, that alone says whose each of its corrections is, whatever they name.
+        let owner = trades.ledger.order_of(&execution.key);
         let found = find(&mut self.orders, None, &execution.ids, turn);
-        match found.filter(|(order, _)| order.can_have(&execution)) {
-            Some((order, FoundBy::Identity)) => {
-                order.learn(&execution.ids, &mut self.unmatched, turn)?;
-                return order.fill(execution, turn);
+        let named = match found.filter(|(order, _)| order.can_have(&execution)) {
+            Some((order, FoundBy::Hint)) if owner.is_none() => {
+                order.follow_hint(turn);
+                None
             }
-            Some((order, FoundBy::Hint)) => order.follow_hint(turn),
-            None => {}
+            Some((order, FoundBy::Identity)) => Some(order.id()),
+            _ => None,
+        };
+        let order_id = owner.or(named);
+        let mut orders = self.orders.iter_mut();
+        if let Some(order) = orders.find(|order| Some(order.id()) == order_id) {
+            if named == Some(order.id()) {
+                order.learn(&execution.ids, trades, turn)?;
+            }
+            if order.can_have(&execution) {
+                order.fill(execution, trades, turn)?;
+                return order.take_what_waited(trades, turn);
+            }
         }
-        let is_known = |known: &ExecutionReport| known.key == execution.key;
-        if !self.unmatched.iter().any(is_known) {
-            self.unmatched.push(execution.clone());
+        if trades.ledger.keep_unmatched(&execution, turn.ts_ns) {
             let fact = BrokerFact::Unmatched(execution);
             let trade_id = None;
             let confirmed = ExecutionConfirmed { fact, trade_id };
@@ -589,6 +654,10 @@ impl Order {
         self.created.order_id
     }
 
+    fn is_entry(&self) -> bool {
+        self.created.purpose == OrderPurpose::Entry
+    }
+
     const fn is_created(&self) -> bool {
         matches!(self.state, OrderState::Created)
     }
@@ -657,8 +726,7 @@ impl Order {
             // The cost of a market order has no bound to compare.
             (now, asked) => now != asked,
         };
-        let is_entry = self.created.purpose == OrderPurpose::Entry;
-        let raises = is_entry && (costs_more || asked.qty > self.terms.qty);
+        let raises = self.is_entry() && (costs_more || asked.qty > self.terms.qty);
         let qty = |terms: OrderTerms| EvidenceValue::Integer(terms.qty.get().into());
         let price = |limit: Option<Px>| limit.map_or(EvidenceValue::Absent, EvidenceValue::Price);
         let evidence = [
@@ -742,6 +810,7 @@ impl Order {
 
     fn not_sent(&mut self, reason: Reason, turn: &mut Turn) -> Result<(), IdError> {
         let order_id = self.id();
+        self.not_sent = Some(reason.clone());
         let not_sent = OrderNotSent { order_id, reason };
         self.record(Event::OrderNotSent(not_sent), turn)?;
         self.end(OrderState::NotSent, turn)
@@ -858,7 +927,7 @@ impl Order {
     fn learn(
         &mut self,
         ids: &ReportedIds,
-        unmatched: &mut Vec<ExecutionReport>,
+        trades: &mut Trades,
         turn: &mut Turn,
     ) -> Result<(), IdError> {
         for id in &ids.host_ids {
@@ -866,13 +935,33 @@ impl Order {
                 self.host_ids.push(id.clone());
             }
         }
-        let is_own = |execution: &ExecutionReport| {
-            self.has_host_id(&execution.ids) && self.can_have(execution)
-        };
-        let (own, others): (Vec<_>, Vec<_>) = mem::take(unmatched).into_iter().partition(is_own);
-        *unmatched = others;
-        own.into_iter()
-            .try_for_each(|execution| self.fill(execution, turn))
+        self.take_what_waited(trades, turn)
+    }
+
+    /// Counts the executions that waited for this order: those under its ids, and the corrections
+    /// of what it has. Each turn reads the list again: one that is booked takes older ones along.
+    fn take_what_waited(&mut self, trades: &mut Trades, turn: &mut Turn) -> Result<(), IdError> {
+        // Each turn takes one off the list, so there are never more turns than that.
+        for _ in 0..trades.ledger.unmatched().count() {
+            let Some(execution) = self.next_that_waited(trades) else {
+                break;
+            };
+            self.fill(execution, trades, turn)?;
+        }
+        Ok(())
+    }
+
+    fn next_that_waited(&self, trades: &Trades) -> Option<ExecutionReport> {
+        let mut waiting = trades.ledger.unmatched();
+        let next = waiting.find(|execution| {
+            let booked = trades.ledger.order_of(&execution.key);
+            let is_own = booked.map_or_else(
+                || self.has_host_id(&execution.ids),
+                |order_id| order_id == self.id(),
+            );
+            is_own && self.can_have(execution)
+        });
+        next.cloned()
     }
 
     fn answered(&mut self, report: &OrderReport, turn: &mut Turn) -> Result<(), IdError> {
@@ -1135,23 +1224,29 @@ impl Order {
         self.acknowledge(outcome, turn)
     }
 
-    fn fill(&mut self, execution: ExecutionReport, turn: &mut Turn) -> Result<(), IdError> {
-        let id = execution.key.native_exec_id().to_owned();
-        let correction_seq = execution.key.correction_seq();
-        let corrects = self.fills.get(&id).map(|known| known.correction_seq);
+    /// Counts an execution that the ledger books, and that one books each once.
+    fn fill(
+        &mut self,
+        execution: ExecutionReport,
+        trades: &mut Trades,
+        turn: &mut Turn,
+    ) -> Result<(), IdError> {
         let Ok(qty) = u32::try_from(execution.qty.get()) else {
             return Ok(());
         };
-        if corrects.is_some_and(|known| known >= correction_seq) {
+        let booked = trades.book(self.created.trade_id, self.id(), &execution, turn)?;
+        let Some(Booked {
+            trade_id,
+            corrects,
+            counted_px: px,
+            follows,
+            ..
+        }) = booked
+        else {
             return Ok(());
-        }
-        let px = execution.px;
-        let fill = Fill {
-            correction_seq,
-            qty,
-            px,
         };
-        self.fills.insert(id, fill);
+        let id = execution.key.native_exec_id().to_owned();
+        self.fills.insert(id, Fill { qty, px });
         let was_over = self.has_ended();
         match self.state {
             _ if was_over => {}
@@ -1165,18 +1260,21 @@ impl Order {
             order_id: self.id(),
             state: self.state,
             filled_qty: self.filled_qty(),
-            avg_px: self.average_price().unwrap_or(px),
+            avg_px: self.average_price(),
             reservation: self.reservation(),
         };
         let now = ExecutionConfirmed {
             fact: BrokerFact::Fill { execution, order },
-            trade_id: Some(self.created.trade_id),
+            trade_id: Some(trade_id),
         };
         let event = match corrects {
             None => Event::ExecutionConfirmed(now),
             Some(corrects) => Event::ExecutionCorrected(ExecutionCorrected { now, corrects }),
         };
-        self.record(event, turn)?;
+        let cause = turn.record(Some(trade_id), event)?;
+        for (trade_id, event) in follows {
+            turn.record_after(cause, Some(trade_id), [event])?;
+        }
         if self.has_ended() {
             return if was_over {
                 Ok(())
@@ -1193,12 +1291,9 @@ impl Order {
         Ok(())
     }
 
-    /// The price of all that has filled, to the nearest micro-dollar. `None` while nothing has.
+    /// The price of all that has filled at a price that counts, to the nearest micro-dollar.
     fn average_price(&self) -> Option<Px> {
-        let filled = i128::from(self.filled_qty());
-        let paid = |fill: &Fill| i128::from(fill.px.micros()) * i128::from(fill.qty);
-        let paid: i128 = self.fills.values().map(paid).sum();
-        let average = (2 * paid + filled).checked_div_euclid(2 * filled)?;
-        i64::try_from(average).ok().map(Px::from_micros)
+        let fills = self.fills.values();
+        average_price(fills.filter_map(|fill| Some((fill.qty.into(), fill.px?))))
     }
 }

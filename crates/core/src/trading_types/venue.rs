@@ -173,7 +173,10 @@ pub enum VenueReport {
     AccountSummary(AccountSummary),
     Positions {
         account: AccountRef,
-        /// A query gives every position of the account, the stream only those that changed.
+        /// A query gives every position of the account, the stream only those that changed. The
+        /// first is only ever the answer to a question of the engine, and answers come in the order
+        /// of the questions: no other list of positions may call itself one. An adapter never hands
+        /// on the answer to a question that left on an earlier connection.
         source: ReportSource,
         positions: Vec<PositionReport>,
     },
