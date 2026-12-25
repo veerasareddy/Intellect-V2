@@ -3,6 +3,7 @@
 import js from '@eslint/js'
 import reactHooks from 'eslint-plugin-react-hooks'
 import tseslint from 'typescript-eslint'
+import { engineLogic } from './eslint.engine-logic.config.js'
 
 const NO_MOCK = { group: ['@/mock', '@/mock/**', '**/mock/**'], message: 'Only main.tsx may import the mock. Use the data layer (@/data).' }
 const NO_ENGINE = { group: ['@engine/**', '**/engine/**'], message: 'The mock engine is not part of the UI. Use generated contract types from @/data.' }
@@ -65,6 +66,14 @@ export default tseslint.config(
   { files: ['src/mock/**'], rules: restrict(NO_FEATURES, NO_SHARED, NO_APP) },
   // The data layer and the mock are the only places that touch the network.
   { files: ['src/data/**', 'src/mock/**'], rules: { 'no-restricted-globals': 'off' } },
+  // No engine logic in the UI (REQ-UI-056). The frozen mock is the only exception, by name, and its
+  // two lines go when it goes (ADR-0028).
+  {
+    files: ['**/*.{ts,tsx,js,jsx,mjs,cjs}'],
+    ignores: ['src/engine/**', 'src/mock/**'],
+    plugins: { engine: engineLogic },
+    rules: { 'engine/no-logic': 'error' },
+  },
   // Tests may be long and may poke at internals.
   {
     files: ['**/*.test.{ts,tsx}', 'tests/**'],
