@@ -7,8 +7,8 @@ use crate::num::Money;
 use crate::reason::Reason;
 use crate::scope::AccountRef;
 use crate::trading_types::{
-    NativeId, NativeOrderIdentity, OrderContract, OrderEnd, OrderMark, OrderPurpose, OrderTerms,
-    RejectClass, UnknownCause, VenueText, WorkingState,
+    AckOutcome, CancelCause, NativeId, NativeOrderIdentity, OrderContract, OrderEnd, OrderMark,
+    OrderPurpose, OrderTerms, RejectClass, UnknownCause, VenueText, WorkingState,
 };
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -42,26 +42,20 @@ pub struct OrderNotSent {
     pub reason: Reason,
 }
 
-/// The venue says that the order works, with these terms: it accepted it, a query found it, or a
-/// change was refused and the old terms go on.
+/// The venue says that the order works, with these terms: it accepted it, or a query found it. The
+/// record of a change that did not take effect is this one too.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OrderAcked {
     pub order_id: OrderId,
-    pub state: WorkingState,
+    pub outcome: AckOutcome,
     /// The terms in force.
     pub terms: OrderTerms,
-    /// The ids of the venue that are new with this, oldest first.
+    /// The ids of the venue that no record of the order has yet, oldest first. Every record that a
+    /// report about the order causes has them, its end too: a late fill can carry only such an id
+    /// (05 §1a).
     pub host_ids: Vec<NativeId>,
     /// What the order holds of its reservation now.
     pub reservation: Money,
-    /// When a change did not take effect: why.
-    pub change_refused: Option<ChangeRefused>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChangeRefused {
-    pub reason: Reason,
-    pub venue_text: Option<VenueText>,
 }
 
 /// The venue rejected the order, by a code of its list of terminal codes. What filled stands.
@@ -71,14 +65,19 @@ pub struct OrderRejected {
     pub class: RejectClass,
     pub reason: Reason,
     pub venue_text: Option<VenueText>,
+    /// As in `OrderAcked`.
+    pub host_ids: Vec<NativeId>,
 }
 
-/// It is not known what became of the order, so it is UNKNOWN from here on or still. An order that
-/// the owner has acknowledged gets no such record: it would lose that state.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// It is not known what became of the order, from here on or still.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OrderUnknown {
     pub order_id: OrderId,
     pub cause: UnknownCause,
+    /// The owner has acknowledged the order before, and it keeps that state (T-FSM-041, T-FSM-256).
+    pub owner_acknowledged: bool,
+    /// As in `OrderAcked`. Empty when no report caused it.
+    pub host_ids: Vec<NativeId>,
 }
 
 /// It is proven that the venue never accepted the order (T-FSM-140).
@@ -114,25 +113,28 @@ impl fmt::Debug for OrderResolvedOffPlatform {
 }
 
 /// The late-fill watch of the order has ended, on the only evidence that can end it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LateFillWatchReleased {
     pub order_id: OrderId,
     pub evidence: WatchEvidence,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WatchEvidence {
     /// The venue showed the order itself in this end, and the ledger has all it filled (T-FSM-162).
-    OrderEnded(OrderEnd),
+    OrderEnded {
+        end: OrderEnd,
+        /// As in `OrderAcked`.
+        host_ids: Vec<NativeId>,
+    },
     /// T-FSM-168.
     ContractExpired,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OrderCancelRequested {
     pub order_id: OrderId,
-    /// `None` when the owner asked for it.
-    pub reason: Option<Reason>,
+    pub cause: CancelCause,
 }
 
 /// The venue ended the order, whether the engine had asked for it or not.
@@ -141,6 +143,8 @@ pub struct OrderCancelled {
     pub order_id: OrderId,
     pub venue_code: Option<String>,
     pub venue_text: Option<VenueText>,
+    /// As in `OrderAcked`.
+    pub host_ids: Vec<NativeId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -166,9 +170,11 @@ pub struct OrderReplaced {
 }
 
 /// The venue ended the order at the end of its day.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OrderExpired {
     pub order_id: OrderId,
+    /// As in `OrderAcked`.
+    pub host_ids: Vec<NativeId>,
 }
 
 /// The order holds nothing any more, of the risk and of the quantity. Its end is proven.
@@ -184,6 +190,7 @@ pub(super) mod tests {
     use crate::enums::Side;
     use crate::event::Event;
     use crate::event::samples::{account, contract, order_id, px, reason, trade_id, usd};
+    use crate::num::Pct;
     use crate::scope::VenueId;
     use crate::signal_types::OrderPrice;
     use crate::trading_types::TimeInForce;
@@ -240,25 +247,55 @@ pub(super) mod tests {
             reservation: usd(0),
             ..entry.clone()
         };
-        let acked = OrderAcked {
-            order_id,
-            state: WorkingState::Acked,
-            terms: limit,
-            host_ids: vec!["1840023391".parse().unwrap()],
-            reservation: usd(4_000),
-            change_refused: None,
+        let protect = OrderCreated {
+            purpose: OrderPurpose::Protect(OrderMark::SoftStop),
+            terms: OrderTerms {
+                side: Side::Sell,
+                ..terms(10, OrderPrice::Limit(px(410)))
+            },
+            ..exit.clone()
         };
-        let unchanged = OrderAcked {
+        let host_ids: Vec<NativeId> = vec!["1840023391".parse().unwrap()];
+        let acked = |outcome, host_ids, reservation| {
+            Event::OrderAcked(OrderAcked {
+                order_id,
+                outcome,
+                terms: limit,
+                host_ids,
+                reservation,
+            })
+        };
+        let refused = AckOutcome::ChangeRefused {
             state: WorkingState::Partial,
-            host_ids: vec![],
-            change_refused: Some(ChangeRefused {
-                reason: reason(),
-                venue_text: Some(text()),
-            }),
-            ..acked.clone()
+            reason: reason(),
+            venue_text: Some(text()),
+        };
+        let unsettled = AckOutcome::ChangeUnsettled {
+            state: WorkingState::Acked,
+            reason: reason(),
+        };
+        let unknown = |cause, owner_acknowledged, host_ids| {
+            Event::OrderUnknown(OrderUnknown {
+                order_id,
+                cause,
+                owner_acknowledged,
+                host_ids,
+            })
+        };
+        let not_found = UnknownCause::NotFound {
+            attempt: NonZeroU32::MIN,
         };
         let released =
             |evidence| Event::LateFillWatchReleased(LateFillWatchReleased { order_id, evidence });
+        let ended = WatchEvidence::OrderEnded {
+            end: OrderEnd::Cancelled,
+            host_ids: host_ids.clone(),
+        };
+        let to_cancel =
+            |cause| Event::OrderCancelRequested(OrderCancelRequested { order_id, cause });
+        let takes_over = CancelCause::OwnerTakesOver {
+            target_pct: Some(Pct::from_micros(30_000)),
+        };
         vec![
             (
                 Event::OrderCreated(entry),
@@ -274,19 +311,39 @@ pub(super) mod tests {
                  3539303043010205010a010001370000000000",
             ),
             (
+                Event::OrderCreated(protect),
+                "019b76daa87b7f5a875ca9ea93f1ed02019b76daa87b7f5a875ca9ea93f1ed010e73696d3a706170\
+                 65723a53494d3118535058573a5350583a32303236313131323a353930303a4301020a5350585720\
+                 3539303043010102010a00c0bef4030001370000000000",
+            ),
+            (
                 Event::OrderSubmitted(OrderSubmitted { order_id }),
                 "019b76daa87b7f5a875ca9ea93f1ed02",
             ),
             (
-                Event::OrderAcked(acked),
-                "019b76daa87b7f5a875ca9ea93f1ed0200000a0080a4e80300010a3138343030323333393180a0d9\
-                 e61d0000",
+                acked(
+                    AckOutcome::Works(WorkingState::Acked),
+                    host_ids.clone(),
+                    usd(4_000),
+                ),
+                "019b76daa87b7f5a875ca9ea93f1ed020000000a0080a4e80300010a3138343030323333393180a0\
+                 d9e61d00",
             ),
             (
-                Event::OrderAcked(unchanged),
-                "019b76daa87b7f5a875ca9ea93f1ed0201000a0080a4e803000080a0d9e61d00011648414c544544\
-                 5f524553554d455f5245515549524544010b68616c745f726561736f6e001264617461626173655f\
-                 696e74656772697479010f4f726465722063616e63656c6c6564",
+                acked(refused, vec![], usd(4_000)),
+                "019b76daa87b7f5a875ca9ea93f1ed0201011648414c5445445f524553554d455f52455155495245\
+                 44010b68616c745f726561736f6e001264617461626173655f696e74656772697479010f4f726465\
+                 722063616e63656c6c6564000a0080a4e803000080a0d9e61d00",
+            ),
+            (
+                acked(unsettled, vec![], usd(4_000)),
+                "019b76daa87b7f5a875ca9ea93f1ed0202001648414c5445445f524553554d455f52455155495245\
+                 44010b68616c745f726561736f6e001264617461626173655f696e74656772697479000a0080a4e8\
+                 03000080a0d9e61d00",
+            ),
+            (
+                acked(AckOutcome::IncreaseNeverTookEffect, vec![], usd(0)),
+                "019b76daa87b7f5a875ca9ea93f1ed0203000a0080a4e80300000000",
             ),
             (
                 Event::OrderRejected(OrderRejected {
@@ -294,19 +351,19 @@ pub(super) mod tests {
                     class: RejectClass::Permanent,
                     reason: reason(),
                     venue_text: Some(text()),
+                    host_ids: host_ids.clone(),
                 }),
                 "019b76daa87b7f5a875ca9ea93f1ed02011648414c5445445f524553554d455f5245515549524544\
                  010b68616c745f726561736f6e001264617461626173655f696e74656772697479010f4f72646572\
-                 2063616e63656c6c6564",
+                 2063616e63656c6c6564010a31383430303233333931",
             ),
             (
-                Event::OrderUnknown(OrderUnknown {
-                    order_id,
-                    cause: UnknownCause::NotFound {
-                        attempt: NonZeroU32::MIN,
-                    },
-                }),
-                "019b76daa87b7f5a875ca9ea93f1ed020301",
+                unknown(not_found, true, vec![]),
+                "019b76daa87b7f5a875ca9ea93f1ed0203010100",
+            ),
+            (
+                unknown(UnknownCause::ExecutionsMissing, false, host_ids.clone()),
+                "019b76daa87b7f5a875ca9ea93f1ed020600010a31383430303233333931",
             ),
             (
                 Event::OrderNotSent(OrderNotSent {
@@ -336,35 +393,34 @@ pub(super) mod tests {
                 "019b76daa87b7f5a875ca9ea93f1ed0203542d310d4e6f2073756368206f72646572",
             ),
             (
-                released(WatchEvidence::OrderEnded(OrderEnd::Cancelled)),
-                "019b76daa87b7f5a875ca9ea93f1ed020001",
+                released(ended),
+                "019b76daa87b7f5a875ca9ea93f1ed020001010a31383430303233333931",
             ),
             (
                 released(WatchEvidence::ContractExpired),
                 "019b76daa87b7f5a875ca9ea93f1ed0201",
             ),
             (
-                Event::OrderCancelRequested(OrderCancelRequested {
-                    order_id,
-                    reason: None,
-                }),
+                to_cancel(CancelCause::Owner),
                 "019b76daa87b7f5a875ca9ea93f1ed0200",
             ),
             (
-                Event::OrderCancelRequested(OrderCancelRequested {
-                    order_id,
-                    reason: Some(reason()),
-                }),
-                "019b76daa87b7f5a875ca9ea93f1ed02011648414c5445445f524553554d455f5245515549524544\
-                 010b68616c745f726561736f6e001264617461626173655f696e74656772697479",
+                to_cancel(takes_over),
+                "019b76daa87b7f5a875ca9ea93f1ed020101e0d403",
+            ),
+            (
+                to_cancel(CancelCause::StopLadder),
+                "019b76daa87b7f5a875ca9ea93f1ed0209",
             ),
             (
                 Event::OrderCancelled(OrderCancelled {
                     order_id,
                     venue_code: Some("202".to_owned()),
                     venue_text: Some(text()),
+                    host_ids: host_ids.clone(),
                 }),
-                "019b76daa87b7f5a875ca9ea93f1ed020103323032010f4f726465722063616e63656c6c6564",
+                "019b76daa87b7f5a875ca9ea93f1ed020103323032010f4f726465722063616e63656c6c6564010a\
+                 31383430303233333931",
             ),
             (
                 Event::OrderReplaceRequested(OrderReplaceRequested {
@@ -387,8 +443,8 @@ pub(super) mod tests {
                  d42400",
             ),
             (
-                Event::OrderExpired(OrderExpired { order_id }),
-                "019b76daa87b7f5a875ca9ea93f1ed02",
+                Event::OrderExpired(OrderExpired { order_id, host_ids }),
+                "019b76daa87b7f5a875ca9ea93f1ed02010a31383430303233333931",
             ),
             (
                 Event::RiskReservationReleased(RiskReservationReleased { order_id }),

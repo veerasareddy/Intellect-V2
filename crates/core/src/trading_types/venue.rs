@@ -56,6 +56,26 @@ pub enum VenueCommand {
 }
 
 /// A command whose record is durable. An adapter takes nothing else.
+///
+/// Everybody can read it:
+///
+/// ```
+/// use intellect_core::trading_types::{DurableCommand, VenueCommand};
+///
+/// fn read(durable: &DurableCommand) -> &VenueCommand {
+///     durable.command()
+/// }
+/// ```
+///
+/// Nobody can copy one, so that one record is never two commands:
+///
+/// ```compile_fail
+/// use intellect_core::trading_types::DurableCommand;
+///
+/// fn copy(durable: &DurableCommand) -> DurableCommand {
+///     durable.clone()
+/// }
+/// ```
 #[derive(Debug, PartialEq, Eq)]
 pub struct DurableCommand(VenueCommand);
 

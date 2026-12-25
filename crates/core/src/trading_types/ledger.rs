@@ -77,7 +77,8 @@ pub enum EntryKind {
     /// The end of a position at its expiry.
     Settlement {
         key: ExecKey,
-        /// `None` when the outcome needs none, as with a worthless end.
+        /// The settlement price of the underlying. `None` when the outcome needs none, as with a
+        /// worthless end.
         underlying: Option<SettlementPrice>,
     },
     Deposit,
@@ -100,7 +101,7 @@ impl fmt::Display for EntryKind {
     }
 }
 
-/// The price of the underlying at which a delivery is booked.
+/// A price at expiry: the settlement price of the underlying, or a value that follows from it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SettlementPrice {
     pub price: Px,
@@ -108,6 +109,7 @@ pub struct SettlementPrice {
 }
 
 closed_enum! {
+    /// Where the settlement price of the underlying came from (09 §5a).
     SettlementSource {
         BrokerReport = "BROKER_REPORT",
         /// The official close of the underlying's session, as the market data has it.

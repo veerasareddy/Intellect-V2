@@ -1,7 +1,10 @@
 //! An order: what it asks for, how a venue knows it, why it exists and where it stands (05 §1a, 08
 //! §Order, 13 §2).
 
+use super::venue::VenueText;
 use crate::enums::{Side, closed_enum};
+use crate::num::Pct;
+use crate::reason::Reason;
 use crate::signal_types::OrderPrice;
 use crate::stored::stored_as_text;
 use serde::{Deserialize, Serialize};
@@ -231,9 +234,6 @@ closed_enum! {
         Partial = "PARTIAL",
         /// A cancel is on its way, and an earlier change was answered late.
         CancelPending = "CANCEL_PENDING",
-        /// All of its terms in force had filled already: a raised quantity never took effect
-        /// (T-FSM-306).
-        Filled = "FILLED",
     }
 }
 
@@ -243,8 +243,93 @@ impl From<WorkingState> for OrderState {
             WorkingState::Acked => Self::Acked,
             WorkingState::Partial => Self::Partial,
             WorkingState::CancelPending => Self::CancelPending,
-            WorkingState::Filled => Self::Filled,
         }
+    }
+}
+
+/// What the answer of a venue about an order means for a change of it (08 §Order).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AckOutcome {
+    /// No change of the order is open.
+    Works(WorkingState),
+    /// The venue refused the change, and it can never take effect (T-FSM-038).
+    ChangeRefused {
+        state: WorkingState,
+        reason: Reason,
+        venue_text: Option<VenueText>,
+    },
+    /// The order works with its old terms, and the change can still take effect (T-FSM-232,
+    /// T-FSM-039). Until a later record settles it, the order counts in every sum with the larger
+    /// quantity of the two, also after a restart.
+    ChangeUnsettled { state: WorkingState, reason: Reason },
+    /// The order had filled completely: the increase that the engine still counted never took
+    /// effect (T-FSM-306).
+    IncreaseNeverTookEffect,
+}
+
+impl AckOutcome {
+    pub fn state(&self) -> OrderState {
+        match self {
+            Self::Works(state)
+            | Self::ChangeRefused { state, .. }
+            | Self::ChangeUnsettled { state, .. } => OrderState::from(*state),
+            Self::IncreaseNeverTookEffect => OrderState::Filled,
+        }
+    }
+}
+
+/// Why an order is to be cancelled. A cancel that was on its way at a restart is decided again only
+/// when its cause still stands (T-FSM-251).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CancelCause {
+    /// The owner cancelled an entry or the owner's own limit exit. The policy stays (13 §5c).
+    Owner,
+    /// The owner took the position over: USER_MANAGED holds from here on. To cancel a sell that the
+    /// engine placed for itself is the same command (13 §5c).
+    ///
+    /// The policy stands here because `emergency.log` takes no other record that says it (10 §2).
+    OwnerTakesOver {
+        /// As in `Management::UserManaged`.
+        target_pct: Option<Pct>,
+    },
+    /// The entry did not fill in the time that its lane gives it (12 §4).
+    EntryTimeout,
+    KillSwitch,
+    /// The open liquidation window would sell at once what the entry buys (13 §5d).
+    TradeWindowClosed,
+    /// The planned stop ends every entry that can still fill (T-FSM-100).
+    PlatformStopping,
+    /// The strategy was paused or archived (12 §9.5).
+    StrategyNotActive,
+    /// The trade is flat, and a setting ends the rest of its entry (T-FSM-137).
+    EntryRemainder,
+    /// A new order comes in its place, once it is dead (T-FSM-045, T-FSM-147).
+    Replacement,
+    /// An exit clears before its next step, the owner's own order included (13 §5).
+    StopLadder,
+    /// The sells were above the long (13 §1).
+    ExcessRule,
+    /// The order worked after its end (T-FSM-312).
+    CameBack,
+}
+
+/// The name of the cause, without what it holds.
+impl fmt::Display for CancelCause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Owner => "OWNER",
+            Self::OwnerTakesOver { .. } => "OWNER_TAKES_OVER",
+            Self::EntryTimeout => "ENTRY_TIMEOUT",
+            Self::KillSwitch => "KILL_SWITCH",
+            Self::TradeWindowClosed => "TRADE_WINDOW_CLOSED",
+            Self::PlatformStopping => "PLATFORM_STOPPING",
+            Self::StrategyNotActive => "STRATEGY_NOT_ACTIVE",
+            Self::EntryRemainder => "ENTRY_REMAINDER",
+            Self::Replacement => "REPLACEMENT",
+            Self::StopLadder => "STOP_LADDER",
+            Self::ExcessRule => "EXCESS_RULE",
+            Self::CameBack => "CAME_BACK",
+        })
     }
 }
 
@@ -271,6 +356,7 @@ impl From<OrderEnd> for OrderState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::reason::ReasonCode;
 
     #[test]
     fn a_state_that_a_venue_names_is_a_state_of_the_order_by_the_same_name() {
@@ -278,7 +364,6 @@ mod tests {
             WorkingState::Acked,
             WorkingState::Partial,
             WorkingState::CancelPending,
-            WorkingState::Filled,
         ] {
             assert_eq!(OrderState::from(state).to_string(), state.to_string());
         }
@@ -293,6 +378,32 @@ mod tests {
             assert_eq!(OrderState::from(end), state);
             assert_eq!(postcard::to_allocvec(&end).unwrap()[0], position);
         }
+    }
+
+    /// An acknowledgement is never a fill: only an increase that never took effect means FILLED.
+    #[test]
+    fn t_fsm_306_no_other_word_of_a_venue_that_an_order_works_completes_it() {
+        let reason = || Reason::new(ReasonCode::HaltedResumeRequired, []);
+        for state in [
+            WorkingState::Acked,
+            WorkingState::Partial,
+            WorkingState::CancelPending,
+        ] {
+            let refused = AckOutcome::ChangeRefused {
+                state,
+                reason: reason(),
+                venue_text: None,
+            };
+            let unsettled = AckOutcome::ChangeUnsettled {
+                state,
+                reason: reason(),
+            };
+            for outcome in [AckOutcome::Works(state), refused, unsettled] {
+                assert_eq!(outcome.state(), OrderState::from(state));
+            }
+        }
+        let never = AckOutcome::IncreaseNeverTookEffect;
+        assert_eq!(never.state(), OrderState::Filled);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! A trade: where it came from, who manages it and where it stands (05 §4, 08 §Trade cycle, 13 §6).
 
-use crate::enums::{ManagementPolicy, Shield, TradeOrigin};
+use crate::enums::{ManagementPolicy, Shield, TradeOrigin, WealthPlan};
 use crate::id::DecisionId;
 use crate::num::Pct;
 use crate::reason::Reason;
@@ -8,7 +8,8 @@ use crate::signal_types::{ScannerRef, StrategyRef};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
-/// Who opened a trade, with what is known about it only then.
+/// Who opened a trade, with what is known about it only then. A trade that continues another one has
+/// the source of that one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TradeSource {
     Strategy {
@@ -17,9 +18,13 @@ pub enum TradeSource {
         /// The evaluation plan in force. Nothing compares it (10 §3).
         plan_epoch: u64,
         decision_id: DecisionId,
+        /// The plan of the lane. A lane always has one.
+        wealth_plan: WealthPlan,
     },
     Manual {
         decision_id: DecisionId,
+        /// The choice of the ticket. `None`: the owner chose no plan.
+        wealth_plan: Option<WealthPlan>,
     },
     /// The broker reported a position that no trade owned (REQ-A-023).
     External,
@@ -31,6 +36,15 @@ impl TradeSource {
             Self::Strategy { .. } => TradeOrigin::Strategy,
             Self::Manual { .. } => TradeOrigin::Manual,
             Self::External => TradeOrigin::External,
+        }
+    }
+
+    /// The plan that the trade counts toward (15 §4).
+    pub const fn wealth_plan(&self) -> Option<WealthPlan> {
+        match self {
+            Self::Strategy { wealth_plan, .. } => Some(*wealth_plan),
+            Self::Manual { wealth_plan, .. } => *wealth_plan,
+            Self::External => None,
         }
     }
 }
@@ -138,13 +152,21 @@ mod tests {
             },
             plan_epoch: 7,
             decision_id,
+            wealth_plan: WealthPlan::Wm235k,
         };
-        for (source, origin) in [
-            (strategy, "STRATEGY"),
-            (TradeSource::Manual { decision_id }, "MANUAL"),
-            (TradeSource::External, "EXTERNAL"),
+        let manual = |wealth_plan| TradeSource::Manual {
+            decision_id,
+            wealth_plan,
+        };
+        let chosen = Some(WealthPlan::Wm2310k);
+        for (source, origin, plan) in [
+            (strategy, "STRATEGY", Some(WealthPlan::Wm235k)),
+            (manual(chosen), "MANUAL", chosen),
+            (manual(None), "MANUAL", None),
+            (TradeSource::External, "EXTERNAL", None),
         ] {
             assert_eq!(source.origin().to_string(), origin);
+            assert_eq!(source.wealth_plan(), plan);
         }
     }
 }

@@ -77,7 +77,10 @@ mod tests {
             ShieldState: "ARMED TIME_STOP_GREEN TIME_STOP_RED EXTENDED SOFT_STOP_DONE \
                 EXTENSION_LOSS_DONE EXITING";
             StopPriceSource: "FRESH_BID MARK STALE_BID";
-            WorkingState: "ACKED PARTIAL CANCEL_PENDING FILLED";
+            WorkingState: "ACKED PARTIAL CANCEL_PENDING";
+            CancelCause: "OWNER OWNER_TAKES_OVER ENTRY_TIMEOUT KILL_SWITCH TRADE_WINDOW_CLOSED \
+                PLATFORM_STOPPING STRATEGY_NOT_ACTIVE ENTRY_REMAINDER REPLACEMENT STOP_LADDER \
+                EXCESS_RULE CAME_BACK";
             SettlementSource: "BROKER_REPORT OFFICIAL_CLOSE";
             ManualRoute: "ACCOUNT SIM";
             HaltCause: "journal_append_failures database_integrity engine_heartbeat_age \

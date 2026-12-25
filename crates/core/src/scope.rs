@@ -22,6 +22,9 @@ pub enum ScopeError {
     NotAnAccount,
     /// The venue's execution id is empty, so it identifies nothing.
     EmptyExecutionId,
+    /// The text is not the canonical form of an execution. It is not repeated, because it can hold
+    /// an account number.
+    NotAnExecution,
 }
 
 impl ScopeError {
@@ -29,7 +32,10 @@ impl ScopeError {
     pub fn reason(&self) -> Option<ReasonCode> {
         match self {
             Self::OutOfScope { .. } => Some(ReasonCode::OutOfScope),
-            Self::NotAnAccountNumber | Self::NotAnAccount | Self::EmptyExecutionId => None,
+            Self::NotAnAccountNumber
+            | Self::NotAnAccount
+            | Self::EmptyExecutionId
+            | Self::NotAnExecution => None,
         }
     }
 }
@@ -46,6 +52,9 @@ impl fmt::Display for ScopeError {
             }
             Self::NotAnAccount => f.write_str("an account is venue:environment:account_number"),
             Self::EmptyExecutionId => f.write_str("the execution id is empty"),
+            Self::NotAnExecution => f.write_str(
+                "an execution is venue:environment:account_number:native_exec_id:correction_seq",
+            ),
         }
     }
 }
@@ -277,6 +286,34 @@ impl ExecKey {
     pub const fn correction_seq(&self) -> NonZeroU32 {
         self.correction_seq
     }
+
+    /// The canonical form `venue:environment:account_number:native_exec_id:correction_seq`, with
+    /// the full number of the account. The id of the venue stands in it unchanged, so it can hold a
+    /// colon.
+    pub fn full_text(&self) -> String {
+        let account = self.account.full_text();
+        format!("{account}:{}:{}", self.native_exec_id, self.correction_seq)
+    }
+}
+
+/// Reads the canonical form.
+impl FromStr for ExecKey {
+    type Err = ScopeError;
+
+    fn from_str(text: &str) -> Result<Self, ScopeError> {
+        // From both ends, because only the id between them can hold a colon.
+        let key = || {
+            let (rest, correction_seq) = text.rsplit_once(':')?;
+            let (at, _) = rest.match_indices(':').nth(2)?;
+            let (account, native_exec_id) = rest.split_at(at);
+            let native_exec_id = native_exec_id.strip_prefix(':')?;
+            let correction_seq = correction_seq.parse().ok()?;
+            Self::new(account.parse().ok()?, native_exec_id, correction_seq).ok()
+        };
+        // A number has several texts, and only one of them is canonical.
+        let key = key().filter(|key| key.full_text() == text);
+        key.ok_or(ScopeError::NotAnExecution)
+    }
 }
 
 #[cfg(test)]
@@ -368,6 +405,7 @@ mod tests {
             ScopeError::NotAnAccountNumber,
             ScopeError::NotAnAccount,
             ScopeError::EmptyExecutionId,
+            ScopeError::NotAnExecution,
         ] {
             assert_eq!(other.reason(), None);
         }
@@ -476,5 +514,35 @@ mod tests {
 
         let empty = ExecKey::new(paper, "", NonZeroU32::MIN);
         assert_eq!(empty, Err(ScopeError::EmptyExecutionId));
+    }
+
+    #[test]
+    fn an_execution_is_read_from_its_canonical_form_only() {
+        let paper = account(VenueId::Ibkr, Environment::Paper, "DU1234567");
+        for (native_id, correction, text) in [
+            ("0000e0d5.01", 1, "ibkr:paper:DU1234567:0000e0d5.01:1"),
+            ("a:b:", 12, "ibkr:paper:DU1234567:a:b::12"),
+        ] {
+            let correction = NonZeroU32::new(correction).unwrap();
+            let key = ExecKey::new(paper.clone(), native_id, correction).unwrap();
+            assert_eq!(key.full_text(), text);
+            assert_eq!(text.parse(), Ok(key));
+        }
+        for text in [
+            "",
+            "DU1234567",
+            "ibkr:paper:DU1234567:E1",
+            "ibkr:paper:DU1234567::1",
+            "ibkr:paper:DU1234567:E1:0",
+            "ibkr:paper:DU1234567:E1:01",
+            "ibkr:paper:DU1234567:E1:+1",
+            "ibkr:other:DU1234567:E1:1",
+            "ibkr:paper:••••4567:E1:1",
+        ] {
+            let refused = text.parse::<ExecKey>().unwrap_err();
+            assert_eq!(refused, ScopeError::NotAnExecution, "{text}");
+            let form = "venue:environment:account_number:native_exec_id:correction_seq";
+            assert_eq!(refused.to_string(), format!("an execution is {form}"));
+        }
     }
 }

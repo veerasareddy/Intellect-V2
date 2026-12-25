@@ -7,8 +7,8 @@ use crate::num::{Money, Px, Qty};
 use crate::scope::AccountRef;
 use crate::signal_types::StrategyRef;
 use crate::trading_types::{
-    EntryKind, ExecutionReport, ExpiryOutcome, FeeReport, LedgerLine, OrderState, PositionReport,
-    ReceiptFigures, ReceiptStatus, ReportSource,
+    EntryKind, ExecutionReport, ExpiryReport, FeeReport, LedgerLine, OrderState, PositionReport,
+    ReceiptFigures, ReceiptStatus, ReportSource, SettlementPrice,
 };
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU32;
@@ -16,22 +16,29 @@ use std::num::NonZeroU32;
 /// A broker fact that changes a quantity. Nothing else changes one (REQ-SAF-005).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExecutionConfirmed {
-    /// An outcome at expiry is written in the same way: with the side that closes the position, and
-    /// the value per share at which it is closed (09 §5a).
-    pub execution: ExecutionReport,
-    pub origin: ExecutionOrigin,
-    /// `None` when no trade can own it: it is outside the closed instruments.
+    pub fact: BrokerFact,
+    /// `None` when no trade owns it: it is outside the closed instruments, or it is a sale at the
+    /// broker while several trades hold the contract, until the owner names the one (13 §1).
     pub trade_id: Option<TradeId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ExecutionOrigin {
-    /// The order that filled, as it stands with this execution.
-    Order(OrderFill),
-    /// It matches no order that the engine knows.
-    Unmatched,
-    /// The contract expired. The broker said what became of the position.
-    Expiry(ExpiryOutcome),
+pub enum BrokerFact {
+    Fill {
+        execution: ExecutionReport,
+        /// The order as it stands with this execution.
+        order: OrderFill,
+    },
+    /// An execution that matches no order that the engine knows.
+    Unmatched(ExecutionReport),
+    /// The contract expired, and the broker said what became of the position (09 §5a).
+    Expiry {
+        report: ExpiryReport,
+        /// The value per share at which the position is closed, with the source of the settlement
+        /// price behind it. `None` while that price is not known: the ledger entry that is posted
+        /// then names it.
+        closed_at: Option<SettlementPrice>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,8 +138,8 @@ pub(super) mod tests {
     use crate::stored::is_its_sample;
     use crate::time::TsNs;
     use crate::trading_types::{
-        Delivery, LedgerAccount, Posting, ReceiptLot, ReceiptReturn, ReportedContract, ReportedIds,
-        SettlementPrice, SettlementSource,
+        Delivery, ExpiryOutcome, LedgerAccount, Posting, ReceiptLot, ReceiptReturn,
+        ReportedContract, ReportedIds, SettlementSource,
     };
 
     fn reported() -> ReportedContract {
@@ -142,31 +149,37 @@ pub(super) mod tests {
         }
     }
 
-    fn filled() -> ExecutionConfirmed {
-        ExecutionConfirmed {
-            execution: ExecutionReport {
-                key: exec("E1"),
-                ids: ReportedIds {
-                    connection: Some("7".parse().unwrap()),
-                    native_order_id: Some("30412".parse().unwrap()),
-                    host_ids: vec!["1840023391".parse().unwrap()],
-                    client_ref: Some("I2K7Q3M9X1P0".parse().unwrap()),
-                },
-                contract: reported(),
-                side: Side::Buy,
-                qty: Qty::new(4),
-                px: px(400),
-                venue_ts: Some(TsNs(1_000_000_000)),
+    fn execution() -> ExecutionReport {
+        ExecutionReport {
+            key: exec("E1"),
+            ids: ReportedIds {
+                connection: Some("7".parse().unwrap()),
+                native_order_id: Some("30412".parse().unwrap()),
+                host_ids: vec!["1840023391".parse().unwrap()],
+                client_ref: Some("I2K7Q3M9X1P0".parse().unwrap()),
             },
-            origin: ExecutionOrigin::Order(OrderFill {
-                order_id: order_id(),
-                state: OrderState::Partial,
-                filled_qty: 8,
-                avg_px: px(399),
-                reservation: usd(2_400),
-            }),
-            trade_id: Some(trade_id()),
+            contract: reported(),
+            side: Side::Buy,
+            qty: Qty::new(4),
+            px: px(400),
+            venue_ts: Some(TsNs(1_000_000_000)),
         }
+    }
+
+    fn of_our_trade(fact: BrokerFact) -> ExecutionConfirmed {
+        let trade_id = Some(trade_id());
+        ExecutionConfirmed { fact, trade_id }
+    }
+
+    fn filled(execution: ExecutionReport) -> ExecutionConfirmed {
+        let order = OrderFill {
+            order_id: order_id(),
+            state: OrderState::Partial,
+            filled_qty: 8,
+            avg_px: px(399),
+            reservation: usd(2_400),
+        };
+        of_our_trade(BrokerFact::Fill { execution, order })
     }
 
     /// The receipt of 09 §7 as it becomes final.
@@ -273,40 +286,56 @@ pub(super) mod tests {
     }
 
     pub fn samples() -> Vec<(Event, &'static str)> {
-        let settled = ExecutionConfirmed {
-            execution: ExecutionReport {
+        let foreign = ExecutionConfirmed {
+            fact: BrokerFact::Unmatched(ExecutionReport {
                 key: exec("X1"),
                 ids: ReportedIds::default(),
-                side: Side::Sell,
-                venue_ts: None,
-                ..filled().execution
-            },
-            origin: ExecutionOrigin::Expiry(ExpiryOutcome::CashSettled(Delivery {
-                cash: usd(1_600),
-                settlement_px: Some(px(590_400)),
-            })),
-            trade_id: Some(trade_id()),
-        };
-        let foreign = ExecutionConfirmed {
-            execution: ExecutionReport {
                 contract: ReportedContract {
                     native: "IWM".to_owned(),
                     holding: None,
                 },
-                ..settled.execution.clone()
-            },
-            origin: ExecutionOrigin::Unmatched,
+                side: Side::Sell,
+                venue_ts: None,
+                ..execution()
+            }),
             trade_id: None,
         };
-        let corrected = ExecutionCorrected {
-            now: ExecutionConfirmed {
-                execution: ExecutionReport {
-                    key: ExecKey::new(account(), "E1", NonZeroU32::new(2).unwrap()).unwrap(),
-                    px: px(405),
-                    ..filled().execution
-                },
-                ..filled()
+        let settled = ExpiryReport {
+            key: exec("X1"),
+            contract: reported(),
+            qty: Qty::new(4),
+            outcome: ExpiryOutcome::CashSettled(Delivery {
+                cash: usd(1_600),
+                settlement_px: Some(px(590_400)),
+            }),
+            venue_ts: None,
+        };
+        let spy = "SPY:SPY:20261112:500:C".parse().unwrap();
+        let exercised = ExpiryReport {
+            contract: ReportedContract {
+                native: "SPY 500C".to_owned(),
+                holding: Some(Holding::Contract(spy)),
             },
+            qty: Qty::new(1),
+            outcome: ExpiryOutcome::Exercised(Delivery {
+                cash: usd(-50_000),
+                settlement_px: None,
+            }),
+            ..settled.clone()
+        };
+        let expired = |report, closed_at| {
+            Event::ExecutionConfirmed(of_our_trade(BrokerFact::Expiry { report, closed_at }))
+        };
+        let closed_at = SettlementPrice {
+            price: px(400),
+            source: SettlementSource::BrokerReport,
+        };
+        let corrected = ExecutionCorrected {
+            now: filled(ExecutionReport {
+                key: ExecKey::new(account(), "E1", NonZeroU32::new(2).unwrap()).unwrap(),
+                px: px(405),
+                ..execution()
+            }),
             corrects: NonZeroU32::MIN,
         };
         let fees = FeeReport {
@@ -330,30 +359,40 @@ pub(super) mod tests {
             ledger_qty: Qty::new(4),
             allocated_qty: Qty::new(-4),
         };
+        let counted = ReconcileMismatch {
+            broker_qty: Some(Qty::new(3)),
+            ..mismatch.clone()
+        };
         let exposure = exposure();
         let mut all = vec![
             (
-                Event::ExecutionConfirmed(filled()),
-                "0e73696d3a70617065723a53494d310245310101013701053330343132010a313834303032333339\
-                 31010c49324b3751334d39583150300a53505857203539303043010018535058573a5350583a3230\
-                 3236313131323a353930303a43000880a4e8030180a8d6b90700019b76daa87b7f5a875ca9ea93f1\
+                Event::ExecutionConfirmed(filled(execution())),
+                "000e73696d3a70617065723a53494d310245310101013701053330343132010a3138343030323333\
+                 3931010c49324b3751334d39583150300a53505857203539303043010018535058573a5350583a32\
+                 303236313131323a353930303a43000880a4e8030180a8d6b907019b76daa87b7f5a875ca9ea93f1\
                  ed020408e087e70380e0e8f0110001019b76daa87b7f5a875ca9ea93f1ed01",
             ),
             (
-                Event::ExecutionConfirmed(settled),
-                "0e73696d3a70617065723a53494d3102583101000000000a53505857203539303043010018535058\
-                 573a5350583a32303236313131323a353930303a43010880a4e80300020180c0f0f50b00018090bf\
-                 fe2b01019b76daa87b7f5a875ca9ea93f1ed01",
+                Event::ExecutionConfirmed(foreign),
+                "010e73696d3a70617065723a53494d3102583101000000000349574d00010880a4e8030000",
             ),
             (
-                Event::ExecutionConfirmed(foreign),
-                "0e73696d3a70617065723a53494d3102583101000000000349574d00010880a4e803000100",
+                expired(settled, Some(closed_at)),
+                "020e73696d3a70617065723a53494d31025831010a53505857203539303043010018535058573a53\
+                 50583a32303236313131323a353930303a43080180c0f0f50b00018090bffe2b000180a4e8030001\
+                 019b76daa87b7f5a875ca9ea93f1ed01",
+            ),
+            (
+                expired(exercised, None),
+                "020e73696d3a70617065723a53494d31025831010853505920353030430100165350593a5350593a\
+                 32303236313131323a3530303a430202ffcfdbc3f4020000000001019b76daa87b7f5a875ca9ea93\
+                 f1ed01",
             ),
             (
                 Event::ExecutionCorrected(corrected),
-                "0e73696d3a70617065723a53494d310245310201013701053330343132010a313834303032333339\
-                 31010c49324b3751334d39583150300a53505857203539303043010018535058573a5350583a3230\
-                 3236313131323a353930303a430008a0b1ee030180a8d6b90700019b76daa87b7f5a875ca9ea93f1\
+                "000e73696d3a70617065723a53494d310245310201013701053330343132010a3138343030323333\
+                 3931010c49324b3751334d39583150300a53505857203539303043010018535058573a5350583a32\
+                 303236313131323a353930303a430008a0b1ee030180a8d6b907019b76daa87b7f5a875ca9ea93f1\
                  ed020408e087e70380e0e8f0110001019b76daa87b7f5a875ca9ea93f1ed0101",
             ),
             (
@@ -369,6 +408,11 @@ pub(super) mod tests {
                 Event::ReconcileMismatch(mismatch),
                 "0e73696d3a70617065723a53494d310018535058573a5350583a32303236313131323a353930303a\
                  43000807",
+            ),
+            (
+                Event::ReconcileMismatch(counted),
+                "0e73696d3a70617065723a53494d310018535058573a5350583a32303236313131323a353930303a\
+                 4301060807",
             ),
             (
                 Event::ReconcileResolved(ReconcileResolved { exposure }),

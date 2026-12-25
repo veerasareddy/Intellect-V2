@@ -6,11 +6,25 @@ export type Accepted = { command_id: string, };
 
 export type Refusal = { reason_code: string, message: string, evidence: Record<string, unknown>, };
 
+export type ShownReason = { reason_code: string, message: string, };
+
 export type EventEnvelope<D> = { v: number, topic: string, kind: "snapshot" | "delta", seq: number, ts_ns: number, data: D, };
 
 export type SystemVersionRequest = Record<symbol, never>;
 
 export type SystemVersion = { build_version: string, build_commit: string, contract_version: string, };
+
+export type OwnerCreate = { password: string, password_again: string, };
+
+export type SessionLogin = { password: string, };
+
+export type SignedIn = { recovery_code?: string, command_id: string, };
+
+export type SessionLogout = Record<symbol, never>;
+
+export type OwnerConfirmRecoveryCode = { recovery_code: string, };
+
+export type Reauth = { password: string, };
 
 export type SettingValue = boolean | number | string | Array<string> | null;
 
@@ -37,3 +51,135 @@ export type TopicList = { topics: Array<Topic>, };
 export type OneTopic = { topic: Topic, };
 
 export type Topic = "config";
+
+export type OptionSide = "CALL" | "PUT";
+
+export type NoFields = Record<symbol, never>;
+
+export type OrderState = "CREATED" | "NOT_SENT" | "SUBMITTING" | "ACKED" | "PARTIAL" | "FILLED" | "REJECTED" | "CANCEL_PENDING" | "CANCELLED" | "REPLACE_PENDING" | "EXPIRED" | "UNKNOWN" | "UNKNOWN_OWNER_ACKNOWLEDGED" | "OFF_PLATFORM_RESOLVED" | "NOT_ACCEPTED";
+
+export type PositionSide = "LONG" | "SHORT";
+
+export type Amount = { amount: string, currency: string, };
+
+export type Reject = { venue_text: string | null, reason_code: string, message: string, };
+
+export type JournalEvent = { event_id: string, at: string, event: string, trade_id: string | null, order_id: string | null, facts: Array<Fact>, reject: Reject | null, };
+
+export type Fact = { name: string, value: FactValue, };
+
+export type FactValue = { "kind": "TEXT", "value": string } | { "kind": "COUNT", "value": number } | { "kind": "QTY", "value": string } | { "kind": "PRICE", "value": string } | { "kind": "PERCENT", "value": string } | { "kind": "MONEY", "value": Amount } | { "kind": "REASON", "value": ShownReason };
+
+export type TradeRequest = { trade_id: string, };
+
+export type TradeTimeline = { events: Array<JournalEvent>, };
+
+export type Mode = { environment: "paper" | "live", dry_run: PerEnvironment<boolean>, manual_route: PerEnvironment<"ACCOUNT" | "SIM">, kill_switch: boolean, };
+
+export type PerEnvironment<T> = { paper: T, live: T, };
+
+export type SetDryRun = { environment: "paper" | "live", enabled: boolean, confirm?: boolean, };
+
+export type SetKillSwitch = { engaged: boolean, confirm?: boolean, };
+
+export type Safety = { state: "NORMAL" | "DEGRADED" | "HALTED", blocks: Array<SafetyBlock>, halt: Halt | null, };
+
+export type SafetyBlock = ({ "scope": "PLATFORM" } | { "scope": "VENUE", "key": "ibkr" | "tastytrade" | "sim" } | { "scope": "ACCOUNT", "key": string } | { "scope": "INSTRUMENT", "key": string } | { "scope": "EXPOSURE", "key": string } | { "scope": "STRATEGY", "key": string } | { "scope": "PLAN", "key": PlanScope }) & { reason_code: string, message: string, };
+
+export type SafetyScope = { "scope": "PLATFORM" } | { "scope": "VENUE", "key": "ibkr" | "tastytrade" | "sim" } | { "scope": "ACCOUNT", "key": string } | { "scope": "INSTRUMENT", "key": string } | { "scope": "EXPOSURE", "key": string } | { "scope": "STRATEGY", "key": string } | { "scope": "PLAN", "key": PlanScope };
+
+export type PlanScope = { wealth_plan: "WM231K" | "WM232K" | "WM235K" | "WM2310K" | "WM2320K", environment: "paper" | "live", };
+
+export type Halt = { cause: "journal_append_failures" | "database_integrity" | "engine_heartbeat_age" | "ledger_unbalanced_entries", since_ts_ns: number, since: string, conditions: Array<HaltCondition>, };
+
+export type HaltCondition = { invariant: "journal_append_failures" | "database_integrity" | "engine_heartbeat_age" | "ledger_unbalanced_entries", healthy: boolean, };
+
+export type SafetyResume = { reauth: Reauth | null, };
+
+export type StopRequest = { token?: string, };
+
+export type AnswerStop = { "answer": "QUIT_ANYWAY" } & QuitAnyway | { "answer": "KEEP_RUNNING" } & NoFields;
+
+export type QuitAnyway = { token: string, };
+
+export type StopList = { token: string, in_session_window: boolean, state_known: boolean, positions: Array<StopPosition>, orders: Array<StopOrder>, venues_not_ready: Array<"ibkr" | "tastytrade" | "sim">, halt: Halt | null, fees_not_final: number, };
+
+export type StopPosition = { position: string, side: PositionSide, qty: string, simulated: boolean, protection: "AT_BROKER" | "WITH_ENGINE" | "EXIT_RUNS" | "LEG_EXPOSED" | "AWAITS_SETTLEMENT" | "NONE", };
+
+export type StopOrder = { order_id: string, account: string, contract: string, side: "BUY" | "SELL", open_qty: string, simulated: boolean, state: OrderState, at_stop: "CANCELLED" | "STAYS" | "ENDS" | "MAY_FILL", };
+
+export type SystemState = { platform_mode: "BOOTING" | "REPLAYING" | "RECONCILING" | "READY" | "EXIT_ONLY" | "HALTED" | "SHUTTING_DOWN", sessions: MarketSessions, stop: RunningStop | null, };
+
+export type RunningStop = { began: string, restarts: boolean, asked: StopList | null, };
+
+export type MarketSessions = { now: string, instruments: Array<InstrumentSession>, };
+
+export type InstrumentSession = { id: string, state: SessionState, reason: SessionReason | null, open: string | null, close: string | null, next_open: string | null, };
+
+export type SessionState = "OPEN" | "CLOSED" | "UNKNOWN";
+
+export type SessionReason = "OUTSIDE_HOURS" | "WEEKEND" | "HOLIDAY" | "EARLY_CLOSE";
+
+export type Stops = { running: boolean, not_connected: Array<"ibkr" | "tastytrade" | "sim">, not_watched: boolean, };
+
+export type AlertsRequest = { before: string | null, };
+
+export type Alerts = { alerts: Array<Alert>, };
+
+export type Alert = { alert_id: string, key: string, severity: "INFO" | "WARNING" | "CRITICAL", text: string, scope: AlertScope, first: string, last: string, times: number, closed: string | null, acknowledged: string | null, waits_for_owner: boolean, };
+
+export type AlertScope = { "kind": "platform" } | { "kind": "trade", "id": string } | { "kind": "order", "id": string } | { "kind": "exposure", "id": string } | { "kind": "instrument", "id": string } | { "kind": "venue", "id": "ibkr" | "tastytrade" | "sim" } | { "kind": "account", "id": string } | { "kind": "plan", "id": PlanScope };
+
+export type AckAlert = { alert_id: string, };
+
+export type Venues = { venues: Array<Venue>, };
+
+export type Venue = { id: "ibkr" | "tastytrade" | "sim", state: VenueState | null, accounts: Array<VenueAccount>, };
+
+export type VenueState = "DISCONNECTED" | "CONNECTING" | "AUTHENTICATED" | "SYNCING" | "PROTECTION_SWEEP" | "READY" | "DEGRADED" | "DOWN";
+
+export type VenueAccount = { account: string, shown: string, };
+
+export type RiskSettings = { values: { [key in string]: SettingValue }, accounts: Array<AccountCapital>, };
+
+export type AccountCapital = { account: string, risk_capital: RiskCapital, };
+
+export type RiskCapital = { "value": Amount } | { "unknown": ShownReason };
+
+export type PerBook<T> = { real: T, dry_run: T, };
+
+export type BookLoss = { loss: Amount | null, limit: Amount, accounts: Array<AccountLoss>, };
+
+export type AccountLoss = { account: string, loss: Amount | null, limit: Amount | null, };
+
+export type DashboardSummary = { readiness: Array<ReadinessItem>, today: PerBook<Today>, };
+
+export type ReadinessItem = { missing: ShownReason | null, } & ({ "item": "ENGINE" } | { "item": "VENUE", "id": "ibkr" | "tastytrade" | "sim" } | { "item": "FEED", "id": string } | { "item": "OPTION_HISTORY", "id": string });
+
+export type Needed = { "item": "ENGINE" } | { "item": "VENUE", "id": "ibkr" | "tastytrade" | "sim" } | { "item": "FEED", "id": string } | { "item": "OPTION_HISTORY", "id": string };
+
+export type Today = { net_pnl: Amount | null, open_positions: number, protected_positions: number, working_orders: number, };
+
+export type Health = { readiness: Array<ReadinessItem>, feeds: Array<FeedAge>, invariants: Array<InvariantReading>, doctor: DoctorReport | null, };
+
+export type FeedAge = { instrument: string, age_ms: number | null, };
+
+export type Invariants = { invariants: Array<InvariantReading>, };
+
+export type InvariantReading = { invariant: string, tier: "HALT" | "SCOPE" | "REPORT" | "HEAL", target: string, warning: string | null, critical: string, reading: Measured, } & ({ "scope": "PLATFORM" } | { "scope": "VENUE", "key": "ibkr" | "tastytrade" | "sim" } | { "scope": "ACCOUNT", "key": string } | { "scope": "INSTRUMENT", "key": string } | { "scope": "EXPOSURE", "key": string } | { "scope": "STRATEGY", "key": string } | { "scope": "PLAN", "key": PlanScope });
+
+export type Measured = { "level": "ON_TARGET", "value": string } | { "level": "WARNING", "value": string } | { "level": "CRITICAL", "value": string } | { "level": "NOT_MEASURED" };
+
+export type Latency = { stages: Array<StageLatency>, };
+
+export type StageLatency = { stage: "feed_rx" | "book_published" | "indicators" | "rules" | "vog" | "proposed" | "sized" | "approved" | "order_built" | "journal_committed" | "socket_written" | "venue_ack" | "first_fill" | "protect_written" | "protect_ack", venue: "ibkr" | "tastytrade" | "sim" | null, samples: number, took: Percentiles, queued: Percentiles | null, };
+
+export type Percentiles = { p50_us: number, p95_us: number, p99_us: number, p999_us: number, };
+
+export type DoctorReport = { ran: string, checks: Array<DoctorCheck>, };
+
+export type DoctorCheck = { check: DoctorItem, result: DoctorResult, found: string, };
+
+export type DoctorItem = "CLOCK_DRIFT" | "DISK_FREE" | "SECRET_STORE" | "POWER" | "ENGINE";
+
+export type DoctorResult = "PASS" | "WARN" | "FAIL";

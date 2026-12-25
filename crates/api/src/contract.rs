@@ -1,13 +1,19 @@
 //! The generator of the contract's files: the TypeScript types and the contract version
 //! (REQ-API-008, 19 §1). `cargo xtask gen-contract` writes them, `cargo xtask check` compares them.
 
-use crate::envelope::{Accepted, CommandEnvelope, EventEnvelope, Refusal, typescript_config};
+use crate::envelope::{
+    Accepted, CommandEnvelope, EventEnvelope, Refusal, ShownReason, typescript_config,
+};
 use crate::ops::config::{
     ConfigApply, ConfigDraftSaved, ConfigOutcome, ConfigSaveDraft, ConfigSection,
     ConfigSectionRequest, ConfigSnapshot, ConfigWaitingItem, SettingValue,
 };
+use crate::ops::session::{
+    OwnerConfirmRecoveryCode, OwnerCreate, Reauth, SessionLogin, SessionLogout, SignedIn,
+};
 use crate::ops::system::{SystemVersion, SystemVersionRequest};
 use crate::ops::transport::{OneTopic, Topic, TopicCall, TopicList};
+use crate::types::{system, text, trading};
 use intellect_core::id::PayloadHash;
 use std::fmt;
 use std::fs;
@@ -23,15 +29,22 @@ const FOLDER: &str = "ui/src/contract";
 
 /// Every type of the contract, in the order of the file. The type given to a generic one does not
 /// show.
-fn declarations() -> [String; 19] {
+fn declarations() -> Vec<String> {
     let cfg = &typescript_config();
-    [
+    let mut all = vec![
         CommandEnvelope::<()>::decl(cfg),
         Accepted::decl(cfg),
         Refusal::decl(cfg),
+        ShownReason::decl(cfg),
         EventEnvelope::<()>::decl(cfg),
         SystemVersionRequest::decl(cfg),
         SystemVersion::decl(cfg),
+        OwnerCreate::decl(cfg),
+        SessionLogin::decl(cfg),
+        SignedIn::decl(cfg),
+        SessionLogout::decl(cfg),
+        OwnerConfirmRecoveryCode::decl(cfg),
+        Reauth::decl(cfg),
         SettingValue::decl(cfg),
         ConfigWaitingItem::decl(cfg),
         ConfigSectionRequest::decl(cfg),
@@ -45,7 +58,11 @@ fn declarations() -> [String; 19] {
         TopicList::decl(cfg),
         OneTopic::decl(cfg),
         Topic::decl(cfg),
-    ]
+    ];
+    all.extend(text::declarations(cfg));
+    all.extend(trading::declarations(cfg));
+    all.extend(system::declarations(cfg));
+    all
 }
 
 /// The generated files, by their path from the workspace root.
@@ -54,8 +71,9 @@ fn declarations() -> [String; 19] {
 /// line end included, as 64 lower-case hexadecimal characters. It is the only type file, so no
 /// name and no second file is part of the hash.
 fn files() -> [(&'static str, String); 3] {
-    let types = declarations().map(|declaration| format!("\nexport {declaration}\n"));
-    let types = format!("{HEADER}\n{}", types.concat());
+    let types = declarations().into_iter();
+    let types = types.map(|declaration| format!("\nexport {declaration}\n"));
+    let types = format!("{HEADER}\n{}", types.collect::<String>());
     let hash = PayloadHash::of(types.as_bytes());
     let version = hash.as_bytes().map(|byte| format!("{byte:02x}")).concat();
     [
@@ -265,8 +283,10 @@ mod tests {
     #[test]
     fn every_public_contract_type_is_generated_once() {
         let mut sources = vec![committed("crates/api/src/envelope.rs")];
-        for entry in fs::read_dir("src/ops").unwrap() {
-            sources.push(fs::read_to_string(entry.unwrap().path()).unwrap());
+        for folder in ["src/ops", "src/types"] {
+            for entry in fs::read_dir(folder).unwrap() {
+                sources.push(fs::read_to_string(entry.unwrap().path()).unwrap());
+            }
         }
         let mut expected: Vec<_> = sources.iter().flat_map(|s| contract_types(s)).collect();
         expected.sort();
