@@ -53,7 +53,7 @@ const PLANTED: Record<string, readonly string[]> = {
 
 /** Every TypeScript and JavaScript file of the pages and their tests, but for the frozen mock. */
 const files = ['src', 'tests']
-  .flatMap((dir) => readdirSync(`${ROOT}/${dir}`, { recursive: true, encoding: 'utf8' }).map((f) => `${dir}/${f}`))
+  .flatMap((dir) => readdirSync(`${ROOT}/${dir}`, { recursive: true, encoding: 'utf8' }).map((f) => `${dir}/${f.replaceAll('\\', '/')}`)) // Windows lists with `\`
   .filter((f) => /\.(ts|tsx|js)$/.test(f) && !f.startsWith('src/engine/') && !f.startsWith('src/mock/'))
 
 describe('the lint against engine logic (T-UI-056)', () => {
