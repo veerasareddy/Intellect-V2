@@ -1165,7 +1165,7 @@ impl Order {
             order_id: self.id(),
             state: self.state,
             filled_qty: self.filled_qty(),
-            avg_px: self.average().unwrap_or(px),
+            avg_px: self.average_price().unwrap_or(px),
             reservation: self.reservation(),
         };
         let now = ExecutionConfirmed {
@@ -1194,7 +1194,7 @@ impl Order {
     }
 
     /// The price of all that has filled, to the nearest micro-dollar. `None` while nothing has.
-    fn average(&self) -> Option<Px> {
+    fn average_price(&self) -> Option<Px> {
         let filled = i128::from(self.filled_qty());
         let paid = |fill: &Fill| i128::from(fill.px.micros()) * i128::from(fill.qty);
         let paid: i128 = self.fills.values().map(paid).sum();
