@@ -261,8 +261,8 @@ registry! {
         "The new password was not accepted: {problem}. Enter it again",
         &[text("problem")];
     SecretStoreUnavailable: "SECRET_STORE_UNAVAILABLE", System,
-        "Intellect cannot use the password store of this computer: {problem}. {next_step}, then try \
-         again",
+        "Intellect cannot use the password store of this computer: {problem}. {next_step}, then \
+         try again",
         &[text("problem"), text("next_step")];
     OwnerSecretMissing: "OWNER_SECRET_MISSING", System,
         "The sign-in of this install is no longer stored on this computer, so neither the password \

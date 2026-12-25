@@ -18,7 +18,7 @@ use api::ops::system::{
     SystemVersionRequest,
 };
 use api::ops::transport::Topic;
-use api::ops::{Kind, OPERATIONS, Operation};
+use api::ops::{OPERATIONS, Operation};
 use api::read::config::{ConfigReadError, section};
 use intellect_core::event::{Event, OwnerProfileChanged, Record, Stream};
 use intellect_core::id::{CommandId, EventId, IdError, IdSource, IdempotencyKey, InstallId};
@@ -152,8 +152,7 @@ impl Engine {
         let request: Value = serde_json::from_str(request)
             .map_err(|error| Refusal::invalid_shape("request", &error.to_string()))?;
         let named = request.get("op").and_then(Value::as_str);
-        let mut operations = operations.iter().filter(|one| one.kind != Kind::Event);
-        let operation = operations.find(|one| Some(one.name) == named);
+        let operation = operations.iter().find(|one| Some(one.name) == named);
         if let Some(Operation { name, .. }) = operation.filter(|one| !one.while_locked) {
             let name = *name;
             self.core.ask(move |core| core.use_session(name))??;
@@ -850,6 +849,15 @@ pub(crate) mod tests {
         assert_eq!(apply(engine, n + 1, hash), json!({"command_id": id(n + 1)}));
     }
 
+    /// Gives the recovery code.
+    fn create_owner(engine: &Engine, n: u32) -> Value {
+        let password = "correct horse battery";
+        let new = json!({"password": password, "password_again": password});
+        let mut created = send(engine, &command(n, "owner.create", new));
+        assert_eq!(created["command_id"], id(n));
+        created["recovery_code"].take()
+    }
+
     fn section(engine: &Engine) -> Value {
         send(engine, &call("config.section", json!({"section": BACKUPS})))
     }
@@ -1034,8 +1042,9 @@ pub(crate) mod tests {
         change(&engine, 1, 15);
     }
 
-    /// Two settings, one refused draft and a query, one request at a time. The clock moves before
-    /// each. After the first setting the engine starts again if `restart` says so.
+    /// Two settings, between them a refused draft and the owner, and queries, one request at a
+    /// time. The clock moves before each setting. If `restart` says so, the engine starts again
+    /// once without an owner and once with one.
     fn run(name: &str, seed: u64, restart: bool) -> PayloadHash {
         let temp = Temp::new(name);
         let clock = clock();
@@ -1045,21 +1054,24 @@ pub(crate) mod tests {
             clock.set(TsNs(NOW + i64::from(n)), MonoNs(i64::from(n)));
             change(&engine, n, keep);
             section(&engine);
-            if restart && n == 1 {
+            if n == 3 {
+                create_owner(&engine, 7);
+            }
+            if restart && n != 5 {
                 engine.shutdown().unwrap();
                 engine = start();
             }
         }
         engine.shutdown().unwrap();
         assert_eq!(temp.stored(), (3, r#"{"backups.keep":16}"#.to_owned()));
-        // The third record has the third id of the source.
+        // The fourth record has the fifth id of the source: the install has one too.
         let mut ids = SeededIds::new(seed);
-        ids.continue_at(2);
-        let third = EventId::draw(&mut ids, TsNs(NOW + 5)).unwrap();
+        ids.continue_at(4);
+        let fifth = EventId::draw(&mut ids, TsNs(NOW + 5)).unwrap();
         let key = format!("{:064x}", 6).parse().unwrap();
         let found = Reader::open(&temp.0).unwrap().record_by_key(&key);
         let (seq, record) = found.unwrap().unwrap();
-        assert_eq!((seq, record.event_id), (3, third));
+        assert_eq!((seq, record.event_id), (4, fifth));
         temp.journal()
     }
 
@@ -1207,17 +1219,21 @@ pub(crate) mod tests {
         engine.core.ask(Core::end_session).unwrap();
         for operation in OPERATIONS {
             let name = operation.name;
-            let malformed = send(&engine, &call(name, json!([])));
-            if operation.while_locked {
-                assert_eq!(malformed["reason_code"], "INVALID_SHAPE");
-                assert_eq!(refuse(name), json!(wrong()));
-            } else {
-                // The topic is no operation that a page can ask for.
-                if operation.kind != api::ops::Kind::Event {
+            // The body does not fit, or there is none.
+            for request in [call(name, json!([])), json!({"op": name}).to_string()] {
+                let malformed = send(&engine, &request);
+                if operation.while_locked {
+                    assert_eq!(malformed["reason_code"], "INVALID_SHAPE");
+                } else {
                     assert_eq!(malformed, not_logged_in(name));
                 }
-                assert_eq!(refuse(name), not_logged_in(name));
             }
+            let expected = if operation.while_locked {
+                json!(wrong())
+            } else {
+                not_logged_in(name)
+            };
+            assert_eq!(refuse(name), expected);
         }
         // The calls of the transport. A name that nobody knows is no way around the check.
         let error = engine.subscribe(Topic::Config).unwrap_err();
@@ -1506,17 +1522,14 @@ pub(crate) mod tests {
         assert_eq!(section(&temp.start()), section_with(2, 15));
     }
 
-    /// The change of the owner in the last record is one that only a newer build knows. Its checksum
-    /// is right, so the check of the data finds nothing wrong.
+    /// The change of the owner in the last record is one that only a newer build knows. Its
+    /// checksum is right, so the check of the data finds nothing wrong.
     #[test]
     fn a_journal_that_does_not_say_whether_there_is_an_owner_is_no_first_run() {
         let temp = Temp::new("owner-not-read");
         let engine = temp.start();
-        let password = "correct horse battery";
-        let new = json!({"password": password, "password_again": password});
-        let created = send(&engine, &command(1, "owner.create", new));
+        let code = json!({"recovery_code": create_owner(&engine, 1)});
         change(&engine, 2, 15);
-        let code = json!({"recovery_code": created["recovery_code"]});
         let confirmed = send(&engine, &command(4, "owner.confirm_recovery_code", code));
         assert_eq!(confirmed, json!({"command_id": id(4)}));
         engine.shutdown().unwrap();

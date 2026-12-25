@@ -102,8 +102,8 @@ pub struct SignedIn {
 #[serde(deny_unknown_fields)]
 pub struct SessionLogout {}
 
-/// The body of `owner.confirm_recovery_code`: the code that was offered last, sent back by the page.
-/// Its accepted answer is `Accepted`.
+/// The body of `owner.confirm_recovery_code`: the code that was offered last, sent back by the
+/// page. Its accepted answer is `Accepted`.
 #[derive(Debug, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 pub struct OwnerConfirmRecoveryCode {

@@ -122,8 +122,8 @@ fn argon2id(secret: &Secret, salt: &[u8]) -> Result<[u8; 32], SecretError> {
     Ok(hash)
 }
 
-/// The SHA-256 of a secret, by which two are compared in memory: so the time says neither where they
-/// differ nor how long they are. It is never stored.
+/// The SHA-256 of a secret, by which two are compared in memory: so the time says neither where
+/// they differ nor how long they are. It is never stored.
 pub fn digest(secret: &Secret) -> [u8; 32] {
     *PayloadHash::of(secret.text().as_bytes()).as_bytes()
 }

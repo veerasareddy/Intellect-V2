@@ -53,8 +53,8 @@ impl Temp {
         start(&["serve".as_ref(), &self.data()])
     }
 
-    /// One session on a first run: creates the owner, writes all the lines, ends the input and reads
-    /// the output to its end. The answers are those to the lines.
+    /// One session on a first run: creates the owner, writes all the lines, ends the input and
+    /// reads the output to its end. The answers are those to the lines.
     fn serve(&self, lines: &[String]) -> Session {
         let mut child = self.start();
         let mut input = child.stdin.take().unwrap();

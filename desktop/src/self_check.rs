@@ -1045,15 +1045,23 @@ mod tests {
         // The first step takes no folder a second time.
         let refused = store(Step::First, "run").err().unwrap();
         assert_eq!(refused, "no stand-in for the secret store");
-        // A file that is damaged or gone is a store that refuses, not one without items.
+        // An item that cannot be written is an error, and the one before it stays.
         let file = temp.0.join("run").join("self-check-secrets.json");
+        let item = Secret::new("4".to_owned());
+        let writable = fs::metadata(&file).unwrap().permissions();
+        let mut read_only = writable.clone();
+        read_only.set_readonly(true);
+        fs::set_permissions(&file, read_only).unwrap();
+        assert_eq!(made.write("a", &item), Err(StoreError::Refused));
+        assert_eq!(text(made.read("a").unwrap()).as_deref(), Some("3"));
+        fs::set_permissions(&file, writable).unwrap();
+        // A file that is damaged or gone is a store that refuses, not one without items.
         for spoil in [
             |file: &Path| fs::write(file, "{"),
             |file: &Path| fs::remove_file(file),
         ] {
             spoil(&file).unwrap();
             assert_eq!(made.read("a").err(), Some(StoreError::Refused));
-            let item = Secret::new("4".to_owned());
             assert_eq!(made.write("a", &item), Err(StoreError::Refused));
         }
     }

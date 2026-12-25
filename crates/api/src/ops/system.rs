@@ -36,7 +36,8 @@ pub enum DataState {
     Ready,
 }
 
-/// `earlier_install` says that this is a first run on a computer where Intellect had an owner before.
+/// `earlier_install` says that this is a first run on a computer where Intellect had an owner
+/// before.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
 pub struct OwnerStatus {
     pub state: OwnerState,

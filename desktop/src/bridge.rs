@@ -7,8 +7,8 @@
 //! the order in which they came.
 
 use api::envelope::{Refusal, read_request};
+use api::ops::OPERATIONS;
 use api::ops::transport::{OneTopic, Topic, TopicCall, TopicList};
-use api::ops::{Kind, OPERATIONS};
 use runtime::engine::{Engine, EngineError, SubscriberId, Subscription};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -164,7 +164,7 @@ impl Command {
             "resync" => Self::Resync,
             // Tauri takes no dot in a name.
             _ => {
-                let mut operations = OPERATIONS.iter().filter(|one| one.kind != Kind::Event);
+                let mut operations = OPERATIONS.iter();
                 let operation = operations.find(|one| one.name.replace('.', "_") == name)?;
                 Self::Operation(operation.name)
             }

@@ -112,8 +112,8 @@ impl Owner {
             let earlier = self
                 .core
                 .ask(move |core| core.command_of(&key, command_id))?;
-            if let Some(_) = earlier.map_err(halted)? {
-                return Ok(signed_in(command_id, None));
+            if let Some(earlier) = earlier.map_err(halted)? {
+                return Ok(signed_in(earlier, None));
             }
             if sign_in.install_id.is_some() {
                 let evidence = [("operation", text("owner.create"))];
@@ -754,6 +754,19 @@ mod tests {
         assert!(!install.is_open(), "the sign-out came after this key");
     }
 
+    /// The engine makes such a record itself, that of version 1 for one.
+    #[test]
+    fn the_key_of_a_record_that_names_no_command_creates_no_owner() {
+        let install = Install::new("owner-no-command");
+        take_the_id_of_the_owner(&install.engine);
+        let create = command(1, "owner.create", twice(PASSWORD));
+        let create = create.replace(&format!("{:064x}", 1), &"fa".repeat(32));
+        let accepted = json!({"command_id": id(1)});
+        assert_eq!(send(&install.engine, &create), accepted);
+        assert_eq!(install.owner(), state("NONE"));
+        assert_eq!(install.store.items(), BTreeMap::new());
+    }
+
     #[test]
     fn from_the_fifth_wrong_entry_in_a_row_each_one_starts_a_wait_of_30_seconds() {
         let (mut install, _) = Install::with_owner("owner-wait");
@@ -842,8 +855,8 @@ mod tests {
             let refused = install.confirm(other);
             assert_refused(&refused, "INVALID_SHAPE", not_offered.clone());
         }
-        // A store that fails changes nothing: a sign-in still offers a code, and it can be confirmed
-        // after that.
+        // A store that fails changes nothing: a sign-in still offers a code, and that one can be
+        // confirmed later.
         install.store.fail(Some(("", StoreError::Locked)));
         let refused = install.confirm(&second);
         assert_eq!(refused["reason_code"], "SECRET_STORE_UNAVAILABLE");

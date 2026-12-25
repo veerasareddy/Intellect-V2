@@ -473,10 +473,12 @@ mod tests {
                 hashes.push(serde_json::from_value(bytes.clone()).unwrap());
             }
         }
+        // As the bytes, and as JSON, `Debug` and hex write them.
         for bytes in hashes {
-            let list = serde_json::to_vec(&bytes).unwrap();
+            let json = serde_json::to_vec(&bytes).unwrap();
+            let debug = format!("{bytes:?}").into_bytes();
             let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
-            secrets.extend([list, hex.into_bytes(), bytes]);
+            secrets.extend([json, debug, hex.into_bytes(), bytes]);
         }
         let holds = |content: &[u8], part: &[u8]| {
             let mut windows = content.windows(part.len());
