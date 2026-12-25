@@ -1,6 +1,6 @@
 # ADR-0049 — What a recorded day holds
 
-**Status:** Proposed on 2026-12-24. It takes effect with the owner's freeze.
+**Status:** Accepted. **The owner renewed the freeze with this record on 2026-12-25** (decision D-70).
 **Changes the wording of one requirement:** REQ-RSH-002. None is added or retired.
 **Amends:** ADR-0027 (its point on the recorder), ADR-0045 (the sample day in the recorder's format), the tables of
 10 §8 and §9, 11 §3 and §4b, 33 §3, the test T-RSH-002, one figure of 20 and one row of the M1 list. It also names four
