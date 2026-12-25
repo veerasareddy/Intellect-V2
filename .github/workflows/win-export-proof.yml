@@ -1,0 +1,44 @@
+# TEMPORARY. For the branch `win-export-proof`, which is never merged. It opens the app's window, on
+# the runner only. The self-check `first` runs 30 times, each on a fresh data directory, and the log of
+# each failure is printed. `old` is the check as it stands; `turns` asks for the next download only
+# when the one before was refused; `without` asks for no refused one.
+name: win-export-proof
+on:
+  push: { branches: [win-export-proof] }
+permissions: { contents: read }
+jobs:
+  check:
+    name: check (${{ matrix.variant }})
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [old, turns, without]
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 22 }
+      - run: npm ci
+        working-directory: ui
+      - run: rustup toolchain install
+      - run: npm run build
+        working-directory: ui
+      - run: cargo build -p desktop --features tauri/custom-protocol
+      - name: self-check, 30 times
+        shell: bash
+        env: { PROOF: "${{ matrix.variant }}" }
+        run: |
+          app=target/debug/intellect-v2; failed=0; list=""
+          for run in $(seq 1 30); do
+            data="$RUNNER_TEMP/data-$run"; result="$RUNNER_TEMP/first-$run.json"
+            if "$app" --data-dir "$data" --self-check first "$result" 2>/dev/null; then ok=1; else ok=0; fi
+            # `leaves_none` and `the engine ended cleanly` do not matter here: the variant `without`
+            # and the later steps are read from the lines below.
+            grep -q '"held":false,"name":"a second export' "$result" && { failed=$((failed+1)); list="$list $run"; }
+            if [ "$ok" = 0 ] || [ "$run" -le 2 ]; then
+              echo "=== run $run, ok $ok"; cat "$result"; echo; cat "$data"/logs/intellect.log; ls -la "$data/downloads"
+            fi
+          done
+          echo "RESULT ${{ matrix.variant }}: $failed of 30 without the second export:$list" | tee -a "$GITHUB_STEP_SUMMARY"
+          ls -la "$USERPROFILE/Downloads" || true

@@ -26,7 +26,7 @@ use crate::bridge::Backend;
 pub(crate) const REFUSED: u8 = 2;
 
 /// The limit of every wait of a self-check.
-const LIMIT: Duration = Duration::from_secs(60);
+const LIMIT: Duration = Duration::from_secs(25);
 /// How long one script has to answer before it is sent again: a page that is still loading gives
 /// no answer at all.
 const ATTEMPT: Duration = Duration::from_secs(1);
@@ -213,6 +213,7 @@ pub(crate) struct Check {
     asked: AtomicBool,
     /// The window refused to go to `AWAY`.
     refused: AtomicBool,
+    turns: std::sync::atomic::AtomicU32,
     report: Mutex<Report>,
 }
 
@@ -228,8 +229,26 @@ impl Check {
             limit: LIMIT,
             asked: AtomicBool::new(false),
             refused: AtomicBool::new(false),
+            turns: std::sync::atomic::AtomicU32::new(0),
             report: Mutex::default(),
         }
+    }
+
+    pub(crate) fn turned(&self) {
+        self.turns.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn proof(&self, page: &impl Page, what: &str, script: &str, turn: u32) -> Result<(), String> {
+        let state = r#"[document.visibilityState, document.hasFocus(), navigator.userActivation?.isActive, navigator.userActivation?.hasBeenActive]"#;
+        let before = self.value(page, state)?;
+        tracing::warn!("PROOF asks for {what}, the page is {before}");
+        self.value(page, script)?;
+        tracing::warn!("PROOF asked for {what}");
+        if turn > 0 && std::env::var("PROOF").is_ok_and(|variant| variant == "turns") {
+            self.until(|| (self.turns.load(Ordering::SeqCst) >= turn).then_some(()))
+                .map_err(|late| format!("{what} was not refused {late}"))?;
+        }
+        Ok(())
     }
 
     /// The folder below the data directory that stands where the person's Downloads folder does.
@@ -393,16 +412,24 @@ impl Check {
     fn exports(&self, page: &impl Page) -> Result<(), String> {
         let made = fs::create_dir_all(&self.downloads);
         made.map_err(|error| format!("no folder for the downloads: {error}"))?;
-        self.value(page, &save("export", &export(), &blob(PIECES)))?;
+        self.proof(page, "export", &save("export", &export(), &blob(PIECES)), 0)?;
         self.holds(&export(), PIECES)
     }
 
     /// Asks for two downloads that are refused, and then for one of the same name as the first.
     fn keeps(&self, page: &impl Page) -> Result<(), String> {
         let away = "\"data:application/json,%7B%7D\"";
-        self.value(page, &save("away", "away.json", away))?;
-        self.value(page, &save("text", "refused.txt", &blob(PIECES_AGAIN)))?;
-        self.value(page, &save("again", &export(), &blob(PIECES_AGAIN)))?;
+        if std::env::var("PROOF").is_ok_and(|variant| variant != "without") {
+            self.proof(page, "away", &save("away", "away.json", away), 1)?;
+            let text = save("text", "refused.txt", &blob(PIECES_AGAIN));
+            self.proof(page, "text", &text, 2)?;
+        }
+        self.proof(
+            page,
+            "again",
+            &save("again", &export(), &blob(PIECES_AGAIN)),
+            0,
+        )?;
         self.holds(&export_again(), PIECES_AGAIN)?;
         self.holds(&export(), PIECES)
     }

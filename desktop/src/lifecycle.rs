@@ -130,6 +130,7 @@ fn build(
                 let seen = checked.as_ref().map(|(check, _)| check.clone());
                 // A self-check saves into a folder of its own, never into the person's.
                 let own = seen.as_ref().map(|check| check.downloads());
+                let proof = seen.clone();
                 let checking = own.is_some();
                 let mut builder = WebviewWindowBuilder::from_config(app, window)?
                     .title(&title)
@@ -141,14 +142,31 @@ fn build(
                     })
                     .on_download(move |webview, event| {
                         let folder = own.clone().or_else(|| webview.path().download_dir().ok());
-                        download::answer(event, page.as_ref(), folder.as_deref())
+                        let what = match &event {
+                            tauri::webview::DownloadEvent::Requested { url, destination } => {
+                                format!("requested {} {}", url.scheme(), destination.display())
+                            }
+                            tauri::webview::DownloadEvent::Finished { url, path, success } => {
+                                format!("finished {} {path:?} {success}", url.scheme())
+                            }
+                            _ => "of another kind".to_owned(),
+                        };
+                        let allowed = download::answer(event, page.as_ref(), folder.as_deref());
+                        tracing::warn!("PROOF download {what}: {allowed}");
+                        if let Some(check) = proof.as_ref().filter(|_| !allowed) {
+                            check.turned();
+                        }
+                        allowed
                     });
                 // A self-check's scripts save several files and click nothing, which WebView2
                 // would ask about. A person's click needs no such answer.
                 if checking {
-                    builder = builder.on_permission_request(|_, kind| match kind {
-                        PermissionKind::AutomaticDownloads => PermissionResponse::Allow,
-                        _ => PermissionResponse::Default,
+                    builder = builder.on_permission_request(|_, kind| {
+                        tracing::warn!("PROOF permission {kind:?}");
+                        match kind {
+                            PermissionKind::AutomaticDownloads => PermissionResponse::Allow,
+                            _ => PermissionResponse::Default,
+                        }
                     });
                 }
                 builder
