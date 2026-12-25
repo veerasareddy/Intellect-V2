@@ -261,8 +261,9 @@ first, one order at a time, each after the end of the one before. The two figure
 than the position less the first list, whatever the executions say,** and where the executions say less, the smaller
 figure is closed: a position that lags behind can then not lead to a second close. Before every order both figures are
 read again. A close that has not filled after 60 seconds is cancelled, named to the owner and not repeated. **A close
-whose end cannot be found is never sent a second time.** The owner decides on a rest. Expired contracts are left out. (4)
-The reader compares with the first list.
+whose end cannot be found is never sent a second time. A long leg is sold only when two position requests in a row show
+no short leg of ours in the same class and expiry. Otherwise it stays, and the owner is told.** The owner decides on a
+rest. Expired contracts are left out. (4) The reader compares with the first list.
 
 **Positions held for the expiry row** are recorded in the capture as held: E1 to E5, and E4 only when both its legs are
 there. The clean-up program names them and leaves them alone. It closes them only when the owner types a sentence that
@@ -425,8 +426,9 @@ step 7 included; the guard refuses any other.
    owner is told before that Claude cannot answer during them. At 16:20, when steps 6 and 7 have ended, the program shows
    "network off now", and ten minutes later "on again now". At each of the two the owner switches by hand; until then the
    owner does nothing. If the second does not come within 15 minutes (chosen), the owner switches the network on all the
-   same. If the owner does not want the step, or the condition does not hold, it is skipped, the item keeps the reason
-   "not shown" and names M2, and nothing else in the run changes. Our connection to the gateway is local and does not need
+   same. If "network off now" has not appeared by 16:25, the step is skipped. If the owner does not want the step, or the
+   condition does not hold, it is skipped too. A skipped item keeps the reason "not shown" and names M2, and nothing else
+   in the run changes. Our connection to the gateway is local and does not need
    the network. Record: every message and code, 1100, 1101, 1102 and 2110 among them, and how long after the cut or the
    return it came; whether our connection stays open; whether a server-time request and a new position request are still
    answered. A server time that comes during the cut comes from the gateway alone. Worst case: the gateway does not find
@@ -536,7 +538,7 @@ the broker does with an expiring long in SPY, QQQ and SPXW.
 reports (`AvailableFunds` in the account summary, R9) are above the price of 200 SPY and 100 QQQ shares. The price is the
 ask of the two stocks in the program's own live quotes, by the rule of §2. If the funds are not above it, or one of the
 figures does not come, the program opens E1 and E2 only and says why; the parts of row 019 for SPY and QQQ then keep that
-reason. The note gives no figure.
+reason. Funds not given in US dollars count as a figure that did not come. The note gives no figure.
 
 *Part 2, the day order that nobody fills (row 033).* Behind the gate, and not if a short leg of E4 stands alone: contract A
 in SPXW, limit buy 1 at "lowest buy", left working until its session ends by itself. The end expected is that of the
