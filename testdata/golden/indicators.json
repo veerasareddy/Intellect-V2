@@ -1,0 +1,484 @@
+{
+  "about": "Values of the indicator library, carried in trillionths (11 §5a). A bar is [open, high, low, close] or [open, high, low, close, volume]; a single price stands for all four. `minutes` are those from the regular open of 2027-03-10 to the open of each bar; without them the bars follow each other from that open on. The time frame is 2 minutes where no other one stands. A value is null where the indicator has none.",
+  "vectors": [
+    {
+      "name": "ema 3, example 1 of 11 §5a",
+      "provenance": {
+        "definition": "11 §5a, worked example 1, and its row EMA(n)",
+        "by_hand": [
+          "seed: (4.00 + 4.05 + 4.15) ÷ 3 = 12.20 ÷ 3 = 4.0666…, carried 4.066666666667",
+          "(2 × 4.10 + 2 × 4.066666666667) ÷ 4 = 16.333333333334 ÷ 4 = 4.0833333333335, exactly half, carried 4.083333333334",
+          "(2 × 4.00 + 2 × 4.083333333334) ÷ 4 = 16.166666666668 ÷ 4 = 4.041666666667"
+        ]
+      },
+      "bars": ["4.00", "4.05", "4.15", "4.10", "4.00"],
+      "lines": {
+        "ema 3": [null, null, "4.066666666667", "4.083333333334", "4.041666666667"]
+      }
+    },
+    {
+      "name": "sma 3",
+      "provenance": {
+        "definition": "11 §5a, row SMA(n)",
+        "by_hand": [
+          "12.20 ÷ 3 = 4.0666…, carried 4.066666666667",
+          "(4.05 + 4.15 + 4.10) ÷ 3 = 12.30 ÷ 3 = 4.1",
+          "(4.15 + 4.10 + 4.00) ÷ 3 = 12.25 ÷ 3 = 4.08333…, carried 4.083333333333"
+        ]
+      },
+      "bars": ["4.00", "4.05", "4.15", "4.10", "4.00"],
+      "lines": {
+        "sma 3": [null, null, "4.066666666667", "4.1", "4.083333333333"]
+      }
+    },
+    {
+      "name": "hma 4: the periods are 4, 2 and 2",
+      "provenance": {
+        "definition": "11 §5a, rows WMA(k) and HMA(n)",
+        "by_hand": [
+          "bar 4: WMA(2) = (2 × 16 + 13) ÷ 3 = 15; WMA(4) = (4 × 16 + 3 × 13 + 2 × 11 + 10) ÷ 10 = 13.5; 2 × 15 − 13.5 = 16.5",
+          "bar 5: WMA(2) = (2 × 17 + 16) ÷ 3 = 16.666666666667; WMA(4) = (68 + 48 + 26 + 11) ÷ 10 = 15.3; 33.333333333334 − 15.3 = 18.033333333334",
+          "bar 5: (2 × 18.033333333334 + 16.5) ÷ 3 = 52.566666666668 ÷ 3 = 17.5222222222226…, carried 17.522222222223",
+          "bar 6: WMA(2) = (28 + 17) ÷ 3 = 15; WMA(4) = (56 + 51 + 32 + 13) ÷ 10 = 15.2; 30 − 15.2 = 14.8",
+          "bar 6: (2 × 14.8 + 18.033333333334) ÷ 3 = 47.633333333334 ÷ 3 = 15.877777777778"
+        ]
+      },
+      "bars": ["10", "11", "13", "16", "17", "14"],
+      "lines": {
+        "hma 4": [null, null, null, null, "17.522222222223", "15.877777777778"]
+      }
+    },
+    {
+      "name": "hma 7: 7 ÷ 2 and the root of 7 are rounded down, to 3 and 2",
+      "provenance": {
+        "definition": "11 §5a, rows WMA(k) and HMA(n)",
+        "by_hand": [
+          "bar 7: WMA(3) = (3 × 1 + 0 + 0) ÷ 6 = 0.5 above 10; WMA(7) = (7 × 1) ÷ 28 = 0.25 above 10; twice the first less the second: 10.75",
+          "bar 8: WMA(3) = (3 × 1 + 2 × 1) ÷ 6 = 0.833333333333 above 10; WMA(7) = (7 + 6) ÷ 28 = 0.464285714286 above 10",
+          "bar 8: 2 × 10.833333333333 − 10.464285714286 = 11.202380952380",
+          "bar 8: (2 × 11.202380952380 + 10.75) ÷ 3 = 33.154761904760 ÷ 3 = 11.0515873015866…, carried 11.051587301587"
+        ]
+      },
+      "bars": ["10", "10", "10", "10", "10", "10", "11", "11"],
+      "lines": {
+        "hma 7": [null, null, null, null, null, null, null, "11.051587301587"]
+      }
+    },
+    {
+      "name": "heikin-ashi",
+      "provenance": {
+        "definition": "11 §5a, row Heikin-Ashi",
+        "by_hand": [
+          "bar 1: close (10 + 11 + 9 + 10.5) ÷ 4 = 10.125; first open (10 + 10.5) ÷ 2 = 10.25",
+          "bar 2: close (10.5 + 12 + 10 + 11.5) ÷ 4 = 11; open (10.25 + 10.125) ÷ 2 = 10.1875",
+          "bar 3: close (11.5 + 11.8 + 10.9 + 11) ÷ 4 = 11.3; open (10.1875 + 11) ÷ 2 = 10.59375"
+        ]
+      },
+      "bars": [["10", "11", "9", "10.5"], ["10.5", "12", "10", "11.5"], ["11.5", "11.8", "10.9", "11"]],
+      "lines": {
+        "heikin_ashi_open": ["10.25", "10.1875", "10.59375"],
+        "heikin_ashi_close": ["10.125", "11", "11.3"]
+      }
+    },
+    {
+      "name": "rsi 2",
+      "provenance": {
+        "definition": "11 §5a, rows Wilder average and RSI(14), with a length of 2",
+        "by_hand": [
+          "the moves are +2, −1, 0 and +2; the seeds are (2 + 0) ÷ 2 = 1 of the rises and (0 + 1) ÷ 2 = 0.5 of the falls",
+          "bar 3: 100 × 1 ÷ 1.5 = 66.666666666667",
+          "bar 4: rises (1 + 0) ÷ 2 = 0.5, falls (0.5 + 0) ÷ 2 = 0.25; 100 × 0.5 ÷ 0.75 = 66.666666666667",
+          "bar 5: rises (0.5 + 2) ÷ 2 = 1.25, falls 0.125; 100 × 1.25 ÷ 1.375 = 1000 ÷ 11 = 90.909090909091"
+        ]
+      },
+      "bars": ["10", "12", "11", "11", "13"],
+      "lines": {
+        "rsi 2": [null, null, "66.666666666667", "66.666666666667", "90.909090909091"]
+      }
+    },
+    {
+      "name": "rsi 2 of a market that only falls",
+      "provenance": {
+        "definition": "11 §5a, row RSI(14)",
+        "by_hand": ["falls of 1 and 1, no rise: 100 × 0 ÷ (0 + 1) = 0"]
+      },
+      "bars": ["12", "11", "10"],
+      "lines": {
+        "rsi 2": [null, null, "0"]
+      }
+    },
+    {
+      "name": "a market in which nothing moves has no momentum",
+      "provenance": {
+        "definition": "11 §5a, point 5",
+        "by_hand": [
+          "every true range, rise, fall and directional movement is 0, and the highest price is the lowest one",
+          "so the divisor under each of these indicators is 0, and there is no value"
+        ]
+      },
+      "bars": ["10", "10", "10", "10", "10", "10"],
+      "lines": {
+        "rsi 2": [null, null, null, null, null, null],
+        "plus_di 2": [null, null, null, null, null, null],
+        "minus_di 2": [null, null, null, null, null, null],
+        "adx 2": [null, null, null, null, null, null],
+        "atr_expansion 2": [null, null, null, null, null, null],
+        "stochastic_k 2": [null, null, null, null, null, null],
+        "macd 2 3": [null, null, "0", "0", "0", "0"]
+      }
+    },
+    {
+      "name": "macd 2, 3, 2",
+      "provenance": {
+        "definition": "11 §5, row MACD, and 11 §5a, row EMA(n) and the text on MACD below the table",
+        "by_hand": [
+          "EMA(2): seed (10 + 12) ÷ 2 = 11; (2 × 11 + 11) ÷ 3 = 11; (2 × 14 + 11) ÷ 3 = 13; (2 × 13 + 13) ÷ 3 = 13; (2 × 16 + 13) ÷ 3 = 15",
+          "EMA(3): seed (10 + 12 + 11) ÷ 3 = 11; (28 + 22) ÷ 4 = 12.5; (26 + 25) ÷ 4 = 12.75; (32 + 25.5) ÷ 4 = 14.375",
+          "MACD: 0; 0.5; 0.25; 0.625",
+          "signal, EMA(2) of it: seed (0 + 0.5) ÷ 2 = 0.25; (0.5 + 0.25) ÷ 3 = 0.25; (1.25 + 0.25) ÷ 3 = 0.5",
+          "histogram: 0.5 − 0.25 = 0.25; 0.25 − 0.25 = 0; 0.625 − 0.5 = 0.125"
+        ]
+      },
+      "bars": ["10", "12", "11", "14", "13", "16"],
+      "lines": {
+        "macd 2 3": [null, null, "0", "0.5", "0.25", "0.625"],
+        "macd_signal 2 3 2": [null, null, null, "0.25", "0.25", "0.5"],
+        "macd_histogram 2 3 2": [null, null, null, "0.25", "0", "0.125"]
+      }
+    },
+    {
+      "name": "di 2 and adx 2, with a gap, a fall and a tie",
+      "provenance": {
+        "definition": "11 §5a, rows Wilder average, True range, Directional movement, +DI and −DI, DX and ADX(14), with a length of 2",
+        "by_hand": [
+          "true range from bar 2 on: 1; max(1, 13 − 11, 12 − 11) = 2; max(3, 0.5, 12.5 − 9) = 3.5; 1; max(3, 1, 2) = 3; max(3.5, 3.5, 0) = 3.5",
+          "its average: seed (1 + 2) ÷ 2 = 1.5; (1.5 + 3.5) ÷ 2 = 2.5; 1.75; 2.375; 2.9375",
+          "+DM: 0.5; 2; 0; 0; 0 (up 1 and down 1 are a tie); 1.5. −DM: 0; 0; 3; 0 (down is 0); 0; 0",
+          "average of +DM: (0.5 + 2) ÷ 2 = 1.25; 0.625; 0.3125; 0.15625; (0.15625 + 1.5) ÷ 2 = 0.828125. Of −DM: 0; 1.5; 0.75; 0.375; 0.1875",
+          "+DI: 125 ÷ 1.5 = 83.333333333333; 62.5 ÷ 2.5 = 25; 31.25 ÷ 1.75 = 17.857142857143; 15.625 ÷ 2.375 = 6.578947368421; 82.8125 ÷ 2.9375 = 28.191489361702",
+          "−DI: 0; 150 ÷ 2.5 = 60; 75 ÷ 1.75 = 42.857142857143; 37.5 ÷ 2.375 = 15.789473684211; 18.75 ÷ 2.9375 = 6.382978723404",
+          "DX: 100 × 1.25 ÷ 1.25 = 100; 100 × 0.875 ÷ 2.125 = 700 ÷ 17 = 41.176470588235, the same on bars 5 and 6; 100 × 0.640625 ÷ 1.015625 = 4100 ÷ 65 = 63.076923076923",
+          "ADX: seed 141.176470588235 ÷ 2 = 70.5882352941175, exactly half, carried 70.588235294118",
+          "ADX: 111.764705882353 ÷ 2 = 55.8823529411765, exactly half, carried 55.882352941177",
+          "ADX: 97.058823529412 ÷ 2 = 48.529411764706; 111.606334841629 ÷ 2 = 55.8031674208145, exactly half, carried 55.803167420815"
+        ]
+      },
+      "bars": [
+        ["10", "10.5", "9.5", "10"],
+        ["10", "11", "10", "11"],
+        ["12", "13", "12", "12.5"],
+        ["12", "12", "9", "9.5"],
+        ["9.5", "10", "9", "10"],
+        ["10", "11", "8", "9"],
+        ["9", "12.5", "9", "12"]
+      ],
+      "lines": {
+        "plus_di 2": [null, null, "83.333333333333", "25", "17.857142857143", "6.578947368421", "28.191489361702"],
+        "minus_di 2": [null, null, "0", "60", "42.857142857143", "15.789473684211", "6.382978723404"],
+        "adx 2": [null, null, null, "70.588235294118", "55.882352941177", "48.529411764706", "55.803167420815"]
+      }
+    },
+    {
+      "name": "di 2 and adx 2 with two inside bars, which move in no direction",
+      "provenance": {
+        "definition": "11 §5a, row Directional movement: a movement counts only above 0",
+        "by_hand": [
+          "bar 2: up 1, down −1: +DM 1, −DM 0. Bar 3: up −0.5, down −1: both 0, though up is the greater one. Bar 4: up −1.5, down −0.5: both 0",
+          "true range: max(4, 3, 1) = 4; max(2.5, 0.5, 2) = 2.5; 0.5. Its average: 6.5 ÷ 2 = 3.25; (3.25 + 0.5) ÷ 2 = 1.875",
+          "average of +DM: (1 + 0) ÷ 2 = 0.5; 0.25. Of −DM: 0; 0",
+          "+DI: 50 ÷ 3.25 = 15.384615384615; 25 ÷ 1.875 = 13.333333333333. −DI: 0; 0",
+          "DX: 100 × 0.5 ÷ 0.5 = 100 twice, and so is their average"
+        ]
+      },
+      "bars": [
+        ["10", "12", "8", "10"],
+        ["10", "13", "9", "12"],
+        ["12", "12.5", "10", "11"],
+        ["11", "11", "10.5", "11"]
+      ],
+      "lines": {
+        "plus_di 2": [null, null, "15.384615384615", "13.333333333333"],
+        "minus_di 2": [null, null, "0", "0"],
+        "adx 2": [null, null, null, "100"]
+      }
+    },
+    {
+      "name": "atr_expansion 2: a bar against the average of the bars before it",
+      "provenance": {
+        "definition": "11 §5a, rows True range, Wilder average and atr_expansion",
+        "by_hand": [
+          "the averages of the true range are 1.5 on bar 3 and (1.5 + 3.5) ÷ 2 = 2.5 on bar 4",
+          "bar 4: (12 − 9) ÷ 1.5 = 2",
+          "bar 5: (10 − 9) ÷ 2.5 = 0.4"
+        ]
+      },
+      "bars": [
+        ["10", "10.5", "9.5", "10"],
+        ["10", "11", "10", "11"],
+        ["12", "13", "12", "12.5"],
+        ["12", "12", "9", "9.5"],
+        ["9.5", "10", "9", "10"]
+      ],
+      "lines": {
+        "atr_expansion 2": [null, null, null, "2", "0.4"]
+      }
+    },
+    {
+      "name": "stochastic 3, 3, 3",
+      "provenance": {
+        "definition": "11 §5a, row Stochastic(14,3,3), with a length of 3",
+        "by_hand": [
+          "bar 3: highest 12, lowest 8: 100 × (11 − 8) ÷ 4 = 75",
+          "bar 4: highest 12, lowest 9: 100 × (10 − 9) ÷ 3 = 33.333333333333",
+          "bar 5: highest 13, lowest 9: 100 × (13 − 9) ÷ 4 = 100; %K = 208.333333333333 ÷ 3 = 69.444444444444",
+          "bar 6: highest 13, lowest 10: 100 × (12 − 10) ÷ 3 = 66.666666666667; %K = 200 ÷ 3 = 66.666666666667",
+          "bar 7: highest 13, lowest 10: 100 × (10.5 − 10) ÷ 3 = 16.666666666667; %K = 183.333333333334 ÷ 3 = 61.111111111111",
+          "bar 7: %D = (69.444444444444 + 66.666666666667 + 61.111111111111) ÷ 3 = 197.222222222222 ÷ 3 = 65.740740740741",
+          "%D over 2 values: 136.111111111111 ÷ 2 = 68.0555555555555, exactly half, carried 68.055555555556; 127.777777777778 ÷ 2 = 63.888888888889"
+        ]
+      },
+      "bars": [
+        ["9", "10", "8", "9"],
+        ["9", "11", "9", "10"],
+        ["10", "12", "9", "11"],
+        ["11", "12", "10", "10"],
+        ["10", "13", "10", "13"],
+        ["13", "13", "11", "12"],
+        ["12", "12", "10", "10.5"]
+      ],
+      "lines": {
+        "stochastic_k 3": [null, null, null, null, "69.444444444444", "66.666666666667", "61.111111111111"],
+        "stochastic_d 3 3": [null, null, null, null, null, null, "65.740740740741"],
+        "stochastic_d 3 2": [null, null, null, null, null, "68.055555555556", "63.888888888889"]
+      }
+    },
+    {
+      "name": "moxy over 35 bars: 33 bars that stand still, a jump and a fall",
+      "provenance": {
+        "definition": "11 §5, row Veera Moxy, and 11 §5a, rows EMA(n), Wilder average, True range and Moxy",
+        "by_hand": [
+          "bars 1 to 33: every average of the closes is 100 and every true range is 1, so the ATR(14) is 1 and the momentum is 0 from bar 26 on",
+          "bar 34: EMA(12) = (2 × 103.51 + 11 × 100) ÷ 13 = 100.54; EMA(26) = (2 × 103.51 + 25 × 100) ÷ 27 = 100.26; the difference is 0.28",
+          "bar 34: the true range is 115 − 100 = 15; ATR = (13 × 1 + 15) ÷ 14 = 2; momentum 0.28 ÷ 2 = 0.14",
+          "bar 34: the signal begins with its ninth value: (8 × 0 + 0.14) ÷ 9 = 0.015555555556; histogram 0.14 − 0.015555555556 = 0.124444444444",
+          "bar 35: EMA(12) = (2 × 100.26 + 11 × 100.54) ÷ 13 = 1306.46 ÷ 13 = 100.496923076923; EMA(26) stays 100.26; the difference is 0.236923076923",
+          "bar 35: the true range is 103.51 − 87.51 = 16; ATR = (13 × 2 + 16) ÷ 14 = 3; momentum 0.236923076923 ÷ 3 = 0.0789743589743…, carried 0.078974358974",
+          "bar 35: signal (2 × 0.078974358974 + 8 × 0.015555555556) ÷ 10 = 0.282393162396 ÷ 10 = 0.0282393162396, carried 0.028239316240",
+          "bar 35: histogram 0.078974358974 − 0.028239316240 = 0.050735042734"
+        ]
+      },
+      "bars": [
+        ["100", "100.5", "99.5", "100"], ["100", "100.5", "99.5", "100"], ["100", "100.5", "99.5", "100"],
+        ["100", "100.5", "99.5", "100"], ["100", "100.5", "99.5", "100"], ["100", "100.5", "99.5", "100"],
+        ["100", "100.5", "99.5", "100"], ["100", "100.5", "99.5", "100"], ["100", "100.5", "99.5", "100"],
+        ["100", "100.5", "99.5", "100"], ["100", "100.5", "99.5", "100"], ["100", "100.5", "99.5", "100"],
+        ["100", "100.5", "99.5", "100"], ["100", "100.5", "99.5", "100"], ["100", "100.5", "99.5", "100"],
+        ["100", "100.5", "99.5", "100"], ["100", "100.5", "99.5", "100"], ["100", "100.5", "99.5", "100"],
+        ["100", "100.5", "99.5", "100"], ["100", "100.5", "99.5", "100"], ["100", "100.5", "99.5", "100"],
+        ["100", "100.5", "99.5", "100"], ["100", "100.5", "99.5", "100"], ["100", "100.5", "99.5", "100"],
+        ["100", "100.5", "99.5", "100"], ["100", "100.5", "99.5", "100"], ["100", "100.5", "99.5", "100"],
+        ["100", "100.5", "99.5", "100"], ["100", "100.5", "99.5", "100"], ["100", "100.5", "99.5", "100"],
+        ["100", "100.5", "99.5", "100"], ["100", "100.5", "99.5", "100"], ["100", "100.5", "99.5", "100"],
+        ["100", "115", "100", "103.51"],
+        ["100.5", "101", "87.51", "100.26"]
+      ],
+      "lines": {
+        "moxy_momentum": [
+          null, null, null, null, null, null, null, null, null, null, null, null, null,
+          null, null, null, null, null, null, null, null, null, null, null, null,
+          "0", "0", "0", "0", "0", "0", "0", "0", "0.14", "0.078974358974"
+        ],
+        "moxy_signal": [
+          null, null, null, null, null, null, null, null, null, null, null, null, null,
+          null, null, null, null, null, null, null, null, null, null, null, null,
+          null, null, null, null, null, null, null, null, "0.015555555556", "0.028239316240"
+        ],
+        "moxy_histogram": [
+          null, null, null, null, null, null, null, null, null, null, null, null, null,
+          null, null, null, null, null, null, null, null, null, null, null, null,
+          null, null, null, null, null, null, null, null, "0.124444444444", "0.050735042734"
+        ]
+      }
+    },
+    {
+      "name": "ema_distance 3, in percent",
+      "provenance": {
+        "definition": "11 §5a, rows EMA(n) and ema_distance",
+        "by_hand": [
+          "bar 3: the average is 12 ÷ 3 = 4; 100 × (6 − 4) ÷ 4 = 50",
+          "bar 4: (2 × 5 + 2 × 4) ÷ 4 = 4.5; 100 × 0.5 ÷ 4.5 = 11.111111111111",
+          "bar 5: (2 × 3 + 2 × 4.5) ÷ 4 = 3.75; the close lies below it: 100 × 0.75 ÷ 3.75 = 20"
+        ]
+      },
+      "bars": ["2", "4", "6", "5", "3"],
+      "lines": {
+        "ema_distance 3": [null, null, "50", "11.111111111111", "20"]
+      }
+    },
+    {
+      "name": "roc 2, in percent",
+      "provenance": {
+        "definition": "11 §5a, row ROC(n)",
+        "by_hand": [
+          "bar 3: 100 × (12 − 10) ÷ 10 = 20",
+          "bar 4: 100 × (9 − 11) ÷ 11 = −200 ÷ 11 = −18.181818181818"
+        ]
+      },
+      "bars": ["10", "11", "12", "9"],
+      "lines": {
+        "roc 2": [null, null, "20", "-18.181818181818"]
+      }
+    },
+    {
+      "name": "rvol 2: a bar without a volume takes the value away for itself and for the two bars after it",
+      "provenance": {
+        "definition": "11 §5a, row rvol, and point 5",
+        "by_hand": [
+          "bar 3: 2 × 400 ÷ (100 + 300) = 2",
+          "bar 4 has no volume; the sums under bars 5 and 6 hold it",
+          "bar 7: 2 × 500 ÷ (100 + 200) = 3.333333333333"
+        ]
+      },
+      "bars": [
+        ["1", "1", "1", "1", 100],
+        ["1", "1", "1", "1", 300],
+        ["1", "1", "1", "1", 400],
+        ["1", "1", "1", "1"],
+        ["1", "1", "1", "1", 100],
+        ["1", "1", "1", "1", 200],
+        ["1", "1", "1", "1", 500]
+      ],
+      "lines": {
+        "relative_volume 2": [null, null, "2", null, null, null, "3.333333333333"]
+      }
+    },
+    {
+      "name": "vwap from the open of the regular session on, also after its close",
+      "provenance": {
+        "definition": "11 §5a, row VWAP",
+        "by_hand": [
+          "the bar before the open does not count and has no value",
+          "bar 1: (10.2 + 9.9 + 10.2) × 100 = 3030; 3030 ÷ (3 × 100) = 10.1",
+          "bar 2: (10.4 + 10.0 + 10.2) × 300 = 9180; 12210 ÷ (3 × 400) = 10.175",
+          "bar 3, after the close: (10.1 + 9.8 + 9.9) × 200 = 5960; 18170 ÷ (3 × 600) = 10.094444444444",
+          "at minute 1110, 04:00 in New York, the next day begins with its extended hours: no value from that very bar on",
+          "its open begins again: (21 + 19 + 20) × 50 ÷ (3 × 50) = 20"
+        ]
+      },
+      "minutes": [-2, 0, 2, 390, 1110, 1438, 1440],
+      "bars": [
+        ["9", "9", "9", "9", 5000],
+        ["10", "10.2", "9.9", "10.2", 100],
+        ["10.2", "10.4", "10.0", "10.2", 300],
+        ["10.2", "10.1", "9.8", "9.9", 200],
+        ["14", "14", "14", "14", 600],
+        ["15", "15", "15", "15", 700],
+        ["20", "21", "19", "20", 50]
+      ],
+      "lines": {
+        "vwap": [null, "10.1", "10.175", "10.094444444444", null, null, "20"]
+      }
+    },
+    {
+      "name": "vwap after a bar without a volume: none until the next open",
+      "provenance": {
+        "definition": "11 §5a, row VWAP, and point 5",
+        "by_hand": [
+          "bar 1: (10.2 + 9.9 + 10.2) × 100 ÷ 300 = 10.1",
+          "bar 2 has no volume, so the sum of the day is not known on it and on bar 3",
+          "the next open: (21 + 19 + 20) × 50 ÷ 150 = 20"
+        ]
+      },
+      "minutes": [0, 2, 4, 1440],
+      "bars": [
+        ["10", "10.2", "9.9", "10.2", 100],
+        ["10.2", "10.4", "10.0", "10.2"],
+        ["10.2", "10.1", "9.8", "9.9", 200],
+        ["20", "21", "19", "20", 50]
+      ],
+      "lines": {
+        "vwap": ["10.1", null, null, "20"]
+      }
+    },
+    {
+      "name": "opening range of 15 minutes on 5 minutes",
+      "provenance": {
+        "definition": "The highest high and the lowest low of the bars of the first 15 minutes of the regular session (12 §9.2, price_vs_orb; `Indicator::OpeningHigh` and `OpeningLow`), with a value from the bar on that opens at the end of the range",
+        "by_hand": [
+          "the bar before the open does not count; the three bars of the range have the highs 11, 12 and 10.8 and the lows 9.8, 10.5 and 9.6",
+          "so the range is 9.6 to 12 from the bar at minute 15 on, also after the close, and later bars change nothing",
+          "the next day has no range before its own first 15 minutes are over, and then one of its own bars alone: highs 10, 10.5 and 10.4, lows 10, 10 and 10.1"
+        ]
+      },
+      "time_frame_minutes": 5,
+      "minutes": [-5, 0, 5, 10, 15, 20, 390, 1435, 1440, 1445, 1450, 1455],
+      "bars": [
+        ["10", "99", "1", "10"],
+        ["10", "11", "9.8", "10.5"],
+        ["10.5", "12", "10.5", "10.6"],
+        ["10.6", "10.8", "9.6", "10"],
+        ["10", "10.2", "9.9", "10"],
+        ["10", "50", "5", "10"],
+        ["10", "60", "4", "10"],
+        ["10", "10", "10", "10"],
+        ["10", "10", "10", "10"],
+        ["10", "10.5", "10", "10.4"],
+        ["10.4", "10.4", "10.1", "10.3"],
+        ["10.3", "20", "3", "10"]
+      ],
+      "lines": {
+        "opening_high 15": [null, null, null, null, "12", "12", "12", null, null, null, null, "10.5"],
+        "opening_low 15": [null, null, null, null, "9.6", "9.6", "9.6", null, null, null, null, "10"]
+      }
+    },
+    {
+      "name": "an opening range with a missing bar is none",
+      "provenance": {
+        "definition": "11 §5a, point 5, and the opening range as above",
+        "by_hand": ["the bar at minute 5 is missing on the first day and that at minute 0 on the second one, so neither day has a range"]
+      },
+      "time_frame_minutes": 5,
+      "minutes": [0, 10, 15, 20, 1445, 1450, 1455],
+      "bars": ["10", "11", "12", "13", "10", "11", "12"],
+      "lines": {
+        "opening_high 15": [null, null, null, null, null, null, null],
+        "opening_low 15": [null, null, null, null, null, null, null]
+      }
+    }
+  ],
+  "single_steps": [
+    {
+      "name": "moxy, example 2 of 11 §5a",
+      "provenance": {
+        "definition": "11 §5a, worked example 2",
+        "by_hand": ["(4.0215 − 4.10) ÷ 0.12 = −0.0785 ÷ 0.12 = −0.65416666…, carried −0.654166666667, read −0.654167"]
+      },
+      "difference": "-0.0785",
+      "atr": "0.12",
+      "carried": "-0.654166666667",
+      "read": "-0.654167"
+    },
+    {
+      "name": "moxy, example 4 of 11 §5a: an ATR that reads as one millionth",
+      "provenance": {
+        "definition": "11 §5a, worked example 4",
+        "by_hand": ["0.000000500000 is exactly half a millionth and reads 0.000001, so it counts: 0.000004 ÷ 0.0000005 = 8"]
+      },
+      "difference": "0.000004",
+      "atr": "0.000000500000",
+      "carried": "8",
+      "read": "8.000000"
+    },
+    {
+      "name": "moxy, example 4 of 11 §5a: an ATR that reads as zero",
+      "provenance": {
+        "definition": "11 §5a, worked example 4",
+        "by_hand": ["0.000000499999 reads 0.000000, so there is no value"]
+      },
+      "difference": "0.000004",
+      "atr": "0.000000499999",
+      "carried": null,
+      "read": null
+    }
+  ]
+}

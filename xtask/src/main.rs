@@ -6,6 +6,7 @@
 #![cfg_attr(test, allow(clippy::float_arithmetic))]
 
 mod arch;
+mod golden;
 mod notices;
 mod release;
 mod smoke;
@@ -21,7 +22,8 @@ usage: cargo xtask <subcommand>
 
 subcommands:
   check         format, clippy, the generated contract, tests, cargo-deny, the
-                architecture test, and spec-check when Node is present
+                golden files, one implementation per concept, the architecture
+                test, and spec-check when Node is present
   gen-contract  writes the generated files of the UI contract
   spec-check    the specification checker; needs Node
   rebuild-projections <data directory> <folder>
@@ -143,10 +145,15 @@ fn check() -> Result<(), String> {
     // Cargo names itself and the folder at run time; a path compiled in would go stale in a copied
     // checkout.
     let (cargo, manifest_dir) = (env::var_os("CARGO"), env::var_os("CARGO_MANIFEST_DIR"));
-    if let Some(note) = check_from(cargo, manifest_dir, arch::check, OsStr::new("node"))? {
+    if let Some(note) = check_from(cargo, manifest_dir, laws, OsStr::new("node"))? {
         eprintln!("{note}");
     }
     Ok(())
+}
+
+fn laws(cargo: &OsStr, root: &Path) -> Result<(), String> {
+    golden::check(root)?;
+    arch::check(cargo, root)
 }
 
 /// The spec check comes last, so the note that it was not run is the last line of the run.
@@ -303,6 +310,17 @@ mod tests {
         let folder = Some("no-such-folder/xtask".into());
         let refused = check_from(None, folder, ARCHITECTURE_HOLDS, node);
         assert_eq!(refused, Err(NOT_FROM_CARGO.to_owned()));
+    }
+
+    #[test]
+    fn check_judges_the_golden_files_and_the_architecture() {
+        let no_cargo = OsStr::new("no-such-program");
+        let empty = Temp::new("laws");
+        let message = laws(no_cargo, &empty.0).unwrap_err();
+        assert!(message.contains("golden"), "{message}");
+        let root = workspace_root(env::var_os("CARGO_MANIFEST_DIR")).unwrap();
+        let message = laws(no_cargo, &root).unwrap_err();
+        assert!(message.contains("cargo metadata"), "{message}");
     }
 
     #[cfg(unix)]

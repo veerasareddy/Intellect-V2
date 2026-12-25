@@ -1733,7 +1733,9 @@ version = "0.0.0"
 dependencies = [
  "core",
  "jiff",
+ "proptest",
  "serde",
+ "serde_json",
  "sha2",
  "toml",
 ]

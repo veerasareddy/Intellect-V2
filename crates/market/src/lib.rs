@@ -9,5 +9,6 @@
 #![cfg_attr(test, allow(clippy::float_arithmetic))]
 
 pub mod bars;
+pub mod indicators;
 pub mod quotes;
 pub mod registry;
