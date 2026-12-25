@@ -150,7 +150,7 @@ pub(crate) mod ts_ns_integer {
 #[derive(Debug, Serialize, TS)]
 pub struct Accepted {
     #[serde(with = "uuid_text")]
-    #[ts(type = "string")]
+    #[ts(type = "string | null")]
     pub command_id: CommandId,
 }
 
