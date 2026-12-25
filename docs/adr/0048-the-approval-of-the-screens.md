@@ -1,6 +1,6 @@
 # ADR-0048 — The approval of the screens, and when each addition is proven
 
-**Status:** Proposed; the text waits for the owner's freeze.
+**Status:** Accepted. **The owner renewed the freeze with this record on 2026-12-24** (decision D-68).
 **Changes the wording of one requirement:** REQ-UI-049. None is added or retired.
 **Amends:** ADR-0040 (its text of CR-95: REQ-UI-049, the marker in 27 §1 and the sentence under the table of 28 §1b)
 and the M1 task list (one row of §2, one sentence of rule 8 in §4, the additions named in six task rows).
