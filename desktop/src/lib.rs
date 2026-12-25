@@ -62,6 +62,29 @@ mod tests {
         assert_eq!(dev_server(context.config(), false), None);
     }
 
+    /// The web view of Windows also works on the network when the page asks for nothing, and may
+    /// then hold a UDP socket (21 §4, REQ-UI-043), so it resolves no host but those of the app and
+    /// of the dev server. The value replaces the default of wry 0.58.2 and therefore repeats it
+    /// whole; compare the two again when wry changes.
+    #[test]
+    fn the_web_view_of_windows_resolves_no_network_host() {
+        let context = context::<tauri::Wry>();
+        let windows = &context.config().app.windows;
+        assert!(!windows.is_empty());
+        for window in windows {
+            let value = window.additional_browser_args.as_deref();
+            assert_eq!(
+                value,
+                Some(
+                    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
+                     --autoplay-policy=no-user-gesture-required \
+                     --host-resolver-rules=\"MAP * ^NOTFOUND, EXCLUDE *.localhost, \
+                     EXCLUDE 127.0.0.1\""
+                )
+            );
+        }
+    }
+
     /// The values of the task's row. The policy allows no remote origin (21 §4).
     #[test]
     fn the_app_is_configured_as_specified() {
