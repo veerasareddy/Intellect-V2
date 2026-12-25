@@ -60,7 +60,7 @@ impl Reader {
 
     /// The newest configuration version of the journal, `None` when it holds none.
     pub fn journaled_version(&self) -> Result<Option<ConfigVersion>, ReadError> {
-        let stream = Stream::Config.to_string();
+        let stream = Stream::Config.full_text();
         let kind = EventType::ConfigVersionApplied.number();
         let newest = self.record(&newest_of(), params![stream, kind])?;
         Ok(newest.and_then(|(_, record)| match record.event {

@@ -70,7 +70,7 @@ pub struct ProtectionChanged {
     pub exits: StandingExits,
 }
 
-/// The shield of a trade is armed, or one of its rules has fired. Which shield it is, the trade says.
+/// The shield of a trade is armed, or one of its rules has fired. The trade says which shield it is.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShieldStateChanged {
     pub trade_id: TradeId,

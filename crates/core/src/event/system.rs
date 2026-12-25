@@ -20,18 +20,25 @@ pub enum ModeChanged {
     /// A start with a live account: live Dry Run is on, and the live manual route is the simulator.
     StartSafe,
     /// Live Dry Run is off until the next start.
-    GoLive { manual_route: ManualRoute },
+    GoLive {
+        manual_route: ManualRoute,
+    },
     /// The first run ended without a paper account: paper Dry Run is on, and the paper manual route
     /// is the simulator.
     NoPaperAccount,
-    DryRun { environment: Environment, on: bool },
+    DryRun {
+        environment: Environment,
+        on: bool,
+    },
     ManualRoute {
         environment: Environment,
         route: ManualRoute,
     },
     /// The environment in force from here on.
     Environment(Environment),
-    KillSwitch { engaged: bool },
+    KillSwitch {
+        engaged: bool,
+    },
     /// The latch that only `Resume` releases, also after a restart.
     Halted(HaltCause),
     Resume,
@@ -114,111 +121,154 @@ pub(super) mod tests {
     use crate::event::samples::{account, contract, event_id, exposure, order_id, trade_id};
     use crate::num::Qty;
     use crate::scope::InstrumentId;
-    use crate::trading_types::{
-        OrderAtStop, OrderState, StopProtection, UnknownCause, WealthPlan,
-    };
+    use crate::stored::is_its_sample;
+    use crate::trading_types::{OrderAtStop, OrderState, StopProtection, UnknownCause, WealthPlan};
     use std::num::NonZeroU32;
 
     fn activated() -> ConfigFieldsActivated {
         let fields = [("ladder.rung_interval_ms", 300), ("backups.keep", 2)];
         ConfigFieldsActivated {
-            fields: fields.map(|(field, version)| (field.to_owned(), version)).into(),
+            fields: fields
+                .map(|(field, version)| (field.to_owned(), version))
+                .into(),
         }
     }
 
-    fn modes() -> Vec<ModeChanged> {
+    /// One of each case, in the order of their permanent positions.
+    fn modes() -> Vec<(ModeChanged, &'static str)> {
+        let stop = ModeChanged::PlannedStop {
+            positions: vec![PositionAtStop {
+                position: exposure(),
+                qty: Qty::new(10),
+                simulated: true,
+                protection: StopProtection::WithEngine,
+            }],
+            orders: vec![OpenOrderAtStop {
+                order_id: order_id(),
+                account: account(),
+                contract: contract(),
+                side: Side::Buy,
+                open_qty: NonZeroU32::new(5).unwrap(),
+                simulated: true,
+                state: OrderState::Unknown(UnknownCause::Restarted),
+                at_stop: OrderAtStop::MayFill,
+            }],
+        };
+        let manual_route = ManualRoute::Account;
+        let dry_run = ModeChanged::DryRun {
+            environment: Environment::Live,
+            on: true,
+        };
+        let route = ModeChanged::ManualRoute {
+            environment: Environment::Paper,
+            route: ManualRoute::Sim,
+        };
+        let last_record = TsNs(1_000_000_000);
         vec![
-            ModeChanged::StartSafe,
-            ModeChanged::GoLive {
-                manual_route: ManualRoute::Account,
-            },
-            ModeChanged::NoPaperAccount,
-            ModeChanged::DryRun {
-                environment: Environment::Live,
-                on: true,
-            },
-            ModeChanged::ManualRoute {
-                environment: Environment::Paper,
-                route: ManualRoute::Sim,
-            },
-            ModeChanged::Environment(Environment::Live),
-            ModeChanged::KillSwitch { engaged: true },
-            ModeChanged::Halted(HaltCause::EngineHeartbeatAge),
-            ModeChanged::Resume,
-            ModeChanged::PlannedStop {
-                positions: vec![PositionAtStop {
-                    position: exposure(),
-                    qty: Qty::new(10),
-                    simulated: true,
-                    protection: StopProtection::WithEngine,
-                }],
-                orders: vec![OpenOrderAtStop {
-                    order_id: order_id(),
-                    account: account(),
-                    contract: contract(),
-                    side: Side::Buy,
-                    open_qty: NonZeroU32::new(5).unwrap(),
-                    simulated: true,
-                    state: OrderState::Unknown(UnknownCause::Restarted),
-                    at_stop: OrderAtStop::MayFill,
-                }],
-            },
-            ModeChanged::UnplannedStopFound {
-                last_record: TsNs(1_000_000_000),
-            },
-        ]
-    }
-
-    fn scopes() -> Vec<AlertScope> {
-        vec![
-            AlertScope::Platform,
-            AlertScope::Trade(trade_id()),
-            AlertScope::Order(order_id()),
-            AlertScope::Exposure(exposure()),
-            AlertScope::Instrument(InstrumentId::Vix),
-            AlertScope::Venue(VenueId::Tastytrade),
-            AlertScope::Account(account()),
-            AlertScope::Plan(WealthPlan::Wm2320k, Environment::Paper),
+            (ModeChanged::StartSafe, "00"),
+            (ModeChanged::GoLive { manual_route }, "0100"),
+            (ModeChanged::NoPaperAccount, "02"),
+            (dry_run, "030101"),
+            (route, "040001"),
+            (ModeChanged::Environment(Environment::Live), "0501"),
+            (ModeChanged::KillSwitch { engaged: true }, "0601"),
+            (ModeChanged::Halted(HaltCause::EngineHeartbeatAge), "0702"),
+            (ModeChanged::Resume, "08"),
+            (
+                stop,
+                "09010e73696d3a70617065723a53494d310018535058573a5350583a32303236313131323a353930\
+                 303a4314010101019b76daa87b7f5a875ca9ea93f1ed020e73696d3a70617065723a53494d311853\
+                 5058573a5350583a32303236313131323a353930303a430005010b0203",
+            ),
+            (
+                ModeChanged::UnplannedStopFound { last_record },
+                "0a80a8d6b907",
+            ),
         ]
     }
 
     pub fn samples() -> Vec<(Event, &'static str)> {
         let alert_id = event_id();
-        let alert = |scope| {
-            Event::AlertIntentCreated(AlertIntentCreated {
-                alert_id,
-                key: "order.rejected.v1".to_owned(),
-                cause: "VENUE".to_owned(),
-                scope,
-                severity: AlertSeverity::Warning,
-                text: "Rejected".to_owned(),
-                first_ts: TsNs(1_000_000_000),
-                last_ts: TsNs(2_000_000_000),
-                times: 3,
-                last_event_id: alert_id,
-                acknowledged_ts: Some(TsNs(1_500_000_000)),
-            })
+        let alert = AlertIntentCreated {
+            alert_id,
+            key: "order.rejected.v1".to_owned(),
+            cause: "VENUE".to_owned(),
+            scope: AlertScope::Order(order_id()),
+            severity: AlertSeverity::Warning,
+            text: "Rejected".to_owned(),
+            first_ts: TsNs(1_000_000_000),
+            last_ts: TsNs(2_000_000_000),
+            times: 3,
+            last_event_id: alert_id,
+            acknowledged_ts: Some(TsNs(1_500_000_000)),
         };
         let venue = |state| {
             let venue = VenueId::Sim;
             Event::VenueStateChanged(VenueStateChanged { venue, state })
         };
-        let modes = modes().into_iter().map(Event::ModeChanged);
-        let mut all: Vec<_> = modes.zip([""; 11]).collect();
-        all.extend(scopes().into_iter().map(alert).zip([""; 8]));
+        let refused = VenueState::Disconnected {
+            sign_in_refused: true,
+        };
+        let mut all: Vec<_> = modes()
+            .into_iter()
+            .map(|(mode, bytes)| (Event::ModeChanged(mode), bytes))
+            .collect();
         all.extend([
             (
-                venue(VenueState::Disconnected {
-                    sign_in_refused: true,
-                }),
-                "",
+                Event::AlertIntentCreated(alert),
+                "019b76daa87b7f5a875ca9ea93f1ed04116f726465722e72656a65637465642e76310556454e5545\
+                 02019b76daa87b7f5a875ca9ea93f1ed02010852656a656374656480a8d6b90780d0acf30e03019b\
+                 76daa87b7f5a875ca9ea93f1ed040180bcc1960b",
             ),
-            (venue(VenueState::Ready), ""),
-            (Event::ConfigFieldsActivated(activated()), ""),
-            (Event::AlertClosed(AlertClosed { alert_id }), ""),
-            (Event::AlertAcknowledged(AlertAcknowledged { alert_id }), ""),
+            (venue(refused), "020001"),
+            (venue(VenueState::Ready), "0205"),
+            (
+                Event::ConfigFieldsActivated(activated()),
+                "020c6261636b7570732e6b65657002176c61646465722e72756e675f696e74657276616c5f6d73ac\
+                 02",
+            ),
+            (
+                Event::AlertClosed(AlertClosed { alert_id }),
+                "019b76daa87b7f5a875ca9ea93f1ed04",
+            ),
+            (
+                Event::AlertAcknowledged(AlertAcknowledged { alert_id }),
+                "019b76daa87b7f5a875ca9ea93f1ed04",
+            ),
         ]);
         all
+    }
+
+    #[test]
+    fn the_scope_of_an_alert_keeps_its_position() {
+        for (scope, bytes) in [
+            (AlertScope::Platform, "00"),
+            (
+                AlertScope::Trade(trade_id()),
+                "01019b76daa87b7f5a875ca9ea93f1ed01",
+            ),
+            (
+                AlertScope::Order(order_id()),
+                "02019b76daa87b7f5a875ca9ea93f1ed02",
+            ),
+            (
+                AlertScope::Exposure(exposure()),
+                "030e73696d3a70617065723a53494d310018535058573a5350583a32303236313131323a35393030\
+                 3a43",
+            ),
+            (AlertScope::Instrument(InstrumentId::Vix), "0403"),
+            (AlertScope::Venue(VenueId::Tastytrade), "0501"),
+            (
+                AlertScope::Account(account()),
+                "060e73696d3a70617065723a53494d31",
+            ),
+            (
+                AlertScope::Plan(WealthPlan::Wm2320k, Environment::Paper),
+                "070400",
+            ),
+        ] {
+            is_its_sample(&scope, bytes);
+        }
     }
 
     #[test]

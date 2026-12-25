@@ -14,9 +14,7 @@ pub use owner::OwnerProfileChanged;
 pub use system::*;
 pub use trade::*;
 
-use crate::id::{
-    CommandId, ConfigVersion, DecisionId, EventId, IdError, IdempotencyKey, TradeId,
-};
+use crate::id::{CommandId, ConfigVersion, DecisionId, EventId, IdError, IdempotencyKey, TradeId};
 use crate::market_types::FeedQualityChanged;
 use crate::scope::AccountRef;
 use crate::signal_types::Decision as DecisionRecorded;
@@ -355,7 +353,13 @@ mod tests {
         };
         let mut all = vec![
             applied,
-            (Event::DecisionRecorded(decision()), ""),
+            (
+                Event::DecisionRecorded(decision()),
+                "019b76daa87b7f5a875ca9ea93f1ed0300020118535058573a5350583a32303236313131323a3539\
+                 30303a4380a8d6b9070000000000000000000000000000021648414c5445445f524553554d455f52\
+                 45515549524544010b68616c745f726561736f6e001264617461626173655f696e74656772697479\
+                 00",
+            ),
             (Event::FeedQualityChanged(quality), "0301010102"),
         ];
         all.extend(owner::tests::samples());

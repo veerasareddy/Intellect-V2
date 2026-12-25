@@ -63,7 +63,7 @@ pub struct ChangeRefused {
     pub venue_text: Option<VenueText>,
 }
 
-/// The venue rejected the order, by a code of its list of terminal codes. A part that filled stands.
+/// The venue rejected the order, by a code of its list of terminal codes. What filled stands.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OrderRejected {
     pub order_id: OrderId,
@@ -255,9 +255,8 @@ pub(super) mod tests {
             }),
             ..acked.clone()
         };
-        let released = |evidence| {
-            Event::LateFillWatchReleased(LateFillWatchReleased { order_id, evidence })
-        };
+        let released =
+            |evidence| Event::LateFillWatchReleased(LateFillWatchReleased { order_id, evidence });
         vec![
             (
                 Event::OrderCreated(entry),

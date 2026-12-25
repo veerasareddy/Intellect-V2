@@ -330,38 +330,91 @@ pub(super) mod tests {
             allocated_qty: Qty::new(-4),
         };
         let exposure = exposure();
-        let bytes = ["", "", "", "", "", "", "", ""];
-        let entries = entries().into_iter().map(Event::LedgerEntryPosted);
-        let mut all: Vec<_> = entries.zip(bytes).collect();
-        all.extend([
-            (Event::ExecutionConfirmed(filled()), ""),
-            (Event::ExecutionConfirmed(settled), ""),
-            (Event::ExecutionConfirmed(foreign), ""),
-            (Event::ExecutionCorrected(corrected), ""),
-            (Event::CommissionReported(CommissionReported(fees)), ""),
-            (Event::BrokerPositionObserved(observed), ""),
-            (Event::ReconcileMismatch(mismatch), ""),
-            (Event::ReconcileResolved(ReconcileResolved { exposure }), ""),
-            (Event::ReceiptIssued(receipt(ReceiptStatus::Provisional)), ""),
-            (Event::ReceiptIssued(receipt(ReceiptStatus::Final)), ""),
-            (Event::ReceiptIssued(receipt(ReceiptStatus::Void)), ""),
-            (Event::ReceiptIssued(receipt(revised(1))), ""),
-        ]);
+        let mut all = vec![
+            (
+                Event::ExecutionConfirmed(filled()),
+                "0e73696d3a70617065723a53494d310245310101013701053330343132010a313834303032333339\
+                 31010c49324b3751334d39583150300a53505857203539303043010018535058573a5350583a3230\
+                 3236313131323a353930303a43000880a4e8030180a8d6b90700019b76daa87b7f5a875ca9ea93f1\
+                 ed02040480a4e80380e0e8f0110001019b76daa87b7f5a875ca9ea93f1ed01",
+            ),
+            (
+                Event::ExecutionConfirmed(settled),
+                "0e73696d3a70617065723a53494d3102583101000000000a53505857203539303043010018535058\
+                 573a5350583a32303236313131323a353930303a43010880a4e80300020180c0f0f50b00018090bf\
+                 fe2b01019b76daa87b7f5a875ca9ea93f1ed01",
+            ),
+            (
+                Event::ExecutionConfirmed(foreign),
+                "0e73696d3a70617065723a53494d3102583101000000000349574d00010880a4e803000100",
+            ),
+            (
+                Event::ExecutionCorrected(corrected),
+                "0e73696d3a70617065723a53494d310245310201013701053330343132010a313834303032333339\
+                 31010c49324b3751334d39583150300a53505857203539303043010018535058573a5350583a3230\
+                 3236313131323a353930303a430008a0b1ee030180a8d6b90700019b76daa87b7f5a875ca9ea93f1\
+                 ed02040480a4e80380e0e8f0110001019b76daa87b7f5a875ca9ea93f1ed0101",
+            ),
+            (
+                Event::CommissionReported(CommissionReported(fees)),
+                "0e73696d3a70617065723a53494d3102453101809bee02000180897a00",
+            ),
+            (
+                Event::BrokerPositionObserved(observed),
+                "0e73696d3a70617065723a53494d310a53505857203539303043010018535058573a5350583a3230\
+                 3236313131323a353930303a43080180a4e8030001ac02",
+            ),
+            (
+                Event::ReconcileMismatch(mismatch),
+                "0e73696d3a70617065723a53494d310018535058573a5350583a32303236313131323a353930303a\
+                 43000807",
+            ),
+            (
+                Event::ReconcileResolved(ReconcileResolved { exposure }),
+                "0e73696d3a70617065723a53494d310018535058573a5350583a32303236313131323a353930303a\
+                 43",
+            ),
+            (
+                Event::ReceiptIssued(receipt(ReceiptStatus::Final)),
+                "019b76daa87b7f5a875ca9ea93f1ed04019b76daa87b7f5a875ca9ea93f1ed0101020e73696d3a70\
+                 617065723a53494d3102453101010e73696d3a70617065723a53494d3102453201900380a4e80380\
+                 d9800480a0d9e61d0080010e73696d3a70617065723a53494d3102453301010e73696d3a70617065\
+                 723a53494d3102453401d80480a4e80380d9800480f085da2c00860880a4e80380d980048090dfc0\
+                 4a0080e6fe8907008085e68f020080aae0b643000080c0ee8ed20b0001e8c30501a08d0680a8d6b9\
+                 078098bda28f48d6090e73696d3a70617065723a53494d3102000c",
+            ),
+            (
+                Event::ReceiptIssued(receipt(revised(1))),
+                "019b76daa87b7f5a875ca9ea93f1ed04019b76daa87b7f5a875ca9ea93f1ed010301020e73696d3a\
+                 70617065723a53494d3102453101010e73696d3a70617065723a53494d3102453201900380a4e803\
+                 80d9800480a0d9e61d0080010e73696d3a70617065723a53494d3102453301010e73696d3a706170\
+                 65723a53494d3102453401d80480a4e80380d9800480f085da2c00860880a4e80380d980048090df\
+                 c04a0080e6fe8907008085e68f020080aae0b643000080c0ee8ed20b0001e8c30501a08d0680a8d6\
+                 b9078098bda28f48d609020e73696d3a70617065723a53494d3102453101010e73696d3a70617065\
+                 723a53494d3102453201900380a4e80380d9800480a0d9e61d0080010e73696d3a70617065723a53\
+                 494d3102453301010e73696d3a70617065723a53494d3102453401d80480a4e80380d9800480f085\
+                 da2c00860880a4e80380d980048090dfc04a0080e6fe8907008085e68f020080aae0b643000080c0\
+                 ee8ed20b0001e8c30501a08d0680a8d6b9078098bda28f48d6090e73696d3a70617065723a53494d\
+                 3102000c",
+            ),
+        ];
+        all.extend(entries());
         all
     }
 
     /// The names of `status` and of `return_metric` are fixed in 10 §3, and so is the revision that
-    /// goes with a status.
+    /// goes with a status. Their positions in the journal are permanent.
     #[test]
     fn a_receipt_has_the_revisions_and_the_names_of_its_table() {
-        for (status, revision, name) in [
-            (ReceiptStatus::Provisional, 0, "PROVISIONAL"),
-            (ReceiptStatus::Final, 1, "FINAL"),
-            (ReceiptStatus::Void, 1, "VOID"),
-            (revised(1), 2, "REVISED"),
-            (revised(7), 8, "REVISED"),
+        for (status, stored, revision, name) in [
+            (ReceiptStatus::Provisional, 0, 0, "PROVISIONAL"),
+            (ReceiptStatus::Final, 1, 1, "FINAL"),
+            (ReceiptStatus::Void, 2, 1, "VOID"),
+            (revised(1), 3, 2, "REVISED"),
+            (revised(7), 3, 8, "REVISED"),
         ] {
             assert_eq!(status.to_string(), name);
+            assert_eq!(postcard::to_allocvec(&status).unwrap()[0], stored);
             let receipt = receipt(status);
             let receipt_id = receipt.receipt_id;
             let expected = ReceiptRevision {
@@ -378,8 +431,10 @@ pub(super) mod tests {
         };
         let names = [figures().returns, on_risk].map(|returns| returns.to_string());
         assert_eq!(names, ["RETURN_ON_PREMIUM", "RETURN_ON_RISK"]);
-        // Both are stored by their position.
         let position = |returns: &ReceiptReturn| postcard::to_allocvec(returns).unwrap()[0];
-        assert_eq!([figures().returns, on_risk].each_ref().map(position), [0, 1]);
+        assert_eq!(
+            [figures().returns, on_risk].each_ref().map(position),
+            [0, 1]
+        );
     }
 }

@@ -79,8 +79,8 @@ closed_enum! {
 
 /// The exits of one allocation that stand: decided and not ended (13 §5c).
 ///
-/// A stop exit or a flatten ends a limit exit that was ordered before it. So a limit exit beside one
-/// of them is the newer of the two, also after a restart.
+/// A stop exit or a flatten ends a limit exit that was ordered before it. So a limit exit beside
+/// one of them is the newer of the two, also after a restart.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StandingExits {
     pub stop: Option<StopExit>,
@@ -139,8 +139,8 @@ closed_enum! {
     }
 }
 
-/// Where the ladder of one exit stands. It lives in memory only: after a restart the exit is decided
-/// anew (07 §6).
+/// Where the ladder of one exit stands. It lives in memory only: after a restart the exit is
+/// decided anew (07 §6).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LadderState {
     /// Every sell that can still fill is ended first.

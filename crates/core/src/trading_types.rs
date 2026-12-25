@@ -23,8 +23,8 @@ mod tests {
     use serde::de::DeserializeOwned;
     use std::fmt::Display;
 
-    /// Reads the value at this position. What the value itself holds is written as ones, as zeros or
-    /// as an id. One of them is a valid content of every value here.
+    /// Reads the value at this position. What the value itself holds is written as ones, as zeros
+    /// or as an id. One of them is a valid content of every value here.
     fn at<T: DeserializeOwned>(position: u8) -> Option<T> {
         let id = 0x019b76da_a87b_7f5a_875c_a9ea93f1edc5_u128.to_be_bytes();
         let contents = [[1; 16], [0; 16], id];
