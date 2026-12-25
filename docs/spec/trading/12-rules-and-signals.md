@@ -79,20 +79,25 @@ scanned on partial data (11 §4a).
 `price_max`, default 2.50–5.00) and the delta range (`oss.{scanner}.delta_min` to `delta_max`)
 are evaluated. A zero-priced strike never qualifies. The delta range reads the provider's delta,
 so a strike whose Greeks are older than `md.greeks_max_age_ms` is not evaluated either: it is
-named in the Decision record with `GREEKS_STALE` (11 §3a).
+named in the Decision record with `GREEKS_STALE` (11 §3a). A strike without a delta is treated the
+same way. The price of a strike is the middle of its qualified quote (ADR-0053).
 
 **History.** The completed bars a scanner needs on each chart are the largest warm-up of its
 conditions on that chart (§9.2). That one number drives both the bar fetch and the sufficiency
 check (V1 lesson).
 
 **When.** A scanner is evaluated once at every close of the smallest time frame its conditions
-name, on completed bars only, and fires at most once for that bar and contract (REQ-SIG-010).
+name, on completed bars only, and fires at most once for that bar and contract (REQ-SIG-010). A bar that
+was judged is not judged again, also when the scanner did not fire. After a restart only the bars that
+close after the start are judged (ADR-0053).
 
 **Selection.** When several strikes qualify in one evaluation, the scanner emits at most one per
 direction: the strike whose price is nearest the middle of the premium band (REQ-SIG-003). When
 two strikes are equally near, the lower strike is taken, so the choice never depends on the order
 of the chain.
-`cooldown_seconds` is kept per contract and is checked again atomically before emission.
+`cooldown_seconds` is kept per contract and is checked again atomically before emission. This pause, signal
+cooling (§4) and the pause after a NO_GO (§6) are counted from bar close to bar close, so a replay
+counts them as the live day did (ADR-0053).
 
 **Output.** A signal `{scanner id and version, contract, direction, price, bar_ts, bar_count,
 each condition's result and values}` with an idempotency key `hash(scanner, contract, bar_ts)`
@@ -194,8 +199,9 @@ a lane setting. Every field's id, default and bounds are in 18.
 | ATM (target Δ ≥ 0.45) | 0.02 |
 | SPX deep OTM (Δ < 0.30) | 0.06 |
 | SPX border OTM (Δ 0.30–0.34) | 0.06 |
-| ETF OTM | 0.05 |
+| ETF OTM (Δ ≤ 0.34, ADR-0053) | 0.05 |
 
+A target that no other row names has the base tolerance.
 No strike within tolerance → `NO_STRIKE_IN_TOLERANCE` with the nearest strike and its delta. The
 tolerance is never widened to find a strike (REQ-SIG-018).
 
@@ -277,7 +283,7 @@ PASS, FAIL or SKIP, its values and the component that judged it.
 | Gate | Order | PASS evidence | FAIL reason codes |
 |---|---|---|---|
 | Session and trade window | 1 | session state, window matched | `SESSION_CLOSED`, `TRADE_WINDOW_CLOSED` |
-| Signal cooling | 2 | last trade ts, cooldown | `SIGNAL_COOLING` |
+| Signal cooling | 2 | the bar close of the last trade, cooldown | `SIGNAL_COOLING` |
 | Strategy conditions (Only if, §3) | 3 | each condition's result with values | `STRATEGY_RULE_FAILED` (condition list) |
 | Strike selection | 4 | session date and expiry, contract, delta, tolerance, age of the Greeks | `NO_STRIKE_IN_TOLERANCE`, `GREEKS_STALE`, `CALENDAR_UNKNOWN`; `NO_SERIES_TODAY` ends the Decision as NO_TRADE (§4) |
 | VOG (Confirm, §6) | 5 | outcome, bar count, indicator values | `VOG_NO_GO`, `VOG_INSUFFICIENT_DATA` |
@@ -347,16 +353,21 @@ V1 checks with **no catalogue condition** are not offered until a primitive exis
 
 Outcomes:
 - **GO** — the data rules hold and the condition group is PASS.
-- **NO_GO** — at least one condition is FAIL. Every failed condition is listed with what it
+- **NO_GO** — the condition group is FAIL, or a member of its top `ALL` group is. Every failed condition is listed with what it
   looked at, its frame and the values it compared. The (strategy, strike, direction) is not
   re-evaluated for `no_go_cooldown_s` (default 300; a retest lane typically sets about 110).
-- **INSUFFICIENT_DATA** — a data rule fails, or a condition is SKIP. Always a reject (V1 passed
+- **INSUFFICIENT_DATA** — a data rule fails, or the group is SKIP and no FAIL makes it NO_GO. Always a reject (V1 passed
   these trades; that is corrected). VOG also requests an on-demand backfill for the strike so the
   next signal can be evaluated.
 - **BYPASSED** — only when the lane explicitly sets `vog.bypass = true`: an entry that would end
   INSUFFICIENT_DATA goes on instead, and the trade shows a badge (REQ-SIG-008). A NO_GO is never
   bypassed.
 - An exception inside VOG returns INSUFFICIENT_DATA with `gate_error`, never GO.
+
+**All members are judged (ADR-0053).** When the group at the top of this gate is an `ALL` group, it does not stop at its
+first member that is not PASS (§10), so the list of failed conditions is complete. One member that is FAIL makes the
+gate NO_GO, also when a member before it is SKIP: a missing value must not hide a FAIL from a gate that may be
+bypassed. GO still needs exactly the PASS of §10.
 
 ## 7. Sizing
 
@@ -414,11 +425,11 @@ manifest (REQ-CFG-001). Each primitive declares:
 | `type` | The rule type key |
 | `label` | The name of the rule, as the builder and the lists show it |
 | `family` | The group under which the builder offers it, as in the table below |
-| `sentence` | The rule as one sentence with a gap for each parameter, for example "EMA {fast} crosses above EMA {slow}". A list shows a stored condition with its gaps filled (ADR-0050) |
-| `params` | Each parameter's type, bounds, default and plain-English label; the builder cannot produce a value outside them. A number is a fixed-point decimal (REQ-A-016) |
+| `sentence` | The rule as one sentence with a gap for each parameter, for example "EMA {fast} crosses above EMA {slow}". A list shows a stored condition with its gaps filled (ADR-0050). The gap of a choice is filled with the shown text of its option |
+| `params` | Each parameter's type, bounds, default and plain-English label; the builder cannot produce a value outside them. A number is a fixed-point decimal (REQ-A-016). Each option of a choice has a stable key, which the definition stores, and a shown text, for example `any` and "either direction" (ADR-0053) |
 | `inputs` | What it may look at (an instrument, the VIX, the option strike) and on which time frames |
 | `relations` | Each relation it offers and the result at exact equality (§10) |
-| `warmup_bars` | Completed bars required before it can evaluate; fewer gives SKIP |
+| `warmup_bars` | Completed bars that it needs with the longest lengths its bounds allow. With shorter lengths a condition needs fewer: as many as its indicators need for them. Fewer than that gives SKIP (ADR-0053) |
 | `semantics` | One paragraph of execution semantics shown in the builder |
 | `since` | Catalogue version that introduced it |
 
@@ -436,13 +447,14 @@ The primitives of the current catalogue:
 | Price and range | `price_move` | An instrument, the option strike |
 | Price and range | `price_vs_orb` | An instrument |
 | Volume | `rvol` | SPY, QQQ, the option strike; SKIP on a series with no volume |
-| Market context | `trend_decision` | An instrument |
+| Market context | `trend_decision` | An instrument; offered from M2 on (ADR-0053) |
 
 Validate refuses a condition that looks at something its row does not allow. `vwap_relation`
 and `rvol` need volume, and an index reports none: on SPX or the VIX they are refused with
 `CONFIG_VALIDATION_FAILED`, not left to SKIP on every bar (the registry field `type`, 11 §1).
 `vwap_relation` on the option strike is refused the same way: VWAP is for the underlying only (11 §5,
-ADR-0046).
+ADR-0046). So is a scanner whose conditions are all on the daily frame: its bar closes with the
+session, so no entry could ever follow (ADR-0053).
 
 Composition: conditions combine in groups `ALL`, `ANY` or `NOT`, nested to
 `studio.max_group_depth`, with at most `studio.max_conditions_per_scanner` conditions in one
@@ -450,7 +462,7 @@ scanner or gate (§9.10). An empty group is refused at validation. Evaluation se
 every primitive and group (the full contract is §10):
 - **Completed bars only.** A live-price variant is a separate named primitive (`*_live`), never an
   option on another (11 §4). The current catalogue has none.
-- **Missing data is SKIP, never PASS.** Fewer than `warmup_bars` bars, a stale feed or an incomplete
+- **Missing data is SKIP, never PASS.** Fewer bars than the condition needs, a stale feed or an incomplete
   contract gives SKIP and the scanner does not fire (REQ-MD-018).
 - **Deterministic order.** A group evaluates its members in written order and short-circuits; every
   condition evaluated, and every one skipped by short-circuit, is recorded in the Decision.
@@ -465,7 +477,8 @@ and no tag filter: the list is explicit.
 - **Every listener hears the fire (ADR-0046).** When a scanner fires, each ACTIVE strategy that lists it
   receives a signal of its own, with a Decision of its own and an idempotency key of its own: the key of
   the fire (§2) and the StrategyId. Preview counts them the same way (`heard`, 19 §4), and the RiskAuthority
-  judges the entries one after the other.
+  judges the entries one after the other. A strategy that trades one direction only receives no signal
+  of the other one (ADR-0053).
 - The id list is stored in the definition version. A scanner created or renamed later does not
   join or leave an existing version.
 - A stored version is **immutable**. Nothing rewrites a strategy version when a scanner changes
@@ -655,16 +668,18 @@ reach is recorded as NOT_EVALUATED. All of it is written into the Decision recor
 - the indicator has no value on the bar;
 - the series is not current: its newest completed bar is not the bar of the latest bucket that
   has ended (11 §4). An older bar is never evaluated as the current one;
-- the series' feed is stale or down (REQ-MD-002), or the contract's history is not COMPLETE
+- the series' feed is in any state but LIVE (08 §Feed quality, REQ-MD-002), or the contract's history is not COMPLETE
   (REQ-MD-018);
 - the series cannot supply what the condition needs, for example volume;
 - the engine does not know the condition's type (`RULE_UNSUPPORTED`).
+
+One missing value is enough, also when the other values would settle the condition (ADR-0053).
 
 **Groups.** Members are evaluated in written order.
 
 | Group | PASS | Otherwise | Stops at |
 |---|---|---|---|
-| `ALL` | Every member is PASS | The result of the first member that is not PASS: FAIL or SKIP | The first member that is not PASS |
+| `ALL` | Every member is PASS | The result of the first member that is not PASS: FAIL or SKIP | The first member that is not PASS; at the top of the Confirm gate it does not stop (§6) |
 | `ANY` | One member is PASS; a SKIP before it does not block it | SKIP when no member is PASS and one is SKIP; else FAIL | The first member that is PASS |
 | `NOT` | Every member is FAIL ("none of these is true") | FAIL when the first member that is not FAIL is PASS; SKIP when it is SKIP | The first member that is not FAIL |
 

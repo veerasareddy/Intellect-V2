@@ -217,7 +217,7 @@ unique in this file. A keyed topic (`quotes`, `chain`, `bars`) has one row; its 
 | `EVENT topic.venues` | venue registry | Publish each venue's state, accounts and connect stage (REQ-UI-041) | T-API-146 |
 | `EVENT topic.quotes` | MarketHub | Publish the underlying quote of one instrument with age and quality | T-API-147 |
 | `EVENT topic.chain` | MarketHub | Publish the chain of one expiry with Greeks | T-API-148 |
-| `EVENT topic.bars` | MarketHub | Publish the bars of one contract and time frame | T-API-149 |
+| `EVENT topic.bars` | MarketHub | Publish the bars of one symbol or contract and one time frame | T-API-149 |
 | `EVENT topic.orders` | AccountAuthority | Publish working and recent single-leg orders | T-API-150 |
 | `EVENT topic.positions` | AccountAuthority | Publish single-leg positions with P&L and protection | T-API-151 |
 | `EVENT topic.spreads` | AccountAuthority | Publish open spreads with legs, combo orders and exit levels | T-API-152 |
@@ -440,7 +440,8 @@ the UI confirmation; it never skips a gate.
 `{ "kind": "ACKNOWLEDGE_RISK" | "OFF_PLATFORM_RESOLVED", "reauth": {…}, "ack_text": "…",
 "broker_reference": "…", "note": "…" }` is accepted only for an order in UNKNOWN (or
 UNKNOWN_OWNER_ACKNOWLEDGED for the second kind) after a fresh password (and TOTP) check.
-`ack_text` must repeat the worst-case exposure the engine shows. Neither kind releases a
+`ack_text` must repeat the worst-case exposure the engine shows. That is the amount reserved for the order,
+so it is 0 when nothing is reserved for it, as for a sell that closes (ADR-0053). Neither kind releases a
 reservation: ACKNOWLEDGE_RISK keeps everything; OFF_PLATFORM_RESOLVED ends the order and starts a
 LATE_FILL_WATCH that keeps quarantine and worst-case risk until the venue reports the order itself
 terminal, or the contract has expired with a matching post-expiry position; fill history alone never
@@ -642,7 +643,8 @@ hard stop still protects the position.
   order works: other sells are ended first (13 §5c). It is refused with `SESSION_CLOSED` outside the
   contract's session, and with `SELL_WOULD_EXCEED_LONG` while an earlier one is waiting or rests. It is
   for the whole open quantity, and for less only while a sell the engine did not send takes the room. A
-  stop exit that is decided after it replaces it (13 §5c), and the confirmation says so.
+  stop exit that is decided after it replaces it (13 §5c), and the confirmation says so. For the short
+  that a late sell left (13 §5c) it is a buy, with the rules and the refusals that stand there.
 - `COMMAND positions.flatten` on a ladder that runs is accepted and changes nothing. On an ended ladder
   it starts a new round.
 - `COMMAND orders.cancel` and `COMMAND orders.cancel_all` on a sell the engine placed for itself, a target
@@ -918,8 +920,8 @@ A command or a query on a definition that exists names it by `id`, beside the fi
   "instrument": "SPX", "direction": "CALL",
   "condition": { "group": "ALL", "members": [
     { "type": "ema_cross", "look_at": "SPX", "time_frame": "5m", "fast": 8, "slow": 21, "direction": "above" },
-    { "type": "rsi_threshold", "look_at": "SPX", "time_frame": "5m", "period": 14, "min": 55 },
-    { "type": "adx_threshold", "look_at": "SPX", "time_frame": "15m", "period": 14, "min": 20 } ] } }
+    { "type": "rsi_threshold", "look_at": "SPX", "time_frame": "5m", "length": 14, "relation": "above", "level": "55" },
+    { "type": "adx_threshold", "look_at": "SPX", "time_frame": "15m", "length": 14, "min": "20", "di": "any" } ] } }
 ```
 **Strategy definition body** (the lane fields of 12 §4, with ids):
 ```json
@@ -940,7 +942,7 @@ and `definition` the definition last made from it, or null. `COMMAND studio.crea
 makes a DRAFT of it, and is refused with `UNKNOWN_ID` while a scanner it listens to has not been made.
 **Validate** `COMMAND studio.validate {"draft_version": 4}` → accepted, then on `studio`:
 `{"id":"st_m2x9d1ab","draft_version":4,"state":"VALIDATED","warmup_bars":{"sc_7f3k2q4m":34},"slot_use":{"current":61,"adds":8,"limit":95},"draft_hash":"9f1c…"}`
-or `{"state":"REJECTED","reason_code":"RULE_PARAMETER_INVALID","evidence":{"path":"condition.members[1].min","allowed":"0–100","got":155}}`.
+or `{"state":"REJECTED","reason_code":"RULE_PARAMETER_INVALID","evidence":{"path":"condition.members[1].level","allowed":"0–100","got":"155"}}`.
 `slot_use` counts market-data subscriptions against the provider's certified capacity (REQ-STU-014).
 **Preview** `COMMAND studio.preview` (`id` alone; it runs the draft saved beside the definition, or the applied version when there is none) → accepted with the result:
 `{"engine":"REPLAY","label":"SIMULATED · …","kind":"SCANNER|STRATEGY","draft_hash":"9f1c…","sessions":5,"synthetic_sessions":1,"from":…,"to":…,"counts":[{"key":"moments","count":815},…],"samples":[{"at":…,"outcome":"SIGNAL|ENTRY|BYPASSED|OUTSIDE_WINDOW|COOLING|ONLY_IF_FAILED|ONLY_IF_SKIPPED|NO_STRIKE|NO_GO_WAIT|NO_GO|INSUFFICIENT_DATA","scanner":"…","contract":"…","strike":…,"premium":…,"gates":[{"name":"signal|only_if|confirm","verdict":"PASS|FAIL|SKIP","recorded":[{"path":[0],"on":"…","frame":"2m","type":"…","result":"PASS|FAIL|SKIP|NOT_EVALUATED","reason":"CODE: text"}],"note":"bars:150/200"}]}],"samples_total":78,"skipped":[{"code":"INSUFFICIENT_BARS","count":3}],"conditions":[{"gate":"signal","path":[0],"type":"…","on":"…","frame":"2m","pass":14,"fail":615,"skip":0,"not_evaluated":0}],"notes":["…"]}`.
@@ -1060,6 +1062,11 @@ Event envelope:
 - P&L-bearing topics are coalesced to at most 10 deltas per second (REQ-API-005).
 - A `heartbeat` message is sent every 2 s; the UI marks the engine link stale after 5 s and
   shows the banner of REQ-UI-007.
+- **A page that no longer reads (ADR-0053).** The page answers each heartbeat with the transport call
+  `{ "op": "heartbeat" }`, and it repeats this call every 2 s while it counts the link as stale. When no such call has come
+  for 5 s, the host sends the page nothing more, not even a heartbeat, so a page that still runs shows
+  the banner and never old figures as new ones. At the next call the host begins every topic of
+  the page again with a snapshot.
 
 | Topic | Key | Snapshot | Delta |
 |---|---|---|---|
@@ -1069,7 +1076,7 @@ Event envelope:
 | `venues` | — | each venue's state and accounts | state changes, the stage a connect attempt reached |
 | `quotes` | `{symbol}` | underlying quote with age and quality | each quote |
 | `chain` | `{symbol}:{expiry}` | full chain with Greeks | changed strikes |
-| `bars` | `{contract}:{tf}` | last N bars | new or replaced bar |
+| `bars` | `{symbol or contract}:{tf}` | last N bars | new or replaced bar |
 | `orders` | — | working and recent single-leg orders | upserts |
 | `positions` | — | single-leg positions with P&L and protection | upserts, removals |
 | `spreads` | — | open spreads with legs, combo orders and exit levels | upserts, removals |

@@ -66,6 +66,7 @@ carries a dated note at its top.
 | [0050](0050-the-date-library-and-small-corrections.md) | The date library, and ten small corrections | Accepted; freeze renewed (D-71) |
 | [0051](0051-what-the-first-engine-parts-found.md) | What the first engine parts found: orders, expiry, bars and the replay | Accepted; freeze renewed (D-73) |
 | [0052](0052-what-ledger-figures-and-journal-found.md) | What the ledger, the option figures and the journal found | Accepted; freeze renewed (D-74) |
+| [0053](0053-what-signals-settlement-and-update-found.md) | What the signals, the settlement and the update found | PROPOSED; waits for the owner |
 
 ## 2. Owner decision register
 
