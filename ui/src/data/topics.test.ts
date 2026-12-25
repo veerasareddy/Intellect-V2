@@ -233,6 +233,20 @@ describe('a lost connection', () => {
     expect(copy.get()).toEqual(EMPTY)
   })
 
+  it('starts one new subscription for a reader that asks for a retry whenever the copy is not current', () => {
+    const t = fake()
+    const copy = t.config()
+    const calls = () => t.sent.filter((call) => /^(un)?subscribe/.test(call))
+    copy.subscribe(() => { if (!copy.get().current) copy.retry() })
+    t.push(snapshot(1))
+    t.push('not a message')
+    expect(calls()).toEqual(['subscribe config', 'unsubscribe config', 'subscribe config'])
+    t.push(snapshot(2))
+    expect(copy.get()).toEqual(held(2))
+    t.push('not a message') // the next failure is healed as well
+    expect(calls()).toHaveLength(5)
+  })
+
   it('is not current after a change that could not be applied, until retry heals it', () => {
     let send: (event: TopicEvent<number, number>) => void = () => undefined
     const sum = topicCopies<number, number>((_key, listener) => { send = listener; return () => Promise.resolve() }, (held, change) => {

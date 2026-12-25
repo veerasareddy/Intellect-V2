@@ -5,14 +5,14 @@ import { readFileSync } from 'node:fs'
 import { expect, test as base, type Page } from '@playwright/test'
 import { createReplay, readRecording } from './replay'
 
-type Options = Parameters<typeof createReplay>[1]
+type Options = Parameters<typeof createReplay>[1] & { readonly late?: boolean }
 interface Engine {
   /** Before the page is opened: the name of a file in `tests/fixtures`, or exchanges a test writes. */
   readonly play: (recording: string | object, options?: Options) => Promise<ReturnType<typeof createReplay>>
 }
 
 /** Runs in the page before its scripts. It can use nothing from outside its own body. */
-function shim() {
+function shim(late: boolean) {
   interface Call { channel?: { id: number }; request: { op?: string; topics?: string[] } }
   type Reply = { answer: unknown; events: { topic: string }[] } | null
   const page = window as unknown as Record<string, unknown> & { replayCall: (command: string, request: unknown) => Promise<Reply> }
@@ -40,7 +40,8 @@ function shim() {
         else channels.delete(topic)
       }
       // Before the answer: the real shell can send a message before the call that caused it returns.
-      reply.events.forEach(deliver)
+      if (late) setTimeout(() => { reply.events.forEach(deliver) })
+      else reply.events.forEach(deliver)
       return reply.answer
     },
   }
@@ -51,7 +52,7 @@ const fixture = (name: string): unknown => JSON.parse(readFileSync(new URL(`../f
 async function install(page: Page, recording: string | object, options?: Options) {
   const replay = createReplay(readRecording(typeof recording === 'string' ? fixture(recording) : recording), options)
   await page.exposeFunction('replayCall', (command: string, request: unknown) => replay.call(command, request))
-  await page.addInitScript(shim)
+  await page.addInitScript(shim, options?.late === true)
   return replay
 }
 

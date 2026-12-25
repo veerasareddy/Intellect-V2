@@ -27,11 +27,11 @@ const CALCULATIONS = [
 
 /** Names a function of each kind would have, as whole words with a space between. */
 const FUNCTIONS = [
-  ['rule evaluation', /\b(evaluate (rules?|conditions?|signals?|scanners?|gates?)|cross(es|ed) (above|below)|(rule|condition) (matches|holds|passes))\b/],
-  ['sizing', /\b(position size|size (position|order|trade)|(compute|calc) size|(contracts|quantity|qty) for|max (contracts|qty))\b/],
-  ['ledger', /\b((realized|unrealized|compute|calc) pnl|cost basis|av(era)?g cost|(apply|book) fill|post ledger)\b/],
-  ['protection', /\b(stop (price|level)|trail(ing)? stop|ratchet|protective stop|should exit|exit due)\b/],
-  ['fill', /\b((simulate|try) fill|fill price|fill order|match order)\b/],
+  ['rule evaluation', /\b(evaluate (rule|condition|signal|scanner|gate)|cross(es|ed) (above|below)|(rule|condition) (matches|holds|passes))s?\b/],
+  ['sizing', /\b(position size|size (position|order|trade)|(compute|calc) size|(contracts|quantity|qty) for|max (contracts|qty))s?\b/],
+  ['ledger', /\b((realized|unrealized|compute|calc) pn ?l|cost basis|(avg|average) cost|(apply|book) fill|post ledger)s?\b/],
+  ['protection', /\b(stop (price|level)|trail(ing)? stop|ratchet|protective stop|should exit|exit due)s?\b/],
+  ['fill', /\b((simulate|try) fill|fill price|fill order|match order)s?\b/],
 ]
 
 const wordsOf = (name) => name.split(/_|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])/).map((word) => word.toLowerCase())
@@ -63,8 +63,8 @@ function kindOfCalculation(operator, left, right) {
     && ((holds(a, c.one) && holds(b, c.other)) || (!c.ordered && holds(b, c.one) && holds(a, c.other))))?.kind
 }
 
-/** A name with a capital first letter is a component, which shows and does not compute. */
-const kindOfFunction = (name) => (/^[A-Z]/.test(name) ? undefined : FUNCTIONS.find(([, pattern]) => pattern.test(wordsOf(name).join(' ')))?.[0])
+/** A name with a capital first letter is a component, and one with such an ending gives a text or a part of a page: they show and do not compute. */
+const kindOfFunction = (name) => (/^[A-Z]|(Text|Label|Tone|Cell|Row|Note|Form)$/.test(name) ? undefined : FUNCTIONS.find(([, pattern]) => pattern.test(wordsOf(name).join(' ')))?.[0])
 
 /** The name a function goes by, or null. */
 function functionName(node) {

@@ -38,16 +38,17 @@ const PLANTED: Record<string, readonly string[]> = {
     'const pnl = (exitPrice - entryPrice) * qty', 'const v = fill.qty * fill.price', 'const v = contracts * bid', 'const avg = totalCost / filledQty',
     'let cost = premium; cost *= multiplier', 'const v = Number(f.price) * size.qty', 'const v = entry.price.valueOf() * qty',
     'function realizedPnl(f) { return f }', 'const costBasis = function (f) { return f }', 'const applyFill = (f) => f',
+    'function applyFills(f) { return f }', 'const averageCost = (f) => f', 'const realizedPnL = (f) => f',
   ],
   protection: [
     'const out = bid <= stopPrice', 'const out = row.stop_loss >= row.mark', 'if (option.last < trail.floor) sell()',
-    'const stop = entry * (1 - stopPct / 100)', 'function trailingStop(p) { return p }', 'const shouldExit = (p) => p',
+    'const stop = entry * (1 - stopPct / 100)', 'function trailingStop(p) { return p }', 'const shouldExit = (p) => p', 'const trailingStops = (p) => p',
     // The form of the exits in the frozen mock (`src/engine/spreadExits.ts`).
     'const stopLossNet = plan.netEntry * (1 + sl)', 'const takeProfitNet = plan.netEntry * (1 - tp)',
   ],
   fill: [
     'const done = limit >= option.ask', 'if (option.bid > order.limit_price) fill()', 'const done = limitPrice >= mid',
-    'function simulateFill(o) { return o }', 'const fillPrice = (o) => o',
+    'function simulateFill(o) { return o }', 'const fillPrice = (o) => o', 'const matchOrders = (o) => o',
   ],
 }
 
@@ -76,7 +77,8 @@ describe('the lint against engine logic (T-UI-056)', () => {
     'const n = items.length > limit', 'const t = price * 100', 'const g = profit > 0', 'function sizeProblem(f) { return f }',
     'const limitExit = (id) => id', 'const stopSystem = () => 1', 'const avgCost = row.avg_cost', 'const show = row.qty > 0',
     'const label = `${price} x ${qty}`', 'const n = data.target > 0', 'const p = Math.abs(strike - atm) < step / 2',
-    'const quantityFormat = (q) => q', 'function QuantityForm() { return 1 }', 'const StopPriceCell = (p) => p', 'const n = Math.floor(price) > 0',
+    'const quantityFormat = (q) => q', 'function QuantityForm() { return 1 }', 'const StopPriceCell = (p) => p', 'const stopPriceText = (p) => p', 'const fillPriceText = (p) => p',
+    'const n = Math.floor(price) > 0',
   ])('lets the display code %s be', async (code) => {
     expect(await findings(code)).toEqual([])
   })
