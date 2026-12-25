@@ -10,7 +10,7 @@ use crate::definition::{DefinitionVersion, ScannerId, StrategyId};
 use crate::enums::{Book, Shield, VogOutcome, WealthPlan, closed_enum};
 use crate::id::{ConfigVersion, DecisionId};
 use crate::market_types::{Greeks, HistoryState, OptionFigures, Quote, Timed, Unqualified};
-use crate::num::{Pct, Px};
+use crate::num::{Pct, Px, Reading};
 use crate::reason::{Evidence, Reason, ReasonCode};
 use crate::rule::{LookAt, TimeFrame};
 use crate::scope::{AccountRef, UnderlyingId};
@@ -399,6 +399,33 @@ pub enum Outcome {
     Suppressed(Reason),
 }
 
+/// How the chosen strike stood at the signal, on its own chart of 2 minutes (10 §2, ADR-0050). It
+/// judges nothing. `None`: the snapshot did not hold the value.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StrikeState {
+    pub ema_8: Option<Reading>,
+    pub ema_21: Option<Reading>,
+    pub ema_50: Option<Reading>,
+    pub sma_18: Option<Reading>,
+    /// The states of Moxy (11 §5). MOM: bull.
+    pub moxy_bullish: Option<bool>,
+    /// ACCEL: up.
+    pub moxy_up: Option<bool>,
+    /// ZERO: above.
+    pub moxy_above_zero: Option<bool>,
+    /// The last Heikin-Ashi bars.
+    pub candles: Option<Candles>,
+    /// All completed bars that its chart had.
+    pub bars: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Candles {
+    /// Those that closed above their open.
+    pub green: u32,
+    pub of: u32,
+}
+
 /// The payload of the journal record `DecisionRecorded`: one for each signal and each manual order
 /// (12 §5, REQ-SIG-006).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -416,13 +443,15 @@ pub struct Decision {
     pub receipt: Option<ConfigReceipt>,
     pub outcome: Outcome,
     pub trace: PipelineTrace,
+    /// `None`: no strike was chosen.
+    pub strike: Option<StrikeState>,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::market_types::{FeedEpoch, QuoteSide};
-    use crate::num::{CurrencyCode, Money, Qty, Reading};
+    use crate::num::{CurrencyCode, Money, Qty};
     use crate::reason::EvidenceValue;
     use crate::scope::InstrumentId;
     use crate::stored::is_its_sample;
@@ -667,6 +696,17 @@ mod tests {
                 stamp(Stage::FeedRx, 1, None),
                 stamp(Stage::Rules, 40, Some(3)),
             ],
+            strike: Some(StrikeState {
+                ema_8: Some(Reading::from_millionths(1)),
+                ema_21: Some(Reading::from_millionths(2)),
+                ema_50: Some(Reading::from_millionths(3)),
+                sma_18: Some(Reading::from_millionths(4)),
+                moxy_bullish: Some(true),
+                moxy_up: Some(false),
+                moxy_above_zero: None,
+                candles: Some(Candles { green: 5, of: 6 }),
+                bars: Some(7),
+            }),
         }
     }
 
@@ -701,6 +741,10 @@ mod tests {
             receipt: None,
             outcome: Outcome::Suppressed(Reason::new(ReasonCode::UnknownId, [])),
             trace: vec![],
+            strike: Some(StrikeState {
+                moxy_above_zero: Some(true),
+                ..StrikeState::default()
+            }),
         }
     }
 
@@ -736,6 +780,7 @@ mod tests {
             receipt: None,
             outcome: Outcome::Suppressed(Reason::new(ReasonCode::UnknownId, evidence)),
             trace: vec![],
+            strike: None,
         }
     }
 
@@ -758,11 +803,13 @@ mod tests {
     const REFUSED: &str = "\
         019b76daa87b7f5a875ca9ea93f1edc50002011469626b723a70617065723a44553132333435363718535058\
         573a5350583a32303236313131323a353930303a43020a0080a4e80301a0c21e000102dc0100000000000000\
-        0000000000010901010462617273019003000000020a554e4b4e4f574e5f494401046b696e640004626f6f6b00";
+        0000000000010901010462617273019003000000020a554e4b4e4f574e5f494401046b696e640004626f6f6b00\
+        00";
     const NO_GO: &str = "\
         019b76daa87b7f5a875ca9ea93f1edc5010700000a7370785f6f73735f326d030f7370785f6f73735f63616c\
         6c5f326d010102010002d00f90df248c06000001165151513a5151513a32303236313131323a3631303a5000\
-        01040101046261727301900300010100020a554e4b4e4f574e5f49440000";
+        01040101046261727301900300010100020a554e4b4e4f574e5f49440000010000000000000101\
+        0000";
     const APPROVED: &str = "\
         019b76daa87b7f5a875ca9ea93f1edc5010701000a7370785f6f73735f326d030f7370785f6f73735f63616c\
         6c5f326d010018535058573a5350583a32303236313131323a353930303a4301a0b1ee0301d00fd0e20e9e0f\
@@ -781,7 +828,7 @@ mod tests {
         1caaff8a020c7269736b5f6361706974616c0480c8afa025000e6163636f756e74206571756974790a746172\
         6765745f70637402a0c21e1a6c616e652e7370785f6f73735f326d2e7461726765745f706374011c696e7374\
         72756d656e742e5350582e737472696b655f77696e646f77010b656e7472795f6c696d697403c0dcea030380\
-        a4e8030c4f55545f4f465f53434f5045000200020003500103";
+        a4e8030c4f55545f4f465f53434f504500020002000350010301010201040106010801010100000105060107";
 
     #[test]
     fn a_verdict_and_an_outcome_are_their_registered_texts_in_json() {

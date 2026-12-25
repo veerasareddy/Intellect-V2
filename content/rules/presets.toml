@@ -35,3 +35,26 @@ members = [
     { type = "ema_relation", look_at = "SPY", time_frame = "10m", fast = 8, slow = 21, relation = "below" },
     { type = "adx_threshold", look_at = "SPY", time_frame = "5m", length = 14, min = "20", di = "any" },
 ]
+
+# The same for a call and a put: the price of the option that is to be bought has to rise (12 §6).
+[confirm.standard]
+group = "ALL"
+members = [
+    { type = "moxy_momentum", look_at = "OPTION_STRIKE", time_frame = "2m", state = "bullish" },
+    { type = "moxy_accel", look_at = "OPTION_STRIKE", time_frame = "2m", state = "up" },
+    { type = "ema_relation", look_at = "OPTION_STRIKE", time_frame = "2m", fast = 8, slow = 21, relation = "above" },
+    { type = "ema_relation", look_at = "OPTION_STRIKE", time_frame = "2m", fast = 21, slow = 50, relation = "above" },
+    { type = "ha_candles", look_at = "OPTION_STRIKE", time_frame = "2m", n = 2, m = 2, colour = "green" },
+]
+
+[confirm.strict]
+group = "ALL"
+members = [
+    { type = "moxy_momentum", look_at = "OPTION_STRIKE", time_frame = "2m", state = "bullish" },
+    { type = "moxy_accel", look_at = "OPTION_STRIKE", time_frame = "2m", state = "up" },
+    { type = "moxy_zero", look_at = "OPTION_STRIKE", time_frame = "2m", relation = "above" },
+    { type = "ema_relation", look_at = "OPTION_STRIKE", time_frame = "2m", fast = 8, slow = 21, relation = "above" },
+    { type = "ema_relation", look_at = "OPTION_STRIKE", time_frame = "2m", fast = 21, slow = 50, relation = "above" },
+    { type = "ha_candles", look_at = "OPTION_STRIKE", time_frame = "2m", n = 3, m = 3, colour = "green" },
+    { type = "sma_relation", look_at = "OPTION_STRIKE", time_frame = "2m", length = 18, relation = "above" },
+]

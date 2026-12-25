@@ -536,6 +536,67 @@ registry! {
             field("strategy", Kind::Text("StrategyId")),
             field("conditions", Kind::Items(&[text("path"), text("rule_type"), text("result")])),
         ];
+    // `delta` is that of the nearest strike. Both are none when no strike of that side has a delta.
+    NoStrikeInTolerance: "NO_STRIKE_IN_TOLERANCE", Signal,
+        "No {direction} option of {instrument} has a delta near enough to the one that this \
+         strategy asks for, so nothing is traded. This is the rule working. Nothing to do: the \
+         next signal is checked again",
+        &[
+            field("instrument", Kind::Text("InstrumentId")),
+            text("direction"),
+            field("target_delta", Kind::Reading),
+            field("tolerance", Kind::Reading),
+            Field { name: "nearest", kind: Kind::Text("ContractId"), may_be_absent: true },
+            Field { name: "delta", kind: Kind::Reading, may_be_absent: true },
+        ];
+    // 05 §5 lists the values of `state` and the forms of each `cause`, here and in the next two.
+    QuoteNotQualified: "QUOTE_NOT_QUALIFIED", Signal,
+        "The quote of this contract cannot be used for an order now, because {cause}, so no order \
+         is sent on it. This is the rule working. Nothing to do: the next check looks at the \
+         quote again",
+        &[field("contract", Kind::Text("ContractId")), text("state"), text("cause")];
+    VogInsufficientData: "VOG_INSUFFICIENT_DATA", Signal,
+        "This strike has {cause}, so it is not traded. {next_step}",
+        &[
+            field("bars", Kind::Integer),
+            field("required", Kind::Integer),
+            field("contract", Kind::Text("ContractId")),
+            text("cause"),
+            text("next_step"),
+        ];
+    // `path` is the place in the definition of the strategy.
+    VogNoGo: "VOG_NO_GO", Signal,
+        "This strike is not traded, because {cause}. This is the rule working. Nothing to do: the \
+         next signal is checked again",
+        &[
+            field("strategy", Kind::Text("StrategyId")),
+            field("contract", Kind::Text("ContractId")),
+            text("cause"),
+            field("conditions", Kind::Items(&[text("path"), text("rule_type"), text("result")])),
+        ];
+    // `contract` is none when the signal names no strike.
+    DuplicateSignal: "DUPLICATE_SIGNAL", Signal,
+        "This signal was not judged, because this strategy has had the same signal before, and one \
+         signal makes one trade at most. This is the rule working. Nothing to do: the first one has \
+         a record of its own",
+        &[
+            field("strategy", Kind::Text("StrategyId")),
+            field("scanner", Kind::Text("ScannerId")),
+            field("instrument", Kind::Text("InstrumentId")),
+            text("direction"),
+            Field { name: "contract", kind: Kind::Text("ContractId"), may_be_absent: true },
+            field("bar_close", Kind::At),
+        ];
+    // An adjustment (REQ-CFG-010) has the same three values beside its code.
+    AdjustedToTick: "ADJUSTED_TO_TICK", Config,
+        "This price was put onto a price step that the contract can be ordered at. The price of an \
+         entry goes down to the step, and that of a target goes up. The price before and the price \
+         after stand beside this. This is the rule working. Nothing to do",
+        &[
+            text("field"),
+            field("configured", Kind::Price),
+            field("applied", Kind::Price),
+        ];
 }
 
 impl fmt::Display for ReasonCode {

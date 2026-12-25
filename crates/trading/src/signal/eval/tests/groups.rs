@@ -133,6 +133,88 @@ fn t_stu_007_what_was_not_reached_is_recorded_with_all_that_is_in_it() {
     assert_eq!(recorded.collect::<Vec<_>>(), expected);
 }
 
+/// The table of 12 §6, in which no group stops.
+fn without_any_stop(kind: &str, members: &[Verdict]) -> Verdict {
+    let skipped = members.iter().find(|it| matches!(it, Skip(_)));
+    let (one, gives, none) = match kind {
+        "ALL" => (Fail, Fail, Pass),
+        "ANY" => (Pass, Pass, Fail),
+        "NOT" => (Pass, Fail, Pass),
+        other => panic!("{other}"),
+    };
+    if members.contains(&one) {
+        gives
+    } else {
+        skipped.copied().unwrap_or(none)
+    }
+}
+
+/// The second time of the Confirm gate every member of every group is judged, by the table of 12 §6.
+/// Where 12 §10 says PASS or FAIL, it says the same. Shown on every tree of one or two members, of
+/// which each is a result or a group of one or two results, and on every tree of three results.
+#[test]
+fn t_sig_008_without_any_stop_every_group_is_what_12_6_says() {
+    let mut scene = scene();
+    scene.strike(CALL);
+    let (market, strike) = (scene.market(), scene.strike.clone().unwrap());
+    let (kinds, results) = (["ALL", "ANY", "NOT"], [Pass, Fail, Skip(Stale)]);
+    // The kind of a member that is a group, and the results in it.
+    let mut members: Vec<_> = results.map(|one| (None, vec![one])).into();
+    for (kind, one) in kinds
+        .iter()
+        .flat_map(|kind| results.map(|one| (*kind, one)))
+    {
+        members.push((Some(kind), vec![one]));
+        members.extend(results.map(|two| (Some(kind), vec![one, two])));
+    }
+    assert_eq!(members.len(), 3 + 3 * (3 + 9));
+    let written = members.iter().map(|(kind, inside)| {
+        let inside: Vec<_> = inside.iter().map(|it| member(*it)).collect();
+        kind.map_or_else(
+            || inside[0].clone(),
+            |kind| json!({ "group": kind, "members": inside }),
+        )
+    });
+    let written: Vec<_> = written.collect();
+    let mut trees: Vec<Vec<usize>> = Vec::new();
+    for one in 0..members.len() {
+        trees.push(vec![one]);
+        trees.extend((0..members.len()).map(|two| vec![one, two]));
+    }
+    trees.extend((0..27).map(|at| vec![at / 9, at / 3 % 3, at % 3]));
+    assert_eq!(trees.len(), 39 + 39 * 39 + 27);
+
+    // Behind a SKIP of 12 §10: a FAIL that it hides, and a PASS that is none.
+    let (mut hidden, mut no_pass) = (0, 0);
+    for (tree, kind) in trees.iter().flat_map(|tree| kinds.map(|kind| (tree, kind))) {
+        let own: Vec<_> = tree.iter().map(|at| &written[*at]).collect();
+        let conditions = SHIPPED.compile(&group(json!({ "group": kind, "members": own })));
+        let mut given = Vec::new();
+        let mut recorded = Vec::new();
+        for (kind, inside) in tree.iter().map(|at| &members[*at]) {
+            let own = kind.map(|kind| without_any_stop(kind, inside));
+            given.push(own.unwrap_or(inside[0]));
+            recorded.extend(own);
+            recorded.extend(inside);
+        }
+        let wanted = without_any_stop(kind, &given);
+        recorded.insert(0, wanted);
+
+        let (verdict, nodes) = evaluate_to_the_end(&conditions, &market, &strike);
+        assert_eq!(verdict, wanted, "{kind} {tree:?}");
+        let nodes: Vec<_> = nodes.iter().map(|node| node.verdict.unwrap()).collect();
+        assert_eq!(nodes, recorded, "{kind} {tree:?}");
+        match evaluate(&conditions, &market, Some(&strike)).0 {
+            Skip(_) => {
+                hidden += u32::from(verdict == Fail);
+                no_pass += u32::from(verdict == Pass);
+            }
+            settled => assert_eq!(verdict, settled, "{kind} {tree:?}"),
+        }
+    }
+    assert_eq!((hidden, no_pass), (532, 58));
+}
+
 /// What a condition compared stands in the record, also of a FAIL. A number of the definition is
 /// there too, so that the record can be read alone.
 #[test]

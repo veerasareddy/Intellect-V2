@@ -447,6 +447,10 @@ impl Rule {
                 Some(value)
             }
             Err(reason) => {
+                // An error of the engine is said before a value that the market did not give.
+                if reason == SkipReason::NotBuilt {
+                    missing = Some(reason);
+                }
                 missing.get_or_insert(reason);
                 None
             }
@@ -544,7 +548,8 @@ impl Operand {
         let since = |bars| -> Result<_, SkipReason> {
             Ok((price(bar(back)?.close), price(bar(back + bars)?.open)))
         };
-        let less = |one: Reading, other| one.checked_sub(other).map_err(|_| SkipReason::NoValue);
+        // Both prices are there. That no number holds their difference is no missing value.
+        let less = |one: Reading, other| one.checked_sub(other).map_err(|_| SkipReason::NotBuilt);
         match self.what {
             What::Open => Ok(price(bar(back)?.open)),
             What::Close => Ok(price(bar(back)?.close)),

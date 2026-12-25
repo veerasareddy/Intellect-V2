@@ -411,7 +411,7 @@ fn rules(side: Right, kind: &str, members: &[Value]) -> OnlyIfRules {
         preset: Preset::Custom,
         condition: Some(group(tree)),
     };
-    let own = GateRules::compile(&SHIPPED, &gate);
+    let own = GateRules::compile(&SHIPPED, &gate).unwrap();
     match side {
         Right::Call => OnlyIfRules {
             call: own,
@@ -429,7 +429,7 @@ fn off() -> GateRules {
         preset: Preset::Off,
         condition: None,
     };
-    GateRules::compile(&SHIPPED, &gate)
+    GateRules::compile(&SHIPPED, &gate).unwrap()
 }
 
 #[test]

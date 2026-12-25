@@ -369,7 +369,21 @@ pub fn evaluate(
     strike: Option<&OptionState>,
 ) -> (Verdict, Vec<NodeResult>) {
     let mut nodes = Vec::new();
-    let verdict = conditions.judge(&Moment { market, strike }, &[], &mut nodes);
+    let verdict = conditions.judge(&Moment { market, strike }, &[], true, &mut nodes);
+    (verdict, nodes)
+}
+
+/// The second time of the Confirm gate (12 §6): no group stops, so every condition has a result, and
+/// in each group a SKIP counts only when no other member settles it. Where [`evaluate`] says PASS or
+/// FAIL, this says the same.
+pub(super) fn evaluate_to_the_end(
+    conditions: &Conditions,
+    market: &MarketSnapshot,
+    strike: &OptionState,
+) -> (Verdict, Vec<NodeResult>) {
+    let strike = Some(strike);
+    let mut nodes = Vec::new();
+    let verdict = conditions.judge(&Moment { market, strike }, &[], false, &mut nodes);
     (verdict, nodes)
 }
 
@@ -393,7 +407,11 @@ impl Moment<'_> {
     }
 
     /// The instrument, or the underlying of the option, and the chart.
-    fn find(&self, look_at: LookAt, frame: TimeFrame) -> Option<(&InstrumentState, &Chart)> {
+    pub(super) fn find(
+        &self,
+        look_at: LookAt,
+        frame: TimeFrame,
+    ) -> Option<(&InstrumentState, &Chart)> {
         let (instrument, own) = match look_at {
             LookAt::Instrument(instrument) => (instrument, None),
             LookAt::OptionStrike => {
@@ -409,7 +427,11 @@ impl Moment<'_> {
     }
 
     /// The chart that a condition reads, or why it may not be read (12 §10).
-    fn chart(&self, look_at: LookAt, time_frame: TimeFrame) -> Result<&Chart, SkipReason> {
+    pub(super) fn chart(
+        &self,
+        look_at: LookAt,
+        time_frame: TimeFrame,
+    ) -> Result<&Chart, SkipReason> {
         let found = self.find(look_at, time_frame);
         let (state, chart) = found.ok_or(SkipReason::FrameNotBuilt)?;
         let own = self.strike.filter(|_| look_at == LookAt::OptionStrike);
@@ -427,31 +449,42 @@ impl Moment<'_> {
 }
 
 impl Conditions {
-    fn judge(&self, moment: &Moment<'_>, path: &[u16], nodes: &mut Vec<NodeResult>) -> Verdict {
+    /// `stops`: the members behind the one that settles it are left out, here and in every group
+    /// inside.
+    fn judge(
+        &self,
+        moment: &Moment<'_>,
+        path: &[u16],
+        stops: bool,
+        nodes: &mut Vec<NodeResult>,
+    ) -> Verdict {
         let place = nodes.len();
         nodes.push(self.node(path));
         let (mut settled, mut skipped) = (None, None);
         for (member, path) in with_paths(&self.members, path) {
-            if settled.is_some() {
+            if stops && settled.is_some() {
                 member.leave_out(&path, nodes);
                 continue;
             }
             let given = match member {
-                Part::Group(group) => group.judge(moment, &path, nodes),
+                Part::Group(group) => group.judge(moment, &path, stops, nodes),
                 Part::Leaf(leaf) => leaf.judge(moment, &path, nodes),
             };
-            settled = settles(self.kind, given);
-            if let Verdict::Skip(_) = given {
-                skipped.get_or_insert(given);
+            let skips = matches!(given, Verdict::Skip(_));
+            if skips {
+                skipped = skipped.or(Some(given));
+            }
+            if stops || !skips {
+                settled = settled.or(settles(self.kind, given));
             }
         }
         let at_the_end = match self.kind {
             // Validate refuses an empty group, and "all of nothing" is not true here either.
             _ if self.members.is_empty() => Verdict::Skip(SkipReason::RuleUnsupported),
             GroupKind::All | GroupKind::Not => Verdict::Pass,
-            GroupKind::Any => skipped.unwrap_or(Verdict::Fail),
+            GroupKind::Any => Verdict::Fail,
         };
-        let verdict = settled.unwrap_or(at_the_end);
+        let verdict = settled.or(skipped).unwrap_or(at_the_end);
         if let Some(own) = nodes.get_mut(place) {
             own.verdict = Some(verdict);
         }
