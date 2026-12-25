@@ -9,8 +9,10 @@ import { ACCEPTED, contractSchema, createBridge, insideApp, type Answer, type To
 export const KEEP_ID = 'backups.keep'
 const SECTION_NAME = 'Updates & Backups'
 
-const waiting = contractSchema<ConfigWaitingItem>()(z.strictObject({ field: z.string(), in_force: z.number(), value: z.number(), version: z.number(), waits_for: z.enum(['NEXT_FLAT', 'RESTART']) }))
-const section = contractSchema<ConfigSection>()(z.strictObject({ version: z.number(), values: z.record(z.string(), z.number()), waiting: z.array(waiting) }))
+/** What the value stands for, only the type of its setting says. */
+const settingValue = z.union([z.boolean(), z.number(), z.string(), z.array(z.string()), z.null()])
+const waiting = contractSchema<ConfigWaitingItem>()(z.strictObject({ field: z.string(), in_force: settingValue, value: settingValue, version: z.number(), waits_for: z.enum(['NEXT_FLAT', 'RESTART']) }))
+const section = contractSchema<ConfigSection>()(z.strictObject({ version: z.number(), values: z.record(z.string(), settingValue), waiting: z.array(waiting) }))
 const saved = contractSchema<ConfigDraftSaved>()(z.strictObject({ draft_hash: z.string(), command_id: z.string() }))
 const snapshot = contractSchema<ConfigSnapshot>()(z.strictObject({ version: z.number(), waiting: z.array(waiting) }))
 const outcome = contractSchema<ConfigOutcome>()(z.discriminatedUnion('state', [

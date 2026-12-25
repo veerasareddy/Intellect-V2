@@ -12,7 +12,7 @@ export type SystemVersionRequest = Record<symbol, never>;
 
 export type SystemVersion = { build_version: string, build_commit: string, contract_version: string, };
 
-export type SettingValue = number;
+export type SettingValue = boolean | number | string | Array<string> | null;
 
 export type ConfigWaitingItem = { field: string, in_force: SettingValue, value: SettingValue, version: number, waits_for: "NEXT_FLAT" | "RESTART", };
 
