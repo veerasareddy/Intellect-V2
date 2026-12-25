@@ -3,7 +3,7 @@
 **Task:** M0-54 · **Written:** 2026-12-24 by Claude Opus 5.6, in the place of Claude Fable 5.2, whose
 task it is and who is not available before 2026-12-30 · **Reviewed:** by a second Opus session (eight
 points) and then by Claude Sonnet 5.6 (six points); neither wrote it, and all points are worked in ·
-**Decides:** Veera
+**Decided:** by Veera on 2026-12-24, as proposed (D-62)
 
 **Data:** `testdata/perf/m0/`, four result sets of one program on one commit (`d78cb8e`). Every figure
 here is from there or worked out from it, and then it says so.
@@ -163,6 +163,6 @@ frames written). Doctor watches the free space (REQ-REL-009, `disk_free_mb` in 2
 
 ## 7. What happens after the decision
 
-The decision is recorded in the register and with the storage decision of ADR-0031 §7. The constant
-`CHECKPOINT_THRESHOLD` in `crates/storage/src/journal.rs` already is 1,000; its comment stops calling it
-provisional. If the owner chooses another value, the constant is set to it (M0-54).
+The owner took the three proposals of section 1 on 2026-12-24. The decision is D-62 in the register, and
+ADR-0031 names it. The constant `CHECKPOINT_THRESHOLD` in `crates/storage/src/journal.rs` already was
+1,000; its comment no longer calls it provisional.

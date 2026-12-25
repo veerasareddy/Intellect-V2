@@ -3,9 +3,10 @@
 > **Amended by ADR-0035 on 2026-12-23** (owner decision D-43): tables that record broker facts carry no foreign key and no check a broker fact could break; a fact that matches nothing is stored and blocks its ExposureKey. Where the two differ, the later record wins.
 > **Amended by ADR-0036 on 2026-12-23** (owner decision D-46): SQLite's automatic checkpoint is off on the journal's write connection; the journal writer checkpoints when it is idle, and the threshold comes from the M0 measurement. Where the two differ, the later record wins.
 > **Amended by ADR-0041 on 2026-12-24** (owner decisions D-46 and D-50): two threads are added, the emergency writer and the watchdog. The core's queue takes the writers' answers after venue events. A hung commit follows the emergency path of step 6, and the records of `emergency.log` enter the journal at the next start or at the owner's Resume. The owner renewed the freeze with that record the same day (D-61). Where the two differ, the later record wins.
+> **Measured and confirmed on 2026-12-24** (step 7, owner decision D-62): the storage design stays. The checkpoint threshold is 1,000 frames, and the write-ahead file has no hard limit for now. Report: `docs/proposals/2026-12-24-m0-storage-report.md`. The measurement is repeated in M2 at recorded rates.
 
 **Status:** Accepted — owner decision D-40, 2026-12-23 (change register rows CR-10 and CR-11).
-The storage half is confirmed or changed by the measurement in step 7.
+The storage half is confirmed by the measurement in step 7 (D-62).
 **Supersedes:** ADR-0002 (one pinned thread per account), ADR-0004 (memory-mapped segment log),
 REQ-A-027, REQ-PERF-008, the compute stretch table of 03 §1b. **Amends:** ADR-0011 (the durable
 commit is a SQLite commit), ADR-0014 (crate contents).
