@@ -218,7 +218,7 @@ The diagram shows the usual paths. The table is complete.
 | ACKED or PARTIAL | A cancel or a change that was decided is withdrawn by the trading core before its release, because its record did not become durable in time (10 §2), the venue cannot be reached, or nothing asks for it any more (a new price, and an exit is decided) | ACKED or PARTIAL, as it was: the order still counts everywhere and keeps its reservation. The cancel or change is decided again, with a new identifier, while its reason stands. The order is looked up once, and the answer is journaled as its state (10 §2) | T-FSM-252 |
 | SUBMITTING, ACKED, PARTIAL or REPLACE_PENDING | The venue cancels the order and the engine had not asked for it | CANCELLED (terminal) + the venue's reason | T-FSM-247 |
 | ACKED or PARTIAL | The order sync of a venue in SYNCING, or a reconciliation, does not find the order | UNKNOWN(NOT_FOUND) | T-FSM-250 |
-| SUBMITTING, ACKED, PARTIAL, CANCEL_PENDING, REPLACE_PENDING, UNKNOWN or UNKNOWN_OWNER_ACKNOWLEDGED | The venue reports the order ended, and its final filled quantity is above the executions in the ledger | UNKNOWN(`EXECUTIONS_MISSING`), or UNKNOWN_OWNER_ACKNOWLEDGED when it was that: still counted. The execution history is asked at once | T-FSM-256 |
+| SUBMITTING, ACKED, PARTIAL, CANCEL_PENDING, REPLACE_PENDING, UNKNOWN or UNKNOWN_OWNER_ACKNOWLEDGED | The venue reports the order ended, and its final filled quantity is above the executions in the ledger. Or it reports FILLED with fewer contracts than the order has, while it does not name that number as the whole quantity and no change explains it (ADR-0053) | UNKNOWN(`EXECUTIONS_MISSING`), or UNKNOWN_OWNER_ACKNOWLEDGED when it was that: still counted. The execution history is asked at once | T-FSM-256 |
 | SUBMITTING, ACKED, PARTIAL, CANCEL_PENDING, REPLACE_PENDING, UNKNOWN or UNKNOWN_OWNER_ACKNOWLEDGED | A code or a message for the order that is on none of the venue's certified lists | The same state. It is logged with the venue's text. It rejects nothing and starts no retry, and every timer runs on | T-FSM-253 |
 | ACKED, PARTIAL, CANCEL_PENDING or REPLACE_PENDING | The venue reports the order filled completely, every execution up to its final filled quantity is in the ledger, and the engine still counted more, because an increase was pending or unsettled. The answer to a query that a refused cancel or an unanswered change has started is settled by the row of that query | FILLED (terminal): the increase never took effect | T-FSM-306 |
 | ACKED, PARTIAL, CANCEL_PENDING or REPLACE_PENDING | The venue confirms the pending or unsettled change to a smaller total quantity, or a query or a status shows it in force (fills included); the executions in the ledger are that total or more, and the venue counts none that the ledger lacks | FILLED (terminal). This row goes before the rows of a confirmed and of an unanswered change, and before "A late answer to a change" below | T-FSM-361 |
@@ -235,8 +235,8 @@ The diagram shows the usual paths. The table is complete.
 | LATE_FILL_WATCH | The contract has expired (calendar last-trade time passed, REQ-MD-017), a broker position observed after `expiry.settlement_report_timeout_h` equals the ledger, and the venue has reported the expiry outcome for every lot | Watch released (an expired contract can no longer trade, and late reports of earlier fills have had their window) | T-FSM-168 |
 | LATE_FILL_WATCH | Execution history, an open-order query or a position snapshot shows nothing for the order, and neither condition above holds | Watch kept; nothing released (fourth review: absence of fills does not prove an order is dead) | T-FSM-169 |
 | OFF_PLATFORM_RESOLVED, while its LATE_FILL_WATCH lasts | The venue's lookup or a report shows the order itself still working | ACKED, or PARTIAL when a part has filled: the owner's resolution is void, and the order counts again as itself, once. The watch stands beside it: the quarantine of the ExposureKey and the reserved risk stay until the watch's own end (REQ-A-026). CRITICAL `order.late_fill_after_resolution` | T-FSM-255 |
-| REJECTED, CANCELLED, EXPIRED, NOT_ACCEPTED or NOT_SENT | The order **comes back**: the venue shows it working, or an execution for it arrives that does not complete it | ACKED, or PARTIAL when a part has filled: its end was wrong. It counts again at once and holds its reservation again, and the excess rule is judged (§Protection). The engine cancels it at once and follows it until it is dead. CRITICAL `order.late_fill_after_resolution` | T-FSM-312 |
-| FILLED, CANCELLED, REJECTED or EXPIRED | A correction (09 §2) leaves fewer contracts filled than the end rested on, while the contract still trades | UNKNOWN(`EXECUTIONS_MISSING`). Only what the correction took back counts again, at once, and holds its reservation. The order and its execution history are asked for at once ("An end that a correction takes back", below) | T-FSM-362 |
+| REJECTED, CANCELLED, EXPIRED, NOT_ACCEPTED or NOT_SENT; also FILLED, when a change to a smaller total quantity had ended the order, or when it had ended although an increase had no answer (ADR-0053) | The order **comes back**: the venue shows it working, or an execution for it arrives that does not complete it. From FILLED it comes back in two cases: the venue shows it working with something still open and at least as many contracts filled as the ledger has, and a message that names no filled quantity counts as this case; or an execution arrives that is above the quantity it ended with and does not complete the larger one | ACKED, or PARTIAL when a part has filled: its end was wrong. It counts again at once, from FILLED with the larger of the two quantities, and holds its reservation again, and the excess rule is judged (§Protection). The engine cancels it at once and follows it until it is dead. CRITICAL `order.late_fill_after_resolution` | T-FSM-312 |
+| FILLED, CANCELLED, REJECTED or EXPIRED | A correction (09 §2) leaves fewer contracts filled than the end rested on, while the contract still trades | UNKNOWN(`EXECUTIONS_MISSING`). What the correction took back counts again, at once, and holds its reservation. So does an increase that had no answer when the order ended. The order and its execution history are asked for at once ("An end that a correction takes back", below) | T-FSM-362 |
 | CREATED or SUBMITTING | Engine restart finds no ack and no terminal record | UNKNOWN(`POSSIBLY_SENT`); never re-sent | T-FSM-145 |
 | ACKED, PARTIAL, CANCEL_PENDING or REPLACE_PENDING | Engine restart | UNKNOWN(`RESTARTED`) until the order sync answers. A cancel or a change that was pending is not sent again; it is decided again when its reason still stands | T-FSM-251 |
 | REPLACE_PENDING | Fill on the original before the venue confirms the change | REPLACE_PENDING with filled qty; one native order under certified ATOMIC_AMEND counts max(old, new) remaining once | T-FSM-146 |
@@ -260,7 +260,7 @@ Events that change no order state (ADR-0041):
 | SUBMITTING | The order sync does not find the order | It may not have arrived yet. The ack timeout runs on and asks again |
 | CANCEL_PENDING or REPLACE_PENDING | The order sync finds the order working, or does not find it | Either can be true while the cancel or the change is on its way. The state's own timeout runs on, and what it asks settles the order |
 | UNKNOWN, UNKNOWN_OWNER_ACKNOWLEDGED or LATE_FILL_WATCH | Engine restart | The state is restored from the journal and the query goes on |
-| FILLED | Any status message | Every execution is in the ledger, and nothing is left that can fill |
+| FILLED | Any status message but the one that T-FSM-312 names after T-FSM-361 or T-FSM-306 | Every execution is in the ledger, and nothing is left that can fill. A message that shows fewer contracts filled than the ledger has is an old one |
 | NOT_SENT, REJECTED, CANCELLED, EXPIRED or NOT_ACCEPTED | A status message that does not show the order working, one that the venue made before the end it reported, or an execution that completes the order | The state is terminal, and nothing is left that can fill. An execution is still a broker fact: the trade cycle applies it whenever it comes. When it cannot be told which of two messages is the newer, the order counts as working |
 
 **Release (ADR-0041).** The trading core alone releases a command, and it does so once, after it has
@@ -295,7 +295,9 @@ venue, or the trade is simply void. The engine cannot know, so it asks once more
 correction, the order has ended: what the correction took back is not missing, even if the venue's total still
 names it. Shown working, it is an order that comes back (T-FSM-312). Until the answer comes it is no coverage and
 no order of an exit, like that one. After the last trade of its contract nothing can fill any more, and a
-correction changes the ledger alone.
+correction changes the ledger alone. An order that T-FSM-306 had ended counts with the larger quantity again, after
+a correction and when it comes back without one (T-FSM-312): the venue never answered its increase, so the
+increase can still take effect (ADR-0053).
 
 **An unsettled change (ADR-0041).** A query that shows the old terms proves that a change has not taken
 effect yet. It does not prove that it never will. Until the venue confirms or refuses the change, or
@@ -339,7 +341,10 @@ and the restart treats it as UNKNOWN(`POSSIBLY_SENT`) (T-FSM-145).
 
 **Native identities.** An order may hold several host ids (05 §1a). A status or an execution that
 carries any of them is applied to the order. Where a row says "native identity" it means the whole
-list.
+list. The end of one host id ends the order only when no other id of the list can still work and no change
+that can bring a new id is pending or unsettled. Otherwise the order is asked for (ADR-0053): a replaced id ends
+while the order works on, and its end can arrive before the new id is known. The answer to that question ends the
+order when it shows the newest id that the engine knows as ended (T-FSM-232). The end of an older id ends nothing.
 
 **No timeout-based abandonment (REQ-A-026, review B04).** Absence from an open-order query
 never proves an order was not accepted. NOT_FOUND and PROVEN_NOT_ACCEPTED are different
@@ -657,6 +662,9 @@ READY blocks entries on that venue only, which is the safety state DEGRADED with
 | STALE | No data > 60 s | DOWN + alert `marketdata.stale` | T-FSM-088 |
 | STALE or DOWN | Data resumes | RECOVERING | T-FSM-089 |
 | RECOVERING | 3 consecutive valid updates; for a feed that was never LIVE also the first valid quote and the chain snapshot | LIVE + alert `marketdata.recovered` | T-FSM-090 |
+| any | The market thread has ended, or its heartbeat is older than `market.feed_down_s` (04 §7a, ADR-0053) | DOWN, every instrument at once + alert `marketdata.stale` | T-FSM-363 |
+
+When the market thread runs again, each feed starts from DOWN, and only fresh data makes it LIVE (ADR-0053).
 
 ### Quote qualification (MarketHub, per contract)
 
@@ -833,6 +841,7 @@ stateDiagram-v2
 | DRAFT | Edit saved (draft version + 1); rename never leaves DRAFT or changes the plan | DRAFT | T-FSM-193 |
 | DRAFT | Apply of a validated definition with a preview of this exact draft succeeds; the active plan is replaced atomically (REQ-STU-007) | ACTIVE | T-FSM-194 |
 | ACTIVE | Edit applied: a new immutable version; the active plan is replaced atomically | ACTIVE (version + 1) | T-FSM-195 |
+| PAUSED | Edit applied, with the same checks and the same need of a preview as any apply: a new immutable version; the active plan is replaced atomically (ADR-0053) | PAUSED (version + 1); nothing starts until the owner resumes | T-FSM-365 |
 | ACTIVE | Owner pauses: the active plan is replaced at once, so evaluation stops and a later proposal of that version is refused; open trades continue under the version of their entry (REQ-STU-009) | PAUSED | T-FSM-196 |
 | PAUSED | Owner resumes; the definition still validates against the current catalogue | ACTIVE | T-FSM-197 |
 | ACTIVE, PAUSED | Owner archives a strategy, or a scanner that no ACTIVE or PAUSED strategy references: new entries stop at once; open trades, working orders, shields and exits finish under the version and ConfigReceipt of their entry (REQ-STU-009) | ARCHIVED | T-FSM-200 |
@@ -840,7 +849,7 @@ stateDiagram-v2
 | ACTIVE, PAUSED | Owner archives a scanner that an ACTIVE or PAUSED strategy references, judged on the state the engine holds when the command is applied (REQ-STU-008, REQ-STU-012) | unchanged; refused `DEFINITION_REFERENCED` with the list of strategies | T-FSM-231 |
 | ARCHIVED | Owner restores with an authenticated command | DRAFT (new version, `cause = RESTORE`; never ACTIVE directly) | T-FSM-205 |
 | ARCHIVED | A restart, replay, rollback or import names it as active | unchanged; refused `DEFINITION_ARCHIVED` | T-FSM-206 |
-| DRAFT | Apply refused: invalid, unsupported primitive, subscription capacity (REQ-STU-014), no preview of this exact draft, or a referenced scanner that is ARCHIVED | DRAFT; refused with the named reason | T-FSM-208 |
+| DRAFT, ACTIVE or PAUSED | Apply refused: invalid, unsupported primitive, subscription capacity (REQ-STU-014), no preview of this exact draft, or a referenced scanner that is ARCHIVED | Unchanged, and the applied version too; refused with the named reason | T-FSM-208 |
 | PAUSED, ARCHIVED | A fill arrives on an entry order of a trade that entered under one of its versions (working, cancel-pending, UNKNOWN or late) | unchanged; the fill is booked and protected under the trade's own ConfigReceipt | T-FSM-209 |
 
 "Finishing n open trades" is read from the trades themselves; it is not a state (ADR-0033).
@@ -906,11 +915,15 @@ lock and the integrity check of 04 §6, and before `emergency.log` is replayed, 
 any venue connects. All migrations of one start are one transaction, so `intellect.db` is always either the
 file the earlier build left or the migrated one. While this build's version is not journaled, an integrity
 check that fails in 04 §6 is a failure of this table: of COPYING when the schema is older, of CHECKING when
-it is this build's.
+it is this build's. Three cases are read before that check (ADR-0053). A file of a newer schema is refused without it,
+because this build cannot judge a file that it does not know. A file without any table counts as no file: a
+first start that ended early leaves one. And a file that cannot be read at a start, so that not even its schema is known, is the
+damaged database of 25 §7, also after an update.
 
 | From | Event | To | Test |
 |---|---|---|---|
-| — | There is no `intellect.db`, or it holds this build's schema and this build's version is journaled in it | Normal start (04 §6) | T-FSM-330 |
+| — | There is no `intellect.db` and no copy or backup of one in `backups/`, or it holds this build's schema and this build's version is journaled in it | Normal start (04 §6) | T-FSM-330 |
+| — | There is no `intellect.db`, but `backups/` holds a copy or a backup of one (ADR-0053) | REFUSED: nothing is written, no engine starts, the screen names the newest of them (25 §7) | T-FSM-364 |
 | — | It holds this build's schema, and this build's version is not journaled: the build needed no migration, or an earlier start ended half way. The version of a build is its version number and its commit; a build without a known commit is checked at every start (ADR-0052) | CHECKING | T-FSM-339 |
 | — | The schema is older | COPYING | T-FSM-331 |
 | — | The schema is newer | REFUSED: nothing is written, no engine starts, the screen names the build that is needed (10 §10) | T-FSM-332 |
@@ -919,7 +932,7 @@ it is this build's.
 | MIGRATING | The transaction of all migrations is committed | CHECKING | T-FSM-335 |
 | CHECKING | The integrity check passes, the journal is read to its end, every projection equals its rebuild, and a trial shows that the stored settings can be brought over to this build (18, ADR-0047) | Normal start: the rest of 04 §6 step 1 follows in its order: `emergency.log`, the finding of an unplanned stop, this build's version, the configuration version with the cause `UPDATE`, the waiting values. A broker that is down is no failure | T-FSM-336 |
 | CHECKING | The check fails | NOT_UPDATED once the copy is back in the place of `intellect.db` (10 §10), or at once when no migration ran since the last journaled version | T-FSM-337 |
-| CHECKING | The check fails, and the copy cannot be put back, for example because the disk is full | NOT_PUT_BACK: the copy stays where it is, no engine starts, and the screen says what 25 §5 says for it | T-FSM-360 |
+| CHECKING | The check fails, and the copy cannot be put back, for example because the disk is full, or must not be, by the rule of 10 §10 (ADR-0053) | NOT_PUT_BACK: the copy stays where it is, no engine starts, and the screen says what 25 §5 says for it | T-FSM-360 |
 | any | The process ends | The next start begins this table again. After a committed migration it finds this build's schema without its version, and so goes to CHECKING; the copy is still there (10 §5) | T-FSM-338 |
 
 The screen of NOT_UPDATED says to free disk space and open the app again, or to install the earlier build.

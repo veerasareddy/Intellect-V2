@@ -156,6 +156,10 @@ OWNER BUILD (§1). The steps in the app are in 08 §Update by hand.
 5. If the data cannot even be put back, for example because the disk is full, the screen says so, that no
    stop runs now, and which positions are open, as in step 4. It names the file in `backups/` that holds the data from before the update, and says to keep that file, to free
    disk space and to open this same build again, which tries again. The earlier build does not help yet.
+   When the data must not be put back by the rule of 10 §10 (ADR-0053), disk space is not the cause, and the screen does not speak of it. It
+   names both files and the last record of each, says to keep both, and says that a corrected build is needed.
+   When the journal cannot be read, the screen says that instead of its last record, and offers what §7 offers for a
+   damaged database.
 
 - A broker that cannot be reached is no failure of an update.
 - An earlier build that finds data of a newer one refuses: it changes nothing, connects nothing and names
@@ -190,17 +194,19 @@ OWNER BUILD (§1). The steps in the app are in 08 §Update by hand.
 `<app data>` is `~/Library/Application Support` (macOS), `%APPDATA%` (Windows) and
 `~/.local/share` (Linux). The app creates the directory on first run; the installer writes
 nothing into it. Tables, writers and retention are in 10. Secrets are not here: they stay in
-the OS keychain (REQ-SEC-003).
+the OS keychain (REQ-SEC-003). A build without a version and a commit does not open this directory by itself: it
+says so and asks for a folder of its own with `--data-dir` (ADR-0053).
 
 **When no engine can start (ADR-0045).** A fault of the database or the disk keeps the app open and
-HALTED (04 §6). In four cases there is no engine at all, and the app opens its start screen with the
+HALTED (04 §6). In five cases there is no engine at all, and the app opens its start screen with the
 cause and the next step:
 
 | Case | The screen says |
 |---|---|
 | The folder or its lock file cannot be made or opened | Which folder, what the system answered, and to give Intellect access to it or free disk space and then open the app again |
 | Another Intellect process holds the folder and has not answered for 10 seconds (21 §3) | That it does not answer; that stops may not be running; to check open positions in the broker's own app now, and to cancel the resting orders of a position there before closing it; and that ending that process, or restarting the computer, frees the folder |
-| The database is damaged so far that not even the install id can be read (21 §5) | That the records cannot be read and no stop runs; to check open positions in the broker's own app now, and to cancel the resting orders of a position there before closing it; to keep the data folder as it is; and, until a restore has its text (§8), to move it away and start again with a new one |
+| The database is damaged so far that not even the install id can be read (21 §5) | That the records cannot be read and no stop runs; to check open positions in the broker's own app now, and to cancel the resting orders of a position there before closing it; to keep the data folder as it is; which file in `backups/` is the newest, when there is one; and, until a restore has its text (§8), to move the folder away and start again with a new one |
+| `intellect.db` is not there, but `backups/` holds a copy or a backup of it (08 T-FSM-364, ADR-0053) | That the records are missing and no stop runs; to check and close open positions in the broker's own app, as in the case above; which file in `backups/` is the newest, from when it is, and that it can lack the newest records; to put `intellect.db` back if it was moved; and, until a restore has its text (§8), to move the whole folder away and start again with a new one |
 | The database is of a newer build, or a new build could not take the data over (§5) | What §5 says for the case |
 
 Whether the lock and the durable commit hold in a folder that a sync service or an administrator manages

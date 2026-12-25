@@ -2138,10 +2138,15 @@ mod tests {
             draft_hash: "9f1c…".to_owned(),
         };
         holds(change(3, validated), &example(marker));
-        let evidence = [("path", "condition.members[1].min"), ("allowed", "0–100")];
-        let evidence = evidence.map(|(name, text)| (name, EvidenceValue::Text(text.to_owned())));
-        let mut evidence: Evidence = evidence.map(|(name, v)| (name.to_owned(), v)).into();
-        evidence.insert("got".to_owned(), EvidenceValue::Integer(155));
+        let evidence = [
+            ("path", "condition.members[1].level"),
+            ("allowed", "0–100"),
+            ("got", "155"),
+        ];
+        let text = |text: &str| EvidenceValue::Text(text.to_owned());
+        let evidence: Evidence = evidence
+            .map(|(name, value)| (name.to_owned(), text(value)))
+            .into();
         let rejected = StudioOutcome::Rejected {
             reason_code: Text(ReasonCode::UnknownId),
             evidence,

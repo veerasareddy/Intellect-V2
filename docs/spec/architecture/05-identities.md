@@ -92,6 +92,16 @@ protective sell that differs from every lost order in its contract or its side h
 first answer, because the two can never be taken for each other. The hold never waits for
 `VenueOrdersCompared` to be durable: after a restart without it the comparison runs again.
 
+**Which question an answer belongs to (ADR-0053).** Each question to a venue has a number, and the answer
+names it: the order sync, a lookup, the execution history and the positions. An answer without a number
+can show an order, an execution or a position. It never proves that one is missing.
+
+An adapter whose venue has no numbers asks one question of a kind at a time and gives the answer its number. When
+an answer does not come in time, the engine asks again, and the next answer still counts for the question that
+got none. So a lost answer makes later ones count for less, never for more. Each question takes one answer; an
+answer that comes while no question is open has no number. A new sign-in ends every open question, and the
+answer to a question of an earlier connection is never handed on.
+
 Outside rule 3, attribute matching (same contract, side, quantity and limit near the same time) is
 shown to the owner as a candidate, never used as evidence by the engine. Rule 3 is evidence only
 because rule 2 guarantees that no second request was outstanding that could be taken for the lost one.
@@ -202,7 +212,8 @@ time-of-day value therefore names its zone, and the engine never borrows one fro
 | Owner zone | `owner.timezone` | Alert quiet hours and digests, backup time. Not the display: a screen shows ET (REQ-UI-047) | `America/New_York` |
 Rules:
 - A window may instead be written as offsets from the instrument's calendar, `open+5m–close−30m`.
-  Offsets follow the market zone and the calendar's early closes automatically.
+  Offsets follow the market zone and the calendar's early closes automatically. `open+5-close-30` is read as
+  the same window; the engine shows every one as `open+5m-close-30m` (ADR-0053).
 - A clock-time schedule without a zone is rejected when the configuration is saved; it is never
   guessed (validation step of REQ-CFG-003). The value "ET" means exactly `America/New_York`; the starter
   templates write that zone in.
@@ -343,7 +354,7 @@ The entries whose names were reserved, each written by the task that built its r
 | `CALENDAR_UNKNOWN` | `SYSTEM` | "Intellect has no trading hours of {instrument} for this date, so nothing is traded on it. Its calendar goes from {from} to {to}. If the date is not between them, install the newest version of Intellect. Otherwise there is nothing to do" | `{instrument: InstrumentId, from: date, to: date}`, the first and the last date of the instrument's calendar |
 | `SERIES_CHANGE_WITH_EXPOSURE` | `SYSTEM` | "A change of the {class} options that expire on {expiry} was refused, because you have an open position in them and it would settle, count or deliver in another way. The position keeps the terms it was opened with. This is the rule working. Nothing to do: the change can be used when the position is closed" | `{class: OptionClass, expiry: date, held: integer, newest: integer}`. `held` is the `series_version` of the position, `newest` that of the refused record (§1) |
 | `INTENT_EXPIRED` | `RISK` | "This order was not sent, because its approval had already ended ({late_ms} ms before). An approval is good for a short time only, so that no order goes out on old prices. This is the rule working. Nothing to do" | `{late_ms: integer}`, the time between the end of the approval and the moment of sending |
-| `INTENT_VOID` | `RISK` | "This order was not sent, because its price had moved after the approval, or because the order was not wanted any more. No part of it can fill. This is the rule working. Nothing to do" | `{cause: text}`. `cause` is exactly one of `PRICE_MOVED` (more than one tick after sizing, 30 §4) and `NOT_WANTED` (nothing asks for the order any more, 08 T-FSM-233) |
+| `INTENT_VOID` | `RISK` | "This order was not sent, because its price had moved after the approval. No part of it can fill. This is the rule working. Nothing to do" | `{cause: text}`. `cause` is always `PRICE_MOVED` (more than one tick after sizing, 30 §3). An order that nothing asks for any more ends with `CANCELLED_BEFORE_SEND` (ADR-0053) |
 | `INTENT_TERMS_CHANGED` | `RISK` | "This asks for other terms than were approved, so nothing was sent, and an order that works stays as it is. The number of contracts and the limit of an approved order can only go down. This is the rule working. Nothing to do" | `{allowed_qty: integer, asked_qty: integer, allowed_limit: price or none, asked_limit: price or none}`. What is allowed is the most that is allowed now: of an order that works, its terms in force. A limit is missing when the order asks for the market price |
 | `CHANGE_UNANSWERED` | `VENUE` | "{venue} has not said whether it took the change of this order, and the order still works as it was before. The change can still take effect, so Intellect counts the larger of both quantities until it knows. Nothing to do" | `{venue: VenueId}` |
 | `ACCOUNT_SUBMIT_HOLD` | `VENUE` | "This order was not sent, and no part of it can fill. {venue} has not said what became of an earlier order on this account, and that one can still fill. Until Intellect has looked for it at the broker, no other order goes there, because the two could be taken for each other. Cancels still go out. This is the rule working. Nothing to do" | `{venue: VenueId}` |

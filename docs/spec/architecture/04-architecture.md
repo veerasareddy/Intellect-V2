@@ -92,11 +92,11 @@ Plain OS threads and bounded channels. No core pinning, no lock-free structures,
 | Thread | Count | Loop |
 |---|---|---|
 | Market | 1 | Receive feed messages → update the quote book, bars and indicators → publish immutable snapshots; send ticks of held contracts to the trading core; feed the recorder |
-| Signal | 1 | On bar close and on live triggers: evaluate the active plan on snapshots; emit `TradeProposal`s to the trading core. Pure: no I/O, no state outside its own cooldown memory, which is derived from Decisions |
+| Signal | 1 | On bar close and on live triggers: evaluate the active plan on snapshots; emit `TradeProposal`s to the trading core. Pure: no I/O. It remembers seven things and no more: the last bar each scanner judged, the last signal of each contract (12 §2), the last trade of each strategy per scanner, instrument and direction, and the proposals still being decided (12 §4), the last NO_GO of each strategy per strike and direction (12 §6), the signals each strategy has had (12 §2, REQ-SIG-010), and the moment of the start. After a restart no proposal is open, and the other six are made again from the Decisions and the start, so none of them is stored (ADR-0053) |
 | Trading core | 1 | Drain one ordered queue in strict order: (1) venue events, (2) the writers' answers: what is durable, what failed, what hangs, (3) owner commands, (4) proposals, (5) quotes for held contracts, (6) timers (100 ms). Runs the RiskAuthority, every AccountAuthority, the ModeController and the plan swap. Every state change of every account happens here, and here alone a command is released or withdrawn (§5). It never waits for a disk |
 | Journal writer | 1 | Commit pending records and their projection updates in one transaction; publish `durable_seq` (ADR-0011, ADR-0031) |
 | Emergency writer | 1 | Append records to `emergency.log`, sync, and answer the trading core (10 §2, ADR-0041). Idle while the journal commits |
-| Watchdog | 1 | Every second: the age of the oldest record that waits for its commit, and the age of the trading core's heartbeat (§7a). It decides nothing about an order |
+| Watchdog | 1 | Every second: the age of the oldest record that waits for its commit, and the age of the heartbeats of the trading core and of the market thread (§7a). It decides nothing about an order |
 | Market-store writer | 1 | Write bars to `market.db` and recorder files |
 | Edge runtime | Tokio pool | Venue sockets, market feeds, alert delivery, Doctor |
 
@@ -201,6 +201,7 @@ which state a failure leads to.
 |---|---|---|
 | Journal commit fails, or hangs beyond `journal.hang_limit_ms` (10 §2, ADR-0041) | HALTED (latched) | Every command that waits is withdrawn. No new entries. Risk-reducing commands are decided again and go through `emergency.log` first (ADR-0031 §6); if that fails or hangs too, nothing is sent and resting broker orders stay in place; CRITICAL alert by the ways that need no disk |
 | The trading core stalls (§7a) | HALTED (latched) by the watchdog | Nothing can be released, because only the core releases. Resting broker orders stay in place; CRITICAL alert that says stops do not run. When the core moves again it finds the latch |
+| The market thread ends or stalls (§7a, ADR-0053) | DEGRADED (every instrument) | Every feed is DOWN (08 T-FSM-363), so no new entry. Exits and protection go on, and a stop that reads a price takes the next source of 13 §4 rule 1. With a position open, CRITICAL `protection.gap` says that the engine gets no market prices. A thread that ended is not started again before the app is |
 | Database integrity fails | HALTED (latched) | At boot or at the hourly check |
 | Ledger entry does not balance | HALTED (latched) | The entry is rejected (REQ-ACC-002) |
 | One venue disconnects | DEGRADED (venue) | Its ExposureKeys keep their protection resting at the broker; entries on that venue blocked |
@@ -217,14 +218,15 @@ entries; it never routes through another venue, another component or a legacy pa
 ## 7a. The watchdog (ADR-0041)
 
 A check that runs on the thread it watches cannot see that thread stand still. One watchdog thread
-therefore watches two others:
+therefore watches three others:
 
 | It watches | It sees a fault when | What it does |
 |---|---|---|
 | The journal writer | The oldest record that was handed over has waited longer than `journal.hang_limit_ms` | It puts the event "commit hangs" into the trading core's queue. The core withdraws, latches and decides again (10 §2) |
 | The trading core | Its heartbeat is older than the critical limit of `engine_heartbeat_age` (20) | It hands the HALTED latch to the emergency writer, sets the latch that the core reads before anything else, and raises CRITICAL `safety.halted` itself |
+| The market thread (ADR-0053) | It has ended, or its heartbeat is older than `market.feed_down_s` (18) | It puts the event "no market data" into the trading core's queue. That event is T-FSM-363 of 08 for every instrument, and it halts nothing |
 
-Both are causes of invariants that 20 already lists as HALT: a hang counts as
+The first two are causes of invariants that 20 already lists as HALT: a hang counts as
 `journal_append_failures`, a stalled core is `engine_heartbeat_age`. There are still four HALT
 invariants. The watchdog touches no order, no position and no journal table. A stalled core sends
 nothing while it stalls. When it moves again it reads the latch first, then its queue in the usual

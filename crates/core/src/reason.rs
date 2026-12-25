@@ -474,9 +474,8 @@ registry! {
         &[field("late_ms", Kind::Integer)];
     // 05 §5 lists the two values of `cause`.
     IntentVoid: "INTENT_VOID", Risk,
-        "This order was not sent, because its price had moved after the approval, or because the \
-         order was not wanted any more. No part of it can fill. This is the rule working. Nothing \
-         to do",
+        "This order was not sent, because its price had moved after the approval. No part of it can \
+         fill. This is the rule working. Nothing to do",
         &[text("cause")];
     // Beside what was asked for stands the most that is allowed now. A limit is missing when the
     // order asks for the market price.

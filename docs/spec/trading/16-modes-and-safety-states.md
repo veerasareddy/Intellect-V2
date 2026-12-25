@@ -197,6 +197,7 @@ wealth plan's block as stated above; outside the scope a DEGRADED platform behav
 | The owner's cancel of a sell the engine sent (13 §5c) | Allowed | Allowed | Allowed; through `emergency.log` if the journal cannot commit |
 | Cancel of a sell the engine sent that is above the long, in an exit or outside one, or that came back after its end (13 §1) | Allowed | Allowed | Allowed; through `emergency.log` if the journal cannot commit |
 | The owner's flatten and limit exit, under every policy (13 §5c) | Allowed | Allowed | Allowed; through `emergency.log` if the journal cannot commit |
+| The cancel of the owner's buy that closes a short (13 §5c, ADR-0053) | Allowed | Allowed | Allowed; through `emergency.log` if the journal cannot commit |
 | Config apply | Allowed | Allowed | Refused, except turning Dry Run ON |
 | Engaging the kill switch | Allowed | Allowed | Allowed |
 | Releasing the kill switch | Allowed with the confirmation of §4 | Allowed with the confirmation of §4 | Refused, `HALTED_RESUME_REQUIRED` |
