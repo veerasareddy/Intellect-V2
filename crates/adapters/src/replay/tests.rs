@@ -34,7 +34,7 @@ fn declared() -> FeedCapabilities {
         side_times: true,
         greeks: true,
         max_series: None,
-        instruments: vec![InstrumentId::Spx, InstrumentId::Vix],
+        instruments: vec![InstrumentId::Spx, InstrumentId::Spy, InstrumentId::Vix],
         sequence: false,
         history: vec![PriceBasis::Mid],
         expired_history: false,
@@ -910,6 +910,10 @@ fn t_rsh_002_connected_time_begins_with_the_third_price_after_a_silence() {
         assert_eq!(silence(&rest[..rest.len() - 1]), [(100, 124)]);
         assert_eq!(silence(&rest), [(100, 124), (145, 200)]);
     }
+    // A quote that changes neither side says nothing of the price.
+    let nothing = quote(142, "SPX", Unchanged, Unchanged);
+    let rest = [&three[..3], &[nothing, three[3].clone()]].concat();
+    assert_eq!(silence(&rest), [(100, 124), (143, 200)]);
     // Once it lives again, one is enough after a break.
     let breaks = [connected(148), last(149, "SPX")].map(later);
     let rest = [&three[..], &breaks].concat();
@@ -926,6 +930,171 @@ fn t_rsh_002_connected_time_begins_with_the_third_price_after_a_silence() {
         let expected = [answer(CALL, begins, 125), not_there(begins - 1, 125)];
         assert_eq!(bench.answers(), expected.map(|event| (125, event)));
     }
+}
+
+/// The provider sends a side when it changes, and the quote book completes it with the other one
+/// that it holds.
+#[test]
+fn t_rsh_002_a_silence_ends_with_quotes_of_one_side_too() {
+    // A last price every two seconds, a side every quarter of one, and nothing from 120 to 140.
+    let mut file = vec![
+        connected(100),
+        message(100, spy_chain()),
+        quote(100, "SPY", now(59_900), now(59_910)),
+    ];
+    for quarter in (400..480).chain(560..2_000) {
+        let recv_ts = TsNs(quarter * SECOND / 4);
+        let (bid, ask) = if quarter % 2 == 0 {
+            (now(59_900), Unchanged)
+        } else {
+            (Unchanged, now(59_910))
+        };
+        let last = (quarter % 8 == 0).then(|| last(0, "SPY"));
+        let both = last.into_iter().chain([quote(0, "SPY", bid, ask)]);
+        file.extend(both.map(|message| FeedMessage { recv_ts, ..message }));
+    }
+    let mut bench = Bench::new(&file);
+    bench.play_to(499);
+    let spy = mids("SPY");
+    let [there, not_there] = [
+        [(100, 134), (141, 261), (261, 381), (379, 499)],
+        [(100, 135), (134, 141), (140, 260), (100, 499)],
+    ];
+    for (from, to) in there {
+        bench.ask_for(&spy, from, to);
+        assert_eq!(bench.answers(), [(499, answer_of(&spy, from, to))]);
+    }
+    for (from, to) in not_there {
+        bench.ask_for(&spy, from, to);
+        let failed = failed_of(&spy, from, to, NOT_THERE);
+        assert_eq!(bench.answers(), [(499, failed)]);
+    }
+}
+
+/// It holds and drops the sides as the quote book does (08).
+#[test]
+fn t_rsh_002_a_quote_of_one_side_is_completed_as_in_the_quote_book() {
+    let bid = |second, cents| later(quote(second, "SPX", now(cents), Unchanged));
+    let ask = |second, cents| later(quote(second, "SPX", Unchanged, now(cents)));
+    let bid_of = |second, cents, source| {
+        let SideChange::Now { side, .. } = now(cents) else {
+            unreachable!();
+        };
+        let source_ts = Some(ts(source));
+        let bid = SideChange::Now { side, source_ts };
+        later(quote(second, "SPX", bid, Unchanged))
+    };
+    let old = |second, bid, ask| quote(second, "SPX", bid, ask);
+    let gone = |second| later(quote(second, "SPX", Gone, Unchanged));
+
+    // When the time counts again after a new epoch at 120.
+    let begins = |rest: &[FeedMessage]| {
+        let before = lives(101, 119).chain([old(119, now(390), now(410))]);
+        let before = before.chain([disconnected(120)]);
+        let after = lives(131, 200).map(later);
+        let spans = covered(before.chain(rest.iter().cloned()).chain(after));
+        assert_eq!(spans[0], (100, 120));
+        spans.get(1).map(|(from, _)| *from)
+    };
+    let connects = || later(connected(120));
+    for (rest, expected) in [
+        // The other side is of the epoch before.
+        (vec![bid(125, 400)], None),
+        (vec![bid(125, 400), ask(126, 400)], Some(126)),
+        (vec![ask(125, 400), bid(126, 400)], Some(126)),
+        // The two do not fit, or one is no price.
+        (vec![bid(125, 401), ask(126, 400), ask(127, 401)], Some(127)),
+        (vec![bid(125, 0), ask(126, 400), bid(127, 400)], Some(127)),
+        // One vanishes.
+        (
+            vec![bid(125, 401), ask(126, 400), gone(127), ask(128, 410)],
+            None,
+        ),
+        // What comes late of the epoch before changes nothing.
+        (
+            vec![bid(125, 400), old(126, Gone, Gone), ask(127, 400)],
+            Some(127),
+        ),
+        (
+            vec![bid(125, 400), old(126, now(390), Unchanged), ask(127, 400)],
+            Some(127),
+        ),
+        // Neither does an earlier time of the provider. The same time does, and so does none.
+        (
+            vec![bid_of(125, 401, 124), bid_of(126, 390, 123), ask(127, 400)],
+            None,
+        ),
+        (
+            vec![bid_of(125, 401, 124), bid_of(126, 390, 124), ask(127, 400)],
+            Some(127),
+        ),
+        (
+            vec![bid_of(125, 401, 124), bid(126, 390), ask(127, 400)],
+            Some(127),
+        ),
+        // One that lies ahead of its receipt counts as the receipt.
+        (
+            vec![bid_of(125, 401, 199), bid_of(126, 390, 125), ask(127, 400)],
+            Some(127),
+        ),
+        (
+            vec![bid_of(125, 401, 199), bid_of(126, 390, 124), ask(127, 400)],
+            None,
+        ),
+        // The clock is set back, and what came after the new time is forgotten.
+        (
+            vec![
+                ask(123, 400),
+                later(alive(125)),
+                later(alive(123)),
+                bid(124, 400),
+            ],
+            Some(124),
+        ),
+        (
+            vec![
+                ask(123, 400),
+                later(alive(125)),
+                later(alive(122)),
+                bid(124, 400),
+            ],
+            None,
+        ),
+        (
+            vec![
+                bid(123, 400),
+                later(alive(125)),
+                later(alive(122)),
+                ask(124, 400),
+            ],
+            None,
+        ),
+    ] {
+        let rest = [&[connects()], &rest[..]].concat();
+        assert_eq!(begins(&rest), expected, "{rest:?}");
+    }
+    // A side counts from its receipt on, also when it came before the connection.
+    let before = [ask(120, 400), later(connected(121)), bid(125, 400)];
+    assert_eq!(begins(&before), Some(125));
+    // An earlier time of the provider is news when it comes in a later epoch.
+    let first = FeedMessage {
+        epoch: FeedEpoch(1),
+        ..bid_of(120, 401, 119)
+    };
+    let anew = [first, connects(), bid_of(125, 390, 110), ask(126, 400)];
+    assert_eq!(begins(&anew), Some(126));
+
+    // After a gap only what the state brings is held, however old it is.
+    let after_a_gap = |state: &[FeedMessage]| {
+        let before = lives(101, 119).chain([old(119, now(390), now(410)), gap(120)]);
+        let whole = [connected(120), chain(120, &[CALL]), both(120, CALL)];
+        let after = [alive(121), old(125, now(400), Unchanged)];
+        let rest = whole.iter().chain(state).chain(&after).cloned();
+        covered(before.chain(rest).chain(lives(131, 200)))
+    };
+    let held = old(104, Unchanged, now(410));
+    assert_eq!(after_a_gap(&[held]), [(100, 120), (125, 200)]);
+    assert_eq!(after_a_gap(&[]), [(100, 120)]);
 }
 
 /// The quote book counts the connection in the same way (08). Where it sees none, the bars of the
@@ -1019,6 +1188,15 @@ fn t_rsh_002_connected_time_answers_nothing_across_a_break() {
             assert_eq!(bench.answers(), [(149, expected)], "{from} to {to}");
         }
     }
+
+    // Bars from the break on belong to what follows it, also when their span ends later than now.
+    let state = [gap(120), connected(120), chain(120, &[CALL])].into_iter();
+    let state = state.chain([both(120, CALL), last(120, "SPX"), set(120, 120, 220)]);
+    let rest = lives(101, 120).chain(state).chain(lives(121, 150));
+    let mut bench = Bench::new(&day(rest));
+    bench.play_to(149).ask(100, 149).ask(120, 149);
+    let expected = [not_there(100, 149), answer(CALL, 120, 149)];
+    assert_eq!(bench.answers(), expected.map(|event| (149, event)));
 }
 
 /// A message brings a bid, an ask or a last price, and never a mark.
@@ -1166,20 +1344,20 @@ fn t_rsh_002_a_clock_that_was_set_back_makes_no_time_live_that_was_not() {
             .chain(lives(110, 200))
             .map(later),
     );
-    assert_eq!(covered(rest), [(100, 200)]);
+    assert_eq!(covered(rest), [(100, 104), (109, 200)]);
 
     // The quote book forgets what came after the new time, so a stretch ends here too, and the next
     // one begins with a price.
     let rest = [alive(110), last(112, "SPX")].into_iter();
     let rest = lives(101, 121).chain(rest).chain(lives(113, 150));
     let mut bench = Bench::new(&day(rest));
-    bench.play_to(149).ask(100, 120).ask(112, 149);
-    bench.ask(111, 121).ask(100, 149);
+    bench.play_to(149).ask(100, 110).ask(112, 149);
+    bench.ask(100, 111).ask(111, 149);
     let expected = [
-        answer(CALL, 100, 120),
+        answer(CALL, 100, 110),
         answer(CALL, 112, 149),
-        not_there(111, 121),
-        not_there(100, 149),
+        not_there(100, 111),
+        not_there(111, 149),
     ];
     assert_eq!(bench.answers(), expected.map(|event| (149, event)));
 
@@ -1190,8 +1368,56 @@ fn t_rsh_002_a_clock_that_was_set_back_makes_no_time_live_that_was_not() {
     let prices = |from, count| (from..from + count).map(|second| last(second, "SPX"));
     let back_to = |from, count| covered(lives(101, 141).chain(prices(from, count)));
     assert_eq!(back_to(125, 3), [(100, 142)]);
-    assert_eq!(back_to(124, 3), [(100, 140)]);
-    assert_eq!(back_to(124, 4), [(100, 142)]);
+    assert_eq!(back_to(124, 3), [(100, 124)]);
+    assert_eq!(back_to(124, 4), [(100, 124), (127, 142)]);
+}
+
+/// What was passed after the new time counts no more, so no stretch of the first time goes with a
+/// recording of the second one, and none of the second with a recording of the first.
+#[test]
+fn t_rsh_002_a_time_that_is_passed_twice_counts_as_it_was_the_second_time() {
+    let given_up = |rest: &[FeedMessage], lives_on| {
+        let first = lives(101, 110).chain([quote(110, CALL, Gone, Gone)]);
+        let first = first.chain(lives(110, 120));
+        covered(
+            first
+                .chain(rest.iter().cloned())
+                .chain(lives(lives_on, 200)),
+        )
+    };
+    // The call is there again from 105 on, and the price of SPX only at 118.
+    let quoted: Vec<_> = [both(105, CALL)]
+        .into_iter()
+        .chain(lives(106, 118))
+        .collect();
+    let rest = [&quoted[..], &[last(118, "SPX")]].concat();
+    assert_eq!(given_up(&rest, 119), [(100, 105), (118, 200)]);
+    // The price is there from 105 on, and the call again at 112, or never.
+    let price = [last(105, "SPX"), alive(106)];
+    let rest = [&price[..], &[both(112, CALL)]].concat();
+    assert_eq!(given_up(&rest, 113), [(100, 105), (112, 200)]);
+    assert_eq!(given_up(&price, 107), [(100, 105)]);
+    // The bars of a complete set stay.
+    let set_came = [set(119, 100, 117), alive(105)];
+    assert_eq!(given_up(&set_came, 106), [(100, 117)]);
+
+    // Every stretch and every recording ends at the new time, not only the last one.
+    let set_back_twice = |to_103| {
+        let twice = lives(101, 120).chain([last(110, "SPX")]);
+        let twice = twice.chain(lives(111, 115)).chain([to_103]);
+        covered(twice.chain(lives(104, 200)))
+    };
+    assert_eq!(set_back_twice(alive(103)), [(100, 103)]);
+    // The recording of the call still runs, so with a price the time counts again.
+    assert_eq!(set_back_twice(last(103, "SPX")), [(100, 200)]);
+    let quotes = [
+        quote(106, CALL, Gone, Gone),
+        both(108, CALL),
+        quote(110, CALL, Gone, Gone),
+        last(103, "SPX"),
+    ];
+    let rest = lives(101, 106).chain(quotes).chain(lives(104, 200));
+    assert_eq!(covered(rest), [(100, 103)]);
 }
 
 /// Between two messages the time goes on too, and the feed lives until it is stale.

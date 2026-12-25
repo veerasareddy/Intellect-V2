@@ -15,9 +15,10 @@ use intellect_core::rule::TimeFrame;
 use intellect_core::scope::{InstrumentId, UnderlyingId};
 use intellect_core::time::TsNs;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Params, Row, params};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::fs;
+use std::hash::Hash;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -80,24 +81,47 @@ fn check(day: &RecordedDay) -> Result<(), RecordingError> {
         other => Err(RecordingError::TermsNotRecorded(other)),
     };
     allowed(day.declared.provider)?;
+    if twice(&day.declared.instruments) {
+        return Err(RecordingError::DeclaredTwice);
+    }
     for (place, message) in (1..).zip(&day.messages) {
-        match &message.event {
+        let of = instrument_of(&message.event);
+        let too_large = |seq| i64::try_from(seq).is_err();
+        let unfit = match &message.event {
             FeedEvent::Quote {
                 bid: SideChange::Unchanged,
                 ask: SideChange::Unchanged,
                 ..
-            } => return Err(RecordingError::NothingChanged(place)),
-            FeedEvent::Bars { series, .. } | FeedEvent::HistoryFailed { series, .. } => {
-                allowed(series.provider)?;
+            } => Some("is a quote that changes neither side"),
+            FeedEvent::Chain { contracts, .. } if twice(contracts) => {
+                Some("names a contract twice")
             }
-            _ => {}
+            FeedEvent::Bars { bars, .. } if twice(bars.iter().map(|bar| bar.ts.0)) => {
+                Some("has two bars of one time")
+            }
+            _ if of.is_some() && message.seq.is_some_and(too_large) => {
+                Some("has too large a count")
+            }
+            _ => None,
+        };
+        if let Some(what) = unfit {
+            return Err(RecordingError::NoRow { place, what });
         }
-        let of = instrument_of(&message.event);
+        if let FeedEvent::Bars { series, .. } | FeedEvent::HistoryFailed { series, .. } =
+            &message.event
+        {
+            allowed(series.provider)?;
+        }
         if let Some(of) = of.filter(|of| !day.declared.instruments.contains(of)) {
             return Err(RecordingError::NotDeclared(of));
         }
     }
     Ok(())
+}
+
+fn twice<T: Eq + Hash>(items: impl IntoIterator<Item = T>) -> bool {
+    let mut seen = HashSet::new();
+    !items.into_iter().all(|item| seen.insert(item))
 }
 
 fn folder(recordings: &Path, date: SessionDate) -> PathBuf {
@@ -712,9 +736,13 @@ pub enum RecordingError {
     /// A message is about an instrument that the feed does not declare, so it has no file. Nothing was
     /// written.
     NotDeclared(InstrumentId),
-    /// The message at this place is a quote that changes neither side, and 10 §9 has no row for it.
-    /// Nothing was written.
-    NothingChanged(i64),
+    /// The feed declares an instrument twice, and a day has one file of it. Nothing was written.
+    DeclaredTwice,
+    /// The tables of 10 §9 have no row for what the message at this place holds. Nothing was written.
+    NoRow {
+        place: i64,
+        what: &'static str,
+    },
     /// There is no file of this date.
     NoDay(SessionDate),
     /// The feed declares the instrument, and the day has no file of it.
@@ -757,10 +785,10 @@ impl fmt::Display for RecordingError {
             Self::NotDeclared(instrument) => {
                 write!(f, "the feed sent {instrument}, which it does not declare")
             }
-            Self::NothingChanged(place) => write!(
-                f,
-                "message {place} is a quote that changes neither side, and no row can say that"
-            ),
+            Self::DeclaredTwice => write!(f, "the feed declares an instrument twice"),
+            Self::NoRow { place, what } => {
+                write!(f, "message {place} {what}, and no row can say that")
+            }
             Self::NoDay(date) => write!(f, "there is no recording of {date}"),
             Self::NoFile(instrument) => write!(
                 f,

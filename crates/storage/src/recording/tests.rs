@@ -447,6 +447,44 @@ fn a_quote_that_changes_nothing_is_refused() {
     assert_eq!(told, expected);
 }
 
+/// What fails while it is written leaves its folder behind, and then nothing records the date any more.
+#[test]
+fn a_day_that_the_tables_cannot_hold_leaves_its_date_free() {
+    let temp = Temp::new("no-row");
+    let two = [100, 100].map(|ts| bar(ts, None, BarOrigin::VendorHist, false));
+    let two = bars(
+        series(CALL, TimeFrame::Min2, PriceBasis::Mid),
+        (90, 200),
+        two.to_vec(),
+        true,
+    );
+    let largest = u64::try_from(i64::MAX).unwrap();
+    let price = last("SPX", "5987.12");
+    for (seq, event, what) in [
+        (None, chain(&[CALL, PUT, CALL]), "names a contract twice"),
+        (None, two, "has two bars of one time"),
+        (Some(largest + 1), price.clone(), "has too large a count"),
+    ] {
+        let connected = message(4, 1, None, FeedEvent::Connected);
+        let unfit = day(vec![connected, message(5, 1, seq, event)]);
+        let error = write_day(&temp.recordings(), &unfit).unwrap_err();
+        let expected = format!("message 2 {what}, and no row can say that");
+        assert_eq!(error.to_string(), expected);
+    }
+    let mut unfit = day(hard_day());
+    unfit.declared.instruments.push(InstrumentId::Spx);
+    let error = write_day(&temp.recordings(), &unfit).unwrap_err();
+    assert_eq!(error.to_string(), "the feed declares an instrument twice");
+
+    assert!(!temp.recordings().exists());
+    // Two messages may name the same contract, and the count of the connection is not kept.
+    let connected = message(4, 1, Some(largest + 1), FeedEvent::Connected);
+    let rest = [(5, chain(&[CALL])), (6, chain(&[CALL])), (7, price)];
+    let rest = rest.map(|(recv, event)| message(recv, 1, Some(largest), event));
+    temp.write([connected].into_iter().chain(rest.clone()).collect());
+    assert_eq!(temp.read().unwrap().messages[1..], rest);
+}
+
 #[test]
 fn a_file_says_what_it_is() {
     let temp = Temp::new("meta");

@@ -2,9 +2,12 @@
 //! needs no bars for (33 §3).
 
 use intellect_core::market_types::{
-    BarSeries, FeedEpoch, FeedEvent, FeedMessage, HistoryRequest, PriceBasis, SeriesKey, SideChange,
+    BarSeries, FeedEpoch, FeedEvent, FeedMessage, HistoryRequest, PriceBasis, Quote, QuoteSide,
+    SeriesKey, SideChange, Timed,
 };
+use intellect_core::num::Px;
 use intellect_core::scope::InstrumentId;
+use intellect_core::time::TsNs;
 use std::collections::HashMap;
 use std::mem;
 use std::time::Duration;
@@ -22,6 +25,14 @@ fn end<'a>(spans: impl IntoIterator<Item = &'a Span>, moment: i64) -> Option<i64
     hold.map(|span| span.to).max()
 }
 
+/// The clock was set back to this moment. What was passed after it does not count any more. A span
+/// that has not ended goes on.
+fn cut(spans: &mut [Span], now: i64) {
+    for span in spans.iter_mut().filter(|span| span.to != i64::MAX) {
+        span.to = span.to.min(now);
+    }
+}
+
 /// The feed of one instrument.
 struct Feed {
     instrument: InstrumentId,
@@ -33,6 +44,8 @@ struct Feed {
     needed: u32,
     /// How many have come since the last break.
     valid: u32,
+    /// The quote of the instrument itself. It completes a change of one side.
+    quote: Quote,
     /// Whether the contracts are there. The VIX has none.
     listed: bool,
     /// Whether the last stretch goes on.
@@ -49,6 +62,7 @@ impl Feed {
             silent: false,
             needed: 1,
             valid: 0,
+            quote: Quote::default(),
             listed: instrument == InstrumentId::Vix,
             runs: false,
             live: Vec::new(),
@@ -58,6 +72,15 @@ impl Feed {
     /// What came until now says nothing about what follows.
     fn breaks(&mut self) {
         (self.valid, self.runs) = (0, false);
+    }
+
+    /// Nobody can tell any more how old a value is that came after the new time.
+    fn is_set_back(&mut self, now: i64) {
+        self.breaks();
+        for side in [&mut self.quote.bid, &mut self.quote.ask] {
+            side.take_if(|side| side.recv_ts.0 > now);
+        }
+        cut(&mut self.live, now);
     }
 
     fn goes_on(&mut self, now: i64, stale_after: i64) {
@@ -72,6 +95,43 @@ impl Feed {
         }
     }
 
+    /// Keeps the sides, also of a message that shows nothing of the present.
+    fn holds(&mut self, message: &FeedMessage) {
+        match &message.event {
+            FeedEvent::Gap => self.quote = Quote::default(),
+            FeedEvent::Quote { key, bid, ask } if self.is_of(key) => {
+                keep(&mut self.quote.bid, bid, message);
+                keep(&mut self.quote.ask, ask, message);
+            }
+            _ => {}
+        }
+    }
+
+    fn is_of(&self, key: &SeriesKey) -> bool {
+        *key == SeriesKey::Instrument(self.instrument)
+    }
+
+    /// Whether a message gives the instrument a valid price. `None`: it says nothing of its price.
+    fn valid_price(&self, message: &FeedMessage) -> Option<bool> {
+        match &message.event {
+            FeedEvent::Last { key, last, .. } if self.is_of(key) => Some(last.price.micros() > 0),
+            FeedEvent::Quote {
+                bid: SideChange::Unchanged,
+                ask: SideChange::Unchanged,
+                ..
+            } => None,
+            FeedEvent::Quote { key, .. } if self.is_of(key) => {
+                let [bid, ask] = [self.quote.bid, self.quote.ask].map(|side| {
+                    side.filter(|side| side.epoch == message.epoch)
+                        .map(|side| side.value.price)
+                });
+                let fit = |(bid, ask): (Px, Px)| bid.micros() > 0 && bid <= ask;
+                Some(bid.zip(ask).is_some_and(fit))
+            }
+            _ => None,
+        }
+    }
+
     /// A sign of life came. The one that ends a silence is not counted.
     fn hears(&mut self, message: &FeedMessage, now: i64) {
         if apart(message.recv_ts.0, now) <= apart(self.heard, now) {
@@ -80,7 +140,7 @@ impl Feed {
         if mem::take(&mut self.silent) {
             return;
         }
-        match valid_price(&message.event, self.instrument) {
+        match self.valid_price(message) {
             Some(true) => self.valid = self.valid.saturating_add(1),
             Some(false) => self.valid = 0,
             None => {}
@@ -99,20 +159,35 @@ fn apart(a: i64, b: i64) -> i64 {
     a.saturating_sub(b).saturating_abs()
 }
 
-/// Whether a message gives the instrument a valid price. `None`: it says nothing of its price. The
-/// quote book completes a quote of one side with what it holds of the other. Here such a quote counts
-/// as not valid, so a stretch never begins too early.
-fn valid_price(event: &FeedEvent, instrument: InstrumentId) -> Option<bool> {
-    let own = |key: &SeriesKey| *key == SeriesKey::Instrument(instrument);
-    match event {
-        FeedEvent::Last { key, last, .. } if own(key) => Some(last.price.micros() > 0),
-        FeedEvent::Quote { key, bid, ask } if own(key) => Some(match (bid, ask) {
-            (SideChange::Now { side: bid, .. }, SideChange::Now { side: ask, .. }) => {
-                bid.price.micros() > 0 && bid.price <= ask.price
+/// Changes a side, unless the one that is held is newer: of a later epoch, or of a later time of the
+/// provider in the same one. A time that lies ahead of its receipt counts as the receipt.
+fn keep(held: &mut Option<Timed<QuoteSide>>, change: &SideChange, message: &FeedMessage) {
+    let FeedMessage {
+        recv_ts,
+        epoch,
+        seq,
+        ..
+    } = *message;
+    match change {
+        SideChange::Unchanged => {}
+        _ if held.is_some_and(|held| held.epoch > epoch) => {}
+        SideChange::Gone => *held = None,
+        SideChange::Now { side, source_ts } => {
+            let outdated = held.is_some_and(|held| {
+                let times = source_ts.zip(held.source_ts);
+                let before = |(new, old): (TsNs, TsNs)| new.0 < old.0.min(held.recv_ts.0);
+                held.epoch == epoch && times.is_some_and(before)
+            });
+            if !outdated {
+                *held = Some(Timed {
+                    value: *side,
+                    source_ts: *source_ts,
+                    recv_ts,
+                    epoch,
+                    seq,
+                });
             }
-            _ => false,
-        }),
-        _ => None,
+        }
     }
 }
 
@@ -173,9 +248,13 @@ impl Given {
 
     /// The time reaches this moment.
     pub fn goes_on(&mut self, now: i64) {
-        // When the clock was set back, nobody can tell how old the last value is.
         if now < mem::replace(&mut self.now, now) {
-            self.feeds.iter_mut().for_each(Feed::breaks);
+            for feed in &mut self.feeds {
+                feed.is_set_back(now);
+            }
+            for recorded in self.recorded.values_mut() {
+                cut(&mut recorded.spans, now);
+            }
         }
         for feed in &mut self.feeds {
             feed.goes_on(now, self.stale_after);
@@ -215,6 +294,7 @@ impl Given {
             && message.epoch == self.epoch
             && apart(message.recv_ts.0, now) <= self.stale_after;
         for feed in &mut self.feeds {
+            feed.holds(message);
             if shows && (message.event == FeedEvent::Alive || of == Some(feed.instrument)) {
                 feed.hears(message, now);
             }
