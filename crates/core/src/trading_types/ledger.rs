@@ -17,8 +17,9 @@ pub struct Lot {
     /// Plus is long, minus is short, and so is what remains.
     pub qty_open: Qty,
     pub qty_remaining: Qty,
-    /// The price per share; of a short lot the premium received.
-    pub cost: Px,
+    /// The price per share; of a short lot the premium received. `None` while the money of its
+    /// execution cannot be booked (09 §3).
+    pub cost: Option<Px>,
     pub opened_ts: TsNs,
 }
 
@@ -160,8 +161,9 @@ impl fmt::Display for ReceiptStatus {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReceiptFigures {
     pub lots: Vec<ReceiptLot>,
-    pub entry_vwap: Px,
-    pub exit_vwap: Px,
+    /// `None`, like the other one, when the venue took back every execution of the trade.
+    pub entry_vwap: Option<Px>,
+    pub exit_vwap: Option<Px>,
     pub gross: Money,
     pub fees: Money,
     /// The part of `fees` that the venue has not reported.

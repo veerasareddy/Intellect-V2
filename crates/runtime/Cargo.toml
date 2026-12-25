@@ -31,8 +31,13 @@ tracing-subscriber.workspace = true
 # Only the name of the type that an id source gives. Ids are made in `core` alone.
 uuid.workspace = true
 
+# The test that wires the account to the registry and the simulated broker. The feature stays here:
+# with it as a dependency of the app, an intent could be approved without the RiskAuthority.
 [dev-dependencies]
+adapters = { path = "../adapters" }
+market = { path = "../market" }
 storage = { path = "../storage", features = ["sql-for-tests"] }
+trading = { path = "../trading", features = ["approve-for-tests"] }
 
 [features]
 # For tests only: the contract test suite, which `desktop` runs over its bridge, and the secret

@@ -9,7 +9,7 @@ use intellect_core::signal_types::{
 };
 
 /// The entry of a strategy on the terms of `intent`, which counts for a wealth plan.
-fn of_a_strategy() -> Entry {
+pub(super) fn of_a_strategy() -> Entry {
     let Entry::Manual {
         decision_id,
         config,
@@ -109,19 +109,21 @@ fn t_fsm_022_a_record_names_its_account_its_trade_its_times_and_the_owners_comma
         desk.now = i64::try_from(keys.len()).unwrap() * MS;
         desk.command = command;
         let step = desk.step(entry(intent(10)));
-        let [record] = step.records.as_slice() else {
+        let [_, order] = step.records.as_slice() else {
             panic!("{step:?}");
         };
-        let Event::OrderCreated(order) = &record.event else {
+        keys.push(order.idempotency_key);
+        let Event::OrderCreated(order) = &order.event else {
             panic!("{step:?}");
         };
-        assert_eq!(record.stream, Stream::Account(ACCOUNT.parse().unwrap()));
-        assert_eq!(record.ts_ns, TsNs(START + desk.now));
-        assert_eq!(record.mono_ns, MonoNs(desk.now));
-        assert_eq!(record.correlation_id, Some(order.trade_id.into()));
-        let cause = command.map(|command| command.id.into());
-        assert_eq!(record.causation_id, cause);
-        keys.push(record.idempotency_key);
+        for record in &step.records {
+            assert_eq!(record.stream, Stream::Account(ACCOUNT.parse().unwrap()));
+            assert_eq!(record.ts_ns, TsNs(START + desk.now));
+            assert_eq!(record.mono_ns, MonoNs(desk.now));
+            assert_eq!(record.correlation_id, Some(order.trade_id.into()));
+            let cause = command.map(|command| command.id.into());
+            assert_eq!(record.causation_id, cause);
+        }
     }
     // Two operations never have one key, and the owner's own key is kept.
     assert_ne!(keys[0], keys[1]);
@@ -145,7 +147,8 @@ fn t_fsm_022_an_order_of_the_dry_book_is_taken_by_the_simulator_alone() {
         let mut desk = Desk::new();
         desk.account = Account::new(own.parse().unwrap());
         let step = desk.step(entry(approved));
-        assert_eq!(step.records.len(), usize::from(taken), "{step:?}");
+        // The trade and its order, or neither.
+        assert_eq!(step.records.len(), 2 * usize::from(taken), "{step:?}");
         assert_eq!(step.refused.is_none(), taken);
     }
 }

@@ -2894,8 +2894,8 @@ mod tests {
         use trading_types::ReceiptStatus as Core;
         let before = Box::new(trading_types::ReceiptFigures {
             lots: Vec::new(),
-            entry_vwap: "4".parse().unwrap(),
-            exit_vwap: "5".parse().unwrap(),
+            entry_vwap: Some("4".parse().unwrap()),
+            exit_vwap: Some("5".parse().unwrap()),
             gross: Money::parse("0", "USD").unwrap(),
             fees: Money::parse("0", "USD").unwrap(),
             fees_estimated: Money::parse("0", "USD").unwrap(),

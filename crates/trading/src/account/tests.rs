@@ -2,26 +2,32 @@
 
 mod cancels;
 mod changes;
+mod closing;
 mod create;
 mod entries;
 mod fills;
 mod hold;
+mod ledger;
 mod random;
+mod receipt;
+mod settlement;
+mod trade;
 
 use super::*;
-use intellect_core::contract::Holding;
+use intellect_core::contract::{Deliverable, ExerciseStyle, SeriesTimes, Settlement};
+use intellect_core::contract::{TickGrid, TickTier};
 use intellect_core::event::{BrokerFact, OrderFill, RiskReservationReleased};
 use intellect_core::event::{ExecutionConfirmed, OrderAcked, OrderSubmitted, OrderUnknown};
 use intellect_core::id::{ConfigVersion, DecisionId, SeededIds};
 use intellect_core::market_types::{OptionFigures, Quote};
-use intellect_core::num::{CurrencyCode, Money, Px, Qty};
+use intellect_core::num::{CurrencyCode, Money, Multiplier, Px, Qty};
 use intellect_core::reason::Evidence;
-use intellect_core::scope::ExecKey;
+use intellect_core::scope::{ExecKey, UnderlyingId};
 use intellect_core::signal_types::{EntryMarket, Ticket};
 use intellect_core::trading_types::{
-    AckOutcome, ConnectionChange, NativeId, OrderLookup, OrderMark, OrderReport, OrderState,
-    RejectClass, ReplaceMode, ReportSource, ReportedContract, ReportedIds, ReportedStatus,
-    ReportedTerms, UnknownCause, VenueOrder, WorkingState,
+    AckOutcome, ConnectionChange, ExecutionReport, NativeId, OrderLookup, OrderMark, OrderReport,
+    OrderState, RejectClass, ReplaceMode, ReportSource, ReportedContract, ReportedIds,
+    ReportedStatus, ReportedTerms, UnknownCause, VenueOrder, WorkingState,
 };
 
 /// The start of a test on the clock of the wall. The other clock starts at zero.
@@ -31,6 +37,12 @@ pub(super) const MS: i64 = 1_000_000;
 const APPROVED_FOR: i64 = 2_000 * MS;
 const ACK_TIMEOUT: i64 = 3_000 * MS;
 const RUNG_INTERVAL: i64 = 1_000 * MS;
+/// The wait for the reports of the fees after a trade is flat.
+const FEE_REPORT: i64 = 30 * 60_000 * MS;
+/// The wait for the outcome of an expiry after the close.
+const SETTLEMENT_REPORT: i64 = 24 * 3_600_000 * MS;
+/// The contracts of a test stop trading at this time after its start.
+const CLOSE: i64 = 4 * 3_600_000 * MS;
 
 const ACCOUNT: &str = "ibkr:paper:DU1234567";
 const CONTRACT: &str = "SPY:SPY:20261112:590:C";
@@ -57,6 +69,31 @@ pub(super) fn reason() -> Reason {
 
 fn reference() -> VenueContractRef {
     VenueContractRef::new(VenueId::Ibkr, "756733", NonZeroU32::MIN).unwrap()
+}
+
+/// The record of a contract. SPX is settled in cash, and the others in shares.
+fn series_of(contract: &ContractId) -> OptionSeries {
+    let shares = Deliverable::Shares(NonZeroU32::new(100).unwrap());
+    let is_index = contract.underlying() == UnderlyingId::Spx;
+    let tier = TickTier {
+        below: None,
+        tick: px(1),
+    };
+    let close = TsNs(START + CLOSE);
+    OptionSeries {
+        class: contract.class().clone(),
+        expiry: contract.expiry(),
+        series_version: NonZeroU32::MIN,
+        underlying: contract.underlying(),
+        currency: CurrencyCode::Usd,
+        multiplier: Multiplier::new(100),
+        settlement: Settlement::Pm,
+        exercise_style: ExerciseStyle::European,
+        times: SeriesTimes::new(close, close).unwrap(),
+        deliverable: if is_index { Deliverable::Cash } else { shares },
+        tick_grid: TickGrid::new(vec![tier]).unwrap(),
+        symbology: vec![],
+    }
 }
 
 fn market() -> EntryMarket {
@@ -117,6 +154,10 @@ fn identity(number: u32) -> NativeOrderIdentity {
 /// An account with what the wiring lends it.
 struct Desk {
     account: Account,
+    /// What `sell_of` sells.
+    contract: &'static str,
+    /// Of every contract.
+    multiplier: i64,
     ids: SeededIds,
     /// The time since the start, the same on both clocks.
     now: i64,
@@ -127,12 +168,21 @@ struct Desk {
     identity: Option<NativeOrderIdentity>,
     capabilities: VenueCapabilities,
     replace_gap: i64,
+    fee_report: i64,
+    /// The fee table of the broker for the underlying of `contract`, when a test needs one.
+    fees: Option<FeeSchedule>,
+    /// The official close of every underlying on the day of the test.
+    official_close: Option<Px>,
+    /// The version of the configuration that cancels what is left of an entry.
+    cancels_remainder: Option<u64>,
 }
 
 impl Desk {
     fn new() -> Self {
         Self {
             account: Account::new(ACCOUNT.parse().unwrap()),
+            contract: CONTRACT,
+            multiplier: 100,
             ids: SeededIds::new(1),
             now: 0,
             command: None,
@@ -151,6 +201,10 @@ impl Desk {
                 ],
             },
             replace_gap: 2_000 * MS,
+            fee_report: FEE_REPORT,
+            fees: None,
+            official_close: None,
+            cancels_remainder: None,
         }
     }
 
@@ -161,6 +215,7 @@ impl Desk {
             ids: SeededIds::new(2),
             identity: self.identity.clone(),
             capabilities: self.capabilities.clone(),
+            fees: self.fees.clone(),
             ..*self
         }
     }
@@ -211,11 +266,27 @@ impl Desk {
         let mut wiring = Wiring {
             ids: &mut self.ids,
             identify: &mut identify,
+            series: &|contract, version| {
+                let known = (version == NonZeroU32::MIN).then(|| OptionSeries {
+                    multiplier: Multiplier::new(self.multiplier),
+                    ..series_of(contract)
+                });
+                known.ok_or_else(reason)
+            },
+            fees: &|underlying| {
+                let contract: ContractId = self.contract.parse().unwrap();
+                let is_it = contract.underlying() == underlying;
+                self.fees.clone().filter(|_| is_it)
+            },
+            official_close: &|_, _| self.official_close,
             capabilities: &self.capabilities,
+            cancels_remainder: &|version| self.cancels_remainder == Some(version),
             waits: Waits {
                 ack_timeout: ns(ACK_TIMEOUT),
                 replace_gap: ns(self.replace_gap),
                 rung_interval: ns(RUNG_INTERVAL),
+                fee_report: ns(self.fee_report),
+                settlement_report: ns(SETTLEMENT_REPORT),
             },
         };
         act(&mut self.account, &mut wiring)
@@ -242,24 +313,54 @@ impl Desk {
         created(&self.sell(OrderPurpose::Protect(OrderMark::FillProtection), qty))
     }
 
+    /// Asks for a sell at 1.60 in a trade of its own, which holds nothing.
+    fn sell(&mut self, purpose: OrderPurpose, qty: u32) -> Step {
+        let ts_ns = TsNs(START + self.now);
+        let trade_id = TradeId::draw(&mut self.ids, ts_ns).unwrap();
+        let contract = CONTRACT.parse().unwrap();
+        let series = series_of(&contract);
+        let id = AllocationId {
+            exposure: ExposureKey {
+                account: self.account.account.clone(),
+                holding: Holding::Contract(contract),
+            },
+            trade_id,
+        };
+        let step = self.sell_of(trade_id, purpose, qty);
+        if step.refused.is_none() {
+            let account = self.account.account.clone();
+            let planned = super::trade::planned(trade_id, account, &intent(qty));
+            let allocation = Allocation::new(id, planned.book, planned.management, series);
+            self.account.trades.open(planned, allocation);
+        }
+        step
+    }
+
     /// Asks for a sell at 1.60. Only the protection and the exits create one (M1-29, M1-31), so no
     /// input does yet.
-    fn sell(&mut self, purpose: OrderPurpose, qty: u32) -> Step {
+    fn sell_of(&mut self, trade_id: TradeId, purpose: OrderPurpose, qty: u32) -> Step {
+        let new = NewOrder {
+            contract: OrderContract {
+                contract_id: self.contract.parse().unwrap(),
+                series_version: NonZeroU32::MIN,
+                reference: reference(),
+            },
+            purpose,
+            terms: terms(Side::Sell, qty, 160),
+            wealth_plan: None,
+            reservation: usd(0),
+            expires_at: None,
+        };
+        self.in_a_turn(|account, turn| account.orders.create(trade_id, None, new, turn))
+    }
+
+    /// A step of something that no input does.
+    fn in_a_turn(
+        &mut self,
+        act: impl FnOnce(&mut Account, &mut Turn) -> Result<(), IdError>,
+    ) -> Step {
         let (ts_ns, mono_ns) = (TsNs(START + self.now), MonoNs(self.now));
         self.with_wiring(|account, wiring| {
-            let trade_id = TradeId::draw(wiring.ids, ts_ns).unwrap();
-            let new = NewOrder {
-                contract: OrderContract {
-                    contract_id: CONTRACT.parse().unwrap(),
-                    series_version: NonZeroU32::MIN,
-                    reference: reference(),
-                },
-                purpose,
-                terms: terms(Side::Sell, qty, 160),
-                wealth_plan: None,
-                reservation: usd(0),
-                expires_at: None,
-            };
             let mut turn = Turn {
                 account: account.account.clone(),
                 ts_ns,
@@ -268,7 +369,7 @@ impl Desk {
                 wiring,
                 step: Step::default(),
             };
-            account.orders.create(trade_id, new, &mut turn).unwrap();
+            act(account, &mut turn).unwrap();
             turn.step
         })
     }
@@ -332,16 +433,24 @@ fn of_the_owner() -> OwnerCommand {
     }
 }
 
-/// The only record of a step.
+/// The records of a step that are about orders, or about facts of the venue.
+fn records(step: &Step) -> Vec<&Record> {
+    let records = step.records.iter();
+    records
+        .filter(|record| !is_of_the_trade(&record.event))
+        .collect()
+}
+
+/// The only one of these.
 fn record_of(step: &Step) -> EventId {
-    let [record] = step.records.as_slice() else {
+    let [record] = records(step)[..] else {
         panic!("{step:?}");
     };
     record.event_id
 }
 
 fn created(step: &Step) -> (OrderId, EventId) {
-    let Event::OrderCreated(created) = &step.records[0].event else {
+    let Event::OrderCreated(created) = &records(step)[0].event else {
         panic!("{step:?}");
     };
     (created.order_id, record_of(step))
@@ -549,12 +658,28 @@ fn filled(id: &str, qty: i64) -> What {
     heard(VenueReport::Execution(execution(id, qty)))
 }
 
-fn events(step: &Step) -> Vec<Event> {
-    let events = step.records.iter().map(|record| record.event.clone());
-    events.collect()
+/// Whether the record says what the ledger or the trade made of a fact. The tests of the orders
+/// leave these out, and `ledger` and `trade` judge them.
+pub(super) const fn is_of_the_trade(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::LedgerEntryPosted(_)
+            | Event::AllocationChanged(_)
+            | Event::TradePlanned(_)
+            | Event::TradeStateChanged(_)
+            | Event::ReceiptIssued(_)
+            | Event::ReconcileMismatch(_)
+            | Event::ReconcileResolved(_)
+    )
 }
 
-/// Everything that can come out of a step beside its records is empty.
+/// The records of a step but for those of the trade.
+fn events(step: &Step) -> Vec<Event> {
+    let records = records(step).into_iter();
+    records.map(|record| record.event.clone()).collect()
+}
+
+/// As `events`. Everything that can come out of a step beside its records is empty.
 fn only_records(step: &Step) -> Vec<Event> {
     let nothing = Step {
         records: step.records.clone(),

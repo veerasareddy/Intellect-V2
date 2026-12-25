@@ -3074,17 +3074,20 @@ version = "0.0.0"
 name = "runtime"
 version = "0.0.0"
 dependencies = [
+ "adapters",
  "api",
  "argon2",
  "core",
  "getrandom 0.4.4",
  "hdrhistogram",
  "keyring",
+ "market",
  "serde",
  "serde_json",
  "storage",
  "tracing",
  "tracing-subscriber",
+ "trading",
  "uuid",
 ]
 
@@ -4222,6 +4225,7 @@ name = "trading"
 version = "0.0.0"
 dependencies = [
  "core",
+ "proptest",
 ]
 
 [[package]]

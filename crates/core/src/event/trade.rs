@@ -47,7 +47,8 @@ pub struct AllocationChanged {
     pub management: Management,
     /// The sum of what remains of its lots: plus is long, minus is short.
     pub open_qty: Qty,
-    /// `None` while nothing is open, and when the cost of the position is not known.
+    /// Of what is open, the mean of the prices that count for the target and the stops. `None` while
+    /// nothing is open, and when no such price is known (09 §3).
     pub avg_cost: Option<Px>,
     /// The lots that were opened or changed, each as it is now. A lot is never left out because it
     /// is closed. A position that came without its executions has none.
@@ -171,7 +172,7 @@ pub(super) mod tests {
                 opened_by: exec("E1"),
                 qty_open: Qty::new(200),
                 qty_remaining: Qty::new(150),
-                cost: px(400),
+                cost: Some(px(400)),
                 opened_ts: TsNs(1_000_000_000),
             }],
             execution: Some(exec("E2")),
@@ -280,8 +281,8 @@ pub(super) mod tests {
                 Event::AllocationChanged(reduced),
                 "0e73696d3a70617065723a53494d310018535058573a5350583a32303236313131323a353930303a\
                  43019b76daa87b7f5a875ca9ea93f1ed01020101e0d403ac020180a4e803010e73696d3a70617065\
-                 723a53494d31024531019003ac0280a4e80380a8d6b907010e73696d3a70617065723a53494d3102\
-                 453201",
+                 723a53494d31024531019003ac020180a4e80380a8d6b907010e73696d3a70617065723a53494d31\
+                 02453201",
             ),
             (
                 Event::AllocationChanged(taken_over),
