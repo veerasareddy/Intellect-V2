@@ -1,7 +1,9 @@
 //! The generator of the contract's files: the TypeScript types and the contract version
 //! (REQ-API-008, 19 §1). `cargo xtask gen-contract` writes them, `cargo xtask check` compares them.
 
-use crate::envelope::{Accepted, CommandEnvelope, EventEnvelope, Refusal, typescript_config};
+use crate::envelope::{
+    Accepted, CommandEnvelope, EventEnvelope, Refusal, ShownReason, typescript_config,
+};
 use crate::ops::config::{
     ConfigApply, ConfigDraftSaved, ConfigOutcome, ConfigSaveDraft, ConfigSection,
     ConfigSectionRequest, ConfigSnapshot, ConfigWaitingItem, SettingValue,
@@ -11,7 +13,7 @@ use crate::ops::session::{
 };
 use crate::ops::system::{SystemVersion, SystemVersionRequest};
 use crate::ops::transport::{OneTopic, Topic, TopicCall, TopicList};
-use crate::types::{market, studio, text};
+use crate::types::{market, studio, system, text, trading};
 use intellect_core::id::PayloadHash;
 use std::fmt;
 use std::fs;
@@ -33,6 +35,7 @@ fn declarations() -> Vec<String> {
         CommandEnvelope::<()>::decl(cfg),
         Accepted::decl(cfg),
         Refusal::decl(cfg),
+        ShownReason::decl(cfg),
         EventEnvelope::<()>::decl(cfg),
         SystemVersionRequest::decl(cfg),
         SystemVersion::decl(cfg),
@@ -59,6 +62,8 @@ fn declarations() -> Vec<String> {
     all.extend(text::declarations(cfg));
     all.extend(market::declarations(cfg));
     all.extend(studio::declarations(cfg));
+    all.extend(trading::declarations(cfg));
+    all.extend(system::declarations(cfg));
     all
 }
 
