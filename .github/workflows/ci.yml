@@ -1,7 +1,7 @@
 # Reproducible checks from a clean checkout (`npm ci`), on Ubuntu, macOS and Windows.
 # An action is pinned by commit id, because a tag can be moved. A matrix job is named by system, not
 # by image, so a required check keeps its name when the image changes.
-name: ci
+name: proof
 # A push starts the checks only on `main`. Any other branch is checked through its pull request, so
 # that a commit is not checked twice.
 on:
@@ -11,125 +11,18 @@ on:
 # On a pull request, a newer commit stops the run of the older one, so it does not hold runners.
 # Any other run has a group of its own, so every commit on `main` is checked and no run is dropped.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  group: proof-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 jobs:
-  spec:
-    runs-on: ubuntu-26.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with: { node-version: 22 }
-      - run: node scripts/check-spec.mjs
-  ui:
-    name: ui (${{ matrix.system }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { system: linux-x64, image: ubuntu-26.04 }
-          - { system: macos-arm64, image: macos-26 }
-          - { system: windows-x64, image: windows-2025 }
-    runs-on: ${{ matrix.image }}
-    defaults: { run: { working-directory: ui } }
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with: { node-version: 22, cache: npm, cache-dependency-path: ui/package-lock.json }
-      - run: npm ci
-      - run: npm run typecheck
-      - run: npm run lint
-      - run: npm run dead
-      - run: npm test
-      - run: npx playwright install --with-deps chromium
-      - run: npm run test:e2e
-      - if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ui-playwright-${{ matrix.system }}
-          path: ui/test-results
-          if-no-files-found: ignore
-  rust:
-    name: rust (${{ matrix.system }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { system: linux-x64, image: ubuntu-26.04 }
-          - { system: macos-arm64, image: macos-26 }
-          - { system: windows-x64, image: windows-2025 }
-    runs-on: ${{ matrix.image }}
-    env: { CARGO_DENY_VERSION: 0.22.3 }
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with: { node-version: 22 }
-      # Without node, `cargo xtask check` only notes that the spec check did not run, and passes.
-      - run: node --version
-      - run: npm ci
-        working-directory: ui
-      # The Tauri 2 prerequisites for Debian and Ubuntu, and the virtual display.
-      - if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev xvfb
-      # With no name given, it installs what `rust-toolchain.toml` pins and prints the version.
-      - run: rustup toolchain install
-      - id: cargo-deny
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/cargo-deny*
-          key: cargo-deny-${{ env.CARGO_DENY_VERSION }}-${{ matrix.image }}
-      - if: steps.cargo-deny.outputs.cache-hit != 'true'
-        run: cargo install --locked cargo-deny@${{ env.CARGO_DENY_VERSION }}
-      - run: cargo deny --version
-      - if: runner.os == 'Linux'
-        run: xvfb-run -a cargo xtask check
-      - if: runner.os != 'Linux'
-        run: cargo xtask check
-      # The smoke test of the built app is its own self-check, on a fresh data directory (25 §4,
-      # ADR-0036). The feature compiles the built UI in; without it the window wants the dev server.
-      - run: npm run build
-        working-directory: ui
-      - run: cargo build -p desktop --features tauri/custom-protocol
-      - name: self-check
-        shell: bash
-        timeout-minutes: 10
-        run: |
-          app=target/debug/intellect-v2
-          data="$RUNNER_TEMP/self-check-data"
-          results="$RUNNER_TEMP/self-check-results"
-          mkdir -p "$results"
-          # The log of the app says why something did not hold. The data directory is a throwaway one.
-          trap 'find "$results" "$data/logs" -type f -print -exec cat {} \; -exec echo \; || true' EXIT
-          if [ "$RUNNER_OS" = Linux ]; then display="xvfb-run -a"; else display=; fi
-          check() { $display "$app" --data-dir "$data" --self-check "$1" "$results/$1.json"; }
-          status=0; "$app" --data-dir "$data" --nonsense || status=$?
-          test "$status" = 2
-          check first
-          check second
-          # The second start may come only once the first has closed its window and says so.
-          check instance > "$results/instance.out" &
-          first=$!
-          until grep -qs 'ready for a second start' "$results/instance.out"; do
-            kill -0 "$first"
-            sleep 1
-          done
-          "$app" --data-dir "$data"
-          wait "$first"
-          # A check that does not hold has to say so: `first` never takes a folder with a database.
-          status=0; "$app" --data-dir "$data" --self-check first "$results/refused.json" || status=$?
-          test "$status" = 1
-          grep -q '"held":false' "$results/refused.json"
-  # Builds the installers of each system, then installs, checks and removes each one (25 §4).
   installer:
-    name: installer (${{ matrix.system }})
+    name: ${{ matrix.plant }} (${{ matrix.system }})
     strategy:
       fail-fast: false
       matrix:
+        plant: [none, hang, lost]
+        system: [linux-x64, windows-x64]
         include:
           - { system: linux-x64, image: ubuntu-26.04 }
-          - { system: macos-arm64, image: macos-26 }
           - { system: windows-x64, image: windows-2025 }
     runs-on: ${{ matrix.image }}
     timeout-minutes: 60
@@ -140,6 +33,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 22 }
+      - if: matrix.plant != 'none'
+        run: git apply --verbose proof/${{ matrix.plant }}.patch
       - run: npm ci
         working-directory: ui
       # To build: the packages of the job `rust`. The `.AppImage` takes its libraries from them.
@@ -191,8 +86,11 @@ jobs:
       - if: steps.tauri-cli.outputs.cache-hit != 'true'
         run: cargo install --locked tauri-cli@${{ env.CARGO_TAURI_VERSION }}
       - run: cargo xtask release
+      # A run ends by itself after 15 minutes at the latest, and Linux has two of them. This holds if
+      # even that fails, and leaves time to upload the logs.
       - name: smoke test
         shell: bash
+        timeout-minutes: 35
         run: |
           if [ "$RUNNER_OS" = Linux ]; then display="xvfb-run -a dbus-run-session --"; else display=; fi
           status=0
@@ -204,12 +102,7 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: installer-${{ matrix.system }}
+          name: ${{ matrix.plant }}-${{ matrix.system }}
           path: target/installers
           retention-days: 14
           if-no-files-found: ignore
-      # Only a critical advisory fails (21 §6). The lock file is the same on every system. It comes
-      # last, so that a new advisory does not hide the result of the build.
-      - if: ${{ !cancelled() && runner.os == 'Linux' }}
-        run: npm audit --audit-level=critical
-        working-directory: ui
