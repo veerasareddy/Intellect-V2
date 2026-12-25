@@ -20,3 +20,4 @@ pub mod paths;
 mod projection;
 pub mod read;
 pub mod rebuild;
+pub mod recording;
