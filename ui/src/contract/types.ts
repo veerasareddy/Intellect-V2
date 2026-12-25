@@ -56,6 +56,98 @@ export type OptionSide = "CALL" | "PUT";
 
 export type NoFields = Record<symbol, never>;
 
+export type OrderTicket = { account: string, contract: string, side: "BUY" | "SELL", qty: string, type: "LMT" | "MKT", limit_px?: string, target: TicketTarget, };
+
+export type TicketTarget = { enabled: boolean, pct: string, };
+
+export type Preflight = { token: string, expires_ts_ns: number, checks: Array<PreflightCheck>, route: OrderRoute, warnings: Array<ShownReason>, can_submit: boolean, summary: TicketSummary, quote: ContractQuote, tick: string, };
+
+export type PreflightCheck = { name: CheckName, values?: { [key in string]: string }, } & ({ "result": "PASS" } | { "result": "FAIL" } & ShownReason);
+
+export type CheckName = "venue_ready" | "kill_switch" | "safety_state" | "session_open" | "feed_fresh" | "tick_grid" | "fat_finger" | "max_qty" | "max_positions" | "order_rate" | "position_cost" | "buying_power" | "committed_risk" | "daily_loss";
+
+export type CheckResult = { "result": "PASS" } | { "result": "FAIL" } & ShownReason;
+
+export type OrderRoute = { "manual_route": "ACCOUNT" } & AccountRoute | { "manual_route": "SIM" };
+
+export type AccountRoute = { destination: string, real_money: boolean, };
+
+export type TicketSummary = { cost: Amount, one_contract: Amount, max_loss: Amount, target_px: string | null, target_gain: Amount | null, risk_budget: Amount | null, };
+
+export type ContractQuote = { bid: string | null, ask: string | null, age_ms: number | null, };
+
+export type PlaceOrder = { account: string, contract: string, side: "BUY" | "SELL", qty: string, type: "LMT" | "MKT", limit_px?: string, target: TicketTarget, preflight_token?: string, quick?: boolean, };
+
+export type OrderPlaced = { trade_id: string, order_id: string, command_id: string, };
+
+export type ModifyOrder = { order_id: string, limit_px?: string, qty?: string, };
+
+export type OrderRequest = { order_id: string, };
+
+export type OwnerResolution = { "kind": "ACKNOWLEDGE_RISK" } & AcknowledgeRisk | { "kind": "OFF_PLATFORM_RESOLVED" } & OffPlatformResolved;
+
+export type AcknowledgeRisk = { order_id: string, reauth: Reauth | null, ack_text: string, };
+
+export type OffPlatformResolved = { order_id: string, reauth: Reauth | null, broker_reference: string, note: string, };
+
+export type Orders = { orders: Array<Order>, };
+
+export type Order = { order_id: string, trade_id: string, contract: OptionContract, route: OrderRoute, side: "BUY" | "SELL", qty: string, filled_qty: string, limit_px: string | null, avg_px: string | null, created: string, state: OrderState, venue_status: string | null, not_sent: ShownReason | null, reject: Reject | null, quote: ContractQuote, entry_px: string | null, over_entry_pct: string | null, } & ({ "role": "ENTRY" } | { "role": "PROTECT", "reason": "FILL_PROTECTION" | "SHIELD_REPRICE" | "SOFT_STOP" | "TIME_STOP_PROFIT_LOCK" | "EXTENSION_LOSS" | "HARD_STOP" | "MAX_HOLD" | "STALE_SELL_RESCUE" | "LIQUIDATION_WINDOW" | "OWNER_MODIFY" | "OWNER_FLATTEN" | "OWNER_LIMIT_EXIT" } | { "role": "EXIT", "reason": "FILL_PROTECTION" | "SHIELD_REPRICE" | "SOFT_STOP" | "TIME_STOP_PROFIT_LOCK" | "EXTENSION_LOSS" | "HARD_STOP" | "MAX_HOLD" | "STALE_SELL_RESCUE" | "LIQUIDATION_WINDOW" | "OWNER_MODIFY" | "OWNER_FLATTEN" | "OWNER_LIMIT_EXIT" });
+
+export type OrderPurpose = { "role": "ENTRY" } | { "role": "PROTECT", "reason": "FILL_PROTECTION" | "SHIELD_REPRICE" | "SOFT_STOP" | "TIME_STOP_PROFIT_LOCK" | "EXTENSION_LOSS" | "HARD_STOP" | "MAX_HOLD" | "STALE_SELL_RESCUE" | "LIQUIDATION_WINDOW" | "OWNER_MODIFY" | "OWNER_FLATTEN" | "OWNER_LIMIT_EXIT" } | { "role": "EXIT", "reason": "FILL_PROTECTION" | "SHIELD_REPRICE" | "SOFT_STOP" | "TIME_STOP_PROFIT_LOCK" | "EXTENSION_LOSS" | "HARD_STOP" | "MAX_HOLD" | "STALE_SELL_RESCUE" | "LIQUIDATION_WINDOW" | "OWNER_MODIFY" | "OWNER_FLATTEN" | "OWNER_LIMIT_EXIT" };
+
+export type OptionContract = { contract_id: string, instrument: string, expiry: string, strike: string, side: OptionSide, };
+
+export type OrderTrace = { order: Order, shown: ContractQuote | null, checked: ContractQuote | null, native_contract: string, marketable: boolean | null, events: Array<JournalEvent>, };
+
+export type EvaluatedDefinition = { id: string, version: number, name: string, };
+
+export type Positions = { positions: Array<Position>, totals: PerBook<PositionTotals>, unassigned: Array<UnassignedSale>, };
+
+export type PositionsChanged = { changed: Array<Position>, removed: Array<string>, totals: PerBook<PositionTotals>, unassigned: Array<UnassignedSale>, };
+
+export type Position = { trade_id: string, contract: OptionContract, route: OrderRoute, book: "LIVE" | "PAPER" | "DRY", origin: "STRATEGY" | "MANUAL" | "EXTERNAL", strategy: EvaluatedDefinition | null, opened: string, qty: string, avg_cost: string | null, cost: Amount | null, quote: ContractQuote, value: Amount | null, pnl: Amount | null, pnl_pct: string | null, policy: "SYSTEM_MANAGED" | "USER_MANAGED" | "PROTECTION_ONLY" | "UNRESOLVED", protection: Protection, hard_stop_armed: boolean, shield: PositionShield | null, target: PositionTarget | null, exit: RunningExit | null, entry_working: boolean, reconciling: boolean, };
+
+export type PositionTotals = { positions: number, working_orders: number, contracts: number, covered: number, cost: Amount | null, value: Amount | null, net_pnl: Amount | null, if_targets_fill: Amount | null, max_loss: Amount | null, reward_to_risk: string | null, };
+
+export type UnassignedSale = { exec_key: string, account: string, contract: OptionContract, at: string, qty: string, px: string, trades: Array<string>, };
+
+export type Protections = { protections: Array<HeldProtection>, };
+
+export type HeldProtection = { exposure: string, trade_id: string, required: string, working: string, } & ({ "state": "NONE" } | { "state": "OBLIGATED" } & ProtectionWait | { "state": "PLACING" } | { "state": "COVERED" } | { "state": "GAP" } & ProtectionWait | { "state": "REPLACING" } | { "state": "OVERLAP_DETECTED" } | { "state": "SLOW_RETRY" } & SlowRetry | { "state": "CANNOT_PLACE" } & FailedSell | { "state": "EXIT_MODE" });
+
+export type Protection = { required: string, working: string, } & ({ "state": "NONE" } | { "state": "OBLIGATED" } & ProtectionWait | { "state": "PLACING" } | { "state": "COVERED" } | { "state": "GAP" } & ProtectionWait | { "state": "REPLACING" } | { "state": "OVERLAP_DETECTED" } | { "state": "SLOW_RETRY" } & SlowRetry | { "state": "CANNOT_PLACE" } & FailedSell | { "state": "EXIT_MODE" });
+
+export type ProtectionState = { "state": "NONE" } | { "state": "OBLIGATED" } & ProtectionWait | { "state": "PLACING" } | { "state": "COVERED" } | { "state": "GAP" } & ProtectionWait | { "state": "REPLACING" } | { "state": "OVERLAP_DETECTED" } | { "state": "SLOW_RETRY" } & SlowRetry | { "state": "CANNOT_PLACE" } & FailedSell | { "state": "EXIT_MODE" };
+
+export type ProtectionWait = { waits_for: ShownReason | null, };
+
+export type FailedSell = { reject: Reject, class: "TEMPORARY" | "PERMANENT" | "UNCLASSIFIED", };
+
+export type SlowRetry = { next_try_ts_ns: number, next_try: string, reject: Reject, class: "TEMPORARY" | "PERMANENT" | "UNCLASSIFIED", };
+
+export type PositionShield = { shield: "RAPID" | "DAY", state: "ARMED" | "TIME_STOP_GREEN" | "TIME_STOP_RED" | "EXTENDED" | "SOFT_STOP_DONE" | "EXTENSION_LOSS_DONE" | "EXITING", hard_stop_px: string | null, next: NextRule | null, };
+
+export type NextRule = { rule: "FILL_PROTECTION" | "SHIELD_REPRICE" | "SOFT_STOP" | "TIME_STOP_PROFIT_LOCK" | "EXTENSION_LOSS" | "HARD_STOP" | "MAX_HOLD" | "STALE_SELL_RESCUE" | "LIQUIDATION_WINDOW" | "OWNER_MODIFY" | "OWNER_FLATTEN" | "OWNER_LIMIT_EXIT", due_in_s: number | null, };
+
+export type PositionTarget = { px: string, if_fills: Amount, to_go: string | null, progress: string | null, };
+
+export type RunningExit = { step: ExitStep, reason: "FILL_PROTECTION" | "SHIELD_REPRICE" | "SOFT_STOP" | "TIME_STOP_PROFIT_LOCK" | "EXTENSION_LOSS" | "HARD_STOP" | "MAX_HOLD" | "STALE_SELL_RESCUE" | "LIQUIDATION_WINDOW" | "OWNER_MODIFY" | "OWNER_FLATTEN" | "OWNER_LIMIT_EXIT", round: number, waits_for: ExitWait | null, next_try_ts_ns: number | null, next_try: string | null, stop_stands: boolean, };
+
+export type ExitStep = "CLEARING" | "RUNG0" | "RUNG1" | "RUNG2" | "RUNG3" | "MKT" | "ROUND_PAUSE" | "HELD" | "OWNER_ORDER" | "ENDED";
+
+export type ExitWait = { order_id: string | null, only_owner_can_end: boolean, reason_code: string, message: string, };
+
+export type LimitExit = { trade_id: string, price: ExitPrice, };
+
+export type ExitPrice = { "limit_px": string } | { "over_cost_pct": string };
+
+export type SetPolicy = { "policy": "SYSTEM_MANAGED" } & TradeRequest | { "policy": "PROTECTION_ONLY" } & TradeRequest | { "policy": "USER_MANAGED" } & UserManaged;
+
+export type UserManaged = { trade_id: string, target_on: boolean, };
+
+export type AssignExecution = { exec_key: string, trade_id: string, };
+
 export type OrderState = "CREATED" | "NOT_SENT" | "SUBMITTING" | "ACKED" | "PARTIAL" | "FILLED" | "REJECTED" | "CANCEL_PENDING" | "CANCELLED" | "REPLACE_PENDING" | "EXPIRED" | "UNKNOWN" | "UNKNOWN_OWNER_ACKNOWLEDGED" | "OFF_PLATFORM_RESOLVED" | "NOT_ACCEPTED";
 
 export type PositionSide = "LONG" | "SHORT";

@@ -1,17 +1,653 @@
 //! What the pages get and send about trades (19 §4, §5).
 
-use crate::envelope::ShownReason;
-use crate::types::identity::Id;
-use crate::types::text::{Text, words};
-use intellect_core::enums::Side;
+use crate::envelope::{Accepted, ShownReason, ts_ns_integer};
+use crate::ops::session::Reauth;
+use crate::types::identity::{Account, Id};
+use crate::types::system::PerBook;
+use crate::types::text::{Masked, OptionSide, Text, Word, words};
+use intellect_core::contract::{ContractId, ExpiryDate, ExposureKey};
+use intellect_core::enums::{
+    Book, Environment, ManagementPolicy, OrderType, Shield, Side, TradeOrigin,
+};
 use intellect_core::id::{EventId, OrderId, TradeId};
-use intellect_core::num::{CurrencyCode, Money, Pct, Px, Qty};
-use intellect_core::trading_types;
+use intellect_core::num::{CurrencyCode, Money, Pct, Px, Qty, Reading};
+use intellect_core::scope::{AccountRef, ExecKey, UnderlyingId};
+use intellect_core::time::TsNs;
+use intellect_core::trading_types::{
+    self, LadderState, LadderStep, OrderMark, RejectClass, ShieldState, VenueText,
+};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fmt;
+use std::num::NonZeroU32;
 use ts_rs::{Config, TS};
 
 words! {
+    ManagementPolicy { SystemManaged, UserManaged, ProtectionOnly, Unresolved }
+    OrderMark {
+        FillProtection, ShieldReprice, SoftStop, TimeStopProfitLock, ExtensionLoss, HardStop,
+        MaxHold, StaleSellRescue, LiquidationWindow, OwnerModify, OwnerFlatten, OwnerLimitExit,
+    }
+    OrderType { Lmt, Mkt }
+    RejectClass { Temporary, Permanent, Unclassified }
+    ShieldState {
+        Armed, TimeStopGreen, TimeStopRed, Extended, SoftStopDone, ExtensionLossDone, Exiting,
+    }
     Side { Buy, Sell }
+    TradeOrigin { Strategy, Manual, External }
+}
+
+// from studio.rs
+words! {
+    Book { Live, Paper, Dry }
+    Shield { Rapid, Day }
+}
+
+// from studio.rs
+/// A definition at the version that was evaluated, with its name of today.
+#[derive(Debug, Serialize, TS)]
+pub struct EvaluatedDefinition {
+    pub id: String,
+    pub version: u32,
+    pub name: String,
+}
+
+/// The body of `orders.preflight`: what the owner's ticket asks for. Every check answers for these
+/// values, and none of them changes one (REQ-RSK-007).
+#[derive(Debug, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct OrderTicket {
+    // It says the venue and the environment too (05 §1).
+    pub account: Account,
+    pub contract: Text<ContractId>,
+    pub side: Word<Side>,
+    pub qty: Text<NonZeroU32>,
+    #[serde(rename = "type")]
+    pub order_type: Word<OrderType>,
+    // Given for `LMT` and left out for `MKT`.
+    #[ts(optional)]
+    pub limit_px: Option<Text<Px>>,
+    pub target: TicketTarget,
+}
+
+/// The profit target of a ticket.
+#[derive(Debug, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct TicketTarget {
+    pub enabled: bool,
+    // Over the entry price: 0.25 is 25 %.
+    pub pct: Text<Pct>,
+}
+
+/// The answer to `orders.preflight` (REQ-API-006).
+#[derive(Debug, Serialize, TS)]
+pub struct Preflight {
+    // For one order, and only with the very values that were checked.
+    pub token: String,
+    #[serde(with = "ts_ns_integer")]
+    #[ts(as = "i64")]
+    pub expires_ts_ns: TsNs,
+    pub checks: Vec<PreflightCheck>,
+    pub route: OrderRoute,
+    pub warnings: Vec<ShownReason>,
+    // Every check passed.
+    pub can_submit: bool,
+    pub summary: TicketSummary,
+    // The one that the checks used, and the step of the price there: the page compares the bid with
+    // it before it sends (REQ-UI-019).
+    pub quote: ContractQuote,
+    pub tick: Text<Px>,
+}
+
+#[derive(Debug, Serialize, TS)]
+pub struct PreflightCheck {
+    pub name: CheckName,
+    #[serde(flatten)]
+    pub result: CheckResult,
+    // The figures that it compared, by their names. Left out when there are none.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    #[ts(as = "Option<BTreeMap<String, String>>", optional)]
+    pub values: BTreeMap<String, String>,
+}
+
+/// The checks of 28 §3, and with them each rail of 30 §4 that refuses.
+#[derive(Debug, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckName {
+    VenueReady,
+    KillSwitch,
+    SafetyState,
+    SessionOpen,
+    FeedFresh,
+    TickGrid,
+    FatFinger,
+    MaxQty,
+    MaxPositions,
+    OrderRate,
+    PositionCost,
+    BuyingPower,
+    CommittedRisk,
+    DailyLoss,
+}
+
+/// A check that fails has the reason with which `orders.place` would refuse the order.
+#[derive(Debug, Serialize, TS)]
+#[serde(tag = "result", rename_all = "UPPERCASE")]
+pub enum CheckResult {
+    Pass,
+    Fail(ShownReason),
+}
+
+/// Where an order goes (16 §4, §6): to an account of a broker, or to the simulator.
+#[derive(Debug, Serialize, TS)]
+#[serde(tag = "manual_route", rename_all = "UPPERCASE")]
+pub enum OrderRoute {
+    Account(AccountRoute),
+    Sim,
+}
+
+/// It is made from the account, so a route to a live one always says that the money is real.
+#[derive(Debug, Serialize, TS)]
+pub struct AccountRoute {
+    destination: Masked<AccountRef>,
+    real_money: bool,
+}
+
+impl From<AccountRef> for OrderRoute {
+    fn from(account: AccountRef) -> Self {
+        Self::Account(AccountRoute {
+            real_money: account.environment() == Environment::Live,
+            destination: Masked(account),
+        })
+    }
+}
+
+/// What a ticket comes to.
+#[derive(Debug, Serialize, TS)]
+pub struct TicketSummary {
+    pub cost: Amount,
+    pub one_contract: Amount,
+    pub max_loss: Amount,
+    // Both are `null` while the target is off.
+    pub target_px: Option<Text<Px>>,
+    pub target_gain: Option<Amount>,
+    // The budget of one trade. It sizes automated entries, so a ticket is not checked against it
+    // (30 §6). `null` while the risk capital is unknown.
+    pub risk_budget: Option<Amount>,
+}
+
+/// The quote of an option. What is not known is `null`.
+#[derive(Debug, Serialize, TS)]
+pub struct ContractQuote {
+    pub bid: Option<Text<Px>>,
+    pub ask: Option<Text<Px>>,
+    // The age of its older side.
+    pub age_ms: Option<u64>,
+}
+
+/// The body of `orders.place`: the ticket as it was checked, and one of the last two fields. `quick`
+/// skips the token and the confirmation and never a check (REQ-API-009).
+#[derive(Debug, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct PlaceOrder {
+    pub account: Account,
+    pub contract: Text<ContractId>,
+    pub side: Word<Side>,
+    pub qty: Text<NonZeroU32>,
+    #[serde(rename = "type")]
+    pub order_type: Word<OrderType>,
+    #[ts(optional)]
+    pub limit_px: Option<Text<Px>>,
+    pub target: TicketTarget,
+    #[ts(optional)]
+    pub preflight_token: Option<String>,
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub quick: bool,
+}
+
+/// The answer to `orders.place`: the engine has taken the order over. Whether it works, its row says.
+#[derive(Debug, Serialize, TS)]
+pub struct OrderPlaced {
+    #[serde(flatten)]
+    pub accepted: Accepted,
+    pub trade_id: Id<TradeId>,
+    pub order_id: Id<OrderId>,
+}
+
+/// The body of `orders.modify`: what is to change, so at least one of the two. A target and the
+/// owner's own limit exit take a price and no quantity (19 §4).
+#[derive(Debug, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ModifyOrder {
+    pub order_id: Id<OrderId>,
+    #[ts(optional)]
+    pub limit_px: Option<Text<Px>>,
+    #[ts(optional)]
+    pub qty: Option<Text<NonZeroU32>>,
+}
+
+/// The body of `orders.cancel` and the request of `orders.trace`.
+#[derive(Debug, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct OrderRequest {
+    pub order_id: Id<OrderId>,
+}
+
+/// The body of `orders.owner_resolution`, for an order of which the venue does not say what became
+/// of it (08 §Order). Neither kind releases what the order holds.
+#[derive(Debug, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum OwnerResolution {
+    AcknowledgeRisk(AcknowledgeRisk),
+    OffPlatformResolved(OffPlatformResolved),
+}
+
+#[derive(Debug, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct AcknowledgeRisk {
+    pub order_id: Id<OrderId>,
+    // Without it the command is refused with `REAUTH_REQUIRED`.
+    pub reauth: Option<Reauth>,
+    // It has to repeat the worst case that the page shows.
+    #[ts(type = "string")]
+    pub ack_text: OwnerText,
+}
+
+#[derive(Debug, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct OffPlatformResolved {
+    pub order_id: Id<OrderId>,
+    pub reauth: Option<Reauth>,
+    // The number of the broker's ticket, chat or confirmation.
+    #[ts(type = "string")]
+    pub broker_reference: OwnerText,
+    #[ts(type = "string")]
+    pub note: OwnerText,
+}
+
+/// What the owner typed. It can hold the number of an account, so `Debug` does not show it (17 §5).
+#[derive(Deserialize)]
+#[serde(transparent)]
+pub struct OwnerText(pub String);
+
+impl fmt::Debug for OwnerText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "OwnerText({} bytes)", self.0.len())
+    }
+}
+
+/// The snapshot of the topic `orders`: those that work and the recent ones.
+#[derive(Debug, Serialize, TS)]
+pub struct Orders {
+    pub orders: Vec<Order>,
+}
+
+/// An order of a single-leg trade. Also each delta of the topic `orders`.
+#[derive(Debug, Serialize, TS)]
+pub struct Order {
+    pub order_id: Id<OrderId>,
+    pub trade_id: Id<TradeId>,
+    pub contract: OptionContract,
+    pub route: OrderRoute,
+    #[serde(flatten)]
+    pub purpose: OrderPurpose,
+    pub side: Word<Side>,
+    // The whole quantity, what has filled included.
+    pub qty: Text<NonZeroU32>,
+    pub filled_qty: Text<u32>,
+    // `null` for a market order.
+    pub limit_px: Option<Text<Px>>,
+    // Of what has filled.
+    pub avg_px: Option<Text<Px>>,
+    pub created: String,
+    pub state: OrderState,
+    // The venue's own words for that state, shown like `reject.venue_text` (REQ-UI-048).
+    #[ts(as = "Option<String>")]
+    pub venue_status: Option<VenueText>,
+    // Why the engine did not send it. `null` in every state but `NOT_SENT`.
+    pub not_sent: Option<ShownReason>,
+    pub reject: Option<Reject>,
+    pub quote: ContractQuote,
+    // The average price at which the trade was opened, and how far the limit is above it.
+    pub entry_px: Option<Text<Px>>,
+    pub over_entry_pct: Option<Text<Pct>>,
+}
+
+/// Why an order exists. Every order that is no entry has its reason of 13 §2.
+#[derive(Debug, Serialize, TS)]
+#[serde(tag = "role", content = "reason", rename_all = "UPPERCASE")]
+pub enum OrderPurpose {
+    Entry,
+    Protect(Word<OrderMark>),
+    Exit(Word<OrderMark>),
+}
+
+impl From<trading_types::OrderPurpose> for OrderPurpose {
+    fn from(purpose: trading_types::OrderPurpose) -> Self {
+        use trading_types::OrderPurpose as Core;
+        match purpose {
+            Core::Entry => Self::Entry,
+            Core::Protect(mark) => Self::Protect(Word(mark)),
+            Core::Exit(mark) => Self::Exit(Word(mark)),
+        }
+    }
+}
+
+/// An option with the parts of its id, because no page reads them out of the id (05 §1).
+#[derive(Debug, Serialize, TS)]
+pub struct OptionContract {
+    contract_id: Text<ContractId>,
+    instrument: Text<UnderlyingId>,
+    expiry: Text<ExpiryDate>,
+    strike: Text<Px>,
+    side: OptionSide,
+}
+
+impl From<ContractId> for OptionContract {
+    fn from(contract: ContractId) -> Self {
+        Self {
+            instrument: Text(contract.underlying()),
+            expiry: Text(contract.expiry()),
+            strike: Text(contract.strike()),
+            side: contract.right().into(),
+            contract_id: Text(contract),
+        }
+    }
+}
+
+/// The answer to `orders.trace`: an order from the quote that the owner saw to what the page shows
+/// now (17b L-26).
+#[derive(Debug, Serialize, TS)]
+pub struct OrderTrace {
+    pub order: Order,
+    // On the page, and in the last check before the send. `null` when there was none: only an order
+    // of a ticket was shown.
+    pub shown: Option<ContractQuote>,
+    pub checked: Option<ContractQuote>,
+    // The contract as the venue names it.
+    pub native_contract: String,
+    // The limit reached the other side of the checked quote. It promises no fill.
+    pub marketable: Option<bool>,
+    // Every record of the order, the oldest first: each answer of the venue and each execution.
+    pub events: Vec<JournalEvent>,
+}
+
+/// The answer to `positions.list`, whose request is `NoFields`, and the snapshot of the topic
+/// `positions`.
+#[derive(Debug, Serialize, TS)]
+pub struct Positions {
+    pub positions: Vec<Position>,
+    pub totals: PerBook<PositionTotals>,
+    pub unassigned: Vec<UnassignedSale>,
+}
+
+/// A delta of the topic `positions`: whatever is other than in the message before.
+#[derive(Debug, Serialize, TS)]
+pub struct PositionsChanged {
+    pub changed: Vec<Position>,
+    // Those of trades that hold nothing any more.
+    pub removed: Vec<Id<TradeId>>,
+    pub totals: PerBook<PositionTotals>,
+    pub unassigned: Vec<UnassignedSale>,
+}
+
+/// What one trade holds of a contract: its own share of what the account has (05 §1). A command
+/// names it by its trade. What is not known is `null`.
+#[derive(Debug, Serialize, TS)]
+pub struct Position {
+    pub trade_id: Id<TradeId>,
+    pub contract: OptionContract,
+    pub route: OrderRoute,
+    pub book: Word<Book>,
+    pub origin: Word<TradeOrigin>,
+    // `null` unless a strategy opened the trade.
+    pub strategy: Option<EvaluatedDefinition>,
+    pub opened: String,
+    pub qty: Text<NonZeroU32>,
+    pub avg_cost: Option<Text<Px>>,
+    pub cost: Option<Amount>,
+    pub quote: ContractQuote,
+    // Both at the bid.
+    pub value: Option<Amount>,
+    pub pnl: Option<Amount>,
+    pub pnl_pct: Option<Text<Pct>>,
+    pub policy: Word<ManagementPolicy>,
+    pub protection: Protection,
+    // A hard stop still protects it.
+    pub hard_stop_armed: bool,
+    // `null` when the policy has none.
+    pub shield: Option<PositionShield>,
+    pub target: Option<PositionTarget>,
+    // `null` when no exit was decided.
+    pub exit: Option<RunningExit>,
+    // An entry order of the trade can still fill.
+    pub entry_working: bool,
+    pub reconciling: bool,
+}
+
+/// The sums over the positions of one book.
+#[derive(Debug, Serialize, TS)]
+pub struct PositionTotals {
+    pub positions: u32,
+    pub working_orders: u32,
+    pub contracts: u32,
+    // Those of them for which a working sell stands.
+    pub covered: u32,
+    pub cost: Option<Amount>,
+    pub value: Option<Amount>,
+    pub net_pnl: Option<Amount>,
+    pub if_targets_fill: Option<Amount>,
+    pub max_loss: Option<Amount>,
+    // The gain if the targets fill for each dollar that can be lost.
+    pub reward_to_risk: Option<Text<Reading>>,
+}
+
+/// A sale at the broker that more than one trade could own. It stands here until
+/// `positions.assign_execution` answers it (13 §1).
+#[derive(Debug, Serialize, TS)]
+pub struct UnassignedSale {
+    // Whole, because the answer has to send it back.
+    pub exec_key: Id<ExecKey>,
+    pub account: Masked<AccountRef>,
+    pub contract: OptionContract,
+    pub at: String,
+    // What no trade owns yet.
+    pub qty: Text<NonZeroU32>,
+    pub px: Text<Px>,
+    pub trades: Vec<Id<TradeId>>,
+}
+
+/// The snapshot of the topic `protection`.
+#[derive(Debug, Serialize, TS)]
+pub struct Protections {
+    pub protections: Vec<HeldProtection>,
+}
+
+/// The protection of what one trade holds in an account. Also each delta of the topic `protection`.
+#[derive(Debug, Serialize, TS)]
+pub struct HeldProtection {
+    pub exposure: Masked<ExposureKey>,
+    pub trade_id: Id<TradeId>,
+    #[serde(flatten)]
+    pub protection: Protection,
+}
+
+/// How much has to be covered, how much a working sell covers, and the state of 08 §Protection.
+#[derive(Debug, Serialize, TS)]
+pub struct Protection {
+    pub required: Text<u32>,
+    pub working: Text<u32>,
+    #[serde(flatten)]
+    pub state: ProtectionState,
+}
+
+#[derive(Debug, Serialize, TS)]
+#[serde(tag = "state", rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ProtectionState {
+    None,
+    Obligated(ProtectionWait),
+    Placing,
+    Covered,
+    Gap(ProtectionWait),
+    Replacing,
+    OverlapDetected,
+    SlowRetry(SlowRetry),
+    CannotPlace(FailedSell),
+    ExitMode,
+}
+
+#[derive(Debug, Serialize, TS)]
+pub struct ProtectionWait {
+    // `null` when nothing stands in the way, so the sell goes out now.
+    pub waits_for: Option<ShownReason>,
+}
+
+/// The protective sell that the venue did not take.
+#[derive(Debug, Serialize, TS)]
+pub struct FailedSell {
+    pub reject: Reject,
+    pub class: Word<RejectClass>,
+}
+
+#[derive(Debug, Serialize, TS)]
+pub struct SlowRetry {
+    #[serde(flatten)]
+    pub failed: FailedSell,
+    #[serde(with = "ts_ns_integer")]
+    #[ts(as = "i64")]
+    pub next_try_ts_ns: TsNs,
+    pub next_try: String,
+}
+
+/// Where the shield of a position stands (13 §4).
+#[derive(Debug, Serialize, TS)]
+pub struct PositionShield {
+    pub shield: Word<Shield>,
+    pub state: Word<ShieldState>,
+    pub hard_stop_px: Option<Text<Px>>,
+    // `null` when no rule is left.
+    pub next: Option<NextRule>,
+}
+
+/// The rule of a shield that comes next, by its mark in 13 §2.
+#[derive(Debug, Serialize, TS)]
+pub struct NextRule {
+    pub rule: Word<OrderMark>,
+    // `null` for a rule that waits for a price.
+    pub due_in_s: Option<u64>,
+}
+
+#[derive(Debug, Serialize, TS)]
+pub struct PositionTarget {
+    pub px: Text<Px>,
+    pub if_fills: Amount,
+    // From the bid to the target, and the share of the way from the cost that is done.
+    pub to_go: Option<Text<Px>>,
+    pub progress: Option<Text<Pct>>,
+}
+
+/// An exit that was decided and has not closed the position (19 §4).
+#[derive(Debug, Serialize, TS)]
+pub struct RunningExit {
+    pub step: ExitStep,
+    pub reason: Word<OrderMark>,
+    // Counts from 1.
+    pub round: NonZeroU32,
+    pub waits_for: Option<ExitWait>,
+    // Both are `null` unless a next round is due.
+    #[ts(as = "Option<i64>")]
+    pub next_try_ts_ns: Option<TsNs>,
+    pub next_try: Option<String>,
+    // The owner's own order rests over a stop exit that stood before it (13 §5c).
+    pub stop_stands: bool,
+}
+
+/// The state of a stop ladder by its name in 08.
+#[derive(Debug, Serialize, TS)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ExitStep {
+    Clearing,
+    Rung0,
+    Rung1,
+    Rung2,
+    Rung3,
+    Mkt,
+    RoundPause,
+    Held,
+    OwnerOrder,
+    Ended,
+}
+
+impl ExitStep {
+    /// `None` for a ladder that is done: its exit has closed the position.
+    pub fn of(ladder: &LadderState) -> Option<Self> {
+        Some(match ladder {
+            LadderState::Clearing { .. } => Self::Clearing,
+            LadderState::At(LadderStep::Rung0) => Self::Rung0,
+            LadderState::At(LadderStep::Rung1) => Self::Rung1,
+            LadderState::At(LadderStep::Rung2) => Self::Rung2,
+            LadderState::At(LadderStep::Rung3) => Self::Rung3,
+            LadderState::At(LadderStep::Market) => Self::Mkt,
+            LadderState::At(LadderStep::RoundPause) => Self::RoundPause,
+            LadderState::At(LadderStep::OwnerOrder) => Self::OwnerOrder,
+            LadderState::Held { .. } => Self::Held,
+            LadderState::Ended => Self::Ended,
+            LadderState::Done => return None,
+        })
+    }
+}
+
+/// What an exit waits for: a cause of 13 §5 and the order that it names.
+#[derive(Debug, Serialize, TS)]
+pub struct ExitWait {
+    #[serde(flatten)]
+    pub reason: ShownReason,
+    pub order_id: Option<Id<OrderId>>,
+    // Nobody but the owner can end that order, at the broker.
+    pub only_owner_can_end: bool,
+}
+
+/// The body of `positions.limit_exit`. The order is for the whole open quantity.
+#[derive(Debug, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct LimitExit {
+    pub trade_id: Id<TradeId>,
+    pub price: ExitPrice,
+}
+
+/// Exactly one of the two.
+#[derive(Debug, PartialEq, Eq, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum ExitPrice {
+    LimitPx(Text<Px>),
+    // So far above the average cost; the engine works the price out. 0.25 is 25 %.
+    OverCostPct(Text<Pct>),
+}
+
+/// The body of `positions.set_policy`. The engine alone sets UNRESOLVED (13 §6).
+#[derive(Debug, Deserialize, TS)]
+#[serde(tag = "policy", rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum SetPolicy {
+    SystemManaged(TradeRequest),
+    ProtectionOnly(TradeRequest),
+    UserManaged(UserManaged),
+}
+
+#[derive(Debug, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct UserManaged {
+    pub trade_id: Id<TradeId>,
+    // The engine keeps a target sell for the owner (TRG).
+    pub target_on: bool,
+}
+
+/// The body of `positions.assign_execution`: the trade to which a sale at the broker belongs.
+#[derive(Debug, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct AssignExecution {
+    pub exec_key: Id<ExecKey>,
+    pub trade_id: Id<TradeId>,
 }
 
 /// The state of an order by its name in 08, without the cause that `core` keeps with some.
@@ -88,7 +724,8 @@ pub struct Reject {
     #[serde(flatten)]
     pub reason: ShownReason,
     // The broker's own words, unchanged: a page shows them as text, never as markup.
-    pub venue_text: Option<String>,
+    #[ts(as = "Option<String>")]
+    pub venue_text: Option<VenueText>,
 }
 
 /// One record of the journal: a step of `trades.timeline`, and an entry of the topic `events`.
@@ -143,6 +780,53 @@ pub struct TradeTimeline {
 
 pub(crate) fn declarations(cfg: &Config) -> Vec<String> {
     vec![
+        OrderTicket::decl(cfg),
+        TicketTarget::decl(cfg),
+        Preflight::decl(cfg),
+        PreflightCheck::decl(cfg),
+        CheckName::decl(cfg),
+        CheckResult::decl(cfg),
+        OrderRoute::decl(cfg),
+        AccountRoute::decl(cfg),
+        TicketSummary::decl(cfg),
+        ContractQuote::decl(cfg),
+        PlaceOrder::decl(cfg),
+        OrderPlaced::decl(cfg),
+        ModifyOrder::decl(cfg),
+        OrderRequest::decl(cfg),
+        OwnerResolution::decl(cfg),
+        AcknowledgeRisk::decl(cfg),
+        OffPlatformResolved::decl(cfg),
+        Orders::decl(cfg),
+        Order::decl(cfg),
+        OrderPurpose::decl(cfg),
+        OptionContract::decl(cfg),
+        OrderTrace::decl(cfg),
+        // from studio.rs
+        EvaluatedDefinition::decl(cfg),
+        Positions::decl(cfg),
+        PositionsChanged::decl(cfg),
+        Position::decl(cfg),
+        PositionTotals::decl(cfg),
+        UnassignedSale::decl(cfg),
+        Protections::decl(cfg),
+        HeldProtection::decl(cfg),
+        Protection::decl(cfg),
+        ProtectionState::decl(cfg),
+        ProtectionWait::decl(cfg),
+        FailedSell::decl(cfg),
+        SlowRetry::decl(cfg),
+        PositionShield::decl(cfg),
+        NextRule::decl(cfg),
+        PositionTarget::decl(cfg),
+        RunningExit::decl(cfg),
+        ExitStep::decl(cfg),
+        ExitWait::decl(cfg),
+        LimitExit::decl(cfg),
+        ExitPrice::decl(cfg),
+        SetPolicy::decl(cfg),
+        UserManaged::decl(cfg),
+        AssignExecution::decl(cfg),
         OrderState::decl(cfg),
         PositionSide::decl(cfg),
         Amount::decl(cfg),
@@ -159,11 +843,15 @@ pub(crate) fn declarations(cfg: &Config) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::envelope::typescript_config;
-    use intellect_core::reason::ReasonCode;
+    use intellect_core::contract::Holding;
+    use intellect_core::id::CommandId;
+    use intellect_core::reason::{Reason, ReasonCode};
     use serde::de::DeserializeOwned;
     use serde_json::{Value, from_value, json, to_value};
 
     const CONTRACT: &str = include_str!("../../../../docs/spec/interface/19-ui-contract.md");
+    const ACCOUNT: &str = "ibkr:paper:DU1234567";
+    const OPTION: &str = "SPXW:SPX:20261112:5900:C";
     const AT: &str = "2026-11-12T10:31:05.123-05:00";
     const EVENT: &str = "019b76da-a87b-7f5a-875c-a9ea93f1ed01";
     const TRADE: &str = "019b76da-a87b-7f5a-875c-a9ea93f1ed02";
@@ -183,12 +871,939 @@ mod tests {
         serde_json::from_str(rest.split_once("```").unwrap().0).unwrap()
     }
 
+    fn px(price: &str) -> Text<Px> {
+        Text(price.parse().unwrap())
+    }
+
+    fn usd(amount: &str) -> Amount {
+        Money::parse(amount, "USD").unwrap().into()
+    }
+
+    fn quote(bid: &str, ask: &str) -> ContractQuote {
+        ContractQuote {
+            bid: Some(px(bid)),
+            ask: Some(px(ask)),
+            age_ms: Some(120),
+        }
+    }
+
+    fn refused<T: DeserializeOwned + fmt::Debug>(body: &Value) -> String {
+        from_value::<T>(body.clone()).unwrap_err().to_string()
+    }
+
+    /// The ticket of 19, and with `field` as `value`.
+    fn ticket() -> Value {
+        example("### Preflight and place order")
+    }
+
+    fn ticket_with(field: &str, value: Value) -> Value {
+        let mut ticket = ticket();
+        ticket[field] = value;
+        ticket
+    }
+
+    fn without(mut body: Value, field: &str) -> Value {
+        body.as_object_mut().unwrap().remove(field).unwrap();
+        body
+    }
+
+    /// What both commands that take a ticket refuse in it.
+    fn a_wrong_ticket_is_refused<T: DeserializeOwned + fmt::Debug>() {
+        let wrong = [
+            ("venue", json!("ibkr"), "unknown field `venue`"),
+            ("account", json!("DU1234567"), "an account is "),
+            ("contract", json!("SPX 5900 C"), "the contract is "),
+            ("side", json!("HOLD"), "unknown variant `HOLD`"),
+            ("qty", json!("0"), "number would be zero"),
+            ("qty", json!(10), "invalid type: integer `10`"),
+            ("type", json!("STP"), "unknown variant `STP`"),
+            ("limit_px", json!(4.0), "invalid type: floating point"),
+            ("target", json!({"pct": "0.25"}), "missing field `enabled`"),
+            ("target", json!({"enabled": true}), "missing field `pct`"),
+            (
+                "target",
+                json!({"enabled": true, "pct": "0.25", "gain": "100"}),
+                "unknown field `gain`",
+            ),
+        ];
+        for (field, value, start) in wrong {
+            let message = refused::<T>(&ticket_with(field, value));
+            assert!(message.starts_with(start), "{field}: {message}");
+        }
+        for field in ["account", "contract", "side", "qty", "type", "target"] {
+            let message = refused::<T>(&without(ticket(), field));
+            assert_eq!(message, format!("missing field `{field}`"));
+        }
+    }
+
+    fn order() -> Order {
+        let mark = trading_types::OrderPurpose::Protect(OrderMark::FillProtection);
+        Order {
+            order_id: id(ORDER),
+            trade_id: id(TRADE),
+            contract: OPTION.parse::<ContractId>().unwrap().into(),
+            route: ACCOUNT.parse::<AccountRef>().unwrap().into(),
+            purpose: mark.into(),
+            side: Word(Side::Sell),
+            qty: Text("10".parse().unwrap()),
+            filled_qty: Text(4),
+            limit_px: Some(px("5")),
+            avg_px: Some(px("5.05")),
+            created: AT.to_owned(),
+            state: OrderState::Partial,
+            venue_status: Some(VenueText("PreSubmitted".to_owned())),
+            not_sent: None,
+            reject: Some(rejected()),
+            quote: quote("4.9", "5"),
+            entry_px: Some(px("4")),
+            over_entry_pct: Some(Text("0.25".parse().unwrap())),
+        }
+    }
+
     fn rejected() -> Reject {
         let evidence = json!({"venue": "ibkr", "venue_code": "201"});
         Reject {
             reason: ShownReason::new(ReasonCode::VenueRejected, evidence.as_object().unwrap()),
-            venue_text: Some("The broker's own words, unchanged".to_owned()),
+            venue_text: Some(VenueText("The broker's own words, unchanged".to_owned())),
         }
+    }
+
+    #[test]
+    fn t_api_029_a_ticket_says_everything_that_is_checked() {
+        let read = from_value::<OrderTicket>(ticket()).unwrap();
+        assert_eq!(read.account.0.full_text(), ACCOUNT);
+        assert_eq!(read.contract.0.to_string(), OPTION);
+        assert_eq!(read.side, Word(Side::Buy));
+        assert_eq!(read.qty.0.get(), 10);
+        assert_eq!(read.order_type, Word(OrderType::Lmt));
+        assert_eq!(read.limit_px, Some(px("4")));
+        assert!(read.target.enabled);
+        assert_eq!(read.target.pct, Text("0.25".parse().unwrap()));
+        assert!(!format!("{read:?}").contains("1234567"), "{read:?}");
+
+        let market = without(ticket_with("type", json!("MKT")), "limit_px");
+        let read = from_value::<OrderTicket>(market).unwrap();
+        assert_eq!(read.order_type, Word(OrderType::Mkt));
+        assert_eq!(read.limit_px, None);
+
+        a_wrong_ticket_is_refused::<OrderTicket>();
+    }
+
+    #[test]
+    fn t_api_029_the_check_is_answered_as_in_19() {
+        let passed = |name, figures: &[(&str, &str)]| PreflightCheck {
+            name,
+            result: CheckResult::Pass,
+            values: figures
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+                .collect(),
+        };
+        let answer = Preflight {
+            token: "pf_01JD…".to_owned(),
+            expires_ts_ns: TsNs(1_762_960_000_000_000_000),
+            checks: vec![
+                passed(CheckName::VenueReady, &[]),
+                passed(CheckName::FatFinger, &[("limit", "4.00"), ("mid", "4.05")]),
+                passed(CheckName::MaxQty, &[("qty", "10"), ("max", "50")]),
+                passed(CheckName::TickGrid, &[("tick", "0.10")]),
+            ],
+            route: ACCOUNT.parse::<AccountRef>().unwrap().into(),
+            warnings: Vec::new(),
+            can_submit: true,
+            summary: TicketSummary {
+                cost: usd("4000"),
+                one_contract: usd("400"),
+                max_loss: usd("4006.5"),
+                target_px: Some(px("5")),
+                target_gain: Some(usd("1000")),
+                risk_budget: None,
+            },
+            quote: quote("4", "4.1"),
+            tick: px("0.1"),
+        };
+        let mut expected = example("Accepted answer:");
+        // 19 writes the mask of an account in its own way.
+        expected["route"]["destination"] = json!("ibkr:paper:••••4567");
+        expected["summary"]["one_contract"] = json!({"amount": "400.00", "currency": "USD"});
+        expected["summary"]["max_loss"] = json!({"amount": "4006.50", "currency": "USD"});
+        expected["summary"]["target_gain"] = json!({"amount": "1000.00", "currency": "USD"});
+        expected["summary"]["risk_budget"] = Value::Null;
+        expected["quote"] = json!({"bid": "4.00", "ask": "4.10", "age_ms": 120});
+        expected["tick"] = json!("0.10");
+        assert_eq!(to_value(answer).unwrap(), expected);
+    }
+
+    #[test]
+    fn t_api_029_a_check_that_fails_has_the_reason_of_the_refusal() {
+        let evidence = json!({"venue": "ibkr", "state": "SYNCING"});
+        let reason = ShownReason::new(ReasonCode::VenueNotReady, evidence.as_object().unwrap());
+        let mut expected = to_value(&reason).unwrap();
+        assert_eq!(expected["reason_code"], "VENUE_NOT_READY");
+        expected["name"] = json!("venue_ready");
+        expected["result"] = json!("FAIL");
+        let check = PreflightCheck {
+            name: CheckName::VenueReady,
+            result: CheckResult::Fail(reason),
+            values: BTreeMap::new(),
+        };
+        assert_eq!(to_value(check).unwrap(), expected);
+    }
+
+    #[test]
+    fn t_api_029_only_a_live_account_is_real_money_and_no_number_is_shown_whole() {
+        let accounts = [
+            (ACCOUNT, "ibkr:paper:••••4567", false),
+            ("ibkr:live:U7654321", "ibkr:live:••••4321", true),
+            ("tastytrade:live:5WX01605", "tastytrade:live:••••1605", true),
+        ];
+        for (account, shown, real_money) in accounts {
+            let route = OrderRoute::from(account.parse::<AccountRef>().unwrap());
+            assert_eq!(
+                to_value(route).unwrap(),
+                json!({
+                    "manual_route": "ACCOUNT", "destination": shown, "real_money": real_money,
+                })
+            );
+        }
+        let simulator = to_value(OrderRoute::Sim).unwrap();
+        assert_eq!(simulator, json!({"manual_route": "SIM"}));
+    }
+
+    #[test]
+    fn t_api_030_an_order_is_placed_as_it_was_checked_with_its_token_or_quick() {
+        let checked = ticket_with("preflight_token", json!("pf_01JD…"));
+        let read = from_value::<PlaceOrder>(checked).unwrap();
+        assert_eq!(read.account.0.full_text(), ACCOUNT);
+        assert_eq!(read.contract.0.to_string(), OPTION);
+        assert_eq!(read.side, Word(Side::Buy));
+        assert_eq!(read.qty.0.get(), 10);
+        assert_eq!(read.order_type, Word(OrderType::Lmt));
+        assert_eq!(read.limit_px, Some(px("4")));
+        assert!(read.target.enabled);
+        assert_eq!(read.preflight_token.as_deref(), Some("pf_01JD…"));
+        assert!(!read.quick);
+
+        let quick = from_value::<PlaceOrder>(ticket_with("quick", json!(true))).unwrap();
+        assert!(quick.quick);
+        assert_eq!(quick.preflight_token, None);
+        a_wrong_ticket_is_refused::<PlaceOrder>();
+
+        let command = 0x019b_76da_a87b_7f5a_875c_a9ea_93f1_ed04_u128;
+        let placed = OrderPlaced {
+            accepted: Accepted {
+                command_id: CommandId::from_bytes(command.to_be_bytes()).unwrap(),
+            },
+            trade_id: id(TRADE),
+            order_id: id(ORDER),
+        };
+        assert_eq!(
+            to_value(placed).unwrap(),
+            json!({
+                "command_id": "019b76da-a87b-7f5a-875c-a9ea93f1ed04",
+                "trade_id": TRADE, "order_id": ORDER,
+            })
+        );
+    }
+
+    #[test]
+    fn t_api_031_a_change_names_the_order_and_only_what_changes() {
+        let read = |body: Value| from_value::<ModifyOrder>(body).unwrap();
+        let price = read(json!({"order_id": ORDER, "limit_px": "4.20"}));
+        assert_eq!(price.order_id, id(ORDER));
+        assert_eq!((price.limit_px, price.qty), (Some(px("4.2")), None));
+        let size = read(json!({"order_id": ORDER, "qty": "3"}));
+        assert_eq!(size.limit_px, None);
+        assert_eq!(size.qty.unwrap().0.get(), 3);
+
+        let none = refused::<ModifyOrder>(&json!({"order_id": ORDER, "qty": "0"}));
+        assert!(none.starts_with("number would be zero"), "{none}");
+        let more = refused::<ModifyOrder>(&json!({"order_id": ORDER, "side": "SELL"}));
+        assert!(more.starts_with("unknown field `side`"), "{more}");
+        let which = refused::<ModifyOrder>(&json!({"limit_px": "4.20"}));
+        assert_eq!(which, "missing field `order_id`");
+    }
+
+    #[test]
+    fn t_api_032_a_cancel_names_one_order_and_nothing_else() {
+        let read = from_value::<OrderRequest>(json!({"order_id": ORDER})).unwrap();
+        assert_eq!(read.order_id, id(ORDER));
+        let more = refused::<OrderRequest>(&json!({"order_id": ORDER, "all": true}));
+        assert!(more.starts_with("unknown field `all`"), "{more}");
+        let none = refused::<OrderRequest>(&json!({}));
+        assert_eq!(none, "missing field `order_id`");
+    }
+
+    #[test]
+    fn t_api_094_each_kind_of_resolution_has_its_own_words_and_no_log_repeats_them() {
+        let words = "4000.00 USD in DU1234567";
+        let acknowledge = json!({
+            "kind": "ACKNOWLEDGE_RISK", "order_id": ORDER,
+            "reauth": {"password": "x"}, "ack_text": words,
+        });
+        let resolved = json!({
+            "kind": "OFF_PLATFORM_RESOLVED", "order_id": ORDER,
+            "reauth": {"password": "x"}, "broker_reference": words, "note": "no such order",
+        });
+        let read = |body: &Value| from_value::<OwnerResolution>(body.clone()).unwrap();
+        for body in [&acknowledge, &resolved] {
+            let shown = format!("{:?}", read(body));
+            assert!(shown.contains("OwnerText(24 bytes)"), "{shown}");
+            assert!(!shown.contains("1234567"), "{shown}");
+        }
+        let OwnerResolution::AcknowledgeRisk(risk) = read(&acknowledge) else {
+            panic!("the wrong kind");
+        };
+        assert_eq!(risk.order_id, id(ORDER));
+        assert!(risk.reauth.is_some());
+        assert_eq!(risk.ack_text.0, words);
+        let OwnerResolution::OffPlatformResolved(ended) = read(&resolved) else {
+            panic!("the wrong kind");
+        };
+        assert_eq!(ended.order_id, id(ORDER));
+        assert!(ended.reauth.is_some());
+        assert_eq!(ended.broker_reference.0, words);
+        assert_eq!(ended.note.0, "no such order");
+
+        // Without the password it is read, so that its refusal can ask for one.
+        for body in [&acknowledge, &resolved] {
+            read(&without(body.clone(), "reauth"));
+        }
+
+        for (body, field) in [
+            (&acknowledge, "ack_text"),
+            (&acknowledge, "order_id"),
+            (&resolved, "broker_reference"),
+            (&resolved, "note"),
+            (&resolved, "order_id"),
+        ] {
+            let message = refused::<OwnerResolution>(&without(body.clone(), field));
+            assert_eq!(message, format!("missing field `{field}`"));
+        }
+        for (mut body, field) in [(acknowledge, "note"), (resolved, "ack_text")] {
+            body[field] = json!("of the other kind");
+            let message = refused::<OwnerResolution>(&body);
+            let start = format!("unknown field `{field}`");
+            assert!(message.starts_with(&start), "{message}");
+        }
+    }
+
+    #[test]
+    fn t_api_150_an_order_shows_where_it_goes_why_it_exists_and_what_became_of_it() {
+        let contract = json!({
+            "contract_id": OPTION, "instrument": "SPX", "expiry": "20261112", "strike": "5900.00",
+            "side": "CALL",
+        });
+        let orders = vec![order()];
+        assert_eq!(
+            to_value(Orders { orders }).unwrap(),
+            json!({"orders": [{
+                "order_id": ORDER, "trade_id": TRADE, "contract": contract,
+                "route": {
+                    "manual_route": "ACCOUNT", "destination": "ibkr:paper:••••4567",
+                    "real_money": false,
+                },
+                "role": "PROTECT", "reason": "FILL_PROTECTION",
+                "side": "SELL", "qty": "10", "filled_qty": "4",
+                "limit_px": "5.00", "avg_px": "5.05", "created": AT,
+                "state": "PARTIAL", "venue_status": "PreSubmitted", "not_sent": null,
+                "reject": to_value(rejected()).unwrap(),
+                "quote": {"bid": "4.90", "ask": "5.00", "age_ms": 120},
+                "entry_px": "4.00", "over_entry_pct": "0.25",
+            }]})
+        );
+
+        // An entry has no reason, and what nobody knows yet is null.
+        let wait = json!({"seconds_left": 7});
+        let wait = ShownReason::new(ReasonCode::SignInWait, wait.as_object().unwrap());
+        let entry = Order {
+            route: OrderRoute::Sim,
+            purpose: trading_types::OrderPurpose::Entry.into(),
+            side: Word(Side::Buy),
+            filled_qty: Text(0),
+            limit_px: None,
+            avg_px: None,
+            state: OrderState::NotSent,
+            venue_status: None,
+            not_sent: Some(wait),
+            reject: None,
+            quote: ContractQuote {
+                bid: None,
+                ask: None,
+                age_ms: None,
+            },
+            entry_px: None,
+            over_entry_pct: None,
+            ..order()
+        };
+        assert_eq!(
+            to_value(entry).unwrap(),
+            json!({
+                "order_id": ORDER, "trade_id": TRADE, "contract": contract,
+                "route": {"manual_route": "SIM"}, "role": "ENTRY",
+                "side": "BUY", "qty": "10", "filled_qty": "0",
+                "limit_px": null, "avg_px": null, "created": AT,
+                "state": "NOT_SENT", "venue_status": null,
+                "not_sent": {
+                    "reason_code": "SIGN_IN_WAIT",
+                    "message": "Too many wrong entries. Try again in 7 seconds",
+                },
+                "reject": null,
+                "quote": {"bid": null, "ask": null, "age_ms": null},
+                "entry_px": null, "over_entry_pct": null,
+            })
+        );
+
+        let exit = trading_types::OrderPurpose::Exit(OrderMark::OwnerFlatten);
+        assert_eq!(
+            to_value(OrderPurpose::from(exit)).unwrap(),
+            json!({"role": "EXIT", "reason": "OWNER_FLATTEN"})
+        );
+        let put: ContractId = "SPY:SPY:20261112:590.5:P".parse().unwrap();
+        assert_eq!(
+            to_value(OptionContract::from(put)).unwrap(),
+            json!({
+                "contract_id": "SPY:SPY:20261112:590.5:P", "instrument": "SPY",
+                "expiry": "20261112", "strike": "590.50", "side": "PUT",
+            })
+        );
+    }
+
+    #[test]
+    fn t_api_095_a_trace_goes_from_the_quote_on_the_page_to_the_last_answer() {
+        let trace = OrderTrace {
+            order: order(),
+            shown: Some(quote("4", "4.1")),
+            checked: Some(quote("4.1", "4.2")),
+            native_contract: "SPXW  261112C05900000".to_owned(),
+            marketable: Some(true),
+            events: Vec::new(),
+        };
+        let written = to_value(trace).unwrap();
+        assert_eq!(
+            written,
+            json!({
+                "order": to_value(order()).unwrap(),
+                "shown": {"bid": "4.00", "ask": "4.10", "age_ms": 120},
+                "checked": {"bid": "4.10", "ask": "4.20", "age_ms": 120},
+                "native_contract": "SPXW  261112C05900000", "marketable": true, "events": [],
+            })
+        );
+    }
+
+    fn not_ready() -> ShownReason {
+        let evidence = json!({"venue": "ibkr", "state": "SYNCING"});
+        ShownReason::new(ReasonCode::VenueNotReady, evidence.as_object().unwrap())
+    }
+
+    fn failed() -> FailedSell {
+        FailedSell {
+            reject: rejected(),
+            class: Word(RejectClass::Temporary),
+        }
+    }
+
+    fn position() -> Position {
+        Position {
+            trade_id: id(TRADE),
+            contract: OPTION.parse::<ContractId>().unwrap().into(),
+            route: ACCOUNT.parse::<AccountRef>().unwrap().into(),
+            book: Word(Book::Paper),
+            origin: Word(TradeOrigin::Strategy),
+            strategy: Some(EvaluatedDefinition {
+                id: "spx-trend".to_owned(),
+                version: 3,
+                name: "SPX trend".to_owned(),
+            }),
+            opened: AT.to_owned(),
+            qty: Text("10".parse().unwrap()),
+            avg_cost: Some(px("4")),
+            cost: Some(usd("4000")),
+            quote: quote("4.9", "5"),
+            value: Some(usd("4900")),
+            pnl: Some(usd("900")),
+            pnl_pct: Some(Text("0.225".parse().unwrap())),
+            policy: Word(ManagementPolicy::SystemManaged),
+            protection: Protection {
+                required: Text(10),
+                working: Text(4),
+                state: ProtectionState::Gap(ProtectionWait {
+                    waits_for: Some(not_ready()),
+                }),
+            },
+            hard_stop_armed: true,
+            shield: Some(PositionShield {
+                shield: Word(Shield::Rapid),
+                state: Word(ShieldState::Armed),
+                hard_stop_px: Some(px("3")),
+                next: Some(NextRule {
+                    rule: Word(OrderMark::TimeStopProfitLock),
+                    due_in_s: Some(90),
+                }),
+            }),
+            target: Some(PositionTarget {
+                px: px("5"),
+                if_fills: usd("1000"),
+                to_go: Some(px("0.1")),
+                progress: Some(Text("0.9".parse().unwrap())),
+            }),
+            exit: Some(RunningExit {
+                step: ExitStep::Held,
+                reason: Word(OrderMark::HardStop),
+                round: "2".parse().unwrap(),
+                waits_for: Some(ExitWait {
+                    reason: not_ready(),
+                    order_id: Some(id(ORDER)),
+                    only_owner_can_end: true,
+                }),
+                next_try_ts_ns: Some(TsNs(1_762_960_000_000_000_000)),
+                next_try: Some(AT.to_owned()),
+                stop_stands: false,
+            }),
+            entry_working: false,
+            reconciling: false,
+        }
+    }
+
+    fn totals() -> PerBook<PositionTotals> {
+        let nothing = || PositionTotals {
+            positions: 0,
+            working_orders: 0,
+            contracts: 0,
+            covered: 0,
+            cost: None,
+            value: None,
+            net_pnl: None,
+            if_targets_fill: None,
+            max_loss: None,
+            reward_to_risk: None,
+        };
+        PerBook {
+            real: PositionTotals {
+                positions: 1,
+                working_orders: 2,
+                contracts: 10,
+                covered: 4,
+                cost: Some(usd("4000")),
+                value: Some(usd("4900")),
+                net_pnl: Some(usd("900")),
+                if_targets_fill: Some(usd("1000")),
+                max_loss: Some(usd("4000")),
+                reward_to_risk: Some(Text("0.25".parse().unwrap())),
+            },
+            dry_run: nothing(),
+        }
+    }
+
+    fn written_totals() -> Value {
+        let money = |amount: &str| json!({"amount": amount, "currency": "USD"});
+        json!({
+            "real": {
+                "positions": 1, "working_orders": 2, "contracts": 10, "covered": 4,
+                "cost": money("4000.00"), "value": money("4900.00"), "net_pnl": money("900.00"),
+                "if_targets_fill": money("1000.00"), "max_loss": money("4000.00"),
+                "reward_to_risk": "0.25",
+            },
+            "dry_run": {
+                "positions": 0, "working_orders": 0, "contracts": 0, "covered": 0,
+                "cost": null, "value": null, "net_pnl": null, "if_targets_fill": null,
+                "max_loss": null, "reward_to_risk": null,
+            },
+        })
+    }
+
+    #[test]
+    fn t_api_037_a_position_shows_its_result_its_protection_and_its_exit() {
+        let reason = to_value(not_ready()).unwrap();
+        let (code, message) = (&reason["reason_code"], &reason["message"]);
+        let sale = UnassignedSale {
+            exec_key: id("ibkr:paper:DU1234567:0000e0d5.6730f1a2.01:1"),
+            account: Masked(ACCOUNT.parse().unwrap()),
+            contract: OPTION.parse::<ContractId>().unwrap().into(),
+            at: AT.to_owned(),
+            qty: Text("3".parse().unwrap()),
+            px: px("4.85"),
+            trades: vec![id(TRADE)],
+        };
+        let contract = json!({
+            "contract_id": OPTION, "instrument": "SPX", "expiry": "20261112", "strike": "5900.00",
+            "side": "CALL",
+        });
+        let written = to_value(Positions {
+            positions: vec![position()],
+            totals: totals(),
+            unassigned: vec![sale],
+        });
+        assert_eq!(
+            written.unwrap(),
+            json!({
+                "positions": [{
+                    "trade_id": TRADE, "contract": contract,
+                    "route": {
+                        "manual_route": "ACCOUNT", "destination": "ibkr:paper:••••4567",
+                        "real_money": false,
+                    },
+                    "book": "PAPER", "origin": "STRATEGY",
+                    "strategy": {"id": "spx-trend", "version": 3, "name": "SPX trend"},
+                    "opened": AT, "qty": "10", "avg_cost": "4.00",
+                    "cost": {"amount": "4000.00", "currency": "USD"},
+                    "quote": {"bid": "4.90", "ask": "5.00", "age_ms": 120},
+                    "value": {"amount": "4900.00", "currency": "USD"},
+                    "pnl": {"amount": "900.00", "currency": "USD"}, "pnl_pct": "0.225",
+                    "policy": "SYSTEM_MANAGED",
+                    "protection": {
+                        "required": "10", "working": "4", "state": "GAP",
+                        "waits_for": {"reason_code": code, "message": message},
+                    },
+                    "hard_stop_armed": true,
+                    "shield": {
+                        "shield": "RAPID", "state": "ARMED", "hard_stop_px": "3.00",
+                        "next": {"rule": "TIME_STOP_PROFIT_LOCK", "due_in_s": 90},
+                    },
+                    "target": {
+                        "px": "5.00", "if_fills": {"amount": "1000.00", "currency": "USD"},
+                        "to_go": "0.10", "progress": "0.90",
+                    },
+                    "exit": {
+                        "step": "HELD", "reason": "HARD_STOP", "round": 2,
+                        "waits_for": {
+                            "reason_code": code, "message": message, "order_id": ORDER,
+                            "only_owner_can_end": true,
+                        },
+                        "next_try_ts_ns": 1_762_960_000_000_000_000_i64, "next_try": AT,
+                        "stop_stands": false,
+                    },
+                    "entry_working": false, "reconciling": false,
+                }],
+                "totals": written_totals(),
+                "unassigned": [{
+                    "exec_key": "ibkr:paper:DU1234567:0000e0d5.6730f1a2.01:1",
+                    "account": "ibkr:paper:••••4567", "contract": contract, "at": AT,
+                    "qty": "3", "px": "4.85", "trades": [TRADE],
+                }],
+            })
+        );
+    }
+
+    #[test]
+    fn t_api_151_what_nobody_knows_of_a_position_is_null() {
+        let bare = Position {
+            origin: Word(TradeOrigin::External),
+            strategy: None,
+            avg_cost: None,
+            cost: None,
+            value: None,
+            pnl: None,
+            pnl_pct: None,
+            shield: None,
+            target: None,
+            exit: None,
+            ..position()
+        };
+        let mut expected = to_value(position()).unwrap();
+        for field in [
+            "strategy", "avg_cost", "cost", "value", "pnl", "pnl_pct", "shield", "target", "exit",
+        ] {
+            assert!(!expected[field].is_null(), "{field}");
+            expected[field] = Value::Null;
+        }
+        expected["origin"] = json!("EXTERNAL");
+        let change = PositionsChanged {
+            changed: vec![bare],
+            removed: vec![id(TRADE)],
+            totals: totals(),
+            unassigned: Vec::new(),
+        };
+        assert_eq!(
+            to_value(change).unwrap(),
+            json!({
+                "changed": [expected], "removed": [TRADE], "totals": written_totals(),
+                "unassigned": [],
+            })
+        );
+
+        let shield = PositionShield {
+            shield: Word(Shield::Day),
+            state: Word(ShieldState::Exiting),
+            hard_stop_px: None,
+            next: None,
+        };
+        assert_eq!(
+            to_value(shield).unwrap(),
+            json!({"shield": "DAY", "state": "EXITING", "hard_stop_px": null, "next": null})
+        );
+        let by_price = NextRule {
+            rule: Word(OrderMark::SoftStop),
+            due_in_s: None,
+        };
+        assert_eq!(
+            to_value(by_price).unwrap(),
+            json!({"rule": "SOFT_STOP", "due_in_s": null})
+        );
+        let without_bid = PositionTarget {
+            px: px("5"),
+            if_fills: usd("1000"),
+            to_go: None,
+            progress: None,
+        };
+        assert_eq!(
+            to_value(without_bid).unwrap(),
+            json!({
+                "px": "5.00", "if_fills": {"amount": "1000.00", "currency": "USD"},
+                "to_go": null, "progress": null,
+            })
+        );
+    }
+
+    #[test]
+    fn t_api_153_protection_has_the_states_of_08_and_says_what_it_waits_for() {
+        use super::ProtectionState as Wire;
+        use trading_types::ProtectionState as Core;
+        let after = id::<OrderId>(ORDER).0;
+        let next_try = TsNs(1_762_960_000_000_000_000);
+        let wait = || ProtectionWait {
+            waits_for: Some(not_ready()),
+        };
+        let retry = SlowRetry {
+            failed: failed(),
+            next_try_ts_ns: next_try,
+            next_try: AT.to_owned(),
+        };
+        let states = [
+            (Core::None, Wire::None),
+            (Core::Obligated { waits_for: None }, Wire::Obligated(wait())),
+            (Core::Placing, Wire::Placing),
+            (Core::Covered, Wire::Covered),
+            (Core::Gap { waits_for: None }, Wire::Gap(wait())),
+            (Core::Replacing, Wire::Replacing),
+            (Core::OverlapDetected, Wire::OverlapDetected),
+            (Core::SlowRetry { after, next_try }, Wire::SlowRetry(retry)),
+            (Core::CannotPlace { after }, Wire::CannotPlace(failed())),
+            (Core::ExitMode, Wire::ExitMode),
+        ];
+        let reject = to_value(rejected()).unwrap();
+        for (core, state) in states {
+            let name = core.to_string();
+            let mut expected = json!({"state": name});
+            match name.as_str() {
+                "OBLIGATED" | "GAP" => expected["waits_for"] = to_value(not_ready()).unwrap(),
+                "SLOW_RETRY" => {
+                    expected["reject"] = reject.clone();
+                    expected["class"] = json!("TEMPORARY");
+                    expected["next_try_ts_ns"] = json!(1_762_960_000_000_000_000_i64);
+                    expected["next_try"] = json!(AT);
+                }
+                "CANNOT_PLACE" => {
+                    expected["reject"] = reject.clone();
+                    expected["class"] = json!("TEMPORARY");
+                }
+                _ => {}
+            }
+            assert_eq!(to_value(state).unwrap(), expected);
+        }
+
+        let at_once = Wire::Obligated(ProtectionWait { waits_for: None });
+        let row = HeldProtection {
+            exposure: Masked(ExposureKey {
+                account: ACCOUNT.parse().unwrap(),
+                holding: Holding::Contract(OPTION.parse().unwrap()),
+            }),
+            trade_id: id(TRADE),
+            protection: Protection {
+                required: Text(10),
+                working: Text(0),
+                state: at_once,
+            },
+        };
+        let protections = vec![row];
+        assert_eq!(
+            to_value(Protections { protections }).unwrap(),
+            json!({"protections": [{
+                "exposure": "ibkr:paper:••••4567:SPXW:SPX:20261112:5900:C", "trade_id": TRADE,
+                "required": "10", "working": "0", "state": "OBLIGATED", "waits_for": null,
+            }]})
+        );
+    }
+
+    #[test]
+    fn t_api_037_an_exit_has_the_fields_and_the_steps_of_19() {
+        let (_, table) = CONTRACT.split_once("| `step` | ").unwrap();
+        let (table, _) = table.split_once("\n\n").unwrap();
+        let mut fields = vec!["step"];
+        let rows = table.lines().skip(1);
+        fields.extend(rows.map(|row| row.split('`').nth(1).unwrap()));
+        // The time as a page shows it stands beside its number.
+        fields.push("next_try");
+        fields.sort_unstable();
+        let exit = to_value(position().exit.unwrap()).unwrap();
+        let written: Vec<_> = exit.as_object().unwrap().keys().collect();
+        assert_eq!(written, fields);
+
+        let next = LadderStep::Rung0;
+        let cause = Reason::new(ReasonCode::VenueNotReady, []);
+        let ladders = [
+            LadderState::Clearing { next },
+            LadderState::At(LadderStep::Rung0),
+            LadderState::At(LadderStep::Rung1),
+            LadderState::At(LadderStep::Rung2),
+            LadderState::At(LadderStep::Rung3),
+            LadderState::At(LadderStep::Market),
+            LadderState::At(LadderStep::RoundPause),
+            LadderState::At(LadderStep::OwnerOrder),
+            LadderState::Held { next, cause },
+            LadderState::Ended,
+        ];
+        for ladder in ladders {
+            let name = ladder.to_string();
+            let step = ExitStep::of(&ladder).unwrap();
+            assert_eq!(to_value(step).unwrap(), json!(name));
+        }
+        assert!(ExitStep::of(&LadderState::Done).is_none());
+    }
+
+    #[test]
+    fn t_api_038_a_limit_exit_has_a_price_or_a_share_over_the_cost() {
+        let body = |price: Value| json!({"trade_id": TRADE, "price": price});
+        let read = |price| from_value::<LimitExit>(body(price)).unwrap();
+        let limit = read(json!({"limit_px": "4.20"}));
+        assert_eq!(limit.trade_id, id(TRADE));
+        assert_eq!(limit.price, ExitPrice::LimitPx(px("4.2")));
+        let over_cost = ExitPrice::OverCostPct(Text("0.25".parse().unwrap()));
+        assert_eq!(read(json!({"over_cost_pct": "0.25"})).price, over_cost);
+
+        let both = body(json!({"limit_px": "4.20", "over_cost_pct": "0.25"}));
+        let both = refused::<LimitExit>(&both);
+        assert!(both.contains("map with a single key"), "{both}");
+        let none = refused::<LimitExit>(&body(json!({})));
+        assert!(none.contains("map with a single key"), "{none}");
+        let mut less = body(json!({"limit_px": "4.20"}));
+        less["qty"] = json!("3");
+        let less = refused::<LimitExit>(&less);
+        assert!(less.starts_with("unknown field `qty`"), "{less}");
+    }
+
+    #[test]
+    fn t_api_041_the_owner_sets_a_policy_and_the_target_only_where_it_is_theirs() {
+        let read = |body: Value| from_value::<SetPolicy>(body).unwrap();
+        for policy in ["SYSTEM_MANAGED", "PROTECTION_ONLY"] {
+            let body = json!({"policy": policy, "trade_id": TRADE});
+            let trade = match read(body) {
+                SetPolicy::SystemManaged(trade) if policy == "SYSTEM_MANAGED" => trade,
+                SetPolicy::ProtectionOnly(trade) if policy == "PROTECTION_ONLY" => trade,
+                other => panic!("{other:?}"),
+            };
+            assert_eq!(trade.trade_id, id(TRADE));
+            let more = json!({"policy": policy, "trade_id": TRADE, "target_on": true});
+            let more = refused::<SetPolicy>(&more);
+            assert!(more.starts_with("unknown field `target_on`"), "{more}");
+        }
+        for target_on in [true, false] {
+            let body = json!({"policy": "USER_MANAGED", "trade_id": TRADE, "target_on": target_on});
+            let SetPolicy::UserManaged(user) = read(body) else {
+                panic!("the wrong policy");
+            };
+            assert_eq!((user.trade_id, user.target_on), (id(TRADE), target_on));
+        }
+        let silent = json!({"policy": "USER_MANAGED", "trade_id": TRADE});
+        assert_eq!(refused::<SetPolicy>(&silent), "missing field `target_on`");
+        let more = json!({
+            "policy": "USER_MANAGED", "trade_id": TRADE, "target_on": true, "qty": "3",
+        });
+        let more = refused::<SetPolicy>(&more);
+        assert!(more.starts_with("unknown field `qty`"), "{more}");
+        let other = refused::<SetPolicy>(&json!({"policy": "UNRESOLVED", "trade_id": TRADE}));
+        assert!(other.starts_with("unknown variant `UNRESOLVED`"), "{other}");
+    }
+
+    #[test]
+    fn t_api_168_a_sale_at_the_broker_is_given_to_one_trade() {
+        let sale = "ibkr:paper:DU1234567:0000e0d5.6730f1a2.01:1";
+        let body = json!({"exec_key": sale, "trade_id": TRADE});
+        let read = from_value::<AssignExecution>(body.clone()).unwrap();
+        assert_eq!(read.exec_key.0.full_text(), sale);
+        assert_eq!(read.trade_id, id(TRADE));
+        assert!(!format!("{read:?}").contains("1234567"), "{read:?}");
+        for field in ["exec_key", "trade_id"] {
+            let message = refused::<AssignExecution>(&without(body.clone(), field));
+            assert_eq!(message, format!("missing field `{field}`"));
+        }
+        let mut more = body;
+        more["qty"] = json!("3");
+        let message = refused::<AssignExecution>(&more);
+        assert!(message.starts_with("unknown field `qty`"), "{message}");
+    }
+
+    #[test]
+    fn in_typescript_an_exit_price_has_its_kind_and_a_state_what_it_needs() {
+        let cfg = &typescript_config();
+        assert_eq!(
+            ExitPrice::decl(cfg),
+            "type ExitPrice = { \"limit_px\": string } | { \"over_cost_pct\": string };"
+        );
+        assert_eq!(
+            SetPolicy::decl(cfg),
+            "type SetPolicy = { \"policy\": \"SYSTEM_MANAGED\" } & TradeRequest | \
+             { \"policy\": \"PROTECTION_ONLY\" } & TradeRequest | \
+             { \"policy\": \"USER_MANAGED\" } & UserManaged;"
+        );
+        assert_eq!(
+            ExitWait::decl(cfg),
+            "type ExitWait = { order_id: string | null, only_owner_can_end: boolean, \
+             reason_code: string, message: string, };"
+        );
+        let exit = RunningExit::decl(cfg);
+        assert!(exit.contains(" next_try_ts_ns: number | null, "), "{exit}");
+    }
+
+    #[test]
+    fn t_api_150_no_log_repeats_the_words_of_a_venue() {
+        let words = "Order rejected for account DU1234567";
+        let order = Order {
+            venue_status: Some(VenueText(words.to_owned())),
+            reject: Some(Reject {
+                venue_text: Some(VenueText(words.to_owned())),
+                ..rejected()
+            }),
+            ..order()
+        };
+        let shown = format!("{order:?}");
+        assert!(!shown.contains("1234567"), "{shown}");
+        assert_eq!(shown.matches("VenueText(36 bytes)").count(), 2, "{shown}");
+    }
+
+    #[test]
+    fn in_typescript_a_ticket_leaves_out_what_it_does_not_need() {
+        let cfg = &typescript_config();
+        let ticket = "account: string, contract: string, side: \"BUY\" | \"SELL\", qty: string, \
+                      type: \"LMT\" | \"MKT\", limit_px?: string, target: TicketTarget, ";
+        assert_eq!(
+            OrderTicket::decl(cfg),
+            format!("type OrderTicket = {{ {ticket}}};")
+        );
+        assert_eq!(
+            PlaceOrder::decl(cfg),
+            format!("type PlaceOrder = {{ {ticket}preflight_token?: string, quick?: boolean, }};")
+        );
+        assert_eq!(
+            ModifyOrder::decl(cfg),
+            "type ModifyOrder = { order_id: string, limit_px?: string, qty?: string, };"
+        );
+        assert_eq!(
+            PreflightCheck::decl(cfg),
+            "type PreflightCheck = { name: CheckName, values?: { [key in string]: string }, } & \
+             ({ \"result\": \"PASS\" } | { \"result\": \"FAIL\" } & ShownReason);"
+        );
+        assert_eq!(
+            AcknowledgeRisk::decl(cfg),
+            "type AcknowledgeRisk = { order_id: string, reauth: Reauth | null, ack_text: string, };"
+        );
+        assert_eq!(
+            OffPlatformResolved::decl(cfg),
+            "type OffPlatformResolved = { order_id: string, reauth: Reauth | null, \
+             broker_reference: string, note: string, };"
+        );
+        let order = Order::decl(cfg);
+        assert!(order.contains(" venue_status: string | null, "), "{order}");
     }
 
     #[test]
