@@ -51,6 +51,7 @@ function next<S, D>(held: Copy<S>, event: TopicEvent<S, D>, apply: (held: S, cha
 function copyOf<S, D>(open: (listener: (event: TopicEvent<S, D>) => void) => () => Promise<unknown>, apply: (held: S, change: D) => S): TopicCopy<S> {
   let state: Copy<S> = EMPTY
   let close: (() => Promise<unknown>) | null = null
+  let retrying = false
   const readers = new Set<{ readonly told: () => void }>()
   // A reader that throws does not keep the news from the others; its error is still raised.
   const tell = () => {
@@ -83,11 +84,13 @@ function copyOf<S, D>(open: (listener: (event: TopicEvent<S, D>) => void) => () 
       }
     },
     retry: () => {
-      if (close === null) return
+      if (close === null || retrying) return
       void close()
       state = { ...state, current: false, problem: null }
       close = start()
+      retrying = true // a reader that is told of this one starts no other
       tell() // after the new one stands: a reader that leaves now ends it
+      retrying = false
     },
   }
 }

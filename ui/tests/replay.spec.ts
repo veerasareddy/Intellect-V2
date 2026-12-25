@@ -39,8 +39,8 @@ test('a page inside the app reads, saves and hears the outcome from the replay',
 // The four tests below run on the engine's own recordings in `tests/fixtures`.
 const applied = (page: Page, sent: number, version: number) => page.getByText(`Backups kept: ${String(sent)} was saved by the engine (its version ${String(version)}).`)
 
-test('config-apply: each save is shown as applied, with the version and value the engine gave', async ({ page, engine }) => {
-  await engine.play('config-apply')
+for (const late of [false, true]) test(`config-apply: each save is shown as applied, with the version and value the engine gave, messages after the answer: ${String(late)}`, async ({ page, engine }) => {
+  await engine.play('config-apply', { late })
   await openSystem(page)
   await expect(page.getByText('The engine holds 14.')).toBeVisible()
   await save(page, '15')
