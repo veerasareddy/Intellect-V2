@@ -413,6 +413,15 @@ pub fn instant(zone: &ZoneName, date: SessionDate, time: ClockTime) -> Option<Ts
     moment(&clocks(zone)?, date, time)
 }
 
+/// The time of day that the clocks of a zone show at a moment, without its seconds. `None` when no
+/// such zone exists.
+pub fn clock_time(zone: &ZoneName, at: TsNs) -> Option<ClockTime> {
+    let at = Timestamp::from_nanosecond(at.0.into()).ok()?;
+    let shown = clocks(zone)?.to_datetime(at);
+    let minutes = i32::from(shown.hour()) * 60 + i32::from(shown.minute());
+    u16::try_from(minutes).ok().map(ClockTime::from_minutes)
+}
+
 fn moment(clocks: &TimeZone, date: SessionDate, time: ClockTime) -> Option<TsNs> {
     let part = |minutes: u16| i8::try_from(minutes).ok();
     let (hour, minute) = (part(time.minutes() / 60)?, part(time.minutes() % 60)?);

@@ -206,6 +206,13 @@ impl TimeFrame {
             Self::Day1 => 86_400,
         }
     }
+
+    /// How many of its bars fill so many minutes. `None`: no whole number of them does.
+    pub fn bars_in(self, minutes: u32) -> Option<u32> {
+        let seconds = i64::from(minutes) * 60;
+        let bars = u32::try_from(seconds / self.seconds()).ok()?;
+        (bars > 0 && seconds % self.seconds() == 0).then_some(bars)
+    }
 }
 
 /// A relation of the evaluator contract (12 §10).
@@ -549,6 +556,27 @@ mod tests {
                 count.parse::<i64>().unwrap() * unit,
                 "{name}"
             );
+        }
+    }
+
+    #[test]
+    fn a_number_of_minutes_is_a_whole_number_of_bars_or_none() {
+        use TimeFrame::{Day1, Hour1, Min1, Min2, Min5, Min10, Min30};
+        for (frame, minutes, bars) in [
+            (Min1, 1, Some(1)),
+            (Min1, 0, None),
+            (Min1, u32::MAX, Some(u32::MAX)),
+            (Min2, 30, Some(15)),
+            (Min2, 15, None),
+            (Min5, 60, Some(12)),
+            (Min10, 5, None),
+            (Min30, 45, None),
+            (Hour1, 60, Some(1)),
+            (Hour1, 59, None),
+            (Day1, 60, None),
+            (Day1, 1_440, Some(1)),
+        ] {
+            assert_eq!(frame.bars_in(minutes), bars, "{frame:?} {minutes}");
         }
     }
 

@@ -501,6 +501,41 @@ registry! {
          looked for it at the broker, no other order goes there, because the two could be taken \
          for each other. Cancels still go out. This is the rule working. Nothing to do",
         &[field("venue", Kind::Text("VenueId"))];
+    // `path` is the place in the definition, here and in the next one (19 §4).
+    RuleUnsupported: "RULE_UNSUPPORTED", Config,
+        "This version of Intellect does not have one of the conditions, so nothing was changed. \
+         Take that condition out, or choose another one from the list, and check again",
+        &[text("path"), text("rule_type")];
+    RuleParameterInvalid: "RULE_PARAMETER_INVALID", Config,
+        "A value in one of the conditions cannot be used, so nothing was changed. The value and \
+         what is allowed in its place stand beside this. Correct it and check again",
+        &[text("path"), text("allowed"), text("got")];
+    // 05 §5 lists the two forms of `cause`.
+    TradeWindowClosed: "TRADE_WINDOW_CLOSED", Signal,
+        "No entry is made now, because {cause}. This is the rule working. Nothing to do",
+        &[text("cause")];
+    // `last_trade` is the close of the bar whose signal gave that trade.
+    SignalCooling: "SIGNAL_COOLING", Signal,
+        "This signal was not traded, because this strategy has traded the same signal less than \
+         {cooldown_minutes} minutes before. This is the rule working. Nothing to do: after that \
+         time the next signal counts again",
+        &[
+            field("strategy", Kind::Text("StrategyId")),
+            field("scanner", Kind::Text("ScannerId")),
+            field("instrument", Kind::Text("InstrumentId")),
+            text("direction"),
+            field("last_trade", Kind::At),
+            field("cooldown_minutes", Kind::Integer),
+        ];
+    // `path` is the place in the definition of the strategy.
+    StrategyRuleFailed: "STRATEGY_RULE_FAILED", Signal,
+        "This signal was not traded, because the check \"Only if\" of this strategy did not pass. \
+         What each of its {count} condition(s) gave is listed beside this. This is the rule \
+         working. Nothing to do",
+        &[
+            field("strategy", Kind::Text("StrategyId")),
+            field("conditions", Kind::Items(&[text("path"), text("rule_type"), text("result")])),
+        ];
 }
 
 impl fmt::Display for ReasonCode {

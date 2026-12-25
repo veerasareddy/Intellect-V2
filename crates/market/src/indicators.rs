@@ -17,7 +17,7 @@ use intellect_core::num::{Px, Reading};
 use intellect_core::rule::TimeFrame;
 use intellect_core::scope::InstrumentId;
 use intellect_core::time::TsNs;
-use rules::{Rule, bars_in_range, rule};
+use rules::{Rule, rule};
 use std::collections::VecDeque;
 use std::error::Error;
 use std::fmt;
@@ -117,7 +117,7 @@ impl Indicators {
         for indicator in wanted {
             if let Indicator::OpeningHigh { minutes } | Indicator::OpeningLow { minutes } =
                 *indicator
-                && bars_in_range(minutes, time_frame).is_none()
+                && time_frame.bars_in(minutes).is_none()
             {
                 return Err(IndicatorError::OpeningRange {
                     minutes,

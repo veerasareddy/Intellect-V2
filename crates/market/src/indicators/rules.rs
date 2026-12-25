@@ -93,13 +93,6 @@ pub fn rule(indicator: Indicator, time_frame: TimeFrame) -> Rule {
     }
 }
 
-/// How many bars an opening range holds. `None`: no whole number of them fills it.
-pub fn bars_in_range(minutes: u32, time_frame: TimeFrame) -> Option<i64> {
-    let seconds = i64::from(minutes) * 60;
-    let bars = seconds / time_frame.seconds();
-    (bars > 0 && seconds % time_frame.seconds() == 0).then_some(bars)
-}
-
 /// `mom` of Veera Moxy.
 pub fn momentum(difference: Value, atr: Value) -> Value {
     quotient(S, difference?.trillionths(), atr?)
@@ -312,10 +305,7 @@ fn opening(
     further: fn(Px, Px) -> Px,
 ) -> Rule {
     const MINUTE: i128 = 60_000_000_000;
-    let (all, length) = (
-        bars_in_range(minutes, time_frame),
-        i128::from(minutes) * MINUTE,
-    );
+    let (all, length) = (time_frame.bars_in(minutes), i128::from(minutes) * MINUTE);
     let (mut day, mut seen, mut range) = (None, 0, None);
     Box::new(move |bar, open| {
         if mem::replace(&mut day, open) != open {

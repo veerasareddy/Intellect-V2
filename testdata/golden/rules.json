@@ -1,0 +1,1008 @@
+{
+  "about": "What each primitive of the condition catalogue gives (12 §9.2, §10). `lines` are the values of the indicators on the completed bars, the newest first; `bars` are [open, close], the newest first, and without them every price is 50. `gives` is the result of the condition with `params`, `inverse` the result on the same bars with the relation of the vector's `inverse` in its place. `equal` marks the cases in which two sides are exactly equal, and `records` is every value that the condition with `params` writes down. The vectors with other numbers use a second set of lengths and limits for each condition that has any, so that none of them can be read from anywhere but the definition.",
+  "vectors": [
+    {
+      "name": "ema_cross",
+      "provenance": {
+        "definition": "12 §9.2 ema_cross; 12 §10, crosses above and crosses below",
+        "by_hand": [
+          "above: the bar before 9.99 ≤ 10.00 and this bar 10.01 > 10.00",
+          "touching counts as the old side, so 10.00 then 10.01 is a cross and 9.99 then 10.00 is none",
+          "below is the same with both signs turned"
+        ]
+      },
+      "type": "ema_cross",
+      "params": { "fast": 8, "slow": 21, "direction": "above" },
+      "inverse": { "direction": "below" },
+      "cases": [
+        { "what": "from below to above", "lines": { "ema 8": ["10.01", "9.99"], "ema 21": ["10.00", "10.00"] }, "gives": "PASS", "inverse": "FAIL" },
+        { "what": "touched before, now above", "equal": true, "lines": { "ema 8": ["10.01", "10.00"], "ema 21": ["10.00", "10.00"] }, "gives": "PASS", "inverse": "FAIL" },
+        { "what": "comes up and touches", "equal": true, "lines": { "ema 8": ["10.00", "9.99"], "ema 21": ["10.00", "10.00"] }, "gives": "FAIL", "inverse": "FAIL" },
+        { "what": "comes down and touches", "equal": true, "lines": { "ema 8": ["10.00", "10.01"], "ema 21": ["10.00", "10.00"] }, "gives": "FAIL", "inverse": "FAIL" },
+        { "what": "rests on it", "equal": true, "lines": { "ema 8": ["10.00", "10.00"], "ema 21": ["10.00", "10.00"] }, "gives": "FAIL", "inverse": "FAIL" },
+        { "what": "was above already", "lines": { "ema 8": ["10.02", "10.01"], "ema 21": ["10.00", "10.00"] }, "gives": "FAIL", "inverse": "FAIL" },
+        { "what": "was below already", "lines": { "ema 8": ["9.98", "9.99"], "ema 21": ["10.00", "10.00"] }, "gives": "FAIL", "inverse": "FAIL" },
+        { "what": "from above to below", "lines": { "ema 8": ["9.99", "10.01"], "ema 21": ["10.00", "10.00"] }, "gives": "FAIL", "inverse": "PASS" },
+        { "what": "touched before, now below", "equal": true, "lines": { "ema 8": ["9.99", "10.00"], "ema 21": ["10.00", "10.00"] }, "gives": "FAIL", "inverse": "PASS" },
+        { "what": "the slow one moves through the fast one", "lines": { "ema 8": ["10.00", "10.00"], "ema 21": ["9.99", "10.01"] }, "gives": "PASS", "inverse": "FAIL" }
+      ]
+    },
+    {
+      "name": "ema_cross_sustained",
+      "provenance": {
+        "definition": "12 §9.2 ema_cross_sustained; 12 §10, crosses, above and below",
+        "by_hand": [
+          "3 bars: the cross is on the third bar back, 9.99 then 10.01, and 10.02 and 10.03 stay above 10.00",
+          "a bar that touches 10.00 is on the old side, so it ends the stay",
+          "a cross two bars ago has held for two bars and not for three"
+        ]
+      },
+      "type": "ema_cross_sustained",
+      "params": { "fast": 8, "slow": 21, "direction": "above", "bars": 3 },
+      "inverse": { "direction": "below" },
+      "cases": [
+        { "what": "crossed three bars ago and stayed", "lines": { "ema 8": ["10.03", "10.02", "10.01", "9.99"], "ema 21": ["10.00", "10.00", "10.00", "10.00"] }, "gives": "PASS", "inverse": "FAIL" },
+        { "what": "touched before the cross", "equal": true, "lines": { "ema 8": ["10.03", "10.02", "10.01", "10.00"], "ema 21": ["10.00", "10.00", "10.00", "10.00"] }, "gives": "PASS", "inverse": "FAIL" },
+        { "what": "crossed four bars ago", "lines": { "ema 8": ["10.04", "10.03", "10.02", "10.01"], "ema 21": ["10.00", "10.00", "10.00", "10.00"] }, "gives": "FAIL", "inverse": "FAIL" },
+        { "what": "crossed two bars ago", "lines": { "ema 8": ["10.02", "10.01", "9.99", "9.98"], "ema 21": ["10.00", "10.00", "10.00", "10.00"] }, "gives": "FAIL", "inverse": "FAIL" },
+        { "what": "touched in between", "equal": true, "lines": { "ema 8": ["10.02", "10.00", "10.01", "9.99"], "ema 21": ["10.00", "10.00", "10.00", "10.00"] }, "gives": "FAIL", "inverse": "FAIL" },
+        { "what": "touches now", "equal": true, "lines": { "ema 8": ["10.00", "10.02", "10.01", "9.99"], "ema 21": ["10.00", "10.00", "10.00", "10.00"] }, "gives": "FAIL", "inverse": "FAIL" },
+        { "what": "touches now from below", "equal": true, "lines": { "ema 8": ["10.00", "9.98", "9.99", "10.01"], "ema 21": ["10.00", "10.00", "10.00", "10.00"] }, "gives": "FAIL", "inverse": "FAIL" },
+        { "what": "crossed down three bars ago and stayed", "lines": { "ema 8": ["9.97", "9.98", "9.99", "10.01"], "ema 21": ["10.00", "10.00", "10.00", "10.00"] }, "gives": "FAIL", "inverse": "PASS" },
+        { "what": "touched before the cross down", "equal": true, "lines": { "ema 8": ["9.97", "9.98", "9.99", "10.00"], "ema 21": ["10.00", "10.00", "10.00", "10.00"] }, "gives": "FAIL", "inverse": "PASS" },
+        { "what": "crossed down four bars ago", "lines": { "ema 8": ["9.96", "9.97", "9.98", "9.99"], "ema 21": ["10.00", "10.00", "10.00", "10.00"] }, "gives": "FAIL", "inverse": "FAIL" }
+      ]
+    },
+    {
+      "name": "ema_relation",
+      "provenance": {
+        "definition": "12 §9.2 ema_relation; 12 §10, above and below",
+        "by_hand": ["10.01 > 10.00", "10.00 = 10.00 is FAIL for both", "9.99 < 10.00"]
+      },
+      "type": "ema_relation",
+      "params": { "fast": 8, "slow": 21, "relation": "above" },
+      "inverse": { "relation": "below" },
+      "cases": [
+        { "what": "above", "lines": { "ema 8": ["10.01"], "ema 21": ["10.00"] }, "gives": "PASS", "inverse": "FAIL" },
+        { "what": "on it", "equal": true, "lines": { "ema 8": ["10.00"], "ema 21": ["10.00"] }, "gives": "FAIL", "inverse": "FAIL" },
+        { "what": "below", "lines": { "ema 8": ["9.99"], "ema 21": ["10.00"] }, "gives": "FAIL", "inverse": "PASS" }
+      ]
+    },
+    {
+      "name": "ema_slope",
+      "provenance": {
+        "definition": "12 §9.2 ema_slope; 12 §10, rising and falling",
+        "by_hand": [
+          "2 bars are two steps: 10.00 → 10.01 → 10.02 rises on both",
+          "a step of zero is neither rising nor falling",
+          "one step up and one down is neither"
+        ]
+      },
+      "type": "ema_slope",
+      "params": { "length": 8, "direction": "rising", "bars": 2 },
+      "inverse": { "direction": "falling" },
+      "cases": [
+        { "what": "up and up", "lines": { "ema 8": ["10.02", "10.01", "10.00"] }, "gives": "PASS", "inverse": "FAIL" },
+        { "what": "flat, then up", "equal": true, "lines": { "ema 8": ["10.01", "10.00", "10.00"] }, "gives": "FAIL", "inverse": "FAIL" },
+        { "what": "up, then flat", "equal": true, "lines": { "ema 8": ["10.01", "10.01", "10.00"] }, "gives": "FAIL", "inverse": "FAIL" },
+        { "what": "down, then up", "lines": { "ema 8": ["10.01", "10.00", "10.02"] }, "gives": "FAIL", "inverse": "FAIL" },
+        { "what": "up, then down", "lines": { "ema 8": ["10.01", "10.02", "10.00"] }, "gives": "FAIL", "inverse": "FAIL" },
+        { "what": "down, then flat", "equal": true, "lines": { "ema 8": ["10.00", "10.00", "10.01"] }, "gives": "FAIL", "inverse": "FAIL" },
+        { "what": "down and down", "lines": { "ema 8": ["10.00", "10.01", "10.02"] }, "gives": "FAIL", "inverse": "PASS" }
+      ]
+    },
+    {
+      "name": "price_vs_ema",
+      "provenance": {
+        "definition": "12 §9.2 price_vs_ema; 12 §10, above and below",
+        "by_hand": ["the close and not the open: a bar from 9 to 11 is above 10.00", "10.00 = 10.00 is FAIL for both"]
+      },
+      "type": "price_vs_ema",
+      "params": { "length": 21, "relation": "above" },
+      "inverse": { "relation": "below" },
+      "cases": [
+        { "what": "above", "bars": [["9", "10.000001"]], "lines": { "ema 21": ["10.00"] }, "gives": "PASS", "inverse": "FAIL" },
+        { "what": "on it", "equal": true, "bars": [["9", "10.00"]], "lines": { "ema 21": ["10.00"] }, "gives": "FAIL", "inverse": "FAIL" },
+        { "what": "below", "bars": [["11", "9.999999"]], "lines": { "ema 21": ["10.00"] }, "gives": "FAIL", "inverse": "PASS" }
+      ]
+    },
+    {
+      "name": "sma_relation",
+      "provenance": {
+        "definition": "12 §9.2 sma_relation; 12 §10, above and below",
+        "by_hand": ["10.01 > 10.00", "10.00 = 10.00 is FAIL for both", "9.99 < 10.00"]
+      },
+      "type": "sma_relation",
+      "params": { "length": 18, "relation": "above" },
+      "inverse": { "relation": "below" },
+      "cases": [
+        { "what": "above", "bars": [["9", "10.01"]], "lines": { "sma 18": ["10.00"] }, "gives": "PASS", "inverse": "FAIL" },
+        { "what": "on it", "equal": true, "bars": [["9", "10.00"]], "lines": { "sma 18": ["10.00"] }, "gives": "FAIL", "inverse": "FAIL" },
+        { "what": "below", "bars": [["11", "9.99"]], "lines": { "sma 18": ["10.00"] }, "gives": "FAIL", "inverse": "PASS" }
+      ]
+    },
+    {
+      "name": "hull_direction",
+      "provenance": {
+        "definition": "12 §9.2 hull_direction; 12 §10, rising and falling",
+        "by_hand": ["10.01 after 10.00 rises", "10.00 after 10.00 does neither", "10.00 after 10.01 falls"]
+      },
+      "type": "hull_direction",
+      "params": { "length": 21, "direction": "rising" },
+      "inverse": { "direction": "falling" },
+      "cases": [
+        { "what": "up", "lines": { "hma 21": ["10.01", "10.00"] }, "gives": "PASS", "inverse": "FAIL" },
+        { "what": "flat", "equal": true, "lines": { "hma 21": ["10.00", "10.00"] }, "gives": "FAIL", "inverse": "FAIL" },
+        { "what": "down", "lines": { "hma 21": ["10.00", "10.01"] }, "gives": "FAIL", "inverse": "PASS" }
+      ]
+    },
+    {
+      "name": "ema_distance",
+      "provenance": {
+        "definition": "12 §9.2 ema_distance; 12 §10, no more than",
+        "by_hand": ["0.99 ≤ 1", "1 = 1 is PASS", "1.000001 > 1"]
+      },
+      "type": "ema_distance",
+      "params": { "pct": "1", "length": 21 },
+      "cases": [
+        { "what": "near", "lines": { "ema_distance 21": ["0.99"] }, "gives": "PASS" },
+        { "what": "at the limit", "equal": true, "lines": { "ema_distance 21": ["1"] }, "gives": "PASS" },
+        { "what": "too far", "lines": { "ema_distance 21": ["1.000001"] }, "gives": "FAIL" }
+      ]
+    },
+    {
+      "name": "vwap_relation",
+      "provenance": {
+        "definition": "12 §9.2 vwap_relation; 12 §10, above and below",
+        "by_hand": ["10.01 > 10.00", "10.00 = 10.00 is FAIL for both", "9.99 < 10.00"]
+      },
+      "type": "vwap_relation",
+      "params": { "relation": "above" },
+      "inverse": { "relation": "below" },
+      "cases": [
+        { "what": "above", "bars": [["9", "10.01"]], "lines": { "vwap": ["10.00"] }, "gives": "PASS", "inverse": "FAIL", "records": { "close": "10.01", "vwap": "10.00" } },
+        { "what": "on it", "equal": true, "bars": [["9", "10.00"]], "lines": { "vwap": ["10.00"] }, "gives": "FAIL", "inverse": "FAIL" },
+        { "what": "below", "bars": [["11", "9.99"]], "lines": { "vwap": ["10.00"] }, "gives": "FAIL", "inverse": "PASS" }
+      ]
+    },
+    {
+      "name": "moxy_momentum",
+      "provenance": {
+        "definition": "12 §9.2 moxy_momentum; 12 §10, bullish and bearish",
+        "by_hand": ["momentum −0.10 > signal −0.20 is bullish, also below zero", "equal is FAIL for both", "0.10 < 0.20 is bearish, also above zero"]
+      },
+      "type": "moxy_momentum",
+      "params": { "state": "bullish" },
+      "inverse": { "state": "bearish" },
+      "cases": [
+        { "what": "above its signal", "lines": { "moxy_momentum": ["-0.10"], "moxy_signal": ["-0.20"] }, "gives": "PASS", "inverse": "FAIL", "records": { "momentum": "-0.10", "signal": "-0.20" } },
+        { "what": "on its signal", "equal": true, "lines": { "moxy_momentum": ["0.20"], "moxy_signal": ["0.20"] }, "gives": "FAIL", "inverse": "FAIL" },
+        { "what": "below its signal", "lines": { "moxy_momentum": ["0.10"], "moxy_signal": ["0.20"] }, "gives": "FAIL", "inverse": "PASS" }
+      ]
+    },
+    {
+      "name": "moxy_accel",
+      "provenance": {
+        "definition": "12 §9.2 moxy_accel; 12 §10, up and down",
+        "by_hand": ["the histogram goes from −0.20 to −0.10: up, also below zero", "0.10 after 0.10 is neither", "from 0.20 to 0.10: down, also above zero"]
+      },
+      "type": "moxy_accel",
+      "params": { "state": "up" },
+      "inverse": { "state": "down" },
+      "cases": [
+        { "what": "grows", "lines": { "moxy_histogram": ["-0.10", "-0.20"] }, "gives": "PASS", "inverse": "FAIL", "records": { "histogram": "-0.10", "histogram_1_back": "-0.20" } },
+        { "what": "stays", "equal": true, "lines": { "moxy_histogram": ["0.10", "0.10"] }, "gives": "FAIL", "inverse": "FAIL" },
+        { "what": "shrinks", "lines": { "moxy_histogram": ["0.10", "0.20"] }, "gives": "FAIL", "inverse": "PASS" }
+      ]
+    },
+    {
+      "name": "moxy_zero",
+      "provenance": {
+        "definition": "12 §9.2 moxy_zero; 12 §10, above and below",
+        "by_hand": ["0.000001 > 0", "0 = 0 is FAIL for both", "−0.000001 < 0"]
+      },
+      "type": "moxy_zero",
+      "params": { "relation": "above" },
+      "inverse": { "relation": "below" },
+      "cases": [
+        { "what": "above", "lines": { "moxy_momentum": ["0.000001"] }, "gives": "PASS", "inverse": "FAIL", "records": { "momentum": "0.000001", "zero": "0" } },
+        { "what": "on the line", "equal": true, "lines": { "moxy_momentum": ["0"] }, "gives": "FAIL", "inverse": "FAIL" },
+        { "what": "below", "lines": { "moxy_momentum": ["-0.000001"] }, "gives": "FAIL", "inverse": "PASS" }
+      ]
+    },
+    {
+      "name": "moxy_cross_zero within 1 bar",
+      "provenance": {
+        "definition": "12 §9.2 moxy_cross_zero; 12 §10, crosses above and crosses below",
+        "by_hand": ["−0.01 ≤ 0 and then 0.01 > 0", "0 and then 0.01 is a cross, −0.01 and then 0 is none", "a cross one bar earlier is not within the last bar"]
+      },
+      "type": "moxy_cross_zero",
+      "params": { "direction": "above", "bars": 1 },
+      "inverse": { "direction": "below" },
+      "cases": [
+        { "what": "from below to above", "lines": { "moxy_momentum": ["0.01", "-0.01"] }, "gives": "PASS", "inverse": "FAIL" },
+        { "what": "from the line to above", "equal": true, "lines": { "moxy_momentum": ["0.01", "0"] }, "gives": "PASS", "inverse": "FAIL" },
+        { "what": "comes up to the line", "equal": true, "lines": { "moxy_momentum": ["0", "-0.01"] }, "gives": "FAIL", "inverse": "FAIL" },
+        { "what": "was above already", "lines": { "moxy_momentum": ["0.02", "0.01"] }, "gives": "FAIL", "inverse": "FAIL" },
+        { "what": "from the line to below", "equal": true, "lines": { "moxy_momentum": ["-0.01", "0"] }, "gives": "FAIL", "inverse": "PASS" },
+        { "what": "from above to below", "lines": { "moxy_momentum": ["-0.01", "0.01"] }, "gives": "FAIL", "inverse": "PASS" }
+      ]
+    },
+    {
+      "name": "moxy_cross_zero within 3 bars",
+      "provenance": {
+        "definition": "12 §9.2 moxy_cross_zero; 12 §10, crosses above and crosses below",
+        "by_hand": [
+          "3 bars are three pairs of neighbours, and one cross among them is enough",
+          "the cross from the fourth value to the third is the oldest that counts",
+          "up and down again within the window holds both crosses"
+        ]
+      },
+      "type": "moxy_cross_zero",
+      "params": { "direction": "above", "bars": 3 },
+      "inverse": { "direction": "below" },
+      "cases": [
+        { "what": "on the newest bar", "lines": { "moxy_momentum": ["0.01", "-0.01", "-0.02", "-0.03"] }, "gives": "PASS", "inverse": "FAIL" },
+        { "what": "on the oldest bar that counts", "lines": { "moxy_momentum": ["0.03", "0.02", "0.01", "-0.01"] }, "gives": "PASS", "inverse": "FAIL" },
+        { "what": "before the window", "lines": { "moxy_momentum": ["0.04", "0.03", "0.02", "0.01"] }, "gives": "FAIL", "inverse": "FAIL" },
+        { "what": "up and down again", "lines": { "moxy_momentum": ["-0.01", "0.02", "0.01", "-0.01"] }, "gives": "PASS", "inverse": "PASS" },
+        { "what": "only touches", "equal": true, "lines": { "moxy_momentum": ["-0.01", "0", "-0.01", "-0.02"] }, "gives": "FAIL", "inverse": "PASS" },
+        { "what": "down on the oldest bar that counts", "lines": { "moxy_momentum": ["-0.03", "-0.02", "-0.01", "0.01"] }, "gives": "FAIL", "inverse": "PASS" }
+      ]
+    },
+    {
+      "name": "moxy_cross_signal within 2 bars",
+      "provenance": {
+        "definition": "12 §9.2 moxy_cross_signal; 12 §10, crosses above and crosses below",
+        "by_hand": ["0.09 ≤ 0.10 and then 0.11 > 0.10, on this bar or on the one before", "touching counts as the old side"]
+      },
+      "type": "moxy_cross_signal",
+      "params": { "direction": "above", "bars": 2 },
+      "inverse": { "direction": "below" },
+      "cases": [
+        { "what": "on the newest bar", "lines": { "moxy_momentum": ["0.11", "0.09", "0.08"], "moxy_signal": ["0.10", "0.10", "0.10"] }, "gives": "PASS", "inverse": "FAIL" },
+        { "what": "on the bar before", "lines": { "moxy_momentum": ["0.12", "0.11", "0.09"], "moxy_signal": ["0.10", "0.10", "0.10"] }, "gives": "PASS", "inverse": "FAIL" },
+        { "what": "before the window", "lines": { "moxy_momentum": ["0.13", "0.12", "0.11"], "moxy_signal": ["0.10", "0.10", "0.10"] }, "gives": "FAIL", "inverse": "FAIL" },
+        { "what": "touches", "equal": true, "lines": { "moxy_momentum": ["0.10", "0.09", "0.08"], "moxy_signal": ["0.10", "0.10", "0.10"] }, "gives": "FAIL", "inverse": "FAIL" },
+        { "what": "touched, now below", "equal": true, "lines": { "moxy_momentum": ["0.09", "0.10", "0.10"], "moxy_signal": ["0.10", "0.10", "0.10"] }, "gives": "FAIL", "inverse": "PASS" }
+      ]
+    },
+    {
+      "name": "macd_cross",
+      "provenance": {
+        "definition": "12 §9.2 macd_cross; 12 §10, crosses above and crosses below",
+        "by_hand": ["0.49 ≤ 0.50 and then 0.51 > 0.50", "touching counts as the old side"]
+      },
+      "type": "macd_cross",
+      "params": { "fast": 12, "slow": 26, "signal": 9, "direction": "above" },
+      "inverse": { "direction": "below" },
+      "cases": [
+        { "what": "from below to above", "lines": { "macd 12 26": ["0.51", "0.49"], "macd_signal 12 26 9": ["0.50", "0.50"] }, "gives": "PASS", "inverse": "FAIL" },
+        { "what": "touched before, now above", "equal": true, "lines": { "macd 12 26": ["0.51", "0.50"], "macd_signal 12 26 9": ["0.50", "0.50"] }, "gives": "PASS", "inverse": "FAIL" },
+        { "what": "comes up and touches", "equal": true, "lines": { "macd 12 26": ["0.50", "0.49"], "macd_signal 12 26 9": ["0.50", "0.50"] }, "gives": "FAIL", "inverse": "FAIL" },
+        { "what": "was above already", "lines": { "macd 12 26": ["0.52", "0.51"], "macd_signal 12 26 9": ["0.50", "0.50"] }, "gives": "FAIL", "inverse": "FAIL" },
+        { "what": "from above to below", "lines": { "macd 12 26": ["0.49", "0.51"], "macd_signal 12 26 9": ["0.50", "0.50"] }, "gives": "FAIL", "inverse": "PASS" }
+      ]
+    },
+    {
+      "name": "macd_relation against its signal",
+      "provenance": {
+        "definition": "12 §9.2 macd_relation; 12 §10, above and below",
+        "by_hand": ["−0.49 > −0.50, also below zero", "equal is FAIL for both", "0.49 < 0.50"]
+      },
+      "type": "macd_relation",
+      "params": { "fast": 12, "slow": 26, "signal": 9, "relation": "above_signal" },
+      "inverse": { "relation": "below_signal" },
+      "cases": [
+        { "what": "above", "lines": { "macd 12 26": ["-0.49"], "macd_signal 12 26 9": ["-0.50"] }, "gives": "PASS", "inverse": "FAIL" },
+        { "what": "on it", "equal": true, "lines": { "macd 12 26": ["0.50"], "macd_signal 12 26 9": ["0.50"] }, "gives": "FAIL", "inverse": "FAIL" },
+        { "what": "below", "lines": { "macd 12 26": ["0.49"], "macd_signal 12 26 9": ["0.50"] }, "gives": "FAIL", "inverse": "PASS" }
+      ]
+    },
+    {
+      "name": "macd_relation, the histogram",
+      "provenance": {
+        "definition": "12 §9.2 macd_relation; 12 §10, above and below",
+        "by_hand": ["0.000001 > 0", "0 = 0 is FAIL for both", "−0.000001 < 0"]
+      },
+      "type": "macd_relation",
+      "params": { "fast": 12, "slow": 26, "signal": 9, "relation": "hist_positive" },
+      "inverse": { "relation": "hist_negative" },
+      "cases": [
+        { "what": "positive", "lines": { "macd_histogram 12 26 9": ["0.000001"] }, "gives": "PASS", "inverse": "FAIL" },
+        { "what": "zero", "equal": true, "lines": { "macd_histogram 12 26 9": ["0"] }, "gives": "FAIL", "inverse": "FAIL" },
+        { "what": "negative", "lines": { "macd_histogram 12 26 9": ["-0.000001"] }, "gives": "FAIL", "inverse": "PASS" }
+      ]
+    },
+    {
+      "name": "macd_relation against zero",
+      "provenance": {
+        "definition": "12 §9.2 macd_relation; 12 §10, above and below",
+        "by_hand": ["0.000001 > 0", "0 = 0 is FAIL for both", "−0.000001 < 0"]
+      },
+      "type": "macd_relation",
+      "params": { "fast": 12, "slow": 26, "signal": 9, "relation": "above_zero" },
+      "inverse": { "relation": "below_zero" },
+      "cases": [
+        { "what": "above", "lines": { "macd 12 26": ["0.000001"] }, "gives": "PASS", "inverse": "FAIL" },
+        { "what": "zero", "equal": true, "lines": { "macd 12 26": ["0"] }, "gives": "FAIL", "inverse": "FAIL" },
+        { "what": "below", "lines": { "macd 12 26": ["-0.000001"] }, "gives": "FAIL", "inverse": "PASS" }
+      ]
+    },
+    {
+      "name": "rsi_threshold",
+      "provenance": {
+        "definition": "12 §9.2 rsi_threshold; 12 §10, above and below",
+        "by_hand": ["55.000001 > 55", "55 = 55 is FAIL for both", "54.999999 < 55"]
+      },
+      "type": "rsi_threshold",
+      "params": { "length": 14, "relation": "above", "level": "55" },
+      "inverse": { "relation": "below" },
+      "cases": [
+        { "what": "above", "lines": { "rsi 14": ["55.000001"] }, "gives": "PASS", "inverse": "FAIL" },
+        { "what": "on the level", "equal": true, "lines": { "rsi 14": ["55"] }, "gives": "FAIL", "inverse": "FAIL" },
+        { "what": "below", "lines": { "rsi 14": ["54.999999"] }, "gives": "FAIL", "inverse": "PASS" }
+      ]
+    },
+    {
+      "name": "rsi_cross",
+      "provenance": {
+        "definition": "12 §9.2 rsi_cross; 12 §10, crosses above and crosses below",
+        "by_hand": ["49.9 ≤ 50 and then 50.000001 > 50", "touching counts as the old side"]
+      },
+      "type": "rsi_cross",
+      "params": { "length": 14, "direction": "above", "level": "50" },
+      "inverse": { "direction": "below" },
+      "cases": [
+        { "what": "from below to above", "lines": { "rsi 14": ["50.000001", "49.9"] }, "gives": "PASS", "inverse": "FAIL" },
+        { "what": "from the level to above", "equal": true, "lines": { "rsi 14": ["50.1", "50"] }, "gives": "PASS", "inverse": "FAIL" },
+        { "what": "comes up to the level", "equal": true, "lines": { "rsi 14": ["50", "49.9"] }, "gives": "FAIL", "inverse": "FAIL" },
+        { "what": "was above already", "lines": { "rsi 14": ["50.2", "50.1"] }, "gives": "FAIL", "inverse": "FAIL" },
+        { "what": "from above to below", "lines": { "rsi 14": ["49.9", "50.1"] }, "gives": "FAIL", "inverse": "PASS" }
+      ]
+    },
+    {
+      "name": "stoch_cross",
+      "provenance": {
+        "definition": "12 §9.2 stoch_cross; 12 §10, crosses above and crosses below",
+        "by_hand": ["%K 29 ≤ %D 30 and then 31 > 30", "touching counts as the old side"]
+      },
+      "type": "stoch_cross",
+      "params": { "k": 14, "d": 3, "direction": "above" },
+      "inverse": { "direction": "below" },
+      "cases": [
+        { "what": "from below to above", "lines": { "stochastic_k 14": ["31", "29"], "stochastic_d 14 3": ["30", "30"] }, "gives": "PASS", "inverse": "FAIL" },
+        { "what": "touched before, now above", "equal": true, "lines": { "stochastic_k 14": ["31", "30"], "stochastic_d 14 3": ["30", "30"] }, "gives": "PASS", "inverse": "FAIL" },
+        { "what": "comes up and touches", "equal": true, "lines": { "stochastic_k 14": ["30", "29"], "stochastic_d 14 3": ["30", "30"] }, "gives": "FAIL", "inverse": "FAIL" },
+        { "what": "was above already", "lines": { "stochastic_k 14": ["32", "31"], "stochastic_d 14 3": ["30", "30"] }, "gives": "FAIL", "inverse": "FAIL" },
+        { "what": "from above to below", "lines": { "stochastic_k 14": ["29", "31"], "stochastic_d 14 3": ["30", "30"] }, "gives": "FAIL", "inverse": "PASS" }
+      ]
+    },
+    {
+      "name": "stoch_relation, the two lines",
+      "provenance": {
+        "definition": "12 §9.2 stoch_relation; 12 §10, above and below",
+        "by_hand": ["%K 31 > %D 30", "equal is FAIL for both", "29 < 30"]
+      },
+      "type": "stoch_relation",
+      "params": { "k": 14, "d": 3, "relation": "k_above_d" },
+      "inverse": { "relation": "k_below_d" },
+      "cases": [
+        { "what": "above", "lines": { "stochastic_k 14": ["31"], "stochastic_d 14 3": ["30"] }, "gives": "PASS", "inverse": "FAIL" },
+        { "what": "on it", "equal": true, "lines": { "stochastic_k 14": ["30"], "stochastic_d 14 3": ["30"] }, "gives": "FAIL", "inverse": "FAIL" },
+        { "what": "below", "lines": { "stochastic_k 14": ["29"], "stochastic_d 14 3": ["30"] }, "gives": "FAIL", "inverse": "PASS" }
+      ]
+    },
+    {
+      "name": "stoch_relation, oversold and overbought",
+      "provenance": {
+        "definition": "12 §9.2 stoch_relation: oversold is below 20 and overbought is above 80; 12 §10, above and below",
+        "by_hand": ["19.999999 < 20", "20 = 20 and 80 = 80 are FAIL for both", "80.000001 > 80"]
+      },
+      "type": "stoch_relation",
+      "params": { "k": 14, "d": 3, "relation": "oversold" },
+      "inverse": { "relation": "overbought" },
+      "cases": [
+        { "what": "oversold", "lines": { "stochastic_k 14": ["19.999999"] }, "gives": "PASS", "inverse": "FAIL" },
+        { "what": "on 20", "equal": true, "lines": { "stochastic_k 14": ["20"] }, "gives": "FAIL", "inverse": "FAIL" },
+        { "what": "in between", "lines": { "stochastic_k 14": ["50"] }, "gives": "FAIL", "inverse": "FAIL" },
+        { "what": "on 80", "equal": true, "lines": { "stochastic_k 14": ["80"] }, "gives": "FAIL", "inverse": "FAIL" },
+        { "what": "overbought", "lines": { "stochastic_k 14": ["80.000001"] }, "gives": "FAIL", "inverse": "PASS" }
+      ]
+    },
+    {
+      "name": "adx_threshold, either direction",
+      "provenance": {
+        "definition": "12 §9.2 adx_threshold; 12 §10, at least",
+        "by_hand": ["20.000001 ≥ 20", "20 = 20 is PASS", "19.999999 < 20"]
+      },
+      "type": "adx_threshold",
+      "params": { "length": 14, "min": "20", "di": "any" },
+      "cases": [
+        { "what": "strong", "lines": { "adx 14": ["20.000001"] }, "gives": "PASS" },
+        { "what": "at the level", "equal": true, "lines": { "adx 14": ["20"] }, "gives": "PASS" },
+        { "what": "weak", "lines": { "adx 14": ["19.999999"] }, "gives": "FAIL" }
+      ]
+    },
+    {
+      "name": "adx_threshold with a direction",
+      "provenance": {
+        "definition": "12 §9.2 adx_threshold; 12 §10, at least and above",
+        "by_hand": ["20 ≥ 20 and +DI 21 > −DI 20", "+DI = −DI leans neither way", "19.999999 < 20, whatever the lines do"]
+      },
+      "type": "adx_threshold",
+      "params": { "length": 14, "min": "20", "di": "plus_above" },
+      "inverse": { "di": "minus_above" },
+      "cases": [
+        { "what": "strong and up", "equal": true, "lines": { "adx 14": ["20"], "plus_di 14": ["21"], "minus_di 14": ["20"] }, "gives": "PASS", "inverse": "FAIL" },
+        { "what": "strong and undecided", "equal": true, "lines": { "adx 14": ["40"], "plus_di 14": ["20"], "minus_di 14": ["20"] }, "gives": "FAIL", "inverse": "FAIL" },
+        { "what": "strong and down", "lines": { "adx 14": ["40"], "plus_di 14": ["19"], "minus_di 14": ["20"] }, "gives": "FAIL", "inverse": "PASS" },
+        { "what": "weak and up", "lines": { "adx 14": ["19.999999"], "plus_di 14": ["21"], "minus_di 14": ["20"] }, "gives": "FAIL", "inverse": "FAIL" },
+        { "what": "weak and down", "lines": { "adx 14": ["19.999999"], "plus_di 14": ["19"], "minus_di 14": ["20"] }, "gives": "FAIL", "inverse": "FAIL" }
+      ]
+    },
+    {
+      "name": "ha_candles",
+      "provenance": {
+        "definition": "12 §9.2 ha_candles; 12 §10, green and red",
+        "by_hand": ["at least 2 of the last 3", "a candle whose close is its open counts for neither colour", "the place of the two among the three does not matter"]
+      },
+      "type": "ha_candles",
+      "params": { "n": 2, "m": 3, "colour": "green" },
+      "inverse": { "colour": "red" },
+      "cases": [
+        { "what": "three green", "lines": { "heikin_ashi_close": ["10.03", "10.02", "10.01"], "heikin_ashi_open": ["10.02", "10.01", "10.00"] }, "gives": "PASS", "inverse": "FAIL" },
+        { "what": "the two older are green", "lines": { "heikin_ashi_close": ["10.00", "10.02", "10.01"], "heikin_ashi_open": ["10.01", "10.01", "10.00"] }, "gives": "PASS", "inverse": "FAIL" },
+        { "what": "the two newer are green", "lines": { "heikin_ashi_close": ["10.03", "10.02", "10.00"], "heikin_ashi_open": ["10.02", "10.01", "10.01"] }, "gives": "PASS", "inverse": "FAIL" },
+        { "what": "one green, one red, one neither", "equal": true, "lines": { "heikin_ashi_close": ["10.02", "10.00", "10.00"], "heikin_ashi_open": ["10.01", "10.00", "10.01"] }, "gives": "FAIL", "inverse": "FAIL" },
+        { "what": "two red", "lines": { "heikin_ashi_close": ["10.00", "10.01", "10.03"], "heikin_ashi_open": ["10.01", "10.02", "10.02"] }, "gives": "FAIL", "inverse": "PASS" }
+      ]
+    },
+    {
+      "name": "consecutive_candles",
+      "provenance": {
+        "definition": "12 §9.2 consecutive_candles; 12 §10, green and red",
+        "by_hand": ["each of the last 3 bars closes above its own open", "a bar that closes at its open is neither", "a gap between two bars does not matter"]
+      },
+      "type": "consecutive_candles",
+      "params": { "count": 3, "colour": "green" },
+      "inverse": { "colour": "red" },
+      "cases": [
+        { "what": "three green", "bars": [["10.00", "10.01"], ["12.00", "12.01"], ["11.00", "11.01"]], "gives": "PASS", "inverse": "FAIL" },
+        { "what": "the oldest is neither", "equal": true, "bars": [["10.00", "10.01"], ["12.00", "12.01"], ["11.00", "11.00"]], "gives": "FAIL", "inverse": "FAIL" },
+        { "what": "the newest is red", "bars": [["10.01", "10.00"], ["12.00", "12.01"], ["11.00", "11.01"]], "gives": "FAIL", "inverse": "FAIL" },
+        { "what": "the newest is neither", "equal": true, "bars": [["10.00", "10.00"], ["12.01", "12.00"], ["11.01", "11.00"]], "gives": "FAIL", "inverse": "FAIL" },
+        { "what": "three red", "bars": [["10.01", "10.00"], ["12.01", "12.00"], ["11.01", "11.00"]], "gives": "FAIL", "inverse": "PASS" }
+      ]
+    },
+    {
+      "name": "price_level",
+      "provenance": {
+        "definition": "12 §9.2 price_level; 12 §10, above and below",
+        "by_hand": ["20.01 > 20", "20.00 = 20 is FAIL for both", "19.99 < 20"]
+      },
+      "type": "price_level",
+      "params": { "relation": "above", "level": "20" },
+      "inverse": { "relation": "below" },
+      "cases": [
+        { "what": "above", "bars": [["19", "20.01"]], "gives": "PASS", "inverse": "FAIL" },
+        { "what": "on the level", "equal": true, "bars": [["19", "20.00"]], "gives": "FAIL", "inverse": "FAIL" },
+        { "what": "below", "bars": [["21", "19.99"]], "gives": "FAIL", "inverse": "PASS" }
+      ]
+    },
+    {
+      "name": "price_vs_orb, above the high",
+      "provenance": {
+        "definition": "12 §9.2 price_vs_orb; 12 §10, above",
+        "by_hand": ["100.01 > 100.00, the high of the range", "100.00 = 100.00 is FAIL", "99.99 < 100.00"]
+      },
+      "type": "price_vs_orb",
+      "params": { "minutes": 30, "relation": "above_high" },
+      "cases": [
+        { "what": "above", "bars": [["99", "100.01"]], "lines": { "opening_high 30": ["100.00"] }, "gives": "PASS" },
+        { "what": "at the high", "equal": true, "bars": [["99", "100.00"]], "lines": { "opening_high 30": ["100.00"] }, "gives": "FAIL" },
+        { "what": "inside", "bars": [["101", "99.99"]], "lines": { "opening_high 30": ["100.00"] }, "gives": "FAIL" }
+      ]
+    },
+    {
+      "name": "price_vs_orb, below the low",
+      "provenance": {
+        "definition": "12 §9.2 price_vs_orb; 12 §10, below",
+        "by_hand": ["98.99 < 99.00, the low of the range", "99.00 = 99.00 is FAIL", "99.01 > 99.00"]
+      },
+      "type": "price_vs_orb",
+      "params": { "minutes": 30, "relation": "below_low" },
+      "cases": [
+        { "what": "below", "bars": [["100", "98.99"]], "lines": { "opening_low 30": ["99.00"] }, "gives": "PASS" },
+        { "what": "at the low", "equal": true, "bars": [["100", "99.00"]], "lines": { "opening_low 30": ["99.00"] }, "gives": "FAIL" },
+        { "what": "inside", "bars": [["98", "99.01"]], "lines": { "opening_low 30": ["99.00"] }, "gives": "FAIL" }
+      ]
+    },
+    {
+      "name": "atr_expansion",
+      "provenance": {
+        "definition": "12 §9.2 atr_expansion; 12 §10, at least and at most",
+        "by_hand": ["1.500001 ≥ 1.5", "1.5 = 1.5 is PASS for both", "1.499999 ≤ 1.5"]
+      },
+      "type": "atr_expansion",
+      "params": { "relation": "at_least", "length": 14, "multiple": "1.5" },
+      "inverse": { "relation": "at_most" },
+      "cases": [
+        { "what": "larger", "lines": { "atr_expansion 14": ["1.500001"] }, "gives": "PASS", "inverse": "FAIL" },
+        { "what": "exactly so large", "equal": true, "lines": { "atr_expansion 14": ["1.5"] }, "gives": "PASS", "inverse": "PASS" },
+        { "what": "smaller", "lines": { "atr_expansion 14": ["1.499999"] }, "gives": "FAIL", "inverse": "PASS" }
+      ]
+    },
+    {
+      "name": "price_move within 1 bar",
+      "provenance": {
+        "definition": "12 §9.2 price_move; 12 §10, at least",
+        "by_hand": ["1 bar: its close less its own open, 105.00 − 100.00 = 5.00 ≥ 5", "4.999999 < 5", "down is the open less the close"]
+      },
+      "type": "price_move",
+      "params": { "direction": "up", "points": "5", "bars": 1 },
+      "inverse": { "direction": "down" },
+      "cases": [
+        { "what": "up by more", "bars": [["100.00", "105.01"]], "gives": "PASS", "inverse": "FAIL" },
+        { "what": "up by exactly so much", "equal": true, "bars": [["100.00", "105.00"]], "gives": "PASS", "inverse": "FAIL" },
+        { "what": "up by less", "bars": [["100.00", "104.999999"]], "gives": "FAIL", "inverse": "FAIL" },
+        { "what": "down by exactly so much", "equal": true, "bars": [["105.00", "100.00"]], "gives": "FAIL", "inverse": "PASS" },
+        { "what": "down by less", "bars": [["104.99", "100.00"]], "gives": "FAIL", "inverse": "FAIL" }
+      ]
+    },
+    {
+      "name": "price_move within 3 bars",
+      "provenance": {
+        "definition": "12 §9.2 price_move; 12 §10, at least",
+        "by_hand": ["3 bars: the newest close less the open of the third bar, 105.00 − 100.00", "the opens and closes in between do not matter"]
+      },
+      "type": "price_move",
+      "params": { "direction": "up", "points": "5", "bars": 3 },
+      "inverse": { "direction": "down" },
+      "cases": [
+        { "what": "up over the three", "equal": true, "bars": [["103.00", "105.00"], ["90.00", "110.00"], ["100.00", "95.00"]], "gives": "PASS", "inverse": "FAIL" },
+        { "what": "up on the newest bar alone", "bars": [["100.00", "105.00"], ["90.00", "80.00"], ["100.01", "95.00"]], "gives": "FAIL", "inverse": "FAIL" },
+        { "what": "down over the three", "equal": true, "bars": [["97.00", "95.00"], ["110.00", "90.00"], ["100.00", "105.00"]], "gives": "FAIL", "inverse": "PASS" }
+      ]
+    },
+    {
+      "name": "rvol",
+      "provenance": {
+        "definition": "12 §9.2 rvol; 12 §10, at least",
+        "by_hand": ["1.500001 ≥ 1.5", "1.5 = 1.5 is PASS", "1.499999 < 1.5"]
+      },
+      "type": "rvol",
+      "params": { "length": 20, "multiple": "1.5" },
+      "cases": [
+        { "what": "more", "lines": { "relative_volume 20": ["1.500001"] }, "gives": "PASS" },
+        { "what": "exactly so much", "equal": true, "lines": { "relative_volume 20": ["1.5"] }, "gives": "PASS" },
+        { "what": "less", "lines": { "relative_volume 20": ["1.499999"] }, "gives": "FAIL" }
+      ]
+    },
+    {
+      "name": "ema_cross, other numbers",
+      "provenance": {
+        "definition": "12 §9.2 ema_cross; 12 §10, crosses above and crosses below",
+        "by_hand": ["the bar before 9.99 ≤ 9.995 and this bar 10.01 > 10.00", "the bar before 10.02 ≥ 10.01 and this bar 9.98 < 10.00"]
+      },
+      "type": "ema_cross",
+      "params": { "fast": 60, "slow": 200, "direction": "above" },
+      "inverse": { "direction": "below" },
+      "cases": [
+        { "what": "from below to above", "lines": { "ema 60": ["10.01", "9.99"], "ema 200": ["10.00", "9.995"] }, "gives": "PASS", "inverse": "FAIL", "records": { "fast": "10.01", "fast_1_back": "9.99", "slow": "10.00", "slow_1_back": "9.995" } },
+        { "what": "from above to below", "lines": { "ema 60": ["9.98", "10.02"], "ema 200": ["10.00", "10.01"] }, "gives": "FAIL", "inverse": "PASS" }
+      ]
+    },
+    {
+      "name": "ema_cross_sustained, other numbers",
+      "provenance": {
+        "definition": "12 §9.2 ema_cross_sustained; 12 §10, crosses, above and below",
+        "by_hand": ["2 bars: 9.99 then 10.01 is the cross on the second bar back, and 10.02 stays above", "with 3 bars it would be too early, and a cross on the newest bar is too late"]
+      },
+      "type": "ema_cross_sustained",
+      "params": { "fast": 55, "slow": 89, "direction": "above", "bars": 2 },
+      "inverse": { "direction": "below" },
+      "cases": [
+        { "what": "crossed two bars ago and stayed", "lines": { "ema 55": ["10.02", "10.01", "9.99"], "ema 89": ["10.003", "10.002", "10.001"] }, "gives": "PASS", "inverse": "FAIL", "records": { "fast": "10.02", "fast_1_back": "10.01", "fast_2_back": "9.99", "slow": "10.003", "slow_1_back": "10.002", "slow_2_back": "10.001" } },
+        { "what": "crossed on the newest bar", "lines": { "ema 55": ["10.02", "9.98", "9.99"], "ema 89": ["10.00", "10.00", "10.00"] }, "gives": "FAIL", "inverse": "FAIL" },
+        { "what": "crossed down two bars ago and stayed", "lines": { "ema 55": ["9.98", "9.99", "10.01"], "ema 89": ["10.00", "10.00", "10.00"] }, "gives": "FAIL", "inverse": "PASS" }
+      ]
+    },
+    {
+      "name": "ema_relation, other numbers",
+      "provenance": {
+        "definition": "12 §9.2 ema_relation; 12 §10, above and below",
+        "by_hand": ["10.01 > 10.00", "9.99 < 10.00"]
+      },
+      "type": "ema_relation",
+      "params": { "fast": 100, "slow": 300, "relation": "above" },
+      "inverse": { "relation": "below" },
+      "cases": [
+        { "what": "above", "lines": { "ema 100": ["10.01"], "ema 300": ["10.00"] }, "gives": "PASS", "inverse": "FAIL", "records": { "fast": "10.01", "slow": "10.00" } },
+        { "what": "below", "lines": { "ema 100": ["9.99"], "ema 300": ["10.00"] }, "gives": "FAIL", "inverse": "PASS" }
+      ]
+    },
+    {
+      "name": "ema_slope, other numbers",
+      "provenance": {
+        "definition": "12 §9.2 ema_slope; 12 §10, rising and falling",
+        "by_hand": ["3 steps: 10.00, 10.01, 10.02, 10.03", "the oldest of the 3 steps goes down, 10.02 to 10.01, and the 2 after it go up"]
+      },
+      "type": "ema_slope",
+      "params": { "length": 50, "direction": "rising", "bars": 3 },
+      "inverse": { "direction": "falling" },
+      "cases": [
+        { "what": "up three times", "lines": { "ema 50": ["10.03", "10.02", "10.01", "10.00"] }, "gives": "PASS", "inverse": "FAIL", "records": { "ema": "10.03", "ema_1_back": "10.02", "ema_2_back": "10.01", "ema_3_back": "10.00" } },
+        { "what": "up two times only", "lines": { "ema 50": ["10.03", "10.02", "10.01", "10.02"] }, "gives": "FAIL", "inverse": "FAIL" },
+        { "what": "down three times", "lines": { "ema 50": ["10.00", "10.01", "10.02", "10.03"] }, "gives": "FAIL", "inverse": "PASS" }
+      ]
+    },
+    {
+      "name": "price_vs_ema, other numbers",
+      "provenance": {
+        "definition": "12 §9.2 price_vs_ema; 12 §10, above and below",
+        "by_hand": ["10.01 > 10.00", "9.99 < 10.00"]
+      },
+      "type": "price_vs_ema",
+      "params": { "length": 50, "relation": "above" },
+      "inverse": { "relation": "below" },
+      "cases": [
+        { "what": "above", "bars": [["9", "10.01"]], "lines": { "ema 50": ["10.00"] }, "gives": "PASS", "inverse": "FAIL", "records": { "close": "10.01", "ema": "10.00" } },
+        { "what": "below", "bars": [["11", "9.99"]], "lines": { "ema 50": ["10.00"] }, "gives": "FAIL", "inverse": "PASS" }
+      ]
+    },
+    {
+      "name": "sma_relation, other numbers",
+      "provenance": {
+        "definition": "12 §9.2 sma_relation; 12 §10, above and below",
+        "by_hand": ["10.01 > 10.00", "9.99 < 10.00"]
+      },
+      "type": "sma_relation",
+      "params": { "length": 200, "relation": "above" },
+      "inverse": { "relation": "below" },
+      "cases": [
+        { "what": "above", "bars": [["9", "10.01"]], "lines": { "sma 200": ["10.00"] }, "gives": "PASS", "inverse": "FAIL", "records": { "close": "10.01", "sma": "10.00" } },
+        { "what": "below", "bars": [["11", "9.99"]], "lines": { "sma 200": ["10.00"] }, "gives": "FAIL", "inverse": "PASS" }
+      ]
+    },
+    {
+      "name": "hull_direction, other numbers",
+      "provenance": {
+        "definition": "12 §9.2 hull_direction; 12 §10, rising and falling",
+        "by_hand": ["10.00 to 10.01 rises", "10.01 to 10.00 falls"]
+      },
+      "type": "hull_direction",
+      "params": { "length": 55, "direction": "rising" },
+      "inverse": { "direction": "falling" },
+      "cases": [
+        { "what": "up", "lines": { "hma 55": ["10.01", "10.00"] }, "gives": "PASS", "inverse": "FAIL", "records": { "hma": "10.01", "hma_1_back": "10.00" } },
+        { "what": "down", "lines": { "hma 55": ["10.00", "10.01"] }, "gives": "FAIL", "inverse": "PASS" }
+      ]
+    },
+    {
+      "name": "ema_distance, other numbers",
+      "provenance": {
+        "definition": "12 §9.2 ema_distance; 12 §10, no more than",
+        "by_hand": ["2.49 ≤ 2.5, and it would be too far for 1", "2.5 = 2.5 is PASS", "2.500001 > 2.5"]
+      },
+      "type": "ema_distance",
+      "params": { "pct": "2.5", "length": 50 },
+      "cases": [
+        { "what": "near", "lines": { "ema_distance 50": ["2.49"] }, "gives": "PASS", "records": { "distance": "2.49", "pct": "2.5" } },
+        { "what": "exactly so far", "equal": true, "lines": { "ema_distance 50": ["2.5"] }, "gives": "PASS" },
+        { "what": "too far", "lines": { "ema_distance 50": ["2.500001"] }, "gives": "FAIL" }
+      ]
+    },
+    {
+      "name": "moxy_cross_zero, other numbers",
+      "provenance": {
+        "definition": "12 §9.2 moxy_cross_zero; 12 §10, crosses above and crosses below",
+        "by_hand": ["2 bars: −0.01 then 0.01 is the cross on the bar before the newest one", "a cross on the third bar back is too old"]
+      },
+      "type": "moxy_cross_zero",
+      "params": { "direction": "above", "bars": 2 },
+      "inverse": { "direction": "below" },
+      "cases": [
+        { "what": "on the bar before", "lines": { "moxy_momentum": ["0.02", "0.01", "-0.01"] }, "gives": "PASS", "inverse": "FAIL", "records": { "momentum": "0.02", "momentum_1_back": "0.01", "momentum_2_back": "-0.01", "zero": "0" } },
+        { "what": "above since before", "lines": { "moxy_momentum": ["0.03", "0.02", "0.01"] }, "gives": "FAIL", "inverse": "FAIL" },
+        { "what": "down on the bar before", "lines": { "moxy_momentum": ["-0.02", "-0.01", "0.01"] }, "gives": "FAIL", "inverse": "PASS" }
+      ]
+    },
+    {
+      "name": "moxy_cross_signal, other numbers",
+      "provenance": {
+        "definition": "12 §9.2 moxy_cross_signal; 12 §10, crosses above and crosses below",
+        "by_hand": ["3 bars: 0.09 ≤ 0.10 and then 0.12 > 0.11, on the third bar back", "above on all four bars is no cross"]
+      },
+      "type": "moxy_cross_signal",
+      "params": { "direction": "above", "bars": 3 },
+      "inverse": { "direction": "below" },
+      "cases": [
+        { "what": "on the third bar back", "lines": { "moxy_momentum": ["0.16", "0.14", "0.12", "0.09"], "moxy_signal": ["0.13", "0.125", "0.11", "0.10"] }, "gives": "PASS", "inverse": "FAIL", "records": { "momentum": "0.16", "momentum_1_back": "0.14", "momentum_2_back": "0.12", "momentum_3_back": "0.09", "signal": "0.13", "signal_1_back": "0.125", "signal_2_back": "0.11", "signal_3_back": "0.10" } },
+        { "what": "above since before", "lines": { "moxy_momentum": ["0.16", "0.14", "0.12", "0.11"], "moxy_signal": ["0.10", "0.10", "0.10", "0.10"] }, "gives": "FAIL", "inverse": "FAIL" },
+        { "what": "down on the third bar back", "lines": { "moxy_momentum": ["0.06", "0.07", "0.08", "0.11"], "moxy_signal": ["0.10", "0.10", "0.10", "0.10"] }, "gives": "FAIL", "inverse": "PASS" }
+      ]
+    },
+    {
+      "name": "macd_cross, other numbers",
+      "provenance": {
+        "definition": "12 §9.2 macd_cross; 12 §10, crosses above and crosses below",
+        "by_hand": ["the bar before 0.49 ≤ 0.495 and this bar 0.51 > 0.50", "the bar before 0.51 ≥ 0.50 and this bar 0.49 < 0.50"]
+      },
+      "type": "macd_cross",
+      "params": { "fast": 60, "slow": 130, "signal": 45, "direction": "above" },
+      "inverse": { "direction": "below" },
+      "cases": [
+        { "what": "from below to above", "lines": { "macd 60 130": ["0.51", "0.49"], "macd_signal 60 130 45": ["0.50", "0.495"] }, "gives": "PASS", "inverse": "FAIL", "records": { "macd": "0.51", "macd_1_back": "0.49", "signal": "0.50", "signal_1_back": "0.495" } },
+        { "what": "from above to below", "lines": { "macd 60 130": ["0.49", "0.51"], "macd_signal 60 130 45": ["0.50", "0.50"] }, "gives": "FAIL", "inverse": "PASS" }
+      ]
+    },
+    {
+      "name": "macd_relation against its signal, other numbers",
+      "provenance": {
+        "definition": "12 §9.2 macd_relation; 12 §10, above and below",
+        "by_hand": ["−0.49 > −0.50", "−0.51 < −0.50"]
+      },
+      "type": "macd_relation",
+      "params": { "fast": 60, "slow": 130, "signal": 45, "relation": "above_signal" },
+      "inverse": { "relation": "below_signal" },
+      "cases": [
+        { "what": "above", "lines": { "macd 60 130": ["-0.49"], "macd_signal 60 130 45": ["-0.50"] }, "gives": "PASS", "inverse": "FAIL", "records": { "macd": "-0.49", "signal": "-0.50" } },
+        { "what": "below", "lines": { "macd 60 130": ["-0.51"], "macd_signal 60 130 45": ["-0.50"] }, "gives": "FAIL", "inverse": "PASS" }
+      ]
+    },
+    {
+      "name": "macd_relation, the histogram, other numbers",
+      "provenance": {
+        "definition": "12 §9.2 macd_relation; 12 §10, above and below",
+        "by_hand": ["0.01 > 0", "−0.01 < 0"]
+      },
+      "type": "macd_relation",
+      "params": { "fast": 60, "slow": 130, "signal": 45, "relation": "hist_positive" },
+      "inverse": { "relation": "hist_negative" },
+      "cases": [
+        { "what": "positive", "lines": { "macd_histogram 60 130 45": ["0.01"] }, "gives": "PASS", "inverse": "FAIL", "records": { "histogram": "0.01", "zero": "0" } },
+        { "what": "negative", "lines": { "macd_histogram 60 130 45": ["-0.01"] }, "gives": "FAIL", "inverse": "PASS" }
+      ]
+    },
+    {
+      "name": "macd_relation against zero, other numbers",
+      "provenance": {
+        "definition": "12 §9.2 macd_relation; 12 §10, above and below",
+        "by_hand": ["0.01 > 0", "−0.01 < 0"]
+      },
+      "type": "macd_relation",
+      "params": { "fast": 60, "slow": 130, "signal": 45, "relation": "above_zero" },
+      "inverse": { "relation": "below_zero" },
+      "cases": [
+        { "what": "above", "lines": { "macd 60 130": ["0.01"] }, "gives": "PASS", "inverse": "FAIL", "records": { "macd": "0.01", "zero": "0" } },
+        { "what": "below", "lines": { "macd 60 130": ["-0.01"] }, "gives": "FAIL", "inverse": "PASS" }
+      ]
+    },
+    {
+      "name": "rsi_threshold, other numbers",
+      "provenance": {
+        "definition": "12 §9.2 rsi_threshold; 12 §10, above and below",
+        "by_hand": ["30.01 > 30, and it is below 50 and 55", "30 = 30 is FAIL for both", "29.99 < 30"]
+      },
+      "type": "rsi_threshold",
+      "params": { "length": 7, "relation": "above", "level": "30" },
+      "inverse": { "relation": "below" },
+      "cases": [
+        { "what": "above", "lines": { "rsi 7": ["30.01"] }, "gives": "PASS", "inverse": "FAIL", "records": { "rsi": "30.01", "level": "30" } },
+        { "what": "on it", "equal": true, "lines": { "rsi 7": ["30"] }, "gives": "FAIL", "inverse": "FAIL" },
+        { "what": "below", "lines": { "rsi 7": ["29.99"] }, "gives": "FAIL", "inverse": "PASS" }
+      ]
+    },
+    {
+      "name": "rsi_cross, other numbers",
+      "provenance": {
+        "definition": "12 §9.2 rsi_cross; 12 §10, crosses above and crosses below",
+        "by_hand": ["29.99 ≤ 30 and then 30.01 > 30", "30.01 ≥ 30 and then 29.99 < 30", "49.9 then 50.1 crosses 50 and not 30"]
+      },
+      "type": "rsi_cross",
+      "params": { "length": 7, "direction": "above", "level": "30" },
+      "inverse": { "direction": "below" },
+      "cases": [
+        { "what": "from below to above", "lines": { "rsi 7": ["30.01", "29.99"] }, "gives": "PASS", "inverse": "FAIL", "records": { "rsi": "30.01", "rsi_1_back": "29.99", "level": "30" } },
+        { "what": "from above to below", "lines": { "rsi 7": ["29.99", "30.01"] }, "gives": "FAIL", "inverse": "PASS" },
+        { "what": "through the middle", "lines": { "rsi 7": ["50.1", "49.9"] }, "gives": "FAIL", "inverse": "FAIL" }
+      ]
+    },
+    {
+      "name": "stoch_cross, other numbers",
+      "provenance": {
+        "definition": "12 §9.2 stoch_cross; 12 §10, crosses above and crosses below",
+        "by_hand": ["the bar before 29 ≤ 29.5 and this bar 31 > 30", "the bar before 31 ≥ 30 and this bar 29 < 30"]
+      },
+      "type": "stoch_cross",
+      "params": { "k": 21, "d": 5, "direction": "above" },
+      "inverse": { "direction": "below" },
+      "cases": [
+        { "what": "from below to above", "lines": { "stochastic_k 21": ["31", "29"], "stochastic_d 21 5": ["30", "29.5"] }, "gives": "PASS", "inverse": "FAIL", "records": { "k": "31", "k_1_back": "29", "d": "30", "d_1_back": "29.5" } },
+        { "what": "from above to below", "lines": { "stochastic_k 21": ["29", "31"], "stochastic_d 21 5": ["30", "30"] }, "gives": "FAIL", "inverse": "PASS" }
+      ]
+    },
+    {
+      "name": "stoch_relation, the two lines, other numbers",
+      "provenance": {
+        "definition": "12 §9.2 stoch_relation; 12 §10, above and below",
+        "by_hand": ["31 > 30", "29 < 30"]
+      },
+      "type": "stoch_relation",
+      "params": { "k": 21, "d": 5, "relation": "k_above_d" },
+      "inverse": { "relation": "k_below_d" },
+      "cases": [
+        { "what": "above", "lines": { "stochastic_k 21": ["31"], "stochastic_d 21 5": ["30"] }, "gives": "PASS", "inverse": "FAIL", "records": { "k": "31", "d": "30" } },
+        { "what": "below", "lines": { "stochastic_k 21": ["29"], "stochastic_d 21 5": ["30"] }, "gives": "FAIL", "inverse": "PASS" }
+      ]
+    },
+    {
+      "name": "stoch_relation, oversold, other numbers",
+      "provenance": {
+        "definition": "12 §9.2 stoch_relation, oversold below 20",
+        "by_hand": ["19.99 < 20", "20.01 is not below 20"]
+      },
+      "type": "stoch_relation",
+      "params": { "k": 21, "d": 5, "relation": "oversold" },
+      "cases": [
+        { "what": "oversold", "lines": { "stochastic_k 21": ["19.99"] }, "gives": "PASS", "records": { "k": "19.99", "oversold": "20" } },
+        { "what": "not oversold", "lines": { "stochastic_k 21": ["20.01"] }, "gives": "FAIL" }
+      ]
+    },
+    {
+      "name": "stoch_relation, overbought, other numbers",
+      "provenance": {
+        "definition": "12 §9.2 stoch_relation, overbought above 80",
+        "by_hand": ["80.01 > 80", "79.99 is not above 80"]
+      },
+      "type": "stoch_relation",
+      "params": { "k": 21, "d": 5, "relation": "overbought" },
+      "cases": [
+        { "what": "overbought", "lines": { "stochastic_k 21": ["80.01"] }, "gives": "PASS", "records": { "k": "80.01", "overbought": "80" } },
+        { "what": "not overbought", "lines": { "stochastic_k 21": ["79.99"] }, "gives": "FAIL" }
+      ]
+    },
+    {
+      "name": "adx_threshold, either direction, other numbers",
+      "provenance": {
+        "definition": "12 §9.2 adx_threshold; 12 §10, at least",
+        "by_hand": ["35 = 35 is PASS", "34.99 < 35, and it is above 20"]
+      },
+      "type": "adx_threshold",
+      "params": { "length": 10, "min": "35", "di": "any" },
+      "cases": [
+        { "what": "exactly so strong", "equal": true, "lines": { "adx 10": ["35"] }, "gives": "PASS", "records": { "adx": "35", "min": "35" } },
+        { "what": "weaker", "lines": { "adx 10": ["34.99"] }, "gives": "FAIL" }
+      ]
+    },
+    {
+      "name": "adx_threshold with a direction, other numbers",
+      "provenance": {
+        "definition": "12 §9.2 adx_threshold; 12 §10, at least and above",
+        "by_hand": ["35.01 ≥ 35, and 26 > 25 one way and 25 > 26 not the other way", "34.99 < 35, whatever the lines do"]
+      },
+      "type": "adx_threshold",
+      "params": { "length": 10, "min": "35", "di": "plus_above" },
+      "inverse": { "di": "minus_above" },
+      "cases": [
+        { "what": "strong and up", "lines": { "adx 10": ["35.01"], "plus_di 10": ["26"], "minus_di 10": ["25"] }, "gives": "PASS", "inverse": "FAIL", "records": { "adx": "35.01", "min": "35", "plus_di": "26", "minus_di": "25" } },
+        { "what": "strong and down", "lines": { "adx 10": ["35.01"], "plus_di 10": ["25"], "minus_di 10": ["26"] }, "gives": "FAIL", "inverse": "PASS" },
+        { "what": "weaker and up", "lines": { "adx 10": ["34.99"], "plus_di 10": ["26"], "minus_di 10": ["25"] }, "gives": "FAIL", "inverse": "FAIL" },
+        { "what": "weaker and down", "lines": { "adx 10": ["34.99"], "plus_di 10": ["25"], "minus_di 10": ["26"] }, "gives": "FAIL", "inverse": "FAIL" }
+      ]
+    },
+    {
+      "name": "ha_candles, other numbers",
+      "provenance": {
+        "definition": "12 §9.2 ha_candles; 12 §10, green and red",
+        "by_hand": ["3 of 4: closes above opens on the 1st, 3rd and 4th", "2 of 4 is one too few for either colour"]
+      },
+      "type": "ha_candles",
+      "params": { "n": 3, "m": 4, "colour": "green" },
+      "inverse": { "colour": "red" },
+      "cases": [
+        { "what": "three of the four are green", "lines": { "heikin_ashi_close": ["10.08", "10.05", "10.07", "10.04"], "heikin_ashi_open": ["10.02", "10.06", "10.01", "10.00"] }, "gives": "PASS", "inverse": "FAIL", "records": { "close": "10.08", "close_1_back": "10.05", "close_2_back": "10.07", "close_3_back": "10.04", "open": "10.02", "open_1_back": "10.06", "open_2_back": "10.01", "open_3_back": "10.00" } },
+        { "what": "two of each", "lines": { "heikin_ashi_close": ["10.03", "10.02", "9.98", "9.97"], "heikin_ashi_open": ["10.00", "10.00", "10.00", "10.00"] }, "gives": "FAIL", "inverse": "FAIL" },
+        { "what": "three of the four are red", "lines": { "heikin_ashi_close": ["9.99", "10.02", "9.98", "9.97"], "heikin_ashi_open": ["10.00", "10.00", "10.00", "10.00"] }, "gives": "FAIL", "inverse": "PASS" }
+      ]
+    },
+    {
+      "name": "consecutive_candles, other numbers",
+      "provenance": {
+        "definition": "12 §9.2 consecutive_candles; 12 §10, green and red",
+        "by_hand": ["2 in a row: 10.01 > 10.00 and 12.02 > 12.00", "11.99 < 12.00 on the bar before is red"]
+      },
+      "type": "consecutive_candles",
+      "params": { "count": 2, "colour": "green" },
+      "inverse": { "colour": "red" },
+      "cases": [
+        { "what": "two green", "bars": [["10.00", "10.01"], ["12.00", "12.02"]], "gives": "PASS", "inverse": "FAIL", "records": { "open": "10.00", "open_1_back": "12.00", "close": "10.01", "close_1_back": "12.02" } },
+        { "what": "one of each", "bars": [["10.00", "10.01"], ["12.00", "11.99"]], "gives": "FAIL", "inverse": "FAIL" },
+        { "what": "two red", "bars": [["10.00", "9.99"], ["12.00", "11.99"]], "gives": "FAIL", "inverse": "PASS" }
+      ]
+    },
+    {
+      "name": "price_level, other numbers",
+      "provenance": {
+        "definition": "12 §9.2 price_level; 12 §10, above and below",
+        "by_hand": ["7000.26 > 7000.25", "7000.24 < 7000.25, and it is above 20"]
+      },
+      "type": "price_level",
+      "params": { "relation": "above", "level": "7000.25" },
+      "inverse": { "relation": "below" },
+      "cases": [
+        { "what": "above", "bars": [["6999", "7000.26"]], "gives": "PASS", "inverse": "FAIL", "records": { "close": "7000.26", "level": "7000.25" } },
+        { "what": "below", "bars": [["7001", "7000.24"]], "gives": "FAIL", "inverse": "PASS" }
+      ]
+    },
+    {
+      "name": "price_vs_orb, above the high, other numbers",
+      "provenance": {
+        "definition": "12 §9.2 price_vs_orb; 12 §10, above",
+        "by_hand": ["100.01 > 100.00", "99.99 < 100.00"]
+      },
+      "type": "price_vs_orb",
+      "params": { "minutes": 60, "relation": "above_high" },
+      "cases": [
+        { "what": "above", "bars": [["99", "100.01"]], "lines": { "opening_high 60": ["100.00"] }, "gives": "PASS", "records": { "close": "100.01", "high": "100.00" } },
+        { "what": "not above", "bars": [["101", "99.99"]], "lines": { "opening_high 60": ["100.00"] }, "gives": "FAIL" }
+      ]
+    },
+    {
+      "name": "price_vs_orb, below the low, other numbers",
+      "provenance": {
+        "definition": "12 §9.2 price_vs_orb; 12 §10, below",
+        "by_hand": ["98.99 < 99.00", "99.01 > 99.00"]
+      },
+      "type": "price_vs_orb",
+      "params": { "minutes": 60, "relation": "below_low" },
+      "cases": [
+        { "what": "below", "bars": [["100", "98.99"]], "lines": { "opening_low 60": ["99.00"] }, "gives": "PASS", "records": { "close": "98.99", "low": "99.00" } },
+        { "what": "not below", "bars": [["98", "99.01"]], "lines": { "opening_low 60": ["99.00"] }, "gives": "FAIL" }
+      ]
+    },
+    {
+      "name": "atr_expansion, other numbers",
+      "provenance": {
+        "definition": "12 §9.2 atr_expansion; 12 §10, at least and at most",
+        "by_hand": ["2.250001 ≥ 2.25", "2.249999 ≤ 2.25, and it is more than 1.5"]
+      },
+      "type": "atr_expansion",
+      "params": { "relation": "at_least", "length": 10, "multiple": "2.25" },
+      "inverse": { "relation": "at_most" },
+      "cases": [
+        { "what": "larger", "lines": { "atr_expansion 10": ["2.250001"] }, "gives": "PASS", "inverse": "FAIL", "records": { "bar_size": "2.250001", "multiple": "2.25" } },
+        { "what": "smaller", "lines": { "atr_expansion 10": ["2.249999"] }, "gives": "FAIL", "inverse": "PASS" }
+      ]
+    },
+    {
+      "name": "price_move, other numbers",
+      "provenance": {
+        "definition": "12 §9.2 price_move; 12 §10, at least",
+        "by_hand": ["2 bars: the newest close less the open of the bar before, 2.60 − 2.10 = 0.50", "2.59 − 2.10 = 0.49", "1.60 − 2.10 = −0.50"]
+      },
+      "type": "price_move",
+      "params": { "direction": "up", "points": "0.5", "bars": 2 },
+      "inverse": { "direction": "down" },
+      "cases": [
+        { "what": "up by exactly so much", "equal": true, "bars": [["2.00", "2.60"], ["2.10", "1.90"]], "gives": "PASS", "inverse": "FAIL", "records": { "up": "0.50", "points": "0.5" } },
+        { "what": "up by less", "bars": [["2.00", "2.59"], ["2.10", "1.90"]], "gives": "FAIL", "inverse": "FAIL" },
+        { "what": "down by exactly so much", "equal": true, "bars": [["2.20", "1.60"], ["2.10", "2.30"]], "gives": "FAIL", "inverse": "PASS" }
+      ]
+    },
+    {
+      "name": "rvol, other numbers",
+      "provenance": {
+        "definition": "12 §9.2 rvol; 12 §10, at least",
+        "by_hand": ["3 = 3 is PASS", "2.999999 < 3, and it is more than 1.5"]
+      },
+      "type": "rvol",
+      "params": { "length": 50, "multiple": "3" },
+      "cases": [
+        { "what": "exactly so much", "equal": true, "lines": { "relative_volume 50": ["3"] }, "gives": "PASS", "records": { "volume": "3", "multiple": "3" } },
+        { "what": "less", "lines": { "relative_volume 50": ["2.999999"] }, "gives": "FAIL" }
+      ]
+    }
+  ]
+}

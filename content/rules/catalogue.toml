@@ -1,0 +1,684 @@
+# The catalogue of the conditions that a scanner or a gate is built from (12 §9.2). The engine and the
+# builder of the Studio both read this file.
+#
+# A new condition is an entry here and its one function in `trading/signal/eval/rules.rs`. A changed meaning is
+# a new `type` and never another text under the old one. Every change of this file raises `version`.
+#
+# A number with decimals is a text, because it may never pass through a float. A choice is a key that
+# stored definitions keep, so it is never renamed.
+#
+# `warmup_bars` are the completed bars that the condition needs with the longest lengths it allows. With
+# shorter ones it needs fewer. The bars that are stored of an instrument follow from it (11 §4): a longer
+# number here keeps more of them.
+
+version = 1
+
+[[rules]]
+type = "ema_cross"
+label = "EMA crosses EMA"
+family = "EMA, SMA, Hull, VWAP"
+sentence = "EMA {fast} crosses {direction} EMA {slow}"
+params = [
+    { name = "fast", label = "Fast EMA", value_type = { int = { min = 2, max = 100, default = 8 } } },
+    { name = "slow", label = "Slow EMA", value_type = { int = { min = 3, max = 300, default = 21 } } },
+    { name = "direction", label = "Direction", value_type = { choice = { options = ["above", "below"], default = "above" } } },
+]
+inputs = [
+    { look_at = "SPX", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "SPY", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "QQQ", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "VIX", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "OPTION_STRIKE", time_frames = ["2m", "5m", "15m"] },
+]
+relations = [
+    { relation = "crosses_above", at_equality = "OLD_SIDE" },
+    { relation = "crosses_below", at_equality = "OLD_SIDE" },
+]
+warmup_bars = 301
+semantics = "True on the bar where the faster average moves from one side of the slower one to the other, judged on the last two completed bars. Touching counts as the old side, so a cross is one bar and only one."
+since = 1
+
+[[rules]]
+type = "ema_cross_sustained"
+label = "EMA cross that holds"
+family = "EMA, SMA, Hull, VWAP"
+sentence = "EMA {fast} has stayed {direction} EMA {slow} for {bars} bars after crossing"
+params = [
+    { name = "fast", label = "Fast EMA", value_type = { int = { min = 2, max = 100, default = 8 } } },
+    { name = "slow", label = "Slow EMA", value_type = { int = { min = 3, max = 300, default = 21 } } },
+    { name = "direction", label = "Direction", value_type = { choice = { options = ["above", "below"], default = "above" } } },
+    { name = "bars", label = "Bars it must hold", value_type = { int = { min = 1, max = 10, default = 3 } } },
+]
+inputs = [
+    { look_at = "SPX", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "SPY", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "QQQ", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "VIX", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "OPTION_STRIKE", time_frames = ["2m", "5m", "15m"] },
+]
+relations = [
+    { relation = "crosses_above", at_equality = "OLD_SIDE" },
+    { relation = "above", at_equality = "FAIL" },
+    { relation = "crosses_below", at_equality = "OLD_SIDE" },
+    { relation = "below", at_equality = "FAIL" },
+]
+warmup_bars = 311
+semantics = "True when the faster average crossed the slower one exactly so many completed bars ago, the bar of the cross counted, and has been on the new side on each bar since. A bar on which the two are equal is not on the new side."
+since = 1
+
+[[rules]]
+type = "ema_relation"
+label = "EMA above or below EMA"
+family = "EMA, SMA, Hull, VWAP"
+sentence = "EMA {fast} is {relation} EMA {slow}"
+params = [
+    { name = "fast", label = "Fast EMA", value_type = { int = { min = 2, max = 100, default = 8 } } },
+    { name = "slow", label = "Slow EMA", value_type = { int = { min = 3, max = 300, default = 21 } } },
+    { name = "relation", label = "Relation", value_type = { choice = { options = ["above", "below"], default = "above" } } },
+]
+inputs = [
+    { look_at = "SPX", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "SPY", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "QQQ", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "VIX", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "OPTION_STRIKE", time_frames = ["2m", "5m", "15m"] },
+]
+relations = [
+    { relation = "above", at_equality = "FAIL" },
+    { relation = "below", at_equality = "FAIL" },
+]
+warmup_bars = 300
+semantics = "True while the faster average is on the given side of the slower one on the last completed bar."
+since = 1
+
+[[rules]]
+type = "ema_slope"
+label = "EMA direction"
+family = "EMA, SMA, Hull, VWAP"
+sentence = "EMA {length} has been {direction} for {bars} bars"
+params = [
+    { name = "length", label = "EMA length", value_type = { int = { min = 2, max = 300, default = 8 } } },
+    { name = "direction", label = "Direction", value_type = { choice = { options = ["rising", "falling"], default = "rising" } } },
+    { name = "bars", label = "Bars", value_type = { int = { min = 1, max = 10, default = 2 } } },
+]
+inputs = [
+    { look_at = "SPX", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "SPY", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "QQQ", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "VIX", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "OPTION_STRIKE", time_frames = ["2m", "5m", "15m"] },
+]
+relations = [
+    { relation = "rising", at_equality = "FAIL" },
+    { relation = "falling", at_equality = "FAIL" },
+]
+warmup_bars = 311
+semantics = "True when the average has moved the same way on each of the last completed bars. A bar on which it did not move counts for neither direction."
+since = 1
+
+[[rules]]
+type = "price_vs_ema"
+label = "Close against EMA"
+family = "EMA, SMA, Hull, VWAP"
+sentence = "Close is {relation} EMA {length}"
+params = [
+    { name = "length", label = "EMA length", value_type = { int = { min = 2, max = 300, default = 21 } } },
+    { name = "relation", label = "Relation", value_type = { choice = { options = ["above", "below"], default = "above" } } },
+]
+inputs = [
+    { look_at = "SPX", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "SPY", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "QQQ", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "VIX", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "OPTION_STRIKE", time_frames = ["2m", "5m", "15m"] },
+]
+relations = [
+    { relation = "above", at_equality = "FAIL" },
+    { relation = "below", at_equality = "FAIL" },
+]
+warmup_bars = 300
+semantics = "True while the last completed close is on the given side of the average."
+since = 1
+
+[[rules]]
+type = "sma_relation"
+label = "Close against SMA"
+family = "EMA, SMA, Hull, VWAP"
+sentence = "Close is {relation} SMA {length}"
+params = [
+    { name = "length", label = "SMA length", value_type = { int = { min = 2, max = 300, default = 18 } } },
+    { name = "relation", label = "Relation", value_type = { choice = { options = ["above", "below"], default = "above" } } },
+]
+inputs = [
+    { look_at = "SPX", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "SPY", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "QQQ", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "VIX", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "OPTION_STRIKE", time_frames = ["2m", "5m", "15m"] },
+]
+relations = [
+    { relation = "above", at_equality = "FAIL" },
+    { relation = "below", at_equality = "FAIL" },
+]
+warmup_bars = 300
+semantics = "True while the last completed close is on the given side of the simple average."
+since = 1
+
+[[rules]]
+type = "hull_direction"
+label = "Hull MA direction"
+family = "EMA, SMA, Hull, VWAP"
+sentence = "Hull MA {length} is {direction}"
+params = [
+    { name = "length", label = "Hull length", value_type = { int = { min = 4, max = 200, default = 21 } } },
+    { name = "direction", label = "Direction", value_type = { choice = { options = ["rising", "falling"], default = "rising" } } },
+]
+inputs = [
+    { look_at = "SPX", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "SPY", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "QQQ", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "VIX", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "OPTION_STRIKE", time_frames = ["2m", "5m", "15m"] },
+]
+relations = [
+    { relation = "rising", at_equality = "FAIL" },
+    { relation = "falling", at_equality = "FAIL" },
+]
+warmup_bars = 214
+semantics = "True while the Hull moving average is above (rising) or below (falling) its value on the bar before. When the two are equal it does neither."
+since = 1
+
+[[rules]]
+type = "vwap_relation"
+label = "Close against VWAP"
+family = "EMA, SMA, Hull, VWAP"
+sentence = "Close is {relation} VWAP"
+params = [
+    { name = "relation", label = "Relation", value_type = { choice = { options = ["above", "below"], default = "above" } } },
+]
+# It needs volume, and an index has none.
+inputs = [
+    { look_at = "SPY", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "QQQ", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+]
+relations = [
+    { relation = "above", at_equality = "FAIL" },
+    { relation = "below", at_equality = "FAIL" },
+]
+warmup_bars = 1
+semantics = "True while the last completed close is on the given side of the session VWAP. It needs the volume of every bar since the open: while one of them is missing, or the feed has no volume, the condition is skipped."
+since = 1
+
+[[rules]]
+type = "moxy_momentum"
+label = "Moxy momentum"
+family = "Veera Moxy"
+sentence = "Moxy momentum is {state}"
+params = [
+    { name = "state", label = "State", value_type = { choice = { options = ["bullish", "bearish"], default = "bullish" } } },
+]
+inputs = [
+    { look_at = "SPX", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "SPY", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "QQQ", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "VIX", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "OPTION_STRIKE", time_frames = ["2m", "5m", "15m"] },
+]
+relations = [
+    { relation = "bullish", at_equality = "FAIL" },
+    { relation = "bearish", at_equality = "FAIL" },
+]
+warmup_bars = 60
+semantics = "True while Moxy momentum (MACD 12, 26, 9 over ATR 14) is above its signal line (bullish) or below it (bearish) on the last completed bar."
+since = 1
+
+[[rules]]
+type = "moxy_accel"
+label = "Moxy acceleration"
+family = "Veera Moxy"
+sentence = "Moxy acceleration is {state}"
+params = [
+    { name = "state", label = "State", value_type = { choice = { options = ["up", "down"], default = "up" } } },
+]
+inputs = [
+    { look_at = "SPX", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "SPY", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "QQQ", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "VIX", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "OPTION_STRIKE", time_frames = ["2m", "5m", "15m"] },
+]
+relations = [
+    { relation = "up", at_equality = "FAIL" },
+    { relation = "down", at_equality = "FAIL" },
+]
+warmup_bars = 60
+semantics = "True while the Moxy histogram is larger (up) or smaller (down) on the last completed bar than on the bar before."
+since = 1
+
+[[rules]]
+type = "moxy_zero"
+label = "Moxy against the zero line"
+family = "Veera Moxy"
+sentence = "Moxy is {relation} the zero line"
+params = [
+    { name = "relation", label = "Relation", value_type = { choice = { options = ["above", "below"], default = "above" } } },
+]
+inputs = [
+    { look_at = "SPX", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "SPY", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "QQQ", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "VIX", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "OPTION_STRIKE", time_frames = ["2m", "5m", "15m"] },
+]
+relations = [
+    { relation = "above", at_equality = "FAIL" },
+    { relation = "below", at_equality = "FAIL" },
+]
+warmup_bars = 60
+semantics = "True while Moxy momentum is on the given side of zero on the last completed bar."
+since = 1
+
+[[rules]]
+type = "moxy_cross_zero"
+label = "Moxy crosses the zero line"
+family = "Veera Moxy"
+sentence = "Moxy momentum crosses {direction} the zero line within the last {bars} bars"
+params = [
+    { name = "direction", label = "Direction", value_type = { choice = { options = ["above", "below"], default = "above" } } },
+    { name = "bars", label = "Within bars", value_type = { int = { min = 1, max = 10, default = 1 } } },
+]
+inputs = [
+    { look_at = "SPX", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "SPY", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "QQQ", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "VIX", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "OPTION_STRIKE", time_frames = ["2m", "5m", "15m"] },
+]
+relations = [
+    { relation = "crosses_above", at_equality = "OLD_SIDE" },
+    { relation = "crosses_below", at_equality = "OLD_SIDE" },
+]
+warmup_bars = 70
+semantics = "True when Moxy momentum moved from one side of zero to the other on one of the last completed bars. One bar means the cross is fresh. Touching zero counts as the old side."
+since = 1
+
+[[rules]]
+type = "moxy_cross_signal"
+label = "Moxy crosses its signal"
+family = "Veera Moxy"
+sentence = "Moxy momentum crosses {direction} its signal line within the last {bars} bars"
+params = [
+    { name = "direction", label = "Direction", value_type = { choice = { options = ["above", "below"], default = "above" } } },
+    { name = "bars", label = "Within bars", value_type = { int = { min = 1, max = 10, default = 1 } } },
+]
+inputs = [
+    { look_at = "SPX", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "SPY", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "QQQ", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "VIX", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "OPTION_STRIKE", time_frames = ["2m", "5m", "15m"] },
+]
+relations = [
+    { relation = "crosses_above", at_equality = "OLD_SIDE" },
+    { relation = "crosses_below", at_equality = "OLD_SIDE" },
+]
+warmup_bars = 70
+semantics = "True when Moxy momentum moved from one side of its signal line to the other on one of the last completed bars. Touching the line counts as the old side."
+since = 1
+
+[[rules]]
+type = "macd_cross"
+label = "MACD crosses its signal"
+family = "MACD"
+sentence = "MACD ({fast}, {slow}, {signal}) crosses {direction} its signal line"
+params = [
+    { name = "fast", label = "Fast", value_type = { int = { min = 2, max = 100, default = 12 } } },
+    { name = "slow", label = "Slow", value_type = { int = { min = 3, max = 300, default = 26 } } },
+    { name = "signal", label = "Signal", value_type = { int = { min = 2, max = 100, default = 9 } } },
+    { name = "direction", label = "Direction", value_type = { choice = { options = ["above", "below"], default = "above" } } },
+]
+inputs = [
+    { look_at = "SPX", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "SPY", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "QQQ", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "VIX", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "OPTION_STRIKE", time_frames = ["2m", "5m", "15m"] },
+]
+relations = [
+    { relation = "crosses_above", at_equality = "OLD_SIDE" },
+    { relation = "crosses_below", at_equality = "OLD_SIDE" },
+]
+warmup_bars = 401
+semantics = "True on the bar where MACD moves from one side of its signal line to the other, judged on the last two completed bars. Touching the line counts as the old side."
+since = 1
+
+[[rules]]
+type = "macd_relation"
+label = "MACD state"
+family = "MACD"
+sentence = "MACD ({fast}, {slow}, {signal}): {relation}"
+params = [
+    { name = "fast", label = "Fast", value_type = { int = { min = 2, max = 100, default = 12 } } },
+    { name = "slow", label = "Slow", value_type = { int = { min = 3, max = 300, default = 26 } } },
+    { name = "signal", label = "Signal", value_type = { int = { min = 2, max = 100, default = 9 } } },
+    { name = "relation", label = "State", value_type = { choice = { options = ["above_signal", "below_signal", "hist_positive", "hist_negative", "above_zero", "below_zero"], default = "above_signal" } } },
+]
+inputs = [
+    { look_at = "SPX", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "SPY", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "QQQ", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "VIX", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "OPTION_STRIKE", time_frames = ["2m", "5m", "15m"] },
+]
+relations = [
+    { relation = "above", at_equality = "FAIL" },
+    { relation = "below", at_equality = "FAIL" },
+]
+warmup_bars = 400
+semantics = "True while MACD is in the given state on the last completed bar: above or below its signal line, its histogram above or below zero, or MACD itself above or below zero."
+since = 1
+
+[[rules]]
+type = "rsi_threshold"
+label = "RSI level"
+family = "RSI"
+sentence = "RSI {length} is {relation} {level}"
+params = [
+    { name = "length", label = "RSI length", value_type = { int = { min = 2, max = 100, default = 14 } } },
+    { name = "relation", label = "Relation", value_type = { choice = { options = ["above", "below"], default = "above" } } },
+    { name = "level", label = "Level", value_type = { decimal = { min = "0", max = "100", default = "50" } } },
+]
+inputs = [
+    { look_at = "SPX", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "SPY", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "QQQ", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "VIX", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "OPTION_STRIKE", time_frames = ["2m", "5m", "15m"] },
+]
+relations = [
+    { relation = "above", at_equality = "FAIL" },
+    { relation = "below", at_equality = "FAIL" },
+]
+warmup_bars = 101
+semantics = "True while the relative strength index is on the given side of the level on the last completed bar."
+since = 1
+
+[[rules]]
+type = "rsi_cross"
+label = "RSI crosses a level"
+family = "RSI"
+sentence = "RSI {length} crosses {direction} {level}"
+params = [
+    { name = "length", label = "RSI length", value_type = { int = { min = 2, max = 100, default = 14 } } },
+    { name = "direction", label = "Direction", value_type = { choice = { options = ["above", "below"], default = "above" } } },
+    { name = "level", label = "Level", value_type = { decimal = { min = "0", max = "100", default = "50" } } },
+]
+inputs = [
+    { look_at = "SPX", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "SPY", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "QQQ", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "VIX", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "OPTION_STRIKE", time_frames = ["2m", "5m", "15m"] },
+]
+relations = [
+    { relation = "crosses_above", at_equality = "OLD_SIDE" },
+    { relation = "crosses_below", at_equality = "OLD_SIDE" },
+]
+warmup_bars = 102
+semantics = "True on the bar where RSI moves from one side of the level to the other, judged on the last two completed bars. Touching the level counts as the old side."
+since = 1
+
+[[rules]]
+type = "stoch_cross"
+label = "Stochastic crosses"
+family = "Stochastic and ADX"
+sentence = "Stochastic %K ({k}, {d}) crosses {direction} %D"
+params = [
+    { name = "k", label = "%K length", value_type = { int = { min = 2, max = 100, default = 14 } } },
+    { name = "d", label = "%D length", value_type = { int = { min = 1, max = 50, default = 3 } } },
+    { name = "direction", label = "Direction", value_type = { choice = { options = ["above", "below"], default = "above" } } },
+]
+inputs = [
+    { look_at = "SPX", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "SPY", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "QQQ", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "OPTION_STRIKE", time_frames = ["2m", "5m", "15m"] },
+]
+relations = [
+    { relation = "crosses_above", at_equality = "OLD_SIDE" },
+    { relation = "crosses_below", at_equality = "OLD_SIDE" },
+]
+warmup_bars = 152
+semantics = "True on the bar where %K moves from one side of %D to the other, judged on the last two completed bars. Touching counts as the old side."
+since = 1
+
+[[rules]]
+type = "stoch_relation"
+label = "Stochastic state"
+family = "Stochastic and ADX"
+sentence = "Stochastic ({k}, {d}): {relation}"
+params = [
+    { name = "k", label = "%K length", value_type = { int = { min = 2, max = 100, default = 14 } } },
+    { name = "d", label = "%D length", value_type = { int = { min = 1, max = 50, default = 3 } } },
+    { name = "relation", label = "State", value_type = { choice = { options = ["k_above_d", "k_below_d", "oversold", "overbought"], default = "k_above_d" } } },
+]
+inputs = [
+    { look_at = "SPX", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "SPY", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "QQQ", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "OPTION_STRIKE", time_frames = ["2m", "5m", "15m"] },
+]
+relations = [
+    { relation = "above", at_equality = "FAIL" },
+    { relation = "below", at_equality = "FAIL" },
+]
+warmup_bars = 151
+semantics = "True while the stochastic is in the given state on the last completed bar: %K above or below %D, oversold (%K below 20) or overbought (%K above 80)."
+since = 1
+
+[[rules]]
+type = "adx_threshold"
+label = "ADX strength"
+family = "Stochastic and ADX"
+sentence = "ADX {length} is at least {min}, with {di}"
+params = [
+    { name = "length", label = "ADX length", value_type = { int = { min = 2, max = 100, default = 14 } } },
+    { name = "min", label = "At least", value_type = { decimal = { min = "5", max = "60", default = "20" } } },
+    { name = "di", label = "Direction", value_type = { choice = { options = ["any", "plus_above", "minus_above"], default = "any" } } },
+]
+inputs = [
+    { look_at = "SPX", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "SPY", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "QQQ", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "OPTION_STRIKE", time_frames = ["2m", "5m", "15m"] },
+]
+relations = [
+    { relation = "at_least", at_equality = "PASS" },
+    { relation = "above", at_equality = "FAIL" },
+]
+warmup_bars = 201
+semantics = "True while the trend strength is at least the level and, when a direction is chosen, the line of that direction (+DI or −DI) is above the other one."
+since = 1
+
+[[rules]]
+type = "ha_candles"
+label = "Heikin-Ashi candles"
+family = "Heikin-Ashi and candles"
+sentence = "At least {n} of the last {m} Heikin-Ashi candles are {colour}"
+params = [
+    { name = "n", label = "At least", value_type = { int = { min = 1, max = 10, default = 2 } } },
+    { name = "m", label = "Of the last", value_type = { int = { min = 1, max = 10, default = 2 } } },
+    { name = "colour", label = "Colour", value_type = { choice = { options = ["green", "red"], default = "green" } } },
+]
+inputs = [
+    { look_at = "SPX", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "SPY", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "QQQ", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "VIX", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "OPTION_STRIKE", time_frames = ["2m", "5m", "15m"] },
+]
+relations = [
+    { relation = "green", at_equality = "NEITHER" },
+    { relation = "red", at_equality = "NEITHER" },
+]
+warmup_bars = 11
+semantics = "True when at least so many of the last completed Heikin-Ashi candles have the given colour. Green closes above its open, red below it, and a candle that closes at its open is neither."
+since = 1
+
+[[rules]]
+type = "consecutive_candles"
+label = "Candles in a row"
+family = "Heikin-Ashi and candles"
+sentence = "{count} {colour} candles in a row"
+params = [
+    { name = "count", label = "Candles", value_type = { int = { min = 1, max = 10, default = 3 } } },
+    { name = "colour", label = "Colour", value_type = { choice = { options = ["green", "red"], default = "green" } } },
+]
+inputs = [
+    { look_at = "SPX", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "SPY", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "QQQ", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "VIX", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "OPTION_STRIKE", time_frames = ["2m", "5m", "15m"] },
+]
+relations = [
+    { relation = "green", at_equality = "NEITHER" },
+    { relation = "red", at_equality = "NEITHER" },
+]
+warmup_bars = 10
+semantics = "True when each of the last completed bars has the given colour. Green closes above its open, red below it, and a bar that closes at its open is neither."
+since = 1
+
+[[rules]]
+type = "price_level"
+label = "Close against a level"
+family = "Price and range"
+sentence = "Close is {relation} {level}"
+params = [
+    { name = "relation", label = "Relation", value_type = { choice = { options = ["above", "below"], default = "above" } } },
+    { name = "level", label = "Level", value_type = { decimal = { min = "0", max = "100000", default = "20" } } },
+]
+inputs = [
+    { look_at = "SPX", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "SPY", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "QQQ", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "VIX", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "OPTION_STRIKE", time_frames = ["2m", "5m", "15m"] },
+]
+relations = [
+    { relation = "above", at_equality = "FAIL" },
+    { relation = "below", at_equality = "FAIL" },
+]
+warmup_bars = 1
+semantics = "True while the last completed close is on the given side of the number."
+since = 1
+
+[[rules]]
+type = "price_vs_orb"
+label = "Opening range"
+family = "Price and range"
+sentence = "Close is {relation} the first {minutes} minutes of the day"
+params = [
+    { name = "minutes", label = "Opening range", value_type = { int = { min = 5, max = 60, default = 15 } } },
+    { name = "relation", label = "Relation", value_type = { choice = { options = ["above_high", "below_low"], default = "above_high" } } },
+]
+# A bar of a day holds no opening range.
+inputs = [
+    { look_at = "SPX", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h"] },
+    { look_at = "SPY", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h"] },
+    { look_at = "QQQ", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h"] },
+]
+relations = [
+    { relation = "above", at_equality = "FAIL" },
+    { relation = "below", at_equality = "FAIL" },
+]
+warmup_bars = 61
+semantics = "True when the last completed close is above the high, or below the low, of the opening range of the session. The minutes have to be a whole number of bars of the time frame. Until the range has ended, or when a bar of it is missing, the condition is skipped."
+since = 1
+
+[[rules]]
+type = "atr_expansion"
+label = "Bar size against ATR"
+family = "Price and range"
+sentence = "The bar is {relation} {multiple} × ATR {length}"
+params = [
+    { name = "relation", label = "Relation", value_type = { choice = { options = ["at_least", "at_most"], default = "at_least" } } },
+    { name = "length", label = "ATR length", value_type = { int = { min = 2, max = 100, default = 14 } } },
+    { name = "multiple", label = "Times the ATR", value_type = { decimal = { min = "0.5", max = "5", default = "1.5" } } },
+]
+inputs = [
+    { look_at = "SPX", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "SPY", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "QQQ", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "VIX", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "OPTION_STRIKE", time_frames = ["2m", "5m", "15m"] },
+]
+relations = [
+    { relation = "at_least", at_equality = "PASS" },
+    { relation = "at_most", at_equality = "PASS" },
+]
+warmup_bars = 102
+semantics = "True when the range of the last completed bar is at least (a spike or expansion) or at most (a calm bar, the spike guard) the multiple of the average true range. The average is that of the bars before it, so a spike is not measured against itself."
+since = 1
+
+[[rules]]
+type = "price_move"
+label = "Price move in points"
+family = "Price and range"
+sentence = "Price has moved {direction} by at least {points} points within the last {bars} bars"
+params = [
+    { name = "direction", label = "Direction", value_type = { choice = { options = ["up", "down"], default = "up" } } },
+    { name = "points", label = "Points", value_type = { decimal = { min = "0.05", max = "1000", default = "5" } } },
+    { name = "bars", label = "Within bars", value_type = { int = { min = 1, max = 60, default = 1 } } },
+]
+inputs = [
+    { look_at = "SPX", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "SPY", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "QQQ", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "OPTION_STRIKE", time_frames = ["2m", "5m", "15m"] },
+]
+relations = [{ relation = "at_least", at_equality = "PASS" }]
+warmup_bars = 61
+semantics = "True when the last completed close is at least so many points above (up) or below (down) the open of the first of the last completed bars. With one bar it is the open of the same bar. The move is in the units of what it looks at: index points, or premium on an option strike."
+since = 1
+
+[[rules]]
+type = "ema_distance"
+label = "Not stretched from the EMA"
+family = "EMA, SMA, Hull, VWAP"
+sentence = "Close is no more than {pct}% away from EMA {length}"
+params = [
+    { name = "pct", label = "Percent", value_type = { decimal = { min = "0.05", max = "100", default = "1" } } },
+    { name = "length", label = "EMA length", value_type = { int = { min = 2, max = 300, default = 21 } } },
+]
+inputs = [
+    { look_at = "SPX", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "SPY", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "QQQ", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "VIX", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "OPTION_STRIKE", time_frames = ["2m", "5m", "15m"] },
+]
+relations = [{ relation = "no_more_than", at_equality = "PASS" }]
+warmup_bars = 300
+semantics = "True while the last completed close is within that percentage of the average, so an entry is not taken after the price has already run away (the overextension guard)."
+since = 1
+
+[[rules]]
+type = "rvol"
+label = "Relative volume"
+family = "Volume"
+sentence = "Volume is at least {multiple} × its average of {length} bars"
+params = [
+    { name = "length", label = "Average of", value_type = { int = { min = 5, max = 100, default = 20 } } },
+    { name = "multiple", label = "Times", value_type = { decimal = { min = "0.5", max = "10", default = "1.5" } } },
+]
+# It needs volume, and an index has none.
+inputs = [
+    { look_at = "SPY", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "QQQ", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
+    { look_at = "OPTION_STRIKE", time_frames = ["2m", "5m", "15m"] },
+]
+relations = [{ relation = "at_least", at_equality = "PASS" }]
+warmup_bars = 101
+semantics = "True when the volume of the last completed bar is at least the multiple of the average of the bars before it. It is skipped when the feed has no volume."
+since = 1
