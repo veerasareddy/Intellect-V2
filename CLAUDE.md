@@ -23,7 +23,8 @@ The owner froze the specification on 2026-12-23 (`DESIGN_FROZEN`, decision D-44;
 ADR-0035), renewed the freeze the same day with ADR-0036 (decision D-47) and five times on
 2026-12-24, with ADR-0037 (decision D-51), with ADR-0038 and ADR-0039 (decision D-56), with
 ADR-0040 to ADR-0043 (decision D-61), with ADR-0044 to ADR-0047 (decision D-66) and with ADR-0048
-(decision D-68), and once on 2026-12-25, with ADR-0049 (decision D-70). A change to it needs an ADR,
+(decision D-68), and twice on 2026-12-25, with ADR-0049 (decision D-70) and with
+ADR-0050 (decision D-71). A change to it needs an ADR,
 the owner's approval and a new freeze. Two things are not such a change: a result written into a
 cell or a licence row of 31, which needs the strict review and the owner's merge (31 §2, §6), and
 the entry of a reason code whose name the specification reserves, which the task that builds its
@@ -47,10 +48,10 @@ written the text of most of them, and D-64 names the rows that wait. For every o
 a row's text is written and frozen, the frozen specification stands, and no code or test relies on
 that row.** The author of a task list reads those sections first.
 
-**No work waits for Fable (decisions D-57 and D-63).** Where §4 names Fable as the reviewer, a
-separate session of Claude Opus 5.6 that did not write the change reviews it; what §4 gives Fable to
-write, Opus writes and another model reads. Fable reads everything once at the end, at the latest
-before the first order with real money.
+**Fable is not used until the owner says so again (decisions D-57, D-63 and D-72).** Where §4 names
+Fable as the reviewer, a separate session of Claude Opus 5.6 that did not write the change reviews it;
+what §4 gives Fable to write, Opus writes and another model reads. The one read of everything at the
+end, at the latest before the first order with real money, is done by such a session too.
 
 The Rust workspace stands; `market`, `trading`, `adapters` and `research` are still empty. The UI
 runs on a frozen in-browser TypeScript mock, except "Backups kept" and the version check inside the

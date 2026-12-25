@@ -576,6 +576,9 @@ pub struct StudioCatalogue {
 pub struct CatalogueRule {
     #[serde(rename = "type")]
     pub rule_type: String,
+    pub label: String,
+    pub family: String,
+    pub sentence: String,
     pub params: Vec<CatalogueParam>,
     pub inputs: Vec<CatalogueInput>,
     pub relations: Vec<CatalogueRelation>,
@@ -1800,6 +1803,9 @@ mod tests {
         };
         let rule = to_value(CatalogueRule {
             rule_type: "ema_cross".to_owned(),
+            label: "EMA cross".to_owned(),
+            family: "EMA, SMA, Hull, VWAP".to_owned(),
+            sentence: "EMA {fast} crosses {direction}".to_owned(),
             params: vec![
                 param(
                     "fast",

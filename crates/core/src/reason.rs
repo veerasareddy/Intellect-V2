@@ -444,6 +444,28 @@ registry! {
             field("committed", Kind::Money),
             field("capital", Kind::Money),
         ];
+    // `from` and `to` are the first and the last date of the instrument's calendar.
+    CalendarUnknown: "CALENDAR_UNKNOWN", System,
+        "Intellect has no trading hours of {instrument} for this date, so nothing is traded on it. \
+         Its calendar goes from {from} to {to}. If the date is not between them, install the newest \
+         version of Intellect. Otherwise there is nothing to do",
+        &[
+            field("instrument", Kind::Text("InstrumentId")),
+            field("from", Kind::Text("date")),
+            field("to", Kind::Text("date")),
+        ];
+    // `held` is the `series_version` of the position, `newest` that of the refused record.
+    SeriesChangeWithExposure: "SERIES_CHANGE_WITH_EXPOSURE", System,
+        "A change of the {class} options that expire on {expiry} was refused, because you have an \
+         open position in them and it would settle, count or deliver in another way. The position \
+         keeps the terms it was opened with. This is the rule working. Nothing to do: the change \
+         can be used when the position is closed",
+        &[
+            field("class", Kind::Text("OptionClass")),
+            field("expiry", Kind::Text("date")),
+            field("held", Kind::Integer),
+            field("newest", Kind::Integer),
+        ];
 }
 
 impl fmt::Display for ReasonCode {

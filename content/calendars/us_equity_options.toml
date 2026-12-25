@@ -1,0 +1,54 @@
+# The sessions of SPY and QQQ and of their options.
+#
+# Every time is a clock time of `zone`. An entry has its source beside it: the page, the day on which
+# it was read, and whether the page itself says it (`confirmed`) or not quite (`provisional`).
+# A change of this file is a new version of it.
+
+version = 1
+id = "US_EQUITY_OPTIONS"
+zone = "America/New_York"
+
+# The first and the last day this calendar knows, as in the calendar of the index options.
+from = "20261224"
+to = "20271231"
+
+# The page says it of NYSE Arca, where SPY is listed. For QQQ on Nasdaq it was read only in the summary
+# of a search. Some options on funds trade until 16:15, or 13:15 on an early-close day; whether a
+# contract that expires on the day does so is not confirmed, and the earlier end is the safe one.
+[regular]
+open = "09:30"
+close = "16:00"
+source = { page = "https://www.nyse.com/trade/hours-calendars", read = "20261224", status = "provisional" }
+
+# The hours of the shares before and after the regular session, which they enclose.
+[extended]
+open = "04:00"
+close = "20:00"
+source = { page = "https://www.nyse.com/trade/hours-calendars", read = "20261224", status = "provisional" }
+
+# Weekdays without a session.
+[holidays]
+dates = [
+    "20261225", # Friday, Christmas Day
+    "20270101", # Friday, New Year's Day
+    "20270118", # Monday, Martin Luther King Jr. Day
+    "20270215", # Monday, Presidents' Day
+    "20270326", # Friday, Good Friday
+    "20270531", # Monday, Memorial Day
+    "20270618", # Friday, Juneteenth
+    "20270705", # Monday, Independence Day
+    "20270906", # Monday, Labor Day
+    "20271125", # Thursday, Thanksgiving Day
+    "20271224", # Friday, Christmas Day
+]
+source = { page = "https://www.nyse.com/trade/hours-calendars", read = "20261224", status = "confirmed" }
+
+# The end of the extended hours is that of NYSE Arca; for Nasdaq it is not confirmed.
+[early_closes]
+dates = [
+    "20261224", # Thursday, the day before Christmas
+    "20271126", # Friday, the day after Thanksgiving
+]
+regular = "13:00"
+extended = "17:00"
+source = { page = "https://www.nyse.com/trade/hours-calendars", read = "20261224", status = "provisional" }

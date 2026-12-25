@@ -9,6 +9,7 @@ pub mod contract;
 pub mod definition;
 pub mod enums;
 pub mod event;
+pub mod fees;
 pub mod id;
 pub mod market_types;
 pub mod num;

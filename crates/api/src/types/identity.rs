@@ -68,37 +68,21 @@ macro_rules! uuids {
 
 uuids!(DecisionId, EventId, OrderId, ReceiptId, TradeId);
 
-impl Identity for AccountRef {
-    fn text(&self) -> String {
-        self.full_text()
-    }
+macro_rules! full_texts {
+    ($($name:ident),+) => {$(
+        impl Identity for $name {
+            fn text(&self) -> String {
+                self.full_text()
+            }
 
-    fn read(text: &str) -> Result<Self, String> {
-        text.parse().map_err(|error: ScopeError| error.to_string())
-    }
+            fn read(text: &str) -> Result<Self, String> {
+                text.parse().map_err(|error: ScopeError| error.to_string())
+            }
+        }
+    )+};
 }
 
-/// `venue:environment:account_number:native_exec_id:correction_seq`. The id of the venue can hold a
-/// colon.
-impl Identity for ExecKey {
-    fn text(&self) -> String {
-        let account = self.account().full_text();
-        let (native_id, correction) = (self.native_exec_id(), self.correction_seq());
-        format!("{account}:{native_id}:{correction}")
-    }
-
-    fn read(text: &str) -> Result<Self, String> {
-        let key = || {
-            let (rest, correction) = text.rsplit_once(':')?;
-            let (at, _) = rest.match_indices(':').nth(2)?;
-            let (account, native_id) = rest.split_at(at);
-            let native_id = native_id.strip_prefix(':')?;
-            Self::new(account.parse().ok()?, native_id, correction.parse().ok()?).ok()
-        };
-        let key = key().filter(|key| key.text() == text);
-        key.ok_or_else(|| "not the key of an execution".to_owned())
-    }
-}
+full_texts!(AccountRef, ExecKey);
 
 #[cfg(test)]
 mod tests {
@@ -162,18 +146,9 @@ mod tests {
             assert_eq!(to_value(&key).unwrap(), text);
             assert_eq!(from_value::<Id<ExecKey>>(json!(text)).unwrap(), key);
         }
-        for text in [
-            "ibkr:paper:DU1234567:E1",
-            "ibkr:paper:DU1234567::1",
-            "ibkr:paper:DU1234567:E1:0",
-            "ibkr:paper:DU1234567:E1:01",
-            "ibkr:paper:DU1234567:E1:+1",
-            "ibkr:other:DU1234567:E1:1",
-            "DU1234567",
-            "",
-        ] {
+        for text in ["ibkr:paper:DU1234567:E1", "DU1234567", ""] {
             let refused = problem::<ExecKey>(json!(text));
-            assert_eq!(refused, "not the key of an execution", "{text}");
+            assert_eq!(refused, ScopeError::NotAnExecution.to_string(), "{text}");
         }
     }
 

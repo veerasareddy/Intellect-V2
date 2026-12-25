@@ -219,6 +219,8 @@ pub(crate) struct Check {
     asked: AtomicBool,
     /// The window refused to go to `AWAY`.
     refused: AtomicBool,
+    /// A download was refused.
+    kept_out: AtomicBool,
     /// The stand-in for the secret store, once it has been handed out.
     store: OnceLock<Arc<dyn SecretStore>>,
     report: Mutex<Report>,
@@ -236,6 +238,7 @@ impl Check {
             limit: LIMIT,
             asked: AtomicBool::new(false),
             refused: AtomicBool::new(false),
+            kept_out: AtomicBool::new(false),
             store: OnceLock::new(),
             report: Mutex::default(),
         }
@@ -278,6 +281,14 @@ impl Check {
     pub(crate) fn navigated(&self, url: &Url, allowed: bool) -> bool {
         if !allowed && url.as_str() == AWAY {
             self.refused.store(true, Ordering::SeqCst);
+        }
+        allowed
+    }
+
+    /// Notes what was decided about a download, and gives the decision back.
+    pub(crate) fn downloaded(&self, allowed: bool) -> bool {
+        if !allowed {
+            self.kept_out.store(true, Ordering::SeqCst);
         }
         allowed
     }
@@ -437,11 +448,16 @@ impl Check {
         self.holds(&export(), PIECES)
     }
 
-    /// Asks for two downloads that are refused, and then for one of the same name as the first.
+    /// Asks for two downloads that are refused, and then for one of the same name as the first. The
+    /// others wait for the first refusal: with its second download the page makes WebView2 ask
+    /// whether it may save several files, and one that comes meanwhile can be lost. WebKitGTK drops
+    /// the `data:` one without asking the app, so nothing waits for that.
     fn keeps(&self, page: &impl Page) -> Result<(), String> {
+        self.value(page, &save("text", "refused.txt", &blob(PIECES_AGAIN)))?;
+        let refused = self.until(|| self.kept_out.load(Ordering::SeqCst).then_some(()));
+        refused.map_err(|late| format!("refused.txt was not refused {late}"))?;
         let away = "\"data:application/json,%7B%7D\"";
         self.value(page, &save("away", "away.json", away))?;
-        self.value(page, &save("text", "refused.txt", &blob(PIECES_AGAIN)))?;
         self.value(page, &save("again", &export(), &blob(PIECES_AGAIN)))?;
         self.holds(&export_again(), PIECES_AGAIN)?;
         self.holds(&export(), PIECES)
@@ -752,6 +768,8 @@ mod tests {
         check: Arc<Check>,
         banner: Option<Value>,
         refuses: bool,
+        /// Whether the window refuses `refused.txt`.
+        keeps_out: bool,
         still_here: bool,
         subscribe: Value,
         save: Value,
@@ -776,6 +794,7 @@ mod tests {
                 check: check.clone(),
                 banner: Some(json!(BANNER)),
                 refuses: true,
+                keeps_out: true,
                 still_here: true,
                 subscribe: json!({"answer": null}),
                 save: json!({"answer": {"command_id": "c", "draft_hash": "9f"}}),
@@ -820,6 +839,12 @@ mod tests {
                 }
                 json!(true)
             } else if script.contains("link.click()") {
+                // As on Linux, nobody asks about the `data:` one.
+                if script.contains("s.text = true") {
+                    self.check.downloaded(!self.keeps_out);
+                } else if !script.contains("s.away = true") {
+                    self.check.downloaded(true);
+                }
                 for (key, name, text) in &self.writes {
                     if script.contains(&format!("s.{key} = true")) {
                         fs::write(self.check.downloads.join(name), text).unwrap();
@@ -928,12 +953,12 @@ mod tests {
         let file = format!("self-check-{}.json", std::process::id());
         let expected = [
             ("export", file.as_str(), blob(PIECES)),
+            ("text", "refused.txt", blob(PIECES_AGAIN)),
             (
                 "away",
                 "away.json",
                 "\"data:application/json,%7B%7D\"".to_owned(),
             ),
-            ("text", "refused.txt", blob(PIECES_AGAIN)),
             ("again", file.as_str(), blob(PIECES_AGAIN)),
         ];
         assert_eq!(saves.len(), expected.len());
@@ -959,7 +984,7 @@ mod tests {
         let first = format!("{} did not arrive whole", export());
         let second = format!("{} did not arrive whole", export_again());
         let cut = format!("{first} within 200ms; the folder has [\"{}\"]", export());
-        let cases: [(Spoil, usize, &str); 9] = [
+        let cases: [(Spoil, usize, &str); 10] = [
             // Nothing arrives.
             (|page| page.writes.clear(), 6, &first),
             // Cut short.
@@ -976,6 +1001,12 @@ mod tests {
                 "[\"uuid.json\"]",
             ),
             (|page| page.writes.truncate(1), 7, &second),
+            // The second one waits for a refusal.
+            (
+                |page| page.keeps_out = false,
+                7,
+                "refused.txt was not refused within 200ms",
+            ),
             // The second one replaced the first.
             (|page| page.writes[1].1 = export(), 7, &second),
             // Both stand, and the first was changed.

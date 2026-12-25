@@ -354,6 +354,28 @@ impl TickGrid {
     pub fn tiers(&self) -> &[TickTier] {
         &self.0
     }
+
+    /// The price itself when it is on a step, else the next step below it: for the limit of an
+    /// entry and the rungs of a stop ladder (REQ-MD-008). `None` for a price below zero.
+    pub fn down(&self, price: Px) -> Option<Px> {
+        let (_, above) = self.step_at(price)?;
+        Some(Px::from_micros(price.micros() - above))
+    }
+
+    /// The price itself when it is on a step, else the next step above it: for the sell order of a
+    /// target (REQ-MD-008). `None` for a price below zero, or when no number can hold the step.
+    pub fn up(&self, price: Px) -> Option<Px> {
+        let (tick, above) = self.step_at(price)?;
+        let missing = if above == 0 { 0 } else { tick - above };
+        price.micros().checked_add(missing).map(Px::from_micros)
+    }
+
+    /// The step of the tier that a price lies in, and how far the price is above such a step.
+    fn step_at(&self, price: Px) -> Option<(i64, i64)> {
+        let holds = |tier: &&TickTier| tier.below.is_none_or(|below| price < below);
+        let tick = self.0.iter().find(holds)?.tick.micros();
+        (price.micros() >= 0).then(|| (tick, price.micros() % tick))
+    }
 }
 
 /// When a series stops trading, and when its settlement value is taken. The first is the cut-off
@@ -642,6 +664,72 @@ mod tests {
         ] {
             assert_eq!(grid(tiers), Err(NotATickGrid), "{tiers:?}");
         }
+    }
+
+    /// The price steps of 11 §2: those of SPXW, and those of SPY and QQQ.
+    fn spxw_and_spy() -> [TickGrid; 2] {
+        [&[(3_000_000, 50_000), (0, 100_000)][..], &[(0, 10_000)]].map(|tiers| grid(tiers).unwrap())
+    }
+
+    #[test]
+    fn t_md_008_a_price_goes_to_a_step_of_the_band_it_ends_in() {
+        let [spxw, spy] = spxw_and_spy();
+        let price = |text: &str| text.parse::<Px>().unwrap();
+        for (grid, from, down, up) in [
+            (&spxw, "2.41", "2.4", "2.45"),
+            // Rounded up it ends on the bound, which is a step of both bands.
+            (&spxw, "2.99", "2.95", "3"),
+            (&spxw, "3", "3", "3"),
+            (&spxw, "3.05", "3", "3.1"),
+            // The target of the worked example in 09 §7.
+            (&spxw, "4.12", "4.1", "4.2"),
+            (&spxw, "0.04", "0", "0.05"),
+            (&spy, "4.12", "4.12", "4.12"),
+            (&spy, "4.120001", "4.12", "4.13"),
+        ] {
+            let from = price(from);
+            assert_eq!(grid.down(from), Some(price(down)), "{from}");
+            assert_eq!(grid.up(from), Some(price(up)), "{from}");
+        }
+    }
+
+    #[test]
+    fn t_md_008_every_price_goes_to_the_nearest_step_on_its_side() {
+        // The steps of SPXW up to 6.00, written out without the code under test.
+        let low = (0..60).map(|step| step * 50_000);
+        let steps: Vec<i64> = low.chain((30..=60).map(|step| step * 100_000)).collect();
+        let [spxw, _] = spxw_and_spy();
+        for micros in (0..=6_000_000).step_by(5_000) {
+            let price = Px::from_micros(micros);
+            let down = steps.iter().rfind(|step| **step <= micros).unwrap();
+            let up = steps.iter().find(|step| **step >= micros).unwrap();
+            assert_eq!(spxw.down(price), Some(Px::from_micros(*down)), "{price}");
+            assert_eq!(spxw.up(price), Some(Px::from_micros(*up)), "{price}");
+        }
+    }
+
+    #[test]
+    fn t_l_014_a_price_on_a_step_never_changes() {
+        // In V1 the floats made 2.35 of 2.40.
+        for (grid, tick) in spxw_and_spy().iter().zip([50_000, 10_000]) {
+            for micros in (0..=3_000_000).step_by(tick) {
+                let price = Px::from_micros(micros);
+                assert_eq!(grid.down(price), Some(price), "{price}");
+                assert_eq!(grid.up(price), Some(price), "{price}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_price_below_zero_or_beyond_the_last_step_is_not_rounded() {
+        let [spxw, _] = spxw_and_spy();
+        let (negative, highest) = (Px::from_micros(-1), Px::from_micros(i64::MAX));
+        assert_eq!((spxw.down(negative), spxw.up(negative)), (None, None));
+        let last_step = Px::from_micros(i64::MAX / 100_000 * 100_000);
+        assert_eq!(
+            (spxw.down(highest), spxw.up(highest)),
+            (Some(last_step), None)
+        );
     }
 
     #[test]
