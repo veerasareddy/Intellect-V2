@@ -19,7 +19,7 @@ side (M1-05) are pull request 72. `gh pr list` shows what is open.
 
 | Package | Branch | Report |
 |---|---|---|
-| P01 owner and session (M1-01): reviewed, two faults corrected, joined with M1-03 and M1-05. It merges together with P08 | `m1-p01-owner-and-session` | `handover/p01-report.md` |
+| P01 owner and session (M1-01): reviewed, two faults corrected, joined with M1-03 and M1-05; the whole gate is green on commit 74caba1. It merges together with P08 | `m1-p01-owner-and-session` | `handover/p01-report.md` |
 | P02: M1-02, M1-105 merged; M1-05 is pull request 72 | `m1-p02-market-types` | `handover/p02-report.md` |
 | P03: M1-03 merged; M1-06 is in work. `types/system.rs` is whole, `types/trading.rs` in part | `m1-p03-trading-types` | `handover/p03-report.md` |
 | P08 the sign-in screens (M1-69, 87, 88) | not begun, or `m1-p08-sign-in-screens` | `handover/brief-p08.md` |
@@ -94,12 +94,14 @@ For later rows of the M1 list:
 | Every screen task | Some screens still work out figures themselves; the list is at the end of `handover/p04-report.md`. The task that moves a page to the engine removes its entries. The two guards before sending an order stay |
 | Before M2 | Where the at-the-money IV of 252 sessions is kept for the IV rank: 10 has no place. A rule for an emptied or damaged database file. A record for the crates of the TOTP code. The licences ISC and BSD-3-Clause of the spike's crates, which `deny.toml` does not allow |
 
-**ADR-0050** (`jiff`, and nine small corrections of the text) is written and waits for the owner's word. **For the ADR after it**, collected so
+**ADR-0050** (`jiff`, and ten small corrections of the text) is pull request 73, read and agreed. It waits for the owner's word; then
+`handover/record-d71.py.txt` writes D-71 into the five texts (its argument is the question that he answered). **For the ADR after it**, collected so
 far: 05 §5, a full stop at the end of the text of `SESSION_CLOSED`, together with `core/reason.rs`. A place in 19 for the entry prices of the
 ticket (REQ-UI-017), for the owner's trend decision (REQ-SIG-015) and for the data quality of the option chain (bars and reason for each
-contract, REQ-MD-022). What a settings draft does with a number that has more than six decimals (19 §1 against the check at
-apply). 10 §3 says that a venue's id is written "as it arrived": an id in a report that changes no state waits for the order's
+contract, REQ-MD-022). 10 §3 says that a venue's id is written "as it arrived": an id in a report that changes no state waits for the order's
 next record (M1-22). One report at expiry can end the lots of two trades, and `ExecutionConfirmed` has one `trade_id` (M1-26).
+The ticket's AUTO quantity and its target in dollars (REQ-UI-017) have no field in 19, and the page may not work them out itself
+(REQ-UI-056). The venue's status text beside WORKING (REQ-UI-048) is kept by no record; `OrderAcked` needs it with M2.
 
 In the text of 08, ADR-0049 names two causes: `SUBMIT_UNANSWERED` (T-FSM-025) and `CHANGE_UNANSWERED` (T-FSM-232).
 

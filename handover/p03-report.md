@@ -4,8 +4,14 @@
 written in groups; the table in its section says which ones stand.** This file is kept current after each step, so that somebody who knows nothing of our
 messages can go on from it.
 
-**Next step in one sentence:** the rest of `api/types/trading.rs`, group by group: orders first, then positions, then trades and
-receipts, then portfolio, statistics and the study (section "M1-06" below says what stands).
+**Next step in one sentence:** the rest of `api/types/trading.rs`, group by group: positions, then trades and receipts, then
+portfolio, statistics and the study (section "M1-06" below says what stands).
+
+**M1-06 merges after ADR-0050 (pull request 73).** Three tests of the orders compare with the example of 19 §4 as ADR-0050 writes it:
+the ticket has the whole `account` and no `venue`, and `summary.cost` has its currency. With the text of 19 that is in this folder
+they are red, and only for that: `t_api_029_a_ticket_says_everything_that_is_checked`, `t_api_029_the_check_is_answered_as_in_19`,
+`t_api_030_an_order_is_placed_as_it_was_checked_with_its_token_or_quick`. Against
+`<old scratch folder>/m1/adr50/docs/spec/interface/19-ui-contract.md` they were run and are green.
 
 ## How to go on
 
@@ -203,7 +209,8 @@ as done is not begun.
 | `types/system.rs`, alerts: `AlertsRequest`, `Alerts`, `Alert`, `AlertScope`, `AckAlert` | done |
 | `types/system.rs`, venues, risk, Dashboard: `Venues`, `Venue`, `VenueState`, `VenueAccount`, `RiskSettings`, `AccountCapital`, `RiskCapital`, `PerBook`, `BookLoss`, `AccountLoss`, `DashboardSummary`, `ReadinessItem`, `Needed`, `Today` | done |
 | `types/system.rs`, health, latency, Doctor: `Health`, `FeedAge`, `Invariants`, `InvariantReading`, `Measured`, `Latency`, `StageLatency`, `Percentiles`, `DoctorReport`, `DoctorCheck`, `DoctorItem`, `DoctorResult`. With this group the file is whole | done |
-| The rest of `types/trading.rs`: orders, positions, trades, receipts, portfolio, statistics, the study | not begun |
+| `types/trading.rs`, orders: `OrderTicket`, `TicketTarget`, `Preflight`, `PreflightCheck`, `CheckName`, `CheckResult`, `OrderRoute`, `AccountRoute`, `TicketSummary`, `ContractQuote`, `PlaceOrder`, `OrderPlaced`, `ModifyOrder`, `OrderRequest`, `OwnerResolution`, `AcknowledgeRisk`, `OffPlatformResolved`, `Orders`, `Order`, `OrderPurpose`, `OptionContract`, `OrderTrace` | done |
+| The rest of `types/trading.rs`: positions, trades, receipts, portfolio, statistics, the study | not begun |
 
 **How a group is added:** its types into the file, in the order of the topics; each public type into `declarations(cfg)` at the
 end of the file; the file has its line in `types/mod.rs` and in `contract.rs` (after `text`, `market`, `studio`: first
@@ -211,7 +218,7 @@ end of the file; the file has its line in `types/mod.rs` and in `contract.rs` (a
 version and are written anew by `cargo test -p runtime --test recordings -- --ignored`; until then T-UI-057 is red. The
 lead writes all generated files again when P02's half joins.
 
-**Hashes of the finished groups** (contract version of this folder alone: `fa559240…`):
+**Hashes of the finished groups** (contract version of this folder alone: `e3ccf72b…`):
 
 ```
 1687c495dc287924c960d842f826eb9f61eee3a7117a79a3099b3badd369db0f  crates/api/src/envelope.rs
@@ -220,11 +227,12 @@ f31bea7d38deb799896f403cfccf2c24857396d399afc96bdd92248fb35d128e  crates/api/src
 49da55afb90dc738bdfb2ec269dc846df6b0a89db9816b9e774b525546c8b823  crates/api/src/types/mod.rs
 593261c8830371f1a0a23f1770873ed07ca7492abd7f5c8d19f89c86cd9d81b3  crates/api/src/types/system.rs
 f4aba83395a531e4ad4e3b266ce6086c2c12a5edc3241599928736657a233b9e  crates/api/src/types/text.rs
-74ee23f8af89475627c3cc3ca5f621b38e122ae2320743352599d2c854d7969a  crates/api/src/types/trading.rs
+86618ab25b50ce43bef6c12c99c2a252f6f364661525420b6c4ed640b002627e  crates/api/src/types/trading.rs
 ```
 
-Ran on this state: format clean, `cargo test -p api` 95 + 1 passed, clippy of `api` with `-D warnings` clean, generated files
-written. Not run: the whole gate, and with it T-UI-057, which needs the recordings written anew.
+Ran on this state: format clean, `cargo test -p api` 104 passed and the 3 red ones that wait for ADR-0050 (green against its text),
+clippy of `api` with `-D warnings` clean, generated files written. Not run: the whole gate, and with it T-UI-057, which needs the
+recordings written anew.
 
 **At the join with P02:** the one block under `// from studio.rs` in `system.rs` (`Stage`, `WealthPlan`) goes out, and the
 imports stay.
@@ -264,6 +272,35 @@ imports stay.
 - `SystemStatus` stays in P01's file. The tasks that fill `stops` (M1-51), `alerts_waiting` (M1-55) and `sessions` (M1-59) add
   the fields there and take `Stops` and `MarketSessions` from here.
 
+**Readings in the orders, for M1-45, M1-46 and M1-57:**
+
+- A ticket names `account` with the whole text that `venues.list` gives, and no `venue` (the lead, ADR-0050 point 11).
+- `orders.place` repeats the fields of the ticket, because serde cannot refuse unknown fields in a type that is flattened into
+  another. It has `preflight_token` or `quick`; the task refuses a body with neither. `limit_px` is given for `LMT` only; the task
+  refuses the other two cases. `orders.modify` has a price, a quantity or both; the task refuses neither of the two.
+- A check has its name from a closed list: those of 28 §3, each rail of 30 §4 that refuses, and the session, because an entry
+  outside it is refused (`SESSION_CLOSED`). A check that fails has the code and the text of the refusal; 19 shows only passed ones. `values` is
+  left out when a check compared no figures, as in 19.
+- The answer of the check has more than the example of 19: the quote and the step of the price that the check used (REQ-UI-019),
+  the cost of one contract, the most that can be lost and the gain at the target (the approved ticket shows them), and the risk budget of
+  a trade as information (30 §6). It has no plan: 27 puts wealth plans into M6.
+- `route` is one type for the ticket and for every order row: ACCOUNT with the masked account and `real_money`, or SIM alone.
+  It is made from the account, so a live one cannot be written as play money.
+- An order has its role with its reason of 13 §2 (none for an entry), `reject` as 19 asks, and `not_sent` for one that the engine
+  refused after its record. `venue_status` is for the words of the venue beside WORKING (REQ-UI-048); `OrderAcked` keeps
+  none, so it is null until M2 adds it there. The page gets the entry price and the distance to it, because it computes nothing.
+- An option goes to a page with its parts beside its id (`OptionContract`), because no page reads anything out of an id. Positions,
+  trades and receipts use the same type.
+- `orders.cancel` and `orders.trace` have one request, `OrderRequest`; `orders.cancel_all` has `NoFields`. All commands but
+  `orders.place` are answered with `Accepted`.
+- `orders.owner_resolution` has two kinds with their own words, as `core` records them: `ack_text` for ACKNOWLEDGE_RISK,
+  `broker_reference` and `note` for OFF_PLATFORM_RESOLVED. 19 forgets the `order_id` in its example; both have it. What the owner
+  types and what a venue writes is not in any `Debug` text, because it can hold the number of an account.
+- The trace has the order as it stands, the quote on the page, the quote of the last check, the venue's name of the contract, whether
+  the limit was marketable, and every record of the order (17b L-26).
+- **For the next text change:** AUTO quantity and the dollar target of the ticket (REQ-UI-017) have no field in 19 (on the lead's list). The
+  step of the price for the Modify dialog (REQ-UI-025) has none either.
+
 **The journal event, for M1-57, M1-72 and M1-75.** It has its id, its time with milliseconds, the name of its type (10 §2),
 the trade and the order that it belongs to, its facts, and `reject` where the venue rejected an order (19 §4).
 
@@ -282,7 +319,9 @@ unknown field taken in `StopRequest` and `QuitAnyway`, two order states exchange
 the topic, in a session and in a record of the journal. Alerts: an unknown field taken in both requests, two kinds of a scope
 exchanged, a missing end left out. Venues, risk, Dashboard: two venue states exchanged, value and unknown of the risk
 capital exchanged, a missing reason, limit and state left out. Health: not measured written as on target, two percentiles
-exchanged, a missing age, limit, report and waiting time left out. All were caught, and each file was as before by its hash.
+exchanged, a missing age, limit, report and waiting time left out. Orders: an unknown field taken in each request, in the target
+and in each kind of the resolution, a live account written as play money, protection written as an exit, the role nested, the names of the
+checks in another case, empty values written. All were caught, and each file was as before by its hash.
 
 **Agreed for the wire:**
 
