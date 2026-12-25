@@ -1,0 +1,20 @@
+{"exchanges":[
+{"line":{"op":"system.version","request":{}},
+ "answer":{"build_version":"unknown","build_commit":"unknown","contract_version":"40d1940ce47ca585b54785a0b20fe00ed839e54297e655ed7baa939d8166e4cb"},
+ "events":[]},
+{"line":{"op":"subscribe","topics":["config"]},
+ "answer":null,
+ "events":[{"v":1,"topic":"config","kind":"snapshot","seq":0,"ts_ns":1767225600000000000,"data":{"version":1,"waiting":[]}}]},
+{"line":{"op":"config.section","request":{"section":"Updates & Backups"}},
+ "answer":{"version":1,"values":{"backups.keep":14},"waiting":[]},
+ "events":[]},
+{"line":{"op":"config.save_draft","request":{"command_id":"019b76da-a87b-7f5a-875c-000000000001","idempotency_key":"0000000000000000000000000000000000000000000000000000000000000001","body":{"values":{"backups.keep":2}}}},
+ "answer":{"command_id":"019b76da-a87b-7f5a-875c-000000000001","draft_hash":"b8b7ecb4c515b9ef81fdc8754bdca420150089e87cbcbcb817fcf18be36bf6ca"},
+ "events":[]},
+{"line":{"op":"config.apply","request":{"command_id":"019b76da-a87b-7f5a-875c-000000000002","idempotency_key":"0000000000000000000000000000000000000000000000000000000000000002","body":{"draft_hash":"b8b7ecb4c515b9ef81fdc8754bdca420150089e87cbcbcb817fcf18be36bf6ca"}}},
+ "answer":{"command_id":"019b76da-a87b-7f5a-875c-000000000002"},
+ "events":[{"v":1,"topic":"config","kind":"delta","seq":1,"ts_ns":1767225600000000000,"data":{"state":"REJECTED","reason_code":"CONFIG_VALIDATION_FAILED","evidence":{"problems":[{"field":"backups.keep","problem":"2 is outside the bounds 3 to 90"}],"target":"config"}}}]},
+{"line":{"op":"config.section","request":{"section":"Updates & Backups"}},
+ "answer":{"version":1,"values":{"backups.keep":14},"waiting":[]},
+ "events":[]}
+]}
