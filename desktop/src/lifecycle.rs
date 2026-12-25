@@ -7,7 +7,7 @@
 
 use crate::bridge::{Backend, Bridge};
 use crate::self_check::{self, Check};
-use crate::{context, dev_server, may_navigate};
+use crate::{context, dev_server, download, may_follow};
 use runtime::engine::{DataDir, Engine, RandomIds, StartError, SystemClock};
 use runtime::log;
 use std::env;
@@ -22,7 +22,7 @@ use std::thread;
 use std::time::Duration;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
-use tauri::webview::NewWindowResponse;
+use tauri::webview::{NewWindowResponse, PermissionKind, PermissionResponse};
 use tauri::{App, AppHandle, Manager, RunEvent, Runtime, WebviewWindowBuilder, WindowEvent};
 
 /// How often the running app looks for the request of a second start.
@@ -42,8 +42,10 @@ pub fn run() -> ExitCode {
             return ExitCode::from(self_check::REFUSED);
         }
     };
-    let check = options.check;
-    let check = check.map(|(step, file)| Arc::new(Check::new(step, file, tauri::is_dev())));
+    // A self-check always has a data directory (`options`).
+    let check = options.check.zip(options.data_dir.as_deref());
+    let check =
+        check.map(|((step, file), dir)| Arc::new(Check::new(step, file, dir, tauri::is_dev())));
     if let (Some(check), Some(dir)) = (&check, &options.data_dir)
         && !check.may_use(dir)
     {
@@ -124,15 +126,32 @@ fn build(
             let title = title(&app.package_info().version);
             for window in &app.config().app.windows {
                 let dev_server = dev_server.clone();
+                let page = dev_server.clone();
                 let seen = checked.as_ref().map(|(check, _)| check.clone());
-                WebviewWindowBuilder::from_config(app, window)?
+                // A self-check saves into a folder of its own, never into the person's.
+                let own = seen.as_ref().map(|check| check.downloads());
+                let checking = own.is_some();
+                let mut builder = WebviewWindowBuilder::from_config(app, window)?
                     .title(&title)
                     .incognito(private)
                     .on_navigation(move |url| {
-                        let allowed = may_navigate(url, dev_server.as_ref());
+                        let allowed = may_follow(url, dev_server.as_ref());
                         seen.as_ref()
                             .map_or(allowed, |check| check.navigated(url, allowed))
                     })
+                    .on_download(move |webview, event| {
+                        let folder = own.clone().or_else(|| webview.path().download_dir().ok());
+                        download::answer(event, page.as_ref(), folder.as_deref())
+                    });
+                // A self-check's scripts save several files and click nothing, which WebView2
+                // would ask about. A person's click needs no such answer.
+                if checking {
+                    builder = builder.on_permission_request(|_, kind| match kind {
+                        PermissionKind::AutomaticDownloads => PermissionResponse::Allow,
+                        _ => PermissionResponse::Default,
+                    });
+                }
+                builder
                     .on_new_window(|_, _| NewWindowResponse::Deny)
                     .build()?;
             }
@@ -407,6 +426,17 @@ mod tests {
         assert_eq!(source.matches("WebviewWindowBuilder::").count(), 1);
         assert_eq!(source.matches("WebviewWindow::builder").count(), 0);
         assert!(source.contains(".on_new_window(|_,_|NewWindowResponse::Deny).build()?;"));
+        assert!(source.contains("may_follow(url,dev_server.as_ref())"));
+        assert!(source.contains("letown=seen.as_ref().map(|check|check.downloads());"));
+        let folder = "letfolder=own.clone().or_else(||webview.path().download_dir().ok());\
+                      download::answer(event,page.as_ref(),folder.as_deref())";
+        assert!(source.contains(folder), "{source}");
+        // Only a self-check answers a question of the web view, and only that one.
+        assert_eq!(source.matches("on_permission_request").count(), 1);
+        let asked = "ifchecking{builder=builder.on_permission_request(|_,kind|matchkind{\
+                     PermissionKind::AutomaticDownloads=>PermissionResponse::Allow,\
+                     _=>PermissionResponse::Default,});}";
+        assert!(source.contains(asked), "{source}");
         assert!(source.contains(".incognito(private)"));
         assert!(source.contains("letprivate=options.data_dir.is_some();"));
         assert!(source.contains("pubfnrun()->ExitCode{log_panics();"));
