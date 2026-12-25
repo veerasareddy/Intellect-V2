@@ -2,5 +2,8 @@
 name = "trading"
 edition.workspace = true
 
+[dependencies]
+adapters = { path = "../adapters" }
+
 [lints]
 workspace = true
