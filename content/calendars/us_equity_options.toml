@@ -4,12 +4,12 @@
 # it was read, and whether the page itself says it (`confirmed`) or not quite (`provisional`).
 # A change of this file is a new version of it.
 
-version = 1
+version = 2
 id = "US_EQUITY_OPTIONS"
 zone = "America/New_York"
 
 # The first and the last day this calendar knows, as in the calendar of the index options.
-from = "20261224"
+from = "20260102"
 to = "20271231"
 
 # The page says it of NYSE Arca, where SPY is listed. For QQQ on Nasdaq it was read only in the summary
@@ -29,6 +29,14 @@ source = { page = "https://www.nyse.com/trade/hours-calendars", read = "20261224
 # Weekdays without a session.
 [holidays]
 dates = [
+    "20260119", # Monday, Martin Luther King Jr. Day
+    "20260216", # Monday, Presidents' Day
+    "20260403", # Friday, Good Friday
+    "20260525", # Monday, Memorial Day
+    "20260619", # Friday, Juneteenth
+    "20260703", # Friday, Independence Day
+    "20260907", # Monday, Labor Day
+    "20261126", # Thursday, Thanksgiving Day
     "20261225", # Friday, Christmas Day
     "20270101", # Friday, New Year's Day
     "20270118", # Monday, Martin Luther King Jr. Day
@@ -41,14 +49,15 @@ dates = [
     "20271125", # Thursday, Thanksgiving Day
     "20271224", # Friday, Christmas Day
 ]
-source = { page = "https://www.nyse.com/trade/hours-calendars", read = "20261224", status = "confirmed" }
+source = { page = "https://www.nyse.com/trade/hours-calendars", read = "20261225", status = "confirmed" }
 
 # The end of the extended hours is that of NYSE Arca; for Nasdaq it is not confirmed.
 [early_closes]
 dates = [
+    "20261127", # Friday, the day after Thanksgiving
     "20261224", # Thursday, the day before Christmas
     "20271126", # Friday, the day after Thanksgiving
 ]
 regular = "13:00"
 extended = "17:00"
-source = { page = "https://www.nyse.com/trade/hours-calendars", read = "20261224", status = "provisional" }
+source = { page = "https://www.nyse.com/trade/hours-calendars", read = "20261225", status = "provisional" }

@@ -242,7 +242,8 @@ pub struct ReportedContract {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OrderReport {
     pub account: AccountRef,
-    /// The order of the command or the query that this answers, when the adapter knows it.
+    /// The order of the command or the query that this answers. A report that answers none names one
+    /// only when the venue sent the order's client reference back.
     pub order_id: Option<OrderId>,
     pub ids: ReportedIds,
     pub source: ReportSource,
