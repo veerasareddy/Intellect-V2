@@ -2,7 +2,6 @@
 // by the keyboard, nothing hangs over the side of the window, and the page looks as its reference
 // picture shows it. `playwright.config.ts` runs these at 1440 and 1280 pixels and at the smallest
 // window.
-import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { expect, type Page } from '@playwright/test'
 import { test } from '../replay/engine'
@@ -94,17 +93,14 @@ for (const moved of PAGES) {
       expect(serious.map((one) => one.id)).toEqual(waits)
     })
 
-    // Fonts differ between the systems, so the reference pictures are those of Linux, made by GitHub.
-    test('looks as its reference picture', async ({ page }, info) => {
+    // Fonts differ between the systems, so the reference pictures are those of Linux, made by GitHub. A page
+    // without one fails there, and its picture is in the run's artifact: look at it, then commit it.
+    test('looks as its reference picture', async ({ page }) => {
       test.skip(process.platform !== 'linux', 'the reference pictures are made on Linux')
       const name = `${moved.name}.png`
       const still = { animations: 'disabled' } as const
       await settled(page)
       await page.addStyleTag({ path: fileURLToPath(new URL('still.css', import.meta.url)) })
-      if (!existsSync(info.snapshotPath(name))) {
-        await page.screenshot({ ...still, path: info.outputPath(name) })
-        test.skip(true, 'no reference picture yet: the one made here is in test-results')
-      }
       await expect(page).toHaveScreenshot(name, still)
     })
   })
