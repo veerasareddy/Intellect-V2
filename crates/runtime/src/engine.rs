@@ -389,13 +389,19 @@ impl Subscription {
             if current.is_none() {
                 return;
             }
-            // A locked app gets no new one. The old one is over then, and a resync has to say so.
-            let Ok(next) = subscribe() else {
-                *current = None;
-                return;
-            };
-            *current = Some(next.id);
-            self = next;
+            match subscribe() {
+                Ok(next) => {
+                    *current = Some(next.id);
+                    self = next;
+                }
+                // The engine has stopped, and it says so to the next question about this one.
+                Err(EngineError::Stopped) => return,
+                // A locked app gets no new one. The old one is over then, and a resync has to say so.
+                Err(_) => {
+                    *current = None;
+                    return;
+                }
+            }
         }
     }
 }
@@ -1030,7 +1036,8 @@ pub(crate) mod tests {
         let text = "the system gave no random bytes: ";
         assert!(error.to_string().starts_with(text), "{error}");
         let refusal = Refusal::invalid_shape("body", "why");
-        let text = "The request does not match the contract: body";
+        let text = "Intellect could not read a part of this request, so the request changed nothing. If \
+                    you typed a value, correct it; if not, open the page again";
         assert_eq!(EngineError::Refused(refusal).to_string(), text);
         let error = StartError::of(JournalError::Panicked);
         assert_eq!(error.to_string(), "the journal writer panicked");

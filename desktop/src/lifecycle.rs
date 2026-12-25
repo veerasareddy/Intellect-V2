@@ -493,8 +493,9 @@ mod tests {
         assert!(source.contains("pubfnrun()->ExitCode{log_panics();"));
         // Only a self-check has another secret store than that of the computer, and only its option
         // makes one (`options`).
-        let check = "letcheck=options.check;letcheck=check.map(|(step,file)|\
-                     Arc::new(Check::new(step,file,tauri::is_dev())));";
+        let check = "letcheck=options.check.zip(options.data_dir.as_deref());\
+                     letcheck=check.map(|((step,file),dir)|\
+                     Arc::new(Check::new(step,file,dir,tauri::is_dev())));";
         assert!(source.contains(check), "{source}");
         assert_eq!(source.matches("Check::new(").count(), 1);
         let store = "letstarted=start(options.data_dir.as_deref(),|dir|match&check{\

@@ -102,13 +102,22 @@ pub struct SignedIn {
 #[serde(deny_unknown_fields)]
 pub struct SessionLogout {}
 
-/// The body of `owner.confirm_recovery_code`: the code that was offered last, sent back by the
-/// page. Its accepted answer is `Accepted`.
+/// The body of `owner.confirm_recovery_code`: the code that was offered last, sent back by the page.
+/// Its accepted answer is `Accepted`.
 #[derive(Debug, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 pub struct OwnerConfirmRecoveryCode {
     #[ts(type = "string")]
     pub recovery_code: Secret,
+}
+
+/// The password asked again, in the body of a re-authenticated command (19 §1). It is checked
+/// afresh, whatever the age of the session.
+#[derive(Debug, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct Reauth {
+    #[ts(type = "string")]
+    pub password: Secret,
 }
 
 #[cfg(test)]
@@ -267,6 +276,29 @@ mod tests {
         assert_eq!(
             OwnerConfirmRecoveryCode::decl(cfg),
             "type OwnerConfirmRecoveryCode = { recovery_code: string, };"
+        );
+    }
+
+    #[test]
+    fn a_password_asked_again_stands_alone_and_is_never_repeated() {
+        let reauth = read::<Reauth>(json!({"password": PASSWORD})).unwrap().body;
+        assert_eq!(reauth.password.text(), PASSWORD);
+        assert_eq!(format!("{reauth:?}"), "Reauth { password: Secret }");
+        for (body, problem) in [
+            (
+                json!({"password": "", "totp": "123456"}),
+                "unknown field `totp`",
+            ),
+            (json!({}), "missing field `password`"),
+            (json!({"password": 8_675_309}), "not a text"),
+        ] {
+            let refused = read::<Reauth>(body).unwrap_err();
+            assert!(refused.contains(problem), "{refused}");
+            assert!(!refused.contains("8675309"), "{refused}");
+        }
+        assert_eq!(
+            Reauth::decl(&typescript_config()),
+            "type Reauth = { password: string, };"
         );
     }
 }

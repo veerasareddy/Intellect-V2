@@ -1314,7 +1314,8 @@ mod tests {
         let locked = "The app is locked. Sign in to go on";
         assert_eq!(refuse().to_string(), locked);
         engine.dispatch(OWNER).unwrap();
-        let wrong = "The request does not match the contract: request";
+        let wrong = "Intellect could not read a part of this request, so the request changed nothing. If \
+                     you typed a value, correct it; if not, open the page again";
         assert_eq!(refuse().to_string(), wrong);
         let section = r#"{"op":"config.section","request":{"section":"Updates & Backups"}}"#;
         assert!(watched.dispatch(section).unwrap().contains("backups.keep"));

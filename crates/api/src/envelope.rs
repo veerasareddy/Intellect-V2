@@ -38,7 +38,9 @@ impl<B: DeserializeOwned> CommandEnvelope<B> {
         let Value::Object(mut fields) = command else {
             return Err(Refusal::invalid_shape("command", NOT_AN_OBJECT));
         };
-        let command_id = read_text(&mut fields, "command_id", read_command_id)?;
+        let command_id = read_text(&mut fields, "command_id", |text| {
+            read_id(text, CommandId::from_bytes)
+        })?;
         let idempotency_key = read_text(&mut fields, "idempotency_key", |text| {
             text.parse().map_err(|error: IdError| error.to_string())
         })?;
@@ -86,11 +88,12 @@ fn read_text<T>(
         .map_err(|problem| Refusal::invalid_shape(name, &problem))
 }
 
-/// Accepts only the text that `canonical_text` writes.
-fn read_command_id(text: &str) -> Result<CommandId, String> {
+/// Reads an id of `core`. Accepts only the text that `canonical_text` writes.
+pub(crate) fn read_id<T>(text: &str, id: fn([u8; 16]) -> Result<T, IdError>) -> Result<T, String> {
     let number = u128::from_str_radix(&text.replace('-', ""), 16).ok();
-    let id = number.and_then(|number| CommandId::from_bytes(number.to_be_bytes()).ok());
-    id.filter(|id| canonical_text(id.as_bytes()) == text)
+    let uuid = number.map(u128::to_be_bytes);
+    let uuid = uuid.filter(|uuid| canonical_text(uuid) == text);
+    uuid.and_then(|uuid| id(uuid).ok())
         .ok_or_else(|| "not the lower-case text of a version-7 UUID".to_owned())
 }
 

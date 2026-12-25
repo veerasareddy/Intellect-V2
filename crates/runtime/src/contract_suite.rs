@@ -382,21 +382,12 @@ pub fn t_a_018_refusals<T: Transport>() -> Result<(), Failure> {
             "command_id",
         ),
         (save, json!({"command_id": id(1)}), "idempotency_key"),
-        (
-            save,
-            json!({"command_id": id(1), "idempotency_key": "none"}),
-            "idempotency_key",
-        ),
-        (
-            save,
-            json!({
-                "command_id": id(1),
-                "idempotency_key": "0".repeat(64),
-                "body": {"values": {}},
-                "more": 1,
-            }),
-            "more",
-        ),
+        (save, with_key("none"), "idempotency_key"),
+        // Of the right length, but in capital letters or with a wrong character.
+        (save, with_key(&"A".repeat(64)), "idempotency_key"),
+        (apply, with_key(&"g".repeat(64)), "idempotency_key"),
+        (save, with_more(json!({"values": {}})), "more"),
+        (apply, with_more(json!({"draft_hash": DRAFT_15})), "more"),
         // A draft and an apply name no section.
         (
             save,
@@ -551,6 +542,15 @@ fn id(n: u32) -> String {
 /// Command `n` has an id and a key of its own.
 fn command(n: u32, body: Value) -> Value {
     json!({"command_id": id(n), "idempotency_key": format!("{n:064x}"), "body": body})
+}
+
+fn with_key(key: &str) -> Value {
+    json!({"command_id": id(1), "idempotency_key": key})
+}
+
+/// A command with a field that no command has.
+fn with_more(body: Value) -> Value {
+    json!({"command_id": id(1), "idempotency_key": "0".repeat(64), "body": body, "more": 1})
 }
 
 fn accepted(n: u32) -> Value {

@@ -451,14 +451,23 @@ fn wrong_requests(command: &str) -> Vec<(Value, &'static str)> {
         ),
         _ => (json!({"op": "resync", "topics": ["config"]}), "request"),
     };
-    let envelope_name = if field == "body" {
-        "command"
-    } else {
-        "request"
-    };
+    let is_command = field == "body";
+    let envelope_name = if is_command { "command" } else { "request" };
     let none = [json!(null), json!(5), json!("{}"), json!([])];
     let none = none.into_iter().map(|wrong| (wrong, envelope_name));
-    [(wrong, field)].into_iter().chain(none).collect()
+    let mut requests: Vec<_> = none.chain([(wrong, field)]).collect();
+    if is_command {
+        for (field, wrong) in [
+            ("more", json!(1)),
+            ("command_id", json!("none")),
+            ("idempotency_key", json!("none")),
+        ] {
+            let mut envelope = good(command);
+            envelope[field] = wrong;
+            requests.push((envelope, field));
+        }
+    }
+    requests
 }
 
 /// A request that has the shape of this command.

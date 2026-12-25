@@ -7,13 +7,14 @@ use crate::ops::config::{
     ConfigSectionRequest, ConfigSnapshot, ConfigWaitingItem, SettingValue,
 };
 use crate::ops::session::{
-    OwnerConfirmRecoveryCode, OwnerCreate, SessionLogin, SessionLogout, SignedIn,
+    OwnerConfirmRecoveryCode, OwnerCreate, Reauth, SessionLogin, SessionLogout, SignedIn,
 };
 use crate::ops::system::{
     DataState, OwnerState, OwnerStatus, SystemStatus, SystemStatusRequest, SystemVersion,
     SystemVersionRequest,
 };
 use crate::ops::transport::{OneTopic, Topic, TopicCall, TopicList};
+use crate::types::{market, studio, text};
 use intellect_core::id::PayloadHash;
 use std::fmt;
 use std::fs;
@@ -29,9 +30,9 @@ const FOLDER: &str = "ui/src/contract";
 
 /// Every type of the contract, in the order of the file. The type given to a generic one does not
 /// show.
-fn declarations() -> [String; 29] {
+fn declarations() -> Vec<String> {
     let cfg = &typescript_config();
-    [
+    let mut all = vec![
         CommandEnvelope::<()>::decl(cfg),
         Accepted::decl(cfg),
         Refusal::decl(cfg),
@@ -48,6 +49,7 @@ fn declarations() -> [String; 29] {
         SignedIn::decl(cfg),
         SessionLogout::decl(cfg),
         OwnerConfirmRecoveryCode::decl(cfg),
+        Reauth::decl(cfg),
         SettingValue::decl(cfg),
         ConfigWaitingItem::decl(cfg),
         ConfigSectionRequest::decl(cfg),
@@ -61,7 +63,11 @@ fn declarations() -> [String; 29] {
         TopicList::decl(cfg),
         OneTopic::decl(cfg),
         Topic::decl(cfg),
-    ]
+    ];
+    all.extend(text::declarations(cfg));
+    all.extend(market::declarations(cfg));
+    all.extend(studio::declarations(cfg));
+    all
 }
 
 /// The generated files, by their path from the workspace root.
@@ -70,8 +76,9 @@ fn declarations() -> [String; 29] {
 /// line end included, as 64 lower-case hexadecimal characters. It is the only type file, so no
 /// name and no second file is part of the hash.
 fn files() -> [(&'static str, String); 3] {
-    let types = declarations().map(|declaration| format!("\nexport {declaration}\n"));
-    let types = format!("{HEADER}\n{}", types.concat());
+    let types = declarations().into_iter();
+    let types = types.map(|declaration| format!("\nexport {declaration}\n"));
+    let types = format!("{HEADER}\n{}", types.collect::<String>());
     let hash = PayloadHash::of(types.as_bytes());
     let version = hash.as_bytes().map(|byte| format!("{byte:02x}")).concat();
     [
@@ -210,6 +217,17 @@ mod tests {
         fs::read_to_string(Path::new(ROOT).join(file)).unwrap()
     }
 
+    /// The source files that hold the types of the contract.
+    fn sources() -> Vec<String> {
+        let mut sources = vec![committed("crates/api/src/envelope.rs")];
+        for folder in ["src/ops", "src/types"] {
+            for entry in fs::read_dir(folder).unwrap() {
+                sources.push(fs::read_to_string(entry.unwrap().path()).unwrap());
+            }
+        }
+        sources
+    }
+
     /// The public types of a source file that derive `TS`, without those of its tests.
     fn contract_types(source: &str) -> Vec<String> {
         let source = source.split("#[cfg(test)]").next().unwrap();
@@ -280,11 +298,7 @@ mod tests {
 
     #[test]
     fn every_public_contract_type_is_generated_once() {
-        let mut sources = vec![committed("crates/api/src/envelope.rs")];
-        for entry in fs::read_dir("src/ops").unwrap() {
-            sources.push(fs::read_to_string(entry.unwrap().path()).unwrap());
-        }
-        let mut expected: Vec<_> = sources.iter().flat_map(|s| contract_types(s)).collect();
+        let mut expected: Vec<_> = sources().iter().flat_map(|s| contract_types(s)).collect();
         expected.sort();
         assert!(expected.contains(&"CommandEnvelope".to_owned()));
 
@@ -296,6 +310,34 @@ mod tests {
             .collect();
         names.sort();
         assert_eq!(names, expected);
+    }
+
+    /// serde skips a field that a type does not know, and no transport test reaches the types that
+    /// are not served yet. An enum has no such attribute here, because `ts-rs` warns about it. So
+    /// each variant holds a type of its own.
+    #[test]
+    fn every_type_that_a_page_sends_refuses_an_unknown_field() {
+        let mut open = Vec::new();
+        for source in sources() {
+            let source = source.split("#[cfg(test)]").next().unwrap();
+            for derive in source.split("#[derive(").skip(1) {
+                let (traits, rest) = derive.split_once(")]\n").unwrap();
+                let mut lines = rest.lines();
+                let item = lines.find(|line| !line.starts_with("#[") && !line.starts_with("//"));
+                let item = item.unwrap();
+                let (attributes, fields) = rest.split_once(item).unwrap();
+                let refuses = if item.starts_with("pub enum") {
+                    !fields.split_once("\n}").unwrap().0.contains('{')
+                } else {
+                    !item.contains('{') || attributes.contains("#[serde(deny_unknown_fields)]")
+                };
+                if traits.contains("Deserialize") && !refuses {
+                    open.push(item.to_owned());
+                }
+            }
+        }
+        // What it does not know is a parameter of its rule.
+        assert_eq!(open, ["pub struct Condition {"]);
     }
 
     #[test]
