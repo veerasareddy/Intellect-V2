@@ -148,6 +148,50 @@ export type UserManaged = { trade_id: string, target_on: boolean, };
 
 export type AssignExecution = { exec_key: string, trade_id: string, };
 
+export type TradesRequest = { day: string | null, book: "LIVE" | "PAPER" | "DRY" | null, side: OptionSide | null, strategy: string | null, scanner: string | null, result: TradeResult | null, before: string | null, };
+
+export type TradeResult = "WIN" | "LOSS";
+
+export type Trades = { trades: Array<Trade>, };
+
+export type Trade = { trade_id: string, contract: OptionContract | null, route: OrderRoute, book: "LIVE" | "PAPER" | "DRY", origin: "STRATEGY" | "MANUAL" | "EXTERNAL", strategy: EvaluatedDefinition | null, scanner: EvaluatedDefinition | null, decision_id: string | null, continues: string | null, config_version: number, vix_at_entry: string | null, reconciling: boolean, opened: string | null, closed: string | null, qty: string, entry_px: string | null, exit_px: string | null, exit_reason: "FILL_PROTECTION" | "SHIELD_REPRICE" | "SOFT_STOP" | "TIME_STOP_PROFIT_LOCK" | "EXTENSION_LOSS" | "HARD_STOP" | "MAX_HOLD" | "STALE_SELL_RESCUE" | "LIQUIDATION_WINDOW" | "OWNER_MODIFY" | "OWNER_FLATTEN" | "OWNER_LIMIT_EXIT" | null, hold_s: number | null, signal_to_fill_ms: number | null, net: Amount | null, return_on_premium_pct: string | null, receipt: TradeReceipt | null, } & ({ "state": "PLANNED" } | { "state": "ENTRY_WORKING" } | { "state": "OPEN" } | { "state": "EXITING" } | { "state": "FLAT_ENTRY_WORKING" } | { "state": "FLAT_PENDING_FINAL" } | { "state": "EXPIRY_PENDING_SETTLEMENT" } | { "state": "CLOSED_FINAL" } | { "state": "ABANDONED" } & Abandoned);
+
+export type TradeState = { "state": "PLANNED" } | { "state": "ENTRY_WORKING" } | { "state": "OPEN" } | { "state": "EXITING" } | { "state": "FLAT_ENTRY_WORKING" } | { "state": "FLAT_PENDING_FINAL" } | { "state": "EXPIRY_PENDING_SETTLEMENT" } | { "state": "CLOSED_FINAL" } | { "state": "ABANDONED" } & Abandoned;
+
+export type Abandoned = { not_sent: ShownReason | null, };
+
+export type TradeReceipt = { receipt_id: string, status: ReceiptName, };
+
+export type ReceiptName = "PROVISIONAL" | "FINAL" | "REVISED" | "VOID";
+
+export type ReceiptRequest = { receipt_id: string, };
+
+export type ReceiptHistory = { revisions: Array<Receipt>, };
+
+export type Receipts = { receipts: Array<Receipt>, };
+
+export type Receipt = { receipt_id: string, trade_id: string, revision: number, figures: ReceiptFigures, account: string, book: "LIVE" | "PAPER" | "DRY", strategy: EvaluatedDefinition | null, config_version: number, } & ({ "status": "PROVISIONAL" } | { "status": "FINAL" } | { "status": "VOID" } | { "status": "REVISED", "before": ReceiptFigures });
+
+export type ReceiptStatus = { "status": "PROVISIONAL" } | { "status": "FINAL" } | { "status": "VOID" } | { "status": "REVISED", "before": ReceiptFigures };
+
+export type ReceiptFigures = { lots: Array<ReceiptLot>, entry_vwap: string, exit_vwap: string, gross: Amount, fees: Amount, fees_estimated: Amount, net: Amount, premium: Amount, return_on_premium_pct: string | null, gross_return_on_premium_pct: string | null, first_entry: string, last_exit: string, hold_s: number, };
+
+export type ReceiptLot = { opened_by: string, closed_by: Array<string>, qty: string, cost: string, exit_vwap: string, realized: Amount, hold_s: number, };
+
+export type Portfolio = { cards: Array<BrokerCard>, };
+
+export type BrokerCard = { venue: "ibkr" | "tastytrade" | "sim", account: AccountCard | null, };
+
+export type AccountCard = { account: string, balance: Balance | null, positions: number, today_pnl: Amount | null, };
+
+export type Balance = { net_liquidation: Amount, buying_power: Amount, cash: Amount | null, day_trades_left: number | null, at: string | null, };
+
+export type Growth = { curves: Array<GrowthCurve>, };
+
+export type GrowthCurve = { account: string, currency: string, points: Array<GrowthPoint>, };
+
+export type GrowthPoint = { trade_id: string, closed_ts_ns: number, closed: string, total: string, };
+
 export type OrderState = "CREATED" | "NOT_SENT" | "SUBMITTING" | "ACKED" | "PARTIAL" | "FILLED" | "REJECTED" | "CANCEL_PENDING" | "CANCELLED" | "REPLACE_PENDING" | "EXPIRED" | "UNKNOWN" | "UNKNOWN_OWNER_ACKNOWLEDGED" | "OFF_PLATFORM_RESOLVED" | "NOT_ACCEPTED";
 
 export type PositionSide = "LONG" | "SHORT";

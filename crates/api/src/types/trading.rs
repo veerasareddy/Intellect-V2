@@ -5,13 +5,14 @@ use crate::ops::session::Reauth;
 use crate::types::identity::{Account, Id};
 use crate::types::system::PerBook;
 use crate::types::text::{Masked, OptionSide, Text, Word, words};
+use intellect_core::calendar::SessionDate;
 use intellect_core::contract::{ContractId, ExpiryDate, ExposureKey};
 use intellect_core::enums::{
     Book, Environment, ManagementPolicy, OrderType, Shield, Side, TradeOrigin,
 };
-use intellect_core::id::{EventId, OrderId, TradeId};
+use intellect_core::id::{DecisionId, EventId, OrderId, ReceiptId, TradeId};
 use intellect_core::num::{CurrencyCode, Money, Pct, Px, Qty, Reading};
-use intellect_core::scope::{AccountRef, ExecKey, UnderlyingId};
+use intellect_core::scope::{AccountRef, ExecKey, UnderlyingId, VenueId};
 use intellect_core::time::TsNs;
 use intellect_core::trading_types::{
     self, LadderState, LadderStep, OrderMark, RejectClass, ShieldState, VenueText,
@@ -650,6 +651,264 @@ pub struct AssignExecution {
     pub trade_id: Id<TradeId>,
 }
 
+/// The request of `trades.list`. `null` asks for all.
+#[derive(Debug, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct TradesRequest {
+    // The session on which the trade was opened.
+    pub day: Option<Text<SessionDate>>,
+    pub book: Option<Word<Book>>,
+    pub side: Option<OptionSide>,
+    // By their ids.
+    pub strategy: Option<String>,
+    pub scanner: Option<String>,
+    pub result: Option<TradeResult>,
+    // The last trade that the page holds. `null` asks for the first page.
+    pub before: Option<Id<TradeId>>,
+}
+
+/// A win has a net result above zero, and a loss one below it (28 §5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum TradeResult {
+    Win,
+    Loss,
+}
+
+/// The answer to `trades.list`, the newest first, whose last page is empty; and the snapshot of the
+/// topic `trades`: those that are open and those of today.
+#[derive(Debug, Serialize, TS)]
+pub struct Trades {
+    pub trades: Vec<Trade>,
+}
+
+/// A single-leg trade. Also the answer to `trades.get` and each delta of the topic `trades`. What is
+/// not known, or not yet, is `null`.
+#[derive(Debug, Serialize, TS)]
+pub struct Trade {
+    pub trade_id: Id<TradeId>,
+    pub contract: Option<OptionContract>,
+    pub route: OrderRoute,
+    pub book: Word<Book>,
+    pub origin: Word<TradeOrigin>,
+    // Both are `null` unless a strategy opened the trade.
+    pub strategy: Option<EvaluatedDefinition>,
+    pub scanner: Option<EvaluatedDefinition>,
+    // `null` for a trade that came from outside.
+    pub decision_id: Option<Id<DecisionId>>,
+    // The finished trade whose late execution opened this one.
+    pub continues: Option<Id<TradeId>>,
+    pub config_version: u64,
+    pub vix_at_entry: Option<Text<Px>>,
+    #[serde(flatten)]
+    pub state: TradeState,
+    pub reconciling: bool,
+    pub opened: Option<String>,
+    pub closed: Option<String>,
+    // What was bought in all.
+    pub qty: Text<u32>,
+    pub entry_px: Option<Text<Px>>,
+    pub exit_px: Option<Text<Px>>,
+    // Why it was exited, by the mark of the order that did it (13 §2).
+    pub exit_reason: Option<Word<OrderMark>>,
+    pub hold_s: Option<u64>,
+    pub signal_to_fill_ms: Option<u64>,
+    pub net: Option<Amount>,
+    pub return_on_premium_pct: Option<Text<Pct>>,
+    pub receipt: Option<TradeReceipt>,
+}
+
+/// The state of a trade by its name in 08.
+#[derive(Debug, Serialize, TS)]
+#[serde(tag = "state", rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum TradeState {
+    Planned,
+    EntryWorking,
+    Open,
+    Exiting,
+    FlatEntryWorking,
+    FlatPendingFinal,
+    ExpiryPendingSettlement,
+    ClosedFinal,
+    Abandoned(Abandoned),
+}
+
+#[derive(Debug, Serialize, TS)]
+pub struct Abandoned {
+    // `null` when the entry was sent and ended without a fill: its order says how.
+    pub not_sent: Option<ShownReason>,
+}
+
+/// The current receipt of a trade.
+#[derive(Debug, Serialize, TS)]
+pub struct TradeReceipt {
+    pub receipt_id: Id<ReceiptId>,
+    pub status: ReceiptName,
+}
+
+/// The status of a receipt by its name in 09 §4, without what `core` keeps with it.
+#[derive(Debug, Serialize, TS)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum ReceiptName {
+    Provisional,
+    Final,
+    Revised,
+    Void,
+}
+
+impl From<&trading_types::ReceiptStatus> for ReceiptName {
+    fn from(status: &trading_types::ReceiptStatus) -> Self {
+        use trading_types::ReceiptStatus as Core;
+        match status {
+            Core::Provisional => Self::Provisional,
+            Core::Final => Self::Final,
+            Core::Void => Self::Void,
+            Core::Revised { .. } => Self::Revised,
+        }
+    }
+}
+
+/// The request of `receipts.get`.
+#[derive(Debug, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ReceiptRequest {
+    pub receipt_id: Id<ReceiptId>,
+}
+
+/// The answer to `receipts.get`: every revision of one receipt, the oldest first.
+#[derive(Debug, Serialize, TS)]
+pub struct ReceiptHistory {
+    pub revisions: Vec<Receipt>,
+}
+
+/// The snapshot of the topic `receipts`: the current revision of each receipt of today.
+#[derive(Debug, Serialize, TS)]
+pub struct Receipts {
+    pub receipts: Vec<Receipt>,
+}
+
+/// One revision of the receipt of a single-leg trade (09 §4). Also each delta of the topic
+/// `receipts`.
+#[derive(Debug, Serialize, TS)]
+pub struct Receipt {
+    pub receipt_id: Id<ReceiptId>,
+    pub trade_id: Id<TradeId>,
+    // Counts from 0.
+    pub revision: u32,
+    #[serde(flatten)]
+    pub status: ReceiptStatus,
+    pub figures: ReceiptFigures,
+    pub account: Masked<AccountRef>,
+    pub book: Word<Book>,
+    // `null` for a trade that no strategy opened.
+    pub strategy: Option<EvaluatedDefinition>,
+    pub config_version: u64,
+}
+
+/// Only a revised one has the figures of the revision before it.
+#[derive(Debug, Serialize, TS)]
+#[serde(tag = "status", content = "before", rename_all = "UPPERCASE")]
+pub enum ReceiptStatus {
+    Provisional,
+    Final,
+    Void,
+    Revised(Box<ReceiptFigures>),
+}
+
+#[derive(Debug, Serialize, TS)]
+pub struct ReceiptFigures {
+    pub lots: Vec<ReceiptLot>,
+    // Both weighted by the quantity.
+    pub entry_vwap: Text<Px>,
+    pub exit_vwap: Text<Px>,
+    pub gross: Amount,
+    pub fees: Amount,
+    // The part of `fees` that the broker has not reported yet.
+    pub fees_estimated: Amount,
+    pub net: Amount,
+    // What was paid for the option: both returns are shares of it (09 §3).
+    pub premium: Amount,
+    pub return_on_premium_pct: Option<Text<Pct>>,
+    pub gross_return_on_premium_pct: Option<Text<Pct>>,
+    pub first_entry: String,
+    pub last_exit: String,
+    // In market time (REQ-ACC-009).
+    pub hold_s: u64,
+}
+
+#[derive(Debug, Serialize, TS)]
+pub struct ReceiptLot {
+    // The broker's own ids of the executions.
+    pub opened_by: String,
+    pub closed_by: Vec<String>,
+    pub qty: Text<Qty>,
+    pub cost: Text<Px>,
+    pub exit_vwap: Text<Px>,
+    pub realized: Amount,
+    pub hold_s: u64,
+}
+
+/// The answer to `portfolio.summary`, whose request is `NoFields`: a card for each account in the
+/// environment in force, and one for each broker that has none linked.
+#[derive(Debug, Serialize, TS)]
+pub struct Portfolio {
+    pub cards: Vec<BrokerCard>,
+}
+
+#[derive(Debug, Serialize, TS)]
+pub struct BrokerCard {
+    pub venue: Word<VenueId>,
+    // `null` for a broker that is not linked (REQ-UI-032).
+    pub account: Option<AccountCard>,
+}
+
+#[derive(Debug, Serialize, TS)]
+pub struct AccountCard {
+    pub account: Masked<AccountRef>,
+    // `null` until the broker has reported it.
+    pub balance: Option<Balance>,
+    pub positions: u32,
+    // Realized and open. `null` while a position has no price.
+    pub today_pnl: Option<Amount>,
+}
+
+/// The broker's own figures, from its latest summary.
+#[derive(Debug, Serialize, TS)]
+pub struct Balance {
+    pub net_liquidation: Amount,
+    pub buying_power: Amount,
+    pub cash: Option<Amount>,
+    pub day_trades_left: Option<u32>,
+    // The time that the summary itself names.
+    pub at: Option<String>,
+}
+
+/// The answer to `portfolio.growth`, whose request is `NoFields`: what the closed trades of each
+/// account came to. It is not the value of an account (19 §4).
+#[derive(Debug, Serialize, TS)]
+pub struct Growth {
+    pub curves: Vec<GrowthCurve>,
+}
+
+#[derive(Debug, Serialize, TS)]
+pub struct GrowthCurve {
+    pub account: Masked<AccountRef>,
+    pub currency: Text<CurrencyCode>,
+    // In the order in which the trades closed.
+    pub points: Vec<GrowthPoint>,
+}
+
+#[derive(Debug, Serialize, TS)]
+pub struct GrowthPoint {
+    pub trade_id: Id<TradeId>,
+    #[serde(with = "ts_ns_integer")]
+    #[ts(as = "i64")]
+    pub closed_ts_ns: TsNs,
+    pub closed: String,
+    // The net results up to this trade, in the currency of the curve.
+    pub total: String,
+}
+
 /// The state of an order by its name in 08, without the cause that `core` keeps with some.
 #[derive(Debug, Serialize, TS)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -765,7 +1024,8 @@ pub enum FactValue {
     Reason(ShownReason),
 }
 
-/// The request of every query about one trade.
+/// The request of every query about one trade, and the body of a command that needs no more, such as
+/// `positions.flatten`.
 #[derive(Debug, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 pub struct TradeRequest {
@@ -827,6 +1087,28 @@ pub(crate) fn declarations(cfg: &Config) -> Vec<String> {
         SetPolicy::decl(cfg),
         UserManaged::decl(cfg),
         AssignExecution::decl(cfg),
+        TradesRequest::decl(cfg),
+        TradeResult::decl(cfg),
+        Trades::decl(cfg),
+        Trade::decl(cfg),
+        TradeState::decl(cfg),
+        Abandoned::decl(cfg),
+        TradeReceipt::decl(cfg),
+        ReceiptName::decl(cfg),
+        ReceiptRequest::decl(cfg),
+        ReceiptHistory::decl(cfg),
+        Receipts::decl(cfg),
+        Receipt::decl(cfg),
+        ReceiptStatus::decl(cfg),
+        ReceiptFigures::decl(cfg),
+        ReceiptLot::decl(cfg),
+        Portfolio::decl(cfg),
+        BrokerCard::decl(cfg),
+        AccountCard::decl(cfg),
+        Balance::decl(cfg),
+        Growth::decl(cfg),
+        GrowthCurve::decl(cfg),
+        GrowthPoint::decl(cfg),
         OrderState::decl(cfg),
         PositionSide::decl(cfg),
         Amount::decl(cfg),
@@ -1310,11 +1592,7 @@ mod tests {
             route: ACCOUNT.parse::<AccountRef>().unwrap().into(),
             book: Word(Book::Paper),
             origin: Word(TradeOrigin::Strategy),
-            strategy: Some(EvaluatedDefinition {
-                id: "spx-trend".to_owned(),
-                version: 3,
-                name: "SPX trend".to_owned(),
-            }),
+            strategy: Some(strategy()),
             opened: AT.to_owned(),
             qty: Text("10".parse().unwrap()),
             avg_cost: Some(px("4")),
@@ -1731,6 +2009,383 @@ mod tests {
         more["qty"] = json!("3");
         let message = refused::<AssignExecution>(&more);
         assert!(message.starts_with("unknown field `qty`"), "{message}");
+    }
+
+    fn strategy() -> EvaluatedDefinition {
+        EvaluatedDefinition {
+            id: "spx-trend".to_owned(),
+            version: 3,
+            name: "SPX trend".to_owned(),
+        }
+    }
+
+    fn trade() -> Trade {
+        Trade {
+            trade_id: id(TRADE),
+            contract: Some(OPTION.parse::<ContractId>().unwrap().into()),
+            route: OrderRoute::Sim,
+            book: Word(Book::Dry),
+            origin: Word(TradeOrigin::Strategy),
+            strategy: Some(strategy()),
+            scanner: Some(EvaluatedDefinition {
+                id: "ema-cross".to_owned(),
+                version: 1,
+                name: "EMA cross".to_owned(),
+            }),
+            decision_id: Some(id(EVENT)),
+            continues: Some(id(ORDER)),
+            config_version: 7,
+            vix_at_entry: Some(px("16.2")),
+            state: TradeState::ClosedFinal,
+            reconciling: false,
+            opened: Some(AT.to_owned()),
+            closed: Some(AT.to_owned()),
+            qty: Text(10),
+            entry_px: Some(px("4")),
+            exit_px: Some(px("5")),
+            exit_reason: Some(Word(OrderMark::FillProtection)),
+            hold_s: Some(600),
+            signal_to_fill_ms: Some(180),
+            net: Some(usd("993.5")),
+            return_on_premium_pct: Some(Text("0.248375".parse().unwrap())),
+            receipt: Some(TradeReceipt {
+                receipt_id: id(EVENT),
+                status: ReceiptName::Final,
+            }),
+        }
+    }
+
+    #[test]
+    fn t_api_042_a_trade_shows_what_opened_it_and_how_it_ended() {
+        let trades = vec![trade()];
+        assert_eq!(
+            to_value(Trades { trades }).unwrap(),
+            json!({"trades": [{
+                "trade_id": TRADE,
+                "contract": {
+                    "contract_id": OPTION, "instrument": "SPX", "expiry": "20261112",
+                    "strike": "5900.00", "side": "CALL",
+                },
+                "route": {"manual_route": "SIM"}, "book": "DRY", "origin": "STRATEGY",
+                "strategy": {"id": "spx-trend", "version": 3, "name": "SPX trend"},
+                "scanner": {"id": "ema-cross", "version": 1, "name": "EMA cross"},
+                "decision_id": EVENT, "continues": ORDER, "config_version": 7,
+                "vix_at_entry": "16.20", "state": "CLOSED_FINAL", "reconciling": false,
+                "opened": AT, "closed": AT, "qty": "10", "entry_px": "4.00", "exit_px": "5.00",
+                "exit_reason": "FILL_PROTECTION", "hold_s": 600, "signal_to_fill_ms": 180,
+                "net": {"amount": "993.50", "currency": "USD"},
+                "return_on_premium_pct": "0.248375",
+                "receipt": {"receipt_id": EVENT, "status": "FINAL"},
+            }]})
+        );
+    }
+
+    #[test]
+    fn t_api_154_what_a_trade_does_not_have_yet_is_null() {
+        let planned = Trade {
+            contract: None,
+            origin: Word(TradeOrigin::External),
+            strategy: None,
+            scanner: None,
+            decision_id: None,
+            continues: None,
+            vix_at_entry: None,
+            state: TradeState::Planned,
+            opened: None,
+            closed: None,
+            qty: Text(0),
+            entry_px: None,
+            exit_px: None,
+            exit_reason: None,
+            hold_s: None,
+            signal_to_fill_ms: None,
+            net: None,
+            return_on_premium_pct: None,
+            receipt: None,
+            ..trade()
+        };
+        assert_eq!(
+            to_value(planned).unwrap(),
+            json!({
+                "trade_id": TRADE, "contract": null,
+                "route": {"manual_route": "SIM"}, "book": "DRY", "origin": "EXTERNAL",
+                "strategy": null, "scanner": null, "decision_id": null, "continues": null,
+                "config_version": 7, "vix_at_entry": null, "state": "PLANNED",
+                "reconciling": false, "opened": null, "closed": null, "qty": "0",
+                "entry_px": null, "exit_px": null, "exit_reason": null, "hold_s": null,
+                "signal_to_fill_ms": null, "net": null, "return_on_premium_pct": null,
+                "receipt": null,
+            })
+        );
+    }
+
+    #[test]
+    fn t_api_154_a_trade_has_the_states_of_08() {
+        use super::TradeState as Wire;
+        use trading_types::TradeState as Core;
+        let states = [
+            (Core::Planned, Wire::Planned),
+            (Core::EntryWorking, Wire::EntryWorking),
+            (Core::Open, Wire::Open),
+            (Core::Exiting, Wire::Exiting),
+            (Core::FlatEntryWorking, Wire::FlatEntryWorking),
+            (Core::FlatPendingFinal, Wire::FlatPendingFinal),
+            (Core::ExpiryPendingSettlement, Wire::ExpiryPendingSettlement),
+            (Core::ClosedFinal, Wire::ClosedFinal),
+        ];
+        for (core, state) in states {
+            assert_eq!(to_value(state).unwrap(), json!({"state": core.to_string()}));
+        }
+        let ended = |not_sent| to_value(Wire::Abandoned(Abandoned { not_sent })).unwrap();
+        let name = Core::Abandoned(None).to_string();
+        assert_eq!(ended(None), json!({"state": name, "not_sent": null}));
+        let reason = to_value(not_ready()).unwrap();
+        let expected = json!({"state": name, "not_sent": reason});
+        assert_eq!(ended(Some(not_ready())), expected);
+    }
+
+    #[test]
+    fn t_api_042_the_list_of_trades_is_asked_by_what_the_page_filters() {
+        let body = json!({
+            "day": "20261112", "book": "PAPER", "side": "PUT", "strategy": "spx-trend",
+            "scanner": "ema-cross", "result": "LOSS", "before": TRADE,
+        });
+        let read = from_value::<TradesRequest>(body.clone()).unwrap();
+        assert_eq!(read.day.unwrap().0.to_string(), "20261112");
+        assert_eq!(read.book, Some(Word(Book::Paper)));
+        assert_eq!(read.side, Some(OptionSide::Put));
+        assert_eq!(read.strategy.as_deref(), Some("spx-trend"));
+        assert_eq!(read.scanner.as_deref(), Some("ema-cross"));
+        assert_eq!(read.result, Some(TradeResult::Loss));
+        assert_eq!(read.before, Some(id(TRADE)));
+
+        let mut all = body.clone();
+        for value in all.as_object_mut().unwrap().values_mut() {
+            *value = Value::Null;
+        }
+        let first = from_value::<TradesRequest>(all).unwrap();
+        assert!(first.day.is_none() && first.before.is_none() && first.result.is_none());
+
+        let mut wrong = body.clone();
+        wrong["day"] = json!("20261131");
+        assert_eq!(
+            refused::<TradesRequest>(&wrong),
+            "the expiry is not a calendar date written YYYYMMDD"
+        );
+        let mut more = body;
+        more["limit"] = json!(5);
+        let more = refused::<TradesRequest>(&more);
+        assert!(more.starts_with("unknown field `limit`"), "{more}");
+    }
+
+    fn figures(net: &str) -> ReceiptFigures {
+        ReceiptFigures {
+            lots: vec![ReceiptLot {
+                opened_by: "0000e0d5.01".to_owned(),
+                closed_by: vec!["0000e0d5.02".to_owned()],
+                qty: Text("10".parse().unwrap()),
+                cost: px("4"),
+                exit_vwap: px("5"),
+                realized: usd("1000"),
+                hold_s: 540,
+            }],
+            entry_vwap: px("4.01"),
+            exit_vwap: px("5.02"),
+            gross: usd("1010"),
+            fees: usd("6.5"),
+            fees_estimated: usd("1.3"),
+            net: usd(net),
+            premium: usd("4010"),
+            return_on_premium_pct: Some(Text("0.25".parse().unwrap())),
+            gross_return_on_premium_pct: Some(Text("0.26".parse().unwrap())),
+            first_entry: AT.to_owned(),
+            last_exit: AT.to_owned(),
+            hold_s: 600,
+        }
+    }
+
+    fn receipt(status: ReceiptStatus) -> Receipt {
+        Receipt {
+            receipt_id: id(EVENT),
+            trade_id: id(TRADE),
+            revision: 2,
+            status,
+            figures: figures("1003.5"),
+            account: Masked(ACCOUNT.parse().unwrap()),
+            book: Word(Book::Paper),
+            strategy: Some(strategy()),
+            config_version: 7,
+        }
+    }
+
+    #[test]
+    fn t_api_045_a_revised_receipt_shows_the_figures_before_it() {
+        let written = |net: &str| {
+            let money = |amount: &str| json!({"amount": amount, "currency": "USD"});
+            json!({
+                "lots": [{
+                    "opened_by": "0000e0d5.01", "closed_by": ["0000e0d5.02"], "qty": "10",
+                    "cost": "4.00", "exit_vwap": "5.00", "realized": money("1000.00"),
+                    "hold_s": 540,
+                }],
+                "entry_vwap": "4.01", "exit_vwap": "5.02", "gross": money("1010.00"),
+                "fees": money("6.50"), "fees_estimated": money("1.30"), "net": money(net),
+                "premium": money("4010.00"), "return_on_premium_pct": "0.25",
+                "gross_return_on_premium_pct": "0.26", "first_entry": AT, "last_exit": AT,
+                "hold_s": 600,
+            })
+        };
+        let of = |status: &str| {
+            json!({
+                "receipt_id": EVENT, "trade_id": TRADE, "revision": 2, "status": status,
+                "figures": written("1003.50"), "account": "ibkr:paper:••••4567", "book": "PAPER",
+                "strategy": {"id": "spx-trend", "version": 3, "name": "SPX trend"},
+                "config_version": 7,
+            })
+        };
+        let mut revised = of("REVISED");
+        revised["before"] = written("1000.00");
+        let before = ReceiptStatus::Revised(Box::new(figures("1000")));
+        let revisions = vec![
+            receipt(ReceiptStatus::Provisional),
+            receipt(ReceiptStatus::Final),
+            receipt(before),
+        ];
+        assert_eq!(
+            to_value(ReceiptHistory { revisions }).unwrap(),
+            json!({"revisions": [of("PROVISIONAL"), of("FINAL"), revised]})
+        );
+
+        let by_hand = Receipt {
+            strategy: None,
+            figures: ReceiptFigures {
+                return_on_premium_pct: None,
+                gross_return_on_premium_pct: None,
+                ..figures("1003.5")
+            },
+            ..receipt(ReceiptStatus::Void)
+        };
+        let mut expected = of("VOID");
+        expected["strategy"] = Value::Null;
+        expected["figures"]["return_on_premium_pct"] = Value::Null;
+        expected["figures"]["gross_return_on_premium_pct"] = Value::Null;
+        let receipts = vec![by_hand];
+        assert_eq!(
+            to_value(Receipts { receipts }).unwrap(),
+            json!({"receipts": [expected]})
+        );
+
+        let read = from_value::<ReceiptRequest>(json!({"receipt_id": EVENT})).unwrap();
+        assert_eq!(read.receipt_id, id(EVENT));
+        let more = refused::<ReceiptRequest>(&json!({"receipt_id": EVENT, "revision": 1}));
+        assert!(more.starts_with("unknown field `revision`"), "{more}");
+    }
+
+    #[test]
+    fn t_api_046_a_card_has_the_figures_of_the_broker_or_says_that_there_are_none() {
+        let card = |venue, account| BrokerCard {
+            venue: Word(venue),
+            account,
+        };
+        let account = |balance, today_pnl| AccountCard {
+            account: Masked(ACCOUNT.parse().unwrap()),
+            balance,
+            positions: 2,
+            today_pnl,
+        };
+        let balance = |cash, day_trades_left, at| Balance {
+            net_liquidation: usd("25000"),
+            buying_power: usd("20000"),
+            cash,
+            day_trades_left,
+            at,
+        };
+        let full = balance(Some(usd("15000")), Some(3), Some(AT.to_owned()));
+        let short = balance(None, None, None);
+        let cards = vec![
+            card(VenueId::Ibkr, Some(account(Some(full), Some(usd("-12.5"))))),
+            card(VenueId::Ibkr, Some(account(Some(short), None))),
+            card(VenueId::Ibkr, Some(account(None, None))),
+            card(VenueId::Tastytrade, None),
+        ];
+        let money = |amount: &str| json!({"amount": amount, "currency": "USD"});
+        let shown = "ibkr:paper:••••4567";
+        assert_eq!(
+            to_value(Portfolio { cards }).unwrap(),
+            json!({"cards": [
+                {"venue": "ibkr", "account": {
+                    "account": shown, "positions": 2, "today_pnl": money("-12.50"),
+                    "balance": {
+                        "net_liquidation": money("25000.00"), "buying_power": money("20000.00"),
+                        "cash": money("15000.00"), "day_trades_left": 3, "at": AT,
+                    },
+                }},
+                {"venue": "ibkr", "account": {
+                    "account": shown, "positions": 2, "today_pnl": null,
+                    "balance": {
+                        "net_liquidation": money("25000.00"), "buying_power": money("20000.00"),
+                        "cash": null, "day_trades_left": null, "at": null,
+                    },
+                }},
+                {"venue": "ibkr", "account": {
+                    "account": shown, "positions": 2, "today_pnl": null, "balance": null,
+                }},
+                {"venue": "tastytrade", "account": null},
+            ]})
+        );
+    }
+
+    #[test]
+    fn t_api_047_the_growth_curve_is_written_as_in_19() {
+        let point = GrowthPoint {
+            trade_id: id(TRADE),
+            closed_ts_ns: TsNs(1_794_508_200_000_000_000),
+            closed: "2026-11-12T13:30:00-05:00".to_owned(),
+            total: "128.40".to_owned(),
+        };
+        let curve = GrowthCurve {
+            account: Masked(ACCOUNT.parse().unwrap()),
+            currency: Text("USD".parse().unwrap()),
+            points: vec![point],
+        };
+        let mut expected = example("**The trade-results curve.**");
+        // 19 leaves the number of the account and the id out.
+        expected["curves"][0]["account"] = json!("ibkr:paper:••••4567");
+        expected["curves"][0]["points"][0]["trade_id"] = json!(TRADE);
+        let curves = vec![curve];
+        assert_eq!(to_value(Growth { curves }).unwrap(), expected);
+    }
+
+    #[test]
+    fn t_api_155_the_status_of_a_receipt_has_the_name_that_core_gives_it() {
+        use trading_types::ReceiptStatus as Core;
+        let before = Box::new(trading_types::ReceiptFigures {
+            lots: Vec::new(),
+            entry_vwap: "4".parse().unwrap(),
+            exit_vwap: "5".parse().unwrap(),
+            gross: Money::parse("0", "USD").unwrap(),
+            fees: Money::parse("0", "USD").unwrap(),
+            fees_estimated: Money::parse("0", "USD").unwrap(),
+            net: Money::parse("0", "USD").unwrap(),
+            returns: trading_types::ReceiptReturn::OnPremium {
+                premium: Money::parse("0", "USD").unwrap(),
+                net_pct: None,
+                gross_pct: None,
+            },
+            first_entry_ts: TsNs(0),
+            last_exit_ts: TsNs(0),
+            cycle_hold_s: 0,
+        });
+        let correction = NonZeroU32::MIN;
+        for status in [
+            Core::Provisional,
+            Core::Final,
+            Core::Void,
+            Core::Revised { correction, before },
+        ] {
+            let name = to_value(ReceiptName::from(&status)).unwrap();
+            assert_eq!(name, json!(status.to_string()));
+        }
     }
 
     #[test]
