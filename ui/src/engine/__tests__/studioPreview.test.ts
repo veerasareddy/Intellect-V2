@@ -36,7 +36,8 @@ describe('previewing a scanner (REQ-STU-006)', () => {
     expect(previewOf(e, 'es_5pt_move_call')).toEqual(previewOf(e, 'es_5pt_move_call'))
     expect(JSON.stringify(e.studio.find('es_5pt_move_call'))).toBe(before)
     expect(previewOf(fresh(), 'spx_oss_put_2m')).toEqual(previewOf(fresh(), 'spx_oss_put_2m'))
-  })
+    // Four whole previews: 2 s alone, more than the usual 5 s on a computer that is busy.
+  }, 30_000)
   it('fires an option strike scanner on a contract of its own side, inside its premium band, one at a time and no closer than its cooldown', () => {
     const p = previewOf(fresh(), 'spx_oss_put_2m')
     expect(p.samples.length).toBeGreaterThan(0)
