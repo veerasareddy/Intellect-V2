@@ -1,6 +1,6 @@
 {"exchanges":[
 {"line":{"op":"system.version","request":{}},
- "answer":{"build_version":"unknown","build_commit":"unknown","contract_version":"01d3911328f42b1a443b2851a836dbab42f93f929974f3799e434933decc029a"},
+ "answer":{"build_version":"unknown","build_commit":"unknown","contract_version":"94363da87d2010ba786e6dd5b20ed52dc1e33855c7c7350ea01e2008d2d12f95"},
  "events":[]},
 {"line":{"op":"subscribe","topics":["config"]},
  "answer":null,

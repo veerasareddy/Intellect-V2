@@ -5,7 +5,7 @@
 #![cfg(test)]
 #![forbid(unsafe_code)]
 
-use desktop::may_navigate;
+use desktop::{may_follow, may_navigate};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::mpsc::channel;
@@ -293,6 +293,24 @@ fn t_sec_002_the_window_stays_on_the_bundled_pages() {
         assert!(!may_navigate(&url(other), None), "{other}");
     }
     assert!(!may_navigate(&url(&format!("{APP}:81")), None));
+}
+
+/// The one address the window follows beside its pages is a `blob:` of such a page, and only on
+/// Linux, where the web view asks before it saves a download link.
+#[test]
+fn t_sec_002_for_a_download_nothing_of_another_origin_is_followed() {
+    let own = url(&format!("blob:{APP}/0"));
+    assert_eq!(may_follow(&own, None), cfg!(target_os = "linux"));
+    assert!(may_follow(&url(APP), None));
+    for other in [
+        "blob:https://example.com/0",
+        "blob:null/0",
+        "data:text/html,x",
+        "https://example.com/",
+        "file:///etc/hosts",
+    ] {
+        assert!(!may_follow(&url(other), None), "{other}");
+    }
 }
 
 #[test]

@@ -21,8 +21,9 @@ const callsAtImport = tauri.invoke.mock.calls.length + tauri.isTauri.mock.calls.
 
 // The schemas a caller writes: one query, one command and the `config` topic.
 const VERSION = contractSchema<SystemVersion>()(z.strictObject({ build_version: z.string(), build_commit: z.string(), contract_version: z.string() }))
-const WAITING = contractSchema<ConfigWaitingItem>()(z.strictObject({ field: z.string(), in_force: z.number(), value: z.number(), version: z.int(), waits_for: z.enum(['NEXT_FLAT', 'RESTART']) }))
-const SECTION = contractSchema<ConfigSection>()(z.strictObject({ version: z.int(), values: z.record(z.string(), z.number()), waiting: z.array(WAITING) }))
+const SETTING = z.union([z.boolean(), z.number(), z.string(), z.array(z.string()), z.null()])
+const WAITING = contractSchema<ConfigWaitingItem>()(z.strictObject({ field: z.string(), in_force: SETTING, value: SETTING, version: z.int(), waits_for: z.enum(['NEXT_FLAT', 'RESTART']) }))
+const SECTION = contractSchema<ConfigSection>()(z.strictObject({ version: z.int(), values: z.record(z.string(), SETTING), waiting: z.array(WAITING) }))
 const SAVED = contractSchema<ConfigDraftSaved>()(z.strictObject({ draft_hash: z.string(), command_id: z.string() }))
 const APPLIED = z.strictObject({ state: z.literal('APPLIED'), version: z.int(), applied_ts_ns: z.number(), waiting: z.array(WAITING) })
 const CONFIG = {

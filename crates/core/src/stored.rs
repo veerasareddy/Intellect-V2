@@ -35,16 +35,33 @@ pub(crate) fn native_id<'de, D: Deserializer<'de>>(from: D) -> Result<String, D:
     Ok(id)
 }
 
+/// Proves that a record has the bytes of the committed sample, in hexadecimal digits, and that
+/// they give the record again. A sample is never changed: a new version of a record gets a new one.
+#[cfg(test)]
+pub(crate) fn is_its_sample<T>(record: &T, sample: &str)
+where
+    T: serde::Serialize + serde::de::DeserializeOwned + PartialEq + std::fmt::Debug,
+{
+    let bytes = postcard::to_allocvec(record).unwrap();
+    let digits: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    assert_eq!(digits, sample);
+    let (read, rest) = postcard::take_from_bytes::<T>(&bytes).unwrap();
+    assert_eq!((&read, rest), (record, &[][..]));
+}
+
 #[cfg(test)]
 mod tests {
+    use crate::config::VixBucket;
     use crate::contract::*;
     use crate::definition::*;
     use crate::enums::*;
     use crate::id::*;
+    use crate::market_types::{HistoryState, PriceBasis, Provider, Unqualified};
     use crate::num::*;
     use crate::reason::ReasonCode;
     use crate::rule::TimeFrame;
     use crate::scope::*;
+    use crate::signal_types::*;
     use crate::time::{MonoNs, TsNs};
     use serde::Serialize;
     use serde::de::DeserializeOwned;
@@ -127,6 +144,25 @@ mod tests {
             Settlement: "AM PM";
             ExerciseStyle: "EUROPEAN AMERICAN";
             TimeFrame: "1m 2m 5m 10m 15m 30m 1h 1d";
+            WealthPlan: "WM231K WM232K WM235K WM2310K WM2320K";
+            VixBucket: "under_15 15_to_20 20_to_25 from_25";
+            Provider: "tastytrade ibkr synthetic";
+            PriceBasis: "MID TRADE MARK";
+            HistoryState: "UNFILLED FILLING COMPLETE GAPPED LISTED_LATE VENDOR_UNAVAILABLE";
+            Unqualified: "WARMING SIDE_MISSING CROSSED ZERO_SIZE SIDE_STALE:bid SIDE_STALE:ask \
+                EPOCH_CHANGED UNCONFIRMED";
+            SkipReason: "INSUFFICIENT_BARS STALE NO_BARS NO_VALUE NO_VOLUME FRAME_NOT_BUILT \
+                NOT_BUILT RULE_UNSUPPORTED";
+            GroupKind: "ALL ANY NOT";
+            EntryBasis: "BID MID ASK";
+            TargetSource: "TICKET LANE_VIX_BUCKET LANE_INSTRUMENT LANE INSTRUMENT MANUAL";
+            Gate: "session_window signal_cooling strategy_rules strike_selection vog plan_version \
+                live_approval sizing bounds risk_rails plan_step reservation mode quote_qualified \
+                price_band venue_ready intent_valid liquidation_window";
+            Judge: "SIGNAL_ENGINE TRADING_CORE RISK_AUTHORITY ACCOUNT_AUTHORITY";
+            Stage: "feed_rx book_published indicators rules vog proposed sized approved \
+                order_built journal_committed socket_written venue_ack first_fill protect_written \
+                protect_ack";
         }
     }
 

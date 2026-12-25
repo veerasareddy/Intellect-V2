@@ -2,10 +2,8 @@
 //!
 //! The journal stores the position of a value, so a new value goes at the end of its enum.
 
-use serde::{Deserialize, Serialize};
 use std::error::Error;
 use std::fmt;
-use std::str::FromStr;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EnumError {
@@ -23,33 +21,43 @@ impl fmt::Display for EnumError {
 
 impl Error for EnumError {}
 
+/// The one definition of a closed enum. One outside the table of 05 §4 stands in the module that
+/// needs it, and here when several do.
+macro_rules! closed_enum {
+    ($(#[$doc:meta])* $name:ident {
+        $($(#[$note:meta])* $variant:ident = $text:literal),+ $(,)?
+    }) => {
+        $(#[$doc])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+        pub enum $name {
+            $($(#[$note])* #[serde(rename = $text)] $variant),+
+        }
+
+        impl std::fmt::Display for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(match self {
+                    $(Self::$variant => $text),+
+                })
+            }
+        }
+
+        impl std::str::FromStr for $name {
+            type Err = $crate::enums::EnumError;
+
+            fn from_str(text: &str) -> Result<Self, Self::Err> {
+                match text {
+                    $($text => Ok(Self::$variant),)+
+                    _ => Err($crate::enums::EnumError::UnknownValue { kind: stringify!($name) }),
+                }
+            }
+        }
+    };
+}
+pub(crate) use closed_enum;
+
 macro_rules! closed_enums {
     ($($name:ident { $($variant:ident = $text:literal),+ $(,)? })+) => {
-        $(
-            #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-            pub enum $name {
-                $(#[serde(rename = $text)] $variant),+
-            }
-
-            impl fmt::Display for $name {
-                fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                    f.write_str(match self {
-                        $(Self::$variant => $text),+
-                    })
-                }
-            }
-
-            impl FromStr for $name {
-                type Err = EnumError;
-
-                fn from_str(text: &str) -> Result<Self, EnumError> {
-                    match text {
-                        $($text => Ok(Self::$variant),)+
-                        _ => Err(EnumError::UnknownValue { kind: stringify!($name) }),
-                    }
-                }
-            }
-        )+
+        $(closed_enum! { $name { $($variant = $text),+ } })+
 
         /// Every enum of this module, so that the test cannot miss one.
         #[cfg(test)]
@@ -109,6 +117,17 @@ closed_enums! {
         Active = "ACTIVE",
         Paused = "PAUSED",
         Archived = "ARCHIVED",
+    }
+}
+
+closed_enum! {
+    /// The wealth plan that a trade counts toward (15 §1). It is chosen at the entry and stays.
+    WealthPlan {
+        Wm231k = "WM231K",
+        Wm232k = "WM232K",
+        Wm235k = "WM235K",
+        Wm2310k = "WM2310K",
+        Wm2320k = "WM2320K",
     }
 }
 
@@ -193,6 +212,22 @@ mod tests {
             }
             assert_eq!((row.parse)(""), refused);
         }
+    }
+
+    #[test]
+    fn every_wealth_plan_is_a_row_of_15() {
+        let spec = include_str!("../../../docs/spec/money/15-wealth.md");
+        let rows = spec.lines().filter(|line| line.starts_with("| WM"));
+        let plans = rows.filter_map(|line| line.split(' ').nth(1));
+        let plans: Vec<_> = plans.map(|plan| plan.parse::<WealthPlan>()).collect();
+        let all = [
+            WealthPlan::Wm231k,
+            WealthPlan::Wm232k,
+            WealthPlan::Wm235k,
+            WealthPlan::Wm2310k,
+            WealthPlan::Wm2320k,
+        ];
+        assert_eq!(plans, all.map(Ok));
     }
 
     #[test]

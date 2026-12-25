@@ -378,7 +378,7 @@ pub(crate) fn next_stream_seq(tx: &Transaction, stream: &str) -> rusqlite::Resul
 }
 
 fn insert(tx: &Transaction, seq: u64, record: &Record) -> rusqlite::Result<()> {
-    let stream = record.stream.to_string();
+    let stream = record.stream.full_text();
     let stream_seq = next_stream_seq(tx, &stream)?;
     let event_type = record.event.event_type();
     let payload = encoded(&record.event)?;
@@ -1047,6 +1047,7 @@ mod tests {
         let mut records = [record(1), record(2), record(3)];
         records[0].causation_id = Some(linked(7));
         records[1].correlation_id = Some(linked(8));
+        records[1].stream = "acct:ibkr:DU1234567:paper".parse().unwrap();
         // Another type in another stream.
         records[2].stream = Stream::System;
         records[2].event = Event::OwnerProfileChanged(OwnerProfileChanged::Recovered);
@@ -1086,7 +1087,7 @@ mod tests {
             ..row
         };
         refused(version, message);
-        let stream = "mode";
+        let stream = "modes";
         refused(
             Row { stream, ..row },
             "the text is not a stream of the journal",

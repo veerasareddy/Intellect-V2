@@ -222,7 +222,8 @@ Every target is configuration; no target percentage is hard-coded. At entry the 
 is set wins, and the winning value **and its source** are persisted on the trade:
 
 1. Owner value typed in the ticket (manual orders)
-2. `lane.{lane}.target_pct_by_vix.{bucket}` for the VIX bucket at entry
+2. `lane.{lane}.target_pct_by_vix.{bucket}` for the VIX bucket at entry: `under_15`, `15_to_20`, `20_to_25` or
+   `from_25`. A value on a border belongs to the higher bucket
 3. `lane.{lane}.target_pct_by_instrument.{instrument}`
 4. `lane.{lane}.target_pct`
 5. `instrument.{instrument}.default_target_pct`
@@ -573,6 +574,9 @@ Nothing is registered per definition, so nothing can be left behind.
   Shield come from the trade itself (11 §3), never from its strategy. Pausing or archiving a
   strategy cannot drop data a surviving position needs.
 - **Shared subscriptions stay** while the plan or an open trade still needs them.
+- **The contracts that stay subscribed for the recorder alone** (11 §3, place 6) belong to no definition. They
+  stand in neither of the sets that are compared here, in 20 or in a test, and they never block an apply
+  (ADR-0049).
 | Rule kept | Checked by |
 |---|---|
 | The running job, subscription and cooldown sets equal the sets derived from the active plan and the open trades, before and after any create, edit, pause, resume, archive or restore; repeated create-then-archive cycles leave them unchanged | REQ-STU-018 (26 §3e) |

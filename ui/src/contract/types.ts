@@ -32,7 +32,7 @@ export type SessionLogout = Record<symbol, never>;
 
 export type OwnerConfirmRecoveryCode = { recovery_code: string, };
 
-export type SettingValue = number;
+export type SettingValue = boolean | number | string | Array<string> | null;
 
 export type ConfigWaitingItem = { field: string, in_force: SettingValue, value: SettingValue, version: number, waits_for: "NEXT_FLAT" | "RESTART", };
 

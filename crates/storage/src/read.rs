@@ -60,7 +60,7 @@ impl Reader {
 
     /// The newest configuration version of the journal, `None` when it holds none.
     pub fn journaled_version(&self) -> Result<Option<ConfigVersion>, ReadError> {
-        let stream = Stream::Config.to_string();
+        let stream = Stream::Config.full_text();
         let kind = EventType::ConfigVersionApplied.number();
         let newest = self.record(&newest_of(), params![stream, kind])?;
         Ok(newest.and_then(|(_, record)| match record.event {
@@ -78,7 +78,7 @@ impl Reader {
     /// Every change of the owner's sign-in in the journal, the oldest first. The first one of a
     /// journal that has an owner says that they were created.
     pub fn owner_changes(&self) -> Result<Vec<OwnerProfileChanged>, ReadError> {
-        let stream = Stream::System.to_string();
+        let stream = Stream::System.full_text();
         let kind = EventType::OwnerProfileChanged.number();
         let records = self.records(&all_of(), params![stream, kind])?;
         let changes = records

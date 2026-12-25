@@ -439,7 +439,10 @@ fn wrong_requests(command: &str) -> Vec<(Value, &'static str)> {
         "session_login" => (envelope(1, json!({"password": 1})), "body"),
         "session_logout" => (envelope(1, json!({"more": 1})), "body"),
         "config_section" => (json!({"section": 1}), "request"),
-        "config_save_draft" => (envelope(1, json!({"values": {"backups.keep": []}})), "body"),
+        "config_save_draft" => (
+            envelope(1, json!({"values": {"backups.keep": 15.5}})),
+            "body",
+        ),
         "config_apply" => (envelope(1, json!({"draft_hash": 1})), "body"),
         "subscribe" => (json!({"op": "subscribe", "topics": "config"}), "request"),
         "unsubscribe" => (

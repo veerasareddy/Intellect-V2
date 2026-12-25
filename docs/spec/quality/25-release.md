@@ -182,7 +182,7 @@ OWNER BUILD (§1). The steps in the app are in 08 §Update by hand.
 ├── intellect.db     the journal (the only truth) and its projections
 ├── market.db        bar cache; refilled from the provider at any time
 ├── emergency.log    risk-reducing commands when the journal cannot commit
-├── recordings/      recorded quotes, by session date and instrument
+├── recordings/      recorded sessions, by date and instrument
 ├── backups/         encrypted copies of intellect.db; and the copy made before a migration (10 §5)
 └── logs/            redacted text logs
 ```

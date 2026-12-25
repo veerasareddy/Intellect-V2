@@ -1178,7 +1178,8 @@ pub(crate) mod tests {
             }
         }
         let refusal = send(&engine, &call("config.section", json!({"section": "None"})));
-        assert_eq!(refusal["message"], "No section with id None");
+        let text = ReasonCode::UnknownId.entry().text;
+        assert_eq!(refusal["message"], text.replace("{kind}", "section"));
         let refusal = send(&engine, &call("orders.place", json!({})));
         assert_eq!(
             refusal["evidence"]["problem"],
@@ -1597,7 +1598,7 @@ pub(crate) mod tests {
         assert_eq!(delta["data"]["evidence"], halted);
         let refused = json!({
             "reason_code": "HALTED_RESUME_REQUIRED",
-            "message": "The platform is halted: journal_append_failures",
+            "message": ReasonCode::HaltedResumeRequired.entry().text,
             "evidence": halted,
         });
         assert_eq!(save(&engine, 3, 15), refused);

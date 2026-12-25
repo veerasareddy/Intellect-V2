@@ -2,5 +2,8 @@
 name = "adapters"
 edition.workspace = true
 
+[dependencies]
+core = { path = "../core" }
+
 [lints]
 workspace = true

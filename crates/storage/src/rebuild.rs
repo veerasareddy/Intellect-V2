@@ -458,7 +458,8 @@ mod tests {
         temp.writer().shutdown().unwrap();
         let payloads: [&[u8]; 3] = [
             b"\x01\x07{\"a\":1}\x00\x00",
-            b"\x02\x07{\"a\":2}\x01\x02\x01a\x011\x012\x00\x00\x00\x01b\x013\x014\x01\x03why\x01\x00",
+            b"\x02\x07{\"a\":2}\x01\x02\x01a\x011\x012\x00\x00\x00\
+              \x01b\x013\x014\x01\x03why\x01\x00",
             b"\x03\x07{\"a\":3}\x01\x01\x01b\x014\x015\x00\x02\x01",
         ];
         let mut live = Connection::open(temp.0.intellect_db()).unwrap();

@@ -12,7 +12,8 @@ use std::str::FromStr;
 /// Why a name of this module was refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ScopeError {
-    /// `value` is not in the closed set `kind`: the evidence of `OUT_OF_SCOPE`.
+    /// `value` is not in the closed set that the plain noun `kind` names: the evidence of
+    /// `OUT_OF_SCOPE`.
     OutOfScope { kind: &'static str, value: String },
     /// The text is empty or has a character other than an upper-case letter or a digit. The error
     /// does not repeat it, because it may be a real account number.
@@ -21,6 +22,9 @@ pub enum ScopeError {
     NotAnAccount,
     /// The venue's execution id is empty, so it identifies nothing.
     EmptyExecutionId,
+    /// The text is not the canonical form of an execution. It is not repeated, because it can hold
+    /// an account number.
+    NotAnExecution,
 }
 
 impl ScopeError {
@@ -28,7 +32,10 @@ impl ScopeError {
     pub fn reason(&self) -> Option<ReasonCode> {
         match self {
             Self::OutOfScope { .. } => Some(ReasonCode::OutOfScope),
-            Self::NotAnAccountNumber | Self::NotAnAccount | Self::EmptyExecutionId => None,
+            Self::NotAnAccountNumber
+            | Self::NotAnAccount
+            | Self::EmptyExecutionId
+            | Self::NotAnExecution => None,
         }
     }
 }
@@ -37,23 +44,31 @@ impl fmt::Display for ScopeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::OutOfScope { kind, value } => {
-                write!(f, "{value} is outside the closed set of {kind}")
+                let text = ReasonCode::OutOfScope.entry().text;
+                f.write_str(&text.replace("{kind}", kind).replace("{value}", value))
             }
             Self::NotAnAccountNumber => {
                 f.write_str("an account number is upper-case letters and digits")
             }
             Self::NotAnAccount => f.write_str("an account is venue:environment:account_number"),
             Self::EmptyExecutionId => f.write_str("the execution id is empty"),
+            Self::NotAnExecution => f.write_str(
+                "an execution is venue:environment:account_number:native_exec_id:correction_seq",
+            ),
         }
     }
 }
 
 impl Error for ScopeError {}
 
-/// The one definition of the closed sets. Those of `enums` refuse with another error. The journal
-/// stores the position of a value, so a new value goes at the end of its set.
+/// The one definition of the closed sets, each with the plain noun for a refusal. Those of `enums`
+/// refuse with another error. The journal stores the position of a value, so a new value goes at
+/// the end of its set.
 macro_rules! closed_sets {
-    ($($(#[$doc:meta])* $name:ident { $($variant:ident = $text:literal),+ $(,)? })+) => {$(
+    ($(
+        $(#[$doc:meta])*
+        $name:ident $noun:literal { $($variant:ident = $text:literal),+ $(,)? }
+    )+) => {$(
         $(#[$doc])*
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
         pub enum $name {
@@ -80,7 +95,7 @@ macro_rules! closed_sets {
                 match text {
                     $($text => Ok(Self::$variant),)+
                     _ => Err(ScopeError::OutOfScope {
-                        kind: stringify!($name),
+                        kind: $noun,
                         value: text.to_owned(),
                     }),
                 }
@@ -91,11 +106,11 @@ macro_rules! closed_sets {
 
 closed_sets! {
     /// A broker session or the built-in simulator (REQ-G-003).
-    VenueId { Ibkr = "ibkr", Tastytrade = "tastytrade", Sim = "sim" }
+    VenueId "broker" { Ibkr = "ibkr", Tastytrade = "tastytrade", Sim = "sim" }
     /// An instrument of the registry (REQ-G-004). The VIX is for analytics only.
-    InstrumentId { Spx = "SPX", Spy = "SPY", Qqq = "QQQ", Vix = "VIX" }
+    InstrumentId "instrument" { Spx = "SPX", Spy = "SPY", Qqq = "QQQ", Vix = "VIX" }
     /// The index or ETF under a contract. It has no value for the VIX, so no order can name it.
-    UnderlyingId { Spx = "SPX", Spy = "SPY", Qqq = "QQQ" }
+    UnderlyingId "underlying" { Spx = "SPX", Spy = "SPY", Qqq = "QQQ" }
 }
 
 impl TryFrom<InstrumentId> for UnderlyingId {
@@ -107,7 +122,7 @@ impl TryFrom<InstrumentId> for UnderlyingId {
             InstrumentId::Spy => Ok(Self::Spy),
             InstrumentId::Qqq => Ok(Self::Qqq),
             InstrumentId::Vix => Err(ScopeError::OutOfScope {
-                kind: "UnderlyingId",
+                kind: "underlying",
                 value: instrument.to_string(),
             }),
         }
@@ -137,7 +152,7 @@ impl FromStr for OptionClass {
             Ok(Self(text.to_owned()))
         } else {
             Err(ScopeError::OutOfScope {
-                kind: "OptionClass",
+                kind: "option class",
                 value: text.to_owned(),
             })
         }
@@ -271,6 +286,34 @@ impl ExecKey {
     pub const fn correction_seq(&self) -> NonZeroU32 {
         self.correction_seq
     }
+
+    /// The canonical form `venue:environment:account_number:native_exec_id:correction_seq`, with
+    /// the full number of the account. The id of the venue stands in it unchanged, so it can hold a
+    /// colon.
+    pub fn full_text(&self) -> String {
+        let account = self.account.full_text();
+        format!("{account}:{}:{}", self.native_exec_id, self.correction_seq)
+    }
+}
+
+/// Reads the canonical form.
+impl FromStr for ExecKey {
+    type Err = ScopeError;
+
+    fn from_str(text: &str) -> Result<Self, ScopeError> {
+        // From both ends, because only the id between them can hold a colon.
+        let key = || {
+            let (rest, correction_seq) = text.rsplit_once(':')?;
+            let (at, _) = rest.match_indices(':').nth(2)?;
+            let (account, native_exec_id) = rest.split_at(at);
+            let native_exec_id = native_exec_id.strip_prefix(':')?;
+            let correction_seq = correction_seq.parse().ok()?;
+            Self::new(account.parse().ok()?, native_exec_id, correction_seq).ok()
+        };
+        // A number has several texts, and only one of them is canonical.
+        let key = key().filter(|key| key.full_text() == text);
+        key.ok_or(ScopeError::NotAnExecution)
+    }
 }
 
 #[cfg(test)]
@@ -292,30 +335,33 @@ mod tests {
     #[test]
     fn t_g_010_any_other_venue_or_instrument_is_out_of_scope() {
         macro_rules! check {
-            ($name:ident, $inside:expr, $outside:expr) => {
+            ($name:ident, $noun:literal, $inside:expr, $outside:expr) => {
                 let texts: Vec<_> = $name::ALL.iter().map(ToString::to_string).collect();
                 assert_eq!(texts, $inside);
                 for (value, text) in $name::ALL.iter().zip(&texts) {
                     assert_eq!(text.parse(), Ok(*value));
                 }
                 for text in $outside {
-                    let refused = Err(out_of_scope(stringify!($name), text));
+                    let refused = Err(out_of_scope($noun, text));
                     assert_eq!(text.parse::<$name>(), refused);
                 }
             };
         }
         check!(
             VenueId,
+            "broker",
             ["ibkr", "tastytrade", "sim"],
             ["dxfeed", "schwab", "IBKR", " ibkr", "ibkr ", ""]
         );
         check!(
             InstrumentId,
+            "instrument",
             ["SPX", "SPY", "QQQ", "VIX"],
             ["ES", "IWM", "SPXW", "spx", " SPX", "SPX ", ""]
         );
         check!(
             UnderlyingId,
+            "underlying",
             ["SPX", "SPY", "QQQ"],
             ["VIX", "ES", "SPXW", "spx", " SPX", "SPX ", ""]
         );
@@ -332,7 +378,7 @@ mod tests {
                 }
                 Err(error) => {
                     assert_eq!(*instrument, InstrumentId::Vix);
-                    assert_eq!(error, out_of_scope("UnderlyingId", "VIX"));
+                    assert_eq!(error, out_of_scope("underlying", "VIX"));
                 }
             }
         }
@@ -346,13 +392,20 @@ mod tests {
         assert_eq!(entry.code, "OUT_OF_SCOPE");
         let fields: Vec<_> = entry.evidence_schema.iter().map(|f| f.name).collect();
         assert_eq!(fields, ["kind", "value"]);
-        let text = entry.text.replace("{kind}", "InstrumentId");
-        assert_eq!(error.to_string(), text.replace("{value}", "ES"));
+        assert_eq!(
+            error.to_string(),
+            "Intellect does not work with the instrument ES. The list is fixed on purpose. Choose \
+             one from the list"
+        );
+        // A name that looks like a place in the text stays as it is.
+        let strange = out_of_scope("broker", "{kind}{value}").to_string();
+        assert!(strange.contains("the broker {kind}{value}. "), "{strange}");
 
         for other in [
             ScopeError::NotAnAccountNumber,
             ScopeError::NotAnAccount,
             ScopeError::EmptyExecutionId,
+            ScopeError::NotAnExecution,
         ] {
             assert_eq!(other.reason(), None);
         }
@@ -364,7 +417,7 @@ mod tests {
             assert_eq!(text.parse::<OptionClass>().unwrap().to_string(), text);
         }
         for text in ["", "ABCDEFG", "spxw", "SPXw", "SPX:", "SPX ", " SPX", "É"] {
-            let refused = Err(out_of_scope("OptionClass", text));
+            let refused = Err(out_of_scope("option class", text));
             assert_eq!(text.parse::<OptionClass>(), refused);
         }
     }
@@ -461,5 +514,35 @@ mod tests {
 
         let empty = ExecKey::new(paper, "", NonZeroU32::MIN);
         assert_eq!(empty, Err(ScopeError::EmptyExecutionId));
+    }
+
+    #[test]
+    fn an_execution_is_read_from_its_canonical_form_only() {
+        let paper = account(VenueId::Ibkr, Environment::Paper, "DU1234567");
+        for (native_id, correction, text) in [
+            ("0000e0d5.01", 1, "ibkr:paper:DU1234567:0000e0d5.01:1"),
+            ("a:b:", 12, "ibkr:paper:DU1234567:a:b::12"),
+        ] {
+            let correction = NonZeroU32::new(correction).unwrap();
+            let key = ExecKey::new(paper.clone(), native_id, correction).unwrap();
+            assert_eq!(key.full_text(), text);
+            assert_eq!(text.parse(), Ok(key));
+        }
+        for text in [
+            "",
+            "DU1234567",
+            "ibkr:paper:DU1234567:E1",
+            "ibkr:paper:DU1234567::1",
+            "ibkr:paper:DU1234567:E1:0",
+            "ibkr:paper:DU1234567:E1:01",
+            "ibkr:paper:DU1234567:E1:+1",
+            "ibkr:other:DU1234567:E1:1",
+            "ibkr:paper:••••4567:E1:1",
+        ] {
+            let refused = text.parse::<ExecKey>().unwrap_err();
+            assert_eq!(refused, ScopeError::NotAnExecution, "{text}");
+            let form = "venue:environment:account_number:native_exec_id:correction_seq";
+            assert_eq!(refused.to_string(), format!("an execution is {form}"));
+        }
     }
 }
