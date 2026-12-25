@@ -378,6 +378,11 @@ fn a_vwap_needs_every_bar_since_the_regular_open() {
     // a minute after the end of the last one does not follow it.
     assert_eq!(hourly_vwap(&[1, 61]), [None; 2]);
     assert_eq!(hourly_vwap(&[0, 61])[1], None);
+    // The bars of 09:00 and of 15:30 are cut short. The hour that they lack together does not hide
+    // that the bar of 17:00 is lost.
+    let cut_twice = hourly_vwap(&[-30, 0, 60, 120, 180, 240, 300, 360, 390, 510]);
+    assert_eq!(cut_twice[1..9], whole[..8]);
+    assert_eq!((cut_twice[0], cut_twice[9]), (None, None));
     // A bar of a day opens at the regular open, so each one begins again.
     let days = [(0, "200"), (1440, "300")].map(|(open, it)| bar(at(open), [it; 4], Some(10)));
     let mut lines = on_spy(TimeFrame::Day1, &[Indicator::Vwap], 2);
