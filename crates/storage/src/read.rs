@@ -60,12 +60,13 @@ impl Reader {
 
     /// The newest configuration version of the journal, `None` when it holds none.
     pub fn journaled_version(&self) -> Result<Option<ConfigVersion>, ReadError> {
-        let stream = Stream::Config.to_string();
+        let stream = Stream::Config.full_text();
         let kind = EventType::ConfigVersionApplied.number();
         let newest = self.record(&newest_of(), params![stream, kind])?;
-        Ok(newest.map(|(_, record)| {
-            let Event::ConfigVersionApplied(applied) = record.event;
-            applied.version()
+        Ok(newest.and_then(|(_, record)| match record.event {
+            Event::ConfigVersionApplied(applied) => Some(applied.version()),
+            // The query asks for that type alone.
+            _ => None,
         }))
     }
 
@@ -503,7 +504,7 @@ mod tests {
             event_id: &[1; 16],
             stream: "config",
             stream_seq: 1,
-            event_type: 9,
+            event_type: 0,
             schema_version: 1,
             ts_ns: 5,
             mono_ns: 6,
@@ -514,7 +515,7 @@ mod tests {
         };
         row.insert(&tx).unwrap();
         tx.commit().unwrap();
-        let unknown = "journal row 3 is not a record of this build: no event type has the number 9";
+        let unknown = "journal row 3 is not a record of this build: no event type has the number 0";
         assert_eq!(find(), unknown);
 
         let sql = "DROP TRIGGER journal_no_update; UPDATE journal SET mono_ns = 7";

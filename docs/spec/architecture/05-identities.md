@@ -20,7 +20,7 @@ generated into the UI contract (REQ-API-008).
 | TradeId | UUIDv7; display `T-` + 6 base32 chars | `T-7F3K2Q` | Created only when an order is about to be sent (REQ-A-021). The six characters come from the id's random part, because a version-7 id starts with the time |
 | OrderId | UUIDv7 | `01J…` | Intellect's identity of an order. **Never sent as a native broker ID** and never truncated into one (R03); the venue sees a NativeOrderIdentity (§1a) |
 | NativeOrderIdentity | Per venue: native order ID, stable host ID, client reference, connection | `{ibkr, paper, DU…, order_id 30412, perm_id 1840023391, order_ref "I2K7Q3M9X1P", client_id 701}` | Allocated and journaled **before** the order's durable commit (§1a) |
-| ExecKey | `(venue, environment, account, native_exec_id, correction_seq)` | `(ibkr, paper, DU1234567, 0000e0d5.6730f1a2.01, 1)` | Dedupe key (REQ-ACC-001). Native execution IDs are unique only inside one broker account, so they are never deduplicated across venue, environment or account (R02). A correction keeps the base ID, increments `correction_seq` and links `corrects` to the key it replaces |
+| ExecKey | `(venue, environment, account, native_exec_id, correction_seq)` | `(ibkr, paper, DU1234567, 0000e0d5.6730f1a2.01, 1)` | Dedupe key (REQ-ACC-001). Native execution IDs are unique only inside one broker account, so they are never deduplicated across venue, environment or account (R02). A correction keeps the base ID, increments `correction_seq` and links `corrects` to the key it replaces. Its text joins the five parts with colons, the account by its number: `ibkr:paper:DU1234567:0000e0d5.6730f1a2.01:1`. A native ID can hold a colon, so the text is read from both ends: three parts from the left, the sequence from the right (ADR-0050) |
 | CommandId | UUIDv7 | | One per command of the UI contract (19) |
 | IdempotencyKey | For what the engine produces (a signal, an action on a trade): SHA-256 of the logical operation (`trade_id`, action, params). For an owner command: 32 random bytes made by the UI once per user action, written as 64 hexadecimal characters on the wire. Both forms are 32 bytes, the one form the journal stores (10 §2) | | Same key twice → original outcome, no second effect (REQ-A-017). The UI reuses a key only to send the same action again, with the same `command_id`; a new action always has a new key, so a deliberate repeat (engaging the kill switch twice, saving a setting back to an earlier value) is a new command. Where a processed key is remembered is stated below the table |
 | EventId | UUIDv7 per journal record | | Distinct from idempotency key and payload hash |
@@ -104,7 +104,7 @@ AM-settled SPX monthly from a PM-settled SPXW option with the same date, strike 
   by `(CLASS, expiry)`: settlement (`AM`, `PM`), exercise style (`EUROPEAN`, `AMERICAN`),
   last trade time, multiplier, deliverable, the underlying it settles against, and per-venue
   symbology templates. A ContractId whose `(CLASS, expiry)` has no registry entry is refused
-  with `UNKNOWN_OPTION_SERIES`.
+  with `CALENDAR_UNKNOWN` (REQ-MD-017).
 - **Immutability (second review R13, REQ-A-030).** A series record is append-only and versioned
   (`series_version`). Every order, execution and trade stores the series version it was
   created under, and its historical meaning never changes. An app update can add a new version
@@ -152,7 +152,7 @@ Nothing is derived from another by string matching.
 | Type | Representation | Wire format | Example |
 |---|---|---|---|
 | `Px` | i64 micro-units (1e-6) of the instrument's currency (V2.0: micro-dollars) | Decimal string | `"4.25"` |
-| `Qty` | i64 contracts (signed: + long, − short) | Integer | `200` |
+| `Qty` | i64 contracts (signed: + long, − short) | Decimal string (REQ-A-016) | `"200"` |
 | `Money` | i128 micro-units plus a `CurrencyCode` (V2.0: `USD`) | Decimal string and currency | `"-1240.00"` `USD` |
 | `Pct` | i64 basis points × 100 (1e-6 of 1.0) | Decimal string | `"0.03"` for 3% |
 | `Multiplier` | i64 | Integer | `100` |
@@ -254,31 +254,15 @@ the evidence, and for the text of an alert (17):
 refusal path which returns it. The implementer never invents a code. For a name that stands in this
 specification, the task that builds the path writes the category, the text and the evidence schema
 by the rules above, and the review of that task judges them. That needs no ADR and no new freeze,
-because the name and its meaning stand already (ADR-0049). The entries of M0, and after them those
-that M1 has built:
+because the name and its meaning stand already (ADR-0049). The entries of M0:
 
 | `code` | `category` | `text` (template) | `evidence_schema` |
 |---|---|---|---|
-| `INVALID_SHAPE` | `SYSTEM` | "The request does not match the contract: {field}" | `{field: text, problem: text}` |
-| `UNKNOWN_ID` | `SYSTEM` | "No {kind} with id {id}" | `{kind: text, id: text}` |
-| `OUT_OF_SCOPE` | `SYSTEM` | "{value} is outside the closed set of {kind}" | `{kind: text, value: text}` |
-| `CONFIG_VALIDATION_FAILED` | `CONFIG` | "{target} was refused: {count} value(s) are not valid" | `{target: text, problems: list of {field: text, problem: text}}`. `target` is the definition id, or the text `config` for a settings draft: such a draft can span sections (19 §4), so each problem names its field |
-| `HALTED_RESUME_REQUIRED` | `MODE` | "The platform is halted: {halt_reason}" | `{halt_reason: text}`, an invariant name of 20 |
-| `CALENDAR_UNKNOWN` | `SYSTEM` | "Intellect has no trading hours of {instrument} for this date, so nothing is traded on it. Its calendar goes from {from} to {to}. If the date is not between them, install the newest version of Intellect. Otherwise there is nothing to do" | `{instrument: InstrumentId, from: date, to: date}`, the first and the last date of the instrument's calendar |
-| `SERIES_CHANGE_WITH_EXPOSURE` | `SYSTEM` | "A change of the {class} options that expire on {expiry} was refused, because you have an open position in them and it would settle, count or deliver in another way. The position keeps the terms it was opened with. This is the rule working. Nothing to do: the change can be used when the position is closed" | `{class: OptionClass, expiry: date, held: integer, newest: integer}`. `held` is the `series_version` of the position, `newest` that of the refused record (§1) |
-
-These are the texts as M0 built them, and a test compares the code with this table. The first M1 task that
-touches the registry puts the texts below into the table and the code in one change, writes each `kind` as
-a plain noun ("draft", "instrument") in place of a type name, and removes this paragraph and the table
-under it (ADR-0047):
-
-| Code | Its text from M1 on |
-|---|---|
-| `INVALID_SHAPE` | "Intellect could not read a part of this request, so the request changed nothing. If you typed a value, correct it; if not, open the page again" |
-| `UNKNOWN_ID` | "Intellect cannot use this {kind}: it is not there, or something newer has replaced it. The request changed nothing. Open the page again and repeat the step" |
-| `OUT_OF_SCOPE` | "Intellect does not work with the {kind} {value}. The list is fixed on purpose. Choose one from the list" |
-| `CONFIG_VALIDATION_FAILED` | "Nothing was changed: {count} value(s) cannot be used as they are. Each one is named with its reason. Correct them and save again" |
-| `HALTED_RESUME_REQUIRED` | "Intellect has halted, because one of its own checks failed. It takes no new entry and no change until you press Resume at the top of the page. You can still close positions and cancel orders. The cause is shown there and has to be gone first. If you have just sent a change, check after the Resume whether it was stored" |
+| `INVALID_SHAPE` | `SYSTEM` | "Intellect could not read a part of this request, so the request changed nothing. If you typed a value, correct it; if not, open the page again" | `{field: text, problem: text}` |
+| `UNKNOWN_ID` | `SYSTEM` | "Intellect cannot use this {kind}: it is not there, or something newer has replaced it. The request changed nothing. Open the page again and repeat the step" | `{kind: text, id: text}`. `kind` is a plain noun ("draft"), never a type name |
+| `OUT_OF_SCOPE` | `SYSTEM` | "Intellect does not work with the {kind} {value}. The list is fixed on purpose. Choose one from the list" | `{kind: text, value: text}`. `kind` is a plain noun ("instrument"), never a type name |
+| `CONFIG_VALIDATION_FAILED` | `CONFIG` | "Nothing was changed: {count} value(s) cannot be used as they are. Each one is named with its reason. Correct them and save again" | `{target: text, problems: list of {field: text, problem: text}}`. `target` is the definition id, or the text `config` for a settings draft: such a draft can span sections (19 §4), so each problem names its field |
+| `HALTED_RESUME_REQUIRED` | `MODE` | "Intellect has halted, because one of its own checks failed. It takes no new entry and no change until you press Resume at the top of the page. You can still close positions and cancel orders. The cause is shown there and has to be gone first. If you have just sent a change, check after the Resume whether it was stored" | `{halt_reason: text}`, an invariant name of 20 |
 
 The entries added by ADR-0040, each built with its refusal path in the milestone that builds the
 path:
@@ -341,6 +325,13 @@ The entries added by ADR-0046, each built with its refusal path in the milestone
 | `NO_SESSION_TO_REPLAY` | `CONFIG` | "No stored session holds everything this draft reads, so it could not be tried out. Missing: {missing}. Preview it again when such a session is stored; until then it cannot be applied" | `{missing: list of InstrumentId}`: every instrument the draft reads that no stored session holds; when each is held somewhere but never all in one session, all of them |
 | `RISK_COMMITTED_OVER_CAPITAL` | `RISK` | "The open trades on {account} can lose more than its risk capital allows now ({committed} of {capital}), so no new trade is taken on any account. Stops and exits go on. Nothing to do: entries start again when enough of these trades have closed" | `{account: text, committed: money, capital: money}` |
 
+The entries whose names were reserved, each written by the task that built its refusal path:
+
+| `code` | `category` | `text` (template) | `evidence_schema` |
+|---|---|---|---|
+| `CALENDAR_UNKNOWN` | `SYSTEM` | "Intellect has no trading hours of {instrument} for this date, so nothing is traded on it. Its calendar goes from {from} to {to}. If the date is not between them, install the newest version of Intellect. Otherwise there is nothing to do" | `{instrument: InstrumentId, from: date, to: date}`, the first and the last date of the instrument's calendar |
+| `SERIES_CHANGE_WITH_EXPOSURE` | `SYSTEM` | "A change of the {class} options that expire on {expiry} was refused, because you have an open position in them and it would settle, count or deliver in another way. The position keeps the terms it was opened with. This is the rule working. Nothing to do: the change can be used when the position is closed" | `{class: OptionClass, expiry: date, held: integer, newest: integer}`. `held` is the `series_version` of the position, `newest` that of the refused record (§1) |
+
 Every other code named in this specification is a reserved name: it keeps the meaning of the
 section that uses it and gets its entry here in the milestone that builds its refusal path. A
 code has one name in every spec file. The list below is not complete: it holds the reserved
@@ -361,6 +352,8 @@ names used by more than one section, and 19 §3 lists the ones a UI operation ca
 `LIVE_EVIDENCE_INSUFFICIENT`,
 `MARKET_SELL_REFUSED_LIVE_SELL`, `NO_DURABLE_RECORD`, `ACCOUNT_SUBMIT_HOLD`,
 `ORDER_OF_RUNNING_EXIT`.
+The reasons of an adjustment (REQ-CFG-010): `ADJUSTED_TO_TICK`, a price was put onto a price step that the contract or
+the venue takes; `QTY_ROUNDED_DOWN`, a quantity was rounded down to whole contracts.
 Studio codes (the STU requirements of 01): `STRATEGY_NOT_ACTIVE`, `SCANNER_NOT_ACTIVE`,
 `DEFINITION_ARCHIVED`, `DEFINITION_REFERENCED`, `SLOT_CAPACITY_EXCEEDED`, `RULE_UNSUPPORTED`,
 `RULE_PARAMETER_INVALID`, `PREVIEW_REQUIRED`.

@@ -11,6 +11,7 @@
 **Freeze renewed on 2026-12-24 (decision D-66):** with the texts M1 needs: ADR-0044, stopping, starting again and the safety controls; ADR-0045, the owner, the first run, the sample day and the update by hand; ADR-0046, the trading rules of the first slice; and ADR-0047, the words of settings and refusals and the alerts in the app. D-64 names the accepted rows that wait for a later list; until a row's text is written and frozen, this text stands. The figures left open stay the owner's.
 **Freeze renewed on 2026-12-24 (decision D-68):** with ADR-0048: the owner's approval of the screens covers their look and layout, and each addition of 28 §1b is an exit condition of the milestone that builds it.
 **Freeze renewed on 2026-12-25 (decision D-70):** with ADR-0049: a recorded day holds everything that the engine was given, in the order in which it came, so that a replay judges as the engine did.
+**Freeze renewed on 2026-12-25 (decision D-71):** with ADR-0050: `jiff` is the date library, and ten small places are exact.
 
 A change to this specification needs a decision record, the owner's approval and a new freeze
 (`../adr/README.md`). Writing a result into a cell or a licence row of 31 is not such a change:

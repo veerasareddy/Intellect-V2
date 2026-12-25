@@ -3499,6 +3499,9 @@ dependencies = [
 [[package]]
 name = "trading"
 version = "0.0.0"
+dependencies = [
+ "core",
+]
 
 [[package]]
 name = "tray-icon"

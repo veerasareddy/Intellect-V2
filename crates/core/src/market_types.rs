@@ -419,8 +419,8 @@ pub enum FeedEvent {
     /// The connection lives, though no value changed.
     Alive,
     /// Messages are missing from here until the whole state follows. Only a replay sends it. At it
-    /// the engine forgets everything but the bars and counts the feed as not connected (10 §9,
-    /// 33 §3).
+    /// the engine forgets everything but the finished bars and counts the feed as not connected
+    /// (10 §9, 33 §3).
     Gap,
     /// What the provider lists of an underlying, in no order.
     Chain {
