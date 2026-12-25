@@ -1,5 +1,7 @@
 //! The identity and the version of a scanner or a strategy (05 §1, 12 §9.1).
 
+use crate::stored::stored_as_text;
+use serde::{Deserialize, Serialize};
 use std::error::Error;
 use std::fmt;
 use std::num::NonZeroU32;
@@ -62,6 +64,8 @@ macro_rules! definition_id {
                 f.write_str(&self.0)
             }
         }
+
+        stored_as_text!($name: ToString::to_string);
     };
 }
 
@@ -75,7 +79,7 @@ definition_id!(
 );
 
 /// The version of one scanner or one strategy, counted from 1.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct DefinitionVersion(NonZeroU32);
 
 impl DefinitionVersion {

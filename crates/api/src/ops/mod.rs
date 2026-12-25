@@ -60,12 +60,195 @@ pub const OPERATIONS: &[Operation] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
 
-    const LIST: &str = include_str!("../../../../docs/proposals/2026-12-23-m0-task-list.md");
+    const LIST: &str = include_str!("../../../../docs/proposals/2026-12-24-m1-task-list.md");
     const SPEC: &str = include_str!("../../../../docs/spec/interface/19-ui-contract.md");
 
-    /// The operation, the owner and the test id of each row under `heading`. Both documents have
-    /// them in the same columns.
+    /// Every operation that is served has its row in the M1 list. One that has a row and is not
+    /// served yet is no fault.
+    fn served_in_m1(operations: &[Operation], list: &str) -> Result<(), String> {
+        let listed = ids_of_m1(list)?;
+        let mut served = BTreeSet::new();
+        for Operation { name, test_id, .. } in operations {
+            if !listed.contains(*test_id) {
+                return Err(format!("`{name}`: `{test_id}` has no row in §9"));
+            }
+            if !served.insert(test_id) {
+                return Err(format!("`{name}`: `{test_id}` is served twice"));
+            }
+        }
+        Ok(())
+    }
+
+    /// The test ids in the table of operations in §9 of the M1 list. Whatever is not exactly such a
+    /// table is an error, so that a changed document never reads as one with fewer rows.
+    fn ids_of_m1(list: &str) -> Result<BTreeSet<String>, String> {
+        const HEADING: &str = "\n## 9. Proof: every row has one task\n";
+        const COLUMNS: &str = "\n| T-API | Task | T-API | Task | T-API | Task |\n\
+                               |---|---|---|---|---|---|\n";
+        let section = after_the_one(list, HEADING, "\n## ")?;
+        let (mut ids, mut new) = (BTreeSet::new(), 0);
+        for row in after_the_one(section, COLUMNS, "\n\n")?.lines() {
+            let cells = row.strip_prefix('|').and_then(|row| row.strip_suffix('|'));
+            let cells = cells.unwrap_or_default().split('|').map(str::trim);
+            let [a, b, c, d, e, f] = cells.collect::<Vec<_>>()[..] else {
+                return Err(format!("not a row of six cells: {row}"));
+            };
+            for (numbers, task) in [(a, b), (c, d), (e, f)] {
+                if numbers.is_empty() && task.is_empty() {
+                    continue;
+                }
+                if task != "M0" && !list.contains(&format!("\n| M1-{task} | ")) {
+                    return Err(format!("`{task}` is no task: {row}"));
+                }
+                for number in numbers_of(numbers)? {
+                    let id = format!("T-API-{number:03}");
+                    if ids.contains(&id) {
+                        return Err(format!("{id} stands there twice"));
+                    }
+                    ids.insert(id);
+                    new += usize::from(task != "M0");
+                }
+            }
+        }
+        // The text above the table counts its rows, so none is lost behind an empty line.
+        let old = ids.len() - new;
+        let counted = format!(" Five are served since M0, and {new} get their\n");
+        if old != 5 || !section.contains(&counted) {
+            return Err(format!(
+                "the text does not say that {old} are old and {new} are new"
+            ));
+        }
+        Ok(ids)
+    }
+
+    fn after_the_one<'a>(text: &'a str, start: &str, end: &str) -> Result<&'a str, String> {
+        let [_, rest] = text.split(start).collect::<Vec<_>>()[..] else {
+            return Err(format!("not there exactly once: {start}"));
+        };
+        Ok(rest.split(end).next().unwrap_or(rest))
+    }
+
+    /// Of a cell like `001…003, 005`.
+    fn numbers_of(cell: &str) -> Result<Vec<u16>, String> {
+        let number = |text: &str| {
+            let digits = text.len() == 3 && text.bytes().all(|byte| byte.is_ascii_digit());
+            let number = text.parse::<u16>().ok().filter(|_| digits);
+            number.ok_or_else(|| format!("not a list of numbers: `{cell}`"))
+        };
+        let mut numbers = Vec::new();
+        for part in cell.split(", ") {
+            let (first, last) = part.split_once('…').unwrap_or((part, part));
+            let (first, last) = (number(first)?, number(last)?);
+            if first > last {
+                return Err(format!("a range that runs backwards: `{cell}`"));
+            }
+            numbers.extend(first..=last);
+        }
+        Ok(numbers)
+    }
+
+    fn operation(test_id: &'static str) -> Operation {
+        Operation {
+            kind: Kind::Query,
+            name: "planted",
+            owner: "engine",
+            test_id,
+        }
+    }
+
+    #[test]
+    fn t_g_011_every_served_operation_has_its_row_in_the_m1_list() {
+        assert_eq!(served_in_m1(OPERATIONS, LIST), Ok(()));
+        // The first, one inside a range, and the last of the table.
+        for test_id in ["T-API-006", "T-API-044", "T-API-178"] {
+            assert_eq!(served_in_m1(&[operation(test_id)], LIST), Ok(()));
+        }
+        // The second factor and Go Live are not M1; the rest is no test id at all.
+        for test_id in ["T-API-004", "T-API-120", "T-API-6", "006", ""] {
+            let refused = format!("`planted`: `{test_id}` has no row in §9");
+            assert_eq!(served_in_m1(&[operation(test_id)], LIST), Err(refused));
+        }
+        let twice = ["T-API-006", "T-API-006"].map(operation);
+        let refused = "`planted`: `T-API-006` is served twice".to_owned();
+        assert_eq!(served_in_m1(&twice, LIST), Err(refused));
+    }
+
+    #[test]
+    fn t_g_011_a_table_that_cannot_be_read_is_never_taken_as_one_with_fewer_rows() {
+        let columns = "| T-API | Task | T-API | Task | T-API | Task |\n";
+        for (written, planted, refused) in [
+            ("\n## 9. Proof: every", "\n## 9. Proofs: every", "once"),
+            ("\n## 9. Proof: every", "\n### 9. Proof: every", "once"),
+            (
+                columns,
+                "| Test | Task | T-API | Task | T-API | Task |\n",
+                "once",
+            ),
+            (columns, "", "once"),
+            ("|---|---|---|---|---|---|\n| 006", "| 006", "once"),
+            // An id that stands there twice: in its own cell, in a range, in another row.
+            (
+                "| 006, 065,",
+                "| 006, 006, 065,",
+                "T-API-006 stands there twice",
+            ),
+            (
+                "| 106, 107 |",
+                "| 106, 107, 043 |",
+                "T-API-043 stands there twice",
+            ),
+            ("| 175…177 |", "| 175…178 |", "T-API-178 stands there twice"),
+            // A row of too few or too many cells, or without its first or last line.
+            ("| 011, 178 | 103 | | |", "| 011, 178 | 103 |", "six cells"),
+            (
+                "| 011, 178 | 103 | | |",
+                "| 011, 178 | 103 | | | |",
+                "six cells",
+            ),
+            ("\n| 175…177 |", "\n175…177 |", "six cells"),
+            ("| 106, 107 | 20 |", "| 106, 107 | 20", "six cells"),
+            // A cell that is empty or not of its form.
+            ("| 064 | 52 |", "| | 52 |", "not a list of numbers: ``"),
+            ("| 064 | 52 |", "| 064 | |", "`` is no task"),
+            ("| 064 | 52 |", "| 064 | later |", "`later` is no task"),
+            ("| 064 | 52 |", "| 064 | 95 |", "`95` is no task"),
+            ("| 064 | 52 |", "| 64 | 52 |", "not a list of numbers: `64`"),
+            (
+                "| 064 | 52 |",
+                "| +64 | 52 |",
+                "not a list of numbers: `+64`",
+            ),
+            (
+                "| 064 | 52 |",
+                "| 0640 | 52 |",
+                "not a list of numbers: `0640`",
+            ),
+            ("| 064 | 52 |", "| `064` | 52 |", "not a list of numbers: "),
+            ("| 175…177 |", "| 175-177 |", "not a list of numbers: "),
+            ("| 175…177 |", "| 177…175 |", "runs backwards"),
+            ("| 106, 107 |", "| 106 107 |", "not a list of numbers: "),
+            // One more that is said to be served since M0.
+            (
+                "| 006, 065,",
+                "| 006, 014, 065,",
+                "6 are old and 107 are new",
+            ),
+            // A row that the table lost, and one behind an empty line.
+            ("| 064 | 52 |", "| | |", "5 are old and 106 are new"),
+            ("\n| 175…177 |", "\n\n| 175…177 |", " are new"),
+        ] {
+            assert_eq!(LIST.matches(written).count(), 1, "{written}");
+            let found = served_in_m1(&[], &LIST.replace(written, planted));
+            let message = found.expect_err(planted);
+            assert!(message.contains(refused), "{planted}: {message}");
+        }
+        assert!(served_in_m1(&[], "").is_err());
+        assert!(served_in_m1(&[], &LIST.repeat(2)).is_err());
+    }
+
+    /// The operation, the owner and the test id of each row under `heading`.
     fn rows(document: &'static str, heading: &str) -> Vec<[&'static str; 3]> {
         let (_, section) = document.split_once(heading).unwrap();
         let section = section.split("\n## ").next().unwrap();
@@ -85,11 +268,6 @@ mod tests {
             [name, operation.owner.into(), operation.test_id.into()]
         };
         OPERATIONS.iter().map(row).collect()
-    }
-
-    #[test]
-    fn the_operations_are_exactly_those_of_the_m0_list() {
-        assert_eq!(listed(), rows(LIST, "\n## 5. The contract M0 serves\n"));
     }
 
     #[test]

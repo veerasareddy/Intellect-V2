@@ -1,12 +1,14 @@
 //! Prices, quantities, money, percentages and multipliers as fixed-point integers (05 §2).
 //!
 //! The text of a number is its wire form. Reading refuses what it cannot hold exactly; nothing is
-//! rounded.
+//! rounded. A stored number is its whole number of units. The one rounding of the indicators
+//! (11 §5a) stands here too: `fraction`, `root` and `Carried::read`.
 
 // No float, tests included (REQ-A-016): a literal that would become one by default is refused
 // here, and a test looks for the names of the float types.
 #![deny(clippy::default_numeric_fallback)]
 
+use serde::{Deserialize, Serialize};
 use std::error::Error;
 use std::fmt;
 use std::str::FromStr;
@@ -22,6 +24,8 @@ pub enum NumError {
     OutOfRange,
     /// Any currency but `USD`.
     UnsupportedCurrency,
+    /// A fraction whose lower part is zero: it has no value.
+    ZeroDivisor,
 }
 
 impl fmt::Display for NumError {
@@ -31,6 +35,7 @@ impl fmt::Display for NumError {
             Self::TooManyDecimals => "the number has more than six decimals",
             Self::OutOfRange => "the number is out of range",
             Self::UnsupportedCurrency => "the currency is not USD",
+            Self::ZeroDivisor => "the divisor is zero",
         })
     }
 }
@@ -42,6 +47,7 @@ macro_rules! i64_number {
     ($(#[$doc:meta])* $name:ident, $new:ident, $get:ident, $parse:ident, $write:ident) => {
         $(#[$doc])*
         #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        #[derive(Serialize, Deserialize)]
         pub struct $name(i64);
 
         impl $name {
@@ -116,10 +122,20 @@ i64_number!(
     parse_integer,
     write_integer
 );
+i64_number!(
+    /// The value of an indicator as it is read, in millionths (05 §2). The unit is that of the
+    /// indicator: an average has the unit of the price, an RSI of 70 is 70.
+    Reading,
+    from_millionths,
+    millionths,
+    parse_decimal,
+    write_decimal
+);
 
 /// The currency of an amount. V2.0 accepts `USD` only (REQ-A-016).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CurrencyCode {
+    #[serde(rename = "USD")]
     Usd,
 }
 
@@ -145,7 +161,7 @@ impl fmt::Display for CurrencyCode {
 /// An amount in micro-units (1e-6) of its currency.
 ///
 /// It has no `Display`, because the wire carries the amount and the currency as two texts.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Money {
     micros: i128,
     currency: CurrencyCode,
@@ -205,6 +221,96 @@ impl Money {
     }
 }
 
+/// How many trillionths make one millionth.
+const MILLIONTH: i128 = 1_000_000;
+
+/// A value inside the indicator library, in trillionths (11 §5a). It is never stored: a condition,
+/// a screen and a record get its `Reading`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Carried(i128);
+
+impl Carried {
+    /// The `S` of 11 §5a: one, in trillionths.
+    pub const SCALE: i128 = 1_000_000_000_000;
+
+    pub const fn from_trillionths(trillionths: i128) -> Self {
+        Self(trillionths)
+    }
+
+    pub const fn trillionths(self) -> i128 {
+        self.0
+    }
+
+    /// The value as it leaves the library: rounded once more, by the same rule.
+    pub fn read(self) -> Result<Reading, NumError> {
+        let millionths = rounded(self.0, MILLIONTH)?;
+        let millionths = i64::try_from(millionths).map_err(|_| NumError::OutOfRange)?;
+        Ok(Reading::from_millionths(millionths))
+    }
+
+    /// The trillionths, for the place below a fraction line. A value that would read as zero
+    /// millionths counts as zero there (11 §5a, point 5).
+    pub fn as_divisor(self) -> Result<i128, NumError> {
+        if rounded(self.0, MILLIONTH)? == 0 {
+            Err(NumError::ZeroDivisor)
+        } else {
+            Ok(self.0)
+        }
+    }
+}
+
+impl From<Px> for Carried {
+    fn from(price: Px) -> Self {
+        Self(i128::from(price.micros()) * MILLIONTH)
+    }
+}
+
+impl From<Reading> for Carried {
+    fn from(reading: Reading) -> Self {
+        Self(i128::from(reading.millionths()) * MILLIONTH)
+    }
+}
+
+/// One named value of 11 §5a: a fraction whose two parts are exact, in trillionths. It is divided
+/// once and rounded once.
+///
+/// `ZeroDivisor` says that there is no value. `OutOfRange` says so too, but is a defect that the
+/// caller logs.
+pub fn fraction(numerator: i128, denominator: i128) -> Result<Carried, NumError> {
+    rounded(numerator, denominator).map(Carried)
+}
+
+/// The root of the whole fraction, rounded as `fraction` rounds. A part below zero is a defect:
+/// `OutOfRange`.
+pub fn root(numerator: i128, denominator: i128) -> Result<Carried, NumError> {
+    if denominator == 0 {
+        return Err(NumError::ZeroDivisor);
+    }
+    if numerator < 0 || denominator < 0 {
+        return Err(NumError::OutOfRange);
+    }
+    let four_times = numerator.checked_mul(4).ok_or(NumError::OutOfRange)?;
+    // Twice the root, without its rest: an odd one lies at a half or above it.
+    let twice = (four_times / denominator).isqrt();
+    Ok(Carried((twice + 1) / 2))
+}
+
+/// The one rounding of 11 §5a: to the nearest whole number, exactly half away from zero.
+fn rounded(numerator: i128, denominator: i128) -> Result<i128, NumError> {
+    if denominator == 0 {
+        return Err(NumError::ZeroDivisor);
+    }
+    let whole = numerator.checked_div(denominator);
+    let whole = whole.ok_or(NumError::OutOfRange)?;
+    let rest = (numerator % denominator).unsigned_abs();
+    if rest < denominator.unsigned_abs() - rest {
+        return Ok(whole);
+    }
+    // Only a divisor of at least 2 leaves a rest, so there is room for one more.
+    let same_sign = (numerator < 0) == (denominator < 0);
+    Ok(if same_sign { whole + 1 } else { whole - 1 })
+}
+
 /// Reads `-`, digits, and up to six decimals after a point, as micro-units.
 fn parse_decimal<T: FromStr>(text: &str) -> Result<T, NumError> {
     let (whole, fraction) = match text.split_once('.') {
@@ -258,11 +364,14 @@ fn write_integer(f: &mut fmt::Formatter<'_>, value: i64) -> fmt::Result {
 
 #[cfg(test)]
 mod tests {
-    use super::NumError::{NotANumber, OutOfRange, TooManyDecimals, UnsupportedCurrency};
+    use super::NumError::{
+        NotANumber, OutOfRange, TooManyDecimals, UnsupportedCurrency, ZeroDivisor,
+    };
     use super::*;
     use proptest::prelude::*;
 
     const USD: CurrencyCode = CurrencyCode::Usd;
+    const ONE: i128 = Carried::SCALE;
 
     /// The limits, small values (where the zeros of the text matter) and the whole range.
     fn every_i64() -> impl Strategy<Value = i64> {
@@ -458,6 +567,187 @@ mod tests {
         assert_eq!(max.checked_add(one), Err(OutOfRange));
         assert_eq!(min.checked_sub(one), Err(OutOfRange));
         assert_eq!(min.checked_neg(), Err(OutOfRange));
+    }
+
+    const fn carried(trillionths: i128) -> Carried {
+        Carried::from_trillionths(trillionths)
+    }
+
+    fn price(text: &str) -> i128 {
+        Carried::from(text.parse::<Px>().unwrap()).trillionths()
+    }
+
+    /// The carried digits and the text that is read.
+    fn digits(value: Result<Carried, NumError>) -> (i128, String) {
+        let value = value.unwrap();
+        (value.trillionths(), value.read().unwrap().to_string())
+    }
+
+    // Provenance of the four examples: 11 §5a, worked by hand.
+    #[test]
+    fn example_1_of_11_an_ema_of_3() {
+        let seed = fraction(price("4.00") + price("4.05") + price("4.15"), 3);
+        assert_eq!(digits(seed), (4_066_666_666_667, "4.066667".to_owned()));
+        let next = |close, previous: Result<Carried, NumError>| {
+            fraction(2 * price(close) + 2 * previous.unwrap().trillionths(), 4)
+        };
+        let fourth = next("4.10", seed);
+        assert_eq!(digits(fourth), (4_083_333_333_334, "4.083333".to_owned()));
+        let fifth = next("4.00", fourth);
+        assert_eq!(digits(fifth), (4_041_666_666_667, "4.041667".to_owned()));
+    }
+
+    #[test]
+    fn example_2_of_11_moxy() {
+        let difference = price("4.0215") - price("4.10");
+        let atr = carried(price("0.12"));
+        let mom = fraction(difference * ONE, atr.as_divisor().unwrap());
+        assert_eq!(digits(mom), (-654_166_666_667, "-0.654167".to_owned()));
+    }
+
+    #[test]
+    fn example_3_of_11_the_expected_move() {
+        let year = fraction(price("6000.00") * price("0.15"), ONE).unwrap();
+        assert_eq!(year.trillionths(), 900 * ONE);
+        for (minutes, trillionths, shown) in [
+            (390, 24_515_860_116_673, "24.51586"),
+            (97, 12_226_459_069_161, "12.226459"),
+        ] {
+            let moved = root(year.trillionths().pow(2) * minutes, 365 * 1440);
+            assert_eq!(digits(moved), (trillionths, shown.to_owned()));
+        }
+    }
+
+    #[test]
+    fn example_4_of_11_moxy_with_a_very_small_atr() {
+        let difference = 4_000_000;
+        let atr = carried(500_000);
+        assert_eq!(atr.read(), Ok(Reading::from_millionths(1)));
+        let mom = fraction(difference * ONE, atr.as_divisor().unwrap());
+        assert_eq!(digits(mom), (8 * ONE, "8.00".to_owned()));
+        let atr = carried(499_999);
+        assert_eq!(atr.read(), Ok(Reading::from_millionths(0)));
+        assert_eq!(atr.as_divisor(), Err(ZeroDivisor));
+    }
+
+    #[test]
+    fn a_fraction_goes_to_the_nearest_and_a_half_away_from_zero() {
+        for (numerator, denominator, rounded) in [
+            (0, 7, 0),
+            (6, 3, 2),
+            (7, 3, 2),
+            (8, 3, 3),
+            (1, 2, 1),
+            (3, 2, 2),
+            (5, 2, 3),
+            (499, 1000, 0),
+            (500, 1000, 1),
+            (501, 1000, 1),
+        ] {
+            for (n, d, expected) in [
+                (numerator, denominator, rounded),
+                (-numerator, denominator, -rounded),
+                (numerator, -denominator, -rounded),
+                (-numerator, -denominator, rounded),
+            ] {
+                assert_eq!(fraction(n, d), Ok(carried(expected)), "{n} / {d}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_carried_value_is_rounded_once_more_when_it_is_read() {
+        for (trillionths, millionths) in [
+            (0, 0),
+            (499_999, 0),
+            (500_000, 1),
+            (1_499_999, 1),
+            (1_500_000, 2),
+        ] {
+            for sign in [1, -1] {
+                let read = carried(sign * trillionths).read();
+                let expected = i64::try_from(sign).unwrap() * millionths;
+                assert_eq!(read, Ok(Reading::from_millionths(expected)));
+            }
+        }
+    }
+
+    #[test]
+    fn a_divisor_that_reads_as_zero_is_zero() {
+        for trillionths in [0, 1, 499_999, -499_999] {
+            assert_eq!(carried(trillionths).as_divisor(), Err(ZeroDivisor));
+        }
+        // One that is too large to be read still divides.
+        for trillionths in [500_000, -500_000, ONE, i128::MAX, i128::MIN] {
+            assert_eq!(carried(trillionths).as_divisor(), Ok(trillionths));
+        }
+        assert_eq!(fraction(1, 0), Err(ZeroDivisor));
+        assert_eq!(root(1, 0), Err(ZeroDivisor));
+        assert_eq!(root(i128::MAX, 0), Err(ZeroDivisor));
+    }
+
+    /// An overflow is a defect and never the same answer as a market in which nothing moves.
+    #[test]
+    fn what_does_not_fit_is_out_of_range_and_never_wraps() {
+        assert_eq!(fraction(i128::MIN, -1), Err(OutOfRange));
+        assert_eq!(fraction(i128::MIN, 1), Ok(carried(i128::MIN)));
+        assert_eq!(fraction(i128::MAX, 1), Ok(carried(i128::MAX)));
+        assert_eq!(fraction(i128::MIN, i128::MIN), Ok(carried(1)));
+        assert_eq!(fraction(i128::MAX, i128::MIN), Ok(carried(-1)));
+
+        let last = i128::from(i64::MAX) * 1_000_000;
+        let first = i128::from(i64::MIN) * 1_000_000;
+        assert_eq!(
+            carried(last + 499_999).read(),
+            Ok(Reading::from_millionths(i64::MAX))
+        );
+        assert_eq!(carried(last + 500_000).read(), Err(OutOfRange));
+        assert_eq!(
+            carried(first - 499_999).read(),
+            Ok(Reading::from_millionths(i64::MIN))
+        );
+        assert_eq!(carried(first - 500_000).read(), Err(OutOfRange));
+
+        assert!(root(i128::MAX / 4, 1).is_ok());
+        assert_eq!(root(i128::MAX / 4 + 1, 1), Err(OutOfRange));
+        for (n, d) in [(-1, 1), (-1, 100), (4, -1), (-4, -1), (i128::MIN, 1)] {
+            assert_eq!(root(n, d), Err(OutOfRange), "{n} / {d}");
+        }
+    }
+
+    proptest! {
+        /// Against the definition: no whole number is nearer, and a half went away from zero.
+        #[test]
+        fn a_fraction_is_the_nearest_whole_number(
+            n in -1_000_000_000_000_i128..=1_000_000_000_000,
+            d in prop_oneof![1..=50_i128, 1..=1_000_000_000_i128],
+        ) {
+            let quotient = fraction(n, d).unwrap().trillionths();
+            let twice_the_rest = 2 * (n - quotient * d);
+            prop_assert!(twice_the_rest.abs() <= d);
+            if twice_the_rest.abs() == d {
+                prop_assert!(quotient.abs() * d > n.abs());
+            }
+        }
+
+        /// Against the definition: `r` is the root rounded when (2r - 1)² <= 4n/d < (2r + 1)².
+        #[test]
+        fn a_root_is_the_nearest_whole_number(
+            n in prop_oneof![0..=200_i128, 0..=1_000_000_000_000_000_000_000_i128],
+            d in prop_oneof![1..=9_i128, 1..=1_000_000_i128],
+        ) {
+            let r = root(n, d).unwrap().trillionths();
+            prop_assert!(r == 0 || (2 * r - 1).pow(2) * d <= 4 * n);
+            prop_assert!(4 * n < (2 * r + 1).pow(2) * d);
+        }
+
+        #[test]
+        fn a_price_enters_exactly(micros in every_i64()) {
+            let value = Carried::from(Px::from_micros(micros));
+            prop_assert_eq!(value.trillionths(), i128::from(micros) * 1_000_000);
+            prop_assert_eq!(value.read(), Ok(Reading::from_millionths(micros)));
+            prop_assert_eq!(Carried::from(Reading::from_millionths(micros)), value);
+        }
     }
 
     /// With the lint at the top of the file, every float needs one of these names.

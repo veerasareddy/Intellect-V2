@@ -335,6 +335,7 @@ dependencies = [
 name = "core"
 version = "0.0.0"
 dependencies = [
+ "postcard",
  "proptest",
  "serde",
  "serde_json",

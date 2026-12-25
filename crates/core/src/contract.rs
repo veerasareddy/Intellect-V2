@@ -3,6 +3,8 @@
 use crate::id::TradeId;
 use crate::num::{CurrencyCode, Multiplier, Px};
 use crate::scope::{AccountRef, OptionClass, ScopeError, UnderlyingId, VenueId};
+use crate::stored::{native_id, stored_as_text};
+use serde::{Deserialize, Serialize};
 use std::error::Error;
 use std::fmt;
 use std::num::NonZeroU32;
@@ -78,9 +80,11 @@ impl fmt::Display for ExpiryDate {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Right {
+    #[serde(rename = "C")]
     Call,
+    #[serde(rename = "P")]
     Put,
 }
 
@@ -183,6 +187,8 @@ impl fmt::Display for ContractId {
     }
 }
 
+stored_as_text!(ExpiryDate: ToString::to_string, ContractId: ToString::to_string);
+
 /// The text of a price always has a decimal point; a strike has one only before a digit that
 /// counts.
 fn strike_text(strike: Px) -> String {
@@ -192,9 +198,10 @@ fn strike_text(strike: Px) -> String {
 }
 
 /// How a venue names a contract, in one version of the mapping. Never an identity (REQ-A-015).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VenueContractRef {
     venue: VenueId,
+    #[serde(deserialize_with = "native_id")]
     native_id: String,
     mapping_version: NonZeroU32,
 }
@@ -228,8 +235,8 @@ impl VenueContractRef {
     }
 }
 
-/// What an account holds.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+/// What an account holds. The journal stores the position of the case, so its order is permanent.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Holding {
     Contract(ContractId),
     /// Stock from an exercise or an assignment (09 §5a). Never tradeable.
@@ -246,7 +253,7 @@ impl fmt::Display for Holding {
 }
 
 /// The scope of a broker position, of a quarantine and of reconciliation.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ExposureKey {
     pub account: AccountRef,
     pub holding: Holding,
@@ -260,7 +267,7 @@ impl fmt::Display for ExposureKey {
 }
 
 /// One trade's share of an exposure: the scope of its protection, lots and P&L.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct AllocationId {
     pub exposure: ExposureKey,
     pub trade_id: TradeId,
@@ -274,13 +281,15 @@ impl fmt::Display for AllocationId {
 }
 
 /// When the settlement value of a series is taken.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
 pub enum Settlement {
     Am,
     Pm,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
 pub enum ExerciseStyle {
     European,
     American,
