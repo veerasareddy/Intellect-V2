@@ -2,6 +2,9 @@ import { expect, test, type Page } from '@playwright/test'
 import { signIn, stubApi } from './helpers'
 const tabs = (page: Page) => page.getByRole('tablist', { name: 'Trade Story' })
 const open = async (page: Page, tab: string): Promise<void> => { await page.goto(`/#trade-center?tab=${tab}`); await expect(page.getByRole('heading', { level: 1, name: /Trade Story/ })).toBeVisible() }
+/** Each panel loads by itself, so a table is named by its panel and not by its place on the page. */
+const panel = (page: Page, title: string) => page.locator('section').filter({ has: page.getByRole('heading', { level: 2, name: title }) })
+const decisions = (page: Page) => panel(page, 'Decision Log').getByRole('table')
 test.describe('trade story', () => {
   test('the Story tab shows the session, the equity curve and every trade, with no console errors', async ({ page }) => {
     const problems: string[] = []
@@ -83,21 +86,22 @@ test.describe('trade story', () => {
     await signIn(page)
     await open(page, 'decisions')
     await expect(page.getByRole('heading', { level: 2, name: /Scanner Board/ })).toBeVisible()
-    await expect(page.getByRole('button', { name: 'spx_oss_call_2m' }).first()).toBeVisible()
+    await expect(panel(page, 'Scanner Board').getByRole('button', { name: 'spx_oss_call_2m' })).toBeVisible()
     await expect(page.getByRole('list', { name: 'Signal tape' })).toBeVisible()
     const log = page.getByRole('heading', { level: 2, name: /Decision Log/ })
     await expect(log).toBeVisible()
     await expect(page.getByText('VOG blocked the entry', { exact: false }).first()).toBeVisible()
-    const rows = page.locator('table').last().locator('tbody tr')
+    const rows = decisions(page).locator('tbody tr')
+    await expect(rows.first()).toBeVisible()
     const all = await rows.count()
     await page.getByRole('tab', { name: /^Suppressed/ }).click()
     expect(await rows.count()).toBeLessThan(all)
-    await expect(page.locator('table').last().getByText('✓ Approved')).toHaveCount(0)
+    await expect(decisions(page).getByText('✓ Approved')).toHaveCount(0)
   })
   test('a decision opens in a drawer with every gate in order, and Escape closes it', async ({ page }) => {
     await signIn(page)
     await open(page, 'decisions')
-    await page.locator('table').last().getByRole('button').first().click()
+    await decisions(page).getByRole('button').first().click()
     const drawer = page.getByRole('dialog', { name: 'Decision' })
     await expect(drawer).toBeVisible()
     const gates = drawer.getByRole('list', { name: 'Decision gates' }).getByRole('listitem')
@@ -110,7 +114,7 @@ test.describe('trade story', () => {
   test('an approved decision opens its trade as a numbered, step-by-step story that begins with the signal and its eight gates', async ({ page }) => {
     await signIn(page)
     await open(page, 'decisions')
-    await page.locator('table').last().getByRole('button').first().click()
+    await decisions(page).getByRole('button').first().click()
     await page.getByRole('button', { name: /Open trade #/ }).click()
     await expect(page).toHaveURL(/tab=story&trade=S/)
     await expect(page.getByRole('heading', { level: 2, name: /Every step, to the millisecond/ })).toBeVisible()
@@ -124,7 +128,7 @@ test.describe('trade story', () => {
   test('a trade opens as a journey: hero, numbered stages with their checks and arithmetic, timing and the market', async ({ page }) => {
     await signIn(page)
     await open(page, 'decisions')
-    await page.locator('table').last().getByRole('button').first().click()
+    await decisions(page).getByRole('button').first().click()
     await page.getByRole('button', { name: /Open trade #/ }).click()
     await expect(page.getByRole('heading', { level: 2, name: 'The journey' })).toBeVisible()
     const journey = page.getByRole('list', { name: 'Trade journey' })

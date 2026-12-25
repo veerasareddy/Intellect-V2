@@ -50,7 +50,9 @@ test.describe('trade story · decisions in context', () => {
   test('opens a scanner from the board in the Studio, on that scanner', async ({ page }) => {
     await signIn(page)
     await open(page)
-    await page.getByRole('button', { name: 'spx_oss_call_2m' }).first().click()
+    // Named by its panel: the signal tape and the decisions have buttons with this name too, and each panel loads by itself.
+    const board = page.locator('section').filter({ has: page.getByRole('heading', { level: 2, name: 'Scanner Board' }) })
+    await board.getByRole('button', { name: 'spx_oss_call_2m' }).click()
     await expect(page).toHaveURL(/#config\?section=studio&definition=spx_oss_call_2m/)
     await expect(page.getByRole('article', { name: 'SPX option strike scanner · calls · 2m' })).toBeVisible()
   })
