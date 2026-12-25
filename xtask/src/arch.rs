@@ -1,4 +1,5 @@
-//! The architecture test, from `cargo metadata` (T-A-014, AT-02, T-G-011).
+//! The architecture test, from `cargo metadata` and `cargo tree` (T-A-002, T-A-014, AT-02,
+//! T-G-011).
 
 use crate::step_result;
 use serde_json::Value;
@@ -32,30 +33,63 @@ const CRATE_TABLE: &[(&str, &[&str])] = &[
 /// The client libraries that 02 names for the brokers and for messages.
 const BROKER_AND_MESSAGE_LIBRARIES: [&str; 4] = ["ibapi", "reqwest", "tokio-tungstenite", "lettre"];
 
+/// The systems that the app is built for.
+const SYSTEMS: [&str; 3] = [
+    "aarch64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+    "x86_64-unknown-linux-gnu",
+];
+
 /// With all features on, the graph also holds the optional dependencies.
 const METADATA: [&str; 4] = ["metadata", "--format-version", "1", "--all-features"];
+
+/// What the app is built from, as `cargo xtask release` builds it. The metadata cannot tell which
+/// features are on in it, because there those that only the tests of `desktop` need are on too.
+const APP: [&str; 9] = [
+    "tree",
+    "--package",
+    "desktop",
+    "--edges",
+    "no-dev",
+    "--prefix",
+    "none",
+    "--format",
+    "{f}|{p}",
+];
 
 type ReadFile<'a> = &'a dyn Fn(&Path) -> io::Result<String>;
 
 pub fn check(cargo: &OsStr, root: &Path) -> Result<(), String> {
-    let metadata = cargo_metadata(cargo, root)?;
-    verdict(violations(&metadata, &|path| fs::read_to_string(path)))?;
+    let metadata = output(cargo, root, &METADATA)?;
+    let mut app = APP.to_vec();
+    app.extend(SYSTEMS.iter().flat_map(|system| ["--target", system]));
+    let app = output(cargo, root, &app)?;
+    let on = |system| {
+        let one = [&METADATA[..], &["--filter-platform", system]].concat();
+        output(cargo, root, &one)
+    };
+    let [mac, windows, linux] = SYSTEMS.map(on);
+    let systems = [mac?, windows?, linux?];
+    verdict(violations(&metadata, &systems, &app, &|path| {
+        fs::read_to_string(path)
+    }))?;
+    verdict(durable_command::violations(&metadata))?;
     println!("xtask: the architecture test passed");
     Ok(())
 }
 
-fn cargo_metadata(cargo: &OsStr, root: &Path) -> Result<Vec<u8>, String> {
+fn output(cargo: &OsStr, root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     let mut command = Command::new(cargo);
     command
-        .args(METADATA)
+        .args(args)
         .current_dir(root)
         .stderr(Stdio::inherit());
-    let (status, metadata) = match command.output() {
+    let (status, printed) = match command.output() {
         Ok(output) => (Ok(output.status), output.stdout),
         Err(error) => (Err(error), Vec::new()),
     };
-    step_result(&format!("cargo {}", METADATA.join(" ")), status)?;
-    Ok(metadata)
+    step_result(&format!("cargo {}", args.join(" ")), status)?;
+    Ok(printed)
 }
 
 fn verdict(found: Result<Vec<String>, String>) -> Result<(), String> {
@@ -68,22 +102,53 @@ fn verdict(found: Result<Vec<String>, String>) -> Result<(), String> {
     Err(format!("{list}\n{FAILED}: violations found: {count}"))
 }
 
-fn violations(metadata: &[u8], read: ReadFile) -> Result<Vec<String>, String> {
-    let metadata = serde_json::from_slice(metadata)
-        .map_err(|error| format!("the output of `cargo metadata` is not JSON: {error}"))?;
+/// `systems` is the metadata again, for each system of the app alone.
+fn violations(
+    metadata: &[u8],
+    systems: &[Vec<u8>; 3],
+    app: &[u8],
+    read: ReadFile,
+) -> Result<Vec<String>, String> {
+    let metadata = json(metadata)?;
     let workspace = Workspace::from_metadata(&metadata)?;
+    let app = packages_of_the_app(app)?;
     let mut found = member_list(&workspace);
     found.extend(local_crates(&workspace)?);
     for member in &workspace.members {
         found.extend(dependencies_outside_the_table(&workspace, member)?);
         found.extend(libraries_named(member)?);
         found.extend(lints_not_inherited(member, read)?);
+        if member.name == "trading" {
+            found.extend(tokio_reached(&workspace, member)?);
+        }
+        if member.name == "desktop" {
+            found.extend(features_from_other_files(&workspace, member, read)?);
+        }
+        if member.name != "desktop" {
+            found.extend(m1_gate::violations(&workspace, member.name)?);
+        }
     }
-    found.extend(m0_gate::violations(&workspace, read)?);
+    found.extend(features_in_the_app(&app));
+    // The whole graph also holds what Tauri needs on a phone, `reqwest` for one.
+    let mut reached = BTreeSet::new();
+    for system in systems {
+        let system = json(system)?;
+        reached.extend(m1_gate::violations(
+            &Workspace::from_metadata(&system)?,
+            "desktop",
+        )?);
+    }
+    found.extend(reached);
     Ok(found)
 }
 
+fn json(metadata: &[u8]) -> Result<Value, String> {
+    serde_json::from_slice(metadata)
+        .map_err(|error| format!("the output of `cargo metadata` is not JSON: {error}"))
+}
+
 struct Workspace<'a> {
+    root: &'a Path,
     members: Vec<Member<'a>>,
     /// By package id, as the graph.
     packages: BTreeMap<&'a str, &'a Value>,
@@ -123,6 +188,7 @@ impl<'a> Workspace<'a> {
             });
         }
         Ok(Self {
+            root: Path::new(field(metadata, "workspace_root", Value::as_str)?),
             members,
             packages,
             graph,
@@ -240,92 +306,220 @@ fn read_text(path: &Path, read: ReadFile) -> Result<String, String> {
     read(path).map_err(|error| format!("{} could not be read: {error}", path.display()))
 }
 
-/// Holds while M0 is the active milestone. The milestone that adds the first adapter deletes this
-/// module, its call and its tests (`t_g_011_…`); no lasting rule uses it.
-mod m0_gate {
-    use super::{Member, ReadFile, Workspace, entry, field, read_text, texts};
-    use serde_json::Value;
-    use std::collections::BTreeSet;
-    use std::path::Path;
-
-    const ENGINE_CRATES: [&str; 8] = [
-        "core", "market", "trading", "adapters", "storage", "research", "api", "runtime",
-    ];
-    const REFUSED: [&str; 5] = ["ibapi", "reqwest", "tokio-tungstenite", "lettre", "tokio"];
-    const EMPTY_CRATES: [&str; 4] = ["market", "trading", "adapters", "research"];
-
-    pub fn violations(workspace: &Workspace, read: ReadFile) -> Result<Vec<String>, String> {
-        let mut found = Vec::new();
-        for member in &workspace.members {
-            if ENGINE_CRATES.contains(&member.name) {
-                found.extend(libraries_reached(workspace, member)?);
-            }
-            if EMPTY_CRATES.contains(&member.name) {
-                found.extend(source_not_empty(member, read)?);
-            }
+/// The name of every package that the member reaches, its own among them.
+fn packages_reached<'a>(
+    workspace: &Workspace<'a>,
+    member: &Member<'a>,
+) -> Result<BTreeSet<&'a str>, String> {
+    let (mut seen, mut names) = (BTreeSet::new(), BTreeSet::new());
+    let mut open = vec![member.id];
+    while let Some(id) = open.pop() {
+        if seen.insert(id) {
+            let package = *entry(&workspace.packages, id)?;
+            names.insert(field(package, "name", Value::as_str)?);
+            open.extend(entry(&workspace.graph, id)?);
         }
-        Ok(found)
     }
+    Ok(names)
+}
 
-    fn libraries_reached(workspace: &Workspace, member: &Member) -> Result<Vec<String>, String> {
-        let (mut seen, mut names) = (BTreeSet::new(), BTreeSet::new());
-        let mut open = vec![member.id];
-        while let Some(id) = open.pop() {
-            if seen.insert(id) {
-                let package = *entry(&workspace.packages, id)?;
-                names.insert(field(package, "name", Value::as_str)?);
-                open.extend(entry(&workspace.graph, id)?);
-            }
-        }
-        let reached = REFUSED.iter().filter(|library| names.contains(*library));
-        Ok(reached
-            .map(|library| refused(member, &format!("reaches `{library}`")))
+/// The trading core runs on plain threads, and only I/O at the edge uses Tokio. `trading` reaches
+/// `core` and `market`, so the rule holds for what it takes from them too.
+fn tokio_reached(workspace: &Workspace, trading: &Member) -> Result<Option<String>, String> {
+    let reached = packages_reached(workspace, trading)?.contains("tokio");
+    Ok(reached.then(|| {
+        "`trading` reaches `tokio`, and no Tokio type may be in it (02 §Engine, 06 L6)".to_owned()
+    }))
+}
+
+/// Each package of the app by its name, with the features that are on in it.
+type App<'a> = BTreeSet<(&'a str, &'a str)>;
+
+fn packages_of_the_app(tree: &[u8]) -> Result<App<'_>, String> {
+    let tree = str::from_utf8(tree)
+        .map_err(|error| format!("the output of `cargo tree` is not text: {error}"))?;
+    let mut app = App::new();
+    // An empty line stands between the systems.
+    for line in tree.lines().filter(|line| !line.is_empty()) {
+        let parts = line.split_once('|');
+        let parts = parts.and_then(|(on, package)| Some((package.split_once(" v")?.0, on)));
+        app.insert(parts.ok_or_else(|| format!("`cargo tree` gives the line `{line}`"))?);
+    }
+    if !app.iter().any(|(name, _)| *name == "desktop") {
+        return Err("`cargo tree` does not show `desktop`".to_owned());
+    }
+    Ok(app)
+}
+
+/// A feature of our own crates is there for tests and measurements, whatever its name: it may make
+/// what only one authority makes in the app, such as an approved intent. A test switches it on
+/// through `[dev-dependencies]`. So there is no list to keep, and a forgotten name cannot ship.
+fn features_in_the_app(app: &App) -> Vec<String> {
+    let ours = |name| CRATE_TABLE.iter().any(|(member, _)| *member == name);
+    let on = app
+        .iter()
+        .filter(|(name, on)| ours(*name) && !on.is_empty());
+    on.map(|(name, on)| {
+        format!("`{name}` is in the app with a feature on, and none may be (M1-104): {on}")
+    })
+    .collect()
+}
+
+/// `cargo tree` shows only the features that the manifests switch on. `cargo tauri build` takes
+/// more of them, or another runner than cargo, from its own files, and the compiler takes flags
+/// from the configuration of cargo. So those files hold what is written here and nothing else.
+fn features_from_other_files(
+    workspace: &Workspace,
+    desktop: &Member,
+    read: ReadFile,
+) -> Result<Vec<String>, String> {
+    const CONFIG: &str = "tauri.conf.json";
+    const ALIAS: [&str; 2] = ["[alias]", "xtask = \"run --package xtask --\""];
+    let config = read_text(&desktop.manifest.with_file_name(CONFIG), read)?;
+    let config: Value = serde_json::from_str(&config)
+        .map_err(|error| format!("`{CONFIG}` of `desktop` is not JSON: {error}"))?;
+    let build = config.get("build").and_then(Value::as_object);
+    let build = build.ok_or_else(|| format!("`{CONFIG}` of `desktop` gives no `build`"))?;
+    let others = build
+        .keys()
+        .filter(|key| !matches!(key.as_str(), "devUrl" | "frontendDist"));
+    let mut found: Vec<_> = others
+        .map(|key| {
+            format!(
+                "`{CONFIG}` of `desktop` has `build.{key}`, which could switch a feature on \
+                 (M1-104)"
+            )
+        })
+        .collect();
+    let alias = read_text(&workspace.root.join(".cargo/config.toml"), read)?;
+    if !alias.lines().eq(ALIAS) {
+        found.push(
+            "`.cargo/config.toml` holds more or less than the alias `xtask`, and it could \
+             switch a feature on (M1-104)"
+                .to_owned(),
+        );
+    }
+    let absent = |path: &Path| {
+        let file = read(path);
+        file.is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+    };
+    if !absent(&workspace.root.join(".cargo/config")) {
+        found.push(
+            "the workspace has the file `.cargo/config`, which could switch a feature on (M1-104)"
+                .to_owned(),
+        );
+    }
+    let mut names = vec![".cargo/config".to_owned(), ".cargo/config.toml".to_owned()];
+    for system in ["linux", "macos", "windows"] {
+        names.push(format!("tauri.{system}.conf.json"));
+        names.push(format!("tauri.{system}.conf.json5"));
+        names.push(format!("Tauri.{system}.toml"));
+    }
+    names.retain(|name| !absent(&desktop.manifest.with_file_name(name)));
+    found.extend(names.iter().map(|name| {
+        format!("`desktop` has the file `{name}`, which could switch a feature on (M1-104)")
+    }));
+    Ok(found)
+}
+
+/// Holds while M1 is the active milestone: nothing that is built can reach a broker or send a
+/// message. The milestone that links the first of these libraries deletes this module, its call and
+/// its test (`t_g_011_…`); no lasting rule uses it.
+mod m1_gate {
+    use super::{BROKER_AND_MESSAGE_LIBRARIES, Workspace, packages_reached};
+
+    pub fn violations(workspace: &Workspace, member: &str) -> Result<Vec<String>, String> {
+        let mut members = workspace.members.iter();
+        let member = members
+            .find(|other| other.name == member)
+            .ok_or_else(|| format!("`cargo metadata` does not hold `{member}`"))?;
+        let (name, reached) = (member.name, packages_reached(workspace, member)?);
+        let libraries = BROKER_AND_MESSAGE_LIBRARIES.iter();
+        Ok(libraries
+            .filter(|library| reached.contains(*library))
+            .map(|library| {
+                format!("`{name}` reaches `{library}`, which M1 does not allow (27 §3, T-G-011)")
+            })
             .collect())
     }
+}
 
-    fn source_not_empty(member: &Member, read: ReadFile) -> Result<Vec<String>, String> {
-        let library = member.manifest.with_file_name("src").join("lib.rs");
-        let (mut found, mut has_library) = (Vec::new(), false);
-        for target in field(member.package, "targets", Value::as_array)? {
-            let path = field(target, "src_path", Value::as_str)?;
-            if field(target, "kind", texts)? == ["lib"] && Path::new(path) == library {
-                has_library = true;
-            } else {
-                found.push(refused(member, &format!("has the target `{path}`")));
+/// Only the trading core makes a `DurableCommand`, and tests do (06 L15). The type lies in `core`,
+/// where Rust cannot reserve its constructor for one other crate. So nothing else has its name, and
+/// the name is looked for in every source file: it stands there whatever the type is called.
+mod durable_command {
+    use super::{Workspace, json, read_text};
+    use std::path::{Path, PathBuf};
+    use std::{fs, io};
+
+    pub fn violations(metadata: &[u8]) -> Result<Vec<String>, String> {
+        // In two parts, so that it does not stand in this file.
+        const NAME: &str = concat!("after_durable", "_record");
+        let definition = format!("    pub fn {NAME}(command: VenueCommand) -> Self {{");
+        let metadata = json(metadata)?;
+        let (mut found, mut definitions) = (Vec::new(), 0);
+        for member in Workspace::from_metadata(&metadata)?.members {
+            let folder = member.manifest.with_file_name("");
+            let files = sources(&folder)
+                .map_err(|error| format!("{} could not be read: {error}", folder.display()))?;
+            for path in files {
+                let text = read_text(&path, &|path| fs::read_to_string(path))?;
+                let file = path.strip_prefix(&folder).unwrap_or(&path);
+                let module = file.with_extension("");
+                let trading_core =
+                    member.name == "runtime" && module.starts_with("src/trading_core");
+                let mut lines = outside_tests(&text);
+                lines.retain(|line| line.contains(NAME));
+                for line in lines {
+                    if member.name == "core" && line == definition {
+                        definitions += 1;
+                    } else if !trading_core && !file.starts_with("tests") {
+                        let (member, file) = (member.name, file.display());
+                        found.push(format!(
+                            "`{member}` makes a `DurableCommand` in `{file}`, and only \
+                             `runtime/trading_core` and tests may (06 L15): {}",
+                            line.trim()
+                        ));
+                    }
+                }
             }
         }
-        if !has_library {
-            let name = member.name;
-            found.push(format!(
-                "`{name}` has no library `src/lib.rs` for the M0 gate to read (27 §3, T-G-011)"
+        if definitions != 1 {
+            return Err(format!(
+                "`core` defines `{NAME}` of `DurableCommand` {definitions} times and not once"
             ));
-            return Ok(found);
         }
-        let text = read_text(&library, read)?;
-        if let Some(index) = text.lines().position(may_hold_an_item) {
-            let line = index + 1;
-            let what = format!(
-                "holds at line {line} of `src/lib.rs` something other than a blank line, a `//` \
-                 comment or a one-line `#![...]` of letters, digits, spaces and `_:,()`"
-            );
-            found.push(refused(member, &what));
+        found.sort();
+        Ok(found)
+    }
+
+    fn sources(folder: &Path) -> io::Result<Vec<PathBuf>> {
+        let mut found = Vec::new();
+        for entry in fs::read_dir(folder)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                found.extend(sources(&path)?);
+            } else if path.extension().is_some_and(|ending| ending == "rs") {
+                found.push(path);
+            }
         }
         Ok(found)
     }
 
-    /// Decided without a parser, and strict: a line that only looks like an item is refused too.
-    fn may_hold_an_item(line: &str) -> bool {
-        // These characters open no string and no comment and close no bracket, so the attribute
-        // ends where the line does: not before, and not on a later line.
-        let plain = |c: char| c.is_ascii_alphanumeric() || "_:,() ".contains(c);
-        let attribute = line.strip_prefix("#![").and_then(|a| a.strip_suffix(']'));
-        let whole = attribute.is_some_and(|inner| inner.chars().all(plain));
-        !(line.is_empty() || line.starts_with("//") || whole)
-    }
-
-    fn refused(member: &Member, what: &str) -> String {
-        let name = member.name;
-        format!("`{name}` {what}, which M0 does not allow (27 §3, T-G-011)")
+    /// The lines of a file without its module `tests`. `cargo fmt` puts the end of the module at the
+    /// start of a line.
+    fn outside_tests(text: &str) -> Vec<&str> {
+        let mut outside = Vec::new();
+        let (mut lines, mut for_tests) = (text.lines(), false);
+        while let Some(line) = lines.next() {
+            if for_tests && line.ends_with("mod tests {") {
+                lines.find(|line| *line == "}");
+            } else {
+                outside.push(line);
+            }
+            for_tests = line == "#[cfg(test)]";
+        }
+        outside
     }
 }
 
@@ -340,19 +534,38 @@ mod tests {
     /// What cargo reports for a workspace, and the files the test reads beside it.
     struct Sample {
         metadata: Value,
+        app: String,
         files: BTreeMap<PathBuf, String>,
     }
 
     impl Sample {
-        /// The members of the table, each an empty library that depends on nothing.
+        /// The members of the table, each a library that depends on nothing.
         fn new() -> Self {
-            let metadata =
-                json!({ "packages": [], "workspace_members": [], "resolve": { "nodes": [] } });
-            let files = BTreeMap::new();
-            let mut sample = Self { metadata, files };
+            let metadata = json!({
+                "packages": [],
+                "workspace_members": [],
+                "resolve": { "nodes": [] },
+                "workspace_root": "w",
+            });
+            // As cargo prints it: one system after the other, and what it has shown before marked.
+            let app = "|desktop v2.0.0 (/w/desktop)\n\
+                       |core v0.0.0 (/w/core)\n\
+                       default,std|serde v1.0.230\n\
+                       |core v0.0.0 (/w/core) (*)\n\
+                       \n\
+                       |desktop v2.0.0 (/w/desktop)\n";
+            let (app, files) = (app.to_owned(), BTreeMap::new());
+            let mut sample = Self {
+                metadata,
+                app,
+                files,
+            };
             for (name, _) in CRATE_TABLE {
                 sample.add_member(name);
             }
+            let config = r#"{ "build": { "devUrl": "", "frontendDist": "" } }"#;
+            sample.write("desktop", "tauri.conf.json", config);
+            sample.write(".cargo", "config.toml", ALIAS);
             sample
         }
 
@@ -360,7 +573,6 @@ mod tests {
             self.add_package(name, Value::Null);
             self.list("/workspace_members").push(json!(id(name)));
             self.write(name, "Cargo.toml", "[lints]\nworkspace = true\n");
-            self.write(name, "src/lib.rs", "//! Text.\n\n#![forbid(unsafe_code)]\n");
         }
 
         fn add_package(&mut self, name: &str, source: Value) {
@@ -370,7 +582,6 @@ mod tests {
                 "source": source,
                 "manifest_path": format!("w/{name}/Cargo.toml"),
                 "dependencies": [],
-                "targets": [{ "kind": ["lib"], "src_path": format!("w/{name}/src/lib.rs") }],
             }));
             let node = json!({ "id": id(name), "dependencies": [] });
             self.list("/resolve/nodes").push(node);
@@ -406,7 +617,14 @@ mod tests {
         }
 
         fn result(&self) -> Result<Vec<String>, String> {
-            violations(self.metadata.to_string().as_bytes(), &|path| {
+            self.result_on([self; 3])
+        }
+
+        /// With what each system of the app takes from the graph.
+        fn result_on(&self, systems: [&Self; 3]) -> Result<Vec<String>, String> {
+            let [metadata, a, b, c] = [self, systems[0], systems[1], systems[2]]
+                .map(|sample| sample.metadata.to_string().into_bytes());
+            violations(&metadata, &[a, b, c], self.app.as_bytes(), &|path| {
                 let text = self.files.get(path).cloned();
                 text.ok_or_else(|| io::ErrorKind::NotFound.into())
             })
@@ -416,6 +634,8 @@ mod tests {
             self.result().unwrap()
         }
     }
+
+    const ALIAS: &str = "[alias]\nxtask = \"run --package xtask --\"\n";
 
     /// Unlike the name, so that a rule that takes one for the other finds nothing.
     fn id(name: &str) -> String {
@@ -556,104 +776,267 @@ mod tests {
         (name != "adapters").then_some(line)
     }
 
+    /// The part of 06 L2 that the graph shows.
     #[test]
-    fn t_g_011_no_engine_crate_reaches_a_network_library() {
-        const ENGINE_CRATES: [&str; 8] = [
-            "core", "market", "trading", "adapters", "storage", "research", "api", "runtime",
-        ];
-        for library in ["ibapi", "reqwest", "tokio-tungstenite", "lettre", "tokio"] {
-            for name in ENGINE_CRATES {
+    fn t_a_002_only_runtime_depends_on_adapters_and_no_other_crate_names_a_broker_library() {
+        for (name, _) in CRATE_TABLE.iter().filter(|(name, _)| *name != "adapters") {
+            let mut sample = Sample::new();
+            sample.depend(name, "adapters");
+            assert_eq!(sample.violations().is_empty(), *name == "runtime", "{name}");
+            for library in ["ibapi", "reqwest", "tokio-tungstenite"] {
                 let mut sample = Sample::new();
                 sample.add_package(library, json!(CRATES_IO));
                 sample.depend(name, library);
-                let named = names_a_library(name, library).filter(|_| library != "tokio");
-                let reached = format!("`{name}` reaches `{library}`, which M0 does not allow");
-                let mut expected = Vec::from_iter(named);
-                expected.push(reached + " (27 §3, T-G-011)");
-                assert_eq!(sample.violations(), expected);
+                let refused = names_a_library(name, library).unwrap();
+                assert!(sample.violations().contains(&refused), "{refused}");
             }
+        }
+    }
+
+    #[test]
+    fn t_g_011_no_crate_reaches_a_broker_or_message_library() {
+        let reached = |name: &str, library: &str| {
+            format!("`{name}` reaches `{library}`, which M1 does not allow (27 §3, T-G-011)")
+        };
+        for library in ["ibapi", "reqwest", "tokio-tungstenite", "lettre"] {
+            for (name, _) in CRATE_TABLE {
+                let mut sample = Sample::new();
+                sample.add_package(library, json!(CRATES_IO));
+                sample.depend(name, library);
+                let mut expected = Vec::from_iter(names_a_library(name, library));
+                expected.push(reached(name, library));
+                assert_eq!(sample.violations(), expected);
+
+                // Through other crates, and round in a circle.
+                let mut sample = Sample::new();
+                sample.add_package("pool", json!(CRATES_IO));
+                sample.add_package(library, json!(CRATES_IO));
+                sample.depend(name, "pool");
+                sample.depend("pool", library);
+                sample.depend(library, "pool");
+                assert_eq!(sample.violations(), [reached(name, library)]);
+            }
+
+            // For `desktop` each of its three systems counts: Tauri names `reqwest` for a phone.
+            let mut phone = Sample::new();
+            phone.add_package("tauri", json!(CRATES_IO));
+            phone.add_package(library, json!(CRATES_IO));
+            phone.depend("desktop", "tauri");
+            phone.depend("tauri", library);
+            let clean = Sample::new();
+            assert_eq!(phone.result_on([&clean; 3]), Ok(vec![]));
+            for at in 0..3 {
+                let mut systems = [&clean; 3];
+                systems[at] = &phone;
+                let expected = Ok(vec![reached("desktop", library)]);
+                assert_eq!(clean.result_on(systems), expected, "{at}");
+            }
+        }
+    }
+
+    #[test]
+    fn trading_does_not_reach_tokio() {
+        let refused = "`trading` reaches `tokio`, and no Tokio type may be in it \
+                       (02 §Engine, 06 L6)";
+        for (name, _) in CRATE_TABLE {
+            let mut sample = Sample::new();
+            sample.add_package("tokio", json!(CRATES_IO));
+            sample.depend(name, "tokio");
+            let expected = Vec::from_iter((*name == "trading").then_some(refused));
+            assert_eq!(sample.violations(), expected, "{name}");
         }
         let mut sample = Sample::new();
         sample.add_package("tokio", json!(CRATES_IO));
-        sample.depend("xtask", "tokio");
-        assert_eq!(sample.result(), Ok(vec![]));
+        sample.depend("trading", "market");
+        sample.depend("market", "tokio");
+        assert_eq!(sample.violations(), [refused]);
     }
 
     #[test]
-    fn t_g_011_a_network_library_is_found_through_other_crates() {
-        let mut sample = Sample::new();
-        for name in ["pool", "tokio"] {
-            sample.add_package(name, json!(CRATES_IO));
-        }
-        sample.depend("storage", "pool");
-        sample.depend("pool", "tokio");
-        sample.depend("tokio", "pool");
-        assert_eq!(
-            sample.violations(),
-            ["`storage` reaches `tokio`, which M0 does not allow (27 §3, T-G-011)"]
-        );
-    }
-
-    #[test]
-    fn t_g_011_an_item_in_a_crate_that_stays_empty_is_refused() {
-        // One character each: a quote or a comment runs on, so that a later line may close it and
-        // hold an item.
-        let refused = |c: &char| c.is_ascii_punctuation() && !"_:,()".contains(*c);
-        let attributes = ('!'..='~').filter(refused).map(|c| format!("#![a{c}]"));
-        let lines = [
-            "pub mod quotes;",
-            "/* a block comment */",
-            "#![allow(",
-            "#![allow(dead_code)] mod quotes; //]",
-            "#[cfg(test)]",
-        ];
-        for line in lines.map(str::to_owned).into_iter().chain(attributes) {
-            for name in ["market", "trading", "adapters", "research"] {
-                let mut sample = Sample::new();
-                sample.write(name, "src/lib.rs", &format!("//! Text.\n\n{line}\n"));
+    fn no_crate_of_ours_is_in_the_app_with_a_feature_on() {
+        for (name, _) in CRATE_TABLE {
+            for on in ["contract-suite", "default", "default,measure"] {
+                let app = Sample::new().app;
+                let line = format!("{on}|{name} v0.0.0 (/w/{name}) (*)\n");
                 let expected = format!(
-                    "`{name}` holds at line 3 of `src/lib.rs` something other than a blank line, \
-                     a `//` comment or a one-line `#![...]` of letters, digits, spaces and \
-                     `_:,()`, which M0 does not allow (27 §3, T-G-011)"
+                    "`{name}` is in the app with a feature on, and none may be (M1-104): {on}"
                 );
-                assert_eq!(sample.violations(), [expected], "{line}");
+                // On the first system and on the last, before and after a line without it.
+                for app in [format!("{line}{app}"), format!("{app}{line}")] {
+                    let mut sample = Sample::new();
+                    sample.app = app;
+                    assert_eq!(sample.violations(), [&*expected]);
+                }
             }
         }
-        let mut sample = Sample::new();
-        sample.write("storage", "src/lib.rs", "pub mod journal;\n");
-        assert_eq!(sample.result(), Ok(vec![]));
     }
 
     #[test]
-    fn t_g_011_a_crate_that_stays_empty_has_only_its_library() {
-        let other = "`market` has the target `w/market/build.rs`, which M0 does not allow \
-                     (27 §3, T-G-011)";
-        let no_library = "`market` has no library `src/lib.rs` for the M0 gate to read \
-                          (27 §3, T-G-011)";
-        let build = json!({ "kind": ["custom-build"], "src_path": "w/market/build.rs" });
+    fn no_file_beside_the_manifests_switches_a_feature_on() {
+        // A runner may be a command with its own arguments, and `features` the short form of it.
+        for key in ["features", "runner", "beforeBuildCommand"] {
+            let mut sample = Sample::new();
+            let config = json!({ "build": { "devUrl": "", (key): ["runtime/contract-suite"] } });
+            sample.write("desktop", "tauri.conf.json", &config.to_string());
+            let refused = format!(
+                "`tauri.conf.json` of `desktop` has `build.{key}`, which could switch a feature \
+                 on (M1-104)"
+            );
+            assert_eq!(sample.violations(), [refused]);
+        }
 
+        let flags = "[build]\nrustflags = [\"--cfg\", \"feature=\\\"contract-suite\\\"\"]\n";
+        for config in [format!("{ALIAS}{flags}"), flags.to_owned(), String::new()] {
+            let mut sample = Sample::new();
+            sample.write(".cargo", "config.toml", &config);
+            let refused = "`.cargo/config.toml` holds more or less than the alias `xtask`, and it \
+                           could switch a feature on (M1-104)";
+            assert_eq!(sample.violations(), [refused]);
+        }
         let mut sample = Sample::new();
-        sample.list("/packages/1/targets").push(build.clone());
-        assert_eq!(sample.violations(), [other]);
+        sample.files.remove(Path::new("w/.cargo/config.toml"));
+        assert!(sample.result().unwrap_err().contains("config.toml"));
+        let mut sample = Sample::new();
+        sample.write(".cargo", "config", flags);
+        let refused = "the workspace has the file `.cargo/config`, which could switch a feature \
+                       on (M1-104)";
+        assert_eq!(sample.violations(), [refused]);
 
-        sample.metadata["packages"][1]["targets"] = json!([build]);
-        assert_eq!(sample.violations(), [other, no_library]);
+        for name in [
+            "tauri.linux.conf.json",
+            "tauri.linux.conf.json5",
+            "Tauri.linux.toml",
+            "tauri.macos.conf.json",
+            "tauri.macos.conf.json5",
+            "Tauri.macos.toml",
+            "tauri.windows.conf.json",
+            "tauri.windows.conf.json5",
+            "Tauri.windows.toml",
+            ".cargo/config",
+            ".cargo/config.toml",
+        ] {
+            let mut sample = Sample::new();
+            sample.write("desktop", name, "");
+            let refused = format!(
+                "`desktop` has the file `{name}`, which could switch a feature on (M1-104)"
+            );
+            assert_eq!(sample.violations(), [refused]);
+        }
 
-        let moved = json!({ "kind": ["lib"], "src_path": "w/market/src/other.rs" });
-        sample.metadata["packages"][1]["targets"] = json!([moved]);
-        let other = other.replace("build.rs", "src/other.rs");
-        assert_eq!(sample.violations(), [other.as_str(), no_library]);
+        // Not JSON, although the bundler would read it, and not there.
+        let mut sample = Sample::new();
+        sample.write(
+            "desktop",
+            "tauri.conf.json",
+            "{ build: { features: ['x'] } }",
+        );
+        assert!(sample.result().unwrap_err().contains("is not JSON"));
+        for config in ["{}", r#"{ "build": [] }"#] {
+            sample.write("desktop", "tauri.conf.json", config);
+            assert!(sample.result().unwrap_err().contains("gives no `build`"));
+        }
+        sample.files.remove(Path::new("w/desktop/tauri.conf.json"));
+        assert!(sample.result().unwrap_err().contains("tauri.conf.json"));
+    }
+
+    #[test]
+    fn a_file_of_the_bundler_that_cannot_be_read_is_not_taken_as_absent() {
+        let sample = Sample::new();
+        let metadata = sample.metadata.to_string().into_bytes();
+        let systems = [&metadata; 3].map(Clone::clone);
+        let found = violations(&metadata, &systems, sample.app.as_bytes(), &|path| {
+            if path.ends_with("Tauri.linux.toml") {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            let text = sample.files.get(path).cloned();
+            text.ok_or_else(|| io::ErrorKind::NotFound.into())
+        });
+        let refused = "`desktop` has the file `Tauri.linux.toml`, which could switch a feature on \
+                       (M1-104)";
+        assert_eq!(found, Ok(vec![refused.to_owned()]));
+    }
+
+    #[test]
+    fn a_tree_that_cannot_be_read_is_never_taken_as_an_app_without_features() {
+        for (app, message) in [
+            ("", "does not show `desktop`"),
+            ("|core v0.0.0 (/w/core)\n", "does not show `desktop`"),
+            ("|desktop v2.0.0\ncore v0.0.0\n", "the line `core v0.0.0`"),
+            ("|desktop v2.0.0\n|core\n", "the line `|core`"),
+        ] {
+            let mut sample = Sample::new();
+            sample.app = app.to_owned();
+            let error = sample.result().unwrap_err();
+            assert!(error.contains(message), "{app}: {error}");
+        }
+        let metadata = Sample::new().metadata.to_string().into_bytes();
+        let systems = [&metadata; 3].map(Clone::clone);
+        let error = violations(&metadata, &systems, b"\xff", &|_| Ok(String::new()));
+        assert!(error.unwrap_err().contains("is not text"));
+    }
+
+    /// The build of the app is asked for as such: its three systems, and not what its tests add.
+    #[cfg(unix)]
+    #[test]
+    fn a_cargo_that_does_not_show_the_app_fails_the_test() {
+        let temp = crate::tests::Temp::new("arch");
+        let cargo = temp.script("cargo", "[ \"$1\" = metadata ]");
+        let step = "`cargo tree --package desktop --edges no-dev --prefix none --format {f}|{p} \
+                    --target aarch64-apple-darwin --target x86_64-pc-windows-msvc \
+                    --target x86_64-unknown-linux-gnu`";
+        let failure = check(cargo.as_os_str(), Path::new(".")).unwrap_err();
+        assert!(
+            failure.starts_with(&format!("xtask: {step} failed: ")),
+            "{failure}"
+        );
+        for system in [
+            "aarch64-apple-darwin",
+            "x86_64-pc-windows-msvc",
+            "x86_64-unknown-linux-gnu",
+        ] {
+            let temp = crate::tests::Temp::new(system);
+            let asked =
+                format!("metadata --format-version 1 --all-features --filter-platform {system}");
+            let cargo = temp.script("cargo", &format!("[ \"$*\" != \"{asked}\" ]"));
+            let failure = check(cargo.as_os_str(), Path::new(".")).unwrap_err();
+            let step = format!("xtask: `cargo {asked}` failed: ");
+            assert!(failure.starts_with(&step), "{failure}");
+        }
     }
 
     #[test]
     fn metadata_that_cannot_be_read_is_never_taken_as_empty() {
+        let sample = Sample::new();
+        let whole = sample.metadata.to_string().into_bytes();
+        let read = |path: &Path| {
+            let text = sample.files.get(path).cloned();
+            text.ok_or_else(|| io::ErrorKind::NotFound.into())
+        };
+        let app = sample.app.as_bytes();
+        let clean = [&whole; 3].map(Clone::clone);
+        assert_eq!(violations(&whole, &clean, app, &read), Ok(vec![]));
+        // Nor is that of one system, or one that does not hold `desktop`.
+        let mut other = Sample::new();
+        let members = other.list("/workspace_members");
+        members.retain(|member| *member != id("desktop"));
+        for text in ["", "{}", "[]", &other.metadata.to_string()] {
+            for at in 0..3 {
+                let mut systems = clean.clone();
+                systems[at] = text.as_bytes().to_vec();
+                assert!(
+                    violations(&whole, &systems, app, &read).is_err(),
+                    "{at} {text}"
+                );
+            }
+        }
         for text in ["", "{}", "[]"] {
-            assert!(violations(text.as_bytes(), &|_| Ok(String::new())).is_err());
+            assert!(violations(text.as_bytes(), &clean, app, &read).is_err());
         }
         for (parent, key) in [
             ("", "packages"),
             ("", "workspace_members"),
             ("", "resolve"),
+            ("", "workspace_root"),
             ("/resolve", "nodes"),
             ("/resolve/nodes/1", "id"),
             ("/resolve/nodes/1", "dependencies"),
@@ -670,13 +1053,6 @@ mod tests {
         let mut sample = Sample::new();
         sample.list("/resolve/nodes").clear();
         assert!(sample.result().unwrap_err().contains("id of core"));
-    }
-
-    #[test]
-    fn t_g_011_targets_that_cannot_be_read_are_never_taken_as_empty() {
-        assert_field_is_needed("/packages/1", "targets");
-        assert_field_is_needed("/packages/1/targets/0", "kind");
-        assert_field_is_needed("/packages/1/targets/0", "src_path");
     }
 
     /// Package 1 is `market`, which every rule reads.
@@ -719,5 +1095,83 @@ mod tests {
         assert!(failure("false").starts_with(&format!("xtask: {step} failed: ")));
         assert!(failure("no-such-program").contains(step));
         assert!(failure("true").starts_with("xtask: the architecture test failed: "));
+    }
+
+    /// What `check` says of the members of the table with these sources on the disk.
+    #[cfg(unix)]
+    fn check_on_disk(sources: &[(&str, &str)]) -> Result<(), String> {
+        let temp = crate::tests::Temp::new("sources");
+        let mut sample = Sample::new();
+        for (path, text) in sources {
+            sample.write("", path, text);
+        }
+        for (path, text) in &sample.files {
+            let path = temp.0.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        let root = temp.0.join("w").display().to_string();
+        let metadata = sample.metadata.to_string();
+        let metadata = metadata.replace("\"w/", &format!("\"{root}/"));
+        let metadata = metadata.replace("\"w\"", &format!("\"{root}\""));
+        fs::write(temp.0.join("metadata"), metadata).unwrap();
+        fs::write(temp.0.join("tree"), sample.app).unwrap();
+        let cargo = temp.script("cargo", "cat \"$(dirname \"$0\")/$1\"");
+        check(cargo.as_os_str(), Path::new("."))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_trading_core_and_tests_make_a_durable_command() {
+        const DEFINED_IN: &str = "core/src/trading_types/venue.rs";
+        const DEFINITION: &str =
+            "impl X {\n    pub fn after_durable_record(command: VenueCommand) -> Self {\n";
+        const CALL: &str = "    let command = Released::after_durable_record(command);\n";
+        let tests = format!("use x;\n\n#[cfg(test)]\nmod tests {{\n{CALL}}}\n");
+        let (outside, item) = (
+            format!("{tests}\nfn send() {{\n{CALL}}}\n"),
+            format!("use x;\n\n#[cfg(test)]\nuse y;\n\nfn send() {{\n{CALL}}}\n"),
+        );
+        for (path, text) in [
+            ("runtime/src/trading_core.rs", CALL),
+            ("runtime/src/trading_core/release.rs", CALL),
+            ("runtime/tests/scenario/venue.rs", CALL),
+            ("adapters/src/venue.rs", &tests),
+            ("adapters/src/venue.md", CALL),
+        ] {
+            let sources = [(DEFINED_IN, DEFINITION), (path, text)];
+            assert_eq!(check_on_disk(&sources), Ok(()), "{path}");
+        }
+        for (member, file, text) in [
+            ("runtime", "src/trading_core_2.rs", CALL),
+            ("runtime", "src/engine.rs", CALL),
+            ("trading", "src/trading_core.rs", CALL),
+            ("adapters", "src/tests/venue.rs", CALL),
+            ("adapters", "src/venue.rs", &outside),
+            ("adapters", "src/venue.rs", &item),
+            ("core", "src/event.rs", CALL),
+            ("desktop", "build.rs", CALL),
+            ("xtask", "src/main.rs", CALL),
+        ] {
+            let path = format!("{member}/{file}");
+            let sources = [(DEFINED_IN, DEFINITION), (&path, text)];
+            let refused = format!(
+                "`{member}` makes a `DurableCommand` in `{file}`, and only `runtime/trading_core` \
+                 and tests may (06 L15): {}\n\
+                 xtask: the architecture test failed: violations found: 1",
+                CALL.trim()
+            );
+            assert_eq!(check_on_disk(&sources), Err(refused));
+        }
+        // Without the name the rule would find nothing.
+        let twice = DEFINITION.repeat(2);
+        for (text, times) in [("impl X {\n", 0), (&twice, 2)] {
+            let error = check_on_disk(&[(DEFINED_IN, text)]).unwrap_err();
+            let expected = format!(
+                "xtask: the architecture test failed: `core` defines `after_durable_record` of \
+                 `DurableCommand` {times} times and not once"
+            );
+            assert_eq!(error, expected);
+        }
     }
 }

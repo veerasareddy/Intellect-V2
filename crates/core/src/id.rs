@@ -1,6 +1,8 @@
 //! Identifiers and hashes, and the one place an identifier is made (05 §1, 04 §4).
 
 use crate::time::TsNs;
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 use std::error::Error;
 use std::fmt;
@@ -127,6 +129,19 @@ macro_rules! uuid_v7 {
                 self.0.as_bytes()
             }
         }
+
+        impl Serialize for $name {
+            fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+                self.as_bytes().serialize(to)
+            }
+        }
+
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+                let bytes = <[u8; 16]>::deserialize(from)?;
+                Self::from_bytes(bytes).map_err(D::Error::custom)
+            }
+        }
     )+};
 }
 
@@ -143,6 +158,8 @@ uuid_v7! {
     TradeId;
     /// The identity of a receipt, the same for all its revisions.
     ReceiptId;
+    /// The identity of a data directory. It names the owner's items in the OS keychain.
+    InstallId;
 }
 
 macro_rules! drawn_by_the_engine {
@@ -155,7 +172,7 @@ macro_rules! drawn_by_the_engine {
     )+};
 }
 
-drawn_by_the_engine!(EventId, DecisionId, OrderId, TradeId, ReceiptId);
+drawn_by_the_engine!(EventId, DecisionId, OrderId, TradeId, ReceiptId, InstallId);
 
 /// `T-` and the last 30 bits of the id, which are random, in Crockford's base32. For people only:
 /// two trades can show the same six characters.
@@ -173,7 +190,7 @@ impl fmt::Display for TradeId {
 }
 
 /// One revision of a receipt: 0 is provisional, 1 is final or void, 2 and up are revised.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ReceiptRevision {
     pub receipt_id: ReceiptId,
     pub revision: u32,
@@ -183,7 +200,7 @@ pub struct ReceiptRevision {
 macro_rules! sha_256 {
     ($(#[$doc:meta])* $name:ident) => {
         $(#[$doc])*
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
         pub struct $name([u8; 32]);
 
         impl $name {
@@ -245,7 +262,7 @@ impl fmt::Display for IdempotencyKey {
 }
 
 /// A configuration version: a number that only grows, and the SHA-256 of the version's body.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ConfigVersion {
     pub number: u64,
     pub hash: [u8; 32],
@@ -298,7 +315,9 @@ mod tests {
                 }
             )+};
         }
-        check!(EventId, CommandId, DecisionId, OrderId, TradeId, ReceiptId);
+        check!(
+            EventId, CommandId, DecisionId, OrderId, TradeId, ReceiptId, InstallId
+        );
     }
 
     #[test]

@@ -751,7 +751,9 @@ mod tests {
         let mut expected = foreign(1, body, vec![]);
         expected.event_id = record.event_id;
         expected.idempotency_key = key.parse().unwrap();
-        let Event::ConfigVersionApplied(event) = &mut expected.event;
+        let Event::ConfigVersionApplied(event) = &mut expected.event else {
+            panic!("not a version: {expected:?}");
+        };
         event.cause = ConfigCause::Defaults;
         assert_eq!((seq, record), (1, expected));
     }
@@ -828,7 +830,9 @@ mod tests {
         // Nothing of them is left behind: the line starts from 14.
         assert_eq!(change(&mut authority, 80, [(KEEP, 16)]), applied(2));
         let (_, record) = temp.record(81).unwrap();
-        let Event::ConfigVersionApplied(event) = record.event;
+        let Event::ConfigVersionApplied(event) = record.event else {
+            panic!("not a version: {record:?}");
+        };
         assert_eq!(event.changes, [line(KEEP, ["14", "16"])]);
     }
 

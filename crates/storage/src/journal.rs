@@ -20,7 +20,6 @@ use intellect_core::id::{EventId, IdError, IdempotencyKey};
 use intellect_core::time::{MonoNs, TsNs};
 use rusqlite::{Connection, Transaction, TransactionBehavior, ffi, params};
 use serde::Serialize;
-use serde::de::DeserializeOwned;
 use std::fmt;
 use std::io;
 use std::iter;
@@ -382,9 +381,7 @@ fn insert(tx: &Transaction, seq: u64, record: &Record) -> rusqlite::Result<()> {
     let stream = record.stream.to_string();
     let stream_seq = next_stream_seq(tx, &stream)?;
     let event_type = record.event.event_type();
-    let payload = match &record.event {
-        Event::ConfigVersionApplied(applied) => encoded(applied)?,
-    };
+    let payload = encoded(&record.event)?;
     Row {
         seq,
         event_id: record.event_id.as_bytes(),
@@ -414,11 +411,10 @@ impl Row<'_> {
     }
 
     /// The record that was stored, the counterpart of the function `insert`. When a type gets a
-    /// second schema version, it needs one arm for each.
+    /// second schema version, each of the two is read in its own way here.
     pub(crate) fn record(&self) -> Result<Record, RecordError> {
-        let event = match EventType::from_row(self.event_type, self.schema_version)? {
-            EventType::ConfigVersionApplied => Event::ConfigVersionApplied(decoded(self.payload)?),
-        };
+        let kind = EventType::from_row(self.event_type, self.schema_version)?;
+        let event = decoded(kind, self.payload)?;
         let linked = |id: Option<&[u8; 16]>| id.map(|id| LinkedId::from_bytes(*id)).transpose();
         Ok(Record {
             event_id: EventId::from_bytes(*self.event_id)?,
@@ -503,10 +499,12 @@ pub(crate) fn checked_row<T>(
 }
 
 /// Reads a whole payload. Bytes that are left over are an error.
-fn decoded<T: DeserializeOwned>(payload: &[u8]) -> Result<T, RecordError> {
-    match postcard::take_from_bytes(payload)? {
-        (value, []) => Ok(value),
-        (_, rest) => Err(RecordError::LeftOver(rest.len())),
+fn decoded(kind: EventType, payload: &[u8]) -> Result<Event, RecordError> {
+    let mut from = postcard::Deserializer::from_bytes(payload);
+    let event = Event::read(kind, &mut from)?;
+    match from.finalize()? {
+        [] => Ok(event),
+        rest => Err(RecordError::LeftOver(rest.len())),
     }
 }
 
@@ -586,7 +584,7 @@ impl std::error::Error for JournalError {}
 mod tests {
     use super::*;
     use intellect_core::event::{
-        ConfigCause, ConfigChange, ConfigVersionApplied, Stream, WaitsFor,
+        ConfigCause, ConfigChange, ConfigVersionApplied, OwnerProfileChanged, Stream, WaitsFor,
     };
     use intellect_core::id::CommandId;
     use rusqlite::types::Value;
@@ -710,7 +708,9 @@ mod tests {
     }
 
     fn number(record: &Record) -> u64 {
-        let Event::ConfigVersionApplied(applied) = &record.event;
+        let Event::ConfigVersionApplied(applied) = &record.event else {
+            panic!("not a version: {record:?}");
+        };
         applied.number
     }
 
@@ -894,7 +894,9 @@ mod tests {
         let temp = Temp::new("row");
         let mut first = record(5_000_000_000);
         first.causation_id = Some(linked(7));
-        let Event::ConfigVersionApplied(applied) = &mut first.event;
+        let Event::ConfigVersionApplied(applied) = &mut first.event else {
+            panic!("not a version: {first:?}");
+        };
         let line = |field: &str, old: &str, new: &str| ConfigChange {
             field: field.to_owned(),
             old: old.to_owned(),
@@ -1042,9 +1044,12 @@ mod tests {
     fn a_stored_row_gives_its_record_back_and_never_one_that_was_not_written() {
         let temp = Temp::new("record");
         let mut writer = temp.writer(1, |_: &Transaction, _: &Record| Ok(()));
-        let mut records = [record(1), record(2)];
+        let mut records = [record(1), record(2), record(3)];
         records[0].causation_id = Some(linked(7));
         records[1].correlation_id = Some(linked(8));
+        // Another type in another stream.
+        records[2].stream = Stream::System;
+        records[2].event = Event::OwnerProfileChanged(OwnerProfileChanged::Recovered);
         let batch = (1..).zip(records.clone());
         writer.commit(batch).unwrap();
         let mut query = writer.db.prepare(STORED_ROWS).unwrap();
@@ -1071,8 +1076,8 @@ mod tests {
         let refused = |row: Row, message: &str| {
             assert_eq!(row.record().unwrap_err().to_string(), message);
         };
-        let event_type = 2;
-        let message = "no event type has the number 2";
+        let event_type = 0;
+        let message = "no event type has the number 0";
         refused(Row { event_type, ..row }, message);
         let schema_version = 2;
         let message = "ConfigVersionApplied has no schema version 2";

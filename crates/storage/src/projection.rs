@@ -11,5 +11,7 @@ use rusqlite::Transaction;
 pub(crate) fn project(tx: &Transaction, record: &Record) -> rusqlite::Result<()> {
     match &record.event {
         Event::ConfigVersionApplied(applied) => config::apply_version(tx, record.ts_ns, applied),
+        // Named one by one and never by a wildcard, so that no new event is forgotten here.
+        Event::OwnerProfileChanged(_) => Ok(()),
     }
 }
