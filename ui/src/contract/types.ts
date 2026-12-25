@@ -12,6 +12,18 @@ export type SystemVersionRequest = Record<symbol, never>;
 
 export type SystemVersion = { build_version: string, build_commit: string, contract_version: string, };
 
+export type OwnerCreate = { password: string, password_again: string, };
+
+export type SessionLogin = { password: string, };
+
+export type SignedIn = { recovery_code?: string, command_id: string, };
+
+export type SessionLogout = Record<symbol, never>;
+
+export type OwnerConfirmRecoveryCode = { recovery_code: string, };
+
+export type Reauth = { password: string, };
+
 export type SettingValue = boolean | number | string | Array<string> | null;
 
 export type ConfigWaitingItem = { field: string, in_force: SettingValue, value: SettingValue, version: number, waits_for: "NEXT_FLAT" | "RESTART", };
@@ -37,3 +49,333 @@ export type TopicList = { topics: Array<Topic>, };
 export type OneTopic = { topic: Topic, };
 
 export type Topic = "config";
+
+export type OptionSide = "CALL" | "PUT";
+
+export type NoFields = Record<symbol, never>;
+
+export type QuotesRequest = { symbols: Array<string>, };
+
+export type Quotes = { quotes: Array<InstrumentQuote>, };
+
+export type InstrumentQuote = { symbol: string, last: string | null, change: string | null, change_pct: string | null, quality: "WARMING" | "LIVE" | "STALE" | "DOWN" | "RECOVERING", age_ms: number | null, implied: string | null, };
+
+export type FeedHealth = { instruments: Array<InstrumentFeed>, };
+
+export type InstrumentFeed = { symbol: string, quality: "WARMING" | "LIVE" | "STALE" | "DOWN" | "RECOVERING", };
+
+export type InstrumentRequest = { symbol: string, };
+
+export type Expiries = { symbol: string, expiries: Array<string>, };
+
+export type ChainRequest = { symbol: string, expiry: string, };
+
+export type OptionChain = { symbol: string, expiry: string, spot: string | null, atm_strike: string | null, quality: "WARMING" | "LIVE" | "STALE" | "DOWN" | "RECOVERING", greeks_age_ms: number | null, strikes: Array<ChainStrike>, };
+
+export type ChainStrike = { strike: string, call: ChainOption | null, put: ChainOption | null, };
+
+export type ChainOption = { contract_id: string, bid: string | null, ask: string | null, mid: string | null, delta: string | null, gamma: string | null, theta: string | null, vega: string | null, iv: string | null, age_ms: number | null, moxy: Momentum | null, };
+
+export type BarsRequest = InstrumentBars | ContractBars;
+
+export type InstrumentBars = { symbol: string, tf: "1m" | "2m" | "5m" | "10m" | "15m" | "30m" | "1h" | "1d", sessions: number, };
+
+export type ContractBars = { contract_id: string, tf: "1m" | "2m" | "5m" | "10m" | "15m" | "30m" | "1h" | "1d", sessions: number, };
+
+export type ChartBars = { symbol: string, contract_id: string | null, tf: "1m" | "2m" | "5m" | "10m" | "15m" | "30m" | "1h" | "1d", bars: Array<ChartBar>, origins: Array<"live" | "vendor_hist" | "snapshot">, heikin_ashi: Array<HeikinAshi>, ema_8: Array<string | null>, ema_21: Array<string | null>, ema_50: Array<string | null>, ema_100: Array<string | null>, sma_18: Array<string | null>, hma_21: Array<string | null>, vwap: Array<string | null> | null, moxy: Array<MoxyPoint | null>, moxy_state: MoxyState | null, };
+
+export type ChartBar = { start: string, open: string, high: string, low: string, close: string, };
+
+export type HeikinAshi = { open: string, high: string, low: string, close: string, };
+
+export type MoxyPoint = { momentum: string, signal: string, histogram: string, };
+
+export type MoxyState = { momentum: Momentum, acceleration: Acceleration, zero_line: ZeroLine, };
+
+export type Momentum = "BULL" | "BEAR";
+
+export type Acceleration = "UP" | "DOWN";
+
+export type ZeroLine = "ABOVE" | "BELOW";
+
+export type HistoryReadiness = { instruments: Array<InstrumentReadiness>, };
+
+export type InstrumentReadiness = { symbol: string, ready_pct: string | null, gate_pct: string, entries_open: boolean, complete: number, fillable: number, filling: Array<string>, gapped: Array<string>, listed_late: Array<string>, vendor_unavailable: Array<string>, unfilled: Array<string>, oldest_incomplete: string | null, source: "tastytrade" | "ibkr" | "synthetic" | null, last_topup: string | null, next_topup: string | null, vog_ready: number, vog_min_bars: number, moxy_ready: number, moxy_min_bars: number, full_history: number, window_sessions: number, };
+
+export type Strikes = { symbol: string, currency: string, zone: string, atm_strike: string | null, min_bars: number, instruments: Array<string>, strikes: Array<StrikeHistory>, };
+
+export type StrikeHistory = { contract_id: string, side: OptionSide, strike: string, state: "UNFILLED" | "FILLING" | "COMPLETE" | "GAPPED" | "LISTED_LATE" | "VENDOR_UNAVAILABLE", bars: number, };
+
+export type MarketContext = { symbol: string, vix: VixLevel | null, expected_move: ExpectedMove | null, moxy_calls: MoxyState | null, moxy_puts: MoxyState | null, strikes_ready: number, strikes_total: number, };
+
+export type VixLevel = { value: string, regime: "under_15" | "15_to_20" | "20_to_25" | "from_25", };
+
+export type ExpectedMove = { amount: string, low: string, high: string, };
+
+export type Known<T> = { "value": T } | { "unknown": string };
+
+export type Intelligence = { symbol: string, instruments: Array<string>, now: string, expiry: string | null, spot: string | null, currency: string, signal: SignalVote, iv: IvRegime, expected_move: Known<MoveCard>, put_call: Known<PutCall>, gamma: Known<GammaExposure>, zones: StrikeZones, moxy: MoxyAggregate, };
+
+export type Lean = "BULL" | "BEAR" | "NEUTRAL";
+
+export type SignalVote = { lean: Lean, enough: boolean, voted: number, up: number, neither: number, down: number, };
+
+export type IvRegime = { call_iv: Known<string>, put_iv: Known<string>, atm_iv: Known<string>, realised: Known<RealisedVolatility>, iv_to_realised: Known<string>, favours: Known<Favours>, iv_rank: Known<string>, spread: Known<string>, gamma: Known<string>, theta: Known<string>, vega: Known<string>, };
+
+export type RealisedVolatility = { value: string, sessions: number, };
+
+export type Favours = "BUYERS" | "SELLERS" | "FAIR";
+
+export type MoveCard = { pct: string, prior_close: Known<string>, lean: Known<Lean>, amount: string, low: string, high: string, };
+
+export type PutCall = { ratio: string, call_premium: string, put_premium: string, call_share: string, lean: Lean, };
+
+export type GammaExposure = { currency: string, net_gex: string, regime: GammaRegime, call_wall: string | null, put_wall: string | null, top_calls: Array<StrikeExposure>, };
+
+export type GammaRegime = "SHORT" | "LONG";
+
+export type StrikeExposure = { strike: string, gex: string, };
+
+export type StrikeZones = { max_pain: Known<string>, atm_gamma: Known<string>, resistance: Array<StrikeGamma>, support: Array<StrikeGamma>, lean: Known<Lean>, };
+
+export type StrikeGamma = { strike: string, gamma: string, };
+
+export type MoxyAggregate = { calls: Known<MoxySide>, puts: Known<MoxySide>, lean: Known<Lean>, };
+
+export type MoxySide = { points: Array<AggregatePoint>, state: MoxyState, strikes: number, left_out: number, };
+
+export type AggregatePoint = { start: string, momentum: string, signal: string, histogram: string, };
+
+export type PlayerSessions = { sessions: Array<PlayerSession>, };
+
+export type PlayerSession = { session: string, kind: SessionKind, date: string, };
+
+export type SessionKind = "RECORDED" | "SYNTHETIC";
+
+export type PlayerControl = { "action": "LOAD" } & PlayerLoad | { "action": "PLAY" } & NoFields | { "action": "PAUSE" } & NoFields | { "action": "STEP" } & NoFields | { "action": "LEAVE" } & PlayerLeave;
+
+export type PlayerLoad = { session: string, start_capital: string, runs: PlayedWith, token: string | null, };
+
+export type PlayerLeave = { token: string | null, };
+
+export type PlayedWith = "SHIPPED" | "OWN";
+
+export type PlayerState = { loaded: LoadedSession | null, };
+
+export type LoadedSession = { start_capital: string, runs: PlayedWith, position: string, playing: boolean, broker_unwatched: boolean, session: string, kind: SessionKind, date: string, };
+
+export type ConfigSchema = { fields: Array<ConfigField>, labels: { [key in string]: string }, };
+
+export type ConfigField = { id: string, entry: string, items: Array<string>, section: string, label: string, help: string, level: FieldLevel, unit: string | null, factor: string | null, type: FieldType, min: SettingValue, max: SettingValue, default: SettingValue, choices: Array<FieldChoice>, zone: string | null, scope: FieldScope, activation: FieldActivation, ui_widget: FieldWidget, };
+
+export type FieldLevel = "basic" | "advanced";
+
+export type FieldType = "bool" | "int" | "pct" | "px" | "money" | "minutes" | "seconds" | "enum" | "time" | "text" | "list";
+
+export type FieldChoice = { value: string, label: string, };
+
+export type FieldScope = "global" | "instrument" | "strategy" | "scanner" | "venue";
+
+export type FieldActivation = "HOT" | "NEXT_TRADE" | "NEXT_FLAT" | "RESTART";
+
+export type FieldWidget = "toggle" | "number" | "percent" | "select" | "time" | "chips" | "table";
+
+export type ConfigValidate = CheckDraft | CheckRollback;
+
+export type CheckDraft = { draft_hash: string, };
+
+export type CheckRollback = { rollback_to: number, values: { [key in string]: SettingValue }, };
+
+export type ConfigChecked = { base: number, draft_hash: string | null, valid: boolean, fields: Array<CheckedField>, left_out: Array<string>, strategies: Array<CheckedStrategy>, command_id: string, };
+
+export type CheckedField = { field: string, old: SettingValue, new: SettingValue, problem: string | null, takes_effect: TakesEffect | null, reauth: ReauthFor | null, };
+
+export type TakesEffect = "NOW" | "NEXT_TRADE" | "NEXT_FLAT" | "RESTART";
+
+export type ReauthFor = "RAISES_RISK_LIMIT" | "AUTOMATIC_BUYBACK";
+
+export type CheckedStrategy = { id: string, version: number, refused: string | null, reauth: ReauthFor | null, };
+
+export type ConfigRollback = { version: number, values: { [key in string]: SettingValue }, base: number, reauth: Reauth | null, };
+
+export type ConfigImport = { bundle: string, values: { [key in string]: SettingValue }, };
+
+export type ConfigBundle = { bundle: string, };
+
+export type ConfigVersions = { versions: Array<ConfigVersion>, };
+
+export type ConfigVersion = { version: number, cause: ConfigVersionCause, applied_ts_ns: number, applied: string, changes: Array<ChangedField>, };
+
+export type ConfigVersionCause = "DEFAULTS" | "OWNER_EDIT" | "ROLLBACK" | "IMPORT" | "UPDATE";
+
+export type ChangedField = { field: string, old: SettingValue, new: SettingValue, reason: string | null, };
+
+export type DefinitionKind = "SCANNER" | "STRATEGY";
+
+export type DefinitionsRequest = { kind: DefinitionKind | null, state: "DRAFT" | "ACTIVE" | "PAUSED" | "ARCHIVED" | null, };
+
+export type Definitions = { definitions: Array<DefinitionRow>, };
+
+export type DefinitionRow = { id: string, kind: DefinitionKind, name: string, state: "DRAFT" | "ACTIVE" | "PAUSED" | "ARCHIVED", version: number, draft_version: number | null, live_approved: boolean | null, open_trades: number | null, sentence: string, };
+
+export type DefinitionRequest = { id: string, };
+
+export type DefinitionDetail = { body: DefinitionBody, versions: Array<AppliedVersion>, history: Array<LifecycleStep>, id: string, kind: DefinitionKind, name: string, state: "DRAFT" | "ACTIVE" | "PAUSED" | "ARCHIVED", version: number, draft_version: number | null, live_approved: boolean | null, open_trades: number | null, sentence: string, };
+
+export type AppliedVersion = { version: number, cause: DefinitionCause, applied: string, live_approved: boolean | null, body: DefinitionBody, };
+
+export type DefinitionCause = "OWNER_EDIT" | "ROLLBACK" | "RESTORE" | "IMPORT" | "TEMPLATE";
+
+export type LifecycleStep = { at: string, event: LifecycleEvent, };
+
+export type LifecycleEvent = "CREATED" | "APPLIED" | "PAUSED" | "RESUMED" | "ARCHIVED" | "RESTORED";
+
+export type DefinitionBody = { "kind": "SCANNER" } & ScannerBody | { "kind": "STRATEGY" } & StrategyBody;
+
+export type ScannerBody = { name: string, catalogue_version: number, instrument: string | null, direction: OptionSide | null, cooldown_seconds: number | null, price_min: string | null, price_max: string | null, delta_min: string | null, delta_max: string | null, condition: ConditionGroup | null, };
+
+export type StrategyBody = { name: string, catalogue_version: number, scanner_ids: Array<string>, direction: StrategyDirection | null, instrument: string | null, target_delta: string | null, strike_from_signal: boolean | null, shield: "RAPID" | "DAY" | null, target_pct: string | null, target_pct_by_instrument: { [key in string]: string }, target_pct_by_vix: { [key in string]: string }, wealth_plan: "WM231K" | "WM232K" | "WM235K" | "WM2310K" | "WM2320K" | null, per_trade_risk_pct: string | null, time_zone: string | null, trade_windows: Array<string>, cooldown_minutes: number | null, max_concurrent: number | null, only_if: OnlyIf | null, confirm: RuleGate | null, vog: VogRules, entry_price_basis: "BID" | "MID" | "ASK" | null, entry_discount_pct: string | null, order_timeout_s: number | null, hold_to_cash_settlement: boolean | null, };
+
+export type StrategyDirection = "CALL" | "PUT" | "BOTH";
+
+export type OnlyIf = { call: RuleGate | null, put: RuleGate | null, };
+
+export type RuleGate = { preset: GatePreset, condition: ConditionGroup | null, };
+
+export type GatePreset = "OFF" | "STANDARD" | "STRICT" | "CUSTOM";
+
+export type VogRules = { bypass: boolean | null, min_bars: number | null, max_last_bar_age_min: number | null, fresh_bars: number | null, no_go_cooldown_s: number | null, };
+
+export type ConditionGroup = { group: "ALL" | "ANY" | "NOT", members: Array<ConditionNode>, };
+
+export type ConditionNode = ConditionGroup | Condition;
+
+export type Condition = { type: string, look_at: string, time_frame: "1m" | "2m" | "5m" | "10m" | "15m" | "30m" | "1h" | "1d", } & ({ [key in string]: number | string });
+
+export type ConditionValue = number | string;
+
+export type StudioCatalogue = { version: number, rules: Array<CatalogueRule>, presets: GatePresets, };
+
+export type CatalogueRule = { type: string, label: string, family: string, sentence: string, params: Array<CatalogueParam>, inputs: Array<CatalogueInput>, relations: Array<CatalogueRelation>, warmup_bars: number, semantics: string, since: number, };
+
+export type CatalogueParam = { name: string, label: string, value_type: CatalogueParamType, };
+
+export type CatalogueParamType = { "int": { min: number, max: number, default: number, } } | { "decimal": { min: string, max: string, default: string, } } | { "choice": { options: Array<string>, default: string, } };
+
+export type CatalogueInput = { look_at: string, time_frames: Array<"1m" | "2m" | "5m" | "10m" | "15m" | "30m" | "1h" | "1d">, };
+
+export type CatalogueRelation = { relation: "above" | "bullish" | "up" | "below" | "bearish" | "down" | "crosses_above" | "crosses_below" | "at_least" | "at_most" | "no_more_than" | "rising" | "falling" | "green" | "red", at_equality: "PASS" | "FAIL" | "OLD_SIDE" | "NEITHER", };
+
+export type GatePresets = { only_if: OnlyIfPresets, confirm: PresetConditions, };
+
+export type OnlyIfPresets = { call: PresetConditions, put: PresetConditions, };
+
+export type PresetConditions = { standard: ConditionGroup, strict: ConditionGroup, };
+
+export type StudioTemplates = { templates: Array<StudioTemplate>, };
+
+export type StudioTemplate = { template: string, kind: DefinitionKind, name: string, reads: Array<string>, listens_to: Array<string>, definition: string | null, };
+
+export type StudioCreate = CreateFromTemplate | CreateBlank;
+
+export type CreateFromTemplate = { template: string, };
+
+export type CreateBlank = { kind: DefinitionKind, name: string, };
+
+export type StudioCreated = { id: string, command_id: string, };
+
+export type StudioSaveDraft = { id: string, base_version: number | null, body: DefinitionBody, };
+
+export type StudioRename = { id: string, name: string, };
+
+export type StudioValidate = { id: string, draft_version: number, };
+
+export type StudioApply = { id: string, draft_hash: string, base_version: number | null, };
+
+export type StudioSwitch = { id: string, version: number, };
+
+export type StudioRestore = { id: string, reauth: Reauth | null, };
+
+export type ArchiveImpact = { id: string, kind: DefinitionKind, state: "DRAFT" | "ACTIVE" | "PAUSED" | "ARCHIVED", version: number, referenced_by: Array<ReferringStrategy>, alert_routes: Array<string>, open: OpenWork, history_kept: HistoryKept, };
+
+export type ReferringStrategy = { id: string, name: string, state: "DRAFT" | "ACTIVE" | "PAUSED" | "ARCHIVED", in_force_version: number, };
+
+export type OpenWork = { open_trades: number, working_orders: number, };
+
+export type HistoryKept = { decisions: number, trades: number, versions: number, };
+
+export type StudioPreviewed = { engine: PreviewEngine, label: string, kind: DefinitionKind, draft_hash: string, sessions: number, synthetic_sessions: number, from: string, to: string, counts: Array<PreviewCount>, samples: Array<PreviewSample>, samples_total: number, skipped: Array<PreviewSkipped>, conditions: Array<ConditionTally>, notes: Array<string>, command_id: string, };
+
+export type PreviewEngine = "REPLAY";
+
+export type PreviewCount = { key: PreviewCountKey, count: number, };
+
+export type PreviewCountKey = PreviewStep | PreviewOutcome;
+
+export type PreviewStep = "moments" | "passed" | "cooled" | "fired" | "heard";
+
+export type PreviewSample = { at: string, outcome: PreviewOutcome, scanner: string, contract: string | null, strike: string | null, premium: string | null, gates: Array<PreviewGate>, };
+
+export type PreviewOutcome = "SIGNAL" | "ENTRY" | "BYPASSED" | "OUTSIDE_WINDOW" | "COOLING" | "ONLY_IF_FAILED" | "ONLY_IF_SKIPPED" | "NO_STRIKE" | "NO_GO_WAIT" | "NO_GO" | "INSUFFICIENT_DATA";
+
+export type PreviewGate = { name: PreviewGateName, verdict: GateVerdict, recorded: Array<ConditionResult>, note: string | null, };
+
+export type PreviewGateName = "signal" | "only_if" | "confirm";
+
+export type GateVerdict = "PASS" | "FAIL" | "SKIP";
+
+export type ConditionResult = { path: Array<number>, on: string, frame: "1m" | "2m" | "5m" | "10m" | "15m" | "30m" | "1h" | "1d", type: string, result: ConditionOutcome, reason: string | null, };
+
+export type ConditionOutcome = "PASS" | "FAIL" | "SKIP" | "NOT_EVALUATED";
+
+export type PreviewSkipped = { code: "INSUFFICIENT_BARS" | "STALE" | "NO_BARS" | "NO_VALUE" | "NO_VOLUME" | "FRAME_NOT_BUILT" | "NOT_BUILT" | "RULE_UNSUPPORTED", count: number, };
+
+export type ConditionTally = { gate: PreviewGateName, path: Array<number>, type: string, on: string, frame: "1m" | "2m" | "5m" | "10m" | "15m" | "30m" | "1h" | "1d", pass: number, fail: number, skip: number, not_evaluated: number, };
+
+export type StudioChange = { id: string, kind: DefinitionKind, name: string, version: number, } & ({ "state": "DRAFT" } & DefinitionStanding | { "state": "ACTIVE" } & DefinitionStanding | { "state": "PAUSED" } & DefinitionStanding | { "state": "ARCHIVED" } & DefinitionStanding | { "state": "RENAMED" } & DefinitionStanding | { "state": "APPLIED", config_version: number, live_approved: boolean | null, } | { "state": "VALIDATED", draft_version: number, warmup_bars: { [key in string]: number }, slot_use: SlotUse, draft_hash: string, } | { "state": "REJECTED", reason_code: string, evidence: Record<string, unknown>, });
+
+export type StudioOutcome = { "state": "DRAFT" } & DefinitionStanding | { "state": "ACTIVE" } & DefinitionStanding | { "state": "PAUSED" } & DefinitionStanding | { "state": "ARCHIVED" } & DefinitionStanding | { "state": "RENAMED" } & DefinitionStanding | { "state": "APPLIED", config_version: number, live_approved: boolean | null, } | { "state": "VALIDATED", draft_version: number, warmup_bars: { [key in string]: number }, slot_use: SlotUse, draft_hash: string, } | { "state": "REJECTED", reason_code: string, evidence: Record<string, unknown>, };
+
+export type DefinitionStanding = { draft_version: number | null, live_approved: boolean | null, open_trades: number | null, };
+
+export type SlotUse = { current: number, adds: number, limit: number | null, };
+
+export type EvaluatedDefinition = { id: string, version: number, name: string, };
+
+export type Scanners = { scanners: Array<ScannerRow>, };
+
+export type ScannerRow = { id: string, name: string, state: "DRAFT" | "ACTIVE" | "PAUSED" | "ARCHIVED", per_strike: boolean, instrument: string, direction: OptionSide, sentence: string, time_frame: "1m" | "2m" | "5m" | "10m" | "15m" | "30m" | "1h" | "1d", price_min: string | null, price_max: string | null, last_signal: string | null, cooling_until: string | null, signals_today: number, };
+
+export type ScannersChange = { "scanner": ScannerRow } | { "signal": TapeRow };
+
+export type TapeRequest = { limit: number, };
+
+export type SignalTape = { signals: Array<TapeRow>, };
+
+export type TapeRow = { at: string, scanner: EvaluatedDefinition, instrument: string, side: OptionSide, contract_id: string | null, price: string | null, decision: TapeDecision | null, };
+
+export type TapeDecision = { decision_id: string, strategy: EvaluatedDefinition, outcome: DecisionOutcome, ended_by: EndedBy | null, };
+
+export type DecisionsRequest = { instrument: string | null, outcome: DecisionOutcome | null, limit: number, };
+
+export type Decisions = { decisions: Array<DecisionRow>, };
+
+export type DecisionRow = { decision_id: string, at: string, book: "LIVE" | "PAPER" | "DRY", scanner: EvaluatedDefinition | null, strategy: EvaluatedDefinition | null, instrument: string, side: OptionSide, contract_id: string | null, outcome: DecisionOutcome, ended_by: EndedBy | null, vog: "GO" | "NO_GO" | "INSUFFICIENT_DATA" | "BYPASSED" | null, bars: number | null, trade_id: string | null, };
+
+export type DecisionOutcome = "APPROVED" | "NO_TRADE" | "SUPPRESSED";
+
+export type EndedBy = { gate: "session_window" | "signal_cooling" | "strategy_rules" | "strike_selection" | "vog" | "plan_version" | "live_approval" | "sizing" | "bounds" | "risk_rails" | "plan_step" | "reservation" | "mode" | "quote_qualified" | "price_band" | "venue_ready" | "intent_valid" | "liquidation_window", reason_code: string, message: string, };
+
+export type DecisionRequest = { decision_id: string, };
+
+export type DecisionDetail = { signal: Array<JudgedNode>, gates: Array<JudgedGate>, trace: Array<TracedStage>, decision_id: string, at: string, book: "LIVE" | "PAPER" | "DRY", scanner: EvaluatedDefinition | null, strategy: EvaluatedDefinition | null, instrument: string, side: OptionSide, contract_id: string | null, outcome: DecisionOutcome, ended_by: EndedBy | null, vog: "GO" | "NO_GO" | "INSUFFICIENT_DATA" | "BYPASSED" | null, bars: number | null, trade_id: string | null, };
+
+export type JudgedGate = { gate: "session_window" | "signal_cooling" | "strategy_rules" | "strike_selection" | "vog" | "plan_version" | "live_approval" | "sizing" | "bounds" | "risk_rails" | "plan_step" | "reservation" | "mode" | "quote_qualified" | "price_band" | "venue_ready" | "intent_valid" | "liquidation_window", verdict: GateVerdict, values: Record<string, unknown>, conditions: Array<JudgedNode>, };
+
+export type JudgedNode = JudgedGroup | JudgedCondition;
+
+export type JudgedGroup = { path: Array<number>, group: "ALL" | "ANY" | "NOT", result: ConditionOutcome, };
+
+export type JudgedCondition = { values: Record<string, unknown>, path: Array<number>, on: string, frame: "1m" | "2m" | "5m" | "10m" | "15m" | "30m" | "1h" | "1d", type: string, result: ConditionOutcome, reason: string | null, };
+
+export type TracedStage = { stage: "feed_rx" | "book_published" | "indicators" | "rules" | "vog" | "proposed" | "sized" | "approved" | "order_built" | "journal_committed" | "socket_written" | "venue_ack" | "first_fill" | "protect_written" | "protect_ack", took_us: number | null, };

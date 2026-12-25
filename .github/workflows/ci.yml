@@ -100,7 +100,8 @@ jobs:
           data="$RUNNER_TEMP/self-check-data"
           results="$RUNNER_TEMP/self-check-results"
           mkdir -p "$results"
-          trap 'find "$results" -type f -print -exec cat {} \; -exec echo \;' EXIT
+          # The log of the app says why something did not hold. The data directory is a throwaway one.
+          trap 'find "$results" "$data/logs" -type f -print -exec cat {} \; -exec echo \; || true' EXIT
           if [ "$RUNNER_OS" = Linux ]; then display="xvfb-run -a"; else display=; fi
           check() { $display "$app" --data-dir "$data" --self-check "$1" "$results/$1.json"; }
           status=0; "$app" --data-dir "$data" --nonsense || status=$?
