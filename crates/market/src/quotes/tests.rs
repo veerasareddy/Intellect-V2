@@ -1227,6 +1227,7 @@ fn a_step_back_of_the_clock_ends_every_stretch() {
         let mut hub = live();
         hub.subscribes(InstrumentId::Vix, 0);
         hub.gets(3_000, price());
+        hub.gets(3_500, price());
         hub.gets(4_000, FeedEvent::Alive);
         assert!(vix(&hub, 4_000).is_some() && stretch(&hub, 4_000).is_some());
         hub
