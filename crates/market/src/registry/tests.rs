@@ -612,6 +612,24 @@ fn the_session_moves_on_when_the_regular_hours_end() {
 }
 
 #[test]
+fn the_sessions_of_an_instrument_come_in_order() {
+    let registry = shipped();
+    let all = |id| registry.sessions(id).collect::<Vec<_>>();
+    let spy = all(InstrumentId::Spy);
+    assert!(spy.windows(2).all(|pair| pair[0].date < pair[1].date));
+    // The week of Good Friday, which has no session, and the Monday after it.
+    let from = spy.iter().position(|it| it.date == date("20270324"));
+    let dates = spy[from.unwrap()..].iter().map(|it| it.date.to_string());
+    let week: Vec<_> = dates.take(3).collect();
+    assert_eq!(week, ["20270324", "20270325", "20270329"]);
+    // Each instrument has those of its own calendar: only the shares have extended hours.
+    assert!(spy.iter().all(|it| it.extended.is_some()));
+    let spx = all(InstrumentId::Spx);
+    assert!(spx.iter().all(|it| it.extended.is_none()));
+    assert_eq!(spx.len(), spy.len());
+}
+
+#[test]
 fn a_series_without_a_session_is_unknown() {
     // With records of both classes that are as old as the calendar.
     let from = (SPX_FILE, "from = \"20261224\"", "from = \"20260102\"");

@@ -242,6 +242,11 @@ impl Registry {
             .ok_or_else(|| entry.unknown())
     }
 
+    /// All sessions that the calendar of the instrument knows, from the oldest on.
+    pub fn sessions(&self, id: InstrumentId) -> impl DoubleEndedIterator<Item = &Session> {
+        self.entry(id).sessions.values()
+    }
+
     /// The newest record of all contracts of a class that expire on a date. Whether the exchange
     /// lists such contracts is for the provider's chain to say.
     pub fn series(

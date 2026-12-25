@@ -12,6 +12,7 @@ pub mod boot;
 pub mod copy;
 pub mod instance;
 pub mod journal;
+pub mod market_db;
 #[cfg(feature = "measure")]
 pub mod measure;
 pub mod open;
