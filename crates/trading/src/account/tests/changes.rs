@@ -1,0 +1,756 @@
+//! A change of an order that works: until the venue has settled it, both quantities count.
+
+use super::*;
+use intellect_core::event::{OrderReplaceRequested, OrderReplaced};
+use intellect_core::trading_types::VenueText;
+
+fn told(report: OrderReport) -> What {
+    heard(VenueReport::Order(report))
+}
+
+fn sold(id: &str, qty: i64) -> What {
+    heard(VenueReport::Execution(ExecutionReport {
+        side: Side::Sell,
+        ..execution(id, qty)
+    }))
+}
+
+/// An entry of 10 at 1.20 whose change to 5 at 1.10 is on its way.
+fn a_decrease() -> (Desk, OrderId) {
+    Desk::with_order(OrderState::ReplacePending)
+}
+
+const fn smaller() -> (Side, u32, i64) {
+    (Side::Buy, 5, 110)
+}
+
+/// A sell of 5 at 1.60 that works. An entry gets no more contracts, but a sell can.
+fn a_sell() -> (Desk, OrderId) {
+    let mut desk = Desk::new();
+    let (order_id, record) = desk.protect(5);
+    desk.step(What::Release(record));
+    desk.step(said(order_id, ReportedStatus::Working, 0));
+    (desk, order_id)
+}
+
+/// The same sell, whose change to 8 at 1.60 is on its way.
+fn an_increase() -> (Desk, OrderId) {
+    let (mut desk, order_id) = a_sell();
+    desk.change(order_id, 8, 160);
+    (desk, order_id)
+}
+
+/// Lets the time of the change run out, and the venue show the order with its old terms.
+fn leave_unsettled(desk: &mut Desk, order_id: OrderId) {
+    desk.wait(ACK_TIMEOUT);
+    desk.step(answered(order_id, ReportedStatus::Working, 0));
+    let state = desk.state(order_id);
+    assert!(
+        matches!(state, OrderState::Acked | OrderState::Partial),
+        "{state:?}"
+    );
+}
+
+/// The states in which a change can be open: on its way, unsettled, and with a cancel after it.
+fn in_every_state(start: fn() -> (Desk, OrderId), check: impl Fn(Desk, OrderId, OrderState)) {
+    let (desk, order_id) = start();
+    check(desk, order_id, OrderState::ReplacePending);
+    let (mut desk, order_id) = start();
+    leave_unsettled(&mut desk, order_id);
+    check(desk, order_id, OrderState::Acked);
+    let (mut desk, order_id) = start();
+    leave_unsettled(&mut desk, order_id);
+    desk.cancel(order_id);
+    check(desk, order_id, OrderState::CancelPending);
+}
+
+fn working(state: OrderState) -> WorkingState {
+    match state {
+        OrderState::CancelPending => WorkingState::CancelPending,
+        _ => WorkingState::Acked,
+    }
+}
+
+fn unanswered() -> Reason {
+    let venue = EvidenceValue::Text("IBKR".to_owned());
+    Reason::new(ReasonCode::ChangeUnanswered, [("venue", venue)])
+}
+
+fn send_a_change(from: OrderState) {
+    let (mut desk, order_id) = Desk::with_order(from);
+    let sums = desk.sums(order_id);
+    let step = desk.wants_changed(order_id, 5, 110);
+    let record = record_of(&step);
+    let new = terms(Side::Buy, 5, 110);
+    let requested = Event::OrderReplaceRequested(OrderReplaceRequested {
+        order_id,
+        terms: new,
+        mark: None,
+        reservation: usd(sums.2),
+    });
+    assert_eq!(only_records(&step), [requested]);
+    assert_eq!(desk.state(order_id), from);
+
+    let step = desk.step(What::Release(record));
+    assert_eq!((&step.records, &step.queries), (&vec![], &vec![]));
+    let [
+        VenueCommand::Replace {
+            order,
+            contract,
+            terms,
+        },
+    ] = step.commands.as_slice()
+    else {
+        panic!("{step:?}");
+    };
+    assert_eq!(
+        asked_for(order_id, 1, &[]),
+        VenueQuery::Order(order.clone())
+    );
+    assert_eq!(contract.contract_id, CONTRACT.parse().unwrap());
+    assert_eq!(*terms, new);
+    assert_eq!(desk.state(order_id), OrderState::ReplacePending);
+    // Both quantities can still fill, so the larger one counts.
+    assert_eq!(desk.sums(order_id), sums);
+    let again = desk.step(What::Release(record));
+    assert_eq!(again.commands, []);
+}
+
+#[test]
+fn t_fsm_036_a_change_of_a_working_order_waits_for_the_venue() {
+    send_a_change(OrderState::Acked);
+}
+
+#[test]
+fn t_fsm_245_a_change_of_a_partly_filled_order_keeps_what_has_filled() {
+    send_a_change(OrderState::Partial);
+}
+
+#[test]
+fn a_change_of_a_sell_has_its_mark_and_counts_from_its_record_on() {
+    let (mut desk, order_id) = a_sell();
+    let step = desk.wants_changed(order_id, 8, 160);
+    let requested = Event::OrderReplaceRequested(OrderReplaceRequested {
+        order_id,
+        terms: terms(Side::Sell, 8, 160),
+        mark: Some(OrderMark::OwnerModify),
+        reservation: usd(0),
+    });
+    assert_eq!(only_records(&step), [requested]);
+    assert_eq!(desk.sums(order_id), (0, 8, 0));
+    // What has not left is not at the venue: the order is complete with its old quantity.
+    let step_of_fill = desk.step(sold("a", 5));
+    assert_eq!(step_of_fill.queries, []);
+    assert_eq!(desk.state(order_id), OrderState::Filled);
+    let late = desk.step(What::Release(record_of(&step)));
+    assert_eq!(late.commands, []);
+}
+
+#[test]
+fn t_fsm_037_a_confirmed_change_brings_the_new_terms_and_the_new_id() {
+    for (part, state) in [(0, WorkingState::Acked), (4, WorkingState::Partial)] {
+        let (mut desk, order_id) = a_decrease();
+        if part > 0 {
+            desk.step(filled("a", part));
+        }
+        let (side, qty, cents) = smaller();
+        let new = terms(side, qty, cents);
+        let confirmed = shown(order_id, ReportSource::Stream, new, part);
+        let step = desk.step(with_host_ids(confirmed, &["H2"]));
+        let left = 5 - u32::try_from(part).unwrap();
+        let replaced = Event::OrderReplaced(OrderReplaced {
+            order_id,
+            state,
+            terms: new,
+            host_ids: vec![native("H2")],
+            reservation: usd(24 * i128::from(left)),
+        });
+        assert_eq!(only_records(&step), [replaced]);
+        assert_eq!(desk.state(order_id), OrderState::from(state));
+        let sums = (5 - left, left, 24 * i128::from(left));
+        assert_eq!(desk.sums(order_id), sums);
+
+        // It is the same order: the next change is one of these terms.
+        let step = desk.wants_changed(order_id, 6, 110);
+        assert!(matches!(step.refused, Some(Refusal::Because(_))));
+        // The time of the change is over.
+        assert_eq!(desk.wait(100 * ACK_TIMEOUT), Step::default());
+        desk.step(filled("b", i64::from(left)));
+        assert_eq!(desk.state(order_id), OrderState::Filled);
+    }
+}
+
+#[test]
+fn only_a_report_that_names_the_new_terms_confirms_a_change() {
+    let (side, qty, cents) = smaller();
+    let new = terms(side, qty, cents);
+    let named = |change: fn(&mut ReportedTerms)| {
+        move |order_id| {
+            let mut report = shown(order_id, ReportSource::Stream, new, 0);
+            report.terms.iter_mut().for_each(change);
+            report
+        }
+    };
+    let reports: [&dyn Fn(OrderId) -> OrderReport; 5] = [
+        &|order_id| report(order_id, ReportedStatus::Working, 0),
+        &named(|terms| terms.qty = Qty::new(10)),
+        &named(|terms| terms.price = Some(OrderPrice::Limit(px(120)))),
+        &named(|terms| terms.price = None),
+        &named(|terms| terms.price = Some(OrderPrice::Market)),
+    ];
+    for report in reports {
+        let (mut desk, order_id) = a_decrease();
+        assert_eq!(desk.step(told(report(order_id))), Step::default());
+        assert_eq!(desk.state(order_id), OrderState::ReplacePending);
+        assert_eq!(desk.sums(order_id), (0, 10, 240));
+    }
+}
+
+#[test]
+fn t_fsm_232_a_change_without_an_answer_is_asked_for() {
+    let (mut desk, order_id) = a_decrease();
+    // An order sync decides nothing before that.
+    for status in [ReportedStatus::Working, ReportedStatus::NotFound] {
+        assert_eq!(desk.step(answered(order_id, status, 0)), Step::default());
+    }
+    assert_eq!(desk.wait(ACK_TIMEOUT - 1), Step::default());
+    let question = Step {
+        queries: vec![asked_for(order_id, 1, &[])],
+        ..Step::default()
+    };
+    assert_eq!(desk.wait(1), question);
+    assert_eq!(desk.state(order_id), OrderState::ReplacePending);
+    assert_eq!(desk.sums(order_id), (0, 10, 240));
+
+    // The new terms work.
+    let (side, qty, cents) = smaller();
+    let new = shown(order_id, ReportSource::Query, terms(side, qty, cents), 0);
+    let mut asked = desk.copy();
+    let step = asked.step(told(new));
+    assert!(matches!(
+        only_records(&step).as_slice(),
+        [Event::OrderReplaced(_)]
+    ));
+    assert_eq!(asked.sums(order_id), (0, 5, 120));
+
+    // It has ended.
+    let mut asked = desk.copy();
+    asked.step(answered(order_id, ReportedStatus::Cancelled, 0));
+    assert_eq!(asked.state(order_id), OrderState::Cancelled);
+
+    // The answer does not name it, or there is none.
+    let cause = UnknownCause::ChangeUnanswered;
+    let mut asked = desk.copy();
+    let step = asked.step(answered(order_id, ReportedStatus::NotFound, 0));
+    assert_eq!(only_records(&step), [unknown(order_id, cause)]);
+    let mut asked = desk.copy();
+    assert_eq!(asked.wait(ACK_TIMEOUT - 1), Step::default());
+    let step = asked.wait(1);
+    assert_eq!(events(&step), [unknown(order_id, cause)]);
+    assert_eq!(asked.state(order_id), OrderState::Unknown(cause));
+    assert_eq!(asked.sums(order_id), (0, 10, 240));
+    assert_eq!(asked.wait(100 * ACK_TIMEOUT), Step::default());
+}
+
+#[test]
+fn t_fsm_232_the_old_terms_do_not_prove_that_the_change_failed() {
+    let (mut desk, order_id) = a_decrease();
+    desk.wait(ACK_TIMEOUT);
+    let old = terms(Side::Buy, 10, 120);
+    let step = desk.step(told(shown(order_id, ReportSource::Query, old, 0)));
+    let outcome = AckOutcome::ChangeUnsettled {
+        state: WorkingState::Acked,
+        reason: unanswered(),
+    };
+    assert_eq!(only_records(&step), [acked(&desk, order_id, outcome, old)]);
+    assert_eq!(desk.state(order_id), OrderState::Acked);
+    assert_eq!(desk.sums(order_id), (0, 10, 240));
+    // It is not changed in place again (08 §Order).
+    let step = desk.wants_changed(order_id, 4, 110);
+    let expected = Step {
+        refused: Some(Refusal::NotInPlace(order_id)),
+        ..Step::default()
+    };
+    assert_eq!(step, expected);
+
+    let (mut desk, order_id) = an_increase();
+    leave_unsettled(&mut desk, order_id);
+    assert_eq!(desk.sums(order_id), (0, 8, 0));
+}
+
+/// 08 "Two kinds of refusal while a change is pending".
+#[test]
+fn t_fsm_232_a_message_on_no_list_is_a_reason_to_ask_about_the_change_once() {
+    let (mut desk, order_id) = a_decrease();
+    desk.now += 1_000 * MS;
+    let unlisted = || said(order_id, ReportedStatus::Unlisted, 0);
+    let step = desk.step(unlisted());
+    let question = Step {
+        queries: vec![asked_for(order_id, 1, &[])],
+        ..Step::default()
+    };
+    assert_eq!(step, question);
+    assert_eq!(desk.state(order_id), OrderState::ReplacePending);
+    assert_eq!(desk.step(unlisted()), Step::default());
+    // The venue has the time of one answer from then on, which is less than the two of a silence.
+    assert_eq!(desk.wait(ACK_TIMEOUT - 1), Step::default());
+    desk.wait(1);
+    let cause = UnknownCause::ChangeUnanswered;
+    assert_eq!(desk.state(order_id), OrderState::Unknown(cause));
+}
+
+fn refused(order_id: OrderId, code: Option<&str>, filled: i64) -> What {
+    told(OrderReport {
+        venue_code: code.map(str::to_owned),
+        venue_text: Some(VenueText("cannot modify".to_owned())),
+        ..report(order_id, ReportedStatus::ChangeRefused, filled)
+    })
+}
+
+#[test]
+fn t_fsm_038_a_refused_change_leaves_the_old_terms_and_says_why() {
+    in_every_state(a_decrease, |mut desk, order_id, state| {
+        for (code, named) in [(Some("201"), "201"), (None, "none")] {
+            let mut desk = desk.copy();
+            let step = desk.step(refused(order_id, code, 0));
+            let text = |text: &str| EvidenceValue::Text(text.to_owned());
+            let evidence = [("venue", text("IBKR")), ("venue_code", text(named))];
+            let outcome = AckOutcome::ChangeRefused {
+                state: working(state),
+                reason: Reason::new(ReasonCode::VenueRejected, evidence),
+                venue_text: Some(VenueText("cannot modify".to_owned())),
+            };
+            let old = terms(Side::Buy, 10, 120);
+            assert_eq!(only_records(&step), [acked(&desk, order_id, outcome, old)]);
+            assert_eq!(desk.state(order_id), OrderState::from(working(state)));
+            assert_eq!(desk.sums(order_id), (0, 10, 240));
+            // It can never take effect, so the old quantity completes the order.
+            assert_eq!(desk.step(refused(order_id, code, 0)), Step::default());
+            desk.step(filled("a", 10));
+            assert_eq!(desk.state(order_id), OrderState::Filled);
+        }
+        // A part had filled, more than the smaller total.
+        desk.step(filled("a", 6));
+        desk.step(refused(order_id, None, 6));
+        let expected = match state {
+            OrderState::CancelPending => state,
+            _ => OrderState::Partial,
+        };
+        assert_eq!(desk.state(order_id), expected);
+        assert_eq!(desk.sums(order_id), (6, 4, 96));
+    });
+}
+
+#[test]
+fn t_fsm_038_a_refused_increase_no_longer_counts() {
+    in_every_state(an_increase, |mut desk, order_id, _| {
+        assert_eq!(desk.sums(order_id), (0, 8, 0));
+        desk.step(refused(order_id, None, 0));
+        assert_eq!(desk.sums(order_id), (0, 5, 0));
+        desk.step(sold("a", 5));
+        assert_eq!(desk.state(order_id), OrderState::Filled);
+    });
+}
+
+#[test]
+fn t_fsm_146_a_fill_before_the_answer_counts_against_the_larger_quantity() {
+    let (mut desk, order_id) = a_decrease();
+    let step = desk.step(filled("a", 4));
+    assert_eq!((step.records.len(), &step.queries), (1, &vec![]));
+    assert_eq!(desk.state(order_id), OrderState::ReplacePending);
+    assert_eq!(desk.sums(order_id), (4, 6, 144));
+    // The time of the change runs on.
+    assert_eq!(desk.wait(ACK_TIMEOUT).queries.len(), 1);
+
+    let (mut desk, order_id) = an_increase();
+    desk.step(sold("a", 4));
+    assert_eq!(desk.state(order_id), OrderState::ReplacePending);
+    assert_eq!(desk.sums(order_id), (4, 4, 0));
+}
+
+#[test]
+fn t_fsm_246_an_order_can_fill_completely_before_the_answer() {
+    in_every_state(a_decrease, |mut desk, order_id, _| {
+        let step = desk.step(filled("a", 10));
+        assert_eq!(step.queries, []);
+        assert_eq!(events(&step).last(), Some(&released(order_id)));
+        assert_eq!(desk.state(order_id), OrderState::Filled);
+        assert_eq!(desk.sums(order_id), (10, 0, 0));
+    });
+    in_every_state(an_increase, |mut desk, order_id, _| {
+        desk.step(sold("a", 8));
+        assert_eq!(desk.state(order_id), OrderState::Filled);
+    });
+}
+
+fn over(order_id: OrderId, counted: Option<i64>) -> What {
+    told(OrderReport {
+        filled: counted.map(Qty::new),
+        ..report(order_id, ReportedStatus::Filled, 0)
+    })
+}
+
+#[test]
+fn t_fsm_306_an_open_increase_does_not_end_an_order_before_the_venue_says_so() {
+    in_every_state(an_increase, |mut desk, order_id, state| {
+        assert_eq!(desk.step(sold("a", 4)).queries, []);
+        let step = desk.step(sold("b", 1));
+        // The old quantity has filled: the order is asked for at once.
+        assert_eq!(step.queries, [asked_for(order_id, 1, &[])]);
+        assert_eq!(desk.sums(order_id), (5, 3, 0));
+        assert!(desk.state(order_id) != OrderState::Filled);
+
+        // An execution can be missing still.
+        for counted in [Some(6), None] {
+            let mut missing = desk.copy();
+            let step = missing.step(over(order_id, counted));
+            assert_eq!(step.queries, [history()]);
+            let cause = UnknownCause::ExecutionsMissing;
+            assert_eq!(missing.state(order_id), OrderState::Unknown(cause));
+            assert_eq!(missing.sums(order_id), (5, 3, 0));
+        }
+
+        // A refusal asks the same question, because it does not end the order by itself.
+        let step = desk.step(refused(order_id, None, 5));
+        assert_eq!(events(&step), []);
+        assert_eq!(step.queries, [asked_for(order_id, 1, &[])]);
+        assert_eq!(desk.sums(order_id), (5, 3, 0), "{state:?}");
+
+        let step = desk.step(over(order_id, Some(5)));
+        let never = AckOutcome::IncreaseNeverTookEffect;
+        let old = terms(Side::Sell, 5, 160);
+        let expected = [acked(&desk, order_id, never, old), released(order_id)];
+        assert_eq!(only_records(&step), expected);
+        assert_eq!(desk.state(order_id), OrderState::Filled);
+        assert_eq!(desk.sums(order_id), (5, 0, 0));
+    });
+}
+
+/// More than the old quantity filled, so the increase did take effect, and what the venue says
+/// has no explanation. The order goes on counting.
+#[test]
+fn an_increase_of_which_a_part_filled_is_not_said_never_to_have_been() {
+    let (mut desk, order_id) = an_increase();
+    desk.step(sold("a", 6));
+    let step = desk.step(over(order_id, Some(6)));
+    assert_eq!(events(&step), []);
+    assert_eq!(step.queries.len(), 1);
+    assert_eq!(desk.sums(order_id), (6, 2, 0));
+}
+
+#[test]
+fn t_fsm_361_a_smaller_total_that_has_filled_ends_the_order_when_the_venue_has_it() {
+    let (side, qty, cents) = smaller();
+    let new = terms(side, qty, cents);
+    for filled_qty in [5, 6] {
+        in_every_state(a_decrease, |mut desk, order_id, _| {
+            let step = desk.step(filled("a", filled_qty));
+            // By itself that proves nothing: 10 can still be in force. The order is asked for.
+            assert_eq!(step.queries, [asked_for(order_id, 1, &[])]);
+            assert!(desk.state(order_id) != OrderState::Filled);
+            assert!(desk.sums(order_id).1 > 0);
+
+            for says in [
+                told(shown(order_id, ReportSource::Stream, new, filled_qty)),
+                told(shown(order_id, ReportSource::Query, new, filled_qty)),
+                over(order_id, Some(filled_qty)),
+            ] {
+                let mut desk = desk.copy();
+                let step = desk.step(says);
+                let outcome = AckOutcome::SmallerTotalFilled;
+                let expected = [acked(&desk, order_id, outcome, new), released(order_id)];
+                assert_eq!(only_records(&step), expected);
+                assert_eq!(desk.state(order_id), OrderState::Filled);
+                assert_eq!(desk.sums(order_id).1, 0);
+            }
+        });
+    }
+}
+
+#[test]
+fn t_fsm_361_nothing_ends_while_the_venue_counts_more_than_the_ledger() {
+    let (side, qty, cents) = smaller();
+    let new = terms(side, qty, cents);
+    in_every_state(a_decrease, |mut desk, order_id, _| {
+        desk.step(filled("a", 5));
+        let (state, sums) = (desk.state(order_id), desk.sums(order_id));
+        let more = shown(order_id, ReportSource::Stream, new, 6);
+        let uncounted = OrderReport {
+            filled: None,
+            ..more.clone()
+        };
+        for report in [more, uncounted] {
+            let step = desk.step(told(report));
+            let expected = Step {
+                queries: vec![history()],
+                ..Step::default()
+            };
+            assert_eq!(step, expected);
+            assert_eq!(desk.state(order_id), state);
+            assert_eq!(desk.sums(order_id), sums);
+        }
+        // The missing execution comes, the order is asked for again, and the answer ends it.
+        let step = desk.step(filled("b", 1));
+        assert_eq!(step.queries.len(), 1);
+        desk.step(told(shown(order_id, ReportSource::Query, new, 6)));
+        assert_eq!(desk.state(order_id), OrderState::Filled);
+    });
+}
+
+/// The venue had filled more than the smaller total before it took the change, and the ledger does
+/// not know that yet. All of it will still come, so the new total is less than what can come.
+#[test]
+fn t_fsm_361_a_confirmed_total_below_the_count_of_the_venue_does_not_lower_what_is_open() {
+    let (side, qty, cents) = smaller();
+    let new = terms(side, qty, cents);
+    in_every_state(a_decrease, |mut desk, order_id, state| {
+        let confirmed = |counted: Option<i64>| {
+            told(OrderReport {
+                filled: counted.map(Qty::new),
+                ..shown(order_id, ReportSource::Stream, new, 0)
+            })
+        };
+        for counted in [Some(6), None] {
+            let step = desk.step(confirmed(counted));
+            let expected = Step {
+                queries: vec![history()],
+                ..Step::default()
+            };
+            assert_eq!(step, expected);
+            assert_eq!(desk.state(order_id), state);
+            assert_eq!(desk.sums(order_id), (0, 10, 240));
+        }
+        // As many as the new total are no more than it.
+        desk.step(confirmed(Some(5)));
+        assert_eq!(desk.sums(order_id), (0, 5, 120));
+    });
+    // An increase leaves room for all that can come.
+    let (mut desk, order_id) = an_increase();
+    let new = terms(Side::Sell, 8, 160);
+    desk.step(told(OrderReport {
+        filled: None,
+        ..shown(order_id, ReportSource::Stream, new, 0)
+    }));
+    assert_eq!(desk.state(order_id), OrderState::Acked);
+}
+
+/// Silence about a change whose smaller total has filled is a silence like any other.
+#[test]
+fn t_fsm_361_a_venue_that_answers_with_a_missing_execution_only_gets_no_endless_time() {
+    let (mut desk, order_id) = a_decrease();
+    desk.step(filled("a", 5));
+    let (side, qty, cents) = smaller();
+    let more = || shown(order_id, ReportSource::Query, terms(side, qty, cents), 6);
+    desk.step(told(more()));
+    assert_eq!(desk.wait(ACK_TIMEOUT - 1), Step::default());
+    desk.step(told(more()));
+    // A further fill is a reason to ask again, and no reason to wait longer.
+    let step = desk.step(filled("b", 1));
+    assert_eq!(step.queries, [asked_for(order_id, 1, &[])]);
+    desk.wait(1);
+    let cause = UnknownCause::ChangeUnanswered;
+    assert_eq!(desk.state(order_id), OrderState::Unknown(cause));
+}
+
+/// 08 §Order: the terms that the venue names are taken over, and the state stands.
+#[test]
+fn a_late_confirmation_of_an_unsettled_change_brings_its_terms() {
+    let (side, qty, cents) = smaller();
+    let new = terms(side, qty, cents);
+    for source in [ReportSource::Stream, ReportSource::Query] {
+        in_every_state(a_decrease, |mut desk, order_id, state| {
+            let step = desk.step(told(shown(order_id, source, new, 0)));
+            let replaced = Event::OrderReplaced(OrderReplaced {
+                order_id,
+                state: working(state),
+                terms: new,
+                host_ids: vec![],
+                reservation: usd(120),
+            });
+            assert_eq!(only_records(&step), [replaced]);
+            assert_eq!(desk.state(order_id), OrderState::from(working(state)));
+            assert_eq!(desk.sums(order_id), (0, 5, 120));
+        });
+    }
+}
+
+#[test]
+fn t_fsm_249_a_refused_cancel_leaves_an_unsettled_change_unsettled() {
+    let refused_cancel = || {
+        let (mut desk, order_id) = a_decrease();
+        leave_unsettled(&mut desk, order_id);
+        desk.cancel(order_id);
+        desk.step(said(order_id, ReportedStatus::CancelRefused, 0));
+        (desk, order_id)
+    };
+    let (mut desk, order_id) = refused_cancel();
+    let step = desk.step(answered(order_id, ReportedStatus::Working, 0));
+    let outcome = AckOutcome::ChangeUnsettled {
+        state: WorkingState::Acked,
+        reason: unanswered(),
+    };
+    let old = terms(Side::Buy, 10, 120);
+    assert_eq!(events(&step), [acked(&desk, order_id, outcome, old)]);
+    assert_eq!(desk.sums(order_id), (0, 10, 240));
+
+    // The same answer can show that the change took effect. It settles the cancel too.
+    let (mut desk, order_id) = refused_cancel();
+    let (side, qty, cents) = smaller();
+    let new = terms(side, qty, cents);
+    desk.step(told(shown(order_id, ReportSource::Query, new, 0)));
+    assert_eq!(desk.state(order_id), OrderState::Acked);
+    assert_eq!(desk.sums(order_id), (0, 5, 120));
+
+    // A late refusal of the change does not answer the question about the cancel.
+    let (mut desk, order_id) = refused_cancel();
+    desk.step(refused(order_id, None, 0));
+    assert_eq!(desk.state(order_id), OrderState::CancelPending);
+    desk.step(answered(order_id, ReportedStatus::Working, 0));
+    assert_eq!(desk.state(order_id), OrderState::Acked);
+}
+
+#[test]
+fn t_fsm_252_a_change_that_never_left_changes_nothing() {
+    let (mut desk, order_id) = a_sell();
+    let step = desk.wants_changed(order_id, 8, 160);
+    let record = record_of(&step);
+    let step = desk.step(What::Withdraw {
+        record,
+        reason: reason(),
+    });
+    let question = Step {
+        queries: vec![asked_for(order_id, 1, &[])],
+        ..Step::default()
+    };
+    assert_eq!(step, question);
+    assert_eq!(desk.state(order_id), OrderState::Acked);
+    assert_eq!(desk.sums(order_id), (0, 5, 0));
+    let step = desk.step(answered(order_id, ReportedStatus::Working, 0));
+    let works = AckOutcome::Works(WorkingState::Acked);
+    let old = terms(Side::Sell, 5, 160);
+    assert_eq!(only_records(&step), [acked(&desk, order_id, works, old)]);
+    assert_eq!(desk.step(What::Release(record)).commands, []);
+}
+
+/// The question after a withdrawal has one answer, whatever that answer shows.
+#[test]
+fn t_fsm_252_the_answer_can_show_an_earlier_change_and_is_the_only_one() {
+    let (mut desk, order_id) = a_decrease();
+    leave_unsettled(&mut desk, order_id);
+    let record = record_of(&desk.wants_dead(order_id, CancelCause::Owner));
+    desk.step(What::Withdraw {
+        record,
+        reason: reason(),
+    });
+    let (side, qty, cents) = smaller();
+    let new = terms(side, qty, cents);
+    let answer = || told(shown(order_id, ReportSource::Query, new, 0));
+    let step = desk.step(answer());
+    assert!(matches!(only_records(&step)[..], [Event::OrderReplaced(_)]));
+    assert_eq!(desk.step(answer()), Step::default());
+}
+
+#[test]
+fn t_fsm_252_a_newer_change_or_a_cancel_takes_the_place_of_one_that_has_not_left() {
+    let (mut desk, order_id) = Desk::with_order(OrderState::Acked);
+    let first = record_of(&desk.wants_changed(order_id, 9, 120));
+    let step = desk.wants_changed(order_id, 7, 120);
+    assert_eq!(step.queries.len(), 1);
+    let second = record_of(&step);
+    let step = desk.wants_dead(order_id, CancelCause::Owner);
+    assert_eq!(step.queries.len(), 1);
+    let cancel = record_of(&step);
+    for record in [first, second] {
+        assert_eq!(desk.step(What::Release(record)).commands, []);
+    }
+    let step = desk.step(What::Release(cancel));
+    assert!(matches!(
+        step.commands.as_slice(),
+        [VenueCommand::Cancel { .. }]
+    ));
+}
+
+/// It waits, which means that whoever wants it asks again when the state changes (08 §Order).
+#[test]
+fn a_change_is_not_taken_while_the_order_waits_or_somebody_wants_it_dead() {
+    let not_now = |order_id| Step {
+        refused: Some(Refusal::NotNow(order_id)),
+        ..Step::default()
+    };
+    for state in [
+        OrderState::Created,
+        OrderState::Submitting,
+        OrderState::CancelPending,
+        OrderState::ReplacePending,
+        OrderState::Unknown(UnknownCause::SubmitUnanswered),
+    ] {
+        let (mut desk, order_id) = Desk::with_order(state);
+        let step = desk.wants_changed(order_id, 3, 110);
+        assert_eq!(step, not_now(order_id));
+        assert_eq!(desk.state(order_id), state);
+    }
+    let (mut desk, order_id) = Desk::with_order(OrderState::Acked);
+    desk.wants_dead(order_id, CancelCause::Owner);
+    let step = desk.wants_changed(order_id, 3, 110);
+    assert_eq!(step, not_now(order_id));
+}
+
+#[test]
+fn a_venue_that_cannot_change_an_order_in_place_is_not_asked_to() {
+    for mode in [
+        ReplaceMode::BrokerCancelReplace,
+        ReplaceMode::CancelThenPlace,
+    ] {
+        let (mut desk, order_id) = Desk::with_order(OrderState::Acked);
+        desk.capabilities.replace_mode = mode;
+        let step = desk.wants_changed(order_id, 5, 110);
+        let expected = Step {
+            refused: Some(Refusal::NotInPlace(order_id)),
+            ..Step::default()
+        };
+        assert_eq!(step, expected);
+    }
+}
+
+/// 30 §5: more contracts or a higher limit, each by itself.
+#[test]
+fn a_change_that_would_let_an_entry_cost_more_is_refused() {
+    let limit = |cents| OrderPrice::Limit(px(cents));
+    let cases = [
+        (11, limit(120)),
+        (10, limit(121)),
+        (5, limit(121)),
+        (11, limit(110)),
+        (10, OrderPrice::Market),
+    ];
+    for (asked_qty, price) in cases {
+        let (mut desk, order_id) = Desk::with_order(OrderState::Partial);
+        let sums = desk.sums(order_id);
+        let step = desk.step(What::Change {
+            order_id,
+            qty: NonZeroU32::new(asked_qty).unwrap(),
+            price,
+        });
+        let asked_limit = match price {
+            OrderPrice::Limit(px) => EvidenceValue::Price(px),
+            OrderPrice::Market => EvidenceValue::Absent,
+        };
+        let evidence = [
+            ("allowed_qty", EvidenceValue::Integer(10)),
+            ("asked_qty", EvidenceValue::Integer(asked_qty.into())),
+            ("allowed_limit", EvidenceValue::Price(px(120))),
+            ("asked_limit", asked_limit),
+        ];
+        let reason = Reason::new(ReasonCode::IntentTermsChanged, evidence);
+        let expected = Step {
+            refused: Some(Refusal::Because(reason)),
+            ..Step::default()
+        };
+        assert_eq!(step, expected);
+        assert_eq!(desk.sums(order_id), sums);
+    }
+    for (qty, cents) in [(10, 120), (10, 119), (9, 120)] {
+        let (mut desk, order_id) = Desk::with_order(OrderState::Acked);
+        assert_eq!(desk.wants_changed(order_id, qty, cents).refused, None);
+    }
+}
