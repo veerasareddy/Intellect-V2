@@ -3,9 +3,7 @@
 
 mod fees;
 
-use super::{Instrument, InstrumentKind, TradingHours, day, instant};
-use chrono::{Datelike, NaiveDate, Weekday};
-use chrono_tz::Tz;
+use super::{Instrument, InstrumentKind, TradingHours, clocks, day, instant, moment};
 use fees::Fees;
 use intellect_core::calendar::{
     Calendar, ClockTime, EarlyClose, Hours, Session, SessionDate, Span, ZoneName,
@@ -14,11 +12,14 @@ use intellect_core::contract::{ExerciseStyle, Settlement, TickGrid, TickTier};
 use intellect_core::num::{CurrencyCode, Multiplier, Px};
 use intellect_core::scope::{InstrumentId, OptionClass, UnderlyingId};
 use intellect_core::time::TsNs;
+use jiff::civil::{Date, Weekday};
+use jiff::tz::TimeZone;
 use serde::de::{DeserializeOwned, Error as _};
 use serde::{Deserialize, Deserializer};
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
+use std::iter;
 use std::num::NonZeroU32;
 use std::ops::{Range, RangeInclusive};
 use std::str::FromStr;
@@ -463,7 +464,7 @@ fn read_calendar(file: &File, facts: &Facts) -> Read<CalendarRead> {
         "the file has the name of another calendar",
     )?;
     let zone = read.zone.get_ref().clone();
-    let exists = zone.to_string().parse::<Tz>().is_ok();
+    let exists = clocks(&zone).is_some();
     file.check(
         exists,
         read.zone.span(),
@@ -556,30 +557,32 @@ fn read_dates(
     Ok(read)
 }
 
-fn is_weekend(day: NaiveDate) -> bool {
-    matches!(day.weekday(), Weekday::Sat | Weekday::Sun)
+fn is_weekend(day: Date) -> bool {
+    matches!(day.weekday(), Weekday::Saturday | Weekday::Sunday)
 }
 
 /// Every session of the calendar. `None` when one of its times is not one moment.
 fn sessions(calendar: &Calendar) -> Option<BTreeMap<SessionDate, Session>> {
     let (first, last) = (day(calendar.from)?, day(calendar.to)?);
-    let days = first.iter_days().take_while(|day| *day <= last);
+    let clocks = clocks(&calendar.zone)?;
+    let days = iter::successors(Some(first), |day| day.tomorrow().ok());
+    let days = days.take_while(|day| *day <= last);
     let mut sessions = BTreeMap::new();
     for day in days.filter(|day| !is_weekend(*day)) {
         let date = format!("{:04}{:02}{:02}", day.year(), day.month(), day.day());
         let date: SessionDate = date.parse().ok()?;
         if !calendar.holidays.contains(&date) {
-            sessions.insert(date, session(calendar, date)?);
+            sessions.insert(date, session(calendar, &clocks, date)?);
         }
     }
     Some(sessions)
 }
 
-fn session(calendar: &Calendar, date: SessionDate) -> Option<Session> {
+fn session(calendar: &Calendar, clocks: &TimeZone, date: SessionDate) -> Option<Session> {
     let span = |open, close| {
         Some(Span {
-            open: instant(&calendar.zone, date, open)?,
-            close: instant(&calendar.zone, date, close)?,
+            open: moment(clocks, date, open)?,
+            close: moment(clocks, date, close)?,
         })
     };
     let early = calendar.early_closes.get(&date);

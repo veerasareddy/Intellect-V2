@@ -20,8 +20,8 @@ fn date(text: &str) -> SessionDate {
 
 /// The moment that a zone's clocks show as this date and time; the offset to UTC is written out.
 fn utc(text: &str) -> TsNs {
-    let moment = chrono::DateTime::parse_from_rfc3339(text).unwrap();
-    TsNs(moment.timestamp_nanos_opt().unwrap())
+    let moment: jiff::Timestamp = text.parse().unwrap();
+    TsNs(moment.as_nanosecond().try_into().unwrap())
 }
 
 const SPX_FILE: &str = "content/instruments/spx.toml";
@@ -576,6 +576,12 @@ fn a_wrong_calendar_is_refused_with_its_line_and_the_reason() {
             "America/Chikago",
             "Chikago",
             "no time zone America/Chikago",
+        ),
+        (
+            "America/Chicago",
+            "America/chicago",
+            "chicago",
+            "no time zone America/chicago",
         ),
         ("America/Chicago", "CST", "CST", "not an IANA name"),
         (

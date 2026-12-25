@@ -10,8 +10,6 @@ mod tests;
 
 pub use files::RegistryError;
 
-use chrono::{NaiveDate, TimeZone};
-use chrono_tz::Tz;
 use files::{Entry, SeriesRecord};
 use intellect_core::calendar::{ClockTime, Session, SessionDate, ZoneName};
 use intellect_core::contract::{
@@ -22,6 +20,8 @@ use intellect_core::num::{CurrencyCode, Multiplier, Px};
 use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
 use intellect_core::scope::{InstrumentId, OptionClass, UnderlyingId, VenueId};
 use intellect_core::time::TsNs;
+use jiff::civil::{Date, Time};
+use jiff::tz::{TimeZone, TimeZoneDatabase};
 use serde::Deserialize;
 use std::error::Error;
 use std::fmt;
@@ -345,13 +345,27 @@ impl SeriesRecord {
 /// The moment of a time of day in a zone. `None` when no such zone exists, and when the clocks of
 /// the zone skip this time on the date or show it twice: a moment is never guessed (05 §3a).
 pub fn instant(zone: &ZoneName, date: SessionDate, time: ClockTime) -> Option<TsNs> {
-    let zone: Tz = zone.to_string().parse().ok()?;
-    let minutes = u32::from(time.minutes());
-    let local = day(date)?.and_hms_opt(minutes / 60, minutes % 60, 0)?;
-    let moment = zone.from_local_datetime(&local).single()?;
-    moment.timestamp_nanos_opt().map(TsNs)
+    moment(&clocks(zone)?, date, time)
 }
 
-fn day(date: SessionDate) -> Option<NaiveDate> {
-    NaiveDate::parse_from_str(&date.to_string(), "%Y%m%d").ok()
+fn moment(clocks: &TimeZone, date: SessionDate, time: ClockTime) -> Option<TsNs> {
+    let part = |minutes: u16| i8::try_from(minutes).ok();
+    let (hour, minute) = (part(time.minutes() / 60)?, part(time.minutes() % 60)?);
+    let local = day(date)?.to_datetime(Time::new(hour, minute, 0, 0).ok()?);
+    let moment = clocks.to_ambiguous_timestamp(local);
+    let moment = moment.unambiguous().ok()?.as_nanosecond();
+    i64::try_from(moment).ok().map(TsNs)
+}
+
+/// The clocks of a zone, from the table that is built into the app and never from the one of the
+/// computer: a session begins at the same moment everywhere (02, ADR-0050).
+fn clocks(zone: &ZoneName) -> Option<TimeZone> {
+    let name = zone.to_string();
+    let zone = TimeZoneDatabase::bundled().get(&name).ok()?;
+    // The table also finds a name whose capitals are wrong, and a zone has one name.
+    (zone.iana_name() == Some(name.as_str())).then_some(zone)
+}
+
+fn day(date: SessionDate) -> Option<Date> {
+    Date::strptime("%Y%m%d", date.to_string()).ok()
 }
