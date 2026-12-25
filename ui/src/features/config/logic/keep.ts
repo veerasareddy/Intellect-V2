@@ -75,7 +75,8 @@ function reader(engine: ConfigEngine, store: Cell) {
     const answer = await engine.read()
     if (mine !== reads) return
     const value = answer.kind === 'answer' ? answer.data.values[KEEP_ID] : undefined
-    if (value !== undefined) store.set({ value, unread: null })
+    // Another kind of value is not turned into a number: it counts as no value.
+    if (typeof value === 'number' && Number.isSafeInteger(value)) store.set({ value, unread: null })
     else store.set({ value: null, unread: answer.kind === 'answer' ? 'The engine’s answer holds no value for this setting.' : why(answer) })
   }
 }

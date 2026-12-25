@@ -45,6 +45,12 @@ describe('configEngine', () => {
     expect(KEEP_ID).toBe('backups.keep')
   })
 
+  it.each([true, 20, '0.25', ['a'], null])('passes a value %j on as it was sent, in force, waiting and in the values', async (value) => {
+    const answer = { version: 3, values: { 'a.setting': value }, waiting: [{ ...item, in_force: value, value }] }
+    const { port } = fake(() => answer)
+    expect(await port.read()).toEqual({ kind: 'answer', data: answer })
+  })
+
   it('sends the edit by field id and then the hash it was given, and no section in either', async () => {
     const { port, bodies } = fake((c) => (c.command === 'config_save_draft' ? { command_id: 'a', draft_hash: '9f1c' } : { command_id: 'b' }))
     expect(await port.saveDraft(15)).toEqual({ kind: 'answer', data: { command_id: 'a', draft_hash: '9f1c' } })
