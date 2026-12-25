@@ -1,6 +1,15 @@
 {"exchanges":[
 {"line":{"op":"system.version","request":{}},
- "answer":{"build_version":"unknown","build_commit":"unknown","contract_version":"6a010ce7e981928310fdc5028fa51f80442374b60be8facaabdcd44b1c3a9d60"},
+ "answer":{"build_version":"unknown","build_commit":"unknown","contract_version":"76c1988253c81ebae3000eb896aa1be8146a516de78939d0b81ece2ebd973c2a"},
+ "events":[]},
+{"line":{"op":"system.status","request":{}},
+ "answer":{"data_state":"READY","owner":{"state":"PRESENT","earlier_install":false}},
+ "events":[]},
+{"line":{"op":"session.login","request":{"body":{"password":"not stored"},"command_id":"019b76da-a87b-7f5a-875c-000000000001","idempotency_key":"0000000000000000000000000000000000000000000000000000000000000001"}},
+ "answer":{"command_id":"019b76da-a87b-7f5a-875c-000000000001"},
+ "events":[]},
+{"line":{"op":"system.status","request":{}},
+ "answer":{"data_state":"READY","owner":{"state":"PRESENT","earlier_install":false}},
  "events":[]},
 {"line":{"op":"subscribe","topics":["config"]},
  "answer":null,
@@ -11,7 +20,7 @@
 {"line":{"op":"config.section","request":{"section":"No such section"}},
  "answer":{"reason_code":"UNKNOWN_ID","message":"Intellect cannot use this section: it is not there, or something newer has replaced it. The request changed nothing. Open the page again and repeat the step","evidence":{"id":"No such section","kind":"section"}},
  "events":[]},
-{"line":{"op":"config.apply","request":{"command_id":"019b76da-a87b-7f5a-875c-000000000001","idempotency_key":"0000000000000000000000000000000000000000000000000000000000000001","body":{"draft_hash":"none"}}},
+{"line":{"op":"config.apply","request":{"command_id":"019b76da-a87b-7f5a-875c-000000000002","idempotency_key":"0000000000000000000000000000000000000000000000000000000000000002","body":{"draft_hash":"none"}}},
  "answer":{"reason_code":"UNKNOWN_ID","message":"Intellect cannot use this draft: it is not there, or something newer has replaced it. The request changed nothing. Open the page again and repeat the step","evidence":{"id":"none","kind":"draft"}},
  "events":[]}
 ]}

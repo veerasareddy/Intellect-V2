@@ -1,8 +1,10 @@
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
+import { ownerEngine, type OwnerEngine } from '@/data/owner'
 import { isSimulated } from '@/data/source'
 import { AnalyticsPage } from '@/features/analytics/AnalyticsPage'
 import { ConfigPage } from '@/features/config/ConfigPage'
 import { DashboardPage } from '@/features/dashboard/DashboardPage'
+import { EngineLogin } from '@/features/login/EngineLogin'
 import { LoginPage } from '@/features/login/LoginPage'
 import { ManualPage } from '@/features/manual/ManualPage'
 import { OptionsPage } from '@/features/options/OptionsPage'
@@ -17,8 +19,12 @@ import { EngineGate } from './EngineGate'
 import { PAGES, type PageKey } from './route'
 import { Sidebar } from './Sidebar'
 import { navigate, useRoute } from './useRoute'
+import { useEngineSession } from './useEngineSession'
 import { useSession } from './useSession'
 import styles from './App.module.css'
+
+/** An install has one owner and no username (21 §5). */
+const OWNER_NAME = 'Owner'
 
 const go = (key: string, params?: Readonly<Record<string, string>>): void => {
   const target = PAGES.find((p) => p.key === key)
@@ -38,22 +44,38 @@ function Page({ page }: { page: PageKey }) {
   return <ConfigPage />
 }
 
-function Workstation() {
-  const { session, signedIn, signOut } = useSession()
+function Pages({ username, signOut }: { username: string; signOut: () => void }) {
   const { page, params } = useRoute()
-  const username = session?.username ?? ''
   const shell = useMemo<Shell>(() => ({ current: page, params, items: PAGES, go, username, signOut }), [page, params, username, signOut])
-
-  const banner = isSimulated() ? <SimulatedBanner /> : null
-  if (!session) return <>{banner}<LoginPage onSignedIn={signedIn} /></>
   return (
     <ShellContext.Provider value={shell}>
-      {banner}
       <Sidebar current={page} onSelect={navigate} />
       <main className={styles.main}>
         <Page page={page} />
       </main>
     </ShellContext.Provider>
+  )
+}
+
+/** In a browser there is no engine: the prototype's sign-in on the mock. */
+function Prototype() {
+  const { session, signedIn, signOut } = useSession()
+  return session ? <Pages username={session.username} signOut={signOut} /> : <LoginPage onSignedIn={signedIn} />
+}
+
+/** Inside the app the engine alone answers for the session. */
+function Desktop({ engine }: { engine: OwnerEngine }) {
+  const { signedIn, leaving, notice, open, signOut } = useEngineSession(engine)
+  return signedIn ? <Pages username={OWNER_NAME} signOut={signOut} /> : <EngineLogin engine={engine} notice={notice} leaving={leaving} onSignedIn={open} />
+}
+
+function Workstation() {
+  const [engine] = useState(ownerEngine)
+  return (
+    <>
+      {isSimulated() ? <SimulatedBanner /> : null}
+      {engine === null ? <Prototype /> : <Desktop engine={engine} />}
+    </>
   )
 }
 

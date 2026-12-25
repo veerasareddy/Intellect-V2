@@ -8,7 +8,7 @@ describe('failureMessage', () => {
   })
 
   it('falls back to the standard message for an empty one', () => {
-    expect(failureMessage({ kind: 'http', status: 401, message: ' ' })).toBe('Invalid username or password')
+    expect(failureMessage({ kind: 'http', status: 401, message: ' ' })).toBe('Invalid password')
   })
 
   it('explains an unreachable server', () => {

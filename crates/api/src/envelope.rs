@@ -5,11 +5,12 @@
 
 use intellect_core::id::{CommandId, IdError, IdempotencyKey};
 use intellect_core::num::{NumError, Px};
-use intellect_core::reason::ReasonCode;
+use intellect_core::reason::{Reason, ReasonCode};
 use intellect_core::time::TsNs;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, to_value};
+use std::fmt;
 use ts_rs::TS;
 
 const NOT_AN_OBJECT: &str = "not an object";
@@ -158,7 +159,7 @@ pub struct Accepted {
 }
 
 /// The one answer of everything that is refused: a registered code, its text and its evidence.
-#[derive(Debug, Serialize, TS)]
+#[derive(Clone, Debug, Serialize, TS)]
 pub struct Refusal {
     #[serde(with = "code_text")]
     #[ts(type = "string")]
@@ -203,6 +204,22 @@ impl ShownReason {
             reason_code,
             message,
         }
+    }
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl From<Reason> for Refusal {
+    fn from(reason: Reason) -> Self {
+        let evidence = reason.evidence.into_iter().map(|(name, value)| {
+            // Every kind of evidence has a form in JSON, so none becomes the default, `null`.
+            (name, to_value(value).unwrap_or_default())
+        });
+        Self::new(reason.code, evidence.collect())
     }
 }
 
@@ -294,6 +311,7 @@ mod tests {
     use super::*;
     use crate::ops::config::ConfigSectionRequest;
     use crate::ops::transport::{OneTopic, Topic, TopicCall};
+    use intellect_core::reason::EvidenceValue;
     use serde_json::json;
 
     const SPEC: &str = include_str!("../../../docs/spec/interface/19-ui-contract.md");
@@ -575,6 +593,35 @@ mod tests {
             ShownReason::decl(&typescript_config()),
             "type ShownReason = { reason_code: string, message: string, };"
         );
+    }
+
+    #[test]
+    fn a_reason_becomes_the_refusal_with_its_code_and_its_values() {
+        let text = |text: &str| EvidenceValue::Text(text.to_owned());
+        let seconds = [("seconds_left", EvidenceValue::Integer(7))];
+        let operation = [("operation", text("config.apply"))];
+        for (reason, expected) in [
+            (
+                Reason::new(ReasonCode::SignInWait, seconds),
+                json!({
+                    "reason_code": "SIGN_IN_WAIT",
+                    "message": "Too many wrong entries. Try again in 7 seconds",
+                    "evidence": {"seconds_left": 7},
+                }),
+            ),
+            (
+                Reason::new(ReasonCode::NotLoggedIn, operation),
+                json!({
+                    "reason_code": "NOT_LOGGED_IN",
+                    "message": "The app is locked. Sign in to go on",
+                    "evidence": {"operation": "config.apply"},
+                }),
+            ),
+        ] {
+            let refusal = Refusal::from(reason);
+            assert_eq!(expected["message"], refusal.to_string());
+            assert_eq!(serde_json::to_value(refusal).unwrap(), expected);
+        }
     }
 
     #[test]

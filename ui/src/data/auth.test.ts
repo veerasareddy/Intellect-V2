@@ -15,13 +15,13 @@ afterEach(() => { vi.unstubAllGlobals() })
 describe('signIn', () => {
   it('maps the reply to a session and prefers the display name', async () => {
     stubRoutes({ '/api/auth/login': () => json({ token: 'abc', username: 'veera', display_name: 'Veera', telegram_setup_needed: true }) })
-    const result = await signIn({ username: 'veera', password: 'x', environment: 'live' })
+    const result = await signIn({ password: 'x', environment: 'live' })
     expect(result).toEqual({ ok: true, data: { token: 'abc', username: 'Veera', environment: 'live', telegramSetupNeeded: true } })
   })
 
   it('passes a rejection message through', async () => {
     stubRoutes({ '/api/auth/login': () => json({ detail: 'Invalid username or password' }, 401) })
-    const result = await signIn({ username: 'a', password: 'b', environment: 'paper' })
+    const result = await signIn({ password: 'b', environment: 'paper' })
     expect(!result.ok && result.failure).toMatchObject({ kind: 'http', status: 401 })
   })
 })
