@@ -86,7 +86,7 @@ silent and two people would calculate two numbers. This record names one number 
 
 21. **When the comparison after a lost answer has run** (05 §1a, only for a broker that names an order in its answer and not before). Until it has
     run, nothing new goes out on the account. It has run when a complete answer shows exactly one matching order, or two, or a partial match.
-    When it shows none, the broker's list can be late: for a new entry it has run only when `order.unknown_min_settle_s` has passed since the submit
+    When it shows none, the broker's list can be late: for every other submit it has run only when `order.unknown_min_settle_s` has passed since the submit
     was released, and until then the question is asked again. **An exit or a protective sell that differs from every lost order in its contract or its side
     waits only for the first complete answer**, because the two can never be taken for each other. Each answer is compared with every lost order before
     its numbers count as known, so the fill of a lost entry never looks like somebody else's. A record of its own, `VenueOrdersCompared`,
