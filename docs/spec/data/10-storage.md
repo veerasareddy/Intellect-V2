@@ -244,7 +244,8 @@ names, the time in force (13 §5a), the trade's wealth plan and the risk reserva
 venue's text, §3), `OrderUnknown`,
 `OrderNotSent` (the refusal record: the order, the reason, and that no venue command was released,
 08 T-FSM-233), `OrderNotAccepted`, `OrderOwnerAcknowledged`, `OrderResolvedOffPlatform`,
-`LateFillWatchReleased`, `OrderCancelRequested`, `OrderCancelled`, `OrderReplaceRequested` (carries the
+`LateFillWatchReleased`, `OrderCancelRequested` (says whether it is the wish alone or the cancel decided,
+08 §Order), `OrderCancelled`, `OrderReplaceRequested` (carries the
 raised reservation of a change that adds exposure, 30 §5), `OrderReplaced`, `OrderExpired`,
 `ExecutionConfirmed`, `CommissionReported`,
 `ExecutionCorrected`, `LedgerEntryPosted`, `ProtectionChanged`, `ShieldStateChanged`,
@@ -954,6 +955,9 @@ session did (11 §4b).
   the gap. A set that a provider sends later is written when it comes: an answer with the span that was asked for,
   any other bar with its own, and a request that failed as a set without bars. A bar that the engine builds from the
   rows of the file is not written: the replay builds it again.
+- **A day with holes (ADR-0051).** As long as the sampling rule leaves nothing out, a reader refuses a day in which a
+  number is missing, or the file of an instrument that the feed declared, and names it. A message that the recorder
+  lost has no number: it stands as a `GAP`.
 - Rows are only added. After the session the file is closed and never written again.
 - The sampling rate and the expected file size are set from a measurement in the first live-data
   milestone (27, ADR-0027 §3); until then no figure is assumed.

@@ -192,7 +192,7 @@ The diagram shows the usual paths. The table is complete.
 |---|---|---|---|
 | — | Authority creates order; mutation record appended to the journal | CREATED | T-FSM-022 |
 | CREATED | The trading core sees that the record is durable (`seq ≤ durable_seq`, or synced in `emergency.log`, 10 §2), the re-check before dispatch passes, and the core releases the command, once (04 §5) | SUBMITTING | T-FSM-023 |
-| CREATED | Refused or withdrawn by the trading core before it is released: the re-check before dispatch fails on a rail, a safety state, the kill switch, the sell bound, the contract's session, the venue's state or the account's submit hold (05 §1a), the intent is void or expired (`INTENT_VOID`, `INTENT_EXPIRED`; REQ-API-009, 30 §4), nothing asks for the order any more, or its record did not become durable in time (10 §2) | NOT_SENT (terminal). The refusal record names the reason and is the evidence that no venue command was released; the risk reservation is released (30 §5) | T-FSM-233 |
+| CREATED | Refused or withdrawn by the trading core before it is released: the re-check before dispatch fails on a rail, a safety state, the kill switch, the sell bound, the contract's session, the venue's state or the account's submit hold (05 §1a), the intent is void or expired (`INTENT_VOID`, `INTENT_EXPIRED`; REQ-API-009, 30 §4), nothing asks for the order any more (`CANCELLED_BEFORE_SEND`), or its record did not become durable in time (10 §2) | NOT_SENT (terminal). The refusal record names the reason and is the evidence that no venue command was released; the risk reservation is released (30 §5) | T-FSM-233 |
 | SUBMITTING | Venue ack, or the order sync finds the order working (changes no position, REQ-SAF-005) | ACKED | T-FSM-024 |
 | SUBMITTING | Part of the order fills before the ack arrives | PARTIAL (the execution proves that the order is live) | T-FSM-243 |
 | SUBMITTING | The order fills completely before the ack arrives | FILLED (terminal) | T-FSM-244 |
@@ -207,13 +207,13 @@ The diagram shows the usual paths. The table is complete.
 | PARTIAL | Cancel sent | CANCEL_PENDING | T-FSM-033 |
 | CANCEL_PENDING | Venue confirms cancel | CANCELLED (terminal) | T-FSM-034 |
 | CANCEL_PENDING | Fill arrives before cancel confirm | CANCEL_PENDING with filled qty, or FILLED if complete | T-FSM-035 |
-| CANCEL_PENDING | The venue refuses the cancel | CANCEL_PENDING, and the order is queried at once by the strongest certified lookup. The answer settles it: working → ACKED, or PARTIAL when a part has filled; filled or terminal → FILLED, CANCELLED, REJECTED or EXPIRED. The timeout of the next row runs on | T-FSM-249 |
+| CANCEL_PENDING | The venue refuses the cancel | CANCEL_PENDING, and the order is queried at once by the strongest certified lookup. The answer settles it: working → ACKED, or PARTIAL when a part has filled, and the cancel is decided again ("A wanted cancel", below); filled or terminal → FILLED, CANCELLED, REJECTED or EXPIRED. The timeout of the next row runs on | T-FSM-249 |
 | CANCEL_PENDING | Nothing settles the cancel within the venue ack timeout (`venue.{venue}.ack_timeout_ms`), counted from its release; for the old order of a replacement also at `protection.replace_gap_max_ms`, when that comes first (§Protection, REPLACING) | UNKNOWN(`CANCEL_UNANSWERED`), with CRITICAL `order.unknown` at once. The order is queried. It can still fill, it counts everywhere, and no second cancel is sent while it is UNKNOWN | T-FSM-248 |
 | ACKED | Amend sent | REPLACE_PENDING | T-FSM-036 |
 | PARTIAL | Amend sent | REPLACE_PENDING, with its filled qty | T-FSM-245 |
 | REPLACE_PENDING | Venue confirms amend | ACKED, or PARTIAL when a part has filled (new price/qty). A new host id issued by the venue is appended to the order's list; the order stays one Intellect order (05 §1a) | T-FSM-037 |
 | REPLACE_PENDING | Neither a confirmation nor a rejection of the change within the venue ack timeout (`venue.{venue}.ack_timeout_ms`) | REPLACE_PENDING, and the order is queried by the strongest certified lookup. New terms working → ACKED or PARTIAL (new price/qty). Old terms working → ACKED or PARTIAL (old price/qty) + reason, and the change is **unsettled**: it can still take effect (below). Filled or terminal → FILLED, CANCELLED, REJECTED or EXPIRED. No answer, or an answer that does not name the order → UNKNOWN(`CHANGE_UNANSWERED`): no second change is sent, the order counts as executable at max(old, new) remaining and keeps its reservation | T-FSM-232 |
-| REPLACE_PENDING | Venue rejects the amend with a code of the certified amend list (31 §5a; for example IBKR Error 201) | ACKED, or PARTIAL when a part has filled (old price/qty) + reason | T-FSM-038 |
+| REPLACE_PENDING | Venue rejects the amend with a code of the certified amend list (31 §5a; for example IBKR Error 201) | ACKED, or PARTIAL when a part has filled (old price/qty) + `CHANGE_REFUSED`: the order goes on as it was | T-FSM-038 |
 | REPLACE_PENDING | The order fills completely before the venue answers the change | FILLED (terminal) | T-FSM-246 |
 | ACKED or PARTIAL | A cancel or a change that was decided is withdrawn by the trading core before its release, because its record did not become durable in time (10 §2), the venue cannot be reached, or nothing asks for it any more (a new price, and an exit is decided) | ACKED or PARTIAL, as it was: the order still counts everywhere and keeps its reservation. The cancel or change is decided again, with a new identifier, while its reason stands. The order is looked up once, and the answer is journaled as its state (10 §2) | T-FSM-252 |
 | SUBMITTING, ACKED, PARTIAL or REPLACE_PENDING | The venue cancels the order and the engine had not asked for it | CANCELLED (terminal) + the venue's reason | T-FSM-247 |
@@ -236,6 +236,7 @@ The diagram shows the usual paths. The table is complete.
 | LATE_FILL_WATCH | Execution history, an open-order query or a position snapshot shows nothing for the order, and neither condition above holds | Watch kept; nothing released (fourth review: absence of fills does not prove an order is dead) | T-FSM-169 |
 | OFF_PLATFORM_RESOLVED, while its LATE_FILL_WATCH lasts | The venue's lookup or a report shows the order itself still working | ACKED, or PARTIAL when a part has filled: the owner's resolution is void, and the order counts again as itself, once. The watch stands beside it: the quarantine of the ExposureKey and the reserved risk stay until the watch's own end (REQ-A-026). CRITICAL `order.late_fill_after_resolution` | T-FSM-255 |
 | REJECTED, CANCELLED, EXPIRED, NOT_ACCEPTED or NOT_SENT | The order **comes back**: the venue shows it working, or an execution for it arrives that does not complete it | ACKED, or PARTIAL when a part has filled: its end was wrong. It counts again at once and holds its reservation again, and the excess rule is judged (§Protection). The engine cancels it at once and follows it until it is dead. CRITICAL `order.late_fill_after_resolution` | T-FSM-312 |
+| FILLED, CANCELLED, REJECTED or EXPIRED | A correction (09 §2) leaves fewer contracts filled than the end rested on, while the contract still trades | UNKNOWN(`EXECUTIONS_MISSING`). Only what the correction took back counts again, at once, and holds its reservation. The order and its execution history are asked for at once ("An end that a correction takes back", below) | T-FSM-362 |
 | CREATED or SUBMITTING | Engine restart finds no ack and no terminal record | UNKNOWN(`POSSIBLY_SENT`); never re-sent | T-FSM-145 |
 | ACKED, PARTIAL, CANCEL_PENDING or REPLACE_PENDING | Engine restart | UNKNOWN(`RESTARTED`) until the order sync answers. A cancel or a change that was pending is not sent again; it is decided again when its reason still stands | T-FSM-251 |
 | REPLACE_PENDING | Fill on the original before the venue confirms the change | REPLACE_PENDING with filled qty; one native order under certified ATOMIC_AMEND counts max(old, new) remaining once | T-FSM-146 |
@@ -246,11 +247,11 @@ Events that change no order state (ADR-0041):
 | State | Event | Why nothing changes |
 |---|---|---|
 | CREATED | The venue connection is lost, or any time passes | Nothing was released. The writers' answer or the hang limit leads on (10 §2). An order that waits behind an earlier submit of the account goes on with that submit's reply, or ends NOT_SENT when that submit becomes UNKNOWN (05 §1a) |
-| SUBMITTING, REPLACE_PENDING, UNKNOWN, UNKNOWN_OWNER_ACKNOWLEDGED or LATE_FILL_WATCH | A cancel is decided | It waits: the state has its own timeout or query, and whoever wants the cancel asks again when the state changes |
+| SUBMITTING, REPLACE_PENDING, UNKNOWN, UNKNOWN_OWNER_ACKNOWLEDGED or LATE_FILL_WATCH | A cancel is decided | It waits: the state has its own timeout or query. The account keeps the wish and decides the cancel when the state takes one ("A wanted cancel", below) |
 | SUBMITTING, CANCEL_PENDING, REPLACE_PENDING, UNKNOWN, UNKNOWN_OWNER_ACKNOWLEDGED or LATE_FILL_WATCH | A change is decided | It waits in the same way; the newest desired version is read then (13 §2) |
 | ACKED, PARTIAL, CANCEL_PENDING or REPLACE_PENDING | A late or repeated ack | A fill, a query or the ack itself has shown already that the order is live |
 | ACKED, PARTIAL, REPLACE_PENDING, UNKNOWN, UNKNOWN_OWNER_ACKNOWLEDGED or LATE_FILL_WATCH | A late refusal of a cancel | It says that one cancel failed, not what the order is. A query settled the order already, or still runs |
-| ACKED, PARTIAL or CANCEL_PENDING | A late answer to a change | The terms the venue names are taken over; the state stands, unless T-FSM-361 ends the order |
+| ACKED, PARTIAL or CANCEL_PENDING | A late answer to a change | The state stands, unless T-FSM-361 ends the order. More contracts than the order counts are taken over at once. Fewer, or another price, are taken over only when they are the change that is unsettled: an older message could be meant |
 | SUBMITTING, ACKED, PARTIAL, CANCEL_PENDING, REPLACE_PENDING, UNKNOWN, UNKNOWN_OWNER_ACKNOWLEDGED or LATE_FILL_WATCH | The venue connection is lost | A lost connection proves nothing about the order. It keeps its state, its count and its timers, and the order sync asks for it on return |
 | LATE_FILL_WATCH | The venue reports the order ended, and an execution up to its final filled quantity is missing | The watch is kept, as T-FSM-162 asks for every execution. The execution history is asked at once |
 | LATE_FILL_WATCH | A code or a message that is on none of the venue's certified lists | It rejects nothing (T-FSM-253); it is logged with the venue's text |
@@ -272,6 +273,11 @@ Only a withdrawn **create** ends NOT_SENT.
 evidence. So CREATED counts, and so does an order resolved off-platform while its watch lasts. 13 §1
 has the list.
 
+**What the venue shows (ADR-0051).** An order counts the largest of three quantities, less what has filled: the
+one in force, the one asked for and the one that the venue shows for it. A report with more contracts raises
+the count and the reservation at once, in every state in which the order can still fill, UNKNOWN included. A
+report with fewer frees nothing by itself. As cover (13 §1, §6) the order counts no more than the venue last showed.
+
 **Terminal with evidence (ADR-0041).** REJECTED, CANCELLED and EXPIRED need two things: the venue's own
 status for the order, and in the ledger every execution up to the final filled quantity which that
 status names. While an execution is missing the order can cover a quantity that is already sold, so
@@ -284,6 +290,13 @@ decided as if it were dead. Its cancel is followed as a cancel of the excess rul
 is no coverage and no order of an exit any more: a row that speaks of a protective order, of the order of
 a step or of the owner's own order does not mean it, also after a restart.
 
+**An end that a correction takes back (ADR-0051).** After such a correction the contract may work again at the
+venue, or the trade is simply void. The engine cannot know, so it asks once more (T-FSM-362). Shown ended after the
+correction, the order has ended: what the correction took back is not missing, even if the venue's total still
+names it. Shown working, it is an order that comes back (T-FSM-312). Until the answer comes it is no coverage and
+no order of an exit, like that one. After the last trade of its contract nothing can fill any more, and a
+correction changes the ledger alone.
+
 **An unsettled change (ADR-0041).** A query that shows the old terms proves that a change has not taken
 effect yet. It does not prove that it never will. Until the venue confirms or refuses the change, or
 the order is terminal:
@@ -293,6 +306,25 @@ the order is terminal:
   asks the same question (T-FSM-306);
 - it is not changed in place again. What is wanted next is reached by cancel and place, on every
   venue (T-FSM-147), and a rung is left by CLEARING.
+
+**Terms of the past (ADR-0051).** The messages about a change do not name the change. So an old message could be
+taken for the answer to a new change. Therefore an order whose change was refused is not changed in place
+again, and no order goes back in place to terms that it had before. Both are reached by cancel and place, like
+the change of an order with an unsettled change.
+
+**A wanted cancel (ADR-0051).** Whoever wants an order dead says so once, and the account keeps the wish with its
+cause, also through a refusal, a withdrawal and UNKNOWN.
+- **How long.** The wish to end an entry lasts until the order has ended; only that of the liquidation window
+  ends when the policy becomes USER_MANAGED (13 §5d). Every wish of the owner (T-FSM-270 and T-FSM-296 too), the
+  kill switch, the planned stop, the excess rule or T-FSM-312 lasts as long. Any other wish to end a sell ends
+  with its reason: when protection leaves REPLACING, for example, or when no exit asks for it any more
+  (T-FSM-302).
+- **After a refusal** the cancel is decided again after `ladder.rung_interval_ms`; for a replacement T-FSM-304 says when.
+- **After a restart** a wish that lasts until the end stands again. For that it has a record when it is taken:
+  `OrderCancelRequested`, marked as the wish alone. That record releases nothing and changes no state. A cancel
+  that is decided at once needs no second record.
+  Protection and the exit decide theirs anew (T-FSM-251).
+- **When a second cause comes,** the one that stands longer is kept and recorded.
 
 **Two kinds of refusal while a change is pending.** A code can refuse the change or end the order. The
 adapter tells them apart by the certified lists (31 §5a). When the lists do not settle it, the order
@@ -391,11 +423,11 @@ The diagram shows the usual paths. The table is complete.
 | PLACING, COVERED or GAP | The protective order is complete at the venue and quantity is left: the entry filled further, the order was for the room only (13 §1), or a pending or unsettled increase never took effect (§Order) | GAP (repair immediately) | T-FSM-305 |
 | OBLIGATED, PLACING, GAP, SLOW_RETRY or CANNOT_PLACE | Position flat, and no sell can still fill | NONE | T-FSM-266 |
 | PLACING, COVERED or GAP | Protective order cancelled by venue inside the contract's session, for the first time in this desired version | GAP (repair immediately) | T-FSM-056 |
-| COVERED or GAP | Desired price or quantity changes on a venue whose `replace_mode` is `CANCEL_THEN_PLACE`, and the order works; or, on any venue, the order carries an unsettled change (§Order) | REPLACING (cancel sent; the old order still counts as executable) | T-FSM-147 |
+| COVERED or GAP | Desired price or quantity changes on a venue whose `replace_mode` is `CANCEL_THEN_PLACE`, and the order works; or, on any venue, the order carries an unsettled change, had a change refused, or had the wanted terms before (§Order) | REPLACING (cancel sent; the old order still counts as executable) | T-FSM-147 |
 | REPLACING | Old order terminal with evidence (CANCELLED, FILLED, REJECTED or EXPIRED) | OBLIGATED for the remaining open qty, and its order is decided at once; or NONE when flat | T-FSM-148 |
 | REPLACING | No terminal confirmation within `protection.replace_gap_max_ms`, or the old order becomes UNKNOWN before that | OBLIGATED; old order UNKNOWN; ExposureKey quarantined; CRITICAL `protection.replace_stuck`; nothing new placed | T-FSM-149 |
 | REPLACING | The venue refused the cancel, and the old order is found working | COVERED or GAP by the formula of 13 §1. The change is decided again as a quick try, and after three of them every `protection.slow_retry_s` with CRITICAL `protection.gap` | T-FSM-304 |
-| COVERED or GAP | Desired change on a venue whose `replace_mode` is certified `ATOMIC_AMEND`, and the order works and carries no unsettled change | The same state with the order REPLACE_PENDING (one native order throughout); once the change is settled, COVERED or GAP by the formula. `BROKER_CANCEL_REPLACE` is used by no venue for this change: its two orders count as two sells (13 §3) | T-FSM-150 |
+| COVERED or GAP | Desired change on a venue whose `replace_mode` is certified `ATOMIC_AMEND`, the order works, and none of the three reasons for REPLACING above holds (an unsettled change, a refused one, terms it had before) | The same state with the order REPLACE_PENDING (one native order throughout); once the change is settled, COVERED or GAP by the formula. `BROKER_CANCEL_REPLACE` is used by no venue for this change: its two orders count as two sells (13 §3) | T-FSM-150 |
 | PLACING, COVERED or GAP | A protective order becomes UNKNOWN | OBLIGATED + `PROTECTION_STATE_UNKNOWN:order_unknown`; nothing placed; ExposureKey quarantined | T-FSM-264 |
 | OBLIGATED | The UNKNOWN sell is settled with evidence, or its late-fill watch has ended | COVERED, GAP, OBLIGATED or NONE by the formula of 13 §1 | T-FSM-265 |
 | any | A new or larger sell would make `executable_sell_qty` (Σ over distinct native orders) exceed the allocation's open qty or the ExposureKey sell bound | refused `SELL_WOULD_EXCEED_LONG`; nothing sent | T-FSM-151 |
@@ -621,10 +653,10 @@ READY blocks entries on that venue only, which is the safety state DEGRADED with
 |---|---|---|---|
 | — | Subscription started | WARMING | T-FSM-085 |
 | WARMING | First valid quote and chain snapshot | LIVE | T-FSM-086 |
-| LIVE | No data > 15 s (unchanged-but-live keepalive counts as data) | STALE + re-subscribe | T-FSM-087 |
+| WARMING, LIVE or RECOVERING | No data > 15 s (unchanged-but-live keepalive counts as data) | STALE + re-subscribe | T-FSM-087 |
 | STALE | No data > 60 s | DOWN + alert `marketdata.stale` | T-FSM-088 |
 | STALE or DOWN | Data resumes | RECOVERING | T-FSM-089 |
-| RECOVERING | 3 consecutive valid updates | LIVE + alert `marketdata.recovered` | T-FSM-090 |
+| RECOVERING | 3 consecutive valid updates; for a feed that was never LIVE also the first valid quote and the chain snapshot | LIVE + alert `marketdata.recovered` | T-FSM-090 |
 
 ### Quote qualification (MarketHub, per contract)
 
@@ -635,7 +667,7 @@ A quote is execution-qualified only when each side carries its own fresh evidenc
 |---|---|---|---|
 | — | Contract subscribed | UNQUALIFIED(`WARMING`) | T-FSM-155 |
 | UNQUALIFIED | Bid and ask present, bid ≤ ask, sizes > 0, each side's source age ≤ `md.exec_quote_max_age_ms` (or unchanged with feed liveness confirmed for this subscription), feed epoch current | QUALIFIED | T-FSM-156 |
-| QUALIFIED | Any condition above fails | UNQUALIFIED(reason: `SIDE_MISSING`, `CROSSED`, `ZERO_SIZE`, `SIDE_STALE:bid|ask`, `EPOCH_CHANGED`) | T-FSM-157 |
+| QUALIFIED | Any condition above fails | UNQUALIFIED(reason: `SIDE_MISSING`, `CROSSED`, `ZERO_SIZE`, `SIDE_STALE:bid|ask`, `EPOCH_CHANGED`, `UNCONFIRMED`) | T-FSM-157 |
 
 ### Option history (MarketHub, per contract; recomputed from stored bars)
 

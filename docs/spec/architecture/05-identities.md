@@ -356,7 +356,7 @@ names used by more than one section, and 19 §3 lists the ones a UI operation ca
 `MANUAL_ROUTE_UNCONFIRMED`, `WEALTH_EXCLUDED_BOOK`, `HALT_CONDITION_UNHEALTHY`,
 `LIVE_EVIDENCE_INSUFFICIENT`,
 `MARKET_SELL_REFUSED_LIVE_SELL`, `NO_DURABLE_RECORD`, `ACCOUNT_SUBMIT_HOLD`,
-`ORDER_OF_RUNNING_EXIT`.
+`ORDER_OF_RUNNING_EXIT`, `CHANGE_REFUSED`, `CANCELLED_BEFORE_SEND`.
 The reasons of an adjustment (REQ-CFG-010): `ADJUSTED_TO_TICK`, a price was put onto a price step that the contract or
 the venue takes; `QTY_ROUNDED_DOWN`, a quantity was rounded down to whole contracts.
 Studio codes (the STU requirements of 01): `STRATEGY_NOT_ACTIVE`, `SCANNER_NOT_ACTIVE`,
