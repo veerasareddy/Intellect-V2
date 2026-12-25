@@ -1,19 +1,24 @@
 //! The manifest: every setting is declared once (18, REQ-CFG-001).
 
 use crate::calendar::ClockTime;
+use crate::contract::Right;
+use crate::definition::{ScannerId, StrategyId};
+use crate::enums::{Shield, closed_enum};
 use crate::num::{Money, Pct, Px};
+use crate::scope::{InstrumentId, VenueId};
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::error::Error;
 use std::fmt;
+use std::str::FromStr;
 
 /// A value of a setting. The journal stores the position in this list, so a new kind goes at its
-/// end. In JSON it is the value itself, which only the type of its field can read back.
+/// end. In JSON it is the value itself, which only the type of its setting can read back.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(remote = "Self")]
 pub enum SettingValue {
     Flag(bool),
-    /// A count, or a duration in the unit of the field.
+    /// A count, or a duration in the unit of the setting.
     Int(i64),
     Pct(Pct),
     Px(Px),
@@ -21,9 +26,25 @@ pub enum SettingValue {
     Money(Money),
     Time(ClockTime),
     Text(String),
-    List(Vec<Self>),
-    /// The field has no value. It is said and never left out, and it is not zero.
+    List(Vec<String>),
+    /// The setting has no value. It is said and never left out, and it is not zero.
     Unset,
+}
+
+impl fmt::Display for SettingValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Flag(flag) => flag.fmt(f),
+            Self::Int(number) => number.fmt(f),
+            Self::Pct(percent) => percent.fmt(f),
+            Self::Px(price) => price.fmt(f),
+            Self::Money(money) => f.write_str(&money.amount_text()),
+            Self::Time(time) => time.fmt(f),
+            Self::Text(text) => f.write_str(text),
+            Self::List(items) => write!(f, "[{}]", items.join(", ")),
+            Self::Unset => f.write_str("unset"),
+        }
+    }
 }
 
 impl Serialize for SettingValue {
@@ -34,11 +55,9 @@ impl Serialize for SettingValue {
         match self {
             Self::Flag(flag) => to.serialize_bool(*flag),
             Self::Int(number) => to.serialize_i64(*number),
-            Self::Pct(percent) => to.collect_str(percent),
-            Self::Px(price) => to.collect_str(price),
-            Self::Money(money) => to.serialize_str(&money.amount_text()),
-            Self::Time(time) => to.collect_str(time),
-            Self::Text(text) => to.serialize_str(text),
+            Self::Pct(_) | Self::Px(_) | Self::Money(_) | Self::Time(_) | Self::Text(_) => {
+                to.collect_str(self)
+            }
             Self::List(items) => items.serialize(to),
             Self::Unset => to.serialize_none(),
         }
@@ -55,10 +74,11 @@ impl<'de> Deserialize<'de> for SettingValue {
     }
 }
 
-/// The declaration of one setting.
+/// A row of the manifest: the declaration of one setting, or of one for each item its id names.
 #[derive(Debug)]
 pub struct Entry {
-    /// The dotted path.
+    /// The dotted path. A part in braces stands for an item: `shield.{shield}.hard_stop_pct` is one
+    /// setting for each shield.
     pub id: &'static str,
     /// The section of the Config page.
     pub section: &'static str,
@@ -74,8 +94,46 @@ pub struct Entry {
 /// The type of a setting's value, with the bounds and the default of that type.
 #[derive(Debug)]
 pub enum ValueType {
-    /// Both bounds are allowed values.
-    Int { min: i64, max: i64, default: i64 },
+    Flag(Shipped<bool>),
+    Int(Range<i64>),
+    Pct(Range<Pct>),
+    Px(Range<Px>),
+    Money(Range<Money>),
+    /// A time of day in the zone that the setting `zone` holds.
+    Time {
+        zone: &'static str,
+        default: Shipped<ClockTime>,
+    },
+    /// One of the texts `of`.
+    Choice {
+        of: &'static [&'static str],
+        default: Shipped<&'static str>,
+    },
+    /// Any number of texts. `item` refuses one that cannot stand in the list.
+    List {
+        item: fn(&str) -> Result<(), ConfigError>,
+        default: Shipped<&'static [&'static str]>,
+    },
+}
+
+/// The bounds of a number, which are allowed values, and its default.
+#[derive(Debug)]
+pub struct Range<T: 'static> {
+    pub min: T,
+    /// `None`: there is no greatest value.
+    pub max: Option<T>,
+    pub default: Shipped<T>,
+}
+
+/// The value that Intellect ships.
+#[derive(Debug)]
+pub enum Shipped<T: 'static> {
+    One(T),
+    /// One for each item, under its text in the id. An item without one has no such setting: the
+    /// VIX is not traded, so no setting asks whether it is tradeable.
+    PerItem(&'static [(&'static str, T)]),
+    /// No value, which the owner may choose as well: "or unset" in 18.
+    Unset,
 }
 
 /// The one definition of the closed lists of the entry format.
@@ -114,30 +172,281 @@ closed_lists! {
 impl Entry {
     /// No setting does: a trade keeps the version it entered under (REQ-CFG-005).
     pub const AFFECTS_OPEN_TRADES: bool = false;
+}
 
-    /// Refuses a value outside the bounds.
-    pub fn check(&self, value: i64) -> Result<(), ConfigError> {
-        let ValueType::Int { min, max, .. } = self.value_type;
-        if (min..=max).contains(&value) {
-            Ok(())
-        } else {
-            Err(ConfigError::OutOfBounds { value, min, max })
+/// What a part in braces of an id stands for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Item {
+    Instrument(InstrumentId),
+    Venue(VenueId),
+    Shield(Shield),
+    Side(Right),
+    VixBucket(VixBucket),
+    /// `{lane}` in an id.
+    Strategy(StrategyId),
+    Scanner(ScannerId),
+}
+
+closed_enum! {
+    /// The level of the VIX when a trade is entered. A value on a border is in the higher bucket.
+    VixBucket {
+        Under15 = "under_15",
+        From15To20 = "15_to_20",
+        From20To25 = "20_to_25",
+        From25 = "from_25",
+    }
+}
+
+/// As an id writes it (18, Manifest entry format).
+impl fmt::Display for Item {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Instrument(instrument) => instrument.fmt(f),
+            Self::Venue(venue) => venue.fmt(f),
+            Self::Shield(shield) => f.write_str(&shield.to_string().to_lowercase()),
+            Self::Side(Right::Call) => f.write_str("call"),
+            Self::Side(Right::Put) => f.write_str("put"),
+            Self::VixBucket(bucket) => bucket.fmt(f),
+            Self::Strategy(strategy) => strategy.fmt(f),
+            Self::Scanner(scanner) => scanner.fmt(f),
+        }
+    }
+}
+
+/// The strategies and scanners that have settings of their own.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Defined<'a> {
+    pub strategies: &'a [StrategyId],
+    pub scanners: &'a [ScannerId],
+}
+
+impl Defined<'_> {
+    /// The items that a part of an id stands for, `None` for a part that stands for itself.
+    fn items(&self, part: &str) -> Option<Vec<Item>> {
+        use InstrumentId::{Qqq, Spx, Spy, Vix};
+        use VixBucket::{From15To20, From20To25, From25, Under15};
+        Some(match part {
+            "{instrument}" => [Spx, Spy, Qqq, Vix].map(Item::Instrument).into(),
+            // The simulator is built in and has no settings of a venue.
+            "{venue}" => [VenueId::Ibkr, VenueId::Tastytrade].map(Item::Venue).into(),
+            "{shield}" => [Shield::Rapid, Shield::Day].map(Item::Shield).into(),
+            "{side}" => [Right::Call, Right::Put].map(Item::Side).into(),
+            "{bucket}" => [Under15, From15To20, From20To25, From25]
+                .map(Item::VixBucket)
+                .into(),
+            "{lane}" => self
+                .strategies
+                .iter()
+                .cloned()
+                .map(Item::Strategy)
+                .collect(),
+            "{scanner}" => self.scanners.iter().cloned().map(Item::Scanner).collect(),
+            _ => return None,
+        })
+    }
+}
+
+/// One setting. An id that no field has is refused: its instrument, its lane or the whole setting
+/// does not exist.
+#[derive(Clone, Debug)]
+pub struct Field<'m> {
+    /// The id of the entry with its items filled in, such as `shield.rapid.hard_stop_pct`.
+    pub id: String,
+    /// In the order of the id.
+    pub items: Vec<Item>,
+    pub entry: &'m Entry,
+    pub default: SettingValue,
+}
+
+/// Every setting of a manifest, in its order.
+pub fn fields<'m>(manifest: &'m [Entry], defined: &Defined<'_>) -> Vec<Field<'m>> {
+    let fields = manifest.iter().flat_map(|entry| entry.fields(defined));
+    fields.collect()
+}
+
+impl Entry {
+    fn fields(&self, defined: &Defined<'_>) -> Vec<Field<'_>> {
+        let mut named = vec![(self.id.to_owned(), Vec::new())];
+        for part in self.id.split('.') {
+            let Some(items) = defined.items(part) else {
+                continue;
+            };
+            let filled = |(id, before): (String, Vec<Item>)| {
+                let filled = items.iter().map(move |item| {
+                    let mut named = before.clone();
+                    named.push(item.clone());
+                    (id.replace(part, &item.to_string()), named)
+                });
+                filled.collect::<Vec<_>>()
+            };
+            named = named.into_iter().flat_map(filled).collect();
+        }
+        let fields = named.into_iter().filter_map(|(id, items)| {
+            let default = self.value_type.default(&items)?;
+            Some(Field {
+                id,
+                items,
+                entry: self,
+                default,
+            })
+        });
+        fields.collect()
+    }
+}
+
+impl<T: Copy> Shipped<T> {
+    /// The value for these items, `None` when they have no such setting.
+    fn value(&self, items: &[Item], typed: impl Fn(T) -> SettingValue) -> Option<SettingValue> {
+        match self {
+            Self::One(value) => Some(typed(*value)),
+            Self::PerItem(values) => {
+                let named = |name: &str| items.iter().any(|item| item.to_string() == name);
+                let found = values.iter().find(|(name, _)| named(name));
+                found.map(|(_, value)| typed(*value))
+            }
+            Self::Unset => Some(SettingValue::Unset),
+        }
+    }
+}
+
+impl<T: Copy> Range<T> {
+    /// `size` gives the number that is compared.
+    fn check<N: PartialOrd>(
+        &self,
+        value: T,
+        size: fn(T) -> N,
+        typed: fn(T) -> SettingValue,
+    ) -> Result<(), ConfigError> {
+        let not_above = |max: T| size(value) <= size(max);
+        if size(self.min) <= size(value) && self.max.is_none_or(not_above) {
+            return Ok(());
+        }
+        Err(ConfigError::OutOfBounds {
+            value: typed(value),
+            min: typed(self.min),
+            max: self.max.map(typed),
+        })
+    }
+}
+
+impl ValueType {
+    fn default(&self, items: &[Item]) -> Option<SettingValue> {
+        let list = |texts: &[&str]| texts.iter().map(|text| (*text).to_owned()).collect();
+        match self {
+            Self::Flag(default) => default.value(items, SettingValue::Flag),
+            Self::Int(range) => range.default.value(items, SettingValue::Int),
+            Self::Pct(range) => range.default.value(items, SettingValue::Pct),
+            Self::Px(range) => range.default.value(items, SettingValue::Px),
+            Self::Money(range) => range.default.value(items, SettingValue::Money),
+            Self::Time { default, .. } => default.value(items, SettingValue::Time),
+            Self::Choice { default, .. } => {
+                default.value(items, |text| SettingValue::Text(text.to_owned()))
+            }
+            Self::List { default, .. } => {
+                default.value(items, |texts| SettingValue::List(list(texts)))
+            }
+        }
+    }
+
+    /// The value that a text stands for, inside the bounds or not.
+    pub fn read(&self, text: &str) -> Result<SettingValue, ConfigError> {
+        match self {
+            Self::Pct(_) => read(text).map(SettingValue::Pct),
+            Self::Px(_) => read(text).map(SettingValue::Px),
+            Self::Money(_) => Money::parse(text, "USD")
+                .map(SettingValue::Money)
+                .map_err(|error| ConfigError::unreadable(text, &error)),
+            Self::Time { .. } => read(text).map(SettingValue::Time),
+            Self::Choice { .. } => Ok(SettingValue::Text(text.to_owned())),
+            Self::Flag(_) | Self::Int(_) | Self::List { .. } => Err(ConfigError::WrongType),
+        }
+    }
+}
+
+/// Reads a text as a `T`. A refusal has the words of `T` on what its texts look like.
+pub fn read<T: FromStr<Err: fmt::Display>>(text: &str) -> Result<T, ConfigError> {
+    text.parse()
+        .map_err(|error| ConfigError::unreadable(text, &error))
+}
+
+impl Field<'_> {
+    /// Refuses a value of another type or outside the bounds.
+    pub fn check(&self, value: &SettingValue) -> Result<(), ConfigError> {
+        match (&self.entry.value_type, value) {
+            (_, SettingValue::Unset) if self.default == SettingValue::Unset => Ok(()),
+            (ValueType::Flag(_), SettingValue::Flag(_))
+            | (ValueType::Time { .. }, SettingValue::Time(_)) => Ok(()),
+            (ValueType::Int(range), SettingValue::Int(number)) => {
+                range.check(*number, |number| number, SettingValue::Int)
+            }
+            (ValueType::Pct(range), SettingValue::Pct(percent)) => {
+                range.check(*percent, Pct::micros, SettingValue::Pct)
+            }
+            (ValueType::Px(range), SettingValue::Px(price)) => {
+                range.check(*price, Px::micros, SettingValue::Px)
+            }
+            (ValueType::Money(range), SettingValue::Money(money)) => {
+                range.check(*money, Money::micros, SettingValue::Money)
+            }
+            (ValueType::Choice { of, .. }, SettingValue::Text(text)) => {
+                if of.contains(&text.as_str()) {
+                    return Ok(());
+                }
+                let value = text.clone();
+                Err(ConfigError::NotAChoice { value, of })
+            }
+            (ValueType::List { item, .. }, SettingValue::List(texts)) => {
+                texts.iter().try_for_each(|text| item(text))
+            }
+            _ => Err(ConfigError::WrongType),
         }
     }
 }
 
 /// Why a value of a setting was refused.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConfigError {
-    OutOfBounds { value: i64, min: i64, max: i64 },
+    /// The value is of another type, or the setting needs one and it is unset.
+    WrongType,
+    /// The type of the setting, or of an item of its list, has no such text.
+    Unreadable { text: String, problem: String },
+    /// Without a `max` there is no greatest value.
+    OutOfBounds {
+        value: SettingValue,
+        min: SettingValue,
+        max: Option<SettingValue>,
+    },
+    NotAChoice {
+        value: String,
+        of: &'static [&'static str],
+    },
+}
+
+impl ConfigError {
+    fn unreadable(text: &str, problem: &dyn fmt::Display) -> Self {
+        Self::Unreadable {
+            text: text.to_owned(),
+            problem: problem.to_string(),
+        }
+    }
 }
 
 impl fmt::Display for ConfigError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::OutOfBounds { value, min, max } => {
-                write!(f, "{value} is outside the bounds {min} to {max}")
-            }
+            Self::WrongType => f.write_str("the setting does not take such a value"),
+            Self::Unreadable { text, problem } => write!(f, "{text}: {problem}"),
+            Self::OutOfBounds {
+                value,
+                min,
+                max: Some(max),
+            } => write!(f, "{value} is outside the bounds {min} to {max}"),
+            Self::OutOfBounds {
+                value,
+                min,
+                max: None,
+            } => write!(f, "{value} is below {min}"),
+            Self::NotAChoice { value, of } => write!(f, "{value} is not one of: {}", of.join(", ")),
         }
     }
 }
@@ -150,11 +459,11 @@ pub const MANIFEST: &[Entry] = &[Entry {
     section: "Updates & Backups",
     label: "Backups kept",
     help: "Older backups are removed.",
-    value_type: ValueType::Int {
+    value_type: ValueType::Int(Range {
         min: 3,
-        max: 90,
-        default: 14,
-    },
+        max: Some(90),
+        default: Shipped::One(14),
+    }),
     unit: Some("backups"),
     scope: Scope::Global,
     activation: Activation::Hot,
@@ -164,6 +473,8 @@ pub const MANIFEST: &[Entry] = &[Entry {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::num::CurrencyCode;
+    use crate::stored::is_its_sample;
 
     const SPEC: &str = include_str!("../../../docs/spec/interface/18-config-manifest.md");
 
@@ -185,7 +496,14 @@ mod tests {
         let [entry] = MANIFEST else {
             panic!("not one entry");
         };
-        let ValueType::Int { min, max, default } = entry.value_type;
+        let ValueType::Int(Range {
+            min,
+            max: Some(max),
+            default: Shipped::One(default),
+        }) = entry.value_type
+        else {
+            panic!("not a number with both bounds and one default");
+        };
         let (section, cells) = row("backups.keep");
         assert_eq!(entry.section, section);
         let written = [
@@ -235,18 +553,484 @@ mod tests {
 
     #[test]
     fn a_value_is_accepted_from_the_least_to_the_greatest_and_not_outside() {
-        let [entry] = MANIFEST else {
-            panic!("not one entry");
+        let fields = fields(MANIFEST, &Defined::default());
+        let [keep] = &fields[..] else {
+            panic!("not one setting");
         };
+        assert_eq!(keep.id, "backups.keep");
+        assert_eq!(keep.default, SettingValue::Int(14));
         for inside in [3, 14, 90] {
-            assert_eq!(entry.check(inside), Ok(()));
+            assert_eq!(keep.check(&SettingValue::Int(inside)), Ok(()));
         }
-        for value in [i64::MIN, -14, 0, 2, 91, i64::MAX] {
-            let (min, max) = (3, 90);
-            let refused = ConfigError::OutOfBounds { value, min, max };
-            assert_eq!(entry.check(value), Err(refused));
+        for value in [i64::MIN, -14, 0, 2, 91, i64::MAX].map(SettingValue::Int) {
+            let refused = ConfigError::OutOfBounds {
+                value: value.clone(),
+                min: SettingValue::Int(3),
+                max: Some(SettingValue::Int(90)),
+            };
+            assert_eq!(keep.check(&value), Err(refused));
         }
-        let shown = entry.check(2).unwrap_err().to_string();
+        let shown = keep.check(&SettingValue::Int(2)).unwrap_err().to_string();
         assert_eq!(shown, "2 is outside the bounds 3 to 90");
+    }
+
+    const fn entry(id: &'static str, value_type: ValueType) -> Entry {
+        Entry {
+            id,
+            section: "",
+            label: "",
+            help: "",
+            value_type,
+            unit: None,
+            scope: Scope::Global,
+            activation: Activation::Hot,
+            ui_widget: Widget::Number,
+        }
+    }
+
+    const fn pct(hundredths: i64) -> Pct {
+        Pct::from_micros(hundredths * 10_000)
+    }
+
+    const fn px(cents: i64) -> Px {
+        Px::from_micros(cents * 10_000)
+    }
+
+    const fn usd(cents: i128) -> Money {
+        Money::from_micros(cents * 10_000, CurrencyCode::Usd)
+    }
+
+    /// Every type, and every part in braces.
+    const EVERY_KIND: &[Entry] = &[
+        entry(
+            "instrument.{instrument}.tradeable",
+            ValueType::Flag(Shipped::PerItem(&[
+                ("SPX", true),
+                ("SPY", true),
+                ("QQQ", false),
+            ])),
+        ),
+        entry(
+            "venue.{venue}.wait",
+            ValueType::Int(Range {
+                min: 1,
+                max: None,
+                default: Shipped::PerItem(&[("tastytrade", 5), ("ibkr", 3)]),
+            }),
+        ),
+        entry(
+            "shield.{shield}.stop",
+            ValueType::Pct(Range {
+                min: pct(-1),
+                max: Some(pct(99)),
+                default: Shipped::PerItem(&[("rapid", pct(20)), ("day", pct(60))]),
+            }),
+        ),
+        entry(
+            "scanner.{scanner}.price",
+            ValueType::Px(Range {
+                min: px(5),
+                max: Some(px(10_000)),
+                default: Shipped::One(px(250)),
+            }),
+        ),
+        entry(
+            "cap",
+            ValueType::Money(Range {
+                min: usd(1),
+                max: Some(usd(100_000_000)),
+                default: Shipped::Unset,
+            }),
+        ),
+        entry(
+            "daily",
+            ValueType::Time {
+                zone: "zone",
+                default: Shipped::One(ClockTime::from_minutes(17 * 60 + 30)),
+            },
+        ),
+        entry(
+            "lane.{lane}.only_if.{side}",
+            ValueType::Choice {
+                of: &["OFF", "STRICT"],
+                default: Shipped::One("OFF"),
+            },
+        ),
+        entry(
+            "lane.{lane}.scanners",
+            ValueType::List {
+                item: |text| read::<ScannerId>(text).map(drop),
+                default: Shipped::One(&["dip", "rip"]),
+            },
+        ),
+        entry("vix.{bucket}", ValueType::Flag(Shipped::Unset)),
+        entry(
+            "instrument.{instrument}.on",
+            ValueType::Flag(Shipped::One(true)),
+        ),
+    ];
+
+    /// The settings of `EVERY_KIND` with two strategies and a scanner.
+    fn every_kind() -> Vec<Field<'static>> {
+        let strategies = ["first", "second"].map(|id| id.parse().unwrap());
+        let scanners = ["dip".parse().unwrap()];
+        let defined = Defined {
+            strategies: &strategies,
+            scanners: &scanners,
+        };
+        fields(EVERY_KIND, &defined)
+    }
+
+    fn kind(id: &str) -> Field<'static> {
+        let found = every_kind().into_iter().find(|field| field.id == id);
+        found.unwrap_or_else(|| panic!("{id}"))
+    }
+
+    fn list(texts: &[&str]) -> SettingValue {
+        SettingValue::List(texts.iter().map(|text| (*text).to_owned()).collect())
+    }
+
+    #[test]
+    fn a_setting_stands_once_for_each_item_of_its_id_with_the_default_of_the_item() {
+        use SettingValue::{Flag, Int, Unset};
+        let instrument = |id: &str| vec![Item::Instrument(id.parse().unwrap())];
+        let lane = |id: &str| Item::Strategy(id.parse().unwrap());
+        let off = SettingValue::Text("OFF".to_owned());
+        let expected = [
+            ("instrument.SPX.tradeable", instrument("SPX"), Flag(true)),
+            ("instrument.SPY.tradeable", instrument("SPY"), Flag(true)),
+            // The VIX is not in the list of the defaults, so it has no such setting.
+            ("instrument.QQQ.tradeable", instrument("QQQ"), Flag(false)),
+            ("venue.ibkr.wait", vec![Item::Venue(VenueId::Ibkr)], Int(3)),
+            (
+                "venue.tastytrade.wait",
+                vec![Item::Venue(VenueId::Tastytrade)],
+                Int(5),
+            ),
+            (
+                "shield.rapid.stop",
+                vec![Item::Shield(Shield::Rapid)],
+                SettingValue::Pct(pct(20)),
+            ),
+            (
+                "shield.day.stop",
+                vec![Item::Shield(Shield::Day)],
+                SettingValue::Pct(pct(60)),
+            ),
+            (
+                "scanner.dip.price",
+                vec![Item::Scanner("dip".parse().unwrap())],
+                SettingValue::Px(px(250)),
+            ),
+            ("cap", vec![], Unset),
+            (
+                "daily",
+                vec![],
+                SettingValue::Time("17:30".parse().unwrap()),
+            ),
+            (
+                "lane.first.only_if.call",
+                vec![lane("first"), Item::Side(Right::Call)],
+                off.clone(),
+            ),
+            (
+                "lane.first.only_if.put",
+                vec![lane("first"), Item::Side(Right::Put)],
+                off.clone(),
+            ),
+            (
+                "lane.second.only_if.call",
+                vec![lane("second"), Item::Side(Right::Call)],
+                off.clone(),
+            ),
+            (
+                "lane.second.only_if.put",
+                vec![lane("second"), Item::Side(Right::Put)],
+                off,
+            ),
+            (
+                "lane.first.scanners",
+                vec![lane("first")],
+                list(&["dip", "rip"]),
+            ),
+            (
+                "lane.second.scanners",
+                vec![lane("second")],
+                list(&["dip", "rip"]),
+            ),
+            (
+                "vix.under_15",
+                vec![Item::VixBucket(VixBucket::Under15)],
+                Unset,
+            ),
+            (
+                "vix.15_to_20",
+                vec![Item::VixBucket(VixBucket::From15To20)],
+                Unset,
+            ),
+            (
+                "vix.20_to_25",
+                vec![Item::VixBucket(VixBucket::From20To25)],
+                Unset,
+            ),
+            (
+                "vix.from_25",
+                vec![Item::VixBucket(VixBucket::From25)],
+                Unset,
+            ),
+            ("instrument.SPX.on", instrument("SPX"), Flag(true)),
+            ("instrument.SPY.on", instrument("SPY"), Flag(true)),
+            ("instrument.QQQ.on", instrument("QQQ"), Flag(true)),
+            ("instrument.VIX.on", instrument("VIX"), Flag(true)),
+        ];
+        let fields = every_kind();
+        let found = fields.iter().map(|field| {
+            (
+                field.id.as_str(),
+                field.items.clone(),
+                field.default.clone(),
+            )
+        });
+        assert_eq!(found.collect::<Vec<_>>(), expected);
+        for field in &fields {
+            assert_eq!(field.check(&field.default), Ok(()), "{}", field.id);
+        }
+    }
+
+    #[test]
+    fn a_strategy_or_a_scanner_that_nobody_named_has_no_setting() {
+        let named =
+            |fields: Vec<Field<'_>>| fields.into_iter().map(|field| field.id).collect::<Vec<_>>();
+        let known = named(every_kind());
+        for unknown in [
+            "lane.third.scanners",
+            "scanner.rip.price",
+            "instrument.IWM.on",
+            "instrument.spx.on",
+            "instrument.VIX.tradeable",
+            "venue.sim.wait",
+            "shield.RAPID.stop",
+            "lane.first.only_if.C",
+            "lane.{lane}.scanners",
+            "vix.30_to_40",
+            "other",
+            "",
+        ] {
+            assert!(!known.iter().any(|id| id == unknown), "{unknown}");
+        }
+        let nobody = named(fields(EVERY_KIND, &Defined::default()));
+        assert_eq!(nobody.len(), known.len() - 7);
+        assert!(
+            !nobody
+                .iter()
+                .any(|id| id.starts_with("lane") || id.starts_with("scanner"))
+        );
+    }
+
+    #[test]
+    fn each_type_refuses_a_value_outside_its_bounds_and_names_them() {
+        use SettingValue::{Flag, Int, Text, Time};
+        let minutes = |minutes| Time(ClockTime::from_minutes(minutes));
+        let [pct, px] = [
+            |cents| SettingValue::Pct(pct(cents)),
+            |cents| SettingValue::Px(px(cents)),
+        ];
+        let usd = |cents| SettingValue::Money(usd(cents));
+        let text = |text: &str| Text(text.to_owned());
+        for (id, inside, outside) in [
+            ("instrument.VIX.on", vec![Flag(true), Flag(false)], vec![]),
+            (
+                "venue.ibkr.wait",
+                vec![Int(1), Int(i64::MAX)],
+                vec![(Int(0), "0 is below 1"), (Int(-7), "-7 is below 1")],
+            ),
+            (
+                "shield.day.stop",
+                vec![pct(-1), pct(0), pct(99)],
+                vec![
+                    (pct(-2), "-0.02 is outside the bounds -0.01 to 0.99"),
+                    (pct(100), "1.00 is outside the bounds -0.01 to 0.99"),
+                ],
+            ),
+            (
+                "scanner.dip.price",
+                vec![px(5), px(10_000)],
+                vec![
+                    (px(4), "0.04 is outside the bounds 0.05 to 100.00"),
+                    (px(10_001), "100.01 is outside the bounds 0.05 to 100.00"),
+                ],
+            ),
+            (
+                "cap",
+                vec![usd(1), usd(100_000_000), SettingValue::Unset],
+                vec![
+                    (usd(0), "0.00 is outside the bounds 0.01 to 1000000.00"),
+                    (
+                        usd(100_000_001),
+                        "1000000.01 is outside the bounds 0.01 to 1000000.00",
+                    ),
+                ],
+            ),
+            ("daily", vec![minutes(0), minutes(1439)], vec![]),
+            (
+                "lane.first.only_if.put",
+                vec![text("OFF"), text("STRICT")],
+                vec![
+                    (text("off"), "off is not one of: OFF, STRICT"),
+                    (text(""), " is not one of: OFF, STRICT"),
+                ],
+            ),
+            (
+                "lane.first.scanners",
+                vec![list(&[]), list(&["dip"])],
+                vec![(
+                    list(&["dip", "DIP"]),
+                    "DIP: the id is not 3 to 40 characters of a-z, 0-9 and _ that start with a \
+                     letter",
+                )],
+            ),
+        ] {
+            let field = kind(id);
+            for value in inside {
+                assert_eq!(field.check(&value), Ok(()), "{id} {value}");
+            }
+            for (value, refusal) in outside {
+                assert_eq!(
+                    field.check(&value).unwrap_err().to_string(),
+                    refusal,
+                    "{id}"
+                );
+            }
+        }
+    }
+
+    /// One value of each kind, in the order of `SettingValue`, with the bytes of the journal, the
+    /// JSON and the text that a person reads.
+    fn one_of_each() -> [(SettingValue, [&'static str; 3]); 9] {
+        let time = SettingValue::Time("17:30".parse().unwrap());
+        let text = SettingValue::Text("BID".to_owned());
+        let money = SettingValue::Money(usd(100_000));
+        [
+            (SettingValue::Flag(true), ["0001", "true", "true"]),
+            (SettingValue::Int(-2), ["0103", "-2", "-2"]),
+            (
+                SettingValue::Pct(pct(25)),
+                ["02a0c21e", r#""0.25""#, "0.25"],
+            ),
+            (
+                SettingValue::Px(px(250)),
+                ["03c096b102", r#""2.50""#, "2.50"],
+            ),
+            (money, ["0480a8d6b90700", r#""1000.00""#, "1000.00"]),
+            (time, ["050531373a3330", r#""17:30""#, "17:30"]),
+            (text, ["0603424944", r#""BID""#, "BID"]),
+            (
+                list(&["a", "b"]),
+                ["070201610162", r#"["a","b"]"#, "[a, b]"],
+            ),
+            (SettingValue::Unset, ["08", "null", "unset"]),
+        ]
+    }
+
+    #[test]
+    fn a_value_keeps_its_place_in_the_journal_and_is_plain_in_json_and_for_a_person() {
+        for (value, [bytes, json, shown]) in one_of_each() {
+            is_its_sample(&value, bytes);
+            assert_eq!(value.to_string(), shown);
+            assert_eq!(serde_json::to_string(&value).unwrap(), json);
+            let error = serde_json::from_str::<SettingValue>(json).unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .starts_with("a setting in JSON does not say its type")
+            );
+        }
+    }
+
+    #[test]
+    fn a_value_of_another_type_is_refused() {
+        let ids = [
+            "instrument.VIX.on",
+            "venue.ibkr.wait",
+            "shield.day.stop",
+            "scanner.dip.price",
+            "cap",
+            "daily",
+            "lane.first.only_if.put",
+            "lane.first.scanners",
+        ];
+        for (place, id) in ids.into_iter().enumerate() {
+            for (other, (value, ..)) in one_of_each().into_iter().enumerate() {
+                let refused = kind(id).check(&value) == Err(ConfigError::WrongType);
+                // Only `cap` has no default and so may be unset.
+                let takes = other == place || (id == "cap" && value == SettingValue::Unset);
+                assert_eq!(refused, !takes, "{id} {value}");
+            }
+        }
+        let shown = ConfigError::WrongType.to_string();
+        assert_eq!(shown, "the setting does not take such a value");
+    }
+
+    #[test]
+    fn a_text_is_read_as_the_type_of_the_setting_says() {
+        let number = "the text is not a number of the expected form";
+        let decimals = "the number has more than six decimals";
+        let time = "the time of day is not HH:MM, from 00:00 to 23:59";
+        for (id, text, value, refused, problem) in [
+            (
+                "shield.day.stop",
+                "0.250",
+                SettingValue::Pct(pct(25)),
+                "25%",
+                number,
+            ),
+            (
+                "shield.day.stop",
+                "7",
+                SettingValue::Pct(pct(700)),
+                "0.1234567",
+                decimals,
+            ),
+            (
+                "scanner.dip.price",
+                "2.5",
+                SettingValue::Px(px(250)),
+                "$2.50",
+                number,
+            ),
+            (
+                "cap",
+                "1000",
+                SettingValue::Money(usd(100_000)),
+                "1,000",
+                number,
+            ),
+            (
+                "daily",
+                "09:35",
+                SettingValue::Time(ClockTime::from_minutes(575)),
+                "24:00",
+                time,
+            ),
+        ] {
+            let value_type = &kind(id).entry.value_type;
+            assert_eq!(value_type.read(text), Ok(value));
+            let refusal = value_type.read(refused).unwrap_err().to_string();
+            assert_eq!(refusal, format!("{refused}: {problem}"));
+        }
+        // Which texts are a choice, `check` says.
+        let choice = kind("lane.first.only_if.put");
+        assert_eq!(
+            choice.entry.value_type.read("x"),
+            Ok(SettingValue::Text("x".to_owned()))
+        );
+        for id in [
+            "instrument.VIX.on",
+            "venue.ibkr.wait",
+            "lane.first.scanners",
+        ] {
+            let read = kind(id).entry.value_type.read("1");
+            assert_eq!(read, Err(ConfigError::WrongType), "{id}");
+        }
     }
 }

@@ -128,14 +128,16 @@ pub fn t_api_068_config_apply<T: Transport>() -> Result<(), Failure> {
 pub fn t_api_165_topic_config<T: Transport>() -> Result<(), Failure> {
     let mut page = Page::<T>::start("t-api-165")?;
     let snapshot = |version: u64| json!({"version": version, "waiting": []});
-    let rejected = json!({
-        "state": "REJECTED",
-        "reason_code": "CONFIG_VALIDATION_FAILED",
-        "evidence": {
-            "target": "config",
-            "problems": [{"field": "backups.keep", "problem": "2 is outside the bounds 3 to 90"}],
-        },
-    });
+    let rejected = |problem: &str| {
+        json!({
+            "state": "REJECTED",
+            "reason_code": "CONFIG_VALIDATION_FAILED",
+            "evidence": {
+                "target": "config",
+                "problems": [{"field": "backups.keep", "problem": problem}],
+            },
+        })
+    };
     page.done(json!({"op": "subscribe", "topics": ["config"]}))?;
     let first = page.next_event()?;
     // 19 does not say where the numbers start.
@@ -156,7 +158,8 @@ pub fn t_api_165_topic_config<T: Transport>() -> Result<(), Failure> {
     same(&page.apply(2, DRAFT_15)?, accepted(2))?;
     same(&page.apply(3, "none")?, no_draft("none"))?;
     page.change(4, 2)?;
-    is_event(&page.next_event()?, "delta", seq + 2, rejected)?;
+    let outside = rejected("2 is outside the bounds 3 to 90");
+    is_event(&page.next_event()?, "delta", seq + 2, outside)?;
 
     page.done(json!({"op": "resync", "topic": "config"}))?;
     is_event(&page.next_event()?, "snapshot", seq + 2, snapshot(2))?;
@@ -165,7 +168,16 @@ pub fn t_api_165_topic_config<T: Transport>() -> Result<(), Failure> {
     page.done(json!({"op": "unsubscribe", "topics": ["config"]}))?;
     page.change(6, 16)?;
     page.done(json!({"op": "subscribe", "topics": ["config"]}))?;
-    is_event(&page.next_event()?, "snapshot", seq + 3, snapshot(3))
+    is_event(&page.next_event()?, "snapshot", seq + 3, snapshot(3))?;
+
+    // A draft can hold a value of any type. The check refuses it for a setting of another type.
+    for (n, seq, wrong) in [(8, seq + 4, json!("15")), (10, seq + 5, json!([]))] {
+        page.change(n, wrong)?;
+        let other_type = rejected("the setting does not take such a value");
+        is_event(&page.next_event()?, "delta", seq, other_type)?;
+        page.section_is(3, 16)?;
+    }
+    Ok(())
 }
 
 pub fn t_apireq_010_every_operation<T: Transport>() -> Result<(), Failure> {
@@ -235,7 +247,7 @@ pub fn t_a_018_refusals<T: Transport>() -> Result<(), Failure> {
         ),
         (
             save,
-            command(1, json!({"values": {"backups.keep": "15"}})),
+            command(1, json!({"values": {"backups.keep": 15.5}})),
             "body",
         ),
         (apply, json!({}), "command_id"),
@@ -315,8 +327,8 @@ impl<T: Transport> Page<T> {
     }
 
     /// Saves the value with command `n` and applies it with command `n + 1`.
-    fn change(&mut self, n: u32, keep: i64) -> Result<(), Failure> {
-        let saved = self.save(n, json!({"backups.keep": keep}))?;
+    fn change(&mut self, n: u32, keep: impl Into<Value>) -> Result<(), Failure> {
+        let saved = self.save(n, json!({"backups.keep": keep.into()}))?;
         let found = self.apply(n + 1, is_text(part(&saved, "/draft_hash"))?)?;
         same(&found, accepted(n + 1))
     }

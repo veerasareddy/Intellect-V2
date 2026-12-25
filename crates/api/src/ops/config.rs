@@ -4,6 +4,7 @@
 //! A setting is named by its id in the manifest.
 
 use crate::envelope::Accepted;
+use intellect_core::config::{self, ConfigError, Field};
 use intellect_core::reason::ReasonCode;
 use intellect_core::time::TsNs;
 use serde::{Deserialize, Serialize};
@@ -11,19 +12,41 @@ use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use ts_rs::TS;
 
-/// The value of a setting: one variant for each `ValueType` of the manifest.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+/// The value of a setting as JSON has it. What it stands for, only the type of the setting says.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(untagged)]
 pub enum SettingValue {
+    Flag(bool),
     Int(i64),
+    /// Also a percentage, a price, an amount and a time of day.
+    Text(String),
+    List(Vec<String>),
+    Unset,
+}
+
+impl SettingValue {
+    /// Reads it by the type of the setting and refuses a value outside the bounds.
+    pub fn read(&self, field: &Field<'_>) -> Result<config::SettingValue, ConfigError> {
+        let value = match self {
+            Self::Flag(flag) => config::SettingValue::Flag(*flag),
+            Self::Int(number) => config::SettingValue::Int(*number),
+            Self::Text(text) => field.entry.value_type.read(text)?,
+            Self::List(items) => config::SettingValue::List(items.clone()),
+            Self::Unset => config::SettingValue::Unset,
+        };
+        field.check(&value)?;
+        Ok(value)
+    }
 }
 
 /// A field with an applied value that is not yet in force (18 §Activation).
 #[derive(Debug, Serialize, TS)]
 pub struct ConfigWaitingItem {
     field: String,
-    in_force: SettingValue,
-    value: SettingValue,
+    #[ts(as = "SettingValue")]
+    in_force: config::SettingValue,
+    #[ts(as = "SettingValue")]
+    value: config::SettingValue,
     version: u64,
     #[ts(inline)]
     waits_for: WaitsFor,
@@ -40,22 +63,27 @@ impl ConfigWaitingItem {
     /// The engine uses `in_force`. `value`, which `version` holds, waits for `NEXT_FLAT`.
     pub fn next_flat(
         field: &str,
-        in_force: SettingValue,
-        value: SettingValue,
+        in_force: config::SettingValue,
+        value: config::SettingValue,
         version: u64,
     ) -> Self {
         Self::new(field, in_force, value, version, WaitsFor::NextFlat)
     }
 
     /// The engine uses `in_force`. `value`, which `version` holds, waits for `RESTART`.
-    pub fn restart(field: &str, in_force: SettingValue, value: SettingValue, version: u64) -> Self {
+    pub fn restart(
+        field: &str,
+        in_force: config::SettingValue,
+        value: config::SettingValue,
+        version: u64,
+    ) -> Self {
         Self::new(field, in_force, value, version, WaitsFor::Restart)
     }
 
     fn new(
         field: &str,
-        in_force: SettingValue,
-        value: SettingValue,
+        in_force: config::SettingValue,
+        value: config::SettingValue,
         version: u64,
         waits_for: WaitsFor,
     ) -> Self {
@@ -80,7 +108,8 @@ pub struct ConfigSectionRequest {
 #[derive(Debug, Serialize, TS)]
 pub struct ConfigSection {
     pub version: u64,
-    pub values: BTreeMap<String, SettingValue>,
+    #[ts(as = "BTreeMap<String, SettingValue>")]
+    pub values: BTreeMap<String, config::SettingValue>,
     pub waiting: Vec<ConfigWaitingItem>,
 }
 
@@ -137,7 +166,6 @@ pub enum ConfigOutcome {
 mod tests {
     use super::*;
     use crate::envelope::{CommandEnvelope, typescript_config};
-    use intellect_core::config::{MANIFEST, ValueType};
     use intellect_core::id::CommandId;
     use serde::de::DeserializeOwned;
     use serde_json::{from_str, from_value, json, to_string, to_value};
@@ -168,7 +196,14 @@ mod tests {
             .collect()
     }
 
-    fn values<const N: usize>(values: [(&str, i64); N]) -> BTreeMap<String, SettingValue> {
+    fn values<const N: usize>(values: [(&str, i64); N]) -> BTreeMap<String, config::SettingValue> {
+        let number = config::SettingValue::Int;
+        let values = values.map(|(field, value)| (field.to_owned(), number(value)));
+        values.into()
+    }
+
+    /// The same as the page sends it.
+    fn sent<const N: usize>(values: [(&str, i64); N]) -> BTreeMap<String, SettingValue> {
         let values = values.map(|(field, value)| (field.to_owned(), SettingValue::Int(value)));
         values.into()
     }
@@ -210,7 +245,7 @@ mod tests {
     fn a_draft_is_saved_with_its_values_and_answered_with_its_hash() {
         let body = json!({"values": {"backups.keep": 15}});
         let read: ConfigSaveDraft = from_value(body.clone()).unwrap();
-        assert_eq!(read.values, values([("backups.keep", 15)]));
+        assert_eq!(read.values, sent([("backups.keep", 15)]));
         refuses_an_unknown_field::<ConfigSaveDraft>(body, "reauth");
 
         let answer = ConfigDraftSaved {
@@ -244,7 +279,7 @@ mod tests {
         };
         let [keep, sessions] = ["backups.keep", "market.option_bar_sessions"];
         let read: ConfigSaveDraft = from_str(draft).unwrap();
-        assert_eq!(read.values, values([(keep, 15), (sessions, 7)]));
+        assert_eq!(read.values, sent([(keep, 15), (sessions, 7)]));
         let read: ConfigApply = from_str(apply).unwrap();
         assert_eq!(read.draft_hash, "9f1c7");
         let read: ConfigSectionRequest = from_str(request).unwrap();
@@ -260,8 +295,10 @@ mod tests {
         assert_eq!(to_string(&accepted_answer()).unwrap(), with_id(accepted));
 
         let version: u64 = 44;
-        let [five, seven] = [5, 7].map(SettingValue::Int);
-        let waits = || ConfigWaitingItem::restart(sessions, five, seven, version);
+        let waits = || {
+            let [five, seven] = [5, 7].map(config::SettingValue::Int);
+            ConfigWaitingItem::restart(sessions, five, seven, version)
+        };
         assert_eq!(&to_string(&waits()).unwrap(), item);
         let written = to_string(&ConfigSnapshot {
             version: version - 1,
@@ -344,11 +381,11 @@ mod tests {
 
     #[test]
     fn the_snapshot_has_the_latest_version_and_every_waiting_item() {
-        let [five, seven] = [5, 7].map(SettingValue::Int);
+        let [five, seven] = [5, 7].map(config::SettingValue::Int);
         let snapshot = ConfigSnapshot {
             version: 4,
             waiting: vec![
-                ConfigWaitingItem::restart("a", five, seven, 3),
+                ConfigWaitingItem::restart("a", five.clone(), seven.clone(), 3),
                 ConfigWaitingItem::next_flat("b", seven, five, 2),
             ],
         };
@@ -359,18 +396,27 @@ mod tests {
         assert_eq!(to_value(snapshot).unwrap(), expected);
     }
 
+    /// How a value of each type is read, `ConfigAuthority` proves on the whole way of a setting.
     #[test]
-    fn every_type_of_the_manifest_has_its_value_on_the_wire() {
-        // No wildcard: a new `ValueType` does not compile here until the wire has it too.
-        let written = |value_type: &ValueType| match value_type {
-            ValueType::Int { default, .. } => (SettingValue::Int(*default), json!(default)),
-        };
-        for entry in MANIFEST {
-            let (value, on_the_wire) = written(&entry.value_type);
-            assert_eq!(to_value(value).unwrap(), on_the_wire);
+    fn a_value_is_true_or_false_a_whole_number_a_text_a_list_of_texts_or_null() {
+        for (value, on_the_wire) in [
+            (SettingValue::Flag(false), json!(false)),
+            (SettingValue::Int(i64::MIN), json!(i64::MIN)),
+            (SettingValue::Text("0.25".to_owned()), json!("0.25")),
+            (SettingValue::List(vec!["a".to_owned()]), json!(["a"])),
+            (SettingValue::Unset, json!(null)),
+        ] {
+            assert_eq!(to_value(&value).unwrap(), on_the_wire);
             assert_eq!(from_value::<SettingValue>(on_the_wire).unwrap(), value);
         }
-        for other in [json!("14"), json!(14.0), json!(true), json!(null)] {
+        // A number with a decimal point has no exact value, so a share or an amount is a text.
+        for other in [
+            json!(14.0),
+            json!(0.25),
+            json!([1]),
+            json!([["a"]]),
+            json!({"a": 1}),
+        ] {
             assert!(from_value::<SettingValue>(other).is_err());
         }
     }
@@ -379,7 +425,10 @@ mod tests {
     fn the_typescript_types_are_what_the_page_sends_and_receives() {
         let cfg = &typescript_config();
         for (written, expected) in [
-            (SettingValue::decl(cfg), "type SettingValue = number;"),
+            (
+                SettingValue::decl(cfg),
+                "type SettingValue = boolean | number | string | Array<string> | null;",
+            ),
             (
                 ConfigWaitingItem::decl(cfg),
                 "type ConfigWaitingItem = { field: string, in_force: SettingValue, \
@@ -434,7 +483,7 @@ mod tests {
         let apply = command(json!({"draft_hash": "9f1c"}));
         let read = CommandEnvelope::<ConfigApply>::read(apply).unwrap();
         assert_eq!(read.body.draft_hash, "9f1c");
-        let draft = command(json!({"values": {"backups.keep": "15"}}));
+        let draft = command(json!({"values": {"backups.keep": 15.0}}));
         let refusal = CommandEnvelope::<ConfigSaveDraft>::read(draft).unwrap_err();
         assert_eq!(to_value(refusal).unwrap()["evidence"]["field"], "body");
     }

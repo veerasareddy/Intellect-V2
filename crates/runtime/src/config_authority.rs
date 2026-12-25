@@ -6,10 +6,10 @@
 
 use api::envelope::{Accepted, CommandEnvelope};
 use api::ops::config::{
-    ConfigApply, ConfigDraftSaved, ConfigOutcome, ConfigSaveDraft, ConfigSnapshot, SettingValue,
+    self, ConfigApply, ConfigDraftSaved, ConfigOutcome, ConfigSaveDraft, ConfigSnapshot,
 };
 use api::read::config::{ConfigReadError, section};
-use intellect_core::config::{Entry, MANIFEST, ValueType};
+use intellect_core::config::{Defined, Entry, MANIFEST, SettingValue, fields};
 use intellect_core::event::{
     ConfigCause, ConfigChange, ConfigVersionApplied, Event, LinkedId, Record, Stream, WaitsFor,
     baseline_key,
@@ -19,6 +19,7 @@ use intellect_core::id::{
 };
 use intellect_core::reason::ReasonCode;
 use intellect_core::time::{Clock, TsNs};
+use serde::Serialize;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -30,6 +31,8 @@ use storage::read::{ReadError, Reader};
 
 /// Values by field id, in ascending order of the ids.
 type Values = BTreeMap<String, SettingValue>;
+/// Those of a draft, as the page sent them.
+type Edits = BTreeMap<String, config::SettingValue>;
 
 pub struct ConfigAuthority {
     recorder: Recorder,
@@ -51,7 +54,7 @@ struct Latest {
 
 struct Draft {
     hash: String,
-    values: Values,
+    values: Edits,
 }
 
 /// The answer to a command.
@@ -187,9 +190,10 @@ impl ConfigAuthority {
         &mut self,
         command_id: CommandId,
         key: IdempotencyKey,
-        edits: Values,
+        edits: Edits,
     ) -> Result<ConfigOutcome, Refused> {
-        let changes = check(MANIFEST, &self.latest.values, &edits).map_err(Refused::problems)?;
+        let checked = check(MANIFEST, &self.latest.values, &edits);
+        let (edits, changes) = checked.map_err(Refused::problems)?;
         let values = merged(&self.latest.values, edits);
         // The authority alone makes versions, one after the other, so this is the next number in
         // the order of the hand-over.
@@ -259,13 +263,15 @@ fn stored(reader: &mut Reader) -> Result<Option<Latest>, StartError> {
     Ok(Some(Latest { version, values }))
 }
 
+/// The shipped values. Those of the scanners and the strategies are in their definitions.
+fn defaults(manifest: &[Entry]) -> Values {
+    let fields = fields(manifest, &Defined::default()).into_iter();
+    fields.map(|field| (field.id, field.default)).collect()
+}
+
 /// Journals version 1 with the defaults of the manifest (19 §4).
 fn first(recorder: &mut Recorder) -> Result<Latest, Fault> {
-    let defaults = MANIFEST.iter().map(|entry| {
-        let ValueType::Int { default, .. } = entry.value_type;
-        (entry.id.to_owned(), SettingValue::Int(default))
-    });
-    let values: Values = defaults.collect();
+    let values = defaults(MANIFEST);
     let version = 1;
     let applied = ConfigVersionApplied {
         number: version,
@@ -313,42 +319,50 @@ impl Recorder {
 /// The field ids of a draft with what is wrong with each.
 type Problems = Vec<(String, String)>;
 
-/// Checks the whole draft and gives a line for each value that differs from the latest version.
+/// Checks the whole draft. Gives its values and a line for each that differs from the latest
+/// version.
 fn check(
     manifest: &[Entry],
     latest: &Values,
-    edits: &Values,
-) -> Result<Vec<ConfigChange>, Problems> {
+    edits: &Edits,
+) -> Result<(Values, Vec<ConfigChange>), Problems> {
+    let fields = fields(manifest, &Defined::default());
+    let mut values = Values::new();
     let (mut changes, mut unchanged, mut problems) = (Vec::new(), Vec::new(), Vec::new());
-    for (field, new) in edits {
-        let entry = manifest.iter().find(|entry| entry.id == field);
-        let (Some(entry), Some(old)) = (entry, latest.get(field)) else {
-            problems.push((field.clone(), "the manifest has no such field".to_owned()));
+    for (id, new) in edits {
+        let field = fields.iter().find(|field| field.id == *id);
+        let (Some(field), Some(old)) = (field, latest.get(id)) else {
+            problems.push((id.clone(), "the manifest has no such field".to_owned()));
             continue;
         };
-        let SettingValue::Int(number) = *new;
-        if let Err(error) = entry.check(number) {
-            problems.push((field.clone(), error.to_string()));
-        } else if new == old {
-            let problem = format!("{} is its value already, so it changes nothing", json(*new));
-            unchanged.push((field.clone(), problem));
+        let new = match new.read(field) {
+            Ok(new) => new,
+            Err(error) => {
+                problems.push((id.clone(), error.to_string()));
+                continue;
+            }
+        };
+        if new == *old {
+            let problem = format!("{new} is its value already, so it changes nothing");
+            unchanged.push((id.clone(), problem));
         } else {
             changes.push(ConfigChange {
-                field: field.clone(),
-                old: json(*old).to_string(),
-                new: json(*new).to_string(),
+                field: id.clone(),
+                old: json!(old).to_string(),
+                new: json!(new).to_string(),
                 reason: None,
                 waits_for: WaitsFor::Nothing,
                 old_was_waiting: false,
             });
         }
+        values.insert(id.clone(), new);
     }
     if !problems.is_empty() {
         Err(problems)
     } else if changes.is_empty() {
         Err(unchanged)
     } else {
-        Ok(changes)
+        Ok((values, changes))
     }
 }
 
@@ -362,20 +376,14 @@ fn merged(latest: &Values, edits: Values) -> Values {
 /// The name of a draft: the SHA-256 of the number of its base in decimal, one space and its values
 /// as `body` writes them. The number ends at the space, and JSON writes two different sets of
 /// values differently, so no two drafts have the same bytes.
-fn draft_hash(base: u64, edits: &Values) -> String {
+fn draft_hash(base: u64, edits: &Edits) -> String {
     let bytes = format!("{base} {}", body(edits));
     hex(PayloadHash::of(bytes.as_bytes()).as_bytes())
 }
 
 /// The one written form of values: a flat, compact JSON object, the ids in ascending order.
-fn body(values: &Values) -> String {
-    let fields = values.iter().map(|(id, value)| (id.clone(), json(*value)));
-    Value::Object(fields.collect()).to_string()
-}
-
-fn json(value: SettingValue) -> Value {
-    let SettingValue::Int(number) = value;
-    number.into()
+fn body<V: Serialize>(values: &BTreeMap<String, V>) -> String {
+    json!(values).to_string()
 }
 
 /// Lower-case, as the table and the contract write a hash.
@@ -496,13 +504,18 @@ impl std::error::Error for StartError {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use intellect_core::config::{Activation, Scope, Widget};
+    use api::read::config::answer;
+    use intellect_core::calendar::ClockTime;
+    use intellect_core::config::{Activation, Range, Scope, Shipped, ValueType, Widget, read};
     use intellect_core::id::RandomIds;
+    use intellect_core::num::{CurrencyCode, Money, Pct, Px};
+    use intellect_core::scope::OptionClass;
     use intellect_core::time::{MonoNs, VirtualClock};
-    use serde_json::to_value;
+    use serde_json::{from_value, to_value};
     use std::fs;
     use std::sync::atomic::{AtomicI64, Ordering};
     use storage::journal::CHECKPOINT_THRESHOLD;
+    use storage::read::{Configuration, WaitingRow};
 
     const KEEP: &str = "backups.keep";
     const BACKUPS: &str = "Updates & Backups";
@@ -623,6 +636,13 @@ mod tests {
         values.into()
     }
 
+    /// The same as the page sends it.
+    fn sent<const N: usize>(values: [(&str, i64); N]) -> Edits {
+        let number = config::SettingValue::Int;
+        let values = values.map(|(id, value)| (id.to_owned(), number(value)));
+        values.into()
+    }
+
     /// The answer in one form for all its kinds, without the message that the contract adds.
     fn shown(answer: &Answer) -> Value {
         match answer {
@@ -654,7 +674,7 @@ mod tests {
         n: u8,
         edits: [(&str, i64); N],
     ) -> Value {
-        let values = values(edits);
+        let values = sent(edits);
         shown(&authority.save_draft(command(n, ConfigSaveDraft { values })))
     }
 
@@ -800,19 +820,27 @@ mod tests {
         let keep = |problem: String| json!([{"field": KEEP, "problem": problem}]);
         let other = json!({"field": "other", "problem": "the manifest has no such field"});
         let nothing = || keep("14 is its value already, so it changes nothing".to_owned());
+        let other_type = || keep("the setting does not take such a value".to_owned());
+        let [text, items] = [
+            config::SettingValue::Text("15".to_owned()),
+            config::SettingValue::List(vec![]),
+        ]
+        .map(|value| Edits::from([(KEEP.to_owned(), value)]));
         for (n, edits, problems) in [
-            (10, values([(KEEP, 2)]), keep(bounds(2))),
-            (20, values([(KEEP, 91)]), keep(bounds(91))),
-            (30, values([("other", 5)]), json!([other])),
+            (10, sent([(KEEP, 2)]), keep(bounds(2))),
+            (20, sent([(KEEP, 91)]), keep(bounds(91))),
+            (30, sent([("other", 5)]), json!([other])),
             // The good value beside it is not applied.
-            (40, values([(KEEP, 15), ("other", 5)]), json!([other])),
+            (40, sent([(KEEP, 15), ("other", 5)]), json!([other])),
             (
                 50,
-                values([(KEEP, 2), ("other", 5)]),
+                sent([(KEEP, 2), ("other", 5)]),
                 json!([keep(bounds(2))[0], other]),
             ),
-            (60, values([(KEEP, 14)]), nothing()),
-            (70, values([]), json!([])),
+            (60, sent([(KEEP, 14)]), nothing()),
+            (63, text, other_type()),
+            (66, items, other_type()),
+            (70, sent([]), json!([])),
         ] {
             let saved = authority.save_draft(command(n, ConfigSaveDraft { values: edits }));
             let hash = shown(&saved)["draft_hash"].as_str().unwrap().to_owned();
@@ -841,10 +869,10 @@ mod tests {
             "b93c51a4ee7ab61e6b7d87866f45d4812f6d1abcbbe9e8f05d55619f54a09d74",
             "9892d4b5bec2c320c46ba559109b25a6898b0501b4c4c6e43ed792429db3fd42",
         ];
-        let keep = values([(KEEP, 15)]);
+        let keep = sent([(KEEP, 15)]);
         assert_eq!(draft_hash(1, &keep), vectors[0]);
         assert_eq!(draft_hash(2, &keep), vectors[1]);
-        let two = values([(KEEP, 15), ("a\"b", -1)]);
+        let two = sent([(KEEP, 15), ("a\"b", -1)]);
         assert_eq!(draft_hash(1, &two), vectors[2]);
 
         let temp = Temp::new("name");
@@ -881,32 +909,34 @@ mod tests {
         assert_eq!(body(&values([])), "{}");
     }
 
-    const fn entry(id: &'static str, activation: Activation) -> Entry {
+    const fn entry(id: &'static str, value_type: ValueType) -> Entry {
         Entry {
             id,
             section: "",
             label: "",
             help: "",
-            value_type: ValueType::Int {
-                min: 0,
-                max: 9,
-                default: 5,
-            },
+            value_type,
             unit: None,
             scope: Scope::Global,
-            activation,
+            activation: Activation::Hot,
             ui_widget: Widget::Number,
         }
+    }
+
+    const fn from_0_to_9(default: Shipped<i64>) -> ValueType {
+        let (min, max) = (0, Some(9));
+        ValueType::Int(Range { min, max, default })
     }
 
     /// M0's own manifest has one field, which cannot show what a draft of several does.
     #[test]
     fn a_line_is_made_for_each_value_that_differs_and_every_problem_is_named() {
-        let manifest = ["a", "b", "c", "d"].map(|id| entry(id, Activation::Hot));
+        let manifest = ["a", "b", "c", "d"].map(|id| entry(id, from_0_to_9(Shipped::One(5))));
         let latest = values([("a", 1), ("b", 2), ("c", 3), ("d", 4)]);
         let check = |edits| check(&manifest, &latest, &edits);
         let lines = vec![line("a", ["1", "0"]), line("d", ["4", "9"])];
-        assert_eq!(check(values([("d", 9), ("b", 2), ("a", 0)])), Ok(lines));
+        let edits = [("d", 9), ("b", 2), ("a", 0)];
+        assert_eq!(check(sent(edits)), Ok((values(edits), lines)));
 
         let problem = |id: &str, text: &str| (id.to_owned(), text.to_owned());
         let refused = vec![
@@ -914,13 +944,163 @@ mod tests {
             problem("d", "10 is outside the bounds 0 to 9"),
             problem("e", "the manifest has no such field"),
         ];
-        let edits = values([("a", -1), ("b", 2), ("c", 4), ("d", 10), ("e", 1)]);
+        let edits = sent([("a", -1), ("b", 2), ("c", 4), ("d", 10), ("e", 1)]);
         assert_eq!(check(edits), Err(refused));
         let same = vec![
             problem("b", "2 is its value already, so it changes nothing"),
             problem("c", "3 is its value already, so it changes nothing"),
         ];
-        assert_eq!(check(values([("b", 2), ("c", 3)])), Err(same));
+        assert_eq!(check(sent([("b", 2), ("c", 3)])), Err(same));
+    }
+
+    const fn share(hundredths: i64) -> Pct {
+        Pct::from_micros(hundredths * 10_000)
+    }
+
+    const fn usd(dollars: i128) -> Money {
+        Money::from_micros(dollars * 1_000_000, CurrencyCode::Usd)
+    }
+
+    /// A setting of every type.
+    const EVERY_TYPE: &[Entry] = &[
+        entry("flag", ValueType::Flag(Shipped::One(false))),
+        entry(
+            "wait.{venue}",
+            from_0_to_9(Shipped::PerItem(&[("ibkr", 3)])),
+        ),
+        entry(
+            "stop.{shield}",
+            ValueType::Pct(Range {
+                min: share(1),
+                max: Some(share(99)),
+                default: Shipped::PerItem(&[("rapid", share(20)), ("day", share(60))]),
+            }),
+        ),
+        entry(
+            "price",
+            ValueType::Px(Range {
+                min: Px::from_micros(50_000),
+                max: None,
+                default: Shipped::One(Px::from_micros(2_500_000)),
+            }),
+        ),
+        entry(
+            "cap",
+            ValueType::Money(Range {
+                min: usd(1),
+                max: Some(usd(1_000_000)),
+                default: Shipped::Unset,
+            }),
+        ),
+        entry(
+            "at",
+            ValueType::Time {
+                zone: "zone",
+                default: Shipped::One(ClockTime::from_minutes(1050)),
+            },
+        ),
+        entry(
+            "basis",
+            ValueType::Choice {
+                of: &["BID", "MID", "ASK"],
+                default: Shipped::One("BID"),
+            },
+        ),
+        entry(
+            "classes",
+            ValueType::List {
+                item: |text| read::<OptionClass>(text).map(drop),
+                default: Shipped::One(&["SPXW"]),
+            },
+        ),
+        entry("lane.{lane}.on", ValueType::Flag(Shipped::One(true))),
+    ];
+
+    /// Default, refusal, change, stored JSON, reading back and wire (18, 10 §3a, 19 §4). The page
+    /// may write a number in another way than the one in which it is stored.
+    #[test]
+    fn a_setting_of_each_type_goes_the_whole_way_from_its_default_to_the_page() {
+        let shipped = json!({
+            "at": "17:30", "basis": "BID", "cap": null, "classes": ["SPXW"], "flag": false,
+            "price": "2.50", "stop.day": "0.60", "stop.rapid": "0.20", "wait.ibkr": 3,
+        });
+        let outside = json!({
+            "at": "24:00", "basis": "LAST", "cap": "0.99", "classes": ["SPXW", "spy"],
+            "flag": null, "lane.first.on": false, "price": "0.04", "stop.day": "1",
+            "stop.night": "0.50", "stop.rapid": 0, "wait.ibkr": 10,
+        });
+        let problems = json!({
+            "at": "24:00: the time of day is not HH:MM, from 00:00 to 23:59",
+            "basis": "LAST is not one of: BID, MID, ASK",
+            "cap": "0.99 is outside the bounds 1.00 to 1000000.00",
+            "classes": "spy: spy is outside the closed set of OptionClass",
+            "flag": "the setting does not take such a value",
+            // The settings of a strategy are in the versions of its definition.
+            "lane.first.on": "the manifest has no such field",
+            "price": "0.04 is below 0.05",
+            "stop.day": "1.00 is outside the bounds 0.01 to 0.99",
+            "stop.night": "the manifest has no such field",
+            "stop.rapid": "the setting does not take such a value",
+            "wait.ibkr": "10 is outside the bounds 0 to 9",
+        });
+        let inside = json!({
+            "at": "09:35", "basis": "ASK", "cap": "1000", "classes": [], "flag": true,
+            "price": "3", "stop.day": "0.550", "stop.rapid": "0.01", "wait.ibkr": 0,
+        });
+        let stored = json!({
+            "at": "09:35", "basis": "ASK", "cap": "1000.00", "classes": [], "flag": true,
+            "price": "3.00", "stop.day": "0.55", "stop.rapid": "0.01", "wait.ibkr": 0,
+        });
+
+        let first = defaults(EVERY_TYPE);
+        assert_eq!(body(&first), shipped.to_string());
+        let check = |latest: &Values, values: &Value| {
+            let draft: ConfigSaveDraft = from_value(json!({"values": values})).unwrap();
+            check(EVERY_TYPE, latest, &draft.values)
+        };
+        let problems: BTreeMap<String, String> = from_value(problems).unwrap();
+        assert_eq!(check(&first, &outside), Err(problems.into_iter().collect()));
+
+        let (edits, lines) = check(&first, &inside).unwrap();
+        let ids: Vec<&String> = stored.as_object().unwrap().keys().collect();
+        let changed = |id: &&String| {
+            let [old, new] = [&shipped, &stored].map(|values| values[*id].to_string());
+            line(id, [&old, &new])
+        };
+        assert_eq!(lines, ids.iter().map(changed).collect::<Vec<_>>());
+        let next = merged(&first, edits);
+        assert_eq!(body(&next), stored.to_string());
+        let same = check(&next, &inside).unwrap_err();
+        assert_eq!(same.len(), ids.len());
+
+        // A waiting row holds the two texts of its line, and the section the value in force.
+        let served = |waiting| {
+            let body = stored.to_string();
+            let configuration = Configuration {
+                version: 7,
+                body,
+                waiting,
+            };
+            to_value(answer(&configuration, EVERY_TYPE, "").unwrap()).unwrap()
+        };
+        let expected = json!({"version": 7, "values": stored, "waiting": []});
+        assert_eq!(served(vec![]), expected);
+        let rows = lines.into_iter().map(|line| WaitingRow {
+            field: line.field,
+            in_force: line.old,
+            waiting: line.new,
+            version: 6,
+            waits_for: "RESTART".to_owned(),
+        });
+        let waiting = ids.iter().map(|id| {
+            json!({
+                "field": id, "in_force": shipped[*id], "value": stored[*id], "version": 6,
+                "waits_for": "RESTART",
+            })
+        });
+        let waiting: Vec<Value> = waiting.collect();
+        let expected = json!({"version": 7, "values": shipped, "waiting": waiting});
+        assert_eq!(served(rows.collect()), expected);
     }
 
     #[test]
