@@ -2,5 +2,12 @@
 name = "trading"
 edition.workspace = true
 
+[dependencies]
+core = { path = "../core" }
+
+[features]
+# For tests only, until the RiskAuthority is built (M1-27): an approved intent without an approval.
+approve-for-tests = []
+
 [lints]
 workspace = true

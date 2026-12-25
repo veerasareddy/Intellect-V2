@@ -158,6 +158,8 @@ uuid_v7! {
     TradeId;
     /// The identity of a receipt, the same for all its revisions.
     ReceiptId;
+    /// The identity of a data directory. It names the owner's items in the OS keychain.
+    InstallId;
 }
 
 macro_rules! drawn_by_the_engine {
@@ -170,7 +172,7 @@ macro_rules! drawn_by_the_engine {
     )+};
 }
 
-drawn_by_the_engine!(EventId, DecisionId, OrderId, TradeId, ReceiptId);
+drawn_by_the_engine!(EventId, DecisionId, OrderId, TradeId, ReceiptId, InstallId);
 
 /// `T-` and the last 30 bits of the id, which are random, in Crockford's base32. For people only:
 /// two trades can show the same six characters.
@@ -313,7 +315,9 @@ mod tests {
                 }
             )+};
         }
-        check!(EventId, CommandId, DecisionId, OrderId, TradeId, ReceiptId);
+        check!(
+            EventId, CommandId, DecisionId, OrderId, TradeId, ReceiptId, InstallId
+        );
     }
 
     #[test]
