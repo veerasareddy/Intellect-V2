@@ -29,8 +29,8 @@ use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 
-/// The checkpoint threshold of production, in frames of the write-ahead log. Provisional until the
-/// owner confirms the measured value (M0-54); this is the default of SQLite's own checkpoint.
+/// The checkpoint threshold of production, in frames of the write-ahead log: the value the owner
+/// confirmed on the measurement of M0 (ADR-0031 step 7, D-62).
 pub const CHECKPOINT_THRESHOLD: u32 = 1000;
 
 /// How many records can wait for the writer.

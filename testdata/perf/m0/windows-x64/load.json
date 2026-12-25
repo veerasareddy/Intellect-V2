@@ -1,0 +1,150 @@
+{
+  "unpaced": {
+    "commits": {
+      "value": 10000,
+      "unit": "commits",
+      "rule": "The unpaced part is the day without its bursts: its records are handed over one after another, with no wait for the clock.",
+      "reason": "Declared; no recorded session exists before M2. A busy day at the default settings (18) is estimated at 8,598 commits: 4,680 position checks (one every 5 s, REQ-ACC-007, for the 390 minutes of 09:30-16:00 America/New_York) + 546 decisions (see decision_every) + 1,056 for trades + 2,316 for alerts. The trades are 4 template scanners x 24 signal coolings of 15 minutes begun in the 355 minutes of 09:35-15:30 America/New_York = 96, as if a strategy listened to each scanner (the template strategy spx_oss_2m listens to two, 12 §1), x 11 commits of a trade with one entry and one exit fill (07 §1, 08 §Order, 10 §3c): entry created, submitted, acked; fill with protective order, submitted, acked; exit fill; flat; two fee reports, the second with the final; TradeWindowCaptured, emitted once the final is committed. The alerts are 2 records (AlertIntentCreated, AlertDelivery, 10 §2) x (96 trades x 8 in-app alerts + at most 390 digests, one a minute) = 2,316; the 8 of 17 §3 are strategy.approved, vog.go, order.entry.submitted, order.entry.filled, protection.working, order.exit.filled, trade.provisional, trade.final. 10,000 leaves a margin of 1,402. With Telegram and email on, which is not the default, a trade has 14 alerts, the estimate is 9,750 and the margin 250. 10,000 also leaves 10 commits beyond p99.9. With the bursts the day has 10,000 + 2 x 50 x 6 = 10,600 records in at most 10,000 + 2 x 50 x 3 = 10,300 commits."
+    },
+    "records_per_commit": {
+      "value": 1,
+      "unit": "records",
+      "rule": "Each unpaced record is handed over alone.",
+      "reason": "Declared. A waiting record starts a commit at once (10 §2), so a record that arrives alone commits alone; more records here would overstate the growth of the file per day. The commit of a fill, with more records, is in the bursts."
+    },
+    "idle_between_commits": {
+      "value": 0,
+      "unit": "milliseconds after the previous commit is durable",
+      "rule": "The next record is handed over as soon as durable_seq covers the one before, never earlier. After a commit the writer looks for a due checkpoint before a record that follows at once is handed over: a due checkpoint starts, and that record waits behind it. This also holds where a burst starts, where the unpaced part goes on after a burst, and for the protective-order record with delay 0.",
+      "reason": "Reading R6 of the M0 task list: idle time between commits is skipped. Waiting for durable_seq keeps each record its own commit. The order after a commit is declared, so that a checkpoint that is due always starts; left to chance, a run could pass a threshold without one (10 §2). What it does not exercise: a commit that follows an idle gap, which is most commits of a real day, because 390 minutes are 23,400 s and 23,400 s / 10,000 commits is 2.3 s from one to the next on average. The run fits a CI job: with the 35 ms target of 03 §1 as the upper bound of a commit, the unpaced part takes at most 10,000 x 35 ms = 350 s; with the two bursts of about 10 s each, 370 s; three runs, one per threshold, take about 19 minutes."
+    }
+  },
+  "payload": {
+    "ordinary": {
+      "value": 560,
+      "unit": "bytes of the payload column, after encoding",
+      "rule": "Every record that is not a decision has this payload, in the unpaced part and in the bursts.",
+      "reason": "Declared, sized as OrderCreated with the columns of the rows it fills in 10 §3: orders 247 (see stand_in_rows_per_record) + native_order_ids 74 (order_id 36, venue 4, environment 5, account 9, connection 3, native_order_id 5, client_ref 12, which is I2 and 10 characters, 05 §1a) + order_contract_refs 77 (order_id 36, contract_id 24, native_id 9, mapping_version 8) + exposure_reservations 162 (reservation_id 36, allocation_id 54, order_id 36, kind 12, qty 8, risk_amount 8, state 8) = 560."
+    },
+    "decision": {
+      "value": 10700,
+      "unit": "bytes of the payload column, after encoding",
+      "rule": "Only the records named by decision_every have this payload.",
+      "reason": "Declared: 107 entries x 100 bytes, where 100 bytes stands for a name, the values compared and the result. DecisionRecorded holds the gates and the trace (12 §5; gates_json and trace_json, 10 §3) and the ConfigReceipt (10 §2): 36 conditions (12 each in the scanner, Only if and Confirm, 18), 10 gates (07 §2), 10 rails (30 §4), 25 strategy settings and 11 risk settings (18), 15 trace stamps (03 §3)."
+    },
+    "decision_every": {
+      "value": 18,
+      "unit": "unpaced records",
+      "rule": "Unpaced records 18, 36, ... 9,990, counted from 1, carry the decision payload; burst records are not counted.",
+      "reason": "10,000 / 18 = 555 decisions, to cover 546. The four template scanners of 12 §1 that ship are evaluated once per bar close (12 §2), so in the 390 minutes of 09:30-16:00 America/New_York they fire at most 2 x 195 times on 2-minute bars and 2 x 78 times on 5-minute bars = 546. Signals outside the trade window count, because every signal makes a Decision record (12 §5)."
+    }
+  },
+  "filler": {
+    "rule": "Every byte of a payload or a stand-in row that no other rule sets comes from the seq of its journal record: seq as 8 bytes, lowest byte first, repeated and cut to length. A payload gets as much filler as makes its encoded column the declared size.",
+    "reason": "Declared. Two runs write the same filler without a seed, and no two records have the same content."
+  },
+  "journal_row": {
+    "rule": "Every record is on the one stream acct:ibkr:DU1234567:paper. Its causation_id and correlation_id are both set, each to a new id. Its idempotency_key is the SHA-256 of its seq as 8 bytes, lowest byte first. Every id comes from the seeded id source with seed 1, started anew for each run; each draw is given the time the system clock shows at that draw; a record draws event_id, causation_id, correlation_id, order_id and entry_id, in this order, when it is handed over.",
+    "reason": "Declared. The stream is the longest of the five forms of 10 §2, with the account of the example in 05 §1, and is the one a fill is on. Ids that are set write more than NULL. A hash is the form of a key the engine produces (05 §1), and its values are spread, so the records of one commit mostly change different pages of that index once it is large. 05 §1 names no id source for a measurement; with the seeded one the clock is the only input that differs between runs."
+  },
+  "stand_in_tables": {
+    "rule": "Each stand-in row is a new row; none is replaced. orders, executions, ledger_entries and ledger_lines each have a stand-in table of their own with the primary and unique keys of 10 §3, and one more column that fills the row to its declared size. order_id and entry_id are the new ids of journal_row; event_id is that of the journal record; the lines carry the entry_id of their entry and line_no 1, 2, 3; native_exec_id is seq as 20 digits with leading zeros; venue, environment and account are ibkr, paper and DU1234567; correction_seq is 1. Foreign keys are left out.",
+    "reason": "Declared. The keys are part of the real write: each is one more b-tree that a commit changes. New rows are the heavier choice: the engine changes an orders row after its first record, and most records of a day touch none of these tables. The measured growth of the file is that of the declared rows, not of a real day: the long columns of other tables in 10 §3 are not represented, for example the JSON text of decisions and config_receipts, which repeats content of the decision payload."
+  },
+  "stand_in_rows_per_record": {
+    "orders": {
+      "count": {
+        "value": 1,
+        "unit": "rows per record",
+        "rule": "Written with every record, in the same transaction.",
+        "reason": "An order record writes one row of orders (10 §3). It is declared for records that change no order too, so that no commit is lighter than a trading one."
+      },
+      "size": {
+        "value": 247,
+        "unit": "bytes per row",
+        "rule": "The key columns are part of this size; an INTEGER key counts 8 bytes.",
+        "reason": "Columns of orders in 10 §3: order_id 36, trade_id 36, exposure_key 45, allocation_id 54, role 7, side 4, type 3, qty 8, limit_px 8, state 14, filled_qty 8, avg_px 8, created_ts 8, updated_ts 8 = 247. In every row here an id is a UUID as text with hyphens; its 36 characters are declared, because the specification states no text form of an id. Keys have the length of the examples in 05 §1, an INTEGER counts 8, a price is one digit with six decimals (05 §2) and codes have the length of PROTECT, SELL, LMT and CANCEL_PENDING."
+      }
+    },
+    "executions": {
+      "count": {
+        "value": 1,
+        "unit": "rows per record",
+        "rule": "Written with every record, in the same transaction.",
+        "reason": "An execution writes one row of executions (10 §3). Declared for every record, as for orders."
+      },
+      "size": {
+        "value": 195,
+        "unit": "bytes per row",
+        "rule": "The key columns are part of this size; an INTEGER key counts 8 bytes.",
+        "reason": "Columns of executions in 10 §3: venue 4, environment 5, account 9, native_exec_id 20, correction_seq 8, corrects_seq 8, order_id 36, trade_id 36, native_contract 9, contract_id 24, side 4, qty 8, px 8, ts_ns 8, venue_ts_ns 8 = 195."
+      }
+    },
+    "ledger_entries": {
+      "count": {
+        "value": 1,
+        "unit": "rows per record",
+        "rule": "Written with every record, in the same transaction.",
+        "reason": "A fill posts one ledger entry (09 §2, 10 §3). Declared for every record, as for orders."
+      },
+      "size": {
+        "value": 195,
+        "unit": "bytes per row",
+        "rule": "The key columns are part of this size; an INTEGER key counts 8 bytes.",
+        "reason": "Columns of ledger_entries in 10 §3: entry_id 36, event_id 36, book 5, venue 4, environment 5, account 9, currency 3, ts_ns 8, kind 10, trade_id 36, exec_key 43 = 195. The specification lists no codes for kind; its 10 bytes are declared. It gives no serialized form of an ExecKey either; the 43 are declared as the five parts of the example in 05 §1 (4 + 5 + 9 + 20 + 1 = 39) joined by 4 separators of one character."
+      }
+    },
+    "ledger_lines": {
+      "count": {
+        "value": 3,
+        "unit": "rows per record",
+        "rule": "Written with every record, in the same transaction.",
+        "reason": "A sell that closes a long lot posts three lines: CASH, POS and PNL:REALIZED (09 §2). A buy posts two; the larger entry is declared for every record."
+      },
+      "size": {
+        "value": 88,
+        "unit": "bytes per row",
+        "rule": "The key columns are part of this size; an INTEGER key counts 8 bytes.",
+        "reason": "Columns of ledger_lines in 10 §3: entry_id 36, line_no 8, account_code 28 (POS: and a ContractId of 24), debit 8, credit 8 = 88."
+      }
+    }
+  },
+  "bursts": {
+    "starts_after_unpaced_commits": {
+      "value": [3000, 7000],
+      "unit": "unpaced commits",
+      "rule": "One burst per value. It starts when that commit is durable, and the unpaced part goes on when the last record of the burst is durable.",
+      "reason": "Declared: two bursts, as 03 §1a has two burst cases, one on a smaller and one on a larger file."
+    },
+    "fills": {
+      "value": 50,
+      "unit": "fills per burst",
+      "rule": "Every fill has its own protective order.",
+      "reason": "The burst of 50 fills of 03 §1a, with their protective orders as task M0-51 names them. The specification does not say what the 50 fills are. As 50 separate entries they are more than the default rails let stand open (risk.max_open_positions 5, 18). The other reading is one order of 50 contracts (risk.max_qty_per_contract 50, 18) filled in 50 parts: each later fill then resizes the one protective order, and its commit has four records too (07 §1)."
+    },
+    "fill_interval": {
+      "value": 200,
+      "unit": "milliseconds from one fill to the next",
+      "rule": "The interval runs on the clock and waits for no commit.",
+      "reason": "Declared, five fills a second; the specification gives no pacing for the fills of a burst and no setting that spaces fills. The last fill is handed over 49 x 200 = 9,800 ms after the first, inside the 60 s of 03 §1a. What it does not exercise: with 35 ms (03 §1) as the upper bound of a commit, a fill and its two later records are durable after at most 3 x 35 = 105 ms, so no fill arrives while a commit runs. Only the record of the acknowledgement can. An interval shorter than a commit would make fills join the next commit (10 §2)."
+    },
+    "records_with_fill": {
+      "value": 4,
+      "unit": "records in the hand-over of one fill",
+      "rule": "Handed over in one hand-over, so that one commit holds the four; each has the ordinary payload and the stand-in rows.",
+      "reason": "One commit covers the fill and its protective order (03 §1, 10 §2). 07 §1 names its records: ExecutionConfirmed, the ledger entry, the protection obligation and OrderCreated for the protective order. The alert records of a fill are left out, because task M0-51 names only the fills with their protective orders: at the default settings order.entry.filled and protection.working add 2 records each (see unpaced.commits), so a real burst can have 10 records per fill where this one has 6, and the 4 more can arrive while a commit runs."
+    },
+    "protective_order_record_delays": {
+      "value": [0, 10],
+      "unit": "milliseconds after the commit of the fill is durable",
+      "rule": "One record per value, so two per fill, each with the ordinary payload and the stand-in rows.",
+      "reason": "OrderSubmitted and OrderAcked of the protective order (08 §Order, 10 §2). The order is sent once its record is durable, so the first follows at once; the 10 ms of the second are declared from the broker hop of 'over 10 ms' in 03, the shortest wait that text allows."
+    }
+  },
+  "checkpoint_thresholds": {
+    "value": [250, 1000, 4000],
+    "unit": "write-ahead frames not yet checkpointed",
+    "rule": "One run of the whole day per value, each on a new database.",
+    "reason": "Declared, in steps of four; the specification names no threshold (10 §2). A commit writes at least 14 frames, one page in each b-tree it changes: 5 of the journal (the table, two UNIQUE keys, two indexes) and 9 of the stand-in tables (4 tables, 4 primary keys, the UNIQUE event_id). The unpaced part therefore writes at least 140,000. A checkpoint needs more frames than the threshold, which is 18, 72 and 286 commits of 14 frames, so the unpaced part passes the thresholds at least 555, 138 and 34 times. The specification names no page size: with an assumed 4,096 bytes the thresholds are about 1, 4 and 16 MB, and the measurement reads the real page size back from SQLite. What it does not exercise: a checkpoint that is held back, by a reader with an older snapshot or by records that keep waiting (10 §2); the write-ahead file therefore stays near the threshold, and the day alone does not show whether the file needs a hard bound."
+  }
+}
