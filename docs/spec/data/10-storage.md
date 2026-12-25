@@ -262,9 +262,9 @@ row of `alert_inbox` (§3).
 
 **A Decision also records how the chosen strike stood at the signal:** the values of EMA 8, 21 and 50
 and of SMA 18, the states MOM, ACCEL and ZERO of Moxy (11 §5), how many of the last Heikin-Ashi bars were green
-and of how many, and the number of its bars, as the snapshot of the signal held them. The decision log shows
-them (REQ-UI-035) and they judge nothing. A value that the snapshot did not hold is recorded as missing
-(ADR-0050).
+and of how many, and the number of its bars, as the snapshot of the signal held them. The Trade Story
+page shows them (REQ-UI-035) and they judge nothing. A value that the snapshot did not hold is recorded as
+missing (ADR-0050).
 
 **The ConfigReceipt has no record of its own.** It is written inside the `DecisionRecorded` record
 of the trade's entry decision, so the decision and the configuration it was judged under commit

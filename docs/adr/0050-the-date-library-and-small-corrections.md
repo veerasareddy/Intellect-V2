@@ -28,7 +28,7 @@ while they wrote the types.
    them, and 12 §9.2 had no place for them.
 3. **A Decision records how the chosen strike stood at the signal:** the values of EMA 8, 21 and 50 and of SMA 18,
    the states MOM, ACCEL and ZERO of Moxy, how many of the last Heikin-Ashi bars were green and of how many, and the number
-   of bars. The approved decision log shows them, and no record held them. They judge nothing.
+   of bars. The approved Trade Story page shows them, and no record held them. They judge nothing.
 4. **The text of an ExecKey.** Its five parts are joined with colons. A native ID can hold a colon itself, so the text is
    read from both ends.
 5. **One name for a missing series record.** 05 §1 said `UNKNOWN_OPTION_SERIES`; REQ-MD-017, 11 §1 and 12 §4 say
@@ -47,7 +47,8 @@ while they wrote the types.
     The tasks that make the first adjustment of each kind write the entries (05 §5).
 11. **The ticket names its account whole.** The example of 19 §4 gave the venue and the number, and not whether the account is
     paper or live. 05 §1 makes the environment a part of the account, and the other places of 19 write it whole. The cost in
-    the answer of the preflight carries its currency, as 05 §2 asks.
+    the answer of the preflight carries its currency, as 05 §2 asks. What the owner types at Go Live stays the text that he
+    typed.
 
 ## The changed words
 
