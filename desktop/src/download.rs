@@ -233,6 +233,7 @@ mod tests {
             (" . a.json", "a.json"),
             ("a:b*c?d\"e<f>g|h\ni.csv", "a_b_c_d_e_f_g_h_i.csv"),
             ("é€.json", "__.json"),
+            ("a$b.json", "a_b.json"),
             ("a. .json", "a.json"),
             ("com.json", "com.json"),
             ("COM10.json", "COM10.json"),
@@ -277,6 +278,7 @@ mod tests {
             "NUL.csv",
             "nul .json",
             "NUL.tar.json",
+            "NUL .tar.json",
             "COM1.json",
             "com0.json",
             "lpt9.csv",
@@ -295,17 +297,34 @@ mod tests {
         // A folder of that name is taken as well.
         fs::create_dir(temp.0.join("a (1).json")).unwrap();
         assert_eq!(place(), Ok(temp.0.join("a (2).json")));
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink(temp.0.join("nowhere"), temp.0.join("a (2).json")).unwrap();
-            assert_eq!(place(), Ok(temp.0.join("a (3).json")));
-        }
-        for number in 3..999 {
+        for number in 2..999 {
             fs::write(temp.0.join(format!("a ({number}).json")), "").unwrap();
         }
         assert_eq!(place(), Ok(temp.0.join("a (999).json")));
         fs::write(temp.0.join("a (999).json"), "").unwrap();
         assert_eq!(place(), Err(Refused::Taken));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_that_leads_nowhere_is_taken_too() {
+        let temp = Temp::new("link");
+        std::os::unix::fs::symlink(temp.0.join("nowhere"), temp.0.join("a.json")).unwrap();
+        let placed = place(&own(), None, Some(&temp.0), Path::new("a.json"));
+        assert_eq!(placed, Ok(temp.0.join("a (1).json")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_cannot_be_read_takes_no_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = Temp::new("rights");
+        let rights = |mode| fs::set_permissions(&temp.0, fs::Permissions::from_mode(mode));
+        rights(0o000).unwrap();
+        let placed = place(&own(), None, Some(&temp.0), Path::new("a.json"));
+        rights(0o700).unwrap();
+        let denied = Refused::Folder(io::ErrorKind::PermissionDenied);
+        assert_eq!(placed, Err(denied));
     }
 
     #[test]
