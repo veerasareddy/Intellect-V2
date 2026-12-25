@@ -88,7 +88,10 @@ CREATE TRIGGER journal_no_delete BEFORE DELETE ON journal
 - **Commit.** The writer takes every waiting record, inserts the rows, applies each record's
   projection changes (§3) and commits, all in one transaction. A waiting record starts a commit
   at once; records that arrive during a commit join the next one (ADR-0011 §4). There is no
-  timer on this path.
+  timer on this path. **A commit is bounded (ADR-0052):** it takes no further item once it holds 1,024 records, and what
+  waits goes into the next one. Without the bound the first record of a full queue would wait
+  for all the others. The last one waits as long as before, and `journal.hang_limit_ms` has to stand above that wait.
+  The replay of steps 4 and 5 of the emergency log below is one commit and is not bounded.
 - **One event, one item (ADR-0046).** All records that one event causes are handed over together, as one
   item with consecutive `seq`, and an item is never split between two commits, except by the failure rules
   below: they drop the record of a withdrawn command, keep the rest waiting and decide the protective order
@@ -244,7 +247,7 @@ names, the time in force (13 §5a), the trade's wealth plan and the risk reserva
 venue's text, §3), `OrderUnknown`,
 `OrderNotSent` (the refusal record: the order, the reason, and that no venue command was released,
 08 T-FSM-233), `OrderNotAccepted`, `OrderOwnerAcknowledged`, `OrderResolvedOffPlatform`,
-`LateFillWatchReleased`, `OrderCancelRequested` (says whether it is the wish alone or the cancel decided,
+`LateFillWatchReleased`, `VenueOrdersCompared` (the venue's order ids that a comparison of 05 §1a saw and the journal did not know), `OrderCancelRequested` (says whether it is the wish alone or the cancel decided,
 08 §Order), `OrderCancelled`, `OrderReplaceRequested` (carries the
 raised reservation of a change that adds exposure, 30 §5), `OrderReplaced`, `OrderExpired`,
 `ExecutionConfirmed`, `CommissionReported`,
@@ -320,7 +323,9 @@ Rules for every table in §3, §3a, §3b and §3c:
 - **An unmatched fact is EXTERNAL, never an error.** A fact that matches no known order or trade
   is stored with its attribution empty. It is handled as EXTERNAL/UNRESOLVED (REQ-A-023), and
   new entries on its ExposureKey are blocked until it is resolved (09 §6). The engine opens the
-  EXTERNAL trade and allocation in the same commit; the fact's row does not depend on them. A
+  EXTERNAL trade and allocation in the same commit; the fact's row does not depend on them. Two
+  facts open no EXTERNAL trade, because their quantity is in the books already (ADR-0052, 09 §3): a correction that
+  contradicts the execution it corrects, and an execution of a known order whose money cannot be booked. A
   host id that the venue reports for two orders is stored on both and then matches neither.
 - **Constraints are assertions on the engine's own output only.** Every foreign key, `CHECK` and
   `UNIQUE` that remains is on a row the engine itself builds, and the trading core emits records
@@ -413,7 +418,9 @@ CREATE TABLE lots (
   contract_id TEXT,                        -- NULL for a delivered stock lot (09 §5a); its key is the allocation's exposure_key
   open_exec_key TEXT NOT NULL,             -- ExecKey serialized; checked when the record is applied
   qty_open INTEGER NOT NULL,
-  qty_remaining INTEGER NOT NULL, cost_px TEXT NOT NULL, opened_ts INTEGER NOT NULL);
+  qty_remaining INTEGER NOT NULL,
+  cost_px TEXT,                            -- NULL while the money of its execution cannot be booked (09 §3)
+  opened_ts INTEGER NOT NULL);
 
 -- Level 1: what the broker holds, per account and contract (aggregate, broker truth). A broker
 -- fact: no foreign key. A position no trade owns is stored like any other.
@@ -743,7 +750,7 @@ itself built wrongly stops a commit, and that is a HALT.
 |---|---|---|
 | Journal is append-only | `BEFORE UPDATE` and `BEFORE DELETE` triggers on `journal` raise `ABORT`. With `recursive_triggers = ON` (§1) they also stop an insert that would replace a row; this holds for every table below that has such triggers | REQ-A-007 |
 | Ledger is append-only | `BEFORE UPDATE` and `BEFORE DELETE` triggers on `ledger_entries`, `ledger_lines`, `wealth_postings`, `receipts` raise `ABORT`. A receipt therefore changes only by a new revision row: PROVISIONAL to FINAL is revision 0 to revision 1 (09 §4) | REQ-ACC-010, REQ-ACC-005 |
-| Entry balances | The AccountAuthority computes Σ debit and Σ credit before it emits the record; an unbalanced entry is never emitted and raises HALT `ledger_unbalanced_entries`. The journal writer repeats the check inside the transaction; a mismatch there aborts the commit (§2) | REQ-ACC-002 |
+| Entry balances | The AccountAuthority computes Σ debit and Σ credit before it emits the record; an unbalanced entry is never emitted and raises HALT `ledger_unbalanced_entries`. The quantity of its execution counts all the same (09 §3). The condition is healthy again once the entry is refused, because the ledger holds only entries that balance; the latch stays until the owner's Resume (ADR-0052). The journal writer repeats the check inside the transaction; a mismatch there aborts the commit (§2). The entry it refused is not replayed at the Resume; its execution counts as in 09 §3 | REQ-ACC-002 |
 | One wealth posting per event | `UNIQUE(event_id)` on `wealth_postings` | REQ-WM-006 |
 | Exactly-once projection | A journal row and its projection rows commit in one transaction; `UNIQUE (event_id)` on `journal` rejects a second copy | REQ-A-007 |
 | Boot integrity | `PRAGMA integrity_check` on `intellect.db`, the `seq` gap check and a CRC check of the journal rows written since the newest backup. A failure is HALT `database_integrity`. A `market.db` that fails its check is set aside and refilled from the provider | T-FSM-092 |

@@ -27,7 +27,7 @@ change the safety state.
 | `journal_append_failures` | 0 | — | ≥ 1; a commit that hangs beyond `journal.hang_limit_ms` counts as one (10 §2) | HALT | the journal writer's answer, and the watchdog for a hang (04 §7a) |
 | `database_integrity` | ok | — | fail | HALT | `integrity_check` at boot and before a backup; `quick_check` every hour (10 §4); a journal row that cannot be read when the engine looks up whether a key was processed before (REQ-A-017) |
 | `engine_heartbeat_age` | < 2 s | 2 s | 5 s | HALT | the watchdog, on a thread other than the trading core it watches; and the trading core for the watchdog (04 §7a) |
-| `ledger_unbalanced_entries` | 0 | — | ≥ 1 | HALT | projector |
+| `ledger_unbalanced_entries` | 0 | — | ≥ 1 | HALT | the AccountAuthority before it emits an entry, and the journal writer before it commits one (10 §4) |
 | `unprotected_exposure_seconds_over_budget` | 0 | > 0 | > 2 s on any key | SCOPE | facts, every second: the open quantity in the ledger and the engine's sells that cover it; never the state of protection or of the stop ladder (13 §6, ADR-0041) |
 | `protection_over_coverage` | 0 | — | ≥ 1 key | SCOPE | protection FSM |
 | `unknown_orders` | 0 | 1 | ≥ 3 | SCOPE | order FSM (UNKNOWN and UNKNOWN_OWNER_ACKNOWLEDGED both count) |

@@ -61,7 +61,8 @@ place in the file (10 §9), so no rule sees a bar before the engine that made th
 history is complete when two things together cover its span: complete sets that stand before that place, each no
 further than its own receipt (ADR-0051), and the time
 since the recording of the series began in which the feed was connected and not stale (11 §3), because the engine under
-test has had the messages of that time. A new epoch ends such a time, also without a word that the connection was
+test has had the messages of that time. When the recording begins in the middle of a disturbance, that time begins where the
+quote check first counts the feed as connected (ADR-0052). A new epoch ends such a time, also without a word that the connection was
 lost, and it never answers a request for `MARK` bars, since no message carries a mark (ADR-0051). Until then the request stays open. It fails when the replay reaches a failure of
 that series, and at once when no later set of the series stands in the file. These bars are what that engine was given,
 and nothing is computed for the replay.

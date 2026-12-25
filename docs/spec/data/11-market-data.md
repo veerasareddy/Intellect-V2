@@ -294,7 +294,9 @@ the expected move (§6). Two people who follow it get the same last digit.
    `root(N, D) = (isqrt((4 × N) div D) + 1) div 2`. `isqrt` is the largest whole number whose square is not
    above its argument, and `div` drops the rest. The result is the root rounded by point 3.
 5. **No value.** When a divisor is zero, an input has no value, or there are fewer bars than the definition
-   needs, the indicator has no value on that bar, and a condition on it is SKIP (12 §10). **A divisor that
+   needs, the indicator has no value on that bar, and a condition on it is SKIP (12 §10). **VWAP needs every bar of
+   its frame since the open (ADR-0052):** it is a sum over the day, and nobody can tell a hole from a quiet minute. When one is
+   missing it has no value from there on, until the bar is filled in. **A divisor that
    would read as zero millionths counts as zero:** the ATR under Moxy, ±DI and `atr_expansion`,
    the sum of the two averages under RSI and DX. A market in which nothing moves has no momentum. An average
    that feeds on its own last value starts again from its seed after a bar without an input.
@@ -362,15 +364,23 @@ plus 0.002 % of itself, and ±DI, RSI, DX and ADX by less than 0.006.
 
 | Metric | Definition |
 |---|---|
-| ATM IV | Mean of the Δ50 call and put IV for the active expiry |
+| ATM IV | Mean of the Δ50 call and put IV for the active expiry. Δ50 is, on each side, the strike whose delta is nearest to 0.50 among the neighbouring strikes that have it between them; of two as near, the lower strike. The distance has no limit (ADR-0052) |
 | IV rank | Percentile of ATM IV over 252 sessions |
 | HV20 | 20-session annualized close-to-close volatility of the underlying; computed as §5a says |
 | Expected move | `spot × ATM_IV × √(days_to_expiry / 365)`; 0DTE uses remaining session minutes; computed as §5a says |
-| Put/call ratio | Σ put premium ÷ Σ call premium over Δ10–70 strikes |
-| GEX profile | Per strike `gamma × open interest × 100 × spot² × 0.01`, calls positive, puts negative; walls = largest positive and negative strikes |
-| Strike zones | Highest-gamma strikes above spot (resistance) and below (support) |
+| Put/call ratio | Σ put premium ÷ Σ call premium over Δ10–70 strikes. The premium of a contract is `day volume × last traded price × multiplier` (ADR-0052) |
+| GEX profile | Per strike `gamma × open interest × 100 × spot² × 0.01`, calls positive, puts negative. The call wall is the largest call exposure at or above the spot, the put wall the largest put exposure at or below it. With a net exposure of exactly zero the regime is unknown, and the walls stand (ADR-0052) |
+| Strike zones | Highest-gamma strikes above spot (resistance, the gammas of the calls) and below (support, those of the puts) |
 | Max pain | Strike minimizing total option intrinsic value at expiry (approximate, OI-based) |
 | Moxy aggregate | Moxy computed on the premium-weighted sum of Δ10–70 call (and put) option bars |
+
+**Only figures of today, and no part of a sum (ADR-0052).** The books keep the last value of a contract however old it is, and an
+old one must not look like a new one. Greeks count from the regular open on; before the open, from the close of the session before. A
+traded volume counts with a trade of today; a volume of zero counts when it was received since the last close. The implied price of the
+underlying (REQ-MD-013) comes only from two option quotes that pass the quote check at this moment (§3a). The change of a price is counted
+against the close before its day, and until midnight, exchange time, its day is still the one that is over. When a strike that a figure needs lacks its
+delta, its gamma, its open interest or its volume, the figure is unknown and says how many strikes are missing: a sum over the rest would look
+exact and be wrong. Only the Moxy aggregate leaves a strike out and counts it.
 
 ### 6b. How the Options page reads these metrics (REQ-UI-055, D-36)
 HV20 and IV rank need 20 and 252 sessions. Until the history exists the engine reports the realised volatility it has, with the number of sessions it used, and IV rank as unknown with the
@@ -386,7 +396,7 @@ gamma do not lean: they say who the price favours (buyers or sellers) and whethe
 | Gamma | net GEX | below zero short gamma (trending), above zero long gamma (pinned) (not a direction) |
 Signal: two more up than down is BULL, two more down than up is BEAR, anything else NEUTRAL; fewer than three indicators with a value is NEUTRAL, labelled as not enough to say. The page shows how the voters split (up, neither, down), never a single percentage.
 The expected move is the one-standard-deviation move to the close around the spot. The Moxy aggregate is Moxy of the sum of the bars of the Δ10–70 strikes (the premium-weighted
-sum), calls and puts apart, over today's session, **of COMPLETE strikes only** (§4a): a strike in the band whose history is short, holed or stale is left out and counted, so a short history never bends the trend the owner reads. Open interest and traded volume come from the data provider (31); where it does not supply them, the metrics that need them are reported as unknown with the reason, and no value is made up.
+sum), calls and puts apart, over today's session, **of COMPLETE strikes only** (§4a): a strike in the band whose history is short, holed or stale is left out and counted, so a short history never bends the trend the owner reads. A strike whose mark did not change has no bar for that stretch and no gap (§4a): in the sum it goes on with its last close of today and no volume (ADR-0052). Open interest and traded volume come from the data provider (31); where it does not supply them, the metrics that need them are reported as unknown with the reason, and no value is made up.
 **Option data quality (REQ-MD-022).** The panel recomputes every contract's state from its stored bars (COMPLETE, FILLING, GAPPED, LISTED_LATE, VENDOR_UNAVAILABLE, UNFILLED) and shows readiness as COMPLETE over the fillable contracts. "Full history" is the whole retention window: ten regular-hours sessions, about 1,950 two-minute bars (about 3,900 minutes) per option, and about 260 bars on the 15-minute frame. It is a window of sessions, not a fixed bar count. Contracts listed late or unavailable are named and left out of the count, never hidden and never invented. It also shows where the history comes from and when the last and next top-up are.
 ## 7. Readiness gates
 

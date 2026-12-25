@@ -61,13 +61,32 @@ Cr `POS` 120.00. BUY 1 @ 0.60 closes it, Dr `POS` 120.00 / Cr `CASH` 60.00, Cr `
 - A fee is its own entry and is never netted into a fill.
 - **Every fee entry names its execution.** A fee, a fee estimate and a fee correction each carry
   the ExecKey (05 §1) of the execution they belong to, so the fees of one execution can always
-  be added up and a late report can be matched to its estimate.
+  be added up and a late report can be matched to its estimate. A fee belongs to the execution whatever the number of
+  its correction. The report for the highest correction counts, and of two for the same one the later (ADR-0052).
 
 ## 3. Lots and P&L
 
 - A long lot is opened by a BUY execution and closed by SELLs. A short lot (a spread leg) is
   opened by a SELL execution and closed by BUYs. Lots close FIFO per (account, contract, trade)
   (REQ-ACC-003). Several trades on the same contract keep separate lots.
+- **The order of lots (ADR-0052)** is the venue's time of the execution, then the order of the journal; without a venue time, the time of
+  its receipt. A correction keeps the time of what it corrects. When a correction or a late execution changes which lots later sells
+  closed, those sells are taken back and posted again in this order, each with entries of its own.
+- **A correction (ADR-0052)** belongs to the order and the trade of the execution that it corrects. When its contract or its side
+  contradict that execution, it moves nothing, is kept as unmatched and opens no EXTERNAL trade. After FINAL the closed trade keeps its
+  quantity and takes the corrected price (REVISED); the difference in contracts is a late execution at that price (08 T-FSM-139).
+- **A trade whose executions were all taken back (ADR-0052)** ends by §5 as any other. Its receipt names no lot and no price, shows the fees
+  that stay as the loss, and has no percentage.
+- **Late executions (ADR-0052)** join the newest trade of the chain of continuation trades; when that one has ended, a new one continues it. A
+  trade is final only when no order of the whole chain can still fill.
+- **An execution whose money cannot be booked (ADR-0052):** a price below zero, an amount outside 64 bits, or an entry that does not balance
+  (10 §4). Its record is written, and its quantity counts at once for its order, for the open quantity, for protection and for the sell bound.
+  Only the money is missing: no entry is posted for it or for a sell that closes what it opened, and the trade gets no
+  final receipt until a correction brings a price that can be booked. An earlier bookable price, or a valid price whose entry does not
+  balance, still counts for the target and the stops (13 §2, §4). With neither, no average price contains the execution, and when nothing is
+  left to work a price out from, CRITICAL `protection.gap` says that no price stop can act. The amount reserved for it counts as committed
+  risk and, once it is sold, as today's loss (30 §4, §5). New entries on the contract are blocked
+  (`EXPOSURE_RECONCILING`, 16 §7), and CRITICAL `reconcile.mismatch` names the execution. It opens no EXTERNAL trade.
 - `realized = Σ (exit_px − lot_cost) × qty × mult` over closed long lot quantities, and
   `Σ (lot_px − exit_px) × qty × mult` over closed short lot quantities.
 - `fees_allocated` = the trade's own execution fees.
@@ -157,7 +176,9 @@ posting. A FINAL trade is never reopened; a later quantity-changing execution op
 continuation trade (REQ-ACC-012).
 
 A missing position in a broker snapshot is never treated as zero. It triggers a fresh query
-and, if the answer is still missing, the RECONCILING overlay.
+and, if the answer is still missing, the RECONCILING overlay. **Where the ledger holds 0 (ADR-0052),** a venue that has nothing may simply not name
+the contract. Two complete answers in a row that do not name it, the first asked for after the last execution in it and the
+second after the first had come, then mean 0. This never ends a late-fill watch (08 T-FSM-168).
 
 ## 5a. Expiration, exercise, assignment and settlement (REQ-ACC-013, third review item 9)
 

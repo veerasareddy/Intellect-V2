@@ -580,7 +580,8 @@ are stored history and which were seen live (11 §5, REQ-MD-005).
 `QUERY market.history_readiness` returns, per enabled instrument, the readiness share, the
 number of contracts filling, gapped, listed late and vendor-unavailable with their names, the
 history source, the last and next scheduled top-up and the oldest incomplete contract
-(REQ-MD-022, REQ-UI-053).
+(REQ-MD-022, REQ-UI-053). It also names each contract whose mark did not change for more than ten minutes today,
+with the beginning and the end of each such stretch (ADR-0052). That is no gap (11 §4a) and counts against no readiness.
 
 A decision and a signal-tape row carry `instrument` and `contract_id`, read by the engine from the contract identity (05 §3), so a screen filters and links by them and never parses a contract's text.
 
