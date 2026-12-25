@@ -106,8 +106,8 @@ Both go to the M1 list.
    requests since then answer it, except #57, which changes no code and says so.
 5. **Last corrections that no reviewer read again:** in M0-34, M0-35, M0-46, #49, #51, #52 and #55.
 6. **`main` is not guarded on macOS.** The macOS checks are not required (D-60), which departs from M0-08
-   and M0-49 as written. A direct push to `main` was never tried; the protection settings refuse it for
-   administrators too.
+   and M0-49 as written. The rest of M0-08 holds: a direct push to `main` was tried on 2026-12-24 and
+   GitHub refused it (GH006).
 7. **#18 holds one merge commit too many** (`69f0538`). It changes nothing.
 8. **Some tasks differ from their row:** more files, another order, or a reading the row does not state.
    D-59 lists them, under the owner's delegation.
