@@ -11,6 +11,12 @@ started, and the UI is **not** feature-complete.
 4. `cd ui && npm run check` is green (typecheck, lint, dead code, unit tests) and `npm run test:e2e`
    is green, with the output attached to the report.
 5. The owner has approved it.
+
+**The owner approved the look and the layout of all pages on 2026-12-24** (`UI_PROTOTYPE_APPROVED`,
+decision D-69). Every "approval pending" and "not approved" below is closed by it. It does not make a
+page DONE: points 1 to 4 still hold, and the additions of 28 §1b are proven in their milestones
+(ADR-0048).
+
 Continuous integration on a clean remote has not run yet; until it does, "passed" means "passed on
 the developer machine on the date shown".
 
