@@ -58,11 +58,11 @@ format.
 
 **Earlier bars in a replay (ADR-0049).** A replay starts with no bar of its own. It gives each set of bars at its
 place in the file (10 §9), so no rule sees a bar before the engine that made the recording had it. A request for
-history is complete when two things together cover every finished bar of its span: complete sets that stand before
-that place, and the time since the recording of the series began in which the feed was connected, because the engine
-under test has had the messages of that time. Until then the request stays open. It fails when the replay reaches a
-failure of that series, and at once when no later set of the series stands in the file. These bars are what that engine
-was given, and nothing is computed for the replay.
+history is complete when two things together cover its span: complete sets that stand before that place, and the time
+since the recording of the series began in which the feed was connected and not stale (11 §3), because the engine under
+test has had the messages of that time. Until then the request stays open. It fails when the replay reaches a failure of
+that series, and at once when no later set of the series stands in the file. These bars are what that engine was given,
+and nothing is computed for the replay.
 
 **What else a replay does (ADR-0049).** It gives every series of the file from the place where its recording begins,
 whether the engine under test has subscribed it or not, and that engine keeps what it is given. So a strike that it

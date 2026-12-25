@@ -4,7 +4,7 @@
 **Changes the wording of one requirement:** REQ-RSH-002. None is added or retired.
 **Amends:** ADR-0027 (its point on the recorder), ADR-0045 (the sample day in the recorder's format), the tables of
 10 §8 and §9, 11 §3 and §4b, 33 §3, the test T-RSH-002, one figure of 20 and one row of the M1 list. It also names four
-causes in 08, says who writes the entry of a reserved reason code (05 §5), and settles five places where two sections
+causes in 08, says who writes the entry of a reserved reason code (05 §5), and settles six places where two texts
 disagreed (08, 10 §3b, 11 §1, 12 §4, 18, 19).
 **Keeps unchanged:** how long a file is kept, the condition of REQ-MD-024 that the provider's terms must allow it, and
 every rule by which the engine trades.
@@ -50,14 +50,14 @@ One smaller gap: `market.db` takes the names of two providers, and the sample da
    again after a gap, the bars that the engine holds and the file lacks are written first. Bars that a provider sends
    later are written when they come, with the span that was asked for and whether all of it was answered. A bar that the
    engine built from the rows of the file is not written, because the replay builds it again.
-5. **No look into the future, and no trust across a gap.** A replay gives a bar only when it reaches the place at which
-   the engine had it. A request for history that is not yet covered stays open until then, and a time in which the feed
-   was not connected covers nothing. A replay gives every series from the place where its recording begins, also when the
-   engine under test looks at it later. A file begins with the whole state that the engine holds. Where messages are
-   missing, because the recorder was off, lost one or was started again, the event `GAP` stands, and the whole state
-   follows when it goes on. At a `GAP` the replay forgets everything but the finished bars, and until the whole state
-   comes it counts the feed as not connected. Without this a price from before the gap would look current for the rest
-   of the day.
+5. **No look into the future, and no trust across a gap.** A replay gives a bar only when it reaches the place at
+   which the engine had it. A request for history that is not yet covered stays open until then, and a time in which
+   the feed was stale or not connected covers nothing. A replay gives every series from the place where its recording
+   begins, also when the engine under test looks at it later. A file begins with the whole state that the engine
+   holds. Where messages are missing, because the recorder was off, lost one or was started again, the event `GAP`
+   stands, and the whole state follows when it goes on. At a `GAP` the replay forgets everything but the finished
+   bars, and until the whole state comes it counts the feed as not connected. Without this a price from before the gap
+   would look current for the rest of the day.
 6. **`synthetic` is the third name of a provider in `market.db`.** It stands only in the scratch file of a run.
 7. **Four names.** An order that becomes UNKNOWN because its submit or its change was not answered has the cause
    `SUBMIT_UNANSWERED` or `CHANGE_UNANSWERED`, as the unanswered cancel has `CANCEL_UNANSWERED`. An approval that is
@@ -68,7 +68,7 @@ One smaller gap: `market.db` takes the names of two providers, and the sample da
    because the name and its meaning are frozen already. A code without a name in this specification still needs one. 05
    §5, 00, 27 and `CLAUDE.md` §2 say so.
 
-9. **Five places where two sections disagreed.** Writing the types showed them. The stricter text wins, or else the more
+9. **Six places where two texts disagreed.** Writing the types showed them. The stricter text wins, or else the more
    detailed one:
 
    | Question | One section | The other | Now |
@@ -76,6 +76,7 @@ One smaller gap: `market.db` takes the names of two providers, and the sample da
    | May a gate that could not be judged (SKIP) let a signal pass? | 08 T-FSM-003: yes | 12 §5: it ends the Decision as a FAIL does | It ends the Decision |
    | Which kinds of definition are stored? | 10 §3b: UNDERLYING, OSS, STRATEGY | 12 §9.1: SCANNER, STRATEGY; a scanner has no sub-kind | SCANNER, STRATEGY |
    | Whose is the time frame? | 19: the scanner has one | 12 §1: each condition names its own, and what it looks at | The condition's |
+   | Which definition does a Studio command mean? | 19 §4: the bodies of `rename`, `validate`, `preview`, `apply`, `restore` and `discard_draft` do not say it | 19 §4: `archive` and every answer name it by `id` | Every command and query on a definition that exists has `id` |
    | How is the exercise style written? | 11 §1: in small letters | 05 §1: EUROPEAN, AMERICAN | As in 05 |
    | Which VIX buckets can a target have? | 18: not said | 28 §5: below 15, to 20, to 25, above | Four names; a value on a border belongs to the higher bucket. The VIX is shown after the three instruments |
 
@@ -108,7 +109,7 @@ New words:
 | 04, 10, 25 | The recorder and its folder | "quotes" becomes "sessions" |
 | 05, 00, 27 | §5; the word on changes; `DESIGN_FROZEN` | Who writes the entry of a reserved code; the two names of an approval |
 | 08 | T-FSM-025, 232, 227, 233 | The four names |
-| 08, 10, 11, 12, 18, 19 | T-FSM-003 and 004; §3b; §1; §4; `display_order`; the scanner body | The five places of point 9 |
+| 08, 10, 11, 12, 18, 19 | T-FSM-003 and 004; §3b; §1; §4; `display_order`; the scanner body and the Studio commands | The six places of point 9 |
 | M1 list | M1-09 | The replay adapter plays this format, and `storage` reads and writes it; T-RSH-002, the reading |
 
 ## Considered and not taken
