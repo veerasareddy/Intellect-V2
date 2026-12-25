@@ -14,9 +14,11 @@ One desktop app, one installer per target, one release channel. The engine is in
 - Each installer is the Tauri app and nothing else. It registers no service, no launch agent
   and no system unit, and opens no port.
 - The engine runs inside the app (REQ-REL-004). Closing the window hides it; the engine keeps
-  running. Quitting while any position or working order exists needs a confirmation that names
-  what rests at the broker and what stops with the engine; inside the session window of
-  REQ-API-007 a quit or restart always needs it.
+  running. Quit, Shutdown and Restart run the planned stop (08 §Platform mode), after the
+  confirmation of 19 §4 where one is needed.
+- Restart is the planned stop and then a new start of the whole app by the shell, never a rebuild of
+  the engine inside the process. Every rule of a start applies: the owner signs in again, and live
+  starts in Dry Run. If the app does not come back, the state is that of a quit.
 - At most one instance runs per data directory; a second start brings the running window to the
   front (REQ-REL-016).
 - A build without the owner's certificates is marked OWNER BUILD and is never offered by the
@@ -27,13 +29,34 @@ One desktop app, one installer per target, one release channel. The engine is in
 
 ## 2. First run (REQ-REL-005)
 
-1. Create the owner (display name, password, optional TOTP).
-2. Environment = paper; live Dry Run = ON.
-3. Optionally link brokers (each stored in the keychain; connection tested).
-4. Optionally pair Telegram and verify email.
-5. Optionally install the starter templates: scanner, OSS, VOG and strategy definitions from
-   `content/templates/`, as ordinary definitions marked TEMPLATE (REQ-STU-017). Nothing is
-   installed silently.
+What a first run is, and what a password and the recovery code are, is defined once, in 21 §5.
+
+1. **Password.** The first screen asks for a password, typed twice, and nothing else.
+2. **Recovery code.** It is shown once. The owner confirms that it is written down, or chooses "Later" and is
+   offered a new one at the next sign-in.
+3. **Set-up list,** a screen before the Dashboard. Every line is optional:
+
+   | Line | Opens | Done when | From |
+   |---|---|---|---|
+   | Try a sample day | the session player (33 §5) | — ; it can be played at any time | M1 |
+   | Install the starter templates: scanner, OSS, VOG and strategy definitions from `content/templates/`, as ordinary definitions marked TEMPLATE (REQ-STU-017) | the Studio, with the list of `studio.templates`; each one chosen becomes a DRAFT through `studio.create` | `studio.definitions` holds one of them | M1 |
+   | Connect a broker | Connect | `venues.list` holds a linked one | M2 |
+   | Get alerts by Telegram or email | Connect | `alerts.channels` holds a paired or verified one | M6 |
+
+- Each line reads served state. A line whose milestone is not built yet is not shown.
+- "Go to the Dashboard" works with every line open. It sends `owner.finish_setup`, which also says whether
+  the owner ticked "Do not show this again". Until that is ticked, every start shows the list after
+  sign-in, also when the app was closed half way through a first run.
+- The first `owner.finish_setup`, or the first session that is loaded, ends the first run. If no paper
+  account is linked then, paper Dry Run is set ON and the paper manual route SIM (16 §4a).
+- While a session is played the list is not shown. It comes back with the normal start after it.
+- A line left open stays where it opens: the session player, the Studio and Connect. The display name is a
+  setting in Config.
+- **Config has a small section "Sign-in"** with "Change password" and "New recovery code". They are no
+  settings: each is its command of 19 §4, re-authenticated. TOTP joins them in M2, where it is built before
+  the first broker is linked; until then the login guards no account (ADR-0045).
+- The list says two facts and asks nothing about them: the environment is paper, and live Dry Run is ON.
+- Nothing is installed, linked or paired by itself.
 
 ## 3. Release pipeline (REQ-REL-001, REQ-REL-002)
 
@@ -77,8 +100,23 @@ macOS directly, and the route that does puts a WebDriver server inside the app, 
 listening socket (REQ-SEC-002). The self-check saves the setting through the same
 command handler the window uses, not by pressing the Save button; the button is covered by the
 UI tests and once by hand at each milestone sign-off. The self-check runs on the temporary data
-directory it is given and never on the owner's. From M1 the app has a login: the M1 task list
-states how the self-check runs without weakening the owner session.
+directory it is given and never on the owner's.
+
+**With an owner, from M1 (ADR-0045).** The self-check creates an owner and signs in with the same two
+commands the window uses. No switch, build option or variable skips the sign-in.
+
+- In this mode, and only in it, the engine uses a stand-in for the secret store: a file in the temporary
+  directory. The password is random, made for this run and used nowhere else. The mode never reads, writes
+  or deletes an item of the computer's own store.
+- The first step refuses a directory that holds a database. The later steps refuse one that the first
+  step did not make, so the mode opens no one's own data.
+- The engine connects no venue in this mode.
+- After step 6 the self-check opens each page the milestone has built, in the real window. An uncaught
+  script error or a missing page heading is a failure.
+
+A person looks at the screens as well: each exit report says on which of the three systems a person saw
+them and on which not. The smallest supported window is written here after M1 has measured where the
+screens break on each system.
 
 ## 5. Update on the owner's machine (REQ-REL-003)
 
@@ -93,14 +131,45 @@ migrate or health check restores the previous binary and the backup automaticall
   before the update does not fail its health check.
 - Database migrations are forward-only and run only after a successful backup (REQ-REL-012,
   10 §10).
+- An update ends the running app by the planned stop (08 §Platform mode), so that run writes the
+  mark (10 §2).
 - UI and engine are one app built from one commit. The UI types are generated from the `api`
   crate and CI fails when they differ (REQ-API-008), so a release cannot hold a UI and an engine
   that disagree on the contract.
+- **Stored settings after an update.** The owner's own values stay, also where a shipped default has
+  changed. 18 "A new build and the stored values" says what becomes of a field that does not fit the new
+  build (ADR-0047). The update tries this before it counts as done, and settings that cannot be brought
+  over undo it like any failed check.
+
+**Update by hand (ADR-0045).** This is the only way until the updater is built (M7), and the way of an
+OWNER BUILD (§1). The steps in the app are in 08 §Update by hand.
+
+1. **Have the installer of the build in use at hand first.** Without it, do not update.
+2. Quit Intellect, only when flat (18 §Activation) or when the market is closed. An installer cannot
+   check this.
+3. Install the next build and open it. It copies the data, migrates it and checks it before any venue
+   connects.
+4. If that fails, the data is as it was before and nothing was sent. The screen says that no stop runs now. It names the cause, the build
+   to install again, and each open position it knows from the journal by contract and quantity, with the
+   advice to watch it in the broker's own app. The owner installs the earlier build. The app does not
+   replace programs by itself.
+5. If the data cannot even be put back, for example because the disk is full, the screen says so, that no
+   stop runs now, and which positions are open, as in step 4. It names the file in `backups/` that holds the data from before the update, and says to keep that file, to free
+   disk space and to open this same build again, which tries again. The earlier build does not help yet.
+
+- A broker that cannot be reached is no failure of an update.
+- An earlier build that finds data of a newer one refuses: it changes nothing, connects nothing and names
+  the build that is needed (10 §10). That is so from the moment the migration is committed until the copy
+  is back. Until a restore has its text (§8) it offers nothing else.
+- What each of the installers does while the app runs with a hidden window is measured in M1. Until then
+  the instructions say to quit first.
 
 ## 6. Data shipped inside the app (REQ-SEC-004)
 
 - Templates, calendars, fee schedules, instrument definitions and wealth plans are plain,
   versioned data files under `content/`, shipped inside the app. No release ships a database.
+- One synthetic sample day is a plain, versioned text file under `content/sessions/` (33 §3, ADR-0045).
+  Its size is measured when it is written.
 - Starter scanners and strategies are installed once from `content/templates/`. An app update
   never overwrites or re-adds one the owner has edited, paused or archived (REQ-STU-017).
 
@@ -114,7 +183,7 @@ migrate or health check restores the previous binary and the backup automaticall
 ├── market.db        bar cache; refilled from the provider at any time
 ├── emergency.log    risk-reducing commands when the journal cannot commit
 ├── recordings/      recorded quotes, by session date and instrument
-├── backups/         encrypted copies of intellect.db
+├── backups/         encrypted copies of intellect.db; and the copy made before a migration (10 §5)
 └── logs/            redacted text logs
 ```
 
@@ -122,6 +191,20 @@ migrate or health check restores the previous binary and the backup automaticall
 `~/.local/share` (Linux). The app creates the directory on first run; the installer writes
 nothing into it. Tables, writers and retention are in 10. Secrets are not here: they stay in
 the OS keychain (REQ-SEC-003).
+
+**When no engine can start (ADR-0045).** A fault of the database or the disk keeps the app open and
+HALTED (04 §6). In four cases there is no engine at all, and the app opens its start screen with the
+cause and the next step:
+
+| Case | The screen says |
+|---|---|
+| The folder or its lock file cannot be made or opened | Which folder, what the system answered, and to give Intellect access to it or free disk space and then open the app again |
+| Another Intellect process holds the folder and has not answered for 10 seconds (21 §3) | That it does not answer; that stops may not be running; to check open positions in the broker's own app now, and to cancel the resting orders of a position there before closing it; and that ending that process, or restarting the computer, frees the folder |
+| The database is damaged so far that not even the install id can be read (21 §5) | That the records cannot be read and no stop runs; to check open positions in the broker's own app now, and to cancel the resting orders of a position there before closing it; to keep the data folder as it is; and, until a restore has its text (§8), to move it away and start again with a new one |
+| The database is of a newer build, or a new build could not take the data over (§5) | What §5 says for the case |
+
+Whether the lock and the durable commit hold in a folder that a sync service or an administrator manages
+is measured in M1. Until then the app warns of neither.
 
 ## 8. Backups and support (REQ-REL-007, REQ-REL-008)
 
@@ -137,10 +220,11 @@ the OS keychain (REQ-SEC-003).
 | Check | PASS | WARN | FAIL |
 |---|---|---|---|
 | Clock drift (NTP) | < 100 ms | < 1 s | ≥ 1 s |
-| Disk free. The report lists the sizes of `intellect.db`, the backups and the recordings (10 §5) | > 2 GB | > 512 MB | ≤ 512 MB |
+| Disk free. The report lists the sizes of `intellect.db`, the backups and the recordings (10 §5) | > 2 GB | > 512 MB | ≤ 512 MB: entries are refused with `DISK_SPACE_LOW`, exits go on (16 §7) |
 | Broker reachability | all linked venues READY | one DEGRADED | any DOWN |
 | Data entitlements | options quotes live | delayed | none |
 | Token expiry | > 48 h | < 48 h | expired |
+| Secret store (21 §2): Doctor writes, reads and deletes a test item of its own name | all three work | — | one fails; the report names the problem as `SECRET_STORE_UNAVAILABLE` does |
 | Power / sleep | AC power, sleep inhibited (UNATTENDED) or owner present (ATTENDED) | battery | slept or lost power during a session with open exposure |
 | Engine | running | restarted today | not running (reported by the headless Doctor) |
 
@@ -148,7 +232,9 @@ the OS keychain (REQ-SEC-003).
 
 A local machine that sleeps, shuts down, loses power or loses its network cannot run
 engine-side protection. Quitting the app has the same effect, because the engine stops with it.
-V2 says so plainly instead of implying otherwise.
+V2 says so plainly instead of implying otherwise: a planned stop with something open raises
+`engine.stopped_with_exposure` before the app ends, and a start after a stop nobody asked for raises
+`engine.unplanned_stop` (17 §3).
 
 | Protection | Where it runs | Survives machine sleep, power loss or quitting the app? |
 |---|---|---|

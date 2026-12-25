@@ -198,9 +198,11 @@ Every quote of a held contract and every 100 ms timer tick (REQ-PRT-009):
    else stale bid; the source is named in the decision. Loss ≥ `hard_stop_pct` → stop ladder
    (reason `<SHIELD>_HARD_STOP`). If the stored level is outside (0, 1), the last valid level
    is used, then the code default, named `SHIELD_HARD_STOP_LEVEL_INVALID` (REQ-PRT-008).
-2. **Max hold** — effective max = `time_stop_minutes + extension_minutes` when the time-stop
-   trail was set, else `max_hold_minutes`. Action: `market_sell` (stop ladder),
-   `breakeven_plus` (target → entry + 1%), or `custom_pct` (target → entry ± custom).
+2. **Max hold** — effective max = `max_hold_minutes`. Once the time-stop trail was set (4c, GREEN)
+   it is the longer of `max_hold_minutes` and `time_stop_minutes + time_stop_extension_minutes`
+   (ADR-0046). So a maximum hold that would end inside the extension ends with the extension, and
+   the action runs then, once. The extension never shortens a hold. Action: `market_sell` (stop
+   ladder), `breakeven_plus` (target → entry + 1%), or `custom_pct` (target → entry ± custom).
 3. Before `time_stop_minutes`: only the target and the hard stop act.
 4. At or after `time_stop_minutes`:
    a. **Stale-sell rescue** (when enabled): resting limit > current × (1 + `stale_sell_gap_pct`)
@@ -208,7 +210,7 @@ Every quote of a held contract and every 100 ms timer tick (REQ-PRT-009):
    b. **Soft stop** (when enabled): loss ≥ `soft_stop_pct` → target → entry −
       `soft_stop_modify_pct`.
    c. **Time stop** (fires once): P&L ≥ 0 (GREEN) → target → entry + `time_stop_trail_pct`,
-      profit lock set, max hold extended; P&L < 0 (RED) → target → entry +
+      profit lock set, max hold by rule 2; P&L < 0 (RED) → target → entry +
       `time_stop_negative_trail_pct`.
    d. **Extension loss** (fires once, when enabled): still negative inside the extension
       window → target → entry − `extension_loss_pct`.
@@ -220,6 +222,11 @@ Every quote of a held contract and every 100 ms timer tick (REQ-PRT-009):
 example just after a restart, a rule that reads a price decides nothing. Protection goes on: a target
 sell that waited for the stop rules (08 T-FSM-298) is placed, and the rules are judged at the first
 price.
+
+**An open trade exits by its own values (ADR-0046).** The rules above and the stop ladder (§5) read every
+`shield.*` and `ladder.*` value from the trade's ConfigReceipt, also after a restart. A setting that is
+changed while a ladder runs changes nothing in it; the next entry decision takes the new value
+(18 §Shields).
 
 Ages are in market time (REQ-PRT-012). Rule state is journaled and restored before the first
 evaluation after restart (REQ-PRT-010), so a restart never re-runs a time stop over a profit
@@ -406,6 +413,17 @@ expiry day and lasts until that close.
   the window would exit is refused with `TRADE_WINDOW_CLOSED`, automated or manual. Preflight shows it, and
   the re-check before dispatch judges it again (REQ-API-009). An entry that the window would not sell, held
   to settlement or USER_MANAGED, is judged by the usual gates only.
+- **An entry that already rests (ADR-0046).** When the window opens, or the engine starts or resumes
+  inside it, every entry order that can still fill, automated or manual, is cancelled if the window would
+  exit its position; so is the rest of a partly filled one (08 T-FSM-341). The reason is
+  `TRADE_WINDOW_CLOSED`, and for a manual entry `order.entry.cancelled` tells the owner. A cancel that is
+  refused or withdrawn is decided again after `ladder.rung_interval_ms`, for as long as the order can fill,
+  and an UNKNOWN entry is cancelled as soon as it is found working. A fill that comes before the cancel is
+  confirmed is exited at once by the first point of this list. An entry that the window would not sell,
+  and the entry of a spread, is left to work.
+- **A policy that is changed inside the window (ADR-0046)** is judged by its new value at once. One with
+  automatic close: the position is exited and an entry that rests is cancelled. USER_MANAGED: the entry
+  works on, and a cancel that was already sent is not taken back.
 - **The owner's limit exit.** The opening of the window replaces one that was ordered before it (§5c). One
   that the owner orders inside the window rests; when it ends with quantity left, the ladder runs.
 - **One more start after a permanent rejection.** A ladder that had ended before the window opened is

@@ -162,6 +162,9 @@ Rules:
 - Rounding to a tick is integer division on micro-dollars against the tier's tick, so an
   on-tick price is unchanged (REQ-MD-008).
 - Greeks and IV are display/analysis values and may be f64; they never enter money math.
+- The value of an indicator is a whole number of millionths (1e-6) in an i64, the scale of `Px` and
+  `Pct`, and a decimal string on the wire. Inside the indicator library it is carried finer; the scale there
+  and the rounding are in 11 §5a (ADR-0046).
 - A decimal string in a UI command or a configuration value with more than six decimals is
   refused with `INVALID_SHAPE`. It is never rounded, because rounding would change a price
   without the owner seeing it. This rule covers the owner's input only. A value reported by a
@@ -185,7 +188,7 @@ time-of-day value therefore names its zone, and the engine never borrows one fro
 |---|---|---|---|
 | Market zone | The instrument's market calendar (`exchange_tz`, 11 §1) | Session open and close, early closes, expiry cut-offs, history windows, `close − N` offsets | SPX `America/Chicago` |
 | Schedule zone | The setting's own IANA `time_zone` (default `America/New_York`) | Owner-configured trading windows, for example `lane.{lane}.trade_windows` | `09:35–15:30` in `America/New_York` |
-| Owner zone | `owner.timezone` | Display, alert quiet hours and digests, backup time | `America/New_York` |
+| Owner zone | `owner.timezone` | Alert quiet hours and digests, backup time. Not the display: a screen shows ET (REQ-UI-047) | `America/New_York` |
 Rules:
 - A window may instead be written as offsets from the instrument's calendar, `open+5m–close−30m`.
   Offsets follow the market zone and the calendar's early closes automatically.
@@ -229,11 +232,23 @@ One registry (`core::reason`) holds every reason code (REQ-A-018). Each entry ha
 |---|---|
 | `code` | `VOG_INSUFFICIENT_DATA` |
 | `category` | `SIGNAL` · `RISK` · `PROTECTION` · `VENUE` · `CONFIG` · `MODE` · `ACCOUNTING` · `SYSTEM` |
-| `text` | "VOG has 142 of 200 required bars for this strike" (template) |
+| `text` | "This strike has only 142 of the 200 price bars that the last check before an entry needs, so it is not traded. This is the rule working. Nothing to do: the next signal is checked again" (template) |
 | `evidence_schema` | `{bars: Qty, required: Qty, contract: ContractId}` |
 
 A CI test asserts every refusal path returns a registered code with evidence matching its
 schema (T-A-018).
+
+**How a `text` is written (ADR-0047).** It holds for every code that 19 §3 lists, for a `problem` inside
+the evidence, and for the text of an alert (17):
+
+- Plain, whole sentences for a reader who trades and does not know the inside of Intellect. No short name
+  of the product (VOG, OSS, lane, rung, intent), except a word that stands on a control of the screen.
+- A name from inside the engine stands in the evidence, never in the text: a field id, a type, a hash, an
+  invariant, a cause code.
+- It says what did not happen, then what the owner can do. When it clears by itself it says "Nothing to do".
+  It has no full stop at its end.
+- When the refusal is the rule working, it says so, so that nobody looks for a fault. It never advises to
+  raise a limit or to loosen a filter to get a trade (REQ-SIG-018).
 
 **A code enters the registry only with its full entry written here first.** The implementer
 never invents a category, a text or an evidence schema. Entries are added milestone by
@@ -247,43 +262,99 @@ milestone, each with the refusal path that returns it. The entries of M0:
 | `CONFIG_VALIDATION_FAILED` | `CONFIG` | "{target} was refused: {count} value(s) are not valid" | `{target: text, problems: list of {field: text, problem: text}}`. `target` is the definition id, or the text `config` for a settings draft: such a draft can span sections (19 §4), so each problem names its field |
 | `HALTED_RESUME_REQUIRED` | `MODE` | "The platform is halted: {halt_reason}" | `{halt_reason: text}`, an invariant name of 20 |
 
+These are the texts as M0 built them, and a test compares the code with this table. The first M1 task that
+touches the registry puts the texts below into the table and the code in one change, writes each `kind` as
+a plain noun ("draft", "instrument") in place of a type name, and removes this paragraph and the table
+under it (ADR-0047):
+
+| Code | Its text from M1 on |
+|---|---|
+| `INVALID_SHAPE` | "Intellect could not read a part of this request, so the request changed nothing. If you typed a value, correct it; if not, open the page again" |
+| `UNKNOWN_ID` | "Intellect cannot use this {kind}: it is not there, or something newer has replaced it. The request changed nothing. Open the page again and repeat the step" |
+| `OUT_OF_SCOPE` | "Intellect does not work with the {kind} {value}. The list is fixed on purpose. Choose one from the list" |
+| `CONFIG_VALIDATION_FAILED` | "Nothing was changed: {count} value(s) cannot be used as they are. Each one is named with its reason. Correct them and save again" |
+| `HALTED_RESUME_REQUIRED` | "Intellect has halted, because one of its own checks failed. It takes no new entry and no change until you press Resume at the top of the page. You can still close positions and cancel orders. The cause is shown there and has to be gone first. If you have just sent a change, check after the Resume whether it was stored" |
+
 The entries added by ADR-0040, each built with its refusal path in the milestone that builds the
 path:
 
 | `code` | `category` | `text` (template) | `evidence_schema` |
 |---|---|---|---|
-| `GREEKS_STALE` | `SIGNAL` | "The Greeks of {contract} are too old: {age}; the limit is {limit_ms} ms" | `{contract: ContractId, age: text, limit_ms: integer}`. `age` is the age in milliseconds with its unit, or "no time" when the Greeks have neither a source time nor a receive time (11 §3a) |
-| `NO_SERIES_TODAY` | `SIGNAL` | "{instrument} has no {trading_class} series that expires on {session_date}" | `{instrument: InstrumentId, trading_class: text, session_date: date}`, the date in the instrument calendar's zone |
-| `VENUE_REJECTED` | `VENUE` | "{venue} rejected the order (code {venue_code})" | `{venue: VenueId, venue_code: text}`. `venue_code` is "none" when the venue sent no code. The venue's own text is a field of the order, not evidence (10 §3) |
+| `GREEKS_STALE` | `SIGNAL` | "The Greeks of this strike are too old to judge it by ({age}; the limit is {limit_ms} ms), so it is not traded. This is the rule working. Nothing to do: the next signal is checked again" | `{contract: ContractId, age: text, limit_ms: integer}`. `age` is the age in milliseconds with its unit, or "no time" when the Greeks have neither a source time nor a receive time (11 §3a) |
+| `NO_SERIES_TODAY` | `SIGNAL` | "{instrument} has no {trading_class} options that expire on {session_date}, so nothing is traded on it in this session. This is the rule working. Nothing to do" | `{instrument: InstrumentId, trading_class: text, session_date: date}`, the date in the instrument calendar's zone |
+| `VENUE_REJECTED` | `VENUE` | "{venue} did not accept the order (code {venue_code}). Read what the broker wrote beside this message, and ask the broker when it is not clear" | `{venue: VenueId, venue_code: text}`. `venue_code` is "none" when the venue sent no code. The venue's own text is a field of the order, not evidence (10 §3) |
 
 The entries added by ADR-0042, each built with its refusal path in the milestone that builds the path:
 
 | `code` | `category` | `text` (template) | `evidence_schema` |
 |---|---|---|---|
-| `PLAN_CAPITAL_UNKNOWN` | `RISK` | "The stage capital of plan {plan} in {environment} is unknown: {cause}" | `{plan: text, environment: text, cause: text}`. `plan` is the plan's id. `cause` is exactly one of `NOT_CONNECTED`, `BOOK_NOT_OPENED`, `LADDER_MISSING`, `LADDER_CHECK_FAILED`, `WEALTH_DRIFT` (30 §3a) |
-| `TRADES_NOT_FINAL` | `ACCOUNTING` | "{count} trade(s) that name plan {plan} in {environment} are not final" | `{plan: text, environment: text, trades: list of TradeId}`. `plan` is the plan's id. `trades` holds every unfinished trade as 15 §6 defines it, DRY trades left out |
-| `WEALTH_COMMAND_REFUSED` | `ACCOUNTING` | "{kind} on plan {plan} in {environment} is refused: {cause}" | `{plan: text, environment: text, kind: text, cause: text}`. `plan` is the plan's id and `kind` the posting kind (15 §2). `cause` is exactly one of `BOOK_NOT_OPENED`, `ALREADY_OPENED`, `NO_DRIFT` (15 §6) |
+| `PLAN_CAPITAL_UNKNOWN` | `RISK` | "Intellect does not know how much money the wealth plan {plan} may use in {environment}, so it starts no automated trade on it. The Wealth page names the cause and what to do" | `{plan: text, environment: text, cause: text}`. `plan` is the plan's id. `cause` is exactly one of `NOT_CONNECTED`, `BOOK_NOT_OPENED`, `LADDER_MISSING`, `LADDER_CHECK_FAILED`, `WEALTH_DRIFT` (30 §3a) |
+| `TRADES_NOT_FINAL` | `ACCOUNTING` | "{count} trade(s) on the wealth plan {plan} in {environment} are not finished, and its book can be opened or reset only when all are. This is the rule working. Try again when they are closed and their fees are final" | `{plan: text, environment: text, trades: list of TradeId}`. `plan` is the plan's id. `trades` holds every unfinished trade as 15 §6 defines it, DRY trades left out |
+| `WEALTH_COMMAND_REFUSED` | `ACCOUNTING` | "This step does not fit the book of the wealth plan {plan} in {environment} as it stands, so nothing was posted. The Wealth page shows whether the book is open and whether there is a difference to repair" | `{plan: text, environment: text, kind: text, cause: text}`. `plan` is the plan's id and `kind` the posting kind (15 §2). `cause` is exactly one of `BOOK_NOT_OPENED`, `ALREADY_OPENED`, `NO_DRIFT` (15 §6) |
+
+The entry added by ADR-0047, built with the import of a config bundle:
+
+| `code` | `category` | `text` (template) | `evidence_schema` |
+|---|---|---|---|
+| `BUNDLE_NOT_READABLE` | `CONFIG` | "This file is not a complete settings export of Intellect, or it was damaged. Nothing was changed. Choose another file, or export the settings again" | `{problem: text}` |
+
+The entries added by ADR-0044, each built with its refusal path in the milestone that builds the path:
+
+| `code` | `category` | `text` (template) | `evidence_schema` |
+|---|---|---|---|
+| `STOP_NEEDS_CONFIRMATION` | `MODE` | "When Intellect closes, it no longer watches your positions, and only what rests at the broker stays. Check the list of what is open, then confirm, or let Intellect run on" | The list and its token, with the fields of 19 §4 (Stop, restart and kill switch) |
+| `CONFIRMATION_REQUIRED` | `MODE` | "{action} lets new entries start again ({environment}, {auto_orders}, {active_strategies} active strategies). Confirm it, or leave it as it is" | `{action: text, environment: text, auto_orders: text, active_strategies: integer}`. `action` is "Releasing the kill switch" or "Turning live Dry Run off", and `auto_orders` the text of the Auto chip (16 §6) as it will be |
+| `PLATFORM_STOPPING` | `MODE` | "Intellect is stopping, so this is not possible now. If its window asks whether to quit or to keep running, answer there; otherwise there is nothing to do" | `{began_ts_ns: integer}` |
+| `DISK_SPACE_LOW` | `SYSTEM` | "Only {free_mb} MB are free on the disk that holds Intellect's data. At {limit_mb} MB or less no new entry is taken, so that every order can still be recorded; exits go on. Free some disk space" | `{free_mb: integer, limit_mb: integer}` |
+| `VENUE_NOT_READY` | `VENUE` | "{venue} is not ready: {state}. No new order goes there, and none is sent anywhere else. Nothing to do while it connects; otherwise connect it in Config, Brokers & Routing" | `{venue: text, state: text}`. `venue` is the broker's name, or "The paper account" when a paper setting needs one (16 §4a). `state` says in plain words where the connection stands, "not linked" and "not enabled" among them |
+
+The entries added by ADR-0045, each built with its refusal path in the milestone that builds the path.
+No text and no evidence of them ever holds a password, a code or a secret:
+
+| `code` | `category` | `text` (template) | `evidence_schema` |
+|---|---|---|---|
+| `NOT_LOGGED_IN` | `SYSTEM` | "The app is locked. Sign in to go on" | `{operation: text}` |
+| `REAUTH_REQUIRED` | `SYSTEM` | "This step asks for your password again, and for the code of your authenticator app if you use one. Enter them to go on" | `{operation: text}` |
+| `SIGN_IN_REFUSED` | `SYSTEM` | "That entry is not right. Check it and try again. If the password or the authenticator is lost, use your recovery code" | `{wrong_in_a_row: integer}` |
+| `SIGN_IN_WAIT` | `SYSTEM` | "Too many wrong entries. Try again in {seconds_left} seconds" | `{seconds_left: integer}` |
+| `OWNER_EXISTS` | `SYSTEM` | "Intellect already has an owner on this computer. Sign in, or use the recovery code" | `{operation: text}` |
+| `PASSWORD_NOT_ACCEPTED` | `SYSTEM` | "The new password was not accepted: {problem}. Enter it again" | `{problem: text}`, exactly one of "it has fewer than 12 characters", "it has more than 128 characters", "the two entries differ" |
+| `SECRET_STORE_UNAVAILABLE` | `SYSTEM` | "Intellect cannot use the password store of this computer: {problem}. {next_step}, then try again" | `{problem: text, next_step: text}`, exactly one of these pairs: "it is locked", "Unlock it"; "there is none", "Install or switch on the password store of your system"; "it refused", "Allow Intellect to use it" |
+| `OWNER_SECRET_MISSING` | `SYSTEM` | "The sign-in of this install is no longer stored on this computer, so neither the password nor the recovery code can work. If you have open positions, first cancel their resting orders and close them in your broker's own app. Then end Intellect, move its data folder away, keep it, and start again with a new one" | `{data_folder: text}` |
+| `NOT_SIMULATOR_MODE` | `MODE` | "No sample day or recorded session is open. Choose one first" | `{action: text}` |
+| `SESSION_LOADED` | `MODE` | "This cannot be changed while a session is played. Leave the session first, or quit the app and open it again" | `{operation: text, session: text}` |
+| `REPLAY_NOT_FLAT` | `MODE` | "A session can be played only while every linked broker is connected and has nothing open, because the app watches no broker during it. This is the rule working. Try again when that is so" | `{blocking: list of text}`, one line for each account with what keeps it from being flat (18 §Activation) |
+| `ENGINE_STOPPED` | `SYSTEM` | "The engine has stopped. Stops are not running. Check your positions at your broker now. It is not known whether your request was carried out. Quit the app, open it again and check" | `{operation: text}` |
+| `CONFIG_NOT_READABLE` | `CONFIG` | "The stored settings could not be read, and nothing was changed. Quit the app and open it again. If this comes back, keep the data folder as it is and save a support bundle" | `{version: integer, problem: text}`. `version` is 0 when no version could be found |
+| `NO_EQUITY` | `RISK` | "No {environment} account of a broker is linked and no session is played, so there is no capital to judge this trade by. Connect one, or play a session with a capital that you type" | `{instrument: InstrumentId, environment: text}` |
+
+The entries added by ADR-0046, each built with its refusal path in the milestone that builds the path:
+
+| `code` | `category` | `text` (template) | `evidence_schema` |
+|---|---|---|---|
+| `SESSION_CLOSED` | `SYSTEM` | "{instrument} has no open session now. The next one opens at {next_open}. {next_step}" | `{instrument: InstrumentId, session_date: date, next_open: text, next_step: text}`. `session_date` is the session that has ended. `next_open` is date, time and zone name, or "a time that is not known yet" when the calendar has no valid record. `next_step` is exactly one of: "Nothing to do: a signal ends with its session" (a Decision, 12 §5, and an automated entry refused before dispatch, 08 T-FSM-233), "Place the order again when it opens, if you still want it" (a manual entry refused there), "Ask for the exit again when it opens" (an exit of the owner's own, 13 §5c), "Nothing to do: the protective sell is placed when it opens." (08 T-FSM-267) |
+| `NO_SESSION_TO_REPLAY` | `CONFIG` | "No stored session holds everything this draft reads, so it could not be tried out. Missing: {missing}. Preview it again when such a session is stored; until then it cannot be applied" | `{missing: list of InstrumentId}`: every instrument the draft reads that no stored session holds; when each is held somewhere but never all in one session, all of them |
+| `RISK_COMMITTED_OVER_CAPITAL` | `RISK` | "The open trades on {account} can lose more than its risk capital allows now ({committed} of {capital}), so no new trade is taken on any account. Stops and exits go on. Nothing to do: entries start again when enough of these trades have closed" | `{account: text, committed: money, capital: money}` |
 
 Every other code named in this specification is a reserved name: it keeps the meaning of the
 section that uses it and gets its entry here in the milestone that builds its refusal path. A
 code has one name in every spec file. The list below is not complete: it holds the reserved
 names used by more than one section, and 19 §3 lists the ones a UI operation can show.
 
-`SESSION_CLOSED`, `TRADE_WINDOW_CLOSED`, `SIGNAL_COOLING`, `STRATEGY_RULE_FAILED`,
+`TRADE_WINDOW_CLOSED`, `SIGNAL_COOLING`, `STRATEGY_RULE_FAILED`,
 `NO_STRIKE_IN_TOLERANCE`, `VOG_NO_GO`, `VOG_INSUFFICIENT_DATA`, `SIZE_BELOW_ONE_CONTRACT`,
 `RISK_BUDGET_EXCEEDED`, `POSITION_COST_EXCEEDED`, `INSUFFICIENT_BUYING_POWER`, `INTENT_TERMS_CHANGED`,
 `RISK_DAILY_LOSS`, `RISK_MAX_POSITIONS`, `RISK_ORDER_RATE`, `RISK_FAT_FINGER`, `KILL_SWITCH`,
-`ENTRIES_DISABLED`, `VENUE_NOT_READY`, `VENUE_ADAPTER_UNAVAILABLE`, `EXPOSURE_RECONCILING`,
+`ENTRIES_DISABLED`, `VENUE_ADAPTER_UNAVAILABLE`, `EXPOSURE_RECONCILING`,
 `ORDER_UNKNOWN`, `PROTECTION_STATE_UNKNOWN`, `TARGET_PROVENANCE_BROKEN`, `COMBO_UNSUPPORTED`,
-`INVALID_SPREAD_CLOSE_PRICE`, `FEED_STALE`, `PREFLIGHT_TOKEN_INVALID`, `RTH_RESTART_BLOCKED`,
+`INVALID_SPREAD_CLOSE_PRICE`, `FEED_STALE`, `PREFLIGHT_TOKEN_INVALID`,
 `DUPLICATE_COMMAND`, `CRASH_BEFORE_SEND`,
 `STRATEGY_NOT_LIVE_APPROVED`, `RISK_MAX_QTY`, `QUOTE_NOT_QUALIFIED`,
 `HISTORY_NOT_READY`, `SELL_OVERLAP`, `LEG_EXPOSURE`, `BROKER_SUMMARY_STALE`, `PLATFORM_NOT_READY`,
 `MANUAL_ROUTE_UNCONFIRMED`, `CALENDAR_UNKNOWN`, `WEALTH_EXCLUDED_BOOK`, `HALT_CONDITION_UNHEALTHY`,
-`LIVE_EVIDENCE_INSUFFICIENT`, `NOT_SIMULATOR_MODE`,
+`LIVE_EVIDENCE_INSUFFICIENT`,
 `MARKET_SELL_REFUSED_LIVE_SELL`, `NO_DURABLE_RECORD`, `ACCOUNT_SUBMIT_HOLD`,
 `ORDER_OF_RUNNING_EXIT`.
-Contract codes (19 §conventions): `NOT_LOGGED_IN`, `REAUTH_REQUIRED`.
 Studio codes (the STU requirements of 01): `STRATEGY_NOT_ACTIVE`, `SCANNER_NOT_ACTIVE`,
 `DEFINITION_ARCHIVED`, `DEFINITION_REFERENCED`, `SLOT_CAPACITY_EXCEEDED`, `RULE_UNSUPPORTED`,
 `RULE_PARAMETER_INVALID`, `PREVIEW_REQUIRED`.

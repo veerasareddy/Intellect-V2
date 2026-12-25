@@ -43,7 +43,7 @@ stateDiagram-v2
 | From | Event / guard | To | Test |
 |---|---|---|---|
 | — | Signal arrives from scanner, OSS or schedule | RECEIVED | T-FSM-001 |
-| RECEIVED | Lane resolved for the signal | EVALUATING | T-FSM-002 |
+| RECEIVED | Lane resolved for the signal; each ACTIVE strategy that lists the scanner has a signal of its own (12 §9.3) | EVALUATING | T-FSM-002 |
 | EVALUATING | Every gate of the signal pipeline is PASS or SKIP: session and trade window, signal cooling, strategy conditions, strike selection, VOG | PROPOSED (`TradeProposal` emitted: no quantity, no risk claim) | T-FSM-003 |
 | EVALUATING | Any gate FAIL, except the one of the next row | SUPPRESSED(reason, evidence) | T-FSM-004 |
 | EVALUATING | Strike selection: no series of the instrument's trading class expires on the instrument's current session date (12 §4) | NO_TRADE(`NO_SERIES_TODAY`, evidence); no other series is tried | T-FSM-240 |
@@ -55,6 +55,7 @@ stateDiagram-v2
 | PROPOSED | RiskAuthority: a bound or rail FAIL (30 §4) | SUPPRESSED(the rail's reason, for example `RISK_BUDGET_EXCEEDED`, `POSITION_COST_EXCEEDED`, `INSUFFICIENT_BUYING_POWER`) | T-FSM-225 |
 | APPROVED | The order price moves more than one tick before the order is created (REQ-RSK-003) | PROPOSED (the intent is void; the proposal is sized again) | T-FSM-226 |
 | APPROVED | AccountAuthority refuses the intent: an operational gate FAIL (mode, quote qualification, venue readiness), the intent has expired (`risk.intent_ttl_ms`), or its terms differ from the proposal (`INTENT_TERMS_CHANGED`) | SUPPRESSED(reason); no trade is created and the intent's reservation ends with it | T-FSM-227 |
+| EVALUATING past its session gate, PROPOSED or APPROVED | The session that the signal's bar belongs to ends, and no order record exists yet (12 §5) | SUPPRESSED(`SESSION_CLOSED`); a reservation ends with it; the signal is never judged again in a later session | T-FSM-340 |
 
 SUPPRESSED and NO_TRADE are terminal and never create a trade (REQ-A-021). An APPROVED decision
 is complete when the AccountAuthority accepts its intent; the trade cycle then starts at PLANNED.
@@ -111,6 +112,7 @@ stateDiagram-v2
 | FLAT_ENTRY_WORKING | Further entry fill | OPEN (new lot; an exit that still runs takes it; otherwise protection obligated at once when the policy asks for it, or CRITICAL `protection.gap` says that the entry filled again and nothing protects the position) | T-FSM-135 |
 | FLAT_ENTRY_WORKING | Every order of the trade terminal with evidence, ledger 0, broker 0 | FLAT_PENDING_FINAL (receipt PROVISIONAL) | T-FSM-136 |
 | FLAT_ENTRY_WORKING | Owner cancels the entry remainder, or `trade.cancel_entry_remainder_on_flat` is on | FLAT_ENTRY_WORKING (cancel pending; the remainder can still fill) | T-FSM-137 |
+| ENTRY_WORKING, EXITING or FLAT_ENTRY_WORKING | An entry order of the trade can still fill while the liquidation window is open and would exit its position (13 §5d). An OPEN trade is EXITING by then, by its row for the window | Same state; the entry is cancelled with the reason `TRADE_WINDOW_CLOSED`, and again until it is dead. A fill before that moves the trade by its usual row | T-FSM-341 |
 | FLAT_PENDING_FINAL | Execution arrives for an order of the trade (fill reported after its terminal status) | OPEN + RECONCILING overlay; PROVISIONAL receipt VOID; CRITICAL `trade.fill_after_terminal` | T-FSM-138 |
 | OPEN or EXITING | Expiry day reached and a lot is still open at the contract's calendar close | EXPIRY_PENDING_SETTLEMENT (no receipt FINAL; entries on the key blocked). When the position was to be sold in the liquidation window, CRITICAL `position.exit_not_closed` | T-FSM-164 |
 | EXPIRY_PENDING_SETTLEMENT | An execution from before the close is reported late | EXPIRY_PENDING_SETTLEMENT for the quantity left, or FLAT_PENDING_FINAL when none is left and the closure barrier holds | T-FSM-242 |
@@ -130,7 +132,9 @@ Events of the exit path that change no trade state (ADR-0041):
 |---|---|---|
 | EXITING | An exit is decided again, or an exit ends without closing the position | The trade is exiting already. The stop ladder and the protection machine say what goes on |
 | EXPIRY_PENDING_SETTLEMENT | An exit is decided | The contract no longer trades; nothing can be sold |
-| PLANNED, ENTRY_WORKING, FLAT_ENTRY_WORKING or FLAT_PENDING_FINAL | The liquidation window opens, or the calendar close is reached | No lot is open. A working entry is a day order, and its end is a row above |
+| PLANNED or FLAT_PENDING_FINAL | The liquidation window opens | No lot is open. The re-check before dispatch refuses an entry that was not sent yet (13 §5d) |
+| ENTRY_WORKING, OPEN, EXITING or FLAT_ENTRY_WORKING | The liquidation window opens while an entry of the trade can still fill, and it would not exit its position | The entry works on (13 §5d) |
+| PLANNED, ENTRY_WORKING, FLAT_ENTRY_WORKING or FLAT_PENDING_FINAL | The calendar close is reached | No lot is open. A working entry is a day order, and its end is a row above |
 | OPEN or EXITING | The ledger quantity reaches 0 while a sell of the trade is not terminal, and no entry order of it can still fill | The closure barrier does not hold yet. The excess rule ends that sell (§Protection), and the trade goes on when it is dead |
 | any | An order is acknowledged, becomes UNKNOWN, ends without a fill or comes back after its end, and no row above names it | Only an execution moves a trade (REQ-SAF-005) |
 | any | Engine restart | The state is restored from the journal |
@@ -464,8 +468,8 @@ stateDiagram-v2
 |---|---|---|---|
 | — | Trade OPEN, policy SYSTEM_MANAGED or PROTECTION_ONLY | ARMED (shield resolved once, persisted) | T-FSM-057 |
 | any | Loss ≥ hard_stop_pct on stop price (fresh bid ≤ 15 s → mark → stale bid, named) | EXITING (stop ladder) | T-FSM-058 |
-| any | Market-time age ≥ effective max hold | EXITING with max_hold_action | T-FSM-059 |
-| ARMED | Age ≥ time_stop_minutes and P&L ≥ 0 | TIME_STOP_GREEN (target → entry + trail_pct; profit lock; max hold extended) | T-FSM-060 |
+| any | Market-time age ≥ effective max hold (13 §4 rule 2) | EXITING with max_hold_action | T-FSM-059 |
+| ARMED | Age ≥ time_stop_minutes and P&L ≥ 0 | TIME_STOP_GREEN (target → entry + trail_pct; profit lock; max hold not before the end of the extension) | T-FSM-060 |
 | ARMED | Age ≥ time_stop_minutes and P&L < 0 | TIME_STOP_RED (target → entry + negative_trail_pct) | T-FSM-061 |
 | ARMED or TIME_STOP_RED | Age ≥ time_stop and loss ≥ soft_stop_pct | SOFT_STOP_DONE (target → entry − soft_stop_modify_pct) | T-FSM-062 |
 | TIME_STOP_GREEN | Extension window starts | EXTENDED | T-FSM-063 |
@@ -652,7 +656,9 @@ A quote is execution-qualified only when each side carries its own fresh evidenc
 
 | From | Event | To | Test |
 |---|---|---|---|
-| — | Process start | BOOTING | T-FSM-091 |
+| — | Process start, and the instance lock is taken | BOOTING | T-FSM-091 |
+| — | Process start by a Restart, and the instance lock is still held by the process that ends | Not started yet: the new process waits and tries again, for at most 30 s. It does not ask the old process to raise its window | T-FSM-325 |
+| — | That wait has lasted 30 s, and the lock is still held | The new process says that Intellect did not start again because the old process still runs, and how to end that one by the system's own means. Then it ends and has touched nothing | T-FSM-326 |
 | BOOTING | DB and journal integrity pass | REPLAYING | T-FSM-092 |
 | BOOTING | Any live account is linked | live Auto Dry Run ON and live manual route SIM, journaled `ModeChanged(START_SAFE)`; transition continues | T-FSM-170 |
 | READY (live, Dry Run ON) | Owner issues Go Live: re-authenticated, typed confirmation names each live account | live Auto Dry Run OFF for this session, journaled `ModeChanged(GO_LIVE)` | T-FSM-171 |
@@ -661,16 +667,68 @@ A quote is execution-qualified only when each side carries its own fresh evidenc
 | REPLAYING | After a start: journal replayed, shield state restored | RECONCILING | T-FSM-094 |
 | RECONCILING | All linked venues past SYNCING, the boot readiness gate passes and no HALTED latch is held | READY, or EXIT_ONLY when the kill switch is engaged | T-FSM-095 |
 | REPLAYING, RECONCILING, READY or EXIT_ONLY | HALT-tier invariant fires (REQ-A-022); a journal commit that hangs is one (20) | HALTED: latched and journaled, or written to `emergency.log` when the journal cannot commit; new exposure refused; protection and exits continue (16 §7) | T-FSM-096 |
-| HALTED | Owner issues Resume: re-authenticated, every HALT condition is healthy, start-up has finished, and no journal commit has failed or hung since the engine started or since the last Resume and `emergency.log` holds no record; journaled `ModeChanged(RESUME)` | READY, or EXIT_ONLY when the kill switch is engaged | T-FSM-097 |
+| HALTED | Owner issues Resume: re-authenticated, every HALT condition is healthy, start-up has finished, and no journal commit has failed or hung since the engine started or since the last Resume and `emergency.log` holds no record; journaled `ModeChanged(RESUME)` | RECONCILING while the platform has not been READY or EXIT_ONLY since the start, so that the boot readiness gate is still judged there; otherwise READY, or EXIT_ONLY when the kill switch is engaged | T-FSM-097 |
 | HALTED | Owner issues Resume in the same way after a finished start-up, and a journal commit has failed or hung since the engine started or since the last Resume, or `emergency.log` holds a record; the emergency writer has no answer outstanding | REPLAYING: the records that wait, those of `emergency.log` among them, are committed in the order in which they were made, `ModeChanged(RESUME)` last (10 §2). Until then no command is decided or sent, and the latch holds | T-FSM-299 |
 | REPLAYING | After a Resume: those records are committed | RECONCILING: the latch is released; orders, executions and positions are compared with the broker. The reset of `emergency.log` follows and is not waited for | T-FSM-300 |
 | HALTED | Owner issues Resume in the same way, and the engine was halted before start-up had finished (04 §6); the emergency writer has no answer outstanding | BOOTING: every step of 04 §6 runs from the first, and every machine of this file treats it as an engine restart. `ModeChanged(RESUME)` is committed as soon as step 1 passes, and only that releases the latch | T-FSM-309 |
 | HALTED | Owner issues Resume while a HALT condition is unhealthy, or while the emergency writer has an answer outstanding | HALTED; the command is refused and names the condition | T-FSM-228 |
 | HALTED | The HALT condition recovers and no Resume is given | HALTED (the latch holds, REQ-SAF-002) | T-FSM-229 |
-| RECONCILING | The boot readiness gate passes while a HALTED latch from before the restart is held | HALTED (the latch survives a restart; new exposure waits for Resume) | T-FSM-230 |
+| RECONCILING | The start has finished (04 §6) while a HALTED latch from before the restart is held | HALTED (the latch survives a restart; new exposure waits for Resume) | T-FSM-230 |
 | READY | Owner engages kill switch | EXIT_ONLY | T-FSM-098 |
 | EXIT_ONLY | Owner releases kill switch | READY | T-FSM-099 |
-| any | Shutdown command | SHUTTING_DOWN | T-FSM-100 |
+| BOOTING, REPLAYING, RECONCILING, READY, EXIT_ONLY or HALTED | The planned stop is accepted: Shutdown, Quit or Restart, confirmed where 19 §4 asks for it | SHUTTING_DOWN: the limit of 30 s starts. New exposure is refused with `PLATFORM_STOPPING`. Every entry order that can still fill is cancelled as soon as its state allows, and again after a refusal, after `ladder.rung_interval_ms`, until it is dead. Every other cancel, protection and every exit go on (16 §7). A HALTED latch stays | T-FSM-100 |
+| SHUTTING_DOWN | Everything the stop waits for has finished, and the owner has not been asked | SHUTTING_DOWN while the alert for what stays open is tried (17 §3) and the mark of the planned stop is written (10 §2). The process ends once the mark is durable and still the last record; until then decisions go on. After a Restart the shell then starts the whole app again | T-FSM-318 |
+| SHUTTING_DOWN | Something the stop waits for is unfinished; and 30 s have passed since the stop began, or only the owner's confirmation of a new position or a larger quantity is missing. The limit is not judged while the alert is tried and the mark is written | SHUTTING_DOWN: the window comes to the front, names what is unfinished, and asks "Quit anyway" or "Keep running" (19 §4). Every exit goes on, also one that is between two rounds or HELD. From now on only the owner's answer ends the stop, and the window says so when everything has finished | T-FSM-319 |
+| SHUTTING_DOWN | The owner, once asked, answers "Quit anyway" with a token that still holds (19 §4) | The process ends (after a Restart it starts again). Nothing is cancelled for it: a working order of an exit stays at the broker, and the alert before the end names each position whose exit ran as unprotected (17 §3). The exits go on while that alert is tried. Then nothing more is decided, and nothing is journaled after the mark. The mark is written if the journal or `emergency.log` takes it; if neither does, the process ends without it, and the next start reports an unplanned stop | T-FSM-320 |
+| SHUTTING_DOWN | The owner, once asked, answers "Keep running", and a HALTED latch is held | HALTED | T-FSM-321 |
+| SHUTTING_DOWN | The owner, once asked, answers "Keep running", no latch is held, and the state and the shields are loaded (04 §6 step 3) | RECONCILING, without a new start: an exit that runs is not interrupted, and the steps of a start that the stop left out follow. A cancelled entry order stays cancelled and is not placed again. Dry Run, the manual route and the kill switch are as they were | T-FSM-322 |
+| SHUTTING_DOWN | The owner, once asked, answers "Keep running", no latch is held, and the state or the shields are not loaded | BOOTING: every step of 04 §6 runs from the first | T-FSM-323 |
+| SHUTTING_DOWN | HALT-tier invariant fires, a journal commit that fails or hangs among them | SHUTTING_DOWN: the latch is set and stored as in every other mode, and the safety state is HALTED. The stop goes on. A halt that is new counts as unfinished, and so does a mark that did not become durable | T-FSM-324 |
+
+**What the planned stop waits for (ADR-0044).** Shutdown, Quit and the first half of a Restart are this one
+sequence. The limit of 30 s decides only when the owner is asked, never what is given up. The stop has
+finished when all of this holds, and it is judged again after every event:
+
+- every entry order, a manual, a spread and a simulated one too, has ended with evidence;
+- no order is CREATED, SUBMITTING, CANCEL_PENDING, REPLACE_PENDING, UNKNOWN,
+  UNKNOWN_OWNER_ACKNOWLEDGED or in LATE_FILL_WATCH;
+- every open position is COVERED, or an exit order of the owner's own rests for it (OWNER_ORDER), or it
+  only waits for settlement, or its policy asks for no protection;
+- the confirmed list held every open position, with at least the quantity it has now;
+- no exit runs: no ladder is in CLEARING, RUNG0, RUNG1, RUNG2, RUNG3, MKT, ROUND_PAUSE or HELD, no
+  spread exit that was decided is unfinished, and no leg exposure waits for the owner or for its buyback
+  (14 §7);
+- every venue in scope (18 §Activation, Flat) is READY or DEGRADED, because otherwise what is open there
+  is not known;
+- no record waits for its commit, those of the end itself aside, no HALTED latch was set since the stop
+  began, and no mark has failed to become durable.
+
+What the confirmed list has already named as unprotected, UNKNOWN, in its late-fill watch or not known is
+not waited for: the owner has accepted it. **A position or a larger quantity that the confirmed list did not
+hold is unfinished until the owner confirms it.** **Four things are always waited for,** named or not:
+
+- an exit that runs;
+- a leg exposure (14 §7);
+- protection that is being placed, repaired or replaced, its quick tries included;
+- a venue in SYNCING or PROTECTION_SWEEP, because only its comparison shows whether an exit must run.
+
+What rests at the broker and covers a position stays there and works on. The stop of a played session waits
+for nothing of the run once it is confirmed, because the clock of the run stands still (33 §5).
+
+A stop that is accepted during a start or a Resume lets the commit at hand finish and begins no further
+step of it. The commit of a Resume releases the latch as always, and a venue that is already connected goes
+on up to READY.
+
+**The end.** The mark is no part of "finished". Until it is durable, decisions go on: an exit that is decided
+while the mark is being written runs, the stop is unfinished again, and a new mark is written at its end.
+A run that has not finished step 1 of its start (04 §6) writes no mark and ends without one (10 §2).
+
+**Quit** is the entry of the tray, the entry of the app's own menu and its keyboard shortcut (Cmd+Q). The
+shell brings its own menu entry for it, so that no standard entry ends the process past the confirmation.
+An end that the shell cannot hold back is an unplanned stop, and the next start reports it: logging out,
+shutting the computer down, and Quit in the Dock where the shell cannot catch it. That is also the way out
+when no confirmation can be given, because the password is forgotten or the window does not answer, and when
+the old process of a Restart does not end: the owner ends the process by the system's own means.
 
 Per-ExposureKey `ENTRY_BLOCKED(reason)` is a SCOPE overlay, not a platform mode.
 
@@ -679,13 +737,17 @@ the invariants. 16 §7 is the one place that says what each state permits (REQ-S
 HALTED has exactly one path, the owner's Resume (T-FSM-097; T-FSM-299 when `emergency.log` holds a
 record; T-FSM-309 when the start had not finished); no timer and no recovery ends it.
 
-Events that change no platform mode (ADR-0041):
+Events that change no platform mode (ADR-0041, ADR-0044):
 
 | State | Event | Why nothing changes |
 |---|---|---|
 | HALTED | A further HALT-tier invariant fires | The latch is set already; the cause is added to it |
-| BOOTING, REPLAYING, RECONCILING or HALTED | The kill switch is engaged or released | It is stored (16 §4), and the row that leaves for READY reads it |
-| any but HALTED | Owner issues Resume | Nothing is latched; the command is refused |
+| BOOTING, REPLAYING, RECONCILING, HALTED or SHUTTING_DOWN | The kill switch is engaged; or, in any of these but HALTED, released | It is stored (16 §4), and the row that leaves for READY reads it. A release in HALTED is refused (16 §7) |
+| any but HALTED and SHUTTING_DOWN | Owner issues Resume | Nothing is latched; the command is refused |
+| SHUTTING_DOWN | Owner issues Resume | The command is refused with `PLATFORM_STOPPING`: "Keep running" comes first |
+| SHUTTING_DOWN | A second Shutdown, Quit or Restart | It is answered as accepted. The stop that runs goes on with its limit, and it ends as the first command asked: in a quit or in a restart |
+| any but SHUTTING_DOWN | Quit while the app is locked and an owner exists (19 §4) | It is no accepted stop yet. The window comes to the front, asks for the password and then for the confirmation; until then everything runs on |
+| SHUTTING_DOWN | An event of an order, a position, its protection or its exit: an entry fills while its cancel is pending, a stop exit is decided, a round of the ladder ends | The machine of that order, protection or ladder takes it as in every other mode, so the fill is protected. Whether the stop has finished is then judged again |
 | any | A stored latch is read again from `emergency.log`, although the Resume after it is in the journal | It is skipped by its `event_id` (10 §2) |
 | REPLAYING after a Resume | A quote, a timer, an owner command for the exit path, or a cancel of the excess rule | It waits until the records are committed. The excess rule is judged at once, with its states and its CRITICAL (T-FSM-158, T-FSM-301), and only its cancels wait. The hang limit bounds the wait: a breach leads back to HALTED, and there the excess rule goes through `emergency.log` |
 
@@ -803,6 +865,31 @@ state and never the week. Nothing in this table happens on a date.
 | MIGRATE | Migrations done | HEALTH_CHECK | T-FSM-122 |
 | HEALTH_CHECK | Pass | ACTIVE | T-FSM-123 |
 | HEALTH_CHECK or MIGRATE | Fail | ROLLED_BACK (previous binary + backup restored) | T-FSM-124 |
+
+### Update by hand (start of the engine, ADR-0045)
+
+A build that a person installed finds what an earlier one left (25 §5). Everything here comes after the
+lock and the integrity check of 04 §6, and before `emergency.log` is replayed, any record is journaled or
+any venue connects. All migrations of one start are one transaction, so `intellect.db` is always either the
+file the earlier build left or the migrated one. While this build's version is not journaled, an integrity
+check that fails in 04 §6 is a failure of this table: of COPYING when the schema is older, of CHECKING when
+it is this build's.
+
+| From | Event | To | Test |
+|---|---|---|---|
+| — | There is no `intellect.db`, or it holds this build's schema and this build's version is journaled in it | Normal start (04 §6) | T-FSM-330 |
+| — | It holds this build's schema, and this build's version is not journaled: the build needed no migration, or an earlier start ended half way | CHECKING | T-FSM-339 |
+| — | The schema is older | COPYING | T-FSM-331 |
+| — | The schema is newer | REFUSED: nothing is written, no engine starts, the screen names the build that is needed (10 §10) | T-FSM-332 |
+| COPYING | The copy is written, synced and passes its check (10 §5) | MIGRATING | T-FSM-333 |
+| COPYING or MIGRATING | The copy fails, or the transaction fails | NOT_UPDATED: `intellect.db` is as it was, no engine starts, and the screen says what 25 §5 says | T-FSM-334 |
+| MIGRATING | The transaction of all migrations is committed | CHECKING | T-FSM-335 |
+| CHECKING | The integrity check passes, the journal is read to its end, every projection equals its rebuild, and a trial shows that the stored settings can be brought over to this build (18, ADR-0047) | Normal start: the rest of 04 §6 step 1 follows in its order: `emergency.log`, the finding of an unplanned stop, this build's version, the configuration version with the cause `UPDATE`, the waiting values. A broker that is down is no failure | T-FSM-336 |
+| CHECKING | The check fails | NOT_UPDATED once the copy is back in the place of `intellect.db` (10 §10), or at once when no migration ran since the last journaled version | T-FSM-337 |
+| CHECKING | The check fails, and the copy cannot be put back, for example because the disk is full | NOT_PUT_BACK: the copy stays where it is, no engine starts, and the screen says what 25 §5 says for it | T-FSM-360 |
+| any | The process ends | The next start begins this table again. After a committed migration it finds this build's schema without its version, and so goes to CHECKING; the copy is still there (10 §5) | T-FSM-338 |
+
+The screen of NOT_UPDATED says to free disk space and open the app again, or to install the earlier build.
 
 ### Spread plan (AccountAuthority, per spread)
 

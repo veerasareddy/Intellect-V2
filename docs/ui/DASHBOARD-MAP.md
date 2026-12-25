@@ -1,6 +1,6 @@
 # Dashboard redesign: where every feature goes
 
-**FROZEN 2026-11-16, approved by the owner.** This layout and this map change only on the owner's word. The guard is `ui/tests/dashboard.spec.ts`: it checks that every V1 panel is still under Live details, that the five tiles and the day strip are there, that the kill switch asks first, and that a failed refresh is said out loud.
+**FROZEN 2026-11-16, approved by the owner.** This layout and this map change only on the owner's word. The guard is `ui/tests/dashboard.spec.ts`: it checks that every V1 panel is still under Live details, that the five tiles and the day strip are there, that the kill switch asks first (until the page moves to the engine in M1; from then on it engages with one click and asks before its release, REQ-UI-003, ADR-0044), and that a failed refresh is said out loud.
 
 Owner instruction, 2026-11-16: make the Dashboard new thinking, "but doesn't mean any important feature we have in V1 we lose". This file is the promise. Every V1 feature, every
 requirement and every parity row that lands on the Dashboard (Health) has a named place below. A row is removed from this table only when the feature is moved to another page by

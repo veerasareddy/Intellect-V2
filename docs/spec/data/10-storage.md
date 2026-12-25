@@ -30,7 +30,7 @@ The data directory is on the owner's machine and never in the repository (04 §1
 | `emergency.log` | The records §2 lists, written while the journal cannot commit | Emergency writer | Reset after its records are replayed into the journal |
 | `backups/` | Encrypted copies of `intellect.db` (§5) | Backup task | The last 14 (`backups.keep`) |
 | `logs/` | Redacted text logs (REQ-SEC-003) | Logger | Rotated |
-| OS keychain | Broker tokens and keys, Telegram bot token, SMTP password, TOTP secret, the owner's Argon2id password hash | `keyring` | Until unlinked or replaced |
+| OS keychain | Broker tokens and keys, Telegram bot token, SMTP password, the owner's sign-in and the backup key, each under the install id (21 §2) | `keyring` | Until unlinked or replaced |
 
 SQLite settings:
 
@@ -88,8 +88,18 @@ CREATE TRIGGER journal_no_delete BEFORE DELETE ON journal
 - **Commit.** The writer takes every waiting record, inserts the rows, applies each record's
   projection changes (§3) and commits, all in one transaction. A waiting record starts a commit
   at once; records that arrive during a commit join the next one (ADR-0011 §4). There is no
-  timer on this path. One commit covers a fill and the protective order it causes, because the
-  journal is ordered.
+  timer on this path.
+- **One event, one item (ADR-0046).** All records that one event causes are handed over together, as one
+  item with consecutive `seq`, and an item is never split between two commits, except by the failure rules
+  below: they drop the record of a withdrawn command, keep the rest waiting and decide the protective order
+  again through `emergency.log`. Each execution report is an event of its own. When one fill arrives in
+  several pieces, the item of each piece holds the fill, its ledger lines, a `ProtectionChanged` and, when
+  one can be sent now, the protective order or its change. `ProtectionChanged` names the state, the quantity
+  required and the quantity working after that piece, and the reason when nothing is sent: the first
+  protective order waits for its acknowledgement (08 T-FSM-259), the policy asks for nothing (USER_MANAGED),
+  an exit runs and takes the quantity (08 T-FSM-241), a cause of 08 T-FSM-045 stands in the way, or a
+  closing fill left nothing to change. So a crash at any point leaves no committed fill without the
+  record of what protects it: a fill that waits in memory is not committed either.
 - **`durable_seq`** is the highest `seq` whose transaction has committed. No venue mutation
   leaves the engine until its record is inside `durable_seq` (REQ-A-013, 04 §5). The writer
   publishes it as an answer in the trading core's queue; the core reads it there and then releases
@@ -148,7 +158,7 @@ Until the Resume every admitted command goes through `emergency.log`, also when 
 returned meanwhile.
 
 **Emergency log (ADR-0031 §6, ADR-0011 §7, ADR-0041).** `emergency.log` is a plain file of 16 MB,
-preallocated at install and again after each replay. Each record is the journal's fields
+preallocated at first run and again after each replay. Each record is the journal's fields
 `postcard`-encoded, framed by a length and a `crc32c`. The **emergency writer**, a thread of its
 own, writes it, so a hung journal writer does not block it.
 
@@ -168,6 +178,7 @@ own, writes it, so a hung journal writer does not block it.
    | The cancel or the change of a buy that closes a short spread leg, in a buyback already decided | The buyback clears first too (14 §7) |
    | The refusal record of a withdrawn create | It proves that no venue command was released. It is written before the record of the order that replaces the withdrawn one |
    | The HALTED latch | 16 §7 |
+   | The mark of the planned stop | Without it the next start would report a crash (below) |
 
    The latch and the refusal records of one failure go in one append, the latch first. So a crash can
    lose the refusal records, which leaves their orders UNKNOWN, but it cannot keep them and lose the
@@ -205,6 +216,23 @@ cover the loss of the volume, and it does not cover **a disk that stands still**
 writers. Then nothing is sent, neither a stop nor a protective sell. What rests at the broker keeps
 working, and the owner gets CRITICAL by the ways that need no disk (17 §1).
 
+**The mark of the planned stop (ADR-0044).** `ModeChanged(PLANNED_STOP)` is the last record a run writes
+before it ends (08 §Platform mode). It goes to the journal, or to `emergency.log` while the journal cannot
+commit. A run that ends before step 1 of its start is done (04 §6) writes no mark, so it hides nothing.
+The mark carries what was open at the end, with the fields `positions` and `orders` of 19 §4. When it comes
+out of `emergency.log`, the alert `engine.stopped_with_exposure` of that end was held in memory only (17 §1).
+The start that replays such a mark therefore raises the alert from it when the mark names something.
+
+Each process looks once, as soon as it has replayed `emergency.log`, whether the last record of the journal
+is the mark. If it is not, the run before did not end by a planned stop. This finding is the first record of
+its own that the start journals: `ModeChanged(UNPLANNED_STOP_FOUND)`, with the time of that last record.
+The version of this build, the configuration version with the cause `UPDATE` when one is needed, and then
+`ConfigFieldsActivated` follow it (04 §6 step 1).
+`engine.unplanned_stop` is raised when the protection sweep has ended or as soon as a venue cannot be
+reached, at the latest before this run writes its mark (17 §3). A finding that a run could not report any
+more is reported by the next start, with the earlier time. The first start on an empty data directory has no
+run before it and finds nothing.
+
 **Retention.** The journal is kept forever. Nothing is compacted or moved out of the file in
 V2.0, so the file only grows. No figure is assumed: its growth per session is measured in M0
 (§2a) and Doctor shows it (§5).
@@ -226,8 +254,11 @@ environment and account, 15 §2), `DecisionRecorded`,
 `ReconcileMismatch`, `ReconcileResolved`, `ConfigVersionApplied`, `ConfigFieldsActivated` (a
 waiting value of the configuration took effect, §3a), the definition lifecycle
 events of §3b, `StrategyLiveApproved` and its withdrawal (16 §8), `ModeChanged` (includes the
-HALTED latch and the owner's Resume, REQ-SAF-002), `VenueStateChanged`, `FeedQualityChanged`,
+HALTED latch, the owner's Resume, REQ-SAF-002, and the mark of the planned stop), `VenueStateChanged`, `FeedQualityChanged`,
 `TradeWindowCaptured` (§3c), `AlertIntentCreated`, `AlertDelivery`, and the install events of §3a.
+The in-app alerts (17 §1a, ADR-0047) add `AlertClosed` (the cause is gone) and `AlertAcknowledged`; their
+`AlertIntentCreated` is written when an alert opens and each time it is raised again, and carries the whole
+row of `alert_inbox` (§3).
 
 **The ConfigReceipt has no record of its own.** It is written inside the `DecisionRecorded` record
 of the trade's entry decision, so the decision and the configuration it was judged under commit
@@ -500,10 +531,21 @@ CREATE TABLE trade_windows (
   instrument_bars BLOB NOT NULL,    -- 15 m raw bars of the instrument, delta-coded, compressed
   option_bars BLOB NOT NULL);       -- 2 m raw bars of the option contract, delta-coded, compressed
 
+-- The alerts in the app, one row per alert and not per repeat (17 §1a). Built in M1. Never deleted.
+CREATE TABLE alert_inbox (
+  alert_id TEXT PRIMARY KEY,
+  key TEXT NOT NULL,                -- the canonical key of 17 §8
+  cause TEXT NOT NULL, scope TEXT NOT NULL,  -- with `key` they say when an alert is raised again and when it is another one
+  severity TEXT NOT NULL, text TEXT NOT NULL,
+  first_ts INTEGER NOT NULL, last_ts INTEGER NOT NULL, times INTEGER NOT NULL,
+  last_event_id TEXT NOT NULL,      -- the event that raised it last
+  closed_ts INTEGER, acknowledged_ts INTEGER);
+
+-- The messages for Telegram and email. Built in M6.
 CREATE TABLE alert_outbox (
   alert_id TEXT PRIMARY KEY, event_id TEXT NOT NULL, severity TEXT NOT NULL, lane TEXT NOT NULL,
   channel TEXT NOT NULL,
-  recipient TEXT NOT NULL,          -- 'owner' for the owner's own destination (always, for in-app), else the enrolled recipient (17 §4); part of the dedupe key
+  recipient TEXT NOT NULL,          -- 'owner' for the owner's own destination, else the enrolled recipient (17 §4); part of the dedupe key
   template_id TEXT NOT NULL, template_version INTEGER NOT NULL,
   status TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT,
   provider_ref TEXT, created_ts INTEGER NOT NULL, updated_ts INTEGER NOT NULL);
@@ -540,11 +582,12 @@ the content.
 
 | Table | Holds | Built from | Content defined in |
 |---|---|---|---|
-| `config_versions` | Every applied configuration version: number, hash, the whole body, cause, time. Never updated (REQ-CFG-003). The cause is `DEFAULTS` for version 1, which the engine writes at its first start (19 §4), and `OWNER_EDIT` for an applied draft; rollback and import name theirs when they are built | `ConfigVersionApplied` | 18 |
+| `config_versions` | Every applied configuration version: number, hash, the whole body, cause, time. Never updated (REQ-CFG-003). The cause is `DEFAULTS` for version 1, which the engine writes at its first start (19 §4), `OWNER_EDIT` for an applied draft, `ROLLBACK`, `IMPORT` for the applied draft of an import, and `UPDATE` for the version the engine makes at a start when the latest one does not fit its build, whose change lines carry the reason (18 §A new build and the stored values, ADR-0047) | `ConfigVersionApplied` | 18 |
 | `config_effective` | One row per field whose applied value is not yet in force: the value in force, the value waiting, the version that holds it and what it waits for. Empty when nothing waits (defined below) | `ConfigVersionApplied`, `ConfigFieldsActivated` | 18 §Activation |
 | `config_audit` | Per change of a version: field, old value, new value, time, reason, what the new value waits for (nothing, `NEXT_FLAT` or `RESTART`), and whether the old value was itself still waiting | `ConfigVersionApplied` | 18 |
+| `mode_state` | One row: the environment, Dry Run and the manual route of each environment, the kill switch, and the HALTED latch with its cause and time. `QUERY mode.get` reads it (REQ-API-003) | `ModeChanged` | 16 §1 |
 | `strategy_live_approvals` | Per strategy version: approval or withdrawal, the study and reports it names, time. Append-only (REQ-RSH-006) | `StrategyLiveApproved` and its withdrawal | 16 §8 |
-| `owner_profile` | One row: when the password was last changed and whether TOTP is on. No hash and no secret: the Argon2id hash and the TOTP secret are in the OS keychain (§1, REQ-SEC-001) | `OwnerProfileChanged`. It records that the password or the TOTP setting changed, never a hash or a secret, so no old hash stays in the journal or in a backup | 21 |
+| `owner_profile` | One row, or none before the owner is created (21 §5): the install id, when the owner was created, when the password, the recovery code and TOTP were last changed, whether the first run has ended, and whether the set-up list is still shown. No hash and no secret, and not whether TOTP is on: that is in the owner's item of the OS keychain alone (21 §5, REQ-SEC-001) | `OwnerProfileChanged`. It records what changed and whether the recovery code was used for it, never a hash or a secret, so no old hash stays in the journal or in a backup | 21, 25 §2 |
 | `linked_venues` | Per linked account: venue, environment, account, label, link state. No secret | `VenueLinked`, `VenueUnlinked` | 21, 31 |
 | `update_state` | Installed version, a staged update and its verification result | `UpdateStateChanged` | 25 |
 | `backups` | One row per backup: file name, time, the last journal `seq` it holds, size, checksum, cause | `BackupCompleted` | §5 |
@@ -715,6 +758,14 @@ itself built wrongly stops a commit, and that is a HALT.
 - One backup a day (`backups.daily_time`, read in `owner.timezone`), keeping the last 14
   (REQ-REL-008).
 - An extra backup before every update and every migration (REQ-REL-012).
+- **The copy before a migration, until backups are built (ADR-0045).** Backups are built in M2 (27). Until
+  then the backup that a migration needs is one plain copy of `intellect.db` in `backups/`, made as the
+  first point says, synced, and passed by `PRAGMA integrity_check`. It is plain because the
+  file it copies lies plain in the same folder and holds no secret (21 §2). The two newest such copies
+  are kept. They do not count in `backups.keep`, and the owner cannot choose one to restore.
+- **A copy or backup made for a migration is never removed before a build that started after it has
+  journaled its version** (04 §6 step 1), whatever the count of kept ones says. Its name says which schema
+  it holds and which build made it.
 - Encryption key held in the OS keychain.
 - `market.db` is not backed up; it is refilled. Recording files are not part of these backups
   and the app never copies them: each is complete once its session ends (§9), and copying them
@@ -855,11 +906,21 @@ session did (11 §4b).
   `crates/storage/migrations/main/NNNN_name.sql` for `intellect.db`,
   `crates/storage/migrations/market/NNNN_name.sql` for `market.db`,
   `crates/storage/migrations/recording/NNNN_name.sql` for recording files.
-- A migration of `intellect.db` runs only after a successful backup (§5, REQ-REL-012).
+- A migration of `intellect.db` runs only after a successful backup (§5, REQ-REL-012). All migrations of
+  one start are one transaction. The steps, and what happens when one fails, are in 08 §Update by hand.
+- **Putting the copy back.** The database is closed so that no `-wal` or `-shm` file is left beside it. A
+  second copy of the backup is written into the data directory and synced, and one rename puts it in the
+  place of `intellect.db`. So the name never points at half a file, and the backup itself stays, also when
+  the step fails.
+- Every build journals its version at its first start on a database (`UpdateStateChanged`), once the
+  checks of 08 §Update by hand have passed and at its place in the order of 04 §6 step 1. The column
+  of `update_state` that holds it is never renamed or removed, so an earlier build can read which build a
+  newer database needs.
 - An `intellect.db` whose schema version this build does not know, because a newer build made it, is
   refused before any migration. No schema and no row is changed, the engine does not start on it, and
-  the start screen says that the file needs the newer app (ADR-0040). A `market.db` of a newer build is
-  set aside and refilled (§4). A recording file of a newer build is not read, and the screen names it.
+  the start screen names the version the file needs, or says "a newer build" when it cannot read it
+  (ADR-0040, ADR-0045). A `market.db` of a newer build is set aside and refilled (§4). A recording file of
+  a newer build is not read, and the screen names it.
 - The columns of `journal` do not change. An event's payload changes through its
   `schema_version`, and every old version stays readable.
 - After a migration of a projection table, a rebuild from the journal on the new schema must

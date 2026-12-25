@@ -137,7 +137,7 @@ protocol. Each account is still a private module that no other code can mutate.
 
 | Crash point | Journal after restart | Venue | Recovery |
 |---|---|---|---|
-| Before commit | No record | Nothing (send is gated on `durable_seq`) | Nothing to do |
+| Before commit | No record | Nothing (send is gated on `durable_seq`) | Nothing to do. A fill whose record was lost so is recovered from the broker's execution history (10 §2) |
 | Committed, bytes not written | Record | Nothing | UNKNOWN(`POSSIBLY_SENT`) → UNKNOWN protocol, never re-sent |
 | Withdrawn by the core, and the commit completes after that (ADR-0041) | Record, and in `emergency.log` or the journal the refusal record that names it | Nothing | A create: NOT_SENT when the refusal record is durable; without it UNKNOWN(`POSSIBLY_SENT`) → UNKNOWN protocol. A cancel or a change has no refusal record: its order is UNKNOWN(`RESTARTED`) until the order sync answers, like every order that worked (08 T-FSM-251, 10 §2) |
 | Bytes written, no ack | Record (with native identity) | Order may exist | UNKNOWN protocol: strongest certified lookup, execution history, position |
@@ -151,13 +151,23 @@ A venue order carrying an Intellect reference or a journaled native id but no jo
 
 `BOOTING → REPLAYING → RECONCILING → READY` (platform mode machine in 08):
 
-1. Take the single-instance lock (REQ-REL-016). Verify database integrity
-   (`PRAGMA integrity_check`) and replay `emergency.log` into the journal. Failure → HALTED.
-   Then, before step 2, the engine journals `ConfigFieldsActivated` for every waiting value of
-   the class `RESTART`, so those values are in force before any component reads the
-   configuration (18 §Activation, ADR-0038). The records of `emergency.log` come first
-   (10 §2). If that record cannot be committed, the engine is HALTED and the values in force
-   stay.
+1. Open the data, in exactly this order (ADR-0044, ADR-0045). Failure → HALTED, except where
+   08 §Update by hand or 25 §7 says that no engine starts.
+   1. Take the single-instance lock (REQ-REL-016); what follows when that fails is in 21 §3 and
+      25 §7. The window and the watch for a second start begin here. Until step 1 is done the window
+      says "Checking your data", or "Updating your data. Do not close Intellect." while the
+      database of an earlier build is copied, migrated and checked.
+   2. Verify database integrity (`PRAGMA integrity_check`).
+   3. Copy, migrate and check a database of an earlier build (08 §Update by hand).
+   4. Replay `emergency.log` into the journal (10 §2).
+   5. Journal `ModeChanged(UNPLANNED_STOP_FOUND)` when the run before did not end by a planned
+      stop (10 §2).
+   6. Journal this build's version at its first start on this database (10 §10).
+   7. Journal the configuration version with the cause `UPDATE` when the stored one does not fit this
+      build (18, "A new build and the stored values", ADR-0047).
+   8. Journal `ConfigFieldsActivated` for every waiting value of the class `RESTART`, so those
+      values are in force before any component reads the configuration (18 §Activation,
+      ADR-0038). If that record cannot be committed, the values in force stay.
 2. Load state from the journal and its projections; a HALTED latch that was set before the
    restart is still set (REQ-SAF-002).
 3. Restore shield state for open trades before the first evaluation (REQ-PRT-010).
@@ -168,6 +178,11 @@ A venue order carrying an Intellect reference or a journaled native id but no jo
 6. Run a protection sweep; then the venue becomes READY.
 7. Entries open only when the boot readiness gate passes (REQ-MD-011) and the live start-safe
    rule allows them (REQ-DRY-001).
+
+**The start has finished** when steps 1 to 3 are done and, for every linked and enabled venue, either steps 4
+to 6 are done or the venue could not be reached. With no such venue it has finished after step 3. It waits
+for no quote and no open market: step 7 decides about entries only. A venue that is reached later goes
+through steps 4 to 6 by itself.
 
 **Halted before step 3 is done (ADR-0041).** The state and the shields are then not loaded and no venue is
 connected. Intellect knows no position, judges no stop and sends nothing. CRITICAL `safety.halted` says
@@ -192,7 +207,7 @@ which state a failure leads to.
 | Reconciliation mismatch | DEGRADED (ExposureKey) | Entries on the key blocked until evidence resolves it (REQ-ACC-007) |
 | Feed stale | DEGRADED (instrument) | Entries blocked; exits and protection continue on the last fresh bid and then the mark, named |
 | Alert provider down | NORMAL | Alerts retry with backoff; nothing else waits |
-| Disk nearly full | DEGRADED (platform) below the critical threshold | Doctor FAIL, entries blocked; the journal keeps headroom for protection records |
+| Disk nearly full | DEGRADED (platform) at the critical limit of `disk_free_mb` (20) | Doctor FAIL, entries refused with `DISK_SPACE_LOW`. When the disk is full, risk-reducing commands go through the preallocated `emergency.log` (10 §2) |
 | Window closed | NORMAL | No effect on the engine |
 
 **No fallback authority.** When the canonical path is unavailable the system fails closed for
@@ -222,7 +237,8 @@ can say so.
 
 ## 8. One risk budget (REQ-RSK-005)
 
-The RiskAuthority on the trading-core thread holds the only budget. There are no leases and no
+The RiskAuthority on the trading-core thread alone holds the risk budget, one for each account and book
+(30 §5). There are no leases and no
 separate guard (ADR-0029, ADR-0031). Every working entry reserves its worst-case loss in its
 `OrderCreated` record; the reservation is released only when the order is terminal with
 evidence. Committed risk is rebuilt from the journal at start. What a wealth plan has in use is the
@@ -264,6 +280,8 @@ Intellect-V2/
 │   ├── fees/                  per broker
 │   ├── rules/                 the condition catalogue
 │   ├── templates/             starter scanners and strategies
+│   ├── sessions/              one synthetic sample day, as plain text (33 §3)
+│   ├── config/                the words of the settings (18)
 │   └── wealth/                one file per plan: ladder, rules, worked examples
 ├── testdata/                  shared fixtures only; test code lives in each crate
 │   ├── golden/                indicator and evaluator vectors, each with its provenance

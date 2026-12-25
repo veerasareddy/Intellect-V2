@@ -16,9 +16,9 @@ Pages that are not in V2.0 (01 §1) are not in the sidebar.
 | — | Login (not in the sidebar) | Get the owner in safely | Session, first-run wizard | Login |
 | 1 | Dashboard (landing) | "Is it safe to trade, and why not?" | Readiness, feeds, venues, invariants, Diagnostics, kill switch, Dry Run | Dashboard |
 | 2 | Options (Options Intelligence, D-36) | "What is the option chain saying, and is the history behind it enough to trade on?" | Today's signal, IV regime, expected move, put/call ratio, gamma exposure, strike zones, the Moxy aggregate and option data quality, per instrument (context only; it sends no order; 11 §6) | Options Intelligence |
-| 3 | Trade Story | Why each trade happened or did not | Decisions (scanner board, signal tape, decision log with every gate), Trade Story drawer, live trade timeline | Tracking (decisions part) |
+| 3 | Trade Story | Why each trade happened or did not | Decisions (scanner board, signal tape, decision log with every gate, the market-context strip), Trade Story drawer, live trade timeline | Tracking (decisions part) |
 | 4 | Portfolio | Where the money is | Broker accounts, risk summary | Portfolio |
-| 5 | Positions | Manage open single-leg exposure | Single-leg positions and their working orders | Positions |
+| 5 | Positions | Manage open single-leg exposure | The working single-leg orders, in a panel of their own, and the single-leg positions | Positions |
 | 6 | Wealth | Where the book stands against the plan | The tracker: wealth plans, the ladder as a hypothetical target line, wealth journal, withdrawals. The projection from the owner's own closed trades. The stage capital, what of it is in use and what is free, as upper bounds under the risk settings (ADR-0042, REQ-UI-033, REQ-WM-016) | Wealth |
 | 7 | Analytics | What to change | Actionable statistics and attribution (statistics only: the trade list lives in Portfolio and Trade Story, REQ-UI-038) | Trade Logs + Tracking (stats part) |
 | 8 | Manual | Place a trade as fast and safely as possible | Underlying chart, option chain, ticket (single-leg; a spread ticket is optional, REQ-UI-015) | Manual |
@@ -75,6 +75,16 @@ What ADR-0042 changed on a page:
 | Manual, Spreads | The ticket names the wealth plan the trade counts toward, by default the active plan, or none, and shows the plan's free capital as information. It changes no quantity. While the plan's book is not opened, the ticket says that the result will not count | REQ-SPR-010, REQ-RSK-007 |
 | Positions, Manual | Modify of an automated entry shows a larger quantity and a higher limit as disabled, with the reason: "The engine sized this entry. To buy more, place your own order beside it. To pay more, cancel it and place your own order." | REQ-UI-025, REQ-RSK-001 |
 | Config | The setting for the weekly roll day is gone; a week completes with a posting | REQ-WM-013 |
+
+What ADR-0047 changed on a page:
+
+| Page | Change | Requirement |
+|---|---|---|
+| Dashboard, Trade Story, Options | The market context is on the Options page and on the Decisions tab. The Dashboard shows option-data readiness and one link to the Options page | REQ-UI-036 |
+| Positions | Working Orders is a panel of its own above the positions | REQ-UI-026 |
+| Config | Every name and explanation comes from the words file (18). Before Apply, Restore and the apply of an import the page shows the engine's check: what changes, when it takes effect, and first the changes that need the password, with the reason (19 §4) | REQ-UI-040, REQ-RSK-008 |
+| Every page | The top bar counts the alerts that wait for the owner and opens the inbox. The Login page shows only their number | REQ-UI-061, REQ-UI-013 |
+| Every page | A time is shown in ET. Only a field that sets a time in another zone shows that zone, with its name | REQ-UI-047 |
 
 ### 1b. V2 additions to the V1 shell (REQ-UI-049)
 
@@ -150,9 +160,22 @@ pressing BUY never waits on a round trip.
 
 ## 4. Product flows
 
-**F1 First run.** Install → Login creates the owner → wizard: environment (paper), Dry Run
-(on for live), link brokers (IBKR, tastytrade), pair Telegram/email, install the starter
-templates → Dashboard (REQ-REL-005).
+**F1 First run.** Install → Login asks for a new password → the recovery code, shown once → the
+set-up list, every line optional: try a sample day, install the starter templates, connect a broker,
+get alerts → Dashboard (REQ-REL-005). The steps are in 25 §2. Without a paper account the first run ends
+with paper Dry Run ON and the paper manual route SIM (16 §4a).
+
+**F1a No broker linked.** The app runs as a simulator only (REQ-G-003). The banner of REQ-UI-005 stands.
+A page that is empty because something is not set up yet says so and links to the next step (REQ-UI-060):
+
+| Page | Next step it names |
+|---|---|
+| Dashboard, Options, Positions, Portfolio, Trade Story, Analytics, Manual | Try a sample day; from M2 also "Connect a broker" |
+| The Studio in Config | Install the starter templates, or create a definition |
+
+The sample day plays the shipped templates or, once a strategy is ACTIVE, the owner's own (33 §5).
+Spreads and Wealth follow with their milestones (M4, M6). "No broker linked" is read from `venues.list`. It
+is shown as a fact, not as a fault.
 
 **F2 Session start.** The Dashboard readiness strip turns green item by item: engine READY →
 brokers synced → feeds live → option history warm. Automated entries stay blocked until all
@@ -215,7 +238,7 @@ range and book. A win is a receipt with `net > 0`. Expectancy = Σ net ÷ trades
 | Blocked signals | suppressed decisions per reason code, with share | Loosen or keep a gate | Analytics |
 | VIX regime | win % and expectancy per VIX bucket at entry (< 15, 15–20, 20–25, ≥ 25) | Set the VIX gate | Analytics |
 | Execution quality | avg slippage (fill − limit, in ticks) per broker; fill-to-protection p50/p99 | Change entry discount or broker | Analytics |
-| Daily loss used | today's realized + open P&L vs `risk.max_daily_loss_owner` | Stop for the day | Dashboard |
+| Daily loss used | the loss counted today, open losses less today's realized result (30 §4), vs `risk.max_daily_loss_owner` | Stop for the day | Dashboard |
 | Plan vs actual | this week's actual vs plan target for the active plan | See whether the book is ahead of or behind the plan; this comparison changes no size (REQ-WM-015) | Portfolio |
 | Spread table | per structure: trades, win %, avg credit kept %, breach count, exit mix | Tune width, delta and spread exits | Spreads |
 | Spreads account (D-38) | booked-P&L curve over a chosen range; win rate, profit factor, expectancy, average win and loss, best, worst, maximum drawdown, streak, average hold, trades; splits by direction, structure, exit and width | See which structures, directions and widths earn, and how deep the worst fall was | Spreads |
@@ -228,8 +251,7 @@ Not provided in V2.0 (D-14): weekday heatmap, conversion funnel
 panel, AI postmortem, per-trade bar chart, trade heatmap, hold-time histogram, regime
 attribution, an HTML export of the single-leg trades (the spread history keeps its own,
 REQ-UI-031). GEX walls, max pain and IV rank are still computed by the engine
-(REQ-MD-010) and shown in the Dashboard market-context strip and on the Options page (D-36,
-REQ-UI-055).
+(REQ-MD-010) and shown on the Options page (D-36, REQ-UI-036, REQ-UI-055).
 
 ## 6. Website concepts (intellectfinlab.com, read 2026-11-13)
 

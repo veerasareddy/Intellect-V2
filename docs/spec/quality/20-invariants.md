@@ -41,7 +41,7 @@ change the safety state.
 | `orphan_intellect_orders` | 0 | — | ≥ 1 | SCOPE | reconciliation (ADR-0011 §6) |
 | `replace_gap_ms_max` | < 2,000 | 1,000 | 2,000 | REPORT | protection REPLACING timers (REQ-PRT-016) |
 | `allocation_ledger_mismatch` | 0 | — | ≥ 1 key | SCOPE | projector (REQ-A-024) |
-| `risk_committed_over_capital` | 0 | — | > $0 | SCOPE (all entries) | RiskAuthority (REQ-RSK-005): the amount by which Σ committed risk exceeds risk capital (30 §5); any value is a defect or an order that came back (30 §5) |
+| `risk_committed_over_capital` | 0 | — | > $0 | SCOPE (all entries) | RiskAuthority (REQ-RSK-005): the amount by which Σ committed risk exceeds risk capital (30 §5); any value blocks new entries. An order that came back (30 §5), a fall of the equity and a lower `risk.capital_cap` can cause it; anything else is a defect |
 | `unqualified_quote_entry_attempts` | 0 | 1 | ≥ 3 | REPORT | dispatch-time gate (REQ-API-009) |
 | `marketable_buy_unfilled` | 0 | 1 | ≥ 3 per session | REPORT | OrderTrace watchdog (17b L-26) |
 | `feed_stale_instruments` | 0 | 1 | ≥ 2 | HEAL | MarketHub feed FSM |
@@ -54,7 +54,7 @@ change the safety state.
 | `recorder_gap_s` | 0 | ≥ 15 | ≥ 60 | REPORT | recorder (REQ-RSH-002): the longest span of the session, while the instrument's feed is LIVE, with no quote written to `recordings/` for a contract in the scan window, the underlying or the VIX; the limits are the feed's own stale and down times (REQ-MD-002) |
 | `alert_critical_backlog` | < 10 | 10 | 50 | REPORT | notify lanes |
 | `journal_commit_p999_ms` | < 10 | 10 | 25 | REPORT | journal writer, per OS |
-| `disk_free_mb` | > 2,048 | 2,048 | 512 | REPORT (SCOPE all entries below 512) | Doctor |
+| `disk_free_mb` | > 2,048 | 2,048 | 512 | SCOPE (all entries) | Doctor. The warning alerts and blocks nothing; the block starts at the critical limit (`DISK_SPACE_LOW`, 16 §7) |
 | `clock_drift_ms` | < 100 | 100 | 1,000 | REPORT | Doctor (NTP) |
 
 A collector that cannot measure **raises**; it never returns a healthy default. A failed

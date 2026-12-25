@@ -19,8 +19,8 @@ app's own window and the operations of this file (REQ-SEC-002). The UI is the on
   is either accepted, `{"command_id": …}` plus the ids the command
   created, or refused, `{"reason_code", "message", "evidence"}` (REQ-API-001). The outcome
   (fill, reject, applied) arrives as an event on the topic of the command's domain.
-- **Check commands.** `orders.preflight`, `spreads.preflight` and `studio.preview` change
-  nothing but the token or the remembered draft hash. Their accepted answer carries the result
+- **Check commands.** `orders.preflight`, `spreads.preflight`, `studio.preview` and `config.validate`
+  change nothing but the token or the draft that is held. Their accepted answer carries the result
   of the check, and no outcome event follows.
 - A repeated idempotency key returns the original answer and has no second effect
   (REQ-A-017). A resend carries the same `command_id` and key as the first send. A new user
@@ -44,7 +44,9 @@ app's own window and the operations of this file (REQ-SEC-002). The UI is the on
   fails when the generated TypeScript types differ from the committed ones (REQ-API-008).
 - **Owner session.** `COMMAND session.login` unlocks the app for the owner (REQ-SEC-001).
   While the app is locked, only the operations the Login page needs are served
-  (`owner.create` on first run, `session.login`, `system.status`, `system.version`).
+  (`owner.create` on first run, `session.login`, `owner.recover`, `system.status`, `system.version`, and
+  the LEAVE of `player.control` while a session is played, 33 §5).
+  Every other operation is refused with `NOT_LOGGED_IN`.
 - **Re-authentication.** A command marked re-authenticated carries
   `"reauth": {"password": …, "totp": …}` and is checked afresh, whatever the session's age.
   The one list of these commands is 21 §5.
@@ -53,7 +55,7 @@ Refusal envelope:
 
 ```json
 { "reason_code": "VOG_INSUFFICIENT_DATA",
-  "message": "VOG has 142 of 200 required bars for SPXW:SPX:20261112:5900:C",
+  "message": "This strike has only 142 of the 200 price bars that the last check before an entry needs, so it is not traded. This is the rule working. Nothing to do: the next signal is checked again",
   "evidence": { "bars": 142, "required": 200, "contract": "SPXW:SPX:20261112:5900:C" } }
 ```
 
@@ -72,12 +74,18 @@ unique in this file. A keyed topic (`quotes`, `chain`, `bars`) has one row; its 
 | `COMMAND owner.create` | api (session) | Create the owner account on first run | T-API-001 |
 | `COMMAND session.login` | api (session) | Log in | T-API-002 |
 | `COMMAND session.logout` | api (session) | Log out | T-API-003 |
-| `COMMAND owner.set_totp` | api (session) | Enable or disable TOTP | T-API-004 |
-| `QUERY system.status` | engine | Return engine, mode and readiness summary | T-API-005 |
+| `COMMAND owner.set_totp` | api (session) | Enable or disable TOTP after re-authentication, from M2 (ADR-0045) | T-API-004 |
+| `COMMAND owner.set_password` | api (session) | Change the owner password after re-authentication (REQ-SEC-001) | T-API-175 |
+| `COMMAND owner.recover` | api (session) | Set a new password with the recovery code (REQ-SEC-001) | T-API-176 |
+| `COMMAND owner.new_recovery_code` | api (session) | Offer a new recovery code after re-authentication (REQ-SEC-001) | T-API-177 |
+| `COMMAND owner.confirm_recovery_code` | api (session) | Put the offered recovery code in force (REQ-SEC-001) | T-API-180 |
+| `COMMAND owner.finish_setup` | api (session) | Record that the owner has left the set-up list (REQ-REL-005) | T-API-178 |
+| `QUERY system.status` | engine | Return the status summary of the engine, the owner state, the sessions of today and the number of alerts that wait (§4) | T-API-005 |
 | `QUERY system.version` | engine | Return build and contract version | T-API-006 |
-| `COMMAND system.restart` | engine supervisor | Restart the engine (RTH blackout unless confirmed) | T-API-007 |
-| `COMMAND system.shutdown` | engine supervisor | Shut down cleanly | T-API-008 |
-| `QUERY mode.get` | ModeController | Return environment, Dry Run and kill switch | T-API-009 |
+| `COMMAND system.restart` | ModeController | Run the planned stop, then start the whole app again (§4) | T-API-007 |
+| `COMMAND system.shutdown` | ModeController | Run the planned stop (§4) | T-API-008 |
+| `COMMAND system.answer_stop` | ModeController | Answer the question that a planned stop asks (§4) | T-API-169 |
+| `QUERY mode.get` | ModeController | Return environment, kill switch, Dry Run and manual route per environment | T-API-009 |
 | `COMMAND mode.set_environment` | ModeController | Switch paper or live | T-API-010 |
 | `COMMAND mode.set_dry_run` | ModeController | Set Dry Run for one environment | T-API-011 |
 | `COMMAND mode.set_kill_switch` | ModeController | Engage or release the kill switch | T-API-012 |
@@ -157,6 +165,7 @@ unique in this file. A keyed topic (`quotes`, `chain`, `bars`) has one row; its 
 | `COMMAND config.import` | ConfigAuthority | Import a config bundle as one draft | T-API-072 |
 | `QUERY studio.catalogue` | ConfigAuthority | Return the versioned rule catalogue the builder is generated from | T-API-098 |
 | `QUERY studio.definitions` | ConfigAuthority | Return definitions filtered by kind and state | T-API-099 |
+| `QUERY studio.templates` | ConfigAuthority | List the starter templates that ship with the app (REQ-STU-017) | T-API-179 |
 | `QUERY studio.definition` | ConfigAuthority | Return one definition with its versions and lifecycle history | T-API-100 |
 | `COMMAND studio.create` | ConfigAuthority | Create a blank or template-based DRAFT with a new immutable id | T-API-101 |
 | `COMMAND studio.duplicate` | ConfigAuthority | Copy a definition into a new DRAFT with a new id | T-API-102 |
@@ -180,7 +189,7 @@ unique in this file. A keyed topic (`quotes`, `chain`, `bars`) has one row; its 
 | `QUERY research.report` | research | Return the report of one run (REQ-RSH-005) | T-API-137 |
 | `QUERY recorder.status` | Recorder | Return the recorder's state with its last write per instrument (REQ-RSH-002) | T-API-138 |
 | `QUERY player.sessions` | replay adapter | List the recorded and synthetic sessions that can be played (REQ-UI-046) | T-API-139 |
-| `COMMAND player.control` | replay adapter | Load, play, pause or step one session in simulator mode (REQ-UI-046) | T-API-140 |
+| `COMMAND player.control` | replay adapter | Load, play, pause, step or leave one session (REQ-UI-046) | T-API-140 |
 | `QUERY alerts.inbox` | notify | Return in-app alerts | T-API-073 |
 | `COMMAND alerts.ack` | notify | Acknowledge one alert | T-API-074 |
 | `QUERY alerts.channels` | notify | Return each channel and recipient with its verification state (REQ-ALR-004, REQ-ALR-008) | T-API-141 |
@@ -202,8 +211,8 @@ unique in this file. A keyed topic (`quotes`, `chain`, `bars`) has one row; its 
 | `COMMAND support.create_bundle` | engine | Build a redacted support bundle | T-API-087 |
 | `QUERY updates.status` | updater | Return update status | T-API-088 |
 | `COMMAND updates.apply` | updater | Install the offered update, refused outside a safe window (REQ-REL-003) | T-API-090 |
-| `EVENT topic.system` | engine | Publish engine status, platform mode and readiness | T-API-143 |
-| `EVENT topic.mode` | ModeController | Publish environment, Dry Run per environment and kill switch | T-API-144 |
+| `EVENT topic.system` | engine | Publish engine status, platform mode, readiness and the sessions of today | T-API-143 |
+| `EVENT topic.mode` | ModeController | Publish environment, kill switch, Dry Run and manual route per environment | T-API-144 |
 | `EVENT topic.safety` | ModeController | Publish the safety state with the scope and reason of every block (REQ-UI-058) | T-API-145 |
 | `EVENT topic.venues` | venue registry | Publish each venue's state, accounts and connect stage (REQ-UI-041) | T-API-146 |
 | `EVENT topic.quotes` | MarketHub | Publish the underlying quote of one instrument with age and quality | T-API-147 |
@@ -221,12 +230,13 @@ unique in this file. A keyed topic (`quotes`, `chain`, `bars`) has one row; its 
 | `EVENT topic.scanners` | SignalEngine read model | Publish scanner and OSS status with each signal | T-API-159 |
 | `EVENT topic.studio` | ConfigAuthority | Publish definitions with state, version and live approval | T-API-160 |
 | `EVENT topic.wealth` | WealthTracker | Publish the active plan's state in the environment in force with each posting | T-API-161 |
-| `EVENT topic.alerts` | notify | Publish unacknowledged in-app alerts | T-API-162 |
+| `EVENT topic.alerts` | notify | Publish the in-app alerts that wait for the owner | T-API-162 |
 | `EVENT topic.health` | engine | Publish the readiness strip, invariants, feed ages and Doctor summary | T-API-163 |
 | `EVENT topic.latency` | engine | Publish histogram summaries | T-API-164 |
 | `EVENT topic.config` | ConfigAuthority | Publish the latest version with every waiting field | T-API-165 |
 | `EVENT topic.research` | research | Publish the progress and result of each run | T-API-166 |
 | `EVENT topic.player` | replay adapter | Publish the session player's state (REQ-UI-046) | T-API-167 |
+| `EVENT topic.risk` | RiskAuthority | Publish the loss counted today beside its limits (30 §4) | T-API-185 |
 
 Test ids keep their numbers from the earlier revision of this file. Ids of removed operations
 are never reused:
@@ -249,19 +259,34 @@ unused. New operations take ids above T-API-168.
 
 There is one registry, `core::reason` (05 §5, REQ-A-011), and every refusal returns a
 registered code with evidence (REQ-A-018, T-A-018). This table lists the codes a UI operation
-can answer with or show. A code of another spec keeps the meaning that spec gives it.
+can answer with or show. A code of another spec keeps the meaning that spec gives it. The words the
+owner reads are the entry's `text`, written by the rule of 05 §5; a page adds none of its own.
 
 | Code | Answered when | Source |
 |---|---|---|
 | `INVALID_SHAPE` | The body does not match the contract type; `evidence` names the field | REQ-API-008 |
 | `NOT_LOGGED_IN` | The app is locked and the operation needs the owner session | REQ-SEC-001 |
+| `SIGN_IN_REFUSED` | A sign-in or a recovery came with a wrong password, TOTP code or recovery code; the answer never says which | REQ-SEC-001, 21 §5 |
+| `SIGN_IN_WAIT` | A password or a code came while the wait after five wrong entries runs; `evidence` gives the seconds left | REQ-UI-010, 21 §5 |
+| `OWNER_EXISTS` | `owner.create` when the install has an owner | REQ-G-002, 21 §5 |
+| `PASSWORD_NOT_ACCEPTED` | A new password is too short, too long, or typed differently the second time | REQ-SEC-001, 21 §5 |
+| `SECRET_STORE_UNAVAILABLE` | The computer's secret store is locked, missing or refuses | REQ-SEC-003, 21 §2 |
+| `OWNER_SECRET_MISSING` | The journal holds an owner and the store answers that it has no item for this install | REQ-SEC-001, 21 §5 |
+| `NOT_SIMULATOR_MODE` | The session player is asked to play, pause, step or leave with no session loaded | REQ-UI-046 |
+| `SESSION_LOADED` | A command that changes what the owner keeps is asked while a session is played (§4) | REQ-UI-046, 33 §5 |
+| `REPLAY_NOT_FLAT` | A session is loaded while a linked account is not flat (18 §Activation) | REQ-UI-046, 33 §5 |
+| `ENGINE_STOPPED` | The engine ended before it answered; whether the command took effect is not known | REQ-A-018 |
+| `CONFIG_NOT_READABLE` | The stored configuration could not be read | REQ-CFG-003 |
+| `NO_EQUITY` | An entry is asked, automated or manual, and neither an account is linked in the environment in force nor a session played | REQ-RSK-002, 30 §3 |
 | `UNKNOWN_ID` | The id named by the operation does not exist | REQ-A-018 |
 | `REAUTH_REQUIRED` | A re-authenticated command came without valid `reauth` | REQ-DRY-010, REQ-SAF-002, REQ-RSH-006, 21 §5 |
 | `PLATFORM_NOT_READY` | The owner component has not finished its boot gate | 16 §7 |
-| `CONFIRMATION_REQUIRED` | Live Dry Run is turned off without `confirm` | REQ-DRY-002 |
-| `RTH_RESTART_BLOCKED` | A restart or quit inside the session window does not confirm the open positions and working orders | REQ-API-007 |
+| `CONFIRMATION_REQUIRED` | Live Dry Run is turned off, or the kill switch is released, without `confirm` | REQ-DRY-002, REQ-UI-003 |
+| `STOP_NEEDS_CONFIRMATION` | A quit or a restart that needs a confirmation comes without a token that still holds; `evidence` carries the list and its token | REQ-API-007, REQ-REL-004 |
+| `PLATFORM_STOPPING` | An entry, a Resume, a Go Live or an early answer to the stop's question is asked while the planned stop runs | 16 §7, 08 §Platform mode |
+| `DISK_SPACE_LOW` | An entry is asked while the free disk space is at or below the critical limit of `disk_free_mb` | 16 §7, 20 |
 | `OUT_OF_SCOPE` | A venue, instrument or option class outside the closed sets is named | REQ-G-010 |
-| `HALTED_RESUME_REQUIRED` | An entry, Go Live, a config apply, a wealth command or an approval is asked while the safety state is HALTED, or the record of an accepted command of the list in 10 §2 could not be confirmed as stored (§4): a config apply, rollback or import, a Studio apply or resume, a strategy approval, a Go Live, Dry Run off, a change of environment or manual route, a kill-switch release, a wealth command | REQ-SAF-002, 16 §7 |
+| `HALTED_RESUME_REQUIRED` | An entry, Go Live, a config apply, a wealth command, an approval, the release of the kill switch or the LOAD of a session is asked while the safety state is HALTED, `owner.create` is asked while the journal cannot commit (21 §5), or the record of an accepted command of the list in 10 §2 could not be confirmed as stored (§4): a config apply, rollback or import, a Studio apply or resume, a strategy approval, a Go Live, Dry Run off, a change of environment or manual route, a kill-switch release, a wealth command | REQ-SAF-002, 16 §7 |
 | `KILL_SWITCH` | An entry is asked while the kill switch is engaged | 16 §4 |
 | `MANUAL_ROUTE_UNCONFIRMED` | The first live manual order after install or a route change | REQ-DRY-009 |
 | `SWITCH_CONFLICT` | An instrument switch meets open exposure and is not confirmed | REQ-MD-012 |
@@ -274,6 +299,7 @@ can answer with or show. A code of another spec keeps the meaning that spec give
 | `RISK_BUDGET_EXCEEDED` | `qty × loss_per_unit` is above the risk budget | REQ-RSK-004 |
 | `POSITION_COST_EXCEEDED` | The position cost is above `risk.max_position_cost_pct` of risk capital | REQ-RSK-004 |
 | `INSUFFICIENT_BUYING_POWER` | The broker's buying power after committed reservations does not cover the order | REQ-RSK-004 |
+| `RISK_COMMITTED_OVER_CAPITAL` | An entry is asked while the committed risk of an account is above its risk capital | 16 §7, 30 §4 |
 | `BROKER_SUMMARY_STALE` | The broker summary is older than its venue's limit, `venue.{venue}.account_summary_max_age_s` | REQ-RSK-005 |
 | `RISK_DAILY_LOSS`, `RISK_MAX_POSITIONS`, `RISK_ORDER_RATE`, `RISK_FAT_FINGER` | A risk rail refuses a new entry | REQ-SIG-012, 30 §4 |
 | `STRATEGY_NOT_LIVE_APPROVED` | A strategy version without a live approval would send a live entry | REQ-RSH-006 |
@@ -284,10 +310,10 @@ can answer with or show. A code of another spec keeps the meaning that spec give
 | `NO_SERIES_TODAY` | No series of the instrument expires on its current session date; the Decision ends as NO_TRADE | REQ-SIG-005, 12 §4 |
 | `VENUE_REJECTED` | The venue rejected an order and the adapter maps its code to no other reason; the venue's own text is shown beside it (§4) | REQ-A-018, 10 §3 |
 | `HISTORY_NOT_READY` | Option history is below the readiness gate | REQ-MD-022 |
-| `VENUE_NOT_READY` | The venue is not READY | REQ-PRT-014 |
+| `VENUE_NOT_READY` | The venue is not READY; or paper Dry Run is turned off, or the paper manual route is set to ACCOUNT, and no paper account is READY (16 §4a) | REQ-PRT-014, REQ-REL-005 |
 | `ORDER_UNKNOWN`, `EXPOSURE_RECONCILING`, `SELL_OVERLAP` | New exposure is blocked on that ExposureKey | REQ-SAF-003 |
 | `SELL_WOULD_EXCEED_LONG` | A sell would exceed the attributable long. Also shown as the cause of an exit that has no room | REQ-PRT-015, 13 §1 |
-| `SESSION_CLOSED` | An exit of the owner's own is asked outside the contract's session; also shown as the state of a protective sell that waits for the session | 13 §5c, 08 T-FSM-267 |
+| `SESSION_CLOSED` | An exit of the owner's own is asked outside the contract's session; also shown on a Decision whose session has ended (12 §5), on an entry refused before dispatch (08 T-FSM-233), and as the state of a protective sell that waits for the session | 13 §5c, 08 T-FSM-267 |
 | `TRADE_WINDOW_CLOSED` | An entry is asked for a position that the open liquidation window would sell at once; also shown on a Decision | 13 §5d, 12 §5 |
 | `ORDER_OF_RUNNING_EXIT` | `orders.modify` names an order of the stop ladder | 13 §5c |
 | `MARKET_SELL_REFUSED_LIVE_SELL`, `NO_DURABLE_RECORD`, `ACCOUNT_SUBMIT_HOLD` | Shown as the cause of an exit that is HELD, or of a protective sell that waits (`exit.waits_for`, §4) | 13 §5, 05 §1a |
@@ -298,13 +324,66 @@ can answer with or show. A code of another spec keeps the meaning that spec give
 | `LEG_EXPOSURE` | Spread entries are blocked on the account after a leg divergence | REQ-SPR-007 |
 | `CONFIG_VALIDATION_FAILED` | A config or Studio draft fails validation. A settings draft that carries `mode.environment` or a `mode.dry_run.*` field fails it (§4) | REQ-CFG-003, REQ-A-005 |
 | `RULE_UNSUPPORTED`, `RULE_PARAMETER_INVALID` | A definition uses a primitive or a value the catalogue does not allow | REQ-STU-003, REQ-STU-006 |
-| `PREVIEW_REQUIRED` | Apply names a draft that changed since its preview | REQ-STU-006 |
+| `PREVIEW_REQUIRED` | Apply names a draft that changed since its preview, or that no Preview has replayed | REQ-STU-006 |
+| `NO_SESSION_TO_REPLAY` | Preview of a draft while no stored session holds every instrument it reads | REQ-STU-006, 12 §9.5 |
 | `SLOT_CAPACITY_EXCEEDED` | The plan would need more market-data subscriptions than the provider's certified capacity | REQ-STU-014 |
 | `DEFINITION_REFERENCED` | Archive of a scanner that an ACTIVE or PAUSED strategy uses | REQ-STU-008 |
+| `BUNDLE_NOT_READABLE` | The file of a config import cannot be read, or its checksum does not match | REQ-CFG-007 |
 | `DEFINITION_ARCHIVED` | A lifecycle command other than restore names an archived definition; a rollback or import would restore a strategy version that names an archived scanner | REQ-STU-010 |
 | `NO_DRAFT`, `NEVER_APPLIED` | Discard of a draft that does not wait, or with no applied version to return to | REQ-STU-006 |
 
 ## 4. Key payloads
+
+### Owner, sign-in and status (ADR-0045)
+
+The rules are in 21 §5. A password, a code or a TOTP secret in a command or an answer is never journaled
+and never logged. The answer to a resend therefore says that the command was accepted, without the code or
+secret the first answer carried. A code that was not seen was not confirmed either, so the next sign-in
+offers another.
+
+| Command | Body | Accepted answer |
+|---|---|---|
+| `owner.create` | `{"password", "password_again"}` | `{"recovery_code"}`; it opens the session |
+| `session.login` | `{"password", "totp"?}` | `{"recovery_code"?}`, with a code while one is due (21 §5) and no session is played. `totp` is sent when `system.status` says `"totp": true` |
+| `owner.set_password` | `{"password", "password_again"}`, re-authenticated | `{}` |
+| `owner.recover` | `{"recovery_code", "password", "password_again"}` | `{}`; it opens no session, and the next sign-in offers the next code |
+| `owner.new_recovery_code` | `{}`, re-authenticated | `{"recovery_code"}` |
+| `owner.confirm_recovery_code` | `{"recovery_code"}`, sent back by the page, not typed | `{}`; from now on this code counts, and no other. A code that is not the one offered last is refused with `INVALID_SHAPE` |
+| `owner.set_totp` | `{"enabled": true}`, then `{"enabled": true, "code"}`; or `{"enabled": false}`. Each re-authenticated | To the first: `{"secret"}`, held in memory only, and nothing is switched yet. Else `{}` |
+| `owner.finish_setup` | `{"show_again": true}` or `false` (25 §2) | `{}` |
+
+`QUERY system.status` adds these five fields to the engine status, platform mode and readiness. They are
+the only ones about the owner, the brokers and the market that a locked app is given:
+
+```json
+{ "data_state": "CHECKING" | "UPDATING" | "READY",
+  "owner": { "state": "NONE" | "PRESENT" | "SECRET_MISSING", "totp": false, "earlier_install": false },
+  "stops": { "running": true, "not_connected": ["ibkr"], "not_watched": false },
+  "alerts_waiting": 2,
+  "sessions": { "now": "2026-11-27T13:05:00-05:00", "instruments": [
+    { "id": "SPX", "state": "CLOSED", "reason": "EARLY_CLOSE",
+      "open": "2026-11-27T09:30:00-05:00", "close": "2026-11-27T13:00:00-05:00",
+      "next_open": "2026-11-30T09:30:00-05:00" } ] } }
+```
+
+- `data_state` is answered from the moment the lock is taken. It is `READY` once step 1 of the start has
+  ended (04 §6), also when it ended in HALTED. Until then every other operation is refused with
+  `PLATFORM_NOT_READY`, and `owner`, `stops`, `alerts_waiting` and `sessions` are absent. Nobody can be
+  signed in yet, so no other command is lost. A Quit asked before then is kept: the window says that it
+  follows when the check has ended, and it is then handled like any other.
+- `state` of the owner is `NONE` on a first run and `SECRET_MISSING` when the code of the same meaning (§3)
+  would be the answer to a sign-in. `earlier_install` is true when a first run finds the marker of 21 §2.
+- `stops` is what the locked page says about stops (21 §5). `running` is false until the start has
+  finished, while the trading core stalls (04 §7a), and while neither the journal nor `emergency.log` takes
+  a record. `not_connected` lists the linked and enabled brokers that are not connected. `not_watched` is
+  true while a session is played and a broker is linked.
+- `sessions` comes from the engine's calendar (11 §1) and is the regular session of each enabled
+  instrument. `state` is `OPEN`, `CLOSED` or `UNKNOWN`. `reason` is `OUTSIDE_HOURS`, `WEEKEND`, `HOLIDAY` or
+  `EARLY_CLOSE`; on an open day that closes early it is given from the open on. A day without a session has
+  no `open` and no `close`. A date the calendar does not hold is `UNKNOWN` and shown as "—".
+- `now` is the engine's time. While a session is played it is the virtual clock, and so are the sessions.
+- The `system` topic keeps the sessions current. The locked page has no topic, so it asks again every 5
+  seconds while it is shown. No page works a session out from the computer's clock.
 
 ### Preflight and place order
 
@@ -338,8 +417,14 @@ the quantity is checked, never resized (REQ-RSK-007, 30 §6).
 `"quick": true` → accepted `{ "command_id": "01JD…", "trade_id": "01JD…", "order_id": "01JD…" }`.
 A token is single-use, expires after `manual.preflight_token_ttl_s` (10 s), and is bound to
 venue, account, environment, contract, side, quantity, type, limit, the quote snapshot it was
-checked against, the config version and the mode version (REQ-API-006); any mismatch is refused
-with `PREFLIGHT_TOKEN_INVALID` and the field that changed.
+checked against, the config version and the values in force, and the mode version (REQ-API-006); any
+mismatch is refused with `PREFLIGHT_TOKEN_INVALID` and the field that changed.
+
+**The config version and the values in force (ADR-0046).** Every newly applied version voids every token,
+also one that holds only fields of the class `RESTART`. So does a waiting value that takes effect
+(`ConfigFieldsActivated`, 18 §Activation), whatever field it is. The refusal names the configuration as
+what changed, and the owner runs preflight again. Tokens are held in memory only, so none survives a
+restart.
 
 **Dispatch-time re-check (REQ-API-009, review H04).** A token proves the owner saw the checks;
 it is not permission to skip them. Immediately before dispatch, the AccountAuthority re-checks
@@ -416,6 +501,61 @@ In HALTED, `halt` is
 unhealthy conditions in `evidence`, while any HALT condition is unhealthy (REQ-SAF-002). When accepted it is journaled
 and the `safety` topic publishes the state that follows.
 
+### Stop, restart and kill switch (ADR-0044)
+
+`COMMAND system.shutdown` and `COMMAND system.restart` take `{}` or `{ "token": "st_01JD…" }`. Quit in each
+of its forms (08 §Platform mode) sends `system.shutdown`. While the journal holds no owner nothing can be
+open, and Quit stops the app without a question. The journal says so, never the keychain, and a journal
+that cannot be read does not say it. Where no engine runs (`ENGINE_STOPPED`, 25 §7, or NOT_UPDATED of 08
+§Update by hand) nothing can be asked: Quit ends the process at once, and the page has already said what to
+check at the broker. In every other case the engine asks for a confirmation when one of
+these holds, and no setting turns it off:
+
+- the moment lies inside the session window of REQ-API-007;
+- a position is open or an order can still fill, a simulated one too (REQ-REL-004);
+- what is open is not known: the start has not finished, or a venue in scope (18 §Activation, Flat) is
+  neither READY nor DEGRADED.
+
+The first call is then refused, and the refusal carries the engine's list:
+
+```json
+{ "reason_code": "STOP_NEEDS_CONFIRMATION", "message": "…",
+  "evidence": { "token": "st_01JD…", "in_session_window": true, "state_known": true,
+    "positions": [ { "position": "ibkr:paper:DU…:SPXW:SPX:20261112:5900:C", "side": "LONG", "qty": "10",
+                     "simulated": false, "protection": "AT_BROKER" } ],
+    "orders": [ { "order_id": "01JD…", "account": "ibkr:paper:DU…", "contract": "SPXW:SPX:20261112:5950:C",
+                  "side": "BUY", "open_qty": "5", "simulated": false, "state": "ACKED", "at_stop": "CANCELLED" } ],
+    "venues_not_ready": [], "halt": null, "fees_not_final": 0 } }
+```
+
+- `protection` says what is left when the app has ended: `AT_BROKER` (an order for the whole quantity
+  rests there; every stop ends with the app), `WITH_ENGINE` (simulated, so everything ends with the app),
+  `EXIT_RUNS` (the stop waits for this exit or this running buyback, whose orders are not listed again),
+  `LEG_EXPOSED` (a short leg is uncovered; it waits for you), `AWAITS_SETTLEMENT` (it only waits for
+  settlement and needs no order) or `NONE` (nothing covers the whole quantity: unprotected).
+- An order for a combination carries its legs, each with contract and side, in place of the two fields.
+- `at_stop` is `CANCELLED` for an entry order, `STAYS` for an order that reduces risk and rests at the
+  broker, `ENDS` for a simulated one, and `MAY_FILL` for one that is UNKNOWN or in its late-fill watch.
+- `fees_not_final` counts receipts and is information; it asks for no confirmation by itself.
+- **The token** is good for one use, and the second call carries it with a new idempotency key. The list
+  holds no price, so a price never voids it. The call is refused with the new list when a position or an
+  order is new, a quantity is larger, a `protection` became anything but `AT_BROKER` or
+  `AWAITS_SETTLEMENT`, an `at_stop` became `MAY_FILL`, a venue is newly not ready, or a halt is new. A list
+  that only became shorter needs no new confirmation.
+
+**When the owner is asked** (08 T-FSM-319). From the acceptance on, the `system` topic carries the stop: when
+it began, whether it ends in a quit or a restart, and whether the owner is asked. Once the owner is asked it
+also carries the list above, reduced to what is unfinished, and its token; an empty list says that
+everything has finished, and the window says so. `COMMAND system.answer_stop` takes
+`{ "answer": "QUIT_ANYWAY", "token": "st_01JD…" }` or `{ "answer": "KEEP_RUNNING" }`. The rule of the token
+holds for the first, which is refused with `STOP_NEEDS_CONFIRMATION`. Before the owner is asked either
+answer is refused with `PLATFORM_STOPPING`, and with `UNKNOWN_ID` when no stop runs. Like every command it
+needs the owner's session.
+
+**Kill switch.** `COMMAND mode.set_kill_switch` `{ "engaged": true }` acts at once.
+`{ "engaged": false, "confirm": true }` releases it; without `confirm` the release is refused with
+`CONFIRMATION_REQUIRED`, whose evidence says what starts again (16 §4).
+
 ### Instrument switch
 
 `COMMAND market.set_focus` `{ "symbol": "SPY" }` → accepted, or refused with
@@ -451,7 +591,7 @@ an order is shown: the `orders` and `spreads` topics, `QUERY trades.timeline` an
 `QUERY orders.trace`.
 
 ```json
-{ "reject": { "reason_code": "VENUE_REJECTED", "message": "ibkr rejected the order (code 201)",
+{ "reject": { "reason_code": "VENUE_REJECTED", "message": "ibkr did not accept the order (code 201). Read …",
               "venue_text": "The broker's own words, unchanged" } }
 ```
 
@@ -564,7 +704,8 @@ when the engine stops; only an applied version is journaled.
   nothing. This rule does not speak for the two `mode.manual_route.*` fields: what their value
   is compared with is part of the text that is not written here (below).
 
-`COMMAND config.validate` takes the draft and checks it as a whole (08).
+`COMMAND config.validate` takes the draft and checks it as a whole (08). Its answer, and the rollback
+and the import that go through the same check, are under "Config check" below.
 
 `COMMAND config.apply` `{ "draft_hash": "9f1c…" }` → accepted `{ "command_id": "01JD…" }`. The
 command names the draft and no section. It makes one version from the whole draft, or none:
@@ -663,6 +804,100 @@ key is a content hash (05 §1): the SHA-256 of the cause and the body hash. Ever
 trade or a receipt names then has a stored body (REQ-CFG-005), and `QUERY config.section`
 always answers with a version.
 
+### Config check (ADR-0047)
+
+`COMMAND config.validate` is a check command (§1). It says what an Apply, a Restore or an import would do
+before anything changes, so a page never works out by itself which change needs the password or when it
+takes effect (REQ-UI-056). It takes `{ "draft_hash": "9f1c…" }`, a draft saved or imported, or
+`{ "rollback_to": 41, "values": {} }`, and answers:
+
+```json
+{ "base": 44, "draft_hash": "9f1c…", "valid": true,
+  "fields": [
+    { "field": "risk.max_daily_loss_owner", "old": "1000.00", "new": "1500.00", "problem": null,
+      "takes_effect": "NOW", "reauth": "RAISES_RISK_LIMIT" },
+    { "field": "market.option_bar_sessions", "old": 5, "new": 7, "problem": null,
+      "takes_effect": "RESTART", "reauth": null } ],
+  "left_out": [],
+  "strategies": [
+    { "id": "st_m2x9d1ab", "version": 3, "refused": null, "reauth": null } ] }
+```
+
+- `base` is the latest version the check compared with. `draft_hash` is null for a rollback.
+- `fields` holds each field that would change or is refused, and no other. `old` is its value in `base`,
+  `new` the value asked for. `problem` is null or says why the value cannot be used, by the rule of 05 §5.
+- `valid` is false when a field has a problem or nothing would change. A draft is then no longer held
+  ("The life of a draft"): the owner corrects the values and saves again.
+- `takes_effect` is `NOW`, `NEXT_TRADE`, `NEXT_FLAT` or `RESTART`, and null beside a problem. It is `NOW`
+  when the new value equals the one in force, and for a `NEXT_FLAT` field whose scope is flat (18
+  §Activation). It is what holds at the check; the outcome on the `config` topic is what happened.
+- `reauth` is null or why the change needs the password (21 §5): `RAISES_RISK_LIMIT` or
+  `AUTOMATIC_BUYBACK`. The live manual route joins with the text ADR-0038 leaves open. The page lists these
+  changes first and asks for the password there.
+- `left_out` names the fields of an earlier version or a bundle that this build does not have.
+- `strategies` names each strategy version that a rollback or an import would bring back. `refused` is null,
+  or `DEFINITION_ARCHIVED` for one that stays out (Studio, below). Both lists are empty for a draft that
+  `config.save_draft` made.
+
+**What raises a risk limit.** The new value is compared with the one in `base`:
+
+- a number of Risk Rails (18) that goes up, `risk.capital_cap` that goes to unset,
+  `risk.max_daily_loss_account` that goes to 0, which is off, and `risk.size_on_full_premium` that goes to
+  false;
+- because trades get larger or more of them can be open, also inside a strategy version that comes back:
+  `shield.{shield}.hard_stop_pct` that goes down, and `lane.{lane}.shield` that changes to a shield with a
+  lower hard stop, both while the new `risk.size_on_full_premium` is false (30 §3);
+  `lane.{lane}.per_trade_risk_pct` that goes up or to unset, and `lane.{lane}.max_concurrent` that goes up.
+
+What the engine cannot compare counts as raised. No password is asked where the risk falls:
+`risk.max_daily_loss_account` from 0 to a figure, `risk.capital_cap` from unset to a figure, and
+`risk.max_daily_loss_owner` to 0, which refuses every entry (30 §4). `trade.cancel_entry_remainder_on_flat`
+is no limit.
+
+**The page asks, the engine does not rely on it.** The page sends the check before it offers Apply, Restore
+or the apply of an import, and shows the answer. `config.apply` and `config.rollback` are checked again as a
+whole when they come, and one that needs the password and has none is refused with `REAUTH_REQUIRED`.
+
+`COMMAND config.rollback` `{ "version": 41, "values": {}, "base": 44 }`, with `reauth` where the check asks
+for it, is refused with `UNKNOWN_ID` when `base` is no longer the latest version: the owner has then seen an
+answer that no longer holds. `COMMAND config.import` `{ "bundle": "…", "values": {} }` answers with a
+`draft_hash` as `config.save_draft` does. A bundle that cannot be read, or whose checksum does not match, is
+refused with `BUNDLE_NOT_READABLE`.
+
+**An earlier version or a bundle of another build.** A field it does not have keeps its latest value. A value
+outside today's bounds is a problem of the check and is never changed in silence. It closes no version
+(REQ-CFG-003): the page opens the whole change for editing, with that value marked, and sends the owner's
+corrections as `values`, which replace the values of the version or the bundle. `values` may hold only what
+`config.save_draft` accepts; anything else is refused as it is there. So the strategy versions come
+back with the settings, which a new `config.save_draft` could not do.
+
+**The facts of the instruments,** the fields of 18 with the default "per seed", are not the owner's to change.
+An export leaves them out, a rollback takes them from the latest version, and a draft or a bundle that holds
+one has a problem there.
+
+### In-app alerts (ADR-0047)
+
+The rules are in 17 §1a. An alert has one shape in `QUERY alerts.inbox` and on the `alerts` topic. `scope`
+is what the alert is about, so that the page can open it:
+
+```json
+{ "alert_id": "01JD…", "key": "risk.protection.coverage_gap.v1", "severity": "CRITICAL",
+  "text": "…", "scope": { "kind": "trade", "id": "01JD…" },
+  "first": "2026-11-12T10:31:05-05:00", "last": "2026-11-12T10:34:05-05:00", "times": 4,
+  "closed": null, "acknowledged": null, "waits_for_owner": true }
+```
+
+- `QUERY alerts.inbox` `{ "before": null }` returns first every alert that is not finished, whatever its
+  age, then the finished ones of the last `alerts.in_app.retention_days` days, newest first, in pages:
+  `before` names the last alert the page holds.
+- The `alerts` topic holds the alerts that wait for the owner, and their number is the count in the top bar.
+  An INFO or WARNING alert is only in the inbox.
+- `COMMAND alerts.ack` `{ "alert_id": "01JD…" }` acknowledges one alert. A second one for the same alert is
+  accepted and changes nothing. It needs the owner's session and works in every safety state.
+- `QUERY system.status` carries `alerts_waiting`, that number and nothing else about them, because the
+  Login page may not show what they say. While the app is locked and its window is visible, that page asks
+  every 5 seconds: no topic carries the number there, so REQ-API-004 holds.
+
 ### Spread exits and working spread orders (REQ-UI-027)
 
 `QUERY spreads.exits_preview` `{ "trade_id", "take_profit_pct", "stop_loss_pct" }` returns the
@@ -695,13 +930,18 @@ Every Studio command uses the command envelope of §1, and its outcome arrives o
 `scanner_ids` is an explicit list stored in the version (REQ-STU-005). `wealth_plan` names the
 plan the strategy's results count toward and whose stage capital bounds its size; it never raises one
 (REQ-SIG-004, REQ-WM-015).
+**Starter templates** `QUERY studio.templates` →
+`{"templates":[{"template":"spx_oss_2m","kind":"STRATEGY","name":"…","reads":["SPX"],"listens_to":["spx_oss_call_2m","spx_oss_put_2m"],"definition":null}]}`.
+`reads` names the instruments it needs data for, `listens_to` the scanner templates a strategy needs first,
+and `definition` the definition last made from it, or null. `COMMAND studio.create {"template":"spx_oss_2m"}`
+makes a DRAFT of it, and is refused with `UNKNOWN_ID` while a scanner it listens to has not been made.
 **Validate** `COMMAND studio.validate {"draft_version": 4}` → accepted, then on `studio`:
 `{"id":"st_m2x9d1ab","draft_version":4,"state":"VALIDATED","warmup_bars":{"sc_7f3k2q4m":34},"slot_use":{"current":61,"adds":8,"limit":95},"draft_hash":"9f1c…"}`
 or `{"state":"REJECTED","reason_code":"RULE_PARAMETER_INVALID","evidence":{"path":"condition.members[1].min","allowed":"0–100","got":155}}`.
 `slot_use` counts market-data subscriptions against the provider's certified capacity (REQ-STU-014).
 **Preview** `COMMAND studio.preview` (no body; it runs the draft saved beside the definition, or the applied version when there is none) → accepted with the result:
-`{"engine":"REPLAY","label":"SIMULATED · …","kind":"SCANNER|STRATEGY","draft_hash":"9f1c…","sessions":5,"from":…,"to":…,"counts":[{"key":"moments","count":815},…],"samples":[{"at":…,"outcome":"SIGNAL|ENTRY|BYPASSED|OUTSIDE_WINDOW|COOLING|ONLY_IF_FAILED|ONLY_IF_SKIPPED|NO_STRIKE|NO_GO_WAIT|NO_GO|INSUFFICIENT_DATA","scanner":"…","contract":"…","strike":…,"premium":…,"gates":[{"name":"signal|only_if|confirm","verdict":"PASS|FAIL|SKIP","recorded":[{"path":[0],"on":"…","frame":"2m","type":"…","result":"PASS|FAIL|SKIP|NOT_EVALUATED","reason":"CODE: text"}],"note":"bars:150/200"}]}],"samples_total":78,"skipped":[{"code":"INSUFFICIENT_BARS","count":3}],"conditions":[{"gate":"signal","path":[0],"type":"…","on":"…","frame":"2m","pass":14,"fail":615,"skip":0,"not_evaluated":0}],"notes":["…"]}`.
-`counts` for a scanner are `moments` (judged), `passed` (every condition true), `cooled` (held back by its cooldown) and `fired`; for a strategy they are `heard` and the number of signals that ended in each outcome. A scanner is judged at every close of its smallest time frame, on completed bars only; it fires at most one strike per direction, the one nearest the middle of its premium band, with its cooldown per contract (REQ-SIG-003). A strategy takes each signal through the trade window, cooling, Only-if, strike selection, the wait after a NO-GO and VOG with its data rules and bypass, in that order (REQ-SIG-006); the limit on open trades is not judged. A condition the engine cannot judge on that chart is SKIP with a reason code, never PASS (`INSUFFICIENT_BARS`, `STALE`, `NO_BARS`, `NO_VALUE`, `NO_VOLUME`, `FRAME_NOT_BUILT`, `NOT_BUILT`). `engine` is always `REPLAY`: Preview runs on the Rust replay engine with the one evaluator (REQ-STU-006, ADR-0028). No order is placed, no message is sent, no subscription changes. The engine remembers the `draft_hash` it last previewed for each definition.
+`{"engine":"REPLAY","label":"SIMULATED · …","kind":"SCANNER|STRATEGY","draft_hash":"9f1c…","sessions":5,"synthetic_sessions":1,"from":…,"to":…,"counts":[{"key":"moments","count":815},…],"samples":[{"at":…,"outcome":"SIGNAL|ENTRY|BYPASSED|OUTSIDE_WINDOW|COOLING|ONLY_IF_FAILED|ONLY_IF_SKIPPED|NO_STRIKE|NO_GO_WAIT|NO_GO|INSUFFICIENT_DATA","scanner":"…","contract":"…","strike":…,"premium":…,"gates":[{"name":"signal|only_if|confirm","verdict":"PASS|FAIL|SKIP","recorded":[{"path":[0],"on":"…","frame":"2m","type":"…","result":"PASS|FAIL|SKIP|NOT_EVALUATED","reason":"CODE: text"}],"note":"bars:150/200"}]}],"samples_total":78,"skipped":[{"code":"INSUFFICIENT_BARS","count":3}],"conditions":[{"gate":"signal","path":[0],"type":"…","on":"…","frame":"2m","pass":14,"fail":615,"skip":0,"not_evaluated":0}],"notes":["…"]}`.
+`counts` for a scanner are `moments` (judged), `passed` (every condition true), `cooled` (held back by its cooldown) and `fired`; for a strategy they are `heard` and the number of signals that ended in each outcome. A scanner is judged at every close of its smallest time frame, on completed bars only; it fires at most one strike per direction, the one nearest the middle of its premium band, with its cooldown per contract (REQ-SIG-003). A strategy takes each signal through the trade window, cooling, Only-if, strike selection, the wait after a NO-GO and VOG with its data rules and bypass, in that order (REQ-SIG-006); the limit on open trades is not judged. A condition the engine cannot judge on that chart is SKIP with a reason code, never PASS (`INSUFFICIENT_BARS`, `STALE`, `NO_BARS`, `NO_VALUE`, `NO_VOLUME`, `FRAME_NOT_BUILT`, `NOT_BUILT`). `engine` is always `REPLAY`: Preview runs on the Rust replay engine with the one evaluator (REQ-STU-006, ADR-0028). No order is placed, no message is sent, no subscription changes. The engine remembers the `draft_hash` it last previewed for each definition. `synthetic_sessions` counts those of `sessions` that were made and not recorded; when it is above zero the screen says so beside the result. A Preview with no session to replay is refused with `NO_SESSION_TO_REPLAY` and leaves the remembered hash as it was (12 §9.5).
 **Apply** `COMMAND studio.apply {"draft_hash":"9f1c…","base_version":2}` → accepted, then `{"state":"APPLIED","id":"st_m2x9d1ab","version":3,"config_version":88,"live_approved":false}`.
 Apply swaps one immutable plan (REQ-STU-007). Refused with `PREVIEW_REQUIRED` when the draft changed since its preview,
 `CONFIG_VALIDATION_FAILED`, `RULE_UNSUPPORTED` or `SLOT_CAPACITY_EXCEEDED`. A new strategy version starts
@@ -755,9 +995,10 @@ trades continue under their recorded version.
 
 ### Research runs (33)
 
-`COMMAND research.start_run` names the registered study, the strategy version and the recorded
-sessions; 33 defines the fields. A run of a study that is not registered is refused
-(REQ-RSH-004). Progress and the finished or failed result arrive on the `research` topic.
+`COMMAND research.start_run` names the registered study, the strategy version, the recorded
+sessions and the starting capital (33 §5); 33 defines the fields. A run of a study that is not
+registered is refused (REQ-RSH-004), and so is a synthetic session, whose result is no evidence. Progress and the finished or failed result arrive on the
+`research` topic.
 `QUERY research.runs` lists runs with their state. `QUERY research.report` returns one run's
 report: in-sample, out-of-sample and walk-forward results apart, the number of variants tried,
 and every result with its sample size and uncertainty (REQ-RSH-005, REQ-RSH-008). The headless
@@ -768,11 +1009,27 @@ binary serves the same three operations for CI.
 `QUERY recorder.status` returns whether the recorder is writing, the last write per instrument
 and the reason when it is stopped (REQ-RSH-002, REQ-MD-024).
 
-`QUERY player.sessions` lists the recorded and synthetic sessions. `COMMAND player.control`
-`{ "action": "LOAD" | "PLAY" | "PAUSE" | "STEP", "session": "…" }` drives the replay adapter.
-It is accepted only while the engine runs on simulated or replayed data; otherwise it is refused
-with `NOT_SIMULATOR_MODE` (REQ-UI-005, REQ-UI-046). The `player` topic carries the loaded session, its position in time and whether
-it is playing. The events drawer reads the `events` topic.
+`QUERY player.sessions` lists the recorded and synthetic sessions, each with its kind. `COMMAND
+player.control` `{ "action": "LOAD", "session": "…", "start_capital": "…", "runs": "SHIPPED" | "OWN" }`
+enters a session, and `{ "action": "PLAY" | "PAUSE" | "STEP" | "LEAVE" }` drives or ends it (33 §5).
+`start_capital` is the owner's input in USD: a LOAD without it, or with zero or less, is refused with
+`INVALID_SHAPE`, and the page proposes no figure. `runs` names the settings and definitions that play: the
+shipped ones, or a copy of the owner's. `SHIPPED` for a recorded session, and `OWN` for the sample day
+while no strategy of the owner is ACTIVE, are refused with `INVALID_SHAPE`. The first LOAD ends the
+first run (25 §2). A LOAD is refused with `REPLAY_NOT_FLAT` unless every linked account is flat
+(18 §Activation), and with `HALTED_RESUME_REQUIRED` while the platform is HALTED. The other actions
+without a loaded session are refused with `NOT_SIMULATOR_MODE` (REQ-UI-005, REQ-UI-046). LOAD and LEAVE
+restart the app, so they ask for the confirmation of a restart where it is needed and then carry its `token` (Stop, restart
+and kill switch).
+
+While a session is loaded, `orders.*`, `spreads.*`, `positions.*`, `market.set_focus` and
+`mode.set_kill_switch` act on the played session only, and `player.control`, `session.*`, `system.*`,
+`alerts.ack` (for the alerts of the run, 17 §1a) and `doctor.run` work as always. Every other command that
+changes something is refused with `SESSION_LOADED`.
+
+The `player` topic carries the loaded session, its kind, its starting capital, what `runs`, its position in
+time, whether it is playing, and whether a linked broker is not watched meanwhile (33 §5). The events drawer
+reads the `events` topic.
 
 ## 5. Event topics (REQ-API-004)
 
@@ -803,8 +1060,8 @@ Event envelope:
 
 | Topic | Key | Snapshot | Delta |
 |---|---|---|---|
-| `system` | — | engine status, platform mode, readiness | status changes |
-| `mode` | — | environment, dry run per env, kill switch | changes |
+| `system` | — | engine status, platform mode, readiness, the sessions of today (§4), the planned stop while it runs (§4) | status changes, a session opened or closed, each change of the stop |
+| `mode` | — | environment, dry run per env, manual route per env, kill switch | changes |
 | `safety` | — | safety state, each block with scope and reason, the HALT cause | state change, block added or cleared |
 | `venues` | — | each venue's state and accounts | state changes, the stage a connect attempt reached |
 | `quotes` | `{symbol}` | underlying quote with age and quality | each quote |
@@ -822,12 +1079,13 @@ Event envelope:
 | `scanners` | — | scanners and OSS status | status, signal |
 | `studio` | — | definitions with state, version and live approval | created, draft saved, renamed, applied, paused, resumed, archived, restored, approval granted or withdrawn, refused |
 | `wealth` | — | the active plan's state in the environment in force | postings, a change of what is in use |
-| `alerts` | — | unacknowledged in-app alerts | new, acked |
+| `alerts` | — | the in-app alerts that wait for the owner (17 §1a) | raised, raised again, closed, acknowledged |
 | `health` | — | readiness strip, invariants, feed ages, recorder state, Doctor summary | changes |
 | `latency` | — | histogram summaries | every 5 s |
 | `config` | — | the latest version, and every waiting field with its value in force and its value waiting | applied, rejected, a waiting value took effect |
 | `research` | — | runs in progress | progress, finished, failed |
-| `player` | — | loaded session, position, playing or paused | each change |
+| `player` | — | loaded session, its kind, starting capital, what runs, position, playing or paused, a linked broker that is not watched | each change |
+| `risk` | — | in the environment in force, for the real and the Dry Run book: the loss counted today over all accounts with the owner's limit, and the same for each account with its own limit, or no limit when it is off (30 §4) | a changed figure or limit, a new day |
 
 A connect attempt reports the stage it reached (reach, authenticate, entitlements, accounts
 found) and the exact reason for a failure on the `venues` topic (REQ-UI-041).
