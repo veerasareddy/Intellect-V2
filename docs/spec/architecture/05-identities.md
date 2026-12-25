@@ -20,7 +20,7 @@ generated into the UI contract (REQ-API-008).
 | TradeId | UUIDv7; display `T-` + 6 base32 chars | `T-7F3K2Q` | Created only when an order is about to be sent (REQ-A-021). The six characters come from the id's random part, because a version-7 id starts with the time |
 | OrderId | UUIDv7 | `01J…` | Intellect's identity of an order. **Never sent as a native broker ID** and never truncated into one (R03); the venue sees a NativeOrderIdentity (§1a) |
 | NativeOrderIdentity | Per venue: native order ID, stable host ID, client reference, connection | `{ibkr, paper, DU…, order_id 30412, perm_id 1840023391, order_ref "I2K7Q3M9X1P", client_id 701}` | Allocated and journaled **before** the order's durable commit (§1a) |
-| ExecKey | `(venue, environment, account, native_exec_id, correction_seq)` | `(ibkr, paper, DU1234567, 0000e0d5.6730f1a2.01, 1)` | Dedupe key (REQ-ACC-001). Native execution IDs are unique only inside one broker account, so they are never deduplicated across venue, environment or account (R02). A correction keeps the base ID, increments `correction_seq` and links `corrects` to the key it replaces. Its text joins the five parts with colons, the account by its number: `ibkr:paper:DU1234567:0000e0d5.6730f1a2.01:1`. A native ID can hold a colon, so the text is read from both ends: three parts from the left, the sequence from the right (ADR-0050) |
+| ExecKey | `(venue, environment, account, native_exec_id, correction_seq)` | `(ibkr, paper, DU1234567, 0000e0d5.6730f1a2.01, 1)` | Dedupe key (REQ-ACC-001). Native execution IDs are unique only inside one broker account, so they are never deduplicated across venue, environment or account (R02). A correction keeps the base ID, increments `correction_seq` and links `corrects` to the key it replaces. It belongs to the order and the trade of the execution that it corrects, whatever else it names (09 §3). Its text joins the five parts with colons, the account by its number: `ibkr:paper:DU1234567:0000e0d5.6730f1a2.01:1`. A native ID can hold a colon, so the text is read from both ends: three parts from the left, the sequence from the right (ADR-0050) |
 | CommandId | UUIDv7 | | One per command of the UI contract (19) |
 | IdempotencyKey | For what the engine produces (a signal, an action on a trade): SHA-256 of the logical operation (`trade_id`, action, params). For an owner command: 32 random bytes made by the UI once per user action, written as 64 hexadecimal characters on the wire. Both forms are 32 bytes, the one form the journal stores (10 §2) | | Same key twice → original outcome, no second effect (REQ-A-017). The UI reuses a key only to send the same action again, with the same `command_id`; a new action always has a new key, so a deliberate repeat (engaging the kill switch twice, saving a setting back to an earlier value) is a new command. Where a processed key is remembered is stated below the table |
 | EventId | UUIDv7 per journal record | | Distinct from idempotency key and payload hash |
@@ -71,8 +71,8 @@ engine holds no key for an order whose submit reply is lost. Three rules cover i
 | # | Rule |
 |---|---|
 | 1 | M1b certifies whether tastytrade accepts a client reference and echoes it on every status and execution (T-CONF-008). If it does, `client_ref` is sent, `lookup` is `BY_CLIENT_REF`, and rules 2 and 3 are not needed |
-| 2 | If it does not, `lookup` is `HISTORY_ONLY` and the adapter keeps **at most one submit in flight per account**: the next submit waits until the previous one has its reply or is resolved. Risk-reducing cancels are never held back by this rule. Of the submits that wait, an exit goes first, then a protective sell (ADR-0041) |
-| 3 | A submit whose reply is lost makes the order UNKNOWN (08 §Order) and blocks its ExposureKey, as on any venue. It is resolved before the next submit on that account, by comparing the venue's live orders and order history with the journal. Exactly one order that the journal does not know, created after the submit was written, with the same contract, side, quantity, type and price, is the order: its ID is recorded and the order continues from the venue's status. No such order, on a history certified to include closed and cancelled orders (T-CONF-009), is the evidence for NOT_ACCEPTED. Anything else (two unknown orders, a partial match) stays UNKNOWN and takes the owner path. The hold of rule 2 ends when the comparison has run: every venue order ID it saw is then in the journal, so the next comparison starts from a known set |
+| 2 | If it does not, `lookup` is `HISTORY_ONLY` and the adapter keeps **at most one submit in flight per account**: the next submit waits until the previous one has its reply or the comparison of rule 3 has run. Risk-reducing cancels are never held back by this rule. Of the submits that wait, an exit goes first, then a protective sell (ADR-0041) |
+| 3 | A submit whose reply is lost makes the order UNKNOWN (08 §Order) and blocks its ExposureKey, as on any venue. Before the next submit on that account it is looked for, by comparing the venue's live orders and order history with the journal. Exactly one order that the journal does not know, created after the submit was written, with the same contract, side, quantity, type and price, is the order: its ID is recorded and the order continues from the venue's status. No such order, on a history certified to include closed and cancelled orders (T-CONF-009), is the evidence for NOT_ACCEPTED. Anything else (two unknown orders, a partial match) stays UNKNOWN and takes the owner path. The hold of rule 2 ends when the comparison has run: every venue order ID it saw is then in the journal (`VenueOrdersCompared`), so the next comparison starts from a known set. The paragraph below says when it has run |
 
 **The account's submit hold (ADR-0041).** Rules 2 and 3 can hold back a stop, so the wait has an end and is
 never silent. A created order that waits behind an earlier submit goes on when that submit has its reply.
@@ -81,9 +81,20 @@ ends NOT_SENT with the reason `ACCOUNT_SUBMIT_HOLD`, and nothing new is created 
 comparison of rule 3 has run. In that time an exit is HELD and a protective sell waits, both with that
 reason and CRITICAL (08 T-FSM-045 and T-FSM-280).
 
+**When the comparison has run (ADR-0052).** An answer is complete when the venue has sent its live
+orders and its order history to their end. Each complete answer, asked for after the submit's
+release, is compared with every open lost order before its ids count as known. An order of another
+contract or side is no partial match. The comparison has run with the first complete answer that
+shows exactly one match, or two, or a partial match. When a complete answer shows none, the venue's
+list can be late. Then it has run for every other submit only when `order.unknown_min_settle_s` has
+passed since the submit was released, and until then it is asked again. Only for an exit or a
+protective sell that differs from every lost order in its contract or its side has it run with that
+first answer, because the two can never be taken for each other. The hold never waits for
+`VenueOrdersCompared` to be durable: after a restart without it the comparison runs again.
+
 Outside rule 3, attribute matching (same contract, side, quantity and limit near the same time) is
 shown to the owner as a candidate, never used as evidence by the engine. Rule 3 is evidence only
-because rule 2 guarantees that a single request was outstanding.
+because rule 2 guarantees that no second request was outstanding that could be taken for the lost one.
 
 **Execution scope.** `ExecKey` (table above) scopes every native execution ID to its venue,
 environment and account. Raw native IDs, the correction lineage (`corrects`) and the venue's

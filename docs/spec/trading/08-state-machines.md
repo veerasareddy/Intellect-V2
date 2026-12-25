@@ -95,7 +95,7 @@ stateDiagram-v2
 | PLANNED | Operational refusal at the re-check before dispatch (REQ-API-009), venue refusal before send, or the entry order is withdrawn because its record did not become durable in time (10 §2) | ABANDONED(reason) | T-FSM-008 |
 | ENTRY_WORKING | First confirmed entry fill | OPEN (protection obligated) | T-FSM-010 |
 | ENTRY_WORKING | The entry order has ended with 0 fills: CANCELLED, REJECTED, EXPIRED or NOT_ACCEPTED; or its late-fill watch has ended with 0 fills. While that watch lasts, the trade stays as it is | ABANDONED | T-FSM-011 |
-| ABANDONED | An execution of its entry order arrives | ABANDONED unchanged; a continuation trade (`continuation_of` = this trade, same policy) opens with protection obligated, as after a FINAL trade; CRITICAL `trade.fill_after_final` | T-FSM-313 |
+| ABANDONED | An execution of its entry order arrives | ABANDONED unchanged; a continuation trade (`continuation_of` = this trade, same policy) opens with protection obligated, or the execution joins the one that is still open (09 §3), as after a FINAL trade; CRITICAL `trade.fill_after_final` | T-FSM-313 |
 | OPEN | Further entry fill | OPEN (protection required qty grows) | T-FSM-012 |
 | OPEN | Exit decided: protective sell starts filling, shield exit, liquidation window (13 §5d), or owner exit | EXITING | T-FSM-013 |
 | EXITING | Exit fill, ledger qty still > 0 | EXITING | T-FSM-014 |
@@ -107,7 +107,7 @@ stateDiagram-v2
 | CLOSED_FINAL | Late fee or execution correction | CLOSED_FINAL (receipt REVISED n+1, wealth correction posting) | T-FSM-018 |
 | any non-terminal | Broker and ledger quantities differ | same state + RECONCILING overlay; entries blocked on ExposureKey | T-FSM-019 |
 | RECONCILING overlay | Quantities agree again | overlay cleared | T-FSM-020 |
-| OPEN or EXITING | Attempt to mark FAILED | refused `FILL_EVIDENCE_PRESENT` | T-FSM-021 |
+| OPEN or EXITING | Something would end the trade as failed | same state: no command, no report and no function can ask for it, because a trade has no such state (ADR-0052) | T-FSM-021 |
 | OPEN or EXITING | Ledger qty 0 and broker position 0, but an order of the trade that can add exposure (ENTRY, including UNKNOWN or CANCEL_PENDING) is not terminal | FLAT_ENTRY_WORKING (no receipt, protection NONE, entry reservation kept) | T-FSM-134 |
 | FLAT_ENTRY_WORKING | Further entry fill | OPEN (new lot; an exit that still runs takes it; otherwise protection obligated at once when the policy asks for it, or CRITICAL `protection.gap` says that the entry filled again and nothing protects the position) | T-FSM-135 |
 | FLAT_ENTRY_WORKING | Every order of the trade terminal with evidence, ledger 0, broker 0 | FLAT_PENDING_FINAL (receipt PROVISIONAL) | T-FSM-136 |
@@ -119,7 +119,7 @@ stateDiagram-v2
 | EXPIRY_PENDING_SETTLEMENT | Broker reports expiry, exercise, assignment or cash settlement for every open lot, by the evidence certified for that venue (31 §5a) | FLAT_PENDING_FINAL (receipt PROVISIONAL; settlement value recorded) | T-FSM-165 |
 | EXPIRY_PENDING_SETTLEMENT | Exercise or assignment delivers stock | FLAT_PENDING_FINAL for the option trade + EXTERNAL/UNRESOLVED allocation for the delivered position, CRITICAL `position.delivered_at_expiry` | T-FSM-166 |
 | EXPIRY_PENDING_SETTLEMENT | No broker report by `expiry.settlement_report_timeout_h` | stays; RECONCILING overlay; CRITICAL `engine.reconciliation.incomplete` | T-FSM-167 |
-| CLOSED_FINAL | Execution arrives that changes quantity (not a fee or price correction) | CLOSED_FINAL unchanged; a continuation trade (`continuation_of` = this trade, same policy) opens with protection obligated; CRITICAL `trade.fill_after_final` | T-FSM-139 |
+| CLOSED_FINAL | Execution arrives that changes quantity (not a fee or price correction) | CLOSED_FINAL unchanged; a continuation trade (`continuation_of` = this trade, same policy) opens with protection obligated, or the execution joins the one that is still open (09 §3); CRITICAL `trade.fill_after_final` | T-FSM-139 |
 
 ABANDONED and CLOSED_FINAL are terminal. A trade with fill evidence can only end through
 CLOSED_FINAL (REQ-ACC-006); an execution that opened a continuation trade counts for that trade
@@ -911,7 +911,7 @@ it is this build's.
 | From | Event | To | Test |
 |---|---|---|---|
 | — | There is no `intellect.db`, or it holds this build's schema and this build's version is journaled in it | Normal start (04 §6) | T-FSM-330 |
-| — | It holds this build's schema, and this build's version is not journaled: the build needed no migration, or an earlier start ended half way | CHECKING | T-FSM-339 |
+| — | It holds this build's schema, and this build's version is not journaled: the build needed no migration, or an earlier start ended half way. The version of a build is its version number and its commit; a build without a known commit is checked at every start (ADR-0052) | CHECKING | T-FSM-339 |
 | — | The schema is older | COPYING | T-FSM-331 |
 | — | The schema is newer | REFUSED: nothing is written, no engine starts, the screen names the build that is needed (10 §10) | T-FSM-332 |
 | COPYING | The copy is written, synced and passes its check (10 §5) | MIGRATING | T-FSM-333 |

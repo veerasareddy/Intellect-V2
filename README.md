@@ -11,7 +11,7 @@ The owner approved the task list of the first milestone on 2026-12-23
 are in ADR-0036, and the owner renewed the freeze with it. A comparison with V1 followed; its
 corrections are in ADR-0037, and the owner renewed the freeze again on 2026-12-24, and four
 times more that day, with ADR-0038 and ADR-0039, with ADR-0040 to ADR-0043, with ADR-0044 to
-ADR-0047 and with ADR-0048, and on 2026-12-25 with ADR-0049, ADR-0050 and ADR-0051. The UI, the specification, the Rust workspace, the desktop app and its unsigned installers for three systems
+ADR-0047 and with ADR-0048, and on 2026-12-25 with ADR-0049, ADR-0050, ADR-0051 and ADR-0052. The UI, the specification, the Rust workspace, the desktop app and its unsigned installers for three systems
 exist. The engine keeps a journal and serves one setting, "Backups kept"; every other screen runs on
 simulated data. There is no trading logic, no broker connection and no network call yet. Milestone
 **M0**, an installable shell with CI on three operating systems, is done (its report is
