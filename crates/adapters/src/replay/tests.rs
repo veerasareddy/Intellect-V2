@@ -50,6 +50,12 @@ fn message(second: i64, event: FeedEvent) -> FeedMessage {
     }
 }
 
+/// The same message in the epoch after the first one.
+fn later(message: FeedMessage) -> FeedMessage {
+    let epoch = FeedEpoch(2);
+    FeedMessage { epoch, ..message }
+}
+
 fn connected(second: i64) -> FeedMessage {
     message(second, FeedEvent::Connected)
 }
@@ -67,10 +73,14 @@ fn gap(second: i64) -> FeedMessage {
 }
 
 fn last(second: i64, of: &str) -> FeedMessage {
+    last_at(second, of, 5_990_000_000)
+}
+
+fn last_at(second: i64, of: &str, micros: i64) -> FeedMessage {
     let event = FeedEvent::Last {
         key: key(of),
         last: LastPrice {
-            price: Px::from_micros(5_990_000_000),
+            price: Px::from_micros(micros),
             size: None,
             day_volume: None,
         },
@@ -98,8 +108,8 @@ fn both(second: i64, of: &str) -> FeedMessage {
     quote(second, of, now(400), now(410))
 }
 
-/// Of the call. Which values the provider sent does not matter here.
-fn greeks(second: i64) -> FeedMessage {
+/// Which values the provider sent does not matter here.
+fn greeks(second: i64, of: &str) -> FeedMessage {
     let greeks = Greeks {
         delta: None,
         gamma: None,
@@ -108,17 +118,16 @@ fn greeks(second: i64) -> FeedMessage {
         iv: None,
     };
     let event = FeedEvent::Greeks {
-        contract: CALL.parse().unwrap(),
+        contract: of.parse().unwrap(),
         greeks,
         source_ts: None,
     };
     message(second, event)
 }
 
-/// Of the call.
-fn open_interest(second: i64) -> FeedMessage {
+fn open_interest(second: i64, of: &str) -> FeedMessage {
     let event = FeedEvent::OpenInterest {
-        contract: CALL.parse().unwrap(),
+        contract: of.parse().unwrap(),
         open_interest: Qty::new(7),
         source_ts: None,
     };
@@ -132,6 +141,13 @@ fn chain(second: i64, contracts: &[&str]) -> FeedMessage {
         contracts: contracts.iter().map(contract).collect(),
     };
     message(second, event)
+}
+
+fn spy_chain() -> FeedEvent {
+    FeedEvent::Chain {
+        underlying: UnderlyingId::Spy,
+        contracts: vec!["SPY:SPY:20270310:599:C".parse().unwrap()],
+    }
 }
 
 fn mids(of: &str) -> BarSeries {
@@ -152,8 +168,12 @@ fn request(series: BarSeries, from: i64, to: i64) -> HistoryRequest {
 }
 
 fn answer(of: &str, from: i64, to: i64) -> FeedEvent {
+    answer_of(&mids(of), from, to)
+}
+
+fn answer_of(series: &BarSeries, from: i64, to: i64) -> FeedEvent {
     FeedEvent::Bars {
-        series: mids(of),
+        series: series.clone(),
         from: ts(from),
         to: ts(to),
         bars: vec![],
@@ -185,16 +205,22 @@ fn set(second: i64, from: i64, to: i64) -> FeedMessage {
 }
 
 fn failed(from: i64, to: i64, problem: &str) -> FeedEvent {
+    failed_of(&mids(CALL), from, to, problem)
+}
+
+fn failed_of(series: &BarSeries, from: i64, to: i64, problem: &str) -> FeedEvent {
     FeedEvent::HistoryFailed {
-        series: mids(CALL),
+        series: series.clone(),
         from: ts(from),
         to: ts(to),
         problem: problem.to_owned(),
     }
 }
 
+const NOT_THERE: &str = "the recording has no bars for all of this time";
+
 fn not_there(from: i64, to: i64) -> FeedEvent {
-    failed(from, to, "the recording has no bars for all of this time")
+    failed(from, to, NOT_THERE)
 }
 
 struct Bench {
@@ -244,7 +270,11 @@ impl Bench {
     }
 
     fn ask_of(&mut self, of: &str, from: i64, to: i64) -> &mut Self {
-        let request = request(mids(of), from, to);
+        self.ask_for(&mids(of), from, to)
+    }
+
+    fn ask_for(&mut self, series: &BarSeries, from: i64, to: i64) -> &mut Self {
+        let request = request(series.clone(), from, to);
         self.replay.request_history(request).unwrap();
         self
     }
@@ -373,6 +403,21 @@ fn t_rsh_002_the_clock_stands_where_the_message_came() {
 }
 
 #[test]
+fn t_rsh_002_the_state_after_every_gap_is_there_at_once() {
+    let state = |second| [connected(90), both(second, CALL)];
+    let mut rest = vec![gap(110)];
+    rest.extend(state(95));
+    rest.extend([alive(120), gap(130)]);
+    rest.extend(state(99));
+    rest.push(alive(140));
+    let mut bench = Bench::new(&day(rest));
+    let times = std::iter::from_fn(|| bench.next().map(|_| bench.clock.ts_ns().0 / SECOND));
+    let after_the_first_state: Vec<_> = times.skip(6).collect();
+    let expected = [110, 120, 120, 120, 130, 140, 140, 140];
+    assert_eq!(after_the_first_state, expected);
+}
+
+#[test]
 fn the_clock_begins_with_the_day() {
     let bench = Bench::new(&day([alive(101)]));
     assert_eq!(bench.clock.ts_ns(), ts(100));
@@ -392,10 +437,16 @@ fn t_rsh_002_a_whole_state_is_there_at_once_and_keeps_its_times() {
         chain(20, &[CALL, PUT]),
         quote(95, CALL, now(400), Unchanged),
         quote(60, CALL, Unchanged, now(410)),
-        // Nobody asks a price for it.
+        // Nobody asks a price for it any more.
         quote(97, LATER, now(5), Unchanged),
-        greeks(96),
-        open_interest(30),
+        quote(94, LATER, Unchanged, Gone),
+        // Each of these for more than one.
+        message(21, spy_chain()),
+        greeks(96, CALL),
+        greeks(93, PUT),
+        open_interest(30, CALL),
+        open_interest(31, PUT),
+        last(50, "VIX"),
         last(99, "SPX"),
     ];
     for end in [
@@ -408,8 +459,8 @@ fn t_rsh_002_a_whole_state_is_there_at_once_and_keeps_its_times() {
         quote(100, CALL, now(400), Unchanged),
         quote(100, CALL, Unchanged, now(400)),
         both(100, LATER),
-        greeks(100),
-        open_interest(100),
+        greeks(100, CALL),
+        open_interest(100, CALL),
     ] {
         let rest = [end.clone(), alive(103), last(102, "SPX")];
         let mut bench = Bench::new(&[&state[..], &rest].concat());
@@ -502,6 +553,7 @@ fn t_rsh_002_a_request_for_the_chain_gets_the_last_one_before() {
         alive(101),
         chain(102, &[CALL]),
         chain(104, &[CALL, PUT]),
+        disconnected(105),
         gap(106),
         connected(110),
         alive(110),
@@ -518,7 +570,8 @@ fn t_rsh_002_a_request_for_the_chain_gets_the_last_one_before() {
     assert_eq!(asked(101), (102, chain(0, &[CALL]).event));
     assert_eq!(asked(102), (102, chain(0, &[CALL]).event));
     assert_eq!(asked(104), (104, chain(0, &[CALL, PUT]).event));
-    // At a gap it is forgotten.
+    // The provider still lists what it listed when the connection was lost. At a gap it is forgotten.
+    assert_eq!(asked(105), (105, chain(0, &[CALL, PUT]).event));
     assert_eq!(asked(106), (110, FeedEvent::Connected));
     assert_eq!(asked(112), (112, chain(0, &[PUT]).event));
 }
@@ -613,12 +666,90 @@ fn t_rsh_002_a_failure_of_the_series_fails_what_waits() {
 }
 
 #[test]
-fn a_failure_of_one_series_is_none_of_another() {
-    let failure = message(102, failed(-9, -8, "pacing"));
-    let bars = message(103, answer(PUT, -90, 0));
-    let mut bench = Bench::new(&day([alive(101), failure, bars]));
-    bench.play_to(101).ask_of(PUT, -50, 0);
-    assert_eq!(bench.answers(), [(103, answer(PUT, -50, 0))]);
+fn a_request_for_the_chain_gets_that_of_its_underlying() {
+    let mut bench = Bench::new(&day([message(101, spy_chain()), alive(102)]));
+    bench.play_to(102);
+    for (underlying, listed) in [
+        (UnderlyingId::Spx, chain(0, &[CALL, PUT]).event),
+        (UnderlyingId::Spy, spy_chain()),
+    ] {
+        bench.replay.request_chain(underlying).unwrap();
+        assert_eq!(bench.answers(), [(102, listed)]);
+    }
+    let refused = bench.replay.request_chain(UnderlyingId::Qqq);
+    assert_eq!(refused, Err(FeedError::UnknownSeries(key("QQQ"))));
+}
+
+/// The bars of one frame, one price or one provider say nothing about those of another, and neither
+/// does a failure.
+#[test]
+fn t_rsh_002_bars_and_failures_are_of_their_own_series_only() {
+    let mut asked = mids("SPX");
+    asked.basis = PriceBasis::Trade;
+    let [mut frame, mut basis, mut provider, mut key_of] = [(); 4].map(|()| asked.clone());
+    frame.time_frame = TimeFrame::Min5;
+    basis.basis = PriceBasis::Mark;
+    provider.provider = Provider::Ibkr;
+    key_of.key = key("VIX");
+    for other in [frame, basis, provider, key_of] {
+        let bars = message(102, answer_of(&other, -90, 0));
+        let mut bench = Bench::new(&day([alive(101), bars, alive(103)]));
+        // It does not wait for the bars of the other series, and does not take them afterwards.
+        for second in [101, 103] {
+            bench.play_to(second).ask_for(&asked, -50, 0);
+            let next = bench.next().unwrap();
+            let expected = failed_of(&asked, -50, 0, NOT_THERE);
+            assert_eq!((next.recv_ts, next.event), (ts(second), expected));
+        }
+
+        // Even with the span of the request they do not end it.
+        for of_other in [
+            answer_of(&other, -50, 0),
+            failed_of(&other, -50, 0, "pacing"),
+        ] {
+            let bars = message(103, answer_of(&asked, -90, 0));
+            let mut bench = Bench::new(&day([alive(101), message(102, of_other), bars]));
+            bench.play_to(101).ask_for(&asked, -50, 0);
+            assert_eq!(bench.answers(), [(103, answer_of(&asked, -50, 0))]);
+        }
+    }
+}
+
+/// The finished bars outlast a gap, and so does what an engine waits for.
+#[test]
+fn t_rsh_002_a_gap_takes_neither_bars_nor_requests_away() {
+    let bars = set(104, -90, 0);
+    let rest = [alive(101), gap(102), connected(102), alive(103), bars];
+    let mut bench = Bench::new(&day(rest));
+    bench.play_to(101).ask(-50, 0).play_to(103).ask(0, 100);
+    let expected = [(103, answer(CALL, 0, 100)), (104, answer(CALL, -50, 0))];
+    assert_eq!(bench.answers(), expected);
+}
+
+/// Nobody has bars of a time that has not come. What a set names beyond its receipt it does not have.
+#[test]
+fn t_rsh_002_a_set_covers_no_time_after_its_receipt() {
+    let bars = message(105, answer(LATER, -50, 120));
+    let mut bench = Bench::new(&day(lives(101, 105).chain([bars]).chain(lives(106, 130))));
+    bench
+        .play_to(129)
+        .ask_of(LATER, -50, 105)
+        .ask_of(LATER, -50, 106);
+    let too_far = failed_of(&mids(LATER), -50, 106, NOT_THERE);
+    let expected = [(129, answer(LATER, -50, 105)), (129, too_far)];
+    assert_eq!(bench.answers(), expected);
+
+    // The feed is lost in the time that the set names.
+    let rest = lives(102, 110).chain([disconnected(110), later(connected(210))]);
+    let rest = [alive(101), set(101, 100, 220)].into_iter().chain(rest);
+    let rest: Vec<_> = rest.chain(lives(211, 230).map(later)).collect();
+    let mut bench = Bench::new(&day(rest.clone()));
+    bench.play_to(229).ask(100, 220);
+    assert_eq!(bench.answers(), [(229, not_there(100, 220))]);
+    let file = day(rest.into_iter().chain([later(set(231, 90, 230))]));
+    let mut bench = Bench::new(&file);
+    bench.play_to(229).ask(100, 220);
+    assert_eq!(bench.answers(), [(231, answer(CALL, 100, 220))]);
 }
 
 #[test]
@@ -666,18 +797,250 @@ fn covered(rest: impl IntoIterator<Item = FeedMessage>) -> Vec<(i64, i64)> {
 
 #[test]
 fn t_rsh_002_time_without_a_connection_covers_nothing() {
-    let lost = |from, to| [disconnected(from), connected(to)];
-    let rest = lives(101, 120).chain(lost(120, 130));
-    let rest = rest.chain(lives(131, 200));
-    assert_eq!(covered(rest), [(100, 120), (130, 200)]);
-    // When it stood again nothing had come for 15 seconds, so the feed was stale until something did.
-    let rest = lives(101, 120).chain(lost(120, 150));
-    let rest = rest.chain(lives(152, 200));
-    assert_eq!(covered(rest), [(100, 120), (152, 200)]);
-    // These seconds count from the last value and not from the loss.
-    let rest = lives(101, 110).chain(lost(120, 122));
-    let rest = rest.chain(lives(130, 200));
-    assert_eq!(covered(rest), [(100, 120), (122, 124), (130, 200)]);
+    let lost = |to, price| {
+        let before = lives(101, 120).chain([disconnected(120), later(connected(to))]);
+        let after = lives(to, price).chain([last(price, "SPX")]);
+        covered(before.chain(after.chain(lives(price, 200)).map(later)))
+    };
+    assert_eq!(lost(130, 130), [(100, 120), (130, 200)]);
+    // What came before the loss says nothing any more, and a sign of life is no price.
+    assert_eq!(lost(122, 126), [(100, 120), (126, 200)]);
+}
+
+/// The engine builds its bars from there on, as the quote book says (08). So a time before it is not
+/// covered, although something came.
+#[test]
+fn t_rsh_002_connected_time_begins_with_a_price_of_the_instrument() {
+    let anew = |sign: FeedMessage| {
+        let before = lives(101, 120).chain([disconnected(120), later(connected(120))]);
+        covered(before.chain([sign].into_iter().chain(lives(131, 200)).map(later)))
+    };
+    for price in [last(125, "SPX"), quote(125, "SPX", now(400), now(400))] {
+        assert_eq!(anew(price), [(100, 120), (125, 200)]);
+    }
+    for none in [
+        alive(125),
+        both(125, CALL),
+        last(125, CALL),
+        greeks(125, CALL),
+        last(125, "VIX"),
+        // Not valid, or not whole.
+        last_at(125, "SPX", 0),
+        quote(125, "SPX", now(401), now(400)),
+        quote(125, "SPX", now(0), now(400)),
+        quote(125, "SPX", now(400), Unchanged),
+        quote(125, "SPX", Unchanged, now(400)),
+        quote(125, "SPX", Gone, now(400)),
+    ] {
+        assert_eq!(anew(none.clone()), [(100, 120)], "{:?}", none.event);
+    }
+
+    // A value of a state that is older than the limit shows nothing of the present.
+    let state_of = |price| {
+        let state = [gap(120), connected(120), chain(120, &[CALL])];
+        let state = state.into_iter().chain([both(119, CALL), price]);
+        covered(lives(101, 120).chain(state).chain(lives(131, 200)))
+    };
+    assert_eq!(state_of(last(116, "SPX")), [(100, 120), (131, 200)]);
+    assert_eq!(state_of(last(115, "SPX")), [(100, 120)]);
+}
+
+#[test]
+fn t_rsh_002_connected_time_begins_when_the_contracts_are_listed() {
+    let after_a_gap = |rest: &[FeedMessage]| {
+        let state = [gap(120), connected(120), both(125, CALL), last(125, "SPX")];
+        let rest = state.into_iter().chain(rest.iter().cloned());
+        covered(lives(101, 120).chain(rest).chain(lives(131, 200)))
+    };
+    let listed = chain(127, &[CALL]);
+    assert_eq!(after_a_gap(&[alive(126), listed]), [(100, 120), (127, 200)]);
+    assert_eq!(after_a_gap(&[]), [(100, 120)]);
+    assert_eq!(after_a_gap(&[message(126, spy_chain())]), [(100, 120)]);
+    // Those of another underlying take nothing away, and neither does the loss of the connection.
+    let anew = [connected(121), last(121, "SPX"), alive(131)].map(later);
+    let rest = lives(101, 120).chain([message(119, spy_chain()), disconnected(120)]);
+    assert_eq!(covered(rest.chain(anew)), [(100, 120), (121, 146)]);
+    // The day begins without them.
+    let begin = [connected(100), last(100, "SPX"), both(100, CALL)];
+    let rest = [alive(100), chain(105, &[CALL]), alive(110)];
+    let mut bench = Bench::new(&[&begin[..], &rest].concat());
+    bench.play_to(110).ask(105, 110).ask(104, 110);
+    let expected = [answer(CALL, 105, 110), not_there(104, 110)];
+    assert_eq!(bench.answers(), expected.map(|event| (110, event)));
+
+    // The VIX has none.
+    let vix = BarSeries {
+        basis: PriceBasis::Trade,
+        ..mids("VIX")
+    };
+    let state = [gap(110), connected(110), last(110, "VIX")];
+    let begin = [connected(100), last(100, "VIX")].into_iter();
+    let file: Vec<_> = begin.chain(lives(100, 110)).chain(state).collect();
+    let mut bench = Bench::new(&[&file[..], &[alive(110), alive(120)]].concat());
+    bench.play_to(120);
+    bench.ask_for(&vix, 100, 110).ask_for(&vix, 110, 120);
+    let expected = [(100, 110), (110, 120)].map(|(from, to)| (120, answer_of(&vix, from, to)));
+    assert_eq!(bench.answers(), expected);
+}
+
+/// The feed recovers then, and that takes three valid prices in a row. The one that ends the silence
+/// is not counted.
+#[test]
+fn t_rsh_002_connected_time_begins_with_the_third_price_after_a_silence() {
+    // The last sign of life before it came at 109, so the feed is stale after 124.
+    let silence = |rest: &[FeedMessage]| {
+        let epoch = rest.last().unwrap().epoch;
+        let lives_on = lives(151, 200).map(|message| FeedMessage { epoch, ..message });
+        let rest = rest.iter().cloned().chain(lives_on);
+        covered(lives(101, 110).chain(rest))
+    };
+    let [first, second, third, fourth, fifth, sixth] =
+        [140, 141, 142, 143, 144, 145].map(|at| last(at, "SPX"));
+    let three = [first, second, third, fourth.clone()];
+    assert_eq!(silence(&three[..3]), [(100, 124)]);
+    assert_eq!(silence(&three), [(100, 124), (143, 200)]);
+    let by_a_sign = [&[alive(140)], &three[1..]].concat();
+    assert_eq!(silence(&by_a_sign), [(100, 124), (143, 200)]);
+    // One that is not valid, or a break, and the three begin anew.
+    let next = [fourth, fifth, sixth];
+    let one_side = quote(142, "SPX", now(400), Unchanged);
+    for between in [last_at(142, "SPX", 0), one_side, gap(142)] {
+        let state = [connected(142), chain(142, &[CALL]), both(142, CALL)];
+        let rest = [&three[..3], &[between], &state, &[alive(142)], &next].concat();
+        assert_eq!(silence(&rest[..rest.len() - 1]), [(100, 124)]);
+        assert_eq!(silence(&rest), [(100, 124), (145, 200)]);
+    }
+    // Once it lives again, one is enough after a break.
+    let breaks = [connected(148), last(149, "SPX")].map(later);
+    let rest = [&three[..], &breaks].concat();
+    assert_eq!(silence(&rest), [(100, 124), (143, 148), (149, 200)]);
+
+    // It is one second longer than allowed, or it is not. The day itself begins with one too.
+    let begin = [connected(100), chain(100, &[CALL]), both(100, CALL)];
+    let begin = [&begin[..], &[set(100, 0, 100)]].concat();
+    for (first, begins) in [(115, 115), (116, 119)] {
+        let prices = (first..120).map(|second| last(second, "SPX"));
+        let file: Vec<_> = begin.iter().cloned().chain(prices).collect();
+        let mut bench = Bench::new(&[&file[..], &[alive(125)]].concat());
+        bench.play_to(125).ask(begins, 125).ask(begins - 1, 125);
+        let expected = [answer(CALL, begins, 125), not_there(begins - 1, 125)];
+        assert_eq!(bench.answers(), expected.map(|event| (125, event)));
+    }
+}
+
+/// The quote book counts the connection in the same way (08). Where it sees none, the bars of the
+/// engine have a hole.
+#[test]
+fn t_rsh_002_the_connection_stands_in_the_newest_epoch_only() {
+    // A price comes at 131, in the epoch of the file or in the later one.
+    let then = |rest: &[FeedMessage], after: fn(FeedMessage) -> FeedMessage| {
+        let lives_on = [last(131, "SPX")].into_iter().chain(lives(132, 200));
+        let rest = rest.iter().cloned().chain(lives_on.map(after));
+        covered(lives(101, 120).chain(rest))
+    };
+    let same = |message| message;
+    // A new epoch has no connection until it says so. It begins with any message.
+    let new_epoch = [later(alive(120)), later(alive(129)), later(connected(130))];
+    assert_eq!(then(&new_epoch[..2], later), [(100, 120)]);
+    assert_eq!(then(&new_epoch, later), [(100, 120), (131, 200)]);
+    // One that was lost comes back in a later epoch only.
+    let lost = [disconnected(120), connected(130)];
+    assert_eq!(then(&lost, same), [(100, 120)]);
+    // What a message of the epoch before says of the connection is over.
+    for unknown in [later(disconnected(120)), later(alive(120))] {
+        assert_eq!(then(&[unknown, connected(130)], later), [(100, 120)]);
+    }
+    let stands = [connected(120), last(120, "SPX"), alive(130)].map(later);
+    let [connects, lives, lives_on] = stands.clone();
+    let lost_before = [connects, lives, disconnected(125), lives_on];
+    assert_eq!(then(&lost_before, later), [(100, 200)]);
+    // Not even a gap leads back to the epoch before.
+    let state = [connected(130), chain(130, &[CALL]), both(130, CALL)];
+    let back = [&stands[..2], &[gap(130)], &state].concat();
+    assert_eq!(then(&back, same), [(100, 130)]);
+    // What comes of the epoch before is no sign of life and no price.
+    assert_eq!(then(&stands, same), [(100, 145)]);
+    let old = [later(connected(120)), alive(130)];
+    assert_eq!(then(&old, same), [(100, 120)]);
+}
+
+/// Where one stretch touches the next, something may be missing between them, and the bar that the
+/// engine builds over it has a hole. Only a set closes it.
+#[test]
+fn t_rsh_002_connected_time_answers_nothing_across_a_break() {
+    for broken in [
+        // A new epoch without a loss, a loss that ends at its own moment, a gap, and a contract that
+        // is given up and taken again.
+        vec![later(connected(120)), later(last(120, "SPX"))],
+        [disconnected(120)]
+            .into_iter()
+            .chain([connected(120), last(120, "SPX")].map(later))
+            .collect(),
+        vec![
+            gap(120),
+            connected(120),
+            chain(120, &[CALL]),
+            both(120, CALL),
+            last(120, "SPX"),
+        ],
+        vec![quote(120, CALL, Gone, Gone), both(120, CALL)],
+    ] {
+        let epoch = broken.last().unwrap().epoch;
+        let in_epoch = |message| FeedMessage { epoch, ..message };
+        let rest = lives(101, 120).chain(broken);
+        let rest: Vec<_> = rest.chain(lives(120, 150).map(in_epoch)).collect();
+        let mut bench = Bench::new(&day(rest.clone()));
+        bench.play_to(149).ask(100, 120).ask(120, 149);
+        bench.ask(119, 121).ask(0, 149);
+        let expected = [
+            answer(CALL, 100, 120),
+            answer(CALL, 120, 149),
+            not_there(119, 121),
+            not_there(0, 149),
+        ];
+        assert_eq!(bench.answers(), expected.map(|event| (149, event)));
+
+        // It may reach over the break, up to it, or go on from it. One on either side does not help.
+        for (from, to, closes) in [
+            (110, 125, true),
+            (110, 120, true),
+            (120, 125, true),
+            (110, 119, false),
+            (121, 125, false),
+        ] {
+            let bars = in_epoch(set(149, from, to));
+            let mut bench = Bench::new(&day(rest.iter().cloned().chain([bars])));
+            bench.play_to(149).ask(0, 149);
+            let expected = if closes {
+                answer(CALL, 0, 149)
+            } else {
+                not_there(0, 149)
+            };
+            assert_eq!(bench.answers(), [(149, expected)], "{from} to {to}");
+        }
+    }
+}
+
+/// A message brings a bid, an ask or a last price, and never a mark.
+#[test]
+fn t_rsh_002_only_sets_answer_a_request_for_marks() {
+    let mut marks = mids("SPX");
+    marks.basis = PriceBasis::Mark;
+    let bars = message(120, answer_of(&marks, 0, 110));
+    let mut bench = Bench::new(&day(lives(101, 120).chain([bars, alive(121)])));
+    bench.play_to(121);
+    bench.ask_for(&marks, 0, 110).ask_for(&marks, 0, 111);
+    let not_there = failed_of(&marks, 0, 111, NOT_THERE);
+    let expected = [(121, answer_of(&marks, 0, 110)), (121, not_there)];
+    assert_eq!(bench.answers(), expected);
+    for basis in [PriceBasis::Mid, PriceBasis::Trade] {
+        let series = BarSeries {
+            basis,
+            ..mids("SPX")
+        };
+        bench.ask_for(&series, 100, 121);
+        assert_eq!(bench.answers(), [(121, answer_of(&series, 100, 121))]);
+    }
 }
 
 #[test]
@@ -686,34 +1049,64 @@ fn t_rsh_002_time_in_which_the_feed_was_stale_covers_nothing() {
     assert_eq!(covered(lives(101, 185)), [(100, 199)]);
     // The feed of an instrument lives by its own value, by one of its contracts and by a sign of
     // life of the connection. A value of another instrument says nothing of it.
-    let every_ten = |of: &'static str| (11..20).map(move |ten| last(ten * 10, of));
-    assert_eq!(covered(every_ten("SPX")), [(100, 200)]);
-    assert_eq!(covered(every_ten(PUT)), [(100, 200)]);
-    assert_eq!(covered(every_ten("VIX")), [(100, 115)]);
+    type Sign = fn(i64) -> FeedMessage;
+    let every_ten = |sign: Sign| covered((11..20).map(|ten| sign(ten * 10)));
+    let own: [Sign; 6] = [
+        |second| last(second, "SPX"),
+        |second| last(second, PUT),
+        |second| both(second, PUT),
+        |second| greeks(second, PUT),
+        |second| open_interest(second, PUT),
+        |second| quote(second, PUT, Unchanged, Unchanged),
+    ];
+    for sign in own {
+        assert_eq!(every_ten(sign), [(100, 200)], "{:?}", sign(0).event);
+    }
+    let of_another: [Sign; 2] = [
+        |second| last(second, "VIX"),
+        |second| quote(second, "VIX", Unchanged, Unchanged),
+    ];
+    for sign in of_another {
+        assert_eq!(every_ten(sign), [(100, 115)], "{:?}", sign(0).event);
+    }
+    // The list of the contracts, bars and a failure are answers. They show nothing of the values.
+    let answers: [Sign; 3] = [
+        |second| chain(second, &[CALL, PUT]),
+        |second| set(second, -20, -10),
+        |second| message(second, failed(-20, -10, "pacing")),
+    ];
+    for sign in answers {
+        assert_eq!(every_ten(sign), [(100, 115)], "{:?}", sign(0).event);
+    }
 }
 
 #[test]
 fn t_rsh_002_a_gap_covers_nothing_until_the_state_is_written_again() {
-    let after = |state: &[FeedMessage]| {
-        let rest = lives(101, 120).chain([gap(120)]);
-        let rest = rest.chain(state.iter().cloned());
-        covered(rest.chain(lives(150, 200)))
+    let after = |state: &[FeedMessage], rest: &[FeedMessage]| {
+        let state = [gap(120), chain(80, &[CALL, PUT])]
+            .into_iter()
+            .chain(state.iter().cloned());
+        covered(lives(101, 120).chain(state).chain(rest.iter().cloned()))
     };
-    let state = |of| [connected(80), both(149, of), last(148, "SPX")];
-    assert_eq!(after(&state(CALL)), [(100, 120), (150, 200)]);
+    let lives_on: Vec<_> = lives(130, 200).collect();
+    let state = |of| [connected(80), both(129, of), last(128, "SPX")];
+    assert_eq!(after(&state(CALL), &lives_on), [(100, 120), (130, 200)]);
     // A contract that is not in it is not recorded any more.
-    assert_eq!(after(&state(PUT)), [(100, 120)]);
+    assert_eq!(after(&state(PUT), &lives_on), [(100, 120)]);
     // Of the two sides before the gap only the bid is in the state, so with it nothing is left.
-    let bid = quote(149, CALL, now(400), Unchanged);
-    let mut rest = vec![gap(120), connected(80), bid, last(148, "SPX")];
-    rest.extend(lives(150, 160));
-    rest.push(quote(160, CALL, Gone, Unchanged));
-    let rest = lives(101, 120).chain(rest).chain(lives(161, 200));
-    assert_eq!(covered(rest), [(100, 120), (150, 160)]);
+    let bid = quote(129, CALL, now(400), Unchanged);
+    let state = [connected(80), bid, last(128, "SPX")];
+    let mut rest = lives_on.clone();
+    rest.insert(30, quote(160, CALL, Gone, Unchanged));
+    assert_eq!(after(&state, &rest), [(100, 120), (130, 160)]);
+    // The feed lives by the youngest value of the state, wherever that stands in it.
+    let state = [connected(80), both(124, CALL), last(122, "SPX")];
+    let rest = [set(125, -20, -10)];
+    assert_eq!(after(&state, &rest), [(100, 120), (125, 139)]);
     // The state can also say that the connection is lost, or say nothing of it.
-    let lost = [disconnected(140), both(149, CALL), last(148, "SPX")];
-    assert_eq!(after(&lost), [(100, 120)]);
-    assert_eq!(after(&lost[1..]), [(100, 120)]);
+    let lost = [disconnected(125), both(129, CALL), last(128, "SPX")];
+    assert_eq!(after(&lost, &lives_on), [(100, 120)]);
+    assert_eq!(after(&lost[1..], &lives_on), [(100, 120)]);
 }
 
 /// When the recorded engine ends its subscription, both sides are written as taken away. What came of
@@ -735,6 +1128,10 @@ fn t_rsh_002_the_time_after_a_contract_was_given_up_covers_nothing() {
         quote(140, CALL, now(5), Unchanged),
     ];
     assert_eq!(among_signs_of_life(&one_by_one), [(100, 130), (140, 200)]);
+    // A gap that comes later does not give the time back.
+    let state = [gap(150), connected(150), both(150, PUT), last(150, "SPX")];
+    let given_up = [&[quote(120, CALL, Gone, Gone)][..], &state].concat();
+    assert_eq!(among_signs_of_life(&given_up), [(100, 120)]);
 }
 
 #[test]
@@ -746,19 +1143,55 @@ fn t_rsh_002_a_series_covers_nothing_before_its_first_value() {
         bench.ask_of(LATER, 140, 149);
         assert_eq!(bench.answers(), [(149, answer(LATER, 140, 149))]);
         bench.ask_of(LATER, 139, 149);
-        let told = bench.answers();
-        assert!(matches!(told[0].1, FeedEvent::HistoryFailed { .. }));
+        let not_there = failed_of(&mids(LATER), 139, 149, NOT_THERE);
+        assert_eq!(bench.answers(), [(149, not_there)]);
+    }
+    // They bring no price, so they do not say that somebody records the prices.
+    for other in [greeks(140, LATER), open_interest(140, LATER)] {
+        let rest = lives(101, 141).chain([other]).chain(lives(141, 150));
+        let mut bench = Bench::new(&day(rest));
+        bench.play_to(149).ask_of(LATER, 141, 149);
+        let not_there = failed_of(&mids(LATER), 141, 149, NOT_THERE);
+        assert_eq!(bench.answers(), [(149, not_there)]);
     }
 }
 
 #[test]
 fn t_rsh_002_a_clock_that_was_set_back_makes_no_time_live_that_was_not() {
     // The time from 104 to 110 is there twice, and once without a connection.
-    let rest = lives(101, 111).chain([disconnected(104), connected(108)]);
-    assert_eq!(covered(rest.chain(lives(109, 200))), [(100, 200)]);
-    // Nobody can tell any more how old the last value is, so the feed lives again with the next one.
-    let rest = lives(101, 150).chain([disconnected(120), connected(121)]);
-    assert_eq!(covered(rest.chain([alive(155)])), [(100, 149), (155, 170)]);
+    let rest = lives(101, 111).chain([disconnected(104), later(connected(108))]);
+    let rest = rest.chain(
+        [last(109, "SPX")]
+            .into_iter()
+            .chain(lives(110, 200))
+            .map(later),
+    );
+    assert_eq!(covered(rest), [(100, 200)]);
+
+    // The quote book forgets what came after the new time, so a stretch ends here too, and the next
+    // one begins with a price.
+    let rest = [alive(110), last(112, "SPX")].into_iter();
+    let rest = lives(101, 121).chain(rest).chain(lives(113, 150));
+    let mut bench = Bench::new(&day(rest));
+    bench.play_to(149).ask(100, 120).ask(112, 149);
+    bench.ask(111, 121).ask(100, 149);
+    let expected = [
+        answer(CALL, 100, 120),
+        answer(CALL, 112, 149),
+        not_there(111, 121),
+        not_there(100, 149),
+    ];
+    assert_eq!(bench.answers(), expected.map(|event| (149, event)));
+
+    // It lives from the new times on. The last sign of life was at 125, and then at 120.
+    let rest = lives(101, 126).chain([last(120, "SPX")]);
+    assert_eq!(covered(rest), [(100, 135)]);
+    // When it goes back by more than the limit that is a silence as well.
+    let prices = |from, count| (from..from + count).map(|second| last(second, "SPX"));
+    let back_to = |from, count| covered(lives(101, 141).chain(prices(from, count)));
+    assert_eq!(back_to(125, 3), [(100, 142)]);
+    assert_eq!(back_to(124, 3), [(100, 140)]);
+    assert_eq!(back_to(124, 4), [(100, 142)]);
 }
 
 /// Between two messages the time goes on too, and the feed lives until it is stale.

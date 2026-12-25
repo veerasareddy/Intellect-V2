@@ -433,12 +433,18 @@ fn t_rsh_002_only_the_side_that_changed_has_a_row_with_its_own_time() {
     assert_eq!(rows(&temp.open("SPX"), sql), expected);
 }
 
+/// As a sign of life of the connection it would say that the other instruments live too.
 #[test]
-fn a_message_that_changes_nothing_is_a_sign_of_life() {
-    let temp = Temp::new("nothing");
-    temp.write(vec![message(5, 1, None, quote(CALL, Unchanged, Unchanged))]);
-    let read = temp.read().unwrap().messages;
-    assert_eq!(read, [message(5, 1, None, FeedEvent::Alive)]);
+fn a_quote_that_changes_nothing_is_refused() {
+    let told = refused(
+        "nothing",
+        day(vec![
+            message(4, 1, None, FeedEvent::Connected),
+            message(5, 1, None, quote("VIX", Unchanged, Unchanged)),
+        ]),
+    );
+    let expected = "message 2 is a quote that changes neither side, and no row can say that";
+    assert_eq!(told, expected);
 }
 
 #[test]
@@ -540,18 +546,43 @@ fn every_kind_of_series_comes_back() {
     assert_eq!(temp.read().unwrap(), day);
 }
 
-/// No provider's terms are recorded yet, so none of its values may reach the disk (REQ-MD-024).
+/// What `write_day` says of a day that it refuses. Nothing of it may be on the disk.
+fn refused(test: &str, day: RecordedDay) -> String {
+    let temp = Temp::new(test);
+    let error = write_day(&temp.recordings(), &day).unwrap_err();
+    assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 0, "{test}");
+    error.to_string()
+}
+
+/// No provider's terms are recorded yet, so none of its values may reach the disk (REQ-MD-024). The
+/// history of a feed can come from another provider than its values.
 #[test]
 fn nothing_of_a_real_provider_is_written() {
     for provider in [Provider::Tastytrade, Provider::Ibkr] {
-        let temp = Temp::new(&format!("terms-{provider}"));
-        let mut day = day(hard_day());
-        day.declared.provider = provider;
-        let error = write_day(&temp.recordings(), &day).unwrap_err();
+        let mut declared = day(hard_day());
+        declared.declared.provider = provider;
+        let mut asked = series("SPX", TimeFrame::Min2, PriceBasis::Trade);
+        asked.provider = provider;
+        let failed = FeedEvent::HistoryFailed {
+            series: asked.clone(),
+            from: TsNs(0),
+            to: TsNs(200),
+            problem: "no permission".to_owned(),
+        };
+        let among_invented = |event| {
+            let mut messages = hard_day();
+            messages.push(message(450, 3, None, event));
+            day(messages)
+        };
         let expected =
             format!("nothing is recorded of {provider}: its terms are not recorded as verified");
-        assert_eq!(error.to_string(), expected);
-        assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 0);
+        for (what, day) in [
+            ("declared", declared),
+            ("set", among_invented(bars(asked, (0, 200), vec![], true))),
+            ("failure", among_invented(failed)),
+        ] {
+            assert_eq!(refused(&format!("terms-{provider}-{what}"), day), expected);
+        }
     }
 }
 
@@ -588,15 +619,10 @@ fn a_closed_file_is_whole_by_itself_and_reading_leaves_every_byte() {
 
 #[test]
 fn an_instrument_that_is_not_declared_has_no_file() {
-    let temp = Temp::new("undeclared");
-    let day = day(vec![message(5, 1, None, last("QQQ", "500.00"))]);
-    let error = write_day(&temp.recordings(), &day).unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        "the feed sent QQQ, which it does not declare"
-    );
-    // What was begun is no day.
-    assert!(temp.read().is_err());
+    let mut messages = hard_day();
+    messages.push(message(450, 3, None, last("QQQ", "500.00")));
+    let expected = "the feed sent QQQ, which it does not declare";
+    assert_eq!(refused("undeclared", day(messages)), expected);
 }
 
 #[test]
@@ -608,15 +634,57 @@ fn a_date_without_a_file_has_no_day() {
     assert_eq!(temp.read().unwrap_err().to_string(), expected);
 }
 
-/// An early day can have one instrument only.
+/// A replay would play the day as if nothing had come of the instrument.
 #[test]
-fn a_day_has_the_instruments_that_were_recorded() {
-    let temp = Temp::new("one");
-    let day = temp.write(hard_day());
-    fs::remove_file(temp.file("VIX")).unwrap();
+fn t_rsh_002_a_day_without_the_file_of_a_declared_instrument_is_refused() {
+    for instrument in ["SPX", "VIX"] {
+        // Also when no message has gone with it.
+        for messages in [hard_day(), vec![message(4, 1, None, FeedEvent::Connected)]] {
+            let temp = Temp::new(&format!("no-file-{instrument}-{}", messages.len()));
+            temp.write(messages);
+            fs::remove_file(temp.file(instrument)).unwrap();
+            let expected = format!("the recording has no file of {instrument}, which it declares");
+            assert_eq!(temp.read().unwrap_err().to_string(), expected);
+        }
+    }
+}
+
+/// `msg_no` counts the messages over all files (10 §9), so a number that is not there is a message
+/// that is lost. After the last one nothing tells how many there were.
+#[test]
+fn t_rsh_002_a_place_without_a_message_is_refused() {
+    let write = |test: &str| {
+        let temp = Temp::new(test);
+        let day = temp.write(hard_day());
+        // Neither file has message 9 any more.
+        let sql = "DELETE FROM quotes WHERE msg_no = 9";
+        temp.open("SPX").execute_batch(sql).unwrap();
+        (temp, day)
+    };
+    let (temp, day) = write("hole");
+    let expected = "message 9 is missing in the recording";
+    assert_eq!(temp.read().unwrap_err().to_string(), expected);
+
+    let first = Temp::new("hole-first");
+    first.write(hard_day());
+    for instrument in ["SPX", "VIX"] {
+        let sql = "DELETE FROM feed_events WHERE msg_no = 1";
+        first.open(instrument).execute_batch(sql).unwrap();
+    }
+    let expected = "message 1 is missing in the recording";
+    assert_eq!(first.read().unwrap_err().to_string(), expected);
+
+    // Another rule may leave values out. All files of a day have the same one.
+    let sampled = |instrument| {
+        let sql = "UPDATE meta SET value = 'one a second' WHERE key = 'sampling_rule'";
+        temp.open(instrument).execute_batch(sql).unwrap();
+    };
+    sampled("SPX");
+    let expected = "the recording of VIX is damaged: it is another day than the file of SPX";
+    assert_eq!(temp.read().unwrap_err().to_string(), expected);
+    sampled("VIX");
     let mut left = day.messages;
-    left.remove(7);
-    left.remove(5);
+    left.remove(8);
     assert_eq!(temp.read().unwrap().messages, left);
 }
 

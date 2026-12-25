@@ -32,6 +32,9 @@
 //! - `bars` names the span that they answer. Each line below it holds bars that follow each other
 //!   without a hole, from the one that opens at its time: open, high, low and close. A star marks a
 //!   bar that the end of its session cut short.
+//!
+//! The reader does not check the date against the calendar, nor the sign and the crossing of prices.
+//! For the shipped files the registry test in `market` and the comparison with their rule do that.
 
 use intellect_core::calendar::{ClockTime, SessionDate};
 use intellect_core::contract::ContractId;
@@ -247,11 +250,16 @@ impl Day {
             return None;
         };
         let mut ts = self.day_and_time(first)?;
-        let FeedEvent::Bars { series, bars, .. } = &mut self.messages.last_mut()?.event else {
+        let FeedMessage { recv_ts, event, .. } = self.messages.last_mut()?;
+        let FeedEvent::Bars { series, bars, .. } = event else {
             return None;
         };
         let length = series.time_frame.seconds() * SECOND;
         for text in texts {
+            // A bar that opens after its own receipt would show the future.
+            if ts.0 > recv_ts.0 {
+                return None;
+            }
             bars.push(bar(text, ts)?);
             ts = TsNs(ts.0.checked_add(length)?);
         }

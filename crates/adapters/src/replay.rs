@@ -12,8 +12,7 @@ use crate::feed::{FeedError, MarketFeed, Next};
 use given::{Given, value_of};
 use intellect_core::contract::ContractId;
 use intellect_core::market_types::{
-    BarSeries, FeedCapabilities, FeedEpoch, FeedEvent, FeedMessage, HistoryRequest, SeriesKey,
-    SideChange,
+    BarSeries, FeedCapabilities, FeedEvent, FeedMessage, HistoryRequest, SeriesKey, SideChange,
 };
 use intellect_core::scope::UnderlyingId;
 use intellect_core::time::{Clock, MonoNs, TsNs, VirtualClock};
@@ -38,7 +37,6 @@ pub struct Replay {
     sets_coming: HashMap<BarSeries, usize>,
     clock: Arc<VirtualClock>,
     given: Given,
-    epoch: FeedEpoch,
     /// The contracts that were listed last. A gap takes them away.
     chains: HashMap<UnderlyingId, Vec<ContractId>>,
     /// The requests for history that wait, in the order in which they came.
@@ -72,14 +70,14 @@ impl Replay {
                 *sets_coming.entry(request.series).or_default() += 1;
             }
         }
+        let begin = clock.ts_ns().0;
         Self {
+            given: Given::new(&declared.instruments, begin, stale_after),
             declared,
             coming: moments.into_iter().zip(messages).collect(),
             known,
             sets_coming,
             clock,
-            given: Given::new(stale_after),
-            epoch: FeedEpoch(0),
             chains: HashMap::new(),
             open: Vec::new(),
             answers: VecDeque::new(),
@@ -97,8 +95,6 @@ impl Replay {
     /// Keeps what a message changes for the answers to come.
     fn take(&mut self, message: &FeedMessage, now: TsNs) {
         self.given.take(message, now.0);
-        // The state after a gap has values of an earlier epoch.
-        self.epoch = self.epoch.max(message.epoch);
         match &message.event {
             FeedEvent::Gap => self.chains.clear(),
             FeedEvent::Chain {
@@ -209,7 +205,7 @@ impl MarketFeed for Replay {
         if let Some(event) = self.answers.pop_front() {
             return Next::Message(FeedMessage {
                 recv_ts: now,
-                epoch: self.epoch,
+                epoch: self.given.epoch,
                 seq: None,
                 event,
             });

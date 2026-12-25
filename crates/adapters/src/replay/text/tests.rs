@@ -381,10 +381,16 @@ fn a_line_that_cannot_be_read_is_refused_with_its_number() {
         "- 09:30 4.10/4.30/4.00/4.20",
         "- -1/09:30",
         "-1/09:30 4.10/4.30/4.00/4.20",
+        // The second of these bars opens after the moment at which they come.
+        "- 0/09:28 4.10/4.30/4.00/4.20 4.20/4.20/4.15/4.15",
+        "- 1/09:28 4.10/4.30/4.00/4.20",
     ] {
         let read = read_after_head(&format!("{bars}{line}\n"));
         assert_eq!(read, Err(TextError::Line(HEAD_LINES + 3)), "{line}");
     }
+    // A bar may open at that very moment.
+    let opens_now = format!("{bars}- 0/09:27 4.10/4.30/4.00/4.20 4.20/4.20/4.15/4.15\n");
+    assert!(read_after_head(&opens_now).is_ok());
     let before_any_minute = read_after_head("00 alive\n");
     assert_eq!(before_any_minute, Err(TextError::Line(HEAD_LINES + 1)));
 }

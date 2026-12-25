@@ -26,6 +26,8 @@ const SCHEMA: &str = include_str!("../migrations/recording/0001_recorded_day.sql
 const SCHEMA_VERSION: &str = "1";
 /// How `meta` says that the feed can send any number of series.
 const NO_LIMIT: &str = "none";
+/// The sampling rule that leaves nothing out. M2 sets another one by a measurement (10 §9).
+const EVERY_MESSAGE: &str = "every message";
 
 /// Every instrument that a day can have a file of.
 const INSTRUMENTS: [InstrumentId; 4] = [
@@ -52,10 +54,7 @@ pub struct RecordedDay {
 /// An event of the connection has no count of the provider in the file. The contracts of a chain are
 /// read back in the order in which the day first names them; a chain has no order.
 pub fn write_day(recordings: &Path, day: &RecordedDay) -> Result<(), RecordingError> {
-    let provider = day.declared.provider;
-    if provider != Provider::Synthetic {
-        return Err(RecordingError::TermsNotRecorded(provider));
-    }
+    check(day)?;
     let folder = folder(recordings, day.date);
     fs::create_dir_all(recordings)?;
     fs::create_dir(&folder)?;
@@ -65,17 +64,40 @@ pub fn write_day(recordings: &Path, day: &RecordedDay) -> Result<(), RecordingEr
     }
     for (place, message) in (1..).zip(&day.messages) {
         let of = instrument_of(&message.event);
-        let mut files = files.iter_mut();
-        match of {
-            Some(of) => {
-                let file = files.find(|file| file.instrument == of);
-                let file = file.ok_or(RecordingError::NotDeclared(of))?;
+        for file in &mut files {
+            if of.is_none_or(|of| of == file.instrument) {
                 file.add(place, message)?;
             }
-            None => files.try_for_each(|file| file.add(place, message))?,
         }
     }
     files.into_iter().try_for_each(|file| file.finish(day))
+}
+
+/// Refuses a day that no file can hold or may hold, before anything of it is written.
+fn check(day: &RecordedDay) -> Result<(), RecordingError> {
+    let allowed = |provider| match provider {
+        Provider::Synthetic => Ok(()),
+        other => Err(RecordingError::TermsNotRecorded(other)),
+    };
+    allowed(day.declared.provider)?;
+    for (place, message) in (1..).zip(&day.messages) {
+        match &message.event {
+            FeedEvent::Quote {
+                bid: SideChange::Unchanged,
+                ask: SideChange::Unchanged,
+                ..
+            } => return Err(RecordingError::NothingChanged(place)),
+            FeedEvent::Bars { series, .. } | FeedEvent::HistoryFailed { series, .. } => {
+                allowed(series.provider)?;
+            }
+            _ => {}
+        }
+        let of = instrument_of(&message.event);
+        if let Some(of) = of.filter(|of| !day.declared.instruments.contains(of)) {
+            return Err(RecordingError::NotDeclared(of));
+        }
+    }
+    Ok(())
 }
 
 fn folder(recordings: &Path, date: SessionDate) -> PathBuf {
@@ -93,15 +115,7 @@ fn instrument_of(event: &FeedEvent) -> Option<InstrumentId> {
         SeriesKey::Instrument(instrument) => *instrument,
     };
     match event {
-        FeedEvent::Connected
-        | FeedEvent::Disconnected
-        | FeedEvent::Alive
-        | FeedEvent::Gap
-        | FeedEvent::Quote {
-            bid: SideChange::Unchanged,
-            ask: SideChange::Unchanged,
-            ..
-        } => None,
+        FeedEvent::Connected | FeedEvent::Disconnected | FeedEvent::Alive | FeedEvent::Gap => None,
         FeedEvent::Chain { underlying, .. } => Some((*underlying).into()),
         FeedEvent::Quote { key, .. } | FeedEvent::Last { key, .. } => Some(of_key(key)),
         FeedEvent::Greeks { contract, .. } | FeedEvent::OpenInterest { contract, .. } => {
@@ -170,10 +184,6 @@ impl NewFile {
                 })
             }
             FeedEvent::Quote { key, bid, ask } => {
-                if (bid, ask) == (&SideChange::Unchanged, &SideChange::Unchanged) {
-                    // It says only that the feed lives.
-                    return self.connection(place, message, "ALIVE");
-                }
                 let series = self.series(key)?;
                 for (side, change) in [("BID", bid), ("ASK", ask)] {
                     let (price, size, source) = match change {
@@ -339,7 +349,7 @@ impl NewFile {
             ("declared_sequence", sequence.to_string()),
             ("declared_history", words(history)),
             ("declared_expired_history", expired_history.to_string()),
-            ("sampling_rule", "every message".to_owned()),
+            ("sampling_rule", EVERY_MESSAGE.to_owned()),
             ("app_version", day.app_version.clone()),
             ("samples_lost", "0".to_owned()),
         ];
@@ -357,11 +367,13 @@ fn words(all: &[impl fmt::Display]) -> String {
     words.join(" ")
 }
 
-/// Reads a day back, whatever instruments it has files of.
+/// Reads a day back. When its sampling rule leaves nothing out, a declared instrument without a file
+/// and a place without a message are refused: a replay would play the day as if nothing had come.
+/// What is missing after the last message it cannot see, since no file says how many there were.
 pub fn read_day(recordings: &Path, date: SessionDate) -> Result<RecordedDay, RecordingError> {
     let folder = folder(recordings, date);
     let mut messages = BTreeMap::new();
-    let mut day: Option<(InstrumentId, RecordedDay)> = None;
+    let mut day: Option<(InstrumentId, (RecordedDay, String))> = None;
     for instrument in INSTRUMENTS {
         let path = file_in(&folder, instrument);
         if !path.try_exists()? {
@@ -371,8 +383,8 @@ pub fn read_day(recordings: &Path, date: SessionDate) -> Result<RecordedDay, Rec
         let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         db.pragma_update(None, "query_only", true)?;
         let file = OldFile { instrument, db };
-        let about = file.about()?;
-        if about.date != date {
+        let about = (file.about()?, file.meta("sampling_rule")?);
+        if about.0.date != date {
             return Err(file.damaged("it is another day than its place says".to_owned()));
         }
         match &day {
@@ -385,7 +397,18 @@ pub fn read_day(recordings: &Path, date: SessionDate) -> Result<RecordedDay, Rec
         }
         file.messages(&mut messages)?;
     }
-    let (_, mut day) = day.ok_or(RecordingError::NoDay(date))?;
+    let (_, (mut day, sampling_rule)) = day.ok_or(RecordingError::NoDay(date))?;
+    if sampling_rule == EVERY_MESSAGE {
+        for &instrument in &day.declared.instruments {
+            if !file_in(&folder, instrument).try_exists()? {
+                return Err(RecordingError::NoFile(instrument));
+            }
+        }
+        let mut places = (1..).zip(messages.keys());
+        if let Some((missing, _)) = places.find(|(place, there)| place != *there) {
+            return Err(RecordingError::NoMessage(missing));
+        }
+    }
     day.messages = messages.into_values().collect();
     Ok(day)
 }
@@ -686,10 +709,18 @@ pub enum RecordingError {
     Sqlite(rusqlite::Error),
     /// Nothing says that the terms of this provider allow a recording. Nothing was written.
     TermsNotRecorded(Provider),
-    /// A message is about an instrument that the feed does not declare, so it has no file.
+    /// A message is about an instrument that the feed does not declare, so it has no file. Nothing was
+    /// written.
     NotDeclared(InstrumentId),
+    /// The message at this place is a quote that changes neither side, and 10 §9 has no row for it.
+    /// Nothing was written.
+    NothingChanged(i64),
     /// There is no file of this date.
     NoDay(SessionDate),
+    /// The feed declares the instrument, and the day has no file of it.
+    NoFile(InstrumentId),
+    /// No file has a message at this place.
+    NoMessage(i64),
     /// A newer build wrote the file. This one does not read it.
     UnknownVersion {
         instrument: InstrumentId,
@@ -726,7 +757,16 @@ impl fmt::Display for RecordingError {
             Self::NotDeclared(instrument) => {
                 write!(f, "the feed sent {instrument}, which it does not declare")
             }
+            Self::NothingChanged(place) => write!(
+                f,
+                "message {place} is a quote that changes neither side, and no row can say that"
+            ),
             Self::NoDay(date) => write!(f, "there is no recording of {date}"),
+            Self::NoFile(instrument) => write!(
+                f,
+                "the recording has no file of {instrument}, which it declares"
+            ),
+            Self::NoMessage(place) => write!(f, "message {place} is missing in the recording"),
             Self::UnknownVersion {
                 instrument,
                 version,
