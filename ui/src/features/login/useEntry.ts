@@ -4,16 +4,18 @@ import { useCallback, useEffect, useRef, useState, type SyntheticEvent } from 'r
 import type { SignedIn } from '@/contract/types'
 import type { Answer } from '@/data/bridge'
 import type { OwnerEngine } from '@/data/owner'
+import { useCode } from './useCode'
 import { useRefusal } from './useRefusal'
 
 const WELCOME_MS = 520
 
-type Phase =
+/** `unanswered`: a confirmation of the code got no answer, so the code may count already. */
+export type Phase =
   | { readonly name: 'entering' }
   | { readonly name: 'sending' }
-  | { readonly name: 'code'; readonly code: string; readonly sending: boolean }
+  | { readonly name: 'code'; readonly code: string; readonly sending: boolean; readonly unanswered?: boolean | undefined }
   /** With a `code` where the code card was up: it stays until the pages open. */
-  | { readonly name: 'welcome'; readonly code?: string }
+  | { readonly name: 'welcome'; readonly code?: string; readonly unanswered?: boolean | undefined }
 
 interface Entry {
   readonly password: string
@@ -84,32 +86,12 @@ export function useEntry(args: { engine: OwnerEngine; onSignedIn: () => void; on
     void (first ? engine.create(password, again) : engine.login(password)).then(answered)
   }
 
-  const confirm = (event: SyntheticEvent): void => {
-    event.preventDefault()
-    if (busy.current || phase.name !== 'code') return
-    busy.current = true
-    const { code } = phase
-    setPhase({ name: 'code', code, sending: true })
-    typed()
-    void engine.confirmCode(code).then((answer) => {
-      busy.current = false
-      if (answer.kind === 'answer') { setPhase({ name: 'welcome', code }); return }
-      refused(answer)
-      // Without a session the code on the screen can never count.
-      const over = answer.kind === 'refused' && answer.refusal.reason_code === 'NOT_LOGGED_IN'
-      setPhase(over ? { name: 'entering' } : { name: 'code', code, sending: false })
-    })
-  }
+  const { confirm, later } = useCode({ engine, phase, setPhase, busy, refusal: { refused, typed } })
 
   return {
-    password, again, shown, error, shake, wait, phase, forget, submit, confirm,
+    password, again, shown, error, shake, wait, phase, forget, submit, confirm, later,
     setPassword: (value) => { setPassword(value); typed() },
     setAgain: (value) => { setAgain(value); typed() },
     toggleShown: () => { setShown((s) => !s) },
-    later: () => {
-      if (phase.name !== 'code') return
-      typed()
-      setPhase({ name: 'welcome', code: phase.code })
-    },
   }
 }

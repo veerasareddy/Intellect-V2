@@ -218,6 +218,7 @@ test('the code that was offered is sent back once, however often the button is p
   await page.getByRole('button', { name: 'I have written it down' }).click()
   await expect(pages(page)).toBeVisible()
   expect(confirms()).toHaveLength(2)
+  expect(actionOf(confirms()[1])).not.toBe(actionOf(confirms()[0])) // after a refusal, a new action
 })
 
 test('a session that ended while the code was shown takes the code off the screen', async ({ page, engine }) => {
@@ -233,6 +234,11 @@ test('a session that ended while the code was shown takes the code off the scree
 
 const LOCKED = { reason_code: 'NOT_LOGGED_IN', message: 'The app is locked. Sign in to go on', evidence: {} }
 const UNCONFIRMED = 'Intellect’s engine has not confirmed the sign-out. This page keeps asking. If this stays, quit Intellect to make sure it is locked.'
+/** The id and key of a command that was sent: equal for one action, sent once or again. */
+const actionOf = (one: { request: unknown } | undefined) => {
+  const { command_id, idempotency_key } = one?.request as { command_id: string; idempotency_key: string }
+  return `${command_id} ${idempotency_key}`
+}
 /** A promise that the test ends when it chooses. */
 const gate = () => {
   let open: () => void = () => undefined
@@ -287,24 +293,92 @@ test('a sign-out keeps asking until the engine says itself that it is locked, wh
   expect(logouts()).toBe(3)
 })
 
-test('“I have written it down” that gets no answer in time says so, and both buttons work again', async ({ page, engine }) => {
-  await page.clock.install()
-  await engine.play(
-    { exchanges: [version, ready('NONE'), create, ready('PRESENT'), confirm({ command_id: 'x' }), ready('PRESENT')] },
-    { before: (command) => (command === 'owner_confirm_recovery_code' ? new Promise(() => undefined) : undefined) },
-  )
+const MAY_COUNT = 'Intellect has not answered yet. Keep this code: it may count already. If it does not, you get a new one at the next sign-in.'
+type Play = (recording: object, options: { before: (command: string) => Promise<void> | undefined }) => Promise<Parameters<typeof listen>[0]>
+/** A first start whose confirmation gets no answer until the test says so; the time stands still. */
+const unansweredConfirmation = async (page: Page, play: Play) => {
+  await page.clock.install({ time: new Date('2031-05-05T12:00:00Z') })
+  await page.clock.pauseAt(new Date('2031-05-05T12:00:01Z'))
+  const first = gate()
+  let confirmations = 0
+  const sent = listen(await play(
+    { exchanges: [version, ready('NONE'), create, ready('PRESENT'), confirm({ command_id: 'x' }), ready('PRESENT'), confirm({ command_id: 'x' }), ready('PRESENT')] },
+    { before: (command) => (command === 'owner_confirm_recovery_code' && ++confirmations === 1 ? first.closed : undefined) },
+  ))
   await page.goto('/')
   await page.clock.runFor(500)
   await firstStart(page)
-  const written = page.locator('form button[type="submit"]')
-  const later = page.getByRole('button', { name: /^Later/ })
+  const written = page.getByRole('button', { name: 'I have written it down' })
+  const later = page.getByRole('button', { name: 'Later (you get a new code at the next sign-in)' })
+  const goOn = page.getByRole('button', { name: 'Go on (keep this code)' })
   await written.click()
-  await expect(written).toBeDisabled()
   await expect(later).toBeDisabled() // not while the code is being saved
+  await expect(page.getByRole('alert')).toHaveCount(0)
   await page.clock.runFor(10_000)
-  await expect(page.getByRole('alert')).toHaveText('Intellect did not answer. Try again. If this stays, quit Intellect and open it again.')
+  await expect(page.getByRole('alert')).toHaveText(MAY_COUNT)
+  await expect(goOn).toBeEnabled()
+  await expect(later).toHaveCount(0)
   await expect(written).toBeEnabled()
-  await expect(later).toBeEnabled()
+  const confirms = () => sent.filter((one) => one.command === 'owner_confirm_recovery_code')
+  return { answerLate: first.open, written, goOn, confirms }
+}
+
+test('a confirmation with no answer is sent again as the same action, and the card says that the code may count', async ({ page, engine }) => {
+  const { written, confirms } = await unansweredConfirmation(page, engine.play)
+  await written.click()
+  await expect(page.getByRole('button', { name: /Welcome/ })).toBeVisible()
+  expect(confirms()).toHaveLength(2)
+  expect(actionOf(confirms()[1])).toBe(actionOf(confirms()[0]))
+  await page.clock.runFor(1000)
+  await expect(pages(page)).toBeVisible()
+})
+
+test('an acceptance that comes after the limit opens the pages', async ({ page, engine }) => {
+  const { answerLate } = await unansweredConfirmation(page, engine.play)
+  answerLate()
+  await expect(page.getByRole('button', { name: /Welcome/ })).toBeVisible()
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  await page.clock.runFor(1000)
+  await expect(pages(page)).toBeVisible()
+})
+
+test('an acceptance that comes after “Go on (keep this code)” changes nothing', async ({ page, engine }) => {
+  const { answerLate, goOn } = await unansweredConfirmation(page, engine.play)
+  await goOn.click()
+  await expect(goOn).toBeDisabled()
+  answerLate()
+  await page.clock.runFor(100)
+  await expect(goOn).toBeDisabled()
+  await expect(page.getByRole('alert')).toHaveText(MAY_COUNT)
+  await page.clock.runFor(1000)
+  await expect(pages(page)).toBeVisible()
+})
+
+test('a slow sign-in that is refused loses both waiting lines, and the card stays until the engine has said its state anew', async ({ page, engine }) => {
+  await page.clock.install({ time: new Date('2031-05-05T12:00:00Z') })
+  const answered = gate()
+  const status = gate()
+  let slow = false
+  await engine.play(
+    { exchanges: [version, ready('PRESENT'), login({ reason_code: 'SIGN_IN_REFUSED', message: 'That entry is not right', evidence: {} }), ready('PRESENT')] },
+    { before: (command) => {
+      if (command === 'session_login') { slow = true; return answered.closed }
+      return slow && command === 'system_status' ? status.closed : undefined
+    } },
+  )
+  await page.goto('/')
+  await page.clock.runFor(500)
+  await signIn(page)
+  await page.clock.runFor(61_000)
+  await expect(page.getByText(/You can also quit/)).toBeVisible()
+  answered.open()
+  await expect(page.getByRole('alert')).toHaveText('That entry is not right')
+  await expect(page.getByText(/still waiting|You can also quit/)).toHaveCount(0)
+  await expect(page.getByText('Intellect’s engine does not answer.')).toHaveCount(0)
+  await expect(page.getByText('Quit Intellect and open it again.')).toHaveCount(0)
+  await expect(password(page)).toBeFocused()
+  status.open()
+  await expect(page.getByText('Type your password, then press Sign In.')).toBeVisible()
 })
 
 test('a slow sign-in is waited for: no word of a silent engine, one line after ten seconds, another after sixty', async ({ page, engine }) => {

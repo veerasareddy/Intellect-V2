@@ -34,9 +34,11 @@ function ledeFor(state: State): string {
 const ownerOf = (state: State): SystemStatus['owner'] | null =>
   (state.kind === 'status' && state.status.data_state === 'READY' ? state.status.owner : null)
 
-/** The recovery code while its card is up. */
-const codeOf = (phase: ReturnType<typeof useEntry>['phase']): string | undefined =>
-  (phase.name === 'code' || phase.name === 'welcome' ? phase.code : undefined)
+/** What the card of the recovery code shows while it is up, else null. */
+function codeCard(phase: ReturnType<typeof useEntry>['phase']) {
+  if ((phase.name !== 'code' && phase.name !== 'welcome') || phase.code === undefined) return null
+  return { code: phase.code, sending: phase.name === 'code' && phase.sending, welcome: phase.name === 'welcome', unanswered: phase.unanswered === true }
+}
 
 function useVersionLabel(engine: OwnerEngine): string {
   const [label, setLabel] = useState('')
@@ -72,19 +74,20 @@ export function EngineLogin({ engine, notice, leaving, onSignedIn }: EngineLogin
   const versionLabel = useVersionLabel(engine)
   const { phase, forget } = entry
   // While the engine works on what was sent it may not answer a question: the card stays as it is.
-  const state = useHeld(status.state, phase.name === 'sending' || phase.name === 'welcome')
+  // So it does until the question that follows a refusal is answered.
+  const state = useHeld(status.state, status.asking || phase.name === 'sending' || phase.name === 'welcome')
   const waited = useWaiting(phase.name === 'sending')
   const owner = leaving === null ? ownerOf(state) : null
   const fields = owner !== null
   useEffect(() => { if (!fields) forget() }, [fields, forget])
-  const code = codeOf(phase)
-  const lede = leaving !== null ? SIGNING_OUT : code !== undefined ? CODE : ledeFor(state)
+  const card = codeCard(phase)
+  const lede = leaving !== null ? SIGNING_OUT : card !== null ? CODE : ledeFor(state)
 
   return (
     <LoginFrame lede={lede} shake={entry.shake} leaving={phase.name === 'welcome'} versionLabel={versionLabel} inApp>
       {leaving !== null ? leaving === 'unconfirmed' && <Told>{UNCONFIRMED}</Told>
-        : code !== undefined
-          ? <RecoveryCode code={code} sending={phase.name === 'code' && phase.sending} welcome={phase.name === 'welcome'} error={entry.error} onWritten={entry.confirm} onLater={entry.later} />
+        : card !== null
+          ? <RecoveryCode {...card} error={entry.error} onWritten={entry.confirm} onLater={entry.later} />
           : owner !== null ? <EngineEntry owner={owner} entry={entry} notice={notice} waited={waited} />
           : state.kind === 'silent' && <Told>{state.words === '' ? SILENT : state.words}<br />This page keeps asking by itself.</Told>}
     </LoginFrame>

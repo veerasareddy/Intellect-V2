@@ -23,14 +23,24 @@ export interface OwnerEngine {
   readonly create: (password: string, again: string) => Promise<Answer<SignedIn>>
   readonly login: (password: string) => Promise<Answer<SignedIn>>
   readonly logout: () => Promise<Answer<Accepted>>
-  /** Sends back the code that was offered last; from then on it counts. */
-  readonly confirmCode: (code: string) => Promise<Answer<Accepted>>
+  /** The one action that says the offered code is written down; from then on the code counts. */
+  readonly confirmation: (code: string) => Confirmation
 }
 
-function limited<T>(answer: Promise<Answer<T>>): Promise<Answer<T>> {
+export interface Confirmation {
+  /** Sends the action, or sends it again. An answer that comes after the limit goes to `late`. */
+  readonly send: (late: (answer: Answer<Accepted>) => void) => Promise<Answer<Accepted>>
+}
+
+function limited<T>(answer: Promise<Answer<T>>, late?: (answer: Answer<T>) => void): Promise<Answer<T>> {
   return new Promise((resolve) => {
-    const timer = setTimeout(() => { resolve({ kind: 'bridge_error', message: 'The engine did not answer in time' }) }, STATUS_LIMIT_MS)
+    let over = false
+    const timer = setTimeout(() => {
+      over = true
+      resolve({ kind: 'bridge_error', message: 'The engine did not answer in time' })
+    }, STATUS_LIMIT_MS)
     void answer.then((value) => {
+      if (over) { late?.(value); return }
       clearTimeout(timer)
       resolve(value)
     })
@@ -47,6 +57,9 @@ export function ownerEngine(inside: () => boolean = insideApp, transport?: Trans
     create: (password, again) => bridge.command('owner.create', { password, password_again: again }, signedIn).send(),
     login: (password) => bridge.command('session.login', { password }, signedIn).send(),
     logout: () => limited(bridge.command('session.logout', {}, ACCEPTED).send()),
-    confirmCode: (code) => limited(bridge.command('owner.confirm_recovery_code', { recovery_code: code }, ACCEPTED).send()),
+    confirmation: (code) => {
+      const action = bridge.command('owner.confirm_recovery_code', { recovery_code: code }, ACCEPTED)
+      return { send: (late) => limited(action.send(), late) }
+    },
   }
 }

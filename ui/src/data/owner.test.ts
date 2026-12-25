@@ -35,7 +35,7 @@ describe('the owner of the engine', () => {
     await engine.create('one', 'two')
     await engine.login('three')
     await engine.logout()
-    await engine.confirmCode('FOUR')
+    await engine.confirmation('FOUR').send(vi.fn())
     expect(calls.map((call) => [call.command, body(call)])).toEqual([
       ['owner_create', { password: 'one', password_again: 'two' }],
       ['session_login', { password: 'three' }],
@@ -48,11 +48,32 @@ describe('the owner of the engine', () => {
     vi.useFakeTimers()
     const { engine } = fake(() => new Promise(() => undefined))
     let got: string | null = null
-    void (name === 'logout' ? engine.logout() : engine.confirmCode('x')).then((answer) => { got = answer.kind })
+    void (name === 'logout' ? engine.logout() : engine.confirmation('x').send(vi.fn())).then((answer) => { got = answer.kind })
     await vi.advanceTimersByTimeAsync(STATUS_LIMIT_MS - 1)
     expect(got).toBeNull()
     await vi.advanceTimersByTimeAsync(1)
     expect(got).toBe('bridge_error')
+  })
+
+  it('sends one confirmation as one action, and hands on an answer that comes after the limit', async () => {
+    vi.useFakeTimers()
+    let accept: (value: unknown) => void = () => undefined
+    const first = new Promise((resolve) => { accept = resolve })
+    let sends = 0
+    const { engine, calls } = fake(() => (sends++ === 0 ? first : { command_id: 'c' }))
+    const action = engine.confirmation('FOUR')
+    const late = vi.fn()
+    const unanswered = action.send(late)
+    await vi.advanceTimersByTimeAsync(STATUS_LIMIT_MS)
+    expect((await unanswered).kind).toBe('bridge_error')
+    const soon = vi.fn()
+    expect((await action.send(soon)).kind).toBe('answer')
+    expect(calls[1]?.request).toEqual(calls[0]?.request)
+    expect(late).not.toHaveBeenCalled()
+    accept({ command_id: 'c' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(late).toHaveBeenCalledWith({ kind: 'answer', data: { command_id: 'c' } })
+    expect(soon).not.toHaveBeenCalled() // an answer in time is not a late one
   })
 
   it.each(['create', 'login'] as const)('never gives %s up, because it may still take effect', async (name) => {

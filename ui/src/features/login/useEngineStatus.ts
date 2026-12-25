@@ -11,9 +11,11 @@ type EngineState =
   /** `words` are the engine's own where it refused; empty where nothing came back. */
   | { readonly kind: 'silent'; readonly words: string }
 
-export function useEngineStatus(engine: OwnerEngine): { readonly state: EngineState; readonly askNow: () => void } {
+/** `asking`: `askNow` was called and its question has no answer yet. */
+export function useEngineStatus(engine: OwnerEngine): { readonly state: EngineState; readonly asking: boolean; readonly askNow: () => void } {
   const [state, setState] = useState<EngineState>({ kind: 'asking' })
   const [asked, setAsked] = useState(0)
+  const [answered, setAnswered] = useState(0)
 
   useEffect(() => {
     let alive = true
@@ -23,6 +25,7 @@ export function useEngineStatus(engine: OwnerEngine): { readonly state: EngineSt
       if (!alive) return
       if (answer.kind === 'answer') setState({ kind: 'status', status: answer.data })
       else setState({ kind: 'silent', words: answer.kind === 'refused' ? answer.refusal.message : '' })
+      setAnswered(asked)
       next = setTimeout(() => { void ask() }, ASK_AGAIN_MS)
     }
     void ask()
@@ -32,5 +35,5 @@ export function useEngineStatus(engine: OwnerEngine): { readonly state: EngineSt
     }
   }, [engine, asked])
 
-  return { state, askNow: useCallback(() => { setAsked((n) => n + 1) }, []) }
+  return { state, asking: answered !== asked, askNow: useCallback(() => { setAsked((n) => n + 1) }, []) }
 }
