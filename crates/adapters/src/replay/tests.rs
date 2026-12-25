@@ -1032,6 +1032,11 @@ fn t_rsh_002_a_quote_of_one_side_is_completed_as_in_the_quote_book() {
             vec![bid_of(125, 401, 124), bid(126, 390), ask(127, 400)],
             Some(127),
         ),
+        // A side without a time of the provider is not measured against its receipt.
+        (
+            vec![bid(125, 390), bid_of(126, 401, 124), ask(127, 400)],
+            None,
+        ),
         // One that lies ahead of its receipt counts as the receipt.
         (
             vec![bid_of(125, 401, 199), bid_of(126, 390, 125), ask(127, 400)],
@@ -1068,6 +1073,25 @@ fn t_rsh_002_a_quote_of_one_side_is_completed_as_in_the_quote_book() {
                 ask(124, 400),
             ],
             None,
+        ),
+        // For that the receipt counts, and not the time of the provider.
+        (
+            vec![
+                bid_of(123, 400, 121),
+                later(alive(125)),
+                later(alive(122)),
+                ask(124, 400),
+            ],
+            None,
+        ),
+        (
+            vec![
+                bid_of(122, 400, 199),
+                later(alive(125)),
+                later(alive(123)),
+                ask(124, 400),
+            ],
+            Some(124),
         ),
     ] {
         let rest = [&[connects()], &rest[..]].concat();
@@ -1397,6 +1421,10 @@ fn t_rsh_002_a_time_that_is_passed_twice_counts_as_it_was_the_second_time() {
     let rest = [&price[..], &[both(112, CALL)]].concat();
     assert_eq!(given_up(&rest, 113), [(100, 105), (112, 200)]);
     assert_eq!(given_up(&price, 107), [(100, 105)]);
+    // The two sides of the call are still there, so without its bid it goes on.
+    let rest = [last(105, "SPX"), quote(106, CALL, Gone, Unchanged)];
+    let rest = lives(101, 110).chain(rest).chain(lives(106, 200));
+    assert_eq!(covered(rest), [(100, 200)]);
     // The bars of a complete set stay.
     let set_came = [set(119, 100, 117), alive(105)];
     assert_eq!(given_up(&set_came, 106), [(100, 117)]);
