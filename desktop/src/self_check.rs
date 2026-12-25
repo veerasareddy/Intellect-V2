@@ -493,7 +493,7 @@ impl Backend for Watched {
         self.engine.unsubscribe(id)
     }
 
-    fn resync(&self, id: SubscriberId) -> Result<(), EngineError> {
+    fn resync(&self, id: Option<SubscriberId>) -> Result<(), EngineError> {
         self.engine.resync(id)
     }
 }
@@ -1047,7 +1047,10 @@ mod tests {
         assert_eq!(refused, "no stand-in for the secret store");
         // A file that is damaged or gone is a store that refuses, not one without items.
         let file = temp.0.join("run").join("self-check-secrets.json");
-        for spoil in [|file: &Path| fs::write(file, "{"), |file: &Path| fs::remove_file(file)] {
+        for spoil in [
+            |file: &Path| fs::write(file, "{"),
+            |file: &Path| fs::remove_file(file),
+        ] {
             spoil(&file).unwrap();
             assert_eq!(made.read("a").err(), Some(StoreError::Refused));
             let item = Secret::new("4".to_owned());
@@ -1074,14 +1077,13 @@ mod tests {
         let engine = engine(&temp.0);
         let check = Arc::new(Check::new(Step::First, temp.result(), false));
         let watched = check.watched(engine.clone());
-        let code = |error: EngineError| match error {
-            EngineError::Refused(refusal) => refusal.reason_code.to_string(),
-            other => other.to_string(),
-        };
-        let wrong = || Refusal::invalid_shape("request", "why");
-        assert_eq!(code(watched.refuse("resync", wrong())), "NOT_LOGGED_IN");
+        // It is the engine that knows whether the app is locked.
+        let refuse = || watched.refuse("resync", Refusal::invalid_shape("request", "why"));
+        let locked = "The app is locked. Sign in to go on";
+        assert_eq!(refuse().to_string(), locked);
         engine.dispatch(OWNER).unwrap();
-        assert_eq!(code(watched.refuse("resync", wrong())), "INVALID_SHAPE");
+        let wrong = "The request does not match the contract: request";
+        assert_eq!(refuse().to_string(), wrong);
         let section = r#"{"op":"config.section","request":{"section":"Updates & Backups"}}"#;
         assert!(watched.dispatch(section).unwrap().contains("backups.keep"));
         assert!(!check.asked.load(Ordering::SeqCst));
@@ -1096,7 +1098,7 @@ mod tests {
 
         let subscription = watched.subscribe(Topic::Config).unwrap();
         subscription.messages.recv().unwrap();
-        watched.resync(subscription.id).unwrap();
+        watched.resync(Some(subscription.id)).unwrap();
         subscription.messages.recv().unwrap();
         watched.unsubscribe(subscription.id).unwrap();
         assert!(subscription.messages.recv().is_err());

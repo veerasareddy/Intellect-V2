@@ -139,11 +139,16 @@ pub fn are_equal(one: &[u8; 32], other: &[u8; 32]) -> bool {
 pub fn new_code() -> Result<Secret, SecretError> {
     let mut random = [0; CODE];
     getrandom::fill(&mut random).map_err(SecretError::Random)?;
+    Ok(code_of(&mut random))
+}
+
+/// The code of these bytes. They are as secret as the code, so they are zeros afterwards.
+fn code_of(random: &mut [u8; CODE]) -> Secret {
     let code = random.iter().map(|byte| base32(*byte)).collect();
     random.fill(0);
     // As if somebody read the zeros, or the compiler could leave them out.
-    black_box(&random);
-    Ok(Secret::new(code))
+    black_box(random);
+    Secret::new(code)
 }
 
 /// 32 goes into 256 without a rest, so every character is as likely as any other.
@@ -228,6 +233,7 @@ mod tests {
             "null".to_owned(),
             text.replace("t=3", "t=2"),
             text.replacen('{', r#"{"more":1,"#, 1),
+            text.replacen(r#""salt""#, r#""more":1,"salt""#, 1),
             text.replace("password", "passwords"),
         ] {
             assert_ne!(other, text);
@@ -250,6 +256,9 @@ mod tests {
             let mut other = hash;
             other[at] ^= 0x80;
             assert!(!are_equal(&hash, &other), "{at}");
+            // Two differences do not cancel each other.
+            other[(at + 1) % 32] ^= 0x80;
+            assert!(!are_equal(&hash, &other), "{at}");
         }
     }
 
@@ -258,6 +267,9 @@ mod tests {
         let alphabet: String = (0..32).map(base32).collect();
         assert_eq!(alphabet, "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567");
         assert!((0..=u8::MAX).all(|byte| base32(byte) == base32(byte % 32)));
+        let mut random = [33; 24];
+        assert_eq!(code_of(&mut random).text(), "B".repeat(24));
+        assert_eq!(random, [0; 24]);
         let codes: BTreeSet<String> = (0..200)
             .map(|_| new_code().unwrap().text().to_owned())
             .collect();

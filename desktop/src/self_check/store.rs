@@ -19,7 +19,10 @@ impl FileStore {
     /// That of the first step, which makes the file.
     pub(super) fn create(dir: &DataDir) -> io::Result<Self> {
         let file = dir.path().join(FILE);
-        let mut created = OpenOptions::new().write(true).create_new(true).open(&file)?;
+        let mut created = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&file)?;
         created.write_all(b"{}")?;
         Ok(Self(file))
     }

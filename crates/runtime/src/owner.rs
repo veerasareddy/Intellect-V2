@@ -112,8 +112,8 @@ impl Owner {
             let earlier = self
                 .core
                 .ask(move |core| core.command_of(&key, command_id))?;
-            if let Some(earlier) = earlier.map_err(halted)? {
-                return Ok(signed_in(earlier, None));
+            if let Some(_) = earlier.map_err(halted)? {
+                return Ok(signed_in(command_id, None));
             }
             if sign_in.install_id.is_some() {
                 let evidence = [("operation", text("owner.create"))];
@@ -348,7 +348,10 @@ fn text(value: &str) -> EvidenceValue {
 #[cfg(test)]
 mod tests {
     use crate::engine::Engine;
-    use crate::engine::tests::{NOW, Temp, call, clock, command, id, send, stop_journal};
+    use crate::engine::tests::{
+        NOW, Temp, break_reader, call, clock, command, id, send, stop_journal,
+        take_the_id_of_the_owner,
+    };
     use crate::owner::store::{MARKER, SecretStore, StoreError, owner_item};
     use api::ops::session::Secret;
     use intellect_core::event::{Event, OwnerProfileChanged, Stream};
@@ -357,6 +360,7 @@ mod tests {
     use intellect_core::time::{Clock, MonoNs, TsNs, VirtualClock};
     use serde_json::{Value, json};
     use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
     use std::thread;
     use std::time::Duration;
@@ -372,6 +376,7 @@ mod tests {
         items: Mutex<BTreeMap<String, String>>,
         /// The answer for every item whose name ends with the text.
         fault: Mutex<Option<(&'static str, StoreError)>>,
+        was_read: AtomicBool,
     }
 
     impl Store {
@@ -393,6 +398,7 @@ mod tests {
 
     impl SecretStore for Store {
         fn read(&self, name: &str) -> Result<Option<Secret>, StoreError> {
+            self.was_read.store(true, Ordering::Release);
             self.check(name)?;
             Ok(self.items().remove(name).map(Secret::new))
         }
@@ -425,7 +431,12 @@ mod tests {
     impl Install {
         /// A first run.
         fn new(test: &str) -> Self {
-            let (temp, store, clock) = (Temp::new(test), Arc::default(), clock());
+            Self::on(test, Arc::default())
+        }
+
+        /// A first run on the computer with this store.
+        fn on(test: &str, store: Arc<Store>) -> Self {
+            let (temp, clock) = (Temp::new(test), clock());
             Self {
                 engine: start(&temp, &store, &clock),
                 temp,
@@ -587,6 +598,9 @@ mod tests {
         assert_eq!(record.event, Event::OwnerProfileChanged(created));
         assert_eq!(record.causation_id.unwrap().as_bytes()[15], 1);
         assert_eq!(record.ts_ns, TsNs(NOW));
+        // The code of the first run can be confirmed at once.
+        assert_eq!(install.confirm(&code), install.accepted());
+        assert!(install.item()["recovery_code"].is_object());
     }
 
     #[test]
@@ -656,40 +670,68 @@ mod tests {
         assert_eq!(install.store.items().len(), 1);
     }
 
+    /// Whether the journal takes no more records, or takes this one and fails at its commit.
     #[test]
     fn a_stop_between_the_store_and_the_journal_is_still_a_first_run() {
-        let mut install = Install::new("owner-stop");
-        stop_journal(&install.engine);
-        let refused = install.create("the first password");
-        let evidence = json!({"halt_reason": "journal_append_failures"});
-        assert_refused(&refused, "HALTED_RESUME_REQUIRED", evidence);
-        assert_eq!(install.owner(), state("NONE"));
-        assert!(!install.is_open());
-        let left: Vec<String> = install.store.items().into_keys().collect();
-        assert_eq!(left.len(), 1);
+        for (test, stop) in [
+            ("owner-stop", stop_journal as fn(&Engine)),
+            ("owner-commit", take_the_id_of_the_owner),
+        ] {
+            let mut install = Install::new(test);
+            stop(&install.engine);
+            let refused = install.create("the first password");
+            let evidence = json!({"halt_reason": "journal_append_failures"});
+            assert_refused(&refused, "HALTED_RESUME_REQUIRED", evidence);
+            assert_eq!(install.owner(), state("NONE"));
+            assert!(!install.is_open());
+            let left: Vec<String> = install.store.items().into_keys().collect();
+            assert_eq!(left.len(), 1);
+            // The item that is left opens nothing, neither now nor after a restart.
+            assert_wrong(&install.login("the first password"), 1);
 
-        install.restart();
-        assert_eq!(install.owner(), state("NONE"));
-        // The item that is left opens nothing.
-        assert_wrong(&install.login("the first password"), 1);
-        install.wait(SECOND);
-        offered(&install.create("the second password"));
-        assert_eq!(install.changes().len(), 1);
-        let name = owner_item(&install.install_id());
-        assert!(!left.contains(&name));
-        // A new owner is no right entry, so the count goes on.
-        assert_wrong(&install.login("the first password"), 2);
-        offered(&install.login("the second password"));
+            install.restart();
+            assert_eq!(install.owner(), state("NONE"));
+            assert_wrong(&install.login("the first password"), 1);
+            install.wait(SECOND);
+            offered(&install.create("the second password"));
+            assert_eq!(install.changes().len(), 1);
+            let name = owner_item(&install.install_id());
+            assert!(!left.contains(&name));
+            // A new owner is no right entry, so the count goes on.
+            assert_wrong(&install.login("the first password"), 2);
+            offered(&install.login("the second password"));
+        }
+    }
+
+    #[test]
+    fn without_an_id_or_a_journal_to_read_nothing_is_written_and_the_cause_is_named() {
+        let mut no_id = Install::new("owner-no-id");
+        // An id cannot hold a time before 1970.
+        no_id.clock.set(TsNs(-1), MonoNs(5));
+        let mut not_read = Install::new("owner-not-read");
+        let _other = break_reader(&not_read.engine, "owner-not-read-other");
+        for (install, invariant) in [
+            (&mut no_id, "journal_append_failures"),
+            (&mut not_read, "database_integrity"),
+        ] {
+            let refused = install.create(PASSWORD);
+            let evidence = json!({"halt_reason": invariant});
+            assert_refused(&refused, "HALTED_RESUME_REQUIRED", evidence);
+            assert_eq!(install.owner(), state("NONE"));
+            assert_eq!(install.store.items(), BTreeMap::new());
+        }
     }
 
     #[test]
     fn a_key_that_comes_again_gets_its_first_answer_without_the_code_and_does_nothing() {
         let (mut install, _) = Install::with_owner("owner-again");
         let items = install.store.items();
-        // From memory, and after a restart from the record. What the command holds does not count.
+        // From memory, and after a restart from the record. Only the key counts, and nothing else
+        // that the command holds.
+        let again = command(1, "owner.create", twice("another good password"));
+        let again = again.replace(&id(1), &id(99));
         for _ in 0..2 {
-            let again = install.resend("owner.create", twice("another good password"));
-            assert_eq!(again, install.accepted());
+            assert_eq!(send(&install.engine, &again), install.accepted());
             assert_eq!(install.store.items(), items);
             assert_eq!(install.changes().len(), 1);
             install.restart();
@@ -800,8 +842,12 @@ mod tests {
             let refused = install.confirm(other);
             assert_refused(&refused, "INVALID_SHAPE", not_offered.clone());
         }
-        // A store that fails changes nothing, and the code can still be confirmed.
+        // A store that fails changes nothing: a sign-in still offers a code, and it can be confirmed
+        // after that.
         install.store.fail(Some(("", StoreError::Locked)));
+        let refused = install.confirm(&second);
+        assert_eq!(refused["reason_code"], "SECRET_STORE_UNAVAILABLE");
+        let second = offered(&install.login(PASSWORD));
         let refused = install.confirm(&second);
         assert_eq!(refused["reason_code"], "SECRET_STORE_UNAVAILABLE");
         install.store.fail(None);
@@ -832,9 +878,10 @@ mod tests {
     }
 
     #[test]
-    fn signing_in_and_confirming_a_code_work_while_the_journal_cannot_commit() {
+    fn signing_in_and_confirming_a_code_work_while_the_journal_is_neither_read_nor_written() {
         let (mut install, _) = Install::with_owner("owner-halted");
         stop_journal(&install.engine);
+        let _other = break_reader(&install.engine, "owner-halted-other");
         let code = offered(&install.login(PASSWORD));
         assert_eq!(install.confirm(&code), install.accepted());
         assert_eq!(install.logout(), install.accepted());
@@ -849,11 +896,7 @@ mod tests {
     fn a_first_run_says_whether_this_computer_had_an_owner_before() {
         let (install, _) = Install::with_owner("owner-marker-old");
         // The same computer with another data folder.
-        let mut other = Install {
-            store: Arc::clone(&install.store),
-            ..Install::new("owner-marker-new")
-        };
-        other.restart();
+        let mut other = Install::on("owner-marker-new", Arc::clone(&install.store));
         other.owner_becomes(&json!({"state": "NONE", "earlier_install": true}));
         other.wait(SECOND);
         offered(&other.create("another good password"));
@@ -863,11 +906,24 @@ mod tests {
         other.restart();
         assert_wrong(&other.login(PASSWORD), 1);
         offered(&other.login("another good password"));
-        // A marker that cannot be read is no marker.
-        let mut third = Install::new("owner-marker-locked");
-        third.store.fail(Some((MARKER, StoreError::Locked)));
-        third.restart();
-        offered(&third.create(PASSWORD));
+    }
+
+    #[test]
+    fn a_marker_that_cannot_be_read_is_no_marker() {
+        let store = Arc::new(Store::default());
+        store.fail(Some((MARKER, StoreError::Locked)));
+        let mut install = Install::on("owner-marker-locked", store);
+        for _ in 0..5_000 {
+            if install.store.was_read.load(Ordering::Acquire) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert!(install.store.was_read.load(Ordering::Acquire));
+        // The start reads under the lock of the sign-in, so this entry comes after it.
+        assert_wrong(&install.login("wrong"), 1);
+        assert_eq!(install.owner(), state("NONE"));
+        offered(&install.create(PASSWORD));
     }
 
     #[test]

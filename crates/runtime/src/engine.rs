@@ -247,8 +247,9 @@ impl Engine {
         })
     }
 
-    /// Sends the subscriber a new snapshot, in its place among the deltas.
-    pub fn resync(&self, id: SubscriberId) -> Result<(), EngineError> {
+    /// Sends the subscriber a new snapshot, in its place among the deltas. `None` is a caller
+    /// without a subscription: whether the app is locked is said first, also to that one.
+    pub fn resync(&self, id: Option<SubscriberId>) -> Result<(), EngineError> {
         if self.core.ask(move |core| core.resync(id))?? {
             Ok(())
         } else {
@@ -550,9 +551,9 @@ impl Core {
         Ok(Subscription { id, messages })
     }
 
-    fn resync(&mut self, id: SubscriberId) -> Result<bool, Reason> {
+    fn resync(&mut self, id: Option<SubscriberId>) -> Result<bool, Reason> {
         self.check_session("resync")?;
-        Ok(self.send_snapshot(id))
+        Ok(id.is_some_and(|id| self.send_snapshot(id)))
     }
 
     /// `false` says that there is no such subscriber, or none any more.
@@ -710,6 +711,8 @@ pub(crate) mod tests {
     const BACKUPS: &str = "Updates & Backups";
     /// 2026-01-01.
     pub const NOW: i64 = 1_767_225_600_000_000_000;
+    /// How long a session stays open after its last use (21 §5).
+    const HOURS_12: i64 = 12 * 3_600 * 1_000_000_000;
 
     /// A fresh data directory under the system's temporary folder, removed at the end of the test.
     pub struct Temp(pub DataDir);
@@ -795,6 +798,40 @@ pub(crate) mod tests {
     pub fn stop_journal(engine: &Engine) {
         let stopped = engine.core.ask(|core| core.journal.shutdown());
         stopped.unwrap().unwrap();
+    }
+
+    /// From now on no query finds its table. Gives the folder that the reader has open.
+    pub fn break_reader(engine: &Engine, test: &str) -> Temp {
+        let other = Temp::new(test);
+        drop(JournalWriter::start(&other.0, CHECKPOINT_THRESHOLD).unwrap());
+        let reader = Reader::open(&other.0).unwrap();
+        fs::write(other.0.intellect_db(), "").unwrap();
+        engine.core.ask(|core| core.reader = reader).unwrap();
+        other
+    }
+
+    /// A record of somebody else has the id that the record of a new owner draws, after the one of
+    /// version 1 and that of the install. So its commit fails.
+    pub fn take_the_id_of_the_owner(engine: &Engine) {
+        let mut ids = SeededIds::new(7);
+        ids.continue_at(2);
+        let event_id = EventId::draw(&mut ids, TsNs(NOW)).unwrap();
+        commit(
+            engine,
+            Record {
+                event_id,
+                ..foreign()
+            },
+        );
+    }
+
+    /// Durable first: in one transaction with a record that fails it would be rolled back too.
+    fn commit(engine: &Engine, record: Record) {
+        let committed = engine.core.ask(|core| {
+            let seq = core.journal.append(record)?;
+            core.journal.wait_durable(seq)
+        });
+        committed.unwrap().unwrap();
     }
 
     fn save(engine: &Engine, n: u32, keep: i64) -> Value {
@@ -962,7 +999,7 @@ pub(crate) mod tests {
             assert_stopped(engine.dispatch(&request));
         }
         assert_stopped(engine.subscribe(Topic::Config));
-        assert_stopped(engine.resync(id));
+        assert_stopped(engine.resync(Some(id)));
         assert_stopped(engine.unsubscribe(id));
     }
 
@@ -975,6 +1012,12 @@ pub(crate) mod tests {
         let error = serde_json::from_str::<Value>("x").unwrap_err();
         let text = format!("the answer cannot be written: {error}");
         assert_eq!(EngineError::NotWritten(error).to_string(), text);
+        let error = EngineError::Secret(SecretError::Random(getrandom::Error::UNEXPECTED));
+        let text = "the system gave no random bytes: ";
+        assert!(error.to_string().starts_with(text), "{error}");
+        let refusal = Refusal::invalid_shape("body", "why");
+        let text = "The request does not match the contract: body";
+        assert_eq!(EngineError::Refused(refusal).to_string(), text);
         let error = StartError::of(JournalError::Panicked);
         assert_eq!(error.to_string(), "the journal writer panicked");
         let error = StartError::Thread(io::Error::other("why"));
@@ -1125,6 +1168,133 @@ pub(crate) mod tests {
         );
     }
 
+    fn refused(error: EngineError) -> Value {
+        match error {
+            EngineError::Refused(refusal) => json!(refusal),
+            other => panic!("no refusal: {other}"),
+        }
+    }
+
+    fn not_logged_in(operation: &str) -> Value {
+        let operation = EvidenceValue::Text(operation.to_owned());
+        json!(Refusal::from(Reason::new(
+            ReasonCode::NotLoggedIn,
+            [("operation", operation)]
+        )))
+    }
+
+    /// An arm of `answer` alone serves nothing.
+    #[test]
+    fn an_operation_that_is_not_declared_is_refused_although_the_engine_could_answer_it() {
+        let temp = Temp::new("declared");
+        let engine = temp.start();
+        for (at, operation) in OPERATIONS.iter().enumerate() {
+            let request = call(operation.name, json!({}));
+            // The list as it was before this operation came.
+            let error = engine.answer(&OPERATIONS[..at], &request).unwrap_err();
+            let problem = format!("no operation `{}`", operation.name);
+            let refusal = json!(Refusal::invalid_shape("op", &problem));
+            assert_eq!(refused(error), refusal);
+        }
+    }
+
+    #[test]
+    fn a_locked_app_answers_only_what_is_free_and_says_nothing_about_the_shape() {
+        let temp = Temp::new("locked");
+        let engine = temp.start();
+        let wrong = || Refusal::invalid_shape("request", "why");
+        let refuse = |call: &str| refused(engine.refuse(call, wrong()));
+        engine.core.ask(Core::end_session).unwrap();
+        for operation in OPERATIONS {
+            let name = operation.name;
+            let malformed = send(&engine, &call(name, json!([])));
+            if operation.while_locked {
+                assert_eq!(malformed["reason_code"], "INVALID_SHAPE");
+                assert_eq!(refuse(name), json!(wrong()));
+            } else {
+                // The topic is no operation that a page can ask for.
+                if operation.kind != api::ops::Kind::Event {
+                    assert_eq!(malformed, not_logged_in(name));
+                }
+                assert_eq!(refuse(name), not_logged_in(name));
+            }
+        }
+        // The calls of the transport. A name that nobody knows is no way around the check.
+        let error = engine.subscribe(Topic::Config).unwrap_err();
+        assert_eq!(refused(error), not_logged_in("subscribe"));
+        for id in [None, Some(SubscriberId(0))] {
+            let error = engine.resync(id).unwrap_err();
+            assert_eq!(refused(error), not_logged_in("resync"));
+        }
+        engine.unsubscribe(SubscriberId(0)).unwrap();
+        for call in ["subscribe", "resync", "orders.place"] {
+            assert_eq!(refuse(call), not_logged_in(call));
+        }
+        assert_eq!(refuse("unsubscribe"), json!(wrong()));
+
+        // An open one names what is wrong. Without an engine there is no refusal to give.
+        engine.core.ask(Core::open_session).unwrap();
+        for call in ["subscribe", "resync", "config.apply"] {
+            assert_eq!(refuse(call), json!(wrong()));
+        }
+        engine.shutdown().unwrap();
+        let error = engine.refuse("subscribe", wrong());
+        assert!(matches!(error, EngineError::Stopped), "{error:?}");
+    }
+
+    /// The other half, that an operation moves the end, is with the tests of the owner.
+    #[test]
+    fn the_calls_of_the_transport_do_not_move_the_end_of_a_session() {
+        let temp = Temp::new("no-use");
+        let clock = clock();
+        let engine = start(&temp, 7, Arc::clone(&clock)).unwrap();
+        clock.set(TsNs(NOW + HOURS_12 - 1), MonoNs(5 + HOURS_12 - 1));
+        let subscription = subscribe(&engine);
+        engine.resync(Some(subscription.id)).unwrap();
+        engine.unsubscribe(subscription.id).unwrap();
+        engine.refuse("config.apply", Refusal::invalid_shape("request", "why"));
+        clock.set(TsNs(NOW + HOURS_12), MonoNs(5 + HOURS_12));
+        assert_eq!(section(&engine), not_logged_in("config.section"));
+    }
+
+    #[test]
+    fn a_session_that_ends_takes_the_subscriptions_with_it() {
+        let temp = Temp::new("session-end");
+        let clock = clock();
+        let engine = start(&temp, 7, Arc::clone(&clock)).unwrap();
+        let signed_out = subscribe(&engine);
+        next(&signed_out);
+        engine.core.ask(Core::end_session).unwrap();
+        assert_eq!(nothing_more(&signed_out), TryRecvError::Disconnected);
+
+        // One that runs out is noticed at the next message, which nobody gets.
+        engine.core.ask(Core::open_session).unwrap();
+        let ran_out = subscribe(&engine);
+        next(&ran_out);
+        for (after, is_sent) in [(HOURS_12 - 1, true), (HOURS_12, false)] {
+            clock.set(TsNs(NOW + after), MonoNs(5 + after));
+            let publish = |core: &mut Core| {
+                core.publish(ConfigOutcome::Applied {
+                    version: 2,
+                    applied_ts_ns: TsNs(NOW),
+                    waiting: Vec::new(),
+                });
+            };
+            engine.core.ask(publish).unwrap();
+            let expected = if is_sent {
+                Ok(1)
+            } else {
+                Err(TryRecvError::Disconnected)
+            };
+            let sent = ran_out.messages.try_recv();
+            assert_eq!(
+                sent.map(|message| message.matches("delta").count()),
+                expected
+            );
+        }
+        assert!(has_no_subscriber(&engine));
+    }
+
     #[test]
     fn a_subscriber_gets_the_snapshot_and_then_every_outcome_once() {
         let temp = Temp::new("topic");
@@ -1154,13 +1324,13 @@ pub(crate) mod tests {
         assert_eq!([next(&first), next(&second)], [rejected.clone(), rejected]);
 
         clock.set(TsNs(NOW), MonoNs(7));
-        engine.resync(first.id).unwrap();
+        engine.resync(Some(first.id)).unwrap();
         assert_eq!(next(&first), snapshot(2, 2));
         assert_eq!(nothing_more(&second), TryRecvError::Empty);
 
         engine.unsubscribe(first.id).unwrap();
         assert_eq!(nothing_more(&first), TryRecvError::Disconnected);
-        let error = engine.resync(first.id).unwrap_err();
+        let error = engine.resync(Some(first.id)).unwrap_err();
         assert!(matches!(error, EngineError::NotSubscribed), "{error:?}");
         engine.unsubscribe(first.id).unwrap();
         change(&engine, 7, 16);
@@ -1181,7 +1351,7 @@ pub(crate) mod tests {
             change(&engine, 2 * n, 2);
         }
         // Both are full now. One more delta ends the one, one more snapshot the other.
-        let error = engine.resync(resynced.id).unwrap_err();
+        let error = engine.resync(Some(resynced.id)).unwrap_err();
         assert!(matches!(error, EngineError::NotSubscribed), "{error:?}");
         // The room that comes back is not used any more: that would leave a gap.
         assert_eq!(next(&resynced)["seq"], 0);
@@ -1336,6 +1506,50 @@ pub(crate) mod tests {
         assert_eq!(section(&temp.start()), section_with(2, 15));
     }
 
+    /// The change of the owner in the last record is one that only a newer build knows. Its checksum
+    /// is right, so the check of the data finds nothing wrong.
+    #[test]
+    fn a_journal_that_does_not_say_whether_there_is_an_owner_is_no_first_run() {
+        let temp = Temp::new("owner-not-read");
+        let engine = temp.start();
+        let password = "correct horse battery";
+        let new = json!({"password": password, "password_again": password});
+        let created = send(&engine, &command(1, "owner.create", new));
+        change(&engine, 2, 15);
+        let code = json!({"recovery_code": created["recovery_code"]});
+        let confirmed = send(&engine, &command(4, "owner.confirm_recovery_code", code));
+        assert_eq!(confirmed, json!({"command_id": id(4)}));
+        engine.shutdown().unwrap();
+        temp.edit(|content| {
+            // The end of the row: the key, the one byte of the change and the checksum.
+            let end = [&[0; 31][..], &[4, 3]].concat();
+            let mut windows = content.windows(end.len());
+            let at = windows.position(|bytes| bytes == end).unwrap() + end.len();
+            content[at - 1] = 6;
+            // What this does to the CRC-32C of a text whose last byte it is.
+            let mut difference = 3 ^ 6_u32;
+            for _ in 0..8 {
+                difference = (difference >> 1) ^ (0x82f6_3b78 * (difference & 1));
+            }
+            // SQLite keeps a number of 32 bits in 4 bytes, or in 6 when its first bit is set.
+            let from = if content[at..at + 2] == [0, 0] {
+                at + 2
+            } else {
+                at
+            };
+            for (byte, change) in content[from..].iter_mut().zip(difference.to_be_bytes()) {
+                *byte ^= change;
+            }
+        });
+        boot::check(&temp.0).unwrap();
+        for _ in 0..2 {
+            let error = temp.try_start().err().unwrap();
+            assert!(matches!(error, StartError::Owner(_)), "{error:?}");
+            let start = "the owner cannot be read: journal row 4 is not a record of this build: ";
+            assert!(error.to_string().starts_with(start), "{error}");
+        }
+    }
+
     #[test]
     fn a_damaged_file_without_a_record_is_refused_before_version_1_is_written() {
         let temp = Temp::new("check-first");
@@ -1356,12 +1570,7 @@ pub(crate) mod tests {
         let subscription = subscribe(&engine);
         next(&subscription);
         // Somebody else takes the number 2, so the commit of the authority's own fails.
-        // Durable first: in one transaction both would be rolled back.
-        let other = engine.core.ask(|core| {
-            let seq = core.journal.append(foreign())?;
-            core.journal.wait_durable(seq)
-        });
-        other.unwrap().unwrap();
+        commit(&engine, foreign());
         change(&engine, 1, 15);
         let halted = json!({"halt_reason": "journal_append_failures"});
         let delta = next(&subscription);

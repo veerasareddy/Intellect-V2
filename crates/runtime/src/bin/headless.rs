@@ -339,10 +339,9 @@ impl<W: Write + Send + 'static> Session<W> {
                 topic: Topic::Config,
             }) => {
                 let subscriber = locked(&self.subscriber);
-                let id = subscriber.ok_or(EngineError::NotSubscribed)?;
-                match self.engine.resync(id) {
+                match self.engine.resync(*subscriber) {
                     // It has fallen behind, and `forward` starts a new one with a snapshot.
-                    Err(EngineError::NotSubscribed) => Ok(()),
+                    Err(EngineError::NotSubscribed) if subscriber.is_some() => Ok(()),
                     result => result,
                 }
             }
@@ -402,24 +401,34 @@ mod tests {
     use storage::instance::InstanceError;
     use storage::rebuild::TableHashes;
 
-    /// A fresh data directory under the system's temporary folder, removed at the end of the test.
-    struct Temp(DataDir);
+    /// A fresh data directory under the system's temporary folder, removed at the end of the test,
+    /// and the secret store that all its engines use.
+    struct Temp(DataDir, Arc<dyn SecretStore>);
 
     impl Temp {
         fn new(test: &str) -> Self {
             let name = format!("intellect-serve-{}-{test}", std::process::id());
             let dir = env::temp_dir().join(name);
             fs::create_dir(&dir).unwrap();
-            Self(DataDir::open(Some(&dir)).unwrap())
+            Self(DataDir::open(Some(&dir)).unwrap(), secret_store())
         }
 
         fn start(&self) -> Result<Engine, StartError> {
             let clock = Arc::new(SystemClock::start());
-            Engine::start(&self.0, clock, Box::new(RandomIds), secret_store())
+            Engine::start(&self.0, clock, Box::new(RandomIds), Arc::clone(&self.1))
         }
 
+        /// With an open session: the first engine creates the owner.
         fn engine(&self) -> Engine {
-            self.start().unwrap()
+            let engine = self.start().unwrap();
+            let password = "correct horse battery";
+            let new = json!({"password": password, "password_again": password});
+            let created = engine.dispatch(&command(0, "owner.create", new)).unwrap();
+            if !created.contains("recovery_code") {
+                let login = command(1_000, "session.login", json!({"password": password}));
+                assert!(engine.dispatch(&login).unwrap().contains("recovery_code"));
+            }
+            engine
         }
 
         /// A session without a reader of its input.
@@ -535,7 +544,7 @@ mod tests {
         // Slow enough that a call which does not wait for a write answers before it.
         let other = Temp::new("calls-other");
         let (output, written) = output(move |_| {
-            other.engine();
+            other.start().unwrap();
             Ok(())
         });
         let session = temp.session(output, sync_channel(1).0);
@@ -800,7 +809,7 @@ mod tests {
         for (output_is_open, takes_events) in [(true, true), (true, false), (false, true)] {
             let temp = Temp::new(&format!("shutdown-{output_is_open}-{takes_events}"));
             let engine = temp.engine();
-            // Without the lock file a second engine starts, and it takes the number 2 first.
+            // Without the lock file a second engine starts, and it takes the next number first.
             fs::remove_file(temp.0.instance_lock()).unwrap();
             let other = temp.engine();
             other.dispatch(&apply(&other, 1, 15)).unwrap();

@@ -5,10 +5,14 @@
 #![cfg(test)]
 #![forbid(unsafe_code)]
 
+#[path = "../src/memory_store.rs"]
+mod memory_store;
+
 use api::envelope::read_request;
 use api::ops::transport::{Topic, TopicCall};
 use intellect_core::id::SeededIds;
 use intellect_core::time::{MonoNs, TsNs, VirtualClock};
+use memory_store::MemoryStore;
 use runtime::engine::{DataDir, Engine, SubscriberId, Subscription};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -25,6 +29,13 @@ const WRITE: &str = "cargo test -p runtime --test recordings -- --ignored";
 const NOW: TsNs = TsNs(1_767_225_600_000_000_000);
 
 const SECTION: &str = r#"{"op":"config.section","request":{"section":"Updates & Backups"}}"#;
+
+/// Creates the owner and opens their session, before the recording starts.
+const OWNER: &str = r#"{"op":"owner.create","request":{
+    "command_id":"019b76da-a87b-7f5a-875c-000000000000",
+    "idempotency_key":"0000000000000000000000000000000000000000000000000000000000000000",
+    "body":{"password":"correct horse battery","password_again":"correct horse battery"}
+}}"#;
 
 /// What the page sends when it opens.
 const OPENED: [&str; 3] = [
@@ -118,7 +129,7 @@ impl Recorder {
                 self.subscription = Some(self.engine.subscribe(Topic::Config).unwrap());
             }
             Ok(TopicCall::Unsubscribe(_)) => self.engine.unsubscribe(self.subscriber()).unwrap(),
-            Ok(TopicCall::Resync(_)) => self.engine.resync(self.subscriber()).unwrap(),
+            Ok(TopicCall::Resync(_)) => self.engine.resync(Some(self.subscriber())).unwrap(),
             Err(_) => return self.engine.dispatch(line).unwrap(),
         }
         "null".to_owned()
@@ -138,8 +149,12 @@ fn recorded(test: &str) -> BTreeMap<String, String> {
         let dir = Temp(path);
         let data = DataDir::open(Some(&dir.0)).unwrap();
         let clock = Arc::new(VirtualClock::new(NOW, MonoNs(0)));
+        let (ids, store) = (Box::new(SeededIds::new(1)), MemoryStore::default());
+        let engine = Engine::start(&data, clock, ids, Arc::new(store)).unwrap();
+        // Not in the file: a recovery code is another one in every run, and no secret is stored.
+        assert!(engine.dispatch(OWNER).unwrap().contains("recovery_code"));
         let mut recorder = Recorder {
-            engine: Engine::start(&data, clock, Box::new(SeededIds::new(1))).unwrap(),
+            engine,
             subscription: None,
             commands: 0,
             exchanges: Vec::new(),

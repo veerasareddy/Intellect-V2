@@ -4,6 +4,7 @@
 use crate::envelope::Accepted;
 use serde::de::Error;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::Value;
 use std::fmt;
 use std::hint::black_box;
 use std::mem;
@@ -31,9 +32,12 @@ impl fmt::Debug for Secret {
 
 impl<'de> Deserialize<'de> for Secret {
     fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
-        // The error of serde would repeat the value.
-        let text = String::deserialize(from).map_err(|_| D::Error::custom("not a text"))?;
-        Ok(Self(text))
+        // Read as a `String`, a value of another kind would be repeated in the error of serde. What
+        // is left for `?` is a field that is missing, and that error names the field.
+        match Value::deserialize(from)? {
+            Value::String(text) => Ok(Self(text)),
+            _ => Err(D::Error::custom("not a text")),
+        }
     }
 }
 
@@ -113,7 +117,7 @@ mod tests {
     use crate::envelope::{CommandEnvelope, typescript_config};
     use intellect_core::id::CommandId;
     use serde::de::DeserializeOwned;
-    use serde_json::{Value, json, to_string};
+    use serde_json::{json, to_string};
 
     const ID: &str = "019b76da-a87b-7f5a-875c-a9ea93f1edc5";
     const PASSWORD: &str = "correct horse battery";
@@ -135,13 +139,41 @@ mod tests {
         let confirm = read::<OwnerConfirmRecoveryCode>(json!({"recovery_code": "ABCD"}));
         assert_eq!(confirm.unwrap().body.recovery_code.text(), "ABCD");
         read::<SessionLogout>(json!({})).unwrap();
-        for refused in [
-            read::<SessionLogout>(json!({"more": 1})).err(),
-            read::<SessionLogin>(json!({"password": PASSWORD, "more": 1})).err(),
-            read::<OwnerCreate>(json!({"password": PASSWORD})).err(),
-            read::<OwnerConfirmRecoveryCode>(json!({})).err(),
+        let more = json!({"password": "", "password_again": "", "more": 1});
+        for (refused, problem) in [
+            (read::<OwnerCreate>(more).err(), "unknown field `more`"),
+            (
+                read::<SessionLogin>(json!({"password": "", "more": 1})).err(),
+                "unknown field `more`",
+            ),
+            (
+                read::<SessionLogout>(json!({"more": 1})).err(),
+                "unknown field `more`",
+            ),
+            (
+                read::<OwnerConfirmRecoveryCode>(json!({"recovery_code": "", "more": 1})).err(),
+                "unknown field `more`",
+            ),
+            (
+                read::<OwnerCreate>(json!({"password": ""})).err(),
+                "missing field `password_again`",
+            ),
+            (
+                read::<OwnerCreate>(json!({"password_again": ""})).err(),
+                "missing field `password`",
+            ),
+            (
+                read::<SessionLogin>(json!({})).err(),
+                "missing field `password`",
+            ),
+            (
+                read::<OwnerConfirmRecoveryCode>(json!({})).err(),
+                "missing field `recovery_code`",
+            ),
         ] {
-            assert!(refused.unwrap().contains(r#""field":"body""#));
+            let refused = refused.unwrap();
+            assert!(refused.contains(r#""field":"body""#), "{refused}");
+            assert!(refused.contains(problem), "{refused}");
         }
     }
 
@@ -208,6 +240,9 @@ mod tests {
         let bytes = wiped(text);
         assert_eq!(bytes.as_ptr(), at);
         assert_eq!(bytes, vec![0; length]);
+        // Memory that was given back cannot be looked at, so this reads that each secret ends so.
+        let end = "fn drop(&mut self) {\n        wiped(mem::take(&mut self.0));\n    }";
+        assert!(include_str!("session.rs").contains(end));
     }
 
     #[test]

@@ -1,6 +1,6 @@
-//! What the page may do (T-SEC-002, M0 part; 21 §4): the seven calls of 19 §5 from the window
-//! `main` and nothing else, no other origin, and no remote origin in the policy. That the engine
-//! opens no socket is checked from outside (M0-48).
+//! What the page may do (T-SEC-002, M0 part; 21 §4): the operations of this build and the three
+//! transport calls of 19 §5 from the window `main` and nothing else, no other origin, and no remote
+//! origin in the policy. That the engine opens no socket is checked from outside (M0-48).
 
 #![cfg(test)]
 #![forbid(unsafe_code)]
@@ -22,9 +22,14 @@ use tauri::utils::platform::Target;
 use tauri::webview::InvokeRequest;
 use tauri::{App, Context, Url, WebviewWindow, WebviewWindowBuilder};
 
-/// The four operations and the three transport calls of 19 §5, as the commands of the shell.
-const COMMANDS: [&str; 7] = [
+/// The operations and the three transport calls of 19 §5, as the commands of the shell.
+const COMMANDS: [&str; 12] = [
     "system_version",
+    "system_status",
+    "owner_create",
+    "owner_confirm_recovery_code",
+    "session_login",
+    "session_logout",
     "config_section",
     "config_save_draft",
     "config_apply",
@@ -54,7 +59,7 @@ fn capabilities() -> BTreeMap<String, Capability> {
 }
 
 #[test]
-fn t_sec_002_the_capabilities_grant_the_seven_calls_to_the_window_main_and_nothing_else() {
+fn t_sec_002_the_capabilities_grant_these_calls_to_the_window_main_and_nothing_else() {
     // The file says these keys and no other: no `remote`, no `webviews`, no platform.
     let written: Value = serde_json::from_str(include_str!("../capabilities/main.json")).unwrap();
     let granted = COMMANDS.map(|command| format!("allow-{}", command.replace('_', "-")));
@@ -62,7 +67,7 @@ fn t_sec_002_the_capabilities_grant_the_seven_calls_to_the_window_main_and_nothi
     expected["description"] = written["description"].clone();
     assert_eq!(written, expected);
 
-    // `build.rs` declares no eighth command: each declared one has these two permissions.
+    // `build.rs` declares no other command: each declared one has these two permissions.
     let declared = &manifests()[APP_ACL_KEY].permissions;
     let both = granted.iter().flat_map(|allow| {
         let deny = allow.replacen("allow", "deny", 1);
@@ -197,14 +202,14 @@ fn t_sec_002_a_call_that_is_not_granted_is_refused_before_any_handler() {
         assert_refused(page.call(&page.main, APP, command), command);
     }
     assert!(page.reached().is_empty(), "{:?}", page.reached());
-    // The handler is there, and the window `main` gets the seven.
+    // The handler is there, and the window `main` gets each of them.
     for command in COMMANDS {
         assert_eq!(page.call(&page.main, APP, command), Ok(()));
     }
     assert_eq!(page.reached(), COMMANDS);
 }
 
-/// The app with one command more, declared as `build.rs` declares the seven: it has a permission
+/// The app with one command more, declared as `build.rs` declares the others: it has a permission
 /// of its own, which the capability of `main` grants only if `granted`. No shipped build has it.
 fn with_probe(granted: bool) -> Context<MockRuntime> {
     let mut manifests = manifests();

@@ -58,7 +58,10 @@ impl InProcess {
             TopicCall::Unsubscribe(_) => self.engine.unsubscribe(self.current()?.id),
             TopicCall::Resync(OneTopic {
                 topic: Topic::Config,
-            }) => self.engine.resync(self.current()?.id),
+            }) => {
+                let current = self.subscriptions.last();
+                self.engine.resync(current.map(|current| current.id))
+            }
         }
     }
 }

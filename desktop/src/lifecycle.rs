@@ -435,7 +435,12 @@ mod tests {
         assert!(source.contains(".incognito(private)"));
         assert!(source.contains("letprivate=options.data_dir.is_some();"));
         assert!(source.contains("pubfnrun()->ExitCode{log_panics();"));
-        // Only a self-check has another secret store than that of the computer.
+        // Only a self-check has another secret store than that of the computer, and only its option
+        // makes one (`options`).
+        let check = "letcheck=options.check;letcheck=check.map(|(step,file)|\
+                     Arc::new(Check::new(step,file,tauri::is_dev())));";
+        assert!(source.contains(check), "{source}");
+        assert_eq!(source.matches("Check::new(").count(), 1);
         let store = "letstarted=start(options.data_dir.as_deref(),|dir|match&check{\
                      None=>Ok(Arc::new(Keychain)),Some(check)=>check.secret_store(dir),});";
         assert!(source.contains(store), "{source}");

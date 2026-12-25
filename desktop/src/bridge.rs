@@ -27,7 +27,7 @@ pub trait Backend: Send + Sync + 'static {
     fn refuse(&self, call: &str, refusal: Refusal) -> EngineError;
     fn subscribe(&self, topic: Topic) -> Result<Subscription, EngineError>;
     fn unsubscribe(&self, id: SubscriberId) -> Result<(), EngineError>;
-    fn resync(&self, id: SubscriberId) -> Result<(), EngineError>;
+    fn resync(&self, id: Option<SubscriberId>) -> Result<(), EngineError>;
 }
 
 impl Backend for Engine {
@@ -47,7 +47,7 @@ impl Backend for Engine {
         Engine::unsubscribe(self, id)
     }
 
-    fn resync(&self, id: SubscriberId) -> Result<(), EngineError> {
+    fn resync(&self, id: Option<SubscriberId>) -> Result<(), EngineError> {
         Engine::resync(self, id)
     }
 }
@@ -268,9 +268,9 @@ impl Worker {
             ) => {
                 let followed = self.topics.get(window);
                 let id = followed.and_then(|forwarder| *locked(&forwarder.current));
-                match engine.resync(id.ok_or(EngineError::NotSubscribed)?) {
+                match engine.resync(id) {
                     // It has fallen behind, and its thread starts a new one with a snapshot.
-                    Err(EngineError::NotSubscribed) => {}
+                    Err(EngineError::NotSubscribed) if id.is_some() => {}
                     result => result?,
                 }
             }
@@ -406,7 +406,7 @@ mod tests {
             self.0.unsubscribe(id)
         }
 
-        fn resync(&self, id: SubscriberId) -> Result<(), EngineError> {
+        fn resync(&self, id: Option<SubscriberId>) -> Result<(), EngineError> {
             self.0.resync(id)
         }
     }
@@ -463,7 +463,7 @@ mod tests {
             self.engine.unsubscribe(id)
         }
 
-        fn resync(&self, id: SubscriberId) -> Result<(), EngineError> {
+        fn resync(&self, id: Option<SubscriberId>) -> Result<(), EngineError> {
             self.engine.resync(id)
         }
     }

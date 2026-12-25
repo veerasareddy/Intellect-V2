@@ -4,12 +4,15 @@
 #![cfg(test)]
 #![forbid(unsafe_code)]
 
+use api::read::config::section;
 use serde_json::{Value, json};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
+use storage::paths::DataDir;
+use storage::read::Reader;
 
 const BACKUPS: &str = "Updates & Backups";
 
@@ -50,15 +53,23 @@ impl Temp {
         start(&["serve".as_ref(), &self.data()])
     }
 
-    /// One session: writes all the lines, ends the input and reads the output to its end.
+    /// One session on a first run: creates the owner, writes all the lines, ends the input and reads
+    /// the output to its end. The answers are those to the lines.
     fn serve(&self, lines: &[String]) -> Session {
         let mut child = self.start();
         let mut input = child.stdin.take().unwrap();
+        let lines = [&[owner()], lines].concat();
         input.write_all(lines.join("\n").as_bytes()).unwrap();
         drop(input);
-        let ended = End::of(child);
-        assert_eq!((ended.code, ended.errors.as_str()), (Some(0), ""));
-        Session::read(&ended.output)
+        Session::of_the_owner(child)
+    }
+
+    /// The settings that are stored. No second process can sign in to answer it: the program of the
+    /// tests keeps the owner's secrets in its memory.
+    fn stored(&self) -> Value {
+        let dir = DataDir::open(Some(&self.data())).unwrap();
+        let section = section(&mut Reader::open(&dir).unwrap(), BACKUPS).unwrap();
+        json!({"answer": section})
     }
 
     fn rebuild(&self) -> End {
@@ -134,6 +145,16 @@ impl Session {
         Self { answers, events }
     }
 
+    /// That of a program which ends well and whose first line was `owner()`, without its answer.
+    fn of_the_owner(child: Child) -> Self {
+        let ended = End::of(child);
+        assert_eq!((ended.code, ended.errors.as_str()), (Some(0), ""));
+        let mut session = Self::read(&ended.output);
+        let created = session.answers.remove(0);
+        assert!(created["answer"]["recovery_code"].is_string(), "{created}");
+        session
+    }
+
     /// The kind and the `seq` of each event, and the version in it.
     fn steps(&self) -> Vec<Value> {
         let step = |event: &Value| json!([event["kind"], event["seq"], event["data"]["version"]]);
@@ -152,6 +173,13 @@ fn command(n: u32, op: &str, body: Value) -> String {
     json!({"op": op, "request": envelope}).to_string()
 }
 
+/// Creates the owner and opens their session.
+fn owner() -> String {
+    let password = "correct horse battery";
+    let new = json!({"password": password, "password_again": password});
+    command(0, "owner.create", new)
+}
+
 fn save(n: u32, keep: i64) -> String {
     command(
         n,
@@ -164,7 +192,7 @@ fn apply(n: u32) -> String {
     command(n, "config.apply", json!({"draft_hash": DRAFT}))
 }
 
-fn section() -> String {
+fn ask_section() -> String {
     json!({"op": "config.section", "request": {"section": BACKUPS}}).to_string()
 }
 
@@ -185,9 +213,9 @@ fn saved(n: u32) -> Value {
 }
 
 #[test]
-fn a_session_applies_a_setting_and_the_next_one_reads_it_back() {
+fn a_session_applies_a_setting_and_the_next_process_is_locked() {
     let temp = Temp::new("again");
-    let first = temp.serve(&[section(), save(1, 15), apply(2), section()]);
+    let first = temp.serve(&[ask_section(), save(1, 15), apply(2), ask_section()]);
     let expected = [
         section_with(1, 14),
         saved(1),
@@ -196,10 +224,24 @@ fn a_session_applies_a_setting_and_the_next_one_reads_it_back() {
     ];
     assert_eq!(first.answers, expected);
     assert!(first.events.is_empty());
-    // The key comes again, now in another process.
-    let second = temp.serve(&[section(), apply(2), section()]);
-    let expected = [section_with(2, 15), accepted(2), section_with(2, 15)];
-    assert_eq!(second.answers, expected);
+    assert_eq!(temp.stored(), section_with(2, 15));
+
+    // The owner is that of the data directory, and a session ends with its process.
+    let mut child = temp.start();
+    let mut input = child.stdin.take().unwrap();
+    let lines = [owner(), save(1, 16), topics("subscribe")].join("\n");
+    input.write_all(lines.as_bytes()).unwrap();
+    drop(input);
+    let second = Session::read(&End::of(child).output);
+    let codes = second.answers.iter();
+    let codes: Vec<_> = codes
+        .map(|line| line["answer"]["reason_code"].clone())
+        .collect();
+    // The key of the owner's record has its answer also here, and it opens nothing.
+    assert_eq!(second.answers[0], accepted(0));
+    assert_eq!(codes[1..], ["NOT_LOGGED_IN", "NOT_LOGGED_IN"]);
+    assert!(second.events.is_empty());
+    assert_eq!(temp.stored(), section_with(2, 15));
 }
 
 #[test]
@@ -219,6 +261,7 @@ fn every_bad_line_has_its_answer_in_its_place_and_the_session_goes_on() {
     let temp = Temp::new("bad");
     let mut child = temp.start();
     let mut input = child.stdin.take().unwrap();
+    writeln!(input, "{}", owner()).unwrap();
     let list = json!({"op": "subscribe", "request": {"topics": ["config"]}}).to_string();
     let bad: [&[u8]; 6] = [
         b"",
@@ -231,13 +274,11 @@ fn every_bad_line_has_its_answer_in_its_place_and_the_session_goes_on() {
     for line in bad {
         input.write_all(line).unwrap();
         input
-            .write_all(format!("\n{}\n", section()).as_bytes())
+            .write_all(format!("\n{}\n", ask_section()).as_bytes())
             .unwrap();
     }
     drop(input);
-    let ended = End::of(child);
-    assert_eq!((ended.code, ended.errors.as_str()), (Some(0), ""));
-    let session = Session::read(&ended.output);
+    let session = Session::of_the_owner(child);
     assert!(session.events.is_empty());
     assert_eq!(session.answers.len(), 12);
     for pair in session.answers.chunks(2) {
@@ -257,15 +298,14 @@ fn only_one_process_uses_a_data_directory() {
     let temp = Temp::new("second");
     let mut first = temp.start();
     let mut input = first.stdin.take().unwrap();
-    writeln!(input, "{}", section()).unwrap();
+    let version = json!({"op": "system.version", "request": {}});
+    writeln!(input, "{version}").unwrap();
     // With the answer the first engine runs.
     let mut output = BufReader::new(first.stdout.take().unwrap());
     let mut line = String::new();
     output.read_line(&mut line).unwrap();
-    assert_eq!(
-        serde_json::from_str::<Value>(&line).unwrap(),
-        section_with(1, 14)
-    );
+    let answer: Value = serde_json::from_str(&line).unwrap();
+    assert!(answer["answer"]["contract_version"].is_string(), "{answer}");
 
     for second in [End::of(temp.start()), temp.rebuild()] {
         assert_eq!((second.code, second.output.as_str()), (Some(1), ""));
@@ -296,19 +336,24 @@ fn a_session_leaves_its_start_the_applied_version_and_its_end_in_the_log() {
 
 #[test]
 fn a_log_that_cannot_be_opened_is_reported_and_the_session_works() {
-    let temp = Temp::new("no-log");
-    let logs = temp.data().join("logs");
-    fs::create_dir(temp.data()).unwrap();
-    fs::write(&logs, "a file").unwrap();
-    for errors in [Stdio::piped, closed] {
+    for (test, errors) in [
+        ("no-log", Stdio::piped as fn() -> Stdio),
+        ("no-log-closed", closed),
+    ] {
+        let temp = Temp::new(test);
+        let logs = temp.data().join("logs");
+        fs::create_dir(temp.data()).unwrap();
+        fs::write(&logs, "a file").unwrap();
         let mut child = start_with(&["serve".as_ref(), &temp.data()], Stdio::piped, errors);
         let mut input = child.stdin.take().unwrap();
-        input.write_all(section().as_bytes()).unwrap();
+        let lines = [owner(), ask_section()].join("\n");
+        input.write_all(lines.as_bytes()).unwrap();
         drop(input);
         let is_read = child.stderr.is_some();
         let ended = End::of(child);
         assert_eq!(ended.code, Some(0));
-        assert_eq!(Session::read(&ended.output).answers, [section_with(1, 14)]);
+        let answers = Session::read(&ended.output).answers;
+        assert_eq!(answers[1..], [section_with(1, 14)]);
         if is_read {
             let start = format!(
                 "intellect-headless: cannot open the log \"{}\": ",
@@ -377,7 +422,7 @@ fn a_closed_output_ends_the_process_with_an_error_and_without_a_panic() {
     let mut child = start_with(&["serve".as_ref(), &temp.data()], closed, Stdio::piped);
     let mut input = child.stdin.take().unwrap();
     // The process can be gone before the last line.
-    let lines = [save(1, 15), apply(2), section()].join("\n");
+    let lines = [owner(), save(1, 15), apply(2), ask_section()].join("\n");
     let _ = input.write_all(lines.as_bytes());
     drop(input);
     let ended = End::of(child);
@@ -390,8 +435,9 @@ fn a_closed_output_ends_the_process_with_an_error_and_without_a_panic() {
     // Nor does a standard error that nobody reads change the exit code.
     let usage = End::of(start_with(&[], Stdio::piped, closed));
     assert_eq!((usage.code, usage.output.as_str()), (Some(2), ""));
-    // The lock is free, and the database is whole.
-    assert_eq!(temp.serve(&[section()]).answers, [section_with(1, 14)]);
+    // Nothing was done after the answer that could not be written, and the lock is free.
+    assert_eq!(temp.stored(), section_with(1, 14));
+    assert_eq!(temp.rebuild().code, Some(0));
 }
 
 #[test]

@@ -106,7 +106,8 @@ pub fn t_api_001_owner_create<T: Transport>() -> Result<(), Failure> {
     // The same command again: accepted, and without the code.
     same(&page.request("owner.create", owner())?, accepted(0))?;
     let second = page.request("owner.create", command(3, new(PASSWORD, PASSWORD)))?;
-    let message = "Intellect already has an owner on this computer. Sign in, or use the recovery code";
+    let message =
+        "Intellect already has an owner on this computer. Sign in, or use the recovery code";
     let evidence = json!({"operation": "owner.create"});
     is_refusal(&second, "OWNER_EXISTS", message, evidence)
 }
@@ -120,7 +121,10 @@ pub fn t_api_002_session_login<T: Transport>() -> Result<(), Failure> {
     let code = is_offered(&page.login(3, PASSWORD)?, 3)?;
     page.section_is(1, 14)?;
     let confirm = command(4, json!({"recovery_code": code}));
-    same(&page.request("owner.confirm_recovery_code", confirm)?, accepted(4))?;
+    same(
+        &page.request("owner.confirm_recovery_code", confirm)?,
+        accepted(4),
+    )?;
     page.logout(5)?;
     same(&page.login(6, PASSWORD)?, accepted(6))?;
     // From the fifth wrong entry in a row on, the right one is not read either.
@@ -143,15 +147,8 @@ pub fn t_api_003_session_logout<T: Transport>() -> Result<(), Failure> {
     page.done(json!({"op": "subscribe", "topics": ["config"]}))?;
     page.next_event()?;
     page.logout(1)?;
-    page.is_locked()?;
     // Neither a new subscription nor more of the one that was open.
-    for call in [
-        json!({"op": "subscribe", "topics": ["config"]}),
-        json!({"op": "resync", "topic": "config"}),
-    ] {
-        let found = page.call(call.clone())?;
-        is_not_logged_in(&found, is_text(part(&call, "/op"))?)?;
-    }
+    page.is_locked()?;
     page.done(json!({"op": "unsubscribe", "topics": ["config"]}))?;
     is_offered(&page.login(2, PASSWORD)?, 2)?;
     page.section_is(1, 14)
@@ -165,9 +162,15 @@ pub fn t_api_005_system_status<T: Transport>() -> Result<(), Failure> {
     };
     same(&page.request("system.status", json!({}))?, status("NONE"))?;
     page.create_owner()?;
-    same(&page.request("system.status", json!({}))?, status("PRESENT"))?;
+    same(
+        &page.request("system.status", json!({}))?,
+        status("PRESENT"),
+    )?;
     page.logout(1)?;
-    same(&page.request("system.status", json!({}))?, status("PRESENT"))
+    same(
+        &page.request("system.status", json!({}))?,
+        status("PRESENT"),
+    )
 }
 
 pub fn t_api_180_owner_confirm_recovery_code<T: Transport>() -> Result<(), Failure> {
@@ -463,7 +466,10 @@ impl<T: Transport> Page<T> {
     }
 
     fn logout(&mut self, n: u32) -> Result<(), Failure> {
-        same(&self.request("session.logout", command(n, json!({})))?, accepted(n))
+        same(
+            &self.request("session.logout", command(n, json!({})))?,
+            accepted(n),
+        )
     }
 
     /// Signs in with a wrong password.
@@ -475,10 +481,16 @@ impl<T: Transport> Page<T> {
         is_refusal(&found, "SIGN_IN_REFUSED", message, evidence)
     }
 
-    /// Also to a request that is right.
+    /// Also to calls that are right.
     fn is_locked(&mut self) -> Result<(), Failure> {
         let request = json!({"section": "Updates & Backups"});
-        is_not_logged_in(&self.request("config.section", request)?, "config.section")
+        is_not_logged_in(&self.request("config.section", request)?, "config.section")?;
+        let subscribe = json!({"op": "subscribe", "topics": ["config"]});
+        is_not_logged_in(&self.call(subscribe)?, "subscribe")?;
+        is_not_logged_in(
+            &self.call(json!({"op": "resync", "topic": "config"}))?,
+            "resync",
+        )
     }
 
     fn request(&mut self, operation: &str, request: Value) -> Result<Value, Failure> {
@@ -612,12 +624,7 @@ fn is_invalid_shape(found: &Value, field: &str) -> Result<(), Failure> {
     same(found, expected)
 }
 
-fn is_refusal(
-    found: &Value,
-    code: &str,
-    message: &str,
-    evidence: Value,
-) -> Result<(), Failure> {
+fn is_refusal(found: &Value, code: &str, message: &str, evidence: Value) -> Result<(), Failure> {
     let expected = json!({"reason_code": code, "message": message, "evidence": evidence});
     same(found, expected)?;
     is_registered(found)
