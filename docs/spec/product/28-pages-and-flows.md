@@ -91,30 +91,31 @@ What ADR-0047 changed on a page:
 These features from the V2 prototype change a decision or protect money, and V1 lacks them.
 Each is added in V1's visual language; none changes V1's layout beyond its own panel.
 
-| # | Addition | Page | Requirement |
-|---|---|---|---|
-| A1 | Permanent `SIMULATED DATA — NO LIVE TRADING / NO MESSAGES SENT` banner whenever the engine runs on simulated or replayed data | all | REQ-UI-005 |
-| A2 | Engine-link-lost banner with time since data froze; command controls disabled | all | REQ-UI-007 |
-| A3 | Readiness strip that names what blocks entries and its scope | Dashboard | REQ-UI-011 |
-| A4 | Decisions tab: scanner board, signal tape, decision log with each gate's PASS/FAIL/SKIP, values and VOG reasons | Trade Story | REQ-UI-034, REQ-UI-035 |
-| A5 | Actionable statistics (§5), each with the decision it informs | Analytics | REQ-UI-037 |
-| A6 | Receipt status PROVISIONAL / FINAL / REVISED / VOID on every closed trade | Portfolio, Trade Story | REQ-UI-038 |
-| A7 | Protection badge (covered, partial n/m, none with reason), shield next rule with ETA, policy menu | Positions | REQ-UI-026 |
-| A8 | Order truth: SENT → WORKING → FILLED, press-to-ack ms, OrderTrace drawer | Manual, Positions | REQ-UI-020, REQ-UI-048 |
-| A9 | Spread exits shown as armed rules with trigger levels (not "NO EXIT"), max loss, breakevens, short-strike distance in points and expected moves | Spreads | REQ-UI-029 |
-| A10 | Book capital and broker buying power as two separate numbers; on Wealth the stage capital, in use and free, as upper bounds under the risk settings | Wealth, Portfolio | REQ-UI-033, REQ-WM-003 |
-| A11 | Engine-side vs broker-side protection notice while exposure is open | Positions, top bar | REQ-REL-013 |
-| A12 | Config forms generated from the manifest: plain-English names, essentials first, one Review & save, History and rollback | Config | REQ-UI-040 |
-| A13 | Session player (choose a recorded or synthetic session, play, pause, step) and events drawer, in simulator mode only | all | REQ-UI-046 |
-| A15 | Trade Story: ConfigReceipt and configured-versus-executed comparison with adjustments | Trade Story | REQ-UI-052, REQ-CFG-009 |
-| A16 | Wealth: weekly Plan Statement, plan-versus-actual dollars per ladder row, journey state | Wealth | REQ-UI-052, REQ-WM-011, REQ-WM-012, REQ-WM-013 |
-| A17 | Option-history readiness per instrument on the Dashboard; fill progress and blocking reason on Manual after a switch | Dashboard, Manual | REQ-UI-053, REQ-MD-021, REQ-MD-022 |
-| A18 | Scanner & Strategy Studio in Config (P0): list with lifecycle badges (Draft, Active, Paused, Archived), a visual rule builder generated from the rule catalogue, Validate → Preview → Apply with the acknowledged version, create / duplicate / rename / pause / resume / archive / restore, an archive confirmation showing what the engine reports as affected, and a live-approval badge on every strategy version (`DRY RUN ONLY` without approval) | Config | REQ-STU-002, REQ-STU-003, REQ-STU-006, REQ-STU-012, REQ-UI-059 |
-| A14 | Manual route badge next to BUY/SELL and on every order row; `AUTO: …` Dry Run chip; red `REAL ORDER` confirmation for a live account | Manual, Positions, top bar | REQ-UI-050 |
-| A19 | Safety state in the top bar: `DEGRADED` with scope and reason, `HALTED` with the cause and a re-authenticated Resume control | top bar | REQ-UI-058 |
+| # | Addition | Page | Requirement | Proven in |
+|---|---|---|---|---|
+| A1 | Permanent `SIMULATED DATA — NO LIVE TRADING / NO MESSAGES SENT` banner whenever the engine runs on simulated or replayed data | all | REQ-UI-005 | M0; again in M1 on the engine |
+| A2 | Engine-link-lost banner with time since data froze; command controls disabled | all | REQ-UI-007 | M1 |
+| A3 | Readiness strip that names what blocks entries and its scope | Dashboard | REQ-UI-011 | M1; the state of each broker M2 |
+| A4 | Decisions tab: scanner board, signal tape, decision log with each gate's PASS/FAIL/SKIP, values and VOG reasons | Trade Story | REQ-UI-034, REQ-UI-035 | M1 |
+| A5 | Actionable statistics (§5), each with the decision it informs | Analytics | REQ-UI-037 | M1 |
+| A6 | Receipt status PROVISIONAL / FINAL / REVISED / VOID on every closed trade | Portfolio, Trade Story | REQ-UI-038 | M1 |
+| A7 | Protection badge (covered, partial n/m, none with reason), shield next rule with ETA, policy menu | Positions | REQ-UI-026 | M1 |
+| A8 | Order truth: SENT → WORKING → FILLED, press-to-ack ms, OrderTrace drawer | Manual, Positions | REQ-UI-020, REQ-UI-048 | M1 |
+| A9 | Spread exits shown as armed rules with trigger levels (not "NO EXIT"), max loss, breakevens, short-strike distance in points and expected moves | Spreads | REQ-UI-029 | M4 |
+| A10 | Book capital and broker buying power as two separate numbers; on Wealth the stage capital, in use and free, as upper bounds under the risk settings | Wealth, Portfolio | REQ-UI-033, REQ-WM-003 | M1 for the buying power on Portfolio; the two numbers side by side and the stage capital M6 |
+| A11 | Engine-side vs broker-side protection notice while exposure is open | Positions, top bar | REQ-REL-013 | M1 |
+| A12 | Config forms generated from the manifest: plain-English names, essentials first, one Review & save, History and rollback | Config | REQ-UI-040 | M0; again in M1 on the engine |
+| A13 | Session player (choose a recorded or synthetic session, play, pause, step) and events drawer, in simulator mode only | all | REQ-UI-046 | M1 |
+| A15 | Trade Story: ConfigReceipt and configured-versus-executed comparison with adjustments | Trade Story | REQ-UI-052, REQ-CFG-009 | M1 |
+| A16 | Wealth: weekly Plan Statement, plan-versus-actual dollars per ladder row, journey state | Wealth | REQ-UI-052, REQ-WM-011, REQ-WM-012, REQ-WM-013 | M6 |
+| A17 | Option-history readiness per instrument on the Dashboard; fill progress and blocking reason on Manual after a switch | Dashboard, Manual | REQ-UI-053, REQ-MD-021, REQ-MD-022 | M1 on the replayed instruments; all instruments, and Manual after a switch, M2 |
+| A18 | Scanner & Strategy Studio in Config (P0): list with lifecycle badges (Draft, Active, Paused, Archived), a visual rule builder generated from the rule catalogue, Validate → Preview → Apply with the acknowledged version, create / duplicate / rename / pause / resume / archive / restore, an archive confirmation showing what the engine reports as affected, and a live-approval badge on every strategy version (`DRY RUN ONLY` without approval) | Config | REQ-STU-002, REQ-STU-003, REQ-STU-006, REQ-STU-012, REQ-UI-059 | M1; the live approval M3 |
+| A14 | Manual route badge next to BUY/SELL and on every order row; `AUTO: …` Dry Run chip; red `REAL ORDER` confirmation for a live account | Manual, Positions, top bar | REQ-UI-050 | M1; the red `REAL ORDER` with the first live link, M5 at the latest |
+| A19 | Safety state in the top bar: `DEGRADED` with scope and reason, `HALTED` with the cause and a re-authenticated Resume control | top bar | REQ-UI-058 | M1 |
 
-A1–A17, except A13, are the prototype gate of REQ-UI-049. A13 is built in M1 and is an exit
-condition of M1 (27, ADR-0040). A18 and A19 need the engine and arrive with their milestone (27).
+"Proven in" names the milestone that builds the part whole, on the engine, with its end-to-end test; it is an
+exit condition of that milestone (REQ-UI-049, 27, ADR-0048). "M0" means that the page on simulated data had
+it already.
 
 ### 1c. V1 behaviour kept on purpose
 
