@@ -15,7 +15,10 @@ use intellect_core::market_types::{HistoryState, Provider};
 use intellect_core::num::{CurrencyCode, Money, NumError, Pct, Px, Reading};
 use intellect_core::rule::TimeFrame;
 use intellect_core::scope::InstrumentId;
-use serde::{Deserialize, Serialize};
+use serde::de::value::MapAccessDeserializer;
+use serde::de::{self, DeserializeOwned, DeserializeSeed, IntoDeserializer, MapAccess};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::{Map, Value, map};
 use std::error::Error;
 use std::fmt;
 use std::num::NonZeroU32;
@@ -132,12 +135,81 @@ pub struct ChainOption {
     pub moxy: Option<Momentum>,
 }
 
+/// Reads one of two types by the field that only this one has, so that a refusal names what is
+/// wrong in it. With `untagged` serde tries both, and then says only that none matched.
+pub(super) fn read_either<T, A: DeserializeOwned, B: DeserializeOwned, E: de::Error>(
+    fields: Map<String, Value>,
+    (a_field, a): (&str, fn(A) -> T),
+    (b_field, b): (&str, fn(B) -> T),
+) -> Result<T, E> {
+    if fields.contains_key(a_field) {
+        read_fields(fields).map(a)
+    } else if fields.contains_key(b_field) {
+        read_fields(fields).map(b)
+    } else {
+        let problem = format_args!("missing field `{a_field}` or `{b_field}`");
+        Err(E::custom(problem))
+    }
+}
+
+fn read_fields<T: DeserializeOwned, E: de::Error>(fields: Map<String, Value>) -> Result<T, E> {
+    let fields = Fields {
+        rest: fields.into_iter(),
+        name: String::new(),
+        value: Value::Null,
+    };
+    T::deserialize(MapAccessDeserializer::new(fields)).map_err(E::custom)
+}
+
+/// The fields of an object, one after the other. serde names a field that is missing or not known;
+/// this also names the one whose value is refused.
+struct Fields {
+    rest: map::IntoIter,
+    name: String,
+    value: Value,
+}
+
+impl<'de> MapAccess<'de> for Fields {
+    type Error = serde_json::Error;
+
+    fn next_key_seed<K: DeserializeSeed<'de>>(
+        &mut self,
+        seed: K,
+    ) -> Result<Option<K::Value>, Self::Error> {
+        let Some((name, value)) = self.rest.next() else {
+            return Ok(None);
+        };
+        (self.name, self.value) = (name, value);
+        let name = self.name.as_str().into_deserializer();
+        seed.deserialize(name).map(Some)
+    }
+
+    fn next_value_seed<V: DeserializeSeed<'de>>(
+        &mut self,
+        seed: V,
+    ) -> Result<V::Value, Self::Error> {
+        let value = std::mem::take(&mut self.value);
+        seed.deserialize(value)
+            .map_err(|problem| de::Error::custom(format_args!("`{}`: {problem}", self.name)))
+    }
+}
+
 /// The request of `market.bars`: the chart of an instrument, or that of one option.
-#[derive(Debug, Deserialize, TS)]
-#[serde(untagged)]
+#[derive(Debug, TS)]
+#[ts(untagged)]
 pub enum BarsRequest {
     Instrument(InstrumentBars),
     Contract(ContractBars),
+}
+
+impl<'de> Deserialize<'de> for BarsRequest {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        read_either(
+            Map::deserialize(from)?,
+            ("symbol", Self::Instrument),
+            ("contract_id", Self::Contract),
+        )
+    }
 }
 
 #[derive(Debug, Deserialize, TS)]
@@ -344,7 +416,7 @@ pub struct Intelligence {
     pub now: String,
     pub expiry: Option<Text<ExpiryDate>>,
     pub spot: Option<Text<Px>>,
-    // Of every amount below.
+    // Of every price and premium here.
     pub currency: Text<CurrencyCode>,
     pub signal: SignalVote,
     pub iv: IvRegime,
@@ -433,7 +505,8 @@ pub struct PutCall {
 /// Whether the market trends or is pinned. It is no direction.
 #[derive(Debug, Serialize, TS)]
 pub struct GammaExposure {
-    // For a move of one percent.
+    // Of `net_gex` and each `gex`: plain amounts, not in millions, for a move of 1 % (11 §6).
+    pub currency: Text<CurrencyCode>,
     pub net_gex: Text<Reading>,
     pub regime: GammaRegime,
     pub call_wall: Option<Text<Px>>,
@@ -691,6 +764,7 @@ mod tests {
     use std::fmt::Debug;
 
     const SPEC: &str = include_str!("../../../../docs/spec/interface/19-ui-contract.md");
+    const METRICS: &str = include_str!("../../../../docs/spec/data/11-market-data.md");
     const CALL: &str = "SPXW:SPX:20261112:5900:C";
     const PUT: &str = "SPXW:SPX:20261112:5900:P";
 
@@ -807,7 +881,7 @@ mod tests {
         );
         assert_eq!(read.sessions.get(), 5);
         let contract = json!({"contract_id": CALL, "tf": "2m", "sessions": 1});
-        let BarsRequest::Contract(read) = from_value(contract).unwrap() else {
+        let BarsRequest::Contract(read) = from_value(contract.clone()).unwrap() else {
             panic!("not the chart of a contract");
         };
         assert_eq!(
@@ -815,18 +889,31 @@ mod tests {
             (CALL, Word(TimeFrame::Min2))
         );
 
-        for (field, value) in [
-            ("contract_id", json!(CALL)),
-            ("limit", json!(1)),
-            ("sessions", json!(0)),
-            ("tf", json!("3m")),
-            ("symbol", json!(null)),
+        let of_symbol = "unknown field `limit`, expected one of `symbol`";
+        let of_contract = "unknown field `limit`, expected one of `contract_id`";
+        let both = "unknown field `contract_id`";
+        for (request, field, value, expected) in [
+            (&symbol, "contract_id", json!(CALL), both),
+            (&symbol, "limit", json!(1), of_symbol),
+            (&contract, "limit", json!(1), of_contract),
+            (&symbol, "symbol", json!(null), "`symbol`: invalid type"),
+            (&symbol, "tf", json!("3m"), "`tf`: unknown variant `3m`"),
+            (&contract, "sessions", json!(0), "`sessions`: invalid value"),
         ] {
-            let mut other = symbol.clone();
+            let mut other = request.clone();
             other[field] = value;
-            assert!(from_value::<BarsRequest>(other).is_err(), "{field}");
+            let problem = problem::<BarsRequest>(other);
+            assert!(problem.starts_with(expected), "{problem}");
         }
-        assert!(from_value::<BarsRequest>(json!({"tf": "5m", "sessions": 5})).is_err());
+        for (request, field, expected) in [
+            (&symbol, "symbol", "missing field `symbol` or `contract_id`"),
+            (&symbol, "tf", "missing field `tf`"),
+            (&contract, "sessions", "missing field `sessions`"),
+        ] {
+            let mut without = request.clone();
+            without.as_object_mut().unwrap().remove(field);
+            assert_eq!(problem::<BarsRequest>(without), expected);
+        }
     }
 
     #[test]
@@ -997,6 +1084,31 @@ mod tests {
         });
         let expected = json!({"value": {"value": "0.118", "sessions": 7}});
         assert_eq!(to_value(known).unwrap(), expected);
+    }
+
+    #[test]
+    fn the_gamma_exposure_is_a_plain_amount_beside_its_currency() {
+        // Dollars, which nothing divides by a million.
+        assert!(METRICS.contains("`gamma × open interest × 100 × spot² × 0.01`, calls positive"));
+        // How 19 writes money: the amounts are texts, and their object has the currency.
+        assert!(SPEC.contains(r#""currency": "USD","#));
+        let written = to_value(GammaExposure {
+            currency: text("USD"),
+            net_gex: text("-2000000"),
+            regime: GammaRegime::Short,
+            call_wall: some("5950"),
+            put_wall: None,
+            top_calls: vec![StrikeExposure {
+                strike: text("5900"),
+                gex: text("1250000.5"),
+            }],
+        });
+        let expected = json!({
+            "currency": "USD", "net_gex": "-2000000.00", "regime": "SHORT",
+            "call_wall": "5950.00", "put_wall": null,
+            "top_calls": [{"strike": "5900.00", "gex": "1250000.50"}],
+        });
+        assert_eq!(written.unwrap(), expected);
     }
 
     #[test]

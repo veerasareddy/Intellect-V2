@@ -6,6 +6,7 @@
 //! one that the engine does not have has a refusal of its own.
 
 use super::identity::Id;
+use super::market::read_either;
 use super::text::{OptionSide, Text, Word, words};
 use crate::envelope::Accepted;
 use crate::ops::config::SettingValue;
@@ -19,9 +20,11 @@ use intellect_core::num::{Pct, Px, Reading};
 use intellect_core::reason::{Evidence, ReasonCode};
 use intellect_core::rule::{AtEquality, LookAt, Primitive, Relation, TimeFrame};
 use intellect_core::scope::InstrumentId;
-use intellect_core::signal_types::{EntryBasis, Gate, GroupKind, Stage};
+use intellect_core::signal_types::{EntryBasis, Gate, GroupKind, SkipReason, Stage};
 use intellect_core::time::TsNs;
-use serde::{Deserialize, Serialize};
+use serde::de::Error;
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Map;
 use std::collections::BTreeMap;
 use ts_rs::{Config, TS};
 
@@ -38,6 +41,10 @@ words! {
         NoMoreThan, Rising, Falling, Green, Red,
     }
     AtEquality { Pass, Fail, OldSide, Neither }
+    SkipReason {
+        InsufficientBars, Stale, NoBars, NoValue, NoVolume, FrameNotBuilt, NotBuilt,
+        RuleUnsupported,
+    }
     Gate {
         SessionWindow, SignalCooling, StrategyRules, StrikeSelection, Vog, PlanVersion,
         LiveApproval, Sizing, Bounds, RiskRails, PlanStep, Reservation, Mode, QuoteQualified,
@@ -153,11 +160,21 @@ pub enum FieldWidget {
 }
 
 /// The body of `config.validate`: a draft, or an earlier version to go back to.
-#[derive(Debug, Deserialize, TS)]
-#[serde(untagged)]
+#[derive(Debug, TS)]
+#[ts(untagged)]
 pub enum ConfigValidate {
     Draft(CheckDraft),
     Rollback(CheckRollback),
+}
+
+impl<'de> Deserialize<'de> for ConfigValidate {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        read_either(
+            Map::deserialize(from)?,
+            ("draft_hash", Self::Draft),
+            ("rollback_to", Self::Rollback),
+        )
+    }
 }
 
 #[derive(Debug, Deserialize, TS)]
@@ -503,11 +520,27 @@ pub struct ConditionGroup {
     pub members: Vec<ConditionNode>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
 #[serde(untagged)]
 pub enum ConditionNode {
     Group(ConditionGroup),
     Condition(Condition),
+}
+
+impl<'de> Deserialize<'de> for ConditionNode {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        let fields = Map::deserialize(from)?;
+        if fields.contains_key("type") {
+            // serde reads flattened fields last, and then does not know the name of a refused one.
+            let mut values = fields.iter();
+            let refused = values.find(|(_, value)| ConditionValue::deserialize(*value).is_err());
+            if let Some((name, _)) = refused {
+                let problem = format_args!("`{name}`: neither a whole number nor a text");
+                return Err(D::Error::custom(problem));
+            }
+        }
+        read_either(fields, ("type", Self::Condition), ("group", Self::Group))
+    }
 }
 
 /// What stands beside the three named fields are the parameters, by their names in the catalogue.
@@ -629,11 +662,21 @@ pub struct StudioTemplate {
 }
 
 /// The body of `studio.create`: a draft from a template, or a blank one.
-#[derive(Debug, Deserialize, TS)]
-#[serde(untagged)]
+#[derive(Debug, TS)]
+#[ts(untagged)]
 pub enum StudioCreate {
     Template(CreateFromTemplate),
     Blank(CreateBlank),
+}
+
+impl<'de> Deserialize<'de> for StudioCreate {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        read_either(
+            Map::deserialize(from)?,
+            ("template", Self::Template),
+            ("kind", Self::Blank),
+        )
+    }
 }
 
 #[derive(Debug, Deserialize, TS)]
@@ -777,9 +820,29 @@ pub enum PreviewEngine {
 
 #[derive(Debug, Serialize, TS)]
 pub struct PreviewCount {
-    // `moments`, `passed`, `cooled`, `fired`, `heard` or an outcome.
-    pub key: String,
+    pub key: PreviewCountKey,
     pub count: u32,
+}
+
+/// A scanner has the first four steps. A strategy has `heard` and each outcome of a signal.
+#[derive(Debug, Serialize, TS)]
+#[serde(untagged)]
+pub enum PreviewCountKey {
+    Step(PreviewStep),
+    Outcome(PreviewOutcome),
+}
+
+#[derive(Debug, Serialize, TS)]
+#[serde(rename_all = "lowercase")]
+pub enum PreviewStep {
+    // The moments at which it was judged.
+    Moments,
+    // Every condition was true.
+    Passed,
+    // Held back by the cooldown.
+    Cooled,
+    Fired,
+    Heard,
 }
 
 #[derive(Debug, Serialize, TS)]
@@ -863,7 +926,7 @@ pub enum ConditionOutcome {
 
 #[derive(Debug, Serialize, TS)]
 pub struct PreviewSkipped {
-    pub code: String,
+    pub code: Word<SkipReason>,
     pub count: u32,
 }
 
@@ -1209,6 +1272,8 @@ pub(crate) fn declarations(cfg: &Config) -> Vec<String> {
         StudioPreviewed::decl(cfg),
         PreviewEngine::decl(cfg),
         PreviewCount::decl(cfg),
+        PreviewCountKey::decl(cfg),
+        PreviewStep::decl(cfg),
         PreviewSample::decl(cfg),
         PreviewOutcome::decl(cfg),
         PreviewGate::decl(cfg),
@@ -1327,15 +1392,25 @@ mod tests {
         all.dedup();
     }
 
-    /// The body is read, and it is refused without any of `fields` and with one that is not known.
+    fn problem<T: DeserializeOwned + Debug>(body: Value) -> String {
+        from_value::<T>(body).unwrap_err().to_string()
+    }
+
+    /// The body is read. Without any of `fields`, or with one that is not known, it is refused, and
+    /// the refusal names the field.
     fn reads_only<T: DeserializeOwned + Debug>(body: Value, fields: &[&str]) -> T {
         for field in fields {
             let mut without = body.clone();
             without.as_object_mut().unwrap().remove(*field).unwrap();
-            assert!(from_value::<T>(without).is_err(), "without {field}");
+            let problem = problem::<T>(without);
+            let names_it = problem.contains(&format!("`{field}`"));
+            assert!(
+                problem.starts_with("missing field ") && names_it,
+                "without {field}: {problem}"
+            );
         }
-        let more = with(body.clone(), json!({"force": true}));
-        assert!(from_value::<T>(more).is_err(), "with a field too many");
+        let more = problem::<T>(with(body.clone(), json!({"force": true})));
+        assert!(more.starts_with("unknown field `force`"), "{more}");
         from_value(body).unwrap()
     }
 
@@ -1438,7 +1513,19 @@ mod tests {
             panic!("not a rollback");
         };
         assert_eq!((read.rollback_to, read.values.len()), (41, 0));
-        assert!(from_value::<ConfigValidate>(with(draft, rollback)).is_err());
+        let more = |example: &Value, more: Value| with(example.clone(), more);
+        let both = more(&draft, rollback.clone());
+        let as_a_text = more(&rollback, json!({"rollback_to": "41"}));
+        for (body, expected) in [
+            (json!({}), "missing field `draft_hash` or `rollback_to`"),
+            (both, "unknown field `rollback_to`"),
+            (json!({"draft_hash": 5}), "`draft_hash`: invalid type"),
+            (as_a_text, "`rollback_to`: invalid type"),
+            (more(&rollback, json!({"values": {"a": 1.5}})), "`values`: "),
+        ] {
+            let problem = problem::<ConfigValidate>(body);
+            assert!(problem.starts_with(expected), "{problem}");
+        }
     }
 
     #[test]
@@ -1657,28 +1744,50 @@ mod tests {
         let tree = json!({"group": "NOT", "members": [inner, condition]});
         let read: ConditionGroup = reads_only(tree.clone(), &["group", "members"]);
         assert_eq!(to_value(read).unwrap(), tree);
+    }
 
-        let node = |field: &str, value: Value| {
-            let mut other = condition.clone();
-            other[field] = value;
-            from_value::<ConditionNode>(other)
+    #[test]
+    fn a_refused_condition_names_its_field_however_deep_it_stands() {
+        let save = |node: Value| {
+            let group = |node| json!({"group": "ALL", "members": [node]});
+            let condition = json!({"condition": group(group(group(node)))});
+            json!({"id": "sc_7f3k2q4m", "base_version": null,
+                   "body": with(scanner_body(), condition)})
         };
-        assert!(node("level", json!(3)).is_ok());
-        for (field, value) in [
-            ("level", json!(0.5)),
-            ("level", json!(null)),
-            ("level", json!(true)),
-            ("members", json!([])),
-            ("time_frame", json!("3m")),
-            ("look_at", json!(null)),
+        let other = |field: &str, value: Value| {
+            let mut node = json!({"type": "moxy_zero", "look_at": "SPX", "time_frame": "2m"});
+            node[field] = value;
+            node
+        };
+        assert!(from_value::<StudioSaveDraft>(save(other("level", json!(3)))).is_ok());
+        let not_a_parameter = "`level`: neither a whole number nor a text";
+        for (node, expected) in [
+            (other("level", json!(0.5)), not_a_parameter),
+            (other("level", json!(null)), not_a_parameter),
+            (other("level", json!(true)), not_a_parameter),
+            (other("members", json!([])), "`members`: neither"),
+            (
+                other("time_frame", json!("3m")),
+                "`time_frame`: unknown variant `3m`",
+            ),
+            (other("look_at", json!(5)), "`look_at`: invalid type"),
+            (json!({"type": "moxy_zero"}), "missing field `look_at`"),
+            (json!({"look_at": "SPX"}), "missing field `type` or `group`"),
+            (json!({"group": "ALL"}), "missing field `members`"),
+            (
+                json!({"group": "NONE", "members": []}),
+                "`group`: unknown variant `NONE`",
+            ),
+            (
+                json!({"group": "ALL", "members": [], "level": 3}),
+                "unknown field `level`",
+            ),
+            // serde would read a list as the fields in their order.
+            (json!(["ALL", []]), "invalid type: sequence"),
         ] {
-            assert!(node(field, value).is_err(), "{field}");
-        }
-        for other in [
-            json!({"group": "NONE", "members": []}),
-            json!({"look_at": "SPX", "time_frame": "2m"}),
-        ] {
-            assert!(from_value::<ConditionNode>(other).is_err());
+            let problem = problem::<StudioSaveDraft>(save(node));
+            let expected = format!("`members`: `members`: {expected}");
+            assert!(problem.starts_with(&expected), "{problem}");
         }
     }
 
@@ -1789,7 +1898,18 @@ mod tests {
             matches!(read, StudioCreate::Blank(CreateBlank { kind: DefinitionKind::Scanner, name })
                 if name == "My scanner")
         );
-        assert!(from_value::<StudioCreate>(with(template, blank)).is_err());
+        for (body, expected) in [
+            (json!({}), "missing field `template` or `kind`"),
+            (with(template, blank.clone()), "unknown field `kind`"),
+            (json!({"template": null}), "`template`: invalid type: null"),
+            (
+                with(blank, json!({"kind": "ALERT"})),
+                "`kind`: unknown variant `ALERT`",
+            ),
+        ] {
+            let problem = problem::<StudioCreate>(body);
+            assert!(problem.starts_with(expected), "{problem}");
+        }
         let created = StudioCreated {
             accepted: accepted(),
             id: "sc_7f3k2q4m".to_owned(),
@@ -1890,7 +2010,7 @@ mod tests {
             from: at(),
             to: at(),
             counts: vec![PreviewCount {
-                key: "moments".to_owned(),
+                key: PreviewCountKey::Step(PreviewStep::Moments),
                 count: 815,
             }],
             samples: vec![PreviewSample {
@@ -1909,7 +2029,7 @@ mod tests {
             }],
             samples_total: 78,
             skipped: vec![PreviewSkipped {
-                code: "INSUFFICIENT_BARS".to_owned(),
+                code: Word(SkipReason::InsufficientBars),
                 count: 3,
             }],
             conditions: vec![ConditionTally {
@@ -1957,6 +2077,29 @@ mod tests {
         tally["type"] = json!("ema_cross");
         tally["on"] = json!("OPTION_STRIKE");
         assert_eq!(written["conditions"][0], tally);
+    }
+
+    #[test]
+    fn t_api_106_what_a_preview_counts_and_why_it_skips_are_the_closed_lists_of_19() {
+        fn spans(text: &str) -> impl Iterator<Item = &str> {
+            text.split('`').skip(1).step_by(2)
+        }
+        let (_, counts) = CONTRACT.split_once("\n`counts` for a scanner").unwrap();
+        let (steps, skips) = counts
+            .split_once(" and the number of signals that ended in each outcome.")
+            .unwrap();
+        assert_eq!(union::<PreviewStep>(), union_of(spans(steps)));
+        let keys = PreviewCountKey::decl(&typescript_config());
+        assert_eq!(keys, "type PreviewCountKey = PreviewStep | PreviewOutcome;");
+        let outcome = PreviewCountKey::Outcome(PreviewOutcome::NoGoWait);
+        assert_eq!(to_value(outcome).unwrap(), "NO_GO_WAIT");
+
+        let (_, codes) = skips.split_once("a reason code, never PASS (").unwrap();
+        let codes = codes.split_once(')').unwrap().0;
+        // The evaluator of 12 §10 has one more: the draft names a condition that it does not know.
+        assert!(RULES.contains("does not know the condition's type (`RULE_UNSUPPORTED`)"));
+        let codes = spans(codes).chain(["RULE_UNSUPPORTED"]);
+        assert_eq!(union::<Word<SkipReason>>(), union_of(codes));
     }
 
     fn standing(draft_version: Option<u32>) -> DefinitionStanding {

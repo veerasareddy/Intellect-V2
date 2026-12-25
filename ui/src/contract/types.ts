@@ -130,7 +130,7 @@ export type MoveCard = { pct: string, prior_close: Known<string>, lean: Known<Le
 
 export type PutCall = { ratio: string, call_premium: string, put_premium: string, call_share: string, lean: Lean, };
 
-export type GammaExposure = { net_gex: string, regime: GammaRegime, call_wall: string | null, put_wall: string | null, top_calls: Array<StrikeExposure>, };
+export type GammaExposure = { currency: string, net_gex: string, regime: GammaRegime, call_wall: string | null, put_wall: string | null, top_calls: Array<StrikeExposure>, };
 
 export type GammaRegime = "SHORT" | "LONG";
 
@@ -308,7 +308,11 @@ export type StudioPreviewed = { engine: PreviewEngine, label: string, kind: Defi
 
 export type PreviewEngine = "REPLAY";
 
-export type PreviewCount = { key: string, count: number, };
+export type PreviewCount = { key: PreviewCountKey, count: number, };
+
+export type PreviewCountKey = PreviewStep | PreviewOutcome;
+
+export type PreviewStep = "moments" | "passed" | "cooled" | "fired" | "heard";
 
 export type PreviewSample = { at: string, outcome: PreviewOutcome, scanner: string, contract: string | null, strike: string | null, premium: string | null, gates: Array<PreviewGate>, };
 
@@ -324,7 +328,7 @@ export type ConditionResult = { path: Array<number>, on: string, frame: "1m" | "
 
 export type ConditionOutcome = "PASS" | "FAIL" | "SKIP" | "NOT_EVALUATED";
 
-export type PreviewSkipped = { code: string, count: number, };
+export type PreviewSkipped = { code: "INSUFFICIENT_BARS" | "STALE" | "NO_BARS" | "NO_VALUE" | "NO_VOLUME" | "FRAME_NOT_BUILT" | "NOT_BUILT" | "RULE_UNSUPPORTED", count: number, };
 
 export type ConditionTally = { gate: PreviewGateName, path: Array<number>, type: string, on: string, frame: "1m" | "2m" | "5m" | "10m" | "15m" | "30m" | "1h" | "1d", pass: number, fail: number, skip: number, not_evaluated: number, };
 
