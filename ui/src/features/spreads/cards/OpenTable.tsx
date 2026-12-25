@@ -3,25 +3,35 @@ import type { OpenSpread } from '@/data/spreads'
 import { formatHold } from '@/shared/duration'
 import { PnlPill } from '@/shared/PnlPill'
 import { TradeLink } from '@/shared/TradeLink'
-import { money, netText, percent, signed } from '../logic/format'
+import { nearestCushion } from '../logic/book'
+import { money, percent, signed } from '../logic/format'
 import table from '../records/Table.module.css'
 import { Bias } from './Bias'
 import { LegChips } from './LegChips'
 import { MiniTrack } from './MiniTrack'
 import { OpenDetail, type RowActions } from './OpenDetail'
 import styles from './OpenTable.module.css'
-const COLUMNS = ['#', 'Spread', 'Entry', 'Now', 'P/L', 'Stop ◂ now ▸ target', ''] as const
-const NUMERIC = new Set<string>(['Entry', 'Now', 'P/L'])
+const COLUMNS = ['#', 'Spread', 'Legs · bid / ask', 'Qty', 'Entry', 'Now', 'P/L', '% of max', 'Cushion', 'Max profit', 'Max loss', 'Held', 'Exit rules', ''] as const
+const NUMERIC = new Set<string>(['Qty', 'Entry', 'Now', 'P/L', '% of max', 'Cushion', 'Max profit', 'Max loss'])
+const cushionTitle = (n: ReturnType<typeof nearestCushion>): string | undefined => (n === null ? undefined : `${n.pts < 0 ? 'Nearest short strike is breached' : 'Distance to the nearest short strike'}${n.em === null ? '' : `: ${Math.abs(n.em).toFixed(1)} expected moves`}`)
 interface RowProps { readonly s: OpenSpread; readonly open: boolean; readonly onToggle: () => void; readonly onCloseNow: (s: OpenSpread) => void; readonly busy: boolean }
 function Row({ s, open, onToggle, onCloseNow, busy }: RowProps) {
+  const near = nearestCushion(s.legs)
   return (
     <tr className={styles.row} data-open={open}>
-      <td><TradeLink id={s.trade_id} />{s.book === 'DRY' ? <span className={table.tag} title="Dry run: not sent to a broker">🧪 DRY</span> : null}<span className={styles.held}>{s.state_text} · {formatHold(s.held_s)}</span></td>
-      <td><span className={styles.what}><span className={table.sym}>{s.symbol}</span><Bias bias={s.bias} /><strong>{s.structure_label} ×{s.qty}</strong></span><LegChips legs={s.legs} /></td>
-      <td data-num="true">{netText(s.entry_net, s.credit, s.currency)}</td>
+      <td><TradeLink id={s.trade_id} />{s.book === 'DRY' ? <span className={table.tag} title="Dry run: not sent to a broker">🧪 DRY</span> : null}</td>
+      <td><span className={styles.what}><span className={table.sym}>{s.symbol}</span><Bias bias={s.bias} /></span><span className={styles.struct}>{s.structure_label}</span></td>
+      <td><LegChips legs={s.legs} /></td>
+      <td data-num="true">{s.qty}</td>
+      <td data-num="true" title={s.credit ? 'credit' : 'debit'}>{money(s.entry_net, s.currency)}<span className={styles.kind}>{s.credit ? 'cr' : 'db'}</span></td>
       <td data-num="true">{money(s.current_net, s.currency)}</td>
-      <td data-num="true"><PnlPill pnl={s.pnl} text={signed(s.pnl, s.currency)} /><span className={styles.pct}>{percent(s.pct_of_max, { sign: true })} of max</span></td>
-      <td><MiniTrack s={s} /></td>
+      <td data-num="true"><PnlPill pnl={s.pnl} text={signed(s.pnl, s.currency)} /></td>
+      <td data-num="true">{percent(s.pct_of_max, { sign: true })}</td>
+      <td data-num="true" className={near !== null && near.pts < 0 ? styles.breach : undefined} title={cushionTitle(near)}>{near === null ? '—' : `${near.pts.toFixed(1)} pts`}</td>
+      <td data-num="true" className={styles.gain}>{s.max_profit === null ? 'not capped' : money(s.max_profit, s.currency)}</td>
+      <td data-num="true" className={styles.loss}>{money(s.max_loss, s.currency)}</td>
+      <td className={styles.held}>{formatHold(s.held_s)}</td>
+      <td>{s.exits.armed ? <MiniTrack s={s} /> : <span className={styles.noExit} title="No exit rule is armed for this spread">NO EXIT</span>}</td>
       <td>
         <span className={table.actions}>
           <button type="button" className={styles.manage} aria-expanded={open} aria-label={`${open ? 'Hide' : 'Manage'} ${s.trade_id}`} onClick={onToggle}>{open ? 'Hide ▴' : 'Manage ▾'}</button>
@@ -32,7 +42,7 @@ function Row({ s, open, onToggle, onCloseNow, busy }: RowProps) {
   )
 }
 /**
- * Open spreads, one line each, so five or ten fit on the screen, with every leg's live bid and ask on the line. A lone spread opens by itself;
+ * Open spreads, one flat line each as in V1 (entry, now, P/L, cushion, most it can make and lose, how long, exit rules), with every leg's live bid and ask on the line. A lone spread opens by itself;
  * Manage opens any other under its line (one at a time): the exit rules to edit, and the ways to close.
  */
 export function OpenTable({ rows, actions }: { rows: readonly OpenSpread[]; actions: RowActions }) {

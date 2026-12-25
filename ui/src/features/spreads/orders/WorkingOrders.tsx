@@ -14,7 +14,7 @@ interface Props {
   readonly onApply: (o: WorkingSpreadOrder, net: string) => void
   readonly onCancel: (o: WorkingSpreadOrder) => void
 }
-const COLUMNS = ['#', 'Order', 'Your price', 'Market now (click to use)', 'Waiting', ''] as const
+const COLUMNS = ['#', 'Order', 'Limit price', 'Use market price', 'Age', ''] as const
 const waited = (s: number): string => (s < 90 ? `${String(s)}s` : `${String(Math.round(s / 60))}m`)
 const fixed = (n: number, tick: number): string => stepPrice(String(n), tick, 0, n)
 interface RowProps { readonly o: WorkingSpreadOrder; readonly busy: boolean; readonly problem: string | null; readonly onApply: Props['onApply']; readonly onCancel: Props['onCancel'] }
@@ -59,7 +59,7 @@ function Row({ o, busy, problem, onApply, onCancel }: RowProps) {
 }
 /** Combo orders the broker has not finished, one line each, with the price control in the row. */
 export function WorkingOrders({ rows, busy, problemFor, onApply, onCancel }: Props) {
-  if (rows.length === 0) return <p className={table.empty}>No working orders. An order that does not fill at once waits here, and you change its price on its own line.</p>
+  if (rows.length === 0) return <p className={styles.none}>No working orders. An order that does not fill at once waits here.</p>
   return (
     <div className={table.wrap}>
       <table className={table.table} aria-label="Working spread orders">

@@ -558,7 +558,7 @@ export class MockEngine {
           const lq = l.closes.reduce((s, c) => s + c.qty, 0)
           const xv = lq ? Math.round(l.closes.reduce((s, c) => s + c.px * c.qty, 0) / lq) : null
           const m = instrument(parseContractId(l.contract).symbol).multiplier
-          return { lotId: l.id, qty: l.qty, costPx: fmtPx(l.cost), exitVwap: xv === null ? null : fmtPx(xv), realized: fmtPx(xv === null ? 0 : (l.qty > 0 ? mul(xv - l.cost, lq * m) : mul(l.cost - xv, lq * m))), holdS: l.closes.length ? Math.round((Math.max(...l.closes.map((c) => c.ts)) - l.openedTs) / 1000) : null }
+          return { lotId: l.id, contract: l.contract, qty: l.qty, costPx: fmtPx(l.cost), exitVwap: xv === null ? null : fmtPx(xv), realized: fmtPx(xv === null ? 0 : (l.qty > 0 ? mul(xv - l.cost, lq * m) : mul(l.cost - xv, lq * m))), holdS: l.closes.length ? Math.round((Math.max(...l.closes.map((c) => c.ts)) - l.openedTs) / 1000) : null }
         }),
         diff: r.diff, exitReason: t.exitReason ?? '', wealthPlan: t.wealthPlan, configVersion: t.configVersion,
         vixAtEntry: t.vixAtEntry ?? null, entryLimit: (() => { const o = a.orders.get(t.entryOrderId); return o?.limit ? fmtPx(o.limit) : null })(),

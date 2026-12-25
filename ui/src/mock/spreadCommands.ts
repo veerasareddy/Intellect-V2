@@ -150,8 +150,8 @@ function orderCommand(orderId: string, what: string, b: Body): Reply {
   return r.ok ? accepted(null) : fail(r)
 }
 /** Returns the reply for a Spreads read or command, or undefined when the path is not one. */
-export function handleSpreads(method: string, path: string, _query: URLSearchParams, b: Body): Reply | undefined {
-  if (method === 'GET' && path === '/api/spreads') return { body: spreadsWire() }
+export function handleSpreads(method: string, path: string, query: URLSearchParams, b: Body): Reply | undefined {
+  if (method === 'GET' && path === '/api/spreads') return { body: spreadsWire({ range: query.get('range'), from: query.get('from'), to: query.get('to') }) }
   if (method !== 'POST') return undefined
   if (path === '/api/spreads/preflight') return preflight(b)
   if (path === '/api/spreads') return place(b)

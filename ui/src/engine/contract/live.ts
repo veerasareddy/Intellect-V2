@@ -93,7 +93,7 @@ export interface SpreadView {
   wealthPlan: string; working: { orderId: string; side: 'BUY' | 'SELL'; net: Dec; state: OrderState; role: OrderRole; marketNet: Dec; naturalNet: Dec; tick: Dec; ageMs: number } | null; openedTs: number
 }
 
-export interface LotView { lotId: string; qty: number; costPx: Dec; exitVwap: Dec | null; realized: Dec; holdS: number | null }
+export interface LotView { lotId: string; contract: ContractId; qty: number; costPx: Dec; exitVwap: Dec | null; realized: Dec; holdS: number | null }
 export interface ReceiptView {
   receiptId: string; revision: number; status: ReceiptStatus; tradeId: string; tradeRef: string; seq: number
   contract: string; strategy: string; direction: 'CALL' | 'PUT' | 'SPREAD'; venue: VenueId; account: string; book: Book

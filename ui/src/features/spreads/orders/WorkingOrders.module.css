@@ -11,3 +11,4 @@
 .apply { padding: 4px 12px; border-radius: 6px; font: 700 11px var(--font-ui); color: #0b1220; background: var(--gold); border: 1px solid var(--gold); cursor: pointer; }
 .apply:disabled { opacity: 0.4; cursor: not-allowed; }
 .legs { padding: 8px 12px 10px 20px; overflow-x: auto; }
+.none { margin: 0; padding: 8px 12px; font: 12px var(--font-ui); color: #64748b; }

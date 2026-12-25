@@ -1,7 +1,7 @@
 .wrap { overflow-x: auto; }
 .table { width: 100%; border-collapse: collapse; font: 0.76rem var(--font-mono); }
-.table th { padding: 6px 6px; text-align: left; font: 700 0.64rem var(--font-mono); letter-spacing: 1px; text-transform: uppercase; color: #64748b; border-bottom: 1px solid var(--border); white-space: nowrap; }
-.table td { padding: 8px 6px; border-bottom: 1px solid #1e293b40; vertical-align: middle; white-space: nowrap; }
+.table th { padding: 6px 5px; text-align: left; font: 700 0.64rem var(--font-mono); letter-spacing: 1px; text-transform: uppercase; color: #64748b; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.table td { padding: 8px 5px; border-bottom: 1px solid #1e293b40; vertical-align: middle; white-space: nowrap; }
 .table th[data-num='true'], .table td[data-num='true'] { text-align: right; font-variant-numeric: tabular-nums; }
 .table tbody tr:hover { background: rgba(148, 163, 184, 0.04); }
 .sym { font-weight: 800; color: #e5edf7; }
@@ -26,3 +26,7 @@
 .modify:disabled { opacity: 0.45; cursor: not-allowed; }
 .hint { margin: 8px 8px 2px; font: 11px var(--font-ui); color: #64748b; }
 .sub { display: block; margin-top: 2px; font: 10.5px var(--font-mono); color: #64748b; }
+.legList { display: flex; flex-direction: column; gap: 1px; font: 11px var(--font-mono); }
+.legList span[data-side='SELL'] { color: #fca5a5; }
+.legList span[data-side='BUY'] { color: #7dd3fc; }
+tr[data-booked='false'] { opacity: 0.7; }

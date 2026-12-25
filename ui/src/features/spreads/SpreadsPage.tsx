@@ -1,34 +1,44 @@
 import { useState } from 'react'
-import type { OpenSpread, Spreads } from '@/data/spreads'
+import type { OpenSpread, SpreadRange, Spreads } from '@/data/spreads'
 import { Chip } from '@/shared/Chip'
 import { CommandBanner } from '@/shared/CommandBanner'
 import { ConfirmDialog } from '@/shared/ConfirmDialog'
+import { Drawer } from '@/shared/Drawer'
 import { etClock } from '@/shared/etTime'
 import { PageHeader } from '@/shared/PageHeader'
 import { Panel } from '@/shared/Panel'
-import { Tabs } from '@/shared/Tabs'
 import { OpenTable } from './cards/OpenTable'
 import { money, signed } from './logic/format'
 import { WorkingOrders } from './orders/WorkingOrders'
-import { Kpis } from './parts/Kpis'
-import { HistoryTable } from './records/HistoryTable'
+import { BookRisk } from './parts/BookRisk'
+import { Cards } from './parts/Cards'
+import { Today } from './parts/Today'
+import { AccountPanel } from './records/AccountPanel'
+import { HistoryPanel } from './records/HistoryPanel'
+import { RangeBar } from './records/RangeBar'
 import { StatsTables } from './records/StatsTables'
+import recordStyles from './records/Records.module.css'
 import { Ticket } from './ticket/Ticket'
 import { useSpreadActions } from './useSpreadActions'
 import { useSpreads } from './useSpreads'
 import styles from './SpreadsPage.module.css'
-type Section = 'history' | 'stats'
 const envLabel = (environment: string): string => (environment.toLowerCase().startsWith('live') ? 'LIVE' : 'PAPER')
-function Records({ s }: { s: Spreads }) {
-  const [section, setSection] = useState<Section>('history')
-  const tabs: { key: Section; label: string }[] = [{ key: 'history', label: `Trade history (${String(s.history.length)})` }, { key: 'stats', label: 'Statistics' }]
+const RANGE_TEXT: Readonly<Record<string, string>> = { today: 'today', '7d': 'in the last 7 days', '30d': 'in the last 30 days', all: 'so far' }
+const rangeText = (r: SpreadRange): string => (r.range === 'custom' ? `from ${r.from ?? 'the start'} to ${r.to ?? 'today'}` : (RANGE_TEXT[r.range] ?? ''))
+/** Closed spreads and the account across the whole width, below the live part of the page: the history to narrow and export, and the account figures beside it. */
+function Records({ s, range, onRange }: { s: Spreads; range: SpreadRange; onRange: (r: SpreadRange) => void }) {
   return (
-    <Panel title="Closed spreads">
-      <Tabs label="Spread records" tabs={tabs} current={section} onChange={setSection} />
-      <div className={styles.records}>
-        {section === 'history' ? <HistoryTable rows={s.history} /> : <StatsTables stats={s.stats} currency={s.kpis.currency} />}
+    <section aria-label="Closed spreads and account">
+      <RangeBar range={range} onChange={onRange} />
+      <div className={recordStyles.grid}>
+        <HistoryPanel rows={s.history} rangeText={rangeText(range)} />
+        <AccountPanel s={s} />
       </div>
-    </Panel>
+      <details className={recordStyles.more}>
+        <summary>Detail by structure and how they closed, and what was counted</summary>
+        <StatsTables stats={s.stats} currency={s.kpis.currency} />
+      </details>
+    </section>
   )
 }
 function CloseNow({ spread, busy, onConfirm, onCancel }: { spread: OpenSpread | null; busy: boolean; onConfirm: () => void; onCancel: () => void }) {
@@ -40,7 +50,8 @@ function CloseNow({ spread, busy, onConfirm, onCancel }: { spread: OpenSpread | 
     />
   )
 }
-function Body({ s, stale, reload }: { s: Spreads; stale: boolean; reload: () => void }) {
+interface BodyProps { readonly s: Spreads; readonly stale: boolean; readonly reload: () => void; readonly range: SpreadRange; readonly onRange: (r: SpreadRange) => void; readonly ticketOpen: boolean; readonly onTicket: (open: boolean) => void }
+function Body({ s, stale, reload, range, onRange, ticketOpen, onTicket }: BodyProps) {
   const actions = useSpreadActions(reload)
   const [placed, setPlaced] = useState<string | null>(null)
   const [closing, setClosing] = useState<string | null>(null)
@@ -51,38 +62,40 @@ function Body({ s, stale, reload }: { s: Spreads; stale: boolean; reload: () => 
     <div className={styles.body}>
       <CommandBanner banner={banner} onClose={() => { actions.clearBanner(); setPlaced(null) }} />
       {stale ? <p className={styles.stale} role="status">Showing the last figures received. The latest update failed, so prices and results may have moved.</p> : null}
-      <Kpis s={s} />
-      <div className={styles.layout}>
-        <div className={styles.main}>
-          <Panel title="Working orders" headerRight={<span>{s.working.length}</span>}>
-            <WorkingOrders rows={s.working} busy={actions.busy} problemFor={actions.problemFor} onApply={(o, net) => { void actions.changePrice(o.order_id, o.trade_id, net) }} onCancel={(o) => { void actions.cancelOrder(o.order_id, o.trade_id) }} />
-          </Panel>
-          <Panel title="Open spreads" headerRight={<span>{s.open.length === 0 ? '' : 'Manage ▾ opens the legs, the exit rules and the close controls · '}{s.open.length}</span>}><OpenTable rows={s.open} actions={card} /></Panel>
-          <Records s={s} />
-        </div>
-        <Ticket setup={s.setup} realMoney={s.real_money} onPlaced={(id) => { setPlaced(id ?? 'order'); reload() }} />
-      </div>
+      <Cards s={s} />
+      <Today s={s} />
+      <Panel title="Working orders" headerRight={<span>{s.working.length}</span>}>
+        <WorkingOrders rows={s.working} busy={actions.busy} problemFor={actions.problemFor} onApply={(o, net) => { void actions.changePrice(o.order_id, o.trade_id, net) }} onCancel={(o) => { void actions.cancelOrder(o.order_id, o.trade_id) }} />
+      </Panel>
+      <Panel title="Open spreads" headerRight={<span>{s.open.length === 0 ? '' : 'Manage shows the legs, the exit rules and the ways to close · '}{s.open.length}</span>}><BookRisk s={s} /><OpenTable rows={s.open} actions={card} /></Panel>
+      <Drawer open={ticketOpen} title="Quick spread" onClose={() => { onTicket(false) }}>
+        <div className={styles.ticketHost}><Ticket setup={s.setup} realMoney={s.real_money} onPlaced={(id) => { setPlaced(id ?? 'order'); onTicket(false); reload() }} /></div>
+      </Drawer>
+      <Records s={s} range={range} onRange={onRange} />
       <CloseNow spread={target} busy={actions.busy} onCancel={() => { setClosing(null) }} onConfirm={() => { if (target) void actions.closeNow(target.trade_id).then(() => { setClosing(null) }) }} />
     </div>
   )
 }
-function Header({ data, stale }: { data: Spreads | null; stale: boolean }) {
+function Header({ data, stale, onQuick }: { data: Spreads | null; stale: boolean; onQuick: () => void }) {
   return (
     <PageHeader title="Spreads Command Center" environment={data ? envLabel(data.environment) : undefined} subtitle={data ? `Updated ${etClock(data.generated_at)} · Multi-leg positions` : 'Connecting…'}>
       {data ? <Chip tone={stale ? 'warn' : 'live'}>{stale ? 'Spreads STALE' : 'Spreads LIVE'}</Chip> : null}
+      {data ? <button type="button" className={styles.quick} onClick={onQuick}>⚡ Quick spread</button> : null}
     </PageHeader>
   )
 }
-/** The Spreads Command Center: the ticket to place a spread, working orders and open spreads you can change on their cards, and the closed ones. */
+/** The Spreads Command Center, laid out as V1's was: the numbers to read first, working orders, open spreads, then the closed ones with the account beside them. The ticket opens from Quick spread (D-39). */
 export function SpreadsPage() {
-  const { feed, reload } = useSpreads()
+  const [range, setRange] = useState<SpreadRange>({ range: 'all' })
+  const [ticketOpen, setTicketOpen] = useState(false)
+  const { feed, reload } = useSpreads(range)
   const ready = feed.state === 'ready' ? feed : null
   return (
     <div className={styles.page}>
-      <Header data={ready?.value ?? null} stale={ready?.stale ?? false} />
+      <Header data={ready?.value ?? null} stale={ready?.stale ?? false} onQuick={() => { setTicketOpen(true) }} />
       {feed.state === 'failed' ? <div className={styles.error} role="alert"><strong>⚠ Data unavailable</strong>The spreads could not be loaded. The page tries again every second. Nothing on this screen is a guess.</div> : null}
       {feed.state === 'loading' ? <p className={styles.loading} role="status">Loading spreads…</p> : null}
-      {ready ? <Body s={ready.value} stale={ready.stale} reload={reload} /> : null}
+      {ready ? <Body s={ready.value} stale={ready.stale} reload={reload} range={range} onRange={setRange} ticketOpen={ticketOpen} onTicket={setTicketOpen} /> : null}
     </div>
   )
 }

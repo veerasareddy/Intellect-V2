@@ -453,6 +453,39 @@ const one: Record<string, Scenario> = {
   },
 }
 
+// ── a busier spread book, for looking at the Spreads page ───────────────────
+/** Fourteen spreads of every shape opened through the morning and closed two minutes later, so closed spreads, the statistics and the account curve have something to show. A close is labelled by what it was worth when it closed: take-profit for a clear gain, stop-loss for a clear loss, and the owner's close for the rest and for every fourth. */
+function bookScript(): Step[] {
+  const shapes: ((e: MockEngine) => { ok: boolean })[] = [
+    (e) => e.creditSpread('SPX', 'P', 2), (e) => e.creditSpread('SPX', 'C', 3), (e) => e.ironCondor('SPX', 1), (e) => e.creditSpread('SPX', 'P', 4, undefined, { width: 10 }),
+    (e) => e.creditSpread('SPX', 'C', 2, undefined, { width: 10 }), (e) => e.ironCondor('SPX', 2, undefined, 10), (e) => e.creditSpread('SPY', 'P', 5), (e) => e.creditSpread('SPX', 'P', 1),
+  ]
+  const min = (i: number): number => 36 + i * 3
+  return Array.from({ length: 14 }, (_, i): Step[] => {
+    const shape = shapes[i % shapes.length]
+    return [
+      { at: at(9 + Math.floor(min(i) / 60), min(i) % 60), run: (e) => { V(e)[`book${String(i)}`] = shape?.(e).ok ? lastTrade(e) : '' } },
+      { at: at(9 + Math.floor((min(i) + 2) / 60), (min(i) + 2) % 60, 30), run: (e) => {
+        const id = V(e)[`book${String(i)}`] ?? ''
+        const f = id === '' ? null : trade(e, id)
+        const view = e.spreadsView().find((v) => v.tradeId === id)
+        if (f && view) f.a.closeSpread(f.t.id, i % 4 === 3 ? 'OWNER_CLOSE' : Number(view.pnl) > 25 ? 'SPREAD_TAKE_PROFIT' : Number(view.pnl) < -25 ? 'SPREAD_STOP_LOSS' : 'OWNER_CLOSE')
+      } },
+    ]
+  }).flat()
+}
+const stepKey = (st: Step): number => st.at[0] * 3600 + st.at[1] * 60 + st.at[2]
+one.SPREAD_BOOK = {
+  ...base, id: 'SPREAD_BOOK', instrument: 'SPX', title: 'SPX morning with a busy spread book at 10:41 ET (mock only)',
+  what: 'The normal session, plus fourteen spreads opened and closed through the morning, for the Spreads page. Not one of the numbered scenarios.',
+  natural: true, trend: { SPX: 0.6 }, endEt: at(10, 41, 0), script: [...richScript(), ...bookScript()].sort((a, b) => stepKey(a) - stepKey(b)),
+  check: (e) => {
+    const out = invariantFailures(e)
+    const closed = e.receiptsView('SPREAD').length
+    if (closed < 10) out.push(`only ${String(closed)} closed spreads`)
+    return out
+  },
+}
 export const SCENARIOS: Record<string, Scenario> = {
   ...one,
   ...core('SPX'), ...core('SPY'), ...core('ES'), ...core('NQ'), ...core('QQQ'), ...core('IWM'),

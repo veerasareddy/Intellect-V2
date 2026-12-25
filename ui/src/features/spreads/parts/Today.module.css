@@ -1,0 +1,14 @@
+.today { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr) minmax(0, 2fr); gap: 12px; }
+.item { display: flex; flex-direction: column; gap: 3px; padding: 10px 16px; border-radius: 10px; background: linear-gradient(160deg, #0f1a2e 0%, #0b1222 60%, #090f1c 100%); border: 1px solid #243044; min-width: 0; }
+.label { font: 700 0.62rem var(--font-mono); letter-spacing: 1.8px; text-transform: uppercase; color: #64748b; }
+.line { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.value { font: 800 1.35rem var(--font-mono); font-variant-numeric: tabular-nums; color: var(--gold); white-space: nowrap; }
+.value[data-tone='good'] { color: var(--tone-good); }
+.value[data-tone='bad'] { color: var(--tone-bad); }
+.value[data-tone='muted'] { color: #64748b; }
+.sub { font: 11.5px var(--font-mono); color: #94a3b8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.marks { display: flex; gap: 3px; margin-top: 2px; }
+.marks i { flex: 1; max-width: 14px; height: 10px; border-radius: 2px; background: #334155; }
+.marks i[data-result='WIN'] { background: var(--tone-good); }
+.marks i[data-result='LOSS'] { background: var(--tone-bad); }
+@media (max-width: 1100px) { .today { grid-template-columns: 1fr; } }
