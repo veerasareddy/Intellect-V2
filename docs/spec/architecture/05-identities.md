@@ -337,13 +337,16 @@ The entries added by ADR-0046, each built with its refusal path in the milestone
 | `RISK_COMMITTED_OVER_CAPITAL` | `RISK` | "The open trades on {account} can lose more than its risk capital allows now ({committed} of {capital}), so no new trade is taken on any account. Stops and exits go on. Nothing to do: entries start again when enough of these trades have closed" | `{account: text, committed: money, capital: money}` |
 
 Every other code named in this specification is a reserved name: it keeps the meaning of the
-section that uses it and gets its entry here in the milestone that builds its refusal path. A
+section that uses it and gets its entry here in the milestone that builds its refusal path. The task
+that builds the path writes the entry, by the rules above, and the review of that task judges its words.
+That needs no ADR and no new freeze, because the name and its meaning stand already (ADR-0049). A
 code has one name in every spec file. The list below is not complete: it holds the reserved
 names used by more than one section, and 19 §3 lists the ones a UI operation can show.
 
 `TRADE_WINDOW_CLOSED`, `SIGNAL_COOLING`, `STRATEGY_RULE_FAILED`,
 `NO_STRIKE_IN_TOLERANCE`, `VOG_NO_GO`, `VOG_INSUFFICIENT_DATA`, `SIZE_BELOW_ONE_CONTRACT`,
 `RISK_BUDGET_EXCEEDED`, `POSITION_COST_EXCEEDED`, `INSUFFICIENT_BUYING_POWER`, `INTENT_TERMS_CHANGED`,
+`INTENT_VOID`, `INTENT_EXPIRED`,
 `RISK_DAILY_LOSS`, `RISK_MAX_POSITIONS`, `RISK_ORDER_RATE`, `RISK_FAT_FINGER`, `KILL_SWITCH`,
 `ENTRIES_DISABLED`, `VENUE_ADAPTER_UNAVAILABLE`, `EXPOSURE_RECONCILING`,
 `ORDER_UNKNOWN`, `PROTECTION_STATE_UNKNOWN`, `TARGET_PROVENANCE_BROKEN`, `COMBO_UNSUPPORTED`,

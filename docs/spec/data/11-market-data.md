@@ -100,7 +100,8 @@ round **down** — always onto the tier that applies to the rounded price.
   permission to trade; trading uses §3a.
 - Subscription priority when capacity is limited: (1) contracts with exposure or working
   orders, (2) contracts watched by shields and strategies, (3) the Manual page's selected
-  contract, (4) visible charts, (5) the scanner universe. Cold subscriptions show WARMING. The
+  contract, (4) visible charts, (5) the scanner universe, (6) contracts that have left the scan window,
+  for the recorder alone (§4b). Cold subscriptions show WARMING. The
   capacity itself is a certified figure in 31; a plan that needs more is refused at activation
   (REQ-STU-014).
 - **The watched chain (ADR-0040).** For each instrument the engine watches the chain of the series
@@ -240,7 +241,8 @@ chain cannot be fetched again after it has expired. So the engine records what i
 
 | Rule | Detail |
 |---|---|
-| What | Every value that the feed sends of each contract in the scan window, of the underlying and of the VIX, as it was sent: bid, ask, last price, their sizes, the day's volume and the provider's timestamps. For each option contract also the Greeks, implied volatility and open interest: strike selection reads the provider's delta, so a replay without them could not reproduce a decision (T-TEST-014). And the events of the connection, because the age of a quote is judged with them (§3a) |
+| What | Every value that the feed sends of the underlying, of the VIX and of each subscribed contract, as it was sent: bid, ask, last price, their sizes, the day's volume and the provider's timestamps. For each option contract also the Greeks, implied volatility and open interest: strike selection reads the provider's delta, so a replay without them could not reproduce a decision (T-TEST-014). And the contracts that the provider lists for the session date, and the events of the connection, because the age of a quote is judged with them (§3a) |
+| Which contracts (ADR-0049) | One that has entered the scan window stays subscribed until its session ends, so that a replay can follow a position in it to its exit. When the provider's capacity is limited it is given up first (§3), and no plan is refused for its sake |
 | Earlier bars (ADR-0049) | The bars that the engine holds of each of them when its recording begins, and the bars that a provider sends later. The Confirm gate and the scanners that look at the strike read them (12 §2, §6), and of an expired contract they cannot be fetched again either |
 | From when | The first session with live market data |
 | Where | One SQLite file per session date and instrument under `recordings/` (10 §9) |

@@ -51,7 +51,7 @@ change the safety state.
 | `instrument_switch_unready_s` | < 60 | 60 | `md.history.switch_alert_s` | REPORT | history keeper (REQ-MD-021) |
 | `studio_plan_mismatch` | 0 | — | ≥ 1 | SCOPE (entries of that strategy) | plan check at boot and at every apply (REQ-STU-007, REQ-STU-008): the active plan holds a definition version that is not ACTIVE, or the evaluation job and subscription sets in use differ from the sets derived from the active plan and the open trades (12 §9.8) |
 | `live_entry_without_approval` | 0 | — | ≥ 1 | SCOPE (entries of that strategy) | trading core (REQ-RSH-006): a live automated entry order whose strategy version held no journaled approval when the order was created; any value is a defect |
-| `recorder_gap_s` | 0 | ≥ 15 | ≥ 60 | REPORT | recorder (REQ-RSH-002): the longest span of the session, while the instrument's feed is LIVE, with neither a quote nor a last price written to `recordings/` for a contract in the scan window, the underlying or the VIX; the limits are the feed's own stale and down times (REQ-MD-002) |
+| `recorder_gap_s` | 0 | ≥ 15 | ≥ 60 | REPORT | recorder (REQ-RSH-002): the longest time in the session for which the feed, while LIVE, sent messages of a series that is recorded and none of them was written to `recordings/`. A series of which nothing comes does not count; the limits are the feed's own stale and down times (REQ-MD-002) |
 | `alert_critical_backlog` | < 10 | 10 | 50 | REPORT | notify lanes |
 | `journal_commit_p999_ms` | < 10 | 10 | 25 | REPORT | journal writer, per OS |
 | `disk_free_mb` | > 2,048 | 2,048 | 512 | SCOPE (all entries) | Doctor. The warning alerts and blocks nothing; the block starts at the critical limit (`DISK_SPACE_LOW`, 16 §7) |
