@@ -8,7 +8,7 @@ use std::fmt;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{self, ExitCode};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -42,14 +42,21 @@ const KEEP: u64 = 15;
 /// Another origin, at a name that never resolves (RFC 2606).
 const AWAY: &str = "https://self-check.invalid/";
 
-/// The export that `first` saves twice, and the name that the second one gets.
-const EXPORT: &str = "self-check.json";
-const EXPORT_AGAIN: &str = "self-check (1).json";
 /// Characters of one to four bytes, repeated to about a megabyte.
 const PIECE: &str = "Grüße, \"1 €\" = 漢字 𝄞\n";
 const PIECES: usize = 1_000_000 / PIECE.len();
 /// How often the second export repeats it: it differs from the first.
 const PIECES_AGAIN: usize = 3;
+
+/// The export that `first` saves twice, and the name that the second one gets. The web view
+/// numbers a name that the person's Downloads folder holds, so the process id is part of it.
+fn export() -> String {
+    format!("self-check-{}.json", process::id())
+}
+
+fn export_again() -> String {
+    format!("self-check-{} (1).json", process::id())
+}
 
 /// The text of the notice that can be seen: `textContent` alone also reads a hidden one.
 const READ_BANNER: &str = r#"[...document.querySelectorAll('[role="note"][aria-label="Simulated data notice"]')].find((notice) => notice.checkVisibility({ opacityProperty: true, visibilityProperty: true }))?.textContent ?? null"#;
@@ -386,8 +393,8 @@ impl Check {
     fn exports(&self, page: &impl Page) -> Result<(), String> {
         let made = fs::create_dir_all(&self.downloads);
         made.map_err(|error| format!("no folder for the downloads: {error}"))?;
-        self.value(page, &save("export", EXPORT, &blob(PIECES)))?;
-        self.holds(EXPORT, PIECES)
+        self.value(page, &save("export", &export(), &blob(PIECES)))?;
+        self.holds(&export(), PIECES)
     }
 
     /// Asks for two downloads that are refused, and then for one of the same name as the first.
@@ -395,15 +402,15 @@ impl Check {
         let away = "\"data:application/json,%7B%7D\"";
         self.value(page, &save("away", "away.json", away))?;
         self.value(page, &save("text", "refused.txt", &blob(PIECES_AGAIN)))?;
-        self.value(page, &save("again", EXPORT, &blob(PIECES_AGAIN)))?;
-        self.holds(EXPORT_AGAIN, PIECES_AGAIN)?;
-        self.holds(EXPORT, PIECES)
+        self.value(page, &save("again", &export(), &blob(PIECES_AGAIN)))?;
+        self.holds(&export_again(), PIECES_AGAIN)?;
+        self.holds(&export(), PIECES)
     }
 
     /// Looked at once the later export is there, so the refused ones have had their turn.
     fn leaves_none(&self) -> Result<(), String> {
         let files = self.files();
-        if files == [EXPORT_AGAIN, EXPORT] {
+        if files == [export_again(), export()] {
             Ok(())
         } else {
             Err(format!("the folder has {files:?}"))
@@ -697,7 +704,7 @@ mod tests {
         visible: RefCell<Vec<Option<bool>>>,
         scripts: RefCell<Vec<String>>,
         /// The files that the web view writes for each download, by the key of its script.
-        writes: Vec<(&'static str, &'static str, String)>,
+        writes: Vec<(&'static str, String, String)>,
     }
 
     impl Fake {
@@ -717,8 +724,8 @@ mod tests {
                 visible: RefCell::new(vec![Some(true), Some(false), Some(true)]),
                 scripts: RefCell::default(),
                 writes: vec![
-                    ("export", EXPORT, PIECE.repeat(PIECES)),
-                    ("again", EXPORT_AGAIN, PIECE.repeat(PIECES_AGAIN)),
+                    ("export", export(), PIECE.repeat(PIECES)),
+                    ("again", export_again(), PIECE.repeat(PIECES_AGAIN)),
                 ],
             }
         }
@@ -827,15 +834,17 @@ mod tests {
         let saves: Vec<&String> = scripts.iter().filter(|s| s.contains(".click()")).collect();
         let piece = json!(PIECE).to_string();
         let blob = |n: usize| format!("new Blob([{piece}.repeat({n})]");
+        // The id keeps a file of the person's Downloads folder from changing the name.
+        let file = format!("self-check-{}.json", std::process::id());
         let expected = [
-            ("export", "self-check.json", blob(PIECES)),
+            ("export", file.as_str(), blob(PIECES)),
             (
                 "away",
                 "away.json",
                 "\"data:application/json,%7B%7D\"".to_owned(),
             ),
             ("text", "refused.txt", blob(PIECES_AGAIN)),
-            ("again", "self-check.json", blob(PIECES_AGAIN)),
+            ("again", file.as_str(), blob(PIECES_AGAIN)),
         ];
         assert_eq!(saves.len(), expected.len());
         for (script, (key, name, address)) in saves.iter().zip(expected) {
@@ -857,44 +866,47 @@ mod tests {
     #[test]
     fn a_download_that_is_not_as_asked_fails_its_check() {
         type Spoil = fn(&mut Fake);
-        let cases: [(Spoil, usize, &str); 8] = [
+        let first = format!("{} did not arrive whole", export());
+        let second = format!("{} did not arrive whole", export_again());
+        let cut = format!("{first} within 200ms; the folder has [\"{}\"]", export());
+        let cases: [(Spoil, usize, &str); 9] = [
             // Nothing arrives.
-            (
-                |page| page.writes.clear(),
-                5,
-                "self-check.json did not arrive whole",
-            ),
+            (|page| page.writes.clear(), 5, &first),
             // Cut short.
+            (|page| page.writes[0].2.truncate(PIECE.len()), 5, &cut),
+            // Of the same length, with one byte that differs.
             (
-                |page| page.writes[0].2.truncate(PIECE.len()),
+                |page| page.writes[0].2 = page.writes[0].2.replacen('G', "H", 1),
                 5,
-                "did not arrive whole within 200ms; the folder has [\"self-check.json\"]",
+                &first,
             ),
-            (|page| page.writes[0].1 = "uuid.json", 5, "[\"uuid.json\"]"),
             (
-                |page| page.writes.truncate(1),
-                6,
-                "self-check (1).json did not arrive whole",
+                |page| page.writes[0].1 = "uuid.json".to_owned(),
+                5,
+                "[\"uuid.json\"]",
             ),
+            (|page| page.writes.truncate(1), 6, &second),
             // The second one replaced the first.
-            (
-                |page| page.writes[1].1 = EXPORT,
-                6,
-                "self-check (1).json did not arrive whole",
-            ),
+            (|page| page.writes[1].1 = export(), 6, &second),
             // Both stand, and the first was changed.
             (
-                |page| page.writes.push(("again", EXPORT, "x".to_owned())),
+                |page| page.writes.push(("again", export(), "x".to_owned())),
                 6,
-                "self-check.json did not arrive whole",
+                &first,
             ),
             (
-                |page| page.writes.push(("away", "away.json", "{}".to_owned())),
+                |page| {
+                    page.writes
+                        .push(("away", "away.json".to_owned(), "{}".to_owned()));
+                },
                 7,
                 "the folder has [\"away.json\", ",
             ),
             (
-                |page| page.writes.push(("text", "refused.txt", String::new())),
+                |page| {
+                    page.writes
+                        .push(("text", "refused.txt".to_owned(), String::new()));
+                },
                 7,
                 "\"refused.txt\"",
             ),

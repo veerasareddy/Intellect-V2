@@ -313,6 +313,7 @@ mod tests {
     use std::thread;
     use std::time::Duration;
     use tauri::test::{MockRuntime, mock_builder, mock_context, noop_assets};
+    use tauri::webview::DownloadEvent;
     use tauri::{App, WebviewWindow, WebviewWindowBuilder};
 
     /// A fresh folder under the system's temporary folder, removed at the end of the test.
@@ -414,6 +415,30 @@ mod tests {
         panicked.unwrap_err();
         let log = fs::read_to_string(temp.0.join("logs").join("intellect.log")).unwrap();
         assert!(log.contains("no tray"), "{log}");
+
+        // A refused and a failed download stand nowhere else.
+        let address = tauri::Url::parse(if cfg!(windows) {
+            "blob:http://tauri.localhost/x"
+        } else {
+            "blob:tauri://localhost/x"
+        });
+        let address = address.unwrap();
+        let mut destination = PathBuf::from("CON.json");
+        let asked = DownloadEvent::Requested {
+            url: address.clone(),
+            destination: &mut destination,
+        };
+        assert!(!download::answer(asked, None, Some(&temp.0)));
+        let failed = DownloadEvent::Finished {
+            url: address,
+            path: None,
+            success: false,
+        };
+        download::answer(failed, None, None);
+        let log = fs::read_to_string(temp.0.join("logs").join("intellect.log")).unwrap();
+        let refused = "a download was refused: its name is one that Windows keeps";
+        assert!(log.contains(refused), "{log}");
+        assert!(log.contains("a download failed"), "{log}");
     }
 
     /// The source of `run` and `build` without its spaces: the wiring that neither the mock runtime
@@ -428,6 +453,7 @@ mod tests {
         assert!(source.contains(".on_new_window(|_,_|NewWindowResponse::Deny).build()?;"));
         assert!(source.contains("may_follow(url,dev_server.as_ref())"));
         assert!(source.contains("letown=seen.as_ref().map(|check|check.downloads());"));
+        assert!(source.contains("letchecking=own.is_some();"));
         let folder = "letfolder=own.clone().or_else(||webview.path().download_dir().ok());\
                       download::answer(event,page.as_ref(),folder.as_deref())";
         assert!(source.contains(folder), "{source}");
