@@ -1,11 +1,33 @@
 # P04 (M1-07) report
 
-Done, except the recordings: the Rust recorder is another developer's, and `ui/tests/fixtures/` does not
-exist yet. No Rust file was touched. No new package. No screen moved; none of the owner's files changed.
+Done. The recordings in `ui/tests/fixtures/` and `crates/runtime/tests/recordings.rs` are another
+developer's work; neither was changed. No Rust file was touched by me. No new package. No screen
+moved; none of the owner's files changed.
+
+## Review fixes (`brief-p04-fix.md`, all 10 points)
+1. Replay delivers the messages before the answer, no `setTimeout`. No page test broke.
+2. `command_id` and `idempotency_key` keep their keys; only the values are masked.
+3, 5. `retry` starts the new subscription before it tells; a throwing reader's error is re-raised
+   with `queueMicrotask`, the other readers are told.
+4. A change that `apply` refuses leaves the copy not current, `problem` "A change could not be
+   applied: <reason>".
+6. Two tests replace the expression: the rule over `src` and `tests` with comments ignored, and
+   severity 2 for every `.ts`, `.tsx`, `.js` there outside the mock. Narrower than "every file": the
+   config files at the root of `ui/` are already in `ignores` and are not asked about. Trial on disk:
+   a two-line disable comment and an `eslint-suppressions.json` entry, both still reported.
+7. Whole words; the plurals are spelled out (the old substring match took them). A capital first
+   letter is skipped.
+8. A directly called function's name is read; `sl`, `tp` added to `STOP`. Tree without a finding.
+9, 10. PAGES.md rows and comments as written.
+
+Red first: the 4 new tests of points 2, 4, 5 failed before the change. The retry test (point 3) did
+not fail then, because the old order happened to close too; its break trial catches the reversal.
+The lint tests of points 6 to 8 were not run red before the change. Break trials: 15 in memory
+(`p04-mutate/fix-trials.mjs`), 0 survived, plus the trial on disk above.
 
 ## Gates, on COPY
-- `npm run check`: typecheck, lint (max-warnings 0), knip, Vitest 141 files / 1308 tests passed.
-- `CI=1 playwright test`, whole set, headless, port 5397: 234 passed (6.1 min). One of them is
+- `npm run check`: typecheck, lint (max-warnings 0), knip, Vitest 141 files / 1315 tests passed.
+- `CI=1 playwright test`, whole set, headless, port 5397: 238 passed (6.3 min). One of them is
   `test.fail` on purpose (below); the list reporter marks it with a cross.
 - `node scripts/check-spec.mjs`: PASS.
 - Not run: `cargo xtask check` (no Rust change).
@@ -13,16 +35,16 @@ exist yet. No Rust file was touched. No new package. No screen moved; none of th
 ## Files (SHA-256)
 | File | SHA-256 |
 |---|---|
-| ui/src/data/topics.ts (new) | c432f2c7012b3006bb0e86495b3052b9693036683fb1d6fae1eef04baec44598 |
-| ui/src/data/topics.test.ts (new) | 206bccb3b3953d49a4c0555448fc5609ffdb80ac98d0acfc48e4f442d72a291c |
-| ui/eslint.engine-logic.config.js (new) | 75a273594359bd4fa109ad6248f23b267fe5d9abf2f5f975fb9ce495bda33a35 |
+| ui/src/data/topics.ts (new) | b66045a668e195f60bceb15d1308cadb17ff2d8dea3b81bd8e9decce2e98d534 |
+| ui/src/data/topics.test.ts (new) | c8300de925f70813ae9c4ab61fc4a1d3b65b087ebb1a5c8a05ecc4e73d75ab4e |
+| ui/eslint.engine-logic.config.js (new) | 58fa1524dc0fc5213e6cbe51a9849e8981700bd487e59e58c8e889f79894911e |
 | ui/eslint.config.js (changed) | 97b9edaeb513f843d44bc7751636c82017e88fbe8d3b9f3a2734d8918e04e458 |
-| ui/src/engineLogic.test.ts (new) | acfe567871bd3846e884efc52b3189cd8372aff7a2c9bb8b457b91366b72c53c |
-| ui/tests/replay/replay.ts (new) | dae0c1c7e1b4689a821d1b94c851713cb2a5b925835d982dc3fe674ed438c4b1 |
-| ui/tests/replay/engine.ts (new) | 146baa365b064799fb5b8d6c0391ca00e3ab1c113af7b08f0a0abced0ddd3e72 |
-| ui/src/replay.test.ts (new) | 251412582a3e9c08e84500322e9dda649ca7998eff341db5e62176510a70734a |
-| ui/tests/replay.spec.ts (new) | feb95075fd2bf949e3d5f67b55b0456cbef4d7b00009b964e88cbd957b85b501 |
-| docs/ui/PAGES.md (changed) | 9a6ce02bfc29cec36c3096372ab9091f9021207807a4ecac14b50730d7893d7b |
+| ui/src/engineLogic.test.ts (new) | 10a2f01a8cc70d1114a4465f5eb8da06773a156dbc7af60f4f40fb21299ec182 |
+| ui/tests/replay/replay.ts (new) | 7b199b657a5148ce531f23fdb4515917615dbc6cca7a9f5e617d5edeac9cb849 |
+| ui/tests/replay/engine.ts (new) | 9fa9b0c65aac7a39136d36c82e8416fa518604a633a0be152772cf7c6fbd5524 |
+| ui/src/replay.test.ts (new) | d21f5ec4d3771ed7cd89bdc835dabbd5907b328a986a84d7efadbf684b08fc9c |
+| ui/tests/replay.spec.ts (new) | b314fc4b8966cde078a35e14aac691bd9f4e61d1026f4e2125c9c63f67dfcd2c |
+| docs/ui/PAGES.md (changed) | 7a20d4dd9381f1b87111199978eec2c7edac07e2d24a2e740188fc419bb2367e |
 
 `ui/pw.local.config.ts` (port 5397) was temporary and is removed, with dist and test-results.
 
@@ -53,6 +75,20 @@ exist yet. No Rust file was touched. No new package. No screen moved; none of th
 - replay.spec.ts: the built page reads, saves and hears APPLIED from the replay; an unrecorded call is
   shown on the page; a test that leaves one behind fails (`test.fail`). Its exchanges are written in
   the test and marked as TEST MESSAGES.
+- replay.spec.ts over the engine's recordings:
+  - config-apply: 14, save 15 APPLIED (version 2), save 16 APPLIED (version 3). The engine's version
+    at opening is not shown by the page (its "Saved v41" chip is the mock's), so only the versions
+    of the two saves are asserted.
+  - config-apply, first change lost: the page shows 15 as not known to be saved (after its 10 s
+    wait) with the value it read; save 16 shows the gap by `seq`, exactly one resync goes out, the
+    page shows 16 as read and calls neither save saved. 23 s of real waiting.
+  - config-rejected: the page's own limit check does not stop 2; the engine's refusal is shown with
+    its problem text and code, and 14 stays.
+  - config-refused: the page cannot ask either call by itself, and a built page does not hand out
+    `bridge.ts`. Both are made in the page on the Tauri transport under the bridge; the test asserts
+    the two messages and that the page claims no success. The page renders neither message, and
+    this does not exercise the bridge's own handling of a refusal (bridge.test.ts does).
+  Two break trials each, the page built with one change made in memory: 8 of 8 caught.
 
 ## Break trials
 77 one-change mutations of topics.ts, replay.ts and the lint rule, made in memory (vite plugin and a
@@ -63,9 +99,7 @@ The replay provider and the lint were written together with their tests, without
 topics.test.ts and nothing else was seen to fail before the code.
 
 ## Open
-1. **Scenario tests over the recordings** (config-apply, with `loseChange` for the gap;
-   config-rejected; config-refused) are not written: there are no files. When the files arrive,
-   `replay.test.ts` is red until a test names each. They belong in the same merge.
+1. (closed: the scenario tests are written.)
 2. `topicCopies` has no reader in the app yet. The Config page still follows `config` through
    `configEngine.watch` and its own store. The desktop bridge holds one subscription per window, so a
    second reader of `config` through `topicCopies` beside it would silently end the first. Whoever
@@ -76,13 +110,13 @@ topics.test.ts and nothing else was seen to fail before the code.
 5. The lint was not run over the owner's unfinished spreads files: COPY does not hold them
    (`book.ts`, `history.ts`, `session.ts`, the records panels). `npm run lint` may find something
    there when they are merged; it must not be switched off without a decision.
-6. CR-112 (top bar) is not among the rows I was given (it is Part B), so it has no new gap row.
+6. (closed: CR-112 has its row now, point 9.)
 
 ## What the lint cannot tell
 It reads words and operators, not meaning. It does not see: renamed values (`a * b`), sums and
 differences (P&L totals), equality tests, `Math.min/max` choices, logic split over variables, values
-read by a computed key, indicator arithmetic, rule trees walked by a `switch`, or a disable comment
-in a file outside `src` and `tests`. It may refuse honest display code that multiplies a price by a
+read by a computed key, indicator arithmetic, rule trees walked by a `switch`, a function whose
+name begins with a capital, or anything in a file outside `src` and `tests`. It may refuse honest display code that multiplies a price by a
 quantity; that is meant: the engine says the figure.
 
 ## Logic in screens today, outside the mock (not moved, not changed; the lint passes over all of it)

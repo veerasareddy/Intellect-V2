@@ -22,7 +22,7 @@ function held<T>() {
 const ok = <T>(data: T): Answer<T> => ({ kind: 'answer', data })
 const broken: Answer<never> = { kind: 'bridge_error', message: 'ipc down' }
 const no: Answer<never> = { kind: 'refused', refusal: { reason_code: 'UNKNOWN_ID', message: 'no such draft', evidence: {} } }
-const holds = (value: number, version = 1): Answer<ConfigSection> => ok({ version, values: { 'backups.keep': value }, waiting: [] })
+const holds = (value: ConfigSection['values'][string], version = 1): Answer<ConfigSection> => ok({ version, values: { 'backups.keep': value }, waiting: [] })
 const snapshot: Event = { kind: 'snapshot', data: { version: 1, waiting: [] } }
 const applied = (version: number): Event => ({ kind: 'delta', data: { state: 'APPLIED', version, applied_ts_ns: 1, waiting: [] } })
 const rejected = (evidence: Record<string, unknown>): Event => ({ kind: 'delta', data: { state: 'REJECTED', reason_code: 'CONFIG_VALIDATION_FAILED', evidence } })
@@ -89,11 +89,13 @@ describe('the value', () => {
     expect(e.state().value).toBe(20)
   })
 
-  it.each([
+  it.each<[string, Answer<ConfigSection>, string]>([
     ['a refusal', no, 'no such draft (UNKNOWN_ID)'],
-    ['a refusal of a stopped engine', { kind: 'refused', refusal: halted } as const, haltedReason],
+    ['a refusal of a stopped engine', { kind: 'refused', refusal: halted }, haltedReason],
     ['a bridge error', broken, 'ipc down'],
     ['an answer without the field', ok({ version: 1, values: {}, waiting: [] }), 'The engine’s answer holds no value for this setting.'],
+    // Another kind of value is not turned into a number.
+    ...[null, true, '20', ['20'], 20.5].map((value): [string, Answer<ConfigSection>, string] => [`an answer whose value is ${JSON.stringify(value)}`, holds(value), 'The engine’s answer holds no value for this setting.']),
   ])('is missing with the reason after %s, and the old value goes', async (_name, answer, reason) => {
     const e = await open()
     e.keep.attach()

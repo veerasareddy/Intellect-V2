@@ -11,31 +11,36 @@ him for it first, read it, and save what it holds under `memory/` into your own 
 ## 1. State
 
 M0 is done (D-65). M1 is the active milestone (D-67): `docs/proposals/2026-12-24-m1-task-list.md`, 61
-packages in 16 rounds, at most four developers at a time. Round 1 is running. On `main` since the list was
-approved: ADR-0048 (D-68, D-69), the Manual page's one press for one order, and P00, the gates of M1.
+packages in 16 rounds, at most four developers at a time. Round 1 is almost through. On `main` since the list was
+approved: ADR-0048 (D-68, D-69), the Manual page's one press for one order, P00 the gates of M1, P04 the data
+layer of the screens (M1-07), the file export of M1-86, the market types and the typed settings (M1-02, M1-105), and
+ADR-0049 (D-70), what a recorded day holds. `gh pr list` shows what is open.
 
 | Package | Branch | Report |
 |---|---|---|
 | P01 owner and session (M1-01) | `m1-p01-owner-and-session` | `handover/p01-report.md` |
-| P02 market types, settings types, contract (M1-02, 105, 05) | `m1-p02-market-types` | `handover/p02-report.md` |
-| P03 trading types, contract (M1-03, 06) | `m1-p03-trading-types` | `handover/p03-report.md` |
-| P04 data layer of the screens (M1-07) | `m1-p04-data-layer` | `handover/p04-report.md` |
-| ADR-0049, what a recorded day holds | `adr-0049-recorded-day` | the record itself |
+| P02 the contract of the market side (M1-05); M1-02 and M1-105 are merged | `m1-p02-market-types` | `handover/p02-report.md` |
+| P03 the trading types (M1-03) and their contract (M1-06) | `m1-p03-trading-types` | `handover/p03-report.md` |
+| P08 the sign-in screens (M1-69, 87, 88) | not begun, or `m1-p08-sign-in-screens` | `handover/brief-p08.md` |
+| P05 instruments, calendars, fees (M1-08), the sample day (M1-09), the simulated broker (M1-21) | not begun, or `m1-p05-registry` | `handover/brief-p05.md`, `handover/facts-p05.md` |
+| P06 the calculations (M1-10, 11, 12) | not begun, or `m1-p06-indicators` | `handover/brief-p06.md` |
 | The owner's own unfinished Spreads page | `owner-spreads-page` | none; it is his. Do not merge or change it unasked |
 
 A commit that begins with "Unfinished" is a safety copy: not reviewed, not gated, never merged as it is. Each
 report says what is done, what ran, what is open and the next step. The paths under `/private/tmp` in the
-reports are folders on the old computer: take the branch instead.
+reports and briefs are folders on the old computer: take the branch instead.
 
-**Joining P01, P02 and P03.** The three share files, and Git knows their common states: the commits that begin
-with "Joint" are the ancestors. Merge P02 into P03 first; only `crates/adapters/src/lib.rs` needs a hand (each side
-adds one line). In `core/reason.rs` the registry of P03 is the final one, and the block of seven owner codes that
-P01 added falls away. After every join: `cargo xtask gen-contract`, then
-`cargo test -p runtime --test recordings -- --ignored`, because each recording holds the version of the
-contract.
+**Joining P01.** In `core/reason.rs` and `api/envelope.rs` the text of M1-03 is the final one: it already holds the seven
+owner codes that P01 added, and `message()` writes every kind of evidence. In `runtime/tests/recordings.rs` the side of P01
+wins (it creates the owner before a recording starts). In `desktop/src/self_check.rs` P01's `engine(…)` and the third
+argument of `Check::new` from the file export both stay. Then `cargo xtask gen-contract` and
+`cargo test -p runtime --test recordings -- --ignored`, because each recording holds the version of the contract.
 
-**Order of the merges:** P02 and P03 (the second joins the shared files), then P01 together with P08. P04 does not
-wait for them.
+**The contract types of P02 and P03** stand in `crates/api/src/types/`: `market` and `studio` (P02), `trading` and `system`
+(P03), and the helpers in `text.rs`. Each file ends with its own `declarations()`; `contract.rs` only strings them together,
+in that order. Sonnet reads them as second reader.
+
+**Order of the merges:** M1-03, then M1-05 and M1-06, then P01 together with P08.
 
 ## 2. A new computer
 
@@ -70,14 +75,21 @@ For later rows of the M1 list:
 
 | Row | Agreement |
 |---|---|
-| M1-05, M1-06 | Sonnet reads the contract types as second reader before the merge |
+| M1-05, M1-06 | A time that a page shows is an ISO text with the offset of the exchange's zone. A `…_ts_ns` stands only where 19 has it, and if the page shows that time, the ISO text stands beside it under the same name without `_ts_ns`. `Reauth` in `ops/session.rs` holds the password alone; TOTP comes with M2 |
+| M1-09 | `adapters` may depend on `core` only, and SQLite stands only in `storage`. So `storage/recording` reads and writes a recorder file, `adapters/replay` plays its messages, and `runtime` joins the two |
+| M1-17 | Writes the entry of `DUPLICATE_SIGNAL`. From D-70 on a reason code whose name the specification has already gets its entry from the task that builds its refusal path; no new freeze |
 | M1-07 | `topicCopies` has no reader in the app yet. `ui` may hold one subscription per topic, so M1-81 moves the Config page onto it instead of adding a second one. The heartbeat of 19 §5 belongs to M1-70 |
 | M1-08 | Writes the rounding to a price step in `core/contract` on `TickGrid` (T-MD-008, T-L-014) and the instrument table of 11 §1 in `market/registry`. Refuses a time zone that does not exist; `core` checks only the form of the name |
-| M1-09 | The sample day has the format of 10 §9 as ADR-0049 writes it, so it needs the owner's freeze of that record |
 | M1-18, M1-39 | The events of the definitions (10 §3b) are registered by the first of the two that needs them, at the end of the numbers in `core/event` |
 | M1-29 | The scenario harness stands in `crates/runtime/tests/` or in a test module: the gate lets `DurableCommand::after_durable_record` be named only there and in the trading core |
 | M1-38 | `trades.target_pct` is empty under USER_MANAGED when TRG is off |
 | M1-52, M1-111 | The session of 12 hours is a constant of P01. It becomes the setting `owner.session_hours` here |
+| M1-52 | `config.schema` has to tell the page for each setting its type, unit, choices, bounds, currency and zone; before that M1-81 can show nothing but whole numbers. The manifest is tested for double ids, for a placeholder in an id that nothing fills, and for a name in `PerItem` that is none |
+| M1-53 | `ConfigOutcome` gets the id of its command, and the topic its delta IN_FORCE. The refusals of M0 in `runtime/config_authority.rs` are built from a typed `Reason` |
+| M1-39 | Registers `TradeWindowCaptured` under the number 37, which is kept for it |
+| M1-81 | The words of the Config page after a save that the engine refused |
+| M1-86 | The import half is shown by hand on the three systems before M1 ends: no test can press the file dialog. The list of endings that an export may have gets `.html` when the owner's Spreads page is merged |
+| M1-13, M1-14 | The figures of an option (`OptionFigures`) are filled by M1-13. The snapshot that the evaluator reads carries the values of the indicators, not the bars alone |
 | M1-76 | The Dashboard still shows ES, NQ, IWM, TQQQ and GLD, and the brokers Tradier and Schwab. None is in scope (ADR-0023). The owner saw it on 2026-12-24 and wants them gone; if he asks for it sooner, the lists are in `ui/src/features/dashboard` (`logic/prices.ts`, `logic/candles.ts`, `panels/ChainPanel.tsx`, `panels/InstrumentPanel.tsx`, `panels/PricesPanel.tsx`) |
 | Every screen task | Some screens still work out figures themselves; the list is at the end of `handover/p04-report.md`. The task that moves a page to the engine removes its entries. The two guards before sending an order stay |
 | Before M2 | Where the at-the-money IV of 252 sessions is kept for the IV rank: 10 has no place. A rule for an emptied or damaged database file. A record for the crates of the TOTP code. The licences ISC and BSD-3-Clause of the spike's crates, which `deny.toml` does not allow |
@@ -88,18 +100,9 @@ In the text of 08, ADR-0049 names two causes: `SUBMIT_UNANSWERED` (T-FSM-025) an
 
 A package starts only when all it needs is merged (§4 rule 2 of the list).
 
-- **P12, files in and out of the app window (M1-86, Sonnet) needs nothing and can start at once.** What was found out:
-  in the app on macOS an export does nothing today, because the window has no download handler, and an address made
-  by `URL.createObjectURL` is given back before the web view has read it. The way that fits the frozen text (21 §4, no
-  new call of the bridge, no new crate): `on_download` of Tauri in a new `desktop/src/download.rs`. It accepts only
-  `blob:` addresses of the app's own origin, writes into the Downloads folder of the system under a cleaned name, never
-  over a file that exists, and refuses everything else. `ui/src/shared/download.ts` gives the address back later.
-  The page may say "saved" only when it is known. Tauri gives the result to the shell and not to the page; if the page
-  has to know it, that is a change of the contract and goes to the lead first. The proof is a new part of the self-check
-  of the installed app on the three systems, with a folder under its own data directory: save a file, find it, compare
-  its content. The import goes through the file input, whose dialog no test can press. On macOS the first write into
-  Downloads may ask the owner for permission once.
-- **P05** needs P02, P03 and the freeze of ADR-0049. **P06** needs P02, **P07** needs P03, **P08** needs P01 and P04.
+- The briefs of P05, P06 and P08 are written: `handover/brief-*.md`. The rules for every developer: `handover/developer-rules.md`.
+- **P05** may start; its M1-21 waits for M1-03. **P06** may start. **P07** needs M1-03. **P08** works on the branch of P01 and merges
+  together with it.
 - The question to Astra about the definitions of the indicators (M1-12) is unanswered; the row starts with the text as
   it is.
 
@@ -113,9 +116,6 @@ M1 cannot be signed without the four figures that they measure and the owner's h
 
 One at a time, each as one simple question. **Never recommend a risk figure.**
 
-- The freeze word for ADR-0049, before P05 merges. In plain words: a recorded day also keeps the earlier price bars of
-  each option, the last prices and the state of the connection, so that a replay sees exactly what the live engine saw. It
-  costs about 36 MB a day.
 - Later in M1: the hang limit of the journal, 1 or 2 seconds (round 10); the risk settings (D-41, CR-66, CR-67); the rows
   CR-39, CR-43, CR-55, CR-58, CR-60.
 - Before other people get the app: the questions of CR-139 and the signing certificates (D-42). On 2026-12-24 he asked how
