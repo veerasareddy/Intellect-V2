@@ -31,7 +31,7 @@ pub fn rule(indicator: Indicator, time_frame: TimeFrame) -> Rule {
             Box::new(move |bar, _| window.mean(Ok(bar.close.into())))
         }
         Indicator::Hma { length } => hull(length),
-        Indicator::Vwap => vwap(),
+        Indicator::Vwap => vwap(time_frame),
         Indicator::HeikinAshiOpen => heikin_ashi(|(open, _)| open),
         Indicator::HeikinAshiClose => heikin_ashi(|(_, close)| close),
         Indicator::MoxyMomentum => moxy(Shown::Itself),
@@ -265,17 +265,21 @@ fn hull(length: u32) -> Rule {
     })
 }
 
-/// Begins with the regular open of each day and goes on after its close. When the volume of one bar
-/// is not known, neither is the sum of its day from then on.
-fn vwap() -> Rule {
-    let mut day = None;
-    let mut sums: Result<(i128, i128), Missing> = Ok((0, 0));
+/// Begins with the bar of the regular open and goes on after the close. The sum of a part of the
+/// day must not pass as that of the day: when a bar is missing or its volume is not known, there is
+/// none until the next open. The night is such a hole too.
+fn vwap(time_frame: TimeFrame) -> Rule {
+    let length = time_frame.seconds() * 1_000_000_000;
+    let mut sums: Result<(i128, i128), Missing> = Err(Missing::Unknown);
+    let mut ends = i64::MIN;
     Box::new(move |bar, open| {
-        if mem::replace(&mut day, open) != open {
+        if open == Some(bar.ts) {
             sums = Ok((0, 0));
+        } else if ends < bar.ts.0 {
+            sums = Err(Missing::Unknown);
         }
-        open.filter(|open| open.0 <= bar.ts.0)
-            .ok_or(Missing::Unknown)?;
+        // A bar that the close cuts short is followed earlier, and that is no hole.
+        ends = bar.ts.0.saturating_add(length);
         sums = sums.and_then(|(priced, volume)| {
             let new = i128::from(bar.volume.ok_or(Missing::Unknown)?.get());
             let prices = price(bar.high) + price(bar.low) + price(bar.close);

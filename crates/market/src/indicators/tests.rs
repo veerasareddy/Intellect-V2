@@ -160,6 +160,7 @@ fn every_golden_vector_is_met_to_the_last_digit() {
         let time_frame = match minutes {
             2 => TimeFrame::Min2,
             5 => TimeFrame::Min5,
+            60 => TimeFrame::Hour1,
             other => panic!("no vector has bars of {other} minutes"),
         };
         let of = |(index, it): (usize, &Json)| {
@@ -344,6 +345,89 @@ fn the_first_bar_of_an_index_belongs_to_its_opening_range() {
     let mut lines = lines.unwrap();
     assert_eq!(lines.follow(&bars, &[]), []);
     assert_eq!(values(&lines), [None, Some(carried("12"))]);
+}
+
+/// The VWAP on bars of one hour that open at these minutes, each with its own price and volume.
+fn hourly_vwap(minutes: &[i64]) -> Vec<Option<Carried>> {
+    let of = |&open: &i64| {
+        let price = (open / 10 + 200).to_string();
+        bar(at(open), [&price; 4], Some(open.rem_euclid(7) + 1))
+    };
+    let bars: Vec<Bar> = minutes.iter().map(of).collect();
+    let mut lines = on_spy(TimeFrame::Hour1, &[Indicator::Vwap], bars.len());
+    one_by_one(&mut lines, &bars);
+    values(&lines)
+}
+
+/// 11 §5a, row VWAP and point 5: the sum of a part of the day never passes as that of the day.
+#[test]
+fn a_vwap_needs_every_bar_since_the_regular_open() {
+    // From 09:30 on; the bar of 15:30 is cut at 16:00, and three hours follow it.
+    let day = [0, 60, 120, 180, 240, 300, 360, 390, 450, 510];
+    let whole = hourly_vwap(&day);
+    assert!(whole.iter().all(Option::is_some));
+    for missing in 0..day.len() {
+        let mut holed = day.to_vec();
+        holed.remove(missing);
+        // Up to the hole the values are those of the whole day, and after it there are none.
+        let mut expected = whole[..missing].to_vec();
+        expected.resize(holed.len(), None);
+        assert_eq!(hourly_vwap(&holed), expected, "without {}", day[missing]);
+    }
+    // A bar that opens a minute after the open is not the first one of the day, and one that opens
+    // a minute after the end of the last one does not follow it.
+    assert_eq!(hourly_vwap(&[1, 61]), [None; 2]);
+    assert_eq!(hourly_vwap(&[0, 61])[1], None);
+    // A bar of a day opens at the regular open, so each one begins again.
+    let days = [(0, "200"), (1440, "300")].map(|(open, it)| bar(at(open), [it; 4], Some(10)));
+    let mut lines = on_spy(TimeFrame::Day1, &[Indicator::Vwap], 2);
+    one_by_one(&mut lines, &days);
+    assert_eq!(values(&lines), ["200", "300"].map(|it| Some(carried(it))));
+}
+
+/// Bars that come late give the values back, those of an older day too.
+#[test]
+fn a_bar_that_is_filled_in_gives_the_vwap_back() {
+    let opens = [0, 2, 4, 1440, 1442];
+    let bars = opens.map(|open| {
+        let price = (200 + open % 100).to_string();
+        bar(at(open), [&price; 4], Some(open % 7 + 1))
+    });
+    let wanted = [Indicator::Vwap];
+    let mut whole = on_spy(TimeFrame::Min2, &wanted, bars.len());
+    one_by_one(&mut whole, &bars);
+    assert!(values(&whole).iter().all(Option::is_some));
+    for late in 0..bars.len() {
+        let without = [&bars[..late], &bars[late + 1..]].concat();
+        let mut lines = on_spy(TimeFrame::Min2, &wanted, bars.len());
+        one_by_one(&mut lines, &without);
+        lines.follow(&bars, &bars[late..=late]);
+        assert_eq!(values(&lines), values(&whole), "{late}");
+    }
+}
+
+/// Zero is a volume that is known, and still nothing can be divided by it (11 §5a, point 5).
+#[test]
+fn a_zero_is_a_known_input_and_no_divisor() {
+    let shown = |name: &str, bars: &[(&str, i64)]| {
+        let of = |(index, (price, volume)): (i64, &(&str, i64))| {
+            bar(at(index * 2), [*price; 4], Some(*volume))
+        };
+        let bars: Vec<Bar> = (0..).zip(bars).map(of).collect();
+        let mut lines = on_spy(TimeFrame::Min2, &[indicator(name)], bars.len());
+        one_by_one(&mut lines, &bars);
+        values(&lines)
+    };
+    let is = |text: &str| Some(carried(text));
+    // The first bar has no volume to divide by. It is known, so the next one has a value.
+    let expected = [None, is("6"), is("6"), is("7")];
+    let bars = [("5", 0), ("6", 10), ("9", 0), ("8", 10)];
+    assert_eq!(shown("vwap", &bars), expected);
+    let bars = [("1", 0), ("1", 0), ("1", 30), ("1", 0), ("1", 45)];
+    let expected = [None, None, None, is("0"), is("3")];
+    assert_eq!(shown("relative_volume 2", &bars), expected);
+    let bars = [("0", 1), ("5", 1), ("0", 1), ("0", 1)];
+    assert_eq!(shown("roc 1", &bars), [None, None, is("-100"), None]);
 }
 
 /// 11 §5a, point 6. Nothing wraps round, and the log hears of it.

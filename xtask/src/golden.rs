@@ -13,9 +13,9 @@ const GOLDEN: &str = "testdata/golden";
 /// alone; one that hides behind another name is for the review to find.
 struct Concept {
     what: &'static str,
-    /// The module that implements it. `None`: no task has named one, so all of it lies in one file.
-    home: Option<&'static str>,
-    /// A name has all the words of one of these.
+    /// The module that implements it, without the ending of its file.
+    home: &'static str,
+    /// Such a name has all the words of at least one of these.
     names: &'static [&'static str],
     /// What else may stand in such a name. With any other word it is the name of something else:
     /// `ema_cross` is a condition, and `entry_vwap` a price that was paid.
@@ -27,7 +27,7 @@ struct Concept {
 const CONCEPTS: [Concept; 4] = [
     Concept {
         what: "an indicator",
-        home: Some("crates/market/src/indicators"),
+        home: "crates/market/src/indicators",
         names: &[
             "ema",
             "sma",
@@ -36,17 +36,29 @@ const CONCEPTS: [Concept; 4] = [
             "hull",
             "wilder",
             "average",
+            // An average by another word. `mean` and `avg` alone are honest names of a statistic.
+            "moving mean",
+            "moving avg",
+            "rolling mean",
+            "rolling avg",
             "heikin ashi",
             "moxy",
             "macd",
+            "macd signal",
             "rsi",
             "adx",
+            "plus di",
+            "minus di",
             "atr",
             "true range",
             "stochastic",
+            "stochastic k",
+            "stochastic d",
             "vwap",
             "relative volume",
             "roc",
+            "opening high",
+            "opening low",
         ],
         beside: &[
             "calc",
@@ -58,31 +70,44 @@ const CONCEPTS: [Concept; 4] = [
             "moving",
             "next",
             "open",
+            "range",
+            "rolling",
             "simple",
+            "state",
             "update",
             "value",
+            "volume",
             "weighted",
         ],
         functions: true,
     },
     Concept {
         what: "the tick grid",
-        home: Some("crates/core/src/contract"),
-        names: &["tick grid", "tick size", "tick tier", "tick round", "snap"],
-        beside: &["down", "price", "to", "up"],
+        home: "crates/core/src/contract",
+        names: &[
+            "tick grid",
+            "tick size",
+            "tick tier",
+            "tick round",
+            "floor to tick",
+            "ceil to tick",
+            "nearest to tick",
+            "snap",
+        ],
+        beside: &["down", "grid", "price", "tick", "to", "up"],
         functions: true,
     },
     Concept {
         what: "the reason codes",
-        home: Some("crates/core/src/reason"),
+        home: "crates/core/src/reason",
         names: &["reason"],
         beside: &["code", "codes"],
         functions: false,
     },
     Concept {
         what: "the terminal states of an order",
-        home: None,
-        names: &["terminal"],
+        home: "crates/trading/src/account/orders",
+        names: &["terminal", "has ended"],
         beside: &["is", "order", "state", "states"],
         functions: true,
     },
@@ -172,7 +197,7 @@ fn texts(value: &Value) -> Vec<&str> {
 fn names_the_older_product(text: &str) -> bool {
     let text = text.to_lowercase();
     let mut words = text.split(|letter: char| !letter.is_alphanumeric());
-    text.contains("finlab") || words.any(|word| word == "v1")
+    text.contains("finlab") || words.any(|word| ["v1", "intellectv1"].contains(&word))
 }
 
 struct Definition {
@@ -186,9 +211,7 @@ fn second_implementations(root: &Path) -> Result<Vec<String>, String> {
     let mut defined = Vec::new();
     for folder in ["crates", "desktop"] {
         let folder = root.join(folder);
-        let mut files = sources(&folder).map_err(|error| unreadable(&folder, &error))?;
-        files.sort();
-        for path in files {
+        for path in sources(&folder).map_err(|error| unreadable(&folder, &error))? {
             let file = path.strip_prefix(root).unwrap_or(&path).with_extension("");
             // The types of the contract say what a screen gets and compute nothing.
             if file.iter().any(|part| part == "tests") || file.starts_with("crates/api/src/types") {
@@ -240,33 +263,33 @@ fn definition(line: &str) -> Option<(&str, &str)> {
 impl Concept {
     fn outside_its_home(&self, defined: &[Definition]) -> Vec<String> {
         let mut found = Vec::new();
-        let mut home = self.home.map(Path::new);
         for Definition { file, kind, name } in defined {
-            if (kind == "fn" && !self.functions) || !self.is_named(&words(name)) {
+            if (kind == "fn" && !self.functions)
+                || !self.is_named(&words(name))
+                || file.starts_with(self.home)
+            {
                 continue;
             }
-            let home = *home.get_or_insert(file);
-            if !file.starts_with(home) {
-                found.push(format!(
-                    "`{name}` in {}.rs looks like a second implementation of {}, whose place is \
-                     {} (06 L14)",
-                    file.display(),
-                    self.what,
-                    home.display()
-                ));
-            }
+            // With the same strokes on every system.
+            let file: Vec<_> = file.iter().map(|part| part.to_string_lossy()).collect();
+            found.push(format!(
+                "`{name}` in {}.rs looks like a second implementation of {}, whose place is {} \
+                 (06 L14)",
+                file.join("/"),
+                self.what,
+                self.home
+            ));
         }
         found
     }
 
+    /// `ema_signal` has the name of an average, and `signal` belongs to that of the MACD alone.
     fn is_named(&self, words: &[String]) -> bool {
         let has = |word: &str| words.iter().any(|it| it == word);
-        let known = |word: &String| {
-            let mut own = self.names.iter().flat_map(|name| name.split(' '));
-            own.any(|it| it == word) || self.beside.iter().any(|it| it == word)
-        };
-        let mut names = self.names.iter();
-        names.any(|name| name.split(' ').all(has)) && words.iter().all(known)
+        let whole = self.names.iter().map(|name| name.split(' '));
+        let own: Vec<&str> = whole.filter(|it| it.clone().all(has)).flatten().collect();
+        let known = |word: &str| own.contains(&word) || self.beside.contains(&word);
+        !own.is_empty() && words.iter().all(|word| known(word))
     }
 }
 
@@ -362,6 +385,8 @@ mod tests {
             "V1",
             "the output of v1, captured",
             "Intellect-V1",
+            "values of IntellectV1",
+            "the INTELLECTv1 engine",
             "first line\nV1",
             "the FinLab engine",
         ] {
@@ -456,16 +481,44 @@ mod tests {
             "fn heikin_ashi_open() {",
             "fn simple_average() {",
             "fn weighted_average() {",
+            "fn average_true_range() {",
+            "fn average_range() {",
+            "fn average_volume() {",
+            "fn moving_mean() {",
+            "struct MovingAvg {",
+            "fn rolling_mean() {",
+            "fn rolling_avg() {",
+            "struct RollingAverage {",
+            "struct EmaState {",
+            "struct SmaState {",
+            "struct VwapState {",
+            "fn macd_signal() {",
+            "fn macd_signal_line() {",
+            "fn stochastic_k() {",
+            "fn stochastic_d() {",
+            "struct PlusDi {",
+            "fn minus_di() {",
+            "fn opening_high() {",
+            "fn opening_range_low() {",
         ];
         assert_eq!(allowed(PLACE, &second), NOTHING);
         let others = [
             // A condition reads the lines of the library.
             "fn ema_cross() {",
+            "fn ema_signal() {",
             "fn moxy_momentum() {",
             "struct AtrExpansion;",
-            // The price that was paid.
+            // Statistics and the price that was paid have honest means.
+            "fn mean() {",
+            "fn avg() {",
+            "fn average_price() {",
             "fn average_fill_price() {",
             "fn entry_vwap() {",
+            // Parts of a name are not the name.
+            "fn signal_state() {",
+            "fn opening_price() {",
+            "fn high_low() {",
+            "struct Moving;",
             "    let ema = lines.newest();",
             "// fn ema() {",
             "/// struct Ema",
@@ -480,6 +533,7 @@ mod tests {
         for (line, concept) in [
             ("struct TickGrid;", "the tick grid"),
             ("struct Reason {", "the reason codes"),
+            ("fn has_ended() {", "the terminal states of an order"),
         ] {
             let message = code(PLACE, line).unwrap_err();
             assert!(message.contains(concept), "{line}: {message}");
@@ -491,36 +545,41 @@ mod tests {
             "fn round_price_to_tick() {",
             "fn snap_up() {",
             "fn snap_down() {",
+            "fn snap_to_tick() {",
+            "fn snap_to_grid() {",
+            "fn round_to_tick() {",
+            "fn floor_to_tick() {",
+            "fn ceil_price_to_tick() {",
+            "fn nearest_to_tick() {",
+            "fn to_nearest_tick() {",
             "pub enum ReasonCode {",
             "static REASON_CODES: X = x;",
             "struct Reason {",
+            "    const fn has_ended(&self) -> bool {",
+            "fn order_has_ended() {",
+            "    pub const fn is_terminal(self) -> bool {",
+            "const TERMINAL_STATES: X = x;",
+            "fn terminal_order_state() {",
         ];
         assert_eq!(allowed(PLACE, &second), NOTHING);
         let others = [
             // The clock of a loop, and a reason of the one list that is given out.
             "fn tick() {",
             "fn snapshot() {",
+            "fn nearest_strike() {",
+            "fn floor_to_strike() {",
+            "const PRICE_OFF_TICK: X = x;",
             "pub fn reason(&self) -> Option<ReasonCode> {",
             "struct Refusal;",
-            "fn is_terminal() {",
+            // What is said to a venue, and the codes that it gives, are lists of their own.
+            "const ORDER_ENDED: X = x;",
+            "const TERMINAL_CODES: X = x;",
         ];
         assert_eq!(allowed(PLACE, &others), others);
-        let terminal = "    pub const fn is_terminal(self) -> bool {\n";
-        for second in [
-            "const TERMINAL_STATES: X = x;",
-            "fn terminal_order_state() {",
-        ] {
-            // The codes of a venue are a list of their own.
-            let message = refused(&[
-                ("crates/adapters/src/b.rs", "const TERMINAL_CODES: X = x;\n"),
-                (PLACE, terminal),
-                ("crates/runtime/src/a.rs", second),
-            ]);
-            assert!(message.contains("the terminal states"), "{message}");
-            // The first file by its path is taken for the place, on every computer.
-            assert!(message.contains("place is crates/runtime/src/a "));
-            assert!(message.contains("violations found: 1"), "{message}");
-        }
+        // Beside the order machine is not in it.
+        let ledger = code("crates/trading/src/account/ledger.rs", "fn has_ended() {");
+        let place = "whose place is crates/trading/src/account/orders (06 L14)";
+        assert!(ledger.unwrap_err().contains(place));
     }
 
     #[test]
@@ -531,6 +590,8 @@ mod tests {
             ("crates/market/src/indicators/average.rs", AVERAGE),
             ("crates/core/src/contract.rs", "struct TickGrid;"),
             ("crates/core/src/reason.rs", "struct Reason;"),
+            ("crates/trading/src/account/orders.rs", "fn has_ended() {"),
+            ("crates/trading/src/account/tests/a.rs", "fn has_ended() {"),
             ("crates/market/src/bars/tests.rs", AVERAGE),
             ("crates/runtime/tests/scenario/market.rs", AVERAGE),
             ("crates/api/src/types/market.rs", "struct HeikinAshi {"),
