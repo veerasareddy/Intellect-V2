@@ -20,7 +20,7 @@ generated into the UI contract (REQ-API-008).
 | TradeId | UUIDv7; display `T-` + 6 base32 chars | `T-7F3K2Q` | Created only when an order is about to be sent (REQ-A-021). The six characters come from the id's random part, because a version-7 id starts with the time |
 | OrderId | UUIDv7 | `01J…` | Intellect's identity of an order. **Never sent as a native broker ID** and never truncated into one (R03); the venue sees a NativeOrderIdentity (§1a) |
 | NativeOrderIdentity | Per venue: native order ID, stable host ID, client reference, connection | `{ibkr, paper, DU…, order_id 30412, perm_id 1840023391, order_ref "I2K7Q3M9X1P", client_id 701}` | Allocated and journaled **before** the order's durable commit (§1a) |
-| ExecKey | `(venue, environment, account, native_exec_id, correction_seq)` | `(ibkr, paper, DU1234567, 0000e0d5.6730f1a2.01, 1)` | Dedupe key (REQ-ACC-001). Native execution IDs are unique only inside one broker account, so they are never deduplicated across venue, environment or account (R02). A correction keeps the base ID, increments `correction_seq` and links `corrects` to the key it replaces |
+| ExecKey | `(venue, environment, account, native_exec_id, correction_seq)` | `(ibkr, paper, DU1234567, 0000e0d5.6730f1a2.01, 1)` | Dedupe key (REQ-ACC-001). Native execution IDs are unique only inside one broker account, so they are never deduplicated across venue, environment or account (R02). A correction keeps the base ID, increments `correction_seq` and links `corrects` to the key it replaces. Its text joins the five parts with colons, the account by its number: `ibkr:paper:DU1234567:0000e0d5.6730f1a2.01:1`. A native ID can hold a colon, so the text is read from both ends: three parts from the left, the sequence from the right (ADR-0050) |
 | CommandId | UUIDv7 | | One per command of the UI contract (19) |
 | IdempotencyKey | For what the engine produces (a signal, an action on a trade): SHA-256 of the logical operation (`trade_id`, action, params). For an owner command: 32 random bytes made by the UI once per user action, written as 64 hexadecimal characters on the wire. Both forms are 32 bytes, the one form the journal stores (10 §2) | | Same key twice → original outcome, no second effect (REQ-A-017). The UI reuses a key only to send the same action again, with the same `command_id`; a new action always has a new key, so a deliberate repeat (engaging the kill switch twice, saving a setting back to an earlier value) is a new command. Where a processed key is remembered is stated below the table |
 | EventId | UUIDv7 per journal record | | Distinct from idempotency key and payload hash |
@@ -104,7 +104,7 @@ AM-settled SPX monthly from a PM-settled SPXW option with the same date, strike 
   by `(CLASS, expiry)`: settlement (`AM`, `PM`), exercise style (`EUROPEAN`, `AMERICAN`),
   last trade time, multiplier, deliverable, the underlying it settles against, and per-venue
   symbology templates. A ContractId whose `(CLASS, expiry)` has no registry entry is refused
-  with `UNKNOWN_OPTION_SERIES`.
+  with `CALENDAR_UNKNOWN` (REQ-MD-017).
 - **Immutability (second review R13, REQ-A-030).** A series record is append-only and versioned
   (`series_version`). Every order, execution and trade stores the series version it was
   created under, and its historical meaning never changes. An app update can add a new version
@@ -152,7 +152,7 @@ Nothing is derived from another by string matching.
 | Type | Representation | Wire format | Example |
 |---|---|---|---|
 | `Px` | i64 micro-units (1e-6) of the instrument's currency (V2.0: micro-dollars) | Decimal string | `"4.25"` |
-| `Qty` | i64 contracts (signed: + long, − short) | Integer | `200` |
+| `Qty` | i64 contracts (signed: + long, − short) | Decimal string (REQ-A-016) | `"200"` |
 | `Money` | i128 micro-units plus a `CurrencyCode` (V2.0: `USD`) | Decimal string and currency | `"-1240.00"` `USD` |
 | `Pct` | i64 basis points × 100 (1e-6 of 1.0) | Decimal string | `"0.03"` for 3% |
 | `Multiplier` | i64 | Integer | `100` |
@@ -345,6 +345,8 @@ names used by more than one section, and 19 §3 lists the ones a UI operation ca
 `LIVE_EVIDENCE_INSUFFICIENT`,
 `MARKET_SELL_REFUSED_LIVE_SELL`, `NO_DURABLE_RECORD`, `ACCOUNT_SUBMIT_HOLD`,
 `ORDER_OF_RUNNING_EXIT`.
+The reasons of an adjustment (REQ-CFG-010): `ADJUSTED_TO_TICK`, a price was put onto a price step that the contract or
+the venue takes; `QTY_ROUNDED_DOWN`, a quantity was rounded down to whole contracts.
 Studio codes (the STU requirements of 01): `STRATEGY_NOT_ACTIVE`, `SCANNER_NOT_ACTIVE`,
 `DEFINITION_ARCHIVED`, `DEFINITION_REFERENCED`, `SLOT_CAPACITY_EXCEEDED`, `RULE_UNSUPPORTED`,
 `RULE_PARAMETER_INVALID`, `PREVIEW_REQUIRED`.

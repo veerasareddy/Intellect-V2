@@ -490,7 +490,7 @@ does not survive a restart.
 
 ```json
 { "state": "DEGRADED",
-  "blocks": [ { "scope": "INSTRUMENT", "key": "SPX", "reason_code": "FEED_STALE" } ],
+  "blocks": [ { "scope": "INSTRUMENT", "key": "SPX", "reason_code": "FEED_STALE", "message": "…" } ],
   "halt": null }
 ```
 

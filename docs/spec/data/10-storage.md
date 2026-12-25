@@ -260,6 +260,11 @@ The in-app alerts (17 §1a, ADR-0047) add `AlertClosed` (the cause is gone) and 
 `AlertIntentCreated` is written when an alert opens and each time it is raised again, and carries the whole
 row of `alert_inbox` (§3).
 
+**A Decision also records how the chosen strike stood at the signal:** the values of EMA 8, 21 and 50,
+whether the momentum of Moxy rose, whether it sped up and whether it stood above its zero line, how many of
+the last Heikin-Ashi bars were green, and the number of its bars, as the snapshot of the signal held them. The decision log shows them (REQ-UI-035) and they judge nothing. A value that the
+snapshot did not hold is recorded as missing (ADR-0050).
+
 **The ConfigReceipt has no record of its own.** It is written inside the `DecisionRecorded` record
 of the trade's entry decision, so the decision and the configuration it was judged under commit
 together or not at all (REQ-CFG-009). Its resolved values are the values in force at that
@@ -395,7 +400,9 @@ CREATE TABLE executions (
   trade_id TEXT,                            -- the owning trade, or the EXTERNAL trade opened for it (REQ-A-023)
   native_contract TEXT NOT NULL,            -- the venue's own contract reference, as reported
   contract_id TEXT,                         -- NULL: the reference maps to no ContractId (delivered stock, 09 §5a)
-  side TEXT NOT NULL, qty INTEGER NOT NULL, px TEXT NOT NULL, ts_ns INTEGER NOT NULL, venue_ts_ns INTEGER,
+  side TEXT NOT NULL, qty INTEGER NOT NULL,
+  px TEXT,                                  -- NULL only for an outcome at expiry whose settlement price is not known yet (09 §5a)
+  ts_ns INTEGER NOT NULL, venue_ts_ns INTEGER,
   PRIMARY KEY (venue, environment, account, native_exec_id, correction_seq));
 
 CREATE TABLE lots (
@@ -498,7 +505,8 @@ CREATE TABLE decisions (
   decision_id TEXT PRIMARY KEY, ts_ns INTEGER NOT NULL, source TEXT NOT NULL,
   strategy_id TEXT, strategy_version INTEGER, scanner_id TEXT, scanner_version INTEGER, plan_epoch INTEGER,
   contract_id TEXT, outcome TEXT NOT NULL, reason_code TEXT,
-  gates_json TEXT NOT NULL, trace_json TEXT NOT NULL, book TEXT NOT NULL);
+  gates_json TEXT NOT NULL, trace_json TEXT NOT NULL, book TEXT NOT NULL,
+  strike_json TEXT);                       -- how the chosen strike stood at the signal (§2); NULL: no strike was chosen
 
 -- Never a credit. By itself the engine posts only the net result of a closed trade of the environment's
 -- accounts and its later corrections; opening balance, deposits, withdrawals and adjustments are owner
