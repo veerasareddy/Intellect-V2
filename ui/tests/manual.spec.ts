@@ -6,6 +6,26 @@ const ticket = (page: Page) => page.getByRole('heading', { level: 2, name: 'Orde
 const confirm = (page: Page) => page.getByRole('dialog', { name: /Confirm BUY/ })
 const ready = async (page: Page): Promise<void> => { await expect(buy(page)).toHaveText(/^BUY \d+ SPX \d+[CP] @/, { timeout: 8000 }) }
 interface Side { bid: number; ask: number; mid: number; tick: number }
+/**
+ * A frozen page beside a mock engine that goes on quoting would be two markets. This gives every pre-flight answer the bid of
+ * the snapshot on screen, as the one engine behind both does.
+ */
+async function quoteAsShown(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    interface Shown { __stubs: Record<string, { json: { chain: { rows: Record<'call' | 'put', { contract_id: string; bid: number }>[] } } }>; fetch: typeof window.fetch }
+    const w = window as unknown as Shown
+    const inner = w.fetch
+    const value: typeof window.fetch = async (input, init) => {
+      const reply = await inner(input, init)
+      if (input !== '/api/orders/preflight' || !reply.ok) return reply
+      const body = await reply.json() as { quote: { bid: number } }
+      const id = (JSON.parse(init?.body as string) as { contract_id: string }).contract_id
+      const side = w.__stubs['/api/manual']?.json.chain.rows.flatMap((r) => [r.call, r.put]).find((s) => s.contract_id === id)
+      return new Response(JSON.stringify({ ...body, quote: { ...body.quote, bid: side?.bid } }), { status: reply.status })
+    }
+    Object.defineProperty(w, 'fetch', { configurable: true, value })
+  })
+}
 interface Priced extends Side { entry_prices: { price: number }[] }
 interface Wire { chain: { rows: { call: Priced; put: Priced }[] } }
 /** The same snapshot with every price `ticks` ticks higher, the offered entry prices included, as a live market moves them. */
@@ -22,6 +42,7 @@ async function openFrozen(page: Page) {
   await signIn(page)
   const wire = await readApi<Wire>(page, '/api/manual')
   await changeStub(page, '/api/manual', { json: wire })
+  await quoteAsShown(page)
   await open(page)
   await ready(page)
   const askButton = page.getByRole('group', { name: 'Entry price' }).locator('button[title="Ask"]')
@@ -407,6 +428,7 @@ test.describe('manual', () => {
     // Freeze the snapshot before the page opens, so the order is never staged from any other answer.
     const wire = await readApi<{ chain: { rows: { call: Side; put: Side }[] } }>(page, '/api/manual')
     await changeStub(page, '/api/manual', { json: wire })
+    await quoteAsShown(page)
     await open(page)
     await ready(page)
     await buy(page).click()
@@ -417,6 +439,20 @@ test.describe('manual', () => {
     await confirm(page).getByRole('button', { name: 'Confirm BUY' }).click()
     await expect(confirm(page).getByRole('alert')).toContainText('The market moved')
     await expect(confirm(page)).toBeVisible()
+    await expect(page.getByText(/Accepted by the engine/)).toHaveCount(0)
+  })
+  test('sends nothing when the check quotes a bid more than a tick from the one the page priced the order on', async ({ page }) => {
+    await stubApi(page, { '/api/manual': 'passthrough' })
+    await signIn(page)
+    const wire = await readApi<{ chain: { rows: { call: Side; put: Side }[] } }>(page, '/api/manual')
+    // The page's bid lags far behind the engine's, as a page that polls can; its ask, and so its price, stays.
+    const lag = (side: Side): Side => ({ ...side, bid: Number((side.bid - side.tick * 20).toFixed(2)) })
+    await changeStub(page, '/api/manual', { json: { ...wire, chain: { ...wire.chain, rows: wire.chain.rows.map((r) => ({ ...r, call: lag(r.call), put: lag(r.put) })) } } })
+    await open(page)
+    await ready(page)
+    await buy(page).click()
+    await confirm(page).getByRole('button', { name: 'Confirm BUY' }).click()
+    await expect(confirm(page).getByRole('alert')).toContainText('The market moved')
     await expect(page.getByText(/Accepted by the engine/)).toHaveCount(0)
   })
   test('keeps the confirmation open while the price moves by itself, and never sends a price it did not show', async ({ page }) => {

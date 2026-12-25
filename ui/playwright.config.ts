@@ -10,6 +10,7 @@ export default defineConfig({
   expect: { timeout: 10_000 },
   reporter: [['list']],
   use: { baseURL: 'http://127.0.0.1:5373' },
-  webServer: { command: ci ? 'npx vite build && npx vite preview --host 127.0.0.1 --port 5373 --strictPort' : 'npx vite', url: 'http://127.0.0.1:5373/', reuseExistingServer: !ci, timeout: 60_000 },
+  // The built pages keep React's development warnings (a missing `key` and the like): the "no console errors" tests rely on them.
+  webServer: { command: ci ? 'npx vite build --mode development && npx vite preview --host 127.0.0.1 --port 5373 --strictPort' : 'npx vite', env: { NODE_ENV: 'development' }, url: 'http://127.0.0.1:5373/', reuseExistingServer: !ci, timeout: 60_000 },
   projects: [{ name: 'desktop', use: { ...devices['Desktop Chrome'], viewport: { width: 1440, height: 900 } } }],
 })
