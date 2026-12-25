@@ -62,6 +62,7 @@ carries a dated note at its top.
 | [0046](0046-trading-rules-of-the-first-slice.md) | Trading rules of the first slice | Accepted (D-46, D-54); freeze renewed (D-66) |
 | [0047](0047-settings-words-and-in-app-alerts.md) | Settings, words and in-app alerts | Accepted (D-54); freeze renewed (D-66) |
 | [0048](0048-the-approval-of-the-screens.md) | The approval of the screens, and when each addition is proven | Accepted; freeze renewed (D-68) |
+| [0049](0049-what-a-recorded-day-holds.md) | What a recorded day holds | Proposed; takes effect with the owner's freeze |
 
 ## 2. Owner decision register
 

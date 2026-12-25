@@ -240,7 +240,8 @@ chain cannot be fetched again after it has expired. So the engine records what i
 
 | Rule | Detail |
 |---|---|
-| What | Bid, ask, bid size, ask size and the provider's timestamps of every contract in the scan window, of the underlying and of the VIX. For each option contract also the Greeks, implied volatility and open interest exactly as the provider sent them: strike selection reads the provider's delta, so a replay without them could not reproduce a decision (T-TEST-014) |
+| What | Every value that the feed sends of each contract in the scan window, of the underlying and of the VIX, as it was sent: bid, ask, last price, their sizes, the day's volume and the provider's timestamps. For each option contract also the Greeks, implied volatility and open interest: strike selection reads the provider's delta, so a replay without them could not reproduce a decision (T-TEST-014). And the events of the connection, because the age of a quote is judged with them (§3a) |
+| Earlier bars (ADR-0049) | The bars that the engine holds of each of them when its recording begins, and the bars that a provider sends later. The Confirm gate and the scanners that look at the strike read them (12 §2, §6), and of an expired contract they cannot be fetched again either |
 | From when | The first session with live market data |
 | Where | One SQLite file per session date and instrument under `recordings/` (10 §9) |
 | How long | No retention limit other than the owner's |

@@ -825,7 +825,8 @@ CREATE TABLE bars (
   series_key TEXT NOT NULL,          -- ContractId for an option, InstrumentId for an underlying
   timeframe_s INTEGER NOT NULL,      -- 60, 120, 300, 600, 900, 1800, 3600, 86400
   price_basis TEXT NOT NULL CHECK (price_basis IN ('MID','TRADE','MARK')),
-  provider TEXT NOT NULL CHECK (provider IN ('tastytrade','ibkr')),
+  provider TEXT NOT NULL CHECK (provider IN ('tastytrade','ibkr','synthetic')),
+                                     -- synthetic: only in the scratch file of a run (33 §5)
   bar_ts_ns INTEGER NOT NULL,        -- the bar's open time
   open INTEGER NOT NULL, high INTEGER NOT NULL, low INTEGER NOT NULL, close INTEGER NOT NULL,
   volume INTEGER,
@@ -869,27 +870,58 @@ SPXW contract in the scan window; the VIX has its own file. What is recorded and
 
 ```sql
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-  -- schema version, session date, instrument, provider, the 31 entry that allows the recording,
-  -- sampling rule, app version, samples lost
+  -- schema version, session date, instrument, provider (`synthetic` for an invented day), the 31 entry
+  -- that allows the recording (none for an invented day), sampling rule, app version, samples lost
 CREATE TABLE series (series_id INTEGER PRIMARY KEY, series_key TEXT NOT NULL UNIQUE);
   -- ContractId, or InstrumentId for the underlying and the VIX
-CREATE TABLE quotes (
-  series_id INTEGER NOT NULL REFERENCES series, recv_ts_ns INTEGER NOT NULL, row_no INTEGER NOT NULL,
-  bid INTEGER, ask INTEGER, bid_size INTEGER, ask_size INTEGER,     -- prices in micro-dollars
-  bid_source_ts_ns INTEGER, ask_source_ts_ns INTEGER,               -- provider timestamps (REQ-MD-014)
-  feed_epoch INTEGER NOT NULL, feed_seq INTEGER,
-  PRIMARY KEY (series_id, recv_ts_ns, row_no)) WITHOUT ROWID;
-CREATE TABLE greeks (                                               -- option contracts only
-  series_id INTEGER NOT NULL REFERENCES series, recv_ts_ns INTEGER NOT NULL, row_no INTEGER NOT NULL,
+CREATE TABLE quotes (                                      -- both sides as they stood after the message
+  row_no INTEGER PRIMARY KEY, series_id INTEGER NOT NULL REFERENCES series,
+  bid INTEGER, bid_size INTEGER,                           -- prices in micro-dollars; NULL: nobody quotes the side
+  bid_recv_ts_ns INTEGER, bid_source_ts_ns INTEGER,        -- when it came, and the provider's time (REQ-MD-014)
+  ask INTEGER, ask_size INTEGER, ask_recv_ts_ns INTEGER, ask_source_ts_ns INTEGER,
+  feed_epoch INTEGER NOT NULL, feed_seq INTEGER);
+CREATE TABLE last_prices (                                 -- the last trade, or the value of an index
+  row_no INTEGER PRIMARY KEY, series_id INTEGER NOT NULL REFERENCES series, recv_ts_ns INTEGER NOT NULL,
+  price INTEGER NOT NULL, size INTEGER, day_volume INTEGER,         -- an index has neither size nor volume
+  source_ts_ns INTEGER, feed_epoch INTEGER NOT NULL, feed_seq INTEGER);
+CREATE TABLE greeks (                                      -- option contracts only
+  row_no INTEGER PRIMARY KEY, series_id INTEGER NOT NULL REFERENCES series, recv_ts_ns INTEGER NOT NULL,
   delta INTEGER, gamma INTEGER, theta INTEGER, vega INTEGER, iv INTEGER,   -- provider values × 1,000,000
-  open_interest INTEGER, source_ts_ns INTEGER,
-  PRIMARY KEY (series_id, recv_ts_ns, row_no)) WITHOUT ROWID;
+  source_ts_ns INTEGER, feed_epoch INTEGER NOT NULL, feed_seq INTEGER);
+CREATE TABLE open_interest (                               -- by itself: it never renews the age of the Greeks
+  row_no INTEGER PRIMARY KEY, series_id INTEGER NOT NULL REFERENCES series, recv_ts_ns INTEGER NOT NULL,
+  open_interest INTEGER NOT NULL, source_ts_ns INTEGER, feed_epoch INTEGER NOT NULL, feed_seq INTEGER);
+CREATE TABLE bar_sets (                                    -- earlier bars, and bars that the provider sends
+  row_no INTEGER PRIMARY KEY, series_id INTEGER NOT NULL REFERENCES series, recv_ts_ns INTEGER NOT NULL,
+  timeframe_s INTEGER NOT NULL, price_basis TEXT NOT NULL CHECK (price_basis IN ('MID','TRADE','MARK')),
+  provider TEXT NOT NULL CHECK (provider IN ('tastytrade','ibkr','synthetic')),
+  from_ts_ns INTEGER NOT NULL, to_ts_ns INTEGER NOT NULL,           -- the span that the set is for
+  complete INTEGER NOT NULL CHECK (complete IN (0,1)));             -- 1: all of the span is answered
+CREATE TABLE bars (
+  set_row_no INTEGER NOT NULL REFERENCES bar_sets, bar_ts_ns INTEGER NOT NULL,   -- the bar's open time
+  open INTEGER NOT NULL, high INTEGER NOT NULL, low INTEGER NOT NULL, close INTEGER NOT NULL,
+  volume INTEGER, origin INTEGER NOT NULL CHECK (origin IN (1,2,3)),             -- as in §8
+  partial INTEGER NOT NULL DEFAULT 0 CHECK (partial IN (0,1)),
+  PRIMARY KEY (set_row_no, bar_ts_ns)) WITHOUT ROWID;
+CREATE TABLE feed_events (                                 -- the connection of the feed
+  row_no INTEGER PRIMARY KEY, recv_ts_ns INTEGER NOT NULL, feed_epoch INTEGER NOT NULL,
+  event TEXT NOT NULL CHECK (event IN ('CONNECTED','DISCONNECTED','ALIVE')));
 ```
 
 Greeks, implied volatility and open interest are stored exactly as the provider sent them (never
 recomputed), because strike selection reads them; a replay then sees the same inputs as the live
 session did (11 §4b).
 
+- **The place of a row (ADR-0049).** `row_no` counts the rows of a session over all tables and all its files,
+  and a replay reads them in this order. After a restart the count goes on. An event of the connection
+  concerns every instrument: it stands in each file, with the same number.
+- **The time of a quote (ADR-0049)** is the later of its two receive times. A side whose receive time is that
+  of the row before it did not change and keeps its age.
+- **The earlier bars (ADR-0049).** When the recording of a series begins, the bars that the engine holds of it
+  are its first sets, each for the span from its oldest to its newest bar. A set that a provider sends later,
+  as an answer or by itself, is written when it comes. A bar that the file holds already with the same values
+  is not repeated, and a bar that the engine builds from the rows of the file is not written: the replay
+  builds it again.
 - Rows are only added. After the session the file is closed and never written again.
 - The sampling rate and the expected file size are set from a measurement in the first live-data
   milestone (27, ADR-0027 §3); until then no figure is assumed.

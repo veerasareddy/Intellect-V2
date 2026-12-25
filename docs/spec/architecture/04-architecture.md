@@ -42,7 +42,7 @@ flowchart TB
 | Component | Owns (only writer of) | Reads | Never does |
 |---|---|---|---|
 | MarketHub | Quotes, chains, Greeks, bars, feed quality, option-history completeness (REQ-A-003, REQ-MD-018) | Feed messages, vendor history | Trading decisions |
-| Recorder | The files under `recordings/` (REQ-RSH-002) | MarketHub quotes of the scan window | Anything on the trading path |
+| Recorder | The files under `recordings/` (REQ-RSH-002) | What the feed sends the MarketHub for the scan window, and the bars it holds of it | Anything on the trading path |
 | SignalEngine | Nothing; returns Decisions and `TradeProposal`s (REQ-A-006) | MarketHub snapshots, the active plan | I/O, state mutation, sizing, risk |
 | RiskAuthority | Sizing, rails, risk reservations, approval; issues `ApprovedIntent` (REQ-A-010, 30) | Proposals, account state, broker summaries, risk config, the stage capital of the trade's wealth plan (30 §3a) | Changing a proposal's terms; gating exits |
 | AccountAuthority (one per venue + account + environment) | Orders, executions, positions, lots, protection, shield state, trade lifecycle, closure, receipts, ledger postings (REQ-A-001) | Approved intents, owner commands, venue events, quotes of held contracts | Touching another account's state; changing an intent's terms |
@@ -318,7 +318,7 @@ Rules that keep it clean:
 ├── emergency.log    preallocated; risk-reducing commands when the journal cannot commit
 ├── instance.lock    locked by the running engine: one instance per data directory (21 §3)
 ├── raise.request    left by a second start; the running app raises its window and removes it
-├── recordings/      quotes of the scanned chains, by date and instrument: the research dataset
+├── recordings/      sessions of the scanned chains, by date and instrument: the research dataset
 ├── backups/         encrypted, daily, 14 kept
 └── logs/
 ```

@@ -56,6 +56,12 @@ bars and indicators from them exactly as it does live; nothing is precomputed. V
 are converted once into the recorder's format by a registered converter, so the engine sees one
 format.
 
+**Earlier bars in a replay (ADR-0049).** A replay starts with no bar of its own. It answers a request for
+history from the sets of bars that stand before its place in the file (10 §9), and sends a later set when it
+reaches it, so no rule sees a bar before the engine that made the recording had it. The answer is complete
+when sets that are complete cover the whole span that was asked for; otherwise it says that the provider did
+not answer. These bars are what that engine was given, and nothing is computed for the replay.
+
 **The sample day (ADR-0045).** The app ships one synthetic session of SPX and VIX in `content/sessions/`,
 a plain text file with a version. A rule with a written seed made it; it holds no value of any provider.
 - It carries the earlier bars that the shipped templates need to warm up, and it is dated on a session
@@ -180,6 +186,6 @@ That is why forward evidence on live data is required before approval (16 §8).
 | Test | Proves |
 |---|---|
 | T-RSH-001 | Each row of §2: no fill on an unqualified quote, never at the mid, never more than displayed size, latency respected |
-| T-RSH-002 | The recorder writes every scanned contract, the underlying and the VIX for a session; a replay of the file reproduces the quotes in order |
+| T-RSH-002 | The recorder writes what the feed sends of every scanned contract, the underlying and the VIX for a session, and their earlier bars. A replay of the file gives the same messages in the same order, renews the age of no side that did not change, and gives no bar before its time |
 | T-RSH-003 | A study reproduces `results.json` exactly from its commit, checksums and settings |
 | T-TEST-014 | One session: identical decisions, trades and P&L through backtest, replay and Dry Run, when the three are given the same equity and no wealth plan lowers a size or refuses an entry; the values of the plan step are left out of the comparison |
