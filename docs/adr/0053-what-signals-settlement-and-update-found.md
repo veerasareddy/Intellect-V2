@@ -4,12 +4,12 @@
 **Changes the wording of one requirement:** REQ-REL-003 (point 25). None is added or retired.
 **Amends:** 01 (that requirement), 04 §4, §7 and §7a, 05 §1a, §3a and one reason of §5, 08 §Order (T-FSM-256, T-FSM-312, T-FSM-362), §Feed quality (T-FSM-363, new),
 §Definition (T-FSM-208, T-FSM-365, new) and §Update by hand (T-FSM-330, T-FSM-360, T-FSM-364, new), 09 §3, §5, §5a and §6, 10 §2, §3, §3a, §3b and §10,
-11 §6, 12 §2, §4, §5, §6, §9.2, §9.3 and §10, 13 §1, §5c and §6, 16 §7, 17 §3, 19 §2, §4 and §5, 25 §5 and §7, 26 (five tests), and in the M1 list
+11 §6, 12 §2, §4, §5, §6, §9.2, §9.3 and §10, 13 §1, §5c and §6, 16 §7, 17 §3, 18 (`vog.bypass`), 19 §2, §4 and §5, 25 §5 and §7, 26 (five tests), and in the M1 list
 six tasks and the count of the rows of 08.
-**Keeps unchanged:** every risk rule, every setting and its default. No screen is added; the start screen has one case more. One point can make the
+**Keeps unchanged:** every risk rule and the default of every setting; `vog.bypass` covers less than before (point 7). No screen is added; the start screen has one case more. One point can make the
 engine judge a condition sooner than the text to the letter: point 2. Point 4 can end a pause one bar sooner than a count from the moment of the trade.
 Point 7 settles a contradiction: one old line of 12 §6 refused at any failed or missing condition, also inside a group that passes as a
-whole; 12 §10 lets such a group pass, and that holds. No other point lets the engine enter a trade that the text refuses. Point 12 gives the
+whole; 12 §10 lets such a group pass, and that holds. With the bypass on, so does a group ANY or NOT that only missing data leaves undecided. No other point lets the engine enter a trade that the text refuses. Point 12 gives the
 owner one order that was missing: the buy that closes a short.
 
 ## The problem
@@ -30,17 +30,21 @@ record takes less exposure, and "unknown" before a guess.
    bars are kept still follows the largest number (11 §4).
 3. **One bar, one judgement.** A scanner judges a closed bar once, also when it did not fire. After a restart it judges only bars
    that close after the start, so it never fires at an old bar. For this and for the pauses of point 4
-   the signal side remembers six things: the last bar each scanner judged, the last signal of each contract, the last trade of each strategy per scanner, instrument
-   and direction, the last NO_GO of each strategy per strike and direction, the signals each strategy has had, and the moment of the start. All six are made again
-   from the Decisions and the start, so nothing new is stored.
+   the signal side remembers seven things: the last bar each scanner judged, the last signal of each contract, the last trade of each strategy per scanner, instrument
+   and direction, the proposals still being decided, the last NO_GO of each strategy per strike and direction, the signals each strategy has had, and the moment of
+   the start. After a restart no proposal is open, and the other six are made again from the Decisions and the start, so nothing new is stored.
 4. **Pauses are counted from bar close to bar close,** so a replay gives the same decisions as the live day. A trade follows its bar by a moment. Counted
    from the trade, a pause of 15 minutes would just miss the bar that closes 15 minutes later, and live and replay could differ.
+   A proposal still being decided counts like the trade of its bar, until it ends without an order. Else two signals two minutes apart could
+   both become a trade.
 5. **A strike without a delta is not judged,** like one whose delta is too old. The price of a strike is the middle of its quote.
 6. **Only a feed that is LIVE counts.** 12 §10 named "stale or down". A feed that is starting or recovering is no better proof.
 7. **The Confirm gate judges all its conditions.** 12 §6 wants a list of every failed condition, while 12 §10 stops at the first one.
-   Worse, a missing value could hide a failed condition behind it, and a missing value can be bypassed where a failure cannot. So at the top of
-   this gate every condition is judged, and one failure is NO_GO. GO needs what 12 §10 asks for: the group as a whole
-   passes. A failed condition inside a group ANY or NOT that passes is no NO_GO.
+   Worse, a missing value could hide a failed condition behind it, and a missing value can be bypassed where a failure cannot. So this
+   gate is judged a second time without any stop, in every group. What fails then is NO_GO, whatever is missing beside it. GO needs
+   what 12 §10 asks for: the group as a whole passes. A failed condition inside a group ANY or NOT that passes is no NO_GO.
+   And the bypass is for missing market data alone. Neither a group that holds a condition whose type the engine does not know, nor an error inside
+   the gate, is ever bypassed.
 8. **The tolerance "ETF OTM"** (SPY and QQQ, out of the money) had no upper end. It ends at a target delta of 0.34, as the one for SPX does. Above it the base of 0.03 holds,
    which is narrower.
 9. **A scanner with conditions on the daily chart alone is refused** when it is checked. Its bar closes together with the session, so it could never
@@ -69,7 +73,7 @@ record takes less exposure, and "unknown" before a guess.
     the next sign-in.
 14. **The end of an old number is not the end of the order.** A change can give an order a new number at the broker, and the end of the old one can
     arrive before the new one is known. So an order ends only when no other number of it can still work and no change is open that can bring a new one.
-    Otherwise the engine asks for the order.
+    Otherwise the engine asks for the order, and the answer ends it when it shows the newest number that the engine knows as ended.
 15. **An order that ended as filled can come back.** An order ends as filled when the broker shows that a change to a smaller quantity is in force and that
     all of it is filled (T-FSM-361). When the broker later shows the order working, with something still open and no fewer filled than the ledger has,
     that was wrong, and the rest can fill. An execution above the smaller quantity shows the same, also without a status. Until now the order stayed
@@ -145,10 +149,11 @@ installs, or, WHEN putting it back could lose records, keep both files and say s
 | 09 | §3; §5, twice; §5a; §6 | Points 19; 20 and 13; 18 and 29; 29 |
 | 10 | §2, two rows of the list for `emergency.log`; §3, `decisions` and `broker_positions`; §3a, `owner_profile`; §3b; §10 | Points 12; 23 and 29; 29; 24; 25 |
 | 11 | §6, the Moxy aggregate | Point 29 |
-| 12 | §2; §4, the tolerances; §5, the gate "Signal cooling"; §6; §9.2; §9.3; §10 | Points 3 to 5; 8; 4; 7; 1, 2, 9 and 29; 10; 6, 7 and 29 |
+| 12 | §2; §4, the tolerances and `cooldown_minutes`; §5, the gate "Signal cooling"; §6; §9.2; §9.3; §10 | Points 3 to 5; 8 and 4; 4; 7; 1, 2, 9 and 29; 10; 6, 7 and 29 |
 | 13 | §1, the excess rule; §5c, a new paragraph; §6, when the owner has been told | Points 12; 12; 21 |
 | 16 | §7, a new row | Point 12 |
 | 17 | §3: `protection.gap` and `position.exit_not_closed`, and when they close | Points 12 and 21 |
+| 18 | `lane.{lane}.vog.bypass` | Point 7 |
 | 19 | §2 and §5, `bars`; §4, the example, the refusal beside it, `positions.limit_exit` and `orders.owner_resolution`; §5, the heartbeat | Points 23; 23, 12 and 29; 22 |
 | 25 | §5, step 5; §7 | Points 25; 26, 27 and 29 |
 | 26 | Scenarios 28, 37 and 91, T-STU-011, T-REL-003 | Points 12, 29, 21, 11, 26 |
@@ -163,9 +168,9 @@ installs, or, WHEN putting it back could lose records, keep both files and say s
 
 ## Consequences
 
-- **Built already in the words above,** by the reports of the packages: 2 to 8, 18 to 20 and 28, 17 with the text of this record, of 13 the half about sign-ins, of 27 the first
+- **Built already in the words above,** by the reports of the packages: 2, 3, 5, 6, 8, 18 to 20 and 28, 17 with the text of this record, of 13 the half about sign-ins, of 27 the first
   two cases, and most of 29. The numbers of the questions and point 14 are built with the corrections of P32 (M1-23).
-- **Still to be built:** 1 in P10; 9 with the check of a definition (M1-18, M1-19); 10 in M1-17; 11 and 24 in M1-18 to M1-20; 12 in M1-35 and M1-46;
+- **Still to be built:** 1 in P10; the open proposals of 4 and the second judgement and the bypass of 7, with the corrections of P10; 9 with the check of a definition (M1-18, M1-19); 10 in M1-17; 11 and 24 in M1-18 to M1-20; 12 in M1-35 and M1-46;
   21 in M1-62; 22 in M1-98, both sides; 23 where the code compares the words and in the table of M1-39; 25 in the code of M1-37,
   which compares only the number today, proven in M1-98; 26 and the last case of 27 in M1-98; the empty columns of 29 in M1-38 and M1-39. Points 15 and 16 count too little until they are built, so they come before M2.
 - **Not decided here:** what the owner can do with a short when the broker does not confirm it; how a trade ends whose booked outcome was taken back, and what is reserved for it;

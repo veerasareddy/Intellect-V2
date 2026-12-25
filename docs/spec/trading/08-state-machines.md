@@ -343,7 +343,8 @@ and the restart treats it as UNKNOWN(`POSSIBLY_SENT`) (T-FSM-145).
 carries any of them is applied to the order. Where a row says "native identity" it means the whole
 list. The end of one host id ends the order only when no other id of the list can still work and no change
 that can bring a new id is pending or unsettled. Otherwise the order is asked for (ADR-0053): a replaced id ends
-while the order works on, and its end can arrive before the new id is known.
+while the order works on, and its end can arrive before the new id is known. The answer to that question ends the
+order when it shows the newest id that the engine knows as ended (T-FSM-232). The end of an older id ends nothing.
 
 **No timeout-based abandonment (REQ-A-026, review B04).** Absence from an open-order query
 never proves an order was not accepted. NOT_FOUND and PROVEN_NOT_ACCEPTED are different

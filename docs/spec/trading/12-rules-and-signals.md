@@ -183,7 +183,7 @@ what must be true first, the order and the exit. A strategy never sets position 
 | `wealth_plan` | The wealth plan the strategy's results count toward (15). Its stage capital is an upper bound the RiskAuthority applies after its own sizing (30 §3a, REQ-WM-015). The strategy never reads it |
 | `per_trade_risk_pct` | Optional. A risk fraction **lower** than the global one, for this strategy's entries. It can never raise it (REQ-RSK-002, 30 §3) |
 | `trade_windows` | Windows in the lane's `time_zone` (default `America/New_York`), e.g. `09:35–11:30, 13:30–15:30`, or `open+N`/`close−N` offsets (05 §3a). A window includes its start and excludes its end: with `09:35–11:30`, a signal evaluated at 09:35:00 is inside and one evaluated at 11:30:00 is outside. The time compared is the close of the signal's bar |
-| `cooldown_minutes` | Signal cooling (default 15) keyed by (lane, scanner, symbol, direction) (REQ-SIG-013) |
+| `cooldown_minutes` | Signal cooling (default 15) keyed by (lane, scanner, symbol, direction) (REQ-SIG-013). A proposal of the same key that is still being decided counts as the trade of its bar, until it ends without an order (ADR-0053) |
 | `max_concurrent` | Open trades allowed for this lane |
 | `entry_price_basis`, `entry_discount_pct` | The quote the entry limit is priced from (BID default, MID or ASK), and how far below it (default 0). Entries are limit orders; a market entry is not offered (a 0DTE option can fill far from its quote) |
 | `order_timeout_s` | Unfilled entry cancel after (default 300) |
@@ -353,21 +353,30 @@ V1 checks with **no catalogue condition** are not offered until a primitive exis
 
 Outcomes:
 - **GO** — the data rules hold and the condition group is PASS.
-- **NO_GO** — the condition group is FAIL, or a member of its top `ALL` group is. Every failed condition is listed with what it
+- **NO_GO** — the condition group is FAIL when it is judged without any stop (below). Every failed condition is listed with what it
   looked at, its frame and the values it compared. The (strategy, strike, direction) is not
   re-evaluated for `no_go_cooldown_s` (default 300; a retest lane typically sets about 110).
-- **INSUFFICIENT_DATA** — a data rule fails, or the group is SKIP and no FAIL makes it NO_GO. Always a reject (V1 passed
+- **INSUFFICIENT_DATA** — a data rule fails, or the group is not PASS and not NO_GO. Always a reject (V1 passed
   these trades; that is corrected). VOG also requests an on-demand backfill for the strike so the
   next signal can be evaluated.
 - **BYPASSED** — only when the lane explicitly sets `vog.bypass = true`: an entry that would end
   INSUFFICIENT_DATA goes on instead, and the trade shows a badge (REQ-SIG-008). A NO_GO is never
-  bypassed.
+  bypassed. The bypass is for missing market data alone: neither a group that holds a condition whose type the
+  engine does not know (`RULE_UNSUPPORTED`) nor a `gate_error` is ever bypassed (ADR-0053).
 - An exception inside VOG returns INSUFFICIENT_DATA with `gate_error`, never GO.
 
-**All members are judged (ADR-0053).** When the group at the top of this gate is an `ALL` group, it does not stop at its
-first member that is not PASS (§10), so the list of failed conditions is complete. One member that is FAIL makes the
-gate NO_GO, also when a member before it is SKIP: a missing value must not hide a FAIL from a gate that may be
-bypassed. GO still needs exactly the PASS of §10.
+**All members are judged (ADR-0053).** A missing value must not hide a FAIL from a gate that may be bypassed. So this gate
+is judged twice. The first time is that of §10, and only its PASS is GO. The second time no group stops:
+
+| Group | Without any stop |
+|---|---|
+| `ALL` | FAIL when a member is FAIL; else SKIP when one is SKIP; else PASS |
+| `ANY` | PASS when a member is PASS; else SKIP when one is SKIP; else FAIL |
+| `NOT` | FAIL when a member is PASS; else SKIP when one is SKIP; else PASS |
+
+FAIL the second time is NO_GO, also inside a group and whatever is missing beside it. The list of failed conditions comes
+from this second time, so it is complete. Where §10 says PASS or FAIL, both agree; the second time differs only where §10
+says SKIP.
 
 ## 7. Sizing
 
@@ -679,12 +688,13 @@ One missing value is enough, also when the other values would settle the conditi
 
 | Group | PASS | Otherwise | Stops at |
 |---|---|---|---|
-| `ALL` | Every member is PASS | The result of the first member that is not PASS: FAIL or SKIP | The first member that is not PASS; at the top of the Confirm gate it does not stop (§6) |
+| `ALL` | Every member is PASS | The result of the first member that is not PASS: FAIL or SKIP | The first member that is not PASS |
 | `ANY` | One member is PASS; a SKIP before it does not block it | SKIP when no member is PASS and one is SKIP; else FAIL | The first member that is PASS |
 | `NOT` | Every member is FAIL ("none of these is true") | FAIL when the first member that is not FAIL is PASS; SKIP when it is SKIP | The first member that is not FAIL |
 
 A scanner fires only when its tree is PASS. A gate lets an entry on only when its group is PASS.
-A SKIP is never a PASS at any level, and `NOT` of a SKIP is SKIP.
+A SKIP is never a PASS at any level, and `NOT` of a SKIP is SKIP. The Confirm gate is judged a second time
+without any stop, to find a FAIL behind a SKIP (§6).
 
 **Exact equality.** The catalogue records, for every relation of every primitive, the result when
 the two sides are exactly equal (§9.2). Values are fixed-point, so equal is exact (REQ-A-016).
