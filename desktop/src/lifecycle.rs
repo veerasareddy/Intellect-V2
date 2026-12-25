@@ -131,6 +131,7 @@ fn build(
                 // A self-check saves into a folder of its own, never into the person's.
                 let own = seen.as_ref().map(|check| check.downloads());
                 let checking = own.is_some();
+                let decided = seen.clone();
                 let mut builder = WebviewWindowBuilder::from_config(app, window)?
                     .title(&title)
                     .incognito(private)
@@ -141,7 +142,10 @@ fn build(
                     })
                     .on_download(move |webview, event| {
                         let folder = own.clone().or_else(|| webview.path().download_dir().ok());
-                        download::answer(event, page.as_ref(), folder.as_deref())
+                        let allowed = download::answer(event, page.as_ref(), folder.as_deref());
+                        decided
+                            .as_ref()
+                            .map_or(allowed, |check| check.downloaded(allowed))
                     });
                 // A self-check's scripts save several files and click nothing, which WebView2
                 // would ask about. A person's click needs no such answer.
@@ -454,8 +458,10 @@ mod tests {
         assert!(source.contains("may_follow(url,dev_server.as_ref())"));
         assert!(source.contains("letown=seen.as_ref().map(|check|check.downloads());"));
         assert!(source.contains("letchecking=own.is_some();"));
+        assert!(source.contains("letdecided=seen.clone();"));
         let folder = "letfolder=own.clone().or_else(||webview.path().download_dir().ok());\
-                      download::answer(event,page.as_ref(),folder.as_deref())";
+                      letallowed=download::answer(event,page.as_ref(),folder.as_deref());\
+                      decided.as_ref().map_or(allowed,|check|check.downloaded(allowed))";
         assert!(source.contains(folder), "{source}");
         // Only a self-check answers a question of the web view, and only that one.
         assert_eq!(source.matches("on_permission_request").count(), 1);

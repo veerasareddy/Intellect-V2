@@ -1,0 +1,52 @@
+# SPY, a fund on the S&P 500 index, and the records of its option series.
+#
+# An entry has its source beside it: the page, the day on which it was read, and whether the page
+# itself says it (`confirmed`) or not quite (`provisional`). A change of this file is a new version.
+
+version = 1
+
+[instrument]
+symbol = "SPY"
+name = "SPDR S&P 500 ETF"
+type = "etf"
+exchange = "SMART (ARCA)"
+currency = "USD"
+multiplier = 100
+lot_size = 1
+strike_step = "1"
+trading_class = "SPY"
+session = "eth"
+calendar = "US_EQUITY_OPTIONS"
+fee_schedule = "US_ETF_OPTIONS"
+display_order = 2
+color = "#8b5cf6"
+icon = "🕷️"
+source = { page = "docs/spec/data/11-market-data.md", read = "20261224", status = "confirmed" }
+
+# A record holds for every expiry of its class from `from` on, until a newer version of the same
+# class does. A record is never changed or removed: orders, executions and trades name the version
+# that they were made under. A change is a new record at the end, with the next version of its
+# class and its reason. Another deliverable is another class, such as SPY1.
+[[series]]
+class = "SPY"
+version = 1
+reason = "The first record"
+from = "20261224"
+
+[series.terms]
+settlement = "PM"
+exercise_style = "AMERICAN"
+multiplier = 100
+deliverable_shares = 100
+source = { page = "docs/spec/data/11-market-data.md", read = "20261224", status = "confirmed" }
+
+# Clock times of the calendar's zone, on the expiry date. No official page says it of a contract that
+# expires on the day; the earlier end of the two that are named is taken.
+[series.last_trade]
+normal = "16:00"
+early_close = "13:00"
+source = { page = "https://www.nyse.com/trade/hours-calendars", read = "20261224", status = "provisional" }
+
+[series.price_steps]
+steps = [{ tick = "0.01" }]
+source = { page = "https://sec.gov/files/rules/sro/nms/2019/34-87681.pdf", read = "20261224", status = "provisional" }

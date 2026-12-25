@@ -385,6 +385,17 @@ fn malformed(command: &str) -> Vec<(Value, &'static str)> {
         _ => (json!({"op": "resync", "topics": ["config"]}), "request"),
     };
     bodies.push((with_request(wrong), field));
+    if envelope_name == "command" {
+        for (field, wrong) in [
+            ("more", json!(1)),
+            ("command_id", json!("none")),
+            ("idempotency_key", json!("none")),
+        ] {
+            let mut envelope = good.clone();
+            envelope[field] = wrong;
+            bodies.push((with_request(envelope), field));
+        }
+    }
     if subscribe {
         bodies.push((json!({"request": good}), "channel"));
         for wrong in [json!(7), json!("__CHANNEL__:x")] {

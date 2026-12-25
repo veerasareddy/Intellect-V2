@@ -412,6 +412,9 @@ manifest (REQ-CFG-001). Each primitive declares:
 | Catalogue field | Meaning |
 |---|---|
 | `type` | The rule type key |
+| `label` | The name of the rule, as the builder and the lists show it |
+| `family` | The group under which the builder offers it, as in the table below |
+| `sentence` | The rule as one sentence with a gap for each parameter, for example "EMA {fast} crosses above EMA {slow}". A list shows a stored condition with its gaps filled (ADR-0050) |
 | `params` | Each parameter's type, bounds, default and plain-English label; the builder cannot produce a value outside them. A number is a fixed-point decimal (REQ-A-016) |
 | `inputs` | What it may look at (an instrument, the VIX, the option strike) and on which time frames |
 | `relations` | Each relation it offers and the result at exact equality (§10) |

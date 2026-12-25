@@ -37,7 +37,9 @@ impl<B: DeserializeOwned> CommandEnvelope<B> {
         let Value::Object(mut fields) = command else {
             return Err(Refusal::invalid_shape("command", NOT_AN_OBJECT));
         };
-        let command_id = read_text(&mut fields, "command_id", read_command_id)?;
+        let command_id = read_text(&mut fields, "command_id", |text| {
+            read_id(text, CommandId::from_bytes)
+        })?;
         let idempotency_key = read_text(&mut fields, "idempotency_key", |text| {
             text.parse().map_err(|error: IdError| error.to_string())
         })?;
@@ -85,17 +87,18 @@ fn read_text<T>(
         .map_err(|problem| Refusal::invalid_shape(name, &problem))
 }
 
-/// Accepts only the text that `command_id_text` writes.
-fn read_command_id(text: &str) -> Result<CommandId, String> {
+/// Reads an id of `core`. Accepts only the text that `canonical_text` writes.
+pub(crate) fn read_id<T>(text: &str, id: fn([u8; 16]) -> Result<T, IdError>) -> Result<T, String> {
     let number = u128::from_str_radix(&text.replace('-', ""), 16).ok();
-    let id = number.and_then(|number| CommandId::from_bytes(number.to_be_bytes()).ok());
-    id.filter(|id| command_id_text(id) == text)
+    let uuid = number.map(u128::to_be_bytes);
+    let uuid = uuid.filter(|uuid| canonical_text(uuid) == text);
+    uuid.and_then(|uuid| id(uuid).ok())
         .ok_or_else(|| "not the lower-case text of a version-7 UUID".to_owned())
 }
 
 /// The canonical text of a UUID: lower-case, in groups of 8, 4, 4, 4 and 12.
-fn command_id_text(id: &CommandId) -> String {
-    let number = u128::from_be_bytes(*id.as_bytes());
+pub fn canonical_text(uuid: &[u8; 16]) -> String {
+    let number = u128::from_be_bytes(*uuid);
     let group = |shift: u32| (number >> shift) & 0xffff;
     format!(
         "{:08x}-{:04x}-{:04x}-{:04x}-{:012x}",
@@ -123,10 +126,10 @@ pub mod px_text {
 }
 
 mod uuid_text {
-    use super::{CommandId, Serializer, command_id_text};
+    use super::{CommandId, Serializer, canonical_text};
 
     pub fn serialize<S: Serializer>(id: &CommandId, to: S) -> Result<S::Ok, S::Error> {
-        to.serialize_str(&command_id_text(id))
+        to.serialize_str(&canonical_text(id.as_bytes()))
     }
 }
 
@@ -180,6 +183,26 @@ impl Refusal {
         let evidence = [("field", field), ("problem", problem)];
         let evidence = evidence.map(|(name, value)| (name.to_owned(), value.into()));
         Self::new(ReasonCode::InvalidShape, evidence.into_iter().collect())
+    }
+}
+
+/// A reason as a page shows it: its code, and the text of the registry with the evidence in it.
+#[derive(Debug, PartialEq, Eq, Serialize, TS)]
+pub struct ShownReason {
+    #[serde(with = "code_text")]
+    #[ts(type = "string")]
+    reason_code: ReasonCode,
+    message: String,
+}
+
+impl ShownReason {
+    /// `evidence` has the fields of the code's schema (05 §5).
+    pub fn new(reason_code: ReasonCode, evidence: &Map<String, Value>) -> Self {
+        let message = message(reason_code.entry().text, evidence);
+        Self {
+            reason_code,
+            message,
+        }
     }
 }
 
@@ -535,6 +558,23 @@ mod tests {
             let text = message(kind.clone());
             assert_eq!(text, of_draft.replace("draft", "—"), "{kind:?}");
         }
+    }
+
+    #[test]
+    fn t_a_018_a_page_shows_a_reason_by_its_code_and_the_text_of_the_registry() {
+        let evidence = json!({"seconds_left": 7});
+        let shown = ShownReason::new(ReasonCode::SignInWait, evidence.as_object().unwrap());
+        assert_eq!(
+            serde_json::to_value(shown).unwrap(),
+            json!({
+                "reason_code": "SIGN_IN_WAIT",
+                "message": "Too many wrong entries. Try again in 7 seconds",
+            })
+        );
+        assert_eq!(
+            ShownReason::decl(&typescript_config()),
+            "type ShownReason = { reason_code: string, message: string, };"
+        );
     }
 
     #[test]

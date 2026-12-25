@@ -1,22 +1,16 @@
 # P03, tasks M1-03 and M1-06: the types of the trading side
 
-**State: M1-03 is whole, joined with M1-02 and M1-105, corrected after its first review, and its gate is green. M1-06 is
-written in groups; the table in its section says which ones stand.** This file is kept current after each step, so that somebody who knows nothing of our
-messages can go on from it.
+**State: M1-03 is merged (pull request 71). M1-06 is whole: every operation and topic of its row has its types, in the folder
+`p03k`, joined with M1-05 and with the frozen text of ADR-0050 (D-71).** This file is kept current after each step, so that somebody
+who knows nothing of our messages can go on from it.
 
-**Next step in one sentence:** the rest of `api/types/trading.rs`, group by group: positions, then trades and receipts, then
-portfolio, statistics and the study (section "M1-06" below says what stands).
-
-**M1-06 merges after ADR-0050 (pull request 73).** Three tests of the orders compare with the example of 19 §4 as ADR-0050 writes it:
-the ticket has the whole `account` and no `venue`, and `summary.cost` has its currency. With the text of 19 that is in this folder
-they are red, and only for that: `t_api_029_a_ticket_says_everything_that_is_checked`, `t_api_029_the_check_is_answered_as_in_19`,
-`t_api_030_an_order_is_placed_as_it_was_checked_with_its_token_or_quick`. Against
-`<old scratch folder>/m1/adr50/docs/spec/interface/19-ui-contract.md` they were run and are green.
+**Next step in one sentence:** the lead runs the whole gate on `p03k`, and then M1-06 needs its second reader (section "For the second
+reader of M1-06" below).
 
 ## How to go on
 
-- Tree: `<old scratch folder>/m1/p03j`, joined by the lead (the older `p03` is only for
-  looking; the branch is `m1-p03-trading-types`). Rules of work: `common.md` beside it, the rows M1-03 and M1-06 of
+- Tree: `<old scratch folder>/m1/p03k`, joined by the lead from commit e3973e2 and the files of
+  `p03j` (`p03j` and the older `p03` are only for looking). Rules of work: `common.md` beside it, the rows M1-03 and M1-06 of
   `docs/proposals/2026-12-24-m1-task-list.md`, and `CLAUDE.md`.
 - `cargo test -p core -p adapters -p storage -p runtime -p api`, `cargo clippy --all-targets -- -D warnings`,
   `cargo xtask check` at the end.
@@ -210,7 +204,11 @@ as done is not begun.
 | `types/system.rs`, venues, risk, Dashboard: `Venues`, `Venue`, `VenueState`, `VenueAccount`, `RiskSettings`, `AccountCapital`, `RiskCapital`, `PerBook`, `BookLoss`, `AccountLoss`, `DashboardSummary`, `ReadinessItem`, `Needed`, `Today` | done |
 | `types/system.rs`, health, latency, Doctor: `Health`, `FeedAge`, `Invariants`, `InvariantReading`, `Measured`, `Latency`, `StageLatency`, `Percentiles`, `DoctorReport`, `DoctorCheck`, `DoctorItem`, `DoctorResult`. With this group the file is whole | done |
 | `types/trading.rs`, orders: `OrderTicket`, `TicketTarget`, `Preflight`, `PreflightCheck`, `CheckName`, `CheckResult`, `OrderRoute`, `AccountRoute`, `TicketSummary`, `ContractQuote`, `PlaceOrder`, `OrderPlaced`, `ModifyOrder`, `OrderRequest`, `OwnerResolution`, `AcknowledgeRisk`, `OffPlatformResolved`, `Orders`, `Order`, `OrderPurpose`, `OptionContract`, `OrderTrace` | done |
-| The rest of `types/trading.rs`: positions, trades, receipts, portfolio, statistics, the study | not begun |
+| `types/trading.rs`, positions: `Positions`, `PositionsChanged`, `Position`, `PositionTotals`, `UnassignedSale`, `Protections`, `HeldProtection`, `Protection`, `ProtectionState`, `ProtectionWait`, `FailedSell`, `SlowRetry`, `PositionShield`, `NextRule`, `PositionTarget`, `RunningExit`, `ExitStep`, `ExitWait`, `LimitExit`, `ExitPrice`, `SetPolicy`, `UserManaged`, `AssignExecution` | done |
+| `types/trading.rs`, trades and receipts: `TradesRequest`, `TradeResult`, `Trades`, `Trade`, `TradeState`, `Abandoned`, `TradeReceipt`, `ReceiptName`, `ReceiptRequest`, `ReceiptHistory`, `Receipts`, `Receipt`, `ReceiptStatus`, `ReceiptFigures`, `ReceiptLot` | done |
+| `types/trading.rs`, portfolio: `Portfolio`, `BrokerCard`, `AccountCard`, `Balance`, `Growth`, `GrowthCurve`, `GrowthPoint` | done |
+| `types/trading.rs`, statistics: `StatsRequest`, `Statistics`, `GroupFigures`, `StatsSummary`, `WinsAndLosses`, `DefinitionStats`, `TradeShare`, `EntryTimes`, `HalfHour`, `VixStats`, `VixBucketStats`, `BlockedSignals`, `BlockedReason`, `ExecutionQuality`, `BrokerExecution`, `Slippage`, `FillToProtection` | done, in `p03k` |
+| `types/trading.rs`, study and feed: `TradeStudy`, `StudyFill`, `StudyCharts` with P02's `ChartBars`; `RecentEvents`, the snapshot of the topic `events` (T-API-157) | done, in `p03k`. With this group the file is whole |
 
 **How a group is added:** its types into the file, in the order of the topics; each public type into `declarations(cfg)` at the
 end of the file; the file has its line in `types/mod.rs` and in `contract.rs` (after `text`, `market`, `studio`: first
@@ -218,24 +216,51 @@ end of the file; the file has its line in `types/mod.rs` and in `contract.rs` (a
 version and are written anew by `cargo test -p runtime --test recordings -- --ignored`; until then T-UI-057 is red. The
 lead writes all generated files again when P02's half joins.
 
-**Hashes of the finished groups** (contract version of this folder alone: `e3ccf72b…`):
+**Hashes of the finished state in `p03k`** (contract version `6bc5579ba1686ff1df7d64544f0c8aa4f25cfe595833ff2b3cb0ea726847fe8b`). In this folder
+only `trading.rs` was written after the join; the generator wrote the next three files, and the recorder the three fixtures.
+
+```
+9ab4729c094776f5d81b1b7f51439e20e5237487fee5179c684da20cf65ef8f3  crates/api/src/types/trading.rs
+c3630af89c29a1971d9bdbc7d2302eae319a2a8236ae90456f35b92202e97758  crates/api/src/contract_version.rs
+6bc5579ba1686ff1df7d64544f0c8aa4f25cfe595833ff2b3cb0ea726847fe8b  ui/src/contract/types.ts
+db18fd53f0e3ce87dee8454de2b36aad8a9b749ee73f7b51858c27ac271b0263  ui/src/contract/version.ts
+19b0484e65f4c6187f9d235b536ef22d592e6e424a7e6b74d5b204e112a61889  ui/tests/fixtures/config-apply.json
+b43318106ba0e1c6f1bba9e08cc763dbd7cad7e852478b15bafe7e284ea08bf3  ui/tests/fixtures/config-refused.json
+905b4a0f824f0b13bc94f459cc5daead347377779ed133870e0b566b07a1c141  ui/tests/fixtures/config-rejected.json
+```
+
+As the lead joined them, unchanged since:
 
 ```
 1687c495dc287924c960d842f826eb9f61eee3a7117a79a3099b3badd369db0f  crates/api/src/envelope.rs
-c1ee1218ac53a75b16a6cd132f1cff9c42f602c9baae2dc2747507dd0fe4111d  crates/api/src/contract.rs
+9f224ba537625a24127234f2cad750500f6f82aa47bb23b9a357343e169658a2  crates/api/src/contract.rs
 f31bea7d38deb799896f403cfccf2c24857396d399afc96bdd92248fb35d128e  crates/api/src/types/identity.rs
-49da55afb90dc738bdfb2ec269dc846df6b0a89db9816b9e774b525546c8b823  crates/api/src/types/mod.rs
-593261c8830371f1a0a23f1770873ed07ca7492abd7f5c8d19f89c86cd9d81b3  crates/api/src/types/system.rs
+87b539cedd801485704439ae1309291851a0e0668049f440c6538da9b54e2ff0  crates/api/src/types/market.rs
+6d6d0c96b4911571075542e1833598815a0deaf48c48fa69188b5d11b41063fa  crates/api/src/types/mod.rs
+3a44d87a8a238108ae4640c975b197c2636c6183dce3f234492c4d811b1633b5  crates/api/src/types/studio.rs
+e9d78941b4e6dd51eb6a0840ff7b3c390b279a5df34f36e2ca576d25e26891bd  crates/api/src/types/system.rs
 f4aba83395a531e4ad4e3b266ce6086c2c12a5edc3241599928736657a233b9e  crates/api/src/types/text.rs
-86618ab25b50ce43bef6c12c99c2a252f6f364661525420b6c4ed640b002627e  crates/api/src/types/trading.rs
 ```
 
-Ran on this state: format clean, `cargo test -p api` 104 passed and the 3 red ones that wait for ADR-0050 (green against its text),
-clippy of `api` with `-D warnings` clean, generated files written. Not run: the whole gate, and with it T-UI-057, which needs the
-recordings written anew.
+**Ran on this state, all green:** `cargo xtask gen-contract`; the recorder (`cargo test -p runtime --test recordings -- --ignored`);
+`cargo test -p api -p runtime -p desktop --all-features` (api 166 and 1, desktop 37, 16 and 7, runtime 61, 12, 7, 7, 13, 5 and 1, which is
+T-UI-057); clippy of `api` with `-D warnings`, without and with the features; `cargo fmt --all --check`; `node scripts/check-spec.mjs`. The three
+ticket tests of 19 §4 are green against the frozen text of ADR-0050.
 
-**At the join with P02:** the one block under `// from studio.rs` in `system.rs` (`Stage`, `WealthPlan`) goes out, and the
-imports stay.
+**Not run:** the whole `cargo xtask check` (the lead runs it), and in `ui/` neither `npm run check` nor the browser tests. So no TypeScript
+compiler has read the new `types.ts` yet.
+
+**The join with P02 is done by the lead in `p03k`:** what stood under `// from studio.rs` in `system.rs` and `trading.rs` is out.
+
+**For the second reader of M1-06, in this order:**
+
+1. The money path in `types/trading.rs`: `OrderTicket`, `PlaceOrder`, `Preflight`, `OrderRoute`, `OwnerResolution`. Can a page send or show
+   something that 19 §4 does not mean?
+2. What can hold the number of an account: `Id<ExecKey>` in `UnassignedSale` and the whole `account` in `venues.list` are the only two
+   places that send it whole. Everything else is `Masked`, and `OwnerText` and `VenueText` hide their text from `Debug`.
+3. The readings below that give a page less, or something else, than the approved screens have: the names in the statistics, one row type for
+   all trades, `before` in a receipt, no all-time figure on a broker's card.
+4. The open point about the price of the instrument at a fill (section "Open, for others").
 
 **Readings in modes, safety and stop:**
 
@@ -301,6 +326,69 @@ imports stay.
 - **For the next text change:** AUTO quantity and the dollar target of the ticket (REQ-UI-017) have no field in 19 (on the lead's list). The
   step of the price for the Modify dialog (REQ-UI-025) has none either.
 
+**Readings in the positions, for M1-46 and M1-57:**
+
+- A position is what one trade holds of a contract, and every command names it by its trade. The page sends no key of an exposure.
+- The answer to `positions.list` is the snapshot of the topic. A delta (`PositionsChanged`) has the positions that are other than before, the
+  trades that hold nothing any more, and the sums, because each quote changes them. The sums stand per book, real and Dry Run apart
+  (REQ-DRY-004). The time to the close comes from the topic `system`.
+- The topic `protection` has one row for each exposure and trade, because the state of 08 belongs to what one trade holds.
+- `waits_for` of OBLIGATED and GAP is null when nothing stands in the way. SLOW_RETRY and CANNOT_PLACE have `reject`, `class` and
+  the next try as 19 asks. The rejection stands with the order in `core`, so M1-57 takes it from there.
+- `exit` has the fields of the table in 19, which a test reads, and `next_try` beside `next_try_ts_ns`. `ExitStep::of` gives none for a
+  ladder that is done.
+- `positions.limit_exit` has `price` with exactly one of `limit_px` and `over_cost_pct`: the approved page has both ways, and the engine works the
+  price out. `positions.flatten` takes `TradeRequest`, `positions.flatten_all` `NoFields`.
+- `positions.set_policy` cannot ask for UNRESOLVED. USER_MANAGED says with `target_on` whether the engine keeps a target sell for the owner
+  (TRG, 13 §5c, §6); the other two policies have their target from the entry.
+- A sale at the broker that more than one trade could own stands in `unassigned` with its ExecKey, because
+  `positions.assign_execution` has to send it back. It is the second place with the whole number of an account.
+
+**Readings in trades and receipts, for M1-57:**
+
+- One row serves `trades.list`, `trades.get` (request `TradeRequest`) and the topic `trades`. The list is filtered by what the approved list
+  filters: session, book, call or put, strategy and scanner by id, win or loss. A page is asked by the last trade of the page before, and
+  the last page is empty, as in the inbox of the alerts.
+- The return of a trade is named `return_on_premium_pct` (09 §3), because every single leg is a bought option. `vix_at_entry` is null as 19 asks.
+- ABANDONED says why the entry was not sent, or null when it was sent and ended without a fill.
+- A receipt has the fields of 09 §4. `diff_from_previous` is written as `before`: the whole figures of the revision before, only on a REVISED
+  one, as `core` stores them. The executions of a lot have the broker's own ids without the account.
+- What the drawer of REQ-UI-039 shows beyond the row comes from `trades.timeline`, `decisions.get`, `orders.trace` and `receipts.get`.
+
+**Readings in the portfolio, for M1-59:**
+
+- `portfolio.summary` has a card for each account in the environment in force, and one with `account: null` for each broker without one
+  (REQ-UI-032). The broker's own figures stand in `balance`, which is null until its first summary; `at` is the time that the summary
+  names. The approved page also has things that other queries give: the state of the broker (`venues.list`), the closed trades
+  (`trades.list`), the limit of the day (`risk.settings`) and the statistics (`stats.single`). Its spreads come with M4.
+- The approved card also shows an all-time P&L. REQ-UI-032 does not name it, and the last point of the growth curve of that account is the
+  same figure, so the card has no field for it.
+- `portfolio.growth` is the example of 19 §4. The account is masked there, because no page sends it back.
+
+**Readings in the statistics, for M1-59 and M1-78:**
+
+- `stats.single` is asked with `book` and `days`: 1 is today, 7 and 30 are the other two choices of the approved page, and null is all. So no
+  page works out a date, and a range that ends before it begins cannot be asked for.
+- `summary` is null when no trade is counted. Every list has only rows with a trade, so their win rate and expectancy are always known;
+  `win_pct`, `share_pct` and the like are shares of 1, as everywhere (`0.6` is 60 %). Only the four VIX buckets are always there, with null
+  figures for one without a trade.
+- 28 §5 asks for a strategy and scanner table. There are two lists of one row type, `strategies` and `scanners`, because the decision that it
+  informs is about either. A row covers all versions of a definition and names the newest one that traded.
+- `exits` has null for the trades that no order of Intellect closed (an expiry, a sale at the broker). `TradeResult` has FLAT now, for the
+  mix of results; the filter of `trades.list` takes it too.
+- A blocked reason has the code and the text of the newest signal that it stopped, because the text of a code needs its evidence.
+- `curve` has the points of `portfolio.growth`, in the currency of the summary. Trades in another currency and provisional receipts are
+  counted beside the statistics and not in them (REQ-UI-038).
+- The Wealth Journey panel of the approved page is not here: wealth plans come with M6.
+
+**Readings in the study and the feed, for M1-57:**
+
+- The study has the whole row of the trade, so what started it and how it ended stands there (`origin`, `scanner`, `exit_reason`). Beside it stand the
+  result of VOG, the shield and the target as fixed at the entry, the fills, and both charts in P02's `ChartBars`, which has every line that
+  REQ-UI-054 names. The conditions of the scanner come from `decisions.get`.
+- `charts` is one value for both, because a stored window has both (10 §3c). Null is "the bars are no longer kept".
+- The feed is the newest first, as the approved Dashboard has it. Each delta is one `JournalEvent`.
+
 **The journal event, for M1-57, M1-72 and M1-75.** It has its id, its time with milliseconds, the name of its type (10 §2),
 the trade and the order that it belongs to, its facts, and `reject` where the venue rejected an order (19 §4).
 
@@ -321,7 +409,13 @@ exchanged, a missing end left out. Venues, risk, Dashboard: two venue states exc
 capital exchanged, a missing reason, limit and state left out. Health: not measured written as on target, two percentiles
 exchanged, a missing age, limit, report and waiting time left out. Orders: an unknown field taken in each request, in the target
 and in each kind of the resolution, a live account written as play money, protection written as an exit, the role nested, the names of the
-checks in another case, empty values written. All were caught, and each file was as before by its hash.
+checks in another case, empty values written. Positions: an unknown field taken in the limit exit, in the policy and in the assigned
+sale, two steps of the ladder exchanged, the failed sell nested, a missing time left out. Trades and receipts: an unknown field taken in
+both requests, a void receipt named final, a missing reason and a missing earlier trade left out. Portfolio: a broker without an account
+left out, the balance not nested, the points left out, another name for the total. Statistics: an unknown field taken in the request, two
+flattened groups nested, missing figures of a bucket, a missing slippage and a missing summary left out. Study and feed: a missing price of the
+instrument and a missing trade left out, the charts not nested, another name for the list. All were caught, and each file was as before
+by its hash.
 
 **Agreed for the wire:**
 
@@ -340,6 +434,8 @@ checks in another case, empty values written. All were caught, and each file was
   `BarOrigin`, `VixBucket` in `market.rs` and `DefinitionState`, `GroupKind`, `EntryBasis`, `Shield`, `WealthPlan`, `VogOutcome`,
   `Book`, `Relation`, `AtEquality`, `Gate`, `Stage` in `studio.rs`. What this side needs of them stands under a comment
   `// from market.rs` or `// from studio.rs`, and the lead takes those lines out at the join.
+
+**Not in the package, by the lead:** the type of `owner.finish_setup` (T-API-178). M1-103 writes it.
 
 **Not in the package, by 27:** the types of `mode.set_environment`, `mode.go_live`, `spreads.*`, `stats.spreads`, `wealth.*`,
 `venues.*` except the list, support, backups, updates and the alert channels.
@@ -450,6 +546,10 @@ not behind a feature in `src`. In `trading_types/order.rs` the two small types `
 
 ## Open, for others
 
+- **The price of the instrument at a fill has no source.** T-STUDY-003 wants it for each fill, and the study draws the fills on the chart of the
+  instrument (REQ-UI-054). Neither `ExecutionReport` in `core` nor the table `executions` (10 §3) has it, and M1-57 answers from the
+  projection tables only. Either the record of a fill gets it, which changes an event and needs an ADR, or the text of 26 changes.
+  `StudyFill.instrument_px` can be null, so the contract fits both.
 - For M1-38: `broker_positions.exposure_key` is the primary key, and a contract that maps to nothing has no ExposureKey.
   The venue's own reference has to stand in for it there. `config_receipts.trade_id` comes from the trade whose
   `decision_id` is that of the decision. `ConfigFieldsActivated` needs its arm in `storage/src/projection.rs` once waiting
@@ -463,8 +563,8 @@ not behind a feature in `src`. In `trading_types/order.rs` the two small types `
 ## Where I broke a working rule
 
 - I sent the output of `cargo test -p core` to `<old scratch folder>/m1/p03-test.log` by
-  shell redirection, more than once. `common.md` forbids writing files that way. The file is a test log outside the
-  tree, no source was written so, and it goes at the end. The lead knows it.
+  shell redirection, more than once. `common.md` forbids writing files that way. The file was a test log outside the
+  tree, no source was written so, and it is deleted now, like the build folder `target-c`. The lead knows it.
 
 ## Lines that no test runs
 

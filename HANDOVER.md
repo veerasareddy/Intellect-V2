@@ -1,6 +1,7 @@
 # Handover: Milestone 1, round 1
 
-For the session of Claude Code that goes on with Intellect V2 on another computer. Root `CLAUDE.md`
+For a session of Claude Code that goes on with Intellect V2 when this one cannot. The owner moves to a new
+computer only after the last milestone (his word of 2026-12-25); until then the work stays on this Mac. Root `CLAUDE.md`
 comes first and wins over this file. This file stands only on the branch `handover-2026-12-24`;
 delete the branch when its content has been taken over.
 
@@ -14,17 +15,18 @@ M0 is done (D-65). M1 is the active milestone (D-67): `docs/proposals/2026-12-24
 packages in 16 rounds, at most four developers at a time. Round 1 is almost through. On `main` since the list was
 approved: ADR-0048 (D-68, D-69), the Manual page's one press for one order, P00 the gates of M1, P04 the data
 layer of the screens (M1-07), the file export of M1-86, the market types and the typed settings (M1-02, M1-105),
-ADR-0049 (D-70), what a recorded day holds, and the trading types (M1-03, pull request 71). The contract types of the market
-side (M1-05) are pull request 72. `gh pr list` shows what is open.
+ADR-0049 (D-70), what a recorded day holds, the trading types (M1-03), the contract types (M1-05, M1-06), ADR-0050 (D-71),
+the instruments, calendars and fees (M1-08) and the repair of the self-check on Windows (pull request 76). `gh pr list` shows what is open.
 
 | Package | Branch | Report |
 |---|---|---|
 | P01 owner and session (M1-01): reviewed, two faults corrected, joined with M1-03 and M1-05; the whole gate is green on commit 74caba1. It merges together with P08 | `m1-p01-owner-and-session` | `handover/p01-report.md` |
-| P02: M1-02, M1-105 merged; M1-05 is pull request 72 | `m1-p02-market-types` | `handover/p02-report.md` |
-| P03: M1-03 merged; M1-06 is in work. `types/system.rs` is whole, `types/trading.rs` in part | `m1-p03-trading-types` | `handover/p03-report.md` |
-| P08 the sign-in screens (M1-69, 87, 88) | not begun, or `m1-p08-sign-in-screens` | `handover/brief-p08.md` |
-| P05: instruments, calendars and fees (M1-08) are written and tested, but not reviewed. `cargo deny` refuses `chrono` and `chrono-tz`, which nobody maintains any more. ADR-0050 puts `jiff` in their place; after the freeze about 15 lines change. M1-09 and M1-21 are not begun | `m1-p05-registry` | `handover/p05-report.md`, `handover/brief-p05.md`, `handover/facts-p05.md` |
-| P06 the calculations (M1-10, 11, 12) | not begun, or `m1-p06-indicators` | `handover/brief-p06.md` |
+| P02: M1-02, M1-105 and M1-05 are merged | `m1-p02-market-types` | `handover/p02-report.md` |
+| P03: M1-03 and M1-06 are merged | `m1-p03-trading-types` | `handover/p03-report.md` |
+| P08 the sign-in screens (M1-69, 87, 88): written, joined with P01 and `main`, in review (pull request 77) | `m1-p08-sign-in` | `handover/p08-report.md` |
+| P05: instruments, calendars and fees (M1-08) are merged. M1-21 is written and is being corrected after its review; M1-09 follows it | `m1-p05-registry` | `handover/p05-report.md`, `handover/brief-p05.md`, `handover/facts-p05.md` |
+| P06 the calculations (M1-10, 11, 12): M1-10 written, M1-11 in work | none yet | `handover/brief-p06.md` |
+| P07 the order machine (M1-22, 100): written, in review | `m1-p07-order-machine` | `handover/p07-report.md` |
 | The owner's own unfinished Spreads page | `owner-spreads-page` | none; it is his. Do not merge or change it unasked |
 
 A commit that begins with "Unfinished" is a safety copy: not reviewed, not gated, never merged as it is. Each
@@ -35,7 +37,7 @@ reports and briefs are folders on the old computer: take the branch instead.
 (P03), and the helpers in `text.rs`. Each file ends with its own `declarations()`; `contract.rs` only strings them together,
 in that order. Sonnet reads them as second reader.
 
-**Order of the merges:** M1-05, ADR-0050 after the owner's word, M1-08, M1-06, and P01 together with P08.
+**Order of the merges:** P01 together with P08, then P07, then M1-21.
 
 ## 2. A new computer
 
@@ -44,7 +46,7 @@ in that order. Sonnet reads them as second reader.
 2. Clone the repository, `npm ci` in `ui/`, then `cargo xtask check` and `node scripts/check-spec.mjs`. Both
    must be green on `main` before anything else starts.
 3. The first build fetches the crates of the lock file; after that everything can run offline. P01 also needs
-   `keyring` 3.6.3 with its features, and P05 needs `chrono-tz` (both approved, R1 of the list).
+   `keyring` 3.6.3 with its features, and P05 needs `jiff` and `toml` (approved: R1 of the list, ADR-0050).
 
 ## 3. How the work runs
 
@@ -52,7 +54,8 @@ in that order. Sonnet reads them as second reader.
   tree outside the repository, with `handover/developer-rules.md`. The lead reads the change, runs the
   gates on the exact tree in an empty folder, and makes break trials of his own. Then one independent
   reviewer who did not write it. P02 and P03 have a second reader for their contract types (Sonnet).
-- **Fable reviews everything once at the end,** at the latest before the first order with real money (D-63).
+- **No Fable until the owner says so again** (D-72). One read of everything stands before the first order with real
+  money: a separate Opus session does it, unless he calls Fable back.
 - **The lead decides** engineering questions and details of the specification, and records them. The owner
   decides: the freeze word for changed specification text, every risk figure, credentials, Go Live, live
   approval of a strategy, and facts that only he knows (D-54).
@@ -82,7 +85,9 @@ For later rows of the M1 list:
 | M1-65 | On Linux a wallet that is locked may look like a missing item. Only read so far, never measured |
 | M1-69, in P08 | A page subscribes anew after each sign-in: the sign-out ends its subscriptions. A page where nobody clicks does not learn that its session has ended |
 | M1-103 | Writes the type of `owner.finish_setup` (T-API-178); no other row names it |
-| M1-36 | Before it, 08 needs a row for a decrease whose confirmation comes when the fills have reached it already (10 changed to 7 while 7 have filled): nobody says FILLED then. In the types it is a fifth case at the end of `AckOutcome` |
+| M1-22, M1-36 | A decrease whose confirmation comes when the fills have reached it already (10 changed to 7 while 7 have filled) ends the order as FILLED. ADR-0050 has the row now (T-FSM-361). In the types it is `SmallerTotalFilled` at the end of `AckOutcome`, written by P07 |
+| M1-57 | T-STUDY-003 asks for the price of the instrument at each fill, and no record of a fill has it: for the ADR after 0050. `trades.list` has no total for "TRADE LOG (n)" and the page number, and no filter for closed trades only |
+| M1-56, and each task that fills a free text | `Alert.key` and `text`, `DoctorCheck.found` and `FactValue::Text` may hold an account number: the task that fills them masks it and has a test for it |
 | M1-52, M1-111 | The session of 12 hours is a constant of P01. It becomes the setting `owner.session_hours` here |
 | M1-52 | `config.schema` has to tell the page for each setting its type, unit, choices, bounds, currency and zone; before that M1-81 can show nothing but whole numbers. The manifest is tested for double ids, for a placeholder in an id that nothing fills, and for a name in `PerItem` that is none |
 | M1-53 | `ConfigOutcome` gets the id of its command, and the topic its delta IN_FORCE. The refusals of M0 in `runtime/config_authority.rs` are built from a typed `Reason` |
@@ -91,17 +96,21 @@ For later rows of the M1 list:
 | M1-86 | The import half is shown by hand on the three systems before M1 ends: no test can press the file dialog. The list of endings that an export may have gets `.html` when the owner's Spreads page is merged |
 | M1-13, M1-14 | The figures of an option (`OptionFigures`) are filled by M1-13. The snapshot that the evaluator reads carries the values of the indicators, not the bars alone |
 | M1-76 | The Dashboard still shows ES, NQ, IWM, TQQQ and GLD, and the brokers Tradier and Schwab. None is in scope (ADR-0023). The owner saw it on 2026-12-24 and wants them gone; if he asks for it sooner, the lists are in `ui/src/features/dashboard` (`logic/prices.ts`, `logic/candles.ts`, `panels/ChainPanel.tsx`, `panels/InstrumentPanel.tsx`, `panels/PricesPanel.tsx`) |
+| M1-76, M1-79 | The bar with "Enable Dry Run" and "Simulate Live Mode" changes its words and its width when the mode changes, and a click in that moment can miss the button (seen once on GitHub's Windows machine, 2026-12-25, `dashboard.spec.ts`). The buttons need a fixed place |
 | Every screen task | Some screens still work out figures themselves; the list is at the end of `handover/p04-report.md`. The task that moves a page to the engine removes its entries. The two guards before sending an order stay |
 | Before M2 | Where the at-the-money IV of 252 sessions is kept for the IV rank: 10 has no place. A rule for an emptied or damaged database file. A record for the crates of the TOTP code. The licences ISC and BSD-3-Clause of the spike's crates, which `deny.toml` does not allow |
 
-**ADR-0050** (`jiff`, and ten small corrections of the text) is pull request 73, read and agreed. It waits for the owner's word; then
-`handover/record-d71.py.txt` writes D-71 into the five texts (its argument is the question that he answered). **For the ADR after it**, collected so
+**ADR-0050** (`jiff`, and ten small corrections of the text) is frozen: the owner's word of 2026-12-25, D-71. It is pull request 73. Its new
+fields of a rule's catalogue entry stand in `core` and in the contract too, because a test holds the entry to 12 §9.2. **Several tests read
+the specification**, so a change of text alone can turn them red: run `cargo xtask check` for it too. **For the ADR after it**, collected so
 far: 05 §5, a full stop at the end of the text of `SESSION_CLOSED`, together with `core/reason.rs`. A place in 19 for the entry prices of the
 ticket (REQ-UI-017), for the owner's trend decision (REQ-SIG-015) and for the data quality of the option chain (bars and reason for each
 contract, REQ-MD-022). 10 §3 says that a venue's id is written "as it arrived": an id in a report that changes no state waits for the order's
 next record (M1-22). One report at expiry can end the lots of two trades, and `ExecutionConfirmed` has one `trade_id` (M1-26).
 The ticket's AUTO quantity and its target in dollars (REQ-UI-017) have no field in 19, and the page may not work them out itself
-(REQ-UI-056). The venue's status text beside WORKING (REQ-UI-048) is kept by no record; `OrderAcked` needs it with M2.
+(REQ-UI-056). The venue's status text beside WORKING (REQ-UI-048) is kept by no record; `OrderAcked` needs it with M2. The example of
+`orders.owner_resolution` in 19 §4 forgets its `order_id`. The price step that the Modify dialog needs (REQ-UI-025) has no field in 19. 25 §9
+has eight rows of Doctor; the type holds the five that need no broker, and M1-56 decides about the others.
 
 In the text of 08, ADR-0049 names two causes: `SUBMIT_UNANSWERED` (T-FSM-025) and `CHANGE_UNANSWERED` (T-FSM-232).
 
@@ -110,12 +119,11 @@ In the text of 08, ADR-0049 names two causes: `SUBMIT_UNANSWERED` (T-FSM-025) an
 A package starts only when all it needs is merged (§4 rule 2 of the list).
 
 - The briefs of P05, P06 and P08 are written: `handover/brief-*.md`. The rules for every developer: `handover/developer-rules.md`.
-- **Open fault, cause unknown:** on 2026-12-25 the self-check "a second export keeps the first" (M1-86, `desktop/src/self_check.rs`) failed
-  once on Windows: `self-check-<pid> (1).json` did not arrive within 60 s, and the folder held only the first file. It passed in the other
-  runs of that hour. The job shows `logs/intellect.log` since pull request 72. In it, a third "a download was refused" names the reason,
-  "a download failed" means the web view, and neither means that the web view never asked. Find the cause before M1 ends (P12).
-- **P08** comes first: the owner wants to see the sign-in in the app. It works on the branch of P01, which is joined and green, and merges
-  together with it. **P06**, **P07**, M1-09 and M1-21 may start: M1-03 is merged.
+- **The fault of the self-check on Windows is solved** (pull request 76): the web view loses a download that a page asks for while it
+  still settles the question about several downloads for another one. The check now asks for one at a time. 204 starts on
+  12 machines lost none; before it, 5 of 66 did. The branch `win-export-proof` was only for this proof.
+- **P08**, the sign-in, is written and joined with `main` (pull request 77, together with P01). **P07**, the order machine, is written
+  and in review. **P05** (M1-21, M1-09) and **P06** are in work. P11 starts when P05 and P07 are merged, P32 beside it.
 - The question to Astra about the definitions of the indicators (M1-12) is unanswered; the row starts with the text as
   it is.
 
