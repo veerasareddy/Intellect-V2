@@ -1,15 +1,16 @@
 //! Time stamps (05 §3) and the clock that the wiring injects (REQ-A-012, 04 §4).
 
+use serde::{Deserialize, Serialize};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// `ts_ns`: UTC wall clock, nanoseconds since the Unix epoch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TsNs(pub i64);
 
 /// `mono_ns`: monotonic clock in nanoseconds, for latency only. Its zero is chosen by the clock, so
 /// only two readings of one clock can be compared.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MonoNs(pub i64);
 
 /// The only source of time. One clock is shared by the threads of the engine.

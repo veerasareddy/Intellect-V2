@@ -421,15 +421,17 @@ fn matches_schema(evidence: &Value, schema: &[Field]) -> Result<(), Failure> {
     for field in schema {
         let value = part(evidence, &format!("/{}", field.name));
         match field.kind {
-            Kind::Text => {
+            Kind::Text(_) => {
                 is_text(value)?;
             }
-            Kind::ListOf(schema) => {
+            Kind::Items(schema) => {
                 let items = value.as_array().filter(|items| !items.is_empty());
                 for item in items.ok_or_else(|| different("a list with items", value))? {
                     matches_schema(item, schema)?;
                 }
             }
+            // The operation that first refuses with another kind brings its check.
+            _ => return Err(different("a text or a list with items", value)),
         }
     }
     Ok(())
