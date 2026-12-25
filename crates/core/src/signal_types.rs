@@ -9,7 +9,7 @@ use crate::contract::{ContractId, Right};
 use crate::definition::{DefinitionVersion, ScannerId, StrategyId};
 use crate::enums::{Book, Shield, VogOutcome, closed_enum};
 use crate::id::{ConfigVersion, DecisionId};
-use crate::market_types::{Greeks, HistoryState, Quote, Timed, Unqualified};
+use crate::market_types::{Greeks, HistoryState, OptionFigures, Quote, Timed, Unqualified};
 use crate::num::{Pct, Px};
 use crate::reason::{Evidence, Reason, ReasonCode};
 use crate::rule::{LookAt, TimeFrame};
@@ -44,6 +44,7 @@ closed_enum! {
 
 /// What a condition, a group, a tree or a gate gave (12 §10).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
 pub enum Verdict {
     Pass,
     Fail,
@@ -164,7 +165,7 @@ pub struct EntryTerms {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExitTerms {
     pub shield: Shield,
-    /// Resolved once. A later change of a setting never reaches the trade (REQ-A-020).
+    /// Resolved once: no later change of a setting reaches the trade (REQ-A-020, REQ-CFG-005).
     pub target_pct: Pct,
     pub target_source: TargetSource,
 }
@@ -180,6 +181,7 @@ pub struct EntryMarket {
     pub greeks: Option<Timed<Greeks>>,
     /// Only while the feed of the VIX is LIVE (10 §3).
     pub vix: Option<Px>,
+    pub figures: OptionFigures,
 }
 
 /// What a strategy proposes (30 §1). It makes no claim about a quantity or a risk, and only the
@@ -285,7 +287,7 @@ pub struct Adjustment {
     pub field: String,
     pub configured: SettingValue,
     pub applied: SettingValue,
-    pub reason: ReasonCode,
+    pub reason_code: ReasonCode,
 }
 
 /// What the configuration said when an entry was decided (REQ-CFG-009). What the gates compared
@@ -348,12 +350,13 @@ pub enum Judged {
     /// The owner's order from the ticket (30 §6).
     Manual {
         contract: ContractId,
-        market: EntryMarket,
+        market: Box<EntryMarket>,
     },
 }
 
 /// How a Decision ended.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum Outcome {
     Approved,
     /// The rules worked and nothing is traded, for example below one contract.
@@ -387,10 +390,11 @@ mod tests {
     use crate::num::{CurrencyCode, Money, Qty, Reading};
     use crate::reason::EvidenceValue;
     use crate::scope::InstrumentId;
+    use crate::stored::is_its_sample;
 
-    /// 12 §5 and 30 §2 name the gates and their judges in this order.
+    /// 12 §5 and 30 §2 name the gates and their judges in this order (REQ-SIG-006).
     #[test]
-    fn t_a_009_the_gates_stand_in_their_order_with_the_component_that_judges_them() {
+    fn the_gates_stand_in_their_order_with_the_component_that_judges_them() {
         let judged = [
             (
                 Judge::SignalEngine,
@@ -440,65 +444,51 @@ mod tests {
         }
     }
 
-    fn market() -> EntryMarket {
-        let timed = |seq| Timed {
-            value: (),
-            source_ts: Some(TsNs(100)),
-            recv_ts: TsNs(101),
+    fn timed<T>(value: T) -> Option<Timed<T>> {
+        Some(Timed {
+            value,
+            source_ts: None,
+            recv_ts: TsNs(105),
             epoch: FeedEpoch(2),
-            seq,
-        };
-        let side = |price, size| {
-            let Timed {
-                source_ts,
-                recv_ts,
-                epoch,
-                seq,
-                ..
-            } = timed(Some(9));
-            Some(Timed {
-                value: QuoteSide {
-                    price: Px::from_micros(price),
-                    size,
-                },
-                source_ts,
-                recv_ts,
-                epoch,
-                seq,
-            })
-        };
-        let greeks = Greeks {
-            delta: Some(Reading::from_millionths(300_000)),
-            gamma: None,
-            theta: Some(Reading::from_millionths(-1_500_000)),
-            vega: None,
-            iv: Some(Reading::from_millionths(145_000)),
-        };
+            seq: Some(9),
+        })
+    }
+
+    fn market() -> EntryMarket {
+        let price = Px::from_micros;
+        let reading = |value| Some(Reading::from_millionths(value));
+        let side = |price, size| timed(QuoteSide { price, size });
         EntryMarket {
             at: TsNs(110),
-            underlying: Some(Px::from_micros(5_890_250_000)),
+            underlying: Some(price(5_890_250_000)),
             quote: Quote {
-                bid: side(4_000_000, Some(Qty::new(12))),
-                ask: side(4_100_000, None),
+                bid: side(price(4_000_000), Some(Qty::new(12))),
+                ask: side(price(4_100_000), None),
             },
-            greeks: Some(Timed {
-                value: greeks,
-                source_ts: None,
-                recv_ts: TsNs(105),
-                epoch: FeedEpoch(2),
-                seq: None,
+            greeks: timed(Greeks {
+                delta: reading(300_000),
+                gamma: None,
+                theta: reading(-1_500_000),
+                vega: None,
+                iv: reading(145_000),
             }),
-            vix: Some(Px::from_micros(15_600_000)),
+            vix: Some(price(15_600_000)),
+            figures: OptionFigures {
+                atm_iv: reading(150_000),
+                iv_rank: None,
+                expected_move: reading(24_515_860),
+                put_call: reading(910_000),
+                net_gex: reading(-2_000_000),
+                max_pain: Some(price(5_900_000_000)),
+            },
         }
     }
 
     fn conditions() -> Vec<NodeResult> {
-        let values = |values: &[(&str, i64)]| -> Evidence {
-            let reading = |value| EvidenceValue::Reading(Reading::from_millionths(value));
-            let named = values
-                .iter()
-                .map(|(name, value)| ((*name).to_owned(), reading(*value)));
-            named.collect()
+        let result = |path: &[u16], node, verdict| NodeResult {
+            path: path.to_vec(),
+            node,
+            verdict,
         };
         let condition = |look_at, rule_type: &str, values| Node::Condition {
             look_at,
@@ -506,45 +496,28 @@ mod tests {
             rule_type: rule_type.to_owned(),
             values,
         };
-        let vix = LookAt::Instrument(InstrumentId::Vix);
-        let nodes = [
-            (
-                vec![],
-                Node::Group(GroupKind::Any),
-                Some(Verdict::Pass),
-            ),
-            (
-                vec![0],
-                condition(LookAt::OptionStrike, "volume_ratio", values(&[])),
-                Some(Verdict::Skip(SkipReason::NoVolume)),
-            ),
-            (
-                vec![1],
-                condition(vix, "price_vs_ema", values(&[("ema", 2), ("price", 1)])),
-                Some(Verdict::Fail),
-            ),
-            (
-                vec![2],
-                condition(LookAt::OptionStrike, "ema_cross", values(&[("fast", 3)])),
-                Some(Verdict::Pass),
-            ),
-            (vec![3, 0], Node::Group(GroupKind::Not), None),
-        ];
-        nodes
-            .map(|(path, node, verdict)| NodeResult {
-                path,
-                node,
-                verdict,
-            })
-            .into()
+        let ema = EvidenceValue::Reading(Reading::from_millionths(15_250_000));
+        let values = Evidence::from([("ema".to_owned(), ema)]);
+        let vix = condition(
+            LookAt::Instrument(InstrumentId::Vix),
+            "price_vs_ema",
+            values,
+        );
+        let strike = condition(LookAt::OptionStrike, "rvol", Evidence::new());
+        let no_volume = Verdict::Skip(SkipReason::NoVolume);
+        vec![
+            result(&[], Node::Group(GroupKind::Any), Some(Verdict::Pass)),
+            result(&[0], strike, Some(no_volume)),
+            result(&[1], vix, Some(Verdict::Pass)),
+            result(&[2, 0], Node::Group(GroupKind::Not), None),
+        ]
     }
 
     fn gate(gate: Gate, verdict: Verdict, conditions: Vec<NodeResult>) -> GateRecord {
-        let count = EvidenceValue::Integer(200);
         GateRecord {
             gate,
             verdict,
-            values: [("bars".to_owned(), count)].into(),
+            values: [("bars".to_owned(), EvidenceValue::Integer(200))].into(),
             conditions,
         }
     }
@@ -613,7 +586,7 @@ mod tests {
             field: "entry_limit".to_owned(),
             configured: SettingValue::Px(Px::from_micros(4_020_000)),
             applied: SettingValue::Px(Px::from_micros(4_000_000)),
-            reason: ReasonCode::OutOfScope,
+            reason_code: ReasonCode::OutOfScope,
         };
         let stamp = |stage, at, queued_ns| Stamp {
             stage,
@@ -651,19 +624,21 @@ mod tests {
     /// A manual order that a gate refused.
     fn refused() -> Decision {
         let evidence = [("kind", EvidenceValue::Text("book".to_owned()))];
+        let market = EntryMarket {
+            at: TsNs(110),
+            underlying: None,
+            quote: Quote::default(),
+            greeks: None,
+            vix: None,
+            figures: OptionFigures::default(),
+        };
         Decision {
             decision_id: id(),
             plan_epoch: None,
             book: Book::Dry,
             judged: Judged::Manual {
                 contract: contract(),
-                market: EntryMarket {
-                    at: TsNs(110),
-                    underlying: None,
-                    quote: Quote::default(),
-                    greeks: None,
-                    vix: None,
-                },
+                market: Box::new(market),
             },
             gates: vec![gate(Gate::RiskRails, Verdict::Fail, vec![])],
             vog: None,
@@ -673,19 +648,53 @@ mod tests {
         }
     }
 
-    /// The records as the first version wrote them. Every later version reads these bytes.
-    const APPROVED: &str = "";
-    const REFUSED: &str = "";
+    #[test]
+    fn a_refused_decision_is_stored_in_the_bytes_of_its_first_version() {
+        is_its_sample(&refused(), REFUSED);
+    }
 
     #[test]
-    fn a_decision_is_stored_in_the_bytes_of_its_first_version_and_read_back() {
-        for (decision, expected) in [(approved(), APPROVED), (refused(), REFUSED)] {
-            let bytes = postcard::to_allocvec(&decision).unwrap();
-            let written: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
-            assert_eq!(written, expected);
-            let (read, rest) = postcard::take_from_bytes::<Decision>(&bytes).unwrap();
-            assert_eq!((read, rest), (decision, &[][..]));
+    fn an_approved_decision_is_stored_in_the_bytes_of_its_first_version() {
+        is_its_sample(&approved(), APPROVED);
+    }
+
+    // The records as the first version wrote them. Every later version reads these bytes.
+    const REFUSED: &str = "\
+        019b76daa87b7f5a875ca9ea93f1edc500020118535058573a5350583a32303236313131323a353930303a43\
+        dc010000000000000000000000010901010462617273019003000000020a554e4b4e4f574e5f494401046b69\
+        6e640004626f6f6b00";
+    const APPROVED: &str = "\
+        019b76daa87b7f5a875ca9ea93f1edc5010701000a7370785f6f73735f326d030f7370785f6f73735f63616c\
+        6c5f326d010018535058573a5350583a32303236313131323a353930303a4301a0b1ee0301d00fd0e20e9e0f\
+        0400000101000100010d4f5054494f4e5f535452494b45010472766f6c0001020401010103564958010c7072\
+        6963655f76735f656d610103656d6105a0c9c50e01000202000002000318535058573a5350583a3230323631\
+        3131323a353930353a43000318535058573a5350583a32303236313131323a353931303a4301051853505857\
+        3a5350583a32303236313131323a353931353a430201019b76daa87b7f5a875ca9ea93f1edc50a7370785f6f\
+        73735f326d030f7370785f6f73735f63616c6c5f326d012b44136fa355b3678a1146ad16f7e8649e94fb4fc2\
+        1fe77e8310c060f61caaff8a18535058573a5350583a32303236313131323a353930303a43010080a4e803ac\
+        0201a0c21e01dc0101a0d4b0f12b0180a4e803011800d20102010901c0bef4030000d2010201090101c0cf24\
+        0001bf8db7010001d0d91100d2010201090180a6f00e01e0a7120001a8d4b01701e08a6f01ff91f4010180ec\
+        d6fa2b0200000104626172730190030004000104626172730190030400000101000100010d4f5054494f4e5f\
+        535452494b45010472766f6c0001020401010103564958010c70726963655f76735f656d610103656d6105a0\
+        c9c50e01000202000002000103012b44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61c\
+        aaff8a020c7269736b5f6361706974616c0480c8afa025000e6163636f756e74206571756974790a74617267\
+        65745f70637402a0c21e1a6c616e652e7370785f6f73735f326d2e7461726765745f706374011c696e737472\
+        756d656e742e5350582e737472696b655f77696e646f77010b656e7472795f6c696d697403c0dcea030380a4\
+        e8030c4f55545f4f465f53434f5045000200020003500103";
+
+    #[test]
+    fn a_verdict_and_an_outcome_are_their_registered_texts_in_json() {
+        fn json<T: Serialize>(value: &T) -> String {
+            serde_json::to_string(value).unwrap()
         }
+        assert_eq!(json(&Verdict::Pass), r#""PASS""#);
+        assert_eq!(json(&Verdict::Fail), r#""FAIL""#);
+        let stale = Verdict::Skip(SkipReason::Stale);
+        assert_eq!(json(&stale), r#"{"SKIP":"STALE"}"#);
+        let reason = || Reason::new(ReasonCode::UnknownId, []);
+        assert_eq!(json(&Outcome::Approved), r#""APPROVED""#);
+        assert!(json(&Outcome::NoTrade(reason())).starts_with(r#"{"NO_TRADE":{"#));
+        assert!(json(&Outcome::Suppressed(reason())).starts_with(r#"{"SUPPRESSED":{"#));
     }
 
     /// The samples do not hold every case, so the position of each is written here. It is

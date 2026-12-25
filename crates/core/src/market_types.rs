@@ -174,7 +174,9 @@ pub struct Bar {
     pub partial: bool,
 }
 
-/// One line of the indicator library (11 §5) with its parameters.
+/// One line of the indicator library (11 §5) with its parameters. The owner chooses the lengths in
+/// the condition catalogue (12 §9.2). Those that 11 §5 names are the lengths of the shipped content
+/// and of the option figures, and no fixed set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Indicator {
     Ema {
@@ -319,6 +321,21 @@ pub enum NoChain {
     CalendarUnknown,
 }
 
+/// The option figures of an instrument that the record of an entry keeps (11 §6). `None`: the
+/// figure is unknown, and why it is stands where it is computed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OptionFigures {
+    pub atm_iv: Option<Reading>,
+    /// From 0 to 100.
+    pub iv_rank: Option<Reading>,
+    /// In the unit of the price.
+    pub expected_move: Option<Reading>,
+    pub put_call: Option<Reading>,
+    /// Dollars for a move of one percent.
+    pub net_gex: Option<Reading>,
+    pub max_pain: Option<Px>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InstrumentState {
     pub instrument: InstrumentId,
@@ -333,6 +350,7 @@ pub struct InstrumentState {
     pub charts: Vec<Arc<Chart>>,
     /// The series that expires on the session date.
     pub chain: Result<Chain, NoChain>,
+    pub figures: OptionFigures,
 }
 
 /// What the market looked like at one moment. It never changes: the next one is another value that
@@ -433,6 +451,20 @@ pub enum SideChange {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::stored::is_its_sample;
+
+    /// The records as the first version wrote them. Every later version reads these bytes.
+    #[test]
+    fn a_change_of_the_feed_quality_is_stored_in_the_bytes_of_its_first_version() {
+        let change = |from| FeedQualityChanged {
+            instrument: InstrumentId::Vix,
+            provider: Provider::Ibkr,
+            from,
+            to: FeedQuality::Stale,
+        };
+        is_its_sample(&change(Some(FeedQuality::Live)), "0301010102");
+        is_its_sample(&change(None), "03010002");
+    }
 
     #[test]
     fn a_series_key_is_the_contract_or_the_instrument() {
