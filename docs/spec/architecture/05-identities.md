@@ -250,30 +250,19 @@ the evidence, and for the text of an alert (17):
 - When the refusal is the rule working, it says so, so that nobody looks for a fault. It never advises to
   raise a limit or to loosen a filter to get a trade (REQ-SIG-018).
 
-**A code enters the registry only with its full entry written here first.** The implementer
-never invents a category, a text or an evidence schema. Entries are added milestone by
-milestone, each with the refusal path that returns it. The entries of M0:
+**A code enters the registry only with its full entry written here**, in the change that builds the
+refusal path which returns it. The implementer never invents a code. For a name that stands in this
+specification, the task that builds the path writes the category, the text and the evidence schema
+by the rules above, and the review of that task judges them. That needs no ADR and no new freeze,
+because the name and its meaning stand already (ADR-0049). The entries of M0:
 
 | `code` | `category` | `text` (template) | `evidence_schema` |
 |---|---|---|---|
-| `INVALID_SHAPE` | `SYSTEM` | "The request does not match the contract: {field}" | `{field: text, problem: text}` |
-| `UNKNOWN_ID` | `SYSTEM` | "No {kind} with id {id}" | `{kind: text, id: text}` |
-| `OUT_OF_SCOPE` | `SYSTEM` | "{value} is outside the closed set of {kind}" | `{kind: text, value: text}` |
-| `CONFIG_VALIDATION_FAILED` | `CONFIG` | "{target} was refused: {count} value(s) are not valid" | `{target: text, problems: list of {field: text, problem: text}}`. `target` is the definition id, or the text `config` for a settings draft: such a draft can span sections (19 §4), so each problem names its field |
-| `HALTED_RESUME_REQUIRED` | `MODE` | "The platform is halted: {halt_reason}" | `{halt_reason: text}`, an invariant name of 20 |
-
-These are the texts as M0 built them, and a test compares the code with this table. The first M1 task that
-touches the registry puts the texts below into the table and the code in one change, writes each `kind` as
-a plain noun ("draft", "instrument") in place of a type name, and removes this paragraph and the table
-under it (ADR-0047):
-
-| Code | Its text from M1 on |
-|---|---|
-| `INVALID_SHAPE` | "Intellect could not read a part of this request, so the request changed nothing. If you typed a value, correct it; if not, open the page again" |
-| `UNKNOWN_ID` | "Intellect cannot use this {kind}: it is not there, or something newer has replaced it. The request changed nothing. Open the page again and repeat the step" |
-| `OUT_OF_SCOPE` | "Intellect does not work with the {kind} {value}. The list is fixed on purpose. Choose one from the list" |
-| `CONFIG_VALIDATION_FAILED` | "Nothing was changed: {count} value(s) cannot be used as they are. Each one is named with its reason. Correct them and save again" |
-| `HALTED_RESUME_REQUIRED` | "Intellect has halted, because one of its own checks failed. It takes no new entry and no change until you press Resume at the top of the page. You can still close positions and cancel orders. The cause is shown there and has to be gone first. If you have just sent a change, check after the Resume whether it was stored" |
+| `INVALID_SHAPE` | `SYSTEM` | "Intellect could not read a part of this request, so the request changed nothing. If you typed a value, correct it; if not, open the page again" | `{field: text, problem: text}` |
+| `UNKNOWN_ID` | `SYSTEM` | "Intellect cannot use this {kind}: it is not there, or something newer has replaced it. The request changed nothing. Open the page again and repeat the step" | `{kind: text, id: text}`. `kind` is a plain noun ("draft"), never a type name |
+| `OUT_OF_SCOPE` | `SYSTEM` | "Intellect does not work with the {kind} {value}. The list is fixed on purpose. Choose one from the list" | `{kind: text, value: text}`. `kind` is a plain noun ("instrument"), never a type name |
+| `CONFIG_VALIDATION_FAILED` | `CONFIG` | "Nothing was changed: {count} value(s) cannot be used as they are. Each one is named with its reason. Correct them and save again" | `{target: text, problems: list of {field: text, problem: text}}`. `target` is the definition id, or the text `config` for a settings draft: such a draft can span sections (19 §4), so each problem names its field |
+| `HALTED_RESUME_REQUIRED` | `MODE` | "Intellect has halted, because one of its own checks failed. It takes no new entry and no change until you press Resume at the top of the page. You can still close positions and cancel orders. The cause is shown there and has to be gone first. If you have just sent a change, check after the Resume whether it was stored" | `{halt_reason: text}`, an invariant name of 20 |
 
 The entries added by ADR-0040, each built with its refusal path in the milestone that builds the
 path:
@@ -344,6 +333,7 @@ names used by more than one section, and 19 §3 lists the ones a UI operation ca
 `TRADE_WINDOW_CLOSED`, `SIGNAL_COOLING`, `STRATEGY_RULE_FAILED`,
 `NO_STRIKE_IN_TOLERANCE`, `VOG_NO_GO`, `VOG_INSUFFICIENT_DATA`, `SIZE_BELOW_ONE_CONTRACT`,
 `RISK_BUDGET_EXCEEDED`, `POSITION_COST_EXCEEDED`, `INSUFFICIENT_BUYING_POWER`, `INTENT_TERMS_CHANGED`,
+`INTENT_VOID`, `INTENT_EXPIRED`,
 `RISK_DAILY_LOSS`, `RISK_MAX_POSITIONS`, `RISK_ORDER_RATE`, `RISK_FAT_FINGER`, `KILL_SWITCH`,
 `ENTRIES_DISABLED`, `VENUE_ADAPTER_UNAVAILABLE`, `EXPOSURE_RECONCILING`,
 `ORDER_UNKNOWN`, `PROTECTION_STATE_UNKNOWN`, `TARGET_PROVENANCE_BROKEN`, `COMBO_UNSUPPORTED`,

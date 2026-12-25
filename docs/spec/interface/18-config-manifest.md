@@ -198,7 +198,7 @@ does not fit, it journals one version with the cause `UPDATE`, after this build'
 | `instrument.{instrument}.strike_step` | px | per seed | > 0 | RESTART | REQ-G-004 |
 | `instrument.{instrument}.tick_grid` | list | per seed | ascending tiers | RESTART | REQ-MD-008 |
 | `instrument.{instrument}.calendar` | enum calendar | per seed | the calendars shipped as data files | RESTART | REQ-MD-017 |
-| `instrument.{instrument}.display_order` | int | SPX 1, SPY 2, QQQ 3 | 1–99 | HOT | REQ-G-004 |
+| `instrument.{instrument}.display_order` | int | SPX 1, SPY 2, QQQ 3, VIX 4 | 1–99 | HOT | REQ-G-004 |
 | `instrument.{instrument}.strike_window` | int | 20 | 5–60 | NEXT_FLAT | REQ-MD-007 |
 | `md.exec_quote_max_age_ms` | ms | 2000 | 250–15,000 | HOT | REQ-MD-015 |
 | `md.greeks_max_age_ms` | ms | open (§Open figures) | > 0 | HOT | REQ-MD-014 |

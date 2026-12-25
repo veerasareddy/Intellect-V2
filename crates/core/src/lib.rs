@@ -18,3 +18,4 @@ pub mod scope;
 pub mod signal_types;
 mod stored;
 pub mod time;
+pub mod trading_types;

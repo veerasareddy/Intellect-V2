@@ -13,6 +13,7 @@ compile_error!(
 );
 
 pub mod bridge;
+mod download;
 mod lifecycle;
 mod self_check;
 
@@ -41,6 +42,14 @@ pub fn may_navigate(url: &Url, dev_server: Option<&Url>) -> bool {
     };
     let bundled = url.scheme() == scheme && url.host_str() == Some(host) && url.port().is_none();
     bundled || dev_server.is_some_and(|dev| url.origin() == dev.origin())
+}
+
+/// What the window lets the web view follow. WebKitGTK asks here about a download link before it
+/// turns it into a download (`download`), so on Linux what a page of the app made is followed too.
+/// The other two web views do not ask.
+pub fn may_follow(url: &Url, dev_server: Option<&Url>) -> bool {
+    may_navigate(url, dev_server)
+        || (cfg!(target_os = "linux") && download::from_the_app(url, dev_server))
 }
 
 #[cfg(test)]

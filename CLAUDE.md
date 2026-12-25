@@ -23,9 +23,11 @@ The owner froze the specification on 2026-12-23 (`DESIGN_FROZEN`, decision D-44;
 ADR-0035), renewed the freeze the same day with ADR-0036 (decision D-47) and five times on
 2026-12-24, with ADR-0037 (decision D-51), with ADR-0038 and ADR-0039 (decision D-56), with
 ADR-0040 to ADR-0043 (decision D-61), with ADR-0044 to ADR-0047 (decision D-66) and with ADR-0048
-(decision D-68). A change to it needs an ADR, the owner's approval and a new freeze; writing a
-result into a cell or a licence row of 31 is not such a change: it needs the strict review and the
-owner's merge (31 §2, §6).
+(decision D-68), and once on 2026-12-25, with ADR-0049 (decision D-70). A change to it needs an ADR,
+the owner's approval and a new freeze. Two things are not such a change: a result written into a
+cell or a licence row of 31, which needs the strict review and the owner's merge (31 §2, §6), and
+the entry of a reason code whose name the specification reserves, which the task that builds its
+refusal path writes and its review judges (05 §5).
 
 The owner approved the M0 task list on 2026-12-23 (decision D-45;
 `docs/proposals/2026-12-23-m0-task-list.md`) and signed M0 off on 2026-12-24 (decision D-65). He

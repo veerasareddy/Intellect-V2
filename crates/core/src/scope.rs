@@ -12,7 +12,8 @@ use std::str::FromStr;
 /// Why a name of this module was refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ScopeError {
-    /// `value` is not in the closed set `kind`: the evidence of `OUT_OF_SCOPE`.
+    /// `value` is not in the closed set that the plain noun `kind` names: the evidence of
+    /// `OUT_OF_SCOPE`.
     OutOfScope { kind: &'static str, value: String },
     /// The text is empty or has a character other than an upper-case letter or a digit. The error
     /// does not repeat it, because it may be a real account number.
@@ -37,7 +38,8 @@ impl fmt::Display for ScopeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::OutOfScope { kind, value } => {
-                write!(f, "{value} is outside the closed set of {kind}")
+                let text = ReasonCode::OutOfScope.entry().text;
+                f.write_str(&text.replace("{kind}", kind).replace("{value}", value))
             }
             Self::NotAnAccountNumber => {
                 f.write_str("an account number is upper-case letters and digits")
@@ -50,10 +52,14 @@ impl fmt::Display for ScopeError {
 
 impl Error for ScopeError {}
 
-/// The one definition of the closed sets. Those of `enums` refuse with another error. The journal
-/// stores the position of a value, so a new value goes at the end of its set.
+/// The one definition of the closed sets, each with the plain noun for a refusal. Those of `enums`
+/// refuse with another error. The journal stores the position of a value, so a new value goes at
+/// the end of its set.
 macro_rules! closed_sets {
-    ($($(#[$doc:meta])* $name:ident { $($variant:ident = $text:literal),+ $(,)? })+) => {$(
+    ($(
+        $(#[$doc:meta])*
+        $name:ident $noun:literal { $($variant:ident = $text:literal),+ $(,)? }
+    )+) => {$(
         $(#[$doc])*
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
         pub enum $name {
@@ -80,7 +86,7 @@ macro_rules! closed_sets {
                 match text {
                     $($text => Ok(Self::$variant),)+
                     _ => Err(ScopeError::OutOfScope {
-                        kind: stringify!($name),
+                        kind: $noun,
                         value: text.to_owned(),
                     }),
                 }
@@ -91,11 +97,11 @@ macro_rules! closed_sets {
 
 closed_sets! {
     /// A broker session or the built-in simulator (REQ-G-003).
-    VenueId { Ibkr = "ibkr", Tastytrade = "tastytrade", Sim = "sim" }
+    VenueId "broker" { Ibkr = "ibkr", Tastytrade = "tastytrade", Sim = "sim" }
     /// An instrument of the registry (REQ-G-004). The VIX is for analytics only.
-    InstrumentId { Spx = "SPX", Spy = "SPY", Qqq = "QQQ", Vix = "VIX" }
+    InstrumentId "instrument" { Spx = "SPX", Spy = "SPY", Qqq = "QQQ", Vix = "VIX" }
     /// The index or ETF under a contract. It has no value for the VIX, so no order can name it.
-    UnderlyingId { Spx = "SPX", Spy = "SPY", Qqq = "QQQ" }
+    UnderlyingId "underlying" { Spx = "SPX", Spy = "SPY", Qqq = "QQQ" }
 }
 
 impl TryFrom<InstrumentId> for UnderlyingId {
@@ -107,7 +113,7 @@ impl TryFrom<InstrumentId> for UnderlyingId {
             InstrumentId::Spy => Ok(Self::Spy),
             InstrumentId::Qqq => Ok(Self::Qqq),
             InstrumentId::Vix => Err(ScopeError::OutOfScope {
-                kind: "UnderlyingId",
+                kind: "underlying",
                 value: instrument.to_string(),
             }),
         }
@@ -137,7 +143,7 @@ impl FromStr for OptionClass {
             Ok(Self(text.to_owned()))
         } else {
             Err(ScopeError::OutOfScope {
-                kind: "OptionClass",
+                kind: "option class",
                 value: text.to_owned(),
             })
         }
@@ -292,30 +298,33 @@ mod tests {
     #[test]
     fn t_g_010_any_other_venue_or_instrument_is_out_of_scope() {
         macro_rules! check {
-            ($name:ident, $inside:expr, $outside:expr) => {
+            ($name:ident, $noun:literal, $inside:expr, $outside:expr) => {
                 let texts: Vec<_> = $name::ALL.iter().map(ToString::to_string).collect();
                 assert_eq!(texts, $inside);
                 for (value, text) in $name::ALL.iter().zip(&texts) {
                     assert_eq!(text.parse(), Ok(*value));
                 }
                 for text in $outside {
-                    let refused = Err(out_of_scope(stringify!($name), text));
+                    let refused = Err(out_of_scope($noun, text));
                     assert_eq!(text.parse::<$name>(), refused);
                 }
             };
         }
         check!(
             VenueId,
+            "broker",
             ["ibkr", "tastytrade", "sim"],
             ["dxfeed", "schwab", "IBKR", " ibkr", "ibkr ", ""]
         );
         check!(
             InstrumentId,
+            "instrument",
             ["SPX", "SPY", "QQQ", "VIX"],
             ["ES", "IWM", "SPXW", "spx", " SPX", "SPX ", ""]
         );
         check!(
             UnderlyingId,
+            "underlying",
             ["SPX", "SPY", "QQQ"],
             ["VIX", "ES", "SPXW", "spx", " SPX", "SPX ", ""]
         );
@@ -332,7 +341,7 @@ mod tests {
                 }
                 Err(error) => {
                     assert_eq!(*instrument, InstrumentId::Vix);
-                    assert_eq!(error, out_of_scope("UnderlyingId", "VIX"));
+                    assert_eq!(error, out_of_scope("underlying", "VIX"));
                 }
             }
         }
@@ -346,8 +355,14 @@ mod tests {
         assert_eq!(entry.code, "OUT_OF_SCOPE");
         let fields: Vec<_> = entry.evidence_schema.iter().map(|f| f.name).collect();
         assert_eq!(fields, ["kind", "value"]);
-        let text = entry.text.replace("{kind}", "InstrumentId");
-        assert_eq!(error.to_string(), text.replace("{value}", "ES"));
+        assert_eq!(
+            error.to_string(),
+            "Intellect does not work with the instrument ES. The list is fixed on purpose. Choose \
+             one from the list"
+        );
+        // A name that looks like a place in the text stays as it is.
+        let strange = out_of_scope("broker", "{kind}{value}").to_string();
+        assert!(strange.contains("the broker {kind}{value}. "), "{strange}");
 
         for other in [
             ScopeError::NotAnAccountNumber,
@@ -364,7 +379,7 @@ mod tests {
             assert_eq!(text.parse::<OptionClass>().unwrap().to_string(), text);
         }
         for text in ["", "ABCDEFG", "spxw", "SPXw", "SPX:", "SPX ", " SPX", "É"] {
-            let refused = Err(out_of_scope("OptionClass", text));
+            let refused = Err(out_of_scope("option class", text));
             assert_eq!(text.parse::<OptionClass>(), refused);
         }
     }

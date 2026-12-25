@@ -1,0 +1,17 @@
+{"exchanges":[
+{"line":{"op":"system.version","request":{}},
+ "answer":{"build_version":"unknown","build_commit":"unknown","contract_version":"fb444993c92ed120540e03925b89449354b9a13326c33028c0d3f98bdab892bb"},
+ "events":[]},
+{"line":{"op":"subscribe","topics":["config"]},
+ "answer":null,
+ "events":[{"v":1,"topic":"config","kind":"snapshot","seq":0,"ts_ns":1767225600000000000,"data":{"version":1,"waiting":[]}}]},
+{"line":{"op":"config.section","request":{"section":"Updates & Backups"}},
+ "answer":{"version":1,"values":{"backups.keep":14},"waiting":[]},
+ "events":[]},
+{"line":{"op":"config.section","request":{"section":"No such section"}},
+ "answer":{"reason_code":"UNKNOWN_ID","message":"Intellect cannot use this section: it is not there, or something newer has replaced it. The request changed nothing. Open the page again and repeat the step","evidence":{"id":"No such section","kind":"section"}},
+ "events":[]},
+{"line":{"op":"config.apply","request":{"command_id":"019b76da-a87b-7f5a-875c-000000000001","idempotency_key":"0000000000000000000000000000000000000000000000000000000000000001","body":{"draft_hash":"none"}}},
+ "answer":{"reason_code":"UNKNOWN_ID","message":"Intellect cannot use this draft: it is not there, or something newer has replaced it. The request changed nothing. Open the page again and repeat the step","evidence":{"id":"none","kind":"draft"}},
+ "events":[]}
+]}

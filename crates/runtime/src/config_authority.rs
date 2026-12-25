@@ -771,7 +771,9 @@ mod tests {
         let mut expected = foreign(1, body, vec![]);
         expected.event_id = record.event_id;
         expected.idempotency_key = key.parse().unwrap();
-        let Event::ConfigVersionApplied(event) = &mut expected.event;
+        let Event::ConfigVersionApplied(event) = &mut expected.event else {
+            panic!("not a version: {expected:?}");
+        };
         event.cause = ConfigCause::Defaults;
         assert_eq!((seq, record), (1, expected));
     }
@@ -856,7 +858,9 @@ mod tests {
         // Nothing of them is left behind: the line starts from 14.
         assert_eq!(change(&mut authority, 80, [(KEEP, 16)]), applied(2));
         let (_, record) = temp.record(81).unwrap();
-        let Event::ConfigVersionApplied(event) = record.event;
+        let Event::ConfigVersionApplied(event) = record.event else {
+            panic!("not a version: {record:?}");
+        };
         assert_eq!(event.changes, [line(KEEP, ["14", "16"])]);
     }
 
@@ -1033,7 +1037,8 @@ mod tests {
             "at": "24:00: the time of day is not HH:MM, from 00:00 to 23:59",
             "basis": "LAST is not one of: BID, MID, ASK",
             "cap": "0.99 is outside the bounds 1.00 to 1000000.00",
-            "classes": "spy: spy is outside the closed set of OptionClass",
+            "classes": "spy: Intellect does not work with the option class spy. The list is \
+                fixed on purpose. Choose one from the list",
             "flag": "the setting does not take such a value",
             // The settings of a strategy are in the versions of its definition.
             "lane.first.on": "the manifest has no such field",

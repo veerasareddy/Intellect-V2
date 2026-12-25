@@ -89,7 +89,7 @@ macro_rules! words {
 }
 pub(crate) use words;
 
-/// The right of an option in the words of the pages. A contract id and the journal have `C` and `P`.
+/// The right of an option in the words of the pages. A contract id and the journal have `C`, `P`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum OptionSide {
