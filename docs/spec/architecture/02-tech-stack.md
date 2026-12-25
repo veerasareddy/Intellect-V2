@@ -22,7 +22,7 @@ A new dependency needs an ADR (ADR-0034).
 | tastytrade | `reqwest` + `rustls`; `tokio-tungstenite` for the account and DXLink streams | One serialized token store; a refresh is never run twice at once | V1 lesson: concurrent refreshes invalidated the token |
 | Simulator | `adapters::sim` (SimBroker, the one fill model), `adapters::replay` (recorded data as a feed) | The only fill model; used by backtest, replay, Dry Run and simulated manual orders (REQ-RSH-001) | One engine for research and trading |
 | Alerts | Telegram Bot API over `reqwest`; SMTP via `lettre` | Never on the trading path (REQ-ALR-003) | |
-| Time | `chrono`, `chrono-tz`, calendar data files, monotonic clock | All timestamps i64 nanoseconds; session dates in the calendar's named zone (REQ-A-032) | |
+| Time | `jiff` with the table of time zones that is built into it (feature `tzdb-bundle-always`, without its default features), calendar data files, monotonic clock | All timestamps i64 nanoseconds; session dates in the calendar's named zone (REQ-A-032). The computer's own table of zones is never read, so a session is the same on every system (ADR-0050) | |
 | Observability | `tracing` with `tracing-subscriber`, `hdrhistogram`; figures shown in the Dashboard Diagnostics drawer | Every pipeline stage stamped (REQ-PERF-005). No metrics endpoint, no telemetry (REQ-SEC-007) | |
 | Secrets | OS keychain via `keyring` | Never in a file, log or database (REQ-SEC-003) | |
 | Password hash | `argon2` (RustCrypto), without its default features | Only for the owner's password and recovery code, with the parameters of 21 §1 (REQ-SEC-001) | Argon2id from the family of `sha2`, not written by us (ADR-0045) |

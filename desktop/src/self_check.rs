@@ -8,7 +8,7 @@ use std::fmt;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{self, ExitCode};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -41,6 +41,22 @@ const BANNER: &str = "SIMULATED DATA — NO LIVE TRADING / NO MESSAGES SENT";
 const KEEP: u64 = 15;
 /// Another origin, at a name that never resolves (RFC 2606).
 const AWAY: &str = "https://self-check.invalid/";
+
+/// Characters of one to four bytes, repeated to about a megabyte.
+const PIECE: &str = "Grüße, \"1 €\" = 漢字 𝄞\n";
+const PIECES: usize = 1_000_000 / PIECE.len();
+/// How often the second export repeats it: it differs from the first.
+const PIECES_AGAIN: usize = 3;
+
+/// The export that `first` saves twice, and the name that the second one gets. The web view
+/// numbers a name that the person's Downloads folder holds, so the process id is part of it.
+fn export() -> String {
+    format!("self-check-{}.json", process::id())
+}
+
+fn export_again() -> String {
+    format!("self-check-{} (1).json", process::id())
+}
 
 /// The text of the notice that can be seen: `textContent` alone also reads a hidden one.
 const READ_BANNER: &str = r#"[...document.querySelectorAll('[role="note"][aria-label="Simulated data notice"]')].find((notice) => notice.checkVisibility({ opacityProperty: true, visibilityProperty: true }))?.textContent ?? null"#;
@@ -188,6 +204,8 @@ struct Report {
 pub(crate) struct Check {
     step: Step,
     file: PathBuf,
+    /// Where the downloads of this check go.
+    downloads: PathBuf,
     /// Whether this is a development build, which loads the dev server.
     dev: bool,
     limit: Duration,
@@ -199,18 +217,24 @@ pub(crate) struct Check {
 }
 
 impl Check {
-    pub(crate) fn new(step: Step, file: PathBuf, dev: bool) -> Self {
+    pub(crate) fn new(step: Step, file: PathBuf, data_dir: &Path, dev: bool) -> Self {
         // The result of an earlier run must not stand for this one.
         let _ = fs::remove_file(&file);
         Self {
             step,
             file,
+            downloads: data_dir.join("downloads"),
             dev,
             limit: LIMIT,
             asked: AtomicBool::new(false),
             refused: AtomicBool::new(false),
             report: Mutex::default(),
         }
+    }
+
+    /// The folder below the data directory that stands where the person's Downloads folder does.
+    pub(crate) fn downloads(&self) -> PathBuf {
+        self.downloads.clone()
     }
 
     /// `first` saves a setting, so it takes only a folder without a database, never the owner's
@@ -315,7 +339,10 @@ impl Check {
             Step::First => {
                 self.record("the simulated-data banner is shown", self.banner(page))?;
                 self.record("the window stayed on the bundled pages", self.stays(page))?;
-                self.record("backups.keep = 15 is applied", self.applies(page))
+                self.record("backups.keep = 15 is applied", self.applies(page))?;
+                self.record("an export is saved and read back", self.exports(page))?;
+                self.record("a second export keeps the first", self.keeps(page))?;
+                self.record("a refused download leaves no file", self.leaves_none())
             }
             Step::Second => self.record("backups.keep is 15", self.kept(page)),
             Step::Instance => self.instance(page, raise_request),
@@ -360,6 +387,58 @@ impl Check {
         } else {
             Err(format!("the apply ended with {outcome}"))
         }
+    }
+
+    /// Saves about a megabyte as the pages do, and compares the whole file.
+    fn exports(&self, page: &impl Page) -> Result<(), String> {
+        let made = fs::create_dir_all(&self.downloads);
+        made.map_err(|error| format!("no folder for the downloads: {error}"))?;
+        self.value(page, &save("export", &export(), &blob(PIECES)))?;
+        self.holds(&export(), PIECES)
+    }
+
+    /// Asks for two downloads that are refused, and then for one of the same name as the first.
+    fn keeps(&self, page: &impl Page) -> Result<(), String> {
+        let away = "\"data:application/json,%7B%7D\"";
+        self.value(page, &save("away", "away.json", away))?;
+        self.value(page, &save("text", "refused.txt", &blob(PIECES_AGAIN)))?;
+        self.value(page, &save("again", &export(), &blob(PIECES_AGAIN)))?;
+        self.holds(&export_again(), PIECES_AGAIN)?;
+        self.holds(&export(), PIECES)
+    }
+
+    /// Looked at once the later export is there, so the refused ones have had their turn.
+    fn leaves_none(&self) -> Result<(), String> {
+        let files = self.files();
+        if files == [export_again(), export()] {
+            Ok(())
+        } else {
+            Err(format!("the folder has {files:?}"))
+        }
+    }
+
+    /// Waits until the file `name` holds exactly `pieces` pieces.
+    fn holds(&self, name: &str, pieces: usize) -> Result<(), String> {
+        let (path, expected) = (self.downloads.join(name), PIECE.repeat(pieces));
+        let held = self.until(|| {
+            let read = fs::read(&path).ok()?;
+            (read == expected.as_bytes()).then_some(())
+        });
+        held.map_err(|late| {
+            let files = self.files();
+            format!("{name} did not arrive whole {late}; the folder has {files:?}")
+        })
+    }
+
+    fn files(&self) -> Vec<String> {
+        let entries = fs::read_dir(&self.downloads)
+            .into_iter()
+            .flatten()
+            .flatten();
+        let names = entries.map(|entry| entry.file_name().to_string_lossy().into_owned());
+        let mut names: Vec<String> = names.collect();
+        names.sort();
+        names
     }
 
     fn kept(&self, page: &impl Page) -> Result<(), String> {
@@ -429,6 +508,22 @@ impl Check {
             }
         }
     }
+}
+
+/// A script that saves `address` under `name`, once. It does what `downloadText` of
+/// `ui/src/shared/download.ts` does: the two belong together.
+fn save(key: &str, name: &str, address: &str) -> String {
+    format!(
+        r#"(() => {{ const s = (window.__selfCheck ??= {{}}); if (!s.{key}) {{ s.{key} = true; const link = document.createElement("a"); link.href = {address}; link.download = "{name}"; link.click() }} return true }})()"#
+    )
+}
+
+/// The address of a blob that holds `pieces` pieces.
+fn blob(pieces: usize) -> String {
+    let piece = json!(PIECE);
+    format!(
+        r#"URL.createObjectURL(new Blob([{piece}.repeat({pieces})], {{ type: "application/json" }}))"#
+    )
 }
 
 /// A script that calls `command` through the bridge of the page the first time it runs, and gives
@@ -608,6 +703,8 @@ mod tests {
         close: Result<(), String>,
         visible: RefCell<Vec<Option<bool>>>,
         scripts: RefCell<Vec<String>>,
+        /// The files that the web view writes for each download, by the key of its script.
+        writes: Vec<(&'static str, String, String)>,
     }
 
     impl Fake {
@@ -626,6 +723,10 @@ mod tests {
                 // Taken from the end; the last one stays.
                 visible: RefCell::new(vec![Some(true), Some(false), Some(true)]),
                 scripts: RefCell::default(),
+                writes: vec![
+                    ("export", export(), PIECE.repeat(PIECES)),
+                    ("again", export_again(), PIECE.repeat(PIECES_AGAIN)),
+                ],
             }
         }
     }
@@ -639,6 +740,13 @@ mod tests {
                 let away = Url::parse(AWAY).unwrap();
                 if self.refuses {
                     self.check.navigated(&away, false);
+                }
+                json!(true)
+            } else if script.contains("link.click()") {
+                for (key, name, text) in &self.writes {
+                    if script.contains(&format!("s.{key} = true")) {
+                        fs::write(self.check.downloads.join(name), text).unwrap();
+                    }
                 }
                 json!(true)
             } else if script == STILL_HERE {
@@ -674,8 +782,9 @@ mod tests {
     }
 
     fn check(temp: &Temp, step: Step) -> Arc<Check> {
-        let mut check = Check::new(step, temp.result(), false);
+        let mut check = Check::new(step, temp.result(), &temp.0, false);
         assert_eq!(check.limit, LIMIT);
+        assert_eq!(check.downloads(), temp.0.join("downloads"));
         check.limit = Duration::from_millis(200);
         check.asked.store(true, Ordering::SeqCst);
         Arc::new(check)
@@ -703,14 +812,128 @@ mod tests {
         format!("{code:?}")
     }
 
-    const FIRST: [&str; 6] = [
+    const FIRST: [&str; 9] = [
         "the app is not a development build",
         "the page asked for system.version",
         "the simulated-data banner is shown",
         "the window stayed on the bundled pages",
         "backups.keep = 15 is applied",
+        "an export is saved and read back",
+        "a second export keeps the first",
+        "a refused download leaves no file",
         "the engine ended cleanly",
     ];
+
+    #[test]
+    fn the_first_step_saves_as_the_pages_do_and_asks_for_two_refused_downloads() {
+        let temp = Temp::new("saves");
+        let check = check(&temp, Step::First);
+        let page = Fake::new(&check);
+        check.run(&page, &temp.0.join("raise.request"), || Ok(()));
+        let scripts = page.scripts.borrow();
+        let saves: Vec<&String> = scripts.iter().filter(|s| s.contains(".click()")).collect();
+        let piece = json!(PIECE).to_string();
+        let blob = |n: usize| format!("new Blob([{piece}.repeat({n})]");
+        // The id keeps a file of the person's Downloads folder from changing the name.
+        let file = format!("self-check-{}.json", std::process::id());
+        let expected = [
+            ("export", file.as_str(), blob(PIECES)),
+            (
+                "away",
+                "away.json",
+                "\"data:application/json,%7B%7D\"".to_owned(),
+            ),
+            ("text", "refused.txt", blob(PIECES_AGAIN)),
+            ("again", file.as_str(), blob(PIECES_AGAIN)),
+        ];
+        assert_eq!(saves.len(), expected.len());
+        for (script, (key, name, address)) in saves.iter().zip(expected) {
+            assert!(script.contains(&format!("if (!s.{key}) {{ s.{key} = true;")));
+            assert!(
+                script.contains(&format!("link.download = \"{name}\"")),
+                "{script}"
+            );
+            assert!(script.contains(&address), "{key}");
+        }
+        // About a megabyte, with characters of two, three and four bytes.
+        assert!((999_000..=1_000_000).contains(&PIECE.repeat(PIECES).len()));
+        for length in 1..=4 {
+            assert!(PIECE.chars().any(|c| c.len_utf8() == length), "{length}");
+        }
+    }
+
+    /// Each row: what the web view writes wrongly, the check that fails and a part of its reason.
+    #[test]
+    fn a_download_that_is_not_as_asked_fails_its_check() {
+        type Spoil = fn(&mut Fake);
+        let first = format!("{} did not arrive whole", export());
+        let second = format!("{} did not arrive whole", export_again());
+        let cut = format!("{first} within 200ms; the folder has [\"{}\"]", export());
+        let cases: [(Spoil, usize, &str); 9] = [
+            // Nothing arrives.
+            (|page| page.writes.clear(), 5, &first),
+            // Cut short.
+            (|page| page.writes[0].2.truncate(PIECE.len()), 5, &cut),
+            // Of the same length, with one byte that differs.
+            (
+                |page| page.writes[0].2 = page.writes[0].2.replacen('G', "H", 1),
+                5,
+                &first,
+            ),
+            (
+                |page| page.writes[0].1 = "uuid.json".to_owned(),
+                5,
+                "[\"uuid.json\"]",
+            ),
+            (|page| page.writes.truncate(1), 6, &second),
+            // The second one replaced the first.
+            (|page| page.writes[1].1 = export(), 6, &second),
+            // Both stand, and the first was changed.
+            (
+                |page| page.writes.push(("again", export(), "x".to_owned())),
+                6,
+                &first,
+            ),
+            (
+                |page| {
+                    page.writes
+                        .push(("away", "away.json".to_owned(), "{}".to_owned()));
+                },
+                7,
+                "the folder has [\"away.json\", ",
+            ),
+            (
+                |page| {
+                    page.writes
+                        .push(("text", "refused.txt".to_owned(), String::new()));
+                },
+                7,
+                "\"refused.txt\"",
+            ),
+        ];
+        for (spoil, failed, reason) in cases {
+            let temp = Temp::new("download");
+            let check = check(&temp, Step::First);
+            let mut page = Fake::new(&check);
+            spoil(&mut page);
+            check.run(&page, &temp.0.join("raise.request"), || Ok(()));
+            let checks = written(&temp, "first");
+            assert_eq!(checks.len(), failed + 2, "{reason}: {checks:?}");
+            let (name, held, why) = &checks[failed];
+            assert_eq!((name.as_str(), *held), (FIRST[failed], false), "{reason}");
+            assert!(why.contains(reason), "{reason}: {why}");
+        }
+
+        let temp = Temp::new("no-folder");
+        fs::write(temp.0.join("downloads"), "").unwrap();
+        let check = check(&temp, Step::First);
+        check.run(&Fake::new(&check), &temp.0.join("raise.request"), || Ok(()));
+        let checks = written(&temp, "first");
+        assert!(
+            checks[5].2.starts_with("no folder for the downloads"),
+            "{checks:?}"
+        );
+    }
 
     #[test]
     fn every_check_of_the_first_step_holds_on_a_good_page() {
@@ -817,7 +1040,7 @@ mod tests {
     #[test]
     fn a_development_build_a_silent_page_and_a_bad_end_fail() {
         let temp = Temp::new("dev");
-        let mut dev = Check::new(Step::First, temp.result(), true);
+        let mut dev = Check::new(Step::First, temp.result(), &temp.0, true);
         dev.limit = Duration::from_millis(200);
         let dev = Arc::new(dev);
         dev.run(&Fake::new(&dev), &temp.0, || Ok(()));
@@ -956,7 +1179,8 @@ mod tests {
         assert_eq!(written(&temp, "instance").len(), 1);
 
         let temp = Temp::new("nowhere");
-        let mut nowhere = Check::new(Step::Second, temp.0.join("missing/result"), false);
+        let result = temp.0.join("missing/result");
+        let mut nowhere = Check::new(Step::Second, result, &temp.0, false);
         nowhere.limit = Duration::from_millis(200);
         nowhere.asked.store(true, Ordering::SeqCst);
         let nowhere = Arc::new(nowhere);
@@ -1003,7 +1227,7 @@ mod tests {
         let dir = DataDir::open(Some(&temp.0)).unwrap();
         let clock = Arc::new(SystemClock::start());
         let engine = Arc::new(Engine::start(&dir, clock, Box::new(RandomIds)).unwrap());
-        let check = Arc::new(Check::new(Step::First, temp.result(), false));
+        let check = Arc::new(Check::new(Step::First, temp.result(), &temp.0, false));
         let watched = check.watched(engine.clone());
         let section = r#"{"op":"config.section","request":{"section":"Updates & Backups"}}"#;
         assert!(watched.dispatch(section).unwrap().contains("backups.keep"));
@@ -1069,7 +1293,7 @@ mod tests {
             let dir = DataDir::open(Some(&temp.0)).unwrap();
             let clock = Arc::new(SystemClock::start());
             let engine = Arc::new(Engine::start(&dir, clock, Box::new(RandomIds)).unwrap());
-            let check = Arc::new(Check::new(Step::First, temp.result(), true));
+            let check = Arc::new(Check::new(Step::First, temp.result(), &temp.0, true));
             let app = mock(label);
             on_window(&check, app.handle(), &temp.0.join("raise.request"), &engine);
             let checks = written(&temp, "first");

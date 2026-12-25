@@ -36,15 +36,6 @@ words! {
     VenueId { Ibkr, Tastytrade, Sim }
 }
 
-// from studio.rs
-words! {
-    Stage {
-        FeedRx, BookPublished, Indicators, Rules, Vog, Proposed, Sized, Approved, OrderBuilt,
-        JournalCommitted, SocketWritten, VenueAck, FirstFill, ProtectWritten, ProtectAck,
-    }
-    WealthPlan { Wm231k, Wm232k, Wm235k, Wm2310k, Wm2320k }
-}
-
 /// The answer to `mode.get`, whose request is `NoFields`, and each message of the topic `mode`.
 #[derive(Debug, Serialize, TS)]
 pub struct Mode {

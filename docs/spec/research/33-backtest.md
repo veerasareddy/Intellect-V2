@@ -50,11 +50,26 @@ may raise them, never lower them below the measured ones (32 §5).
 
 ## 3. Replay feed
 
-`adapters::replay` reads the recorder's files (11) and the small sessions in `testdata/sessions/`
-and presents them through the same `MarketFeed` trait as a live provider. The MarketHub builds
+`storage` reads the recorder's files (10 §9), and `adapters::replay` plays them, and the small sessions in
+`testdata/sessions/`, through the same `MarketFeed` trait as a live provider. The MarketHub builds
 bars and indicators from them exactly as it does live; nothing is precomputed. Vendor data sets
 are converted once into the recorder's format by a registered converter, so the engine sees one
 format.
+
+**Earlier bars in a replay (ADR-0049).** A replay starts with no bar of its own. It gives each set of bars at its
+place in the file (10 §9), so no rule sees a bar before the engine that made the recording had it. A request for
+history is complete when two things together cover its span: complete sets that stand before that place, and the time
+since the recording of the series began in which the feed was connected and not stale (11 §3), because the engine under
+test has had the messages of that time. Until then the request stays open. It fails when the replay reaches a failure of
+that series, and at once when no later set of the series stands in the file. These bars are what that engine was given,
+and nothing is computed for the replay.
+
+**What else a replay does (ADR-0049).** It gives every series of the file from the place where its recording begins,
+whether the engine under test has subscribed it or not, and that engine keeps what it is given. So a strike that it
+looks at later than the recorded engine did has its quotes and its bars already. A request for the chain is answered
+with the last one before that place. At a `GAP` it forgets everything that it was given but the finished bars, and until
+the whole state is written again the feed counts as not connected. The replay declares the capabilities that the
+recorded feed declared.
 
 **The sample day (ADR-0045).** The app ships one synthetic session of SPX and VIX in `content/sessions/`,
 a plain text file with a version. A rule with a written seed made it; it holds no value of any provider.
@@ -180,6 +195,6 @@ That is why forward evidence on live data is required before approval (16 §8).
 | Test | Proves |
 |---|---|
 | T-RSH-001 | Each row of §2: no fill on an unqualified quote, never at the mid, never more than displayed size, latency respected |
-| T-RSH-002 | The recorder writes every scanned contract, the underlying and the VIX for a session; a replay of the file reproduces the quotes in order |
+| T-RSH-002 | The recorder writes what the feed sends of the underlying, the VIX and every subscribed contract for a session, and their earlier bars. A replay of the file gives the same messages in the same order, renews the age of no side that did not change, and gives no bar before its time. The cases: a side that vanishes, two changes with one receive time, a clock that was set back, a reconnect, a request for history over a time without a connection, a restart, a strike listed during the day, an answer that comes late, one that fails, a pause of the recorder, a lost message, an answer that comes in a gap, a contract that is given up, and a series that is subscribed later than in the recording |
 | T-RSH-003 | A study reproduces `results.json` exactly from its commit, checksums and settings |
 | T-TEST-014 | One session: identical decisions, trades and P&L through backtest, replay and Dry Run, when the three are given the same equity and no wealth plan lowers a size or refuses an entry; the values of the plan step are left out of the comparison |

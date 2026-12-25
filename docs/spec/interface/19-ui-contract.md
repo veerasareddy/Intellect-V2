@@ -390,7 +390,7 @@ the only ones about the owner, the brokers and the market that a locked app is g
 `COMMAND orders.preflight`
 
 ```json
-{ "venue": "ibkr", "account": "DU1234567", "contract": "SPXW:SPX:20261112:5900:C",
+{ "account": "ibkr:paper:DU1234567", "contract": "SPXW:SPX:20261112:5900:C",
   "side": "BUY", "qty": "10", "type": "LMT", "limit_px": "4.00",
   "target": { "enabled": true, "pct": "0.25" } }
 ```
@@ -407,7 +407,7 @@ Accepted answer:
   "route": { "manual_route": "ACCOUNT", "destination": "ibkr:paper:DU…4567", "real_money": false },
   "warnings": [],
   "can_submit": true,
-  "summary": { "cost": "4000.00", "target_px": "5.00" } }
+  "summary": { "cost": { "amount": "4000.00", "currency": "USD" }, "target_px": "5.00" } }
 ```
 
 Preflight runs the RiskAuthority's rails for the owner's quantity and shows each as one check;
@@ -490,7 +490,7 @@ does not survive a restart.
 
 ```json
 { "state": "DEGRADED",
-  "blocks": [ { "scope": "INSTRUMENT", "key": "SPX", "reason_code": "FEED_STALE" } ],
+  "blocks": [ { "scope": "INSTRUMENT", "key": "SPX", "reason_code": "FEED_STALE", "message": "…" } ],
   "halt": null }
 ```
 
@@ -909,14 +909,15 @@ arrive on the `spreads` topic.
 
 ### Scanner and Strategy Studio (REQ-STU-001 … REQ-STU-018)
 Every Studio command uses the command envelope of §1, and its outcome arrives on the `studio` topic.
+A command or a query on a definition that exists names it by `id`, beside the fields shown below (ADR-0049).
 **Scanner definition body** (there is one kind of scanner, ADR-0022; the catalogue names every `type`):
 ```json
 { "kind": "SCANNER", "name": "My SPX momentum", "catalogue_version": 7,
-  "instrument": "SPX", "timeframe": "5m", "direction": "CALL",
+  "instrument": "SPX", "direction": "CALL",
   "condition": { "group": "ALL", "members": [
-    { "type": "ema_cross", "fast": 8, "slow": 21, "direction": "above" },
-    { "type": "rsi_threshold", "period": 14, "min": 55 },
-    { "type": "adx_threshold", "period": 14, "min": 20 } ] } }
+    { "type": "ema_cross", "look_at": "SPX", "time_frame": "5m", "fast": 8, "slow": 21, "direction": "above" },
+    { "type": "rsi_threshold", "look_at": "SPX", "time_frame": "5m", "period": 14, "min": 55 },
+    { "type": "adx_threshold", "look_at": "SPX", "time_frame": "15m", "period": 14, "min": 20 } ] } }
 ```
 **Strategy definition body** (the lane fields of 12 §4, with ids):
 ```json
@@ -939,7 +940,7 @@ makes a DRAFT of it, and is refused with `UNKNOWN_ID` while a scanner it listens
 `{"id":"st_m2x9d1ab","draft_version":4,"state":"VALIDATED","warmup_bars":{"sc_7f3k2q4m":34},"slot_use":{"current":61,"adds":8,"limit":95},"draft_hash":"9f1c…"}`
 or `{"state":"REJECTED","reason_code":"RULE_PARAMETER_INVALID","evidence":{"path":"condition.members[1].min","allowed":"0–100","got":155}}`.
 `slot_use` counts market-data subscriptions against the provider's certified capacity (REQ-STU-014).
-**Preview** `COMMAND studio.preview` (no body; it runs the draft saved beside the definition, or the applied version when there is none) → accepted with the result:
+**Preview** `COMMAND studio.preview` (`id` alone; it runs the draft saved beside the definition, or the applied version when there is none) → accepted with the result:
 `{"engine":"REPLAY","label":"SIMULATED · …","kind":"SCANNER|STRATEGY","draft_hash":"9f1c…","sessions":5,"synthetic_sessions":1,"from":…,"to":…,"counts":[{"key":"moments","count":815},…],"samples":[{"at":…,"outcome":"SIGNAL|ENTRY|BYPASSED|OUTSIDE_WINDOW|COOLING|ONLY_IF_FAILED|ONLY_IF_SKIPPED|NO_STRIKE|NO_GO_WAIT|NO_GO|INSUFFICIENT_DATA","scanner":"…","contract":"…","strike":…,"premium":…,"gates":[{"name":"signal|only_if|confirm","verdict":"PASS|FAIL|SKIP","recorded":[{"path":[0],"on":"…","frame":"2m","type":"…","result":"PASS|FAIL|SKIP|NOT_EVALUATED","reason":"CODE: text"}],"note":"bars:150/200"}]}],"samples_total":78,"skipped":[{"code":"INSUFFICIENT_BARS","count":3}],"conditions":[{"gate":"signal","path":[0],"type":"…","on":"…","frame":"2m","pass":14,"fail":615,"skip":0,"not_evaluated":0}],"notes":["…"]}`.
 `counts` for a scanner are `moments` (judged), `passed` (every condition true), `cooled` (held back by its cooldown) and `fired`; for a strategy they are `heard` and the number of signals that ended in each outcome. A scanner is judged at every close of its smallest time frame, on completed bars only; it fires at most one strike per direction, the one nearest the middle of its premium band, with its cooldown per contract (REQ-SIG-003). A strategy takes each signal through the trade window, cooling, Only-if, strike selection, the wait after a NO-GO and VOG with its data rules and bypass, in that order (REQ-SIG-006); the limit on open trades is not judged. A condition the engine cannot judge on that chart is SKIP with a reason code, never PASS (`INSUFFICIENT_BARS`, `STALE`, `NO_BARS`, `NO_VALUE`, `NO_VOLUME`, `FRAME_NOT_BUILT`, `NOT_BUILT`). `engine` is always `REPLAY`: Preview runs on the Rust replay engine with the one evaluator (REQ-STU-006, ADR-0028). No order is placed, no message is sent, no subscription changes. The engine remembers the `draft_hash` it last previewed for each definition. `synthetic_sessions` counts those of `sessions` that were made and not recorded; when it is above zero the screen says so beside the result. A Preview with no session to replay is refused with `NO_SESSION_TO_REPLAY` and leaves the remembered hash as it was (12 §9.5).
 **Apply** `COMMAND studio.apply {"draft_hash":"9f1c…","base_version":2}` → accepted, then `{"state":"APPLIED","id":"st_m2x9d1ab","version":3,"config_version":88,"live_approved":false}`.

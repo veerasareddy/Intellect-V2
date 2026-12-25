@@ -14,7 +14,7 @@ The data directory is on the owner's machine and never in the repository (04 §1
 ├── intellect.db     the journal and its projections
 ├── market.db        bar cache
 ├── emergency.log    risk-reducing commands when the journal cannot commit
-├── recordings/      recorded quotes, one file per session date and instrument
+├── recordings/      recorded sessions, one file per session date and instrument
 ├── backups/
 └── logs/
 ```
@@ -26,7 +26,7 @@ The data directory is on the owner's machine and never in the repository (04 §1
 |---|---|---|---|
 | `intellect.db` | The append-only `journal` table (§2) and every projection table (§3 to §3c) | Journal writer | Forever |
 | `market.db` | Option and underlying bars, history-run times, the cache of venue contract references (§8) | Market-store writer | Option bars: 10 regular-hours sessions (REQ-MD-007); underlying and VIX bars: per frame, the longest history a condition or a figure needs on it (REQ-MD-025, 11 §4). The file can be deleted and refilled from the provider at any time |
-| `recordings/` | Recorded quotes of the scanned chains, the underlyings and the VIX (§9, REQ-RSH-002) | Market-store writer | No limit other than the owner's |
+| `recordings/` | Recorded sessions of the scanned chains, the underlyings and the VIX (§9, REQ-RSH-002) | Market-store writer | No limit other than the owner's |
 | `emergency.log` | The records §2 lists, written while the journal cannot commit | Emergency writer | Reset after its records are replayed into the journal |
 | `backups/` | Encrypted copies of `intellect.db` (§5) | Backup task | The last 14 (`backups.keep`) |
 | `logs/` | Redacted text logs (REQ-SEC-003) | Logger | Rotated |
@@ -260,6 +260,12 @@ The in-app alerts (17 §1a, ADR-0047) add `AlertClosed` (the cause is gone) and 
 `AlertIntentCreated` is written when an alert opens and each time it is raised again, and carries the whole
 row of `alert_inbox` (§3).
 
+**A Decision also records how the chosen strike stood at the signal:** the values of EMA 8, 21 and 50
+and of SMA 18, the states MOM, ACCEL and ZERO of Moxy (11 §5), how many of the last Heikin-Ashi bars were green
+and of how many, and the number of its bars, as the snapshot of the signal held them. The Trade Story
+page shows them (REQ-UI-035) and they judge nothing. A value that the snapshot did not hold is recorded as
+missing (ADR-0050).
+
 **The ConfigReceipt has no record of its own.** It is written inside the `DecisionRecorded` record
 of the trade's entry decision, so the decision and the configuration it was judged under commit
 together or not at all (REQ-CFG-009). Its resolved values are the values in force at that
@@ -395,7 +401,9 @@ CREATE TABLE executions (
   trade_id TEXT,                            -- the owning trade, or the EXTERNAL trade opened for it (REQ-A-023)
   native_contract TEXT NOT NULL,            -- the venue's own contract reference, as reported
   contract_id TEXT,                         -- NULL: the reference maps to no ContractId (delivered stock, 09 §5a)
-  side TEXT NOT NULL, qty INTEGER NOT NULL, px TEXT NOT NULL, ts_ns INTEGER NOT NULL, venue_ts_ns INTEGER,
+  side TEXT NOT NULL, qty INTEGER NOT NULL,
+  px TEXT,                                  -- NULL only for an outcome at expiry whose settlement price is not known yet (09 §5a)
+  ts_ns INTEGER NOT NULL, venue_ts_ns INTEGER,
   PRIMARY KEY (venue, environment, account, native_exec_id, correction_seq));
 
 CREATE TABLE lots (
@@ -498,7 +506,8 @@ CREATE TABLE decisions (
   decision_id TEXT PRIMARY KEY, ts_ns INTEGER NOT NULL, source TEXT NOT NULL,
   strategy_id TEXT, strategy_version INTEGER, scanner_id TEXT, scanner_version INTEGER, plan_epoch INTEGER,
   contract_id TEXT, outcome TEXT NOT NULL, reason_code TEXT,
-  gates_json TEXT NOT NULL, trace_json TEXT NOT NULL, book TEXT NOT NULL);
+  gates_json TEXT NOT NULL, trace_json TEXT NOT NULL, book TEXT NOT NULL,
+  strike_json TEXT);                       -- how the chosen strike stood at the signal (§2); NULL: no strike was chosen
 
 -- Never a credit. By itself the engine posts only the net result of a closed trade of the environment's
 -- accounts and its later corrections; opening balance, deposits, withdrawals and adjustments are owner
@@ -648,7 +657,7 @@ these tables in the same transaction.
 ```sql
 -- One row per id, for ever. A row is never deleted; an id is never reused (REQ-STU-001).
 CREATE TABLE definitions (
-  id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('UNDERLYING','OSS','STRATEGY')),
+  id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('SCANNER','STRATEGY')),
   origin TEXT NOT NULL CHECK (origin IN ('USER','TEMPLATE','IMPORT')),
   name TEXT NOT NULL,
   state TEXT NOT NULL CHECK (state IN ('DRAFT','ACTIVE','PAUSED','ARCHIVED')),
@@ -825,7 +834,8 @@ CREATE TABLE bars (
   series_key TEXT NOT NULL,          -- ContractId for an option, InstrumentId for an underlying
   timeframe_s INTEGER NOT NULL,      -- 60, 120, 300, 600, 900, 1800, 3600, 86400
   price_basis TEXT NOT NULL CHECK (price_basis IN ('MID','TRADE','MARK')),
-  provider TEXT NOT NULL CHECK (provider IN ('tastytrade','ibkr')),
+  provider TEXT NOT NULL CHECK (provider IN ('tastytrade','ibkr','synthetic')),
+                                     -- synthetic: only in the scratch file of a run (33 §5)
   bar_ts_ns INTEGER NOT NULL,        -- the bar's open time
   open INTEGER NOT NULL, high INTEGER NOT NULL, low INTEGER NOT NULL, close INTEGER NOT NULL,
   volume INTEGER,
@@ -863,33 +873,87 @@ CREATE TABLE contract_refs (
 ## 9. Recording files (REQ-RSH-002, REQ-MD-024, ADR-0027)
 
 One SQLite file per session date and instrument: `recordings/<YYYYMMDD>/<INSTRUMENT>.db`, for
-example `recordings/20270104/SPX.db`. The SPX file holds the SPX quotes and the quotes of every
-SPXW contract in the scan window; the VIX has its own file. What is recorded and why is in
+example `recordings/20270104/SPX.db`. The SPX file holds what the feed sent of SPX and of every
+subscribed SPXW contract; the VIX has its own file. What is recorded and why is in
 11 §4b; the provider terms that allow it are in 31.
 
 ```sql
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-  -- schema version, session date, instrument, provider, the 31 entry that allows the recording,
+  -- schema version, session date, instrument, provider (`synthetic` for an invented day), the 31 entry
+  -- that allows the recording (none for an invented day), what the feed declared that it can supply,
   -- sampling rule, app version, samples lost
 CREATE TABLE series (series_id INTEGER PRIMARY KEY, series_key TEXT NOT NULL UNIQUE);
   -- ContractId, or InstrumentId for the underlying and the VIX
-CREATE TABLE quotes (
-  series_id INTEGER NOT NULL REFERENCES series, recv_ts_ns INTEGER NOT NULL, row_no INTEGER NOT NULL,
-  bid INTEGER, ask INTEGER, bid_size INTEGER, ask_size INTEGER,     -- prices in micro-dollars
-  bid_source_ts_ns INTEGER, ask_source_ts_ns INTEGER,               -- provider timestamps (REQ-MD-014)
-  feed_epoch INTEGER NOT NULL, feed_seq INTEGER,
-  PRIMARY KEY (series_id, recv_ts_ns, row_no)) WITHOUT ROWID;
-CREATE TABLE greeks (                                               -- option contracts only
-  series_id INTEGER NOT NULL REFERENCES series, recv_ts_ns INTEGER NOT NULL, row_no INTEGER NOT NULL,
+CREATE TABLE feed_events (                                 -- the connection of the feed
+  msg_no INTEGER PRIMARY KEY, recv_ts_ns INTEGER NOT NULL, feed_epoch INTEGER NOT NULL,
+  event TEXT NOT NULL CHECK (event IN ('CONNECTED','DISCONNECTED','ALIVE','GAP')));    -- GAP: see below
+CREATE TABLE chains (                                      -- what the provider lists for the session date
+  msg_no INTEGER PRIMARY KEY, recv_ts_ns INTEGER NOT NULL, feed_epoch INTEGER NOT NULL, feed_seq INTEGER);
+CREATE TABLE chain_contracts (
+  msg_no INTEGER NOT NULL REFERENCES chains, series_id INTEGER NOT NULL REFERENCES series,
+  PRIMARY KEY (msg_no, series_id)) WITHOUT ROWID;
+CREATE TABLE quotes (                                      -- one row for each side that the message changed
+  msg_no INTEGER NOT NULL, side TEXT NOT NULL CHECK (side IN ('BID','ASK')),
+  series_id INTEGER NOT NULL REFERENCES series, recv_ts_ns INTEGER NOT NULL,
+  price INTEGER, size INTEGER,                             -- in micro-dollars; no price: nobody quotes the side
+  source_ts_ns INTEGER, feed_epoch INTEGER NOT NULL, feed_seq INTEGER,    -- the provider's time (REQ-MD-014)
+  PRIMARY KEY (msg_no, side)) WITHOUT ROWID;
+CREATE TABLE last_prices (                                 -- the last trade, or the value of an index
+  msg_no INTEGER PRIMARY KEY, series_id INTEGER NOT NULL REFERENCES series, recv_ts_ns INTEGER NOT NULL,
+  price INTEGER NOT NULL, size INTEGER, day_volume INTEGER,         -- an index has neither size nor volume
+  source_ts_ns INTEGER, feed_epoch INTEGER NOT NULL, feed_seq INTEGER);
+CREATE TABLE greeks (                                      -- option contracts only
+  msg_no INTEGER PRIMARY KEY, series_id INTEGER NOT NULL REFERENCES series, recv_ts_ns INTEGER NOT NULL,
   delta INTEGER, gamma INTEGER, theta INTEGER, vega INTEGER, iv INTEGER,   -- provider values × 1,000,000
-  open_interest INTEGER, source_ts_ns INTEGER,
-  PRIMARY KEY (series_id, recv_ts_ns, row_no)) WITHOUT ROWID;
+  source_ts_ns INTEGER, feed_epoch INTEGER NOT NULL, feed_seq INTEGER);
+CREATE TABLE open_interest (                               -- by itself: it never renews the age of the Greeks
+  msg_no INTEGER PRIMARY KEY, series_id INTEGER NOT NULL REFERENCES series, recv_ts_ns INTEGER NOT NULL,
+  open_interest INTEGER NOT NULL, source_ts_ns INTEGER, feed_epoch INTEGER NOT NULL, feed_seq INTEGER);
+CREATE TABLE bar_sets (                                    -- earlier bars, and bars that the provider sends
+  msg_no INTEGER PRIMARY KEY, series_id INTEGER NOT NULL REFERENCES series, recv_ts_ns INTEGER NOT NULL,
+  timeframe_s INTEGER NOT NULL, price_basis TEXT NOT NULL CHECK (price_basis IN ('MID','TRADE','MARK')),
+  provider TEXT NOT NULL CHECK (provider IN ('tastytrade','ibkr','synthetic')),
+  from_ts_ns INTEGER NOT NULL, to_ts_ns INTEGER NOT NULL,           -- the span that the set is for
+  complete INTEGER NOT NULL CHECK (complete IN (0,1)),              -- 1: all of the span is answered
+  problem TEXT CHECK (problem IS NULL OR complete = 0),    -- the request failed, in the provider's words
+  feed_epoch INTEGER NOT NULL, feed_seq INTEGER);
+CREATE TABLE bars (
+  msg_no INTEGER NOT NULL REFERENCES bar_sets, bar_ts_ns INTEGER NOT NULL,       -- the bar's open time
+  open INTEGER NOT NULL, high INTEGER NOT NULL, low INTEGER NOT NULL, close INTEGER NOT NULL,
+  volume INTEGER, origin INTEGER NOT NULL CHECK (origin IN (1,2,3)),             -- as in §8
+  partial INTEGER NOT NULL DEFAULT 0 CHECK (partial IN (0,1)),
+  PRIMARY KEY (msg_no, bar_ts_ns)) WITHOUT ROWID;
 ```
 
 Greeks, implied volatility and open interest are stored exactly as the provider sent them (never
 recomputed), because strike selection reads them; a replay then sees the same inputs as the live
 session did (11 §4b).
 
+- **The place of a message (ADR-0049).** `msg_no` counts the messages of a session over all its files, and a
+  replay reads them in this order. After a restart the count and the epochs go on, so nothing from before it
+  looks current. An event of the connection concerns every instrument: it stands in each file, with the
+  same number.
+- **A quote (ADR-0049)** has a row for a side only when the message changed that side or took it away. The
+  other side keeps its time and its epoch, as in the live engine (11 §3a). When the engine ends the
+  subscription of a contract (11 §3), both sides are written as taken away.
+- **What may be left out (ADR-0049).** The sampling rule may leave out a value only when the file gets a newer
+  value of the same thing within the sampling interval: of the same side of the same quote, of the same last
+  price, of the same Greeks, of the same unfinished bar. So the last value before a rest and the last state of
+  each bar always stand there. Nothing else is left out.
+- **The whole state (ADR-0049).** A file begins with what the engine then holds: the state of the connection,
+  the listed contracts, and the quotes, last prices, Greeks and open interest, each with its own times. It
+  begins when its date becomes the session date (11 §3), or later at the start of the engine.
+- **A gap (ADR-0049).** The event `GAP` says that messages are missing from there until the whole state is written
+  again. The recorder writes it when it is switched off, when it loses a message, and when it opens the file
+  after a restart. When it goes on it writes the whole state, and then the bars by the next rule. What it lost
+  is counted.
+- **The bars (ADR-0049).** At every place outside a gap, a reader of the file holds the bars that the engine held
+  there. So the recorder writes, when the recording of a series begins and again after each gap, every bar that the
+  engine then holds and the file does not give, the unfinished one too: a complete set for each stretch of time in
+  which the engine knows of no missing bar, from the oldest day that it keeps (§8) on, and each failure that came in
+  the gap. A set that a provider sends later is written when it comes: an answer with the span that was asked for,
+  any other bar with its own, and a request that failed as a set without bars. A bar that the engine builds from the
+  rows of the file is not written: the replay builds it again.
 - Rows are only added. After the session the file is closed and never written again.
 - The sampling rate and the expected file size are set from a measurement in the first live-data
   milestone (27, ADR-0027 §3); until then no figure is assumed.

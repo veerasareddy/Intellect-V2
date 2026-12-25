@@ -10,10 +10,13 @@
 **Freeze renewed on 2026-12-24 (decision D-61):** with ADR-0040, ten of the accepted rows due before the M1 task list (decision D-50); ADR-0041, the exit path (decisions D-46 and D-50); ADR-0042, the stage a wealth plan has reached as an upper bound of a trade's size, under the risk settings (decision D-58); and ADR-0043, the paper sign-in of the capability spike (decision D-60). Section A of the first three names every changed text. Section B of ADR-0040 names the rows still not written; until a row's text is written and frozen, this text stands. The figures that ADR-0040 and ADR-0041 leave open are the owner's.
 **Freeze renewed on 2026-12-24 (decision D-66):** with the texts M1 needs: ADR-0044, stopping, starting again and the safety controls; ADR-0045, the owner, the first run, the sample day and the update by hand; ADR-0046, the trading rules of the first slice; and ADR-0047, the words of settings and refusals and the alerts in the app. D-64 names the accepted rows that wait for a later list; until a row's text is written and frozen, this text stands. The figures left open stay the owner's.
 **Freeze renewed on 2026-12-24 (decision D-68):** with ADR-0048: the owner's approval of the screens covers their look and layout, and each addition of 28 §1b is an exit condition of the milestone that builds it.
+**Freeze renewed on 2026-12-25 (decision D-70):** with ADR-0049: a recorded day holds everything that the engine was given, in the order in which it came, so that a replay judges as the engine did.
+**Freeze renewed on 2026-12-25 (decision D-71):** with ADR-0050: `jiff` is the date library, and ten small places are exact.
 
 A change to this specification needs a decision record, the owner's approval and a new freeze
 (`../adr/README.md`). Writing a result into a cell or a licence row of 31 is not such a change:
-it needs the strict review and the owner's merge (31 §2, §6).
+it needs the strict review and the owner's merge (31 §2, §6). Neither is the entry of a reason code
+whose name stands here already: the task that builds its refusal path writes it (05 §5).
 
 ## How to review
 

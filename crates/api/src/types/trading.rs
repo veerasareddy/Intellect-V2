@@ -3,12 +3,15 @@
 use crate::envelope::{Accepted, ShownReason, ts_ns_integer};
 use crate::ops::session::Reauth;
 use crate::types::identity::{Account, Id};
+use crate::types::market::ChartBars;
+use crate::types::studio::EvaluatedDefinition;
 use crate::types::system::PerBook;
 use crate::types::text::{Masked, OptionSide, Text, Word, words};
 use intellect_core::calendar::SessionDate;
+use intellect_core::config::VixBucket;
 use intellect_core::contract::{ContractId, ExpiryDate, ExposureKey};
 use intellect_core::enums::{
-    Book, Environment, ManagementPolicy, OrderType, Shield, Side, TradeOrigin,
+    Book, Environment, ManagementPolicy, OrderType, Shield, Side, TradeOrigin, VogOutcome,
 };
 use intellect_core::id::{DecisionId, EventId, OrderId, ReceiptId, TradeId};
 use intellect_core::num::{CurrencyCode, Money, Pct, Px, Qty, Reading};
@@ -36,21 +39,6 @@ words! {
     }
     Side { Buy, Sell }
     TradeOrigin { Strategy, Manual, External }
-}
-
-// from studio.rs
-words! {
-    Book { Live, Paper, Dry }
-    Shield { Rapid, Day }
-}
-
-// from studio.rs
-/// A definition at the version that was evaluated, with its name of today.
-#[derive(Debug, Serialize, TS)]
-pub struct EvaluatedDefinition {
-    pub id: String,
-    pub version: u32,
-    pub name: String,
 }
 
 /// The body of `orders.preflight`: what the owner's ticket asks for. Every check answers for these
@@ -667,12 +655,13 @@ pub struct TradesRequest {
     pub before: Option<Id<TradeId>>,
 }
 
-/// A win has a net result above zero, and a loss one below it (28 §5).
+/// A win has a net result above zero, a loss one below it (28 §5), and a flat trade one of zero.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum TradeResult {
     Win,
     Loss,
+    Flat,
 }
 
 /// The answer to `trades.list`, the newest first, whose last page is empty; and the snapshot of the
@@ -909,6 +898,176 @@ pub struct GrowthPoint {
     pub total: String,
 }
 
+/// The request of `stats.single`.
+#[derive(Debug, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct StatsRequest {
+    pub book: Word<Book>,
+    // The trades that closed in so many days up to today: 1 is today. `null` asks for all.
+    pub days: Option<NonZeroU32>,
+}
+
+/// The answer to `stats.single`: the statistics of 28 §5 over the single-leg trades of one book that
+/// closed in the days asked for, each at its current receipt. A list has no row without a trade.
+#[derive(Debug, Serialize, TS)]
+pub struct Statistics {
+    // Two kinds of closed trades that are not counted: those with a provisional receipt, and those
+    // in another currency than the rest.
+    pub provisional: u32,
+    pub other_currency: u32,
+    // `null` when no trade is counted.
+    pub summary: Option<StatsSummary>,
+    // In the currency of the summary.
+    pub curve: Vec<GrowthPoint>,
+    pub strategies: Vec<DefinitionStats>,
+    pub scanners: Vec<DefinitionStats>,
+    pub results: Vec<TradeShare<TradeResult>>,
+    // `null` for the trades that no order of Intellect closed.
+    pub exits: Vec<TradeShare<Option<Word<OrderMark>>>>,
+    pub sides: Vec<TradeShare<OptionSide>>,
+    pub entry_times: Vec<EntryTimes>,
+    pub vix: VixStats,
+    pub blocked: BlockedSignals,
+    pub execution: ExecutionQuality,
+}
+
+/// What a group of trades came to, of which there is at least one.
+#[derive(Debug, Serialize, TS)]
+pub struct GroupFigures {
+    pub trades: u32,
+    pub win_pct: Text<Pct>,
+    // The average net result.
+    pub expectancy: Amount,
+}
+
+#[derive(Debug, Serialize, TS)]
+pub struct StatsSummary {
+    #[serde(flatten)]
+    pub figures: GroupFigures,
+    pub wins: u32,
+    pub losses: u32,
+    pub flat: u32,
+    pub net: Amount,
+    #[serde(flatten)]
+    pub averages: WinsAndLosses,
+    pub best: Amount,
+    pub worst: Amount,
+    pub avg_hold_s: u64,
+    // The most wins, and the most losses, one after the other.
+    pub win_streak: u32,
+    pub loss_streak: u32,
+    // How deep the curve fell from a peak, and how far it is below its peak now.
+    pub max_drawdown: Amount,
+    pub from_peak: Amount,
+}
+
+/// `null` is what needs a win or a loss that there was not.
+#[derive(Debug, Serialize, TS)]
+pub struct WinsAndLosses {
+    pub avg_win: Option<Amount>,
+    pub avg_loss: Option<Amount>,
+    // All that was won, for each unit that was lost.
+    pub profit_factor: Option<Text<Reading>>,
+    // The average win for each unit of the average loss.
+    pub risk_reward: Option<Text<Reading>>,
+}
+
+/// The trades of one strategy or of one scanner over all its versions.
+#[derive(Debug, Serialize, TS)]
+pub struct DefinitionStats {
+    // The newest version that traded. `null` for the trades that no strategy opened.
+    pub definition: Option<EvaluatedDefinition>,
+    #[serde(flatten)]
+    pub figures: GroupFigures,
+    #[serde(flatten)]
+    pub averages: WinsAndLosses,
+    pub net: Amount,
+    pub last_20_expectancy: Amount,
+}
+
+/// The trades that have one thing in common, such as why they were exited.
+#[derive(Debug, Serialize, TS)]
+pub struct TradeShare<T> {
+    pub of: T,
+    pub trades: u32,
+    pub share_pct: Text<Pct>,
+    pub avg_net: Amount,
+}
+
+/// The trades by the time of their entry, in the zone of the strategy's `time_zone`.
+#[derive(Debug, Serialize, TS)]
+pub struct EntryTimes {
+    pub time_zone: String,
+    pub half_hours: Vec<HalfHour>,
+}
+
+#[derive(Debug, Serialize, TS)]
+pub struct HalfHour {
+    // Its first minute, such as `09:30`.
+    pub from: String,
+    #[serde(flatten)]
+    pub figures: GroupFigures,
+}
+
+#[derive(Debug, Serialize, TS)]
+pub struct VixStats {
+    // All of them, the lowest first.
+    pub buckets: Vec<VixBucketStats>,
+    pub without_reading: u32,
+}
+
+#[derive(Debug, Serialize, TS)]
+pub struct VixBucketStats {
+    pub bucket: Word<VixBucket>,
+    // `null` when no trade was entered at such a VIX.
+    pub figures: Option<GroupFigures>,
+}
+
+/// The signals that became no trade, by the reason.
+#[derive(Debug, Serialize, TS)]
+pub struct BlockedSignals {
+    pub total: u32,
+    pub reasons: Vec<BlockedReason>,
+}
+
+#[derive(Debug, Serialize, TS)]
+pub struct BlockedReason {
+    // As the newest of these signals has it.
+    pub reason: ShownReason,
+    pub signals: u32,
+    pub share_pct: Text<Pct>,
+}
+
+#[derive(Debug, Serialize, TS)]
+pub struct ExecutionQuality {
+    pub brokers: Vec<BrokerExecution>,
+    // From the first fill until the venue had taken the protective sell. `null` when no trade has
+    // both.
+    pub fill_to_protection: Option<FillToProtection>,
+}
+
+#[derive(Debug, Serialize, TS)]
+pub struct BrokerExecution {
+    pub venue: Word<VenueId>,
+    pub trades: u32,
+    // `null` when no entry had a limit.
+    pub slippage: Option<Slippage>,
+}
+
+#[derive(Debug, Serialize, TS)]
+pub struct Slippage {
+    pub entries: u32,
+    // The fill less the limit: below zero is a better price than the limit.
+    pub avg_ticks: Text<Reading>,
+}
+
+#[derive(Debug, Serialize, TS)]
+pub struct FillToProtection {
+    pub trades: u32,
+    pub p50_ms: u64,
+    pub p99_ms: u64,
+}
+
 /// The state of an order by its name in 08, without the cause that `core` keeps with some.
 #[derive(Debug, Serialize, TS)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -987,7 +1146,13 @@ pub struct Reject {
     pub venue_text: Option<VenueText>,
 }
 
-/// One record of the journal: a step of `trades.timeline`, and an entry of the topic `events`.
+/// The snapshot of the topic `events`: the last 150 records of the journal, the newest first.
+#[derive(Debug, Serialize, TS)]
+pub struct RecentEvents {
+    pub events: Vec<JournalEvent>,
+}
+
+/// One record of the journal: a step of `trades.timeline`, and each delta of the topic `events`.
 #[derive(Debug, Serialize, TS)]
 pub struct JournalEvent {
     pub event_id: Id<EventId>,
@@ -1038,6 +1203,43 @@ pub struct TradeTimeline {
     pub events: Vec<JournalEvent>,
 }
 
+/// The answer to `trades.study`, whose request is `TradeRequest`: how one closed trade was taken
+/// (REQ-UI-054). What started it and how it ended stands in the trade.
+#[derive(Debug, Serialize, TS)]
+pub struct TradeStudy {
+    pub trade: Trade,
+    // `null` when the engine did not decide the entry.
+    pub vog: Option<Word<VogOutcome>>,
+    // How it was protected, as fixed at the entry. `null` when it had none.
+    pub shield: Option<Word<Shield>>,
+    pub target_pct: Option<Text<Pct>>,
+    // The oldest first.
+    pub fills: Vec<StudyFill>,
+    // `null` when the bars are no longer kept (10 §3c).
+    pub charts: Option<StudyCharts>,
+}
+
+/// An execution at its own time and price.
+#[derive(Debug, Serialize, TS)]
+pub struct StudyFill {
+    // With milliseconds.
+    pub at: String,
+    pub side: Word<Side>,
+    pub qty: Text<Qty>,
+    pub px: Text<Px>,
+    // The price of the instrument at that moment. `null` when it is not known.
+    pub instrument_px: Option<Text<Px>>,
+}
+
+/// The bars around the trade with their lines.
+#[derive(Debug, Serialize, TS)]
+pub struct StudyCharts {
+    // In 15 minutes.
+    pub instrument: ChartBars,
+    // In 2 minutes.
+    pub option: ChartBars,
+}
+
 pub(crate) fn declarations(cfg: &Config) -> Vec<String> {
     vec![
         OrderTicket::decl(cfg),
@@ -1062,8 +1264,6 @@ pub(crate) fn declarations(cfg: &Config) -> Vec<String> {
         OrderPurpose::decl(cfg),
         OptionContract::decl(cfg),
         OrderTrace::decl(cfg),
-        // from studio.rs
-        EvaluatedDefinition::decl(cfg),
         Positions::decl(cfg),
         PositionsChanged::decl(cfg),
         Position::decl(cfg),
@@ -1109,15 +1309,36 @@ pub(crate) fn declarations(cfg: &Config) -> Vec<String> {
         Growth::decl(cfg),
         GrowthCurve::decl(cfg),
         GrowthPoint::decl(cfg),
+        StatsRequest::decl(cfg),
+        Statistics::decl(cfg),
+        GroupFigures::decl(cfg),
+        StatsSummary::decl(cfg),
+        WinsAndLosses::decl(cfg),
+        DefinitionStats::decl(cfg),
+        TradeShare::<()>::decl(cfg),
+        EntryTimes::decl(cfg),
+        HalfHour::decl(cfg),
+        VixStats::decl(cfg),
+        VixBucketStats::decl(cfg),
+        BlockedSignals::decl(cfg),
+        BlockedReason::decl(cfg),
+        ExecutionQuality::decl(cfg),
+        BrokerExecution::decl(cfg),
+        Slippage::decl(cfg),
+        FillToProtection::decl(cfg),
         OrderState::decl(cfg),
         PositionSide::decl(cfg),
         Amount::decl(cfg),
         Reject::decl(cfg),
+        RecentEvents::decl(cfg),
         JournalEvent::decl(cfg),
         Fact::decl(cfg),
         FactValue::decl(cfg),
         TradeRequest::decl(cfg),
         TradeTimeline::decl(cfg),
+        TradeStudy::decl(cfg),
+        StudyFill::decl(cfg),
+        StudyCharts::decl(cfg),
     ]
 }
 
@@ -1128,6 +1349,7 @@ mod tests {
     use intellect_core::contract::Holding;
     use intellect_core::id::CommandId;
     use intellect_core::reason::{Reason, ReasonCode};
+    use intellect_core::rule::TimeFrame;
     use serde::de::DeserializeOwned;
     use serde_json::{Value, from_value, json, to_value};
 
@@ -1159,6 +1381,11 @@ mod tests {
 
     fn usd(amount: &str) -> Amount {
         Money::parse(amount, "USD").unwrap().into()
+    }
+
+    /// An amount as a page gets it.
+    fn money(amount: &str) -> Value {
+        json!({"amount": amount, "currency": "USD"})
     }
 
     fn quote(bid: &str, ask: &str) -> ContractQuote {
@@ -1674,7 +1901,6 @@ mod tests {
     }
 
     fn written_totals() -> Value {
-        let money = |amount: &str| json!({"amount": amount, "currency": "USD"});
         json!({
             "real": {
                 "positions": 1, "working_orders": 2, "contracts": 10, "covered": 4,
@@ -2047,7 +2273,7 @@ mod tests {
             hold_s: Some(600),
             signal_to_fill_ms: Some(180),
             net: Some(usd("993.5")),
-            return_on_premium_pct: Some(Text("0.248375".parse().unwrap())),
+            return_on_premium_pct: Some(Text("0.2484".parse().unwrap())),
             receipt: Some(TradeReceipt {
                 receipt_id: id(EVENT),
                 status: ReceiptName::Final,
@@ -2074,7 +2300,7 @@ mod tests {
                 "opened": AT, "closed": AT, "qty": "10", "entry_px": "4.00", "exit_px": "5.00",
                 "exit_reason": "FILL_PROTECTION", "hold_s": 600, "signal_to_fill_ms": 180,
                 "net": {"amount": "993.50", "currency": "USD"},
-                "return_on_premium_pct": "0.248375",
+                "return_on_premium_pct": "0.2484",
                 "receipt": {"receipt_id": EVENT, "status": "FINAL"},
             }]})
         );
@@ -2221,7 +2447,6 @@ mod tests {
     #[test]
     fn t_api_045_a_revised_receipt_shows_the_figures_before_it() {
         let written = |net: &str| {
-            let money = |amount: &str| json!({"amount": amount, "currency": "USD"});
             json!({
                 "lots": [{
                     "opened_by": "0000e0d5.01", "closed_by": ["0000e0d5.02"], "qty": "10",
@@ -2308,7 +2533,6 @@ mod tests {
             card(VenueId::Ibkr, Some(account(None, None))),
             card(VenueId::Tastytrade, None),
         ];
-        let money = |amount: &str| json!({"amount": amount, "currency": "USD"});
         let shown = "ibkr:paper:••••4567";
         assert_eq!(
             to_value(Portfolio { cards }).unwrap(),
@@ -2354,6 +2578,246 @@ mod tests {
         expected["curves"][0]["points"][0]["trade_id"] = json!(TRADE);
         let curves = vec![curve];
         assert_eq!(to_value(Growth { curves }).unwrap(), expected);
+    }
+
+    #[test]
+    fn t_api_057_statistics_are_asked_for_a_book_and_so_many_days() {
+        let week = from_value::<StatsRequest>(json!({"book": "PAPER", "days": 7})).unwrap();
+        assert_eq!(week.book, Word(Book::Paper));
+        assert_eq!(week.days, NonZeroU32::new(7));
+        let all = from_value::<StatsRequest>(json!({"book": "DRY", "days": null})).unwrap();
+        assert_eq!(all.days, None);
+        let none = refused::<StatsRequest>(&json!({"book": "DRY", "days": 0}));
+        assert!(none.contains("nonzero"), "{none}");
+        let more = refused::<StatsRequest>(&json!({"book": "DRY", "days": 7, "range": "7d"}));
+        assert!(more.starts_with("unknown field `range`"), "{more}");
+    }
+
+    fn group(trades: u32) -> GroupFigures {
+        GroupFigures {
+            trades,
+            win_pct: Text("0.6".parse().unwrap()),
+            expectancy: usd("12.5"),
+        }
+    }
+
+    fn averages() -> WinsAndLosses {
+        WinsAndLosses {
+            avg_win: Some(usd("40")),
+            avg_loss: Some(usd("-28.75")),
+            profit_factor: Some(Text("2.08".parse().unwrap())),
+            risk_reward: Some(Text("1.39".parse().unwrap())),
+        }
+    }
+
+    fn share<T: Serialize>(of: T) -> Value {
+        let share = TradeShare {
+            of,
+            trades: 4,
+            share_pct: Text("0.4".parse().unwrap()),
+            avg_net: usd("-20"),
+        };
+        to_value(share).unwrap()
+    }
+
+    fn written_share(of: Value) -> Value {
+        json!({"of": of, "trades": 4, "share_pct": "0.40", "avg_net": money("-20.00")})
+    }
+
+    #[test]
+    fn t_api_057_the_summary_says_what_the_trades_came_to() {
+        let summary = |averages| StatsSummary {
+            figures: group(10),
+            wins: 6,
+            losses: 3,
+            flat: 1,
+            net: usd("125"),
+            averages,
+            best: usd("80"),
+            worst: usd("-45"),
+            avg_hold_s: 540,
+            win_streak: 4,
+            loss_streak: 2,
+            max_drawdown: usd("60"),
+            from_peak: usd("15"),
+        };
+        let mut expected = json!({
+            "trades": 10, "win_pct": "0.60", "expectancy": money("12.50"),
+            "wins": 6, "losses": 3, "flat": 1, "net": money("125.00"),
+            "avg_win": money("40.00"), "avg_loss": money("-28.75"),
+            "profit_factor": "2.08", "risk_reward": "1.39",
+            "best": money("80.00"), "worst": money("-45.00"), "avg_hold_s": 540,
+            "win_streak": 4, "loss_streak": 2,
+            "max_drawdown": money("60.00"), "from_peak": money("15.00"),
+        });
+        assert_eq!(to_value(summary(averages())).unwrap(), expected);
+
+        for missing in ["avg_win", "avg_loss", "profit_factor", "risk_reward"] {
+            expected[missing] = Value::Null;
+        }
+        let only_flat = WinsAndLosses {
+            avg_win: None,
+            avg_loss: None,
+            profit_factor: None,
+            risk_reward: None,
+        };
+        assert_eq!(to_value(summary(only_flat)).unwrap(), expected);
+    }
+
+    #[test]
+    fn t_api_057_the_trades_are_grouped_by_what_they_have_in_common() {
+        let row = |definition| DefinitionStats {
+            definition,
+            figures: group(5),
+            averages: averages(),
+            net: usd("62.5"),
+            last_20_expectancy: usd("11.5"),
+        };
+        let mut expected = json!({
+            "definition": {"id": "spx-trend", "version": 3, "name": "SPX trend"},
+            "trades": 5, "win_pct": "0.60", "expectancy": money("12.50"),
+            "avg_win": money("40.00"), "avg_loss": money("-28.75"),
+            "profit_factor": "2.08", "risk_reward": "1.39",
+            "net": money("62.50"), "last_20_expectancy": money("11.50"),
+        });
+        assert_eq!(to_value(row(Some(strategy()))).unwrap(), expected);
+        expected["definition"] = Value::Null;
+        assert_eq!(to_value(row(None)).unwrap(), expected);
+
+        assert_eq!(share(TradeResult::Flat), written_share(json!("FLAT")));
+        let hard_stop = Some(Word(OrderMark::HardStop));
+        assert_eq!(share(hard_stop), written_share(json!("HARD_STOP")));
+        let by_no_order: Option<Word<OrderMark>> = None;
+        assert_eq!(share(by_no_order), written_share(Value::Null));
+        assert_eq!(share(OptionSide::Put), written_share(json!("PUT")));
+
+        let entry_times = EntryTimes {
+            time_zone: "America/New_York".to_owned(),
+            half_hours: vec![HalfHour {
+                from: "09:30".to_owned(),
+                figures: group(3),
+            }],
+        };
+        assert_eq!(
+            to_value(entry_times).unwrap(),
+            json!({"time_zone": "America/New_York", "half_hours": [{
+                "from": "09:30", "trades": 3, "win_pct": "0.60", "expectancy": money("12.50"),
+            }]})
+        );
+    }
+
+    #[test]
+    fn t_api_057_a_vix_bucket_without_a_trade_has_no_figures() {
+        let bucket = |bucket, figures| VixBucketStats {
+            bucket: Word(bucket),
+            figures,
+        };
+        let vix = VixStats {
+            buckets: vec![
+                bucket(VixBucket::Under15, Some(group(2))),
+                bucket(VixBucket::From25, None),
+            ],
+            without_reading: 1,
+        };
+        assert_eq!(
+            to_value(vix).unwrap(),
+            json!({"without_reading": 1, "buckets": [
+                {"bucket": "under_15", "figures": {
+                    "trades": 2, "win_pct": "0.60", "expectancy": money("12.50"),
+                }},
+                {"bucket": "from_25", "figures": null},
+            ]})
+        );
+    }
+
+    #[test]
+    fn t_api_057_a_blocked_signal_and_an_execution_say_what_is_known() {
+        let blocked = BlockedSignals {
+            total: 4,
+            reasons: vec![BlockedReason {
+                reason: not_ready(),
+                signals: 3,
+                share_pct: Text("0.75".parse().unwrap()),
+            }],
+        };
+        let reason = to_value(not_ready()).unwrap();
+        assert_eq!(
+            to_value(blocked).unwrap(),
+            json!({"total": 4, "reasons": [
+                {"reason": reason, "signals": 3, "share_pct": "0.75"},
+            ]})
+        );
+
+        let broker = |venue, slippage| BrokerExecution {
+            venue: Word(venue),
+            trades: 4,
+            slippage,
+        };
+        let better = Slippage {
+            entries: 3,
+            avg_ticks: Text("-0.25".parse().unwrap()),
+        };
+        let execution = ExecutionQuality {
+            brokers: vec![
+                broker(VenueId::Ibkr, Some(better)),
+                broker(VenueId::Tastytrade, None),
+            ],
+            fill_to_protection: Some(FillToProtection {
+                trades: 5,
+                p50_ms: 180,
+                p99_ms: 900,
+            }),
+        };
+        assert_eq!(
+            to_value(execution).unwrap(),
+            json!({
+                "brokers": [
+                    {"venue": "ibkr", "trades": 4, "slippage": {
+                        "entries": 3, "avg_ticks": "-0.25",
+                    }},
+                    {"venue": "tastytrade", "trades": 4, "slippage": null},
+                ],
+                "fill_to_protection": {"trades": 5, "p50_ms": 180, "p99_ms": 900},
+            })
+        );
+    }
+
+    #[test]
+    fn t_api_057_without_a_counted_trade_there_are_no_statistics() {
+        let nothing = Statistics {
+            provisional: 2,
+            other_currency: 1,
+            summary: None,
+            curve: Vec::new(),
+            strategies: Vec::new(),
+            scanners: Vec::new(),
+            results: Vec::new(),
+            exits: Vec::new(),
+            sides: Vec::new(),
+            entry_times: Vec::new(),
+            vix: VixStats {
+                buckets: Vec::new(),
+                without_reading: 0,
+            },
+            blocked: BlockedSignals {
+                total: 0,
+                reasons: Vec::new(),
+            },
+            execution: ExecutionQuality {
+                brokers: Vec::new(),
+                fill_to_protection: None,
+            },
+        };
+        assert_eq!(
+            to_value(nothing).unwrap(),
+            json!({
+                "provisional": 2, "other_currency": 1, "summary": null, "curve": [],
+                "strategies": [], "scanners": [], "results": [], "exits": [], "sides": [],
+                "entry_times": [], "vix": {"buckets": [], "without_reading": 0},
+                "blocked": {"total": 0, "reasons": []},
+                "execution": {"brokers": [], "fill_to_protection": null},
+            })
+        );
     }
 
     #[test]
@@ -2532,21 +2996,104 @@ mod tests {
                 "reject": null,
             })
         );
+    }
 
-        // What a record does not have is null and never left out.
-        let of_no_trade = JournalEvent {
+    #[test]
+    fn t_api_157_what_a_record_of_the_feed_does_not_have_is_null() {
+        let events = vec![JournalEvent {
+            event_id: id(EVENT),
+            at: AT.to_owned(),
             event: "ConfigApplied".to_owned(),
             trade_id: None,
             order_id: None,
             facts: Vec::new(),
             reject: None,
-            ..record
-        };
+        }];
         assert_eq!(
-            to_value(of_no_trade).unwrap(),
-            json!({
+            to_value(RecentEvents { events }).unwrap(),
+            json!({"events": [{
                 "event_id": EVENT, "at": AT, "event": "ConfigApplied",
                 "trade_id": null, "order_id": null, "facts": [], "reject": null,
+            }]})
+        );
+    }
+
+    fn chart(contract_id: Option<Text<ContractId>>, tf: TimeFrame) -> ChartBars {
+        ChartBars {
+            symbol: Text("SPX".parse().unwrap()),
+            contract_id,
+            tf: Word(tf),
+            bars: Vec::new(),
+            origins: Vec::new(),
+            heikin_ashi: Vec::new(),
+            ema_8: Vec::new(),
+            ema_21: Vec::new(),
+            ema_50: Vec::new(),
+            ema_100: Vec::new(),
+            sma_18: Vec::new(),
+            hma_21: Vec::new(),
+            vwap: None,
+            moxy: Vec::new(),
+            moxy_state: None,
+        }
+    }
+
+    #[test]
+    fn t_api_115_a_study_shows_how_a_trade_was_taken_on_both_charts() {
+        let fill = |side, price, instrument_px| StudyFill {
+            at: AT.to_owned(),
+            side: Word(side),
+            qty: Text("10".parse().unwrap()),
+            px: px(price),
+            instrument_px,
+        };
+        let instrument = || chart(None, TimeFrame::Min15);
+        let option = || chart(Some(Text(OPTION.parse().unwrap())), TimeFrame::Min2);
+        let study = TradeStudy {
+            trade: trade(),
+            vog: Some(Word(VogOutcome::Go)),
+            shield: Some(Word(Shield::Rapid)),
+            target_pct: Some(Text("0.25".parse().unwrap())),
+            fills: vec![
+                fill(Side::Buy, "4", Some(px("5903.5"))),
+                fill(Side::Sell, "5", None),
+            ],
+            charts: Some(StudyCharts {
+                instrument: instrument(),
+                option: option(),
+            }),
+        };
+        let of_the_trade = to_value(trade()).unwrap();
+        let charts = json!({
+            "instrument": to_value(instrument()).unwrap(),
+            "option": to_value(option()).unwrap(),
+        });
+        assert_eq!(
+            to_value(study).unwrap(),
+            json!({
+                "trade": of_the_trade, "vog": "GO", "shield": "RAPID", "target_pct": "0.25",
+                "fills": [
+                    {"at": AT, "side": "BUY", "qty": "10", "px": "4.00",
+                     "instrument_px": "5903.50"},
+                    {"at": AT, "side": "SELL", "qty": "10", "px": "5.00", "instrument_px": null},
+                ],
+                "charts": charts,
+            })
+        );
+
+        let by_hand_and_old = TradeStudy {
+            trade: trade(),
+            vog: None,
+            shield: None,
+            target_pct: None,
+            fills: Vec::new(),
+            charts: None,
+        };
+        assert_eq!(
+            to_value(by_hand_and_old).unwrap(),
+            json!({
+                "trade": of_the_trade, "vog": null, "shield": null, "target_pct": null,
+                "fills": [], "charts": null,
             })
         );
     }
