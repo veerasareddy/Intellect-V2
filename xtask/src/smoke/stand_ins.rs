@@ -363,6 +363,8 @@ fn a_program_that_passes_a_limit_is_ended() {
 fn a_watch_that_hangs_ends_with_an_error() {
     let temp = setup("AppImage");
     temp.script("ps", "exec sleep 20");
+    // This watch lives so shortly that its flow could fall between two lists of another test.
+    temp.script("osascript", ":");
     let (app, run, tool) = (temp.0.join("x.AppImage"), temp.0.join("run"), tool(&temp));
     let smoke = Smoke::new(&app, "linux", run, limits(SHORT, LONG), &tool).unwrap();
     let failed = Watch::start(&smoke).err().unwrap();
@@ -715,6 +717,50 @@ printf '\tservices = {\n\t\t   %s      - \t%s\n\t}\n\tservice stubs = {\n\t}\n}\
         let mut sh = Command::new("sh");
         sh.args(["-c", wait]).arg(temp.0.join("osascript.id"));
         assert!(sh.output().unwrap().status.success());
+    }
+}
+
+/// A process that begins after the first list of processes and ends before the last. Here it lives
+/// from a list of sockets with a gap until the next one is asked for.
+#[cfg(target_os = "macos")]
+#[test]
+fn t_sec_002_a_process_that_lives_only_while_macos_is_asked_again_is_named() {
+    let socket = "udp 127.0.0.1:7->127.0.0.1:9 of process 999997";
+    for (listed, said) in [
+        ("echo 999997 1 short", None),
+        (
+            "echo 999997 $(cat \"$dir/pid\") short",
+            Some(format!(
+                "sockets: `instance` holds a network socket: {socket} (short)"
+            )),
+        ),
+        // It ended before any list of processes, so it may have been the app's.
+        (
+            ":",
+            Some(format!(
+                "sockets: no list of processes has the owner of {socket},"
+            )),
+        ),
+    ] {
+        let temp = setup("AppImage");
+        let dir = format!("dir='{}'", temp.0.display());
+        let ps = format!("{dir}; [ ! -e \"$dir/lives\" ] || {listed}\n{PS}");
+        temp.script("ps", &ps);
+        let nettop = format!(
+            "{dir}; rm \"$dir/lives\" 2>/dev/null || [ ! -e \"$dir/pid\" ] &&
+            exec /usr/bin/nettop \"$@\"
+            : > \"$dir/lives\"; /usr/bin/nettop \"$@\" | grep -v '<->127.0.0.1:9,'
+            echo short.999997,,; echo 'udp4 127.0.0.1:7<->127.0.0.1:9,,'"
+        );
+        temp.script("nettop", &nettop);
+        let result = test(&temp, "linux", "AppImage");
+        match said {
+            None => assert_eq!(result, Ok(())),
+            Some(said) => {
+                let failed = result.unwrap_err();
+                assert!(failed.contains(&said), "{failed}");
+            }
+        }
     }
 }
 
