@@ -15,5 +15,6 @@ pub mod num;
 pub mod reason;
 pub mod rule;
 pub mod scope;
+pub mod signal_types;
 mod stored;
 pub mod time;

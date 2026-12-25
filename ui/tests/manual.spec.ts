@@ -6,6 +6,58 @@ const ticket = (page: Page) => page.getByRole('heading', { level: 2, name: 'Orde
 const confirm = (page: Page) => page.getByRole('dialog', { name: /Confirm BUY/ })
 const ready = async (page: Page): Promise<void> => { await expect(buy(page)).toHaveText(/^BUY \d+ SPX \d+[CP] @/, { timeout: 8000 }) }
 interface Side { bid: number; ask: number; mid: number; tick: number }
+/**
+ * A frozen page beside a mock engine that goes on quoting would be two markets. This gives every pre-flight answer the bid of
+ * the snapshot on screen, as the one engine behind both does.
+ */
+async function quoteAsShown(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    interface Shown { __stubs: Record<string, { json: { chain: { rows: Record<'call' | 'put', { contract_id: string; bid: number }>[] } } }>; fetch: typeof window.fetch }
+    const w = window as unknown as Shown
+    const inner = w.fetch
+    const value: typeof window.fetch = async (input, init) => {
+      const reply = await inner(input, init)
+      if (input !== '/api/orders/preflight' || !reply.ok) return reply
+      const body = await reply.json() as { quote: { bid: number } }
+      const id = (JSON.parse(init?.body as string) as { contract_id: string }).contract_id
+      const side = w.__stubs['/api/manual']?.json.chain.rows.flatMap((r) => [r.call, r.put]).find((s) => s.contract_id === id)
+      return new Response(JSON.stringify({ ...body, quote: { ...body.quote, bid: side?.bid } }), { status: reply.status })
+    }
+    Object.defineProperty(w, 'fetch', { configurable: true, value })
+  })
+}
+interface Priced extends Side { entry_prices: { price: number }[] }
+interface Wire { chain: { rows: { call: Priced; put: Priced }[] } }
+/** The same snapshot with every price `ticks` ticks higher, the offered entry prices included, as a live market moves them. */
+const raised = (wire: Wire, ticks: number): Wire => {
+  const up = (side: Priced): Priced => {
+    const by = (price: number): number => Number((price + side.tick * ticks).toFixed(2))
+    return { ...side, bid: by(side.bid), ask: by(side.ask), mid: by(side.mid), entry_prices: side.entry_prices.map((e) => ({ ...e, price: by(e.price) })) }
+  }
+  return { ...wire, chain: { ...wire.chain, rows: wire.chain.rows.map((r) => ({ ...r, call: up(r.call), put: up(r.put) })) } }
+}
+/** Opens the page on a frozen snapshot, with a way to move its prices and wait until the ticket shows the new ask. */
+async function openFrozen(page: Page) {
+  await stubApi(page, { '/api/manual': 'passthrough' })
+  await signIn(page)
+  const wire = await readApi<Wire>(page, '/api/manual')
+  await changeStub(page, '/api/manual', { json: wire })
+  await quoteAsShown(page)
+  await open(page)
+  await ready(page)
+  const askButton = page.getByRole('group', { name: 'Entry price' }).locator('button[title="Ask"]')
+  const ask = async (): Promise<string> => /^[\d.]+/.exec((await askButton.textContent()) ?? '')?.[0] ?? ''
+  const before = await ask()
+  const move = async (ticks: number): Promise<string> => {
+    await changeStub(page, '/api/manual', { json: raised(wire, ticks) })
+    await expect.poll(ask).not.toBe(before)
+    const after = await ask()
+    // The button names the new price only once it has been checked again, so by then the page has settled on it.
+    await expect(buy(page)).toContainText(`@ ${after}`)
+    return after
+  }
+  return { before, move }
+}
 test.describe('manual', () => {
   test('shows the instruments, the chart, the option chain, the ticket and the strip, with no console errors', async ({ page }) => {
     const problems: string[] = []
@@ -376,6 +428,7 @@ test.describe('manual', () => {
     // Freeze the snapshot before the page opens, so the order is never staged from any other answer.
     const wire = await readApi<{ chain: { rows: { call: Side; put: Side }[] } }>(page, '/api/manual')
     await changeStub(page, '/api/manual', { json: wire })
+    await quoteAsShown(page)
     await open(page)
     await ready(page)
     await buy(page).click()
@@ -387,6 +440,45 @@ test.describe('manual', () => {
     await expect(confirm(page).getByRole('alert')).toContainText('The market moved')
     await expect(confirm(page)).toBeVisible()
     await expect(page.getByText(/Accepted by the engine/)).toHaveCount(0)
+  })
+  test('sends nothing when the check quotes a bid more than a tick from the one the page priced the order on', async ({ page }) => {
+    await stubApi(page, { '/api/manual': 'passthrough' })
+    await signIn(page)
+    const wire = await readApi<{ chain: { rows: { call: Side; put: Side }[] } }>(page, '/api/manual')
+    // The page's bid lags far behind the engine's, as a page that polls can; its ask, and so its price, stays.
+    const lag = (side: Side): Side => ({ ...side, bid: Number((side.bid - side.tick * 20).toFixed(2)) })
+    await changeStub(page, '/api/manual', { json: { ...wire, chain: { ...wire.chain, rows: wire.chain.rows.map((r) => ({ ...r, call: lag(r.call), put: lag(r.put) })) } } })
+    await open(page)
+    await ready(page)
+    await buy(page).click()
+    await confirm(page).getByRole('button', { name: 'Confirm BUY' }).click()
+    await expect(confirm(page).getByRole('alert')).toContainText('The market moved')
+    await expect(page.getByText(/Accepted by the engine/)).toHaveCount(0)
+  })
+  test('keeps the confirmation open while the price moves by itself, and never sends a price it did not show', async ({ page }) => {
+    const { before, move } = await openFrozen(page)
+    await buy(page).click()
+    const dialog = confirm(page)
+    await expect(dialog).toContainText(`limit $${before}`)
+    const after = await move(3)
+    await expect(dialog).toBeVisible()
+    await expect(dialog).toContainText(`limit $${before}`)
+    await dialog.getByRole('button', { name: 'Confirm BUY' }).click()
+    await expect(dialog.getByRole('alert')).toContainText('The market moved')
+    await expect(dialog).toContainText(`limit $${after}`)
+    await expect(page.getByText(/Accepted by the engine/)).toHaveCount(0)
+    await dialog.getByRole('button', { name: 'Confirm BUY' }).click()
+    await expect(page.getByRole('status').filter({ hasText: /Accepted by the engine in \d+ ms/ })).toBeVisible()
+  })
+  test('stays armed while the price moves by one tick, and sends the price it was armed at', async ({ page }) => {
+    const { before, move } = await openFrozen(page)
+    await page.keyboard.press('b')
+    const armed = page.getByRole('status').filter({ hasText: 'ARMED' })
+    await expect(armed).toContainText(`at ${before},`)
+    await move(1)
+    await expect(armed).toContainText(`at ${before},`)
+    await page.keyboard.press('Enter')
+    await expect(page.getByRole('status').filter({ hasText: /Accepted by the engine in \d+ ms/ })).toBeVisible()
   })
   test('shows the working order and the position of the instrument on screen, and exits a position after asking', async ({ page }) => {
     await signIn(page)

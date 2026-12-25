@@ -2,6 +2,7 @@
 
 > **Amended by ADR-0041 on 2026-12-24** (owner decisions D-46 and D-50): CR-37, CR-38, CR-44 and CR-91 leave section B; their text is written there. The owner renewed the freeze with that record the same day (D-61). Where the two differ, the later record wins.
 > **Amended by ADR-0047 on 2026-12-24**: the texts of its reason codes follow the writing rule of 05 §5. The owner renewed the freeze with that record the same day (D-66). Where the two differ, the later record wins.
+> **Amended by ADR-0048:** the text of CR-95. Every addition of 28 §1b becomes an exit condition of the milestone that moves its page, or of the later one that 28 §1b names for a part. The owner renewed the freeze with that record the same day (D-68). Where the two differ, the later record wins.
 
 **Status:** Accepted — owner decision D-50 ("Apply as recommended", 2026-12-24), for the rows of
 `docs/proposals/2026-12-24-v1-comparison-register.md` that ADR-0037 section B lists as due before

@@ -1,7 +1,59 @@
 //! The manifest: every setting is declared once (18, REQ-CFG-001).
 
+use crate::calendar::ClockTime;
+use crate::num::{Money, Pct, Px};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::error::Error;
 use std::fmt;
+
+/// A value of a setting. The journal stores the position in this list, so a new kind goes at its
+/// end. In JSON it is the value itself, which only the type of its field can read back.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
+pub enum SettingValue {
+    Flag(bool),
+    /// A count, or a duration in the unit of the field.
+    Int(i64),
+    Pct(Pct),
+    Px(Px),
+    /// In JSON its amount alone: a setting is in USD (REQ-A-016).
+    Money(Money),
+    Time(ClockTime),
+    Text(String),
+    List(Vec<Self>),
+    /// The field has no value. It is said and never left out, and it is not zero.
+    Unset,
+}
+
+impl Serialize for SettingValue {
+    fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        if !to.is_human_readable() {
+            return Self::serialize(self, to);
+        }
+        match self {
+            Self::Flag(flag) => to.serialize_bool(*flag),
+            Self::Int(number) => to.serialize_i64(*number),
+            Self::Pct(percent) => to.collect_str(percent),
+            Self::Px(price) => to.collect_str(price),
+            Self::Money(money) => to.serialize_str(&money.amount_text()),
+            Self::Time(time) => to.collect_str(time),
+            Self::Text(text) => to.serialize_str(text),
+            Self::List(items) => items.serialize(to),
+            Self::Unset => to.serialize_none(),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for SettingValue {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        if from.is_human_readable() {
+            // The text "0.25" can be a percentage, a price or a word.
+            return Err(D::Error::custom("a setting in JSON does not say its type"));
+        }
+        Self::deserialize(from)
+    }
+}
 
 /// The declaration of one setting.
 #[derive(Debug)]
