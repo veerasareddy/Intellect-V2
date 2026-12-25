@@ -339,31 +339,23 @@ impl<W: Write + Send + 'static> Session<W> {
         Ok(())
     }
 
-    /// Writes the events until the caller unsubscribes or the engine ends. The engine also ends a
-    /// subscription that has fallen too far behind. Then a new one follows: its snapshot is the
-    /// whole state, and the jump of its `seq` shows how many deltas are missing. Only when the
-    /// engine ends before that is there no new snapshot, and nothing shows that deltas are missing.
-    fn forward(&self, mut subscription: Subscription) -> Result<(), Failure> {
-        loop {
-            for event in subscription.messages {
-                if let Err(failure) = self.write(event) {
-                    // This wakes a session that waits for a line. It never waits for room, because
-                    // `join` waits for this thread. Without room the session meets the error with
-                    // its next answer, or in the result of `join`.
-                    let _ = self.signals.try_send(Err(failure.clone()));
-                    return Err(failure);
-                }
+    /// Writes the events until the caller unsubscribes, the engine ends or one cannot be written.
+    fn forward(&self, subscription: Subscription) -> Result<(), Failure> {
+        let mut written = Ok(());
+        let write = |event| {
+            written = self.write(event);
+            if let Err(failure) = &written {
+                // This wakes a session that waits for a line. It never waits for room, because
+                // `join` waits for this thread. Without room the session meets the error with its
+                // next answer, or in the result of `join`.
+                let _ = self.signals.try_send(Err(failure.clone()));
             }
-            let mut subscriber = locked(&self.subscriber);
-            if subscriber.is_none() {
-                return Ok(());
-            }
-            subscription = match self.engine.subscribe(Topic::Config) {
-                Ok(subscription) => subscription,
-                Err(_) => return Ok(()),
-            };
-            *subscriber = Some(subscription.id);
-        }
+            written.is_ok()
+        };
+        let subscribe = || self.engine.subscribe(Topic::Config);
+        let unsubscribe = |id| self.engine.unsubscribe(id);
+        subscription.follow(&self.subscriber, write, subscribe, unsubscribe);
+        written
     }
 }
 
@@ -676,6 +668,22 @@ mod tests {
         assert_eq!(wait(&end), [closed(), closed()]);
         assert!(written.try_recv().is_err());
         assert_eq!(queue.try_iter().count(), 1);
+    }
+
+    #[test]
+    fn an_event_that_cannot_be_written_ends_its_subscription() {
+        let temp = Temp::new("ends");
+        let session = temp.session(refuses_one_event().0, sync_channel(1).0);
+        let events = &mut None;
+        let subscribe = topics("subscribe");
+        session.answer(subscribe.as_bytes(), events).unwrap();
+        join(events).unwrap_err();
+        // The answer to one that fell behind is `null`: a new snapshot follows. Here none does.
+        let answer = session.answer(RESYNC.as_bytes(), events);
+        assert!(
+            matches!(answer, Err(EngineError::NotSubscribed)),
+            "{answer:?}"
+        );
     }
 
     #[test]

@@ -131,7 +131,7 @@ impl<'a> Workspace<'a> {
 }
 
 /// A field that is missing or of another type is an error: a guard that read nothing must not pass.
-fn field<'a, T>(
+pub fn field<'a, T>(
     value: &'a Value,
     key: &str,
     read: fn(&'a Value) -> Option<T>,
@@ -140,11 +140,11 @@ fn field<'a, T>(
     found.ok_or_else(|| format!("`cargo metadata` gives no `{key}` of the expected type"))
 }
 
-fn texts(value: &Value) -> Option<Vec<&str>> {
+pub fn texts(value: &Value) -> Option<Vec<&str>> {
     value.as_array()?.iter().map(Value::as_str).collect()
 }
 
-fn entry<'m, T>(map: &'m BTreeMap<&str, T>, id: &str) -> Result<&'m T, String> {
+pub fn entry<'m, T>(map: &'m BTreeMap<&str, T>, id: &str) -> Result<&'m T, String> {
     map.get(id)
         .ok_or_else(|| format!("`cargo metadata` does not describe the package `{id}`"))
 }
