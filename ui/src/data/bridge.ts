@@ -232,7 +232,7 @@ export function createBridge(transport: Transport = TAURI) {
       name: K, body: Commands[K]['body'], schema: Exact<Commands[K]['answer'], S>,
     ) => action<Commands[K]['answer']>(transport, name, body, schema),
     /** Returns the function that unsubscribes. One subscription per topic at a time. */
-    subscribe: <K extends Topic, S extends z.ZodType<Topics[K]['snapshot']>, D extends z.ZodType<Topics[K]['delta']>>(
+    subscribe: <K extends keyof Topics, S extends z.ZodType<Topics[K]['snapshot']>, D extends z.ZodType<Topics[K]['delta']>>(
       topic: K,
       schemas: { readonly snapshot: Exact<Topics[K]['snapshot'], S>; readonly delta: Exact<Topics[K]['delta'], D> },
       listener: (event: TopicEvent<Topics[K]['snapshot'], Topics[K]['delta']>) => void,

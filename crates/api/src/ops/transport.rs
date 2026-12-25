@@ -1,6 +1,11 @@
 //! The three calls of the bridge for topics (19 §5). They are not operations and have no owner.
 
-use serde::Deserialize;
+use intellect_core::contract::ExpiryDate;
+use intellect_core::rule::TimeFrame;
+use serde::de::value::Error as ValueError;
+use serde::de::{Error, IntoDeserializer};
+use serde::{Deserialize, Deserializer, Serialize};
+use std::fmt;
 use ts_rs::TS;
 
 // The variants hold types of their own because `ts-rs` warns about `deny_unknown_fields` on an enum.
@@ -24,11 +29,62 @@ pub struct OneTopic {
     pub topic: Topic,
 }
 
-/// Every topic of this build.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, TS)]
-#[serde(rename_all = "lowercase")]
+/// Every topic of this build. On the wire it is its name, and its key behind a colon.
+///
+/// A symbol is a plain text here, because one that this build does not trade has a refusal of its
+/// own.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, TS)]
+#[ts(type = r#""config" | `quotes:${string}` | `${"chain" | "bars"}:${string}:${string}`"#)]
 pub enum Topic {
     Config,
+    /// Of the instrument with this symbol.
+    Quotes(String),
+    /// Of the options on this symbol that expire on this date.
+    Chain(String, ExpiryDate),
+    /// Of an instrument or of a contract on this time frame.
+    Bars(String, TimeFrame),
+}
+
+impl Topic {
+    fn read(text: &str) -> Option<Self> {
+        // The name of a contract has colons itself.
+        if let Some(chart) = text.strip_prefix("bars:") {
+            let (of, time_frame) = chart.rsplit_once(':')?;
+            let time_frame = IntoDeserializer::<ValueError>::into_deserializer(time_frame);
+            let time_frame = TimeFrame::deserialize(time_frame).ok()?;
+            return Some(Self::Bars(of.to_owned(), time_frame));
+        }
+        let mut parts = text.split(':');
+        let topic = match parts.next()? {
+            "config" => Self::Config,
+            "quotes" => Self::Quotes(parts.next()?.to_owned()),
+            "chain" => Self::Chain(parts.next()?.to_owned(), parts.next()?.parse().ok()?),
+            _ => return None,
+        };
+        parts.next().is_none().then_some(topic)
+    }
+}
+
+impl fmt::Display for Topic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Config => f.write_str("config"),
+            Self::Quotes(symbol) => write!(f, "quotes:{symbol}"),
+            Self::Chain(symbol, expiry) => write!(f, "chain:{symbol}:{expiry}"),
+            Self::Bars(of, time_frame) => {
+                write!(f, "bars:{of}:")?;
+                time_frame.serialize(f)
+            }
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Topic {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(from)?;
+        let topic = Self::read(&text);
+        topic.ok_or_else(|| D::Error::custom(format_args!("there is no topic `{text}`")))
+    }
 }
 
 #[cfg(test)]
@@ -43,30 +99,79 @@ mod tests {
         from_value::<TopicCall>(call).unwrap_err().to_string()
     }
 
+    fn chain() -> Topic {
+        Topic::Chain("SPX".to_owned(), "20261112".parse().unwrap())
+    }
+
+    fn bars(of: &str, time_frame: TimeFrame) -> Topic {
+        Topic::Bars(of.to_owned(), time_frame)
+    }
+
     #[test]
     fn the_calls_are_read_as_19_writes_them() {
         let (_, after) = SPEC.split_once("three transport calls").unwrap();
         let (_, block) = after.split_once("```json\n").unwrap();
+        // The example names topics that this build does not have. `config` stands for them.
+        let not_yet = ["mode", "safety", "positions", "orders"];
         let written = block.split_once("```").unwrap().0.lines().map(|line| {
-            let mut call: Value = serde_json::from_str(line).unwrap();
-            // The example names topics that this build does not have.
-            for (field, topic) in [("topics", json!(["config"])), ("topic", json!("config"))] {
-                if let Some(value) = call.get_mut(field) {
-                    *value = topic;
-                }
-            }
-            from_value::<TopicCall>(call).unwrap()
+            let known = not_yet.iter().fold(line.to_owned(), |line, topic| {
+                line.replace(&format!("\"{topic}\""), "\"config\"")
+            });
+            serde_json::from_str::<TopicCall>(&known).unwrap()
         });
-        let topic = Topic::Config;
-        let list = || TopicList {
-            topics: vec![topic],
-        };
+        let config = || Topic::Config;
+        let quotes = Topic::Quotes("SPX".to_owned());
         let expected = [
-            TopicCall::Subscribe(list()),
-            TopicCall::Unsubscribe(list()),
-            TopicCall::Resync(OneTopic { topic }),
+            TopicCall::Subscribe(TopicList {
+                topics: vec![config(), config(), config(), config(), quotes, chain()],
+            }),
+            TopicCall::Unsubscribe(TopicList {
+                topics: vec![chain()],
+            }),
+            TopicCall::Resync(OneTopic { topic: config() }),
         ];
         assert_eq!(written.collect::<Vec<_>>(), expected);
+    }
+
+    #[test]
+    fn a_topic_prints_the_name_that_it_was_read_from() {
+        for (name, topic) in [
+            ("config", Topic::Config),
+            // Whether it is traded is for the engine to say.
+            ("quotes:ES", Topic::Quotes("ES".to_owned())),
+            ("chain:SPX:20261112", chain()),
+            ("bars:SPX:5m", bars("SPX", TimeFrame::Min5)),
+            // The name of a contract has colons itself.
+            (
+                "bars:SPXW:SPX:20261112:6000:C:2m",
+                bars("SPXW:SPX:20261112:6000:C", TimeFrame::Min2),
+            ),
+        ] {
+            assert_eq!(from_value::<Topic>(json!(name)).unwrap(), topic);
+            assert_eq!(topic.to_string(), name);
+        }
+        for name in [
+            "",
+            "Config",
+            "config:",
+            "config:SPX",
+            "quotes",
+            "quotes:SPX:20261112",
+            "chain",
+            "chain:SPX",
+            "chain:SPX:",
+            "chain:SPX:20261131",
+            "chain:SPX:20261112:6000",
+            "bars",
+            "bars:SPX",
+            "bars:SPX:",
+            "bars:SPX:3m",
+            "bars:SPX:5M",
+            "bars:SPX:5m:",
+        ] {
+            let problem = from_value::<Topic>(json!(name)).unwrap_err().to_string();
+            assert_eq!(problem, format!("there is no topic `{name}`"));
+        }
     }
 
     #[test]
@@ -78,7 +183,7 @@ mod tests {
         );
         assert_eq!(
             refused(json!({"op": "resync", "topic": "orders"})),
-            "unknown variant `orders`, expected `config`"
+            "there is no topic `orders`"
         );
         for call in [
             json!({"op": "subscribe", "topics": ["config"], "from": 1}),
@@ -92,7 +197,11 @@ mod tests {
     #[test]
     fn the_typescript_types_are_the_closed_lists() {
         let cfg = &typescript_config();
-        assert_eq!(Topic::decl(cfg), "type Topic = \"config\";");
+        assert_eq!(
+            Topic::decl(cfg),
+            "type Topic = \"config\" | `quotes:${string}` | \
+             `${\"chain\" | \"bars\"}:${string}:${string}`;"
+        );
         assert_eq!(
             TopicCall::decl(cfg),
             "type TopicCall = { \"op\": \"subscribe\" } & TopicList | \

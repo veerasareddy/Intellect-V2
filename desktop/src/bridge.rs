@@ -85,7 +85,7 @@ impl Bridge {
         Self { jobs }
     }
 
-    /// Registers the handlers, and ends the subscription of a page that is loaded again.
+    /// Registers the handlers, and ends the subscriptions of a page that is loaded again.
     pub fn attach<R: Runtime>(&self, builder: Builder<R>) -> Builder<R> {
         let (calls, loads) = (self.clone(), self.clone());
         builder
@@ -97,13 +97,10 @@ impl Bridge {
             })
     }
 
-    /// Ends the subscription of the page in this window, which is gone.
+    /// Ends the subscriptions of the page in this window, which is gone.
     pub fn end(&self, window: &str) {
         let window = window.to_owned();
-        self.queue(move |worker| {
-            // It fails only when the engine has stopped, and then nothing is left to end.
-            let _ = worker.stop(&window);
-        });
+        self.queue(move |worker| worker.stop_all(&window));
     }
 
     fn queue(&self, job: impl FnOnce(&mut Worker) + Send + 'static) {
@@ -203,8 +200,8 @@ fn arguments(command: Command, body: &InvokeBody) -> Result<(Value, Option<Value
 /// What the thread of the bridge owns.
 struct Worker {
     engine: Result<Arc<dyn Backend>, String>,
-    /// The subscription to the one topic of this build, by the label of the window.
-    topics: BTreeMap<String, Forwarder>,
+    /// The one subscription to each topic, by the label of the window and the topic.
+    topics: BTreeMap<(String, Topic), Forwarder>,
 }
 
 /// The thread that hands the messages of one subscription to its page.
@@ -247,26 +244,20 @@ impl Worker {
                 let Some(Ok(channel)) = channel.map(str::parse::<JavaScriptChannelId>) else {
                     return Err(refuse(Refusal::invalid_shape("channel", "not a channel")));
                 };
-                // Named twice, it is still one subscription.
-                for Topic::Config in topics.into_iter().take(1) {
-                    let page = channel.channel_on(message.webview());
-                    self.subscribe(engine, window, move |event| {
-                        page.send(InvokeResponseBody::Json(event)).is_ok()
-                    })?;
-                }
+                // One for all topics of the call: the page puts its messages in the order in which
+                // this one counted them.
+                let page = channel.channel_on(message.webview());
+                self.subscribe(engine, window, topics, move |event| {
+                    page.send(InvokeResponseBody::Json(event)).is_ok()
+                })?;
             }
             (Command::Unsubscribe, TopicCall::Unsubscribe(TopicList { topics })) => {
-                for Topic::Config in topics {
-                    self.stop(window)?;
+                for topic in topics {
+                    self.stop(&(window.to_owned(), topic))?;
                 }
             }
-            (
-                Command::Resync,
-                TopicCall::Resync(OneTopic {
-                    topic: Topic::Config,
-                }),
-            ) => {
-                let followed = self.topics.get(window);
+            (Command::Resync, TopicCall::Resync(OneTopic { topic })) => {
+                let followed = self.topics.get(&(window.to_owned(), topic));
                 let id = followed.and_then(|forwarder| *locked(&forwarder.current));
                 match engine.resync(id) {
                     // It has fallen behind, and its thread starts a new one with a snapshot.
@@ -282,29 +273,44 @@ impl Worker {
         Ok("null".to_owned())
     }
 
-    /// Takes the place of the subscription that the window had.
+    /// Each new subscription takes the place of the one that the window had to the same topic.
     fn subscribe(
         &mut self,
         engine: &Arc<dyn Backend>,
         window: &str,
-        send: impl Fn(String) -> bool + Send + 'static,
+        topics: Vec<Topic>,
+        send: impl Fn(String) -> bool + Clone + Send + 'static,
     ) -> Result<(), EngineError> {
-        self.stop(window)?;
-        let subscription = engine.subscribe(Topic::Config)?;
-        let current = Arc::new(Mutex::new(Some(subscription.id)));
-        let (engine, followed) = (Arc::clone(engine), Arc::clone(&current));
-        let thread = thread::spawn(move || {
-            let subscribe = || engine.subscribe(Topic::Config);
-            subscription.follow(&followed, send, subscribe, |id| engine.unsubscribe(id));
-        });
-        let forwarder = Forwarder { current, thread };
-        self.topics.insert(window.to_owned(), forwarder);
+        let subscribe = |topic| engine.subscribe(topic);
+        let new = Subscription::to_each(topics, subscribe, |id| engine.unsubscribe(id))?;
+        for (topic, subscription) in new {
+            let of_window = (window.to_owned(), topic.clone());
+            self.stop(&of_window)?;
+            let current = Arc::new(Mutex::new(Some(subscription.id)));
+            let (engine, followed) = (Arc::clone(engine), Arc::clone(&current));
+            let send = send.clone();
+            let thread = thread::spawn(move || {
+                let subscribe = || engine.subscribe(topic.clone());
+                subscription.follow(&followed, send, subscribe, |id| engine.unsubscribe(id));
+            });
+            let forwarder = Forwarder { current, thread };
+            self.topics.insert(of_window, forwarder);
+        }
         Ok(())
     }
 
+    /// Ends every subscription of the window.
+    fn stop_all(&mut self, window: &str) {
+        let topics = self.topics.keys().filter(|(of, _)| of == window);
+        for topic in topics.cloned().collect::<Vec<_>>() {
+            // It fails only when the engine has stopped, and then nothing is left to end.
+            let _ = self.stop(&topic);
+        }
+    }
+
     /// When it returns, the messages that waited are sent, no other follows and the thread is gone.
-    fn stop(&mut self, window: &str) -> Result<(), EngineError> {
-        let (Some(forwarder), Ok(engine)) = (self.topics.remove(window), &self.engine) else {
+    fn stop(&mut self, topic: &(String, Topic)) -> Result<(), EngineError> {
+        let (Some(forwarder), Ok(engine)) = (self.topics.remove(topic), &self.engine) else {
             return Ok(());
         };
         let id = locked(&forwarder.current).take();
@@ -317,8 +323,8 @@ impl Worker {
 
 impl Drop for Worker {
     fn drop(&mut self) {
-        while let Some(window) = self.topics.keys().next().cloned() {
-            let _ = self.stop(&window);
+        while let Some(topic) = self.topics.keys().next().cloned() {
+            let _ = self.stop(&topic);
         }
     }
 }
@@ -365,13 +371,19 @@ mod tests {
         fs::remove_dir_all(dir.path()).unwrap();
     }
 
+    /// Subscribes the topic `config`.
     fn subscribe(
         worker: &mut Worker,
         window: &str,
-        send: impl Fn(String) -> bool + Send + 'static,
+        send: impl Fn(String) -> bool + Clone + Send + 'static,
     ) {
         let engine = worker.engine.clone().unwrap();
-        worker.subscribe(&engine, window, send).unwrap();
+        let topics = vec![Topic::Config];
+        worker.subscribe(&engine, window, topics, send).unwrap();
+    }
+
+    fn config(window: &str) -> (String, Topic) {
+        (window.to_owned(), Topic::Config)
     }
 
     /// The limit only turns a thread that runs for ever into a failed test.
@@ -418,14 +430,14 @@ mod tests {
         worker.engine = Ok(Arc::new(Ended(engine.clone(), ended.clone())));
         let (sent, messages) = channel();
         let (open, gate) = channel::<()>();
-        let gate = Mutex::new(gate);
+        let gate = Arc::new(Mutex::new(gate));
         subscribe(&mut worker, "main", move |message| {
             sent.send(message).unwrap();
             let _ = locked(&gate).recv_timeout(Duration::from_secs(60));
             false
         });
         messages.recv_timeout(Duration::from_secs(60)).unwrap();
-        let forwarder = &worker.topics["main"];
+        let forwarder = &worker.topics[&config("main")];
         let id = locked(&forwarder.current).unwrap();
         drop(open);
         assert_ends(forwarder);
@@ -481,12 +493,12 @@ mod tests {
             gate: Mutex::new(gate),
         }));
         subscribe(&mut worker, "main", |_| true);
-        let id = locked(&worker.topics["main"].current).unwrap();
+        let id = locked(&worker.topics[&config("main")].current).unwrap();
         engine.unsubscribe(id).unwrap();
         asks.recv_timeout(Duration::from_secs(60)).unwrap();
         let (done, stopped) = channel();
         thread::spawn(move || {
-            worker.stop("main").unwrap();
+            worker.stop(&config("main")).unwrap();
             done.send(()).unwrap();
         });
         // Time to take the old id, which must not be possible now.
@@ -499,10 +511,14 @@ mod tests {
     #[test]
     fn a_thread_ends_with_the_engine_and_with_the_bridge() {
         let (mut first, engine, dir) = worker("ends");
-        subscribe(&mut first, "main", |_| true);
+        let market = || vec![Topic::Quotes("SPX".to_owned()), Topic::Config];
+        let backend = first.engine.clone().unwrap();
+        let begun = first.subscribe(&backend, "main", market(), |_| true);
+        begun.unwrap();
+        drop(backend);
         subscribe(&mut first, "other", |_| true);
-        // The engine, the test and the two threads.
-        assert_eq!(Arc::strong_count(&engine), 4);
+        // The engine, the test and the three threads.
+        assert_eq!(Arc::strong_count(&engine), 5);
         // On a thread of its own, so that an end that never comes fails the test.
         let (done, dropped) = channel();
         thread::spawn(move || {
@@ -516,10 +532,16 @@ mod tests {
             engine: Ok(engine.clone()),
             topics: BTreeMap::new(),
         };
-        subscribe(&mut second, "main", |_| true);
+        let backend = second.engine.clone().unwrap();
+        let begun = second.subscribe(&backend, "main", market(), |_| true);
+        begun.unwrap();
         engine.shutdown().unwrap();
-        assert_ends(&second.topics["main"]);
-        assert!(matches!(second.stop("main"), Err(EngineError::Stopped)));
+        assert_eq!(second.topics.len(), 2);
+        second.topics.values().for_each(assert_ends);
+        let stopped = second.stop(&config("main"));
+        assert!(matches!(stopped, Err(EngineError::Stopped)));
+        // What is left goes all the same.
+        second.stop_all("main");
         assert!(second.topics.is_empty());
         remove(&engine, &dir);
     }

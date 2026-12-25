@@ -10,5 +10,6 @@
 
 pub mod bars;
 pub mod indicators;
+pub mod intelligence;
 pub mod quotes;
 pub mod registry;

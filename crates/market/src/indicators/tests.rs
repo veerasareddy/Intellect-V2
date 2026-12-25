@@ -734,6 +734,44 @@ fn by_its_row(indicator: Indicator, bars: &[Bar]) -> Value {
     }
 }
 
+/// Open, high, low and close of a bar, then the open and the close of its candle.
+#[test]
+fn a_heikin_ashi_candle_reaches_from_the_lowest_to_the_highest_of_its_four() {
+    let range = |prices: [&str; 4], [open, close]: [&str; 2]| {
+        let of = [open, close].map(|text| text.parse().unwrap());
+        let (high, low) = heikin_ashi_range(&bar(at(0), prices, None), of[0], of[1]);
+        [high, low].map(|value| value.to_string())
+    };
+    let prices = ["5", "6", "4", "5"];
+    assert_eq!(range(prices, ["5.1", "4.9"]), ["6.00", "4.00"]);
+    // After a jump the open lies outside the bar.
+    assert_eq!(range(prices, ["6.000001", "5"]), ["6.000001", "4.00"]);
+    assert_eq!(range(prices, ["3.999999", "5"]), ["6.00", "3.999999"]);
+    assert_eq!(range(prices, ["5", "6.000001"]), ["6.000001", "4.00"]);
+    assert_eq!(range(prices, ["5", "3.999999"]), ["6.00", "3.999999"]);
+}
+
+#[test]
+fn each_state_of_moxy_is_strictly_above_its_border() {
+    let state = |[momentum, signal, histogram, before]: [&str; 4]| {
+        let [momentum, signal, histogram, before] =
+            [momentum, signal, histogram, before].map(|text| text.parse().unwrap());
+        let state = MoxyState::of(momentum, signal, histogram, before);
+        (state.bull, state.up, state.above_zero)
+    };
+    assert_eq!(state(["0", "0", "0", "0"]), (false, false, false));
+    assert_eq!(state(["0", "-0.000001", "0", "0"]), (true, false, false));
+    assert_eq!(
+        state(["0", "0.000001", "0.000001", "0"]),
+        (false, true, false)
+    );
+    assert_eq!(
+        state(["0.000001", "0.000001", "-2", "-2"]),
+        (false, false, true)
+    );
+    assert_eq!(state(["-1", "-2", "-2", "-1"]), (true, false, false));
+}
+
 proptest! {
     /// Bar by bar, all at once, and in two parts with a bar that is filled in later.
     #[test]

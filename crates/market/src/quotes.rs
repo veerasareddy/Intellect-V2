@@ -15,7 +15,7 @@ use intellect_core::market_types::{
     FeedEpoch, FeedEvent, FeedMessage, FeedQualityChanged, Greeks, LastPrice, Provider, Quote,
     QuoteSide, SeriesKey, SideChange, Timed, Unqualified,
 };
-use intellect_core::num::{Px, Qty};
+use intellect_core::num::{Carried, Px, Qty, fraction};
 use intellect_core::scope::{InstrumentId, UnderlyingId};
 use intellect_core::time::TsNs;
 use std::collections::HashMap;
@@ -87,15 +87,15 @@ pub fn qualified(
         (bid, bid_contradicted, Unqualified::BidStale),
         (ask, ask_contradicted, Unqualified::AskStale),
     ] {
-        let age = if quiet {
+        let old = if quiet {
             // As it was at its receipt. A time of the provider long before that shows a feed that
             // lags, and one long after it a clock that is wrong.
             let source = side.source_ts.unwrap_or(side.recv_ts);
             distance(source, side.recv_ts)
         } else {
-            distance(reached(side.source_ts, side.recv_ts), now)
+            age(side, now)
         };
-        if age > max_age || quiet && contradicted {
+        if old > max_age || quiet && contradicted {
             return Err(stale);
         }
     }
@@ -129,8 +129,37 @@ fn above_zero(price: Px) -> bool {
     price.micros() > 0
 }
 
+/// Half of bid plus ask, whatever their age. `None`: one of the two is not offered, or they cross.
+/// Whether it is good enough to act on is for [`qualified`] to say.
+pub fn mid(quote: &Quote) -> Option<Px> {
+    let [bid, ask] = [quote.bid?, quote.ask?].map(|side| side.value.price);
+    if !above_zero(bid) || bid > ask {
+        return None;
+    }
+    let [bid, ask] = [bid, ask].map(|price| Carried::from(price).trillionths());
+    let mid = fraction(bid + ask, 2).ok()?.read().ok()?;
+    Some(Px::from_micros(mid.millionths()))
+}
+
+/// The mid, when the quote is good enough to act on at this moment.
+pub(crate) fn good_mid(
+    values: &Values,
+    connection: &Connection,
+    now: TsNs,
+    max_age: Duration,
+) -> Option<Px> {
+    qualified(values, connection, now, max_age).ok()?;
+    mid(&values.quote?)
+}
+
+/// How old a value is at this moment, by the time of the provider or by its receipt when that was
+/// earlier or there is no other.
+pub fn age<T>(value: &Timed<T>, now: TsNs) -> Duration {
+    distance(reached(value.source_ts, value.recv_ts), now)
+}
+
 /// The moment that a value stands for. A provider's time after the receipt makes nothing younger.
-fn reached(source_ts: Option<TsNs>, recv_ts: TsNs) -> TsNs {
+pub(crate) fn reached(source_ts: Option<TsNs>, recv_ts: TsNs) -> TsNs {
     source_ts.map_or(recv_ts, |source| TsNs(source.0.min(recv_ts.0)))
 }
 

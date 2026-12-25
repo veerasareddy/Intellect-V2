@@ -19,7 +19,7 @@ mod tests;
 
 pub use retention::Retention;
 
-use crate::quotes::{Connection, FeedLimits, QuoteBook, Stretch, Values, instrument, qualified};
+use crate::quotes::{Connection, FeedLimits, QuoteBook, Stretch, Values, good_mid, instrument};
 use crate::registry::Registry;
 use grid::{Bucket, Grid, Phase};
 use intellect_core::calendar::Span;
@@ -29,7 +29,7 @@ use intellect_core::market_types::{
     Bar, BarSeries, FeedEpoch, FeedEvent, FeedMessage, HistoryState, PriceBasis, Provider,
     SeriesKey, SideChange,
 };
-use intellect_core::num::{Carried, Px, Qty, fraction};
+use intellect_core::num::{Px, Qty};
 use intellect_core::rule::TimeFrame;
 use intellect_core::scope::InstrumentId;
 use intellect_core::time::TsNs;
@@ -170,7 +170,7 @@ impl BarBook {
             FeedEvent::Quote { key, .. } => {
                 let (at, max_age) = (message.recv_ts, limits.quote_max_age);
                 let (values, before) = (quotes.values(key), self.connection);
-                let comes = mid(values, quotes.connection(), at, max_age);
+                let comes = good_mid(values, quotes.connection(), at, max_age);
                 let shown = is_shown(quotes, key, now, limits);
                 for series in self.shown(key, message.epoch) {
                     // Both sides are gone when a subscription ends (10 §9).
@@ -178,7 +178,7 @@ impl BarBook {
                     if series.series.basis == PriceBasis::Mid {
                         // The one that stood until now may have become good by waiting.
                         let stood = series.quote.replace(*values).filter(|_| series.arrived);
-                        let stood = stood.and_then(|it| mid(&it, &before, at, max_age));
+                        let stood = stood.and_then(|it| good_mid(&it, &before, at, max_age));
                         series.price_came(stood, at, at);
                         series.price_came(comes, at, at);
                     }
@@ -425,7 +425,8 @@ impl Series {
             // A side that was too old when the other one came may have become quiet since.
             if self.arrived && self.series.basis == PriceBasis::Mid {
                 let (values, connection) = (quotes.values(&self.series.key), quotes.connection());
-                if let Some(mid) = mid(values, connection, bucket.end, limits.quote_max_age) {
+                let max_age = limits.quote_max_age;
+                if let Some(mid) = good_mid(values, connection, bucket.end, max_age) {
                     self.extend(mid, bucket.open);
                 }
             }
@@ -603,14 +604,4 @@ impl Series {
         let newest = self.bars.last().and_then(|bar| self.grid.next(bar.ts));
         newest.is_some_and(|newest| self.grid.after(&newest) == self.bucket)
     }
-}
-
-/// Half of bid plus ask, when the quote is good enough to act on at this moment.
-fn mid(values: &Values, connection: &Connection, at: TsNs, max_age: Duration) -> Option<Px> {
-    qualified(values, connection, at, max_age).ok()?;
-    let quote = values.quote?;
-    let (bid, ask) = quote.bid.zip(quote.ask)?;
-    let [bid, ask] = [bid, ask].map(|side| Carried::from(side.value.price).trillionths());
-    let mid = fraction(bid + ask, 2).ok()?.read().ok()?;
-    Some(Px::from_micros(mid.millionths()))
 }

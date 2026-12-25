@@ -318,8 +318,9 @@ pub enum NoChain {
     AnalyticsOnly,
     /// No series of the class expires on the session date (`NO_SERIES_TODAY`).
     NoSeriesToday(OptionClass),
-    /// The calendar or the registry has no valid record of the day (`CALENDAR_UNKNOWN`).
-    CalendarUnknown,
+    /// The calendar or the registry has no valid record of the day (`CALENDAR_UNKNOWN`). These are
+    /// the first and the last date of the instrument's calendar.
+    CalendarUnknown { from: SessionDate, to: SessionDate },
 }
 
 /// The option figures of an instrument that the record of an entry keeps (11 §6). `None`: the

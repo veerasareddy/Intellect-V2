@@ -23,7 +23,7 @@ use tauri::webview::InvokeRequest;
 use tauri::{App, Context, Url, WebviewWindow, WebviewWindowBuilder};
 
 /// The operations and the three transport calls of 19 §5, as the commands of the shell.
-const COMMANDS: [&str; 12] = [
+const COMMANDS: [&str; 22] = [
     "system_version",
     "system_status",
     "owner_create",
@@ -33,6 +33,16 @@ const COMMANDS: [&str; 12] = [
     "config_section",
     "config_save_draft",
     "config_apply",
+    "market_quotes",
+    "market_expiries",
+    "market_chain",
+    "market_bars",
+    "market_feed_health",
+    "market_history_readiness",
+    "market_intelligence",
+    "market_strikes",
+    "market_context",
+    "tracking_market_context",
     "subscribe",
     "unsubscribe",
     "resync",

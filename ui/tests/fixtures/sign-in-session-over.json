@@ -1,6 +1,6 @@
 {"exchanges":[
 {"line":{"op":"system.version","request":{}},
- "answer":{"build_version":"unknown","build_commit":"unknown","contract_version":"76c1988253c81ebae3000eb896aa1be8146a516de78939d0b81ece2ebd973c2a"},
+ "answer":{"build_version":"unknown","build_commit":"unknown","contract_version":"4da087e2b201d92e8761d68665d676f745b46a873812f9382e2481176e2b3cc2"},
  "events":[]},
 {"line":{"op":"system.status","request":{}},
  "answer":{"data_state":"READY","owner":{"state":"PRESENT","earlier_install":false}},
@@ -24,7 +24,7 @@
  "answer":null,
  "events":[]},
 {"line":{"op":"system.version","request":{}},
- "answer":{"build_version":"unknown","build_commit":"unknown","contract_version":"76c1988253c81ebae3000eb896aa1be8146a516de78939d0b81ece2ebd973c2a"},
+ "answer":{"build_version":"unknown","build_commit":"unknown","contract_version":"4da087e2b201d92e8761d68665d676f745b46a873812f9382e2481176e2b3cc2"},
  "events":[]},
 {"line":{"op":"system.status","request":{}},
  "answer":{"data_state":"READY","owner":{"state":"PRESENT","earlier_install":false}},

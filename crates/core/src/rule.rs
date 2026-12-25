@@ -172,7 +172,7 @@ impl From<LookAt> for String {
 }
 
 /// The time frame of a condition (12 §1).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum TimeFrame {
     #[serde(rename = "1m")]
     Min1,

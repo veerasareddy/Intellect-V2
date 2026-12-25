@@ -349,7 +349,7 @@ fn text(value: &str) -> EvidenceValue {
 mod tests {
     use crate::engine::Engine;
     use crate::engine::tests::{
-        NOW, Temp, break_reader, call, clock, command, id, send, stop_journal,
+        NO_DAY, NOW, Temp, break_reader, call, clock, command, id, send, stop_journal,
         take_the_id_of_the_owner,
     };
     use crate::owner::store::{MARKER, SecretStore, StoreError, owner_item};
@@ -425,7 +425,7 @@ mod tests {
     fn start(temp: &Temp, store: &Arc<Store>, clock: &Arc<VirtualClock>) -> Engine {
         let ids = Box::new(SeededIds::new(7));
         let (clock, store) = (Arc::clone(clock), Arc::clone(store));
-        Engine::start(&temp.0, clock, ids, store).unwrap()
+        Engine::start_as(None, NO_DAY, &temp.0, clock, ids, store).unwrap()
     }
 
     impl Install {

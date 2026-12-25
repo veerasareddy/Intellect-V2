@@ -37,6 +37,8 @@ mod tests {
 
     /// Tells a test that it is the child, and which folder it works in.
     const CHILD: &str = "INTELLECT_LOG_TEST";
+    /// Where the child has its temporary files, in its folder.
+    const FILES: &str = "temporary";
     const PASSWORD: &str = "correct horse battery";
     /// 2026-01-01.
     const NOW: i64 = 1_767_225_600_000_000_000;
@@ -70,6 +72,10 @@ mod tests {
         child
             .args([&format!("tests::{test}"), "--exact", "--nocapture"])
             .env(CHILD, &temp.0);
+        // Its own folder for temporary files, by the name that each system has for it.
+        let files = temp.0.join(FILES);
+        fs::create_dir(&files).unwrap();
+        child.env("TMPDIR", &files).env("TMP", &files);
         let output = child.output().unwrap();
         assert!(output.status.success(), "{output:?}");
         let shown = String::from_utf8_lossy(&output.stdout);
@@ -143,6 +149,14 @@ mod tests {
         }
     }
 
+    const OF_THE_MARKET: &str = " runtime::market_loop";
+
+    /// The market thread logs what it does in its own time.
+    fn without_the_market(log: &str) -> String {
+        let lines = log.split_inclusive('\n');
+        lines.filter(|line| !line.contains(OF_THE_MARKET)).collect()
+    }
+
     /// Version 2, with the id that the next record of an engine draws at `NOW + 1`. Version 1 has
     /// drawn one id, the owner two, and this record one.
     fn with_the_next_id() -> Record {
@@ -185,7 +199,8 @@ mod tests {
         let mut expected = "before\n".to_owned();
         let mut logged = |lines: &str| {
             expected.push_str(lines);
-            assert_eq!(fs::read_to_string(&file).unwrap(), expected);
+            let found = fs::read_to_string(&file).unwrap();
+            assert_eq!(without_the_market(&found), expected);
         };
 
         log::start(&dir, Arc::clone(&clock) as _).unwrap();
@@ -253,7 +268,8 @@ mod tests {
         let error = broken.shutdown().unwrap_err();
         assert!(matches!(error, ShutdownError::Panicked), "{error:?}");
         logged(&format!(
-            "{time} ERROR runtime::engine: the engine ended early: the engine core panicked\n"
+            "{time} ERROR runtime::engine: the engine ended early: a thread of the engine \
+             panicked\n"
         ));
     }
 
@@ -377,16 +393,82 @@ mod tests {
         let cause = "the configuration cannot be read: the stored value of `backups.keep`: 94 is \
                      outside the bounds 3 to 90";
         assert_eq!(error.to_string(), cause);
-        let log = fs::read_to_string(dir.logs().join("intellect.log")).unwrap();
+        let logged = || {
+            let log = fs::read_to_string(dir.logs().join("intellect.log")).unwrap();
+            let lines = without_the_market(&log);
+            lines.lines().skip(1).map(str::to_owned).collect::<Vec<_>>()
+        };
         let line = format!("2026-01-01T00:00:00.000000000Z ERROR runtime::engine: {cause}");
-        assert_eq!(log.lines().skip(1).collect::<Vec<_>>(), [line]);
+        assert_eq!(logged(), [line.as_str()]);
         // A request that is refused is no fault.
         let unknown = json!({"section": "None"});
         try_send(&engine, "config.section", unknown).unwrap();
-        assert_eq!(
-            fs::read_to_string(dir.logs().join("intellect.log")).unwrap(),
-            log
-        );
+        assert_eq!(logged(), [line]);
+    }
+
+    /// T-FSM-088 and T-FSM-090, the part of the log: the record of a change comes with M1-42 and
+    /// its alert with M1-55.
+    #[test]
+    fn t_fsm_088_each_change_of_a_feed_is_logged_and_why_there_is_none() {
+        let Some(folder) = child_folder() else {
+            run_alone("t_fsm_088_each_change_of_a_feed_is_logged_and_why_there_is_none");
+            return;
+        };
+        let (dir, clock) = (data(&folder, "data"), clock());
+        log::start(&dir, Arc::clone(&clock) as _).unwrap();
+        let mut seen = 0;
+        let mut logged = |expected: &[&str]| {
+            let log = fs::read_to_string(dir.logs().join("intellect.log")).unwrap();
+            let lines = log.lines().filter(|line| line.contains(OF_THE_MARKET));
+            let lines = lines.skip(seen).map(|line| {
+                let (time_and_level, text) = line.split_once(OF_THE_MARKET).unwrap();
+                let level = time_and_level.split_once("Z ").unwrap().1.trim_start();
+                format!("{level}{}", text.replace("the feed synthetic of ", ""))
+            });
+            assert_eq!(lines.collect::<Vec<_>>(), expected);
+            seen += expected.len();
+        };
+        let health = |engine: &Engine, second: i64| {
+            clock.set(TsNs(NOW), MonoNs(5 + second * 1_000_000_000));
+            let mut found = try_send(engine, "market.feed_health", json!({})).unwrap();
+            found["instruments"][0]["quality"].take()
+        };
+        let playing = engine(&dir, Arc::clone(&clock) as _);
+        // The run begins when the day is open.
+        while health(&playing, 0) == "DOWN" {
+            thread::sleep(Duration::from_millis(5));
+        }
+        // The day goes from 09:29:00 to its last message at 16:00:59.
+        const LAST: i64 = 23_519;
+        health(&playing, LAST + 15);
+        logged(&[
+            "INFO: the sample day of 20270310 is played; it is invented",
+            "INFO::books: SPX went to Warming",
+            "INFO::books: VIX went to Warming",
+            "INFO::books: SPX went from Warming to Live",
+            "INFO::books: VIX went from Warming to Live",
+        ]);
+        health(&playing, LAST + 16);
+        logged(&[
+            "WARN::books: SPX went from Live to Stale",
+            "WARN::books: VIX went from Live to Stale",
+        ]);
+        health(&playing, LAST + 61);
+        logged(&[
+            "ERROR::books: SPX went from Stale to Down",
+            "ERROR::books: VIX went from Stale to Down",
+        ]);
+        playing.shutdown().unwrap();
+
+        // The run has left nothing behind, and now there is no place for the folder of another.
+        fs::remove_dir(env::temp_dir()).unwrap();
+        let without = engine(&dir, Arc::clone(&clock) as _);
+        assert_eq!(health(&without, LAST + 62), "DOWN");
+        without.shutdown().unwrap();
+        let log = fs::read_to_string(dir.logs().join("intellect.log")).unwrap();
+        let why = "ERROR runtime::market_loop: there is no market data: the folder of the run \
+                   cannot be made: ";
+        assert!(log.lines().any(|line| line.contains(why)), "{log}");
     }
 
     /// Every file in the folder and below it.
@@ -544,6 +626,8 @@ mod tests {
         log::start(&dir, clock()).unwrap();
         let faults = || {
             let lines = fs::read_to_string(dir.logs().join("intellect.log")).unwrap();
+            // An engine that is stopped at once can leave its market data behind.
+            let lines = without_the_market(&lines);
             let faults = lines.lines().filter(|line| !line.contains("  INFO "));
             faults.map(str::to_owned).collect::<Vec<_>>()
         };

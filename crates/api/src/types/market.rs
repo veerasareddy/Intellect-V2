@@ -334,6 +334,8 @@ pub struct InstrumentReadiness {
     pub listed_late: Vec<Text<ContractId>>,
     pub vendor_unavailable: Vec<Text<ContractId>>,
     pub unfilled: Vec<Text<ContractId>>,
+    // They are no gaps and count against nothing: the mark of the contract did not change.
+    pub quiet: Vec<QuietStretch>,
     pub oldest_incomplete: Option<Text<ContractId>>,
     pub source: Option<Word<Provider>>,
     pub last_topup: Option<String>,
@@ -347,6 +349,15 @@ pub struct InstrumentReadiness {
     // The contracts with every bar of the last `window_sessions` sessions.
     pub full_history: u32,
     pub window_sessions: u32,
+}
+
+/// More than ten minutes of today in which the mark of a contract did not change. A contract can
+/// have several.
+#[derive(Debug, Serialize, TS)]
+pub struct QuietStretch {
+    pub contract_id: Text<ContractId>,
+    pub from: String,
+    pub to: String,
 }
 
 #[derive(Debug, Serialize, TS)]
@@ -508,7 +519,8 @@ pub struct GammaExposure {
     // Of `net_gex` and each `gex`: plain amounts, not in millions, for a move of 1 % (11 §6).
     pub currency: Text<CurrencyCode>,
     pub net_gex: Text<Reading>,
-    pub regime: GammaRegime,
+    // Unknown when the net exposure is exactly zero.
+    pub regime: Known<GammaRegime>,
     pub call_wall: Option<Text<Px>>,
     pub put_wall: Option<Text<Px>>,
     // The strikes whose calls carry the most, the largest first.
@@ -532,10 +544,10 @@ pub struct StrikeExposure {
 pub struct StrikeZones {
     pub max_pain: Known<Text<Px>>,
     pub atm_gamma: Known<Text<Reading>>,
-    // The strikes above the spot with the highest gamma.
-    pub resistance: Vec<StrikeGamma>,
-    // The strikes below the spot with the highest gamma.
-    pub support: Vec<StrikeGamma>,
+    // The strikes above the spot whose calls have the highest gamma.
+    pub resistance: Known<Vec<StrikeGamma>>,
+    // The strikes below the spot whose puts have the highest gamma.
+    pub support: Known<Vec<StrikeGamma>>,
     pub lean: Known<Lean>,
 }
 
@@ -558,7 +570,8 @@ pub struct MoxySide {
     pub points: Vec<AggregatePoint>,
     pub state: MoxyState,
     pub strikes: u32,
-    // The strikes of the band that are not read, because their history is not complete.
+    // Those that are not read: a strike of the band without a complete history, and one without a
+    // delta.
     pub left_out: u32,
 }
 
@@ -722,6 +735,7 @@ pub(crate) fn declarations(cfg: &Config) -> Vec<String> {
         ZeroLine::decl(cfg),
         HistoryReadiness::decl(cfg),
         InstrumentReadiness::decl(cfg),
+        QuietStretch::decl(cfg),
         Strikes::decl(cfg),
         StrikeHistory::decl(cfg),
         MarketContext::decl(cfg),
@@ -978,7 +992,7 @@ mod tests {
     }
 
     #[test]
-    fn the_readiness_names_every_contract_that_is_not_complete() {
+    fn the_readiness_names_every_contract_that_is_not_complete_or_was_quiet() {
         let written = to_value(HistoryReadiness {
             instruments: vec![InstrumentReadiness {
                 symbol: text("SPX"),
@@ -992,6 +1006,11 @@ mod tests {
                 listed_late: vec![],
                 vendor_unavailable: vec![],
                 unfilled: vec![],
+                quiet: vec![QuietStretch {
+                    contract_id: text(CALL),
+                    from: "2026-11-12T11:00:00-05:00".to_owned(),
+                    to: "2026-11-12T11:12:00-05:00".to_owned(),
+                }],
                 oldest_incomplete: some(PUT),
                 source: Some(Word(Provider::Tastytrade)),
                 last_topup: Some("2026-11-12T10:00:00-05:00".to_owned()),
@@ -1008,7 +1027,10 @@ mod tests {
             "symbol": "SPX", "ready_pct": "0.95", "gate_pct": "1.00", "entries_open": false,
             "complete": 76, "fillable": 80,
             "filling": [CALL], "gapped": [PUT], "listed_late": [], "vendor_unavailable": [],
-            "unfilled": [], "oldest_incomplete": PUT, "source": "tastytrade",
+            "unfilled": [],
+            "quiet": [{"contract_id": CALL, "from": "2026-11-12T11:00:00-05:00",
+                       "to": "2026-11-12T11:12:00-05:00"}],
+            "oldest_incomplete": PUT, "source": "tastytrade",
             "last_topup": "2026-11-12T10:00:00-05:00", "next_topup": null,
             "vog_ready": 78, "vog_min_bars": 200, "moxy_ready": 79, "moxy_min_bars": 60,
             "full_history": 76, "window_sessions": 10,
@@ -1095,7 +1117,7 @@ mod tests {
         let written = to_value(GammaExposure {
             currency: text("USD"),
             net_gex: text("-2000000"),
-            regime: GammaRegime::Short,
+            regime: Known::Value(GammaRegime::Short),
             call_wall: some("5950"),
             put_wall: None,
             top_calls: vec![StrikeExposure {
@@ -1104,7 +1126,7 @@ mod tests {
             }],
         });
         let expected = json!({
-            "currency": "USD", "net_gex": "-2000000.00", "regime": "SHORT",
+            "currency": "USD", "net_gex": "-2000000.00", "regime": {"value": "SHORT"},
             "call_wall": "5950.00", "put_wall": null,
             "top_calls": [{"strike": "5900.00", "gex": "1250000.50"}],
         });

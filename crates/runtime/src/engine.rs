@@ -1,17 +1,20 @@
 //! The engine handle: starts and ends the engine, answers the operations of the contract and
-//! publishes its topic (19 §1, §5). The headless binary and the shell call it and nothing else.
+//! publishes its topics (19 §1, §5). The headless binary and the shell call it and nothing else.
 //!
 //! One core thread owns the ConfigAuthority and everything that changes. The requests reach it
 //! through a bounded queue and are handled one at a time, in the order of their arrival. The
-//! journal writer is the second thread. What the sign-in has to wait for is done by the threads of
-//! the callers (`owner`).
+//! journal writer is the second thread. Two more have the market data (`market_loop`). What the
+//! sign-in has to wait for is done by the threads of the callers (`owner`).
 
 use crate::config_authority::{self, Answer, ConfigAuthority, Fault};
-use crate::owner::session::Session;
+use crate::market_loop::{self, Market, Threads};
+use crate::owner::session::SharedSession;
 use crate::owner::store::SecretStore;
 use crate::owner::{Owner, SecretError};
+use crate::publisher::Publisher;
+use adapters::replay::text::SAMPLE_DAY;
 use api::contract_version::CONTRACT_VERSION;
-use api::envelope::{CommandEnvelope, EventEnvelope, Refusal, read_request};
+use api::envelope::{CommandEnvelope, Refusal, read_request};
 use api::ops::config::{ConfigApply, ConfigOutcome, ConfigSaveDraft, ConfigSectionRequest};
 use api::ops::system::{
     DataState, OwnerState, OwnerStatus, SystemStatus, SystemStatusRequest, SystemVersion,
@@ -24,11 +27,13 @@ use intellect_core::event::{
     Event, LinkedId, OwnerProfileChanged, Record, Stream, UpdateStateChanged,
 };
 use intellect_core::id::{CommandId, EventId, IdError, IdSource, IdempotencyKey, InstallId};
-use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
+use intellect_core::reason::Reason;
 use intellect_core::time::{Clock, TsNs};
+use market::registry::{Registry, RegistryError};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::fmt;
 use std::io;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
@@ -51,13 +56,8 @@ pub use storage::paths::DataDir;
 /// How many requests can wait for the core. A caller waits for room when there is none.
 const REQUESTS: usize = 64;
 
-/// How many messages of a topic can wait for one subscriber.
-const MESSAGES: usize = 64;
-
-const CONFIG: &str = "config";
-
-/// Work for the core thread. It sends its result to the caller itself.
-type Job = Box<dyn FnOnce(&mut Core) + Send>;
+/// Work for the thread that owns `T`. It sends its result to the caller itself.
+pub(crate) type Job<T> = Box<dyn FnOnce(&mut T) + Send>;
 
 /// How the engine ended. The first use ends it, and every other one waits for that and gets the
 /// same.
@@ -67,24 +67,29 @@ type End =
 /// The running engine. Dropping it is a shutdown.
 pub struct Engine {
     core: ToCore,
+    market: ToThread<Market>,
     end: End,
     owner: Arc<Owner>,
 }
 
 impl Engine {
-    /// Starts the engine on this data directory. After an error everything is closed again and
-    /// nothing stored was repaired or replaced.
+    /// Starts the engine on this data directory, with the sample day as its market data. After an
+    /// error everything is closed again and nothing stored was repaired or replaced.
     pub fn start(
         dir: &DataDir,
         clock: Arc<dyn Clock>,
         ids: Box<dyn IdSource>,
         store: Arc<dyn SecretStore>,
     ) -> Result<Self, StartError> {
-        Self::start_as(build_name(BUILD, COMMIT), dir, clock, ids, store)
+        let build = build_name(BUILD, COMMIT);
+        Self::start_as(build, SAMPLE_DAY, dir, clock, ids, store)
     }
 
-    fn start_as(
+    /// The same as the build of this name and on the text of any session file. One that cannot be
+    /// played ends nothing: the engine answers, and every feed is down.
+    pub(crate) fn start_as(
         build: Option<String>,
+        day: &'static str,
         dir: &DataDir,
         clock: Arc<dyn Clock>,
         mut ids: Box<dyn IdSource>,
@@ -120,6 +125,7 @@ impl Engine {
             Some(_) => OwnerState::Present,
             None => OwnerState::None,
         };
+        let session = SharedSession::new(Arc::clone(&clock));
         let core = Core {
             authority: authority.map_err(StartError::Config)?,
             reader,
@@ -130,22 +136,29 @@ impl Engine {
                 state,
                 earlier_install: false,
             },
-            session: Session::default(),
-            seq: 0,
-            subscribers: BTreeMap::new(),
+            session: session.clone(),
+            config: Publisher::new(Topic::Config.to_string()),
             next_subscriber: 0,
         };
+        // Before the core: these threads hold nothing of the data directory and end by themselves,
+        // so everything is closed when the core does not start.
+        let (data, time) = (dir.path().to_owned(), Arc::clone(&clock));
+        let registry = Registry::shipped().map_err(StartError::Registry)?;
+        let market = market_loop::start(data, day, registry, time, session);
+        let (market, market_threads) = market.map_err(StartError::Thread)?;
         let (jobs, queue) = sync_channel(REQUESTS);
         let thread = thread::Builder::new()
             .name("engine-core".to_owned())
             .spawn(move || core.work(&queue))
             .map_err(StartError::Thread)?;
-        let to_core = ToCore(jobs);
-        let ended = to_core.clone();
+        let to_core = ToThread::new(jobs);
+        let core = (to_core.clone(), thread);
+        let ended = (market.clone(), market_threads);
         let engine = Self {
             owner: Arc::new(Owner::new(to_core.clone(), clock, store, dir, install_id)),
             core: to_core,
-            end: LazyLock::new(Box::new(move || end(&ended, thread))),
+            market,
+            end: LazyLock::new(Box::new(move || end(ended, core))),
         };
         let owner = Arc::clone(&engine.owner);
         // Nobody waits for this thread: the store can wait for a person.
@@ -208,7 +221,9 @@ impl Engine {
                     .ask(move |core| section(&mut core.reader, &name))?
                 {
                     Ok(section) => written(&section),
-                    Err(ConfigReadError::UnknownSection(name)) => Err(unknown_section(name).into()),
+                    Err(ConfigReadError::UnknownSection(name)) => {
+                        Err(Refusal::unknown_id("section", name).into())
+                    }
                     Err(error) => {
                         let error = EngineError::NotRead(error);
                         tracing::error!("{error}");
@@ -224,6 +239,19 @@ impl Engine {
                 let command = CommandEnvelope::<ConfigApply>::read(request)?;
                 self.core.ask(|core| core.apply(command))?
             }
+            Some("market.quotes") => return self.of_market(request, Market::quotes),
+            Some("market.expiries") => return self.of_market(request, Market::expiries),
+            Some("market.chain") => return self.of_market(request, Market::chain),
+            Some("market.bars") => return self.of_market(request, Market::bars),
+            Some("market.feed_health") => return self.of_market(request, Market::feed_health),
+            Some("market.history_readiness") => {
+                return self.of_market(request, Market::history_readiness);
+            }
+            Some("market.intelligence") => return self.of_market(request, Market::intelligence),
+            Some("market.strikes") => return self.of_market(request, Market::strikes),
+            Some("market.context" | "tracking.market_context") => {
+                return self.of_market(request, Market::context);
+            }
             _ => {
                 let problem = format!("no operation `{op}`");
                 return Err(Refusal::invalid_shape("op", &problem).into());
@@ -235,6 +263,31 @@ impl Engine {
             Answer::Refused(refused) => {
                 Err(Refusal::new(refused.reason_code, refused.evidence.clone()).into())
             }
+        }
+    }
+
+    fn of_market<Q, A>(
+        &self,
+        request: Value,
+        answer: fn(&Market, Q) -> Result<A, Refusal>,
+    ) -> Result<String, EngineError>
+    where
+        Q: DeserializeOwned + 'static,
+        A: Serialize + Send + 'static,
+    {
+        let work = move |market: &mut Market| answer(market, read_request(request)?);
+        written(&self.ask_market(work)??)
+    }
+
+    /// After a panic the market thread goes on without its data. So the request in which it
+    /// panicked is asked once more, and its answer is that everything is down.
+    fn ask_market<A: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut Market) -> A + Clone + Send + 'static,
+    ) -> Result<A, EngineError> {
+        match self.market.ask(work.clone()) {
+            Err(EngineError::Stopped) => self.market.ask(work),
+            answer => answer,
         }
     }
 
@@ -256,28 +309,39 @@ impl Engine {
 
     /// The messages of the topic from now on, the snapshot first.
     pub fn subscribe(&self, topic: Topic) -> Result<Subscription, EngineError> {
-        let Topic::Config = topic;
-        Ok(self.core.ask(Core::subscribe)??)
+        Ok(match topic {
+            Topic::Config => self.core.ask(Core::subscribe)??,
+            topic => self.ask_market(|market| market.subscribe(topic))??,
+        })
     }
 
     /// Ends the subscription. One that has ended already is no error.
     pub fn unsubscribe(&self, id: SubscriberId) -> Result<(), EngineError> {
-        self.core.ask(move |core| {
-            core.subscribers.remove(&id);
-        })
+        let SubscriberId { at, number } = id;
+        match at {
+            Place::Core => self.core.ask(move |core| core.config.remove(number)),
+            Place::Market => self.ask_market(move |market| market.unsubscribe(number)),
+        }
     }
 
     /// Sends the subscriber a new snapshot, in its place among the deltas. `None` is a caller
     /// without a subscription: whether the app is locked is said first, also to that one.
     pub fn resync(&self, id: Option<SubscriberId>) -> Result<(), EngineError> {
-        if self.core.ask(move |core| core.resync(id))?? {
+        let sent = match id {
+            Some(SubscriberId {
+                at: Place::Market,
+                number,
+            }) => self.ask_market(move |market| market.resync(number))??,
+            other => self.core.ask(move |core| core.resync(other))??,
+        };
+        if sent {
             Ok(())
         } else {
             Err(EngineError::NotSubscribed)
         }
     }
 
-    /// Finishes the requests that were accepted, ends both threads and frees the data directory.
+    /// Finishes the requests that were accepted, ends the threads and frees the data directory.
     /// When it returns, the last commit is done. The error is the one that ended a thread early.
     pub fn shutdown(&self) -> Result<(), ShutdownError> {
         LazyLock::force(&self.end).clone()
@@ -291,21 +355,33 @@ impl Drop for Engine {
     }
 }
 
-/// The way to the core thread. `None` ends the core.
-#[derive(Clone)]
-pub(crate) struct ToCore(SyncSender<Option<Job>>);
+/// The way to the thread that owns a `T`. `None` ends the thread.
+pub(crate) struct ToThread<T>(SyncSender<Option<Job<T>>>);
 
-impl ToCore {
-    /// Runs `work` on the core thread and waits for its result. When the core ends first, the queue
+pub(crate) type ToCore = ToThread<Core>;
+
+// A derived one would ask for a `T` that can be cloned.
+impl<T> Clone for ToThread<T> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl<T> ToThread<T> {
+    pub(crate) fn new(jobs: SyncSender<Option<Job<T>>>) -> Self {
+        Self(jobs)
+    }
+
+    /// Runs `work` on the thread and waits for its result. When the thread ends first, the queue
     /// is dropped with every job in it, so no caller waits for ever.
-    pub(crate) fn ask<T: Send + 'static>(
+    pub(crate) fn ask<A: Send + 'static>(
         &self,
-        work: impl FnOnce(&mut Core) -> T + Send + 'static,
-    ) -> Result<T, EngineError> {
+        work: impl FnOnce(&mut T) -> A + Send + 'static,
+    ) -> Result<A, EngineError> {
         let (reply, result) = sync_channel(1);
-        let job: Job = Box::new(move |core| {
+        let job: Job<T> = Box::new(move |owned| {
             // The caller waits below, so it is there.
-            let _ = reply.send(work(core));
+            let _ = reply.send(work(owned));
         });
         let sent = self.0.send(Some(job));
         sent.map_err(|_| EngineError::Stopped)?;
@@ -330,12 +406,19 @@ impl IdSource for SharedIds {
     }
 }
 
-fn end(to_core: &ToCore, core: JoinHandle<Result<(), JournalError>>) -> Result<(), ShutdownError> {
-    // An error says that the core has ended already.
+fn end(
+    (to_market, market): (ToThread<Market>, Threads),
+    (to_core, core): (ToCore, JoinHandle<Result<(), JournalError>>),
+) -> Result<(), ShutdownError> {
+    // An error says that the thread has ended already, or that the market thread hangs behind a
+    // full queue. The core and the journal never wait for the market.
+    let _ = to_market.0.try_send(None);
     let _ = to_core.0.send(None);
-    let ended = match core.join() {
-        Ok(ended) => ended.map_err(|error| ShutdownError::Journal(Arc::new(error))),
-        Err(_) => Err(ShutdownError::Panicked),
+    let core = core.join();
+    let ended = match (core, market.wait()) {
+        (Ok(Err(error)), _) => Err(ShutdownError::Journal(Arc::new(error))),
+        (Ok(Ok(())), Ok(())) => Ok(()),
+        _ => Err(ShutdownError::Panicked),
     };
     match &ended {
         Ok(()) => tracing::info!("the engine ended"),
@@ -385,18 +468,29 @@ fn record_system(
     journal.wait_durable(seq).map_err(Fault::Journal)
 }
 
-fn unknown_section(name: String) -> Refusal {
-    let evidence = [("kind", "section".to_owned()), ("id", name)];
-    let evidence = evidence.map(|(field, value)| (field.to_owned(), value.into()));
-    Refusal::new(ReasonCode::UnknownId, evidence.into_iter().collect())
-}
-
-fn written(message: &impl Serialize) -> Result<String, EngineError> {
+pub(crate) fn written(message: &impl Serialize) -> Result<String, EngineError> {
     serde_json::to_string(message).map_err(EngineError::NotWritten)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct SubscriberId(u64);
+/// One subscriber among those of the thread that publishes the topic.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SubscriberId {
+    at: Place,
+    number: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Place {
+    Core,
+    Market,
+}
+
+impl SubscriberId {
+    pub(crate) fn of_market(number: u64) -> Self {
+        let at = Place::Market;
+        Self { at, number }
+    }
+}
 
 /// One subscriber's messages, each an event envelope as JSON: a snapshot, then every delta with the
 /// next `seq`.
@@ -413,9 +507,30 @@ pub struct Subscription {
 }
 
 impl Subscription {
+    /// Subscribes the topics of one call, each once also when it is named twice. One that is
+    /// refused lets none of them begin.
+    pub fn to_each(
+        topics: Vec<Topic>,
+        subscribe: impl Fn(Topic) -> Result<Self, EngineError>,
+        unsubscribe: impl Fn(SubscriberId) -> Result<(), EngineError>,
+    ) -> Result<Vec<(Topic, Self)>, EngineError> {
+        let mut begun = Vec::new();
+        for topic in topics.into_iter().collect::<BTreeSet<_>>() {
+            match subscribe(topic.clone()) {
+                Ok(subscription) => begun.push((topic, subscription)),
+                Err(error) => {
+                    let mut begun = begun.iter();
+                    begun.try_for_each(|(_, Self { id, .. })| unsubscribe(*id))?;
+                    return Err(error);
+                }
+            }
+        }
+        Ok(begun)
+    }
+
     /// Hands over the messages until `take` refuses one, the caller takes the id out of `current`
     /// and ends it, or the engine stops. After one that fell behind a new one follows: the jump of
-    /// its `seq` shows how many deltas are missing, and only a stop of the engine hides that.
+    /// its `seq` shows that deltas are missing, and only a stop of the engine hides that.
     pub fn follow(
         mut self,
         current: &Mutex<Option<SubscriberId>>,
@@ -461,16 +576,15 @@ pub(crate) struct Core {
     ids: SharedIds,
     /// What a locked app may show of the owner.
     pub(crate) owner: OwnerStatus,
-    session: Session,
-    /// The `seq` of the last delta of the topic `config`, 0 before the first.
-    seq: u64,
-    subscribers: BTreeMap<SubscriberId, SyncSender<String>>,
+    session: SharedSession,
+    /// The topic `config`.
+    config: Publisher,
     next_subscriber: u64,
 }
 
 impl Core {
     /// The body of the thread.
-    fn work(mut self, queue: &Receiver<Option<Job>>) -> Result<(), JournalError> {
+    fn work(mut self, queue: &Receiver<Option<Job<Self>>>) -> Result<(), JournalError> {
         while let Ok(Some(job)) = queue.recv() {
             job(&mut self);
         }
@@ -499,23 +613,18 @@ impl Core {
     /// The check in front of a call of the transport. That is no use of the session: a window
     /// where nobody sits makes such calls too.
     fn check_session(&mut self, call: &str) -> Result<(), Reason> {
-        if self.session.is_open(&*self.clock) {
-            return Ok(());
-        }
-        // Once over, it stays over: a clock that is set back opens nothing again.
-        self.end_session();
-        let evidence = [("operation", EvidenceValue::Text(call.to_owned()))];
-        Err(Reason::new(ReasonCode::NotLoggedIn, evidence))
+        let open = self.session.while_open(call, |_| ());
+        open.inspect_err(|_| self.end_session())
     }
 
     pub(crate) fn open_session(&mut self) {
-        self.session.renew(&*self.clock);
+        self.session.renew();
     }
 
     /// A locked app gets no more messages either.
     pub(crate) fn end_session(&mut self) {
         self.session.end();
-        self.subscribers.clear();
+        self.config.remove_all();
     }
 
     pub(crate) fn draw_install_id(&mut self) -> Result<InstallId, Fault> {
@@ -578,48 +687,33 @@ impl Core {
 
     /// Never waits: a subscriber without room for the message is ended.
     fn publish(&mut self, outcome: ConfigOutcome) {
-        if !self.session.is_open(&*self.clock) {
+        if self.session.with(|open| open.is_none()) {
             self.end_session();
         }
-        self.seq += 1;
-        let delta = EventEnvelope::delta(CONFIG, self.seq, self.clock.ts_ns(), outcome);
-        let delta = written(&delta);
-        self.subscribers
-            .retain(|_, subscriber| was_sent(subscriber, &delta));
+        self.config.delta(self.clock.ts_ns(), outcome);
     }
 
     fn subscribe(&mut self) -> Result<Subscription, Reason> {
         self.check_session("subscribe")?;
-        let id = SubscriberId(self.next_subscriber);
+        let number = self.next_subscriber;
         self.next_subscriber += 1;
-        let (subscriber, messages) = sync_channel(MESSAGES);
-        self.subscribers.insert(id, subscriber);
-        self.send_snapshot(id);
+        let messages = self.config.add(number);
+        self.send_snapshot(number);
+        let at = Place::Core;
+        let id = SubscriberId { at, number };
         Ok(Subscription { id, messages })
     }
 
     fn resync(&mut self, id: Option<SubscriberId>) -> Result<bool, Reason> {
         self.check_session("resync")?;
-        Ok(id.is_some_and(|id| self.send_snapshot(id)))
+        Ok(id.is_some_and(|id| self.send_snapshot(id.number)))
     }
 
     /// `false` says that there is no such subscriber, or none any more.
-    fn send_snapshot(&mut self, id: SubscriberId) -> bool {
+    fn send_snapshot(&mut self, number: u64) -> bool {
         let state = self.authority.snapshot();
-        let snapshot = EventEnvelope::snapshot(CONFIG, self.seq, self.clock.ts_ns(), state);
-        let snapshot = written(&snapshot);
-        let subscriber = self.subscribers.get(&id);
-        let sent = subscriber.is_some_and(|subscriber| was_sent(subscriber, &snapshot));
-        if !sent {
-            self.subscribers.remove(&id);
-        }
-        sent
+        self.config.snapshot(number, self.clock.ts_ns(), state)
     }
-}
-
-fn was_sent(subscriber: &SyncSender<String>, message: &Result<String, EngineError>) -> bool {
-    let message = message.as_ref();
-    message.is_ok_and(|message| subscriber.try_send(message.clone()).is_ok())
 }
 
 /// Why a call was not done. Only `Refused` has a registered reason code.
@@ -681,7 +775,7 @@ pub enum ShutdownError {
     /// The journal writer had failed. What it did not confirm may be stored all the same; the next
     /// start shows it.
     Journal(Arc<JournalError>),
-    /// A request made the core panic.
+    /// The core or the market thread panicked.
     Panicked,
 }
 
@@ -689,7 +783,7 @@ impl fmt::Display for ShutdownError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Journal(error) => error.fmt(f),
-            Self::Panicked => f.write_str("the engine core panicked"),
+            Self::Panicked => f.write_str("a thread of the engine panicked"),
         }
     }
 }
@@ -713,6 +807,8 @@ pub enum StartError {
     Owner(ReadError),
     /// `NotThatOfTheJournal` is one of these; only a rebuild of the projections mends the tables.
     Config(config_authority::StartError),
+    /// A file of `content/` that ships inside the app cannot be read.
+    Registry(RegistryError),
     /// The system did not start a thread of the engine.
     Thread(io::Error),
 }
@@ -749,7 +845,8 @@ impl fmt::Display for StartError {
             Self::Journal(error) => error.fmt(f),
             Self::Owner(error) => write!(f, "the owner cannot be read: {error}"),
             Self::Config(error) => error.fmt(f),
-            Self::Thread(error) => write!(f, "cannot start the engine core: {error}"),
+            Self::Registry(error) => write!(f, "the registry cannot be read: {error}"),
+            Self::Thread(error) => write!(f, "cannot start a thread of the engine: {error}"),
         }
     }
 }
@@ -761,14 +858,22 @@ impl std::error::Error for StartError {}
 pub(crate) mod tests {
     use super::*;
     use crate::memory_store::MemoryStore;
+    use crate::publisher::MESSAGES;
     use intellect_core::event::{ConfigCause, ConfigVersionApplied, Event, Record, Stream};
     use intellect_core::id::{EventId, IdempotencyKey, PayloadHash, SeededIds};
-    use intellect_core::reason::Kind;
+    use intellect_core::reason::{EvidenceValue, Kind, ReasonCode};
     use intellect_core::time::{MonoNs, TsNs, VirtualClock};
     use serde_json::json;
+    use std::cell::RefCell;
     use std::fs;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::{TryRecvError, channel};
+    use std::time::Duration;
 
+    /// It only turns a test that waits for ever into one that fails.
+    pub const LIMIT: Duration = Duration::from_secs(60);
+    /// No session file, so the engine has no market data and is there at once.
+    pub const NO_DAY: &str = "";
     const KEEP: &str = "backups.keep";
     const BACKUPS: &str = "Updates & Backups";
     const THIS_BUILD: &str = "2.1.0 0123abc";
@@ -829,19 +934,29 @@ pub(crate) mod tests {
 
     /// An engine with an open session and no owner, so the journal holds only the settings.
     fn start(temp: &Temp, seed: u64, clock: Arc<VirtualClock>) -> Result<Engine, StartError> {
-        start_as(None, temp, seed, clock)
+        start_as(None, NO_DAY, temp, seed, clock)
+    }
+
+    pub fn start_on(
+        day: &'static str,
+        temp: &Temp,
+        seed: u64,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Engine, StartError> {
+        start_as(None, day, temp, seed, clock)
     }
 
     /// Only a build with a name journals it, as the first record of its first start.
     fn start_as(
         build: Option<&str>,
+        day: &'static str,
         temp: &Temp,
         seed: u64,
-        clock: Arc<VirtualClock>,
+        clock: Arc<dyn Clock>,
     ) -> Result<Engine, StartError> {
         let (build, ids) = (build.map(str::to_owned), Box::new(SeededIds::new(seed)));
         let store = Arc::new(MemoryStore::default());
-        let engine = Engine::start_as(build, &temp.0, clock, ids, store)?;
+        let engine = Engine::start_as(build, day, &temp.0, clock, ids, store)?;
         engine.core.ask(Core::open_session).unwrap();
         Ok(engine)
     }
@@ -867,6 +982,21 @@ pub(crate) mod tests {
 
     pub fn send(engine: &Engine, request: &str) -> Value {
         serde_json::from_str(&engine.dispatch(request).unwrap()).unwrap()
+    }
+
+    /// Does this work on the market thread.
+    pub fn in_the_market<A: Send + 'static>(
+        engine: &Engine,
+        work: impl FnOnce(&mut Market) -> A + Send + 'static,
+    ) -> A {
+        engine.market.ask(work).unwrap()
+    }
+
+    /// The market thread panics in a request, and the caller gets an answer all the same.
+    pub fn panic_in_the_market(engine: &Engine) {
+        let is_first = Arc::new(AtomicBool::new(true));
+        let work = move |_: &mut Market| assert!(!is_first.swap(false, Ordering::SeqCst), "why");
+        engine.ask_market(work).unwrap();
     }
 
     /// From now on no record can be made durable.
@@ -956,7 +1086,7 @@ pub(crate) mod tests {
     }
 
     fn has_no_subscriber(engine: &Engine) -> bool {
-        let is_empty = engine.core.ask(|core| core.subscribers.is_empty());
+        let is_empty = engine.core.ask(|core| core.config.has_nobody());
         is_empty.unwrap()
     }
 
@@ -1018,6 +1148,49 @@ pub(crate) mod tests {
         assert_eq!(section(&temp.start()), section_with(3, 16));
     }
 
+    /// Here its thread hangs, and as many requests wait for it as there is room for.
+    #[test]
+    fn the_end_of_the_core_and_of_the_journal_never_waits_for_the_market() {
+        let temp = Temp::new("market-hangs");
+        let engine = temp.start();
+        let (open, gate) = channel::<()>();
+        let (hangs, begun) = channel();
+        let wait: Job<Market> = Box::new(move |_| {
+            hangs.send(()).unwrap();
+            let _ = gate.recv_timeout(LIMIT);
+        });
+        engine.market.0.send(Some(wait)).unwrap();
+        begun.recv_timeout(LIMIT).unwrap();
+        while engine.market.0.try_send(Some(Box::new(|_| ()))).is_ok() {}
+        thread::scope(|scope| {
+            let ended = scope.spawn(|| engine.shutdown());
+            while JournalWriter::start(&temp.0, CHECKPOINT_THRESHOLD).is_err() {
+                thread::sleep(Duration::from_millis(5));
+            }
+            // The data directory is free, and whoever ends the engine still waits.
+            assert!(!ended.is_finished());
+            ended.join().unwrap().unwrap();
+        });
+        // The thread hangs all the same.
+        open.send(()).unwrap();
+        temp.start();
+    }
+
+    #[test]
+    fn a_panic_of_the_market_thread_ends_the_market_data_and_nothing_else() {
+        let temp = Temp::new("market-panics");
+        let engine = temp.start();
+        panic_in_the_market(&engine);
+        change(&engine, 1, 15);
+        assert_eq!(section(&engine), section_with(2, 15));
+        let quotes = json!({"symbols": ["SPX"]});
+        let found = send(&engine, &call("market.quotes", quotes));
+        assert_eq!(found["quotes"][0]["quality"], "DOWN");
+        let error = engine.shutdown().unwrap_err();
+        assert!(matches!(error, ShutdownError::Panicked), "{error:?}");
+        assert_eq!(temp.stored(), (2, r#"{"backups.keep":15}"#.to_owned()));
+    }
+
     #[test]
     fn a_shutdown_finishes_what_was_accepted_and_returns_after_the_last_commit() {
         let temp = Temp::new("shutdown");
@@ -1025,12 +1198,12 @@ pub(crate) mod tests {
         let subscription = subscribe(&engine);
         let (open, gate) = channel::<()>();
         let (answer, answers) = channel();
-        let wait: Job = Box::new(move |_| gate.recv().unwrap());
+        let wait: Job<Core> = Box::new(move |_| gate.recv().unwrap());
         engine.core.0.send(Some(wait)).unwrap();
         // Accepted while the core is busy, and nobody waits for them yet.
         for n in 1..=20 {
             let answer = answer.clone();
-            let work: Job = Box::new(move |core| {
+            let work: Job<Core> = Box::new(move |core| {
                 let hash = |saved: &Answer| match saved {
                     Answer::DraftSaved(saved) => saved.draft_hash.clone(),
                     other => panic!("{other:?}"),
@@ -1106,7 +1279,10 @@ pub(crate) mod tests {
         let error = StartError::of(JournalError::Panicked);
         assert_eq!(error.to_string(), "the journal writer panicked");
         let error = StartError::Thread(io::Error::other("why"));
-        assert_eq!(error.to_string(), "cannot start the engine core: why");
+        assert_eq!(
+            error.to_string(),
+            "cannot start a thread of the engine: why"
+        );
     }
 
     #[test]
@@ -1316,11 +1492,19 @@ pub(crate) mod tests {
         // The calls of the transport. A name that nobody knows is no way around the check.
         let error = engine.subscribe(Topic::Config).unwrap_err();
         assert_eq!(refused(error), not_logged_in("subscribe"));
-        for id in [None, Some(SubscriberId(0))] {
+        let quotes = Topic::Quotes("SPX".to_owned());
+        // That there is no such topic is not said either.
+        for topic in [quotes, Topic::Quotes("ES".to_owned())] {
+            let error = engine.subscribe(topic).unwrap_err();
+            assert_eq!(refused(error), not_logged_in("subscribe"));
+        }
+        let of = |at| SubscriberId { at, number: 0 };
+        for id in [None, Some(of(Place::Core)), Some(of(Place::Market))] {
             let error = engine.resync(id).unwrap_err();
             assert_eq!(refused(error), not_logged_in("resync"));
         }
-        engine.unsubscribe(SubscriberId(0)).unwrap();
+        engine.unsubscribe(of(Place::Core)).unwrap();
+        engine.unsubscribe(of(Place::Market)).unwrap();
         for call in ["subscribe", "resync", "orders.place"] {
             assert_eq!(refuse(call), not_logged_in(call));
         }
@@ -1429,6 +1613,41 @@ pub(crate) mod tests {
         engine.unsubscribe(first.id).unwrap();
         change(&engine, 7, 16);
         assert_eq!(next(&second), applied(3, 3));
+    }
+
+    /// Of topics that two threads own.
+    #[test]
+    fn the_topics_of_one_call_all_begin_or_none_does() {
+        let temp = Temp::new("topics-of-a-call");
+        let engine = temp.start();
+        let (begun, ended) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
+        let quotes = |symbol: &str| Topic::Quotes(symbol.to_owned());
+        let to_each = |topics| {
+            let subscribe = |topic| {
+                let new = engine.subscribe(topic)?;
+                begun.borrow_mut().push(new.id);
+                Ok(new)
+            };
+            let unsubscribe = |id| {
+                ended.borrow_mut().push(id);
+                engine.unsubscribe(id)
+            };
+            Subscription::to_each(topics, subscribe, unsubscribe)
+        };
+        let error = to_each(vec![quotes("XSP"), quotes("SPX"), Topic::Config]).unwrap_err();
+        assert!(matches!(error, EngineError::Refused(_)), "{error:?}");
+        assert_eq!(begun.borrow().len(), 2);
+        assert_eq!(*ended.borrow(), *begun.borrow());
+        // One that is named twice is one.
+        let all = to_each(vec![quotes("SPX"), Topic::Config, quotes("SPX")]).unwrap();
+        assert_eq!(ended.borrow().len(), 2);
+        let topics: Vec<_> = all.iter().map(|(topic, _)| topic.to_string()).collect();
+        assert_eq!(topics, ["config", "quotes:SPX"]);
+        for (topic, subscription) in &all {
+            assert_eq!(next(subscription)["topic"], topic.to_string());
+            assert_eq!(nothing_more(subscription), TryRecvError::Empty);
+        }
+        engine.shutdown().unwrap();
     }
 
     #[test]
@@ -1542,7 +1761,7 @@ pub(crate) mod tests {
     #[test]
     fn a_start_that_fails_says_why_changes_nothing_and_frees_the_lock() {
         let temp = Temp::new("failed");
-        let start = || start_as(Some(THIS_BUILD), &temp, 7, clock());
+        let start = || start_as(Some(THIS_BUILD), NO_DAY, &temp, 7, clock());
         let engine = start().unwrap();
         change(&engine, 1, 15);
         engine.shutdown().unwrap();
@@ -1607,7 +1826,7 @@ pub(crate) mod tests {
     #[test]
     fn a_journal_that_does_not_say_whether_there_is_an_owner_is_no_first_run() {
         let temp = Temp::new("owner-not-read");
-        let start = |build| start_as(Some(build), &temp, 7, clock());
+        let start = |build| start_as(Some(build), NO_DAY, &temp, 7, clock());
         let engine = start(THIS_BUILD).unwrap();
         let code = json!({"recovery_code": create_owner(&engine, 1)});
         change(&engine, 2, 15);
@@ -1671,7 +1890,7 @@ pub(crate) mod tests {
             .join("before-update_schema-1_seq-2_by-x.db");
         fs::write(&copy, "").unwrap();
         temp.edit(|content| content[..16].fill(b'x'));
-        let start = start_as(Some(THIS_BUILD), &temp, 7, clock());
+        let start = start_as(Some(THIS_BUILD), NO_DAY, &temp, 7, clock());
         let error = start.err().unwrap().to_string();
         let named = format!(" is \"{}\". ", copy.display());
         assert!(error.contains(&named), "{error}");
@@ -1685,7 +1904,7 @@ pub(crate) mod tests {
 
     /// Starts this build and ends it again.
     fn run_build(temp: &Temp, build: Option<&str>) {
-        let engine = start_as(build, temp, 7, clock()).unwrap();
+        let engine = start_as(build, NO_DAY, temp, 7, clock()).unwrap();
         assert_eq!(section(&engine), section_with(1, 14));
         engine.shutdown().unwrap();
     }
@@ -1731,7 +1950,7 @@ pub(crate) mod tests {
         let m0 = include_str!("../../../testdata/databases/m0.sql");
         storage::sql_for_tests::build(&temp.0, m0).unwrap();
         let start = || {
-            start_as(Some(THIS_BUILD), &temp, 7, clock()).unwrap_or_else(|error| {
+            start_as(Some(THIS_BUILD), NO_DAY, &temp, 7, clock()).unwrap_or_else(|error| {
                 panic!(
                     "This build does not start on the data that the app of M0 leaves, and the \
                      owner's data is of that kind: {error}\nA build that adds or changes a setting \
@@ -1791,7 +2010,9 @@ pub(crate) mod tests {
         journal.shutdown().unwrap();
         drop(journal);
 
-        let error = start_as(Some(NEXT_BUILD), &temp, 7, clock()).err().unwrap();
+        let error = start_as(Some(NEXT_BUILD), NO_DAY, &temp, 7, clock())
+            .err()
+            .unwrap();
         assert!(matches!(error, StartError::Build(_)), "{error:?}");
         let text = "cannot record that this build is installed: the journal commit failed: ";
         assert!(error.to_string().starts_with(text), "{error}");
@@ -1801,7 +2022,7 @@ pub(crate) mod tests {
     #[test]
     fn t_fsm_337_settings_that_do_not_fit_a_new_build_stop_its_start() {
         let temp = Temp::new("settings-do-not-fit");
-        let engine = start_as(Some(THIS_BUILD), &temp, 7, clock()).unwrap();
+        let engine = start_as(Some(THIS_BUILD), NO_DAY, &temp, 7, clock()).unwrap();
         // A version of a build whose manifest has a field more.
         let body = r#"{"backups.keep":15,"later.field":1}"#;
         let applied = ConfigVersionApplied {
@@ -1818,7 +2039,9 @@ pub(crate) mod tests {
         commit(&engine, version);
         engine.shutdown().unwrap();
 
-        let error = start_as(Some(NEXT_BUILD), &temp, 7, clock()).err().unwrap();
+        let error = start_as(Some(NEXT_BUILD), NO_DAY, &temp, 7, clock())
+            .err()
+            .unwrap();
         assert_not_updated(&error, "your settings do not fit this build: ");
         let end = " or install the earlier build again: 2.1.0 0123abc.";
         assert!(error.to_string().ends_with(end), "{error}");
@@ -1879,7 +2102,7 @@ pub(crate) mod tests {
         assert_stopped(engine.dispatch(&call("system.version", json!({}))));
         for _ in 0..2 {
             let error = engine.shutdown().unwrap_err();
-            assert_eq!(error.to_string(), "the engine core panicked");
+            assert_eq!(error.to_string(), "a thread of the engine panicked");
         }
         assert_eq!(section(&temp.start()), section_with(2, 15));
     }

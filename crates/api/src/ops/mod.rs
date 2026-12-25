@@ -1,6 +1,7 @@
 //! The operations this build serves (19 §2) and the types of their messages.
 
 pub mod config;
+pub mod market;
 pub mod session;
 pub mod system;
 pub mod transport;
@@ -95,6 +96,97 @@ pub const OPERATIONS: &[Operation] = &[
         name: "topic.config",
         owner: "ConfigAuthority",
         test_id: "T-API-165",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Query,
+        name: "market.quotes",
+        owner: "MarketHub",
+        test_id: "T-API-020",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Query,
+        name: "market.expiries",
+        owner: "MarketHub",
+        test_id: "T-API-021",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Query,
+        name: "market.chain",
+        owner: "MarketHub",
+        test_id: "T-API-022",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Query,
+        name: "market.bars",
+        owner: "MarketHub",
+        test_id: "T-API-023",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Query,
+        name: "market.feed_health",
+        owner: "MarketHub",
+        test_id: "T-API-024",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Query,
+        name: "market.history_readiness",
+        owner: "MarketHub",
+        test_id: "T-API-123",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Query,
+        name: "market.intelligence",
+        owner: "MarketHub",
+        test_id: "T-API-116",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Query,
+        name: "market.strikes",
+        owner: "MarketHub",
+        test_id: "T-API-117",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Query,
+        name: "market.context",
+        owner: "MarketHub",
+        test_id: "T-API-118",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Query,
+        name: "tracking.market_context",
+        owner: "MarketHub",
+        test_id: "T-API-026",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Event,
+        name: "topic.quotes",
+        owner: "MarketHub",
+        test_id: "T-API-147",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Event,
+        name: "topic.chain",
+        owner: "MarketHub",
+        test_id: "T-API-148",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Event,
+        name: "topic.bars",
+        owner: "MarketHub",
+        test_id: "T-API-149",
         while_locked: false,
     },
 ];

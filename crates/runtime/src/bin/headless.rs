@@ -11,10 +11,12 @@ use runtime::engine::{
 use runtime::log;
 use runtime::owner::store::SecretStore;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::env;
 use std::fmt::Display;
 use std::fs;
 use std::io::{self, BufRead, BufReader, ErrorKind, Write};
+use std::mem;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
@@ -226,9 +228,8 @@ fn serve(
         engine,
         output: Mutex::new(Ok(output)),
         signals,
-        subscriber: Mutex::new(None),
     });
-    let mut events = None;
+    let mut events = Events::new();
     let ended = answer_all(&session, &queue, &mut events);
     let stopped = session.engine.shutdown();
     // Only now is the last event written, or not.
@@ -247,12 +248,27 @@ fn read_lines(input: impl BufRead, signals: &SyncSender<Signal>) {
     let _ = signals.send(Ok(None));
 }
 
-/// The thread that writes the events of the topic, while there is a subscription.
-type Events = Option<JoinHandle<Result<(), Failure>>>;
+/// The subscriptions of the caller, one of each topic.
+type Events = BTreeMap<Topic, Forwarder>;
 
+/// The thread that writes the events of one subscription.
+struct Forwarder {
+    /// The subscription that it follows, `None` once it has ended.
+    current: Arc<Mutex<Option<SubscriberId>>>,
+    thread: JoinHandle<Result<(), Failure>>,
+}
+
+impl Forwarder {
+    fn join(self) -> Result<(), Failure> {
+        let result = self.thread.join();
+        result.unwrap_or_else(|_| Err(failed("the thread of the events panicked")))
+    }
+}
+
+/// Waits for all of them, and gives the first error.
 fn join(events: &mut Events) -> Result<(), Failure> {
-    let result = events.take().map_or(Ok(Ok(())), JoinHandle::join);
-    result.unwrap_or_else(|_| Err(failed("the thread of the events panicked")))
+    let ended = mem::take(events).into_values().map(Forwarder::join);
+    ended.fold(Ok(()), Result::and)
 }
 
 fn answer_all<W: Write + Send + 'static>(
@@ -276,8 +292,6 @@ struct Session<W> {
     /// The first write that fails puts its error here, and nothing is written after it.
     output: Mutex<Result<W, Failure>>,
     signals: SyncSender<Signal>,
-    /// The subscription to the one topic of this build, `None` when the caller has none.
-    subscriber: Mutex<Option<SubscriberId>>,
 }
 
 impl<W: Write + Send + 'static> Session<W> {
@@ -319,27 +333,25 @@ impl<W: Write + Send + 'static> Session<W> {
     ) -> Result<(), EngineError> {
         match call {
             TopicCall::Subscribe(TopicList { topics }) => {
-                for Topic::Config in topics {
-                    // One subscription at a time, so no event comes twice.
-                    self.unsubscribe(events)?;
-                    let subscription = self.engine.subscribe(Topic::Config)?;
-                    *locked(&self.subscriber) = Some(subscription.id);
-                    let session = Arc::clone(self);
-                    *events = Some(thread::spawn(move || session.forward(subscription)));
+                let subscribe = |topic| self.engine.subscribe(topic);
+                let unsubscribe = |id| self.engine.unsubscribe(id);
+                let new = Subscription::to_each(topics, subscribe, unsubscribe)?;
+                for (topic, subscription) in new {
+                    // One subscription of a topic at a time, so no event comes twice.
+                    self.unsubscribe(&topic, events)?;
+                    let forwarder = self.follow(topic.clone(), subscription);
+                    events.insert(topic, forwarder);
                 }
                 Ok(())
             }
             TopicCall::Unsubscribe(TopicList { topics }) => {
-                for Topic::Config in topics {
-                    self.unsubscribe(events)?;
-                }
-                Ok(())
+                let mut topics = topics.iter();
+                topics.try_for_each(|topic| self.unsubscribe(topic, events))
             }
-            TopicCall::Resync(OneTopic {
-                topic: Topic::Config,
-            }) => {
-                let subscriber = locked(&self.subscriber);
-                match self.engine.resync(*subscriber) {
+            TopicCall::Resync(OneTopic { topic }) => {
+                let current = events.get(&topic).map(|it| locked(&it.current));
+                let subscriber = current.as_deref().copied().flatten();
+                match self.engine.resync(subscriber) {
                     // It has fallen behind, and `forward` starts a new one with a snapshot.
                     Err(EngineError::NotSubscribed) if subscriber.is_some() => Ok(()),
                     result => result,
@@ -348,19 +360,33 @@ impl<W: Write + Send + 'static> Session<W> {
         }
     }
 
-    /// When it returns, the events that waited are written and no other follows.
-    fn unsubscribe(&self, events: &mut Events) -> Result<(), EngineError> {
-        let subscriber = locked(&self.subscriber).take();
-        if let Some(id) = subscriber {
-            self.engine.unsubscribe(id)?;
-        }
+    /// When it returns, the events of the topic that waited are written and no other follows.
+    fn unsubscribe(&self, topic: &Topic, events: &mut Events) -> Result<(), EngineError> {
+        let Some(forwarder) = events.remove(topic) else {
+            return Ok(());
+        };
+        let subscriber = locked(&forwarder.current).take();
+        // An error says that the engine has stopped, and then the events have ended too.
+        let ended = subscriber.map_or(Ok(()), |id| self.engine.unsubscribe(id));
         // An output that has failed refuses the answer to this call too.
-        let _ = join(events);
-        Ok(())
+        let _ = forwarder.join();
+        ended
+    }
+
+    fn follow(self: &Arc<Self>, topic: Topic, subscription: Subscription) -> Forwarder {
+        let current = Arc::new(Mutex::new(Some(subscription.id)));
+        let (session, followed) = (Arc::clone(self), Arc::clone(&current));
+        let thread = thread::spawn(move || session.forward(&topic, &followed, subscription));
+        Forwarder { current, thread }
     }
 
     /// Writes the events until the caller unsubscribes, the engine ends or one cannot be written.
-    fn forward(&self, subscription: Subscription) -> Result<(), Failure> {
+    fn forward(
+        &self,
+        topic: &Topic,
+        current: &Mutex<Option<SubscriberId>>,
+        subscription: Subscription,
+    ) -> Result<(), Failure> {
         let mut written = Ok(());
         let write = |event| {
             written = self.write(event);
@@ -372,9 +398,9 @@ impl<W: Write + Send + 'static> Session<W> {
             }
             written.is_ok()
         };
-        let subscribe = || self.engine.subscribe(Topic::Config);
+        let subscribe = || self.engine.subscribe(topic.clone());
         let unsubscribe = |id| self.engine.unsubscribe(id);
-        subscription.follow(&self.subscriber, write, subscribe, unsubscribe);
+        subscription.follow(current, write, subscribe, unsubscribe);
         written
     }
 }
@@ -437,7 +463,6 @@ mod tests {
                 engine: self.engine(),
                 output: Mutex::new(Ok(output)),
                 signals,
-                subscriber: Mutex::new(None),
             })
         }
     }
@@ -548,7 +573,7 @@ mod tests {
             Ok(())
         });
         let session = temp.session(output, sync_channel(1).0);
-        let events = &mut None;
+        let events = &mut Events::new();
         let mut call = |line: &str| session.answer(line.as_bytes(), events);
         let done = |answer: Result<String, EngineError>| assert_eq!(answer.unwrap(), "null");
         let not_subscribed = |answer: Result<String, EngineError>| {
@@ -588,7 +613,7 @@ mod tests {
             Ok(())
         });
         let session = temp.session(output, sync_channel(1).0);
-        let events = &mut None;
+        let events = &mut Events::new();
         let subscribe = topics("subscribe");
         session.answer(subscribe.as_bytes(), events).unwrap();
         // The output takes nothing, and the engine does not wait for it.
@@ -686,7 +711,7 @@ mod tests {
         let session = temp.session(output, signals);
         let (ended, end) = channel();
         thread::spawn(move || {
-            let events = &mut None;
+            let events = &mut Events::new();
             for op in ["subscribe", "unsubscribe"] {
                 let answer = session.answer(topics(op).as_bytes(), events).unwrap();
                 assert_eq!(answer, "null");
@@ -704,7 +729,7 @@ mod tests {
     fn an_event_that_cannot_be_written_ends_its_subscription() {
         let temp = Temp::new("ends");
         let session = temp.session(refuses_one_event().0, sync_channel(1).0);
-        let events = &mut None;
+        let events = &mut Events::new();
         let subscribe = topics("subscribe");
         session.answer(subscribe.as_bytes(), events).unwrap();
         join(events).unwrap_err();

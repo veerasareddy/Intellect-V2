@@ -20,6 +20,7 @@ use intellect_core::num::{CurrencyCode, Multiplier, Px};
 use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
 use intellect_core::scope::{InstrumentId, OptionClass, UnderlyingId, VenueId};
 use intellect_core::time::TsNs;
+use jiff::Timestamp;
 use jiff::civil::{Date, Time};
 use jiff::tz::{TimeZone, TimeZoneDatabase};
 use serde::Deserialize;
@@ -245,6 +246,21 @@ impl Registry {
     /// All sessions that the calendar of the instrument knows, from the oldest on.
     pub fn sessions(&self, id: InstrumentId) -> impl DoubleEndedIterator<Item = &Session> {
         self.entry(id).sessions.values()
+    }
+
+    /// The zone of the calendar of the instrument.
+    pub fn zone(&self, id: InstrumentId) -> &ZoneName {
+        &self.entry(id).calendar.zone
+    }
+
+    /// A moment on the clocks of that zone in whole seconds, with their offset:
+    /// `2027-03-10T08:30:00-06:00`.
+    pub fn local_time(&self, id: InstrumentId, moment: TsNs) -> String {
+        let seconds = moment.0.div_euclid(1_000_000_000);
+        // Every number of nanoseconds lies in the years that a time stamp has.
+        let moment = Timestamp::from_second(seconds).unwrap_or_default();
+        let offset = self.entry(id).clocks.to_offset(moment);
+        moment.display_with_offset(offset).to_string()
     }
 
     /// The newest record of all contracts of a class that expire on a date. Whether the exchange

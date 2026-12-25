@@ -43,6 +43,10 @@ pub enum Next {
 }
 
 /// One connection to a provider, or one recording. It counts its epochs itself.
+///
+/// While the connection lives, something of each subscribed instrument comes at least every two
+/// seconds: a value, or `FeedEvent::Alive`. A quote that has not changed since then is only as good
+/// as this sign, and without it no entry is allowed (11 §3).
 pub trait MarketFeed: Send {
     fn capabilities(&self) -> &FeedCapabilities;
 

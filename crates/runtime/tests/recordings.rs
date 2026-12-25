@@ -9,16 +9,17 @@
 mod memory_store;
 
 use api::envelope::read_request;
-use api::ops::transport::{Topic, TopicCall};
+use api::ops::transport::{OneTopic, Topic, TopicCall, TopicList};
 use intellect_core::id::SeededIds;
 use intellect_core::time::{MonoNs, TsNs, VirtualClock};
 use memory_store::MemoryStore;
 use runtime::engine::{DataDir, Engine, SubscriberId, Subscription};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
+use std::{fs, thread};
 
 /// From the folder of this crate, in which `cargo test` runs.
 const FOLDER: &str = "../../ui/tests/fixtures";
@@ -63,8 +64,66 @@ enum Before {
 /// Sends the lines of one recording.
 type Script = fn(&mut Recorder);
 
+const FEEDS: &str = r#"{"op":"market.feed_health","request":{}}"#;
+
+/// Every query of the market, for the sample day (33 §5) that the engine plays from its start on.
+const MARKET: [&str; 11] = [
+    r#"{"op":"market.quotes","request":{"symbols":["SPX","SPY","QQQ","VIX"]}}"#,
+    r#"{"op":"market.expiries","request":{"symbol":"SPX"}}"#,
+    r#"{"op":"market.chain","request":{"symbol":"SPX","expiry":"20270310"}}"#,
+    r#"{"op":"market.bars","request":{"symbol":"SPX","tf":"5m","sessions":1}}"#,
+    concat!(
+        r#"{"op":"market.bars","request":{"contract_id":"SPXW:SPX:20270310:5990:C","#,
+        r#""tf":"2m","sessions":1}}"#,
+    ),
+    FEEDS,
+    r#"{"op":"market.history_readiness","request":{}}"#,
+    r#"{"op":"market.intelligence","request":{"symbol":"SPX"}}"#,
+    r#"{"op":"market.strikes","request":{"symbol":"SPX"}}"#,
+    r#"{"op":"market.context","request":{"symbol":"SPX"}}"#,
+    r#"{"op":"tracking.market_context","request":{"symbol":"SPX"}}"#,
+];
+
+const MARKET_TOPICS: &str = concat!(
+    r#"{"op":"subscribe","topics":["quotes:SPX","quotes:SPY","quotes:VIX","#,
+    r#""chain:SPX:20270310","bars:SPX:5m"]}"#,
+);
+
+/// The day begins at 09:29:00 in New York.
+const fn at_ns(hour: i64, minute: i64, second: i64) -> i64 {
+    ((hour * 60 + minute - (9 * 60 + 29)) * 60 + second) * 1_000_000_000
+}
+
 /// Every file, what came before it, and what is sent to a fresh engine for it.
-const RECORDINGS: [(&str, Before, Script); 7] = [
+const RECORDINGS: [(&str, Before, Script); 10] = [
+    // Nothing of today is there but the prices.
+    (
+        "sample-day-before-the-open.json",
+        Before::SignedOut,
+        |engine| {
+            engine.sign_in();
+            engine.later(at_ns(9, 29, 7));
+            engine.send_all(&MARKET);
+            engine.send(MARKET_TOPICS);
+        },
+    ),
+    // Every figure that this build has. The last answer comes a minute later, and with it what the
+    // topics said in between: each price, and a new bar.
+    ("sample-day-afternoon.json", Before::SignedOut, |engine| {
+        engine.sign_in();
+        engine.later(at_ns(12, 59, 32));
+        engine.send_all(&MARKET);
+        engine.send(MARKET_TOPICS);
+        engine.later(at_ns(13, 0, 32));
+        engine.send(r#"{"op":"market.quotes","request":{"symbols":["SPX"]}}"#);
+    }),
+    // The feed has been silent for more than a minute.
+    ("sample-day-over.json", Before::SignedOut, |engine| {
+        engine.sign_in();
+        engine.later(at_ns(16, 2, 30));
+        engine.send_all(&MARKET);
+        engine.send(MARKET_TOPICS);
+    }),
     ("sign-in-first.json", Before::NoOwner, |engine| {
         engine.send(VERSION);
         engine.send(STATUS);
@@ -145,7 +204,8 @@ impl Drop for Temp {
 struct Recorder {
     engine: Engine,
     clock: Arc<VirtualClock>,
-    subscription: Option<Subscription>,
+    /// The newest of each topic, also when it has ended.
+    subscriptions: BTreeMap<Topic, Subscription>,
     commands: u64,
     exchanges: Vec<String>,
     /// Every recovery code the engine gave, to check that none is in a file.
@@ -233,8 +293,9 @@ impl Recorder {
     /// Takes the line as the headless engine reads it. The texts go into the file as they are.
     fn send(&mut self, line: &str) -> Value {
         let answer = self.answer(line);
-        // The core sends a message before the call that caused it returns, so none comes later.
-        let messages = self.subscription.iter();
+        // Each thread sends the messages of a call before the call returns, and a call to the
+        // market thread plays the day up to now first. So none comes later.
+        let messages = self.subscriptions.values();
         let messages: Vec<_> = messages.flat_map(|open| open.messages.try_iter()).collect();
         let events = messages.join(",\n  ");
         let (line, written) = (stored(line), stored(&answer));
@@ -250,18 +311,27 @@ impl Recorder {
 
     fn answer(&mut self, line: &str) -> String {
         match read_request(serde_json::from_str(line).unwrap()) {
-            Ok(TopicCall::Subscribe(_)) => {
-                self.subscription = Some(self.engine.subscribe(Topic::Config).unwrap());
+            Ok(TopicCall::Subscribe(TopicList { topics })) => {
+                for topic in topics {
+                    let new = self.engine.subscribe(topic.clone()).unwrap();
+                    self.subscriptions.insert(topic, new);
+                }
             }
-            Ok(TopicCall::Unsubscribe(_)) => self.engine.unsubscribe(self.subscriber()).unwrap(),
-            Ok(TopicCall::Resync(_)) => self.engine.resync(Some(self.subscriber())).unwrap(),
+            Ok(TopicCall::Unsubscribe(TopicList { topics })) => {
+                for topic in topics {
+                    self.engine.unsubscribe(self.subscriber(&topic)).unwrap();
+                }
+            }
+            Ok(TopicCall::Resync(OneTopic { topic })) => {
+                self.engine.resync(Some(self.subscriber(&topic))).unwrap();
+            }
             Err(_) => return self.engine.dispatch(line).unwrap(),
         }
         "null".to_owned()
     }
 
-    fn subscriber(&self) -> SubscriberId {
-        self.subscription.as_ref().unwrap().id
+    fn subscriber(&self, topic: &Topic) -> SubscriberId {
+        self.subscriptions[topic].id
     }
 }
 
@@ -281,7 +351,7 @@ fn recorded(test: &str) -> (BTreeMap<String, String>, Vec<String>) {
         let mut recorder = Recorder {
             engine,
             clock,
-            subscription: None,
+            subscriptions: BTreeMap::new(),
             commands: 0,
             exchanges: Vec::new(),
             codes: Vec::new(),
@@ -294,6 +364,10 @@ fn recorded(test: &str) -> (BTreeMap<String, String>, Vec<String>) {
             assert!(code.is_string(), "{created}");
             let body = format!(r#"{{"recovery_code":{code}}}"#);
             recorder.command("owner.confirm_recovery_code", &body);
+            // The sample day begins once it is open. The clock must not move before.
+            while recorder.send(FEEDS)["instruments"][0]["quality"] == "DOWN" {
+                thread::sleep(Duration::from_millis(5));
+            }
             recorder.command("session.logout", "{}");
             // What came before the recording is not in the file.
             recorder.exchanges.clear();
