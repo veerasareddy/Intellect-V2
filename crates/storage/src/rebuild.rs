@@ -16,7 +16,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// The engine opens no file of this name, so it cannot be taken for a live one.
-const FILE: &str = "intellect-rebuilt.db";
+pub(crate) const FILE: &str = "intellect-rebuilt.db";
 
 /// What a rebuild that came to its end has found.
 #[derive(Debug)]
@@ -262,8 +262,10 @@ impl std::error::Error for RebuildError {}
 mod tests {
     use super::*;
     use crate::journal::{CHECKPOINT_THRESHOLD, JournalWriter, Row};
+    use crate::open::MAIN;
     use intellect_core::event::{
-        ConfigCause, ConfigChange, ConfigVersionApplied, Event, Stream, WaitsFor,
+        ConfigCause, ConfigChange, ConfigVersionApplied, Event, Stream, UpdateStateChanged,
+        WaitsFor,
     };
     use intellect_core::id::{EventId, IdempotencyKey};
     use intellect_core::time::{MonoNs, TsNs};
@@ -338,11 +340,12 @@ mod tests {
         }
     }
 
-    const TABLES: [&str; 4] = [
+    const TABLES: [&str; 5] = [
         "config_audit",
         "config_effective",
         "config_versions",
         "journal",
+        "update_state",
     ];
     const NONE: [&str; 0] = [];
 
@@ -401,6 +404,22 @@ mod tests {
         (1..=last).map(&mut record).collect()
     }
 
+    /// The record that this build is installed. Its id has bytes of the key in it.
+    fn installed(build: &str) -> Record {
+        let key = UpdateStateChanged::installed_key(build);
+        let mut id = [0x80; 16];
+        id[..6].copy_from_slice(&key.as_bytes()[..6]);
+        id[6] = 0x70;
+        let build = build.to_owned();
+        Record {
+            event_id: EventId::from_bytes(id).unwrap(),
+            stream: Stream::System,
+            idempotency_key: key,
+            event: Event::UpdateStateChanged(UpdateStateChanged::Installed { build }),
+            ..versions(1).remove(0)
+        }
+    }
+
     fn texts(db: &Connection, sql: &str) -> Vec<String> {
         let mut query = db.prepare(sql).unwrap();
         let texts = query.query_map([], |row| row.get(0)).unwrap();
@@ -410,6 +429,12 @@ mod tests {
     #[test]
     fn t_a_007_the_journal_alone_restores_every_table_and_one_changed_value_is_found() {
         let temp = Temp::with_versions("fixture", 1000);
+        let writer = temp.writer();
+        // Numbers, so that the loop below can change one like every other value.
+        for build in ["7", "8"] {
+            writer.append(installed(build)).unwrap();
+        }
+        writer.shutdown().unwrap();
         let before = fs::read(temp.0.intellect_db()).unwrap();
         let rebuilt = rebuild(&temp.0, &temp.folder()).unwrap();
         assert_eq!(names(&rebuilt), [TABLES.to_vec(), NONE.to_vec()]);
@@ -423,10 +448,16 @@ mod tests {
                    FROM config_effective ORDER BY field";
         let waiting = ["port 2 998 998 RESTART", "window 999 1000 1000 NEXT_FLAT"];
         assert_eq!(texts(&new, sql), waiting);
-        for table in ["config_audit", "config_versions", "journal"] {
+        for (table, count) in [
+            ("config_audit", "1000"),
+            ("config_versions", "1000"),
+            ("journal", "1002"),
+        ] {
             let rows = texts(&new, &format!("SELECT format('%d', count(*)) FROM {table}"));
-            assert_eq!(rows, ["1000"], "{table}");
+            assert_eq!(rows, [count], "{table}");
         }
+        let sql = "SELECT installed_build FROM update_state";
+        assert_eq!(texts(&new, sql), ["8"]);
         drop(new);
         fs::remove_file(rebuilt.file).unwrap();
 
@@ -434,6 +465,7 @@ mod tests {
             ("config_versions", "ts_ns", "version = 500"),
             ("config_audit", "old_value", "version = 500"),
             ("config_effective", "in_force", "field = 'port'"),
+            ("update_state", "installed_build", "id = 1"),
         ] {
             let change = |by| {
                 temp.tamper(&format!(
@@ -529,7 +561,7 @@ mod tests {
         // As if a later migration had added it, here on one side only. It has no row.
         temp.tamper("CREATE TABLE \"a \"\"later\"\" one\" (value)");
         let [all, different] = temp.compare();
-        assert_eq!(all.len(), 5);
+        assert_eq!(all.len(), TABLES.len() + 1);
         assert_eq!(different, ["a \"later\" one"]);
         temp.tamper("DROP TABLE \"a \"\"later\"\" one\"; DROP TABLE config_effective");
         assert_eq!(temp.compare()[1], ["config_effective"]);
@@ -660,10 +692,11 @@ mod tests {
         fs::remove_file(temp.0.intellect_db()).unwrap();
         drop(temp.writer());
         assert_eq!(temp.compare()[1], NONE);
-        for version in [0, 2] {
+        let build = MAIN.len();
+        for version in [0, build - 1, build + 1] {
             temp.tamper(&format!("PRAGMA user_version = {version}"));
             let message =
-                format!("the live file has schema version {version}, and this build has 1");
+                format!("the live file has schema version {version}, and this build has {build}");
             assert_eq!(temp.error(), message);
         }
     }

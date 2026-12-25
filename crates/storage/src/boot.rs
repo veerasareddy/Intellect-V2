@@ -1,17 +1,24 @@
 //! The integrity checks of a start (10 §4, "Boot integrity"). No backup exists yet, so the
 //! checksum of every journal row is checked.
 
+pub mod update;
+
 use crate::journal::{STORED_ROWS, checked_row};
-use crate::open::OpenError;
+use crate::open::{OpenError, with_settings};
 use crate::paths::DataDir;
 use rusqlite::{Connection, OpenFlags};
 use std::fmt;
 use std::path::Path;
 
-/// Checks `intellect.db` and changes nothing in it. Run it when the journal writer has started and
-/// before the first record. Any error is a failure of `database_integrity` (20).
+/// Checks `intellect.db` and changes nothing in it. Any error is a failure of `database_integrity`
+/// (20).
 pub fn check(dir: &DataDir) -> Result<(), IntegrityError> {
-    let db = sound(dir, "integrity_check")?;
+    check_file(&dir.intellect_db())
+}
+
+/// The same check for a copy of `intellect.db`.
+fn check_file(path: &Path) -> Result<(), IntegrityError> {
+    let db = sound(path, "integrity_check")?;
     let mut seq = 1;
     match first_fault(&db, &mut seq) {
         Ok(None) => Ok(()),
@@ -22,8 +29,8 @@ pub fn check(dir: &DataDir) -> Result<(), IntegrityError> {
 
 /// Runs this check of SQLite, `integrity_check` or `quick_check`, and gives the connection on which
 /// it found nothing.
-pub(crate) fn sound(dir: &DataDir, check: &str) -> Result<Connection, IntegrityError> {
-    let db = connection(&dir.intellect_db()).map_err(IntegrityError::Open)?;
+pub(crate) fn sound(path: &Path, check: &str) -> Result<Connection, IntegrityError> {
+    let db = connection(path).map_err(IntegrityError::Open)?;
     let result: String = db
         .pragma_query_value(None, check, |row| row.get(0))
         .map_err(IntegrityError::NotChecked)?;
@@ -40,6 +47,7 @@ pub(crate) fn sound(dir: &DataDir, check: &str) -> Result<Connection, IntegrityE
 /// created.
 fn connection(path: &Path) -> Result<Connection, OpenError> {
     let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    let db = with_settings(db)?;
     db.pragma_update(None, "query_only", true)?;
     if !db.pragma_query_value(None, "query_only", |row| row.get(0))? {
         return Err(OpenError::SettingNotTaken("query_only"));
@@ -392,6 +400,23 @@ mod tests {
         assert_eq!(error.to_string(), message);
     }
 
+    /// Its close can move the log into the file, and that has to be as durable as a commit.
+    #[test]
+    fn the_connection_of_the_check_has_the_settings_of_the_writer() {
+        let temp = Temp::with_rows("settings");
+        let db = connection(&temp.0.intellect_db()).unwrap();
+        let settings = [
+            ("synchronous", 2),
+            ("fullfsync", i64::from(cfg!(target_os = "macos"))),
+            ("foreign_keys", 1),
+            ("wal_autocheckpoint", 0),
+        ];
+        for (name, value) in settings {
+            let taken = db.pragma_query_value(None, name, |row| row.get::<_, i64>(0));
+            assert_eq!(taken.unwrap(), value, "{name}");
+        }
+    }
+
     #[test]
     fn a_file_that_cannot_be_checked_is_an_error() {
         let temp = Temp::new("not-checked");
@@ -400,7 +425,12 @@ mod tests {
         assert_eq!(fs::read_dir(temp.0.path()).unwrap().count(), 0);
 
         fs::write(temp.0.intellect_db(), "not a database\n".repeat(100)).unwrap();
-        let message = "the integrity check of the database did not finish: file is not a database";
+        // Already the settings of the connection need the header of the file.
+        let message = "cannot open the database: file is not a database";
         assert_eq!(temp.error(), message);
+
+        let error = IntegrityError::NotChecked(rusqlite::Error::InvalidQuery);
+        let message = "the integrity check of the database did not finish: Query is not read-only";
+        assert_eq!(error.to_string(), message);
     }
 }

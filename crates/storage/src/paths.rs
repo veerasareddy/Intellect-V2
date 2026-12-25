@@ -7,6 +7,16 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+/// The version and the commit of this build. Only the build that makes a release sets the two
+/// variables.
+pub const BUILD: Option<&str> = option_env!("INTELLECT_BUILD_VERSION");
+pub const COMMIT: Option<&str> = option_env!("INTELLECT_BUILD_COMMIT");
+
+/// Both in one text. `None` when the build was not told both.
+pub fn build_name(build: Option<&str>, commit: Option<&str>) -> Option<String> {
+    Some(format!("{} {}", build?, commit?))
+}
+
 /// The data directory. It exists once `open` has returned it; the entries inside are created by
 /// their writers.
 #[derive(Debug)]
@@ -14,9 +24,11 @@ pub struct DataDir(PathBuf);
 
 impl DataDir {
     /// Creates the directory if it is missing. `given` replaces the system's own place and is the
-    /// data directory itself.
+    /// data directory itself. Without it a build that has no name is refused: it could migrate the
+    /// owner's data, and no journal would say which build did it.
     pub fn open(given: Option<&Path>) -> Result<Self, PathsError> {
-        let dir = locate(given, System::HOST, |name| env::var_os(name))?;
+        let has_name = build_name(BUILD, COMMIT).is_some();
+        let dir = locate(given, has_name, System::HOST, |name| env::var_os(name))?;
         match fs::create_dir_all(&dir) {
             Ok(()) => Ok(Self(dir)),
             Err(error) => Err(PathsError::NotCreated(dir, error)),
@@ -68,6 +80,8 @@ pub enum PathsError {
     VariableNotAbsolute(&'static str, PathBuf),
     /// The directory given by the caller is empty or not an absolute path.
     GivenNotAbsolute(PathBuf),
+    /// No directory was given to a build without a name.
+    NotGiven,
     NotCreated(PathBuf, io::Error),
 }
 
@@ -84,6 +98,10 @@ impl fmt::Display for PathsError {
                 f,
                 "the given data directory is not an absolute path: \"{}\"",
                 dir.display()
+            ),
+            Self::NotGiven => f.write_str(
+                "this build has no version and commit, so it does not open the data of the \
+                 installed app: give it a data directory of its own with --data-dir <path>",
             ),
             Self::NotCreated(dir, error) => write!(
                 f,
@@ -129,6 +147,7 @@ impl System {
 /// as text, because `Path::join` writes the separator of the system it was built for.
 fn locate(
     given: Option<&Path>,
+    has_name: bool,
     system: System,
     variable: impl Fn(&str) -> Option<OsString>,
 ) -> Result<PathBuf, PathsError> {
@@ -138,6 +157,9 @@ fn locate(
         } else {
             Err(PathsError::GivenNotAbsolute(dir.to_owned()))
         };
+    }
+    if !has_name {
+        return Err(PathsError::NotGiven);
     }
     let (name, tail) = match system {
         System::MacOs => ("HOME", "/Library/Application Support/IntellectV2"),
@@ -155,6 +177,7 @@ fn locate(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
 
     /// A fresh folder under the system's temporary folder, removed at the end of the test.
     struct Temp(PathBuf);
@@ -186,7 +209,7 @@ mod tests {
             assert!(["HOME", "APPDATA"].contains(&name), "read {name}");
             (name == variable).then(|| value.into())
         };
-        match locate(None, system, lookup) {
+        match locate(None, true, system, lookup) {
             Ok(dir) => Ok(dir.to_str().unwrap().to_owned()),
             Err(error) => Err(error.to_string()),
         }
@@ -278,8 +301,68 @@ mod tests {
     #[test]
     fn a_given_directory_is_taken_as_it_is_and_no_variable_is_read() {
         let given = env::temp_dir().join("given");
-        let dir = locate(Some(&given), System::HOST, |name| panic!("read {name}"));
-        assert_eq!(dir.unwrap(), given);
+        for has_name in [true, false] {
+            let read = |name: &str| panic!("read {name}");
+            let dir = locate(Some(&given), has_name, System::HOST, read);
+            assert_eq!(dir.unwrap(), given);
+        }
+    }
+
+    #[test]
+    fn a_build_without_a_name_never_opens_the_place_of_the_system() {
+        for system in [System::MacOs, System::Windows, System::Linux] {
+            let dir = locate(None, false, system, |name| panic!("read {name}"));
+            let message = "this build has no version and commit, so it does not open the data of \
+                           the installed app: give it a data directory of its own with \
+                           --data-dir <path>";
+            assert_eq!(dir.unwrap_err().to_string(), message);
+        }
+    }
+
+    const PLACE: &str = "INTELLECT_TEST_PLACE";
+
+    /// Not a test of its own: the next one starts it with another home folder.
+    #[test]
+    fn the_process_with_another_home() {
+        if env::var_os(PLACE).is_none() {
+            return;
+        }
+        let opened = DataDir::open(None);
+        let has_name = build_name(BUILD, COMMIT).is_some();
+        assert_eq!(opened.is_ok(), has_name, "{opened:?}");
+    }
+
+    /// The tests of the gate have no name; a run with the two variables of a release has one.
+    #[test]
+    fn only_a_build_with_a_name_opens_the_place_of_the_system() {
+        let temp = Temp::new("place");
+        let name = "paths::tests::the_process_with_another_home";
+        let run = Command::new(env::current_exe().unwrap())
+            .args([name, "--exact"])
+            .env(PLACE, "")
+            .env("HOME", &temp.0)
+            .env("APPDATA", &temp.0)
+            .output()
+            .unwrap();
+        let output = String::from_utf8_lossy(&run.stdout);
+        assert!(run.status.success(), "{output}");
+        assert!(output.contains("1 passed"), "{output}");
+        let has_name = build_name(BUILD, COMMIT).is_some();
+        assert_eq!(entries(&temp.0).len(), usize::from(has_name));
+    }
+
+    /// Otherwise the installed app would refuse to start for the owner, and the smoke test, which
+    /// always gives a directory, would not see it.
+    #[test]
+    fn a_release_sets_the_two_variables_that_are_read_here() {
+        let release = include_str!("../../../xtask/src/release.rs");
+        let here = include_str!("paths.rs");
+        for name in ["INTELLECT_BUILD_VERSION", "INTELLECT_BUILD_COMMIT"] {
+            let sets = format!(".env(\"{name}\", ");
+            assert!(release.contains(&sets), "{name}");
+            let reads = format!("= option_env!(\"{name}\");");
+            assert!(here.contains(&reads), "{name}");
+        }
     }
 
     #[test]

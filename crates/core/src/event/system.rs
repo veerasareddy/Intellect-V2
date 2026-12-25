@@ -1,5 +1,5 @@
 //! What the journal keeps about the platform itself: its modes, its venues, the values of the
-//! configuration that took effect, and its alerts (10 §2 to §3a, 16, 17 §1a).
+//! configuration that took effect, its alerts and its builds (10 §2 to §3a, 16, 17 §1a, 25 §5).
 
 use crate::enums::Environment;
 use crate::id::{EventId, IdempotencyKey};
@@ -113,6 +113,24 @@ pub struct AlertAcknowledged {
     pub alert_id: EventId,
 }
 
+/// The installed build changed (10 §3a).
+///
+/// The journal stores the position in this list, so a new case goes at its end.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UpdateStateChanged {
+    /// The first start of this build on this database, after the checks of 08 §Update by hand.
+    /// `build` is its version and its commit.
+    Installed { build: String },
+}
+
+impl UpdateStateChanged {
+    /// The key of the record that this build is installed: the SHA-256 of the text `INSTALLED`, one
+    /// space and the build. So a database holds one for each build.
+    pub fn installed_key(build: &str) -> IdempotencyKey {
+        IdempotencyKey::of(format!("INSTALLED {build}").as_bytes())
+    }
+}
+
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
@@ -124,6 +142,8 @@ pub(super) mod tests {
     use crate::stored::is_its_sample;
     use crate::trading_types::{OrderAtStop, OrderState, StopProtection, UnknownCause};
     use std::num::NonZeroU32;
+
+    const BUILD: &str = "2.1.0 0123abc";
 
     fn activated() -> ConfigFieldsActivated {
         let fields = [("ladder.rung_interval_ms", 300), ("backups.keep", 2)];
@@ -235,6 +255,12 @@ pub(super) mod tests {
                 Event::AlertAcknowledged(AlertAcknowledged { alert_id }),
                 "019b76daa87b7f5a875ca9ea93f1ed04",
             ),
+            (
+                Event::UpdateStateChanged(UpdateStateChanged::Installed {
+                    build: BUILD.to_owned(),
+                }),
+                "000d322e312e302030313233616263",
+            ),
         ]);
         all
     }
@@ -277,5 +303,12 @@ pub(super) mod tests {
         // each with a line feed.
         let key = "91176ec42fed91b93d494e66b5219dce2b050c2c77220740e1047c9dd9f1c17a";
         assert_eq!(activated().key().to_string(), key);
+    }
+
+    #[test]
+    fn the_key_of_an_installed_build_is_the_hash_of_its_name() {
+        // Computed outside this program, over `INSTALLED 2.1.0 0123abc`.
+        let key = "97bd4ab7f4c142c1153cc1e4feedb1aaafdcb6eb114bfb37b2aded7467a7cf6d";
+        assert_eq!(UpdateStateChanged::installed_key(BUILD).to_string(), key);
     }
 }

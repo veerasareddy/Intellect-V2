@@ -21,3 +21,5 @@ mod projection;
 pub mod read;
 pub mod rebuild;
 pub mod recording;
+#[cfg(any(test, feature = "sql-for-tests"))]
+pub mod sql_for_tests;

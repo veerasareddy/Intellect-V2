@@ -37,7 +37,7 @@ fn copy_with(dir: &DataDir, to: &Path, after_step: impl Fn(Progress)) -> Result<
 }
 
 /// The path with `end` added to its name.
-fn beside(path: &Path, end: &str) -> PathBuf {
+pub(crate) fn beside(path: &Path, end: &str) -> PathBuf {
     let mut name = OsString::from(path);
     name.push(end);
     name.into()
@@ -51,13 +51,16 @@ fn refuse_existing(path: PathBuf) -> Result<(), CopyError> {
     }
 }
 
-fn copy_pages(from: &Path, to: &Path, after_step: impl Fn(Progress)) -> rusqlite::Result<u64> {
+pub(crate) fn copy_pages(
+    from: &Path,
+    to: &Path,
+    after_step: impl Fn(Progress),
+) -> rusqlite::Result<u64> {
     let mut source = Connection::open_with_flags(from, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     // SQLite starts a copy again when it finds a commit at the start of a read transaction, and
     // without this one every step has its own. Until it ends, the write-ahead log only grows.
     let snapshot = source.transaction()?;
-    let sql = "SELECT coalesce(max(seq), 0) FROM journal";
-    let seq = snapshot.query_row(sql, [], |row| row.get(0))?;
+    let seq = last_seq(&snapshot)?;
     snapshot.backup(MAIN_DB, to, Some(after_step))?;
     // The header came with the pages and asks for a write-ahead log, which even a reader has to
     // create beside the file.
@@ -65,25 +68,51 @@ fn copy_pages(from: &Path, to: &Path, after_step: impl Fn(Progress)) -> rusqlite
     Ok(seq)
 }
 
+/// The highest `seq` of the journal, 0 for an empty one.
+pub(crate) fn last_seq(db: &Connection) -> rusqlite::Result<u64> {
+    let sql = "SELECT coalesce(max(seq), 0) FROM journal";
+    db.query_row(sql, [], |row| row.get(0))
+}
+
 /// Makes the copy durable and gives it its name.
 fn publish(partial: Partial, to: &Path) -> io::Result<()> {
-    // On macOS this is `F_FULLFSYNC`. Windows syncs only a file that is open for writing.
-    File::options().write(true).open(&partial.0)?.sync_all()?;
+    sync_file(&partial.0)?;
     // Unlike a rename, a link never replaces a file.
     fs::hard_link(&partial.0, to)?;
     drop(partial);
-    // The name is in the folder. On Windows `File::open` cannot open a folder.
+    sync_name(to)
+}
+
+/// Makes `from` durable and gives it the name `to`, in one step, also when a file has that name.
+pub(crate) fn replace(from: &Path, to: &Path) -> io::Result<()> {
+    sync_file(from)?;
+    fs::rename(from, to)?;
+    sync_name(to)
+}
+
+/// On macOS this is `F_FULLFSYNC`. Windows syncs only a file that is open for writing.
+fn sync_file(path: &Path) -> io::Result<()> {
+    File::options().write(true).open(path)?.sync_all()
+}
+
+/// The name of a file is in its folder. On Windows `File::open` cannot open a folder.
+pub(crate) fn sync_name(path: &Path) -> io::Result<()> {
     if cfg!(unix) {
-        File::open(to.with_file_name("."))?.sync_all()?;
+        File::open(path.with_file_name("."))?.sync_all()?;
     }
     Ok(())
 }
 
 /// The copy under its first name. The name is removed when this value is dropped, and with it the
 /// files that SQLite leaves beside the copy when it fails, on a full disk for example.
-struct Partial(PathBuf);
+pub(crate) struct Partial(pub(crate) PathBuf);
 
 impl Partial {
+    /// The first name of `to`. A file can have it already.
+    pub(crate) fn of(to: &Path) -> Self {
+        Self(beside(to, ".partial"))
+    }
+
     fn create(to: &Path) -> Result<Self, CopyError> {
         let path = beside(to, ".partial");
         match File::create_new(&path) {
