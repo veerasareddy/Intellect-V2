@@ -4,7 +4,8 @@
 **Amended:** 2026-12-24 (decision D-50, ADR-0037). The capability row T-CONF-032 and four
 measurements are added to tasks M1b-09, M1b-16, M1b-17, M1b-21, M1b-24, M1b-25 and M1b-29, marked with
 the row of the comparison register they serve (CR-30, CR-32, CR-36, CR-48, CR-50). Nothing else
-changed.
+changed. Again on 2026-12-24 (decisions D-60 and D-61): ADR-0043 changes, for IBKR's paper sign-in
+only, the points of this list that it names. Where the two differ, ADR-0043 wins.
 **Gate:** the freeze is renewed (decision D-47) and this list is approved (27 §2, ADR-0036). M1b
 runs beside M0 and M1 and is outside the product code. Its first task, M1b-01, writes the
 readings of §3 into a decision record; no run happens before the owner has renewed the freeze

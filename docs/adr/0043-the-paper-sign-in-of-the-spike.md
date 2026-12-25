@@ -1,8 +1,7 @@
 # ADR-0043 — The capability spike uses the owner's existing IBKR paper sign-in
 
-**Status:** DRAFT. The direction is the owner's decision D-60 (2026-12-24). The text is not frozen:
-until the owner renews the freeze with this record, reading B15 of ADR-0039 stands as it is, and no
-run of the spike contacts IBKR.
+**Status:** Accepted — owner decision D-60 (2026-12-24). **The owner renewed the freeze with this
+record on 2026-12-24** (decision D-61). A run of the spike starts once its own tasks before it are done.
 **Review:** read twice by a model that did not write it; the corrections of the second reading are in its
 words and have not been read again.
 **Changes no requirement.**

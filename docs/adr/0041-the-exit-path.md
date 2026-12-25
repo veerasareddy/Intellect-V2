@@ -3,8 +3,7 @@
 **Status:** Accepted — owner decision D-50 (2026-12-24) for the rows CR-37, CR-38, CR-44 and CR-91
 of `docs/proposals/2026-12-24-v1-comparison-register.md`, and owner decision D-46 (2026-12-23) for
 the findings RV-09, RV-10, RV-11 and RV-17 of `docs/proposals/2026-12-23-m0-review-findings.md`.
-**The freeze is not yet renewed.** Until the owner's `DESIGN_FROZEN` the specification as frozen by
-D-56 stands, and no code and no test relies on this record.
+**The owner renewed the freeze with this record on 2026-12-24** (decision D-61).
 **Review:** three independent reviews on 2026-12-24. The first two said no. The first found four blockers, six
 majors and sixteen minors; the second, on the corrected text, three blockers, nine majors and ten
 minors. After the second these things were changed: the owner's cancel of a sell has a rule; a flatten

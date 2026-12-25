@@ -1,9 +1,9 @@
 # ADR-0042 — The plan stage names the capital of a trade, under the risk limits
 
-**Status:** DRAFT. The direction is the owner's decision D-58 (2026-12-24, CR-31, way (b)). It also
+**Status:** Accepted — owner decision D-58 (2026-12-24, CR-31, way (b)). It also
 writes the text of CR-62, CR-63, CR-64 and CR-65, which D-54 accepted, because the stage has no
-meaning without them. The text is not frozen: until the owner renews the freeze with this record,
-ADR-0024 and the frozen specification stand, and no code or test relies on it.
+meaning without them. **The owner renewed the freeze with this record on 2026-12-24**
+(decision D-61).
 **Review:** three independent reads on 2026-12-24 by a model that did not write it. The first read an
 earlier text of the rule and said no: one blocker, ten majors, seven minors. The second read the page
 texts and the sections A to E and said not yet: no blocker, three majors, nine minors. The third read the

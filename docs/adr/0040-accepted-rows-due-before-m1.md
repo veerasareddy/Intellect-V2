@@ -1,13 +1,12 @@
 # ADR-0040 — The accepted rows of the V1 comparison that are due before M1
 
-> **Amended by ADR-0041 on 2026-12-24** (owner decisions D-46 and D-50): CR-37, CR-38, CR-44 and CR-91 leave section B; their text is written there. It binds once the freeze is renewed with that record. Where the two differ, the later record wins.
+> **Amended by ADR-0041 on 2026-12-24** (owner decisions D-46 and D-50): CR-37, CR-38, CR-44 and CR-91 leave section B; their text is written there. The owner renewed the freeze with that record the same day (D-61). Where the two differ, the later record wins.
 
 **Status:** Accepted — owner decision D-50 ("Apply as recommended", 2026-12-24), for the rows of
 `docs/proposals/2026-12-24-v1-comparison-register.md` that ADR-0037 section B lists as due before
 the M1 task list. This record writes the text of ten of those eighteen rows and leaves eight in
-section B, each with what it waits for. **The freeze is not yet renewed.** Until the owner's
-`DESIGN_FROZEN` the specification as frozen by D-56 stands, and no code and no test relies on this
-record.
+section B, each with what it waits for. **The owner renewed the freeze with this
+record on 2026-12-24** (decision D-61).
 **Review:** one independent review, on 2026-12-24, of a draft that held fourteen rows. Ten rows
 stood with minor points. The four rows of the exit path (CR-37, CR-38, CR-44, CR-91) did not, with
 five blockers. The review split the record: those four are taken out and go to ADR-0041. A second

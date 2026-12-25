@@ -2,7 +2,7 @@
 
 > **Amended by ADR-0024 on 2026-12-23** (owner decision D-40): the wealth plan tracks and never sizes; there is no PLAN_DEVIATION record. The ConfigReceipt and the Plan Statement stay. Where the two differ, the later record wins.
 > **Amended by ADR-0038 on 2026-12-24** (owner decision D-52): a ConfigReceipt holds the values in force at the entry decision, not the body of the version it names, and names the fields whose applied value was still waiting (REQ-CFG-009). Where the two differ, the later record wins.
-> **Amended by ADR-0042 on 2026-12-24** (owner decision D-58): the first note above, "the wealth plan tracks and never sizes", now reads: the plan can lower the size of an automated entry and never raise it. The ConfigReceipt also holds the values of the plan step. There is still no PLAN_DEVIATION record. It binds once the freeze is renewed with that record. Where the two differ, the later record wins.
+> **Amended by ADR-0042 on 2026-12-24** (owner decision D-58): the first note above, "the wealth plan tracks and never sizes", now reads: the plan can lower the size of an automated entry and never raise it. The ConfigReceipt also holds the values of the plan step. There is still no PLAN_DEVIATION record. The owner renewed the freeze with that record the same day (D-61). Where the two differ, the later record wins.
 
 **Status:** Accepted (owner instruction 2026-11-14, recorded as D-29)
 
