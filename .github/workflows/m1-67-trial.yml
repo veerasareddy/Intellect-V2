@@ -1,4 +1,4 @@
-# The third trial of M1-67, for its own branch only and never for `main`. It publishes nothing, uses
+# The fourth trial of M1-67, for its own branch only and never for `main`. It publishes nothing, uses
 # only the actions that `ci.yml` pins, and reads with the token of the run itself.
 name: m1-67-trial
 on:
@@ -96,21 +96,57 @@ jobs:
           image=$(basename target/installers/*.AppImage)
           sudo apt-get install -y apt-file > /dev/null
           sudo apt-file update > /dev/null
+          set -- librsvg2-common libgdk-pixbuf-2.0-0 adwaita-icon-theme hicolor-icon-theme
           for turn in 1 2 3 4 5 6 7 8; do
             sudo chroot /clean runuser -u tester -- env -i USER=tester HOME=/home/tester \
               LANG=C.UTF-8 PATH=/usr/local/bin:/usr/sbin:/usr/bin XDG_RUNTIME_DIR="/run/user/$user" \
               xvfb-run -a dbus-run-session -- xtask smoke "/installers/$image" > try.txt 2>&1 && break
-            grep '^xtask: the smoke' try.txt | cut -c1-400
+            { grep '^xtask: the smoke' try.txt || tail -3 try.txt; } | cut -c1-400
             library=$(grep -oE 'lib[A-Za-z0-9_+.-]+\.so\.[0-9]+: cannot open' try.txt | head -1)
             library=${library%%:*}
-            [ -n "$library" ] || break
+            if [ -z "$library" ]; then
+              echo "## no library is named, so the next guess: ${1:-none left}"
+              [ -n "${1:-}" ] || break
+              sudo chroot /clean apt-get install -y --no-install-recommends "$1" > /dev/null
+              shift
+              continue
+            fi
             package=$(apt-file search --regexp "/${library//./\\.}\$" | head -1 | cut -d: -f1)
             echo "## $library is in ${package:-no package}"
             sudo chroot /clean apt-get install -y --no-install-recommends "$package" > /dev/null
           done
           tail -3 try.txt | cut -c1-400
+      # The list in `ci.yml` has to be right: without any one of its packages the app must not start.
+      - name: what the .AppImage needs from the system
+        if: ${{ !cancelled() }}
+        run: |
+          user=$(id -u)
+          image=$(basename target/installers/*.AppImage)
+          in_root() { sudo chroot /clean "$@"; }
+          base="sudo procps iproute2 xvfb xauth dbus-daemon at-spi2-core fuse3"
+          list="libegl1 libfontconfig1 libfribidi0 libharfbuzz0b libwayland-client0"
+          list="$list libgles2 glycin-loaders shared-mime-info"
+          for out in none $list; do
+            in_root apt-get purge -y $list > /dev/null
+            in_root apt-get autoremove -y --purge > /dev/null
+            in_root apt-get install -y --no-install-recommends $base \
+              $(printf '%s\n' $list | grep -vx "$out") > /dev/null
+            there=$(in_root dpkg-query --show --showformat='${Status}' "$out" 2> /dev/null || true)
+            echo "######## without $out (in the system: ${there:-no})"
+            in_root runuser -u tester -- env -i USER=tester HOME=/home/tester \
+              LANG=C.UTF-8 PATH=/usr/local/bin:/usr/sbin:/usr/bin XDG_RUNTIME_DIR="/run/user/$user" \
+              xvfb-run -a dbus-run-session -- xtask smoke "/installers/$image" > try.txt 2>&1 || true
+            { grep '^xtask: the smoke' try.txt || tail -3 try.txt; } | cut -c1-400
+          done
+          echo '######## what the packages of the list bring along'
+          in_root apt-get install -y $list > /dev/null
+          in_root dpkg-query --show --showformat='${Package} ' 'lib*' | tr ' ' '\n' | wc -l
+          image_glibc=$(find "$RUNNER_TEMP/image/squashfs-root" -type f | while read -r file; do
+            objdump -T "$file" 2> /dev/null | grep -oE 'GLIBC_2\.[0-9]+' || true
+          done | sort -t. -k2 -n -u | tail -1)
+          echo "the newest glibc that a file of the .AppImage asks for: $image_glibc"
 
-  # Two later changes of the tests: a tool that hangs is gone too, and no program waits for an answer.
+  # The final files of the tests.
   tests:
     name: tests (${{ matrix.system }})
     strategy:
@@ -132,7 +168,3 @@ jobs:
         run: cargo test --locked --package xtask --test smoke
       - if: ${{ !cancelled() }}
         run: cargo clippy --locked --package xtask --all-targets -- -D warnings
-      - name: wrong changes that the test for Linux has to catch
-        if: ${{ !cancelled() && runner.os == 'Linux' }}
-        timeout-minutes: 20
-        run: bash .github/m1-67/breaks.sh

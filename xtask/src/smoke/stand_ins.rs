@@ -33,7 +33,8 @@ case "$mode $step" in
 esac
 case "$mode $file" in
 "early "*/over.json) exit ;;
-"loses "*/over-data.json) result false; exit 1 ;;
+"loses "*/over-data.json | "spare "*/over-data.json) result false; exit 1 ;;
+"spare "*/over-data-spare.json) echo $$ > "$dir/hangs"; exec sleep 20 ;;
 esac
 case "$mode" in *@"$step")
   case "$mode" in
@@ -419,7 +420,7 @@ fn a_change_goes_on_when_the_test_is_stopped_and_is_then_undone() {
     assert_eq!(after, "changed\nsudo -n dpkg --purge intellect-v2\n");
     assert!(!temp.0.join("run").exists());
 
-    // So does the installer over the running app. The app is ended, and its data is not judged.
+    // So does the installer over the running app. The app is ended, and nothing is said of it.
     let temp = setup("deb");
     fs::write(temp.0.join("over"), slow).unwrap();
     let (failed, after) = stopped(&temp, "linux", "deb", "changing");
@@ -427,10 +428,22 @@ fn a_change_goes_on_when_the_test_is_stopped_and_is_then_undone() {
     assert!(failed.contains(said), "{failed}");
     assert_eq!(after, "changed\nsudo -n dpkg --purge intellect-v2\n");
     assert!(!runs(&temp, "pid"), "the app still runs");
+    assert!(!logs(&temp, "deb").join("over.txt").exists());
+}
+
+/// The last program that reads the data is ended by the stop, so it does not mean that the data is
+/// lost.
+#[test]
+fn a_test_that_is_stopped_does_not_judge_the_data() {
+    let temp = setup("deb");
+    fs::write(temp.0.join("mode"), "spare").unwrap();
+    let (failed, _) = stopped(&temp, "linux", "deb", "hangs");
+    let said = "failed: over: the test was stopped\n";
+    assert!(failed.contains(said), "{failed}");
 }
 
 /// A tool of the watch that hangs from the start, and one that hangs after the last look at the
-/// app.
+/// app and when the test is stopped.
 #[test]
 fn a_watch_that_hangs_ends_with_an_error() {
     let temp = setup("AppImage");
@@ -460,9 +473,9 @@ fn a_watch_that_hangs_ends_with_an_error() {
         temp.0.join("ps.hangs").exists()
     });
     assert!(hangs);
-    smoke.left.set(SHORT);
+    smoke.stop.store(true, SeqCst);
     let failed = watch.end(&[]).unwrap_err();
-    let said = "the whole test passed its limit, and `watch` was ended";
+    let said = "the test was stopped, and `watch` was ended";
     assert!(failed.starts_with(said), "{failed}");
     let ended = comes_true(50, || !runs(&temp, "ps.hangs"));
     assert!(ended, "the tool of the watch still runs");
