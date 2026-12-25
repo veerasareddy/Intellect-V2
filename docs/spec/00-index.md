@@ -2,7 +2,7 @@
 
 **Status:** **FROZEN 2026-12-23** by the owner's `DESIGN_FROZEN` (decision D-44) · **Owner:** Veera Sareddy
 **Basis:** the freeze of 2026-11-14, changed by owner decisions D-40 and D-43 (ADR-0023 … ADR-0035).
-**Now:** milestone M0 is done (decision D-65, 2026-12-24). M1 starts when the owner has approved its task list.
+**Now:** milestone M1 by its task list (`../proposals/2026-12-24-m1-task-list.md`), approved by the owner on 2026-12-24 (decision D-67). M0 is done (decision D-65).
 **Open at the freeze:** CR-24, V1 trigger behaviours with no catalogue condition (ADR-0035).
 **Freeze renewed on 2026-12-23 (decision D-47):** with ADR-0036, the M0 readings and the corrections of the independent reviews (decisions D-45 and D-46).
 **Freeze renewed on 2026-12-24 (decision D-51):** with ADR-0037, the corrections after the comparison with V1 (decision D-50). Its section B lists accepted decisions whose text is not written yet; until a row's text is written and frozen, this text stands.

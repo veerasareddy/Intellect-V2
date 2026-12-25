@@ -27,9 +27,10 @@ needs an ADR, the owner's approval and a new freeze; writing a result into a cel
 of 31 is not such a change: it needs the strict review and the owner's merge (31 §2, §6).
 
 The owner approved the M0 task list on 2026-12-23 (decision D-45;
-`docs/proposals/2026-12-23-m0-task-list.md`) and signed M0 off on 2026-12-24 (decision D-65). **M0 is
-done. No milestone is active until the owner approves the M1 task list;** from then on only the tasks of
-that list are worked, in its order (`docs/spec/plan/27-roadmap.md`).
+`docs/proposals/2026-12-23-m0-task-list.md`) and signed M0 off on 2026-12-24 (decision D-65). He
+approved the M1 task list the same day (decision D-67; `docs/proposals/2026-12-24-m1-task-list.md`).
+**M1 is the active milestone**: only the tasks of that list are worked, in its order
+(`docs/spec/plan/27-roadmap.md`).
 
 An independent review followed, and the owner approved its register of corrections on 2026-12-23
 (decision D-46). ADR-0036 holds them together with the M0 readings; the renewed freeze covers

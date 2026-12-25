@@ -15,8 +15,8 @@ ADR-0047. The UI, the specification, the Rust workspace, the desktop app and its
 exist. The engine keeps a journal and serves one setting, "Backups kept"; every other screen runs on
 simulated data. There is no trading logic, no broker connection and no network call yet. Milestone
 **M0**, an installable shell with CI on three operating systems, is done (its report is
-`docs/proposals/2026-12-24-m0-exit-report.md`). Next is **M1**, the vertical slice on replay
-(`docs/spec/plan/27-roadmap.md`).
+`docs/proposals/2026-12-24-m0-exit-report.md`). Now: **M1**, the vertical slice on replay
+(`docs/spec/plan/27-roadmap.md`; its tasks are in `docs/proposals/2026-12-24-m1-task-list.md`).
 
 Nothing here promises profit. No strategy trades live without evidence and the owner's approval.
 
