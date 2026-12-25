@@ -841,7 +841,7 @@ mod tests {
     #[test]
     fn an_answer_is_one_on_the_connection_of_its_command_only() {
         use OrderLookup::{ByClientRef, ByHostId, ByNativeId, ByNothing, HistoryOnly};
-        use ReportedStatus::{Cancelled, Working};
+        use ReportedStatus::{Cancelled, Rejected, Working};
         fn reconnect(bench: &mut Bench, ms: i64) {
             bench.at(ms).broker.act(Act::ConnectionLost).unwrap();
             bench.broker.connect(None);
@@ -873,10 +873,25 @@ mod tests {
             bench.cancel(&order);
             reconnect(&mut bench, 700);
             assert_eq!(bench.at(1_000).told(), NOTHING, "{lookup}");
+            // It was never made, so it cannot come again: the last report is the one before it.
+            let order = order.order_id;
+            let again = Act::OrderReportRepeated { order, before: 0 };
+            bench.broker.act(again).unwrap();
+            let told = order_reports(&bench.events());
+            assert_eq!(told, [(named, Cancelled)], "{lookup}");
             // What is sent on the new connection is answered there.
             let id = Some(bench.place(Buy, 1, "4.10").order_id);
             let told = order_reports(&bench.at(1_250).events());
             assert_eq!(told, [(id, Working)], "{lookup}");
+            // A new order that is rejected is an order of the venue all the same.
+            let id = Some(bench.place(Buy, 1, "4.11").order_id);
+            reconnect(&mut bench, 1_300);
+            let named = id.filter(|_| lookup == ByClientRef);
+            let told = order_reports(&bench.at(1_500).events());
+            let [(name, Rejected { .. })] = &told[..] else {
+                panic!("{lookup}: {told:?}");
+            };
+            assert_eq!(*name, named, "{lookup}");
         }
         // Before the first step of a change that has two, and between them.
         for lost_ms in [300, 600] {
@@ -890,6 +905,34 @@ mod tests {
             let told = order_reports(&bench.at(750).events());
             assert_eq!(told, [(None, Working)], "{lost_ms}");
         }
+    }
+
+    #[test]
+    fn what_is_released_waits_for_the_heartbeat_as_all_else() {
+        let (mut bench, _) = working(0);
+        bench.broker.act(Act::HeartbeatLate).unwrap();
+        for what in [Withheld::OrderReports, Withheld::Fees] {
+            bench.broker.act(Act::Withhold(what)).unwrap();
+        }
+        bench.quote(("4.00", 50), ("4.10", 3));
+        assert_eq!(bench.told(), ["300 HeartbeatLate"]);
+        for what in [Withheld::OrderReports, Withheld::Fees] {
+            bench.broker.act(Act::Release(what)).unwrap();
+            assert_eq!(bench.told(), NOTHING);
+        }
+        bench.broker.act(Act::HeartbeatRestored).unwrap();
+        // They were withheld, so they come behind what was not.
+        assert_eq!(
+            bench.told(),
+            [
+                "300 HeartbeatRestored",
+                "300 exec 1.1 BUY 3 @ 4.10",
+                &format!("300 positions STREAM {CALL} 3 @ 4.10"),
+                "300 account 9997.15 cash 8767.15",
+                "300 order 1 Working 3/10 BUY @ 4.10",
+                "300 fees 1.1 1.95 + 0.90",
+            ]
+        );
     }
 
     #[test]
@@ -1224,7 +1267,15 @@ mod tests {
         let withheld = Withheld::Executions;
         bench.broker.act(Act::Withhold(withheld)).unwrap();
         bench.quote(("4.00", 50), ("4.10", 3));
-        assert_eq!(bench.trades(), ["300 order 1 Working 3/10 BUY @ 4.10"]);
+        // The fees are those of the execution, so nobody hears of them either.
+        assert_eq!(
+            bench.told(),
+            [
+                "300 order 1 Working 3/10 BUY @ 4.10",
+                &format!("300 positions STREAM {CALL} 3 @ 4.10"),
+                "300 account 9997.15 cash 8767.15",
+            ]
+        );
         bench.cancel(&order);
         assert_eq!(
             bench.at(550).told(),
