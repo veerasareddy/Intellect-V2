@@ -1,13 +1,16 @@
 //! The journal writer: one thread owns the only write connection of `intellect.db` and commits
 //! every record together with its projection rows (10 §2, §6).
 //!
-//! The writer is in one of three states:
+//! All records of one event are one item. An item lies in one commit or in none (ADR-0046).
 //!
-//! - **Running.** A record gets its `seq` when it is handed over. When the channel is full, the
-//!   caller waits for room; nothing is dropped.
+//! No hand-over waits for the writer, whatever the writer does. The writer is in one of three
+//! states:
+//!
+//! - **Running.** A record gets its `seq` when it is handed over. When the queue is full, the whole
+//!   item is refused.
 //! - **Failed.** A commit returned an error, or the thread panicked. Nothing is committed after
-//!   that, so no record passes the gap. Every record that is not durable, every caller that waits
-//!   and every later hand-over gets the error. Only a new start leaves this state.
+//!   that, so no record passes the gap. Every caller that waits for a record and every later
+//!   hand-over gets the error. Only a new start leaves this state.
 //! - **Stopped.** `shutdown` was called. Everything handed over before it is committed, and every
 //!   later hand-over is refused.
 
@@ -23,8 +26,9 @@ use serde::Serialize;
 use std::fmt;
 use std::io;
 use std::iter;
+use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 
@@ -32,18 +36,24 @@ use std::thread::{self, JoinHandle};
 /// confirmed on the measurement of M0 (ADR-0031 step 7, D-62).
 pub const CHECKPOINT_THRESHOLD: u32 = 1000;
 
-/// How many records can wait for the writer.
+/// How many items can wait for the writer.
 pub(crate) const CAPACITY: usize = 1024;
 
-/// A record with its `seq`.
-type Handed<R> = (u64, R);
+/// A commit that holds so many records takes no further item. So the length of a commit does not
+/// grow with what waits, and the first records of a full queue are durable long before the last.
+const COMMIT_RECORDS: usize = 1024;
+
+/// The records of one event and the `seq` of the first. Each next one has the next number.
+type Item<R> = (u64, Vec<R>);
 
 /// The hand-over side of the journal, shared by every thread that writes records. Its records are
 /// always those of `core`; only the measurement of M0-52 has another kind, and only in this crate.
 pub struct JournalWriter<R = Record> {
-    /// `None` after a shutdown. The lock is held over a hand-over, so the records enter the
-    /// channel in the order of their `seq`.
+    /// `None` after a shutdown. The lock is held over a hand-over, so the items enter the queue in
+    /// the order of their `seq`. Nobody waits for anything while holding it.
     handover: Mutex<Option<Handover<R>>>,
+    /// `None` after a shutdown, which holds this lock until the thread has ended.
+    thread: Mutex<Option<JoinHandle<()>>>,
     progress: Arc<Progress>,
     /// Held as long as this value lives. `drop` ends the thread first.
     _instance: InstanceLock,
@@ -51,8 +61,20 @@ pub struct JournalWriter<R = Record> {
 
 struct Handover<R> {
     next_seq: u64,
-    sender: SyncSender<Handed<R>>,
-    thread: JoinHandle<()>,
+    queue: SyncSender<Item<R>>,
+}
+
+/// What the writer tells the trading core (04 §4).
+#[derive(Debug)]
+pub enum Answer {
+    /// Every record up to this `seq` is durable.
+    Durable(u64),
+    /// No record after `durable_seq` counts as durable, and none will: this writer commits nothing
+    /// more. After `Commit` a restart shows whether one of them is in the file.
+    Failed {
+        durable_seq: u64,
+        error: JournalError,
+    },
 }
 
 impl JournalWriter {
@@ -62,6 +84,30 @@ impl JournalWriter {
     /// A checkpoint runs only when more than `checkpoint_threshold` frames wait for it.
     pub fn start(dir: &DataDir, checkpoint_threshold: u32) -> Result<Self, JournalError> {
         Self::start_with(dir, checkpoint_threshold, CAPACITY, project)
+    }
+
+    /// The same for a caller that already holds the lock, because it looked at the file first.
+    pub fn start_locked(
+        instance: InstanceLock,
+        dir: &DataDir,
+        checkpoint_threshold: u32,
+    ) -> Result<Self, JournalError> {
+        let db = write_connection(&dir.intellect_db()).map_err(JournalError::Open)?;
+        Self::start_on(instance, db, checkpoint_threshold, CAPACITY, project)
+    }
+
+    /// The same as `start`, and `tell` gets every answer of the writer, on the thread of the writer
+    /// and in their order.
+    ///
+    /// `tell` never waits for anything, because the next commit and `shutdown` wait for it. It puts
+    /// the answer into the queue of the trading core with a call that returns at once: if it waited
+    /// for room there while the core waits for the journal, both would stand still for ever.
+    pub fn start_telling(
+        dir: &DataDir,
+        checkpoint_threshold: u32,
+        tell: impl Fn(Answer) + Send + 'static,
+    ) -> Result<Self, JournalError> {
+        Self::start_with(dir, checkpoint_threshold, CAPACITY, Telling(tell))
     }
 }
 
@@ -91,10 +137,10 @@ impl<R: Send + 'static> JournalWriter<R> {
             db,
             project,
             threshold,
-            capacity,
+            limit: COMMIT_RECORDS,
             progress: Arc::clone(&progress),
         };
-        let (sender, receiver) = sync_channel(capacity);
+        let (queue, receiver) = sync_channel(capacity);
         let thread = thread::Builder::new()
             .name("journal-writer".to_owned())
             .spawn(move || writer.work(&receiver))
@@ -102,9 +148,9 @@ impl<R: Send + 'static> JournalWriter<R> {
         Ok(Self {
             handover: Mutex::new(Some(Handover {
                 next_seq: durable_seq + 1,
-                sender,
-                thread,
+                queue,
             })),
+            thread: Mutex::new(Some(thread)),
             progress,
             _instance: instance,
         })
@@ -112,19 +158,32 @@ impl<R: Send + 'static> JournalWriter<R> {
 }
 
 impl<R> JournalWriter<R> {
-    /// Hands a record over and returns its `seq`. The record is not durable yet. While the channel
-    /// is full, the call waits for room.
-    pub fn append(&self, record: R) -> Result<u64, JournalError> {
+    /// Hands all records of one event over as one item and gives their `seq`, in their order. They
+    /// are not durable yet. The call never waits for the writer: a full queue refuses the item.
+    /// After any error nothing of the item was taken and no number is used. An item without a
+    /// record needs no room.
+    pub fn hand_over(&self, records: Vec<R>) -> Result<Range<u64>, JournalError> {
         let mut handover = locked(&self.handover);
-        if let Some(open) = handover.as_mut()
-            && self.progress.is_running()
-            && open.sender.send((open.next_seq, record)).is_ok()
-        {
-            let seq = open.next_seq;
-            open.next_seq += 1;
-            return Ok(seq);
+        let open = handover.as_mut().filter(|_| self.progress.is_running());
+        let Some(Handover { next_seq, queue }) = open else {
+            return Err(self.progress.refusal());
+        };
+        let seqs = *next_seq..*next_seq + records.len() as u64;
+        if !records.is_empty() {
+            queue
+                .try_send((seqs.start, records))
+                .map_err(|error| match error {
+                    TrySendError::Full(_) => JournalError::Full,
+                    TrySendError::Disconnected(_) => self.progress.refusal(),
+                })?;
         }
-        Err(self.progress.end().error())
+        *next_seq = seqs.end;
+        Ok(seqs)
+    }
+
+    /// Hands the only record of an event over and gives its `seq`.
+    pub fn append(&self, record: R) -> Result<u64, JournalError> {
+        self.hand_over(vec![record]).map(|seqs| seqs.start)
     }
 
     /// The highest `seq` whose transaction has committed, 0 for an empty journal.
@@ -146,9 +205,10 @@ impl<R> JournalWriter<R> {
     /// Refuses new records, commits those already handed over and ends the thread. The error is
     /// the one that ended the writer before.
     pub fn shutdown(&self) -> Result<(), JournalError> {
-        let mut handover = locked(&self.handover);
-        if let Some(Handover { sender, thread, .. }) = handover.take() {
-            drop(sender);
+        // This closes the queue, and its lock is free again before the wait begins.
+        drop(locked(&self.handover).take());
+        let mut thread = locked(&self.thread);
+        if let Some(thread) = thread.take() {
             // A panic of the thread is in `end`.
             let _ = thread.join();
         }
@@ -228,6 +288,12 @@ impl Progress {
         locked(&self.state).end.is_none()
     }
 
+    /// Why nothing more is taken. While the thread still runs, only a shutdown is a reason.
+    fn refusal(&self) -> JournalError {
+        let state = locked(&self.state);
+        state.end.as_ref().unwrap_or(&End::Stopped).error()
+    }
+
     /// Waits until the thread has ended.
     fn end(&self) -> End {
         self.wait_for(|state| state.end.clone())
@@ -238,8 +304,8 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// What the thread stores for a record. The other calls tell what the thread does beside that:
-/// production does nothing with them, only the measurement of M0-52 listens.
+/// What the thread stores for a record. The other calls tell what the thread does beside that: the
+/// trading core hears the first two, and only the measurement of M0-52 the rest.
 pub(crate) trait Project: Send + 'static {
     type Record: Send + 'static;
 
@@ -249,6 +315,10 @@ pub(crate) trait Project: Send + 'static {
 
     /// The records up to `seq` are durable, and those who wait for them were told.
     fn committed(&self, _seq: u64) {}
+
+    /// The thread ends with this error, and those who wait were told. The last durable record is
+    /// `durable_seq`.
+    fn failed(&self, _durable_seq: u64, _error: JournalError) {}
 
     /// A checkpoint is due and starts now.
     fn checkpoint_starts(&self) {}
@@ -270,34 +340,66 @@ impl<T: FnMut(&Transaction, &Record) -> rusqlite::Result<()> + Send + 'static> P
     }
 }
 
+/// Production with a trading core that hears the answers.
+struct Telling<T>(T);
+
+impl<T: Fn(Answer) + Send + 'static> Project for Telling<T> {
+    type Record = Record;
+
+    fn store(&mut self, tx: &Transaction, seq: u64, record: &Record) -> rusqlite::Result<()> {
+        insert(tx, seq, record)?;
+        project(tx, record)
+    }
+
+    fn committed(&self, seq: u64) {
+        self.0(Answer::Durable(seq));
+    }
+
+    fn failed(&self, durable_seq: u64, error: JournalError) {
+        self.0(Answer::Failed { durable_seq, error });
+    }
+}
+
 /// What the thread owns.
 struct Writer<P> {
     db: Connection,
     project: P,
     threshold: u32,
-    /// The capacity of the channel.
-    capacity: usize,
+    /// `COMMIT_RECORDS`, or less in a test.
+    limit: usize,
     progress: Arc<Progress>,
 }
 
 impl<P: Project> Writer<P> {
     /// The body of the thread. The end is published in every case, so no caller waits for ever.
-    fn work(mut self, receiver: &Receiver<Handed<P::Record>>) {
+    fn work(mut self, receiver: &Receiver<Item<P::Record>>) {
         let end = match catch_unwind(AssertUnwindSafe(|| self.run(receiver))) {
             Ok(Ok(())) => End::Stopped,
             Ok(Err(error)) => End::Failed(Arc::new(error)),
             Err(_) => End::Panicked,
         };
-        self.progress.change(|state| state.end = Some(end));
+        self.progress.change(|state| state.end = Some(end.clone()));
+        if !matches!(end, End::Stopped) {
+            let durable_seq = locked(&self.progress.state).durable_seq;
+            self.project.failed(durable_seq, end.error());
+        }
     }
 
-    /// Commits until the channel is closed and empty, or a commit fails.
-    fn run(&mut self, receiver: &Receiver<Handed<P::Record>>) -> rusqlite::Result<()> {
+    /// Commits until the queue is closed and empty, or a commit fails.
+    fn run(&mut self, receiver: &Receiver<Item<P::Record>>) -> rusqlite::Result<()> {
         let mut next = receiver.recv().ok();
         while let Some(first) = next {
-            // At most a full channel can wait when the commit starts. Without the limit a steady
-            // stream of records could keep the transaction open.
-            let waiting = receiver.try_iter().take(self.capacity);
+            // Without the limit a steady stream of items could keep the transaction open. An item
+            // leaves the queue only when it goes into this commit.
+            let (limit, mut held) = (self.limit, first.1.len());
+            let waiting = iter::from_fn(|| {
+                if held >= limit {
+                    return None;
+                }
+                let next = receiver.try_recv().ok()?;
+                held += next.1.len();
+                Some(next)
+            });
             self.commit(iter::once(first).chain(waiting))?;
             next = receiver.try_recv().ok();
             if next.is_none() {
@@ -308,16 +410,19 @@ impl<P: Project> Writer<P> {
         Ok(())
     }
 
-    /// One transaction for all the records and their projection rows. An error rolls it back.
-    fn commit(&mut self, batch: impl Iterator<Item = Handed<P::Record>>) -> rusqlite::Result<()> {
+    /// One transaction for all records of these items and their projection rows. An error rolls it
+    /// back, so an item is never split.
+    fn commit(&mut self, batch: impl Iterator<Item = Item<P::Record>>) -> rusqlite::Result<()> {
         // A reader can hold the write lock for a moment while it checks the index of the log. SQLite
         // waits for that lock only when the transaction asks for it first, before any read.
         let immediate = TransactionBehavior::Immediate;
         let tx = self.db.transaction_with_behavior(immediate)?;
         let mut last = None;
-        for (seq, record) in batch {
-            self.project.store(&tx, seq, &record)?;
-            last = Some(seq);
+        for (first, records) in batch {
+            for (seq, record) in (first..).zip(&records) {
+                self.project.store(&tx, seq, record)?;
+                last = Some(seq);
+            }
         }
         tx.commit()?;
         if let Some(seq) = last {
@@ -563,6 +668,8 @@ pub enum JournalError {
     Panicked,
     /// The writer was shut down.
     Stopped,
+    /// So many items wait that this one was not taken. The writer goes on.
+    Full,
 }
 
 impl fmt::Display for JournalError {
@@ -574,6 +681,9 @@ impl fmt::Display for JournalError {
             Self::Commit(error) => write!(f, "the journal commit failed: {error}"),
             Self::Panicked => f.write_str("the journal writer panicked"),
             Self::Stopped => f.write_str("the journal writer is stopped"),
+            Self::Full => {
+                f.write_str("the queue of the journal writer is full, and it took nothing of this")
+            }
         }
     }
 }
@@ -587,8 +697,11 @@ mod tests {
         ConfigCause, ConfigChange, ConfigVersionApplied, OwnerProfileChanged, Stream, WaitsFor,
     };
     use intellect_core::id::CommandId;
+    use proptest::collection::vec;
+    use proptest::prelude::*;
     use rusqlite::types::Value;
     use std::fs;
+    use std::path::Path;
     use std::sync::OnceLock;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::{Sender, channel};
@@ -615,12 +728,12 @@ mod tests {
         }
 
         /// The thread's part alone, to run it on the thread of the test.
-        fn writer<P: Project>(&self, capacity: usize, project: P) -> Writer<P> {
+        fn writer<P: Project>(&self, limit: usize, project: P) -> Writer<P> {
             Writer {
                 db: write_connection(&self.0.intellect_db()).unwrap(),
                 project,
                 threshold: u32::MAX,
-                capacity,
+                limit,
                 progress: Arc::new(Progress::new(0)),
             }
         }
@@ -741,17 +854,31 @@ mod tests {
         [SEQS, VERSIONS].map(|sql| numbers(&temp.reader(), sql))
     }
 
-    /// Runs the writer on records that all wait when it starts, `seq` equal to their number.
-    fn run<P: Project<Record = Record>>(
+    /// The records with these numbers as one item, `seq` equal to their number.
+    fn item(numbers: Range<u64>) -> Item<Record> {
+        (numbers.start, numbers.map(record).collect())
+    }
+
+    /// Runs the writer on items that all wait when it starts.
+    fn run_items<P: Project<Record = Record>>(
         writer: &mut Writer<P>,
-        records: &[u64],
+        items: &[Range<u64>],
     ) -> rusqlite::Result<()> {
-        let (sender, receiver) = sync_channel(records.len());
-        for number in records {
-            sender.send((*number, record(*number))).unwrap();
+        let (sender, receiver) = sync_channel(items.len());
+        for numbers in items {
+            sender.send(item(numbers.clone())).unwrap();
         }
         drop(sender);
         writer.run(&receiver)
+    }
+
+    /// The same with items of one record.
+    fn run<P: Project<Record = Record>>(
+        writer: &mut Writer<P>,
+        numbers: &[u64],
+    ) -> rusqlite::Result<()> {
+        let items: Vec<_> = numbers.iter().map(|number| *number..number + 1).collect();
+        run_items(writer, &items)
     }
 
     fn durable<P>(writer: &Writer<P>) -> u64 {
@@ -849,29 +976,33 @@ mod tests {
     }
 
     #[test]
-    fn records_of_several_threads_have_the_order_of_their_seq_and_durable_ones_can_be_read() {
-        const THREADS: u64 = 4;
+    fn items_of_several_threads_have_the_order_of_their_seq_and_durable_ones_can_be_read() {
+        const THREADS: usize = 4;
         const EACH: u64 = 20;
         let temp = Temp::new("threads");
-        let writer = JournalWriter::start_with(&temp.0, 0, 2, mark).unwrap();
+        // Each thread waits for its item, so there is always room.
+        let writer = JournalWriter::start_with(&temp.0, 0, THREADS, mark).unwrap();
         let hand_over = |thread: u64| {
             let reader = temp.reader();
             let mut handed = Vec::new();
-            for n in 1..=EACH {
-                let number = thread * EACH + n;
-                let seq = writer.append(record(number)).unwrap();
-                writer.wait_durable(seq).unwrap();
+            for n in 0..EACH / 2 {
+                let first = thread * EACH + 2 * n + 1;
+                let seqs = writer
+                    .hand_over(vec![record(first), record(first + 1)])
+                    .unwrap();
+                writer.wait_durable(seqs.end - 1).unwrap();
                 let durable = writer.durable_seq();
-                assert!(durable >= seq);
+                assert!(durable >= seqs.end - 1);
                 let last = numbers(&reader, "SELECT max(seq) FROM journal");
                 assert!(last[0] >= i64::try_from(durable).unwrap());
-                handed.push((seq, uuid(number)));
+                assert_eq!(seqs.end - seqs.start, 2);
+                handed.extend(seqs.zip([uuid(first), uuid(first + 1)]));
             }
             handed
         };
         let mut handed = thread::scope(|scope| {
             let hand_over = &hand_over;
-            let threads: Vec<_> = (0..THREADS)
+            let threads: Vec<_> = (0..THREADS as u64)
                 .map(|thread| scope.spawn(move || hand_over(thread)))
                 .collect();
             let handed = threads.into_iter().map(|thread| thread.join().unwrap());
@@ -879,7 +1010,7 @@ mod tests {
         });
         handed.sort_unstable();
         let seqs: Vec<u64> = handed.iter().map(|(seq, _)| *seq).collect();
-        assert_eq!(seqs, (1..=THREADS * EACH).collect::<Vec<_>>());
+        assert_eq!(seqs, (1..=THREADS as u64 * EACH).collect::<Vec<_>>());
 
         let reader = temp.reader();
         let sql = "SELECT seq, event_id FROM journal ORDER BY seq";
@@ -887,6 +1018,32 @@ mod tests {
         let stored = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)));
         let stored: Vec<(u64, [u8; 16])> = stored.unwrap().map(Result::unwrap).collect();
         assert_eq!(stored, handed);
+    }
+
+    #[test]
+    fn items_of_several_threads_reach_the_writer_in_the_order_of_their_seq() {
+        const THREADS: u64 = 4;
+        const EACH: u64 = 250;
+        let temp = Temp::new("order");
+        let (heard, at) = channel();
+        let listener = Listener(Arc::new(Progress::new(0)), heard);
+        let writer = JournalWriter::start_with(&temp.0, u32::MAX, CAPACITY, listener).unwrap();
+        // Nobody waits here, so the calls meet each other as often as they can.
+        thread::scope(|scope| {
+            for thread in 0..THREADS {
+                let numbers = thread * EACH + 1..=(thread + 1) * EACH;
+                let mut items = numbers.map(|number| vec![number]);
+                let writer = &writer;
+                scope.spawn(move || items.all(|item| writer.hand_over(item).is_ok()));
+            }
+        });
+        writer.shutdown().unwrap();
+        let seq = |what: String| {
+            let (seq, _) = what.strip_prefix("store ")?.split_once(',')?;
+            seq.parse().ok()
+        };
+        let seqs: Vec<u64> = at.try_iter().filter_map(seq).collect();
+        assert_eq!(seqs, (1..=THREADS * EACH).collect::<Vec<_>>());
     }
 
     #[test]
@@ -919,7 +1076,7 @@ mod tests {
 
         // No projection: these two do not follow each other as versions.
         let mut writer = temp.writer(1, |_: &Transaction, _: &Record| Ok(()));
-        let batch = [(1, first), (2, second)];
+        let batch = [(1, vec![first, second])];
         writer.commit(batch.into_iter()).unwrap();
 
         // Written by hand from the wire format of `postcard`. It stores no name: a changed order
@@ -1051,8 +1208,8 @@ mod tests {
         // Another type in another stream.
         records[2].stream = Stream::System;
         records[2].event = Event::OwnerProfileChanged(OwnerProfileChanged::Recovered);
-        let batch = (1..).zip(records.clone());
-        writer.commit(batch).unwrap();
+        let batch = [(1, records.to_vec())];
+        writer.commit(batch.into_iter()).unwrap();
         let mut query = writer.db.prepare(STORED_ROWS).unwrap();
         let stored = query.query_map([], |row| checked_row(row, |stored| stored.record()));
         let stored: Vec<_> = stored.unwrap().map(Result::unwrap).collect();
@@ -1156,11 +1313,11 @@ mod tests {
     }
 
     #[test]
-    fn a_commit_takes_every_record_that_waits_and_no_more_than_the_channel_holds() {
+    fn a_commit_takes_every_item_that_waits_until_it_holds_its_limit() {
         let temp = Temp::new("batch");
         let (seen, at) = channel();
         let reader = temp.reader();
-        let mut writer = temp.writer(2, move |tx: &Transaction, record: &Record| {
+        let mut writer = temp.writer(4, move |tx: &Transaction, record: &Record| {
             // The projection finds the row of its record, which no other connection sees yet.
             let last = numbers(tx, "SELECT max(seq) FROM journal")[0];
             assert_eq!(u64::try_from(last).unwrap(), number(record));
@@ -1168,10 +1325,10 @@ mod tests {
             seen.send((number(record), durable)).unwrap();
             Ok(())
         });
-        run(&mut writer, &[1, 2, 3, 4, 5]).unwrap();
-        // The first record and two more, then the rest.
+        run_items(&mut writer, &[1..2, 2..4, 4..5, 5..7]).unwrap();
+        // Three items have the four records of the limit, then the rest.
         let seen: Vec<_> = at.try_iter().collect();
-        assert_eq!(seen, [(1, 0), (2, 0), (3, 0), (4, 3), (5, 3)]);
+        assert_eq!(seen, [(1, 0), (2, 0), (3, 0), (4, 0), (5, 4), (6, 4)]);
     }
 
     #[test]
@@ -1185,7 +1342,7 @@ mod tests {
         // SQLite asks this whether to try again. The lock goes with the other connection.
         let free = |_| OTHER.lock().unwrap().take().is_some();
         writer.db.busy_handler(Some(free)).unwrap();
-        writer.commit([(1, record(1))].into_iter()).unwrap();
+        writer.commit([item(1..2)].into_iter()).unwrap();
         assert_eq!(numbers(&writer.db, SEQS), [1]);
     }
 
@@ -1202,9 +1359,9 @@ mod tests {
             }
             Ok(())
         });
-        writer.commit([(1, record(1))].into_iter()).unwrap();
+        writer.commit([item(1..2)].into_iter()).unwrap();
         assert_eq!(durable(&writer), 1);
-        let error = writer.commit([(2, record(2))].into_iter()).unwrap_err();
+        let error = writer.commit([item(2..3)].into_iter()).unwrap_err();
         assert_eq!(error.to_string(), "FOREIGN KEY constraint failed");
         assert_eq!(durable(&writer), 1);
         assert_eq!(numbers(&temp.reader(), SEQS), [1]);
@@ -1214,11 +1371,11 @@ mod tests {
     fn a_record_with_a_known_event_id_or_seq_is_an_error_and_the_old_row_stays() {
         let temp = Temp::new("known");
         let mut writer = temp.writer(1, project);
-        writer.commit([(1, record(1))].into_iter()).unwrap();
+        writer.commit([item(1..2)].into_iter()).unwrap();
         assert_eq!(committed(&temp), [[1]; 2]);
         let before = rows(&writer.db, "SELECT * FROM journal");
         for (seq, number, column) in [(2, 1, "event_id"), (1, 2, "seq")] {
-            let batch = [(seq, record(number))];
+            let batch = [(seq, vec![record(number)])];
             let error = writer.commit(batch.into_iter()).unwrap_err();
             let message = format!("UNIQUE constraint failed: journal.{column}");
             assert_eq!(error.to_string(), message);
@@ -1268,53 +1425,454 @@ mod tests {
         writer.wait_durable(2).unwrap();
     }
 
-    /// Hands record 3 over while record 1 is inside its commit and record 2 fills the channel, and
-    /// calls `then` once the caller is certain to be in the middle of the hand-over.
-    fn hand_over_to_a_full_channel(
-        writer: &JournalWriter,
-        at: &Receiver<u64>,
-        then: impl FnOnce(),
-    ) -> Result<u64, JournalError> {
-        assert_eq!(writer.append(record(1)).unwrap(), 1);
-        assert_eq!(next(at), 1);
-        assert_eq!(writer.append(record(2)).unwrap(), 2);
-        thread::scope(|scope| {
-            let caller = scope.spawn(|| writer.append(record(3)));
-            // The caller holds the lock until its record is in the channel, and there is no room
-            // before the word is given.
-            while writer.handover.try_lock().is_ok() && !caller.is_finished() {
-                thread::yield_now();
-            }
-            assert!(!caller.is_finished());
-            then();
-            caller.join().unwrap()
-        })
+    /// Makes the call while the writer stands still, and only after that lets the writer go on with
+    /// `free`. The limit turns a call that waits for the writer into a failure.
+    fn while_it_stands_still<T: Send>(call: impl FnOnce() -> T + Send, free: impl FnOnce()) -> T {
+        let (done, returned) = channel();
+        let returned = thread::scope(|scope| {
+            scope.spawn(move || done.send(call()));
+            let returned = returned.recv_timeout(Duration::from_secs(10));
+            free();
+            returned
+        });
+        returned.expect("the call waited for the writer")
     }
 
+    const FULL: &str = "the queue of the journal writer is full, and it took nothing of this";
+    const STOPPED: &str = "the journal writer is stopped";
+
     #[test]
-    fn a_caller_waits_while_the_channel_is_full_and_a_shutdown_waits_for_the_caller() {
+    fn a_full_queue_refuses_at_once_and_a_refused_item_takes_no_number() {
         let temp = Temp::new("full");
         let (writer, at, word) = gated(&temp, 1, 1);
-        thread::scope(|scope| {
-            let mut shutdown = None;
-            let seq = hand_over_to_a_full_channel(&writer, &at, || {
-                shutdown = Some(scope.spawn(|| writer.shutdown()));
-                word.send(true).unwrap();
-            });
-            assert_eq!(seq.unwrap(), 3);
-            shutdown.unwrap().join().unwrap().unwrap();
-        });
-        assert_eq!(committed(&temp), [[1, 2, 3]; 2]);
+        assert_eq!(writer.append(record(1)).unwrap(), 1);
+        assert_eq!(next(&at), 1);
+        // The writer stands in the commit of 1, and this item has the only place.
+        let seqs = writer.hand_over(vec![record(2), record(3)]).unwrap();
+        assert_eq!(seqs, 2..4);
+        let refused = || {
+            let item = writer.hand_over(vec![record(4), record(5)]);
+            [item.err(), writer.append(record(4)).err()]
+        };
+        let refused = while_it_stands_still(refused, || word.send(true).unwrap());
+        for error in refused.map(Option::unwrap) {
+            assert!(matches!(error, JournalError::Full), "{error:?}");
+            assert_eq!(error.to_string(), FULL);
+        }
+
+        // There is room again, and nothing of the refused items is there.
+        writer.wait_durable(3).unwrap();
+        let seqs = writer.hand_over(vec![record(4), record(5)]).unwrap();
+        assert_eq!(seqs, 4..6);
+        writer.shutdown().unwrap();
+        assert_eq!(committed(&temp), [[1, 2, 3, 4, 5]; 2]);
     }
 
     #[test]
-    fn a_caller_that_waits_for_room_gets_the_error_when_the_writer_fails() {
-        let temp = Temp::new("full-fails");
+    fn a_shutdown_that_waits_for_the_writer_makes_no_caller_wait() {
+        let temp = Temp::new("full-shutdown");
         let (writer, at, word) = gated(&temp, 1, 1);
-        let result = hand_over_to_a_full_channel(&writer, &at, || word.send(false).unwrap());
-        assert_error(result, REFUSED);
-        assert_error(writer.shutdown(), REFUSED);
-        assert_eq!(committed(&temp), [vec![], vec![]]);
+        assert_eq!(writer.append(record(1)).unwrap(), 1);
+        assert_eq!(next(&at), 1);
+        assert_eq!(writer.append(record(2)).unwrap(), 2);
+        thread::scope(|scope| {
+            let shutdown = scope.spawn(|| writer.shutdown());
+            let refused = || {
+                while locked(&writer.handover).is_some() {
+                    thread::yield_now();
+                }
+                (writer.append(record(3)), writer.durable_seq())
+            };
+            let free = || word.send(true).unwrap();
+            let (refused, durable) = while_it_stands_still(refused, free);
+            assert_error(refused, STOPPED);
+            assert_eq!(durable, 0);
+            shutdown.join().unwrap().unwrap();
+        });
+        assert_eq!(committed(&temp), [[1, 2]; 2]);
+    }
+
+    #[test]
+    fn a_caller_that_waits_for_its_record_makes_no_other_caller_wait() {
+        let temp = Temp::new("waits");
+        let (writer, at, word) = gated(&temp, 1, 1);
+        assert_eq!(writer.append(record(1)).unwrap(), 1);
+        assert_eq!(next(&at), 1);
+        let (begins, begun) = channel();
+        thread::scope(|scope| {
+            let waits = scope.spawn(|| {
+                begins.send(()).unwrap();
+                writer.wait_durable(1)
+            });
+            begun.recv().unwrap();
+            // Nothing shows that it waits already. Too short a pause hides a fault and makes none.
+            thread::sleep(Duration::from_millis(200));
+            let calls = || (writer.append(record(2)).unwrap(), writer.durable_seq());
+            let free = || word.send(true).unwrap();
+            assert_eq!(while_it_stands_still(calls, free), (2, 0));
+            waits.join().unwrap().unwrap();
+        });
+        writer.shutdown().unwrap();
+        assert_eq!(committed(&temp), [[1, 2]; 2]);
+    }
+
+    #[test]
+    fn an_item_without_a_record_takes_no_number_and_no_place() {
+        let temp = Temp::new("empty");
+        let (writer, at, word) = gated(&temp, 1, 1);
+        assert_eq!(writer.append(record(1)).unwrap(), 1);
+        assert_eq!(next(&at), 1);
+        assert_eq!(writer.hand_over(Vec::new()).unwrap(), 2..2);
+        assert_eq!(writer.append(record(2)).unwrap(), 2);
+        // The queue is full now.
+        assert_eq!(writer.hand_over(Vec::new()).unwrap(), 3..3);
+        word.send(true).unwrap();
+        writer.shutdown().unwrap();
+        assert_eq!(committed(&temp), [[1, 2]; 2]);
+        assert_error(writer.hand_over(Vec::new()), STOPPED);
+    }
+
+    #[test]
+    fn a_queue_that_nobody_reads_any_more_refuses() {
+        let temp = Temp::new("unread");
+        let (queue, _) = sync_channel(1);
+        let writer = JournalWriter {
+            handover: Mutex::new(Some(Handover { next_seq: 1, queue })),
+            thread: Mutex::new(None),
+            progress: Arc::new(Progress::new(0)),
+            _instance: InstanceLock::take(&temp.0).unwrap(),
+        };
+        let refused = writer.append(record(1));
+        // The drop waits for it.
+        writer
+            .progress
+            .change(|state| state.end = Some(End::Stopped));
+        assert_error(refused, STOPPED);
+    }
+
+    /// The writer of production with everything it tells. After each answer it stands still until a
+    /// word comes or the sender of the words is dropped.
+    fn telling(temp: &Temp) -> (JournalWriter, Receiver<Answer>, Sender<()>) {
+        let ((tell, told), (word, wait)) = (channel(), channel());
+        let tell = move |answer| {
+            tell.send(answer).unwrap();
+            let _ = wait.recv();
+        };
+        let writer = JournalWriter::start_telling(&temp.0, CHECKPOINT_THRESHOLD, tell).unwrap();
+        (writer, told, word)
+    }
+
+    fn answer(told: &Receiver<Answer>) -> Answer {
+        told.recv_timeout(Duration::from_secs(60)).unwrap()
+    }
+
+    #[test]
+    fn the_core_is_told_what_is_durable_and_once_what_failed() {
+        let temp = Temp::new("answers");
+        let (writer, told, word) = telling(&temp);
+        for numbers in [1..4, 4..5] {
+            let last = numbers.end - 1;
+            let seqs = writer.hand_over(numbers.clone().map(record).collect());
+            assert_eq!(seqs.unwrap(), numbers);
+            let answer = answer(&told);
+            assert!(
+                matches!(answer, Answer::Durable(seq) if seq == last),
+                "{answer:?}"
+            );
+            // Whoever is told finds it so.
+            assert_eq!(writer.durable_seq(), last);
+            let stored = committed(&temp).map(|numbers| numbers.len() as u64);
+            assert_eq!(stored, [last; 2]);
+            word.send(()).unwrap();
+        }
+
+        // The second record of the item is there already, so the first one is not stored either.
+        let seqs = writer.hand_over(vec![record(5), record(1)]).unwrap();
+        assert_eq!(seqs, 5..7);
+        let cause = "the journal commit failed: UNIQUE constraint failed: journal.event_id";
+        let Answer::Failed { durable_seq, error } = answer(&told) else {
+            panic!("it is durable");
+        };
+        assert_eq!((durable_seq, error.to_string().as_str()), (4, cause));
+        // Whoever is told is refused.
+        assert_error(writer.append(record(5)), cause);
+        word.send(()).unwrap();
+        assert_error(writer.shutdown(), cause);
+        drop(writer);
+        assert_eq!(told.iter().count(), 0);
+        assert_eq!(committed(&temp), [[1, 2, 3, 4]; 2]);
+        assert_eq!(logged().len(), 1);
+    }
+
+    #[test]
+    fn a_shutdown_is_no_failure_and_a_panic_is_one() {
+        let temp = Temp::new("answers-end");
+        let (writer, told, _) = telling(&temp);
+        writer.append(record(1)).unwrap();
+        drop(writer);
+        let answers: Vec<_> = told.iter().collect();
+        assert!(matches!(answers[..], [Answer::Durable(1)]), "{answers:?}");
+
+        let (tell, told) = channel();
+        let tell = move |answer| match answer {
+            Answer::Durable(_) => panic!("a listener panics in this test"),
+            Answer::Failed { durable_seq, error } => {
+                tell.send((durable_seq, error.to_string())).unwrap();
+            }
+        };
+        let writer = JournalWriter::start_telling(&temp.0, CHECKPOINT_THRESHOLD, tell).unwrap();
+        writer.append(record(2)).unwrap();
+        let panicked = "the journal writer panicked";
+        let answers: Vec<_> = told.iter().collect();
+        assert_eq!(answers, [(2, panicked.to_owned())]);
+        assert_error(writer.shutdown(), panicked);
+        drop(writer);
+        assert_eq!(logged().len(), 1);
+    }
+
+    #[test]
+    fn a_listener_that_stands_still_makes_no_caller_wait() {
+        let temp = Temp::new("answers-stand");
+        let (writer, told, word) = telling(&temp);
+        writer.append(record(1)).unwrap();
+        answer(&told);
+        let calls = || {
+            writer.wait_durable(1).unwrap();
+            (writer.append(record(2)).unwrap(), writer.durable_seq())
+        };
+        assert_eq!(while_it_stands_still(calls, || drop(word)), (2, 1));
+        writer.shutdown().unwrap();
+        assert_eq!(committed(&temp), [[1, 2]; 2]);
+    }
+
+    /// A record that fills more than two pages.
+    fn long(number: u64) -> Record {
+        let mut long = record(number);
+        let Event::ConfigVersionApplied(applied) = &mut long.event else {
+            panic!("not a version: {long:?}");
+        };
+        applied.body = format!("{{\"a\":\"{}\"}}", "x".repeat(9_000));
+        long
+    }
+
+    #[test]
+    fn a_disk_that_is_full_leaves_nothing_of_the_item() {
+        let temp = Temp::new("disk-full");
+        let stored = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&stored);
+        let mut writer = temp.writer(9, move |tx: &Transaction, record: &Record| {
+            seen.lock().unwrap().push(number(record));
+            mark(tx, record)
+        });
+        run(&mut writer, &[1, 2]).unwrap();
+        // SQLite's own limit gives the error of a full disk.
+        let pages = numbers(&writer.db, "PRAGMA page_count")[0] + 7;
+        assert_eq!(
+            numbers(&writer.db, &format!("PRAGMA max_page_count = {pages}")),
+            [pages]
+        );
+        let error = writer
+            .commit([(3, (3..9).map(long).collect())].into_iter())
+            .unwrap_err();
+        assert_eq!(
+            error.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::DiskFull),
+            "{error}"
+        );
+        // It failed inside the item, not at its first record.
+        let stored = stored.lock().unwrap();
+        assert!(stored.len() > 3 && stored.len() < 8, "{stored:?}");
+        assert_eq!(durable(&writer), 2);
+        assert_eq!(committed(&temp), [[1, 2]; 2]);
+    }
+
+    #[test]
+    fn a_process_that_dies_between_two_rows_leaves_nothing_of_the_item() {
+        let temp = Temp::new("dies");
+        let left = Temp::new("dies-left");
+        let [from, to] = [&temp, &left].map(|temp| temp.0.intellect_db());
+        let log = |path: &Path| path.with_file_name("intellect.db-wal");
+        let sizes = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&sizes);
+        let copied = to.clone();
+        let mut writer = temp.writer(9, move |tx: &Transaction, record: &Record| {
+            mark(tx, record)?;
+            let mut seen = seen.lock().unwrap();
+            seen.push(fs::metadata(log(&from)).unwrap().len());
+            if number(record) == 7 {
+                // What the system has of the files is what a process that is killed here leaves.
+                fs::copy(&from, &copied).unwrap();
+                fs::copy(log(&from), log(&copied)).unwrap();
+            }
+            Ok(())
+        });
+        // With a cache of one page the rows go to the log before their commit.
+        writer.db.pragma_update(None, "cache_size", 1).unwrap();
+        run(&mut writer, &[1, 2]).unwrap();
+        let item = (3, (3..9).map(long).collect());
+        writer.commit([item].into_iter()).unwrap();
+        let sizes = sizes.lock().unwrap();
+        assert!(
+            sizes[2] < sizes[6],
+            "no row was in the log before its commit: {sizes:?}"
+        );
+        assert_eq!(committed(&temp)[0], (1..9).collect::<Vec<_>>());
+        assert_eq!(committed(&left), [[1, 2]; 2]);
+    }
+
+    /// Stores each record and writes down up to which one another connection sees the journal then.
+    /// With every record that it stores, one more item arrives.
+    struct Watch {
+        reader: Connection,
+        seen: Arc<Mutex<Vec<u64>>>,
+        fails_at: u64,
+        later: std::vec::IntoIter<Range<u64>>,
+        queue: Option<SyncSender<Item<Record>>>,
+    }
+
+    impl Watch {
+        fn next_arrives(&mut self) {
+            if let (Some(queue), Some(numbers)) = (&self.queue, self.later.next()) {
+                queue.send(item(numbers)).unwrap();
+            } else {
+                // The end of the items is the end of the queue.
+                self.queue = None;
+            }
+        }
+    }
+
+    impl Project for Watch {
+        type Record = Record;
+
+        fn store(&mut self, tx: &Transaction, seq: u64, record: &Record) -> rusqlite::Result<()> {
+            assert_eq!(seq, number(record));
+            self.next_arrives();
+            let sql = "SELECT coalesce(max(seq), 0) FROM journal";
+            let last = numbers(&self.reader, sql)[0];
+            self.seen.lock().unwrap().push(u64::try_from(last).unwrap());
+            insert(tx, seq, record)?;
+            mark(tx, record)?;
+            if seq == self.fails_at {
+                return Err(rusqlite::Error::InvalidQuery);
+            }
+            Ok(())
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(200))]
+
+        /// Whatever waits at the start and arrives later, whatever a commit may take, and wherever
+        /// it fails: another connection never sees a part of an item, and no commit takes an item
+        /// more once it holds its limit.
+        #[test]
+        fn no_item_lies_in_two_commits(
+            sizes in vec(1..=6_u64, 1..=12),
+            waiting in 1..=12_usize,
+            limit in 0..=15_usize,
+            fails_at in 1..=60_u64,
+        ) {
+            let temp = Temp::new("items");
+            let mut first = 1;
+            let items: Vec<_> = sizes
+                .iter()
+                .map(|size| {
+                    let numbers = first..first + size;
+                    first = numbers.end;
+                    numbers
+                })
+                .collect();
+            let last = first - 1;
+            let whole = |seq: u64| seq == 0 || items.iter().any(|item| item.end == seq + 1);
+
+            let (queue, receiver) = sync_channel(items.len());
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            drop(write_connection(&temp.0.intellect_db()).unwrap());
+            let mut watch = Watch {
+                reader: temp.reader(),
+                seen: Arc::clone(&seen),
+                fails_at,
+                later: items.clone().into_iter(),
+                queue: Some(queue),
+            };
+            (0..waiting).for_each(|_| watch.next_arrives());
+            let mut writer = temp.writer(limit, watch);
+            // A cut of the power is not tried here, and this saves the time of the syncs.
+            writer.db.pragma_update(None, "synchronous", "OFF").unwrap();
+            let result = writer.run(&receiver);
+
+            prop_assert_eq!(result.is_err(), fails_at <= last);
+            let seen = seen.lock().unwrap();
+            prop_assert!(seen.iter().all(|seq| whole(*seq)), "{:?} of {:?}", seen, items);
+            // What was seen at the first record of an item is the end of the commit before.
+            let firsts = items.iter().map(|item| item.start - 1);
+            for (before, seen) in firsts.filter_map(|n| Some((n, seen.get(n as usize)?))) {
+                let held = before - seen;
+                prop_assert!(held == 0 || held < limit as u64, "{} in {:?}", held, items);
+            }
+            let durable = durable(&writer);
+            prop_assert!(whole(durable), "{} of {:?}", durable, items);
+            prop_assert!(durable < fails_at);
+            prop_assert!(fails_at <= last || durable == last);
+            let stored: Vec<_> = (1..=i64::try_from(durable).unwrap()).collect();
+            prop_assert_eq!(committed(&temp), [stored.clone(), stored]);
+        }
+    }
+
+    /// The last `seq` of each commit, when items of these sizes wait.
+    fn commits_of(sizes: &[u64]) -> Vec<u64> {
+        let temp = Temp::new("limit");
+        let progress = Arc::new(Progress::new(0));
+        let (heard, at) = channel();
+        let writer = temp.writer(COMMIT_RECORDS, Listener(Arc::clone(&progress), heard));
+        let mut writer = Writer { progress, ..writer };
+        let (queue, receiver) = sync_channel(sizes.len());
+        let mut first = 1;
+        for size in sizes {
+            let numbers = first..first + size;
+            queue.send((first, numbers.collect())).unwrap();
+            first += size;
+        }
+        drop(queue);
+        writer.run(&receiver).unwrap();
+        let end = |what: String| {
+            let (end, _) = what.strip_prefix("committed ")?.split_once(',')?;
+            end.parse().ok()
+        };
+        at.try_iter().filter_map(end).collect()
+    }
+
+    #[test]
+    fn a_commit_that_holds_1024_records_takes_no_further_item() {
+        // One record is missing, so the next item still goes in, whole.
+        assert_eq!(commits_of(&[1023, 5, 1]), [1028, 1029]);
+        assert_eq!(commits_of(&[1000, 23, 1, 1]), [1024, 1025]);
+        assert_eq!(commits_of(&[1024, 1]), [1024, 1025]);
+        // An item larger than the limit is one commit all the same.
+        assert_eq!(commits_of(&[1500, 1, 1]), [1500, 1502]);
+        assert_eq!(commits_of(&[1, 1500, 1]), [1501, 1502]);
+    }
+
+    #[test]
+    fn a_core_hears_that_the_first_records_are_durable_before_the_whole_queue_is_done() {
+        let temp = Temp::new("backlog");
+        let (heard, at) = channel();
+        let (word, wait) = channel::<()>();
+        let writer = JournalWriter::start_telling(&temp.0, CHECKPOINT_THRESHOLD, move |answer| {
+            heard.send(format!("{answer:?}")).unwrap();
+            let _ = wait.recv();
+        });
+        let writer = writer.unwrap();
+        writer.append(record(1)).unwrap();
+        // The writer stands still, and four items wait.
+        assert_eq!(at.recv().unwrap(), "Durable(1)");
+        for numbers in [2..1001, 1001..1026, 1026..1027, 1027..1028] {
+            writer.hand_over(numbers.map(record).collect()).unwrap();
+        }
+        drop(word);
+        writer.shutdown().unwrap();
+        let answers = at.try_iter().collect::<Vec<_>>();
+        assert_eq!(answers, ["Durable(1025)", "Durable(1027)"]);
     }
 
     #[test]
@@ -1358,8 +1916,15 @@ mod tests {
             Ok(())
         };
         let writer = JournalWriter::start_with(&temp.0, 0, 1, project).unwrap();
-        writer.shutdown().unwrap();
-        assert!(gone.load(Ordering::SeqCst));
+        // The second one too, while the first still waits.
+        thread::scope(|scope| {
+            for _ in 0..2 {
+                scope.spawn(|| {
+                    writer.shutdown().unwrap();
+                    assert!(gone.load(Ordering::SeqCst));
+                });
+            }
+        });
     }
 
     #[test]
@@ -1393,16 +1958,16 @@ mod tests {
     fn no_checkpoint_starts_while_a_record_waits() {
         let temp = Temp::new("idle");
         let (sender, receiver) = sync_channel(1);
-        sender.send((1, record(1))).unwrap();
+        sender.send(item(1..2)).unwrap();
         let mut sender = Some(sender);
         let (seen, at) = channel();
         let reader = temp.reader();
-        // With no capacity each record has its own commit.
+        // With the limit 0 each item has its own commit.
         let mut writer = temp.writer(0, move |_: &Transaction, _: &Record| {
             seen.send(wal(&reader)).unwrap();
             // The second record arrives during the first commit.
             if let Some(sender) = sender.take() {
-                sender.send((2, record(2))).unwrap();
+                sender.send(item(2..3)).unwrap();
             }
             Ok(())
         });
@@ -1460,13 +2025,14 @@ mod tests {
         let progress = Arc::new(Progress::new(0));
         let (heard, at) = channel();
         let listener = Listener(Arc::clone(&progress), heard);
-        // With no capacity each record has its own commit.
+        // With the limit 0 each item has its own commit.
         let writer = temp.writer(0, listener);
         let mut writer = Writer { progress, ..writer };
-        let mut run = |threshold, batch: &[(u64, u64)]| -> Vec<String> {
+        let mut run = |threshold, numbers: &[u64]| -> Vec<String> {
             writer.threshold = threshold;
-            let (sender, receiver) = sync_channel(batch.len());
-            batch.iter().for_each(|one| sender.send(*one).unwrap());
+            let (sender, receiver) = sync_channel(numbers.len());
+            let items = numbers.iter().map(|number| (*number, vec![*number]));
+            items.for_each(|item| sender.send(item).unwrap());
             drop(sender);
             writer.run(&receiver).unwrap();
             at.try_iter().collect()
@@ -1481,13 +2047,13 @@ mod tests {
             "checkpoint ends true, durable 2",
             "rests, durable 2",
         ];
-        assert_eq!(run(0, &[(1, 1), (2, 2)]), expected);
+        assert_eq!(run(0, &[1, 2]), expected);
         let expected = [
             "store 3, durable 2",
             "committed 3, durable 3",
             "rests, durable 3",
         ];
-        assert_eq!(run(u32::MAX, &[(3, 3)]), expected);
+        assert_eq!(run(u32::MAX, &[3]), expected);
 
         // SQLite refuses a checkpoint inside a transaction of its own connection.
         let begin = "BEGIN; SELECT 1 FROM journal";
@@ -1497,25 +2063,63 @@ mod tests {
         assert_eq!(logged().len(), 1);
     }
 
+    type Start = fn(&DataDir, u32) -> Result<JournalWriter, JournalError>;
+
+    /// Every way to start the writer of production.
+    const STARTS: [Start; 3] = [
+        JournalWriter::start,
+        |dir, threshold| {
+            let instance = InstanceLock::take(dir).unwrap();
+            JournalWriter::start_locked(instance, dir, threshold)
+        },
+        |dir, threshold| JournalWriter::start_telling(dir, threshold, |_| ()),
+    ];
+
     #[test]
-    fn a_start_passes_the_threshold_to_the_writer() {
-        let wal_of_one_record = |threshold: u32| {
-            let temp = Temp::new(&format!("threshold-{threshold}"));
-            drop(JournalWriter::start(&temp.0, threshold).unwrap());
-            // SQLite makes its own checkpoint when the last connection closes: this one stays open.
-            let reader = temp.reader();
-            assert_eq!(numbers(&reader, SEQS), [0; 0]);
-            let writer = JournalWriter::start(&temp.0, threshold).unwrap();
-            writer.append(record(1)).unwrap();
+    fn every_start_passes_the_threshold_to_the_writer() {
+        for (way, start) in STARTS.iter().enumerate() {
+            let wal_of_one_record = |threshold: u32| {
+                let temp = Temp::new(&format!("threshold-{way}-{threshold}"));
+                drop(start(&temp.0, threshold).unwrap());
+                // SQLite makes its own checkpoint when the last connection closes: this one stays
+                // open.
+                let reader = temp.reader();
+                assert_eq!(numbers(&reader, SEQS), [0; 0]);
+                let writer = start(&temp.0, threshold).unwrap();
+                writer.append(record(1)).unwrap();
+                writer.shutdown().unwrap();
+                wal(&reader)
+            };
+            let (frames, checkpointed) = wal_of_one_record(u32::MAX);
+            assert_eq!(checkpointed, 0);
+            // One is due with more frames than the threshold.
+            let threshold = u32::try_from(frames).unwrap();
+            assert_eq!(wal_of_one_record(threshold), (frames, 0));
+            assert_eq!(wal_of_one_record(threshold - 1), (frames, frames));
+        }
+    }
+
+    #[test]
+    fn every_start_has_room_for_1024_items() {
+        for (way, start) in STARTS.iter().enumerate() {
+            let temp = Temp::new(&format!("room-{way}"));
+            let writer = start(&temp.0, CHECKPOINT_THRESHOLD).unwrap();
+            // The writer has the first item and waits up to five seconds for this lock.
+            let other = temp.reader();
+            other.execute_batch("BEGIN IMMEDIATE").unwrap();
+            for number in 1..=1025 {
+                while let Err(error) = writer.append(record(number)) {
+                    // It has not taken the first one yet.
+                    assert!(matches!(error, JournalError::Full), "{error:?}");
+                    assert_eq!(number, 1025);
+                    thread::yield_now();
+                }
+            }
+            assert_error(writer.append(record(1026)), FULL);
+            drop(other);
             writer.shutdown().unwrap();
-            wal(&reader)
-        };
-        let (frames, checkpointed) = wal_of_one_record(u32::MAX);
-        assert_eq!(checkpointed, 0);
-        // One is due with more frames than the threshold.
-        let threshold = u32::try_from(frames).unwrap();
-        assert_eq!(wal_of_one_record(threshold), (frames, 0));
-        assert_eq!(wal_of_one_record(threshold - 1), (frames, frames));
+            assert_eq!(writer.durable_seq(), 1025);
+        }
     }
 
     #[test]

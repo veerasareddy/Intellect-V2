@@ -1,31 +1,63 @@
 //! Opens `intellect.db` for its one writer: the settings of 10 §1 and the migrations of 10 §10.
 
-use rusqlite::Connection;
 use rusqlite::types::{FromSql, ToSql};
-use rusqlite_migration::{M, Migrations};
+use rusqlite::{Connection, OpenFlags};
+use rusqlite_migration::{M, Migrations, SchemaVersion};
 use std::env::consts::OS;
 use std::fmt;
 use std::path::Path;
 
 const MAIN_0001: &str = include_str!("../migrations/main/0001_journal_and_config.sql");
+const MAIN_0002: &str = include_str!("../migrations/main/0002_update_state.sql");
 
 /// In the order of their numbers. The file holds in `user_version` how many it has.
-const MAIN: &[M] = &[M::up(MAIN_0001)];
+pub(crate) const MAIN: &[M] = &[M::up(MAIN_0001), M::up(MAIN_0002)];
 
 /// The connection of the journal writer, on a file that has every migration of this build. The
-/// file is created if it is missing.
+/// file is created if it is missing. One that lacks a migration is refused: only the update by hand
+/// migrates it, because a copy comes first (REQ-REL-012).
 pub(crate) fn write_connection(path: &Path) -> Result<Connection, OpenError> {
-    let db = Connection::open(path)?;
-    // SQLite opens a file that it may not write for reading, without an error.
-    if db.is_readonly("main")? {
-        return Err(OpenError::ReadOnly);
+    let mut db = writable(Connection::open(path)?)?;
+    let migrations = Migrations::from_slice(MAIN);
+    let version = migrations.current_version(&db)?;
+    if matches!(version, SchemaVersion::Inside(version) if version.get() < MAIN.len()) {
+        return Err(OpenError::OlderVersion);
     }
-    let mut db = configured(db, OS)?;
-    Migrations::from_slice(MAIN).to_latest(&mut db)?;
+    migrations.to_latest(&mut db)?;
     // Last, because the mode is written into the file, and a file of an unknown version is
     // refused before that.
     set(&db, "journal_mode", "wal".to_owned())?;
     Ok(db)
+}
+
+/// Applies the migrations that this file lacks, all in one transaction.
+pub(crate) fn migrate(path: &Path, migrations: &[M]) -> Result<(), OpenError> {
+    let mut db = without_log(path)?;
+    Migrations::from_slice(migrations).to_latest(&mut db)?;
+    db.close().map_err(|(_, error)| error.into())
+}
+
+/// Opens a file that is there and moves its write-ahead log into it for good. Once the connection
+/// is closed, no other file belongs to it.
+pub(crate) fn without_log(path: &Path) -> Result<Connection, OpenError> {
+    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    let db = writable(db)?;
+    set(&db, "journal_mode", "delete".to_owned())?;
+    Ok(db)
+}
+
+fn writable(db: Connection) -> Result<Connection, OpenError> {
+    // SQLite opens a file that it may not write for reading, without an error.
+    if db.is_readonly("main")? {
+        return Err(OpenError::ReadOnly);
+    }
+    with_settings(db)
+}
+
+/// The settings of 10 §1 for every connection that can write into the file. One that only reads can
+/// do so too: the last one that is closed moves the write-ahead log into the file.
+pub(crate) fn with_settings(db: Connection) -> Result<Connection, OpenError> {
+    configured(db, OS)
 }
 
 /// The settings that hold for the connection only. `system` is a name of `std::env::consts::OS`.
@@ -61,6 +93,8 @@ pub enum OpenError {
     ReadOnly,
     /// SQLite reported no error, but this setting does not read back as it was set.
     SettingNotTaken(&'static str),
+    /// The file lacks a migration of this build. It was not changed.
+    OlderVersion,
     /// The file has a schema version that this build does not know. No migration was applied and
     /// no schema or row was changed. SQLite may have moved a write-ahead log into the file.
     UnknownVersion(rusqlite_migration::Error),
@@ -89,6 +123,7 @@ impl fmt::Display for OpenError {
             Self::SettingNotTaken(name) => {
                 write!(f, "the database did not take the setting `{name}`")
             }
+            Self::OlderVersion => f.write_str("the database is that of an earlier build"),
             Self::UnknownVersion(error) => write!(
                 f,
                 "this build does not know the schema version of the database: {error}"
@@ -232,6 +267,7 @@ mod tests {
             "table config_effective",
             "table config_versions",
             "table journal",
+            "table update_state",
             "trigger journal_no_delete",
             "trigger journal_no_update",
         ];
@@ -334,13 +370,65 @@ mod tests {
         assert_eq!(rows(&db, "config_audit"), before);
     }
 
-    /// `write_connection` applies at once what is missing. The first migration only finds an empty
-    /// file.
     #[test]
-    fn a_second_migration_waits_for_the_check_and_the_backup_before_it() {
-        let message = "before a second migration the start must first run the integrity check, then \
-                       make the backup and only then migrate (10 §5, §10, REQ-REL-012)";
-        assert_eq!(MAIN.len(), 1, "{message}");
+    fn t_rel_012_the_writer_refuses_every_older_schema_and_changes_nothing() {
+        let temp = Temp::new("older");
+        for version in 1..MAIN.len() {
+            let mut db = Connection::open(temp.file()).unwrap();
+            let migrations = Migrations::from_slice(MAIN);
+            migrations.to_version(&mut db, version).unwrap();
+            drop(db);
+            let before = fs::read(temp.file()).unwrap();
+
+            let error = write_connection(&temp.file()).unwrap_err();
+            assert!(matches!(error, OpenError::OlderVersion), "{error}");
+            let message = "the database is that of an earlier build";
+            assert_eq!(error.to_string(), message);
+            assert!(fs::read(temp.file()).unwrap() == before, "{version}");
+            assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 1);
+        }
+    }
+
+    #[test]
+    fn a_migrated_file_has_every_version_and_no_log_beside_it() {
+        let temp = Temp::new("migrated");
+        let mut db = Connection::open(temp.file()).unwrap();
+        let migrations = Migrations::from_slice(MAIN);
+        migrations.to_version(&mut db, 1).unwrap();
+        db.pragma_update(None, "journal_mode", "wal").unwrap();
+        add_journal_row(&db);
+        drop(db);
+
+        migrate(&temp.file(), MAIN).unwrap();
+        assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 1);
+        let db = Connection::open(temp.file()).unwrap();
+        assert_eq!(pragma::<String>(&db, "journal_mode"), "delete");
+        assert_eq!(pragma::<usize>(&db, "user_version"), MAIN.len());
+        assert_eq!(rows(&db, "journal").len(), 1);
+        drop(db);
+
+        // Unlike the writer, it makes no file.
+        fs::remove_file(temp.file()).unwrap();
+        let error = migrate(&temp.file(), MAIN).unwrap_err();
+        assert!(matches!(error, OpenError::Sqlite(_)), "{error}");
+        assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn there_is_one_installed_build_or_none() {
+        let temp = Temp::new("installed");
+        let db = write_connection(&temp.file()).unwrap();
+        assert_eq!(rows(&db, "update_state").len(), 0);
+        let sql = "INSERT INTO update_state VALUES (?1, ?2)";
+        assert_eq!(db.execute(sql, (1, "a")).unwrap(), 1);
+        let message = refused(&db, sql, (2, "b"));
+        assert!(message.starts_with("CHECK constraint failed"), "{message}");
+        let message = refused(&db, "UPDATE update_state SET installed_build = NULL", []);
+        assert!(
+            message.starts_with("NOT NULL constraint failed"),
+            "{message}"
+        );
+        assert_eq!(rows(&db, "update_state").len(), 1);
     }
 
     #[test]
@@ -349,18 +437,18 @@ mod tests {
         let db = write_connection(&temp.file()).unwrap();
         add_journal_row(&db);
         let before = (objects(&db), rows(&db, "journal"));
-        assert_eq!(pragma::<i64>(&db, "user_version"), 1);
+        assert_eq!(pragma::<usize>(&db, "user_version"), MAIN.len());
         drop(db);
 
         let db = write_connection(&temp.file()).unwrap();
         assert_eq!((objects(&db), rows(&db, "journal")), before);
-        assert_eq!(pragma::<i64>(&db, "user_version"), 1);
+        assert_eq!(pragma::<usize>(&db, "user_version"), MAIN.len());
     }
 
     #[test]
     fn a_file_of_an_unknown_version_is_refused_and_not_written() {
         let temp = Temp::new("unknown");
-        for version in [2, i32::MAX, -1] {
+        for version in [MAIN.len() as i32 + 1, i32::MAX, -1] {
             let db = Connection::open(temp.file()).unwrap();
             db.pragma_update(None, "user_version", version).unwrap();
             drop(db);
@@ -386,7 +474,7 @@ mod tests {
         db.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
             .unwrap();
         let sql = "PRAGMA journal_mode = wal; CREATE TABLE newer (value); \
-                   PRAGMA user_version = 2; INSERT INTO newer VALUES (7)";
+                   PRAGMA user_version = 99; INSERT INTO newer VALUES (7)";
         db.execute_batch(sql).unwrap();
         drop(db);
         let log = temp.0.join("intellect.db-wal");
@@ -396,7 +484,7 @@ mod tests {
         assert!(matches!(error, OpenError::UnknownVersion(_)), "{error}");
 
         let db = Connection::open(temp.file()).unwrap();
-        assert_eq!(pragma::<i64>(&db, "user_version"), 2);
+        assert_eq!(pragma::<i64>(&db, "user_version"), 99);
         assert_eq!(objects(&db), ["table newer"]);
         assert_eq!(rows(&db, "newer"), [[Value::Integer(7)]]);
     }

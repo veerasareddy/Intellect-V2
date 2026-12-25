@@ -466,7 +466,7 @@ pub const CHECKS: [&str; 2] = ["quick_check", "integrity_check"];
 
 /// Runs one of the `CHECKS` as the start does, on a connection of its own.
 pub fn check(dir: &DataDir, name: &str) -> Result<(), IntegrityError> {
-    sound(dir, name).map(drop)
+    sound(&dir.intellect_db(), name).map(drop)
 }
 
 #[cfg(test)]

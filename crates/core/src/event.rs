@@ -134,6 +134,7 @@ registry! {
     AlertIntentCreated = 38, version 1;
     AlertClosed = 39, version 1;
     AlertAcknowledged = 40, version 1;
+    UpdateStateChanged = 41, version 1;
 }
 
 impl EventType {
@@ -539,6 +540,7 @@ mod tests {
             ("AlertIntentCreated", 38, 1),
             ("AlertClosed", 39, 1),
             ("AlertAcknowledged", 40, 1),
+            ("UpdateStateChanged", 41, 1),
         ]
         .map(|(name, number, version)| (name.to_owned(), number, version));
         assert_eq!(registered.collect::<Vec<_>>(), permanent);

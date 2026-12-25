@@ -20,7 +20,9 @@ use api::ops::system::{
 use api::ops::transport::Topic;
 use api::ops::{OPERATIONS, Operation};
 use api::read::config::{ConfigReadError, section};
-use intellect_core::event::{Event, OwnerProfileChanged, Record, Stream};
+use intellect_core::event::{
+    Event, LinkedId, OwnerProfileChanged, Record, Stream, UpdateStateChanged,
+};
 use intellect_core::id::{CommandId, EventId, IdError, IdSource, IdempotencyKey, InstallId};
 use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
 use intellect_core::time::{Clock, TsNs};
@@ -32,10 +34,12 @@ use std::io;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
-use storage::boot::{self, IntegrityError};
-use storage::instance::InstanceError;
+use storage::boot::IntegrityError;
+use storage::boot::update::{self, UpdateError};
+use storage::instance::{InstanceError, InstanceLock};
 use storage::journal::{CHECKPOINT_THRESHOLD, JournalError, JournalWriter};
 use storage::open::OpenError;
+use storage::paths::{BUILD, COMMIT, build_name};
 use storage::read::{ReadError, Reader};
 use uuid::Uuid;
 
@@ -51,10 +55,6 @@ const REQUESTS: usize = 64;
 const MESSAGES: usize = 64;
 
 const CONFIG: &str = "config";
-
-// The build that makes a release sets the two variables.
-const BUILD: Option<&str> = option_env!("INTELLECT_BUILD_VERSION");
-const COMMIT: Option<&str> = option_env!("INTELLECT_BUILD_COMMIT");
 
 /// Work for the core thread. It sends its result to the caller itself.
 type Job = Box<dyn FnOnce(&mut Core) + Send>;
@@ -77,12 +77,27 @@ impl Engine {
     pub fn start(
         dir: &DataDir,
         clock: Arc<dyn Clock>,
+        ids: Box<dyn IdSource>,
+        store: Arc<dyn SecretStore>,
+    ) -> Result<Self, StartError> {
+        Self::start_as(build_name(BUILD, COMMIT), dir, clock, ids, store)
+    }
+
+    fn start_as(
+        build: Option<String>,
+        dir: &DataDir,
+        clock: Arc<dyn Clock>,
         mut ids: Box<dyn IdSource>,
         store: Arc<dyn SecretStore>,
     ) -> Result<Self, StartError> {
-        let journal = JournalWriter::start(dir, CHECKPOINT_THRESHOLD).map_err(StartError::of)?;
-        let journal = Arc::new(journal);
-        boot::check(dir).map_err(StartError::Integrity)?;
+        let lock = InstanceLock::take(dir).map_err(JournalError::Instance);
+        let lock = lock.map_err(StartError::of)?;
+        // M1-52 reads the settings of an earlier build, and M1-111 replaces this trial.
+        let trial = config_authority::try_stored;
+        let is_new = update::open(dir, &lock, build.as_deref(), trial);
+        let is_new = is_new.map_err(StartError::of_update)?;
+        let journal = JournalWriter::start_locked(lock, dir, CHECKPOINT_THRESHOLD);
+        let journal = Arc::new(journal.map_err(StartError::of)?);
         let reader = Reader::open(dir).map_err(config_authority::StartError::NotOpened);
         let reader = reader.map_err(StartError::Config)?;
         let changes = reader.owner_changes().map_err(StartError::Owner)?;
@@ -92,7 +107,13 @@ impl Engine {
         });
         // Every record has drawn one id, and that of the owner the install id too.
         ids.continue_at(journal.durable_seq() + u64::from(install_id.is_some()));
-        let ids = SharedIds(Arc::new(Mutex::new(ids)));
+        let mut ids = SharedIds(Arc::new(Mutex::new(ids)));
+        if let Some(build) = build.filter(|_| is_new) {
+            let key = UpdateStateChanged::installed_key(&build);
+            let event = Event::UpdateStateChanged(UpdateStateChanged::Installed { build });
+            let recorded = record_system(&journal, &*clock, &mut ids, None, key, event);
+            recorded.map_err(StartError::Build)?;
+        }
         let (writer, time) = (Arc::clone(&journal), Arc::clone(&clock));
         let authority = ConfigAuthority::start(dir, writer, time, Box::new(ids.clone()));
         let state = match install_id {
@@ -340,6 +361,30 @@ fn version(build: Option<&str>, commit: Option<&str>) -> SystemVersion {
     }
 }
 
+/// Returns once the record is durable.
+fn record_system(
+    journal: &JournalWriter,
+    clock: &dyn Clock,
+    ids: &mut SharedIds,
+    causation_id: Option<LinkedId>,
+    idempotency_key: IdempotencyKey,
+    event: Event,
+) -> Result<(), Fault> {
+    let ts_ns = clock.ts_ns();
+    let record = Record {
+        event_id: EventId::draw(ids, ts_ns).map_err(Fault::Id)?,
+        stream: Stream::System,
+        ts_ns,
+        mono_ns: clock.mono_ns(),
+        causation_id,
+        correlation_id: None,
+        idempotency_key,
+        event,
+    };
+    let seq = journal.append(record).map_err(Fault::Journal)?;
+    journal.wait_durable(seq).map_err(Fault::Journal)
+}
+
 fn unknown_section(name: String) -> Refusal {
     let evidence = [("kind", "section".to_owned()), ("id", name)];
     let evidence = evidence.map(|(field, value)| (field.to_owned(), value.into()));
@@ -516,19 +561,10 @@ impl Core {
         idempotency_key: IdempotencyKey,
         change: OwnerProfileChanged,
     ) -> Result<(), Fault> {
-        let ts_ns = self.clock.ts_ns();
-        let record = Record {
-            event_id: EventId::draw(&mut self.ids, ts_ns).map_err(Fault::Id)?,
-            stream: Stream::System,
-            ts_ns,
-            mono_ns: self.clock.mono_ns(),
-            causation_id: Some(command_id.into()),
-            correlation_id: None,
-            idempotency_key,
-            event: Event::OwnerProfileChanged(change),
-        };
-        let seq = self.journal.append(record).map_err(Fault::Journal)?;
-        self.journal.wait_durable(seq).map_err(Fault::Journal)
+        let (cause, event) = (command_id.into(), Event::OwnerProfileChanged(change));
+        let (journal, clock) = (&self.journal, &*self.clock);
+        let ids = &mut self.ids;
+        record_system(journal, clock, ids, Some(cause), idempotency_key, event)
     }
 
     /// Publishes the outcome once `apply` has returned it, so an applied version is durable.
@@ -667,6 +703,10 @@ pub enum StartError {
     AlreadyRunning,
     /// A fault of `database_integrity` (20): the database cannot be opened, or it is damaged.
     Integrity(IntegrityError),
+    /// The data is that of another build, and this one cannot use it (08 §Update by hand).
+    Update(UpdateError),
+    /// The version of this build was not journaled, so the next start checks the data again.
+    Build(Fault),
     /// The journal writer did not start for another reason.
     Journal(JournalError),
     /// The journal does not say whether there is an owner, so it is never taken for a first run.
@@ -681,11 +721,20 @@ impl StartError {
     fn of(error: JournalError) -> Self {
         match error {
             JournalError::Instance(InstanceError::AlreadyRunning) => Self::AlreadyRunning,
-            // The writer opens the file before `boot::check` can look at it.
             JournalError::Open(error @ OpenError::Sqlite(_)) => {
                 Self::Integrity(IntegrityError::Open(error))
             }
             other => Self::Journal(other),
+        }
+    }
+
+    fn of_update(error: UpdateError) -> Self {
+        match error {
+            UpdateError::NotOpened { error, copy: None } => {
+                Self::Integrity(IntegrityError::Open(error))
+            }
+            UpdateError::Integrity(error) => Self::Integrity(error),
+            other => Self::Update(other),
         }
     }
 }
@@ -695,6 +744,8 @@ impl fmt::Display for StartError {
         match self {
             Self::AlreadyRunning => InstanceError::AlreadyRunning.fmt(f),
             Self::Integrity(error) => error.fmt(f),
+            Self::Update(error) => error.fmt(f),
+            Self::Build(error) => write!(f, "cannot record that this build is installed: {error}"),
             Self::Journal(error) => error.fmt(f),
             Self::Owner(error) => write!(f, "the owner cannot be read: {error}"),
             Self::Config(error) => error.fmt(f),
@@ -720,6 +771,8 @@ pub(crate) mod tests {
 
     const KEEP: &str = "backups.keep";
     const BACKUPS: &str = "Updates & Backups";
+    const THIS_BUILD: &str = "2.1.0 0123abc";
+    const NEXT_BUILD: &str = "2.2.0 4567cba";
     /// 2026-01-01.
     pub const NOW: i64 = 1_767_225_600_000_000_000;
     /// How long a session stays open after its last use (21 §5).
@@ -776,8 +829,19 @@ pub(crate) mod tests {
 
     /// An engine with an open session and no owner, so the journal holds only the settings.
     fn start(temp: &Temp, seed: u64, clock: Arc<VirtualClock>) -> Result<Engine, StartError> {
+        start_as(None, temp, seed, clock)
+    }
+
+    /// Only a build with a name journals it, as the first record of its first start.
+    fn start_as(
+        build: Option<&str>,
+        temp: &Temp,
+        seed: u64,
+        clock: Arc<VirtualClock>,
+    ) -> Result<Engine, StartError> {
+        let (build, ids) = (build.map(str::to_owned), Box::new(SeededIds::new(seed)));
         let store = Arc::new(MemoryStore::default());
-        let engine = Engine::start(&temp.0, clock, Box::new(SeededIds::new(seed)), store)?;
+        let engine = Engine::start_as(build, &temp.0, clock, ids, store)?;
         engine.core.ask(Core::open_session).unwrap();
         Ok(engine)
     }
@@ -1478,14 +1542,15 @@ pub(crate) mod tests {
     #[test]
     fn a_start_that_fails_says_why_changes_nothing_and_frees_the_lock() {
         let temp = Temp::new("failed");
-        let engine = temp.start();
+        let start = || start_as(Some(THIS_BUILD), &temp, 7, clock());
+        let engine = start().unwrap();
         change(&engine, 1, 15);
         engine.shutdown().unwrap();
         let good = fs::read(temp.0.intellect_db()).unwrap();
         // The lock is free after each failure: the next start gets as far.
         let error = |damage: &dyn Fn(&mut Vec<u8>)| {
             temp.edit(damage);
-            let errors = [(); 2].map(|()| temp.try_start().err().unwrap());
+            let errors = [(); 2].map(|()| start().err().unwrap());
             temp.edit(|content| content.clone_from(&good));
             let [first, second] = errors;
             assert_eq!(first.to_string(), second.to_string());
@@ -1501,18 +1566,19 @@ pub(crate) mod tests {
         assert!(opened, "{damaged:?}");
         // Another schema version is no damage.
         let newer = error(&|content| content[63] = 9);
-        let StartError::Journal(JournalError::Open(OpenError::UnknownVersion(_))) = newer else {
-            panic!("{newer:?}");
-        };
+        let refused = matches!(newer, StartError::Update(UpdateError::Refused { .. }));
+        assert!(refused, "{newer:?}");
+        let text = "a newer build has changed this data, and this build cannot use it. ";
+        assert!(newer.to_string().starts_with(text), "{newer}");
         // The id of the command is only in the journal row.
         let row = error(&|content| {
             let command_id = 0x019b_76da_a87b_7f5a_875c_0000_0000_0002_u128.to_be_bytes();
             let at = find(content, &command_id);
             content[at + 15] ^= 0x10;
         });
-        let checksum = StartError::Integrity(IntegrityError::Checksum { seq: 2 });
+        let checksum = StartError::Integrity(IntegrityError::Checksum { seq: 3 });
         assert_eq!(format!("{row:?}"), format!("{checksum:?}"));
-        assert_eq!(row.to_string(), "the checksum of journal row 2 is wrong");
+        assert_eq!(row.to_string(), "the checksum of journal row 3 is wrong");
         // The leaf of `config_versions`, found by a hash that only this table holds, gets no cell.
         let emptied = error(&|content| {
             const PAGE: usize = 4096;
@@ -1533,7 +1599,7 @@ pub(crate) mod tests {
                     journal, 2, by its number or its body";
         assert_eq!(emptied.to_string(), text);
 
-        assert_eq!(section(&temp.start()), section_with(2, 15));
+        assert_eq!(section(&start().unwrap()), section_with(2, 15));
     }
 
     /// The change of the owner in the last record is one that only a newer build knows. Its
@@ -1541,7 +1607,8 @@ pub(crate) mod tests {
     #[test]
     fn a_journal_that_does_not_say_whether_there_is_an_owner_is_no_first_run() {
         let temp = Temp::new("owner-not-read");
-        let engine = temp.start();
+        let start = |build| start_as(Some(build), &temp, 7, clock());
+        let engine = start(THIS_BUILD).unwrap();
         let code = json!({"recovery_code": create_owner(&engine, 1)});
         change(&engine, 2, 15);
         let confirmed = send(&engine, &command(4, "owner.confirm_recovery_code", code));
@@ -1568,13 +1635,17 @@ pub(crate) mod tests {
                 *byte ^= change;
             }
         });
-        boot::check(&temp.0).unwrap();
+        storage::boot::check(&temp.0).unwrap();
         for _ in 0..2 {
-            let error = temp.try_start().err().unwrap();
+            let error = start(THIS_BUILD).err().unwrap();
             assert!(matches!(error, StartError::Owner(_)), "{error:?}");
-            let start = "the owner cannot be read: journal row 4 is not a record of this build: ";
-            assert!(error.to_string().starts_with(start), "{error}");
+            let text = "the owner cannot be read: journal row 5 is not a record of this build: ";
+            assert!(error.to_string().starts_with(text), "{error}");
         }
+        // A build that is new here reads the journal to its end first.
+        let error = start(NEXT_BUILD).err().unwrap();
+        let cause = "could not be checked: journal row 5 is not a record: ";
+        assert_not_updated(&error, cause);
     }
 
     #[test]
@@ -1584,10 +1655,175 @@ pub(crate) mod tests {
         // The count of the free pages, which is 0.
         temp.edit(|content| content[39] = 1);
         let error = temp.try_start().err().unwrap();
-        let damaged = matches!(error, StartError::Integrity(IntegrityError::Damaged(_)));
-        assert!(damaged, "{error:?}");
+        assert_not_updated(&error, "Freelist: size is 0 but should be 1");
         let stored = Reader::open(&temp.0).unwrap().configuration();
         assert_eq!(stored.unwrap(), None);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_refused_with_the_name_of_the_newest_copy() {
+        let temp = Temp::new("names-copy");
+        run_build(&temp, Some(THIS_BUILD));
+        fs::create_dir(temp.0.backups()).unwrap();
+        let copy = temp
+            .0
+            .backups()
+            .join("before-update_schema-1_seq-2_by-x.db");
+        fs::write(&copy, "").unwrap();
+        temp.edit(|content| content[..16].fill(b'x'));
+        let start = start_as(Some(THIS_BUILD), &temp, 7, clock());
+        let error = start.err().unwrap().to_string();
+        let named = format!(" is \"{}\". ", copy.display());
+        assert!(error.contains(&named), "{error}");
+    }
+
+    fn assert_not_updated(error: &StartError, cause: &str) {
+        let is_so = matches!(error, StartError::Update(UpdateError::NotUpdated { .. }));
+        assert!(is_so, "{error:?}");
+        assert!(error.to_string().contains(cause), "{error}");
+    }
+
+    /// Starts this build and ends it again.
+    fn run_build(temp: &Temp, build: Option<&str>) {
+        let engine = start_as(build, temp, 7, clock()).unwrap();
+        assert_eq!(section(&engine), section_with(1, 14));
+        engine.shutdown().unwrap();
+    }
+
+    fn records(temp: &Temp) -> u64 {
+        let journal = JournalWriter::start(&temp.0, CHECKPOINT_THRESHOLD);
+        journal.unwrap().durable_seq()
+    }
+
+    /// The record that this build is installed: its `seq` and its id.
+    fn installed(temp: &Temp, build: &str) -> Option<(u64, EventId)> {
+        let key = UpdateStateChanged::installed_key(build);
+        let found = Reader::open(&temp.0).unwrap().record_by_key(&key);
+        let (seq, record) = found.unwrap()?;
+        let build = build.to_owned();
+        let event = Event::UpdateStateChanged(UpdateStateChanged::Installed { build });
+        assert_eq!((record.stream, record.event), (Stream::System, event));
+        Some((seq, record.event_id))
+    }
+
+    #[test]
+    fn t_fsm_336_a_new_build_is_journaled_once_and_before_the_settings() {
+        let temp = Temp::new("builds");
+        for build in [THIS_BUILD, NEXT_BUILD, THIS_BUILD, NEXT_BUILD] {
+            run_build(&temp, Some(build));
+        }
+        // The one between them is version 1 of the settings.
+        assert_eq!(records(&temp), 3);
+        let mut ids = SeededIds::new(7);
+        let ids = [(); 3].map(|()| EventId::draw(&mut ids, TsNs(NOW)).unwrap());
+        assert_eq!(installed(&temp, THIS_BUILD), Some((1, ids[0])));
+        assert_eq!(installed(&temp, NEXT_BUILD), Some((3, ids[2])));
+        // A build that does not know its name journals nothing, however often it starts.
+        for _ in 0..2 {
+            run_build(&temp, None);
+        }
+        assert_eq!(records(&temp), 3);
+    }
+
+    #[test]
+    fn t_rel_012_the_data_of_m0_opens_with_this_build_and_keeps_its_setting() {
+        let temp = Temp::new("m0");
+        let m0 = include_str!("../../../testdata/databases/m0.sql");
+        storage::sql_for_tests::build(&temp.0, m0).unwrap();
+        let start = || {
+            start_as(Some(THIS_BUILD), &temp, 7, clock()).unwrap_or_else(|error| {
+                panic!(
+                    "This build does not start on the data that the app of M0 leaves, and the \
+                     owner's data is of that kind: {error}\nA build that adds or changes a setting \
+                     brings the stored ones over. M1-52 holds the rule how the settings of an \
+                     earlier build are read, M1-111 how they become a version with the cause \
+                     UPDATE."
+                )
+            })
+        };
+        let engine = start();
+        assert_eq!(section(&engine), section_with(4, 30));
+        // The commands 1 to 6 are in that journal.
+        change(&engine, 7, 45);
+        engine.shutdown().unwrap();
+        assert_eq!(installed(&temp, THIS_BUILD).unwrap().0, 5);
+        // The second start is one of a build that is known.
+        assert_eq!(section(&start()), section_with(5, 45));
+        assert_eq!(records(&temp), 6);
+    }
+
+    #[test]
+    fn a_start_journals_the_version_and_the_commit_that_the_app_shows() {
+        let temp = Temp::new("own-name");
+        let store = Arc::new(MemoryStore::default());
+        let engine = Engine::start(&temp.0, clock(), Box::new(SeededIds::new(7)), store).unwrap();
+        engine.shutdown().unwrap();
+        // Beside it only version 1 of the settings. The tests of the gate have no name; a run with
+        // the two variables of a release has one.
+        if let (Some(build), Some(commit)) = (BUILD, COMMIT) {
+            let journaled = installed(&temp, &format!("{build} {commit}"));
+            assert_eq!(journaled.unwrap().0, 1);
+            assert_eq!(records(&temp), 2);
+        } else {
+            assert_eq!(records(&temp), 1);
+        }
+
+        let name = build_name(Some("2.0.0"), Some("15767d9"));
+        assert_eq!(name.unwrap(), "2.0.0 15767d9");
+        assert_eq!(build_name(None, Some("15767d9")), None);
+        assert_eq!(build_name(Some("2.0.0"), None), None);
+    }
+
+    #[test]
+    fn a_build_that_cannot_be_journaled_does_not_start() {
+        let temp = Temp::new("build-not-journaled");
+        run_build(&temp, Some(THIS_BUILD));
+        // Another record took the id that the next one draws.
+        let mut ids = SeededIds::new(7);
+        ids.continue_at(3);
+        let event_id = EventId::draw(&mut ids, TsNs(NOW)).unwrap();
+        let journal = JournalWriter::start(&temp.0, CHECKPOINT_THRESHOLD).unwrap();
+        let other = Record {
+            event_id,
+            ..foreign()
+        };
+        journal.append(other).unwrap();
+        journal.shutdown().unwrap();
+        drop(journal);
+
+        let error = start_as(Some(NEXT_BUILD), &temp, 7, clock()).err().unwrap();
+        assert!(matches!(error, StartError::Build(_)), "{error:?}");
+        let text = "cannot record that this build is installed: the journal commit failed: ";
+        assert!(error.to_string().starts_with(text), "{error}");
+        assert_eq!(installed(&temp, NEXT_BUILD), None);
+    }
+
+    #[test]
+    fn t_fsm_337_settings_that_do_not_fit_a_new_build_stop_its_start() {
+        let temp = Temp::new("settings-do-not-fit");
+        let engine = start_as(Some(THIS_BUILD), &temp, 7, clock()).unwrap();
+        // A version of a build whose manifest has a field more.
+        let body = r#"{"backups.keep":15,"later.field":1}"#;
+        let applied = ConfigVersionApplied {
+            number: 2,
+            body: body.to_owned(),
+            cause: ConfigCause::OwnerEdit,
+            changes: vec![],
+        };
+        let version = Record {
+            stream: Stream::Config,
+            event: Event::ConfigVersionApplied(applied),
+            ..foreign()
+        };
+        commit(&engine, version);
+        engine.shutdown().unwrap();
+
+        let error = start_as(Some(NEXT_BUILD), &temp, 7, clock()).err().unwrap();
+        assert_not_updated(&error, "your settings do not fit this build: ");
+        let end = " or install the earlier build again: 2.1.0 0123abc.";
+        assert!(error.to_string().ends_with(end), "{error}");
+        assert_eq!(temp.stored(), (2, body.to_owned()));
+        assert_eq!(installed(&temp, NEXT_BUILD), None);
     }
 
     #[test]

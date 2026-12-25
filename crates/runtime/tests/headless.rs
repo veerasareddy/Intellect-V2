@@ -468,7 +468,7 @@ fn a_rebuild_removes_an_equal_file_and_keeps_and_names_one_that_differs() {
     let temp = Temp::new("rebuild");
     temp.serve(&[save(1, 15), apply(2)]);
     let equal = "config_audit: equal\nconfig_effective: equal\n\
-                 config_versions: equal\njournal: equal\n";
+                 config_versions: equal\njournal: equal\nupdate_state: equal\n";
     let logs = temp.data().join("logs");
     fs::remove_dir_all(&logs).unwrap();
     for _ in 0..2 {

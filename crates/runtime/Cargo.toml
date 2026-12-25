@@ -31,6 +31,9 @@ tracing-subscriber.workspace = true
 # Only the name of the type that an id source gives. Ids are made in `core` alone.
 uuid.workspace = true
 
+[dev-dependencies]
+storage = { path = "../storage", features = ["sql-for-tests"] }
+
 [features]
 # For tests only: the contract test suite, which `desktop` runs over its bridge, and the secret
 # store in memory. The tests of this crate include both files by their paths.

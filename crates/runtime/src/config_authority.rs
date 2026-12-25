@@ -231,6 +231,11 @@ impl ConfigAuthority {
     }
 }
 
+/// Tries whether an authority can start on what is stored. It writes nothing.
+pub(crate) fn try_stored(reader: &mut Reader) -> Result<(), StartError> {
+    stored(reader).map(drop)
+}
+
 /// The latest version of the tables, `None` when there is no version.
 fn stored(reader: &mut Reader) -> Result<Option<Latest>, StartError> {
     let not_read = |error| StartError::Fault(Fault::NotRead(error));

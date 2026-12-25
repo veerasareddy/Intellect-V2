@@ -11,9 +11,14 @@ rusqlite_migration.workspace = true
 serde.workspace = true
 tracing.workspace = true
 
+[dev-dependencies]
+proptest.workspace = true
+
 [features]
 # The stand-in journal of the commit measurement (M0-52). Only that measurement switches it on.
 measure = []
+# For tests only: the database of an earlier build, made from its SQL statements.
+sql-for-tests = []
 
 [lints]
 workspace = true

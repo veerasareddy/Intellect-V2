@@ -3550,6 +3550,7 @@ dependencies = [
  "core",
  "crc32c",
  "postcard",
+ "proptest",
  "rusqlite",
  "rusqlite_migration",
  "serde",

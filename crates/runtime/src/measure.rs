@@ -86,8 +86,8 @@ const MEASURES: [(&str, &str); 19] = [
     (
         "fills_by_commits",
         "The declared day: how many fills had their records in this number of commits. The \
-         journal writer has no hand-over of several records, so they are handed over by calls \
-         that follow one another at once, and the first can be committed without the others.",
+         measurement hands the records of a fill over by calls that follow one another at once, \
+         so the first can be committed without the others.",
     ),
     (
         "longest_wait_for_a_checkpoint_ns",
@@ -1289,13 +1289,12 @@ mod tests {
         let slow: Arc<dyn Clock> = Arc::new(Slow(clock.clone()));
         let journal = start(&dir, 0, &load, &slow);
         let caller = Caller::new(&load, &dir, &journal, &*clock);
-        // More than the channel of the writer holds, so they never fall in one commit.
-        caller.commit(None, 1_100, 1).unwrap();
+        // Not more than the queue of the writer holds, which refuses what has no room.
+        caller.commit(None, 1_000, 1).unwrap();
         let ended = clock.mono_ns().0;
         let seen = caller.take().1;
-        assert!(seen.commits.len() > 1);
         let last = seen.checkpoints.last().unwrap();
-        assert_eq!(last.after, 1_100);
+        assert_eq!(last.after, 1_000);
         assert!(last.started <= ended);
     }
 
