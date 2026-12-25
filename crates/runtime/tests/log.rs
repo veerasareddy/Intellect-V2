@@ -4,27 +4,40 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(test)]
+#[path = "../src/memory_store.rs"]
+mod memory_store;
+
 // A module, because clippy knows the helpers of a test only inside one.
 #[cfg(test)]
 mod tests {
+    use crate::memory_store::MemoryStore;
     use api::envelope::CommandEnvelope;
-    use intellect_core::event::{ConfigCause, ConfigVersionApplied, Event, Record, Stream};
-    use intellect_core::id::{EventId, IdSource, IdempotencyKey, SeededIds};
+    use api::ops::session::Secret;
+    use intellect_core::event::{
+        ConfigCause, ConfigVersionApplied, Event, OwnerProfileChanged, Record, Stream,
+    };
+    use intellect_core::id::{EventId, IdSource, IdempotencyKey, PayloadHash, SeededIds};
     use intellect_core::time::{Clock, MonoNs, TsNs, VirtualClock};
     use runtime::config_authority::ConfigAuthority;
     use runtime::engine::{Engine, EngineError, ShutdownError, StartError};
     use runtime::log::{self, LogError};
+    use runtime::owner::store::{SecretStore, StoreError, owner_item};
     use serde_json::{Value, json};
     use std::io::{Seek, SeekFrom, Write};
     use std::path::{Path, PathBuf};
     use std::process::{Command, Output};
-    use std::sync::Arc;
-    use std::{env, fs, io};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, LazyLock, Mutex};
+    use std::time::Duration;
+    use std::{env, fs, io, thread};
     use storage::journal::{CHECKPOINT_THRESHOLD, JournalWriter};
     use storage::paths::DataDir;
+    use storage::read::Reader;
 
     /// Tells a test that it is the child, and which folder it works in.
     const CHILD: &str = "INTELLECT_LOG_TEST";
+    const PASSWORD: &str = "correct horse battery";
     /// 2026-01-01.
     const NOW: i64 = 1_767_225_600_000_000_000;
 
@@ -72,12 +85,23 @@ mod tests {
         Arc::new(VirtualClock::new(TsNs(NOW), MonoNs(5)))
     }
 
+    /// Every engine of a process uses the same secret store.
     fn try_start(dir: &DataDir, clock: Arc<dyn Clock>) -> Result<Engine, StartError> {
-        Engine::start(dir, clock, Box::new(SeededIds::new(7)))
+        static STORE: LazyLock<Arc<MemoryStore>> = LazyLock::new(Arc::default);
+        Engine::start(dir, clock, Box::new(SeededIds::new(7)), STORE.clone())
     }
 
+    /// With an open session: the first engine of a data directory creates the owner.
     fn engine(dir: &DataDir, clock: Arc<dyn Clock>) -> Engine {
-        try_start(dir, clock).unwrap()
+        let engine = try_start(dir, clock).unwrap();
+        let new = json!({"password": PASSWORD, "password_again": PASSWORD});
+        let created = try_send(&engine, "owner.create", command(0, new)).unwrap();
+        if created["recovery_code"].is_null() {
+            let login = command(1_000, json!({"password": PASSWORD}));
+            let opened = try_send(&engine, "session.login", login).unwrap();
+            assert!(opened["recovery_code"].is_string(), "{opened}");
+        }
+        engine
     }
 
     /// Command `n` has an id and a key of its own.
@@ -99,23 +123,31 @@ mod tests {
         try_send(engine, "config.apply", apply)
     }
 
-    /// It has no time once the engine has started, so a request that needs one ends the core.
-    struct NoTime;
+    /// It has no time any more once it is broken, so a request that needs one ends the core.
+    struct Breaks(AtomicBool);
 
-    impl Clock for NoTime {
-        fn ts_ns(&self) -> TsNs {
-            panic!("no time")
-        }
-
-        fn mono_ns(&self) -> MonoNs {
-            panic!("no time")
+    impl Breaks {
+        fn time(&self) -> i64 {
+            assert!(!self.0.load(Ordering::SeqCst), "no time");
+            NOW
         }
     }
 
-    /// Version 2, with the id that the next record of an engine draws at `NOW + 1`.
+    impl Clock for Breaks {
+        fn ts_ns(&self) -> TsNs {
+            TsNs(self.time())
+        }
+
+        fn mono_ns(&self) -> MonoNs {
+            MonoNs(self.time())
+        }
+    }
+
+    /// Version 2, with the id that the next record of an engine draws at `NOW + 1`. Version 1 has
+    /// drawn one id, the owner two, and this record one.
     fn with_the_next_id() -> Record {
         let mut ids = SeededIds::new(7);
-        ids.continue_at(2);
+        ids.continue_at(4);
         Record {
             event_id: EventId::draw(&mut ids, TsNs(NOW + 1)).unwrap(),
             stream: Stream::Config,
@@ -213,8 +245,10 @@ mod tests {
              {time} ERROR runtime::engine: the engine ended early: {cause}\n"
         ));
 
-        let broken = engine(&other, Arc::new(NoTime));
+        let clock = Arc::new(Breaks(AtomicBool::new(false)));
+        let broken = engine(&other, Arc::clone(&clock) as _);
         logged(&format!("{time}{started}"));
+        clock.0.store(true, Ordering::SeqCst);
         change(&broken, 1, 15).unwrap_err();
         let error = broken.shutdown().unwrap_err();
         assert!(matches!(error, ShutdownError::Panicked), "{error:?}");
@@ -353,6 +387,216 @@ mod tests {
             fs::read_to_string(dir.logs().join("intellect.log")).unwrap(),
             log
         );
+    }
+
+    /// Every file in the folder and below it.
+    fn files(folder: &Path) -> Vec<PathBuf> {
+        let entries = fs::read_dir(folder).unwrap().map(|entry| entry.unwrap());
+        let files = entries.map(|entry| match entry.file_type().unwrap().is_dir() {
+            true => files(&entry.path()),
+            false => vec![entry.path()],
+        });
+        files.flatten().collect()
+    }
+
+    /// What the owner types, and what it is checked against, is in the secret store and nowhere
+    /// else (19 §4, 21 §2).
+    #[test]
+    fn no_password_no_code_and_no_hash_is_in_a_file_in_a_later_answer_or_in_an_error() {
+        const WRONG: &str = "a wrong password";
+        let Some(folder) = child_folder() else {
+            let output = run_alone(
+                "no_password_no_code_and_no_hash_is_in_a_file_in_a_later_answer_or_in_an_error",
+            );
+            for shown in [output.stdout, output.stderr] {
+                let shown = String::from_utf8(shown).unwrap();
+                assert!(!shown.contains(PASSWORD) && !shown.contains(WRONG));
+            }
+            return;
+        };
+        let dir = data(&folder, "data");
+        log::start(&dir, clock()).unwrap();
+        let store = Arc::new(MemoryStore::default());
+        let ids = Box::new(SeededIds::new(7));
+        let engine = Engine::start(&dir, clock(), ids, Arc::clone(&store) as _).unwrap();
+        let (create, login) = ("owner.create", "session.login");
+        let confirm = "owner.confirm_recovery_code";
+        let send = |n, op, body| try_send(&engine, op, command(n, body));
+        let twice = |again| json!({"password": PASSWORD, "password_again": again});
+        let password = |password: &str| json!({"password": password});
+        let code = |code: &str| json!({"recovery_code": code});
+        let offered = |answer: Result<Value, EngineError>| {
+            let answer = answer.unwrap();
+            answer["recovery_code"].as_str().unwrap().to_owned()
+        };
+
+        let refused = send(1, create, twice(WRONG));
+        let codes = [
+            offered(send(2, create, twice(PASSWORD))),
+            offered(send(3, login, password(PASSWORD))),
+        ];
+        // All that is said after a code was shown once, the same keys among it.
+        let mut said = vec![
+            refused,
+            send(2, create, twice(PASSWORD)),
+            send(3, login, password(PASSWORD)),
+            send(4, login, password(WRONG)),
+            send(5, login, json!({"password": [PASSWORD]})),
+            send(6, login, json!(PASSWORD)),
+            send(7, confirm, code(&codes[0])),
+            send(8, confirm, code(&codes[1])),
+            send(8, confirm, code(&codes[1])),
+            send(9, login, password(PASSWORD)),
+            send(10, create, twice(PASSWORD)),
+            send(11, "session.logout", json!({})),
+            send(12, confirm, code(&codes[1])),
+        ];
+        said.push(try_send(&engine, "system.status", json!({})));
+        engine.shutdown().unwrap();
+        said.push(send(13, login, password(PASSWORD)));
+
+        let changes = Reader::open(&dir).unwrap().owner_changes().unwrap();
+        let [OwnerProfileChanged::Created { install_id }, _] = changes[..] else {
+            panic!("{changes:?}");
+        };
+        let item = store.read(&owner_item(&install_id)).unwrap().unwrap();
+        let item: Value = serde_json::from_str(item.text()).unwrap();
+        let mut secrets = Vec::new();
+        let mut hashes = Vec::new();
+        for text in [PASSWORD, WRONG, &codes[0], &codes[1]] {
+            secrets.push(text.as_bytes().to_vec());
+            hashes.push(PayloadHash::of(text.as_bytes()).as_bytes().to_vec());
+        }
+        for part in ["/password", "/recovery_code"] {
+            for part in [format!("{part}/hash"), format!("{part}/salt")] {
+                let bytes = item.pointer(&part).unwrap();
+                hashes.push(serde_json::from_value(bytes.clone()).unwrap());
+            }
+        }
+        // As the bytes, and as JSON, `Debug` and hex write them.
+        for bytes in hashes {
+            let json = serde_json::to_vec(&bytes).unwrap();
+            let debug = format!("{bytes:?}").into_bytes();
+            let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+            secrets.extend([json, debug, hex.into_bytes(), bytes]);
+        }
+        let holds = |content: &[u8], part: &[u8]| {
+            let mut windows = content.windows(part.len());
+            windows.any(|bytes| bytes == part)
+        };
+        let mut read = Vec::new();
+        for file in files(dir.path()) {
+            let content = fs::read(&file).unwrap();
+            for secret in &secrets {
+                assert!(
+                    !holds(&content, secret),
+                    "{} in {file:?}",
+                    secret.escape_ascii()
+                );
+            }
+            read.extend(content);
+        }
+        for answer in &said {
+            let shown = format!("{answer:?}");
+            for secret in &secrets {
+                assert!(!holds(shown.as_bytes(), secret), "{shown}");
+            }
+        }
+        // The files are those that were written: the journal names the install, the log the start.
+        assert!(holds(&read, install_id.as_bytes()));
+        assert!(holds(&read, b"the engine started"));
+    }
+
+    /// A secret store that refuses every item whose name has this end.
+    struct Refuses {
+        end: Mutex<&'static str>,
+        store: MemoryStore,
+    }
+
+    impl Refuses {
+        fn check(&self, name: &str) -> Result<(), StoreError> {
+            match name.ends_with(*self.end.lock().unwrap()) {
+                true => Err(StoreError::Refused),
+                false => Ok(()),
+            }
+        }
+    }
+
+    impl SecretStore for Refuses {
+        fn read(&self, name: &str) -> Result<Option<Secret>, StoreError> {
+            self.check(name)?;
+            self.store.read(name)
+        }
+
+        fn write(&self, name: &str, item: &Secret) -> Result<(), StoreError> {
+            self.check(name)?;
+            self.store.write(name, item)
+        }
+    }
+
+    #[test]
+    fn a_fault_around_the_sign_in_is_logged() {
+        let Some(folder) = child_folder() else {
+            run_alone("a_fault_around_the_sign_in_is_logged");
+            return;
+        };
+        let (dir, other) = (data(&folder, "data"), data(&folder, "other"));
+        log::start(&dir, clock()).unwrap();
+        let faults = || {
+            let lines = fs::read_to_string(dir.logs().join("intellect.log")).unwrap();
+            let faults = lines.lines().filter(|line| !line.contains("  INFO "));
+            faults.map(str::to_owned).collect::<Vec<_>>()
+        };
+        let line = |level, text| format!("2026-01-01T00:00:00.000000000Z {level} {text}");
+        let clock = clock();
+        let store = Arc::new(Refuses {
+            end: Mutex::new(".marker"),
+            store: MemoryStore::default(),
+        });
+        let start = |dir| {
+            let ids = Box::new(SeededIds::new(7));
+            Engine::start(dir, Arc::clone(&clock) as _, ids, Arc::clone(&store) as _).unwrap()
+        };
+        let (first, second) = (start(&dir), start(&other));
+        let new = json!({"password": PASSWORD, "password_again": PASSWORD});
+        let created = try_send(&first, "owner.create", command(1, new.clone())).unwrap();
+        let marker = "runtime::owner: the marker is not in the secret store: it refused";
+        let mut expected = vec![line(" WARN", marker)];
+        assert_eq!(faults(), expected);
+
+        // An id cannot hold a time before 1970, so there is no record.
+        clock.set(TsNs(-1), MonoNs(5));
+        let code = json!({"recovery_code": created["recovery_code"]});
+        let confirm = "owner.confirm_recovery_code";
+        let confirmed = try_send(&first, confirm, command(2, code)).unwrap();
+        assert!(confirmed["command_id"].is_string(), "{confirmed}");
+        let code = "runtime::owner: a recovery code is in force without its record: an identifier \
+                    cannot hold a time before 1970";
+        expected.push(line("ERROR", code));
+        assert_eq!(faults(), expected);
+        let refused = try_send(&second, "owner.create", command(1, new)).unwrap();
+        assert_eq!(refused["reason_code"], "HALTED_RESUME_REQUIRED");
+        let owner = "runtime::owner: no owner was created: an identifier cannot hold a time before \
+                     1970";
+        expected.push(line("ERROR", owner));
+        assert_eq!(faults(), expected);
+
+        first.shutdown().unwrap();
+        *store.end.lock().unwrap() = ".owner";
+        clock.set(TsNs(NOW), MonoNs(6));
+        let _again = start(&dir);
+        let start = "runtime::owner: the start could not read the owner's sign-in: Intellect \
+                     cannot use the password store of this computer: it refused. Allow Intellect \
+                     to use it, then try again";
+        expected.push(line("ERROR", start));
+        // The start does not wait for the store.
+        for _ in 0..5_000 {
+            if faults().len() == expected.len() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(faults(), expected);
     }
 
     /// Makes every later write to this file fail once the log has it open. On Windows a lock of

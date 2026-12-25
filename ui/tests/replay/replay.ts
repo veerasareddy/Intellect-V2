@@ -28,9 +28,17 @@ const isObject = (value: unknown): value is Fields => typeof value === 'object' 
 const written = (value: unknown): string =>
   JSON.stringify(value, (_key, inner: unknown) => (isObject(inner) ? Object.fromEntries(Object.entries(inner).sort(([a], [b]) => (a < b ? -1 : 1))) : inner))
 
+/** The keys of a command's body that a recording never holds: the recorder writes "not stored". */
+const SECRETS: readonly string[] = ['password', 'password_again', 'recovery_code']
+
 /** The keys stay, so that a command without one is not taken; only their values are passed over. */
-const masked = (request: unknown): unknown =>
-  isObject(request) ? Object.fromEntries(Object.entries(request).map(([key, value]) => [key, PAGE_MADE.includes(key) ? 'made by the page' : value])) : request
+const hidden = (value: unknown, keys: readonly string[], word: string): unknown =>
+  isObject(value) ? Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, keys.includes(key) ? word : inner])) : value
+
+function masked(request: unknown): unknown {
+  const outer = hidden(request, PAGE_MADE, 'made by the page')
+  return isObject(outer) && isObject(outer.body) ? { ...outer, body: hidden(outer.body, SECRETS, 'not stored') } : outer
+}
 
 function refuse(why: string): never {
   throw new Error(`Not a recording: ${why}`)

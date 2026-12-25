@@ -265,6 +265,9 @@ pub enum AckOutcome {
     /// The order had filled completely: the increase that the engine still counted never took
     /// effect (T-FSM-306).
     IncreaseNeverTookEffect,
+    /// The venue has the smaller total quantity of a change in force, and all of it had filled
+    /// (T-FSM-361).
+    SmallerTotalFilled,
 }
 
 impl AckOutcome {
@@ -273,7 +276,7 @@ impl AckOutcome {
             Self::Works(state)
             | Self::ChangeRefused { state, .. }
             | Self::ChangeUnsettled { state, .. } => OrderState::from(*state),
-            Self::IncreaseNeverTookEffect => OrderState::Filled,
+            Self::IncreaseNeverTookEffect | Self::SmallerTotalFilled => OrderState::Filled,
         }
     }
 }
@@ -380,7 +383,8 @@ mod tests {
         }
     }
 
-    /// An acknowledgement is never a fill: only an increase that never took effect means FILLED.
+    /// An acknowledgement is never a fill: only the two outcomes that settle a change of an order
+    /// whose whole quantity had filled already mean FILLED (T-FSM-361 is the other one).
     #[test]
     fn t_fsm_306_no_other_word_of_a_venue_that_an_order_works_completes_it() {
         let reason = || Reason::new(ReasonCode::HaltedResumeRequired, []);
@@ -402,8 +406,12 @@ mod tests {
                 assert_eq!(outcome.state(), OrderState::from(state));
             }
         }
-        let never = AckOutcome::IncreaseNeverTookEffect;
-        assert_eq!(never.state(), OrderState::Filled);
+        for outcome in [
+            AckOutcome::IncreaseNeverTookEffect,
+            AckOutcome::SmallerTotalFilled,
+        ] {
+            assert_eq!(outcome.state(), OrderState::Filled);
+        }
     }
 
     #[test]

@@ -14,6 +14,8 @@ pub struct Operation {
     pub owner: &'static str,
     /// Its one contract test.
     pub test_id: &'static str,
+    /// Whether a locked app answers it too, because the Login page needs it (19 §1).
+    pub while_locked: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,38 +25,77 @@ pub enum Kind {
     Event,
 }
 
-/// Every operation of this build. No handler checks an owner session yet, so nothing is added
-/// before that check exists.
+/// Every operation of this build. The engine answers what is declared here and nothing else.
 pub const OPERATIONS: &[Operation] = &[
     Operation {
         kind: Kind::Query,
         name: "system.version",
         owner: "engine",
         test_id: "T-API-006",
+        while_locked: true,
+    },
+    Operation {
+        kind: Kind::Query,
+        name: "system.status",
+        owner: "engine",
+        test_id: "T-API-005",
+        while_locked: true,
+    },
+    Operation {
+        kind: Kind::Command,
+        name: "owner.create",
+        owner: "api (session)",
+        test_id: "T-API-001",
+        while_locked: true,
+    },
+    Operation {
+        kind: Kind::Command,
+        name: "owner.confirm_recovery_code",
+        owner: "api (session)",
+        test_id: "T-API-180",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Command,
+        name: "session.login",
+        owner: "api (session)",
+        test_id: "T-API-002",
+        while_locked: true,
+    },
+    Operation {
+        kind: Kind::Command,
+        name: "session.logout",
+        owner: "api (session)",
+        test_id: "T-API-003",
+        while_locked: false,
     },
     Operation {
         kind: Kind::Query,
         name: "config.section",
         owner: "ConfigAuthority",
         test_id: "T-API-065",
+        while_locked: false,
     },
     Operation {
         kind: Kind::Command,
         name: "config.save_draft",
         owner: "ConfigAuthority",
         test_id: "T-API-066",
+        while_locked: false,
     },
     Operation {
         kind: Kind::Command,
         name: "config.apply",
         owner: "ConfigAuthority",
         test_id: "T-API-068",
+        while_locked: false,
     },
     Operation {
         kind: Kind::Event,
         name: "topic.config",
         owner: "ConfigAuthority",
         test_id: "T-API-165",
+        while_locked: false,
     },
 ];
 
@@ -156,6 +197,7 @@ mod tests {
             name: "planted",
             owner: "engine",
             test_id,
+            while_locked: false,
         }
     }
 
@@ -269,6 +311,16 @@ mod tests {
             [name, operation.owner.into(), operation.test_id.into()]
         };
         OPERATIONS.iter().map(row).collect()
+    }
+
+    #[test]
+    fn a_locked_app_is_served_what_19_names_and_nothing_else() {
+        let start = "only the operations the Login page needs are served\n  (";
+        let named = after_the_one(SPEC, start, ")").unwrap();
+        for operation in OPERATIONS {
+            let is_named = named.contains(&format!("`{}`", operation.name));
+            assert_eq!(operation.while_locked, is_named, "{}", operation.name);
+        }
     }
 
     #[test]

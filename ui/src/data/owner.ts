@@ -1,0 +1,65 @@
+// The owner and their session, as the Rust engine holds them (19 §4, 21 §5). Inside the app only:
+// a password or a recovery code passes through these calls and is kept nowhere.
+import { z } from 'zod'
+import type { Accepted, SignedIn, SystemStatus, SystemVersion } from '@/contract/types'
+import { ACCEPTED, contractSchema, createBridge, insideApp, type Answer, type Transport } from './bridge'
+
+/**
+ * How long the page waits for a call that it can make again, before it says it got no answer.
+ * A password that was sent is never given up, because it may still take effect.
+ */
+export const STATUS_LIMIT_MS = 10_000
+
+const status = contractSchema<SystemStatus>()(z.strictObject({
+  data_state: z.enum(['CHECKING', 'UPDATING', 'READY']),
+  owner: z.strictObject({ state: z.enum(['NONE', 'PRESENT', 'SECRET_MISSING']), earlier_install: z.boolean() }),
+}))
+const signedIn = contractSchema<SignedIn>()(z.strictObject({ command_id: z.string(), recovery_code: z.exactOptional(z.string()) }))
+const version = contractSchema<SystemVersion>()(z.strictObject({ build_version: z.string(), build_commit: z.string(), contract_version: z.string() }))
+
+export interface OwnerEngine {
+  readonly status: () => Promise<Answer<SystemStatus>>
+  readonly version: () => Promise<Answer<SystemVersion>>
+  readonly create: (password: string, again: string) => Promise<Answer<SignedIn>>
+  readonly login: (password: string) => Promise<Answer<SignedIn>>
+  readonly logout: () => Promise<Answer<Accepted>>
+  /** The one action that says the offered code is written down; from then on the code counts. */
+  readonly confirmation: (code: string) => Confirmation
+}
+
+export interface Confirmation {
+  /** Sends the action, or sends it again. An answer that comes after the limit goes to `late`. */
+  readonly send: (late: (answer: Answer<Accepted>) => void) => Promise<Answer<Accepted>>
+}
+
+function limited<T>(answer: Promise<Answer<T>>, late?: (answer: Answer<T>) => void): Promise<Answer<T>> {
+  return new Promise((resolve) => {
+    let over = false
+    const timer = setTimeout(() => {
+      over = true
+      resolve({ kind: 'bridge_error', message: 'The engine did not answer in time' })
+    }, STATUS_LIMIT_MS)
+    void answer.then((value) => {
+      if (over) { late?.(value); return }
+      clearTimeout(timer)
+      resolve(value)
+    })
+  })
+}
+
+/** The engine's side of the sign-in, or null in a browser, where there is no engine. */
+export function ownerEngine(inside: () => boolean = insideApp, transport?: Transport): OwnerEngine | null {
+  if (!inside()) return null
+  const bridge = createBridge(transport)
+  return {
+    status: () => limited(bridge.query('system.status', {}, status)),
+    version: () => bridge.query('system.version', {}, version),
+    create: (password, again) => bridge.command('owner.create', { password, password_again: again }, signedIn).send(),
+    login: (password) => bridge.command('session.login', { password }, signedIn).send(),
+    logout: () => limited(bridge.command('session.logout', {}, ACCEPTED).send()),
+    confirmation: (code) => {
+      const action = bridge.command('owner.confirm_recovery_code', { recovery_code: code }, ACCEPTED)
+      return { send: (late) => limited(action.send(), late) }
+    },
+  }
+}
