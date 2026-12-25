@@ -477,6 +477,18 @@ fn a_quote_that_becomes_good_before_the_next_one_counts() {
     let first = live_bar(at(0, 0), "1.06 1.06 1.06 1.06");
     let second = live_bar(at(2, 0), "0.8 0.8 0.8 0.8");
     assert_eq!(hub.bars.bars(&two_minutes()), [first, second]);
+
+    // The next one closes the bucket of two minutes, and that of five minutes needs both.
+    let five_minutes = mid_of_call(TimeFrame::Min5);
+    let mut hub = Hub::before_the_open(&[two_minutes(), five_minutes.clone()]);
+    hub.gets(at(-1, 0), quote("1.00", "1.10"));
+    hub.gets(at(1, 56), bid("1.02"));
+    hub.gets_alone(at(1, 59), FeedEvent::Alive);
+    hub.gets_alone(at(2, 1), bid("0.50"));
+    hub.lives_to(at(5, 0));
+    let both = live_bar(at(0, 0), "1.06 1.06 0.8 0.8");
+    assert_eq!(hub.bars.bars(&two_minutes()), [first, second]);
+    assert_eq!(hub.bars.bars(&five_minutes), [both]);
 }
 
 #[test]
@@ -786,6 +798,15 @@ fn a_volume_that_is_not_known_is_not_zero() {
     // The bar of the new connection's bucket is missing.
     let expected = [None, Some(20), None, Some(7), None, None, None, Some(1)];
     assert_eq!(volumes(&hub, &series), expected);
+
+    // The only count of a bucket is older than its open: nothing was traded since, and that is
+    // known.
+    let mut hub = Hub::before_the_open(&[two_minutes()]);
+    let count = last_of(call(), "1", Some(500), Some(at(1, 50)));
+    hub.gets(at(2, 10), count);
+    hub.gets(at(2, 20), quote("1.00", "1.10"));
+    hub.lives_to(at(4, 0));
+    assert_eq!(volumes(&hub, &two_minutes()), [Some(0)]);
 }
 
 #[test]
@@ -1194,6 +1215,44 @@ fn t_fsm_187_a_hole_or_a_feed_that_stops_makes_a_gap() {
     assert_eq!(hub.state(), HistoryState::Complete);
 }
 
+/// When a subscription ends, both sides are written as taken away (10 §9). From then on nobody
+/// knows anything of the contract, until its next quote.
+#[test]
+fn t_fsm_187_a_contract_that_lost_both_sides_is_seen_from_its_next_quote_on() {
+    let last_quote = |hub: &mut Hub| {
+        hub.gets(at(9, 10), quote("9.00", "9.10"));
+        hub.lives_to(at(12, 0));
+    };
+    let live = |ask| {
+        let mut hub = filled(3);
+        hub.gets(at(1, 0), quote("3.00", "3.10"));
+        hub.gets(at(2, 10), sides(SideChange::Gone, ask));
+        last_quote(&mut hub);
+        // The provider answers for the buckets in which they were taken away.
+        for (time_frame, from, to) in [(TimeFrame::Min2, 2, 4), (TimeFrame::Min5, 0, 5)] {
+            let series = mid_of_call(time_frame);
+            let nothing = answer(&series, at(from, 0), at(to, 0), &[], true);
+            hub.gets_alone(at(12, 0), nothing);
+        }
+        hub
+    };
+    let one_side = live(SideChange::Unchanged);
+    assert_eq!(one_side.state(), HistoryState::Complete);
+    let hub = live(SideChange::Gone);
+    // A replay that begins in between has the same bars.
+    let mut replay = Hub::live_from(at(5, 0));
+    for series in FRAMES.map(mid_of_call) {
+        replay.bars.follow(series, &[], at(5, 0));
+    }
+    last_quote(&mut replay);
+    for series in FRAMES.map(mid_of_call) {
+        let mut held = hub.bars.bars(&series).to_vec();
+        held.retain(|bar| at(5, 0).0 <= bar.ts.0);
+        assert_eq!(replay.bars.bars(&series), held);
+    }
+    assert_eq!(hub.state(), HistoryState::Gapped);
+}
+
 /// A bar for every bucket of the series from one moment to another.
 fn every_bar(series: &BarSeries, from: TsNs, to: TsNs) -> Vec<Bar> {
     let grid = Grid::new(registry(), series);
@@ -1512,14 +1571,14 @@ fn a_replay_goes_on_with_the_running_bar_of_the_recording() {
 #[test]
 fn a_replay_keeps_the_volume_of_the_running_bar() {
     let shares = trades(SPY, TimeFrame::Min1);
-    let volume = |of_bar: Option<i64>, count: Option<i64>| {
+    let volume = |of_bar: Option<i64>, count: Option<i64>, counted: TsNs| {
         let mut hub = Hub::before_the_open(std::slice::from_ref(&shares));
         hub.gets(at(0, 10), last(SPY, "570", Some(1_000)));
         hub.gets(at(1, 10), last(SPY, "571", Some(1_200)));
         hub.gets_alone(at(1, 11), FeedEvent::Gap);
         hub.connects(at(1, 30));
         // The state has the count of the moment at which the recording goes on, and then the bar.
-        hub.gets_alone(at(1, 30), last(SPY, "572", count));
+        hub.gets_late(counted, at(1, 30), last(SPY, "572", count));
         let running = bar(at(1, 0), "571 572 571 572", of_bar, BarOrigin::Live);
         let event = answer(&shares, at(1, 0), at(2, 0), &[running], true);
         hub.gets_alone(at(1, 30), event);
@@ -1530,10 +1589,61 @@ fn a_replay_keeps_the_volume_of_the_running_bar() {
         assert_eq!(bars[1].high, px("572"));
         volumes(&hub, &shares)[1..].to_vec()
     };
-    assert_eq!(volume(Some(300), Some(1_300)), [Some(500), Some(100)]);
+    let inside = at(1, 30);
+    let known = volume(Some(300), Some(1_300), inside);
+    assert_eq!(known, [Some(500), Some(100)]);
     // Either of the two is not known.
-    assert_eq!(volume(None, Some(1_300)), [None, Some(100)]);
-    assert_eq!(volume(Some(300), None), [None, Some(100)]);
+    assert_eq!(volume(None, Some(1_300), inside), [None, Some(100)]);
+    assert_eq!(volume(Some(300), None, inside), [None, Some(100)]);
+    // A count from before the open does not make up for the volume that the bar does not know.
+    assert_eq!(volume(None, Some(1_000), at(0, 50)), [None, Some(100)]);
+}
+
+/// The state may bring the quotes before the price that makes the feed LIVE. The quote that stands
+/// is the same then: it becomes good by waiting, and the next one comes.
+#[test]
+fn a_replay_keeps_the_quote_that_stands_in_either_order_of_the_state() {
+    let before = || {
+        let mut hub = Hub::before_the_open(&[two_minutes()]);
+        hub.gets(at(0, 5), quote("1.00", "1.10"));
+        hub
+    };
+    let goes_on = |mut hub: Hub| {
+        hub.gets(at(0, 44), bid("0.90"));
+        hub.lives_to(at(2, 0));
+        hub.bars.bars(&two_minutes()).to_vec()
+    };
+    let mut live = before();
+    live.gets(at(0, 40), bid("1.02"));
+    let whole = [live_bar(at(0, 0), "1.05 1.06 1 1")];
+    assert_eq!(goes_on(live), whole);
+    for quotes_first in [true, false] {
+        let mut hub = before();
+        hub.gets(at(0, 30), FeedEvent::Gap);
+        let chain = FeedEvent::Chain {
+            underlying: UnderlyingId::Spx,
+            contracts: vec![contract()],
+        };
+        let price = last(SPX, "6000", None);
+        let ask = sides(SideChange::Unchanged, side("1.10"));
+        let mut state = [
+            (at(0, 5), ask),
+            (at(0, 40), bid("1.02")),
+            (at(0, 40), price),
+        ];
+        if !quotes_first {
+            state.rotate_right(1);
+        }
+        hub.gets_alone(at(0, 40), FeedEvent::Connected);
+        hub.gets_alone(at(0, 40), chain);
+        for (recv_ts, event) in state {
+            hub.gets_late(recv_ts, at(0, 40), event);
+        }
+        let running = [live_bar(at(0, 0), "1.05 1.05 1.05 1.05")];
+        let event = answer(&two_minutes(), at(0, 0), at(2, 0), &running, true);
+        hub.gets_alone(at(0, 40), event);
+        assert_eq!(goes_on(hub), whole, "quotes first: {quotes_first}");
+    }
 }
 
 #[test]

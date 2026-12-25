@@ -173,9 +173,8 @@ impl BarBook {
                 let comes = mid(values, quotes.connection(), at, max_age);
                 let shown = is_shown(quotes, key, now, limits);
                 for series in self.shown(key, message.epoch) {
-                    if shown {
-                        series.since.get_or_insert(now);
-                    }
+                    // Both sides are gone when a subscription ends (10 §9).
+                    series.since = series.since.or(Some(now)).filter(|_| shown);
                     if series.series.basis == PriceBasis::Mid {
                         // The one that stood until now may have become good by waiting.
                         let stood = series.quote.replace(*values).filter(|_| series.arrived);
@@ -311,6 +310,8 @@ impl BarBook {
                 let since = is_shown(quotes, key, now, limits).then_some(now);
                 for series in all {
                     series.sees_all_from(since);
+                    // The whole state after a gap may bring it before the feed is LIVE.
+                    series.quote = Some(*quotes.values(key));
                 }
             }
         }
@@ -366,7 +367,7 @@ impl Series {
     /// more, and its prices are of another time then.
     fn sees_all_from(&mut self, moment: Option<TsNs>) {
         self.since = moment.filter(|_| self.shown);
-        (self.quote, self.running, self.arrived) = (None, None, false);
+        (self.running, self.arrived) = (None, false);
         (self.count, self.count_at_open) = (None, None);
     }
 

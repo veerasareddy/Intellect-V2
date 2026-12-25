@@ -1174,3 +1174,55 @@ fn a_shipped_file_changes_only_with_its_version() {
     ];
     assert_eq!(shown, pinned);
 }
+
+/// 33 §3: the sample day is a session day of a calendar that ships. So is every earlier day whose
+/// bars it holds, and its quotes stand on the price steps of their series. The same holds for the day
+/// that only tests play. The reader of these files is in `adapters` and cannot ask the registry.
+#[test]
+fn the_session_files_fit_the_shipped_calendar_and_series() {
+    let registry = shipped();
+    for text in [
+        include_str!("../../../../content/sessions/sample_day.txt"),
+        include_str!("../../../../testdata/sessions/stopped_trade.txt"),
+    ] {
+        let field = |name| text.lines().find_map(|line| line.strip_prefix(name));
+        let day = date(field("date ").unwrap());
+        let midnight = field("midnight ").unwrap();
+        let midnight = midnight.strip_suffix(" America/New_York").unwrap();
+        let midnight: i64 = midnight.parse().unwrap();
+        let at = |days: i64, clock: &str| {
+            let clock: ClockTime = clock.parse().unwrap();
+            let seconds = midnight + days * 86_400 + i64::from(clock.minutes()) * 60;
+            TsNs(seconds * 1_000_000_000)
+        };
+        let session = registry.session(InstrumentId::Spx, at(0, "00:00")).unwrap();
+        assert_eq!(session.date, day);
+        assert_eq!(session.regular.open, at(0, "09:30"));
+        assert_eq!(session.regular.close, at(0, "16:00"));
+
+        let mut days = 0;
+        for line in text.lines().filter_map(|line| line.strip_prefix("- ")) {
+            let (before, line) = line.split_once('/').unwrap();
+            let open = at(before.parse().unwrap(), line.split_once(' ').unwrap().0);
+            let session = registry.session(InstrumentId::Spx, open).unwrap();
+            assert_eq!(session.regular.open, open, "{before}");
+            days += 1;
+        }
+        assert!(days > 0);
+
+        assert_eq!(field("contracts "), Some("SPXW:SPX"));
+        let series = registry.series(UnderlyingId::Spx, &class("SPXW"), day);
+        let grid = series.unwrap().tick_grid;
+        let mut prices = 0;
+        let lines = text.lines().filter(|line| !line.starts_with('#'));
+        let sides = lines
+            .flat_map(|line| line.split(' '))
+            .filter_map(|it| it.split_once('x'));
+        for (price, _) in sides {
+            let price: Px = price.parse().unwrap();
+            assert_eq!(grid.down(price), Some(price));
+            prices += 1;
+        }
+        assert!(prices > 0);
+    }
+}
