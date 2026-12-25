@@ -1,0 +1,75 @@
+// The pages that have moved to the engine, each in the state a person meets it in, on the engine's
+// recordings where one holds the state and on TEST MESSAGES where none can. A later screen task adds
+// its page here.
+import { expect, type Page } from '@playwright/test'
+import { CONTRACT_VERSION } from '../../src/contract/version'
+import type { test } from '../replay/engine'
+
+type Engine = Parameters<Parameters<typeof test>[2]>[0]['engine']
+
+const version = { line: { op: 'system.version', request: {} }, answer: { build_version: '2.0.0', build_commit: 'c', contract_version: CONTRACT_VERSION }, events: [] }
+const ready = (state: string) => ({ line: { op: 'system.status', request: {} }, answer: { data_state: 'READY', owner: { state, earlier_install: false } }, events: [] })
+const create = {
+  line: { op: 'owner.create', request: { command_id: 'x', idempotency_key: 'x', body: { password: 'x', password_again: 'x' } } },
+  answer: { command_id: 'x', recovery_code: 'K7MQ2XPTVB4HNC9RJ3FWD6YZ' },
+  events: [],
+}
+
+interface Moved {
+  readonly name: string
+  /** Opens the app and brings the page into its state. */
+  readonly open: (page: Page, engine: Engine) => Promise<void>
+  /** Pairs of text colour and ground on an approved page that are too faint to read well and wait
+      for the owner (CR-159): a change of a colour there is theirs to decide. Each pair has to be
+      found still, so that its line goes when the page is changed; every other pair, and every other
+      serious finding of axe, fails the run. */
+  readonly faint?: readonly (readonly [text: string, ground: string])[]
+}
+
+export const PAGES: readonly Moved[] = [
+  {
+    name: 'sign-in',
+    open: async (page, engine) => {
+      await engine.play({ exchanges: [version, ready('PRESENT')] })
+      await page.goto('/')
+      await page.getByLabel('Password', { exact: true }).fill('a password of this test')
+    },
+  },
+  {
+    name: 'first-start',
+    open: async (page, engine) => {
+      await engine.play({ exchanges: [version, ready('NONE')] })
+      await page.goto('/')
+      await page.getByLabel('New password', { exact: true }).fill('a password of this test')
+      await page.getByLabel('Type it again').fill('a password of this test')
+    },
+  },
+  {
+    name: 'recovery-code',
+    open: async (page, engine) => {
+      await engine.play({ exchanges: [version, ready('NONE'), create, ready('PRESENT')] })
+      await page.goto('/')
+      await page.getByLabel('New password', { exact: true }).fill('a password of this test')
+      await page.getByLabel('Type it again').fill('a password of this test')
+      await page.getByRole('button', { name: 'Create Password' }).click()
+      await expect(page.getByRole('status', { name: 'Recovery code' })).toBeVisible()
+    },
+  },
+  {
+    name: 'config-backups',
+    // Grey on the dark panels, 3.3 to 4.0 to 1, in the section list and in the rows' small lines;
+    // and one gold text on a light ground, 2.2 to 1.
+    faint: [['#64748b', '#0b1424'], ['#64748b', '#1e2328'], ['#64748b', '#0a1120'], ['#c9a84c', '#fbf8f1']],
+    open: async (page, engine) => {
+      await engine.play('config-apply')
+      await page.goto('/')
+      await page.getByLabel('Password', { exact: true }).fill('a password of this test')
+      await page.getByRole('button', { name: 'Sign In' }).click()
+      await page.getByRole('navigation', { name: 'Pages' }).waitFor()
+      await page.goto('/#config')
+      await page.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: /System & profile/ }).click()
+      await page.getByRole('button', { name: /^Advanced/ }).click()
+      await expect(page.getByText('The engine holds 14.')).toBeVisible()
+    },
+  },
+]

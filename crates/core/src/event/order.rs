@@ -346,6 +346,10 @@ pub(super) mod tests {
                 "019b76daa87b7f5a875ca9ea93f1ed0203000a0080a4e80300000000",
             ),
             (
+                acked(AckOutcome::SmallerTotalFilled, vec![], usd(0)),
+                "019b76daa87b7f5a875ca9ea93f1ed0204000a0080a4e80300000000",
+            ),
+            (
                 Event::OrderRejected(OrderRejected {
                     order_id,
                     class: RejectClass::Permanent,

@@ -466,6 +466,41 @@ registry! {
             field("held", Kind::Integer),
             field("newest", Kind::Integer),
         ];
+    // `late_ms` is the time between the end of the approval and the moment of sending.
+    IntentExpired: "INTENT_EXPIRED", Risk,
+        "This order was not sent, because its approval had already ended ({late_ms} ms before). An \
+         approval is good for a short time only, so that no order goes out on old prices. This is \
+         the rule working. Nothing to do",
+        &[field("late_ms", Kind::Integer)];
+    // 05 §5 lists the two values of `cause`.
+    IntentVoid: "INTENT_VOID", Risk,
+        "This order was not sent, because its price had moved after the approval, or because the \
+         order was not wanted any more. No part of it can fill. This is the rule working. Nothing \
+         to do",
+        &[text("cause")];
+    // Beside what was asked for stands the most that is allowed now. A limit is missing when the
+    // order asks for the market price.
+    IntentTermsChanged: "INTENT_TERMS_CHANGED", Risk,
+        "This asks for other terms than were approved, so nothing was sent, and an order that \
+         works stays as it is. The number of contracts and the limit of an approved order can \
+         only go down. This is the rule working. Nothing to do",
+        &[
+            field("allowed_qty", Kind::Integer),
+            field("asked_qty", Kind::Integer),
+            Field { name: "allowed_limit", kind: Kind::Price, may_be_absent: true },
+            Field { name: "asked_limit", kind: Kind::Price, may_be_absent: true },
+        ];
+    ChangeUnanswered: "CHANGE_UNANSWERED", Venue,
+        "{venue} has not said whether it took the change of this order, and the order still works \
+         as it was before. The change can still take effect, so Intellect counts the larger of \
+         both quantities until it knows. Nothing to do",
+        &[field("venue", Kind::Text("VenueId"))];
+    AccountSubmitHold: "ACCOUNT_SUBMIT_HOLD", Venue,
+        "This order was not sent, and no part of it can fill. {venue} has not said what became of \
+         an earlier order on this account, and that one can still fill. Until Intellect has \
+         looked for it at the broker, no other order goes there, because the two could be taken \
+         for each other. Cancels still go out. This is the rule working. Nothing to do",
+        &[field("venue", Kind::Text("VenueId"))];
 }
 
 impl fmt::Display for ReasonCode {

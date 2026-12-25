@@ -1,17 +1,23 @@
-// The only module that imports Tauri. It carries the seven calls of the UI contract (19 §1, §5):
+// The only module that imports Tauri. It carries the calls of the UI contract (19 §1, §5):
 // every answer and every topic message is checked before a screen sees it, and failures are values,
 // not exceptions.
 import { Channel, invoke, isTauri } from '@tauri-apps/api/core'
 import { z } from 'zod'
 import type {
   Accepted, CommandEnvelope, ConfigApply, ConfigDraftSaved, ConfigOutcome, ConfigSaveDraft, ConfigSection,
-  ConfigSectionRequest, ConfigSnapshot, EventEnvelope, Refusal, SystemVersion, SystemVersionRequest, Topic, TopicCall,
+  ConfigSectionRequest, ConfigSnapshot, EventEnvelope, OwnerConfirmRecoveryCode, OwnerCreate, Refusal, SessionLogin,
+  SessionLogout, SignedIn, SystemStatus, SystemStatusRequest, SystemVersion, SystemVersionRequest, Topic, TopicCall,
 } from '@/contract/types'
 
 // The shell must register the same names and read the same arguments: `request` holds the JSON
 // body of a query, the envelope of a command or a transport call; `subscribe` also gets `channel`.
 const CALL = {
   'system.version': 'system_version',
+  'system.status': 'system_status',
+  'owner.create': 'owner_create',
+  'owner.confirm_recovery_code': 'owner_confirm_recovery_code',
+  'session.login': 'session_login',
+  'session.logout': 'session_logout',
   'config.section': 'config_section',
   'config.save_draft': 'config_save_draft',
   'config.apply': 'config_apply',
@@ -23,9 +29,14 @@ const CALL = {
 // What each operation and topic carries. A caller's schema must be of exactly the type named here.
 interface Queries {
   'system.version': { request: SystemVersionRequest; answer: SystemVersion }
+  'system.status': { request: SystemStatusRequest; answer: SystemStatus }
   'config.section': { request: ConfigSectionRequest; answer: ConfigSection }
 }
 interface Commands {
+  'owner.create': { body: OwnerCreate; answer: SignedIn }
+  'owner.confirm_recovery_code': { body: OwnerConfirmRecoveryCode; answer: Accepted }
+  'session.login': { body: SessionLogin; answer: SignedIn }
+  'session.logout': { body: SessionLogout; answer: Accepted }
   'config.save_draft': { body: ConfigSaveDraft; answer: ConfigDraftSaved }
   'config.apply': { body: ConfigApply; answer: Accepted }
 }
@@ -85,6 +96,18 @@ const EVENT = contractSchema<EventEnvelope<unknown>>()(z.strictObject({
   data: z.unknown(),
 }))
 
+type Locked = (message: string) => void
+const lockedReaders = new Set<Locked>()
+/**
+ * Told the engine's words whenever any call is refused because no session is open: a page where
+ * nobody clicks does not learn by itself that its session has ended (21 §5). Returns the function
+ * that stops it.
+ */
+export function onLocked(told: Locked): () => void {
+  lockedReaders.add(told)
+  return () => { lockedReaders.delete(told) }
+}
+
 const bridgeError = (message: string): Failure => ({ kind: 'bridge_error', message })
 const mismatch = (what: string, error: z.ZodError) => bridgeError(`${what} does not match the contract: ${z.prettifyError(error)}`)
 
@@ -109,7 +132,10 @@ async function call<T>(transport: Transport, name: keyof typeof CALL, args: Reco
   }
   // There is no second error channel (19 §1): a refusal is one however the transport hands it over.
   const refusal = REFUSAL.safeParse(reply)
-  if (refusal.success) return { kind: 'refused', refusal: refusal.data }
+  if (refusal.success) {
+    if (refusal.data.reason_code === 'NOT_LOGGED_IN') lockedReaders.forEach((told) => { told(refusal.data.message) })
+    return { kind: 'refused', refusal: refusal.data }
+  }
   if (failed) return bridgeError(`The call ${name} failed: ${described(reply)}`)
   const answer = schema.safeParse(reply)
   return answer.success ? { kind: 'answer', data: answer.data } : mismatch(`The answer to ${name}`, answer.error)

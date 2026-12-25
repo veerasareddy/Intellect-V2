@@ -71,6 +71,26 @@ describe('the replay', () => {
     expect(replayed().call('config_save_draft', without)).toBeNull()
   })
 
+  const entry = (body: unknown) => ({ line: { op: 'session.login', request: envelope(body) }, answer: 'in', events: [] })
+  const login = (body: unknown) => createReplay(readRecording({ exchanges: [entry(body)] }))
+
+  it.each(['password', 'password_again', 'recovery_code'])('passes over the value of %s, which no recording holds', (key) => {
+    const answered = login({ [key]: 'not stored' }).call('session_login', envelope({ [key]: 'typed by the page' }))
+    expect(answered?.answer).toBe('in')
+  })
+
+  it.each([
+    ['a secret under another name', { passwort: 'x' }],
+    ['a secret that is missing', {}],
+    ['a secret and a field more', { password: 'x', totp: '1' }],
+  ])('has no answer for %s', (_name, body) => {
+    expect(login({ password: 'not stored' }).call('session_login', envelope(body))).toBeNull()
+  })
+
+  it('still compares every other value of a body', () => {
+    expect(login({ keep: 1 }).call('session_login', envelope({ keep: 2 }))).toBeNull()
+  })
+
   it('does not take one command for another that carries the same body', () => {
     const apply = { line: { op: 'config.apply', request: envelope({ keep: 15 }) }, answer: 'applied', events: [] }
     const replay = createReplay(readRecording({ exchanges: [save(15, 'saved'), apply] }))

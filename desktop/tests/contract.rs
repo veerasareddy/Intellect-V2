@@ -5,12 +5,14 @@
 #![cfg(test)]
 #![forbid(unsafe_code)]
 
+use api::envelope::Refusal;
 use api::ops::transport::Topic;
 use desktop::bridge::{Backend, Bridge};
-use runtime::contract_suite::{self, Failure, Transport};
+use runtime::contract_suite::{self, Failure, OWNER, Transport};
 use runtime::engine::{
     DataDir, Engine, EngineError, RandomIds, SubscriberId, Subscription, SystemClock,
 };
+use runtime::memory_store::MemoryStore;
 use serde_json::{Value, json};
 use std::error::Error;
 use std::fs;
@@ -30,15 +32,26 @@ const LIMIT: Duration = Duration::from_secs(60);
 /// How long a message that must not come is waited for.
 const QUIET: Duration = Duration::from_millis(300);
 
-const COMMANDS: [&str; 7] = [
-    "system_version",
-    "config_section",
-    "config_save_draft",
-    "config_apply",
-    "subscribe",
-    "unsubscribe",
-    "resync",
+/// The commands of the operations, each with the name of its operation.
+const OPERATIONS: [(&str, &str); 9] = [
+    ("system_version", "system.version"),
+    ("system_status", "system.status"),
+    ("owner_create", "owner.create"),
+    ("owner_confirm_recovery_code", "owner.confirm_recovery_code"),
+    ("session_login", "session.login"),
+    ("session_logout", "session.logout"),
+    ("config_section", "config.section"),
+    ("config_save_draft", "config.save_draft"),
+    ("config_apply", "config.apply"),
 ];
+
+const TRANSPORT: [&str; 3] = ["subscribe", "unsubscribe", "resync"];
+
+/// Every command, with the name that the engine knows it by.
+fn commands() -> impl Iterator<Item = (&'static str, &'static str)> {
+    let transport = TRANSPORT.into_iter().map(|call| (call, call));
+    OPERATIONS.into_iter().chain(transport)
+}
 
 /// A fresh folder under the system's temporary folder, removed at the end of the test.
 struct Temp(DataDir);
@@ -53,9 +66,18 @@ impl Temp {
         Self(DataDir::open(Some(&dir)).unwrap())
     }
 
+    /// On a first run, so the app is locked.
+    fn start(&self) -> Arc<Engine> {
+        let (clock, store) = (Arc::new(SystemClock::start()), MemoryStore::default());
+        let engine = Engine::start(&self.0, clock, Box::new(RandomIds), Arc::new(store));
+        Arc::new(engine.unwrap())
+    }
+
+    /// With an owner whose session is open.
     fn engine(&self) -> Arc<Engine> {
-        let clock = Arc::new(SystemClock::start());
-        Arc::new(Engine::start(&self.0, clock, Box::new(RandomIds)).unwrap())
+        let engine = self.start();
+        assert!(engine.dispatch(OWNER).unwrap().contains("recovery_code"));
+        engine
     }
 }
 
@@ -219,7 +241,7 @@ impl Drop for Shell {
 impl Transport for Shell {
     fn start(test: &str) -> Result<Self, Box<dyn Error>> {
         let dir = Temp::new(test);
-        let engine = dir.engine();
+        let engine = dir.start();
         Ok(Self {
             page: Page::new(Bridge::new(engine.clone())),
             engine,
@@ -251,6 +273,31 @@ impl Transport for Shell {
 #[test]
 fn t_apireq_010_system_version_shell() -> Result<(), Failure> {
     contract_suite::t_api_006_system_version::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_system_status_shell() -> Result<(), Failure> {
+    contract_suite::t_api_005_system_status::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_owner_create_shell() -> Result<(), Failure> {
+    contract_suite::t_api_001_owner_create::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_owner_confirm_recovery_code_shell() -> Result<(), Failure> {
+    contract_suite::t_api_180_owner_confirm_recovery_code::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_session_login_shell() -> Result<(), Failure> {
+    contract_suite::t_api_002_session_login::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_session_logout_shell() -> Result<(), Failure> {
+    contract_suite::t_api_003_session_logout::<Shell>()
 }
 
 #[test]
@@ -333,25 +380,30 @@ impl Backend for Spy {
         Ok(())
     }
 
-    fn resync(&self, _: SubscriberId) -> Result<(), EngineError> {
+    fn resync(&self, _: Option<SubscriberId>) -> Result<(), EngineError> {
         self.note("resync");
         Ok(())
     }
+
+    fn refuse(&self, call: &str, refusal: Refusal) -> EngineError {
+        self.note(&format!("refuse {call}"));
+        refusal.into()
+    }
 }
 
-/// Every body that is refused, with the field that the refusal names.
-fn malformed(command: &str) -> Vec<(Value, &'static str)> {
+/// The arguments of this command with this request. `subscribe` is the one with a second argument.
+fn arguments(command: &str, request: Value) -> Value {
+    let mut body = json!({"request": request});
+    if command == "subscribe" {
+        body["channel"] = "__CHANNEL__:7".into();
+    }
+    body
+}
+
+/// Arguments that are none of this command, with the field that the refusal names.
+fn wrong_arguments(command: &str) -> Vec<(InvokeBody, &'static str)> {
     let good = good(command);
-    let subscribe = command == "subscribe";
-    // `subscribe` is the one command with a second argument, and it needs it.
-    let with_request = |request: Value| {
-        let mut body = json!({"request": request});
-        if subscribe {
-            body["channel"] = "__CHANNEL__:7".into();
-        }
-        body
-    };
-    let mut more = with_request(good.clone());
+    let mut more = arguments(command, good.clone());
     more["op"] = "config.apply".into();
     let mut bodies = vec![
         (json!(null), "request"),
@@ -362,15 +414,30 @@ fn malformed(command: &str) -> Vec<(Value, &'static str)> {
         (json!({"other": good}), "request"),
         (more, "op"),
     ];
-    let envelope_name = match command {
-        "config_save_draft" | "config_apply" => "command",
-        _ => "request",
-    };
-    for wrong in [json!(null), json!(5), json!("{}"), json!([])] {
-        bodies.push((with_request(wrong), envelope_name));
+    if command == "subscribe" {
+        bodies.push((json!({"request": good}), "channel"));
+        for wrong in [json!(7), json!("__CHANNEL__:x")] {
+            bodies.push((json!({"request": good, "channel": wrong}), "channel"));
+        }
+    } else {
+        let wrong = json!({"request": good, "channel": "__CHANNEL__:7"});
+        bodies.push((wrong, "channel"));
     }
+    let bodies = bodies.into_iter();
+    let bodies = bodies.map(|(body, field)| (InvokeBody::Json(body), field));
+    bodies
+        .chain([(InvokeBody::Raw(b"{}".to_vec()), "request")])
+        .collect()
+}
+
+/// Requests that are none of this command, with the field that the refusal names.
+fn wrong_requests(command: &str) -> Vec<(Value, &'static str)> {
     let (wrong, field) = match command {
-        "system_version" => (json!({"more": 1}), "request"),
+        "system_version" | "system_status" => (json!({"more": 1}), "request"),
+        "owner_create" => (envelope(1, json!({"password": "none"})), "body"),
+        "owner_confirm_recovery_code" => (envelope(1, json!({"recovery_code": 1})), "body"),
+        "session_login" => (envelope(1, json!({"password": 1})), "body"),
+        "session_logout" => (envelope(1, json!({"more": 1})), "body"),
         "config_section" => (json!({"section": 1}), "request"),
         "config_save_draft" => (
             envelope(1, json!({"values": {"backups.keep": 15.5}})),
@@ -384,34 +451,33 @@ fn malformed(command: &str) -> Vec<(Value, &'static str)> {
         ),
         _ => (json!({"op": "resync", "topics": ["config"]}), "request"),
     };
-    bodies.push((with_request(wrong), field));
-    if envelope_name == "command" {
+    let is_command = field == "body";
+    let envelope_name = if is_command { "command" } else { "request" };
+    let none = [json!(null), json!(5), json!("{}"), json!([])];
+    let none = none.into_iter().map(|wrong| (wrong, envelope_name));
+    let mut requests: Vec<_> = none.chain([(wrong, field)]).collect();
+    if is_command {
         for (field, wrong) in [
             ("more", json!(1)),
             ("command_id", json!("none")),
             ("idempotency_key", json!("none")),
         ] {
-            let mut envelope = good.clone();
+            let mut envelope = good(command);
             envelope[field] = wrong;
-            bodies.push((with_request(envelope), field));
+            requests.push((envelope, field));
         }
     }
-    if subscribe {
-        bodies.push((json!({"request": good}), "channel"));
-        for wrong in [json!(7), json!("__CHANNEL__:x")] {
-            bodies.push((json!({"request": good, "channel": wrong}), "channel"));
-        }
-    } else {
-        let wrong = json!({"request": good, "channel": "__CHANNEL__:7"});
-        bodies.push((wrong, "channel"));
-    }
-    bodies
+    requests
 }
 
-/// A request of this command that the engine gets.
+/// A request that has the shape of this command.
 fn good(command: &str) -> Value {
     match command {
-        "system_version" => json!({}),
+        "system_version" | "system_status" => json!({}),
+        "owner_create" => envelope(1, json!({"password": "a", "password_again": "b"})),
+        "owner_confirm_recovery_code" => envelope(1, json!({"recovery_code": "none"})),
+        "session_login" => envelope(1, json!({"password": "none"})),
+        "session_logout" => envelope(1, json!({})),
         "config_section" => json!({"section": "Updates & Backups"}),
         "config_save_draft" => envelope(1, json!({"values": {}})),
         "config_apply" => envelope(1, json!({"draft_hash": "none"})),
@@ -420,72 +486,89 @@ fn good(command: &str) -> Value {
     }
 }
 
-fn assert_invalid_shape(answer: &Result<String, String>, field: &str, case: &str) {
+/// The refusal has this code, and this text in this field of its evidence.
+fn assert_refused(answer: &Result<String, String>, refusal: (&str, &str, &str), case: &str) {
+    let (code, field, text) = refusal;
     let answer: Value = serde_json::from_str(answer.as_deref().unwrap()).unwrap();
-    assert_eq!(answer["reason_code"], "INVALID_SHAPE", "{case}: {answer}");
-    assert_eq!(answer["evidence"]["field"], field, "{case}: {answer}");
+    assert_eq!(answer["reason_code"], code, "{case}: {answer}");
+    assert_eq!(answer["evidence"][field], text, "{case}: {answer}");
 }
 
+/// A locked app says only that it is locked, whatever is wrong. An open one names the field.
 #[test]
-fn a_malformed_body_is_refused_by_each_command_and_the_engine_is_not_called() {
-    let (spy, _, open) = Spy::new();
-    drop(open);
-    let page = Page::new(Bridge::new(spy.clone()));
-    for command in COMMANDS {
-        for (body, field) in malformed(command) {
-            let case = format!("{command} {body}");
-            assert_invalid_shape(&page.invoke(command, body), field, &case);
-        }
-        let raw = answer(&page.send(command, InvokeBody::Raw(b"{}".to_vec())));
-        assert_invalid_shape(&raw, "request", command);
-    }
-    assert!(spy.calls().is_empty(), "{:?}", spy.calls());
-    // The same spy does get what is well formed.
-    for command in [
+fn a_call_that_is_malformed_is_refused_after_the_check_of_the_session() {
+    let dir = Temp::new("malformed");
+    let engine = dir.start();
+    let page = Page::new(Bridge::new(engine.clone()));
+    let free = [
         "system_version",
-        "config_section",
-        "config_save_draft",
-        "config_apply",
-    ] {
-        let answer = page.invoke(command, json!({"request": good(command)}));
-        assert_eq!(answer.as_deref(), Ok("{}"));
-    }
-    assert_eq!(spy.calls().len(), 4);
-}
-
-#[test]
-fn a_command_reaches_the_engine_as_its_own_operation_with_the_body_as_it_came() {
-    let (spy, _, open) = Spy::new();
-    drop(open);
-    let page = Page::new(Bridge::new(spy.clone()));
-    let operations = [
-        ("system_version", "system.version"),
-        ("config_section", "config.section"),
-        ("config_save_draft", "config.save_draft"),
-        ("config_apply", "config.apply"),
+        "system_status",
+        "owner_create",
+        "session_login",
+        "unsubscribe",
     ];
-    for (command, operation) in operations {
-        page.ask(command, good(command));
-        let reached: Value = serde_json::from_str(spy.calls().last().unwrap()).unwrap();
-        assert_eq!(reached, json!({"op": operation, "request": good(command)}));
-    }
-    // A request that names another operation stays inside `request`, where `api` refuses it.
-    let request = json!({"section": "x", "op": "config.apply"});
-    let refused = page.invoke("config_section", json!({"request": request}));
-    assert_invalid_shape(&refused, "request", "a second name");
-    // A transport call through the command of another one is refused too.
-    for command in ["subscribe", "unsubscribe", "resync"] {
-        for other in ["subscribe", "unsubscribe", "resync"] {
-            if command != other {
-                let mut body = json!({"request": good(other)});
-                if command == "subscribe" {
-                    body["channel"] = "__CHANNEL__:7".into();
-                }
-                assert_invalid_shape(&page.invoke(command, body), "op", other);
+    for is_locked in [true, false] {
+        if !is_locked {
+            engine.dispatch(OWNER).unwrap();
+        }
+        for (command, name) in commands() {
+            let requests = wrong_requests(command).into_iter().map(|(request, field)| {
+                let body = arguments(command, request);
+                (InvokeBody::Json(body), field)
+            });
+            for (body, field) in wrong_arguments(command).into_iter().chain(requests) {
+                let case = format!("{command} {body:?}");
+                let expected = if is_locked && !free.contains(&command) {
+                    ("NOT_LOGGED_IN", "operation", name)
+                } else {
+                    ("INVALID_SHAPE", "field", field)
+                };
+                assert_refused(&answer(&page.send(command, body)), expected, &case);
             }
         }
     }
-    assert_eq!(spy.calls().len(), 4);
+    engine.shutdown().unwrap();
+}
+
+#[test]
+fn a_command_reaches_the_engine_as_its_own_operation_with_the_request_as_it_came() {
+    let (spy, _, open) = Spy::new();
+    drop(open);
+    let page = Page::new(Bridge::new(spy.clone()));
+    for (command, operation) in OPERATIONS {
+        // The last one names another operation: it stays inside `request`, where `api` refuses it.
+        for request in [good(command), json!(null), json!({"op": "config.apply"})] {
+            page.ask(command, request.clone());
+            let reached: Value = serde_json::from_str(spy.calls().last().unwrap()).unwrap();
+            assert_eq!(reached, json!({"op": operation, "request": request}));
+        }
+    }
+    assert_eq!(spy.calls().len(), 3 * OPERATIONS.len());
+}
+
+/// What the bridge finds wrong never reaches the engine as a request.
+#[test]
+fn a_call_with_wrong_arguments_or_the_command_of_another_one_is_not_made() {
+    let (spy, _, open) = Spy::new();
+    drop(open);
+    let page = Page::new(Bridge::new(spy.clone()));
+    let mut asked = Vec::new();
+    for (command, name) in commands() {
+        for (body, field) in wrong_arguments(command) {
+            let case = format!("{command} {body:?}");
+            let refusal = ("INVALID_SHAPE", "field", field);
+            assert_refused(&answer(&page.send(command, body)), refusal, &case);
+            asked.push(format!("refuse {name}"));
+        }
+    }
+    for command in TRANSPORT {
+        for other in TRANSPORT.into_iter().filter(|other| *other != command) {
+            let refused = page.invoke(command, arguments(command, good(other)));
+            assert_refused(&refused, ("INVALID_SHAPE", "field", "op"), other);
+            asked.push(format!("refuse {command}"));
+        }
+    }
+    assert_eq!(spy.calls(), asked);
 }
 
 /// A handler that asked the engine where Tauri calls it would hold the window until the answer.
@@ -540,7 +623,7 @@ fn a_call_without_an_answer_is_rejected_with_its_reason() {
     assert_eq!(page.invoke("subscribe", subscribe_body()), Err(stopped));
 
     let page = Page::new(Bridge::unavailable("why".to_owned()));
-    for command in COMMANDS {
+    for (command, _) in commands() {
         let body = json!({"request": good(command)});
         assert_eq!(page.invoke(command, body), Err("\"why\"".to_owned()));
     }
@@ -563,8 +646,12 @@ impl Backend for Panics {
         Ok(())
     }
 
-    fn resync(&self, _: SubscriberId) -> Result<(), EngineError> {
+    fn resync(&self, _: Option<SubscriberId>) -> Result<(), EngineError> {
         Ok(())
+    }
+
+    fn refuse(&self, _: &str, refusal: Refusal) -> EngineError {
+        refusal.into()
     }
 }
 
@@ -697,4 +784,27 @@ fn a_subscription_that_fell_behind_goes_on_with_a_new_snapshot() {
     assert_eq!(page.next_step(), ("delta".to_owned(), u64::from(MANY) + 1));
     page.unsubscribe();
     assert_eq!(Arc::strong_count(&engine), 2);
+}
+
+/// The page signs out and in again without a reload.
+#[test]
+fn a_sign_out_ends_the_subscription_and_a_resync_says_so() {
+    let dir = Temp::new("sign-out");
+    let engine = dir.engine();
+    let page = Page::new(Bridge::new(engine.clone()));
+    page.subscribe();
+    assert_eq!(page.next_step(), ("snapshot".to_owned(), 0));
+    page.ask("session_logout", envelope(901, json!({})));
+    // The thread that forwards the topic has given up.
+    while Arc::strong_count(&engine) > 2 {
+        thread::sleep(Duration::from_millis(5));
+    }
+    let password = json!({"password": "correct horse battery"});
+    let signed_in = page.ask("session_login", envelope(902, password));
+    assert!(signed_in["reason_code"].is_null(), "{signed_in}");
+    assert!(page.resync().is_err());
+    // A new subscription goes on as before.
+    page.subscribe();
+    assert_eq!(page.next_step(), ("snapshot".to_owned(), 0));
+    page.unsubscribe();
 }

@@ -1,15 +1,14 @@
 import { expect, type Page } from '@playwright/test'
 
-/** Opens the login page and waits for its boot step to focus Username; typing before that can land in the wrong box. */
+/** Opens the login page and waits until its Password field has the focus, so that typing lands there. */
 export async function openLogin(page: Page): Promise<void> {
   await page.goto('/')
-  await expect(page.getByLabel('Username', { exact: true })).toBeFocused()
+  await expect(page.getByLabel('Password', { exact: true })).toBeFocused()
 }
 
-/** Signs in through the real login form (the mock backend accepts any credentials). */
-export async function signIn(page: Page, username = 'veera'): Promise<void> {
+/** Signs in through the real login form (the mock, or a recording, takes this password). */
+export async function signIn(page: Page): Promise<void> {
   await openLogin(page)
-  await page.getByLabel('Username', { exact: true }).fill(username)
   await page.getByLabel('Password', { exact: true }).fill('secret')
   await page.getByRole('button', { name: 'Sign In' }).click()
   await expect(page.getByRole('navigation', { name: 'Pages' })).toBeVisible()

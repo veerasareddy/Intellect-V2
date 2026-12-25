@@ -3,6 +3,9 @@
 //! of `--data-dir`, writes what held and ends the app. It reaches the engine only as the page does,
 //! through the page's own bridge, and the page cannot reach it.
 
+mod pages;
+mod store;
+
 use std::ffi::OsString;
 use std::fmt;
 use std::fs;
@@ -11,16 +14,23 @@ use std::path::{Path, PathBuf};
 use std::process::{self, ExitCode};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, channel};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
 use std::time::Duration;
 
+use api::envelope::Refusal;
 use api::ops::transport::Topic;
-use runtime::engine::{Engine, EngineError, SubscriberId, Subscription};
+use runtime::engine::{DataDir, Engine, EngineError, SubscriberId, Subscription};
+use runtime::owner::store::SecretStore;
 use serde_json::{Value, json};
 use tauri::{AppHandle, Manager, RunEvent, Runtime, Url, WebviewWindow};
 
 use crate::bridge::Backend;
+use store::FileStore;
+
+/// What the web view of a self-check runs before the page's own scripts: it hears each error from
+/// the first line on, and holds what `pages` asks and presses.
+pub(crate) const PAGE_SCRIPT: &str = include_str!("self_check/pages.js");
 
 /// The exit code of arguments that are refused.
 pub(crate) const REFUSED: u8 = 2;
@@ -215,6 +225,8 @@ pub(crate) struct Check {
     refused: AtomicBool,
     /// A download was refused.
     kept_out: AtomicBool,
+    /// The stand-in for the secret store, once it has been handed out.
+    store: OnceLock<Arc<dyn SecretStore>>,
     report: Mutex<Report>,
 }
 
@@ -231,6 +243,7 @@ impl Check {
             asked: AtomicBool::new(false),
             refused: AtomicBool::new(false),
             kept_out: AtomicBool::new(false),
+            store: OnceLock::new(),
             report: Mutex::default(),
         }
     }
@@ -245,6 +258,21 @@ impl Check {
     pub(crate) fn may_use(&self, data_dir: &Path) -> bool {
         let is_new = matches!(data_dir.join("intellect.db").try_exists(), Ok(false));
         self.step != Step::First || is_new
+    }
+
+    /// Never the store of the computer. The later steps take only a directory that the first one
+    /// made, so no step opens anybody's own data (25 §4).
+    pub(crate) fn secret_store(&self, dir: &DataDir) -> Result<Arc<dyn SecretStore>, String> {
+        let store = if self.step == Step::First {
+            let created = FileStore::create(dir);
+            created.map_err(|error| format!("no stand-in for the secret store: {error}"))?
+        } else {
+            let made = FileStore::of_the_first_step(dir);
+            made.ok_or("the first step did not make this data directory")?
+        };
+        let store: Arc<dyn SecretStore> = Arc::new(store);
+        let _ = self.store.set(store.clone());
+        Ok(store)
     }
 
     /// The engine as the bridge gets it, watched for the page's own call.
@@ -350,14 +378,30 @@ impl Check {
             Step::First => {
                 self.record("the simulated-data banner is shown", self.banner(page))?;
                 self.record("the window stayed on the bundled pages", self.stays(page))?;
+                self.record("an owner is made on the sign-in page", self.enters(page))?;
                 self.record("backups.keep = 15 is applied", self.applies(page))?;
                 self.record("an export is saved and read back", self.exports(page))?;
                 self.record("a second export keeps the first", self.keeps(page))?;
-                self.record("a refused download leaves no file", self.leaves_none())
+                self.record("a refused download leaves no file", self.leaves_none())?;
+                self.pages(page)
             }
-            Step::Second => self.record("backups.keep is 15", self.kept(page)),
+            Step::Second => {
+                self.record(
+                    "the password signs in on the sign-in page",
+                    self.enters(page),
+                )?;
+                self.record("backups.keep is 15", self.kept(page))?;
+                self.pages(page)
+            }
             Step::Instance => self.instance(page, raise_request),
         }
+    }
+
+    /// The pages that the milestone has built, and no error on any that was opened.
+    fn pages(&self, page: &impl Page) -> Result<(), Stopped> {
+        let config = self.opens_config(page);
+        self.record("the page Config shows Backups kept", config)?;
+        self.record("no page raised a script error", self.raised_nothing(page))
     }
 
     fn banner(&self, page: &impl Page) -> Result<(), String> {
@@ -574,6 +618,10 @@ impl Backend for Watched {
         answer
     }
 
+    fn refuse(&self, call: &str, refusal: Refusal) -> EngineError {
+        self.engine.refuse(call, refusal)
+    }
+
     fn subscribe(&self, topic: Topic) -> Result<Subscription, EngineError> {
         self.engine.subscribe(topic)
     }
@@ -582,7 +630,7 @@ impl Backend for Watched {
         self.engine.unsubscribe(id)
     }
 
-    fn resync(&self, id: SubscriberId) -> Result<(), EngineError> {
+    fn resync(&self, id: Option<SubscriberId>) -> Result<(), EngineError> {
         self.engine.resync(id)
     }
 }
@@ -618,7 +666,11 @@ pub(crate) fn quits_a_failed_check(event: &RunEvent, check: Option<&Check>) -> b
 #[cfg(test)]
 mod tests {
     use super::*;
-    use runtime::engine::{DataDir, RandomIds, SystemClock};
+    use api::ops::session::Secret;
+    use runtime::contract_suite::OWNER;
+    use runtime::engine::{RandomIds, SystemClock};
+    use runtime::memory_store::MemoryStore;
+    use runtime::owner::store::StoreError;
     use std::cell::RefCell;
     use std::sync::atomic::AtomicU32;
     use tauri::test::{MockRuntime, mock_builder, mock_context, noop_assets};
@@ -646,6 +698,17 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    fn data(folder: &Path) -> DataDir {
+        DataDir::open(Some(folder)).unwrap()
+    }
+
+    /// An engine as a person starts it, but with a store in memory.
+    fn engine(folder: &Path) -> Arc<Engine> {
+        let (clock, store) = (Arc::new(SystemClock::start()), MemoryStore::default());
+        let ids = Box::new(RandomIds);
+        Arc::new(Engine::start(&data(folder), clock, ids, Arc::new(store)).unwrap())
     }
 
     fn words(line: &str) -> Vec<OsString> {
@@ -723,6 +786,10 @@ mod tests {
         scripts: RefCell<Vec<String>>,
         /// The files that the web view writes for each download, by the key of its script.
         writes: Vec<(&'static str, String, String)>,
+        /// A script that holds this text never finds what it needs.
+        missing: Option<&'static str>,
+        /// What the page noted of its errors.
+        errors: Value,
     }
 
     impl Fake {
@@ -746,6 +813,8 @@ mod tests {
                     ("export", export(), PIECE.repeat(PIECES)),
                     ("again", export_again(), PIECE.repeat(PIECES_AGAIN)),
                 ],
+                missing: None,
+                errors: json!([]),
             }
         }
     }
@@ -753,7 +822,19 @@ mod tests {
     impl Page for Fake {
         fn eval(&self, script: &str, _: Duration) -> Option<String> {
             self.scripts.borrow_mut().push(script.to_owned());
-            let value = if script == READ_BANNER {
+            if self.missing.is_some_and(|text| script.contains(text)) {
+                return None;
+            }
+            let value = if script == pages::DRAW {
+                json!(DRAWN)
+            } else if script == pages::ERRORS {
+                self.errors.clone()
+            } else if [pages::SIGNED_IN, pages::CONFIG_SHOWN].contains(&script)
+                || script.starts_with("window.__selfCheck.fill(")
+                || script.starts_with("window.__selfCheck.press(")
+            {
+                json!(true)
+            } else if script == READ_BANNER {
                 self.banner.clone()?
             } else if script == LEAVE {
                 let away = Url::parse(AWAY).unwrap();
@@ -812,8 +893,15 @@ mod tests {
         assert_eq!(check.downloads(), temp.0.join("downloads"));
         check.limit = Duration::from_millis(200);
         check.asked.store(true, Ordering::SeqCst);
+        // What the stand-in holds after the first step.
+        let store = MemoryStore::default();
+        let item = Secret::new(DRAWN.to_owned());
+        store.write(pages::PASSWORD_ITEM, &item).unwrap();
+        assert!(check.store.set(Arc::new(store)).is_ok());
         Arc::new(check)
     }
+
+    const DRAWN: &str = "0123456789abcdef";
 
     /// The checks of the written result.
     fn written(temp: &Temp, step: &str) -> Vec<(String, bool, String)> {
@@ -837,15 +925,18 @@ mod tests {
         format!("{code:?}")
     }
 
-    const FIRST: [&str; 9] = [
+    const FIRST: [&str; 12] = [
         "the app is not a development build",
         "the page asked for system.version",
         "the simulated-data banner is shown",
         "the window stayed on the bundled pages",
+        "an owner is made on the sign-in page",
         "backups.keep = 15 is applied",
         "an export is saved and read back",
         "a second export keeps the first",
         "a refused download leaves no file",
+        "the page Config shows Backups kept",
+        "no page raised a script error",
         "the engine ended cleanly",
     ];
 
@@ -856,7 +947,10 @@ mod tests {
         let page = Fake::new(&check);
         check.run(&page, &temp.0.join("raise.request"), || Ok(()));
         let scripts = page.scripts.borrow();
-        let saves: Vec<&String> = scripts.iter().filter(|s| s.contains(".click()")).collect();
+        let saves: Vec<&String> = scripts
+            .iter()
+            .filter(|s| s.contains("link.click()"))
+            .collect();
         let piece = json!(PIECE).to_string();
         let blob = |n: usize| format!("new Blob([{piece}.repeat({n})]");
         // The id keeps a file of the person's Downloads folder from changing the name.
@@ -896,33 +990,33 @@ mod tests {
         let cut = format!("{first} within 200ms; the folder has [\"{}\"]", export());
         let cases: [(Spoil, usize, &str); 10] = [
             // Nothing arrives.
-            (|page| page.writes.clear(), 5, &first),
+            (|page| page.writes.clear(), 6, &first),
             // Cut short.
-            (|page| page.writes[0].2.truncate(PIECE.len()), 5, &cut),
+            (|page| page.writes[0].2.truncate(PIECE.len()), 6, &cut),
             // Of the same length, with one byte that differs.
             (
                 |page| page.writes[0].2 = page.writes[0].2.replacen('G', "H", 1),
-                5,
+                6,
                 &first,
             ),
             (
                 |page| page.writes[0].1 = "uuid.json".to_owned(),
-                5,
+                6,
                 "[\"uuid.json\"]",
             ),
-            (|page| page.writes.truncate(1), 6, &second),
+            (|page| page.writes.truncate(1), 7, &second),
             // The second one waits for a refusal.
             (
                 |page| page.keeps_out = false,
-                6,
+                7,
                 "refused.txt was not refused within 200ms",
             ),
             // The second one replaced the first.
-            (|page| page.writes[1].1 = export(), 6, &second),
+            (|page| page.writes[1].1 = export(), 7, &second),
             // Both stand, and the first was changed.
             (
                 |page| page.writes.push(("again", export(), "x".to_owned())),
-                6,
+                7,
                 &first,
             ),
             (
@@ -930,7 +1024,7 @@ mod tests {
                     page.writes
                         .push(("away", "away.json".to_owned(), "{}".to_owned()));
                 },
-                7,
+                8,
                 "the folder has [\"away.json\", ",
             ),
             (
@@ -938,7 +1032,7 @@ mod tests {
                     page.writes
                         .push(("text", "refused.txt".to_owned(), String::new()));
                 },
-                7,
+                8,
                 "\"refused.txt\"",
             ),
         ];
@@ -961,7 +1055,7 @@ mod tests {
         check.run(&Fake::new(&check), &temp.0.join("raise.request"), || Ok(()));
         let checks = written(&temp, "first");
         assert!(
-            checks[5].2.starts_with("no folder for the downloads"),
+            checks[6].2.starts_with("no folder for the downloads"),
             "{checks:?}"
         );
     }
@@ -992,7 +1086,44 @@ mod tests {
     #[test]
     fn a_step_stops_at_the_first_check_that_does_not_hold_and_says_why() {
         type Spoil = fn(&mut Fake);
-        let cases: [(Spoil, usize, &str); 13] = [
+        let cases: [(Spoil, usize, &str); 21] = [
+            (
+                // The script of the web view did not run, so nothing listened.
+                |page| page.missing = Some("?.errors"),
+                10,
+                "within 200ms",
+            ),
+            (|page| page.missing = Some(".draw()"), 4, "within 200ms"),
+            (
+                |page| page.missing = Some(".fill("),
+                4,
+                "no 2 password fields within 200ms",
+            ),
+            (
+                |page| page.missing = Some(r#"press("create")"#),
+                4,
+                "no button to press for create",
+            ),
+            (
+                |page| page.missing = Some(r#"press("written")"#),
+                4,
+                "no button to press for written",
+            ),
+            (
+                |page| page.missing = Some(".signedIn()"),
+                4,
+                "the pages did not open within 200ms",
+            ),
+            (
+                |page| page.missing = Some(".configShown()"),
+                9,
+                "no heading, or no Backups kept of 15",
+            ),
+            (
+                |page| page.errors = json!(["TypeError: x is not a function"]),
+                10,
+                "the page raised [\"TypeError: x is not a function\"]",
+            ),
             (
                 |page| page.banner = None,
                 2,
@@ -1011,43 +1142,43 @@ mod tests {
             (|page| page.still_here = false, 3, "not the one it was"),
             (
                 |page| page.subscribe = json!({"error": "not allowed"}),
-                4,
+                5,
                 "subscribe answered",
             ),
             (
                 |page| page.save = json!({"answer": {"reason_code": "INVALID_SHAPE"}}),
-                4,
+                5,
                 "config_save_draft answered",
             ),
             (
                 |page| page.save = json!({"answer": {"command_id": "c"}}),
-                4,
+                5,
                 "the draft has no hash",
             ),
             (
                 |page| page.save = json!(null),
-                4,
+                5,
                 "no answer to config_save_draft within",
             ),
             (
                 |page| page.apply = json!({"answer": {"reason_code": "UNKNOWN_ID"}}),
-                4,
+                5,
                 "config_apply answered",
             ),
             (
                 |page| page.outcome = None,
-                4,
+                5,
                 "no outcome on the topic config within",
             ),
-            (|page| page.outcome = Some(json!(null)), 4, "no outcome"),
+            (|page| page.outcome = Some(json!(null)), 5, "no outcome"),
             (
                 |page| page.outcome = Some(json!({"state": "REJECTED"})),
-                4,
+                5,
                 "the apply ended with",
             ),
             (
                 |page| page.outcome = Some(json!({"version": 2})),
-                4,
+                5,
                 "the apply ended with",
             ),
         ];
@@ -1109,13 +1240,47 @@ mod tests {
         let page = Fake::new(&check_15);
         check_15.run(&page, &temp.0, || Ok(()));
         let checks = written(&temp, "second");
-        assert_eq!(
-            checks[1],
-            ("backups.keep is 15".to_owned(), true, String::new())
-        );
+        let names: Vec<_> = checks.iter().map(|(name, ..)| name.as_str()).collect();
+        let expected = [
+            FIRST[1],
+            "the password signs in on the sign-in page",
+            "backups.keep is 15",
+            FIRST[9],
+            FIRST[10],
+            FIRST[11],
+        ];
+        assert_eq!(names, expected);
+        assert!(checks.iter().all(|(_, held, _)| *held), "{checks:?}");
         assert_eq!(code(check_15.finish()), code(ExitCode::SUCCESS));
         let scripts = page.scripts.borrow().join("\n");
         assert!(scripts.contains(r#"request: { section: "Updates & Backups" }"#));
+        // It signs in with the password that the first step kept, and makes no owner.
+        assert!(scripts.contains(&pages::fill(1, DRAWN)));
+        assert!(scripts.contains(&pages::press("sign_in")));
+        assert!(!scripts.contains(&pages::press("create")) && !scripts.contains(pages::DRAW));
+
+        // Without that password, or without the stand-in, nothing is typed.
+        for stored in [true, false] {
+            let temp = Temp::new("no-password");
+            let mut none = Check::new(Step::Second, temp.result(), &temp.0, false);
+            none.limit = Duration::from_millis(200);
+            none.asked.store(true, Ordering::SeqCst);
+            if stored {
+                assert!(none.store.set(Arc::new(MemoryStore::default())).is_ok());
+            }
+            let none = Arc::new(none);
+            let page = Fake::new(&none);
+            none.run(&page, &temp.0, || Ok(()));
+            let why = &written(&temp, "second")[1].2;
+            let expected = if stored {
+                "no password of the first step"
+            } else {
+                "no stand-in for the secret store"
+            };
+            assert_eq!(why, expected);
+            let scripts = page.scripts.borrow().join("\n");
+            assert!(!scripts.contains(r#"input[type="password"]"#), "{scripts}");
+        }
 
         for values in [json!({"backups.keep": 14}), json!({})] {
             let temp = Temp::new("other");
@@ -1124,8 +1289,58 @@ mod tests {
             page.read = json!({"answer": {"values": values}});
             check.run(&page, &temp.0, || Ok(()));
             let checks = written(&temp, "second");
-            assert!(!checks[1].1 && checks[1].2.starts_with("the section is"));
+            assert!(!checks[2].1 && checks[2].2.starts_with("the section is"));
         }
+    }
+
+    /// The first step types its own password twice, keeps it for the second, and presses each
+    /// button once, in the order a person would. No result file holds the password.
+    #[test]
+    fn the_first_step_makes_the_owner_as_a_person_would_and_opens_the_page_config() {
+        let temp = Temp::new("enters");
+        let check = check(&temp, Step::First);
+        let kept = check.store.get().unwrap().clone();
+        let old = Secret::new("old".to_owned());
+        kept.write(pages::PASSWORD_ITEM, &old).unwrap();
+        let page = Fake::new(&check);
+        check.run(&page, &temp.0.join("raise.request"), || Ok(()));
+        let item = kept.read(pages::PASSWORD_ITEM).unwrap().unwrap();
+        assert_eq!(item.text(), DRAWN);
+
+        let scripts = page.scripts.borrow();
+        let filled = pages::fill(2, DRAWN);
+        let order = [
+            pages::DRAW.to_owned(),
+            filled.clone(),
+            pages::press("create"),
+            pages::press("written"),
+            pages::SIGNED_IN.to_owned(),
+            pages::press("config"),
+            pages::press("section"),
+            pages::press("advanced"),
+            pages::CONFIG_SHOWN.to_owned(),
+            pages::ERRORS.to_owned(),
+        ];
+        let at = order.map(|script| scripts.iter().position(|one| *one == script).unwrap());
+        assert!(at.is_sorted(), "{at:?}");
+        assert_eq!(filled, format!(r#"window.__selfCheck.fill(2, "{DRAWN}")"#));
+        // What these scripts do on a page is tried in a browser, on `pages.js` as it stands.
+        assert!(PAGE_SCRIPT.contains(&format!("=== '{KEEP}'")));
+        assert!(!fs::read_to_string(temp.result()).unwrap().contains(DRAWN));
+    }
+
+    /// The password goes into the stand-in that the engine was given.
+    #[test]
+    fn the_stand_in_that_is_handed_out_keeps_the_password() {
+        let temp = Temp::new("handed-out");
+        let mut first = Check::new(Step::First, temp.result(), &temp.0, false);
+        first.limit = Duration::from_millis(200);
+        first.asked.store(true, Ordering::SeqCst);
+        let first = Arc::new(first);
+        let store = first.secret_store(&data(&temp.0)).unwrap();
+        first.run(&Fake::new(&first), &temp.0.join("raise.request"), || Ok(()));
+        let item = store.read(pages::PASSWORD_ITEM).unwrap().unwrap();
+        assert_eq!(item.text(), DRAWN);
     }
 
     #[test]
@@ -1233,10 +1448,55 @@ mod tests {
         let may_use = |dir: &Path| Step::ALL.map(|step| check(&temp, step).may_use(dir));
         assert_eq!(may_use(&temp.0), [true; 3]);
         assert_eq!(may_use(&temp.0.join("missing")), [true; 3]);
-        let dir = DataDir::open(Some(&temp.0)).unwrap();
-        let clock = Arc::new(SystemClock::start());
-        drop(Engine::start(&dir, clock, Box::new(RandomIds)).unwrap());
+        drop(engine(&temp.0));
         assert_eq!(may_use(&temp.0), [false, true, true]);
+    }
+
+    /// A normal start has no `Check`, and nothing else gives a stand-in out.
+    #[test]
+    fn the_stand_in_is_made_by_the_first_step_and_kept_for_the_later_ones_in_its_folder_only() {
+        let temp = Temp::new("stand-in");
+        let store = |step, folder: &str| {
+            let store = check(&temp, step).secret_store(&data(&temp.0.join(folder)));
+            store.map_err(|why| why.split(':').next().unwrap().to_owned())
+        };
+        let made = store(Step::First, "run").unwrap();
+        let text = |item: Option<Secret>| item.map(|item| item.text().to_owned());
+        assert_eq!(text(made.read("a").unwrap()), None);
+        for (name, item) in [("a", "1"), ("b", "2"), ("a", "3")] {
+            made.write(name, &Secret::new(item.to_owned())).unwrap();
+        }
+        for step in [Step::Second, Step::Instance] {
+            let kept = store(step, "run").unwrap();
+            assert_eq!(text(kept.read("a").unwrap()).as_deref(), Some("3"));
+            assert_eq!(text(kept.read("b").unwrap()).as_deref(), Some("2"));
+            // The folder of somebody who uses the app.
+            drop(engine(&temp.0.join("person")));
+            let refused = store(step, "person").err().unwrap();
+            assert_eq!(refused, "the first step did not make this data directory");
+        }
+        // The first step takes no folder a second time.
+        let refused = store(Step::First, "run").err().unwrap();
+        assert_eq!(refused, "no stand-in for the secret store");
+        // An item that cannot be written is an error, and the one before it stays.
+        let file = temp.0.join("run").join("self-check-secrets.json");
+        let item = Secret::new("4".to_owned());
+        let writable = fs::metadata(&file).unwrap().permissions();
+        let mut read_only = writable.clone();
+        read_only.set_readonly(true);
+        fs::set_permissions(&file, read_only).unwrap();
+        assert_eq!(made.write("a", &item), Err(StoreError::Refused));
+        assert_eq!(text(made.read("a").unwrap()).as_deref(), Some("3"));
+        fs::set_permissions(&file, writable).unwrap();
+        // A file that is damaged or gone is a store that refuses, not one without items.
+        for spoil in [
+            |file: &Path| fs::write(file, "{"),
+            |file: &Path| fs::remove_file(file),
+        ] {
+            spoil(&file).unwrap();
+            assert_eq!(made.read("a").err(), Some(StoreError::Refused));
+            assert_eq!(made.write("a", &item), Err(StoreError::Refused));
+        }
     }
 
     #[test]
@@ -1255,11 +1515,17 @@ mod tests {
     #[test]
     fn the_engine_behind_the_bridge_notes_the_answered_system_version() {
         let temp = Temp::new("watched");
-        let dir = DataDir::open(Some(&temp.0)).unwrap();
-        let clock = Arc::new(SystemClock::start());
-        let engine = Arc::new(Engine::start(&dir, clock, Box::new(RandomIds)).unwrap());
+        let engine = engine(&temp.0);
         let check = Arc::new(Check::new(Step::First, temp.result(), &temp.0, false));
         let watched = check.watched(engine.clone());
+        // It is the engine that knows whether the app is locked.
+        let refuse = || watched.refuse("resync", Refusal::invalid_shape("request", "why"));
+        let locked = "The app is locked. Sign in to go on";
+        assert_eq!(refuse().to_string(), locked);
+        engine.dispatch(OWNER).unwrap();
+        let wrong = "Intellect could not read a part of this request, so the request changed nothing. If \
+                     you typed a value, correct it; if not, open the page again";
+        assert_eq!(refuse().to_string(), wrong);
         let section = r#"{"op":"config.section","request":{"section":"Updates & Backups"}}"#;
         assert!(watched.dispatch(section).unwrap().contains("backups.keep"));
         assert!(!check.asked.load(Ordering::SeqCst));
@@ -1274,7 +1540,7 @@ mod tests {
 
         let subscription = watched.subscribe(Topic::Config).unwrap();
         subscription.messages.recv().unwrap();
-        watched.resync(subscription.id).unwrap();
+        watched.resync(Some(subscription.id)).unwrap();
         subscription.messages.recv().unwrap();
         watched.unsubscribe(subscription.id).unwrap();
         assert!(subscription.messages.recv().is_err());
@@ -1321,9 +1587,7 @@ mod tests {
 
         for (label, name) in [("main", FIRST[0]), ("other", "the window opened")] {
             let temp = Temp::new(label);
-            let dir = DataDir::open(Some(&temp.0)).unwrap();
-            let clock = Arc::new(SystemClock::start());
-            let engine = Arc::new(Engine::start(&dir, clock, Box::new(RandomIds)).unwrap());
+            let engine = engine(&temp.0);
             let check = Arc::new(Check::new(Step::First, temp.result(), &temp.0, true));
             let app = mock(label);
             on_window(&check, app.handle(), &temp.0.join("raise.request"), &engine);
