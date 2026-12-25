@@ -9,7 +9,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{self, ExitCode};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -213,6 +213,8 @@ pub(crate) struct Check {
     asked: AtomicBool,
     /// The window refused to go to `AWAY`.
     refused: AtomicBool,
+    /// So many downloads were refused.
+    kept_out: AtomicU32,
     report: Mutex<Report>,
 }
 
@@ -228,6 +230,7 @@ impl Check {
             limit: LIMIT,
             asked: AtomicBool::new(false),
             refused: AtomicBool::new(false),
+            kept_out: AtomicU32::new(0),
             report: Mutex::default(),
         }
     }
@@ -254,6 +257,14 @@ impl Check {
     pub(crate) fn navigated(&self, url: &Url, allowed: bool) -> bool {
         if !allowed && url.as_str() == AWAY {
             self.refused.store(true, Ordering::SeqCst);
+        }
+        allowed
+    }
+
+    /// Notes what was decided about a download, and gives the decision back.
+    pub(crate) fn downloaded(&self, allowed: bool) -> bool {
+        if !allowed {
+            self.kept_out.fetch_add(1, Ordering::SeqCst);
         }
         allowed
     }
@@ -397,14 +408,24 @@ impl Check {
         self.holds(&export(), PIECES)
     }
 
-    /// Asks for two downloads that are refused, and then for one of the same name as the first.
+    /// Asks for two downloads that are refused, and then for one of the same name as the first. Each
+    /// is asked for when the one before has its answer: WebView2 can lose one that a script asks for
+    /// while it is busy with another.
     fn keeps(&self, page: &impl Page) -> Result<(), String> {
         let away = "\"data:application/json,%7B%7D\"";
         self.value(page, &save("away", "away.json", away))?;
+        self.waits_for_refusal(1)?;
         self.value(page, &save("text", "refused.txt", &blob(PIECES_AGAIN)))?;
+        self.waits_for_refusal(2)?;
         self.value(page, &save("again", &export(), &blob(PIECES_AGAIN)))?;
         self.holds(&export_again(), PIECES_AGAIN)?;
         self.holds(&export(), PIECES)
+    }
+
+    /// Waits until `count` downloads were refused.
+    fn waits_for_refusal(&self, count: u32) -> Result<(), String> {
+        let refused = self.until(|| (self.kept_out.load(Ordering::SeqCst) >= count).then_some(()));
+        refused.map_err(|late| format!("download {count} of 2 was not refused {late}"))
     }
 
     /// Looked at once the later export is there, so the refused ones have had their turn.
@@ -693,6 +714,8 @@ mod tests {
         check: Arc<Check>,
         banner: Option<Value>,
         refuses: bool,
+        /// How many of the two downloads the window refuses.
+        keeps_out: u32,
         still_here: bool,
         subscribe: Value,
         save: Value,
@@ -713,6 +736,7 @@ mod tests {
                 check: check.clone(),
                 banner: Some(json!(BANNER)),
                 refuses: true,
+                keeps_out: 2,
                 still_here: true,
                 subscribe: json!({"answer": null}),
                 save: json!({"answer": {"command_id": "c", "draft_hash": "9f"}}),
@@ -743,6 +767,12 @@ mod tests {
                 }
                 json!(true)
             } else if script.contains("link.click()") {
+                let turn = [("away", 1), ("text", 2)]
+                    .into_iter()
+                    .find(|(key, _)| script.contains(&format!("s.{key} = true")));
+                if turn.is_some_and(|(_, turn)| turn <= self.keeps_out) {
+                    assert!(!self.check.downloaded(false));
+                }
                 for (key, name, text) in &self.writes {
                     if script.contains(&format!("s.{key} = true")) {
                         fs::write(self.check.downloads.join(name), text).unwrap();
@@ -869,7 +899,7 @@ mod tests {
         let first = format!("{} did not arrive whole", export());
         let second = format!("{} did not arrive whole", export_again());
         let cut = format!("{first} within 200ms; the folder has [\"{}\"]", export());
-        let cases: [(Spoil, usize, &str); 9] = [
+        let cases: [(Spoil, usize, &str); 11] = [
             // Nothing arrives.
             (|page| page.writes.clear(), 5, &first),
             // Cut short.
@@ -886,6 +916,17 @@ mod tests {
                 "[\"uuid.json\"]",
             ),
             (|page| page.writes.truncate(1), 6, &second),
+            // The one after waits for each refusal.
+            (
+                |page| page.keeps_out = 0,
+                6,
+                "download 1 of 2 was not refused within 200ms",
+            ),
+            (
+                |page| page.keeps_out = 1,
+                6,
+                "download 2 of 2 was not refused within 200ms",
+            ),
             // The second one replaced the first.
             (|page| page.writes[1].1 = export(), 6, &second),
             // Both stand, and the first was changed.
