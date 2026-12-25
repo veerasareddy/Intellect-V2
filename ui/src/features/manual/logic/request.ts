@@ -1,7 +1,8 @@
 import type { OptionView, TicketRequest } from '@/data/manual'
 import { parsePrice, parseQuantity } from '@/shared/price'
 import type { Ticket } from './ticket'
-export type Built = { readonly ok: true; readonly request: TicketRequest; readonly price: string | null } | { readonly ok: false; readonly reason: string }
+/** `choices` is what the owner chose: the request with the way the price is chosen (or the typed price) in place of the price, so a price that moves by itself leaves it unchanged. */
+export type Built = { readonly ok: true; readonly request: TicketRequest; readonly price: string | null; readonly choices: string } | { readonly ok: false; readonly reason: string }
 const MONEY = /^\d+(\.\d{1,2})?$/
 const MAX_TARGET_PCT = 500
 const MONEY_RE = /^\d+(\.\d{1,2})?$/
@@ -45,13 +46,16 @@ export function buildRequest(t: Ticket, option: OptionView | null, broker: strin
   if (reason !== null) return refuse(reason)
   const pct = Number(t.targetPct)
   const target = t.targetOn && t.targetBy === 'usd' ? { enabled: true, pct: 0, gain: Number(t.targetUsd.trim()) } : { enabled: t.targetOn, pct: t.targetOn ? pct : 0 }
-  return {
-    ok: true, price: price.text,
-    request: {
-      ...(broker === null ? {} : { broker }), contract_id: option.contract_id, order_type: t.type, ...(price.text === null ? {} : { limit_px: price.text }), qty_mode: t.qtyMode, qty: qty.qty, capital: Number(t.capital.trim()),
-      target,
-    },
+  const request: TicketRequest = {
+    ...(broker === null ? {} : { broker }), contract_id: option.contract_id, order_type: t.type, ...(price.text === null ? {} : { limit_px: price.text }), qty_mode: t.qtyMode, qty: qty.qty, capital: Number(t.capital.trim()),
+    target,
   }
+  return { ok: true, price: price.text, request, choices: choicesOf(t, request) }
+}
+/** A market order chooses no price; a typed price is itself the choice; otherwise the choice is which offered price to follow. */
+function choicesOf(t: Ticket, request: TicketRequest): string {
+  const price = t.type === 'MKT' ? null : t.entry === 'CUSTOM' ? request.limit_px : t.entry
+  return JSON.stringify({ ...request, limit_px: price })
 }
 /** Two requests are the same order when every field matches: the arm and the pre-flight token are tied to exactly this. */
 export const sameRequest = (a: TicketRequest | null, b: TicketRequest | null): boolean => a !== null && b !== null && JSON.stringify(a) === JSON.stringify(b)
