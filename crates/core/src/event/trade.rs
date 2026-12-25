@@ -70,7 +70,8 @@ pub struct ProtectionChanged {
     pub exits: StandingExits,
 }
 
-/// The shield of a trade is armed, or one of its rules has fired. The trade says which shield it is.
+/// The shield of a trade is armed, or one of its rules has fired. Which shield that is stands in
+/// the trade.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShieldStateChanged {
     pub trade_id: TradeId,
@@ -135,6 +136,7 @@ pub(super) mod tests {
             continuation_of: Some(trade_id()),
             source: TradeSource::External,
             management: Management::Unresolved,
+            instrument: UnderlyingId::Qqq,
             vix_at_entry: None,
             wealth_plan: None,
             ..planned()
@@ -143,25 +145,28 @@ pub(super) mod tests {
             let trade_id = trade_id();
             Event::TradeStateChanged(TradeStateChanged { trade_id, state })
         };
-        let opened = AllocationChanged {
+        let reduced = AllocationChanged {
             allocation: allocation(),
-            management: planned().management,
-            open_qty: Qty::new(200),
+            management: Management::ProtectionOnly {
+                shield: Shield::Day,
+                target_pct: Some(Pct::from_micros(30_000)),
+            },
+            open_qty: Qty::new(150),
             avg_cost: Some(px(400)),
             lots: vec![Lot {
                 opened_by: exec("E1"),
                 qty_open: Qty::new(200),
-                qty_remaining: Qty::new(200),
+                qty_remaining: Qty::new(150),
                 cost: px(400),
                 opened_ts: TsNs(1_000_000_000),
             }],
-            execution: Some(exec("E1")),
+            execution: Some(exec("E2")),
         };
         let taken_over = AllocationChanged {
             management: Management::UserManaged { target_pct: None },
             lots: vec![],
             execution: None,
-            ..opened.clone()
+            ..reduced.clone()
         };
         let covered = ProtectionChanged {
             allocation: allocation(),
@@ -180,11 +185,11 @@ pub(super) mod tests {
                 after: order_id(),
                 next_try: TsNs(2_000_000_000),
             },
-            working_qty: 0,
-            executable_sell_qty: 0,
+            working_qty: 50,
+            executable_sell_qty: 120,
             desired: None,
             exits: StandingExits {
-                stop: Some(StopExit::MaxHold),
+                stop: Some(StopExit::LiquidationWindow),
                 flatten: true,
                 limit_exit: Some(px(410)),
             },
@@ -216,7 +221,7 @@ pub(super) mod tests {
             (
                 Event::TradePlanned(imported),
                 "019b76daa87b7f5a875ca9ea93f1ed010e73696d3a70617065723a53494d310101019b76daa87b7f\
-                 5a875ca9ea93f1ed01020300000c0000",
+                 5a875ca9ea93f1ed01020302000c0000",
             ),
             (
                 state(TradeState::Open),
@@ -228,16 +233,16 @@ pub(super) mod tests {
                  44010b68616c745f726561736f6e001264617461626173655f696e74656772697479",
             ),
             (
-                Event::AllocationChanged(opened),
+                Event::AllocationChanged(reduced),
                 "0e73696d3a70617065723a53494d310018535058573a5350583a32303236313131323a353930303a\
-                 43019b76daa87b7f5a875ca9ea93f1ed01000001e0d40390030180a4e803010e73696d3a70617065\
-                 723a53494d31024531019003900380a4e80380a8d6b907010e73696d3a70617065723a53494d3102\
-                 453101",
+                 43019b76daa87b7f5a875ca9ea93f1ed01020101e0d403ac020180a4e803010e73696d3a70617065\
+                 723a53494d31024531019003ac0280a4e80380a8d6b907010e73696d3a70617065723a53494d3102\
+                 453201",
             ),
             (
                 Event::AllocationChanged(taken_over),
                 "0e73696d3a70617065723a53494d310018535058573a5350583a32303236313131323a353930303a\
-                 43019b76daa87b7f5a875ca9ea93f1ed01010090030180a4e8030000",
+                 43019b76daa87b7f5a875ca9ea93f1ed010100ac020180a4e8030000",
             ),
             (
                 Event::ProtectionChanged(covered),
@@ -248,7 +253,7 @@ pub(super) mod tests {
                 Event::ProtectionChanged(retried),
                 "0e73696d3a70617065723a53494d310018535058573a5350583a32303236313131323a353930303a\
                  43019b76daa87b7f5a875ca9ea93f1ed0107019b76daa87b7f5a875ca9ea93f1ed0280d0acf30ec8\
-                 0100000001010101c0bef403",
+                 0132780001030101c0bef403",
             ),
             (
                 shield(ShieldState::Armed, None, None),

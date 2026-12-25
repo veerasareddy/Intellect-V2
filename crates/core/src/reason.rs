@@ -626,6 +626,13 @@ mod tests {
         let unknown = b"\x0cOUT_OF_SCOPE\x01\x05value\x0b";
         let error = postcard::from_bytes::<Reason>(unknown).unwrap_err();
         assert_eq!(error, postcard::Error::SerdeDeCustom);
+        // The name of a kind is no way into it from JSON.
+        for json in [r#""Absent""#, r#"{"Text":"SPX"}"#] {
+            assert!(
+                serde_json::from_str::<EvidenceValue>(json).is_err(),
+                "{json}"
+            );
+        }
     }
 
     #[test]

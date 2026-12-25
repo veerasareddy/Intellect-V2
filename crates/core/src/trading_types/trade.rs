@@ -115,6 +115,7 @@ impl fmt::Display for TradeState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::definition::DefinitionVersion;
 
     #[test]
     fn every_wealth_plan_is_a_row_of_15() {
@@ -150,6 +151,27 @@ mod tests {
         ] {
             assert_eq!(management.policy().to_string(), policy);
         }
-        assert_eq!(TradeSource::External.origin(), TradeOrigin::External);
+        let id = 0x019b76da_a87b_7f5a_875c_a9ea93f1edc5_u128.to_be_bytes();
+        let decision_id = DecisionId::from_bytes(id).unwrap();
+        let version = DefinitionVersion::FIRST;
+        let strategy = TradeSource::Strategy {
+            strategy: StrategyRef {
+                id: "spx_oss_2m".parse().unwrap(),
+                version,
+            },
+            scanner: ScannerRef {
+                id: "spx_oss_call_2m".parse().unwrap(),
+                version,
+            },
+            plan_epoch: 7,
+            decision_id,
+        };
+        for (source, origin) in [
+            (strategy, "STRATEGY"),
+            (TradeSource::Manual { decision_id }, "MANUAL"),
+            (TradeSource::External, "EXTERNAL"),
+        ] {
+            assert_eq!(source.origin().to_string(), origin);
+        }
     }
 }

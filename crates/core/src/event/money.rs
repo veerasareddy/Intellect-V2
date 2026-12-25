@@ -128,6 +128,7 @@ pub(super) mod tests {
     };
     use crate::num::Pct;
     use crate::scope::ExecKey;
+    use crate::stored::is_its_sample;
     use crate::time::TsNs;
     use crate::trading_types::{
         Delivery, LedgerAccount, Posting, ReceiptLot, ReceiptReturn, ReportedContract, ReportedIds,
@@ -160,8 +161,8 @@ pub(super) mod tests {
             origin: ExecutionOrigin::Order(OrderFill {
                 order_id: order_id(),
                 state: OrderState::Partial,
-                filled_qty: 4,
-                avg_px: px(400),
+                filled_qty: 8,
+                avg_px: px(399),
                 reservation: usd(2_400),
             }),
             trade_id: Some(trade_id()),
@@ -336,7 +337,7 @@ pub(super) mod tests {
                 "0e73696d3a70617065723a53494d310245310101013701053330343132010a313834303032333339\
                  31010c49324b3751334d39583150300a53505857203539303043010018535058573a5350583a3230\
                  3236313131323a353930303a43000880a4e8030180a8d6b90700019b76daa87b7f5a875ca9ea93f1\
-                 ed02040480a4e80380e0e8f0110001019b76daa87b7f5a875ca9ea93f1ed01",
+                 ed020408e087e70380e0e8f0110001019b76daa87b7f5a875ca9ea93f1ed01",
             ),
             (
                 Event::ExecutionConfirmed(settled),
@@ -353,7 +354,7 @@ pub(super) mod tests {
                 "0e73696d3a70617065723a53494d310245310201013701053330343132010a313834303032333339\
                  31010c49324b3751334d39583150300a53505857203539303043010018535058573a5350583a3230\
                  3236313131323a353930303a430008a0b1ee030180a8d6b90700019b76daa87b7f5a875ca9ea93f1\
-                 ed02040480a4e80380e0e8f0110001019b76daa87b7f5a875ca9ea93f1ed0101",
+                 ed020408e087e70380e0e8f0110001019b76daa87b7f5a875ca9ea93f1ed0101",
             ),
             (
                 Event::CommissionReported(CommissionReported(fees)),
@@ -425,16 +426,12 @@ pub(super) mod tests {
         }
         let on_risk = ReceiptReturn::OnRisk {
             max_loss: usd(400),
-            net_pct: None,
-            credit_captured_pct: None,
+            net_pct: Some(Pct::from_micros(1)),
+            credit_captured_pct: Some(Pct::from_micros(2)),
             on_credit_pct: None,
         };
         let names = [figures().returns, on_risk].map(|returns| returns.to_string());
         assert_eq!(names, ["RETURN_ON_PREMIUM", "RETURN_ON_RISK"]);
-        let position = |returns: &ReceiptReturn| postcard::to_allocvec(returns).unwrap()[0];
-        assert_eq!(
-            [figures().returns, on_risk].each_ref().map(position),
-            [0, 1]
-        );
+        is_its_sample(&on_risk, "018090bcfd02000102010400");
     }
 }

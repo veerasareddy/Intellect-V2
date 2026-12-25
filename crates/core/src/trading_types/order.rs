@@ -319,6 +319,7 @@ mod tests {
             "I2",
             "I2K7Q3M9X1P",
             "I2K7Q3M9X1P00",
+            "K7Q3M9X1P0",
             "K7Q3M9X1P012",
             "i2K7Q3M9X1P0",
             "I2k7q3m9x1p0",

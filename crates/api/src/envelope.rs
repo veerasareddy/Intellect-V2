@@ -443,8 +443,8 @@ mod tests {
         let written = serde_json::to_string(&refusal).unwrap();
         let expected = concat!(
             r#"{"reason_code":"INVALID_SHAPE","#,
-            r#""message":"Intellect could not read a part of this request, so the request changed "#,
-            r#"nothing. If you typed a value, correct it; if not, open the page again","#,
+            r#""message":"Intellect could not read a part of this request, so the request "#,
+            r#"changed nothing. If you typed a value, correct it; if not, open the page again","#,
             r#""evidence":{"field":"body","problem":"why"}}"#,
         );
         assert_eq!(written, expected);
@@ -506,9 +506,9 @@ mod tests {
         let failed = message(ReasonCode::ConfigValidationFailed, failed);
         let start = "Nothing was changed: 2 value(s) cannot";
         assert!(failed.starts_with(start), "{failed}");
-        let trades = json!({"plan": "WM231K", "environment": "live", "trades": ["a", "b", "c"]});
+        let trades = json!({"plan": "WM231K", "environment": "live", "trades": ["a"]});
         let trades = message(ReasonCode::TradesNotFinal, trades);
-        let start = "3 trade(s) on the wealth plan WM231K in live are";
+        let start = "1 trade(s) on the wealth plan WM231K in live are";
         assert!(trades.starts_with(start), "{trades}");
     }
 
@@ -529,6 +529,7 @@ mod tests {
             Some(json!(null)),
             Some(json!(true)),
             Some(json!([{"field": "f"}])),
+            Some(json!(["a", 1])),
             Some(json!({"amount": "1.00"})),
         ] {
             let text = message(kind.clone());

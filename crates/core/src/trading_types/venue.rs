@@ -343,10 +343,28 @@ pub struct AccountSummary {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::num::CurrencyCode;
+    use crate::stored::is_its_sample;
 
     #[test]
     fn the_words_of_a_venue_are_not_shown_by_debug() {
         let text = VenueText("Order rejected for account DU1234567".to_owned());
         assert_eq!(format!("{text:?}"), "VenueText(36 bytes)");
+    }
+
+    #[test]
+    fn an_outcome_of_an_expiry_is_stored_at_its_permanent_position() {
+        let delivery = Delivery {
+            cash: Money::from_micros(-1, CurrencyCode::Usd),
+            settlement_px: None,
+        };
+        for (outcome, bytes) in [
+            (ExpiryOutcome::Worthless, "00"),
+            (ExpiryOutcome::CashSettled(delivery), "01010000"),
+            (ExpiryOutcome::Exercised(delivery), "02010000"),
+            (ExpiryOutcome::Assigned(delivery), "03010000"),
+        ] {
+            is_its_sample(&outcome, bytes);
+        }
     }
 }

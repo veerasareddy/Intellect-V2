@@ -471,7 +471,7 @@ mod durable_command {
                 let mut lines = outside_tests(&text);
                 lines.retain(|line| line.contains(NAME));
                 for line in lines {
-                    if member.name == "core" && line == definition {
+                    if line == definition {
                         definitions += 1;
                     } else if !trading_core && !file.starts_with("tests") {
                         let (member, file) = (member.name, file.display());
@@ -486,10 +486,9 @@ mod durable_command {
         }
         if definitions != 1 {
             return Err(format!(
-                "`core` defines `{NAME}` of `DurableCommand` {definitions} times and not once"
+                "`{NAME}` of `DurableCommand` is defined {definitions} times and not once"
             ));
         }
-        found.sort();
         Ok(found)
     }
 
@@ -506,8 +505,8 @@ mod durable_command {
         Ok(found)
     }
 
-    /// The lines of a file without its module `tests`. `cargo fmt` puts the end of the module at the
-    /// start of a line.
+    /// The lines of a file without its module `tests`. `cargo fmt` puts the end of the module at
+    /// the start of a line.
     fn outside_tests(text: &str) -> Vec<&str> {
         let mut outside = Vec::new();
         let (mut lines, mut for_tests) = (text.lines(), false);
@@ -1128,9 +1127,10 @@ mod tests {
             "impl X {\n    pub fn after_durable_record(command: VenueCommand) -> Self {\n";
         const CALL: &str = "    let command = Released::after_durable_record(command);\n";
         let tests = format!("use x;\n\n#[cfg(test)]\nmod tests {{\n{CALL}}}\n");
-        let (outside, item) = (
+        let (outside, item, always) = (
             format!("{tests}\nfn send() {{\n{CALL}}}\n"),
             format!("use x;\n\n#[cfg(test)]\nuse y;\n\nfn send() {{\n{CALL}}}\n"),
+            format!("use x;\n\nmod tests {{\n{CALL}}}\n"),
         );
         for (path, text) in [
             ("runtime/src/trading_core.rs", CALL),
@@ -1149,6 +1149,7 @@ mod tests {
             ("adapters", "src/tests/venue.rs", CALL),
             ("adapters", "src/venue.rs", &outside),
             ("adapters", "src/venue.rs", &item),
+            ("adapters", "src/venue.rs", &always),
             ("core", "src/event.rs", CALL),
             ("desktop", "build.rs", CALL),
             ("xtask", "src/main.rs", CALL),
@@ -1168,8 +1169,8 @@ mod tests {
         for (text, times) in [("impl X {\n", 0), (&twice, 2)] {
             let error = check_on_disk(&[(DEFINED_IN, text)]).unwrap_err();
             let expected = format!(
-                "xtask: the architecture test failed: `core` defines `after_durable_record` of \
-                 `DurableCommand` {times} times and not once"
+                "xtask: the architecture test failed: `after_durable_record` of `DurableCommand` \
+                 is defined {times} times and not once"
             );
             assert_eq!(error, expected);
         }

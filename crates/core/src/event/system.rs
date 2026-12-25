@@ -140,8 +140,8 @@ pub(super) mod tests {
             positions: vec![PositionAtStop {
                 position: exposure(),
                 qty: Qty::new(10),
-                simulated: true,
-                protection: StopProtection::WithEngine,
+                simulated: false,
+                protection: StopProtection::ExitRuns,
             }],
             orders: vec![OpenOrderAtStop {
                 order_id: order_id(),
@@ -157,7 +157,7 @@ pub(super) mod tests {
         let manual_route = ManualRoute::Account;
         let dry_run = ModeChanged::DryRun {
             environment: Environment::Live,
-            on: true,
+            on: false,
         };
         let route = ModeChanged::ManualRoute {
             environment: Environment::Paper,
@@ -168,7 +168,7 @@ pub(super) mod tests {
             (ModeChanged::StartSafe, "00"),
             (ModeChanged::GoLive { manual_route }, "0100"),
             (ModeChanged::NoPaperAccount, "02"),
-            (dry_run, "030101"),
+            (dry_run, "030100"),
             (route, "040001"),
             (ModeChanged::Environment(Environment::Live), "0501"),
             (ModeChanged::KillSwitch { engaged: true }, "0601"),
@@ -177,7 +177,7 @@ pub(super) mod tests {
             (
                 stop,
                 "09010e73696d3a70617065723a53494d310018535058573a5350583a32303236313131323a353930\
-                 303a4314010101019b76daa87b7f5a875ca9ea93f1ed020e73696d3a70617065723a53494d311853\
+                 303a4314000201019b76daa87b7f5a875ca9ea93f1ed020e73696d3a70617065723a53494d311853\
                  5058573a5350583a32303236313131323a353930303a430005010b0203",
             ),
             (
@@ -199,7 +199,7 @@ pub(super) mod tests {
             first_ts: TsNs(1_000_000_000),
             last_ts: TsNs(2_000_000_000),
             times: 3,
-            last_event_id: alert_id,
+            last_event_id: EventId::from_bytes(*trade_id().as_bytes()).unwrap(),
             acknowledged_ts: Some(TsNs(1_500_000_000)),
         };
         let venue = |state| {
@@ -218,7 +218,7 @@ pub(super) mod tests {
                 Event::AlertIntentCreated(alert),
                 "019b76daa87b7f5a875ca9ea93f1ed04116f726465722e72656a65637465642e76310556454e5545\
                  02019b76daa87b7f5a875ca9ea93f1ed02010852656a656374656480a8d6b90780d0acf30e03019b\
-                 76daa87b7f5a875ca9ea93f1ed040180bcc1960b",
+                 76daa87b7f5a875ca9ea93f1ed010180bcc1960b",
             ),
             (venue(refused), "020001"),
             (venue(VenueState::Ready), "0205"),
