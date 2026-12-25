@@ -10,4 +10,5 @@
 #![cfg_attr(test, allow(clippy::float_arithmetic))]
 
 pub mod feed;
+pub mod sim;
 pub mod venue;

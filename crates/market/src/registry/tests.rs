@@ -184,7 +184,7 @@ fn t_a_018_every_refusal_has_its_registered_reason() {
     };
     let unknown = Refusal::CalendarUnknown {
         instrument: InstrumentId::Vix,
-        from: date("20261224"),
+        from: date("20260102"),
         to: date("20271231"),
     };
     let changed = Refusal::SeriesChanged {
@@ -196,7 +196,7 @@ fn t_a_018_every_refusal_has_its_registered_reason() {
     let calendar = || {
         vec![
             ("instrument", text("SPX")),
-            ("from", text("20261224")),
+            ("from", text("20260102")),
             ("to", text("20271231")),
         ]
     };
@@ -221,11 +221,11 @@ fn t_a_018_every_refusal_has_its_registered_reason() {
         ),
         (
             unknown,
-            "VIX has no session for this in its calendar, which goes from 20261224 to 20271231",
+            "VIX has no session for this in its calendar, which goes from 20260102 to 20271231",
             "CALENDAR_UNKNOWN",
             vec![
                 ("instrument", text("VIX")),
-                ("from", text("20261224")),
+                ("from", text("20260102")),
                 ("to", text("20271231")),
             ],
         ),
@@ -450,7 +450,7 @@ fn no_record(expiry: &str, version: Option<NonZeroU32>) -> Result<OptionSeries, 
         expiry: date(expiry),
         version,
         instrument: InstrumentId::Spx,
-        from: date("20261224"),
+        from: date("20260102"),
         to: date("20271231"),
     })
 }
@@ -465,11 +465,9 @@ fn a_record_that_is_missing_is_not_a_missing_session() {
     let saturday = version("20270116").unwrap_err();
     assert!(matches!(saturday, Refusal::CalendarUnknown { .. }));
     // The first record begins after the calendar.
-    let from = ("from = \"20261224\"", "from = \"20270104\"");
-    let registry = changed(SPX_FILE, from.0, from.1).unwrap();
     let series = |day| registry.series(UnderlyingId::Spx, &spxw, date(day));
-    assert_eq!(series("20261231"), no_record("20261231", None));
-    assert!(series("20270104").is_ok());
+    assert_eq!(series("20261223"), no_record("20261223", None));
+    assert!(series("20261224").is_ok());
 }
 
 #[test]
@@ -522,8 +520,15 @@ fn t_areq_030_a_change_of_meaning_is_refused_while_a_position_is_open() {
 #[test]
 fn t_areq_032_both_clock_changes_and_an_early_close_give_the_right_moments() {
     let registry = shipped();
-    // The clocks change on 2027-03-14 and on 2027-11-07; 2027-11-26 closes early.
+    // The clocks change on 2026-03-08, 2026-11-01, 2027-03-14 and 2027-11-07. The day before
+    // Independence Day is a usual one in 2026.
     for (day, new_york, close, extended) in [
+        ("2026-03-06", "-05:00", "16:00", "20:00"),
+        ("2026-03-09", "-04:00", "16:00", "20:00"),
+        ("2026-07-02", "-04:00", "16:00", "20:00"),
+        ("2026-10-30", "-04:00", "16:00", "20:00"),
+        ("2026-11-02", "-05:00", "16:00", "20:00"),
+        ("2026-11-27", "-05:00", "13:00", "17:00"),
         ("2027-03-12", "-05:00", "16:00", "20:00"),
         ("2027-03-15", "-04:00", "16:00", "20:00"),
         ("2027-11-05", "-04:00", "16:00", "20:00"),
@@ -587,16 +592,16 @@ fn the_session_moves_on_when_the_regular_hours_end() {
     let next = |id, now: &str| registry.session(id, utc(now)).map(|session| session.date);
     let (spx, spy) = (InstrumentId::Spx, InstrumentId::Spy);
     // The first moment of the calendar, and the one before it.
-    assert_eq!(next(spy, "2026-12-24T00:00:00-05:00"), Ok(date("20261224")));
+    assert_eq!(next(spy, "2026-01-02T00:00:00-05:00"), Ok(date("20260102")));
     let unknown = |instrument| {
-        let (from, to) = (date("20261224"), date("20271231"));
+        let (from, to) = (date("20260102"), date("20271231"));
         Err(Refusal::CalendarUnknown {
             instrument,
             from,
             to,
         })
     };
-    assert_eq!(next(spy, "2026-12-23T23:59:59-05:00"), unknown(spy));
+    assert_eq!(next(spy, "2026-01-01T23:59:59-05:00"), unknown(spy));
     // The day closes early, then comes Christmas and a weekend. The shares have extended hours, and
     // the session date moves all the same.
     assert_eq!(next(spy, "2026-12-24T12:59:59-05:00"), Ok(date("20261224")));
@@ -608,21 +613,23 @@ fn the_session_moves_on_when_the_regular_hours_end() {
 
 #[test]
 fn a_series_without_a_session_is_unknown() {
-    let registry = shipped();
+    // With records of both classes that are as old as the calendar.
+    let from = (SPX_FILE, "from = \"20261224\"", "from = \"20260102\"");
+    let registry = changed_in(&[from; 2]).unwrap();
     let series = |name: &str, day| registry.series(UnderlyingId::Spx, &class(name), date(day));
     let unknown = Refusal::CalendarUnknown {
         instrument: InstrumentId::Spx,
-        from: date("20261224"),
+        from: date("20260102"),
         to: date("20271231"),
     };
     // Before and after the calendar, a holiday, a Saturday.
-    for day in ["20261223", "20280103", "20270326", "20270116"] {
+    for day in ["20251231", "20280103", "20270326", "20270116"] {
         assert_eq!(series("SPXW", day), Err(unknown.clone()), "{day}");
     }
-    assert!(series("SPXW", "20261224").is_ok());
+    assert!(series("SPXW", "20260102").is_ok());
     // The session before the first one is not known.
-    assert_eq!(series("SPX", "20261224"), Err(unknown));
-    assert!(series("SPX", "20261228").is_ok());
+    assert_eq!(series("SPX", "20260102"), Err(unknown));
+    assert!(series("SPX", "20260105").is_ok());
     // A class without any record is not unknown for a day: it is outside the set.
     let class = class("SPXX");
     assert_eq!(
@@ -650,8 +657,9 @@ fn both_calendars_have_the_same_sessions() {
     };
     let index = days(&registry.spx);
     assert_eq!(index, days(&registry.spy));
-    // The weekdays from 2026-12-24 to 2027-12-31 without the eleven holidays.
-    assert_eq!(index.len(), 267 - 11);
+    // The weekdays from 2026-01-02 to 2027-12-31 without the nine holidays of 2026 that come after
+    // New Year's Day and the ten of 2027.
+    assert_eq!(index.len(), 521 - 19);
 }
 
 #[test]
@@ -676,7 +684,7 @@ fn a_wrong_calendar_is_refused_with_its_line_and_the_reason() {
             "OTHER",
             "another calendar",
         ),
-        ("version = 1", "version = 0", "version = 0", "invalid value"),
+        ("version = 2", "version = 0", "version = 0", "invalid value"),
         (
             "to = \"20271231\"",
             "to = \"20261223\"",
@@ -690,16 +698,16 @@ fn a_wrong_calendar_is_refused_with_its_line_and_the_reason() {
             "not after the open",
         ),
         ("open = \"08:30\"", "open = \"8:30\"", "8:30", "not HH:MM"),
-        ("\"20270118\"", "\"20270101\"", "Martin", "do not rise"),
+        ("\"20260216\"", "\"20260119\"", "Presidents", "do not rise"),
         (
-            "\"20270118\"",
-            "\"20270117\"",
+            "\"20260119\"",
+            "\"20260118\"",
             "Martin",
             "Saturday or a Sunday",
         ),
         (
-            "\"20270118\"",
-            "\"20270132\"",
+            "\"20260119\"",
+            "\"20260132\"",
             "Martin",
             "not a calendar date",
         ),
@@ -1137,8 +1145,8 @@ fn a_shipped_file_changes_only_with_its_version() {
         })
         .collect();
     let pinned = [
-        "content/calendars/cboe_index_options.toml version = 1 a746b473bbb7bd28",
-        "content/calendars/us_equity_options.toml version = 1 f11ec5dad8dbc8ba",
+        "content/calendars/cboe_index_options.toml version = 2 17b26b8cc9e92206",
+        "content/calendars/us_equity_options.toml version = 2 411c58fb7dcf9f5b",
         "content/fees/ibkr.toml version = 1 9b6305368b0e7b94",
         "content/fees/tastytrade.toml version = 1 53c14245fd6b5800",
         "content/instruments/qqq.toml version = 1 d80f5e6e3f96ce5e",
