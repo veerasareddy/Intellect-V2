@@ -8,11 +8,15 @@
 // the suite that no test here calls is dead code, and the gate refuses it.
 #[path = "../src/contract_suite.rs"]
 mod contract_suite;
+#[path = "../src/memory_store.rs"]
+mod memory_store;
 
 use api::envelope::read_request;
 use api::ops::transport::{OneTopic, Topic, TopicCall, TopicList};
 use contract_suite::{Failure, Transport};
-use runtime::engine::{DataDir, Engine, RandomIds, Subscription, SystemClock};
+use memory_store::MemoryStore;
+use runtime::engine::{DataDir, Engine, EngineError, RandomIds, Subscription, SystemClock};
+use serde_json::Value;
 use std::error::Error;
 use std::fs;
 use std::path::PathBuf;
@@ -37,8 +41,25 @@ struct InProcess {
 }
 
 impl InProcess {
-    fn current(&self) -> Result<&Subscription, &'static str> {
-        self.subscriptions.last().ok_or("no subscription")
+    fn current(&self) -> Result<&Subscription, EngineError> {
+        self.subscriptions.last().ok_or(EngineError::NotSubscribed)
+    }
+
+    fn transport(&mut self, call: Value) -> Result<(), EngineError> {
+        let read = read_request(call.clone());
+        let name = call["op"].as_str().unwrap();
+        match read.map_err(|refusal| self.engine.refuse(name, refusal))? {
+            TopicCall::Subscribe(TopicList { topics }) => {
+                for topic in topics {
+                    self.subscriptions.push(self.engine.subscribe(topic)?);
+                }
+                Ok(())
+            }
+            TopicCall::Unsubscribe(_) => self.engine.unsubscribe(self.current()?.id),
+            TopicCall::Resync(OneTopic {
+                topic: Topic::Config,
+            }) => self.engine.resync(self.current()?.id),
+        }
     }
 }
 
@@ -50,8 +71,9 @@ impl Transport for InProcess {
         let dir = Temp(path);
         let data = DataDir::open(Some(&dir.0))?;
         let clock = Arc::new(SystemClock::start());
+        let store = Arc::new(MemoryStore::default());
         Ok(Self {
-            engine: Engine::start(&data, clock, Box::new(RandomIds))?,
+            engine: Engine::start(&data, clock, Box::new(RandomIds), store)?,
             subscriptions: Vec::new(),
             _dir: dir,
         })
@@ -63,19 +85,10 @@ impl Transport for InProcess {
     }
 
     fn call(&mut self, call: &str) -> Result<String, Box<dyn Error>> {
-        match read_request(serde_json::from_str(call)?) {
-            Err(refusal) => return Ok(serde_json::to_string(&refusal)?),
-            Ok(TopicCall::Subscribe(TopicList { topics })) => {
-                for topic in topics {
-                    self.subscriptions.push(self.engine.subscribe(topic)?);
-                }
-            }
-            Ok(TopicCall::Unsubscribe(_)) => self.engine.unsubscribe(self.current()?.id)?,
-            Ok(TopicCall::Resync(OneTopic {
-                topic: Topic::Config,
-            })) => self.engine.resync(self.current()?.id)?,
+        match self.transport(serde_json::from_str(call)?) {
+            Err(EngineError::Refused(refusal)) => Ok(serde_json::to_string(&refusal)?),
+            done => Ok(done.map(|()| "null".to_owned())?),
         }
-        Ok("null".to_owned())
     }
 
     fn event(&mut self) -> Result<String, Box<dyn Error>> {
@@ -86,6 +99,31 @@ impl Transport for InProcess {
         let messages = &self.current()?.messages;
         Ok(messages.recv_timeout(Duration::from_secs(60))?)
     }
+}
+
+#[test]
+fn t_api_001_owner_create_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_001_owner_create::<InProcess>()
+}
+
+#[test]
+fn t_api_002_session_login_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_002_session_login::<InProcess>()
+}
+
+#[test]
+fn t_api_003_session_logout_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_003_session_logout::<InProcess>()
+}
+
+#[test]
+fn t_api_005_system_status_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_005_system_status::<InProcess>()
+}
+
+#[test]
+fn t_api_180_owner_confirm_recovery_code_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_180_owner_confirm_recovery_code::<InProcess>()
 }
 
 #[test]

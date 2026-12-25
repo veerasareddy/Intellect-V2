@@ -2,11 +2,16 @@
 
 use std::error::Error;
 
-/// Every command of the app: the four operations and the three transport calls of 19 §5. Declared
-/// here, each has a permission of its own, and the capability file decides which the window may
-/// call.
+/// Every command of the app: the operations of this build and the three transport calls of 19 §5.
+/// Declared here, each has a permission of its own, and the capability file decides which the
+/// window may call.
 const COMMANDS: &[&str] = &[
     "system_version",
+    "system_status",
+    "owner_create",
+    "owner_confirm_recovery_code",
+    "session_login",
+    "session_logout",
     "config_section",
     "config_save_draft",
     "config_apply",

@@ -10,6 +10,8 @@ use crate::self_check::{self, Check};
 use crate::{context, dev_server, may_navigate};
 use runtime::engine::{DataDir, Engine, RandomIds, StartError, SystemClock};
 use runtime::log;
+use runtime::owner::keychain::Keychain;
+use runtime::owner::store::SecretStore;
 use std::env;
 use std::fmt::Display;
 use std::fs;
@@ -50,7 +52,11 @@ pub fn run() -> ExitCode {
         check.fail("the data directory is new", "it has a database".to_owned());
         return check.finish();
     }
-    let (engine, raise_request, bridge) = match start(options.data_dir.as_deref()) {
+    let started = start(options.data_dir.as_deref(), |dir| match &check {
+        None => Ok(Arc::new(Keychain)),
+        Some(check) => check.secret_store(dir),
+    });
+    let (engine, raise_request, bridge) = match started {
         Start::Elsewhere => {
             return check.map_or(ExitCode::SUCCESS, |check| {
                 let why = "another app runs on this data directory".to_owned();
@@ -170,13 +176,18 @@ enum Start {
 }
 
 /// Starts the engine with its log, as `intellect-headless` does, on the data directory of this
-/// system or on `given`.
-fn start(given: Option<&Path>) -> Start {
-    let dir = match DataDir::open(given) {
-        Ok(dir) => dir,
-        Err(error) => {
-            complain(&error);
-            return Start::Failed(error.to_string());
+/// system or on `given`. `secret_store` gives the store for this directory, or why there is none.
+fn start(
+    given: Option<&Path>,
+    secret_store: impl FnOnce(&DataDir) -> Result<Arc<dyn SecretStore>, String>,
+) -> Start {
+    let opened = DataDir::open(given).map_err(|error| error.to_string());
+    let opened = opened.and_then(|dir| Ok((secret_store(&dir)?, dir)));
+    let (store, dir) = match opened {
+        Ok(opened) => opened,
+        Err(why) => {
+            complain(&why);
+            return Start::Failed(why);
         }
     };
     let clock = Arc::new(SystemClock::start());
@@ -184,7 +195,7 @@ fn start(given: Option<&Path>) -> Start {
     if let Err(error) = log::start(&dir, clock.clone()) {
         complain(&error);
     }
-    match Engine::start(&dir, clock, Box::new(RandomIds)) {
+    match Engine::start(&dir, clock, Box::new(RandomIds), store) {
         Ok(engine) => Start::Running {
             engine: Arc::new(engine),
             raise_request: dir.raise_request(),
@@ -288,6 +299,7 @@ fn watch<R: Runtime>(app: &AppHandle<R>, raise_request: &Path) {
 mod tests {
     use super::*;
     use runtime::engine::{DataDir, EngineError, RandomIds, SystemClock};
+    use runtime::memory_store::MemoryStore;
     use std::fs;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::channel;
@@ -316,8 +328,12 @@ mod tests {
 
     fn engine(dir: &Temp) -> Arc<Engine> {
         let dir = DataDir::open(Some(&dir.0)).unwrap();
-        let clock = Arc::new(SystemClock::start());
-        Arc::new(Engine::start(&dir, clock, Box::new(RandomIds)).unwrap())
+        let (clock, store) = (Arc::new(SystemClock::start()), MemoryStore::default());
+        Arc::new(Engine::start(&dir, clock, Box::new(RandomIds), Arc::new(store)).unwrap())
+    }
+
+    fn start(given: &Path) -> Start {
+        super::start(Some(given), |_| Ok(Arc::new(MemoryStore::default())))
     }
 
     /// An app without the icon of the real one: a debug build puts that icon into the Dock when its
@@ -363,13 +379,13 @@ mod tests {
         let Start::Running {
             engine,
             raise_request,
-        } = start(Some(&temp.0))
+        } = start(&temp.0)
         else {
             panic!("no engine");
         };
         assert_eq!(raise_request, temp.0.join("raise.request"));
         assert!(!raise_request.exists());
-        assert!(matches!(start(Some(&temp.0)), Start::Elsewhere));
+        assert!(matches!(start(&temp.0), Start::Elsewhere));
         assert!(raise_request.exists());
         let log = fs::read_to_string(temp.0.join("logs").join("intellect.log")).unwrap();
         assert!(log.contains("the engine started"), "{log}");
@@ -381,13 +397,22 @@ mod tests {
 
         let damaged = Temp::new("damaged");
         fs::write(damaged.0.join("intellect.db"), "not a database".repeat(100)).unwrap();
-        let why = failure(start(Some(&damaged.0)));
+        let why = failure(start(&damaged.0));
         assert!(why.starts_with("the engine did not start: "), "{why}");
         let log = fs::read_to_string(temp.0.join("logs").join("intellect.log")).unwrap();
         assert!(log.contains("ERROR") && log.contains(&why), "{log}");
 
-        let why = failure(start(Some(Path::new("relative"))));
+        let why = failure(start(Path::new("relative")));
         assert!(why.contains("not an absolute path"), "{why}");
+
+        // A folder that is refused stays as it is.
+        let other = Temp::new("other");
+        let refused = |_: &DataDir| Err("not this folder".to_owned());
+        assert_eq!(
+            failure(super::start(Some(&other.0), refused)),
+            "not this folder"
+        );
+        assert_eq!(fs::read_dir(&other.0).unwrap().count(), 0);
 
         log_panics();
         let panicked = thread::spawn(|| panic!("no tray")).join();
@@ -400,7 +425,7 @@ mod tests {
     /// The source of `run` and `build` without its spaces: the wiring that neither the mock runtime
     /// nor the self-check on the real window shows.
     #[test]
-    fn the_window_opens_no_other_and_keeps_nothing_beside_a_given_data_directory() {
+    fn the_wiring_of_the_window_the_data_directory_and_the_secret_store_is_the_specified_one() {
         let source = include_str!("lifecycle.rs");
         let source = source.split("#[cfg(test)]").next().unwrap();
         let source: String = source.split_whitespace().collect();
@@ -410,6 +435,11 @@ mod tests {
         assert!(source.contains(".incognito(private)"));
         assert!(source.contains("letprivate=options.data_dir.is_some();"));
         assert!(source.contains("pubfnrun()->ExitCode{log_panics();"));
+        // Only a self-check has another secret store than that of the computer.
+        let store = "letstarted=start(options.data_dir.as_deref(),|dir|match&check{\
+                     None=>Ok(Arc::new(Keychain)),Some(check)=>check.secret_store(dir),});";
+        assert!(source.contains(store), "{source}");
+        assert_eq!(source.matches("Engine::start(").count(), 1);
         let quit = "letfailed=self_check::quits_a_failed_check(&event,seen.as_deref());\
                     on_event(app,event,kept.as_deref());iffailed{process::exit(1);}";
         assert!(source.contains(quit), "{source}");

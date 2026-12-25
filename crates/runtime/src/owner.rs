@@ -4,8 +4,9 @@
 //! store can ask the person something, so the core thread, for which everything else waits, does
 //! neither. It knows whether the session is open and what a locked app may show.
 
+pub mod keychain;
 mod secret;
-pub mod session;
+pub(crate) mod session;
 pub mod store;
 
 use crate::config_authority::Fault;
@@ -32,7 +33,7 @@ const WAIT_FROM: i64 = 5;
 const WAIT_NS: i64 = 30 * SECOND_NS;
 const SECOND_NS: i64 = 1_000_000_000;
 
-pub struct Owner {
+pub(crate) struct Owner {
     core: ToCore,
     clock: Arc<dyn Clock>,
     store: Arc<dyn SecretStore>,
@@ -97,8 +98,9 @@ impl Owner {
                     .ask(move |core| core.owner.earlier_install = earlier)
             }
         };
-        if let Err(error) = read {
-            tracing::error!("the start could not read the owner's sign-in: {error}");
+        // Any other error says that the engine has stopped in the meantime.
+        if let Err(EngineError::Refused(refusal)) = read {
+            tracing::error!("the start could not read the owner's sign-in: {refusal}");
         }
     }
 
@@ -107,9 +109,11 @@ impl Owner {
     pub fn create(&self, command: CommandEnvelope<OwnerCreate>) -> Result<SignedIn, EngineError> {
         let (command_id, key) = (command.command_id, command.idempotency_key);
         self.once(key, |sign_in| {
-            let earlier = self.core.ask(move |core| core.command_of(&key))?;
+            let earlier = self
+                .core
+                .ask(move |core| core.command_of(&key, command_id))?;
             if let Some(earlier) = earlier.map_err(halted)? {
-                return Ok(signed_in(earlier.unwrap_or(command_id), None));
+                return Ok(signed_in(earlier, None));
             }
             if sign_in.install_id.is_some() {
                 let evidence = [("operation", text("owner.create"))];
@@ -174,16 +178,22 @@ impl Owner {
     ) -> Result<Accepted, EngineError> {
         let (command_id, key) = (command.command_id, command.idempotency_key);
         let answer = self.once(key, |sign_in| {
+            let earlier = self
+                .core
+                .ask(move |core| core.command_of(&key, command_id))?;
             // A journal that cannot be read holds up no change of the sign-in.
-            if let Ok(Some(earlier)) = self.core.ask(move |core| core.command_of(&key))? {
-                return Ok(signed_in(earlier.unwrap_or(command_id), None));
+            if let Ok(Some(earlier)) = earlier {
+                return Ok(signed_in(earlier, None));
             }
             let code = counted(&command.body.recovery_code);
             let (Some(install_id), Some(item)) = (&sign_in.install_id, &sign_in.item) else {
                 return Err(not_offered());
             };
             let digest = digest(&code);
-            if !sign_in.offered.is_some_and(|offered| are_equal(&offered, &digest)) {
+            if !sign_in
+                .offered
+                .is_some_and(|offered| are_equal(&offered, &digest))
+            {
                 return Err(not_offered());
             }
             let item = item.with_code(&code)?;
@@ -284,7 +294,10 @@ impl SignIn {
         if self.wrong_in_a_row >= WAIT_FROM {
             self.waits_since = Some(now);
         }
-        let evidence = [("wrong_in_a_row", EvidenceValue::Integer(self.wrong_in_a_row))];
+        let evidence = [(
+            "wrong_in_a_row",
+            EvidenceValue::Integer(self.wrong_in_a_row),
+        )];
         Err(Reason::new(ReasonCode::SignInRefused, evidence))
     }
 }
@@ -664,7 +677,8 @@ mod tests {
         assert_eq!(install.changes().len(), 1);
         let name = owner_item(&install.install_id());
         assert!(!left.contains(&name));
-        assert_wrong(&install.login("the first password"), 1);
+        // A new owner is no right entry, so the count goes on.
+        assert_wrong(&install.login("the first password"), 2);
         offered(&install.login("the second password"));
     }
 

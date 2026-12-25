@@ -6,21 +6,34 @@ edition.workspace = true
 name = "intellect-headless"
 path = "src/bin/headless.rs"
 
+# These two start the program, and only with this feature it keeps the owner's secrets in memory.
+# `cargo test --workspace` switches it on.
+[[test]]
+name = "contract_headless"
+required-features = ["contract-suite"]
+
+[[test]]
+name = "headless"
+required-features = ["contract-suite"]
+
 [dependencies]
 api = { path = "../api" }
 argon2.workspace = true
 core = { path = "../core" }
 getrandom.workspace = true
 hdrhistogram = { workspace = true, optional = true }
+keyring.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 storage = { path = "../storage" }
 tracing.workspace = true
 tracing-subscriber.workspace = true
+# Only the name of the type that an id source gives. Ids are made in `core` alone.
+uuid.workspace = true
 
 [features]
-# For tests only: the contract test suite, which `desktop` runs over its bridge. The tests of this
-# crate include the file by its path, so `cargo test` runs them without the feature.
+# For tests only: the contract test suite, which `desktop` runs over its bridge, and the secret
+# store in memory. The tests of this crate include both files by their paths.
 contract-suite = []
 # `intellect-headless measure-commit` (M0-52). No build that trades has it.
 measure = ["dep:hdrhistogram", "storage/measure"]

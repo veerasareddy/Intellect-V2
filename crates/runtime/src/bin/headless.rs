@@ -9,6 +9,7 @@ use runtime::engine::{
     DataDir, Engine, EngineError, RandomIds, StartError, SubscriberId, Subscription, SystemClock,
 };
 use runtime::log;
+use runtime::owner::store::SecretStore;
 use serde_json::{Value, json};
 use std::env;
 use std::fmt::Display;
@@ -21,6 +22,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use storage::instance::InstanceLock;
 use storage::rebuild::{RebuildError, Rebuilt, rebuild};
+
+#[cfg(any(test, feature = "contract-suite"))]
+#[path = "../memory_store.rs"]
+mod memory_store;
 
 const USAGE: &str = "usage: intellect-headless serve <data directory> | \
                      rebuild-projections <data directory> <folder> | --help";
@@ -112,7 +117,7 @@ fn start_engine(dir: &Path) -> Result<Engine, Failure> {
     if let Err(error) = log::start(&dir, clock.clone()) {
         complain(error);
     }
-    Engine::start(&dir, clock, Box::new(RandomIds)).map_err(|error| {
+    Engine::start(&dir, clock, Box::new(RandomIds), secret_store()).map_err(|error| {
         let message = format!("the engine did not start: {error}");
         match error {
             // The line is in the log of the engine that runs, and that one has no fault.
@@ -121,6 +126,18 @@ fn start_engine(dir: &Path) -> Result<Engine, Failure> {
         }
         failed(error)
     })
+}
+
+/// That of the computer.
+#[cfg(not(any(test, feature = "contract-suite")))]
+fn secret_store() -> Arc<dyn SecretStore> {
+    Arc::new(runtime::owner::keychain::Keychain)
+}
+
+/// The tests start this program too, and none may touch the store of the computer.
+#[cfg(any(test, feature = "contract-suite"))]
+fn secret_store() -> Arc<dyn SecretStore> {
+    Arc::new(memory_store::MemoryStore::default())
 }
 
 /// `cargo xtask` starts the program in another folder than the caller's.
@@ -283,10 +300,14 @@ impl<W: Write + Send + 'static> Session<W> {
         // The engine refuses what is not JSON.
         let call: Value = serde_json::from_str(line).unwrap_or_default();
         match call.get("op").and_then(Value::as_str) {
-            Some("subscribe" | "unsubscribe" | "resync") => match read_request(call) {
-                Ok(call) => self.transport(call, events).map(|()| "null".to_owned()),
-                Err(refusal) => written(&refusal),
-            },
+            Some(name @ ("subscribe" | "unsubscribe" | "resync")) => {
+                let read = read_request(call.clone());
+                let read = read.map_err(|refusal| self.engine.refuse(name, refusal));
+                match read.and_then(|call| self.transport(call, events)) {
+                    Err(EngineError::Refused(refusal)) => written(&refusal),
+                    done => done.map(|()| "null".to_owned()),
+                }
+            }
             _ => self.engine.dispatch(line),
         }
     }
@@ -394,7 +415,7 @@ mod tests {
 
         fn start(&self) -> Result<Engine, StartError> {
             let clock = Arc::new(SystemClock::start());
-            Engine::start(&self.0, clock, Box::new(RandomIds))
+            Engine::start(&self.0, clock, Box::new(RandomIds), secret_store())
         }
 
         fn engine(&self) -> Engine {

@@ -59,6 +59,24 @@ impl fmt::Debug for Failure {
 
 impl Error for Failure {}
 
+/// The request that creates the owner and opens their session. The tests of the hosts send it too.
+pub const OWNER: &str = r#"{"op":"owner.create","request":{
+    "command_id":"019b76da-a87b-7f5a-875c-000000000000",
+    "idempotency_key":"0000000000000000000000000000000000000000000000000000000000000000",
+    "body":{"password":"correct horse battery","password_again":"correct horse battery"}
+}}"#;
+
+/// The password in `OWNER`.
+const PASSWORD: &str = "correct horse battery";
+
+/// The operations that a locked app answers (19 §1).
+const WHILE_LOCKED: [&str; 4] = [
+    "system.version",
+    "system.status",
+    "owner.create",
+    "session.login",
+];
+
 /// The file that the page compares the answer of `system.version` with.
 const VERSION_OF_THE_PAGE: &str = include_str!("../../../ui/src/contract/version.ts");
 
@@ -69,6 +87,105 @@ const DRAFT_16: &str = "263655c15687bdbba2a2988f499086dbcd03c16bc119353a71fe5661
 
 /// 2026-01-01 in nanoseconds. A time in another unit is far below it.
 const START_OF_2026: i64 = 1_767_225_600_000_000_000;
+
+pub fn t_api_001_owner_create<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::start("t-api-001")?;
+    let new = |password: &str, again: &str| json!({"password": password, "password_again": again});
+    for (n, password, again, problem) in [
+        (1, "short", "short", "it has fewer than 12 characters"),
+        (2, PASSWORD, "short", "the two entries differ"),
+    ] {
+        let refused = page.request("owner.create", command(n, new(password, again)))?;
+        let message = format!("The new password was not accepted: {problem}. Enter it again");
+        let evidence = json!({"problem": problem});
+        is_refusal(&refused, "PASSWORD_NOT_ACCEPTED", &message, evidence)?;
+    }
+    page.is_locked()?;
+    page.create_owner()?;
+    page.section_is(1, 14)?;
+    // The same command again: accepted, and without the code.
+    same(&page.request("owner.create", owner())?, accepted(0))?;
+    let second = page.request("owner.create", command(3, new(PASSWORD, PASSWORD)))?;
+    let message = "Intellect already has an owner on this computer. Sign in, or use the recovery code";
+    let evidence = json!({"operation": "owner.create"});
+    is_refusal(&second, "OWNER_EXISTS", message, evidence)
+}
+
+pub fn t_api_002_session_login<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::open("t-api-002")?;
+    page.logout(1)?;
+    page.is_wrong(2, 1)?;
+    page.is_locked()?;
+    // No recovery code is confirmed yet, so the sign-in offers a new one.
+    let code = is_offered(&page.login(3, PASSWORD)?, 3)?;
+    page.section_is(1, 14)?;
+    let confirm = command(4, json!({"recovery_code": code}));
+    same(&page.request("owner.confirm_recovery_code", confirm)?, accepted(4))?;
+    page.logout(5)?;
+    same(&page.login(6, PASSWORD)?, accepted(6))?;
+    // From the fifth wrong entry in a row on, the right one is not read either.
+    for in_a_row in 1..=5 {
+        page.is_wrong(10 + in_a_row, in_a_row)?;
+    }
+    let found = page.login(20, PASSWORD)?;
+    let seconds_left = part(&found, "/evidence/seconds_left");
+    let left = seconds_left.as_i64().filter(|left| (1..=30).contains(left));
+    let left = left.ok_or_else(|| different("1 to 30 seconds", seconds_left))?;
+    let message = format!("Too many wrong entries. Try again in {left} seconds");
+    let evidence = json!({"seconds_left": left});
+    is_refusal(&found, "SIGN_IN_WAIT", &message, evidence)?;
+    // The session that is open goes on.
+    page.section_is(1, 14)
+}
+
+pub fn t_api_003_session_logout<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::open("t-api-003")?;
+    page.done(json!({"op": "subscribe", "topics": ["config"]}))?;
+    page.next_event()?;
+    page.logout(1)?;
+    page.is_locked()?;
+    // Neither a new subscription nor more of the one that was open.
+    for call in [
+        json!({"op": "subscribe", "topics": ["config"]}),
+        json!({"op": "resync", "topic": "config"}),
+    ] {
+        let found = page.call(call.clone())?;
+        is_not_logged_in(&found, is_text(part(&call, "/op"))?)?;
+    }
+    page.done(json!({"op": "unsubscribe", "topics": ["config"]}))?;
+    is_offered(&page.login(2, PASSWORD)?, 2)?;
+    page.section_is(1, 14)
+}
+
+pub fn t_api_005_system_status<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::start("t-api-005")?;
+    let status = |state: &str| {
+        let owner = json!({"state": state, "earlier_install": false});
+        json!({"data_state": "READY", "owner": owner})
+    };
+    same(&page.request("system.status", json!({}))?, status("NONE"))?;
+    page.create_owner()?;
+    same(&page.request("system.status", json!({}))?, status("PRESENT"))?;
+    page.logout(1)?;
+    same(&page.request("system.status", json!({}))?, status("PRESENT"))
+}
+
+pub fn t_api_180_owner_confirm_recovery_code<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::start("t-api-180")?;
+    let first = page.create_owner()?;
+    let second = is_offered(&page.login(1, PASSWORD)?, 1)?;
+    let confirm = |n: u32, code: &str| command(n, json!({"recovery_code": code}));
+    // Only the code that was offered last can be confirmed, and only once.
+    for (n, code, is_right) in [(2, &first, false), (3, &second, true), (4, &second, false)] {
+        let found = page.request("owner.confirm_recovery_code", confirm(n, code))?;
+        if is_right {
+            same(&found, accepted(n))?;
+        } else {
+            is_invalid_shape(&found, "recovery_code")?;
+        }
+    }
+    same(&page.login(5, PASSWORD)?, accepted(5))
+}
 
 pub fn t_api_006_system_version<T: Transport>() -> Result<(), Failure> {
     let mut page = Page::<T>::start("t-api-006")?;
@@ -83,14 +200,14 @@ pub fn t_api_006_system_version<T: Transport>() -> Result<(), Failure> {
 }
 
 pub fn t_api_065_config_section<T: Transport>() -> Result<(), Failure> {
-    let mut page = Page::<T>::start("t-api-065")?;
+    let mut page = Page::<T>::open("t-api-065")?;
     page.section_is(1, 14)?;
     page.change(1, 15)?;
     page.section_is(2, 15)
 }
 
 pub fn t_api_066_config_save_draft<T: Transport>() -> Result<(), Failure> {
-    let mut page = Page::<T>::start("t-api-066")?;
+    let mut page = Page::<T>::open("t-api-066")?;
     let saved = |n: u32, hash: &str| json!({"command_id": id(n), "draft_hash": hash});
     let keep = |keep: i64| json!({"backups.keep": keep});
     same(&page.save(1, keep(15))?, saved(1, DRAFT_15))?;
@@ -107,7 +224,7 @@ pub fn t_api_066_config_save_draft<T: Transport>() -> Result<(), Failure> {
 }
 
 pub fn t_api_068_config_apply<T: Transport>() -> Result<(), Failure> {
-    let mut page = Page::<T>::start("t-api-068")?;
+    let mut page = Page::<T>::open("t-api-068")?;
     page.save(1, json!({"backups.keep": 15}))?;
     // An apply that is refused leaves the draft held.
     same(&page.apply(2, "none")?, no_draft("none"))?;
@@ -126,7 +243,7 @@ pub fn t_api_068_config_apply<T: Transport>() -> Result<(), Failure> {
 }
 
 pub fn t_api_165_topic_config<T: Transport>() -> Result<(), Failure> {
-    let mut page = Page::<T>::start("t-api-165")?;
+    let mut page = Page::<T>::open("t-api-165")?;
     let snapshot = |version: u64| json!({"version": version, "waiting": []});
     let rejected = json!({
         "state": "REJECTED",
@@ -173,32 +290,70 @@ pub fn t_apireq_010_every_operation<T: Transport>() -> Result<(), Failure> {
     // The functions above.
     let tested = json!([
         "T-API-006",
+        "T-API-005",
+        "T-API-001",
+        "T-API-180",
+        "T-API-002",
+        "T-API-003",
         "T-API-065",
         "T-API-066",
         "T-API-068",
         "T-API-165"
     ]);
     same(&OPERATIONS.iter().map(|o| o.test_id).collect(), tested)?;
-    for operation in OPERATIONS {
-        // What is no object is refused with the name of the envelope that this kind has.
-        let field = match operation.kind {
-            OperationKind::Query => "request",
-            OperationKind::Command => "command",
-            OperationKind::Event => continue,
-        };
-        let found = page.request(operation.name, json!([]))?;
-        is_invalid_shape(&found, field)?;
+    for is_locked in [true, false] {
+        if !is_locked {
+            page.create_owner()?;
+        }
+        for operation in OPERATIONS {
+            // What is no object is refused with the name of the envelope that this kind has.
+            let field = match operation.kind {
+                OperationKind::Query => "request",
+                OperationKind::Command => "command",
+                OperationKind::Event => continue,
+            };
+            let found = page.request(operation.name, json!([]))?;
+            // The session comes before the shape.
+            if is_locked && !WHILE_LOCKED.contains(&operation.name) {
+                is_not_logged_in(&found, operation.name)?;
+            } else {
+                is_invalid_shape(&found, field)?;
+            }
+        }
+        for call in ["subscribe", "resync", "unsubscribe"] {
+            let found = page.call(json!({"op": call}))?;
+            if is_locked && call != "unsubscribe" {
+                is_not_logged_in(&found, call)?;
+            } else {
+                is_invalid_shape(&found, "request")?;
+            }
+        }
     }
     Ok(())
 }
 
 pub fn t_a_018_refusals<T: Transport>() -> Result<(), Failure> {
-    let mut page = Page::<T>::start("t-a-018")?;
+    let mut page = Page::<T>::open("t-a-018")?;
+    let create = "owner.create";
+    let confirm = "owner.confirm_recovery_code";
+    let login = "session.login";
+    let logout = "session.logout";
     let save = "config.save_draft";
     let apply = "config.apply";
     let section = "Updates & Backups";
     for (operation, request, field) in [
         ("system.version", json!({"more": 1}), "request"),
+        ("system.status", json!({"more": 1}), "request"),
+        (create, command(1, json!({"password": PASSWORD})), "body"),
+        (confirm, command(1, json!({"recovery_code": 1})), "body"),
+        (login, command(1, json!({"password": null})), "body"),
+        // The account has no name.
+        (
+            login,
+            command(1, json!({"password": PASSWORD, "username": "owner"})),
+            "body",
+        ),
+        (logout, command(1, json!({"more": 1})), "body"),
         ("config.section", json!({}), "request"),
         (
             "config.section",
@@ -286,8 +441,44 @@ pub fn t_a_018_refusals<T: Transport>() -> Result<(), Failure> {
 struct Page<T>(T);
 
 impl<T: Transport> Page<T> {
+    /// On a first run, so the app is locked.
     fn start(test: &str) -> Result<Self, Failure> {
         T::start(test).map(Self).map_err(Failure::Transport)
+    }
+
+    /// With an owner whose session is open.
+    fn open(test: &str) -> Result<Self, Failure> {
+        let mut page = Self::start(test)?;
+        page.create_owner()?;
+        Ok(page)
+    }
+
+    /// Command 0. Gives the recovery code.
+    fn create_owner(&mut self) -> Result<String, Failure> {
+        is_offered(&self.request("owner.create", owner())?, 0)
+    }
+
+    fn login(&mut self, n: u32, password: &str) -> Result<Value, Failure> {
+        self.request("session.login", command(n, json!({"password": password})))
+    }
+
+    fn logout(&mut self, n: u32) -> Result<(), Failure> {
+        same(&self.request("session.logout", command(n, json!({})))?, accepted(n))
+    }
+
+    /// Signs in with a wrong password.
+    fn is_wrong(&mut self, n: u32, in_a_row: u32) -> Result<(), Failure> {
+        let found = self.login(n, "a wrong password")?;
+        let message = "That entry is not right. Check it and try again. If the password or the \
+                       authenticator is lost, use your recovery code";
+        let evidence = json!({"wrong_in_a_row": in_a_row});
+        is_refusal(&found, "SIGN_IN_REFUSED", message, evidence)
+    }
+
+    /// Also to a request that is right.
+    fn is_locked(&mut self) -> Result<(), Failure> {
+        let request = json!({"section": "Updates & Backups"});
+        is_not_logged_in(&self.request("config.section", request)?, "config.section")
     }
 
     fn request(&mut self, operation: &str, request: Value) -> Result<Value, Failure> {
@@ -347,6 +538,23 @@ fn accepted(n: u32) -> Value {
     json!({"command_id": id(n)})
 }
 
+/// The request in `OWNER`.
+fn owner() -> Value {
+    let line: Value = serde_json::from_str(OWNER).unwrap_or_default();
+    part(&line, "/request").clone()
+}
+
+/// The recovery code in the answer to command `n`: 24 characters of base32 (21 §5).
+fn is_offered(found: &Value, n: u32) -> Result<String, Failure> {
+    let code = is_text(part(found, "/recovery_code"))?;
+    same(found, json!({"command_id": id(n), "recovery_code": code}))?;
+    let is_base32 = |character: char| matches!(character, 'A'..='Z' | '2'..='7');
+    if code.len() != 24 || !code.chars().all(is_base32) {
+        return Err(different("24 characters of base32", found));
+    }
+    Ok(code.to_owned())
+}
+
 fn no_draft(hash: &str) -> Value {
     json!({
         "reason_code": "UNKNOWN_ID",
@@ -404,6 +612,23 @@ fn is_invalid_shape(found: &Value, field: &str) -> Result<(), Failure> {
     same(found, expected)
 }
 
+fn is_refusal(
+    found: &Value,
+    code: &str,
+    message: &str,
+    evidence: Value,
+) -> Result<(), Failure> {
+    let expected = json!({"reason_code": code, "message": message, "evidence": evidence});
+    same(found, expected)?;
+    is_registered(found)
+}
+
+fn is_not_logged_in(found: &Value, operation: &str) -> Result<(), Failure> {
+    let message = "The app is locked. Sign in to go on";
+    let evidence = json!({"operation": operation});
+    is_refusal(found, "NOT_LOGGED_IN", message, evidence)
+}
+
 /// The code is in the registry, and the evidence has the fields of its schema and no other.
 fn is_registered(refusal: &Value) -> Result<(), Failure> {
     let code = part(refusal, "/reason_code");
@@ -424,6 +649,7 @@ fn matches_schema(evidence: &Value, schema: &[Field]) -> Result<(), Failure> {
             Kind::Text(_) => {
                 is_text(value)?;
             }
+            Kind::Integer if value.is_i64() => {}
             Kind::Items(schema) => {
                 let items = value.as_array().filter(|items| !items.is_empty());
                 for item in items.ok_or_else(|| different("a list with items", value))? {
@@ -431,7 +657,7 @@ fn matches_schema(evidence: &Value, schema: &[Field]) -> Result<(), Failure> {
                 }
             }
             // The operation that first refuses with another kind brings its check.
-            _ => return Err(different("a text or a list with items", value)),
+            _ => return Err(different("a text, an integer or a list with items", value)),
         }
     }
     Ok(())

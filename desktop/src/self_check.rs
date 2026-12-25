@@ -3,6 +3,8 @@
 //! of `--data-dir`, writes what held and ends the app. It reaches the engine only as the page does,
 //! through the page's own bridge, and the page cannot reach it.
 
+mod store;
+
 use std::ffi::OsString;
 use std::fmt;
 use std::fs;
@@ -15,12 +17,15 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
 
+use api::envelope::Refusal;
 use api::ops::transport::Topic;
-use runtime::engine::{Engine, EngineError, SubscriberId, Subscription};
+use runtime::engine::{DataDir, Engine, EngineError, SubscriberId, Subscription};
+use runtime::owner::store::SecretStore;
 use serde_json::{Value, json};
 use tauri::{AppHandle, Manager, RunEvent, Runtime, Url, WebviewWindow};
 
 use crate::bridge::Backend;
+use store::FileStore;
 
 /// The exit code of arguments that are refused.
 pub(crate) const REFUSED: u8 = 2;
@@ -218,6 +223,19 @@ impl Check {
     pub(crate) fn may_use(&self, data_dir: &Path) -> bool {
         let is_new = matches!(data_dir.join("intellect.db").try_exists(), Ok(false));
         self.step != Step::First || is_new
+    }
+
+    /// Never the store of the computer. The later steps take only a directory that the first one
+    /// made, so no step opens anybody's own data (25 §4).
+    pub(crate) fn secret_store(&self, dir: &DataDir) -> Result<Arc<dyn SecretStore>, String> {
+        let store = if self.step == Step::First {
+            let created = FileStore::create(dir);
+            created.map_err(|error| format!("no stand-in for the secret store: {error}"))?
+        } else {
+            let made = FileStore::of_the_first_step(dir);
+            made.ok_or("the first step did not make this data directory")?
+        };
+        Ok(Arc::new(store))
     }
 
     /// The engine as the bridge gets it, watched for the page's own call.
@@ -463,6 +481,10 @@ impl Backend for Watched {
         answer
     }
 
+    fn refuse(&self, call: &str, refusal: Refusal) -> EngineError {
+        self.engine.refuse(call, refusal)
+    }
+
     fn subscribe(&self, topic: Topic) -> Result<Subscription, EngineError> {
         self.engine.subscribe(topic)
     }
@@ -507,7 +529,11 @@ pub(crate) fn quits_a_failed_check(event: &RunEvent, check: Option<&Check>) -> b
 #[cfg(test)]
 mod tests {
     use super::*;
-    use runtime::engine::{DataDir, RandomIds, SystemClock};
+    use api::ops::session::Secret;
+    use runtime::contract_suite::OWNER;
+    use runtime::engine::{RandomIds, SystemClock};
+    use runtime::memory_store::MemoryStore;
+    use runtime::owner::store::StoreError;
     use std::cell::RefCell;
     use std::sync::atomic::AtomicU32;
     use tauri::test::{MockRuntime, mock_builder, mock_context, noop_assets};
@@ -535,6 +561,17 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    fn data(folder: &Path) -> DataDir {
+        DataDir::open(Some(folder)).unwrap()
+    }
+
+    /// An engine as a person starts it, but with a store in memory.
+    fn engine(folder: &Path) -> Arc<Engine> {
+        let (clock, store) = (Arc::new(SystemClock::start()), MemoryStore::default());
+        let ids = Box::new(RandomIds);
+        Arc::new(Engine::start(&data(folder), clock, ids, Arc::new(store)).unwrap())
     }
 
     fn words(line: &str) -> Vec<OsString> {
@@ -978,10 +1015,44 @@ mod tests {
         let may_use = |dir: &Path| Step::ALL.map(|step| check(&temp, step).may_use(dir));
         assert_eq!(may_use(&temp.0), [true; 3]);
         assert_eq!(may_use(&temp.0.join("missing")), [true; 3]);
-        let dir = DataDir::open(Some(&temp.0)).unwrap();
-        let clock = Arc::new(SystemClock::start());
-        drop(Engine::start(&dir, clock, Box::new(RandomIds)).unwrap());
+        drop(engine(&temp.0));
         assert_eq!(may_use(&temp.0), [false, true, true]);
+    }
+
+    /// A normal start has no `Check`, and nothing else gives a stand-in out.
+    #[test]
+    fn the_stand_in_is_made_by_the_first_step_and_kept_for_the_later_ones_in_its_folder_only() {
+        let temp = Temp::new("stand-in");
+        let store = |step, folder: &str| {
+            let store = check(&temp, step).secret_store(&data(&temp.0.join(folder)));
+            store.map_err(|why| why.split(':').next().unwrap().to_owned())
+        };
+        let made = store(Step::First, "run").unwrap();
+        let text = |item: Option<Secret>| item.map(|item| item.text().to_owned());
+        assert_eq!(text(made.read("a").unwrap()), None);
+        for (name, item) in [("a", "1"), ("b", "2"), ("a", "3")] {
+            made.write(name, &Secret::new(item.to_owned())).unwrap();
+        }
+        for step in [Step::Second, Step::Instance] {
+            let kept = store(step, "run").unwrap();
+            assert_eq!(text(kept.read("a").unwrap()).as_deref(), Some("3"));
+            assert_eq!(text(kept.read("b").unwrap()).as_deref(), Some("2"));
+            // The folder of somebody who uses the app.
+            drop(engine(&temp.0.join("person")));
+            let refused = store(step, "person").err().unwrap();
+            assert_eq!(refused, "the first step did not make this data directory");
+        }
+        // The first step takes no folder a second time.
+        let refused = store(Step::First, "run").err().unwrap();
+        assert_eq!(refused, "no stand-in for the secret store");
+        // A file that is damaged or gone is a store that refuses, not one without items.
+        let file = temp.0.join("run").join("self-check-secrets.json");
+        for spoil in [|file: &Path| fs::write(file, "{"), |file: &Path| fs::remove_file(file)] {
+            spoil(&file).unwrap();
+            assert_eq!(made.read("a").err(), Some(StoreError::Refused));
+            let item = Secret::new("4".to_owned());
+            assert_eq!(made.write("a", &item), Err(StoreError::Refused));
+        }
     }
 
     #[test]
@@ -1000,11 +1071,17 @@ mod tests {
     #[test]
     fn the_engine_behind_the_bridge_notes_the_answered_system_version() {
         let temp = Temp::new("watched");
-        let dir = DataDir::open(Some(&temp.0)).unwrap();
-        let clock = Arc::new(SystemClock::start());
-        let engine = Arc::new(Engine::start(&dir, clock, Box::new(RandomIds)).unwrap());
+        let engine = engine(&temp.0);
         let check = Arc::new(Check::new(Step::First, temp.result(), false));
         let watched = check.watched(engine.clone());
+        let code = |error: EngineError| match error {
+            EngineError::Refused(refusal) => refusal.reason_code.to_string(),
+            other => other.to_string(),
+        };
+        let wrong = || Refusal::invalid_shape("request", "why");
+        assert_eq!(code(watched.refuse("resync", wrong())), "NOT_LOGGED_IN");
+        engine.dispatch(OWNER).unwrap();
+        assert_eq!(code(watched.refuse("resync", wrong())), "INVALID_SHAPE");
         let section = r#"{"op":"config.section","request":{"section":"Updates & Backups"}}"#;
         assert!(watched.dispatch(section).unwrap().contains("backups.keep"));
         assert!(!check.asked.load(Ordering::SeqCst));
@@ -1066,9 +1143,7 @@ mod tests {
 
         for (label, name) in [("main", FIRST[0]), ("other", "the window opened")] {
             let temp = Temp::new(label);
-            let dir = DataDir::open(Some(&temp.0)).unwrap();
-            let clock = Arc::new(SystemClock::start());
-            let engine = Arc::new(Engine::start(&dir, clock, Box::new(RandomIds)).unwrap());
+            let engine = engine(&temp.0);
             let check = Arc::new(Check::new(Step::First, temp.result(), true));
             let app = mock(label);
             on_window(&check, app.handle(), &temp.0.join("raise.request"), &engine);

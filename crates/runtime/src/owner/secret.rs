@@ -268,7 +268,10 @@ mod tests {
             used.extend(code.chars());
         }
         // 4,800 random characters hold each one of the 32.
-        assert_eq!(used.into_iter().collect::<BTreeSet<_>>(), alphabet.chars().collect());
+        assert_eq!(
+            used.into_iter().collect::<BTreeSet<_>>(),
+            alphabet.chars().collect()
+        );
     }
 
     #[test]
@@ -285,8 +288,14 @@ mod tests {
         let written = format!("the hashes could not be written: {error}");
         assert_eq!(SecretError::NotWritten(error).to_string(), written);
         let error = SecretError::Hash(argon2::Error::OutOfMemory).to_string();
-        assert!(error.starts_with("the entry could not be hashed: "), "{error}");
+        assert!(
+            error.starts_with("the entry could not be hashed: "),
+            "{error}"
+        );
         let error = SecretError::Random(getrandom::Error::UNEXPECTED).to_string();
-        assert!(error.starts_with("the system gave no random bytes: "), "{error}");
+        assert!(
+            error.starts_with("the system gave no random bytes: "),
+            "{error}"
+        );
     }
 }

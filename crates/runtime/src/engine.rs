@@ -21,9 +21,7 @@ use api::ops::transport::Topic;
 use api::ops::{Kind, OPERATIONS, Operation};
 use api::read::config::{ConfigReadError, section};
 use intellect_core::event::{Event, OwnerProfileChanged, Record, Stream};
-use intellect_core::id::{
-    CommandId, EventId, IdError, IdSource, IdempotencyKey, InstallId, LinkedId,
-};
+use intellect_core::id::{CommandId, EventId, IdError, IdSource, IdempotencyKey, InstallId};
 use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
 use intellect_core::time::{Clock, TsNs};
 use serde::{Deserialize, Serialize};
@@ -68,9 +66,9 @@ type End =
 
 /// The running engine. Dropping it is a shutdown.
 pub struct Engine {
-    /// `None` ends the core.
-    jobs: SyncSender<Option<Job>>,
+    core: ToCore,
     end: End,
+    owner: Arc<Owner>,
 }
 
 impl Engine {
@@ -80,22 +78,38 @@ impl Engine {
         dir: &DataDir,
         clock: Arc<dyn Clock>,
         mut ids: Box<dyn IdSource>,
-        _store: Arc<dyn SecretStore>,
+        store: Arc<dyn SecretStore>,
     ) -> Result<Self, StartError> {
         let journal = JournalWriter::start(dir, CHECKPOINT_THRESHOLD).map_err(StartError::of)?;
         let journal = Arc::new(journal);
         boot::check(dir).map_err(StartError::Integrity)?;
-        // Every record has drawn one id.
-        ids.continue_at(journal.durable_seq());
-        let (writer, time) = (Arc::clone(&journal), Arc::clone(&clock));
-        let authority = ConfigAuthority::start(dir, writer, time, ids);
-        let authority = authority.map_err(StartError::Config)?;
         let reader = Reader::open(dir).map_err(config_authority::StartError::NotOpened);
+        let reader = reader.map_err(StartError::Config)?;
+        let changes = reader.owner_changes().map_err(StartError::Owner)?;
+        let install_id = changes.iter().find_map(|change| match change {
+            OwnerProfileChanged::Created { install_id } => Some(*install_id),
+            _ => None,
+        });
+        // Every record has drawn one id, and that of the owner the install id too.
+        ids.continue_at(journal.durable_seq() + u64::from(install_id.is_some()));
+        let ids = SharedIds(Arc::new(Mutex::new(ids)));
+        let (writer, time) = (Arc::clone(&journal), Arc::clone(&clock));
+        let authority = ConfigAuthority::start(dir, writer, time, Box::new(ids.clone()));
+        let state = match install_id {
+            Some(_) => OwnerState::Present,
+            None => OwnerState::None,
+        };
         let core = Core {
-            authority,
-            reader: reader.map_err(StartError::Config)?,
+            authority: authority.map_err(StartError::Config)?,
+            reader,
             journal,
-            clock,
+            clock: Arc::clone(&clock),
+            ids,
+            owner: OwnerStatus {
+                state,
+                earlier_install: false,
+            },
+            session: Session::default(),
             seq: 0,
             subscribers: BTreeMap::new(),
             next_subscriber: 0,
@@ -105,84 +119,137 @@ impl Engine {
             .name("engine-core".to_owned())
             .spawn(move || core.work(&queue))
             .map_err(StartError::Thread)?;
-        let to_core = jobs.clone();
+        let to_core = ToCore(jobs);
+        let ended = to_core.clone();
+        let engine = Self {
+            owner: Arc::new(Owner::new(to_core.clone(), clock, store, dir, install_id)),
+            core: to_core,
+            end: LazyLock::new(Box::new(move || end(&ended, thread))),
+        };
+        let owner = Arc::clone(&engine.owner);
+        // Nobody waits for this thread: the store can wait for a person.
+        thread::Builder::new()
+            .name("owner-item".to_owned())
+            .spawn(move || owner.read_ahead())
+            .map_err(StartError::Thread)?;
         tracing::info!("the engine started: {:?}", version(BUILD, COMMIT));
-        Ok(Self {
-            jobs,
-            end: LazyLock::new(Box::new(move || end(&to_core, thread))),
-        })
+        Ok(engine)
     }
 
     /// Answers one request, `{"op": <name of the operation>, "request": <its body>}`. The body is
     /// the request of a query or the envelope of a command. A refusal is an answer too; an error
     /// says that there is none.
     pub fn dispatch(&self, request: &str) -> Result<String, EngineError> {
-        match self.answer(request) {
-            Ok(answer) => Ok(answer),
-            Err(NoAnswer::Refused(refusal)) => written(&refusal),
-            Err(NoAnswer::Failed(error)) => Err(error),
+        match self.answer(OPERATIONS, request) {
+            Err(EngineError::Refused(refusal)) => written(&refusal),
+            answer => answer,
         }
     }
 
-    fn answer(&self, request: &str) -> Result<String, NoAnswer> {
+    /// Only what `operations` declares is answered. The session comes first, then the shape, so a
+    /// locked app says nothing about either (19 §1).
+    fn answer(&self, operations: &[Operation], request: &str) -> Result<String, EngineError> {
         let request: Value = serde_json::from_str(request)
             .map_err(|error| Refusal::invalid_shape("request", &error.to_string()))?;
+        let named = request.get("op").and_then(Value::as_str);
+        let mut operations = operations.iter().filter(|one| one.kind != Kind::Event);
+        let operation = operations.find(|one| Some(one.name) == named);
+        if let Some(Operation { name, .. }) = operation.filter(|one| !one.while_locked) {
+            let name = *name;
+            self.core.ask(move |core| core.use_session(name))??;
+        }
         let Request { op, request } = read_request(request)?;
-        let answer = match op.as_str() {
-            "system.version" => {
+        let answer = match operation.map(|one| one.name) {
+            Some("system.version") => {
                 let SystemVersionRequest {} = read_request(request)?;
-                return Ok(written(&self.ask(|_| version(BUILD, COMMIT))?)?);
+                return written(&self.core.ask(|_| version(BUILD, COMMIT))?);
             }
-            "config.section" => {
+            Some("system.status") => {
+                let SystemStatusRequest {} = read_request(request)?;
+                return written(&self.core.ask(|core| core.status())?);
+            }
+            Some("owner.create") => {
+                return written(&self.owner.create(CommandEnvelope::read(request)?)?);
+            }
+            Some("session.login") => {
+                return written(&self.owner.login(CommandEnvelope::read(request)?)?);
+            }
+            Some("session.logout") => {
+                return written(&self.owner.logout(CommandEnvelope::read(request)?)?);
+            }
+            Some("owner.confirm_recovery_code") => {
+                let command = CommandEnvelope::read(request)?;
+                return written(&self.owner.confirm_recovery_code(command)?);
+            }
+            Some("config.section") => {
                 let ConfigSectionRequest { section: name } = read_request(request)?;
-                return match self.ask(move |core| section(&mut core.reader, &name))? {
-                    Ok(section) => Ok(written(&section)?),
+                return match self
+                    .core
+                    .ask(move |core| section(&mut core.reader, &name))?
+                {
+                    Ok(section) => written(&section),
                     Err(ConfigReadError::UnknownSection(name)) => Err(unknown_section(name).into()),
                     Err(error) => {
                         let error = EngineError::NotRead(error);
                         tracing::error!("{error}");
-                        Err(error.into())
+                        Err(error)
                     }
                 };
             }
-            "config.save_draft" => {
+            Some("config.save_draft") => {
                 let command = CommandEnvelope::<ConfigSaveDraft>::read(request)?;
-                self.ask(|core| core.authority.save_draft(command))?
+                self.core.ask(|core| core.authority.save_draft(command))?
             }
-            "config.apply" => {
+            Some("config.apply") => {
                 let command = CommandEnvelope::<ConfigApply>::read(request)?;
-                self.ask(|core| core.apply(command))?
+                self.core.ask(|core| core.apply(command))?
             }
-            other => {
-                let problem = format!("no operation `{other}`");
+            _ => {
+                let problem = format!("no operation `{op}`");
                 return Err(Refusal::invalid_shape("op", &problem).into());
             }
         };
         match &*answer {
-            Answer::DraftSaved(saved) => Ok(written(saved)?),
-            Answer::Accepted(accepted) => Ok(written(accepted)?),
+            Answer::DraftSaved(saved) => written(saved),
+            Answer::Accepted(accepted) => written(accepted),
             Answer::Refused(refused) => {
                 Err(Refusal::new(refused.reason_code, refused.evidence.clone()).into())
             }
         }
     }
 
+    /// Why a host does not make a call whose shape it found wrong. Here too the session comes
+    /// first. Only `unsubscribe` needs none: it gives nothing out.
+    pub fn refuse(&self, call: &str, refusal: Refusal) -> EngineError {
+        let mut operations = OPERATIONS.iter();
+        let is_free = operations.any(|one| one.name == call && one.while_locked);
+        if !is_free && call != "unsubscribe" {
+            let call = call.to_owned();
+            match self.core.ask(move |core| core.check_session(&call)) {
+                Ok(Ok(())) => {}
+                Ok(Err(reason)) => return reason.into(),
+                Err(error) => return error,
+            }
+        }
+        refusal.into()
+    }
+
     /// The messages of the topic from now on, the snapshot first.
     pub fn subscribe(&self, topic: Topic) -> Result<Subscription, EngineError> {
         let Topic::Config = topic;
-        self.ask(Core::subscribe)
+        Ok(self.core.ask(Core::subscribe)??)
     }
 
     /// Ends the subscription. One that has ended already is no error.
     pub fn unsubscribe(&self, id: SubscriberId) -> Result<(), EngineError> {
-        self.ask(move |core| {
+        self.core.ask(move |core| {
             core.subscribers.remove(&id);
         })
     }
 
     /// Sends the subscriber a new snapshot, in its place among the deltas.
     pub fn resync(&self, id: SubscriberId) -> Result<(), EngineError> {
-        if self.ask(move |core| core.send_snapshot(id))? {
+        if self.core.ask(move |core| core.resync(id))?? {
             Ok(())
         } else {
             Err(EngineError::NotSubscribed)
@@ -194,22 +261,6 @@ impl Engine {
     pub fn shutdown(&self) -> Result<(), ShutdownError> {
         LazyLock::force(&self.end).clone()
     }
-
-    /// Runs `work` on the core thread and waits for its result. When the core ends first, the queue
-    /// is dropped with every job in it, so no caller waits for ever.
-    fn ask<T: Send + 'static>(
-        &self,
-        work: impl FnOnce(&mut Core) -> T + Send + 'static,
-    ) -> Result<T, EngineError> {
-        let (reply, result) = sync_channel(1);
-        let job: Job = Box::new(move |core| {
-            // The caller waits below, so it is there.
-            let _ = reply.send(work(core));
-        });
-        let sent = self.jobs.send(Some(job));
-        sent.map_err(|_| EngineError::Stopped)?;
-        result.recv().map_err(|_| EngineError::Stopped)
-    }
 }
 
 impl Drop for Engine {
@@ -219,12 +270,48 @@ impl Drop for Engine {
     }
 }
 
-fn end(
-    jobs: &SyncSender<Option<Job>>,
-    core: JoinHandle<Result<(), JournalError>>,
-) -> Result<(), ShutdownError> {
+/// The way to the core thread. `None` ends the core.
+#[derive(Clone)]
+pub(crate) struct ToCore(SyncSender<Option<Job>>);
+
+impl ToCore {
+    /// Runs `work` on the core thread and waits for its result. When the core ends first, the queue
+    /// is dropped with every job in it, so no caller waits for ever.
+    pub(crate) fn ask<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut Core) -> T + Send + 'static,
+    ) -> Result<T, EngineError> {
+        let (reply, result) = sync_channel(1);
+        let job: Job = Box::new(move |core| {
+            // The caller waits below, so it is there.
+            let _ = reply.send(work(core));
+        });
+        let sent = self.0.send(Some(job));
+        sent.map_err(|_| EngineError::Stopped)?;
+        result.recv().map_err(|_| EngineError::Stopped)
+    }
+}
+
+/// The one id source of the engine, for the two that make records. Both are on the core thread, so
+/// the order of the draws is that of the requests.
+#[derive(Clone)]
+struct SharedIds(Arc<Mutex<Box<dyn IdSource>>>);
+
+impl IdSource for SharedIds {
+    fn draw(&mut self, at: TsNs) -> Result<Uuid, IdError> {
+        let mut ids = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        ids.draw(at)
+    }
+
+    fn continue_at(&mut self, position: u64) {
+        let mut ids = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        ids.continue_at(position);
+    }
+}
+
+fn end(to_core: &ToCore, core: JoinHandle<Result<(), JournalError>>) -> Result<(), ShutdownError> {
     // An error says that the core has ended already.
-    let _ = jobs.send(None);
+    let _ = to_core.0.send(None);
     let ended = match core.join() {
         Ok(ended) => ended.map_err(|error| ShutdownError::Journal(Arc::new(error))),
         Err(_) => Err(ShutdownError::Panicked),
@@ -310,12 +397,16 @@ impl Subscription {
 }
 
 /// What the core thread owns.
-struct Core {
+pub(crate) struct Core {
     authority: ConfigAuthority,
     /// For the queries.
     reader: Reader,
     journal: Arc<JournalWriter>,
     clock: Arc<dyn Clock>,
+    ids: SharedIds,
+    /// What a locked app may show of the owner.
+    pub(crate) owner: OwnerStatus,
+    session: Session,
     /// The `seq` of the last delta of the topic `config`, 0 before the first.
     seq: u64,
     subscribers: BTreeMap<SubscriberId, SyncSender<String>>,
@@ -334,6 +425,100 @@ impl Core {
         journal.shutdown()
     }
 
+    /// The engine runs only when the check of the data has ended well, so they are ready.
+    fn status(&self) -> SystemStatus {
+        SystemStatus {
+            data_state: DataState::Ready,
+            owner: self.owner,
+        }
+    }
+
+    /// The check in front of every operation that a locked app refuses. It moves the end of the
+    /// session.
+    fn use_session(&mut self, operation: &str) -> Result<(), Reason> {
+        self.check_session(operation)?;
+        self.open_session();
+        Ok(())
+    }
+
+    /// The check in front of a call of the transport. That is no use of the session: a window
+    /// where nobody sits makes such calls too.
+    fn check_session(&self, call: &str) -> Result<(), Reason> {
+        if self.session.is_open(&*self.clock) {
+            return Ok(());
+        }
+        let evidence = [("operation", EvidenceValue::Text(call.to_owned()))];
+        Err(Reason::new(ReasonCode::NotLoggedIn, evidence))
+    }
+
+    pub(crate) fn open_session(&mut self) {
+        self.session.renew(&*self.clock);
+    }
+
+    /// A locked app gets no more messages either.
+    pub(crate) fn end_session(&mut self) {
+        self.session.end();
+        self.subscribers.clear();
+    }
+
+    pub(crate) fn draw_install_id(&mut self) -> Result<InstallId, Fault> {
+        InstallId::draw(&mut self.ids, self.clock.ts_ns()).map_err(Fault::Id)
+    }
+
+    /// The command whose record carries this key, or `command_id` when the engine made that record
+    /// itself. `None` says that there is no such record.
+    pub(crate) fn command_of(
+        &self,
+        key: &IdempotencyKey,
+        command_id: CommandId,
+    ) -> Result<Option<CommandId>, Fault> {
+        let found = self.reader.record_by_key(key).map_err(Fault::NotRead)?;
+        Ok(found.map(|(_, record)| {
+            let caused_by = record.causation_id;
+            let caused_by = caused_by.and_then(|id| CommandId::from_bytes(*id.as_bytes()).ok());
+            caused_by.unwrap_or(command_id)
+        }))
+    }
+
+    /// The owner is there once their record is durable. Their session is open then.
+    pub(crate) fn create_owner(
+        &mut self,
+        command_id: CommandId,
+        key: IdempotencyKey,
+        install_id: InstallId,
+    ) -> Result<(), Fault> {
+        let created = OwnerProfileChanged::Created { install_id };
+        self.record_owner(command_id, key, created)?;
+        self.owner = OwnerStatus {
+            state: OwnerState::Present,
+            earlier_install: false,
+        };
+        self.open_session();
+        Ok(())
+    }
+
+    /// Returns once the record of the change is durable.
+    pub(crate) fn record_owner(
+        &mut self,
+        command_id: CommandId,
+        idempotency_key: IdempotencyKey,
+        change: OwnerProfileChanged,
+    ) -> Result<(), Fault> {
+        let ts_ns = self.clock.ts_ns();
+        let record = Record {
+            event_id: EventId::draw(&mut self.ids, ts_ns).map_err(Fault::Id)?,
+            stream: Stream::System,
+            ts_ns,
+            mono_ns: self.clock.mono_ns(),
+            causation_id: Some(command_id.into()),
+            correlation_id: None,
+            idempotency_key,
+            event: Event::OwnerProfileChanged(change),
+        };
+        let seq = self.journal.append(record).map_err(Fault::Journal)?;
+        self.journal.wait_durable(seq).map_err(Fault::Journal)
+    }
+
     /// Publishes the outcome once `apply` has returned it, so an applied version is durable.
     fn apply(&mut self, command: CommandEnvelope<ConfigApply>) -> Arc<Answer> {
         let (answer, outcome) = self.authority.apply(command);
@@ -345,6 +530,9 @@ impl Core {
 
     /// Never waits: a subscriber without room for the message is ended.
     fn publish(&mut self, outcome: ConfigOutcome) {
+        if !self.session.is_open(&*self.clock) {
+            self.end_session();
+        }
         self.seq += 1;
         let delta = EventEnvelope::delta(CONFIG, self.seq, self.clock.ts_ns(), outcome);
         let delta = written(&delta);
@@ -352,13 +540,19 @@ impl Core {
             .retain(|_, subscriber| was_sent(subscriber, &delta));
     }
 
-    fn subscribe(&mut self) -> Subscription {
+    fn subscribe(&mut self) -> Result<Subscription, Reason> {
+        self.check_session("subscribe")?;
         let id = SubscriberId(self.next_subscriber);
         self.next_subscriber += 1;
         let (subscriber, messages) = sync_channel(MESSAGES);
         self.subscribers.insert(id, subscriber);
         self.send_snapshot(id);
-        Subscription { id, messages }
+        Ok(Subscription { id, messages })
+    }
+
+    fn resync(&mut self, id: SubscriberId) -> Result<bool, Reason> {
+        self.check_session("resync")?;
+        Ok(self.send_snapshot(id))
     }
 
     /// `false` says that there is no such subscriber, or none any more.
@@ -380,27 +574,11 @@ fn was_sent(subscriber: &SyncSender<String>, message: &Result<String, EngineErro
     message.is_ok_and(|message| subscriber.try_send(message.clone()).is_ok())
 }
 
-/// Why `answer` gives none.
-enum NoAnswer {
-    Refused(Refusal),
-    Failed(EngineError),
-}
-
-impl From<Refusal> for NoAnswer {
-    fn from(refusal: Refusal) -> Self {
-        Self::Refused(refusal)
-    }
-}
-
-impl From<EngineError> for NoAnswer {
-    fn from(error: EngineError) -> Self {
-        Self::Failed(error)
-    }
-}
-
-/// Why a call has no answer. No registered reason code stands for these.
+/// Why a call was not done. Only `Refused` has a registered reason code.
 #[derive(Debug)]
 pub enum EngineError {
+    /// It was refused. This is an answer, and `dispatch` gives it as one.
+    Refused(Refusal),
     /// The core has ended. Whether a change of this request is stored is not known; the next start
     /// shows it.
     Stopped,
@@ -410,17 +588,39 @@ pub enum EngineError {
     NotRead(ConfigReadError),
     /// The answer could not be written as JSON.
     NotWritten(serde_json::Error),
+    /// The system did not give what a hash or a recovery code needs.
+    Secret(SecretError),
+}
+
+impl From<Refusal> for EngineError {
+    fn from(refusal: Refusal) -> Self {
+        Self::Refused(refusal)
+    }
+}
+
+impl From<Reason> for EngineError {
+    fn from(reason: Reason) -> Self {
+        Self::Refused(reason.into())
+    }
+}
+
+impl From<SecretError> for EngineError {
+    fn from(error: SecretError) -> Self {
+        Self::Secret(error)
+    }
 }
 
 impl fmt::Display for EngineError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Refused(refusal) => refusal.fmt(f),
             Self::Stopped => {
                 f.write_str("the engine has stopped, and the request is not confirmed")
             }
             Self::NotSubscribed => f.write_str("the subscription has ended"),
             Self::NotRead(error) => write!(f, "the configuration cannot be read: {error}"),
             Self::NotWritten(error) => write!(f, "the answer cannot be written: {error}"),
+            Self::Secret(error) => error.fmt(f),
         }
     }
 }
@@ -457,9 +657,11 @@ pub enum StartError {
     Integrity(IntegrityError),
     /// The journal writer did not start for another reason.
     Journal(JournalError),
+    /// The journal does not say whether there is an owner, so it is never taken for a first run.
+    Owner(ReadError),
     /// `NotThatOfTheJournal` is one of these; only a rebuild of the projections mends the tables.
     Config(config_authority::StartError),
-    /// The system did not start the core thread.
+    /// The system did not start a thread of the engine.
     Thread(io::Error),
 }
 
@@ -482,6 +684,7 @@ impl fmt::Display for StartError {
             Self::AlreadyRunning => InstanceError::AlreadyRunning.fmt(f),
             Self::Integrity(error) => error.fmt(f),
             Self::Journal(error) => error.fmt(f),
+            Self::Owner(error) => write!(f, "the owner cannot be read: {error}"),
             Self::Config(error) => error.fmt(f),
             Self::Thread(error) => write!(f, "cannot start the engine core: {error}"),
         }
@@ -557,10 +760,12 @@ pub(crate) mod tests {
         }
     }
 
-    /// An engine whose store is empty.
+    /// An engine with an open session and no owner, so the journal holds only the settings.
     fn start(temp: &Temp, seed: u64, clock: Arc<VirtualClock>) -> Result<Engine, StartError> {
         let store = Arc::new(MemoryStore::default());
-        Engine::start(&temp.0, clock, Box::new(SeededIds::new(seed)), store)
+        let engine = Engine::start(&temp.0, clock, Box::new(SeededIds::new(seed)), store)?;
+        engine.core.ask(Core::open_session).unwrap();
+        Ok(engine)
     }
 
     pub fn clock() -> Arc<VirtualClock> {
@@ -588,7 +793,8 @@ pub(crate) mod tests {
 
     /// From now on no record can be made durable.
     pub fn stop_journal(engine: &Engine) {
-        engine.ask(|core| core.journal.shutdown()).unwrap().unwrap();
+        let stopped = engine.core.ask(|core| core.journal.shutdown());
+        stopped.unwrap().unwrap();
     }
 
     fn save(engine: &Engine, n: u32, keep: i64) -> Value {
@@ -626,6 +832,11 @@ pub(crate) mod tests {
 
     fn nothing_more(subscription: &Subscription) -> TryRecvError {
         subscription.messages.try_recv().unwrap_err()
+    }
+
+    fn has_no_subscriber(engine: &Engine) -> bool {
+        let is_empty = engine.core.ask(|core| core.subscribers.is_empty());
+        is_empty.unwrap()
     }
 
     fn message(kind: &str, seq: u64, ts_ns: i64, data: Value) -> Value {
@@ -694,7 +905,7 @@ pub(crate) mod tests {
         let (open, gate) = channel::<()>();
         let (answer, answers) = channel();
         let wait: Job = Box::new(move |_| gate.recv().unwrap());
-        engine.jobs.send(Some(wait)).unwrap();
+        engine.core.0.send(Some(wait)).unwrap();
         // Accepted while the core is busy, and nobody waits for them yet.
         for n in 1..=20 {
             let answer = answer.clone();
@@ -714,7 +925,7 @@ pub(crate) mod tests {
                 core.apply(CommandEnvelope::read(envelope(100 + n, body)).unwrap());
                 answer.send(n).unwrap();
             });
-            engine.jobs.send(Some(work)).unwrap();
+            engine.core.0.send(Some(work)).unwrap();
         }
         open.send(()).unwrap();
         thread::scope(|scope| {
@@ -975,7 +1186,7 @@ pub(crate) mod tests {
         // The room that comes back is not used any more: that would leave a gap.
         assert_eq!(next(&resynced)["seq"], 0);
         change(&engine, 2 * deltas, 2);
-        assert!(engine.ask(|core| core.subscribers.is_empty()).unwrap());
+        assert!(has_no_subscriber(&engine));
         for (first, full) in [(0, slow), (1, resynced)] {
             for seq in first..u64::from(deltas) {
                 assert_eq!(next(&full)["seq"], seq);
@@ -1008,7 +1219,7 @@ pub(crate) mod tests {
         first.follow(&current, take, renew, |id| engine.unsubscribe(id));
         assert_eq!(snapshots, 2);
         assert_eq!(*current.lock().unwrap(), None);
-        assert!(engine.ask(|core| core.subscribers.is_empty()).unwrap());
+        assert!(has_no_subscriber(&engine));
 
         // After the end by the caller, who has taken the id, it asks the engine for nothing.
         let ended = subscribe(&engine);
@@ -1146,7 +1357,7 @@ pub(crate) mod tests {
         next(&subscription);
         // Somebody else takes the number 2, so the commit of the authority's own fails.
         // Durable first: in one transaction both would be rolled back.
-        let other = engine.ask(|core| {
+        let other = engine.core.ask(|core| {
             let seq = core.journal.append(foreign())?;
             core.journal.wait_durable(seq)
         });
@@ -1178,7 +1389,7 @@ pub(crate) mod tests {
         JournalWriter::start(&empty.0, CHECKPOINT_THRESHOLD).unwrap();
         let engine = temp.start();
         let other = Reader::open(&empty.0).unwrap();
-        engine.ask(|core| core.reader = other).unwrap();
+        engine.core.ask(|core| core.reader = other).unwrap();
         let request = call("config.section", json!({"section": BACKUPS}));
         let error = engine.dispatch(&request).unwrap_err();
         assert!(matches!(error, EngineError::NotRead(_)), "{error:?}");
@@ -1192,7 +1403,7 @@ pub(crate) mod tests {
         let temp = Temp::new("panicked");
         let engine = temp.start();
         change(&engine, 1, 15);
-        assert_stopped(engine.ask(|_| panic!("on purpose")));
+        assert_stopped(engine.core.ask(|_| panic!("on purpose")));
         assert_stopped(engine.dispatch(&call("system.version", json!({}))));
         for _ in 0..2 {
             let error = engine.shutdown().unwrap_err();

@@ -1,17 +1,15 @@
-//! The bridge between the page and the engine: the seven commands of 19, the four operations and
-//! the three transport calls of §5. It holds no business logic (REQ-API-010): a body is checked
-//! with the types of `api`, the engine answers, and the messages of a topic go on as they come.
+//! The bridge between the page and the engine: one command for each operation of 19 and for each of
+//! the three transport calls of §5. It holds no business logic (REQ-API-010): the engine checks
+//! the session and the body and answers, and the messages of a topic go on as they come.
 //!
 //! Tauri calls a handler on the thread of the window, and the engine can wait for a commit before
 //! it answers. So a handler only queues the call, and one thread of the bridge makes the calls in
 //! the order in which they came.
 
-use api::envelope::{CommandEnvelope, Refusal, read_request};
-use api::ops::config::{ConfigApply, ConfigSaveDraft, ConfigSectionRequest};
-use api::ops::system::SystemVersionRequest;
+use api::envelope::{Refusal, read_request};
 use api::ops::transport::{OneTopic, Topic, TopicCall, TopicList};
+use api::ops::{Kind, OPERATIONS};
 use runtime::engine::{Engine, EngineError, SubscriberId, Subscription};
-use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::mpsc::{Sender, channel};
@@ -26,6 +24,7 @@ use tauri::{Builder, Runtime};
 /// What the bridge calls: the engine handle. Only the tests put something else in its place.
 pub trait Backend: Send + Sync + 'static {
     fn dispatch(&self, request: &str) -> Result<String, EngineError>;
+    fn refuse(&self, call: &str, refusal: Refusal) -> EngineError;
     fn subscribe(&self, topic: Topic) -> Result<Subscription, EngineError>;
     fn unsubscribe(&self, id: SubscriberId) -> Result<(), EngineError>;
     fn resync(&self, id: SubscriberId) -> Result<(), EngineError>;
@@ -34,6 +33,10 @@ pub trait Backend: Send + Sync + 'static {
 impl Backend for Engine {
     fn dispatch(&self, request: &str) -> Result<String, EngineError> {
         Engine::dispatch(self, request)
+    }
+
+    fn refuse(&self, call: &str, refusal: Refusal) -> EngineError {
+        Engine::refuse(self, call, refusal)
     }
 
     fn subscribe(&self, topic: Topic) -> Result<Subscription, EngineError> {
@@ -146,8 +149,8 @@ impl<R: Runtime> Drop for Reply<R> {
 
 #[derive(Clone, Copy)]
 enum Command {
-    /// An operation of the contract, by its name, with the check of its request.
-    Operation(&'static str, fn(Value) -> Result<(), Refusal>),
+    /// An operation of the contract, by its name.
+    Operation(&'static str),
     Subscribe,
     Unsubscribe,
     Resync,
@@ -156,24 +159,27 @@ enum Command {
 impl Command {
     fn of(name: &str) -> Option<Self> {
         Some(match name {
-            "system_version" => Self::Operation("system.version", request::<SystemVersionRequest>),
-            "config_section" => Self::Operation("config.section", request::<ConfigSectionRequest>),
-            "config_save_draft" => Self::Operation("config.save_draft", command::<ConfigSaveDraft>),
-            "config_apply" => Self::Operation("config.apply", command::<ConfigApply>),
             "subscribe" => Self::Subscribe,
             "unsubscribe" => Self::Unsubscribe,
             "resync" => Self::Resync,
-            _ => return None,
+            // Tauri takes no dot in a name.
+            _ => {
+                let mut operations = OPERATIONS.iter().filter(|one| one.kind != Kind::Event);
+                let operation = operations.find(|one| one.name.replace('.', "_") == name)?;
+                Self::Operation(operation.name)
+            }
         })
     }
-}
 
-fn request<T: DeserializeOwned>(value: Value) -> Result<(), Refusal> {
-    read_request::<T>(value).map(drop)
-}
-
-fn command<B: DeserializeOwned>(value: Value) -> Result<(), Refusal> {
-    CommandEnvelope::<B>::read(value).map(drop)
+    /// The name that the engine knows it by.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Operation(name) => name,
+            Self::Subscribe => "subscribe",
+            Self::Unsubscribe => "unsubscribe",
+            Self::Resync => "resync",
+        }
+    }
 }
 
 /// The arguments of a call: `request`, and for `subscribe` also `channel`.
@@ -216,7 +222,10 @@ impl Worker {
         message: &InvokeMessage<R>,
     ) -> Result<String, String> {
         let engine = Arc::clone(self.engine.as_ref().map_err(String::clone)?);
-        let answered = self.call(&engine, command, message);
+        let answered = match self.call(&engine, command, message) {
+            Err(EngineError::Refused(refusal)) => written(&refusal),
+            answered => answered,
+        };
         answered.map_err(|error| error.to_string())
     }
 
@@ -226,28 +235,17 @@ impl Worker {
         command: Command,
         message: &InvokeMessage<R>,
     ) -> Result<String, EngineError> {
-        let (request, channel) = match arguments(command, message.payload()) {
-            Ok(arguments) => arguments,
-            Err(refusal) => return written(&refusal),
-        };
-        if let Command::Operation(operation, check) = command {
-            return match check(request.clone()) {
-                Ok(()) => {
-                    engine.dispatch(&json!({"op": operation, "request": request}).to_string())
-                }
-                Err(refusal) => written(&refusal),
-            };
+        let refuse = |refusal| engine.refuse(command.name(), refusal);
+        let (request, channel) = arguments(command, message.payload()).map_err(refuse)?;
+        if let Command::Operation(operation) = command {
+            return engine.dispatch(&json!({"op": operation, "request": request}).to_string());
         }
-        let call = match read_request(request) {
-            Ok(call) => call,
-            Err(refusal) => return written(&refusal),
-        };
         let window = message.webview_ref().label();
-        match (command, call) {
+        match (command, read_request(request).map_err(refuse)?) {
             (Command::Subscribe, TopicCall::Subscribe(TopicList { topics })) => {
                 let channel = channel.as_ref().and_then(Value::as_str);
                 let Some(Ok(channel)) = channel.map(str::parse::<JavaScriptChannelId>) else {
-                    return written(&Refusal::invalid_shape("channel", "not a channel"));
+                    return Err(refuse(Refusal::invalid_shape("channel", "not a channel")));
                 };
                 // Named twice, it is still one subscription.
                 for Topic::Config in topics.into_iter().take(1) {
@@ -278,7 +276,7 @@ impl Worker {
             }
             _ => {
                 let refusal = Refusal::invalid_shape("op", "not the call of this command");
-                return written(&refusal);
+                return Err(refuse(refusal));
             }
         }
         Ok("null".to_owned())
@@ -337,20 +335,24 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use runtime::contract_suite::OWNER;
     use runtime::engine::{DataDir, RandomIds, SystemClock};
+    use runtime::memory_store::MemoryStore;
     use std::fs;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::Receiver;
     use std::time::Duration;
 
-    /// A worker on a real engine whose data directory is removed at the end.
+    /// A worker on a real engine with an open session, whose data directory is removed at the end.
     fn worker(test: &str) -> (Worker, Arc<Engine>, DataDir) {
         let name = format!("intellect-bridge-unit-{}-{test}", std::process::id());
         let path = std::env::temp_dir().join(name);
         fs::create_dir(&path).unwrap();
         let dir = DataDir::open(Some(&path)).unwrap();
-        let clock = Arc::new(SystemClock::start());
-        let engine = Arc::new(Engine::start(&dir, clock, Box::new(RandomIds)).unwrap());
+        let (clock, store) = (Arc::new(SystemClock::start()), MemoryStore::default());
+        let engine = Engine::start(&dir, clock, Box::new(RandomIds), Arc::new(store));
+        let engine = Arc::new(engine.unwrap());
+        engine.dispatch(OWNER).unwrap();
         let worker = Worker {
             engine: Ok(engine.clone()),
             topics: BTreeMap::new(),
@@ -389,6 +391,10 @@ mod tests {
     impl Backend for Ended {
         fn dispatch(&self, request: &str) -> Result<String, EngineError> {
             self.0.dispatch(request)
+        }
+
+        fn refuse(&self, call: &str, refusal: Refusal) -> EngineError {
+            self.0.refuse(call, refusal)
         }
 
         fn subscribe(&self, topic: Topic) -> Result<Subscription, EngineError> {
@@ -439,6 +445,10 @@ mod tests {
     impl Backend for Slow {
         fn dispatch(&self, request: &str) -> Result<String, EngineError> {
             self.engine.dispatch(request)
+        }
+
+        fn refuse(&self, call: &str, refusal: Refusal) -> EngineError {
+            self.engine.refuse(call, refusal)
         }
 
         fn subscribe(&self, topic: Topic) -> Result<Subscription, EngineError> {
