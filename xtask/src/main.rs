@@ -6,6 +6,9 @@
 #![cfg_attr(test, allow(clippy::float_arithmetic))]
 
 mod arch;
+mod notices;
+mod release;
+mod smoke;
 
 use std::env;
 use std::ffi::{OsStr, OsString};
@@ -23,7 +26,12 @@ subcommands:
   spec-check    the specification checker; needs Node
   rebuild-projections <data directory> <folder>
                 rebuilds the database from its journal and compares every table;
-                `--help` says more";
+                `--help` says more
+  release       builds the installers of this system into `target/installers`;
+                needs Node, git and tauri-cli
+  smoke <installer>
+                installs it as a user would, runs the self-check of the app and
+                removes it again; the app opens its window";
 
 const NOT_FROM_CARGO: &str = "xtask: start it with `cargo xtask`";
 
@@ -93,6 +101,9 @@ fn main() -> ExitCode {
     let args: Vec<OsString> = env::args_os().skip(1).collect();
     let ended = match &args[..] {
         [name, args @ ..] if name == "rebuild-projections" => rebuild_projections(args),
+        [name, installer] if name == "smoke" => {
+            smoke::run(Path::new(installer)).map(|()| ExitCode::SUCCESS)
+        }
         _ => subcommand(&args)
             .and_then(|run| run())
             .map(|()| ExitCode::SUCCESS),
@@ -122,6 +133,7 @@ fn subcommand(args: &[OsString]) -> Result<fn() -> Result<(), String>, String> {
     match args {
         [name] if name == "check" => Ok(check),
         [name] if name == "gen-contract" => Ok(gen_contract),
+        [name] if name == "release" => Ok(release::run),
         [name] if name == "spec-check" => Ok(spec_check),
         _ => Err(USAGE.to_owned()),
     }
@@ -228,6 +240,39 @@ fn checker(node: &OsStr, root: &Path) -> Command {
 mod tests {
     use super::*;
 
+    /// A fresh folder under the system's temporary folder, removed at the end of the test.
+    pub struct Temp(pub PathBuf);
+
+    impl Temp {
+        pub fn new(test: &str) -> Self {
+            use std::sync::atomic::{AtomicU32, Ordering};
+            static FOLDERS: AtomicU32 = AtomicU32::new(0);
+            let number = FOLDERS.fetch_add(1, Ordering::Relaxed);
+            let name = format!("intellect-xtask-{}-{number}-{test}", std::process::id());
+            let dir = env::temp_dir().join(name);
+            std::fs::create_dir(&dir).unwrap();
+            Self(dir)
+        }
+
+        /// A program of the test. Another process writes it: while a file is open for writing in
+        /// this one, Linux may refuse to start it.
+        #[cfg(unix)]
+        pub fn script(&self, name: &str, text: &str) -> PathBuf {
+            let path = self.0.join(name);
+            let write = "printf '#!/bin/sh\\n%s\\n' \"$1\" > \"$0\" && chmod +x \"$0\"";
+            let mut sh = Command::new("sh");
+            let status = sh.args(["-c", write]).arg(&path).arg(text).status();
+            assert!(status.unwrap().success());
+            path
+        }
+    }
+
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     /// Stands in for the architecture test, which has its own tests.
     #[cfg(unix)]
     const ARCHITECTURE_HOLDS: fn(&OsStr, &Path) -> Result<(), String> = |_, _| Ok(());
@@ -302,6 +347,7 @@ mod tests {
         for (name, run) in [
             ("check", check as Run),
             ("gen-contract", gen_contract),
+            ("release", release::run),
             ("spec-check", spec_check),
         ] {
             let found = subcommand(&[name.into()]).unwrap();
