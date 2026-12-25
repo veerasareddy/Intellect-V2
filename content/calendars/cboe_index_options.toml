@@ -4,25 +4,35 @@
 # it was read, and whether the page itself says it (`confirmed`) or not quite (`provisional`).
 # A change of this file is a new version of it.
 
-version = 1
+version = 2
 id = "CBOE_INDEX_OPTIONS"
 zone = "America/Chicago"
 
-# The first and the last day this calendar knows. Cboe has not published 2028.
-from = "20261224"
+# The first and the last day this calendar knows. It begins long before the app is used, because bars of
+# earlier sessions are counted by it. Cboe has not published 2028.
+from = "20260102"
 to = "20271231"
 
 # A contract that expires on the day trades until 15:00, so this is the session here. Other index
 # options go on until 15:15, or 12:15 on an early-close day, then until 16:00, and at night. None of
-# that is part of a session.
+# that is part of a session. The page names 15:15 as the regular close, and 15:00 only for the
+# contracts that expire on the day.
 [regular]
 open = "08:30"
 close = "15:00"
-source = { page = "https://www.cboe.com/tradable-products/sp-500/spx-options/spx-specifications/", read = "20261224", status = "confirmed" }
+source = { page = "https://www.cboe.com/tradable-products/sp-500/spx-options/spx-specifications/", read = "20261224", status = "provisional" }
 
 # Weekdays without a session.
 [holidays]
 dates = [
+    "20260119", # Monday, Martin Luther King Jr. Day
+    "20260216", # Monday, Presidents' Day
+    "20260403", # Friday, Good Friday
+    "20260525", # Monday, Memorial Day
+    "20260619", # Friday, Juneteenth
+    "20260703", # Friday, Independence Day
+    "20260907", # Monday, Labor Day
+    "20261126", # Thursday, Thanksgiving Day
     "20261225", # Friday, Christmas Day
     "20270101", # Friday, New Year's Day
     "20270118", # Monday, Martin Luther King Jr. Day
@@ -35,12 +45,13 @@ dates = [
     "20271125", # Thursday, Thanksgiving Day
     "20271224", # Friday, Christmas Day
 ]
-source = { page = "https://www.cboe.com/about/hours/us-options/", read = "20261224", status = "confirmed" }
+source = { page = "https://www.cboe.com/about/hours/us-options/", read = "20261225", status = "confirmed" }
 
 [early_closes]
 dates = [
+    "20261127", # Friday, the day after Thanksgiving
     "20261224", # Thursday, the day before Christmas
     "20271126", # Friday, the day after Thanksgiving
 ]
 regular = "12:00"
-source = { page = "https://www.cboe.com/about/hours/us-options/", read = "20261224", status = "confirmed" }
+source = { page = "https://www.cboe.com/about/hours/us-options/", read = "20261225", status = "confirmed" }

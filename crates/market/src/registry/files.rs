@@ -3,7 +3,7 @@
 
 mod fees;
 
-use super::{Instrument, InstrumentKind, TradingHours, clocks, day, instant, moment};
+use super::{Instrument, InstrumentKind, TradingHours, clocks, day, moment};
 use fees::Fees;
 use intellect_core::calendar::{
     Calendar, ClockTime, EarlyClose, Hours, Session, SessionDate, Span, ZoneName,
@@ -75,6 +75,8 @@ type Read<T> = Result<T, RegistryError>;
 pub(super) struct Entry {
     pub(super) instrument: Instrument,
     pub(super) calendar: Calendar,
+    /// The clocks of the calendar's zone.
+    pub(super) clocks: TimeZone,
     /// The first moment of the calendar's first day.
     pub(super) begins: TsNs,
     pub(super) sessions: BTreeMap<SessionDate, Session>,
@@ -180,7 +182,7 @@ struct Facts {
     lot_size: NonZeroU32,
     strike_step: Spanned<Text<Px>>,
     trading_class: Option<Spanned<OptionClass>>,
-    session: TradingHours,
+    session: Spanned<TradingHours>,
     calendar: String,
     fee_schedule: Option<Spanned<String>>,
     display_order: Spanned<u8>,
@@ -193,7 +195,7 @@ struct Facts {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RecordEntry {
-    class: OptionClass,
+    class: Spanned<OptionClass>,
     version: NonZeroU32,
     #[serde(rename = "reason")]
     _reason: Text<Words>,
@@ -331,22 +333,25 @@ impl<'a> File<'a> {
 impl Entry {
     pub(super) fn read(files: &[(&str, &str)], id: InstrumentId) -> Read<Self> {
         let file = File::find(files, "instruments", &id.to_string())?;
+        let read = file.read()?;
+        check_apart(files, &file, id, &read)?;
         let InstrumentFile {
             instrument: facts,
             series,
             ..
-        } = file.read()?;
+        } = read;
         let class = facts.trading_class.as_ref().map(Spanned::span);
         let symbol = facts.symbol.span();
-        let (calendar, begins, sessions) =
+        let (calendar, clocks, begins, sessions) =
             read_calendar(&File::find(files, "calendars", &facts.calendar)?, &facts)?;
         let schedule = facts.fee_schedule.as_ref();
         let fees = schedule
             .map(|id| Fees::read(files, &file, id))
             .transpose()?;
         let mut entry = Self {
-            instrument: read_facts(&file, id, facts)?,
+            instrument: read_facts(&file, id, facts, &calendar)?,
             calendar,
+            clocks,
             begins,
             sessions,
             series: Vec::new(),
@@ -371,7 +376,45 @@ impl Entry {
     }
 }
 
-fn read_facts(file: &File, id: InstrumentId, facts: Facts) -> Read<Instrument> {
+/// A class belongs to one instrument, and each instrument has its own place on the screen.
+fn check_apart(
+    files: &[(&str, &str)],
+    file: &File,
+    id: InstrumentId,
+    read: &InstrumentFile,
+) -> Read<()> {
+    let order = &read.instrument.display_order;
+    for other in [
+        InstrumentId::Spx,
+        InstrumentId::Spy,
+        InstrumentId::Qqq,
+        InstrumentId::Vix,
+    ] {
+        if other == id {
+            continue;
+        }
+        let theirs = File::find(files, "instruments", &other.to_string())?;
+        let theirs: InstrumentFile = theirs.read()?;
+        let apart = theirs.instrument.display_order.get_ref() != order.get_ref();
+        let reason = format!("{other} has the same display order");
+        file.check(apart, order.span(), reason)?;
+        for record in &read.series {
+            let class = &record.get_ref().class;
+            let mut records = theirs.series.iter();
+            let apart = !records.any(|it| it.get_ref().class.get_ref() == class.get_ref());
+            let reason = format!("{other} has a record of this class too");
+            file.check(apart, class.span(), reason)?;
+        }
+    }
+    Ok(())
+}
+
+fn read_facts(
+    file: &File,
+    id: InstrumentId,
+    facts: Facts,
+    calendar: &Calendar,
+) -> Read<Instrument> {
     let symbol = facts.symbol.span();
     let named = *facts.symbol.get_ref() == id;
     file.check(
@@ -395,6 +438,10 @@ fn read_facts(file: &File, id: InstrumentId, facts: Facts) -> Read<Instrument> {
     let placed = (1..=99).contains(&order);
     let reason = "the display order is not between 1 and 99";
     file.check(placed, facts.display_order.span(), reason)?;
+    let hours = *facts.session.get_ref();
+    let has_hours = hours == TradingHours::Rth || calendar.extended.is_some();
+    let reason = "the calendar of the instrument has no extended hours";
+    file.check(has_hours, facts.session.span(), reason)?;
     Ok(Instrument {
         id,
         name: facts.name,
@@ -405,7 +452,7 @@ fn read_facts(file: &File, id: InstrumentId, facts: Facts) -> Read<Instrument> {
         lot_size: facts.lot_size,
         strike_step: step,
         trading_class: facts.trading_class.map(Spanned::into_inner),
-        hours: facts.session,
+        hours,
         display_order: order,
         color: facts.color,
         icon: facts.icon,
@@ -415,7 +462,8 @@ fn read_facts(file: &File, id: InstrumentId, facts: Facts) -> Read<Instrument> {
 /// Reads the next record. `entry` has the calendar and the records before this one.
 fn read_record(file: &File, entry: &Entry, record: &Spanned<RecordEntry>) -> Read<SeriesRecord> {
     let (at, record) = (record.span(), record.get_ref());
-    let before = entry.series.iter().filter(|it| it.class == record.class);
+    let class = record.class.get_ref();
+    let before = entry.series.iter().filter(|it| it.class == *class);
     let next = usize::try_from(record.version.get()) == Ok(before.count() + 1);
     let reason = "the versions of a class do not rise from 1 without a gap";
     file.check(next, at.clone(), reason)?;
@@ -427,7 +475,7 @@ fn read_record(file: &File, entry: &Entry, record: &Spanned<RecordEntry>) -> Rea
     let steps = &record.price_steps.steps;
     let price_steps = TickGrid::new(steps.get_ref().iter().map(tier).collect());
     let read = SeriesRecord {
-        class: record.class.clone(),
+        class: class.clone(),
         version: record.version,
         from: record.from,
         settlement: record.terms.settlement,
@@ -438,22 +486,24 @@ fn read_record(file: &File, entry: &Entry, record: &Spanned<RecordEntry>) -> Rea
         last_trade_early: record.last_trade.early_close,
         price_steps: price_steps.map_err(|error| file.refused(steps.span(), error))?,
     };
-    // The first session of the calendar has none before it, on which an AM series could end.
     let Ok(underlying) = UnderlyingId::try_from(entry.instrument.id) else {
         return Ok(read);
     };
+    // The first session of the calendar has none before it, on which an AM series could end.
+    let without_end = usize::from(read.settlement == Settlement::Am);
     let mut expiries = entry
         .sessions
         .keys()
-        .skip(1)
+        .skip(without_end)
         .filter(|date| **date >= read.from);
     let fits = expiries.all(|expiry| read.series(entry, underlying, *expiry).is_some());
-    let reason = "the last trade lies after the settlement on some session of the calendar";
+    let reason = "on some session of the calendar the last trade is not after the open, or it is \
+                  after the settlement";
     file.check(fits, at, reason)?;
     Ok(read)
 }
 
-type CalendarRead = (Calendar, TsNs, BTreeMap<SessionDate, Session>);
+type CalendarRead = (Calendar, TimeZone, TsNs, BTreeMap<SessionDate, Session>);
 
 fn read_calendar(file: &File, facts: &Facts) -> Read<CalendarRead> {
     let read: CalendarFile = file.read()?;
@@ -464,12 +514,10 @@ fn read_calendar(file: &File, facts: &Facts) -> Read<CalendarRead> {
         "the file has the name of another calendar",
     )?;
     let zone = read.zone.get_ref().clone();
-    let exists = clocks(&zone).is_some();
-    file.check(
-        exists,
-        read.zone.span(),
-        format!("there is no time zone {zone}"),
-    )?;
+    let Some(clocks) = clocks(&zone) else {
+        let reason = format!("there is no time zone {zone}");
+        return Err(file.refused(read.zone.span(), reason));
+    };
 
     let regular = read_hours(file, &read.regular)?;
     let extended = match &read.extended {
@@ -519,9 +567,9 @@ fn read_calendar(file: &File, facts: &Facts) -> Read<CalendarRead> {
     file.check(apart, read.early_closes.span(), reason)?;
 
     let midnight = ClockTime::from_minutes(0);
-    let begins = instant(&calendar.zone, calendar.from, midnight);
-    match begins.zip(sessions(&calendar)) {
-        Some((begins, sessions)) => Ok((calendar, begins, sessions)),
+    let begins = moment(&clocks, calendar.from, midnight);
+    match begins.zip(sessions(&calendar, &clocks)) {
+        Some((begins, sessions)) => Ok((calendar, clocks, begins, sessions)),
         None => {
             let reason = "the clocks of this zone skip or repeat a time of this calendar";
             Err(file.refused(read.zone.span(), reason))
@@ -562,9 +610,8 @@ fn is_weekend(day: Date) -> bool {
 }
 
 /// Every session of the calendar. `None` when one of its times is not one moment.
-fn sessions(calendar: &Calendar) -> Option<BTreeMap<SessionDate, Session>> {
+fn sessions(calendar: &Calendar, clocks: &TimeZone) -> Option<BTreeMap<SessionDate, Session>> {
     let (first, last) = (day(calendar.from)?, day(calendar.to)?);
-    let clocks = clocks(&calendar.zone)?;
     let days = iter::successors(Some(first), |day| day.tomorrow().ok());
     let days = days.take_while(|day| *day <= last);
     let mut sessions = BTreeMap::new();
@@ -572,7 +619,7 @@ fn sessions(calendar: &Calendar) -> Option<BTreeMap<SessionDate, Session>> {
         let date = format!("{:04}{:02}{:02}", day.year(), day.month(), day.day());
         let date: SessionDate = date.parse().ok()?;
         if !calendar.holidays.contains(&date) {
-            sessions.insert(date, session(calendar, &clocks, date)?);
+            sessions.insert(date, session(calendar, clocks, date)?);
         }
     }
     Some(sessions)

@@ -186,6 +186,26 @@ impl Refusal {
     }
 }
 
+/// A reason as a page shows it: its code, and the text of the registry with the evidence in it.
+#[derive(Debug, PartialEq, Eq, Serialize, TS)]
+pub struct ShownReason {
+    #[serde(with = "code_text")]
+    #[ts(type = "string")]
+    reason_code: ReasonCode,
+    message: String,
+}
+
+impl ShownReason {
+    /// `evidence` has the fields of the code's schema (05 §5).
+    pub fn new(reason_code: ReasonCode, evidence: &Map<String, Value>) -> Self {
+        let message = message(reason_code.entry().text, evidence);
+        Self {
+            reason_code,
+            message,
+        }
+    }
+}
+
 /// The template with the values of the evidence in their places. `{count}`, which no schema has, is
 /// the length of the list in the evidence. A dash stands for a value that is missing.
 fn message(template: &str, evidence: &Map<String, Value>) -> String {
@@ -538,6 +558,23 @@ mod tests {
             let text = message(kind.clone());
             assert_eq!(text, of_draft.replace("draft", "—"), "{kind:?}");
         }
+    }
+
+    #[test]
+    fn t_a_018_a_page_shows_a_reason_by_its_code_and_the_text_of_the_registry() {
+        let evidence = json!({"seconds_left": 7});
+        let shown = ShownReason::new(ReasonCode::SignInWait, evidence.as_object().unwrap());
+        assert_eq!(
+            serde_json::to_value(shown).unwrap(),
+            json!({
+                "reason_code": "SIGN_IN_WAIT",
+                "message": "Too many wrong entries. Try again in 7 seconds",
+            })
+        );
+        assert_eq!(
+            ShownReason::decl(&typescript_config()),
+            "type ShownReason = { reason_code: string, message: string, };"
+        );
     }
 
     #[test]

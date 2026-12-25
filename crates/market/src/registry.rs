@@ -69,9 +69,19 @@ pub struct Instrument {
 pub enum Refusal {
     /// The class is not the one that is traded on the underlying (`OUT_OF_SCOPE`).
     OutOfScope { class: OptionClass },
-    /// There is no valid record: the calendar of the instrument knows its sessions of these dates
-    /// only, and a series needs a session on its expiry date (`CALENDAR_UNKNOWN`).
+    /// There is no session: the calendar of the instrument knows those of these dates only, and a
+    /// series needs one on its expiry date (`CALENDAR_UNKNOWN`).
     CalendarUnknown {
+        instrument: InstrumentId,
+        from: SessionDate,
+        to: SessionDate,
+    },
+    /// The day has a session, but the class has no record of this version for it, or none at all
+    /// when no version is named. The owner sees the same reason (REQ-MD-017).
+    NoRecord {
+        class: OptionClass,
+        expiry: ExpiryDate,
+        version: Option<NonZeroU32>,
         instrument: InstrumentId,
         from: SessionDate,
         to: SessionDate,
@@ -98,6 +108,18 @@ impl fmt::Display for Refusal {
                 f,
                 "{instrument} has no session for this in its calendar, which goes from {from} to {to}"
             ),
+            Self::NoRecord {
+                class,
+                expiry,
+                version,
+                ..
+            } => {
+                f.write_str("there is no record ")?;
+                if let Some(version) = version {
+                    write!(f, "{version} ")?;
+                }
+                write!(f, "of {class} {expiry}")
+            }
             Self::SeriesChanged {
                 class,
                 expiry,
@@ -128,6 +150,12 @@ impl Refusal {
                 instrument,
                 from,
                 to,
+            }
+            | Self::NoRecord {
+                instrument,
+                from,
+                to,
+                ..
             } => Reason::new(
                 ReasonCode::CalendarUnknown,
                 [
@@ -222,8 +250,7 @@ impl Registry {
         class: &OptionClass,
         expiry: ExpiryDate,
     ) -> Result<OptionSeries, Refusal> {
-        let newest = |record: &&SeriesRecord| record.from <= expiry;
-        self.record(underlying, class, expiry, newest)
+        self.record(underlying, class, expiry, None)
     }
 
     /// The record that an order, an execution or a trade was made under (REQ-A-030).
@@ -234,16 +261,16 @@ impl Registry {
         expiry: ExpiryDate,
         version: NonZeroU32,
     ) -> Result<OptionSeries, Refusal> {
-        let named = |record: &&SeriesRecord| record.version == version && record.from <= expiry;
-        self.record(underlying, class, expiry, named)
+        self.record(underlying, class, expiry, Some(version))
     }
 
+    /// Without a version, the newest record.
     fn record(
         &self,
         underlying: UnderlyingId,
         class: &OptionClass,
         expiry: ExpiryDate,
-        wanted: impl Fn(&&SeriesRecord) -> bool,
+        version: Option<NonZeroU32>,
     ) -> Result<OptionSeries, Refusal> {
         let entry = self.entry(underlying.into());
         let mut of_class = entry.series.iter().filter(|it| it.class == *class);
@@ -252,9 +279,22 @@ impl Registry {
                 class: class.clone(),
             });
         }
+        if !entry.sessions.contains_key(&expiry) {
+            return Err(entry.unknown());
+        }
         // The versions of a class rise in the file.
-        let record = of_class.rfind(wanted);
-        let series = record.and_then(|it| it.series(entry, underlying, expiry));
+        let record = of_class.rfind(|record| {
+            record.from <= expiry && version.is_none_or(|version| record.version == version)
+        });
+        let record = record.ok_or_else(|| Refusal::NoRecord {
+            class: class.clone(),
+            expiry,
+            version,
+            instrument: entry.instrument.id,
+            from: entry.calendar.from,
+            to: entry.calendar.to,
+        })?;
+        let series = record.series(entry, underlying, expiry);
         series.ok_or_else(|| entry.unknown())
     }
 
@@ -301,7 +341,8 @@ impl Entry {
 }
 
 impl SeriesRecord {
-    /// `None` when the calendar has no session for the last trade or for the settlement.
+    /// `None` when the calendar has no session for the last trade or for the settlement, and when
+    /// the last trade does not lie between the open of its day and the settlement.
     fn series(
         &self,
         entry: &Entry,
@@ -323,7 +364,10 @@ impl SeriesRecord {
         } else {
             self.last_trade
         };
-        let last_trade = instant(&last_day.zone, last_day.date, time)?;
+        let last_trade = moment(&entry.clocks, last_day.date, time)?;
+        if last_trade.0 <= last_day.regular.open.0 {
+            return None;
+        }
         Some(OptionSeries {
             class: self.class.clone(),
             expiry,
@@ -358,7 +402,8 @@ fn moment(clocks: &TimeZone, date: SessionDate, time: ClockTime) -> Option<TsNs>
 }
 
 /// The clocks of a zone, from the table that is built into the app and never from the one of the
-/// computer: a session begins at the same moment everywhere (02, ADR-0050).
+/// computer: a session begins at the same moment everywhere (02, ADR-0050). Each call reads the
+/// table, so whoever needs the clocks often keeps them.
 fn clocks(zone: &ZoneName) -> Option<TimeZone> {
     let name = zone.to_string();
     let zone = TimeZoneDatabase::bundled().get(&name).ok()?;
