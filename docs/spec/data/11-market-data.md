@@ -38,7 +38,7 @@ analytics-only: it feeds the regime and context figures and never appears in an 
 | 1 | SPX | index | CBOE | 100 | 5 | SPXW | rth | yes |
 | 2 | SPY | etf | SMART (ARCA) | 100 | 1 | — | eth | yes |
 | 3 | QQQ | etf | SMART (NASDAQ) | 100 | 1 | — | eth | yes |
-| — | VIX | index | CBOE | 100 | 1 | — | rth | no (analytics only) |
+| 4 | VIX | index | CBOE | 100 | 1 | — | rth | no (analytics only) |
 
 **Provider (REQ-MD-004, ADR-0021).** One market-data provider serves every instrument:
 `routing.data_venue`. It may be set only to a provider for which every capability cell the

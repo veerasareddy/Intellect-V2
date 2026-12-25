@@ -58,14 +58,16 @@ format.
 
 **Earlier bars in a replay (ADR-0049).** A replay starts with no bar of its own. It gives each set of bars at its
 place in the file (10 §9), so no rule sees a bar before the engine that made the recording had it. A request for
-history is answered from the sets that stand before that place, and is complete when complete sets cover every
-finished bar of its span. Until then it stays open. It fails when the replay reaches a failure of that series, and
+history is complete when complete sets that stand before that place cover every finished bar of its span. The time
+since the recording of the series began counts as covered outside a gap, because the engine under test has had the
+messages of that time. Until then the request stays open. It fails when the replay reaches a failure of that series, and
 at once when no later set of the series stands in the file. These bars are what that engine was given, and nothing
 is computed for the replay.
 
-**What else a replay gives as a live feed does (ADR-0049).** When the engine under test subscribes a series or asks
-for the chain, it is first given the last values that stand in the file before that place, each with its own
-times. At a `GAP` it forgets everything that it was given but the bars, and until the whole state is written
+**What else a replay does (ADR-0049).** It gives every series of the file from the place where its recording begins,
+whether the engine under test has subscribed it or not, and that engine keeps what it is given. So a strike that it
+looks at later than the recorded engine did has its quotes and its bars already. A request for the chain is answered
+with the last one before that place. At a `GAP` it forgets everything that it was given but the bars, and until the whole state is written
 again the feed counts as not connected. The replay declares the capabilities that the recorded feed declared.
 
 **The sample day (ADR-0045).** The app ships one synthetic session of SPX and VIX in `content/sessions/`,
@@ -192,6 +194,6 @@ That is why forward evidence on live data is required before approval (16 §8).
 | Test | Proves |
 |---|---|
 | T-RSH-001 | Each row of §2: no fill on an unqualified quote, never at the mid, never more than displayed size, latency respected |
-| T-RSH-002 | The recorder writes what the feed sends of the underlying, the VIX and every subscribed contract for a session, and their earlier bars. A replay of the file gives the same messages in the same order, renews the age of no side that did not change, and gives no bar before its time. The cases: a side that vanishes, two changes with one receive time, a clock that was set back, a reconnect, a restart, a strike listed during the day, an answer that comes late, one that fails, a pause of the recorder, a lost message, a contract that is given up, and a series that is subscribed later than in the recording |
+| T-RSH-002 | The recorder writes what the feed sends of the underlying, the VIX and every subscribed contract for a session, and their earlier bars. A replay of the file gives the same messages in the same order, renews the age of no side that did not change, and gives no bar before its time. The cases: a side that vanishes, two changes with one receive time, a clock that was set back, a reconnect, a restart, a strike listed during the day, an answer that comes late, one that fails, a pause of the recorder, a lost message, an answer that comes in a gap, a contract that is given up, and a series that is subscribed later than in the recording |
 | T-RSH-003 | A study reproduces `results.json` exactly from its commit, checksums and settings |
 | T-TEST-014 | One session: identical decisions, trades and P&L through backtest, replay and Dry Run, when the three are given the same equity and no wealth plan lowers a size or refuses an entry; the values of the plan step are left out of the comparison |

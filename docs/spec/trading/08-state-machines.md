@@ -44,7 +44,7 @@ stateDiagram-v2
 |---|---|---|---|
 | — | Signal arrives from scanner, OSS or schedule | RECEIVED | T-FSM-001 |
 | RECEIVED | Lane resolved for the signal; each ACTIVE strategy that lists the scanner has a signal of its own (12 §9.3) | EVALUATING | T-FSM-002 |
-| EVALUATING | Every gate of the signal pipeline is PASS: session and trade window, signal cooling, strategy conditions, strike selection, VOG | PROPOSED (`TradeProposal` emitted: no quantity, no risk claim) | T-FSM-003 |
+| EVALUATING | Every gate of the signal pipeline lets the signal pass: session and trade window, signal cooling, strategy conditions, strike selection, VOG. A gate that is OFF or ends BYPASSED does so too (12 §3, §6) | PROPOSED (`TradeProposal` emitted: no quantity, no risk claim) | T-FSM-003 |
 | EVALUATING | Any gate FAIL or SKIP (12 §5), except the one of the next row | SUPPRESSED(reason, evidence) | T-FSM-004 |
 | EVALUATING | Strike selection: no series of the instrument's trading class expires on the instrument's current session date (12 §4) | NO_TRADE(`NO_SERIES_TODAY`, evidence); no other series is tried | T-FSM-240 |
 | RECEIVED | Duplicate idempotency key | SUPPRESSED(`DUPLICATE_SIGNAL`) | T-FSM-005 |

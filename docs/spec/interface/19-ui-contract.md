@@ -916,7 +916,7 @@ Every Studio command uses the command envelope of §1, and its outcome arrives o
   "condition": { "group": "ALL", "members": [
     { "type": "ema_cross", "look_at": "SPX", "time_frame": "5m", "fast": 8, "slow": 21, "direction": "above" },
     { "type": "rsi_threshold", "look_at": "SPX", "time_frame": "5m", "period": 14, "min": 55 },
-    { "type": "adx_threshold", "look_at": "VIX", "time_frame": "15m", "period": 14, "min": 20 } ] } }
+    { "type": "adx_threshold", "look_at": "SPX", "time_frame": "15m", "period": 14, "min": 20 } ] } }
 ```
 **Strategy definition body** (the lane fields of 12 §4, with ids):
 ```json

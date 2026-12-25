@@ -936,14 +936,15 @@ session did (11 §4b).
   begins when its date becomes the session date (11 §3), or later at the start of the engine.
 - **A gap (ADR-0049).** The event `GAP` says that messages are missing from there until the whole state is written
   again. The recorder writes it when it is switched off, when it loses a message, and when it opens the file
-  after a restart. When it goes on it writes the whole state, and the bars of the time that is missing. What it
-  lost is counted.
-- **The earlier bars (ADR-0049).** When the recording of a series begins, once in a file, the bars that the
-  engine holds of it are its first sets. Each is for the span from the oldest day that the engine keeps (§8) to
-  that moment, and is complete when the engine knows of no gap in it. A set that a provider sends later is written
-  when it comes: an answer with the span that was asked for, any other bar with its own, and a request that failed
-  as a set without bars. A bar that the engine builds from the rows of the file is not written: the replay builds
-  it again.
+  after a restart. When it goes on it writes the whole state, and then the bars by the next rule. What it lost
+  is counted.
+- **The bars (ADR-0049).** At every place outside a gap, a reader of the file holds the bars that the engine held
+  there. So the recorder writes, when the recording of a series begins and again after each gap, every bar that the
+  engine then holds and the file does not give, the unfinished one too: a complete set for each stretch of time in
+  which the engine knows of no missing bar, from the oldest day that it keeps (§8) on, and each failure that came in
+  the gap. A set that a provider sends later is written when it comes: an answer with the span that was asked for,
+  any other bar with its own, and a request that failed as a set without bars. A bar that the engine builds from the
+  rows of the file is not written: the replay builds it again.
 - Rows are only added. After the session the file is closed and never written again.
 - The sampling rate and the expected file size are set from a measurement in the first live-data
   milestone (27, ADR-0027 §3); until then no figure is assumed.

@@ -46,12 +46,13 @@ One smaller gap: `market.db` takes the names of two providers, and the sample da
 3. **A contract is followed to the end of its session.** One that has entered the scan window stays subscribed and
    recorded until its session ends. When the provider's capacity is limited it is the first to be given up, and then its
    quote is written as taken away. It belongs to no plan: no plan is refused and no apply is blocked for its sake.
-4. **The earlier bars belong to the day.** When the recording of a contract, of the underlying or of the VIX begins, the
-   bars that the engine holds of it are written first. Bars that a provider sends later are written when they come, with
+4. **The earlier bars belong to the day.** When the recording of a contract, of the underlying or of the VIX begins, and
+   again after a gap, the bars that the engine holds and the file lacks are written first. Bars that a provider sends later are written when they come, with
    the span that was asked for and whether all of it was answered. A bar that the engine built from the rows of the file
    is not written, because the replay builds it again.
 5. **No look into the future, and no trust across a gap.** A replay gives a bar only when it reaches the place at which
-   the engine had it. A request for history that is not yet covered stays open until then. A file begins with the whole
+   the engine had it. A request for history that is not yet covered stays open until then. A replay gives
+   every series from the place where its recording begins, also when the engine under test looks at it later. A file begins with the whole
    state that the engine holds. Where messages are missing, because the recorder was off, lost one or was started again,
    the event `GAP` stands, and the whole state follows when it goes on. At a `GAP` the replay forgets everything but the
    bars, and until the whole state comes it counts the feed as not connected. Without this a price from before the gap
@@ -124,8 +125,9 @@ New words:
 ## Tried before the freeze
 
 A model of the engine, the recorder and the replay ran on 6,000 random sessions through these tables, with pauses, lost
-messages, restarts, reconnects, contracts given up and late subscriptions. The replay always knew what the engine had
-known. With any one of the rules left out, between 426 and 1,489 of 1,500 sessions went wrong.
+messages, restarts, reconnects and contracts given up. The replay always knew what the engine had known. With any one of
+the rules left out, 714 to 1,492 of 1,500 sessions went wrong. The reader made a model of the bars as well: none of 3,000
+sessions went wrong by the rules of point 4 and 5.
 
 ## Not decided here
 
