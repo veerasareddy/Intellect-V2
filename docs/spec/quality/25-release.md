@@ -124,7 +124,8 @@ Follows the update state machine (08): offered → the owner starts it → downl
 wait for a safe window (every account flat, or market closed) → backup → migrate → health check
 (engine boots, journal replays, projections match, venues connect) → active. A failure at
 migrate or health check restores the previous binary and the backup automatically, then reports
-`update.rolled_back`. The UI shows "What's new" after a successful update (REQ-REL-010).
+`update.rolled_back`. The backup never goes back over newer records (10 §10, ADR-0054). The UI shows
+"What's new" after a successful update (REQ-REL-010).
 
 - An update is refused while the platform is DEGRADED or HALTED (16 §7). The block of a wealth plan
   alone does not refuse it, because an update may repair the fault (ADR-0042). A wealth drift that stood

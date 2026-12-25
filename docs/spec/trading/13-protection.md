@@ -218,6 +218,11 @@ Every quote of a held contract and every 100 ms timer tick (REQ-PRT-009):
    rule (4d) is the one named exception: it exists only on the GREEN branch, so a profit lock
    cannot block it.
 
+**One entry price (ADR-0054).** The entry, the loss and the P&L of the rules above are counted from `entry_vwap`, as
+the target is (§2): the mean price of everything the trade has bought, also of what it has sold since. `avg_cost`
+of the position (10 §3) is the mean price of the lots that are still open. It is shown, and a limit exit that the
+owner gives in percent counts from it (§5c). None of the rules above reads it. Which prices count is in 09 §3.
+
 **No price is no breach (ADR-0041).** While there is neither a fresh bid nor a mark nor a stale bid, for
 example just after a restart, a rule that reads a price decides nothing. Protection goes on: a target
 sell that waited for the stop rules (08 T-FSM-298) is placed, and the rules are judged at the first

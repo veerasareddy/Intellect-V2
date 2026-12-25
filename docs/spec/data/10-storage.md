@@ -81,6 +81,14 @@ CREATE TRIGGER journal_no_delete BEFORE DELETE ON journal
   BEGIN SELECT RAISE(ABORT, 'journal is append-only'); END;
 ```
 
+One index more comes with the trading tables of §3 (ADR-0054):
+
+```sql
+-- The few records that say that the broker and the trades differ (31) or agree again (32). When the
+-- broker names a contract for the first time, the last of them says if its position is reconciling.
+CREATE INDEX journal_differences ON journal (seq) WHERE type IN (31, 32);
+```
+
 **Commit and durability.**
 
 - **Sequence.** `seq` is assigned once, when a record is handed to the journal writer, in
@@ -103,6 +111,13 @@ CREATE TRIGGER journal_no_delete BEFORE DELETE ON journal
   an exit runs and takes the quantity (08 T-FSM-241), a cause of 08 T-FSM-045 stands in the way, or a
   closing fill left nothing to change. So a crash at any point leaves no committed fill without the
   record of what protects it: a fill that waits in memory is not committed either.
+- **`ProtectionChanged` names the sells that are too many (ADR-0054).** From the moment the excess rule (13 §1)
+  finds too many sells for the trade or for its ExposureKey, until every sell that it ends is dead and the rest is
+  within the long, the record carries the field `overlap`, in every state of protection, also while an exit runs.
+  It is the reason `SELL_OVERLAP` (05 §5) with the contract, the long, and each sell that can still fill with its
+  quantity. When only this field changes, that is a record too. The alerts `protection.over` and
+  `protection.sell_overlap` name the sells from it (17 §3), because an alert is made from records alone. A record
+  of an earlier payload version does not have the field, and it is read as empty.
 - **`durable_seq`** is the highest `seq` whose transaction has committed. No venue mutation
   leaves the engine until its record is inside `durable_seq` (REQ-A-013, 04 §5). The writer
   publishes it as an answer in the trading core's queue; the core reads it there and then releases
@@ -399,7 +414,10 @@ CREATE INDEX native_host_ids_lookup ON native_host_ids (venue, environment, acco
 
 -- ExecKey (05 §1): native execution IDs are unique only within one broker account (R02).
 -- A broker fact: no foreign key. The primary key is the key the engine deduplicates on before it
--- writes the record (REQ-ACC-001), so a repeated report never reaches this table.
+-- writes the record (REQ-ACC-001), so a repeated report never reaches this table. One exception
+-- (ADR-0054): an execution that was recorded without an order comes a second time with its order (08
+-- T-FSM-243). That record completes the row, whose two times stay those of the first one. A row that has
+-- its order takes no second record.
 CREATE TABLE executions (
   venue TEXT NOT NULL, environment TEXT NOT NULL, account TEXT NOT NULL,
   native_exec_id TEXT NOT NULL, correction_seq INTEGER NOT NULL DEFAULT 1,
@@ -547,8 +565,8 @@ CREATE TABLE config_receipts (
 -- The raw bars a trade study needs, kept so the study opens after market.db has dropped the bars (REQ-UI-054, §3c).
 CREATE TABLE trade_windows (
   trade_id TEXT PRIMARY KEY REFERENCES trades, taken_ns INTEGER NOT NULL,
-  instrument_bars BLOB NOT NULL,    -- 15 m raw bars of the instrument, delta-coded, compressed
-  option_bars BLOB NOT NULL);       -- 2 m raw bars of the option contract, delta-coded, compressed
+  instrument_bars BLOB NOT NULL,    -- 15 m raw bars of the instrument, in the form of §3c
+  option_bars BLOB NOT NULL);       -- 2 m raw bars of the option contract, in the form of §3c
 
 -- The alerts in the app, one row per alert and not per repeat (17 §1a). Built in M1. Never deleted.
 CREATE TABLE alert_inbox (
@@ -604,7 +622,7 @@ the content.
 | `config_versions` | Every applied configuration version: number, hash, the whole body, cause, time. Never updated (REQ-CFG-003). The cause is `DEFAULTS` for version 1, which the engine writes at its first start (19 §4), `OWNER_EDIT` for an applied draft, `ROLLBACK`, `IMPORT` for the applied draft of an import, and `UPDATE` for the version the engine makes at a start when the latest one does not fit its build, whose change lines carry the reason (18 §A new build and the stored values, ADR-0047) | `ConfigVersionApplied` | 18 |
 | `config_effective` | One row per field whose applied value is not yet in force: the value in force, the value waiting, the version that holds it and what it waits for. Empty when nothing waits (defined below) | `ConfigVersionApplied`, `ConfigFieldsActivated` | 18 §Activation |
 | `config_audit` | Per change of a version: field, old value, new value, time, reason, what the new value waits for (nothing, `NEXT_FLAT` or `RESTART`), and whether the old value was itself still waiting | `ConfigVersionApplied` | 18 |
-| `mode_state` | One row: the environment, Dry Run and the manual route of each environment, the kill switch, and the HALTED latch with its cause and time. `QUERY mode.get` reads it (REQ-API-003) | `ModeChanged` | 16 §1 |
+| `mode_state` | One row: the environment, Dry Run and the manual route of each environment, the kill switch, and the HALTED latch with every cause since the last Resume, each with its time, in their order (08 §Platform mode, ADR-0054). `QUERY mode.get` reads it (REQ-API-003) | `ModeChanged` | 16 §1 |
 | `strategy_live_approvals` | Per strategy version: approval or withdrawal, the study and reports it names, time. Append-only (REQ-RSH-006) | `StrategyLiveApproved` and its withdrawal | 16 §8 |
 | `owner_profile` | One row, or none before the owner is created (21 §5): the install id, when the owner was created, when the password, the recovery code and TOTP were last changed (for TOTP empty until it is switched on for the first time, ADR-0053), whether the first run has ended, and whether the set-up list is still shown. No hash and no secret, and not whether TOTP is on: that is in the owner's item of the OS keychain alone (21 §5, REQ-SEC-001) | `OwnerProfileChanged`. It records what changed and whether the recovery code was used for it, never a hash or a secret, so no old hash stays in the journal or in a backup | 21, 25 §2 |
 | `linked_venues` | Per linked account: venue, environment, account, label, link state. No secret | `VenueLinked`, `VenueUnlinked` | 21, 31 |
@@ -735,10 +753,15 @@ milliseconds each time. Raw bars come from `market.db` while it still holds them
 through the journal. When a trade's CLOSED_FINAL is committed, the MarketHub emits one
 `TradeWindowCaptured` record (stream `market`) that carries **only the raw bars of the study
 window**: 30 option bars and 14 instrument bars before the first fill, 20 and 8 after the last,
-with volume. Its projection is the `trade_windows` row: one row, never updated. Prices are stored
-as integer ticks with the first bar in full and the rest as deltas, then compressed. Expected
-size, to be measured in the milestone that builds the study (27) and reported rather than
-assumed: about 1 to 3 KB a trade, so a thousand trades are a few MB.
+with volume. Its projection is the `trade_windows` row: one row, never updated.
+
+**How the bars are written (ADR-0054).** Each of the two rows of bars has one unit for its prices: the largest that
+all of them are whole multiples of. A tick would not do, because the middle of a bid and an ask can lie between two
+ticks. The first bar stands in full, and each later one as its difference from the bar before it, in numbers that
+take a byte or two. The bars come back exactly as they were, and nothing is compressed beside that. With invented
+bars a full window takes about 750 bytes. It stands in the journal and in the table, so a trade needs about
+1.5 KB and a thousand trades about 1.5 MB. The size with real bars is measured in the milestone that builds the
+study (27).
 
 A trade older than `market.db`'s retention reads its window from `trade_windows`; a trade with
 neither shows "the bars are no longer kept" and nothing is invented.
@@ -992,7 +1015,8 @@ session did (11 §4b).
   the step fails. The second copy passes the same check as the backup (§5) before the rename.
 - **When the copy may go back (ADR-0053).** Only when the journal in `intellect.db` can be read and ends at the last record of the
   copy: the same `seq` with the same `event_id`. Otherwise the file holds records that the copy lacks, or nobody can
-  say that it does not. Then nothing is replaced, and 08 T-FSM-360 follows.
+  say that it does not. Then nothing is replaced, and 08 T-FSM-360 follows. The rule holds for the updater of M7 as
+  well: its copy never goes back over newer records (ADR-0054). What it does then is written with the updater.
 - Every build journals its version at its first start on a database (`UpdateStateChanged`), once the
   checks of 08 §Update by hand have passed and at its place in the order of 04 §6 step 1. The column
   of `update_state` that holds it is never renamed or removed, so an earlier build can read which build a

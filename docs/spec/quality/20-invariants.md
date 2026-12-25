@@ -41,6 +41,7 @@ change the safety state.
 | `orphan_intellect_orders` | 0 | — | ≥ 1 | SCOPE | reconciliation (ADR-0011 §6) |
 | `replace_gap_ms_max` | < 2,000 | 1,000 | 2,000 | REPORT | protection REPLACING timers (REQ-PRT-016) |
 | `allocation_ledger_mismatch` | 0 | — | ≥ 1 key | SCOPE | projector (REQ-A-024) |
+| `fill_booked_twice` | 0 | — | ≥ 1 key | SCOPE | projector (REQ-ACC-001): an `exec_key` with more than one fill entry in one trade that no reversal took back. Its cause is a defect (ADR-0054) |
 | `risk_committed_over_capital` | 0 | — | > $0 | SCOPE (all entries) | RiskAuthority (REQ-RSK-005): the amount by which Σ committed risk exceeds risk capital (30 §5); any value blocks new entries. An order that came back (30 §5), a fall of the equity and a lower `risk.capital_cap` can cause it; anything else is a defect |
 | `unqualified_quote_entry_attempts` | 0 | 1 | ≥ 3 | REPORT | dispatch-time gate (REQ-API-009) |
 | `marketable_buy_unfilled` | 0 | 1 | ≥ 3 per session | REPORT | OrderTrace watchdog (17b L-26) |
