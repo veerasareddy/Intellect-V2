@@ -1,0 +1,49 @@
+// The owner and their session, as the Rust engine holds them (19 §4, 21 §5). Inside the app only:
+// a password or a recovery code passes through these calls and is kept nowhere.
+import { z } from 'zod'
+import type { Accepted, SignedIn, SystemStatus, SystemVersion } from '@/contract/types'
+import { ACCEPTED, contractSchema, createBridge, insideApp, type Answer, type Transport } from './bridge'
+
+/** How long a question about the engine's state may take before the page says it got no answer. */
+export const STATUS_LIMIT_MS = 10_000
+
+const status = contractSchema<SystemStatus>()(z.strictObject({
+  data_state: z.enum(['CHECKING', 'UPDATING', 'READY']),
+  owner: z.strictObject({ state: z.enum(['NONE', 'PRESENT', 'SECRET_MISSING']), earlier_install: z.boolean() }),
+}))
+const signedIn = contractSchema<SignedIn>()(z.strictObject({ command_id: z.string(), recovery_code: z.exactOptional(z.string()) }))
+const version = contractSchema<SystemVersion>()(z.strictObject({ build_version: z.string(), build_commit: z.string(), contract_version: z.string() }))
+
+export interface OwnerEngine {
+  readonly status: () => Promise<Answer<SystemStatus>>
+  readonly version: () => Promise<Answer<SystemVersion>>
+  readonly create: (password: string, again: string) => Promise<Answer<SignedIn>>
+  readonly login: (password: string) => Promise<Answer<SignedIn>>
+  readonly logout: () => Promise<Answer<Accepted>>
+  /** Sends back the code that was offered last; from then on it counts. */
+  readonly confirmCode: (code: string) => Promise<Answer<Accepted>>
+}
+
+function limited<T>(answer: Promise<Answer<T>>): Promise<Answer<T>> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => { resolve({ kind: 'bridge_error', message: 'The engine did not answer in time' }) }, STATUS_LIMIT_MS)
+    void answer.then((value) => {
+      clearTimeout(timer)
+      resolve(value)
+    })
+  })
+}
+
+/** The engine's side of the sign-in, or null in a browser, where there is no engine. */
+export function ownerEngine(inside: () => boolean = insideApp, transport?: Transport): OwnerEngine | null {
+  if (!inside()) return null
+  const bridge = createBridge(transport)
+  return {
+    status: () => limited(bridge.query('system.status', {}, status)),
+    version: () => bridge.query('system.version', {}, version),
+    create: (password, again) => bridge.command('owner.create', { password, password_again: again }, signedIn).send(),
+    login: (password) => bridge.command('session.login', { password }, signedIn).send(),
+    logout: () => bridge.command('session.logout', {}, ACCEPTED).send(),
+    confirmCode: (code) => bridge.command('owner.confirm_recovery_code', { recovery_code: code }, ACCEPTED).send(),
+  }
+}

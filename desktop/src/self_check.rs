@@ -3,6 +3,7 @@
 //! of `--data-dir`, writes what held and ends the app. It reaches the engine only as the page does,
 //! through the page's own bridge, and the page cannot reach it.
 
+mod pages;
 mod store;
 
 use std::ffi::OsString;
@@ -13,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{self, ExitCode};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, channel};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
 use std::time::Duration;
 
@@ -218,6 +219,8 @@ pub(crate) struct Check {
     asked: AtomicBool,
     /// The window refused to go to `AWAY`.
     refused: AtomicBool,
+    /// The stand-in for the secret store, once it has been handed out.
+    store: OnceLock<Arc<dyn SecretStore>>,
     report: Mutex<Report>,
 }
 
@@ -233,6 +236,7 @@ impl Check {
             limit: LIMIT,
             asked: AtomicBool::new(false),
             refused: AtomicBool::new(false),
+            store: OnceLock::new(),
             report: Mutex::default(),
         }
     }
@@ -259,7 +263,9 @@ impl Check {
             let made = FileStore::of_the_first_step(dir);
             made.ok_or("the first step did not make this data directory")?
         };
-        Ok(Arc::new(store))
+        let store: Arc<dyn SecretStore> = Arc::new(store);
+        let _ = self.store.set(store.clone());
+        Ok(store)
     }
 
     /// The engine as the bridge gets it, watched for the page's own call.
@@ -357,14 +363,30 @@ impl Check {
             Step::First => {
                 self.record("the simulated-data banner is shown", self.banner(page))?;
                 self.record("the window stayed on the bundled pages", self.stays(page))?;
+                self.record("an owner is made on the sign-in page", self.enters(page))?;
                 self.record("backups.keep = 15 is applied", self.applies(page))?;
                 self.record("an export is saved and read back", self.exports(page))?;
                 self.record("a second export keeps the first", self.keeps(page))?;
-                self.record("a refused download leaves no file", self.leaves_none())
+                self.record("a refused download leaves no file", self.leaves_none())?;
+                self.pages(page)
             }
-            Step::Second => self.record("backups.keep is 15", self.kept(page)),
+            Step::Second => {
+                self.record(
+                    "the password signs in on the sign-in page",
+                    self.enters(page),
+                )?;
+                self.record("backups.keep is 15", self.kept(page))?;
+                self.pages(page)
+            }
             Step::Instance => self.instance(page, raise_request),
         }
+    }
+
+    /// The pages that the milestone has built, and no error on any that was opened.
+    fn pages(&self, page: &impl Page) -> Result<(), Stopped> {
+        let config = self.opens_config(page);
+        self.record("the page Config shows Backups kept", config)?;
+        self.record("no page raised a script error", self.raised_nothing(page))
     }
 
     fn banner(&self, page: &impl Page) -> Result<(), String> {
@@ -742,6 +764,10 @@ mod tests {
         scripts: RefCell<Vec<String>>,
         /// The files that the web view writes for each download, by the key of its script.
         writes: Vec<(&'static str, String, String)>,
+        /// A script that holds this text never finds what it needs.
+        missing: Option<&'static str>,
+        /// What the page noted of its errors.
+        errors: Value,
     }
 
     impl Fake {
@@ -764,6 +790,8 @@ mod tests {
                     ("export", export(), PIECE.repeat(PIECES)),
                     ("again", export_again(), PIECE.repeat(PIECES_AGAIN)),
                 ],
+                missing: None,
+                errors: json!([]),
             }
         }
     }
@@ -771,7 +799,19 @@ mod tests {
     impl Page for Fake {
         fn eval(&self, script: &str, _: Duration) -> Option<String> {
             self.scripts.borrow_mut().push(script.to_owned());
-            let value = if script == READ_BANNER {
+            if self.missing.is_some_and(|text| script.contains(text)) {
+                return None;
+            }
+            let value = if script == pages::DRAW {
+                json!(DRAWN)
+            } else if script == pages::ERRORS {
+                self.errors.clone()
+            } else if [pages::LISTEN, pages::SIGNED_IN, pages::CONFIG_SHOWN].contains(&script)
+                || script.contains(r#"input[type="password"]"#)
+                || script.contains("button.click()")
+            {
+                json!(true)
+            } else if script == READ_BANNER {
                 self.banner.clone()?
             } else if script == LEAVE {
                 let away = Url::parse(AWAY).unwrap();
@@ -824,8 +864,15 @@ mod tests {
         assert_eq!(check.downloads(), temp.0.join("downloads"));
         check.limit = Duration::from_millis(200);
         check.asked.store(true, Ordering::SeqCst);
+        // What the stand-in holds after the first step.
+        let store = MemoryStore::default();
+        let item = Secret::new(DRAWN.to_owned());
+        store.write(pages::PASSWORD_ITEM, &item).unwrap();
+        assert!(check.store.set(Arc::new(store)).is_ok());
         Arc::new(check)
     }
+
+    const DRAWN: &str = "0123456789abcdef";
 
     /// The checks of the written result.
     fn written(temp: &Temp, step: &str) -> Vec<(String, bool, String)> {
@@ -849,15 +896,18 @@ mod tests {
         format!("{code:?}")
     }
 
-    const FIRST: [&str; 9] = [
+    const FIRST: [&str; 12] = [
         "the app is not a development build",
         "the page asked for system.version",
         "the simulated-data banner is shown",
         "the window stayed on the bundled pages",
+        "an owner is made on the sign-in page",
         "backups.keep = 15 is applied",
         "an export is saved and read back",
         "a second export keeps the first",
         "a refused download leaves no file",
+        "the page Config shows Backups kept",
+        "no page raised a script error",
         "the engine ended cleanly",
     ];
 
@@ -868,7 +918,10 @@ mod tests {
         let page = Fake::new(&check);
         check.run(&page, &temp.0.join("raise.request"), || Ok(()));
         let scripts = page.scripts.borrow();
-        let saves: Vec<&String> = scripts.iter().filter(|s| s.contains(".click()")).collect();
+        let saves: Vec<&String> = scripts
+            .iter()
+            .filter(|s| s.contains("link.click()"))
+            .collect();
         let piece = json!(PIECE).to_string();
         let blob = |n: usize| format!("new Blob([{piece}.repeat({n})]");
         // The id keeps a file of the person's Downloads folder from changing the name.
@@ -908,27 +961,27 @@ mod tests {
         let cut = format!("{first} within 200ms; the folder has [\"{}\"]", export());
         let cases: [(Spoil, usize, &str); 9] = [
             // Nothing arrives.
-            (|page| page.writes.clear(), 5, &first),
+            (|page| page.writes.clear(), 6, &first),
             // Cut short.
-            (|page| page.writes[0].2.truncate(PIECE.len()), 5, &cut),
+            (|page| page.writes[0].2.truncate(PIECE.len()), 6, &cut),
             // Of the same length, with one byte that differs.
             (
                 |page| page.writes[0].2 = page.writes[0].2.replacen('G', "H", 1),
-                5,
+                6,
                 &first,
             ),
             (
                 |page| page.writes[0].1 = "uuid.json".to_owned(),
-                5,
+                6,
                 "[\"uuid.json\"]",
             ),
-            (|page| page.writes.truncate(1), 6, &second),
+            (|page| page.writes.truncate(1), 7, &second),
             // The second one replaced the first.
-            (|page| page.writes[1].1 = export(), 6, &second),
+            (|page| page.writes[1].1 = export(), 7, &second),
             // Both stand, and the first was changed.
             (
                 |page| page.writes.push(("again", export(), "x".to_owned())),
-                6,
+                7,
                 &first,
             ),
             (
@@ -936,7 +989,7 @@ mod tests {
                     page.writes
                         .push(("away", "away.json".to_owned(), "{}".to_owned()));
                 },
-                7,
+                8,
                 "the folder has [\"away.json\", ",
             ),
             (
@@ -944,7 +997,7 @@ mod tests {
                     page.writes
                         .push(("text", "refused.txt".to_owned(), String::new()));
                 },
-                7,
+                8,
                 "\"refused.txt\"",
             ),
         ];
@@ -967,7 +1020,7 @@ mod tests {
         check.run(&Fake::new(&check), &temp.0.join("raise.request"), || Ok(()));
         let checks = written(&temp, "first");
         assert!(
-            checks[5].2.starts_with("no folder for the downloads"),
+            checks[6].2.starts_with("no folder for the downloads"),
             "{checks:?}"
         );
     }
@@ -998,7 +1051,47 @@ mod tests {
     #[test]
     fn a_step_stops_at_the_first_check_that_does_not_hold_and_says_why() {
         type Spoil = fn(&mut Fake);
-        let cases: [(Spoil, usize, &str); 13] = [
+        let cases: [(Spoil, usize, &str); 21] = [
+            (
+                |page| page.missing = Some("unhandledrejection"),
+                4,
+                "within 200ms",
+            ),
+            (
+                |page| page.missing = Some("getRandomValues(new Uint8Array(24))"),
+                4,
+                "within 200ms",
+            ),
+            (
+                |page| page.missing = Some(r#"input[type="password"]"#),
+                4,
+                "no 2 password fields within 200ms",
+            ),
+            (
+                |page| page.missing = Some("Create Password"),
+                4,
+                "no button Create Password to press",
+            ),
+            (
+                |page| page.missing = Some("I have written it down"),
+                4,
+                "no button I have written it down to press",
+            ),
+            (
+                |page| page.missing = Some(r#"nav[aria-label="Pages"]') ?"#),
+                4,
+                "the pages did not open within 200ms",
+            ),
+            (
+                |page| page.missing = Some("Configuration Console"),
+                9,
+                "no heading, or no Backups kept of 15",
+            ),
+            (
+                |page| page.errors = json!(["TypeError: x is not a function"]),
+                10,
+                "the page raised [\"TypeError: x is not a function\"]",
+            ),
             (
                 |page| page.banner = None,
                 2,
@@ -1017,43 +1110,43 @@ mod tests {
             (|page| page.still_here = false, 3, "not the one it was"),
             (
                 |page| page.subscribe = json!({"error": "not allowed"}),
-                4,
+                5,
                 "subscribe answered",
             ),
             (
                 |page| page.save = json!({"answer": {"reason_code": "INVALID_SHAPE"}}),
-                4,
+                5,
                 "config_save_draft answered",
             ),
             (
                 |page| page.save = json!({"answer": {"command_id": "c"}}),
-                4,
+                5,
                 "the draft has no hash",
             ),
             (
                 |page| page.save = json!(null),
-                4,
+                5,
                 "no answer to config_save_draft within",
             ),
             (
                 |page| page.apply = json!({"answer": {"reason_code": "UNKNOWN_ID"}}),
-                4,
+                5,
                 "config_apply answered",
             ),
             (
                 |page| page.outcome = None,
-                4,
+                5,
                 "no outcome on the topic config within",
             ),
-            (|page| page.outcome = Some(json!(null)), 4, "no outcome"),
+            (|page| page.outcome = Some(json!(null)), 5, "no outcome"),
             (
                 |page| page.outcome = Some(json!({"state": "REJECTED"})),
-                4,
+                5,
                 "the apply ended with",
             ),
             (
                 |page| page.outcome = Some(json!({"version": 2})),
-                4,
+                5,
                 "the apply ended with",
             ),
         ];
@@ -1115,13 +1208,47 @@ mod tests {
         let page = Fake::new(&check_15);
         check_15.run(&page, &temp.0, || Ok(()));
         let checks = written(&temp, "second");
-        assert_eq!(
-            checks[1],
-            ("backups.keep is 15".to_owned(), true, String::new())
-        );
+        let names: Vec<_> = checks.iter().map(|(name, ..)| name.as_str()).collect();
+        let expected = [
+            FIRST[1],
+            "the password signs in on the sign-in page",
+            "backups.keep is 15",
+            FIRST[9],
+            FIRST[10],
+            FIRST[11],
+        ];
+        assert_eq!(names, expected);
+        assert!(checks.iter().all(|(_, held, _)| *held), "{checks:?}");
         assert_eq!(code(check_15.finish()), code(ExitCode::SUCCESS));
         let scripts = page.scripts.borrow().join("\n");
         assert!(scripts.contains(r#"request: { section: "Updates & Backups" }"#));
+        // It signs in with the password that the first step kept, and makes no owner.
+        assert!(scripts.contains(&pages::fill(1, DRAWN)));
+        assert!(scripts.contains(&pages::press("sign_in", "button", "Sign In")));
+        assert!(!scripts.contains("Create Password") && !scripts.contains(pages::DRAW));
+
+        // Without that password, or without the stand-in, nothing is typed.
+        for stored in [true, false] {
+            let temp = Temp::new("no-password");
+            let mut none = Check::new(Step::Second, temp.result(), &temp.0, false);
+            none.limit = Duration::from_millis(200);
+            none.asked.store(true, Ordering::SeqCst);
+            if stored {
+                assert!(none.store.set(Arc::new(MemoryStore::default())).is_ok());
+            }
+            let none = Arc::new(none);
+            let page = Fake::new(&none);
+            none.run(&page, &temp.0, || Ok(()));
+            let why = &written(&temp, "second")[1].2;
+            let expected = if stored {
+                "no password of the first step"
+            } else {
+                "no stand-in for the secret store"
+            };
+            assert_eq!(why, expected);
+            let scripts = page.scripts.borrow().join("\n");
+            assert!(!scripts.contains(r#"input[type="password"]"#), "{scripts}");
+        }
 
         for values in [json!({"backups.keep": 14}), json!({})] {
             let temp = Temp::new("other");
@@ -1130,8 +1257,71 @@ mod tests {
             page.read = json!({"answer": {"values": values}});
             check.run(&page, &temp.0, || Ok(()));
             let checks = written(&temp, "second");
-            assert!(!checks[1].1 && checks[1].2.starts_with("the section is"));
+            assert!(!checks[2].1 && checks[2].2.starts_with("the section is"));
         }
+    }
+
+    /// The first step types its own password twice, keeps it for the second, and presses each
+    /// button once, in the order a person would. No result file holds the password.
+    #[test]
+    fn the_first_step_makes_the_owner_as_a_person_would_and_opens_the_page_config() {
+        let temp = Temp::new("enters");
+        let check = check(&temp, Step::First);
+        let kept = check.store.get().unwrap().clone();
+        let old = Secret::new("old".to_owned());
+        kept.write(pages::PASSWORD_ITEM, &old).unwrap();
+        let page = Fake::new(&check);
+        check.run(&page, &temp.0.join("raise.request"), || Ok(()));
+        let item = kept.read(pages::PASSWORD_ITEM).unwrap().unwrap();
+        assert_eq!(item.text(), DRAWN);
+
+        let scripts = page.scripts.borrow();
+        let filled = pages::fill(2, DRAWN);
+        let order = [
+            pages::LISTEN.to_owned(),
+            pages::DRAW.to_owned(),
+            filled.clone(),
+            pages::press("create", "button", "Create Password"),
+            pages::press("written", "button", "I have written it down"),
+            pages::SIGNED_IN.to_owned(),
+            pages::press("config", r#"nav[aria-label="Pages"] button"#, "Config"),
+            pages::press(
+                "section",
+                r#"nav[aria-label="Settings sections"] button"#,
+                "System & profile",
+            ),
+            pages::press("advanced", "button", "Advanced"),
+            pages::CONFIG_SHOWN.to_owned(),
+            pages::ERRORS.to_owned(),
+        ];
+        let at = order.map(|script| scripts.iter().position(|one| *one == script).unwrap());
+        assert!(at.is_sorted(), "{at:?}");
+        assert!(filled.contains(&format!(r#"set.call(input, "{DRAWN}")"#)));
+        assert!(filled.contains("inputs.length !== 2"));
+        // A script that is sent again presses nothing a second time, and nothing that is off.
+        let pressed = pages::press("create", "button", "Create Password");
+        assert!(pressed.contains("if (s.create) return true;"), "{pressed}");
+        assert!(
+            pressed.contains("s.create = true; button.click()"),
+            "{pressed}"
+        );
+        assert!(pressed.contains("!one.disabled && one.textContent.includes"));
+        assert!(pages::CONFIG_SHOWN.contains(&format!("=== \"{KEEP}\"")));
+        assert!(!fs::read_to_string(temp.result()).unwrap().contains(DRAWN));
+    }
+
+    /// The password goes into the stand-in that the engine was given.
+    #[test]
+    fn the_stand_in_that_is_handed_out_keeps_the_password() {
+        let temp = Temp::new("handed-out");
+        let mut first = Check::new(Step::First, temp.result(), &temp.0, false);
+        first.limit = Duration::from_millis(200);
+        first.asked.store(true, Ordering::SeqCst);
+        let first = Arc::new(first);
+        let store = first.secret_store(&data(&temp.0)).unwrap();
+        first.run(&Fake::new(&first), &temp.0.join("raise.request"), || Ok(()));
+        let item = store.read(pages::PASSWORD_ITEM).unwrap().unwrap();
+        assert_eq!(item.text(), DRAWN);
     }
 
     #[test]

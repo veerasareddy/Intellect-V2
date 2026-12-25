@@ -1,0 +1,320 @@
+// The sign-in of the app on the engine, on the engine's own recordings (`tests/fixtures`), and a few
+// states that no recording can hold, which are written here as TEST MESSAGES.
+import { expect, type Page } from '@playwright/test'
+import { CONTRACT_VERSION } from '../src/contract/version'
+import { test } from './replay/engine'
+
+const PASSWORD = 'a password of this test'
+const password = (page: Page) => page.getByLabel('Password', { exact: true })
+const newPassword = (page: Page) => page.getByLabel('New password', { exact: true })
+const again = (page: Page) => page.getByLabel('Type it again', { exact: true })
+const pages = (page: Page) => page.getByRole('navigation', { name: 'Pages' })
+const signIn = async (page: Page) => {
+  await password(page).fill(PASSWORD)
+  await page.getByRole('button', { name: 'Sign In' }).click()
+}
+const openBackups = async (page: Page) => {
+  await expect(pages(page)).toBeVisible() // the welcome ends on the Dashboard; only then go on
+  await page.goto('/#config')
+  await page.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: /System & profile/ }).click()
+  await page.getByRole('button', { name: /^Advanced/ }).click()
+}
+/** Every word the page holds, in the page itself, its address and what the browser keeps. */
+const everything = (page: Page) => page.evaluate(() => [document.body.innerText, window.location.href,
+  JSON.stringify(window.localStorage), JSON.stringify(window.sessionStorage),
+  [...document.querySelectorAll('input')].map((input) => input.value).join()].join('\n'))
+
+test('first start: the rule is said first, a short password is refused in the engine’s words, the code is shown once', async ({ page, engine }) => {
+  const logged: string[] = []
+  page.on('console', (message) => logged.push(message.text()))
+  await engine.play('sign-in-first')
+  await page.goto('/')
+  await expect(page.getByText('Choose a password for Intellect, type it twice, then press Create Password.')).toBeVisible()
+  await expect(page.getByText('A password has 12 to 128 characters. Any characters will do.')).toBeVisible()
+  await expect(newPassword(page)).toBeFocused()
+  await expect(page.getByRole('radio')).toHaveCount(0)
+  await expect(page.getByText(/TWS|DXFeed|Tradier|Username/)).toHaveCount(0)
+  const create = page.getByRole('button', { name: 'Create Password' })
+  await expect(create).toBeDisabled()
+  await newPassword(page).fill('short')
+  await expect(create).toBeDisabled()
+  await again(page).fill('short')
+  await create.click()
+  await expect(page.getByRole('alert')).toHaveText('The new password was not accepted: it has fewer than 12 characters. Enter it again')
+  await expect(newPassword(page)).toHaveValue('')
+  await expect(again(page)).toHaveValue('')
+
+  await newPassword(page).fill(PASSWORD)
+  await again(page).fill(PASSWORD)
+  await create.click()
+  const code = page.getByRole('status', { name: 'Recovery code' })
+  await expect(code).toHaveText('not -stor-ed') // the recording holds no code; the page groups what it got
+  await expect(page.getByText('If you forget your password, this code is the one way back.')).toBeVisible()
+  await expect(pages(page)).toHaveCount(0)
+  expect(await everything(page)).not.toContain(PASSWORD)
+  await page.getByRole('button', { name: 'I have written it down' }).click()
+  await expect(pages(page)).toBeVisible()
+  await expect(code).toHaveCount(0)
+  const left = await everything(page)
+  for (const secret of [PASSWORD, 'not -stor-ed', 'not stored']) expect(left + logged.join()).not.toContain(secret)
+})
+
+test('a wrong password is said in the engine’s words, and the wait is counted down from what the engine says', async ({ page, engine }) => {
+  await page.clock.install({ time: new Date('2031-05-05T12:00:00Z') })
+  await engine.play('sign-in-wrong-and-wait')
+  await page.goto('/')
+  await page.clock.runFor(500)
+  await expect(page.getByText('Type your password, then press Sign In.')).toBeVisible()
+  const refused = page.getByRole('alert')
+  for (let entry = 1; entry <= 5; entry += 1) {
+    await signIn(page)
+    await expect(refused).toContainText('That entry is not right.')
+    await expect(password(page)).toHaveValue('')
+  }
+  await signIn(page)
+  await expect(refused).toHaveText('Too many wrong entries. Try again in 30 seconds')
+  const button = page.getByRole('button', { name: /Try again in/ })
+  await expect(button).toHaveText('Try again in 30 s')
+  await password(page).fill(PASSWORD)
+  await expect(button).toBeDisabled()
+  await expect(refused).toBeVisible() // typing does not put away a wait that still runs
+  await page.clock.runFor(1000)
+  await expect(button).toHaveText('Try again in 29 s')
+  // The computer's clock set back a day changes nothing.
+  await page.clock.setSystemTime(new Date('2031-05-04T12:00:00Z'))
+  for (let second = 0; second < 29; second += 1) await page.clock.runFor(1000)
+  await expect(refused).toHaveCount(0)
+  await page.getByRole('button', { name: 'Sign In' }).click()
+  await page.clock.runFor(1000)
+  await expect(pages(page)).toBeVisible()
+})
+
+test('after a sign-out the next sign-in subscribes anew, and a change of a setting still arrives', async ({ page, engine }) => {
+  const replay = await engine.play('sign-in-and-out')
+  // The replay keeps a channel open after the sign-out, so it is the call that is counted.
+  let subscriptions = 0
+  const call = replay.call.bind(replay)
+  replay.call = (command, request) => {
+    if ((request as { op?: string }).op === 'subscribe') subscriptions += 1
+    return call(command, request)
+  }
+  await page.goto('/')
+  await signIn(page)
+  await openBackups(page)
+  await expect(page.getByText('The engine holds 14.')).toBeVisible()
+  await page.goto('/#dashboard')
+  await page.getByRole('button', { name: 'Sign out' }).click()
+  await expect(page.getByText('Type your password, then press Sign In.')).toBeVisible()
+  await expect(pages(page)).toHaveCount(0)
+  await expect(page.getByText('The app is locked.')).toHaveCount(0)
+  await signIn(page)
+  await openBackups(page)
+  await page.getByLabel('Backups kept').fill('15')
+  await page.getByRole('button', { name: /^Review & save/ }).click()
+  await page.getByRole('dialog', { name: 'Review & save' }).getByRole('button', { name: 'Save and apply' }).click()
+  await expect(page.getByText('Backups kept: 15 was saved by the engine (its version 2).')).toBeVisible()
+  await expect(page.getByText('The engine holds 15.')).toBeVisible()
+  expect(subscriptions).toBe(2)
+})
+
+test('a call that finds the session over brings the sign-in card, with the engine’s words', async ({ page, engine }) => {
+  await engine.play('sign-in-session-over')
+  await page.goto('/')
+  await signIn(page)
+  await openBackups(page)
+  await page.getByLabel('Backups kept').fill('15')
+  await page.getByRole('button', { name: /^Review & save/ }).click()
+  await page.getByRole('dialog', { name: 'Review & save' }).getByRole('button', { name: 'Save and apply' }).click()
+  await expect(page.getByText('The app is locked. Sign in to go on')).toBeVisible()
+  await expect(pages(page)).toHaveCount(0)
+  await expect(page.getByText(/[Ss]top|[Ee]xit|[Ww]atch/)).toHaveCount(0) // nothing that sounds like a promise about stops
+})
+
+// What no recording can hold.
+const version = { line: { op: 'system.version', request: {} }, answer: { build_version: '2.0.0', build_commit: 'c', contract_version: CONTRACT_VERSION }, events: [] }
+const status = (answer: unknown) => ({ line: { op: 'system.status', request: {} }, answer, events: [] })
+const ready = (state: string, earlier = false) => status({ data_state: 'READY', owner: { state, earlier_install: earlier } })
+const login = (answer: unknown) => ({ line: { op: 'session.login', request: { command_id: 'x', idempotency_key: 'x', body: { password: 'x' } } }, answer, events: [] })
+
+test('the version of the engine stands in the corner', async ({ page, engine }) => {
+  await engine.play({ exchanges: [version, ready('PRESENT')] })
+  await page.goto('/')
+  await expect(page.getByText('v2.0.0')).toBeVisible()
+  await expect(page.getByText('mock engine')).toHaveCount(0)
+})
+
+test('a computer that had an owner before is told so, and is asked nothing', async ({ page, engine }) => {
+  await engine.play({ exchanges: [version, ready('NONE', true)] })
+  await page.goto('/')
+  await expect(page.getByText('Intellect was set up on this computer before. If your records are missing, quit and put the data folder back. If you moved it away on purpose, go on.')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Create Password' })).toBeVisible()
+})
+
+test('a stored sign-in that is gone is said, and the engine’s words say what to do', async ({ page, engine }) => {
+  const words = 'The sign-in of this install is no longer stored on this computer'
+  await engine.play({ exchanges: [version, ready('SECRET_MISSING'), login({ reason_code: 'OWNER_SECRET_MISSING', message: words, evidence: {} }), ready('SECRET_MISSING')] })
+  await page.goto('/')
+  await expect(page.getByText('Intellect cannot find its stored sign-in on this computer.')).toBeVisible()
+  await signIn(page)
+  await expect(page.getByRole('alert')).toHaveText(words)
+})
+
+test('a sign-in that gets no answer says what to do and empties the field', async ({ page, engine }) => {
+  await engine.play({ exchanges: [version, ready('PRESENT'), login({ unexpected: true }), ready('PRESENT')] })
+  await page.goto('/')
+  await signIn(page)
+  await expect(page.getByRole('alert')).toHaveText('Intellect did not answer. Try again. If this stays, quit Intellect and open it again.')
+  await expect(password(page)).toHaveValue('')
+})
+
+const envelope = (body: unknown) => ({ command_id: 'x', idempotency_key: 'x', body })
+const create = { line: { op: 'owner.create', request: envelope({ password: 'x', password_again: 'x' }) }, answer: { command_id: 'x', recovery_code: 'ABCDEFGHIJ' }, events: [] }
+const confirm = (answer: unknown) => ({ line: { op: 'owner.confirm_recovery_code', request: envelope({ recovery_code: 'x' }) }, answer, events: [] })
+const logout = (answer: unknown) => ({ line: { op: 'session.logout', request: envelope({}) }, answer, events: [] })
+const firstStart = async (page: Page) => {
+  await newPassword(page).fill(PASSWORD)
+  await again(page).fill(PASSWORD)
+  await page.getByRole('button', { name: 'Create Password' }).click()
+  await expect(page.getByRole('status', { name: 'Recovery code' })).toHaveText('ABCD-EFGH-IJ')
+}
+/** Which commands the page sent, in order. */
+const listen = (replay: { call: (command: string, request: unknown) => unknown }) => {
+  const sent: { command: string; request: unknown }[] = []
+  const call = replay.call.bind(replay)
+  replay.call = (command, request) => { sent.push({ command, request }); return call(command, request) }
+  return sent
+}
+
+test('Later closes the code and confirms nothing', async ({ page, engine }) => {
+  const sent = listen(await engine.play({ exchanges: [version, ready('NONE'), create, ready('PRESENT')] }))
+  await page.goto('/')
+  await firstStart(page)
+  await page.getByRole('button', { name: 'Later (you get a new code at the next sign-in)' }).click()
+  await expect(pages(page)).toBeVisible()
+  expect(sent.map((one) => one.command)).not.toContain('owner_confirm_recovery_code')
+})
+
+test('the code that was offered is sent back once, however often the button is pressed, and a refusal keeps it on the screen', async ({ page, engine }) => {
+  const words = 'Intellect could not read a part of this request'
+  const sent = listen(await engine.play({ exchanges: [version, ready('NONE'), create, ready('PRESENT'), confirm({ reason_code: 'INVALID_SHAPE', message: words, evidence: {} }), ready('PRESENT')] }))
+  await page.goto('/')
+  await firstStart(page)
+  await page.evaluate(() => {
+    const button = [...document.querySelectorAll('button')].find((one) => one.textContent === 'I have written it down')
+    button?.click()
+    button?.click()
+  })
+  await expect(page.getByRole('alert')).toHaveText(words)
+  await expect(page.getByRole('status', { name: 'Recovery code' })).toHaveText('ABCD-EFGH-IJ')
+  const confirms = sent.filter((one) => one.command === 'owner_confirm_recovery_code')
+  expect(confirms).toHaveLength(1)
+  expect(confirms[0]?.request).toMatchObject({ body: { recovery_code: 'ABCDEFGHIJ' } })
+})
+
+test('a session that ended while the code was shown takes the code off the screen', async ({ page, engine }) => {
+  const locked = { reason_code: 'NOT_LOGGED_IN', message: 'The app is locked. Sign in to go on', evidence: {} }
+  await engine.play({ exchanges: [version, ready('NONE'), create, ready('PRESENT'), confirm(locked), ready('PRESENT'), version] })
+  await page.goto('/')
+  await firstStart(page)
+  await page.getByRole('button', { name: 'I have written it down' }).click()
+  await expect(page.getByRole('alert')).toHaveText(locked.message)
+  await expect(page.getByRole('status', { name: 'Recovery code' })).toHaveCount(0)
+  await expect(password(page)).toHaveValue('')
+})
+
+for (const [name, answer, said] of [
+  ['that got no answer is not taken for done', { unexpected: true }, true],
+  ['that found the session over shows the plain card', { reason_code: 'NOT_LOGGED_IN', message: 'The app is locked. Sign in to go on', evidence: {} }, false],
+] as const) {
+  test(`a sign-out ${name}`, async ({ page, engine }) => {
+    await engine.play({ exchanges: [version, ready('PRESENT'), login({ command_id: 'x' }), logout(answer), version, ready('PRESENT')] })
+    await page.goto('/')
+    await signIn(page)
+    await page.getByRole('button', { name: 'Sign out' }).click()
+    await expect(page.getByText('Type your password, then press Sign In.')).toBeVisible()
+    await expect(page.getByText('Sign out did not reach the engine. Quit Intellect to make sure it is locked.')).toHaveCount(said ? 1 : 0)
+    await expect(page.getByText('The app is locked.')).toHaveCount(0)
+  })
+}
+
+test('the password can be shown, is hidden and emptied after an answer, and typing puts the refusal away', async ({ page, engine }) => {
+  await engine.play({ exchanges: [version, ready('PRESENT'), login({ reason_code: 'SIGN_IN_REFUSED', message: 'That entry is not right', evidence: {} }), ready('PRESENT')] })
+  await page.goto('/')
+  await password(page).fill(PASSWORD)
+  await page.getByRole('button', { name: 'Show password' }).click()
+  await expect(password(page)).toHaveAttribute('type', 'text')
+  await page.getByRole('button', { name: 'Sign In' }).click()
+  await expect(page.getByRole('alert')).toHaveText('That entry is not right')
+  await expect(password(page)).toHaveValue('')
+  await expect(password(page)).toHaveAttribute('type', 'password')
+  await password(page).fill('a')
+  await expect(page.getByRole('alert')).toHaveCount(0)
+})
+
+test('what was typed is gone when the fields leave the screen', async ({ page, engine }) => {
+  await page.clock.install()
+  const replay = await engine.play({ exchanges: [version, ready('PRESENT')] })
+  let silent = false
+  const call = replay.call.bind(replay)
+  replay.call = (command, request) => (silent && command === 'system_status' ? { answer: { unexpected: true }, events: [] } : call(command, request))
+  await page.goto('/')
+  await page.clock.runFor(500)
+  await password(page).fill(PASSWORD)
+  silent = true
+  await page.clock.runFor(5000)
+  await expect(password(page)).toHaveCount(0)
+  silent = false
+  await page.clock.runFor(5000)
+  await expect(password(page)).toHaveValue('')
+})
+
+/** The token `--text-muted`, and the grey of the approved page. */
+const MUTED = 'rgb(142, 160, 184)'
+const APPROVED = 'rgb(74, 85, 104)'
+const colorOf = (page: Page, text: string) => page.getByText(text, { exact: true }).evaluate((node) => getComputedStyle(node).color)
+const muted = (page: Page) => page.evaluate(() => {
+  const probe = document.body.appendChild(document.createElement('i'))
+  probe.style.color = 'var(--text-muted)'
+  return getComputedStyle(probe).color
+})
+
+test('the line above the fields and their labels are readable in the app, and as approved in the browser', async ({ page, engine }) => {
+  await engine.play({ exchanges: [version, ready('PRESENT')] })
+  await page.goto('/')
+  await expect(password(page)).toBeVisible()
+  expect(await muted(page)).toBe(MUTED)
+  expect(await colorOf(page, 'Type your password, then press Sign In.')).toBe(MUTED)
+  expect(await page.locator('label[for="password"]').evaluate((node) => getComputedStyle(node).color)).toBe(MUTED)
+})
+
+test('the card of the plain browser keeps its grey', async ({ browser }) => {
+  const context = await browser.newContext()
+  const page = await context.newPage()
+  await page.goto('/')
+  expect(await colorOf(page, 'Authenticate to access the trading terminal')).toBe(APPROVED)
+  expect(await page.locator('label[for="password"]').evaluate((node) => getComputedStyle(node).color)).toBe(APPROVED)
+  await context.close()
+})
+
+test('while the engine checks its records there is nothing to type', async ({ page, engine }) => {
+  await engine.play({ exchanges: [version, status({ data_state: 'CHECKING', owner: { state: 'PRESENT', earlier_install: false } })] })
+  await page.goto('/')
+  await expect(page.getByText('Intellect is checking its records. Wait, this page goes on by itself.')).toBeVisible()
+  await expect(page.getByRole('textbox')).toHaveCount(0)
+  await expect(password(page)).toHaveCount(0)
+})
+
+test('an engine that refuses to say its state is shown in its own words, and is asked again', async ({ page, engine }) => {
+  await page.clock.install()
+  const replay = await engine.play({ exchanges: [version, status({ reason_code: 'PLATFORM_NOT_READY', message: 'Intellect is not ready yet', evidence: {} })] })
+  let asked = 0
+  const call = replay.call.bind(replay)
+  replay.call = (command, request) => { if (command === 'system_status') asked += 1; return call(command, request) }
+  await page.goto('/')
+  await page.clock.runFor(500)
+  await expect(page.getByRole('alert')).toContainText('Intellect is not ready yet')
+  await expect(page.getByText('Quit Intellect and open it again.')).toBeVisible()
+  const before = asked
+  await page.clock.runFor(5000)
+  await expect.poll(() => asked).toBeGreaterThan(before)
+})
