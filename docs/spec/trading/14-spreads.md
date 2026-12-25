@@ -31,7 +31,8 @@
 When the venue, account or instrument does not support the structure as one native order,
 the plan is refused with `COMBO_UNSUPPORTED`. Intellect never legs into a spread one order at
 a time. Pricing modes: natural, mid, aggressive (mid ± 1 tick). An unfilled combo is repriced
-up to 3 times by 0.05 every `fill_timeout_s` (default 120 s), then cancelled.
+up to 3 times by 0.05 every `fill_timeout_s` (default 120 s), then cancelled. Each step that raises the
+debit or lowers the credit is first judged by the RiskAuthority (30 §5, ADR-0042).
 
 ## 4. Exits (REQ-SPR-004)
 
@@ -78,6 +79,12 @@ decision D-16): exposure is never left unbounded while the owner is away.
 
 This is the only automatic single-leg action on a spread leg, and it can only reduce risk.
 
+**When a buyback step cannot go out (ADR-0041).** A step whose pre-order check fails is the state HELD of the
+stop ladder with the check's reason, for example `QUOTE_NOT_QUALIFIED`; a wait for a quote is nothing
+else. The step is tried again when the cause is gone, or after `ladder.round_pause_ms`, and every check
+is made anew. When the buyback ladder ends with the leg still short, the plan returns to
+LEG_EXPOSURE_ALERT and the alert repeats (T-FSM-310); the engine starts no second buyback by itself.
+
 **Authorization (third review item 8, D-20).** Auto-buyback is a certified safety feature, off
 by default. It can run on a venue and account only when all three hold:
 1. The venue's conformance cells for single-leg buy-to-close, fresh position query and
@@ -102,6 +109,15 @@ is sent only when all hold; otherwise nothing is sent and the reason is named:
 | Exact series | The order's ContractId equals the leg's (05 §1) | `CONTRACT_MAPPING_CONFLICT` |
 | Executable price | Execution-qualified quote (REQ-MD-015); a rung without one waits for the next check rather than going to MKT | `QUOTE_NOT_QUALIFIED` |
 | Account and capability | Venue READY and certified for the order type | `VENUE_NOT_READY` |
+
+**The ladder for a buyback (ADR-0041).** The buyback uses the ladder of 13 §5 and §5b with the sides
+turned: prices come from the ask, "sell" reads "buy", and the bound is the short quantity. Clearing,
+holding and rounds are the same, so a further round starts only on terminal evidence for every
+earlier buy on the key. One rule differs: a step without an execution-qualified quote waits, as the
+table says, and never goes to the market order. The liquidation window (13 §5d) and the owner's
+takeover (13 §5c) do not apply to a spread leg. When the owner cancels an order of the buyback, the
+buyback ends. The order is followed until it is dead, and the plan returns to LEG_EXPOSURE_ALERT with
+CRITICAL `spread.leg_exposure` (T-FSM-310).
 
 When no safe order can be sent, the plan stays in LEG_EXPOSURE_ALERT, the CRITICAL alert repeats
 every 60 s and names the failing check, and entries stay blocked. A short already closed outside
@@ -139,9 +155,9 @@ are refused (§7).
 
 ## 10. Quantity and wealth (REQ-SPR-010, REQ-WM-008)
 
-| Origin | Quantity | Wealth plan that receives the P&L (tracking only) |
+| Origin | Quantity | Wealth plan that receives the P&L |
 |---|---|---|
-| Manual spread | Owner-entered; checked against the rails, never resized (REQ-RSK-007) | Plan chosen in the ticket, default the active plan |
+| Manual spread | Owner-entered; checked against the rails, never resized (REQ-RSK-007) and never changed by a plan | Plan chosen in the ticket, default the active plan; "none" is allowed, and then nothing is posted to wealth. Nothing is posted either while that plan's book is not opened in the environment, and the ticket says so (15 §2) |
 
 `max_loss_per_unit` is `(width − credit) × multiplier` for credit structures and
 `debit × multiplier` for debit structures, computed on the live combo price at preflight
@@ -149,8 +165,10 @@ are refused (§7).
 §6), and the ticket shows it beside the per-trade risk budget,
 `risk_capital × risk.per_trade_risk_pct`, as information. A rail that fails refuses the order;
 the quantity is never changed. The preflight token is bound to the combo's quote, so a quote that
-moved makes the owner confirm again (REQ-API-006). The wealth plan is never an input to any check
-(REQ-WM-015).
+moved makes the owner confirm again (REQ-API-006). The wealth plan is never an input to any check of
+a spread (REQ-WM-015): the ticket shows the plan's free capital as information (30 §6). The spread's
+maximum loss counts as in use for the chosen plan, so it leaves less for that plan's automated entries
+(30 §5).
 
 Worked example (risk capital $40,000, risk fraction 1%, so a risk budget of $400): the owner
 enters 1 SPX 5-wide put credit spread at 1.20 credit → max loss per unit

@@ -88,7 +88,9 @@ wait for a safe window (every account flat, or market closed) → backup → mig
 migrate or health check restores the previous binary and the backup automatically, then reports
 `update.rolled_back`. The UI shows "What's new" after a successful update (REQ-REL-010).
 
-- An update is refused while the platform is DEGRADED or HALTED (16 §7).
+- An update is refused while the platform is DEGRADED or HALTED (16 §7). The block of a wealth plan
+  alone does not refuse it, because an update may repair the fault (ADR-0042). A wealth drift that stood
+  before the update does not fail its health check.
 - Database migrations are forward-only and run only after a successful backup (REQ-REL-012,
   10 §10).
 - UI and engine are one app built from one commit. The UI types are generated from the `api`

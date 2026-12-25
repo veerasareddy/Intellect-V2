@@ -19,20 +19,35 @@ working_qty         = Σ remaining qty of the allocation's live protective order
                       (ACKED, PARTIAL, REPLACE_PENDING, CANCEL_PENDING)
 uncovered           = required_qty − working_qty
 executable_sell_qty = Σ remaining_qty over every DISTINCT native sell order of the allocation in
-                      SUBMITTING, UNKNOWN, ACKED, PARTIAL, CANCEL_PENDING, REPLACE_PENDING;
-                      one native order under a pending certified ATOMIC_AMEND counts
-                      max(remaining_old, remaining_new) once (ADR-0012 §1, R01)
+                      CREATED, SUBMITTING, UNKNOWN, UNKNOWN_OWNER_ACKNOWLEDGED, ACKED, PARTIAL,
+                      CANCEL_PENDING, REPLACE_PENDING, or OFF_PLATFORM_RESOLVED while its
+                      LATE_FILL_WATCH lasts;
+                      one native order under a pending or unsettled certified ATOMIC_AMEND counts
+                      max(remaining_old, remaining_new) once (ADR-0012 §1, R01; 08 §Order)
 ```
 
-- `uncovered > 0` → GAP: place or resize now (REQ-PRT-001).
-- `uncovered < 0` → OVER: cancel the excess and raise `protection.over` (REQ-PRT-003).
+**A sell counts from its creation to its evidence (ADR-0041).** A created order counts although nothing
+was sent yet, because the core may release it at any moment. A withdrawn cancel changes nothing: its
+order counts as before. An order that the owner resolved off-platform counts until its watch ends,
+because it can still fill. An order leaves the sum only when it is NOT_SENT, or terminal with every
+execution in the ledger (08 §Order). An order that comes back after that counts again at once, and the
+engine cancels it (08 T-FSM-312).
+
+- `uncovered > 0` → GAP: place or resize now (REQ-PRT-001), as far as there is room (below).
+- `uncovered < 0` → the excess rule below (REQ-PRT-003).
 - A new or larger sell is refused with `SELL_WOULD_EXCEED_LONG` when `executable_sell_qty`
   would exceed `open_qty`, or when the sum over the ExposureKey would exceed the sell bound
   (REQ-PRT-015, REQ-PRT-017). This is the anti-oversell rule; it does not depend on which
   orders Intellect chooses to count as coverage.
-- If the sum is **already** above the long, protection enters OVERLAP_DETECTED (ADR-0012 §2):
-  quarantine, cancel all but the oldest acked sell, send nothing new, CRITICAL
-  `protection.sell_overlap` (REQ-PRT-018).
+- **The excess rule (ADR-0041, REQ-PRT-018).** One rule for every state of protection and of the ladder,
+  NONE, HELD, OWNER_ORDER and ENDED included. When the sells that can still fill are above the long,
+  zero included, the ExposureKey is quarantined, nothing new is sent, and every sell of the engine is
+  cancelled at once and followed until it is dead. An excess of one allocation ends only the sells of
+  that allocation; an excess of the ExposureKey ends every sell of the engine on it. The oldest acked
+  sell stays only when no exit runs and it is within the long together with every sell the engine did
+  not send. CRITICAL `protection.sell_overlap`, or `protection.over` when one sell alone is above the
+  long. The usual cause is a sale by the owner at the broker. The rule takes the ledger's long, which
+  moves on executions; a position snapshot alone starts no cancel.
 - **Sell bound (R09, REQ-PRT-017).** `sell_bound = ledger_long` (execution-confirmed), further
   limited by `broker_long` **only when** that broker position was observed after the last
   execution on the ExposureKey. A snapshot older than the newest fill never blocks protection:
@@ -43,15 +58,49 @@ executable_sell_qty = Σ remaining_qty over every DISTINCT native sell order of 
   (REQ-PRT-002). V1 once recorded such an order as terminal, which let a second sell stack.
 - Exits are not subtracted twice: `open_qty` already reflects confirmed exit fills.
 
+**Per allocation, bounded by the ExposureKey (ADR-0041).** Two trades may hold one contract (10 §7).
+Protection and the stop ladder run once per allocation. An exit of one trade ends only the sells of
+its own allocation; the target of the other trade works on. The sums over the ExposureKey stay the outer
+bound: a new sell is refused when it would pass it, and the excess rule is judged for the allocation
+and for the ExposureKey. While an exit runs, a protective sell of another allocation takes only the room
+that the open quantity of the exit leaves.
+
+**The room (ADR-0041).** The room for a new sell is what the two bounds leave, whichever is smaller: the
+allocation's `open_qty` less every sell that counts against it, and the sell bound of the ExposureKey
+less every sell on it. The order that the new one replaces, or that is changed in place, is left out of
+both sums. For the creation of the new order, the old one counts until it is dead. An order of an exit and a protective sell are written for the quantity that is
+needed or for the room, whichever is smaller. When there is no room, the exit is HELD and protection
+waits, each with CRITICAL that names the sells that take the room (§5, 08 T-FSM-045). A quantity that
+a protective sell leaves uncovered for want of room stays a GAP, with the same alert.
+
+**A sell that cannot be attributed (ADR-0041)** is one that no order record names. It counts in full
+against **every** open allocation of its ExposureKey.
+
+| What it is | What holds |
+|---|---|
+| A sell the engine did not send, and that can still fill | The engine never cancels it and does not wait for it. It takes its quantity out of the room, so an exit and a protective sell on the ExposureKey go out smaller by it. They wait only when no room is left. Its room comes back at its terminal evidence; that it works is no evidence that it is gone. Only the owner can end it, at the broker |
+| A sell with the engine's own mark (05 §1a) and no record, for example after a restore | It is the engine's: every exit on the ExposureKey, and the excess rule, cancels it |
+| An execution of a sell the engine did not send, one allocation open | It is posted to that allocation (10 §7) |
+| The same, more than one allocation open | The long of the ExposureKey falls at once; no allocation is reduced until the owner says which trade was sold (`positions.assign_execution`, 19 §4). RECONCILING, CRITICAL. When only one allocation is left open, or everything is sold, arithmetic answers it. Until then the ExposureKey bound alone may refuse an exit; that exit is HELD with CRITICAL (§5) |
+
+An owner who sells at the broker while a sell of the engine works can still end short: the cancel needs
+time, and the order can fill first. No rule of the engine can exclude that. The confirmation texts and
+the alert say so.
+
 ## 2. Desired protection
 
 | Field | Source |
 |---|---|
-| `qty` | `required_qty` |
+| `qty` | `required_qty`, or the room when that is smaller (§1) |
 | `type` | LMT for the target; LMT or MKT during the stop ladder |
 | `price` | `entry_vwap × (1 + target_pct)` snapped **up** to the tick grid; `target_pct` read from the trade, never re-read from config (REQ-A-020) |
 | `version` | Monotonic per trade; a newer desired state supersedes any older one |
-| `reason` | `FILL_PROTECTION`, `SHIELD_REPRICE`, `SOFT_STOP`, `TIME_STOP_PROFIT_LOCK`, `EXTENSION_LOSS`, `HARD_STOP`, `MAX_HOLD`, `STALE_SELL_RESCUE`, `OWNER_MODIFY` |
+| `reason` | `FILL_PROTECTION`, `SHIELD_REPRICE`, `SOFT_STOP`, `TIME_STOP_PROFIT_LOCK`, `EXTENSION_LOSS`, `HARD_STOP`, `MAX_HOLD`, `STALE_SELL_RESCUE`, `LIQUIDATION_WINDOW` (§5d), `OWNER_MODIFY`, `OWNER_FLATTEN`, `OWNER_LIMIT_EXIT` |
+
+**The reason is the mark of an order (ADR-0041).** `OrderCreated` carries it. `OWNER_FLATTEN` marks every
+order of the ladder that a flatten started; it is an order of the engine like any rung.
+`OWNER_LIMIT_EXIT` marks the owner's own limit order, and only that mark leads to OWNER_ORDER (08 §Stop
+ladder), also when the order is found after a restart.
 
 ## 3. Converging the venue to desired state (REQ-PRT-004, ADR-0012)
 
@@ -78,9 +127,9 @@ The simulator implements all three modes so each can be tested.
 
 | Mode | Steps | Coverage during the change |
 |---|---|---|
-| `ATOMIC_AMEND` | Amend the working order; on reject the old order stays (T-FSM-038) | Continuous; fills can never exceed the original quantity |
+| `ATOMIC_AMEND` | Amend the working order; on reject the old order stays (T-FSM-038). A change without a clear answer is unsettled, and the order is then replaced by cancel and place (08 §Order, ADR-0041) | Continuous; fills can never exceed the original quantity |
 | `BROKER_CANCEL_REPLACE` | One venue request; the venue kills the original before the replacement is live and reduces it by raced fills. Not used by a venue today (above) | Continuous at the venue |
-| `CANCEL_THEN_PLACE` | Cancel → wait for CANCELLED or FILLED → place for the remaining open qty | Absent for the wait, bounded by `protection.replace_gap_max_ms` (2,000 ms); stuck → UNKNOWN, quarantine, `protection.replace_stuck` (REQ-PRT-016) |
+| `CANCEL_THEN_PLACE` | Cancel → wait until the old order is terminal with evidence (08 §Order) → place for the remaining open qty | Absent for the wait, bounded by `protection.replace_gap_max_ms` (2,000 ms); stuck → UNKNOWN, quarantine, `protection.replace_stuck` (REQ-PRT-016) |
 
 Rules for every venue:
 - A price change smaller than one tick is not sent (prevents IBKR Error 201 "invalid price"
@@ -91,7 +140,47 @@ Rules for every venue:
   the old order is confirmed dead (§5).
 
 Unknown state places nothing and names the missing evidence (REQ-PRT-005):
-`PROTECTION_STATE_UNKNOWN:{no_target | no_contract_mapping | venue_not_syncing | order_unknown}`.
+`PROTECTION_STATE_UNKNOWN:{no_target | no_contract_mapping | venue_not_syncing | order_unknown |
+late_fill_watch}`.
+
+**Session guard (ADR-0041).** No protective sell, no quick or slow try and no ladder starts outside the
+session of the contract (11 §1). Before the session opens the obligation stands, named
+`SESSION_CLOSED`, and the order goes out at the open. On the expiry day the session ends at the
+contract's calendar close. From then on nothing is required: the contract no longer trades, so there
+is no GAP and no protection alarm, and the trade waits for its settlement (08 §Trade cycle).
+
+## 3a. A protective sell the venue rejects (ADR-0041)
+
+**What a rejection is.** Only a code on the venue's certified terminal list rejects an order (31 §5a).
+Any other code or message changes no order state and starts no retry; it is logged with the venue's
+text, and the order's own timeouts lead on.
+
+**Two classes.** A code of the terminal list carries a second mark: temporary or permanent. The mark is
+part of the certified list and is never guessed in the engine. A terminal code without the mark is
+**unclassified** and is treated as temporary.
+
+| Class | What follows |
+|---|---|
+| Temporary or unclassified | Three quick tries after 100 ms, 400 ms and 1.6 s. Then CRITICAL `protection.gap`, and one try every `protection.slow_retry_s` while the obligation stands (SLOW_RETRY) |
+| Permanent | No retry. CRITICAL `protection.gap` that says so (CANNOT_PLACE) |
+
+- The class decides in the same way when the rejection comes with the reply, after the ack, or by a
+  query. So a venue that accepts an order and then rejects it does not start an endless immediate
+  repair.
+- The quick tries are counted per desired version (§2). A venue that cancels the protective order by
+  itself gets one immediate repair per version; each further cancel counts as a temporary rejection.
+- **A newer desired version after a permanent rejection** is sent at most once, and only when its
+  quantity or its price really differs from the rejected one. It is an order on new terms.
+- **What still protects the position.** SLOW_RETRY and CANNOT_PLACE are about the resting sell. A
+  SYSTEM_MANAGED or PROTECTION_ONLY position keeps its hard stop and its shields, and they start the
+  ladder from both states. A USER_MANAGED position with a target sell has neither (§6): there the
+  alert is all it gets, and the alert says so.
+
+**A protective sell the engine itself refuses (ADR-0041).** When the re-check before dispatch refuses the
+order for any other reason than a missing durable record, the venue's state or the account's submit
+hold, it is not decided again at once: SLOW_RETRY with CRITICAL `protection.gap` and the reason, and one
+try every `protection.slow_retry_s`. The venue and the hold are evidence that is awaited: the order is
+decided again as soon as they allow it (08 T-FSM-045). The hard stop and the shields work on.
 
 ## 4. Shields (REQ-PRT-007 … REQ-PRT-012)
 
@@ -127,6 +216,11 @@ Every quote of a held contract and every 100 ms timer tick (REQ-PRT-009):
    rule (4d) is the one named exception: it exists only on the GREEN branch, so a profit lock
    cannot block it.
 
+**No price is no breach (ADR-0041).** While there is neither a fresh bid nor a mark nor a stale bid, for
+example just after a restart, a rule that reads a price decides nothing. Protection goes on: a target
+sell that waited for the stop rules (08 T-FSM-298) is placed, and the rules are judged at the first
+price.
+
 Ages are in market time (REQ-PRT-012). Rule state is journaled and restored before the first
 evaluation after restart (REQ-PRT-010), so a restart never re-runs a time stop over a profit
 lock.
@@ -150,15 +244,199 @@ lock.
 | Step | Order | Timing |
 |---|---|---|
 | RUNG0 | LMT at fresh bid − 2 ticks (rounded down on the grid) | immediately |
-| RUNG1–3 | Reprice from the fresh bid − 2 ticks, never above the previous rung | every 1 s |
+| RUNG1–3 | Reprice from the fresh bid − 2 ticks, never above the previous rung. A price that is not lower leaves the order as it is, and only the step advances | every 1 s |
 | MKT | Market order | after RUNG3, or immediately when evidence is missing |
 
 Missing evidence → MKT now, named: `LADDER_SKIPPED:NO_FRESH_BID`,
 `LADDER_SKIPPED:NO_VALID_RUNG_PRICE`, `LADDER_TO_MKT:POSITION_NOT_SEEN`. A rung the venue does
-not accept goes to MKT immediately. Before a MKT flatten, every other working sell on the
-ExposureKey is cancelled and confirmed dead; if one cannot be confirmed dead, the market sell
+not accept goes to MKT immediately. Before a MKT flatten, every other working sell of the
+allocation is cancelled and confirmed dead; if one cannot be confirmed dead, the market sell
 is refused with `MARKET_SELL_REFUSED_LIVE_SELL` (prevents the V1 oversell S868B3C1E). Ladder
 state is in memory by design; after a restart the hard stop re-evaluates.
+
+**The ladder starts from every protection state (ADR-0041).** A hard stop does not wait for COVERED. It
+also starts while a protective sell is being placed, repaired, replaced or retried, or cannot be
+placed at all.
+
+**Clear first (ADR-0041).** The rule for the market order holds for every order of the ladder. Before each
+one, every sell of the allocation that can still fill (§1) is cancelled and confirmed dead: the
+target, the rung before it, an order that is only on its way. A sell of another trade on the same
+contract, and one the engine did not send, are left alone. Only when none rests is there nothing to
+wait for, and then the order goes out in the same decision. Between two rungs the reprice is made in
+place where `replace_mode` is ATOMIC_AMEND. The target itself is never changed into the first rung in
+place, also where the venue could do it: both venues follow one rule, and that costs one answered
+cancel. The owner judges it again with the times that M1b measures.
+
+**The quantity (ADR-0041).** An order of the ladder is for the quantity left, or for the room when that is
+smaller (§1). When it has filled and quantity is still left, the ladder clears and goes on at the same
+step.
+
+**Held (ADR-0041).** HELD is the one state in which an exit waits. It has a named cause, it raises CRITICAL
+`position.exit_not_closed` with what the owner can do, and nothing is sent from it. The ladder goes on
+at the step it held:
+
+| Cause | It goes on when |
+|---|---|
+| A sell of the engine is UNKNOWN, or resolved off-platform under its late-fill watch | It is terminal with evidence, found working (then it is cancelled), or its watch has ended |
+| There is no room under the sell bounds, because a sell the engine did not send or one of another trade can still fill (§1) | There is room |
+| The venue is DOWN | It is at least SYNCING |
+| The account's submit hold: an earlier submit on the account has no reply (05 §1a) | The comparison of 05 §1a has run |
+| No durable record can be written (`NO_DURABLE_RECORD`) | A writer answers again, or `ladder.round_pause_ms` has passed |
+| The re-check before dispatch refused the order for another reason than its record, the venue or the hold, for example the sell bound of a position snapshot that came in between | `ladder.round_pause_ms` has passed |
+
+- A cancel without an answer becomes UNKNOWN after `venue.{venue}.ack_timeout_ms` (08 §Order).
+- A cancel that the venue refuses while the order still works is decided again every
+  `ladder.rung_interval_ms`, with the same alert.
+- An order the owner resolved off-platform can still fill. It never lets a step start before its watch
+  has ended.
+
+## 5b. Rounds (ADR-0041)
+
+One pass from RUNG0 to the market order is a **round**. The market order is not the end when it does
+not close the position:
+
+| What happens to the market order | What follows |
+|---|---|
+| It still works `ladder.market_order_wait_ms` after its release | It is cancelled. The round ends when the cancel is confirmed |
+| It is rejected with a temporary or unclassified code, or the venue ends it | The round ends |
+| It becomes UNKNOWN | Held, as above. An UNKNOWN order never starts a round (REQ-A-026) |
+| It is rejected with a **permanent** code, learned by the reply or by a query | The rounds end (ENDED) |
+
+- **A further round** starts `ladder.round_pause_ms` after the end of the one before, and only for the
+  quantity left. It starts at RUNG0 again, from the fresh bid of that moment.
+- **The first round that ends without closing the position raises CRITICAL** `position.exit_not_closed`,
+  and so does every later one.
+- **A permanent code on a rung** still lets the market order of that round go out, because the rung is
+  dead and the market order may be accepted. That round is the last one.
+- **ENDED** is a named end. The alert says that Intellect will not sell this position by itself and that
+  the owner must order the exit again or close it at the broker. The liquidation window starts the
+  ladder once more (§5d).
+- The rounds end at the close of the contract's session.
+- Each HELD, each pause, ENDED and an owner's order over a stop that stood before it repeat their alert
+  every 60 s until it is acknowledged or its cause has ended (17 §3).
+
+## 5c. The owner takes over (ADR-0041)
+
+The owner has two exits of the owner's own. `positions.flatten` runs the ladder. `positions.limit_exit`
+sends one limit order for the whole open quantity.
+
+Both are allowed under every policy (§6), and each order carries its own mark (§2).
+
+**A limit exit covers only its own quantity.** The position can be larger, because the entry filled further or
+the order was for the room only (§1). While the policy keeps the stops, a stop covers the rest. Under any
+other policy no stop does, and CRITICAL `position.exit_not_closed` names the uncovered quantity for as long as
+that lasts (08 T-FSM-317).
+
+**One rule: the newer decision wins.** A limit exit of the owner's own and an exit that a rule or a flatten
+starts can meet. The one that was decided later replaces the other. The order of the journal says which
+is later. An exit decision that the journal does not show as older than the owner's order counts as newer.
+
+1. **The engine clears first, for this order too.** The target or the ladder's own order is cancelled
+   and confirmed dead before the owner's order is created.
+2. **The rounds end when the venue accepts the owner's order,** and not before. A flatten stands until the
+   position is flat and no sell can still fill (08 T-FSM-075), or until that moment: the accepted limit
+   exit replaces a flatten that was ordered before it.
+3. **If that order ends in any way with quantity left** (refused, rejected, cancelled by the owner or the
+   venue, expired, or filled while more is held), the ladder goes on with its next round, when a stop
+   exit, the liquidation window or a flatten that was not replaced stands. When none stands, protection
+   takes the position back and places the target sell again. The same holds when that order closed the
+   position and the entry then fills further, while an older sell can still fill (08 T-FSM-292, 293).
+4. **A stop after the owner's order.** The hard stop, any other stop exit and the opening of the
+   liquidation window replace an owner's order that was given before them, resting or still waiting. It is
+   cancelled and confirmed dead, or never created, and the ladder runs from RUNG0. CRITICAL
+   `position.exit_not_closed` says so.
+   - **An owner's order over a stop that stood already.** It has replaced the rounds. The same standing
+     stop does not cancel it again; CRITICAL is raised at once and every 60 s.
+   - **A new breach** cancels it: the rule was seen not breached after the owner gave the order, and it is
+     breached again; or another rule fires; or the window opens.
+   - An owner who wants an order to rest whatever happens sets "You manage" (USER_MANAGED), where no stop
+     exists. Only the excess rule (§1) cancels it then, because it could sell more than is held.
+5. **A flatten over the owner's own order** cancels that order and runs the ladder.
+6. **USER_MANAGED while an exit runs:** the rounds end, the ladder's working order is cancelled, a limit
+   exit or a new price that still waits is withdrawn, and CRITICAL `position.exit_not_closed` says that no
+   stop protects the position any more, and with TRG off nothing does. A limit exit that can still fill goes
+   on, and the alert comes at the takeover then too: that order does not cover what the entry still fills.
+   When it ends with quantity left and the policy asks for no protection, a second alert says so (08
+   T-FSM-293, 296, 302).
+7. **The owner cancels a sell** (`orders.cancel`, `orders.cancel_all`).
+   - **A sell the engine placed for itself,** a target or an order of the ladder, also of a flatten. The
+     cancel is the command USER_MANAGED with TRG off for that position. Nothing new is placed, an exit
+     that runs ends, and CRITICAL says that nothing protects the position. Any other meaning would have the
+     engine place the order again at once.
+   - **A cancel that the venue refuses or that is withdrawn** is decided again after
+     `ladder.rung_interval_ms`, here and in point 6, until the order is dead.
+   - **The owner's own limit exit.** The cancel ends that order, point 3 holds, and the policy stays.
+   - **Cancel all** does this for each order it cancels. It cancels orders, not exits: an exit without a
+     working order, in a pause or HELD, goes on, and the confirmation names it.
+8. **The owner changes an order** (`orders.modify`).
+   - **A target:** a newer version of the desired protection, reason `OWNER_MODIFY` (§2).
+   - **An order of the ladder:** refused with `ORDER_OF_RUNNING_EXIT`. The owner has the flatten, the limit
+     exit and the cancel.
+   - **The owner's own limit exit:** a cancel and a new limit exit at the new price (08 T-FSM-314). It
+     counts as ordered at that moment. Its quantity is always the whole open quantity.
+9. **A flatten and a restart.** A flatten that was accepted and is not finished is taken up again after a
+   restart in the same session of the contract, under every policy. The engine reads it from the
+   journaled command. It first looks up every order of the position, and only then decides the exit
+   anew: a decision taken up again, never an order sent again. No protective sell is placed before that.
+   When a limit exit of the owner's is found working, the order of the two commands decides. One ordered
+   after the flatten has replaced it. One ordered before it is cancelled, as in point 5. In a later
+   session the flatten is dropped, with CRITICAL `position.exit_not_closed`. It is finished when the
+   position is flat and no sell can still fill, when an accepted limit exit ordered after it replaced it, when the owner set
+   USER_MANAGED after it or cancelled an order of its ladder, or when the session closed. While nothing is open the flatten
+   waits; the next entry fill goes to it, not to protection.
+10. **A limit exit that still waited when the engine stopped** is not taken up again. No order of it
+    exists, and its price may be old. CRITICAL `position.exit_not_closed` says so.
+
+## 5d. The liquidation window (ADR-0041, decision D-23)
+
+The window opens `expiry.liquidation_offset_min` before the contract's calendar close (11 §1) on its
+expiry day and lasts until that close.
+
+| Position | In the window |
+|---|---|
+| A single-leg long with automatic close (SYSTEM_MANAGED or PROTECTION_ONLY, §6), SPY, QQQ or SPXW | Exited through the ladder, reason `LIQUIDATION_WINDOW` |
+| The same on a cash-settled class whose lane holds to settlement (`lane.{lane}.hold_to_cash_settlement`) | Not sold by the window. Its target, hard stop and shields work on until the close |
+| USER_MANAGED or UNRESOLVED | Not sold. CRITICAL `position.owner_managed_at_expiry` when the window opens or the position comes into it, and a line on the Positions page |
+| A spread | Its own rules (14, 09 §5a) |
+
+- **Held at the opening or later inside it.** The rule is a state, not a moment. A position that is
+  opened, adopted or given back to the engine inside the window is exited too, and so is one that the
+  engine finds when it starts inside the window. Such a position gets no target sell first.
+- **No entry that the window would sell at once.** While the window is open, an entry for a position that
+  the window would exit is refused with `TRADE_WINDOW_CLOSED`, automated or manual. Preflight shows it, and
+  the re-check before dispatch judges it again (REQ-API-009). An entry that the window would not sell, held
+  to settlement or USER_MANAGED, is judged by the usual gates only.
+- **The owner's limit exit.** The opening of the window replaces one that was ordered before it (§5c). One
+  that the owner orders inside the window rests; when it ends with quantity left, the ladder runs.
+- **One more start after a permanent rejection.** A ladder that had ended before the window opened is
+  started once more when it opens, and only once. A ladder that ends inside the window is not started
+  again by it.
+- **Not closed at the calendar close.** The trade goes to EXPIRY_PENDING_SETTLEMENT, from OPEN and from
+  EXITING, with CRITICAL `position.exit_not_closed`. For SPY and QQQ the alert says that an option in
+  the money can be exercised. **To be checked with each broker in M1b:** whether it exercises such an
+  option by itself, and whether it sells an expiring position by itself before the close (31 §5a).
+
+## 5a. Time in force (ADR-0040)
+
+Every order the engine sends is a **day order**: it works until the end of the session it was sent
+in and no longer. An order sent while no session of its contract is open belongs to the next session
+and ends with it. No order rests at a broker beyond that session.
+
+| Order class | Time in force |
+|---|---|
+| Entry, automated or manual | Day. The lane's `order_timeout_s` cancels an automated entry earlier |
+| Target, and every repriced target | Day |
+| Stop ladder: limit rungs and the market order | Day |
+| Owner's exit | Day |
+| Spread combination, entry and close; the buy-back of one leg (14 §7) | Day |
+
+The adapter declares how its venue names a day order and in which sessions it works
+(REQ-A-031, T-CONF-033 in 31 §4). The time in force is part of the order's record. A venue gets
+no entry whose position could need an order class that the venue cannot take as a day order
+(REQ-A-031): a single-leg entry needs the rows entry, target, stop ladder and owner's exit, a spread
+also the combination. So no position arises there that could not be left. The buy-back of one leg has
+its own conditions (14 §7). An exit is never withheld because of its time in force. Outside a session
+it waits for the open because of the session (§3, session guard).
 
 ## 6. Management policy (REQ-PRT-013)
 
@@ -169,8 +447,37 @@ state is in memory by design; after a restart the hard stop re-evaluates.
 | USER_MANAGED | only when owner enabled TRG | no | no | no |
 | UNRESOLVED | no (alert only) | no | no | no |
 
+**The table is about what the engine does by itself (ADR-0041).** An exit the owner commands, a flatten or a
+limit exit, is allowed under every policy and runs as §5c says.
+
 USER_MANAGED and UNRESOLVED positions are still displayed, reconciled and alerted when
 unprotected; the system never treats missing protection as permission to act.
+
+**The net under the rows (ADR-0041).** A state that is wrong cannot report itself. The invariant
+`unprotected_exposure_seconds_over_budget` (20) is therefore judged from facts, and never from the state
+of protection or of the stop ladder. It is judged every second, after the rows of that moment, for each
+allocation of a single-leg long, while the contract's session is open, in HALTED too. In REPLAYING after a
+Resume its time stands still. Only sells of the engine count:
+
+| Sell | What it covers |
+|---|---|
+| A protective sell | Its remaining quantity, from its release until its end or the release of its cancel; again from the moment the venue has refused that cancel and the order is found working |
+| An order of the ladder | The whole position, from its release until its end |
+| The owner's own limit exit | The same while the policy keeps the stops; under any other policy its remaining quantity |
+| One of these in CREATED | What it covers after its release, for at most `journal.hang_limit_ms` |
+| One that is UNKNOWN or under a late-fill watch | Nothing |
+
+Time without full cover counts in one stretch while the policy asks for protection, and under any other
+policy while the owner has not been told. When it passes the critical limit and the owner has not been
+told, CRITICAL `protection.gap` says that the position is not covered and that no alert has said why. The
+owner has been told when
+- `protection.gap`, `protection.replace_stuck` or `position.exit_not_closed` is open for that allocation, or
+- the policy asks for no protection, and an alert said so with or after the latest of these: the position last
+  became flat, an exit of it was last decided, the policy last changed to one that asks for no protection. If
+  none of them has happened, an alert since its entry was ordered counts. For the first opening of a manual
+  trade the ticket says it (28), and for an imported position or a late fill their own alert.
+
+The net sends and changes no order. Its alert closes by these facts too, and never by a state (17 §3).
 
 ## 7. Venue states and protection (REQ-PRT-014)
 

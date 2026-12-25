@@ -1,5 +1,7 @@
 # ADR-0024 — The wealth plan tracks; the risk authority sizes
 
+> **Amended by ADR-0042 on 2026-12-24** (owner decision D-58), in points 1, 2, 4, 5 and 7: the stage a plan has reached is an upper bound of the size of an automated entry, applied after the sizing of point 2 and only downward; an unknown stage ends that entry as NO_TRADE; book capital is one book per plan and environment; a trade's plan is fixed at entry and "none" is allowed for a manual trade; a gain can raise a size through a stage the book has reached, never above the risk settings. What point 4 removed stays removed. It binds once the freeze is renewed with that record. Where the two differ, the later record wins.
+
 **Status:** Accepted — owner decision D-40, 2026-12-23 (change register row CR-02).
 **Supersedes:** owner decision D-02, the sizing rule of 12 §7 and 15 §3–§4, REQ-SIG-011,
 REQ-WM-004 and REQ-WM-009. **Amends:** ADR-0016 items 3 and 4.

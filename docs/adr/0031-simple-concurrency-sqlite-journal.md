@@ -2,6 +2,7 @@
 
 > **Amended by ADR-0035 on 2026-12-23** (owner decision D-43): tables that record broker facts carry no foreign key and no check a broker fact could break; a fact that matches nothing is stored and blocks its ExposureKey. Where the two differ, the later record wins.
 > **Amended by ADR-0036 on 2026-12-23** (owner decision D-46): SQLite's automatic checkpoint is off on the journal's write connection; the journal writer checkpoints when it is idle, and the threshold comes from the M0 measurement. Where the two differ, the later record wins.
+> **Amended by ADR-0041 on 2026-12-24** (owner decisions D-46 and D-50): two threads are added, the emergency writer and the watchdog. The core's queue takes the writers' answers after venue events. A hung commit follows the emergency path of step 6, and the records of `emergency.log` enter the journal at the next start or at the owner's Resume. It binds once the freeze is renewed with that record. Where the two differ, the later record wins.
 
 **Status:** Accepted — owner decision D-40, 2026-12-23 (change register rows CR-10 and CR-11).
 The storage half is confirmed or changed by the measurement in step 7.

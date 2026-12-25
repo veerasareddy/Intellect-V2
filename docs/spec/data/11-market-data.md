@@ -102,6 +102,15 @@ round **down** — always onto the tier that applies to the rounded price.
   contract, (4) visible charts, (5) the scanner universe. Cold subscriptions show WARMING. The
   capacity itself is a certified figure in 31; a plan that needs more is refused at activation
   (REQ-STU-014).
+- **The watched chain (ADR-0040).** For each instrument the engine watches the chain of the series
+  that expires on the instrument's current session date: the series the lanes trade (12 §4). At
+  the session end of the instrument's calendar the session date moves to the next session, and
+  the watched chain moves with it; the date comes from the calendar (§1), never from a clock time
+  written in a rule. The session end meant here is the end of the **regular** session, early closes
+  included, also for an instrument whose registry session is `eth`. When no series expires on the
+  session date there is no watched chain, and a lane on that instrument ends as NO_TRADE with
+  `NO_SERIES_TODAY`. A contract with exposure or a
+  working order stays subscribed whatever the watched chain is (priority 1 above).
 - Parity-implied underlying: when the underlying feed lags the chain by more than 2 s, the
   UI shows `K + C − P` from the ATM pair, marked ⚠ implied (REQ-MD-013).
 
@@ -114,12 +123,15 @@ instrument-level 15 s rule is too loose for entries.
 |---|---|---|
 | Bid price, bid size | `source_ts_ns`, `recv_ts_ns` | Own age; never inherits the ask's age |
 | Ask price, ask size | `source_ts_ns`, `recv_ts_ns` | Own age |
-| Greeks, IV | `source_ts_ns`, `recv_ts_ns` | Display and strike selection only; never money math |
+| Greeks, IV | `source_ts_ns`, `recv_ts_ns` | Display and strike selection only; never money math. A strike is selected only on Greeks no older than `md.greeks_max_age_ms`; older ones refuse the selection with `GREEKS_STALE` (12 §2, §4) |
 | Feed | `epoch` (increments on reconnect or re-subscribe), `seq` | A quote from an old epoch is not qualified |
 
 Merge policy: an update that changes one side keeps the other side's timestamp. A fresh ask is
 never combined with a stale bid into a "fresh" quote. Source age uses the venue timestamp when
-given; when it is missing, receive age is used and the quote is marked `NO_SOURCE_TS`.
+given; when it is missing, receive age is used and the quote is marked `NO_SOURCE_TS`. The age
+of the Greeks is measured the same way, from their own time and never from the time of a side of
+the quote. The limit has no figure yet: it follows the update rate of the provider's Greeks,
+which M1b measures (T-CONF-023; 18 §Open figures).
 
 **Execution-qualified** (08 §Quote qualification): both sides present, bid ≤ ask, sizes > 0,
 each side's age ≤ `md.exec_quote_max_age_ms` (default 2,000 ms; a lane may set it lower), and
@@ -140,12 +152,26 @@ to display and never to these checks.
 | Price basis (R11) | Every bar series is keyed by `(ContractId, timeframe, price_basis, provider)`. Option bars: `MID` = (bid + ask) / 2 from execution-qualified quotes. Underlying bars: `TRADE`. A vendor `MARK` series counts as `MID` only after conformance shows it within one tick of computed mid on recorded sessions; otherwise it is a separate basis |
 | Bucketing | Grid-aligned to each session's open; exact 120 / 300 / 900 s buckets; a bar's time is its open time; a bar never spans a session boundary (the last bar of a session is shortened and flagged `partial`); no bar is fabricated for a bucket with no qualified quote |
 | Origin precedence | Within one series only: `live` (3) > `vendor_hist` (2) > `snapshot` (1); ties replace with the incoming bar (REQ-MD-006). Bars of different bases, or of different providers, are never merged, compared or mixed in one indicator, VOG check or backtest (REQ-MD-004, REQ-MD-006) |
-| Retention | 5 trading sessions of option bars per subscribed contract, about 975 two-minute bars (REQ-MD-007). This is the bar cache (10 §8). The recorder keeps its own files and has no such limit (§4b) |
-| Seeding | At boot and on chain load: 5-session vendor history **requested in the series' basis** (IBKR `whatToShow=MIDPOINT` for option mid; DXLink candles with the matching price attribute). History available only in another basis is stored as that basis and does not count toward the VOG minimum. Burst reseed every 2 min 09:25–09:43 ET; top-up every 30 min |
+| Retention, option bars | 10 trading sessions per subscribed contract (`market.option_bar_sessions`), regular hours only: about 1,950 two-minute bars, and about 260 on the 15-minute frame (REQ-MD-007). Overnight option quotes are thin and wide and would distort the indicators, so no bar outside regular hours is requested, built or kept in an option series. This is the bar cache (10 §8). The recorder keeps its own files and has no such limit (§4b) |
+| Retention, underlying and VIX bars | Per frame, at least the longest history a condition or a figure needs on that frame (REQ-MD-025). For each frame the engine takes the larger of two needs: over every primitive the catalogue offers on it, the largest `warmup_bars` at the largest parameter values inside the bounds (12 §9.2); and the largest need of the figures in the table below. It keeps as many completed trading sessions as hold that many bars, beside today's session. The retention is computed and is written nowhere by hand: a catalogue that allows a longer warm-up, or a figure that needs more, keeps a longer history |
+| Seeding | At boot and on chain load: vendor history of the whole retention window (10 regular-hours sessions for an option), **requested in the series' basis** (IBKR `whatToShow=MIDPOINT` for option mid; DXLink candles with the matching price attribute). History available only in another basis is stored as that basis and does not count toward the VOG minimum. Burst reseed every 2 min 09:25–09:43 ET; top-up every 30 min |
 | Completeness | A history fill counts as complete only with at least the lane's VOG minimum of bars for the same contract (`lane.{lane}.vog.min_bars`, default 200). The default is carried over as a registered hypothesis under test (32, ADR-0027 §8); it is not an established fact |
 | Gaps | RTH intervals over 10 min with no mark change are reported, not treated as missing (DXLink emits candles only on change) |
 | No look-ahead | Indicators read completed bars only; live-price variants are explicit and named (`*_live`) |
 | Current for evaluation | At an evaluation at time T a series is current only when its newest completed bar is the bar of the latest bucket that ended at or before T on the instrument's calendar. When that bucket has no bar, because no qualified quote arrived or the feed stopped, every condition on the series is SKIP (12 §10). No number of frames is tolerated: an older bar is never read as the current one |
+
+**Figures that read the underlying and VIX bars and are not conditions of the catalogue
+(REQ-MD-025, ADR-0040).** A new figure of this kind adds its row here.
+
+| Figure | Frame | History it needs |
+|---|---|---|
+| HV20 (§6), and the realised volatility of the IV regime card (§6b) | 1d | 21 completed daily bars: 20 moves from close to close |
+| Prior close: the expected move card (§6b), and the day change beside a price | 1d | 1 completed daily bar |
+| EMA 100, the longest line of the underlying charts (REQ-UI-023, and the chart of the Manual page) | 1m, 2m, 5m, 10m, 15m | 100 completed bars before today's session |
+| Instrument chart of the trade study (REQ-UI-054, 10 §3c) | 15m | For every trade whose `TradeWindowCaptured` record is not committed yet: from 14 bars before its first fill |
+
+These do not read them: IV rank reads the ATM IV of 252 sessions, the Moxy aggregate reads option
+bars (REQ-MD-007), and a backtest reads recordings (§4b).
 
 ## 4a. Option history keeper (REQ-MD-018 … REQ-MD-023, owner rule 2026-11-14, ADR-0017)
 
@@ -163,8 +189,8 @@ always recomputed from stored bars, never trusted from memory.
 **COMPLETE** means all of:
 1. at least the lane's VOG minimum bars (default 200, §4) of the series' own price basis and
    provider;
-2. history reaches back over the retention window (5 sessions, REQ-MD-007) or to the contract's
-   listing time when that is later;
+2. history reaches back over the retention window (10 regular-hours sessions, REQ-MD-007) or to
+   the contract's listing time when that is later;
 3. no unreported gap: a stretch with no bar while the live feed shows the contract's quote
    changing is a gap and is refilled; a stretch with no mark change is not a gap (DXLink emits
    candles only on change, §4);
@@ -208,7 +234,7 @@ number can never look better than the data is.
 
 ## 4b. Recorder (REQ-RSH-002, REQ-MD-024, ADR-0027)
 
-The bar cache keeps five sessions of bars. That is too little to test a strategy, and a 0DTE
+The bar cache keeps ten sessions of option bars. That is too little to test a strategy, and a 0DTE
 chain cannot be fetched again after it has expired. So the engine records what it sees.
 
 | Rule | Detail |
@@ -274,7 +300,7 @@ gamma do not lean: they say who the price favours (buyers or sellers) and whethe
 Signal: two more up than down is BULL, two more down than up is BEAR, anything else NEUTRAL; fewer than three indicators with a value is NEUTRAL, labelled as not enough to say. The page shows how the voters split (up, neither, down), never a single percentage.
 The expected move is the one-standard-deviation move to the close around the spot. The Moxy aggregate is Moxy of the sum of the bars of the Δ10–70 strikes (the premium-weighted
 sum), calls and puts apart, over today's session, **of COMPLETE strikes only** (§4a): a strike in the band whose history is short, holed or stale is left out and counted, so a short history never bends the trend the owner reads. Open interest and traded volume come from the data provider (31); where it does not supply them, the metrics that need them are reported as unknown with the reason, and no value is made up.
-**Option data quality (REQ-MD-022).** The panel recomputes every contract's state from its stored bars (COMPLETE, FILLING, GAPPED, LISTED_LATE, VENDOR_UNAVAILABLE, UNFILLED) and shows readiness as COMPLETE over the fillable contracts. "Full history" is the whole retention window: five sessions, about 975 two-minute bars (about 1,950 minutes) per option, not a bar count that a two-minute series cannot reach. Contracts listed late or unavailable are named and left out of the count, never hidden and never invented. It also shows where the history comes from and when the last and next top-up are.
+**Option data quality (REQ-MD-022).** The panel recomputes every contract's state from its stored bars (COMPLETE, FILLING, GAPPED, LISTED_LATE, VENDOR_UNAVAILABLE, UNFILLED) and shows readiness as COMPLETE over the fillable contracts. "Full history" is the whole retention window: ten regular-hours sessions, about 1,950 two-minute bars (about 3,900 minutes) per option, and about 260 bars on the 15-minute frame. It is a window of sessions, not a fixed bar count. Contracts listed late or unavailable are named and left out of the count, never hidden and never invented. It also shows where the history comes from and when the last and next top-up are.
 ## 7. Readiness gates
 
 - **Option history:** an instrument's entries are open only when its history readiness (§4a, REQ-MD-022) meets `md.history.entry_gate_coverage_pct`.

@@ -11,8 +11,8 @@ needed.
 
 Owner of every machine below is the component named in its heading. The RiskAuthority, every
 AccountAuthority and the ModeController run on the one trading-core thread and take their events
-from its one ordered queue: venue events first, then owner commands, proposals, quotes of held
-contracts and timers (ADR-0031). Two transitions of these machines therefore never interleave.
+from its one ordered queue: venue events first, then the writers' answers, owner commands,
+proposals, quotes of held contracts and timers (04 §4, ADR-0031). Two transitions of these machines therefore never interleave.
 
 A test ID belongs to one row for ever. The IDs of removed rows are listed under "Retired test
 IDs" at the end and are never used again.
@@ -29,6 +29,7 @@ stateDiagram-v2
   RECEIVED --> EVALUATING
   EVALUATING --> PROPOSED
   EVALUATING --> SUPPRESSED
+  EVALUATING --> NO_TRADE
   PROPOSED --> APPROVED
   PROPOSED --> NO_TRADE
   PROPOSED --> SUPPRESSED
@@ -44,11 +45,13 @@ stateDiagram-v2
 | — | Signal arrives from scanner, OSS or schedule | RECEIVED | T-FSM-001 |
 | RECEIVED | Lane resolved for the signal | EVALUATING | T-FSM-002 |
 | EVALUATING | Every gate of the signal pipeline is PASS or SKIP: session and trade window, signal cooling, strategy conditions, strike selection, VOG | PROPOSED (`TradeProposal` emitted: no quantity, no risk claim) | T-FSM-003 |
-| EVALUATING | Any gate FAIL | SUPPRESSED(reason, evidence) | T-FSM-004 |
+| EVALUATING | Any gate FAIL, except the one of the next row | SUPPRESSED(reason, evidence) | T-FSM-004 |
+| EVALUATING | Strike selection: no series of the instrument's trading class expires on the instrument's current session date (12 §4) | NO_TRADE(`NO_SERIES_TODAY`, evidence); no other series is tried | T-FSM-240 |
 | RECEIVED | Duplicate idempotency key | SUPPRESSED(`DUPLICATE_SIGNAL`) | T-FSM-005 |
 | PROPOSED | The proposal's strategy or scanner version is not ACTIVE in the plan the trading core holds when the proposal arrives (REQ-STU-007) | SUPPRESSED(`STRATEGY_NOT_ACTIVE` or `SCANNER_NOT_ACTIVE`) | T-FSM-222 |
-| PROPOSED | RiskAuthority: the size is at least one contract, every bound and rail is PASS, the risk is reserved | APPROVED (`ApprovedIntent` issued: the proposal's terms unchanged, plus quantity and reservation) | T-FSM-223 |
-| PROPOSED | RiskAuthority: the size is below one contract | NO_TRADE(`SIZE_BELOW_ONE_CONTRACT`; budget and loss per unit recorded) | T-FSM-224 |
+| PROPOSED | RiskAuthority: the size is at least one contract, every bound and rail is PASS, the plan step leaves at least one contract, or no plan is connected and the entry is not a live one (30 §3a), the risk is reserved | APPROVED (`ApprovedIntent` issued: the proposal's terms unchanged, plus quantity and reservation) | T-FSM-223 |
+| PROPOSED | RiskAuthority: the size is below one contract, by the risk settings or, after every bound and rail is PASS, by the free plan capital (30 §3a) | NO_TRADE(`SIZE_BELOW_ONE_CONTRACT`; budget, loss per unit, both quantities and which one decided recorded) | T-FSM-224 |
+| PROPOSED | RiskAuthority: an automated entry, the size is at least one contract, every bound and rail is PASS, and the stage capital of its wealth plan is unknown in this environment, or the entry is a live one and no plan is connected (30 §3a) | NO_TRADE(`PLAN_CAPITAL_UNKNOWN`; plan, environment and cause recorded) | T-FSM-315 |
 | PROPOSED | RiskAuthority: a bound or rail FAIL (30 §4) | SUPPRESSED(the rail's reason, for example `RISK_BUDGET_EXCEEDED`, `POSITION_COST_EXCEEDED`, `INSUFFICIENT_BUYING_POWER`) | T-FSM-225 |
 | APPROVED | The order price moves more than one tick before the order is created (REQ-RSK-003) | PROPOSED (the intent is void; the proposal is sized again) | T-FSM-226 |
 | APPROVED | AccountAuthority refuses the intent: an operational gate FAIL (mode, quote qualification, venue readiness), the intent has expired (`risk.intent_ttl_ms`), or its terms differ from the proposal (`INTENT_TERMS_CHANGED`) | SUPPRESSED(reason); no trade is created and the intent's reservation ends with it | T-FSM-227 |
@@ -77,48 +80,66 @@ stateDiagram-v2
   FLAT_ENTRY_WORKING --> FLAT_PENDING_FINAL
   FLAT_PENDING_FINAL --> OPEN : late execution
   OPEN --> EXPIRY_PENDING_SETTLEMENT
+  EXITING --> EXPIRY_PENDING_SETTLEMENT : quantity left at the close
   EXPIRY_PENDING_SETTLEMENT --> FLAT_PENDING_FINAL
   FLAT_PENDING_FINAL --> CLOSED_FINAL
   CLOSED_FINAL --> CLOSED_FINAL : correction → receipt REVISED
+  ABANDONED --> ABANDONED : late execution → continuation trade
 ```
 
 | From | Event / guard | To | Test |
 |---|---|---|---|
 | — | AccountAuthority accepts an ApprovedIntent: an automated entry, or a manual order the RiskAuthority has checked | PLANNED | T-FSM-006 |
 | PLANNED | Entry order sent to the venue, after its record is durable | ENTRY_WORKING | T-FSM-007 |
-| PLANNED | Operational refusal at the re-check before dispatch (REQ-API-009), or venue refusal before send | ABANDONED(reason) | T-FSM-008 |
+| PLANNED | Operational refusal at the re-check before dispatch (REQ-API-009), venue refusal before send, or the entry order is withdrawn because its record did not become durable in time (10 §2) | ABANDONED(reason) | T-FSM-008 |
 | ENTRY_WORKING | First confirmed entry fill | OPEN (protection obligated) | T-FSM-010 |
-| ENTRY_WORKING | Entry cancelled, rejected or expired with 0 fills | ABANDONED | T-FSM-011 |
+| ENTRY_WORKING | The entry order has ended with 0 fills: CANCELLED, REJECTED, EXPIRED or NOT_ACCEPTED; or its late-fill watch has ended with 0 fills. While that watch lasts, the trade stays as it is | ABANDONED | T-FSM-011 |
+| ABANDONED | An execution of its entry order arrives | ABANDONED unchanged; a continuation trade (`continuation_of` = this trade, same policy) opens with protection obligated, as after a FINAL trade; CRITICAL `trade.fill_after_final` | T-FSM-313 |
 | OPEN | Further entry fill | OPEN (protection required qty grows) | T-FSM-012 |
-| OPEN | Exit decided: protective sell starts filling, shield exit, or owner exit | EXITING | T-FSM-013 |
+| OPEN | Exit decided: protective sell starts filling, shield exit, liquidation window (13 §5d), or owner exit | EXITING | T-FSM-013 |
 | EXITING | Exit fill, ledger qty still > 0 | EXITING | T-FSM-014 |
+| EXITING | Further entry fill | EXITING: the new quantity belongs to the exit that runs, or to protection when none runs | T-FSM-241 |
 | EXITING | Ledger qty 0 AND broker position 0 for the allocation AND every order of the trade terminal with evidence (closure barrier) | FLAT_PENDING_FINAL (receipt PROVISIONAL) | T-FSM-009 |
 | OPEN | Ledger qty 0 AND broker position 0 (exit filled in one fill) AND closure barrier holds | FLAT_PENDING_FINAL | T-FSM-015 |
 | EXITING | Ledger qty 0 but broker position ≠ 0 | EXITING + RECONCILING overlay | T-FSM-016 |
-| FLAT_PENDING_FINAL | All commission reports received, or fee timeout (D-04) | CLOSED_FINAL (receipt FINAL, wealth posting) | T-FSM-017 |
+| FLAT_PENDING_FINAL | All commission reports received, or fee timeout (D-04), and the closure barrier still holds | CLOSED_FINAL (receipt FINAL, wealth posting) | T-FSM-017 |
 | CLOSED_FINAL | Late fee or execution correction | CLOSED_FINAL (receipt REVISED n+1, wealth correction posting) | T-FSM-018 |
 | any non-terminal | Broker and ledger quantities differ | same state + RECONCILING overlay; entries blocked on ExposureKey | T-FSM-019 |
 | RECONCILING overlay | Quantities agree again | overlay cleared | T-FSM-020 |
 | OPEN or EXITING | Attempt to mark FAILED | refused `FILL_EVIDENCE_PRESENT` | T-FSM-021 |
 | OPEN or EXITING | Ledger qty 0 and broker position 0, but an order of the trade that can add exposure (ENTRY, including UNKNOWN or CANCEL_PENDING) is not terminal | FLAT_ENTRY_WORKING (no receipt, protection NONE, entry reservation kept) | T-FSM-134 |
-| FLAT_ENTRY_WORKING | Further entry fill | OPEN (new lot, protection obligated at once) | T-FSM-135 |
+| FLAT_ENTRY_WORKING | Further entry fill | OPEN (new lot; an exit that still runs takes it; otherwise protection obligated at once when the policy asks for it, or CRITICAL `protection.gap` says that the entry filled again and nothing protects the position) | T-FSM-135 |
 | FLAT_ENTRY_WORKING | Every order of the trade terminal with evidence, ledger 0, broker 0 | FLAT_PENDING_FINAL (receipt PROVISIONAL) | T-FSM-136 |
 | FLAT_ENTRY_WORKING | Owner cancels the entry remainder, or `trade.cancel_entry_remainder_on_flat` is on | FLAT_ENTRY_WORKING (cancel pending; the remainder can still fill) | T-FSM-137 |
 | FLAT_PENDING_FINAL | Execution arrives for an order of the trade (fill reported after its terminal status) | OPEN + RECONCILING overlay; PROVISIONAL receipt VOID; CRITICAL `trade.fill_after_terminal` | T-FSM-138 |
-| OPEN | Expiry day reached and a lot is still open at the contract's calendar close | EXPIRY_PENDING_SETTLEMENT (no receipt FINAL; entries on the key blocked) | T-FSM-164 |
+| OPEN or EXITING | Expiry day reached and a lot is still open at the contract's calendar close | EXPIRY_PENDING_SETTLEMENT (no receipt FINAL; entries on the key blocked). When the position was to be sold in the liquidation window, CRITICAL `position.exit_not_closed` | T-FSM-164 |
+| EXPIRY_PENDING_SETTLEMENT | An execution from before the close is reported late | EXPIRY_PENDING_SETTLEMENT for the quantity left, or FLAT_PENDING_FINAL when none is left and the closure barrier holds | T-FSM-242 |
 | EXPIRY_PENDING_SETTLEMENT | Broker reports expiry, exercise, assignment or cash settlement for every open lot, by the evidence certified for that venue (31 §5a) | FLAT_PENDING_FINAL (receipt PROVISIONAL; settlement value recorded) | T-FSM-165 |
 | EXPIRY_PENDING_SETTLEMENT | Exercise or assignment delivers stock | FLAT_PENDING_FINAL for the option trade + EXTERNAL/UNRESOLVED allocation for the delivered position, CRITICAL `position.delivered_at_expiry` | T-FSM-166 |
 | EXPIRY_PENDING_SETTLEMENT | No broker report by `expiry.settlement_report_timeout_h` | stays; RECONCILING overlay; CRITICAL `engine.reconciliation.incomplete` | T-FSM-167 |
 | CLOSED_FINAL | Execution arrives that changes quantity (not a fee or price correction) | CLOSED_FINAL unchanged; a continuation trade (`continuation_of` = this trade, same policy) opens with protection obligated; CRITICAL `trade.fill_after_final` | T-FSM-139 |
 
 ABANDONED and CLOSED_FINAL are terminal. A trade with fill evidence can only end through
-CLOSED_FINAL (REQ-ACC-006). An order acknowledgement moves no trade: only an execution report
+CLOSED_FINAL (REQ-ACC-006); an execution that opened a continuation trade counts for that trade
+alone. An order acknowledgement moves no trade: only an execution report
 identified by ExecKey changes a position, a lot or a protection obligation (REQ-SAF-005).
+
+Events of the exit path that change no trade state (ADR-0041):
+
+| State | Event | Why nothing changes |
+|---|---|---|
+| EXITING | An exit is decided again, or an exit ends without closing the position | The trade is exiting already. The stop ladder and the protection machine say what goes on |
+| EXPIRY_PENDING_SETTLEMENT | An exit is decided | The contract no longer trades; nothing can be sold |
+| PLANNED, ENTRY_WORKING, FLAT_ENTRY_WORKING or FLAT_PENDING_FINAL | The liquidation window opens, or the calendar close is reached | No lot is open. A working entry is a day order, and its end is a row above |
+| OPEN or EXITING | The ledger quantity reaches 0 while a sell of the trade is not terminal, and no entry order of it can still fill | The closure barrier does not hold yet. The excess rule ends that sell (§Protection), and the trade goes on when it is dead |
+| any | An order is acknowledged, becomes UNKNOWN, ends without a fill or comes back after its end, and no row above names it | Only an execution moves a trade (REQ-SAF-005) |
+| any | Engine restart | The state is restored from the journal |
 
 **Closure barrier (REQ-ACC-011, review B03).** A trade cycle cannot become FINAL while any of
 its orders can still produce a fill. "Flat for a moment" (FLAT_ENTRY_WORKING) is not "closed":
 no receipt and no wealth posting exist until the barrier holds. A FINAL trade is never
-reopened; a quantity-changing execution after FINAL opens a continuation trade (T-FSM-139).
+reopened; a quantity-changing execution after FINAL opens a continuation trade (T-FSM-139), and so
+does an execution after ABANDONED (T-FSM-313).
 
 Worked case (09 §7): BUY 1,000 → 200 fill → 200 target sell fills → FLAT_ENTRY_WORKING with
 800 working → 300 more fill → OPEN → 300 sell → FLAT_ENTRY_WORKING → owner cancels 500 →
@@ -133,6 +154,7 @@ stateDiagram-v2
   CREATED --> SUBMITTING
   CREATED --> NOT_SENT
   SUBMITTING --> ACKED
+  SUBMITTING --> PARTIAL
   SUBMITTING --> UNKNOWN
   SUBMITTING --> REJECTED
   ACKED --> PARTIAL
@@ -142,26 +164,37 @@ stateDiagram-v2
   PARTIAL --> CANCEL_PENDING
   CANCEL_PENDING --> CANCELLED
   CANCEL_PENDING --> FILLED
+  CANCEL_PENDING --> UNKNOWN : no answer
   ACKED --> REPLACE_PENDING
+  PARTIAL --> REPLACE_PENDING
   REPLACE_PENDING --> ACKED
+  REPLACE_PENDING --> PARTIAL
   REPLACE_PENDING --> UNKNOWN
   UNKNOWN --> ACKED
+  UNKNOWN --> PARTIAL
   UNKNOWN --> FILLED
+  UNKNOWN --> CANCELLED
   UNKNOWN --> NOT_ACCEPTED
   UNKNOWN --> UNKNOWN_OWNER_ACKNOWLEDGED
   UNKNOWN --> OFF_PLATFORM_RESOLVED
   UNKNOWN_OWNER_ACKNOWLEDGED --> OFF_PLATFORM_RESOLVED
+  OFF_PLATFORM_RESOLVED --> ACKED : found working under its watch
+  CANCELLED --> ACKED : found working after its end
 ```
+
+The diagram shows the usual paths. The table is complete.
 
 | From | Event | To | Test |
 |---|---|---|---|
 | — | Authority creates order; mutation record appended to the journal | CREATED | T-FSM-022 |
-| CREATED | Record committed (`seq ≤ durable_seq`), then the request written to the venue connection | SUBMITTING | T-FSM-023 |
-| CREATED | Refused locally before anything is written to the venue: the re-check before dispatch fails on a rail, a safety state or the kill switch, or the intent is void or expired (REQ-API-009, 30 §4) | NOT_SENT (terminal). The refusal record names the reason and is the evidence that no venue command was released; the risk reservation is released (30 §5) | T-FSM-233 |
-| SUBMITTING | Venue ack (changes no position, REQ-SAF-005) | ACKED | T-FSM-024 |
+| CREATED | The trading core sees that the record is durable (`seq ≤ durable_seq`, or synced in `emergency.log`, 10 §2), the re-check before dispatch passes, and the core releases the command, once (04 §5) | SUBMITTING | T-FSM-023 |
+| CREATED | Refused or withdrawn by the trading core before it is released: the re-check before dispatch fails on a rail, a safety state, the kill switch, the sell bound, the contract's session, the venue's state or the account's submit hold (05 §1a), the intent is void or expired (REQ-API-009, 30 §4), nothing asks for the order any more, or its record did not become durable in time (10 §2) | NOT_SENT (terminal). The refusal record names the reason and is the evidence that no venue command was released; the risk reservation is released (30 §5) | T-FSM-233 |
+| SUBMITTING | Venue ack, or the order sync finds the order working (changes no position, REQ-SAF-005) | ACKED | T-FSM-024 |
+| SUBMITTING | Part of the order fills before the ack arrives | PARTIAL (the execution proves that the order is live) | T-FSM-243 |
+| SUBMITTING | The order fills completely before the ack arrives | FILLED (terminal) | T-FSM-244 |
 | SUBMITTING | No answer within the venue ack timeout (`venue.{venue}.ack_timeout_ms`) | UNKNOWN (no retry). A venue that took a native id or a client reference with the submit is queried by the strongest certified lookup. A venue that returns its order id only in the submit reply has given no id yet: no further submit is sent on that account until the comparison of 05 §1a (rule 3) has run | T-FSM-025 |
-| SUBMITTING | Venue reject | REJECTED (terminal) | T-FSM-026 |
-| ACKED | Venue reject after ack | REJECTED (terminal) | T-FSM-027 |
+| SUBMITTING | Venue reject: a code of the venue's certified terminal list (31 §5a) | REJECTED (terminal), with the class of the code: temporary, permanent or unclassified (13 §3a) | T-FSM-026 |
+| ACKED, PARTIAL, CANCEL_PENDING or REPLACE_PENDING | Venue reject of the order itself after the ack: a code of the certified terminal list | REJECTED (terminal), with the class of the code; a part that filled stands | T-FSM-027 |
 | ACKED | Partial fill | PARTIAL (remaining qty is live coverage) | T-FSM-028 |
 | ACKED | Full fill | FILLED (terminal) | T-FSM-029 |
 | PARTIAL | Further partial fill | PARTIAL | T-FSM-030 |
@@ -170,24 +203,98 @@ stateDiagram-v2
 | PARTIAL | Cancel sent | CANCEL_PENDING | T-FSM-033 |
 | CANCEL_PENDING | Venue confirms cancel | CANCELLED (terminal) | T-FSM-034 |
 | CANCEL_PENDING | Fill arrives before cancel confirm | CANCEL_PENDING with filled qty, or FILLED if complete | T-FSM-035 |
+| CANCEL_PENDING | The venue refuses the cancel | CANCEL_PENDING, and the order is queried at once by the strongest certified lookup. The answer settles it: working → ACKED, or PARTIAL when a part has filled; filled or terminal → FILLED, CANCELLED, REJECTED or EXPIRED. The timeout of the next row runs on | T-FSM-249 |
+| CANCEL_PENDING | Nothing settles the cancel within the venue ack timeout (`venue.{venue}.ack_timeout_ms`), counted from its release; for the old order of a replacement also at `protection.replace_gap_max_ms`, when that comes first (§Protection, REPLACING) | UNKNOWN(`CANCEL_UNANSWERED`), with CRITICAL `order.unknown` at once. The order is queried. It can still fill, it counts everywhere, and no second cancel is sent while it is UNKNOWN | T-FSM-248 |
 | ACKED | Amend sent | REPLACE_PENDING | T-FSM-036 |
-| REPLACE_PENDING | Venue confirms amend | ACKED (new price/qty). A new host id issued by the venue is appended to the order's list; the order stays one Intellect order (05 §1a) | T-FSM-037 |
-| REPLACE_PENDING | Neither a confirmation nor a rejection of the change within the venue ack timeout (`venue.{venue}.ack_timeout_ms`) | REPLACE_PENDING, and the order is queried by the strongest certified lookup. The answer settles it: new terms working → ACKED (new price/qty); old terms working → ACKED (old price/qty) + reason; filled or terminal → that state. No answer, or an answer that does not name the order → UNKNOWN: no second change is sent, the order counts as executable at max(old, new) remaining and keeps its reservation | T-FSM-232 |
-| REPLACE_PENDING | Venue rejects amend (e.g. IBKR Error 201) | ACKED (old price/qty) + reason | T-FSM-038 |
-| UNKNOWN | Query finds order working | ACKED | T-FSM-039 |
-| UNKNOWN | Query finds order filled | FILLED (executions recovered from history) | T-FSM-040 |
-| UNKNOWN | Query finds nothing (NOT_FOUND) | UNKNOWN(NOT_FOUND, attempt n): reservations, quarantine and executable-quantity counting kept; alert `order.unknown`, CRITICAL after `order.unknown_escalate_s` | T-FSM-041 |
-| UNKNOWN | PROVEN_NOT_ACCEPTED: the venue's certified `lookup` (05 §1a) is authoritative for the session and says the order was never accepted — by its native identity where the engine holds one, or, on a venue that gives no identity before it accepts, by the one-submit comparison of 05 §1a (rule 3) against a history certified to include closed and cancelled orders — AND execution history since creation has no execution for it, AND broker position equals the ledger, AND `order.unknown_min_settle_s` has passed. The lookup answer is the evidence; the empty history and matching position are necessary but never sufficient on their own | NOT_ACCEPTED (terminal; reservations released) | T-FSM-140 |
-| UNKNOWN | Query finds a terminal status (cancelled, rejected, expired) with the venue's evidence | that terminal state | T-FSM-141 |
+| PARTIAL | Amend sent | REPLACE_PENDING, with its filled qty | T-FSM-245 |
+| REPLACE_PENDING | Venue confirms amend | ACKED, or PARTIAL when a part has filled (new price/qty). A new host id issued by the venue is appended to the order's list; the order stays one Intellect order (05 §1a) | T-FSM-037 |
+| REPLACE_PENDING | Neither a confirmation nor a rejection of the change within the venue ack timeout (`venue.{venue}.ack_timeout_ms`) | REPLACE_PENDING, and the order is queried by the strongest certified lookup. New terms working → ACKED or PARTIAL (new price/qty). Old terms working → ACKED or PARTIAL (old price/qty) + reason, and the change is **unsettled**: it can still take effect (below). Filled or terminal → FILLED, CANCELLED, REJECTED or EXPIRED. No answer, or an answer that does not name the order → UNKNOWN: no second change is sent, the order counts as executable at max(old, new) remaining and keeps its reservation | T-FSM-232 |
+| REPLACE_PENDING | Venue rejects the amend with a code of the certified amend list (31 §5a; for example IBKR Error 201) | ACKED, or PARTIAL when a part has filled (old price/qty) + reason | T-FSM-038 |
+| REPLACE_PENDING | The order fills completely before the venue answers the change | FILLED (terminal) | T-FSM-246 |
+| ACKED or PARTIAL | A cancel or a change that was decided is withdrawn by the trading core before its release, because its record did not become durable in time (10 §2), the venue cannot be reached, or nothing asks for it any more (a new price, and an exit is decided) | ACKED or PARTIAL, as it was: the order still counts everywhere and keeps its reservation. The cancel or change is decided again, with a new identifier, while its reason stands. The order is looked up once, and the answer is journaled as its state (10 §2) | T-FSM-252 |
+| SUBMITTING, ACKED, PARTIAL or REPLACE_PENDING | The venue cancels the order and the engine had not asked for it | CANCELLED (terminal) + the venue's reason | T-FSM-247 |
+| ACKED or PARTIAL | The order sync of a venue in SYNCING, or a reconciliation, does not find the order | UNKNOWN(NOT_FOUND) | T-FSM-250 |
+| SUBMITTING, ACKED, PARTIAL, CANCEL_PENDING, REPLACE_PENDING, UNKNOWN or UNKNOWN_OWNER_ACKNOWLEDGED | The venue reports the order ended, and its final filled quantity is above the executions in the ledger | UNKNOWN(`EXECUTIONS_MISSING`), or UNKNOWN_OWNER_ACKNOWLEDGED when it was that: still counted. The execution history is asked at once | T-FSM-256 |
+| SUBMITTING, ACKED, PARTIAL, CANCEL_PENDING, REPLACE_PENDING, UNKNOWN or UNKNOWN_OWNER_ACKNOWLEDGED | A code or a message for the order that is on none of the venue's certified lists | The same state. It is logged with the venue's text. It rejects nothing and starts no retry, and every timer runs on | T-FSM-253 |
+| ACKED, PARTIAL, CANCEL_PENDING or REPLACE_PENDING | The venue reports the order filled completely, every execution up to its final filled quantity is in the ledger, and the engine still counted more, because an increase was pending or unsettled. The answer to a query that a refused cancel or an unanswered change has started is settled by the row of that query | FILLED (terminal): the increase never took effect | T-FSM-306 |
+| UNKNOWN or UNKNOWN_OWNER_ACKNOWLEDGED | A query or a late report of the venue shows the order working | ACKED, or PARTIAL when a part has filled. A change that was sent before and that the shown terms do not carry is unsettled (below) | T-FSM-039 |
+| UNKNOWN or UNKNOWN_OWNER_ACKNOWLEDGED | A query or late reports show the order filled completely | FILLED (executions recovered from history) | T-FSM-040 |
+| UNKNOWN or UNKNOWN_OWNER_ACKNOWLEDGED | An execution for the order arrives and does not complete it | The same state for the remaining quantity; the execution is applied | T-FSM-254 |
+| UNKNOWN or UNKNOWN_OWNER_ACKNOWLEDGED | Query finds nothing (NOT_FOUND) | The same state (NOT_FOUND, attempt n): reservations, quarantine and executable-quantity counting kept; alert `order.unknown`, CRITICAL after `order.unknown_escalate_s` | T-FSM-041 |
+| UNKNOWN or UNKNOWN_OWNER_ACKNOWLEDGED | PROVEN_NOT_ACCEPTED: the venue's certified `lookup` (05 §1a) is authoritative for the session and says the order was never accepted — by its native identity where the engine holds one, or, on a venue that gives no identity before it accepts, by the one-submit comparison of 05 §1a (rule 3) against a history certified to include closed and cancelled orders — AND execution history since creation has no execution for it, AND broker position equals the ledger, AND `order.unknown_min_settle_s` has passed. The lookup answer is the evidence; the empty history and matching position are necessary but never sufficient on their own | NOT_ACCEPTED (terminal; reservations released) | T-FSM-140 |
+| UNKNOWN or UNKNOWN_OWNER_ACKNOWLEDGED | A query or a late report of the venue shows the order ended, with the venue's evidence, and every execution up to its final filled quantity is in the ledger | CANCELLED, REJECTED (with the class of its code) or EXPIRED, as the venue says | T-FSM-141 |
 | UNKNOWN | Owner acknowledges the risk: re-authenticated (password, and TOTP when enabled), typed acknowledgement that names the worst-case exposure in dollars | UNKNOWN_OWNER_ACKNOWLEDGED: nothing released; quarantine, reservation and executable counting kept; CRITICAL reminders every 15 min instead of every 60 s | T-FSM-143 |
 | UNKNOWN or UNKNOWN_OWNER_ACKNOWLEDGED | Owner records an off-platform resolution: re-authenticated, broker reference (ticket, chat or confirmation number), statement that the broker's order and execution screens show no such order | OFF_PLATFORM_RESOLVED (order terminal, audited); its quarantine and worst-case risk move to a LATE_FILL_WATCH on the ExposureKey — **not released** | T-FSM-160 |
 | LATE_FILL_WATCH | An execution arrives for a native identity of the order (any host id of its list, 05 §1a) | Applied to its trade (a continuation trade if that trade is FINAL), protection obligated at once, CRITICAL `order.late_fill_after_resolution` | T-FSM-161 |
-| LATE_FILL_WATCH | The venue's certified lookup (05 §1a) returns **the order itself** in a terminal state — CANCELLED, REJECTED or EXPIRED — with its native identity and final filled quantity, no host id of its list is still live, and every execution up to that quantity is in the ledger | Watch released: risk reservation returned, entries on the ExposureKey allowed again | T-FSM-162 |
+| LATE_FILL_WATCH | The venue's certified lookup (05 §1a) returns **the order itself** in a terminal state — FILLED, CANCELLED, REJECTED or EXPIRED — with its native identity and final filled quantity, no host id of its list is still live, and every execution up to that quantity is in the ledger | Watch released: the order takes the terminal state the venue names (FILLED, CANCELLED, REJECTED or EXPIRED); risk reservation returned, entries on the ExposureKey allowed again | T-FSM-162 |
 | LATE_FILL_WATCH | The contract has expired (calendar last-trade time passed, REQ-MD-017), a broker position observed after `expiry.settlement_report_timeout_h` equals the ledger, and the venue has reported the expiry outcome for every lot | Watch released (an expired contract can no longer trade, and late reports of earlier fills have had their window) | T-FSM-168 |
 | LATE_FILL_WATCH | Execution history, an open-order query or a position snapshot shows nothing for the order, and neither condition above holds | Watch kept; nothing released (fourth review: absence of fills does not prove an order is dead) | T-FSM-169 |
+| OFF_PLATFORM_RESOLVED, while its LATE_FILL_WATCH lasts | The venue's lookup or a report shows the order itself still working | ACKED, or PARTIAL when a part has filled: the owner's resolution is void, and the order counts again as itself, once. The watch stands beside it: the quarantine of the ExposureKey and the reserved risk stay until the watch's own end (REQ-A-026). CRITICAL `order.late_fill_after_resolution` | T-FSM-255 |
+| REJECTED, CANCELLED, EXPIRED, NOT_ACCEPTED or NOT_SENT | The order **comes back**: the venue shows it working, or an execution for it arrives that does not complete it | ACKED, or PARTIAL when a part has filled: its end was wrong. It counts again at once and holds its reservation again, and the excess rule is judged (§Protection). The engine cancels it at once and follows it until it is dead. CRITICAL `order.late_fill_after_resolution` | T-FSM-312 |
 | CREATED or SUBMITTING | Engine restart finds no ack and no terminal record | UNKNOWN(`POSSIBLY_SENT`); never re-sent | T-FSM-145 |
+| ACKED, PARTIAL, CANCEL_PENDING or REPLACE_PENDING | Engine restart | UNKNOWN(`RESTARTED`) until the order sync answers. A cancel or a change that was pending is not sent again; it is decided again when its reason still stands | T-FSM-251 |
 | REPLACE_PENDING | Fill on the original before the venue confirms the change | REPLACE_PENDING with filled qty; one native order under certified ATOMIC_AMEND counts max(old, new) remaining once | T-FSM-146 |
-| ACKED or PARTIAL | Venue expiry (end of day, 0DTE) | EXPIRED (terminal) | T-FSM-042 |
+| SUBMITTING, ACKED, PARTIAL, CANCEL_PENDING or REPLACE_PENDING | Venue expiry (end of day, 0DTE) | EXPIRED (terminal) | T-FSM-042 |
+
+Events that change no order state (ADR-0041):
+
+| State | Event | Why nothing changes |
+|---|---|---|
+| CREATED | The venue connection is lost, or any time passes | Nothing was released. The writers' answer or the hang limit leads on (10 §2). An order that waits behind an earlier submit of the account goes on with that submit's reply, or ends NOT_SENT when that submit becomes UNKNOWN (05 §1a) |
+| SUBMITTING, REPLACE_PENDING, UNKNOWN, UNKNOWN_OWNER_ACKNOWLEDGED or LATE_FILL_WATCH | A cancel is decided | It waits: the state has its own timeout or query, and whoever wants the cancel asks again when the state changes |
+| SUBMITTING, CANCEL_PENDING, REPLACE_PENDING, UNKNOWN, UNKNOWN_OWNER_ACKNOWLEDGED or LATE_FILL_WATCH | A change is decided | It waits in the same way; the newest desired version is read then (13 §2) |
+| ACKED, PARTIAL, CANCEL_PENDING or REPLACE_PENDING | A late or repeated ack | A fill, a query or the ack itself has shown already that the order is live |
+| ACKED, PARTIAL, REPLACE_PENDING, UNKNOWN, UNKNOWN_OWNER_ACKNOWLEDGED or LATE_FILL_WATCH | A late refusal of a cancel | It says that one cancel failed, not what the order is. A query settled the order already, or still runs |
+| ACKED, PARTIAL or CANCEL_PENDING | A late answer to a change | The terms the venue names are taken over; the state stands |
+| SUBMITTING, ACKED, PARTIAL, CANCEL_PENDING, REPLACE_PENDING, UNKNOWN, UNKNOWN_OWNER_ACKNOWLEDGED or LATE_FILL_WATCH | The venue connection is lost | A lost connection proves nothing about the order. It keeps its state, its count and its timers, and the order sync asks for it on return |
+| LATE_FILL_WATCH | The venue reports the order ended, and an execution up to its final filled quantity is missing | The watch is kept, as T-FSM-162 asks for every execution. The execution history is asked at once |
+| LATE_FILL_WATCH | A code or a message that is on none of the venue's certified lists | It rejects nothing (T-FSM-253); it is logged with the venue's text |
+| ACKED or PARTIAL | The order sync finds the order working | It is what the engine holds. After a withdrawn cancel or change the answer is journaled (T-FSM-252) |
+| ACKED or PARTIAL | A change that adds exposure is refused (30 §5) | Nothing was sent; the order and its reservation stay |
+| SUBMITTING | The order sync does not find the order | It may not have arrived yet. The ack timeout runs on and asks again |
+| CANCEL_PENDING or REPLACE_PENDING | The order sync finds the order working, or does not find it | Either can be true while the cancel or the change is on its way. The state's own timeout runs on, and what it asks settles the order |
+| UNKNOWN, UNKNOWN_OWNER_ACKNOWLEDGED or LATE_FILL_WATCH | Engine restart | The state is restored from the journal and the query goes on |
+| FILLED | Any status message | Every execution is in the ledger, and nothing is left that can fill |
+| NOT_SENT, REJECTED, CANCELLED, EXPIRED or NOT_ACCEPTED | A status message that does not show the order working, one that the venue made before the end it reported, or an execution that completes the order | The state is terminal, and nothing is left that can fill. An execution is still a broker fact: the trade cycle applies it whenever it comes. When it cannot be told which of two messages is the newer, the order counts as working |
+
+**Release (ADR-0041).** The trading core alone releases a command, and it does so once, after it has
+seen the record durable. A released command can no longer be withdrawn, and a withdrawn one can no
+longer be released, whatever becomes durable later (04 §5). A cancel or a change is "sent" when it
+is released. Until then the order keeps its state, so a withdrawn cancel leaves a live order live.
+Only a withdrawn **create** ends NOT_SENT.
+
+**What can still fill (ADR-0041).** A sell can fill from its creation until it is terminal with
+evidence. So CREATED counts, and so does an order resolved off-platform while its watch lasts. 13 §1
+has the list.
+
+**Terminal with evidence (ADR-0041).** REJECTED, CANCELLED and EXPIRED need two things: the venue's own
+status for the order, and in the ledger every execution up to the final filled quantity which that
+status names. While an execution is missing the order can cover a quantity that is already sold, so
+it stays counted (T-FSM-256). A status that names no filled quantity is completed from the execution
+history before it counts.
+
+**An order that comes back (ADR-0041).** That evidence can still be wrong. An order that works after
+its end counts again at once, in every sum, and is cancelled (T-FSM-312): everything since then was
+decided as if it were dead. Its cancel is followed as a cancel of the excess rule is (§Protection). It
+is no coverage and no order of an exit any more: a row that speaks of a protective order, of the order of
+a step or of the owner's own order does not mean it, also after a restart.
+
+**An unsettled change (ADR-0041).** A query that shows the old terms proves that a change has not taken
+effect yet. It does not prove that it never will. Until the venue confirms or refuses the change, or
+the order is terminal:
+- the order counts max(old, new) remaining, in every sum;
+- it is complete only when the venue says so, not when the old quantity has filled. When the executions
+  reach the old quantity, the order is queried at once, and a cancel or a change that is refused then
+  asks the same question (T-FSM-306);
+- it is not changed in place again. What is wanted next is reached by cancel and place, on every
+  venue (T-FSM-147), and a rung is left by CLEARING.
+
+**Two kinds of refusal while a change is pending.** A code can refuse the change or end the order. The
+adapter tells them apart by the certified lists (31 §5a). When the lists do not settle it, the order
+is queried as after a timeout (T-FSM-232).
+
+**Time in force.** Every order is a day order (13 §5a), so an order that still works when its
+session ends is ended by the venue (T-FSM-042).
 
 **Refused before send.** NOT_SENT is terminal and is reached only from CREATED, by the engine's
 own refusal record. If the engine stops before that record is durable, the order is still CREATED
@@ -209,9 +316,11 @@ acknowledge the risk or start a late-fill watch. While an
 order is UNKNOWN it counts as able to fill: a SELL counts toward `executable_sell_qty`, a BUY
 keeps its risk reservation and makes any later fill evidence create protection at once.
 
-### Protection (AccountAuthority, per ExposureKey)
+### Protection (AccountAuthority, per allocation)
 
-Per allocation (one trade's share of an ExposureKey, 10 §3): `required = open_qty` (sum of the
+One machine per allocation (one trade's share of an ExposureKey, 10 §7). It places, changes and ends
+only the sells of its own allocation. The sums over the ExposureKey stay the outer bound (13 §1).
+`required = open_qty` (sum of the
 allocation's open lots, already net of exits) and `working = Σ remaining qty of its live
 protective orders (ACKED, PARTIAL, REPLACE_PENDING, CANCEL_PENDING)`. Exits are not subtracted
 a second time (review B06).
@@ -224,38 +333,108 @@ stateDiagram-v2
   PLACING --> COVERED
   COVERED --> GAP
   GAP --> PLACING
-  COVERED --> OVER
-  OVER --> COVERED
+  GAP --> COVERED : the quantity fell
+  COVERED --> OVERLAP_DETECTED : sells above the long
+  OVERLAP_DETECTED --> OBLIGATED
+  OVERLAP_DETECTED --> NONE
   COVERED --> REPLACING
-  REPLACING --> PLACING
+  REPLACING --> OBLIGATED : old order dead
   COVERED --> EXIT_MODE
   EXIT_MODE --> NONE
+  EXIT_MODE --> OBLIGATED : the exit ended, no stop stands
   COVERED --> NONE
+  PLACING --> OBLIGATED : rejected, quick try
+  PLACING --> SLOW_RETRY : quick tries used
+  SLOW_RETRY --> OBLIGATED
+  PLACING --> CANNOT_PLACE : permanent
+  CANNOT_PLACE --> OBLIGATED : newer version
+  OBLIGATED --> EXIT_MODE
+  PLACING --> EXIT_MODE
+  GAP --> EXIT_MODE
+  REPLACING --> EXIT_MODE
+  SLOW_RETRY --> EXIT_MODE
+  CANNOT_PLACE --> EXIT_MODE
 ```
+
+The diagram shows the usual paths. The table is complete.
 
 | From | Event / guard | To | Test |
 |---|---|---|---|
 | NONE | Entry fill makes required > 0 | OBLIGATED (fill → wire timer starts) | T-FSM-043 |
+| NONE | The owner sets a policy that protects the open quantity (13 §6) | OBLIGATED. A sell of the engine that is still being ended counts until it is dead | T-FSM-257 |
 | OBLIGATED | Protective order sent to the venue, after its record is durable | PLACING | T-FSM-044 |
-| OBLIGATED | Protection state unknown (no target, no contract mapping, venue down) | OBLIGATED + `PROTECTION_STATE_UNKNOWN` named; nothing placed | T-FSM-045 |
-| PLACING | Ack and working = required | COVERED | T-FSM-046 |
-| PLACING | Reject | OBLIGATED (retry with backoff 100 ms, 400 ms, 1.6 s, then alert) | T-FSM-047 |
+| OBLIGATED or GAP | Protection cannot be placed, because evidence is missing or the state is unknown: no target, no contract mapping, venue down, an UNKNOWN sell, a sell in LATE_FILL_WATCH, another sell of the allocation that can still fill, no room under a sell bound (13 §1), the account's submit hold (05 §1a), or the contract's session is closed. The same when the re-check before dispatch refused the order for the venue's state or the submit hold (NOT_SENT) | The same state + `PROTECTION_STATE_UNKNOWN`, `SELL_WOULD_EXCEED_LONG`, `ACCOUNT_SUBMIT_HOLD` or `SESSION_CLOSED` named; nothing placed. An older sell of the allocation that still works is cancelled first. It is judged again at every change of that evidence and on the 100 ms timer. Inside the session the wait is not silent: past the critical limit of `unprotected_exposure_seconds_over_budget` (20) it raises CRITICAL `protection.gap`, which names what is missing | T-FSM-045 |
+| OBLIGATED or GAP | The protective order ends NOT_SENT: withdrawn because its record did not become durable in time | The same state. The order is decided again at once with a new identifier. When `emergency.log` cannot take its record either, it is decided again every `protection.slow_retry_s`, with CRITICAL `protection.gap` | T-FSM-258 |
+| OBLIGATED or GAP | The protective order ends NOT_SENT: refused at the re-check before dispatch, for any other reason than its record, the venue's state or the submit hold | SLOW_RETRY; CRITICAL `protection.gap` with the reason and the time of the next try | T-FSM-307 |
+| PLACING | The order is live (its ack, or a fill before the ack) and working = required | COVERED | T-FSM-046 |
+| PLACING | The order is live and working < required, because the entry filled further or the room was smaller (13 §1) | GAP → resize, as soon as there is room | T-FSM-259 |
+| PLACING, COVERED or GAP | The protective order is rejected, by its reply or after its ack, with a temporary or unclassified code (13 §3a), or the venue cancels it a second time in this desired version; fewer than three quick tries are used in this version | OBLIGATED (quick try with backoff 100 ms, 400 ms, 1.6 s) | T-FSM-047 |
+| PLACING, COVERED or GAP | The same rejection or cancel, and the three quick tries of this version are used | SLOW_RETRY; CRITICAL `protection.gap` with the reason and the time of the next try | T-FSM-260 |
+| PLACING, COVERED or GAP | The protective order is rejected, by its reply or after its ack, with a permanent code (13 §3a) | CANNOT_PLACE: no retry; CRITICAL `protection.gap` that says so | T-FSM-261 |
+| SLOW_RETRY | `protection.slow_retry_s` has passed | OBLIGATED (one try; a further rejection or refusal leads back) | T-FSM-262 |
+| SLOW_RETRY or CANNOT_PLACE | A newer desired version whose quantity or price really differs from the rejected or refused one (13 §2) | OBLIGATED: an order on new terms, at most once per version after a permanent rejection | T-FSM-263 |
 | COVERED | Further entry fill (required > working) | GAP → resize | T-FSM-048 |
-| GAP | Resize order written | PLACING | T-FSM-049 |
-| COVERED | Working > required (e.g. external exit) | OVER → cancel excess, CRITICAL alert | T-FSM-050 |
-| OVER | Excess cancelled | COVERED | T-FSM-051 |
+| GAP | No other protective order can fill, and the order for the required quantity, or for the room when that is smaller (13 §1), is sent to the venue, after its record is durable | PLACING | T-FSM-049 |
+| GAP | The open quantity has fallen, and the one protective order that works covers it exactly; no cancel or change of that order is on its way or unsettled | COVERED: nothing is left to repair | T-FSM-311 |
 | COVERED | Protective order partially fills | COVERED (required and working both shrink) | T-FSM-052 |
-| COVERED | Shield or owner exit decided | EXIT_MODE (stop ladder owns the exit order) | T-FSM-053 |
-| EXIT_MODE | Position flat | NONE | T-FSM-054 |
-| COVERED | Protective sell fully fills, position flat | NONE | T-FSM-055 |
-| COVERED | Protective order cancelled by venue | GAP (repair immediately) | T-FSM-056 |
-| COVERED | Desired price or quantity changes on a venue whose `replace_mode` is `CANCEL_THEN_PLACE` | REPLACING (cancel sent; the old order still counts as executable) | T-FSM-147 |
-| REPLACING | Old order terminal (CANCELLED or FILLED) | PLACING for the remaining open qty, or NONE when flat | T-FSM-148 |
-| REPLACING | No terminal confirmation within `protection.replace_gap_max_ms` | OBLIGATED; old order UNKNOWN; ExposureKey quarantined; CRITICAL `protection.replace_stuck`; nothing new placed | T-FSM-149 |
-| COVERED | Desired change on a venue whose `replace_mode` is certified `ATOMIC_AMEND` | COVERED with the order REPLACE_PENDING (one native order throughout). `BROKER_CANCEL_REPLACE` is used by no venue for this change: its two orders count as two sells (13 §3) | T-FSM-150 |
+| NONE, OBLIGATED, PLACING, COVERED, GAP, REPLACING, OVERLAP_DETECTED, SLOW_RETRY or CANNOT_PLACE | A shield exit, the liquidation window or an owner exit is decided for an open quantity, the policy allows it (13 §6; it allows every exit the owner commands), and the contract's session is open | EXIT_MODE (the stop ladder owns the exit order; it first clears every sell of the allocation that can still fill, 13 §5) | T-FSM-053 |
+| EXIT_MODE | Position flat, and no sell can still fill | NONE | T-FSM-054 |
+| EXIT_MODE | The exit has ended without closing the position, and nothing stands that asks for one: the owner's own order ended (13 §5c), or the session ended on a day before the expiry day | OBLIGATED, or NONE when the policy asks for no protection | T-FSM-268 |
+| EXIT_MODE | The owner sets USER_MANAGED with TRG on, and no exit order of the owner's own can still fill | OBLIGATED: the ladder has ended and its order is cancelled first | T-FSM-269 |
+| OBLIGATED, PLACING, COVERED, GAP, REPLACING, EXIT_MODE, OVERLAP_DETECTED, SLOW_RETRY or CANNOT_PLACE | The owner sets USER_MANAGED with TRG off, or cancels a sell the engine placed for itself, which is the same command (13 §5c); and no exit order of the owner's own can still fill | NONE: every sell the engine placed for itself is cancelled, again after `ladder.rung_interval_ms` when the cancel is refused or withdrawn, and counts until it is dead; CRITICAL `protection.gap`, or the alert of the ladder when an exit ran, tells the owner that nothing protects the position | T-FSM-270 |
+| COVERED | Protective sell fully fills, position flat, and no sell can still fill | NONE | T-FSM-055 |
+| PLACING, COVERED or GAP | The protective order is complete at the venue and quantity is left: the entry filled further, the order was for the room only (13 §1), or a pending or unsettled increase never took effect (§Order) | GAP (repair immediately) | T-FSM-305 |
+| OBLIGATED, PLACING, GAP, SLOW_RETRY or CANNOT_PLACE | Position flat, and no sell can still fill | NONE | T-FSM-266 |
+| PLACING, COVERED or GAP | Protective order cancelled by venue inside the contract's session, for the first time in this desired version | GAP (repair immediately) | T-FSM-056 |
+| COVERED or GAP | Desired price or quantity changes on a venue whose `replace_mode` is `CANCEL_THEN_PLACE`, and the order works; or, on any venue, the order carries an unsettled change (§Order) | REPLACING (cancel sent; the old order still counts as executable) | T-FSM-147 |
+| REPLACING | Old order terminal with evidence (CANCELLED, FILLED, REJECTED or EXPIRED) | OBLIGATED for the remaining open qty, and its order is decided at once; or NONE when flat | T-FSM-148 |
+| REPLACING | No terminal confirmation within `protection.replace_gap_max_ms`, or the old order becomes UNKNOWN before that | OBLIGATED; old order UNKNOWN; ExposureKey quarantined; CRITICAL `protection.replace_stuck`; nothing new placed | T-FSM-149 |
+| REPLACING | The venue refused the cancel, and the old order is found working | COVERED or GAP by the formula of 13 §1. The change is decided again as a quick try, and after three of them every `protection.slow_retry_s` with CRITICAL `protection.gap` | T-FSM-304 |
+| COVERED or GAP | Desired change on a venue whose `replace_mode` is certified `ATOMIC_AMEND`, and the order works and carries no unsettled change | The same state with the order REPLACE_PENDING (one native order throughout); once the change is settled, COVERED or GAP by the formula. `BROKER_CANCEL_REPLACE` is used by no venue for this change: its two orders count as two sells (13 §3) | T-FSM-150 |
+| PLACING, COVERED or GAP | A protective order becomes UNKNOWN | OBLIGATED + `PROTECTION_STATE_UNKNOWN:order_unknown`; nothing placed; ExposureKey quarantined | T-FSM-264 |
+| OBLIGATED | The UNKNOWN sell is settled with evidence, or its late-fill watch has ended | COVERED, GAP, OBLIGATED or NONE by the formula of 13 §1 | T-FSM-265 |
 | any | A new or larger sell would make `executable_sell_qty` (Σ over distinct native orders) exceed the allocation's open qty or the ExposureKey sell bound | refused `SELL_WOULD_EXCEED_LONG`; nothing sent | T-FSM-151 |
-| any | `executable_sell_qty` is already above the long (two native sells live for one quantity, or an UNKNOWN sell surfaced) | OVERLAP_DETECTED: ExposureKey quarantined, every sell except the oldest acked one cancelled, nothing new sent, CRITICAL `protection.sell_overlap` | T-FSM-158 |
-| OVERLAP_DETECTED | Terminal evidence brings `executable_sell_qty` within the long | COVERED, GAP or NONE by the formula; quarantine cleared | T-FSM-159 |
+| any | **The excess rule.** The sells that can still fill are above the long, zero included, while the contract still trades (13 §1) | OVERLAP_DETECTED, or EXIT_MODE when it was that: ExposureKey quarantined; every sell of the engine is cancelled at once and followed until it is dead: the sells of the allocation when they are above its own quantity, and every sell of the ExposureKey when together they are above its long. The oldest acked one stays only when no exit runs and it is within the long together with every sell the engine did not send; one that came back after its end (§Order) never stays. Nothing new sent; CRITICAL `protection.sell_overlap`, or `protection.over` when one sell alone is above the long | T-FSM-158 |
+| OVERLAP_DETECTED | Every sell that the excess rule ended is dead, and what can still fill is within the long | COVERED, GAP, OBLIGATED or NONE by the formula; the quarantine of the overlap cleared | T-FSM-159 |
+| PLACING, COVERED or GAP | The contract's session ends on a day before its expiry day, and the day order ends with it | OBLIGATED + `SESSION_CLOSED` named; nothing placed and no alarm until the session opens | T-FSM-267 |
+| OBLIGATED, PLACING, COVERED, GAP, REPLACING, EXIT_MODE, OVERLAP_DETECTED, SLOW_RETRY or CANNOT_PLACE | The contract's calendar close is reached | NONE: the contract no longer trades, so there is no GAP and no protection alarm. A quantity left waits for settlement | T-FSM-271 |
+| any | Engine restart | EXIT_MODE when a limit exit of the owner's own (`OWNER_LIMIT_EXIT`, 13 §2) can still fill; otherwise NONE when nothing is required, and OBLIGATED when something is; the quick tries start again. The order sync settles which sells can still fill | T-FSM-272 |
+
+**The excess rule comes last (ADR-0041).** It is judged after every event, when the row of that event has
+been applied. It holds in every state, NONE and EXIT_MODE included, and it is the only rule for sells
+above the long. A cancel of it that is withdrawn, or that the venue refuses, is decided again after
+`ladder.rung_interval_ms`, with its CRITICAL, for as long as the order can fill. An UNKNOWN sell is
+cancelled as soon as it is found working. A sell the engine did not send is never cancelled by it;
+CRITICAL names that order, and the owner ends it at the broker. Only in REPLAYING after a Resume its
+cancels wait, for at most `journal.hang_limit_ms` (§Platform mode).
+
+**A change is begun only when it can be finished.** A working target is not cancelled for a new price
+or quantity while the row on missing evidence would hold its replacement back.
+
+Events that change no protection state (ADR-0041):
+
+| State | Event | Why nothing changes |
+|---|---|---|
+| OBLIGATED, PLACING, GAP, REPLACING or OVERLAP_DETECTED | Further entry fill | The required quantity is read when the next order is written, and at the ack |
+| NONE | Entry fill, and the policy asks for no protection | `required` stays 0 (13 §1) |
+| NONE | The owner sets any policy while no quantity is open, or one that asks for no protection | Nothing is required. When the owner takes over with TRG off while an entry can still fill, CRITICAL `protection.gap` says that nothing will protect what it fills. The next entry fill reads the policy of that moment |
+| NONE | Any event of an order | Nothing is required here: the policy asks for nothing, the position is flat, or the contract is closed. The order machine follows the order to its end, and it counts until then |
+| OVERLAP_DETECTED | Any event of an order that leaves a sell to be ended | The row for the end of the overlap waits for the last one |
+| OBLIGATED, PLACING, COVERED, GAP, REPLACING, SLOW_RETRY or CANNOT_PLACE | Any event of an older sell of the allocation that is being ended, one that came back after its end included (T-FSM-312) | It counts until it is dead (13 §1), and the row on missing evidence holds a new order back until then |
+| any but EXIT_MODE | Any event of a sell the engine did not send that leaves the sells within the long | It only takes room (13 §1): the next protective order is written for the room of that moment, and the excess rule judges the sum |
+| NONE, OBLIGATED, PLACING, COVERED, GAP, REPLACING or OVERLAP_DETECTED | An execution at the broker that the engine did not cause, quantity left | The ledger and the count follow it (13 §1), and the excess rule judges them. In SLOW_RETRY and CANNOT_PLACE it is a newer desired version, because the quantity has changed (T-FSM-263) |
+| NONE | The contract's calendar close is reached | Nothing is required, and the day orders end with the session |
+| EXIT_MODE | Entry fill, or any event of an order | The stop ladder takes it |
+| OBLIGATED, PLACING, GAP, REPLACING or OVERLAP_DETECTED | A partial fill of a sell, quantity left | Required and executable shrink together; the event the state waits for still comes |
+| OBLIGATED, PLACING, REPLACING, OVERLAP_DETECTED or EXIT_MODE | Desired price or quantity changes | The newest version is read when the next order is written or the present step ends |
+| GAP | Desired price or quantity changes and no protective order works | The new order is written with the newest version |
+| NONE, OBLIGATED, COVERED, GAP, REPLACING, OVERLAP_DETECTED, SLOW_RETRY or CANNOT_PLACE | A cancel or a change is withdrawn before release | The order works on as it was (§Order). Withdrawn for want of a durable record, a cancel or a change that 10 §2 admits is decided again through `emergency.log`, which is used only until the Resume. When that file cannot take one for the quantity either, it is decided again every `protection.slow_retry_s`, with CRITICAL `protection.gap`. One that 10 §2 does not admit is decided again when the journal commits. Withdrawn for another cause (T-FSM-252), it is decided again when that cause is gone and its reason still stands. Cancels of the excess rule, of T-FSM-270 and of T-FSM-296 keep `ladder.rung_interval_ms`, whatever the cause |
+| EXIT_MODE | A shield exit, the liquidation window or an owner exit is decided | An exit runs already; the stop ladder has the rows |
+| EXIT_MODE | The owner sets any policy while an exit order of the owner's own can still fill, or a policy that keeps the shields | The exit goes on, and the row for its end reads the policy of that moment |
+| OBLIGATED or OVERLAP_DETECTED | The UNKNOWN sell is acknowledged or resolved off-platform by the owner | It still counts as able to fill until its evidence comes |
+| OBLIGATED, REPLACING, OVERLAP_DETECTED, SLOW_RETRY or CANNOT_PLACE | The session ends on a day before the expiry day | No protective order rests that could be missed, or the row that waits for the old order takes its end |
+| any | The venue connection is lost or returns | Resting orders stay at the venue. What waits for the venue is judged again by the row on missing evidence |
+| OBLIGATED, PLACING, COVERED, GAP, REPLACING, OVERLAP_DETECTED, SLOW_RETRY or CANNOT_PLACE | The owner sets USER_MANAGED with TRG on, or any policy that protects | The target sell stays what the policy asks for; only the shields change (13 §6) |
 
 Venue change method (REQ-PRT-004, ADR-0012): by certified `replace_mode` (13 §3, 31). Until a
 venue is certified, it uses CANCEL_THEN_PLACE. tastytrade uses CANCEL_THEN_PLACE; IBKR uses
@@ -295,18 +474,123 @@ stateDiagram-v2
 | TIME_STOP_GREEN (profit locked) | Soft-stop reprice proposed | refused `PROFIT_LOCKED` (extension loss is the named exception) | T-FSM-066 |
 | any | Engine restart | same state restored from journal before first evaluation | T-FSM-067 |
 
-### Stop ladder (AccountAuthority, per exit; in memory by design)
+### Stop ladder (AccountAuthority, per exit of one allocation; in memory by design)
+
+The ladder is the one owner of an exit order (13 §5 to §5d). Its **steps** are the four rungs, the
+market order, the pause between rounds and the owner's own order. One pass from RUNG0 to the market
+order is a **round**. Before every step the ladder **clears**: each sell that can still fill is ended
+first. CLEARING and HELD therefore carry the step that comes next. When nothing has to be cleared,
+CLEARING is passed within the same decision.
+
+In this table **"a sell" is a sell of the exit's own allocation that the engine sent**, the owner's
+limit exit included, or one with the engine's own mark and no record (13 §1). A sell of another
+allocation on the same contract, and a sell the engine did not send, are neither waited for nor
+cancelled by the exit. They only take room: **every order of the exit is for the quantity left, or for
+the room under the sell bounds when that is smaller** (13 §1). Every next step needs quantity left: a
+flat position has only the rows that end what can still fill, and T-FSM-075.
+
+**The newer decision wins (13 §5c).** An exit **stands** as a stop exit from the decision to its end. An
+owner's flatten stands in the same way, but no longer than until the venue accepts a limit exit that
+the owner ordered after it. A stop exit, the opening of the liquidation window or a flatten that comes
+after the owner's limit exit replaces that order.
+
+```mermaid
+stateDiagram-v2
+  [*] --> CLEARING : exit decided
+  CLEARING --> RUNG0
+  CLEARING --> RUNG1
+  CLEARING --> RUNG2
+  CLEARING --> RUNG3
+  CLEARING --> MKT
+  CLEARING --> ROUND_PAUSE
+  CLEARING --> OWNER_ORDER
+  CLEARING --> HELD : a sell cannot be ended
+  HELD --> CLEARING
+  RUNG0 --> CLEARING
+  RUNG1 --> CLEARING
+  RUNG2 --> CLEARING
+  RUNG3 --> CLEARING
+  MKT --> CLEARING : waiting time passed
+  MKT --> ROUND_PAUSE : ended, quantity left
+  ROUND_PAUSE --> CLEARING : next round
+  MKT --> ENDED : permanent rejection
+  ENDED --> CLEARING : the window, or the owner
+  OWNER_ORDER --> CLEARING : a newer exit, or ended while one stands
+  OWNER_ORDER --> DONE : ended, no exit stands
+  MKT --> DONE
+```
+
+The diagram shows the usual paths. The table is complete.
 
 | From | Event / guard | To | Test |
 |---|---|---|---|
-| — | Stop exit decided, fresh bid available | RUNG0: LMT at bid − 2 ticks | T-FSM-068 |
-| — | No fresh bid, no valid rung price, or position not seen | MKT immediately, reason named (`LADDER_SKIPPED:*`) | T-FSM-069 |
-| RUNG0 | 1 s elapsed, unfilled | RUNG1: reprice from fresh bid − 2 ticks, never upward | T-FSM-070 |
-| RUNG1 | 1 s elapsed, unfilled | RUNG2 | T-FSM-071 |
-| RUNG2 | 1 s elapsed, unfilled | RUNG3 | T-FSM-072 |
-| RUNG3 | 1 s elapsed, unfilled | MKT | T-FSM-073 |
-| any rung | Rung order not accepted by venue | MKT now | T-FSM-074 |
-| any | Position flat | DONE | T-FSM-075 |
+| — or DONE | A stop exit is decided: a shield exit or the liquidation window (13 §5d), and the contract's session is open | CLEARING, next step RUNG0, first round | T-FSM-273 |
+| —, DONE, ROUND_PAUSE, OWNER_ORDER or ENDED; or CLEARING or HELD when their next step is OWNER_ORDER | The owner orders an exit through the ladder (`positions.flatten`, `positions.flatten_all`), under any policy; or such an exit is taken up again after a restart (13 §5c) | CLEARING, next step RUNG0, a new round; a HELD ladder stays HELD with that next step | T-FSM-290 |
+| CLEARING | No sell can still fill, the next step is a rung, the position is seen, and a fresh bid gives a valid rung price | RUNG0, RUNG1, RUNG2 or RUNG3, whichever is next: LMT at bid − 2 ticks for the quantity left or the room, never above the rung before it | T-FSM-068 |
+| CLEARING | No sell can still fill, the next step is a rung, and there is no fresh bid, no valid rung price, or the position is not seen | MKT immediately, reason named (`LADDER_SKIPPED:*`) | T-FSM-069 |
+| CLEARING | No sell can still fill, and the next step is the market order | MKT: a market order for the quantity left or the room | T-FSM-274 |
+| CLEARING | No sell can still fill, quantity is left, the next step is the pause, and no order of this round was rejected with a permanent code | ROUND_PAUSE; CRITICAL `position.exit_not_closed` from the first round on | T-FSM-275 |
+| CLEARING | No sell can still fill, and the next step is the owner's own order | OWNER_ORDER: the owner's order is created, for the quantity left or the room | T-FSM-276 |
+| RUNG0 | 1 s elapsed, quantity left | RUNG1, from the fresh bid − 2 ticks, never upward. **A lower price:** in place where `replace_mode` is ATOMIC_AMEND and the order works without an unsettled change; otherwise CLEARING, next step RUNG1. **A price that is not lower:** a working order stays as it is, and only the step advances. **No fresh bid or no valid price:** CLEARING, next step RUNG1, which then goes to the market order at once | T-FSM-070 |
+| RUNG1 | 1 s elapsed, quantity left | RUNG2 in the same way, or CLEARING, next step RUNG2 | T-FSM-071 |
+| RUNG2 | 1 s elapsed, quantity left | RUNG3 in the same way, or CLEARING, next step RUNG3 | T-FSM-072 |
+| RUNG3 | 1 s elapsed, quantity left | CLEARING, next step MKT | T-FSM-073 |
+| RUNG0, RUNG1, RUNG2 or RUNG3 | Rung order not accepted by the venue: rejected with a code of any class, cancelled or expired by the venue inside the session, or its reprice refused | CLEARING, next step MKT: with no order left that can fill, the market order goes out now. A permanent code makes this round the last one | T-FSM-074 |
+| RUNG0, RUNG1, RUNG2, RUNG3 or MKT | The step's order ends NOT_SENT: withdrawn because its record did not become durable in time | CLEARING, next step the same: the order is decided again with a new identifier and the quantity of that moment | T-FSM-277 |
+| RUNG0, RUNG1, RUNG2, RUNG3 or MKT | The step's order ends NOT_SENT: refused at the re-check before dispatch, for any other reason than its record, the venue's state or the submit hold | HELD with that reason, next step the step that was refused; CRITICAL `position.exit_not_closed` | T-FSM-308 |
+| RUNG0, RUNG1, RUNG2, RUNG3 or MKT | The step's order has filled completely and quantity is left, because the entry filled further or the order was for the room only | CLEARING, next step the same | T-FSM-283 |
+| MKT | The market order still works `ladder.market_order_wait_ms` after its release | CLEARING, next step ROUND_PAUSE: the market order is cancelled | T-FSM-284 |
+| MKT | The market order ends with quantity left: a temporary or unclassified code, or cancelled or expired by the venue inside the session; and no order of this round was rejected with a permanent code | ROUND_PAUSE; CRITICAL `position.exit_not_closed` from the first round on | T-FSM-285 |
+| CLEARING, MKT or HELD | The market order is found rejected with a permanent code, by its reply or by a query, and quantity is left, at that end or after a further entry fill; or the round ends with quantity left after one of its rungs was; and the next step is not OWNER_ORDER | ENDED(`REJECTED`): no further round; CRITICAL `position.exit_not_closed` says that the owner must close the position at the broker or order the exit again | T-FSM-286 |
+| ROUND_PAUSE | `ladder.round_pause_ms` has passed | CLEARING, next step RUNG0: a new round for the quantity left | T-FSM-287 |
+| ENDED | The liquidation window opens for the position (13 §5d), and the ladder had ended before that | CLEARING, next step RUNG0: once more, and only once | T-FSM-288 |
+| CLEARING, RUNG0, RUNG1, RUNG2, RUNG3 or MKT | The next order cannot go: a sell is or becomes UNKNOWN or is in LATE_FILL_WATCH; there is no room under the sell bounds (13 §1); the venue is DOWN; or the account's submit hold stands because an earlier submit has no reply (05 §1a). For the venue and the hold also when the re-check before dispatch finds them (NOT_SENT) | HELD, next step kept (after a rung that was sent: MKT; after a market order that was sent: ROUND_PAUSE); nothing is sent; `MARKET_SELL_REFUSED_LIVE_SELL` names the order, `SELL_WOULD_EXCEED_LONG` the sells that take the room, or `VENUE_NOT_READY` or `ACCOUNT_SUBMIT_HOLD` the cause; CRITICAL `position.exit_not_closed` | T-FSM-280 |
+| CLEARING, RUNG0, RUNG1, RUNG2, RUNG3 or MKT | Neither the journal nor `emergency.log` can take the record of the command that the step needs | HELD(`NO_DURABLE_RECORD`), next step kept; the command is withdrawn; CRITICAL by the ways that need no disk (17 §1) | T-FSM-278 |
+| HELD | It was held for want of a record or after a refusal, and `ladder.round_pause_ms` has passed, or, for a record, a writer answers again | CLEARING, next step kept | T-FSM-279 |
+| HELD | Every cause of the row that held it for evidence is gone: each sell of the engine is terminal with evidence or found working; there is room; the venue is at least SYNCING; the account's submit hold has ended | CLEARING, next step kept. A sell of the engine found working is cancelled there | T-FSM-281 |
+| CLEARING | The venue refused a cancel, and the sell is found working | CLEARING, next step kept; CRITICAL `position.exit_not_closed`; the cancel is decided again after `ladder.rung_interval_ms` | T-FSM-303 |
+| HELD | The owner records an off-platform resolution for the order it waits for | HELD, with CRITICAL: the order can still fill until its late-fill watch ends, so no step starts | T-FSM-282 |
+| RUNG0, RUNG1, RUNG2, RUNG3 or MKT | The excess rule (§Protection) ends the step's order, and nothing holds the ladder | CLEARING, next step the same, for the quantity then left | T-FSM-301 |
+| —, DONE, RUNG0, RUNG1, RUNG2, RUNG3, MKT, ROUND_PAUSE or ENDED; or CLEARING or HELD when their next step is not OWNER_ORDER | The owner sends an exit order of the owner's own for the whole open quantity (`positions.limit_exit`) | CLEARING, next step OWNER_ORDER; a HELD ladder stays HELD with that next step. A stop exit or a flatten that was decided still stands | T-FSM-289 |
+| OWNER_ORDER | The venue accepts the owner's order, or an order that was UNKNOWN is found working | OWNER_ORDER: the rounds are over, and a flatten ordered before it no longer stands. While a stop exit stands that was decided before the owner gave the order, CRITICAL `position.exit_not_closed` at once, and every 60 s until the order ends or the owner acknowledges it | T-FSM-291 |
+| OWNER_ORDER; or CLEARING or HELD when their next step is OWNER_ORDER | A stop exit is decided anew, after the owner gave the order (13 §5c): a new breach of the hard stop, another stop exit, or the opening of the liquidation window | CLEARING, next step RUNG0, a new round: the owner's order is cancelled and confirmed dead first, and one that still waits is not created; a HELD ladder stays HELD with that next step. CRITICAL `position.exit_not_closed` says that the exit has replaced the owner's order | T-FSM-294 |
+| OWNER_ORDER | The owner changes the price of that order (`orders.modify`) | CLEARING, next step OWNER_ORDER with the new price: the resting order is cancelled and confirmed dead first. It counts as ordered now | T-FSM-314 |
+| OWNER_ORDER | The owner's order becomes UNKNOWN, or the owner records an off-platform resolution for it | OWNER_ORDER: nothing is sent; CRITICAL `position.exit_not_closed` until its evidence comes | T-FSM-295 |
+| OWNER_ORDER | **The owner's order is smaller than the position.** The open quantity is above the remaining quantity of the owner's order, and the policy keeps no stop (13 §6): USER_MANAGED with TRG on or off, or UNRESOLVED. It is judged after every event, when the row of that event has been applied. So it does not matter what led there: a further entry fill, an order that was for the room only, an execution at the broker, a restart or a change of the policy | OWNER_ORDER: nothing is sent; CRITICAL `position.exit_not_closed` names the uncovered quantity, until the order covers the position, a policy that keeps the stops is set, or the ladder leaves OWNER_ORDER. When the uncovered quantity grows, it is a new alert, also after the owner acknowledged the one before | T-FSM-317 |
+| OWNER_ORDER | The owner's order has ended in any way (refused, rejected, cancelled by the owner or by the venue, expired, or filled) and can no longer fill; quantity is left, at that end or after a further entry fill; and a stop exit or a flatten stands | CLEARING, next step RUNG0: the next round | T-FSM-292 |
+| OWNER_ORDER | The same end with quantity left, at that end or after a further entry fill, and neither a stop exit nor a flatten stands | DONE: protection takes the position back. When the policy asks for no protection, CRITICAL `position.exit_not_closed` says that the owner's order has ended and nothing protects the position | T-FSM-293 |
+| CLEARING, RUNG0, RUNG1, RUNG2, RUNG3, MKT, ROUND_PAUSE, HELD, OWNER_ORDER or ENDED | The owner sets USER_MANAGED, or cancels a sell the engine placed for itself, which is the same command (13 §5c); and no exit order of the owner's own can still fill | DONE: the rounds end, the ladder's own order is cancelled, again after `ladder.rung_interval_ms` when the cancel is refused or withdrawn, and a limit exit of the owner's own that still waits is withdrawn. CRITICAL `position.exit_not_closed` tells the owner that no stop protects the position any more, and with TRG off nothing does | T-FSM-296 |
+| CLEARING, HELD or OWNER_ORDER | The same command, and an exit order of the owner's own can still fill: the owner sets USER_MANAGED, or cancels a sell the engine placed for itself | OWNER_ORDER: the owner's order goes on, and neither a stop exit nor a flatten stands any more. CRITICAL `position.exit_not_closed` tells the owner that no stop protects the position any more, and with TRG off nothing does; when the cancel of the owner's order was already released, it also says that the order can end | T-FSM-302 |
+| CLEARING, RUNG0, RUNG1, RUNG2, RUNG3, MKT, ROUND_PAUSE, HELD, OWNER_ORDER or ENDED | The contract's session closes; on the expiry day that is its calendar close (11 §1) | DONE: nothing more is sent, and neither a stop exit nor a flatten stands any more; with quantity left, CRITICAL `position.exit_not_closed`. After an earlier day than the expiry day the stop rules are judged anew when the next session opens, before a protective sell is placed | T-FSM-297 |
+| CLEARING, RUNG0, RUNG1, RUNG2, RUNG3, MKT, ROUND_PAUSE, HELD, OWNER_ORDER or ENDED | Position flat, and no sell can still fill | DONE | T-FSM-075 |
+| any | Engine restart | OWNER_ORDER when a limit exit of the owner's own (`OWNER_LIMIT_EXIT`, 13 §2) can still fill; a stop exit that was decided before that order stands on, as long as it is still breached. Otherwise —: nothing of the ladder is restored. As soon as the venue is SYNCING, and before a protective sell is placed, the stop rules and the liquidation window are judged again. A flatten of the owner that was accepted and is not finished is taken up again in the same session of the contract, once every order was looked up: also over a limit exit that was ordered before it, and not when one that was ordered after it is found working. In a later session it is dropped with CRITICAL `position.exit_not_closed`. A limit exit that still waited for its creation is dropped with the same alert (13 §5c) | T-FSM-298 |
+
+Events that change no step (ADR-0041):
+
+| State | Event | Why nothing changes |
+|---|---|---|
+| RUNG0, RUNG1, RUNG2, RUNG3, MKT or ROUND_PAUSE; or CLEARING or HELD when their next step is not OWNER_ORDER | A stop exit or the liquidation window is decided | An exit runs already |
+| ENDED | A stop exit is decided | A permanent rejection ended the rounds. Only the liquidation window, once, or the owner starts it again |
+| RUNG0, RUNG1, RUNG2, RUNG3 or MKT; or CLEARING or HELD when their next step is not OWNER_ORDER | The owner orders an exit through the ladder | It runs already; the command is answered as accepted |
+| any | A partial fill, an execution at the broker that the engine did not cause, or a further entry fill, that leaves quantity, and no row above names it | The quantity is read when the next step's order is written. In OWNER_ORDER no next order follows, and T-FSM-317 judges the quantity |
+| any | A sell the engine did not send appears or ends, and the sells stay within the long | It only takes room (13 §1). The next order is written for the room of that moment, and an exit HELD for want of room goes on when there is some |
+| any | A sell of the allocation comes back after its end (T-FSM-312), or such a sell ends again | The engine cancels it at once (§Order) and it is no order of a step. The excess rule judges it together with the order of the step, and the next step clears it |
+| OWNER_ORDER; or CLEARING or HELD when their next step is OWNER_ORDER | A stop exit that stood before the owner gave the order is judged again, and it is still breached | It is the same decision, and the owner's newer one has replaced its rounds (13 §5c) |
+| any | A cancel or a reprice is withdrawn before release | The order works on (§Order). CLEARING decides its cancel again, through `emergency.log` only when a durable record was missing (10 §2); a rung goes on with its next second |
+| ROUND_PAUSE, HELD, ENDED or OWNER_ORDER | The venue connection is lost | Nothing is being sent. The next step finds the venue DOWN and is HELD |
+| CLEARING or HELD | A sell ends in any way, the market order included, and no row above names the end | It can no longer fill, which is what the state waits for |
+| ROUND_PAUSE, HELD, ENDED or OWNER_ORDER | The excess rule ends a sell | No step's order of the ladder rests. The owner's own order ends through the row for its end |
+| HELD | Any event of an order that does not end the cause it is held for | It waits for that cause, with its alert |
+| HELD | A record that was waited for does not become durable | The command is withdrawn. Nothing is sent from HELD, and the next step asks for a record of its own |
+| ROUND_PAUSE or ENDED | A late report about an order of the ladder that does not show it working | The order is terminal with evidence already |
+| OWNER_ORDER; or CLEARING or HELD when their next step is OWNER_ORDER | The owner sends a second exit order of the owner's own | The command is refused with `SELL_WOULD_EXCEED_LONG`: the first one is for the whole quantity. The owner changes its price or cancels it. While it still waits there is no order to cancel; USER_MANAGED withdraws it |
+| CLEARING or HELD when their next step is OWNER_ORDER | The owner changes the price (`orders.modify`) while the owner's order still waits | Once an order of the owner's own has existed, the newest price is the one that is sent. Before that there is no order to name, and the command is refused with `UNKNOWN_ID` |
+| CLEARING, HELD or OWNER_ORDER | The owner acknowledges an UNKNOWN order | It can still fill (§Order), so the wait goes on with its alert |
+| — or DONE | Any event that no row above names | No exit runs. The order, protection and trade machines take the event |
+
+**Held is not silent (ADR-0041).** Each HELD, each pause, ENDED and an owner's order over a stop that stood
+before it raise CRITICAL at once. It is repeated every 60 s until it is acknowledged or its cause has
+ended (17 §3), the pace of the other open CRITICAL alerts of this file (T-FSM-129).
 
 ### Venue connection (venue adapter, per venue)
 
@@ -374,11 +658,14 @@ A quote is execution-qualified only when each side carries its own fresh evidenc
 | READY (live, Dry Run ON) | Owner issues Go Live: re-authenticated, typed confirmation names each live account | live Auto Dry Run OFF for this session, journaled `ModeChanged(GO_LIVE)` | T-FSM-171 |
 | READY (live, Go Live active) | Engine restart | back to START_SAFE (live Dry Run ON) at BOOTING | T-FSM-172 |
 | BOOTING | Integrity fails, or a record of start-up step 1 cannot be committed (04 §6) | HALTED | T-FSM-093 |
-| REPLAYING | Journal replayed, shield state restored | RECONCILING | T-FSM-094 |
-| RECONCILING | All linked venues past SYNCING, the boot readiness gate passes and no HALTED latch is held | READY | T-FSM-095 |
-| REPLAYING, RECONCILING, READY or EXIT_ONLY | HALT-tier invariant fires (REQ-A-022) | HALTED: latched and journaled; new exposure refused; protection and exits continue (16 §7) | T-FSM-096 |
-| HALTED | Owner issues Resume: re-authenticated, and every HALT condition is healthy; journaled `ModeChanged(RESUME)` | READY, or EXIT_ONLY when the kill switch is engaged | T-FSM-097 |
-| HALTED | Owner issues Resume while a HALT condition is unhealthy | HALTED; the command is refused and names the unhealthy condition | T-FSM-228 |
+| REPLAYING | After a start: journal replayed, shield state restored | RECONCILING | T-FSM-094 |
+| RECONCILING | All linked venues past SYNCING, the boot readiness gate passes and no HALTED latch is held | READY, or EXIT_ONLY when the kill switch is engaged | T-FSM-095 |
+| REPLAYING, RECONCILING, READY or EXIT_ONLY | HALT-tier invariant fires (REQ-A-022); a journal commit that hangs is one (20) | HALTED: latched and journaled, or written to `emergency.log` when the journal cannot commit; new exposure refused; protection and exits continue (16 §7) | T-FSM-096 |
+| HALTED | Owner issues Resume: re-authenticated, every HALT condition is healthy, start-up has finished, and no journal commit has failed or hung since the engine started or since the last Resume and `emergency.log` holds no record; journaled `ModeChanged(RESUME)` | READY, or EXIT_ONLY when the kill switch is engaged | T-FSM-097 |
+| HALTED | Owner issues Resume in the same way after a finished start-up, and a journal commit has failed or hung since the engine started or since the last Resume, or `emergency.log` holds a record; the emergency writer has no answer outstanding | REPLAYING: the records that wait, those of `emergency.log` among them, are committed in the order in which they were made, `ModeChanged(RESUME)` last (10 §2). Until then no command is decided or sent, and the latch holds | T-FSM-299 |
+| REPLAYING | After a Resume: those records are committed | RECONCILING: the latch is released; orders, executions and positions are compared with the broker. The reset of `emergency.log` follows and is not waited for | T-FSM-300 |
+| HALTED | Owner issues Resume in the same way, and the engine was halted before start-up had finished (04 §6); the emergency writer has no answer outstanding | BOOTING: every step of 04 §6 runs from the first, and every machine of this file treats it as an engine restart. `ModeChanged(RESUME)` is committed as soon as step 1 passes, and only that releases the latch | T-FSM-309 |
+| HALTED | Owner issues Resume while a HALT condition is unhealthy, or while the emergency writer has an answer outstanding | HALTED; the command is refused and names the condition | T-FSM-228 |
 | HALTED | The HALT condition recovers and no Resume is given | HALTED (the latch holds, REQ-SAF-002) | T-FSM-229 |
 | RECONCILING | The boot readiness gate passes while a HALTED latch from before the restart is held | HALTED (the latch survives a restart; new exposure waits for Resume) | T-FSM-230 |
 | READY | Owner engages kill switch | EXIT_ONLY | T-FSM-098 |
@@ -389,7 +676,18 @@ Per-ExposureKey `ENTRY_BLOCKED(reason)` is a SCOPE overlay, not a platform mode.
 
 The safety state (NORMAL, DEGRADED, HALTED) is derived from this machine, the scoped blocks and
 the invariants. 16 §7 is the one place that says what each state permits (REQ-SAF-001). Leaving
-HALTED has exactly one path, the owner's Resume (T-FSM-097); no timer and no recovery ends it.
+HALTED has exactly one path, the owner's Resume (T-FSM-097; T-FSM-299 when `emergency.log` holds a
+record; T-FSM-309 when the start had not finished); no timer and no recovery ends it.
+
+Events that change no platform mode (ADR-0041):
+
+| State | Event | Why nothing changes |
+|---|---|---|
+| HALTED | A further HALT-tier invariant fires | The latch is set already; the cause is added to it |
+| BOOTING, REPLAYING, RECONCILING or HALTED | The kill switch is engaged or released | It is stored (16 §4), and the row that leaves for READY reads it |
+| any but HALTED | Owner issues Resume | Nothing is latched; the command is refused |
+| any | A stored latch is read again from `emergency.log`, although the Resume after it is in the journal | It is skipped by its `event_id` (10 §2) |
+| REPLAYING after a Resume | A quote, a timer, an owner command for the exit path, or a cancel of the excess rule | It waits until the records are committed. The excess rule is judged at once, with its states and its CRITICAL (T-FSM-158, T-FSM-301), and only its cancels wait. The hang limit bounds the wait: a breach leads back to HALTED, and there the excess rule goes through `emergency.log` |
 
 ### Config version (ConfigAuthority, one machine for the configuration; ADR-0038)
 
@@ -401,7 +699,7 @@ configuration (19 §4). No section has a machine or a version number of its own.
 | — | Draft saved | DRAFT | T-FSM-101 |
 | DRAFT | Validation of the whole draft passes (schema, bounds, cross-field, venue capability) | VALIDATED | T-FSM-102 |
 | DRAFT | Validation fails for any value of the draft, or the draft changes nothing. A draft that carries `mode.environment`, `mode.dry_run.paper` or `mode.dry_run.live` fails it: only the mode commands write these fields (REQ-A-005) | REJECTED(reason): no version is made and no value of the draft is applied | T-FSM-103 |
-| VALIDATED | Apply: one `ConfigVersionApplied` record for the whole draft, journaled at once whatever the classes of its fields | APPLIED: a new version, the latest. Each field it changes takes effect by its class (the table below) | T-FSM-104 |
+| VALIDATED | Apply: one `ConfigVersionApplied` record for the whole draft, journaled at once whatever the classes of its fields | APPLIED: a new version, the latest. Each field it changes takes effect by its class (the table below). When the commit returns an error the outcome is REJECTED(`HALTED_RESUME_REQUIRED`), not confirmed: the version is not in force until a Resume or the next start finds its record stored (10 §2) | T-FSM-104 |
 | APPLIED | Newer version applied | SUPERSEDED | T-FSM-105 |
 | SUPERSEDED | Owner rolls back to it | APPLIED as a new version number. Its fields take effect by their class like those of any other version; `mode.environment` and the `mode.dry_run.*` fields stay as they are: the new version takes them from the latest version (19 §4). What a rollback does with a manual route is not written here (18). A rollback whose new version would differ from the latest version in no value makes no version and ends REJECTED, as a draft that changes nothing does | T-FSM-106 |
 
@@ -461,20 +759,25 @@ stateDiagram-v2
 | FINAL | Correction | REVISED, the next revision (2 or higher); earlier revisions unchanged | T-FSM-109 |
 | PROVISIONAL | Trade returns to OPEN after a late execution (trade cycle, fill after terminal) | VOID (kept for audit, never counted) | T-FSM-142 |
 
-### Wealth plan journey (wealth projector, per plan; derived from postings only)
+### Wealth plan journey (wealth projector, per plan and environment; derived from postings only)
 
-A display state only. It never sizes, approves, blocks, delays or forces a trade (REQ-WM-015).
+A display state only. No state of it is an input to a trade: it never sizes, approves, forces or
+hurries one (REQ-WM-015). The drift that brings RECONCILING has a block of its own (16 §7).
 
 | From | Event / guard | To | Test |
 |---|---|---|---|
-| — | Plan selected; OPENING_BALANCE posted | ON_PLAN (week 1) | T-FSM-173 |
+| — | Plan selected; OPENING_BALANCE posted in this environment | ON_PLAN (week 1) | T-FSM-173 |
+| any | RESET posted | ON_PLAN (week 1) | T-FSM-316 |
 | ON_PLAN | Book capital outside the week's band by the plan's rule | AHEAD or BEHIND (gap in dollars) | T-FSM-174 |
 | AHEAD or BEHIND | Book capital back inside the band | ON_PLAN | T-FSM-175 |
 | any | Book capital falls below the plan's week-1 seed (15 §8.4) | BELOW_SEED with the dollar gap (until book capital is back at or above the seed; the band rule then gives the state) | T-FSM-176 |
-| any | `wealth_drift` ≠ 0 on rebuild | RECONCILING: shown until explained, CRITICAL `wealth.capital.discrepancy.v1`; no entry is paused | T-FSM-177 |
+| any | `wealth_drift` ≠ 0, on a rebuild or while running (15 §7, 20) | RECONCILING: shown until explained, CRITICAL `wealth.capital.discrepancy.v1`; automated entries on this plan in this environment are blocked with `PLAN_CAPITAL_UNKNOWN` while the drift stands (16 §7) | T-FSM-177 |
 | RECONCILING | Drift explained by a posted REPAIR and rebuild equals live | previous state | T-FSM-178 |
-| any (not final week) | Week advance posted per the plan's rule | ON_PLAN (week n+1) | T-FSM-179 |
-| any (final week) | Final week's roll posted | COMPLETE (completion report issued) | T-FSM-180 |
+| any (not final week) | A posting takes book capital to the EndWeek figure of the week in use, the opening and a RESET included (15 §2) | ON_PLAN (week n+1); the row applies again for each further week the same posting reaches | T-FSM-179 |
+| any (final week) | A posting takes book capital to the EndWeek figure of the final week | COMPLETE (completion report issued); the row of the final week stays in use | T-FSM-180 |
+
+No row moves the week in use back except a RESET: a loss, a withdrawal or a correction can change the
+state and never the week. Nothing in this table happens on a date.
 
 ### Alert delivery (Notify, per alert × channel)
 
@@ -511,7 +814,8 @@ A display state only. It never sizes, approves, blocks, delays or forces a trade
 | COMBO_WORKING | All legs filled in ratio | OPEN | T-FSM-128 |
 | COMBO_WORKING or OPEN | Leg quantities diverge | LEG_EXPOSURE_ALERT: combo remainder cancelled at once, spread entries blocked on the account, CRITICAL alert repeated every 60 s until acknowledged | T-FSM-129 |
 | LEG_EXPOSURE_ALERT | Owner chooses close combo, close exposed leg or hold | EXITING, or HELD_BY_OWNER (audited) | T-FSM-152 |
-| LEG_EXPOSURE_ALERT | No owner answer within `spread.leg_exposure_owner_window_s`, auto-buyback authorized for the venue and account (14 §7), a short leg is uncovered, and every pre-order check in 14 §7 passes | LEG_MITIGATING: buy back that leg through the stop ladder, re-checking before each rung (risk-reducing only; never opens or sells a leg) | T-FSM-153 |
+| LEG_EXPOSURE_ALERT | No owner answer within `spread.leg_exposure_owner_window_s`, auto-buyback authorized for the venue and account (14 §7), a short leg is uncovered, no buyback of that leg has ended without closing it in this session, and every pre-order check in 14 §7 passes | LEG_MITIGATING: buy back that leg through the stop ladder, re-checking before each rung (risk-reducing only; never opens or sells a leg) | T-FSM-153 |
+| LEG_MITIGATING | The ladder of the buyback has ended with the short leg open: ENDED on a permanent rejection, or DONE because the contract's session closed; or the owner cancelled an order of it | LEG_EXPOSURE_ALERT: CRITICAL `spread.leg_exposure` as at its start, saying that no further buyback starts by itself; the owner decides | T-FSM-310 |
 | LEG_EXPOSURE_ALERT or LEG_MITIGATING | A fresh broker position shows the short leg already flat | Alert resolved, no order sent | T-FSM-163 |
 | LEG_MITIGATING | Every uncovered short leg is flat at the broker | RESIDUAL_LONG (remaining long legs held, loss limited to premium paid; owner decides) | T-FSM-154 |
 | OPEN | Take-profit, stop-loss, EOD, gamma or breach shield | EXITING | T-FSM-130 |
@@ -521,10 +825,13 @@ A display state only. It never sizes, approves, blocks, delays or forces a trade
 
 ## Retired test IDs
 
-These IDs belonged to rows that the accepted decisions removed. They are never used again.
+These IDs belonged to rows that the accepted decisions removed. They are never used again. T-FSM-144
+and T-FSM-234 name no row in any frozen text, and they stay unused.
 
 | Retired ID | Row it tested | Removed by |
 |---|---|---|
+| T-FSM-050 | One protective order works for more than required | ADR-0041: the excess rule (T-FSM-158) covers every sell above the long; the state OVER is gone |
+| T-FSM-051 | The excess of that order is gone | ADR-0041: T-FSM-159 |
 | T-FSM-198 | Strategy paused because its last scanner was removed | ADR-0033: archiving a referenced scanner is refused |
 | T-FSM-199 | Delete with open obligations entered a retiring state | ADR-0033: archive is one step; open trades finish under their version |
 | T-FSM-202 | Purge of a draft that was never applied | ADR-0033: nothing is purged |

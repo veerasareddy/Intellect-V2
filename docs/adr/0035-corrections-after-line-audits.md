@@ -1,5 +1,7 @@
 # ADR-0035 — Corrections after the line-level audits
 
+> **Amended by ADR-0041 on 2026-12-24** (owner decisions D-46 and D-50): both transitions of step 4 are wider. NOT_SENT (T-FSM-233) also takes a create the trading core withdraws, and only a create. A query that shows the old terms of a change (T-FSM-232) leaves the change unsettled. It binds once the freeze is renewed with that record. Where the two differ, the later record wins.
+
 **Status:** Accepted — owner decision D-43, 2026-12-23 ("Apply as recommended": change register
 rows CR-17 … CR-29 of `docs/proposals/2026-12-23-v2-rescope.md` §10, except CR-24, which stays
 open).

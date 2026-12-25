@@ -10,7 +10,7 @@
 | Kill switch | engaged / released | ModeController | yes |
 | Platform mode | BOOTING, REPLAYING, RECONCILING, READY, EXIT_ONLY, HALTED, SHUTTING_DOWN | ModeController | derived, except the HALTED latch, which is journaled |
 | Safety state | NORMAL, DEGRADED, HALTED (§7) | ModeController | derived from the rows above and the scoped blocks |
-| Per-key entry block | ENTRY_BLOCKED(reason) per ExposureKey, instrument, account or venue | AccountAuthority, MarketHub | derived |
+| Per-key entry block | ENTRY_BLOCKED(reason) per ExposureKey, instrument, account or venue; for automated entries also per wealth plan and environment (§7) | AccountAuthority, MarketHub; the invariant engine for a wealth plan | derived |
 | Strategy live approval | per strategy version: approved or not (§8) | ConfigAuthority | yes, journaled |
 
 ## 2. Dry Run rules
@@ -39,7 +39,8 @@
 | Protection of real exposure | Real venue | Real venue |
 | Shields on real positions | Real venue | Real venue |
 | Alerts | normal | 🧪 badge |
-| Wealth postings | LIVE/PAPER trades | none for DRY |
+| Wealth postings | LIVE/PAPER trades, each to its plan's book of that environment (15 §2) | none for DRY |
+| Wealth plan book whose stage bounds an automated entry (30 §3a) | The book of the plan in the environment in force | The same book; DRY trades never move it (REQ-WM-005) |
 
 ## 4. Kill switch
 
@@ -106,13 +107,28 @@ The platform is in exactly one safety state. The ModeController derives it; the 
 |---|---|---|
 | **NORMAL** | Platform mode READY and no block of any scope | — |
 | **DEGRADED** | Any of: a scoped entry block (ExposureKey, instrument, account, venue); the kill switch (EXIT_ONLY); platform mode BOOTING, REPLAYING or RECONCILING. It always names its scope and reason | By evidence: the block's cause is gone, the kill switch is released, the boot gate passes |
-| **HALTED** | A HALT-tier invariant fired (20): journal commit failure, database integrity, unbalanced ledger entry, engine heartbeat | Only by the owner's re-authenticated Resume command, refused with `HALT_CONDITION_UNHEALTHY` while any HALT condition is unhealthy. Survives a restart (REQ-SAF-002) |
+| **HALTED** | A HALT-tier invariant fired (20): journal commit failure or a commit that hangs (10 §2), database integrity, unbalanced ledger entry, engine heartbeat | Only by the owner's re-authenticated Resume command, refused with `HALT_CONDITION_UNHEALTHY` while any HALT condition is unhealthy. Survives a restart (REQ-SAF-002) |
 
 **Where the latch is stored.** The HALTED latch is a journal record. When the cause is that the
-journal cannot commit, the latch is written to `emergency.log` instead and copied into the journal
-at the next start (04 §6). If neither can be written, the engine stays HALTED in memory and
+journal cannot commit, or that the trading core stalls, the latch is written to `emergency.log`
+instead and copied into the journal at the next start (04 §6) or at the Resume. If neither can be written, the engine stays HALTED in memory and
 raises a CRITICAL alert. That is a known limit: after a restart the latch is then missing, and
 the boot gate of 04 §6 halts again only if the storage fault is still present.
+
+**Resume after a journal failure (RV-11, ADR-0041).** When a commit has failed or hung since the engine
+started or since the last Resume, Resume does not lead straight to READY. The platform passes through
+REPLAYING, where the records of `emergency.log` and those that waited in memory are committed in
+the order in which they were made (10 §2), and through RECONCILING, where they are compared with
+the broker. During REPLAYING venue events are applied and the excess rule is judged, but no command is
+decided or sent; it lasts at most `journal.hang_limit_ms`, and a commit that fails or hangs there leads
+back to HALTED (08 §Platform mode). A latch that a stalled trading core left in `emergency.log` goes the same way. Resume is refused
+while the emergency writer still owes an answer.
+
+**Resume after a start that did not finish (ADR-0041).** When the engine was halted before its start had
+finished, Resume leads back to BOOTING and the whole start runs again (04 §6). When it was halted before
+the state and the shields were loaded, the table below does not help until then: Intellect knows no
+position and sends nothing, and CRITICAL `safety.halted` tells the owner to watch and close positions at
+the broker.
 
 **What blocks new exposure (REQ-SAF-003).** In the smallest scope that contains the fault:
 
@@ -126,28 +142,39 @@ the boot gate of 04 §6 halts again only if the storage fault is still present.
 | Sell overlap detected (REQ-PRT-018) | ExposureKey | `SELL_OVERLAP` |
 | Spread leg exposure (REQ-SPR-007) | Account, spread entries | `LEG_EXPOSURE` |
 | Broker summary older than its venue's limit (`venue.{venue}.account_summary_max_age_s`, REQ-RSK-005) | Account | `BROKER_SUMMARY_STALE` |
+| The stage capital of a wealth plan is unknown (REQ-WM-015, 30 §3a): its `wealth_drift` is not zero; or an ACTIVE strategy names the plan and, in the environment in force, its book is not opened or its ladder is missing or failed its check | Automated entries on that plan in that environment | `PLAN_CAPITAL_UNKNOWN` |
 | Venue not READY (REQ-PRT-014) | Venue | `VENUE_NOT_READY` |
 | Kill switch | Platform | `KILL_SWITCH` |
 | Boot not finished | Platform | `PLATFORM_NOT_READY` |
 
+**The block of a wealth plan (ADR-0042).** In its scope are the automated entries on that plan in
+that environment, Dry Run entries included. Exits, protection, the other plans and every manual
+order go on, also when a ticket names the blocked plan. It does not refuse an update, because an
+update may repair the fault. Like every other block it makes the platform DEGRADED, so Go Live stays
+refused while it stands (§4a), in a paper book too, because a drift is a defect.
+
 **Permitted actions.** One row per action, one test per cell (T-SAF-001). "In scope" means the
-action touches the blocked ExposureKey, instrument, account or venue; outside the scope a
-DEGRADED platform behaves as NORMAL.
+action touches the blocked ExposureKey, instrument, account or venue, or lies in the scope of a
+wealth plan's block as stated above; outside the scope a DEGRADED platform behaves as NORMAL.
 
 | Action | NORMAL | DEGRADED, in scope | HALTED |
 |---|---|---|---|
 | Automated entry | Allowed | Refused with the block's reason | Refused, `HALTED_RESUME_REQUIRED` |
 | Manual entry | Allowed | Refused with the block's reason | Refused, `HALTED_RESUME_REQUIRED` |
-| Modify of a working entry that adds exposure (more quantity, higher buy limit) | Allowed | Refused | Refused |
+| Modify of a working entry that adds exposure (more quantity, higher buy limit or net debit, lower net credit) | Allowed after the check of 30 §5; never on an automated entry | Refused | Refused |
 | Modify of a working entry that reduces exposure | Allowed | Allowed | Allowed |
 | Cancel of an entry order | Allowed | Allowed | Allowed |
 | Risk-reducing exit: sell within the attributable long; buy that closes an attributable short spread leg | Allowed | Allowed | Allowed; through `emergency.log` if the journal cannot commit |
 | Protection placement and repair | Allowed | Allowed when protection state is known; otherwise nothing is placed and `PROTECTION_STATE_UNKNOWN` is reported (REQ-PRT-005) | Allowed under the same rule; resting broker orders are never cancelled without a replacement being possible |
-| Shield and stop-ladder exits | Allowed | Allowed | Allowed |
+| Shield, liquidation-window and stop-ladder exits, with the cancel of every sell they must clear first (13 §5) | Allowed | Allowed | Allowed; through `emergency.log` if the journal cannot commit |
+| The owner's cancel of a sell the engine sent (13 §5c) | Allowed | Allowed | Allowed; through `emergency.log` if the journal cannot commit |
+| Cancel of a sell the engine sent that is above the long, in an exit or outside one, or that came back after its end (13 §1) | Allowed | Allowed | Allowed; through `emergency.log` if the journal cannot commit |
+| The owner's flatten and limit exit, under every policy (13 §5c) | Allowed | Allowed | Allowed; through `emergency.log` if the journal cannot commit |
 | Config apply | Allowed | Allowed | Refused, except turning Dry Run ON and engaging the kill switch |
 | Strategy live approval | Allowed | Allowed | Refused |
+| Wealth command: withdrawal, adjustment (a REPAIR included), active plan | Allowed | Allowed | Refused, `HALTED_RESUME_REQUIRED` |
 | Go Live | Allowed | Refused | Refused |
-| Update install | Allowed when flat or the market is closed (REQ-REL-003) | Refused | Refused |
+| Update install | Allowed when flat or the market is closed (REQ-REL-003) | Refused; the block of a wealth plan alone does not refuse it, and the rule of NORMAL then holds | Refused |
 | Resume from HALTED | — | — | Owner, re-authenticated, every HALT condition healthy |
 
 Rules that hold in every cell:
@@ -168,10 +195,11 @@ A strategy version sends live automated entries only while it holds an approval.
 
 | Step | Rule |
 |---|---|
-| Evidence | The version names a registered study (32), its out-of-sample report (33) and a forward report generated by the engine from the journal: at least `research.forward_min_sessions` sessions and `research.forward_min_trades` trades in Dry Run or on a paper account, on live data |
+| Evidence | The version names a registered study (32), its out-of-sample report (33) and a forward report generated by the engine from the journal: at least `research.forward_min_sessions` sessions and `research.forward_min_trades` trades in Dry Run or on a paper account, on live data. The report says for each trade whether a wealth plan was connected, and counts the Decisions in which the plan's quantity was zero (32 §4, ADR-0042) |
 | Approval | An owner command with re-authentication, journaled as `StrategyLiveApproved{strategy_id, version, study, reports}`. No backtest, model or assistant can issue it. It is refused with `LIVE_EVIDENCE_INSUFFICIENT` when the study is not registered or the forward report is below either minimum |
 | Scope | One version. Editing the strategy creates a new version, which starts unapproved. A rename is not a new version |
 | Without approval | The version runs in Dry Run only; a live entry is refused with `STRATEGY_NOT_LIVE_APPROVED`. The Studio labels it `DRY RUN ONLY` (REQ-UI-059) |
 | Withdrawal | The owner can withdraw an approval at any time; open trades continue under their recorded version |
 
-The approval does not replace Go Live (§4a): a live automated entry needs both.
+The approval does not replace Go Live (§4a): a live automated entry needs both. It also needs a
+connected wealth plan; without one it is refused with `PLAN_CAPITAL_UNKNOWN` (30 §3a, ADR-0042).

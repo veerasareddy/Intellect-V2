@@ -97,15 +97,17 @@ redesigns an approved interface.
 5. **No strategy goes live on a backtest or a model.** Live automated entries need registered
    evidence and the owner's approval of that strategy version (16 §8, 32).
 6. **No filter is relaxed to produce a trade.** Rules and configs are versioned data (REQ-SIG-018).
-7. **Wealth plans track; they never size, block or force a trade** (15, ADR-0024). They are
-   hypothetical planning objectives, never expected returns.
+7. **Wealth plans name capital, under the risk limits.** The stage a plan has reached is an upper bound
+   of a trade's size; a plan never raises size above the risk settings and never forces a trade (15,
+   ADR-0042). Plans are hypothetical planning objectives, never expected returns.
 8. **Numbers.** Money, prices and quantities are fixed-point integers, never floats. Money carries
    its currency. Every time of day names its zone.
 9. **Brokers stay in `adapters`.** No broker SDK type in any other crate (CI checks the graph).
 10. **Rust only** for the backend. No Python, C++ or Zig. No `unsafe`. No new crate, dependency,
     service or framework without an ADR.
 11. **V1 is off limits.** Never read from or write to a V1 folder, port, database or secret. V1
-    is not a test oracle (ADR-0026).
+    is not a test oracle (ADR-0026). One exception, for the capability spike only: what
+    ADR-0043 names, under its rules.
 12. **No secrets in the repository.** Broker credentials live only in the OS keychain.
 13. **Nothing rough in the repository.** Experiments, generated scripts and scratch output stay
     outside this folder. Permanent tests and reproducibility evidence are committed. The one

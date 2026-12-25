@@ -8,6 +8,12 @@
 **Freeze renewed on 2026-12-24 (decision D-51):** with ADR-0037, the corrections after the comparison with V1 (decision D-50). Its section B lists accepted decisions whose text is not written yet; until a row's text is written and frozen, this text stands.
 **Freeze renewed on 2026-12-24 (decision D-56):** with ADR-0038, one configuration version per save and values that wait to take effect (decision D-52), and ADR-0039, the readings of the M1b task list (decision D-48). Section B of ADR-0038 lists accepted decisions whose text is not written yet; until a row's text is written and frozen, this text stands.
 
+**Changed since that freeze, freeze not yet renewed (decision D-50, 2026-12-24):** ADR-0040, ten of the eighteen accepted rows that ADR-0037 section B lists as due before the M1 task list. Its section A names every changed text; its section B names the eight rows still not written, four of which, the exit path, wait for a record of their own.
+
+**Changed since that freeze, freeze not yet renewed (decisions D-46 and D-50, 2026-12-24):** ADR-0041, the exit path: the stop ladder and its rounds, rejected protective sells, the owner's takeover, the liquidation window and a journal commit that hangs. It writes the four rows named above and the findings RV-09, RV-10, RV-11 and RV-17. Its section A names every changed text, its section B the points beyond the accepted words. Four figures are open. Two independent reviews said no; their findings are corrected in the text, and the text corrected after the second has not been reviewed yet.
+
+**Changed since that freeze, freeze not yet renewed (decision D-58, 2026-12-24):** ADR-0042, a draft: the stage a wealth plan has reached is an upper bound of a trade's size, under the risk settings. It also writes the rows CR-62 to CR-65 of the V1 comparison: when a week completes, the plan of a trade, and one book per plan and environment. Its section A names every changed text, its section B the readings where the record was silent. Until the owner renews the freeze with it, ADR-0024 and the frozen text stand, and no code or test relies on it. Three independent reads by a model that did not write it; the corrections of the third are in its own words.
+
 A change to this specification needs a decision record, the owner's approval and a new freeze
 (`../adr/README.md`). Writing a result into a cell or a licence row of 31 is not such a change:
 it needs the strict review and the owner's merge (31 §2, §6).
@@ -51,10 +57,10 @@ file by number.
 | 13 | [Protection](trading/13-protection.md) | The single-sell rule, shields, the stop ladder |
 | 14 | [Spreads](trading/14-spreads.md) | Multi-leg plans, combos, spread exits |
 | 16 | [Modes and safety states](trading/16-modes-and-safety-states.md) | Dry Run, environments, NORMAL / DEGRADED / HALTED, strategy live approval |
-| 30 | [Risk authority](trading/30-risk-authority.md) | Proposal → approved intent → order, sizing, rails, the risk budget |
+| 30 | [Risk authority](trading/30-risk-authority.md) | Proposal → approved intent → order, sizing, rails, the plan step, the risk budget |
 | | **money/** | |
 | 09 | [Ledger](money/09-ledger.md) | Double-entry ledger, FIFO lots, receipts, worked example |
-| 15 | [Wealth tracker](money/15-wealth.md) | Five plans as a tracker and a projection; never sizing |
+| 15 | [Wealth tracker](money/15-wealth.md) | Five plans as a tracker and a projection; the stage capital, an upper bound of a trade's size |
 | | **data/** | |
 | 10 | [Storage](data/10-storage.md) | The journal, projections, schema, integrity, backups |
 | 11 | [Market data](data/11-market-data.md) | Instrument registry, feeds, bars, indicators, history keeper, recorder |
@@ -86,7 +92,7 @@ Each row is a claim to be proven by the tests named beside it, not a promise.
 | Choice | Why it matters | Proven by |
 |---|---|---|
 | **One evaluator.** The scanner, validation, preview, replay, backtest, Dry Run, paper and live all run the same rule code | A rule cannot mean one thing in a backtest and another in live trading | REQ-SIG-014, T-TEST-013, T-TEST-014 |
-| **One risk authority.** A strategy proposes; only the RiskAuthority sizes and approves, on real capital | Size never comes from a plan target, and no path reaches an order without approval | REQ-RSK-001, T-RSK-002 |
+| **One risk authority.** A strategy proposes; only the RiskAuthority sizes and approves, on real capital | A plan can lower a size and never raise one, no plan target is an input, and no path reaches an order without approval | REQ-RSK-001, T-RSK-002 |
 | **One writer.** One trading-core thread owns orders, fills, positions, protection and the ledger | V1's worst incidents came from several components writing the same state | REQ-A-001, T-A-001 |
 | **Ledger first.** Every fill and fee is an immutable double-entry posting; positions, P&L and receipts are calculated from it | Accounting drift becomes impossible rather than detected afterwards | REQ-ACC-002, T-ACC-002 |
 | **Protection as desired state.** The engine computes what must be protected and converges the broker to exactly one live protective sell | Never unprotected, never oversold | REQ-PRT-002, T-PRT-002 |

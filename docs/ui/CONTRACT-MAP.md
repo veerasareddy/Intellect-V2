@@ -50,25 +50,25 @@ current; the UI does not poll for data that a topic carries (REQ-API-004).
 | `GET /api/trades` | Trade Story | poll 3 s | `QUERY trades.list`, `EVENT topic.trades` | |
 | `GET /api/trades/{id}/story` | Trade Story | poll 3 s | `QUERY trades.get`, `QUERY trades.timeline`, `QUERY receipts.get`, `EVENT topic.trades`, `EVENT topic.receipts` | One V1 answer becomes three queries |
 | `GET /api/manual/bars` | Manual, Trade Story | poll 2 s and 5 s | `QUERY market.bars`, `EVENT topic.bars` | Keyed by instrument for the underlying chart, by contract for an option chart |
-| `GET /api/portfolio` | Portfolio, Dashboard | poll 2 s and 5 s | `QUERY portfolio.summary`, `QUERY portfolio.growth`, `QUERY trades.list`, `EVENT topic.venues`, `EVENT topic.trades` | Accounts, growth and the trade log come apart |
+| `GET /api/portfolio` | Portfolio, Dashboard | poll 2 s and 5 s | `QUERY portfolio.summary`, `QUERY portfolio.growth`, `QUERY trades.list`, `EVENT topic.venues`, `EVENT topic.trades` | Accounts, the trade-results curve and the trade log come apart |
 | `GET /api/trades/{id}/study` | Portfolio | poll 15 s | `QUERY trades.study` | A closed trade's study does not change; read it once |
 | `GET /api/positions` | Positions, Manual, Dashboard | poll 2 s, 1.5 s and 5 s | `QUERY positions.list`, `EVENT topic.positions`, `EVENT topic.orders`, `EVENT topic.protection` | |
-| `PATCH /api/orders/{id}` | Positions, Manual | one-off | `COMMAND orders.modify` | |
+| `PATCH /api/orders/{id}` | Positions, Manual | one-off | `COMMAND orders.modify` | On a working automated entry more quantity or a higher limit, each by itself, is refused with `INTENT_TERMS_CHANGED` (30 §5, ADR-0042) |
 | `DELETE /api/orders/{id}` | Positions, Manual, Spreads | one-off | `COMMAND orders.cancel` | On the Spreads page the cancel of a combo order is `COMMAND spreads.cancel_order` |
 | `POST /api/orders/cancel-all` | Positions, Manual | one-off | `COMMAND orders.cancel_all` | |
 | `POST /api/positions/{key}/limit-exit` | Positions, Manual | one-off | `COMMAND positions.limit_exit` | Two body shapes today (a limit price, or a percent above entry); one command |
 | `POST /api/positions/{key}/flatten` | Positions, Manual | one-off | `COMMAND positions.flatten` | |
 | `POST /api/positions/flatten-all` | Positions, Manual | one-off | `COMMAND positions.flatten_all` | |
 | `PUT /api/positions/{key}/policy` | Positions | one-off | `COMMAND positions.set_policy` | |
-| `GET /api/wealth` | Wealth, Dashboard | poll 3 s and 5 s | `QUERY wealth.plans`, `QUERY wealth.ladder`, `QUERY wealth.journal`, `QUERY wealth.projection`, `EVENT topic.wealth` | The answer loses the sizing figures and the deviation list (ADR-0024). The projection is new, T-API-128 (REQ-WM-016) |
+| `GET /api/wealth` | Wealth, Dashboard | poll 3 s and 5 s | `QUERY wealth.plans`, `QUERY wealth.ladder`, `QUERY wealth.journal`, `QUERY wealth.projection`, `EVENT topic.wealth` | The answer loses the old sizing figures and the deviation list (ADR-0024). It is given per plan and environment and gains the week in use, the milestone, the stage capital, what of it is in use and what is free, or the cause of an unknown stage (19 §4, ADR-0042). The projection is new, T-API-128 (REQ-WM-016) |
 | `GET /api/wealth/reset-preview` | Wealth | one-off | no operation: not needed | The reset preview dialog is removed (ADR-0035); REQ-WM-007 names the command only |
 | `POST /api/wealth/verify` | Wealth | one-off | no operation: not needed | The `wealth_drift` invariant runs on its own (15 §7). Its value is read with `QUERY health.invariants` |
-| `POST /api/wealth/withdrawals` | Wealth | one-off | `COMMAND wealth.withdraw` | |
-| `POST /api/wealth/adjustments` | Wealth | one-off | `COMMAND wealth.adjust` | |
-| `PUT /api/wealth/active-plan` | Wealth | one-off | `COMMAND wealth.set_active_plan` | The plan is where results are counted; it sizes nothing |
+| `POST /api/wealth/withdrawals` | Wealth | one-off | `COMMAND wealth.withdraw` | The body names the plan and the account (ADR-0042) |
+| `POST /api/wealth/adjustments` | Wealth | one-off | `COMMAND wealth.adjust` | The body names the plan and the account and carries `reauth`. Opening a plan's book is one more kind of it. A RESET carries the new book capital and a REPAIR no amount; an opening or a RESET can be refused with `TRADES_NOT_FINAL` (15 §6, 21 §5, ADR-0042) |
+| `PUT /api/wealth/active-plan` | Wealth | one-off | `COMMAND wealth.set_active_plan` | The plan the page shows and the tickets start with. It bounds no lane's entries: a lane names its own plan (15 §4) |
 | `GET /api/analytics` | Analytics | poll 5 s | `QUERY stats.single` | No topic carries it; re-read when the range or the book changes |
 | `GET /api/manual` | Manual | poll 1 s | `QUERY market.quotes`, `QUERY market.expiries`, `QUERY market.chain`, `QUERY mode.get`, `EVENT topic.quotes`, `EVENT topic.chain`, `EVENT topic.mode` | One V1 page-state call becomes queries and topics |
-| `POST /api/orders/preflight` | Manual | one-off on each ticket change (150 ms debounce) | `COMMAND orders.preflight` | The answer carries the checks and the token |
+| `POST /api/orders/preflight` | Manual | one-off on each ticket change (150 ms debounce) | `COMMAND orders.preflight` | The answer carries the checks and the token. The body gains the trade's wealth plan or none, and the answer the plan's free capital as information (19 §4, ADR-0042); the same for the three calls of this table that place an order or check a spread |
 | `POST /api/orders` | Manual | one-off | `COMMAND orders.place` | |
 | `PUT /api/market/focus` | Manual | one-off | `COMMAND market.set_focus` | |
 | `GET /api/spreads` | Spreads | poll 1 s | `QUERY spreads.state`, `EVENT topic.spreads`, `EVENT topic.spread_receipts` | |

@@ -71,8 +71,15 @@ engine holds no key for an order whose submit reply is lost. Three rules cover i
 | # | Rule |
 |---|---|
 | 1 | M1b certifies whether tastytrade accepts a client reference and echoes it on every status and execution (T-CONF-008). If it does, `client_ref` is sent, `lookup` is `BY_CLIENT_REF`, and rules 2 and 3 are not needed |
-| 2 | If it does not, `lookup` is `HISTORY_ONLY` and the adapter keeps **at most one submit in flight per account**: the next submit waits until the previous one has its reply or is resolved. Risk-reducing cancels are never held back by this rule |
+| 2 | If it does not, `lookup` is `HISTORY_ONLY` and the adapter keeps **at most one submit in flight per account**: the next submit waits until the previous one has its reply or is resolved. Risk-reducing cancels are never held back by this rule. Of the submits that wait, an exit goes first, then a protective sell (ADR-0041) |
 | 3 | A submit whose reply is lost makes the order UNKNOWN (08 §Order) and blocks its ExposureKey, as on any venue. It is resolved before the next submit on that account, by comparing the venue's live orders and order history with the journal. Exactly one order that the journal does not know, created after the submit was written, with the same contract, side, quantity, type and price, is the order: its ID is recorded and the order continues from the venue's status. No such order, on a history certified to include closed and cancelled orders (T-CONF-009), is the evidence for NOT_ACCEPTED. Anything else (two unknown orders, a partial match) stays UNKNOWN and takes the owner path. The hold of rule 2 ends when the comparison has run: every venue order ID it saw is then in the journal, so the next comparison starts from a known set |
+
+**The account's submit hold (ADR-0041).** Rules 2 and 3 can hold back a stop, so the wait has an end and is
+never silent. A created order that waits behind an earlier submit goes on when that submit has its reply.
+When that submit gets none within `venue.{venue}.ack_timeout_ms` and becomes UNKNOWN, the waiting order
+ends NOT_SENT with the reason `ACCOUNT_SUBMIT_HOLD`, and nothing new is created on the account until the
+comparison of rule 3 has run. In that time an exit is HELD and a protective sell waits, both with that
+reason and CRITICAL (08 T-FSM-045 and T-FSM-280).
 
 Outside rule 3, attribute matching (same contract, side, quantity and limit near the same time) is
 shown to the owner as a candidate, never used as evidence by the engine. Rule 3 is evidence only
@@ -103,7 +110,7 @@ AM-settled SPX monthly from a PM-settled SPXW option with the same date, strike 
   created under, and its historical meaning never changes. An app update can add a new version
   (with a reason) but cannot edit or delete one. A deliverable adjustment after a corporate
   action is a **new class** (as OCC lists it, e.g. `SPY1`), so old orders, receipts and the
-  5-session bar history of the old class stay exactly as they were. A change that would alter
+  stored bar history of the old class stay exactly as they were. A change that would alter
   settlement, multiplier or deliverable of a series with open exposure is refused with
   `SERIES_CHANGE_WITH_EXPOSURE`; a re-listing under a new native symbol is a new venue mapping,
   not a new series.
@@ -240,6 +247,23 @@ milestone, each with the refusal path that returns it. The entries of M0:
 | `CONFIG_VALIDATION_FAILED` | `CONFIG` | "{target} was refused: {count} value(s) are not valid" | `{target: text, problems: list of {field: text, problem: text}}`. `target` is the definition id, or the text `config` for a settings draft: such a draft can span sections (19 §4), so each problem names its field |
 | `HALTED_RESUME_REQUIRED` | `MODE` | "The platform is halted: {halt_reason}" | `{halt_reason: text}`, an invariant name of 20 |
 
+The entries added by ADR-0040, each built with its refusal path in the milestone that builds the
+path:
+
+| `code` | `category` | `text` (template) | `evidence_schema` |
+|---|---|---|---|
+| `GREEKS_STALE` | `SIGNAL` | "The Greeks of {contract} are too old: {age}; the limit is {limit_ms} ms" | `{contract: ContractId, age: text, limit_ms: integer}`. `age` is the age in milliseconds with its unit, or "no time" when the Greeks have neither a source time nor a receive time (11 §3a) |
+| `NO_SERIES_TODAY` | `SIGNAL` | "{instrument} has no {trading_class} series that expires on {session_date}" | `{instrument: InstrumentId, trading_class: text, session_date: date}`, the date in the instrument calendar's zone |
+| `VENUE_REJECTED` | `VENUE` | "{venue} rejected the order (code {venue_code})" | `{venue: VenueId, venue_code: text}`. `venue_code` is "none" when the venue sent no code. The venue's own text is a field of the order, not evidence (10 §3) |
+
+The entries added by ADR-0042, each built with its refusal path in the milestone that builds the path:
+
+| `code` | `category` | `text` (template) | `evidence_schema` |
+|---|---|---|---|
+| `PLAN_CAPITAL_UNKNOWN` | `RISK` | "The stage capital of plan {plan} in {environment} is unknown: {cause}" | `{plan: text, environment: text, cause: text}`. `plan` is the plan's id. `cause` is exactly one of `NOT_CONNECTED`, `BOOK_NOT_OPENED`, `LADDER_MISSING`, `LADDER_CHECK_FAILED`, `WEALTH_DRIFT` (30 §3a) |
+| `TRADES_NOT_FINAL` | `ACCOUNTING` | "{count} trade(s) that name plan {plan} in {environment} are not final" | `{plan: text, environment: text, trades: list of TradeId}`. `plan` is the plan's id. `trades` holds every unfinished trade as 15 §6 defines it, DRY trades left out |
+| `WEALTH_COMMAND_REFUSED` | `ACCOUNTING` | "{kind} on plan {plan} in {environment} is refused: {cause}" | `{plan: text, environment: text, kind: text, cause: text}`. `plan` is the plan's id and `kind` the posting kind (15 §2). `cause` is exactly one of `BOOK_NOT_OPENED`, `ALREADY_OPENED`, `NO_DRIFT` (15 §6) |
+
 Every other code named in this specification is a reserved name: it keeps the meaning of the
 section that uses it and gets its entry here in the milestone that builds its refusal path. A
 code has one name in every spec file. The list below is not complete: it holds the reserved
@@ -256,7 +280,9 @@ names used by more than one section, and 19 §3 lists the ones a UI operation ca
 `STRATEGY_NOT_LIVE_APPROVED`, `RISK_MAX_QTY`, `QUOTE_NOT_QUALIFIED`,
 `HISTORY_NOT_READY`, `SELL_OVERLAP`, `LEG_EXPOSURE`, `BROKER_SUMMARY_STALE`, `PLATFORM_NOT_READY`,
 `MANUAL_ROUTE_UNCONFIRMED`, `CALENDAR_UNKNOWN`, `WEALTH_EXCLUDED_BOOK`, `HALT_CONDITION_UNHEALTHY`,
-`LIVE_EVIDENCE_INSUFFICIENT`, `NOT_SIMULATOR_MODE`.
+`LIVE_EVIDENCE_INSUFFICIENT`, `NOT_SIMULATOR_MODE`,
+`MARKET_SELL_REFUSED_LIVE_SELL`, `NO_DURABLE_RECORD`, `ACCOUNT_SUBMIT_HOLD`,
+`ORDER_OF_RUNNING_EXIT`.
 Contract codes (19 §conventions): `NOT_LOGGED_IN`, `REAUTH_REQUIRED`.
 Studio codes (the STU requirements of 01): `STRATEGY_NOT_ACTIVE`, `SCANNER_NOT_ACTIVE`,
 `DEFINITION_ARCHIVED`, `DEFINITION_REFERENCED`, `SLOT_CAPACITY_EXCEEDED`, `RULE_UNSUPPORTED`,

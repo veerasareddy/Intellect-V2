@@ -15,6 +15,12 @@ Alerts observe the trading system; they never take part in it (REQ-ALR-003).
 A full lane queue records SUPPRESSED(`LANE_FULL`) instead of waiting. A provider outage
 causes retries with backoff; nothing upstream waits.
 
+**While the journal cannot commit (REQ-ALR-001, ADR-0041).** A CRITICAL alert does not wait for steps 1
+and 3. Notify builds it from the event in memory and hands it at once to the ways that need no
+disk: the app's own window, Telegram and email. Its fact and its intents are written when the
+journal commits again, with the event id it was sent with, so the dedupe key prevents a second
+message. After a restart in between, its record is missing and the message has been sent.
+
 ## 2. Lanes (REQ-ALR-002)
 
 | Lane | Queue size | Workers | Rate limit | Contents |
@@ -43,6 +49,8 @@ causes retries with backoff; nothing upstream waits.
 | `trade.final` | INFO | trade | in-app, Telegram, email | — |
 | `trade.revised` | WARNING | trade | in-app, email | — |
 | `protection.gap` | CRITICAL | critical | in-app, Telegram, email | — |
+| `position.exit_not_closed` | CRITICAL | critical | in-app, Telegram, email | that the position is closed or protected; the message names what still rests and what the owner can do |
+| `position.owner_managed_at_expiry` | CRITICAL | critical | in-app, Telegram, email | that Intellect will sell the position |
 | `protection.over` | CRITICAL | critical | in-app, Telegram, email | — |
 | `order.unknown` | CRITICAL | critical | in-app, Telegram, email | rejection, or that the order is dead |
 | `order.late_fill_after_resolution` | CRITICAL | critical | in-app, Telegram, email | that the earlier resolution was right |
@@ -87,15 +95,46 @@ The safety, approval, sizing and recorder keys come from the states added on 202
 |---|---|---|
 | `safety.halted` | A HALT-tier invariant fired and the HALTED state latched; the message names the cause | REQ-SAF-002, 16 §7 |
 | `safety.resumed` | The owner's re-authenticated Resume command was accepted | REQ-SAF-002 |
-| `safety.degraded` | The safety state changed from NORMAL to DEGRADED; the message names the scope and the reason | REQ-SAF-001, REQ-SAF-003 |
+| `safety.degraded` | The safety state changed from NORMAL to DEGRADED; the message names the scope and the reason. The scope can be one wealth plan in one environment (`PLAN_CAPITAL_UNKNOWN`, 16 §7) | REQ-SAF-001, REQ-SAF-003 |
 | `strategy.live_approved` | The owner approved one strategy version for live entries; the message names the version | REQ-RSH-006, 16 §8 |
 | `strategy.not_live_approved_entry_refused` | A live entry of a version without approval was refused with `STRATEGY_NOT_LIVE_APPROVED`; the version keeps running in Dry Run | REQ-RSH-006 |
-| `risk.size_below_one_contract` | Sizing rounded down to less than one contract and the Decision ended as NO_TRADE with `SIZE_BELOW_ONE_CONTRACT` | REQ-RSK-003 |
+| `risk.size_below_one_contract` | Sizing rounded down to less than one contract, or the free capital of the lane's wealth plan was less than one contract needs, and the Decision ended as NO_TRADE with `SIZE_BELOW_ONE_CONTRACT`; the message names both quantities and which one decided | REQ-RSK-003, 30 §3a |
 | `recorder.stopped` | The recorder stopped writing during a session with live market data; the message names the reason | REQ-RSH-002, REQ-MD-024 |
 | `system.sleep_imminent` | The operating system announced sleep while a position is open whose stops are engine-side; the message names each such position (added 2026-12-24, ADR-0037) | REQ-REL-013, 25 §10 |
 
 `strategy.approved` is a different event: the signal pipeline accepted a setup. It says nothing
 about the owner's live approval.
+
+The keys and causes of the exit path (ADR-0041):
+
+| Key | Raised when | Source |
+|---|---|---|
+| `position.exit_not_closed` | An exit was decided and quantity is left. The message names the reason: a round ended without closing the position; the ladder is held, and the cause of 13 §5 (which order, no room and which sells take it, a sell at the broker that only the owner can end, the venue, the account's submit hold, the want of a record, or the refusal); a flatten of an earlier session, or a limit exit that still waited when the engine stopped, was dropped; the rounds ended on a permanent rejection; the venue refuses to cancel a sell that the exit must clear; the owner's own order rests over a stop that stood before it; the owner's own order is UNKNOWN or was resolved off-platform, and its evidence has not come; the owner's own order is smaller than the position and no stop covers the rest, with the uncovered quantity; a newer exit has replaced the owner's own order; under "You manage" with TRG off the owner's own order has ended, and nothing protects the position; the owner took the position over or cancelled a sell of the exit, and no stop protects it any more, with the owner's own order named when it still rests or its cancel is on its way; the contract's session closed | 13 §5 to §5d, 08 §Stop ladder |
+| `position.owner_managed_at_expiry` | The liquidation window opens for a position the owner manages, or such a position comes into it. The message says that it is not sold, and for SPY and QQQ that an option in the money can be exercised | REQ-ACC-013, 13 §5d |
+| `protection.gap` | Also: a protective sell is retried slowly or cannot be placed (the message gives the class of the rejection, the time of the next try, and whether a hard stop is armed), an obligation that waits for evidence past the critical limit of 20, a part that stays uncovered because other sells take the room, an entry that fills again after the position was flat, under a policy that asks for no protection, an owner who took the position over or cancelled its target while no exit ran, an owner who took over with nothing open while the entry can still fill, and a position that is not covered although no alert has said why | 13 §1, §6, §3a, §5c, 08 T-FSM-045, T-FSM-135, T-FSM-270 |
+| `order.late_fill_after_resolution` | Also: an order comes back after its end. The message names the order and its end, says that the engine cancels it, and that it can fill until then | 08 T-FSM-312 |
+| `trade.fill_after_final` | Also: an execution of an entry arrives for a trade that is ABANDONED | 08 T-FSM-313 |
+| `protection.sell_overlap`, `protection.over` | The sells that can still fill are above the long, zero included: `protection.over` for one sell, `protection.sell_overlap` for more. The message names the sells, says that the engine cancels its own, and that a fill before the cancel leaves the account short | 13 §1, 08 T-FSM-158 |
+| `reconcile.mismatch` | Also: a sale at the broker that no allocation owns while more than one is open. The message asks which trade was sold and names the command that says it (`positions.assign_execution`, 19 §4) | 13 §1 |
+| `safety.halted` | Also by the watchdog, when the trading core stalls. The message then says that stops do not run. And by the core, when the watchdog stands still | 04 §7a |
+| `safety.halted` | Also when the start did not finish. The message says that Intellect knows no position, judges no stop and sends nothing, and that the owner must watch and close positions at the broker | 04 §6 |
+
+**Repeats.** An open `position.exit_not_closed` or `protection.gap`, and a `safety.halted` after a start that
+did not finish, is repeated every 60 s until the owner acknowledges it or it closes, the pace that 08
+(T-FSM-129) and 14 §7 already use. Each repeat is an event of its own, so the dedupe key does not
+swallow it.
+
+**Open while its cause stands.** An alert of the ladder closes when the ladder is DONE. An alert of
+protection closes when the position is COVERED, or NONE with nothing left open. Both close when the
+contract no longer trades; an alert of the ladder closes also at a takeover, but not the one that names an
+order of the owner's own whose evidence has not come (08 T-FSM-280, T-FSM-295) or that is smaller than the
+position (T-FSM-317), one of protection only at a takeover with TRG off. The one of T-FSM-317 closes as that
+row says. **The alert of the net (13 §6)** never closes by a state, because the net distrusts the states: it
+closes when its own facts show full cover or a flat position, at a takeover with TRG off, which sends its own
+message, or when the contract no longer trades. A closed alert is not repeated. A message that the end or
+the takeover itself raises, with quantity left or an entry that can still fill (the owner took the position
+over, the owner's own order ended under "You manage", an entry filled again under such a policy, the session
+closed), is sent once. A new cause is a new alert.
 
 ## 4. Destinations (REQ-ALR-004)
 
@@ -137,6 +176,8 @@ Bought {buy_qty} @ VWAP {entry_vwap} · Sold {sell_qty} @ VWAP {exit_vwap}
 Gross {gross} · Fees {fees} · NET {net} · {return_metric_label} {return_pct}
 Plan {wealth_plan} · Receipt {receipt_ref} v{revision}
 ```
+
+`{wealth_plan}` reads "none" when the trade has no plan (15 §4, ADR-0042).
 
 ## 6. Delivery rules (REQ-ALR-006)
 
@@ -214,7 +255,7 @@ the 37 have no V1 equivalent.
 | 28 | `trade.cycle.finalized.v1` (TPL-TRADE-CYCLE-FINALIZED) | INFO | trade.final | trade_closed |
 | 29 | `trade.cycle.corrected.v1` (TPL-TRADE-CYCLE-CORRECTED) | WARNING | trade.revised | — |
 | 30 | `wealth.plan.milestone.v1` (TPL-WEALTH-PLAN-MILESTONE) | INFO | wealth.milestone | — |
-| 31 | `wealth.capital.discrepancy.v1` (TPL-WEALTH-CAPITAL-DISCREPANCY) | CRITICAL | — (new; wealth_drift invariant) | — |
+| 31 | `wealth.capital.discrepancy.v1` (TPL-WEALTH-CAPITAL-DISCREPANCY) | CRITICAL | — (new; wealth_drift invariant; names the plan and the environment, and says that automated entries on it are blocked, 16 §7) | — |
 | 32 | `config.version.activated.v1` (TPL-CONFIG-VERSION-ACTIVATED) | INFO | config.applied | — |
 | 33 | `config.version.rejected.v1` (TPL-CONFIG-VERSION-REJECTED) | WARNING | config.rejected | — |
 | 34 | `security.broker_credential.revoked.v1` (TPL-SECURITY-BROKER_CREDENTIAL-REVOKED) | CRITICAL | — (new) | — |
@@ -229,7 +270,7 @@ as §12.2 allows):
 |---|---|---|
 | `order.marketable_not_filled.v1` | CRITICAL | 17b L-26 |
 | `order.orphan_intellect.v1` | CRITICAL | ADR-0011 §6 |
-| `order.late_fill_after_resolution.v1` | CRITICAL | 08 T-FSM-161 |
+| `order.late_fill_after_resolution.v1` | CRITICAL | 08 T-FSM-161, T-FSM-255, T-FSM-312 |
 | `risk.protection.replace_stuck.v1` | CRITICAL | REQ-PRT-016 |
 | `risk.protection.sell_overlap.v1` | CRITICAL | REQ-PRT-018 |
 | `trade.cycle.fill_after_terminal.v1` | CRITICAL | 08 T-FSM-138 |
@@ -253,6 +294,8 @@ as §12.2 allows):
 | `engine.update.applied.v1` | INFO | REQ-REL-002; an update the owner started was installed (short key `update.applied`) |
 | `engine.doctor.warning.v1` | WARNING | REQ-REL-009; a Doctor check reports WARN or FAIL (short key `doctor.warning`) |
 | `engine.sleep.imminent.v1` | CRITICAL | REQ-REL-013, 25 §10; sleep announced while a position is open whose stops are engine-side (short key `system.sleep_imminent`) |
+| `position.exit_not_closed.v1` | CRITICAL | REQ-PRT-011; an exit was decided and quantity is left (ADR-0041) |
+| `position.owner_managed_at_expiry.v1` | CRITICAL | REQ-ACC-013; a position the owner manages is open in the liquidation window (ADR-0041) |
 
 The alert regression tests AT-01 … AT-36 are written out in 26 §3c, where AT-05 and AT-12 are
 retired. They are the M6 alert acceptance suite and test behaviours, not single keys: which test
@@ -260,4 +303,5 @@ covers which key is mapped in the M6 task list (27). The seven keys added on 202
 requirements (T-SAF-001, T-SAF-002, T-RSH-006, T-RSK-003, T-RSH-002). The six keys added on
 2026-12-24 (ADR-0037) are five short keys of §3 that had no canonical key and the warning
 before sleep, whose short key `system.sleep_imminent` is, like the others, only the name §3
-uses; their tests are mapped in the M6 task list with the others.
+uses; their tests are mapped in the M6 task list with the others. The two keys of ADR-0041 are
+tested with the exit path (26 §3, scenarios 82, 84, 88, 89 and 90).

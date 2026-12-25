@@ -89,7 +89,9 @@ Mode table).
 | `venue.{venue}.ack_timeout_ms` | int | 3000 (IBKR), 5000 (tastytrade) | 500–15000 | HOT | REQ-A-013 |
 | `routing.data_venue` | enum venue | tastytrade | linked venues for which every data cell the engine depends on is CERTIFIED, or LIMITED with a stated policy (31; the requirement names the cells); one for every instrument (ADR-0021) | NEXT_FLAT | REQ-MD-004 |
 | `routing.execution_venue` | enum venue | ibkr | linked venues; one for every instrument and lane (ADR-0021) | NEXT_TRADE | REQ-A-019 |
+| `journal.hang_limit_ms` | ms | open (§Open figures) | > 0 | HOT | REQ-A-013 |
 | `protection.replace_gap_max_ms` | ms | 2000 | 250–10,000 | HOT | REQ-PRT-016 |
+| `protection.slow_retry_s` | seconds | open (§Open figures) | > 0 | HOT | REQ-PRT-001 |
 | `order.unknown_escalate_s` | seconds | 30 | 5–300 | HOT | REQ-A-026 |
 | `order.unknown_min_settle_s` | seconds | 60 | 10–600 | HOT | REQ-A-026 |
 | `venue.reconcile_interval_s` | seconds | 5 | 1–60 | HOT | REQ-ACC-007 |
@@ -108,6 +110,7 @@ Mode table).
 | `instrument.{instrument}.display_order` | int | SPX 1, SPY 2, QQQ 3 | 1–99 | HOT | REQ-G-004 |
 | `instrument.{instrument}.strike_window` | int | 20 | 5–60 | NEXT_FLAT | REQ-MD-007 |
 | `md.exec_quote_max_age_ms` | ms | 2000 | 250–15,000 | HOT | REQ-MD-015 |
+| `md.greeks_max_age_ms` | ms | open (§Open figures) | > 0 | HOT | REQ-MD-014 |
 | `md.history.topup_interval_min` | minutes | 30 | 5–120 | HOT | REQ-MD-020 |
 | `md.history.entry_gate_coverage_pct` | pct | 100 | 90–100 | HOT | REQ-MD-022 |
 | `md.history.max_parallel` | int | 4 | 1–16 (vendor pacing) | HOT | REQ-MD-023 |
@@ -115,7 +118,7 @@ Mode table).
 | `md.history.switch_alert_s` | seconds | 120 | 30–900 | HOT | REQ-MD-021 |
 | `market.feed_stale_s` | seconds | 15 | 5–60 | HOT | REQ-MD-002 |
 | `market.feed_down_s` | seconds | 60 | 15–300 | HOT | REQ-MD-002 |
-| `market.option_bar_sessions` | int | 5 | 1–10 | RESTART | REQ-MD-007 |
+| `market.option_bar_sessions` | int | 10 | 1–10 | RESTART | REQ-MD-007 |
 | `market.boot_fresh_underlying_s` | seconds | 5 | 1–30 | HOT | REQ-MD-011 |
 | `recorder.enabled` | bool | true | records only under provider terms recorded as verified in 31 (REQ-MD-024) | HOT | REQ-RSH-002 |
 | `recorder.sample_ms` | ms | 1000 | > 0; the shipped value is set from a measurement in the first live-data milestone (ADR-0027) | HOT | REQ-RSH-002 |
@@ -169,7 +172,7 @@ The strike filter of a scanner that has a condition looking at the option strike
 | `lane.{lane}.target_pct` | pct | 0.25 | 0.01–5.00 | NEXT_TRADE | REQ-SIG-017 |
 | `lane.{lane}.target_pct_by_instrument.{instrument}` | pct or unset | unset | 0.01–5.00 | NEXT_TRADE | REQ-SIG-017 |
 | `lane.{lane}.target_pct_by_vix.{bucket}` | pct or unset | unset | 0.01–5.00 | NEXT_TRADE | REQ-SIG-017 |
-| `lane.{lane}.wealth_plan` | enum plan | WM235K | 5 plans; the plan the strategy's results count toward; it never sizes a trade (REQ-WM-015) | NEXT_TRADE | REQ-SIG-004 |
+| `lane.{lane}.wealth_plan` | enum plan | WM235K | 5 plans; the plan the strategy's results count toward. Its stage capital is an upper bound of the lane's entries and never raises a size (30 §3a, REQ-WM-015) | NEXT_TRADE | REQ-SIG-004 |
 | `lane.{lane}.per_trade_risk_pct` | pct or unset | unset | 0.1 up to `risk.per_trade_risk_pct`, in percent of risk capital; it can only lower the risk fraction (30 §3) | NEXT_TRADE | REQ-RSK-002 |
 | `lane.{lane}.trade_windows` | list | 09:35–15:30 | clock ranges in `lane.{lane}.time_zone`, or `open+N`/`close−N` offsets from the calendar | HOT | REQ-SIG-006 |
 | `lane.{lane}.time_zone` | IANA zone | America/New_York | IANA name; never inferred from the instrument (05 §3a) | HOT | REQ-SIG-006 |
@@ -204,6 +207,8 @@ The strike filter of a scanner that has a condition looking at the option strike
 | `ladder.ticks_below_bid` | int | 2 | 0–10 | HOT | REQ-PRT-011 |
 | `ladder.rung_interval_ms` | int | 1000 | 200–5000 | HOT | REQ-PRT-011 |
 | `ladder.reprices` | int | 3 | 0–10 | HOT | REQ-PRT-011 |
+| `ladder.market_order_wait_ms` | ms | open (§Open figures) | > 0 | HOT | REQ-PRT-011 |
+| `ladder.round_pause_ms` | ms | open (§Open figures) | > 0 | HOT | REQ-PRT-011 |
 
 ## Spreads
 
@@ -231,12 +236,14 @@ The strike filter of a scanner that has a condition looking at the option strike
 
 ## Wealth Models
 
-The wealth plans track results. No field here sizes, approves or blocks a trade (REQ-WM-015).
+The wealth plans track results and name one upper bound, the stage capital (15 §2, 30 §3a). No field
+here raises a size, approves or forces a trade, and no stage figure is a setting: it comes from the
+ladder and the book (REQ-WM-015). A week completes with a posting and not on a day, so there is no
+roll day (ADR-0042).
 
 | Field id | Type | Default | Bounds | Activation | Req |
 |---|---|---|---|---|---|
-| `wealth.active_plan` | enum plan | WM235K | 5 plans | NEXT_TRADE | REQ-WM-001 |
-| `wealth.weekly_roll_day` | enum weekday | Monday | Mon–Fri | NEXT_FLAT | REQ-WM-011 |
+| `wealth.active_plan` | enum plan | WM235K | 5 plans; the plan the Wealth page shows and the tickets start with. Each environment uses its own book of it (15 §2) | NEXT_TRADE | REQ-WM-001 |
 | `wealth.projection_min_trades` | int | 30 | ≥ 1; with fewer closed trades the Wealth page shows "not enough trades" | HOT | REQ-WM-016 |
 
 ## Risk Rails
@@ -346,3 +353,17 @@ setting.
 | `manual.arm_window_s` | seconds | 5 | 2–15 | HOT | REQ-UI-019 |
 | `manual.quick_mode` | bool | false | — | HOT | REQ-UI-019 |
 | `manual.preflight_token_ttl_s` | seconds | 10 | 2–60 | HOT | REQ-API-006 |
+
+## Open figures
+
+A default that reads "open" has no figure yet (ADR-0040). Its rule is settled; its figure is not.
+The task that builds the rule does not start before the figure stands in the table above, and no
+code, test or draft carries a guess in its place.
+
+| Open figure | Who sets it, and from what |
+|---|---|
+| `md.greeks_max_age_ms` | The owner, from the update rate of the Greeks that M1b measures (T-CONF-023) |
+| `journal.hang_limit_ms` | The owner, from the commit histograms of M0 (10 §2a). Below the slowest healthy commit it halts without a fault; every moment above it is time in which no stop can leave |
+| `protection.slow_retry_s` | The owner, from the order limits of the venues (T-CONF-020). It also paces a protective sell that the engine's own re-check refused (13 §3a) |
+| `ladder.market_order_wait_ms` | The owner, from the time a market sell needs to fill at each venue (T-CONF-002) |
+| `ladder.round_pause_ms` | The owner, from the same run and the order limits of the venues (T-CONF-002, T-CONF-020). It also paces the next try of an exit that was refused or has no durable record (13 §5). V1 sent the exit again every 30 s; that is information, not a proposal |
