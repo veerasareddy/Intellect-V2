@@ -12,6 +12,7 @@ use crate::config_authority::{self, Answer, ConfigAuthority, Fault};
 use crate::definitions::{self, Definition, Definitions};
 use crate::market_loop::{self, Market, Threads};
 use crate::mode_controller::{Action, ModeController};
+use crate::owner::recovery::{self, When};
 use crate::owner::session::SharedSession;
 use crate::owner::store::SecretStore;
 use crate::owner::{Owner, SecretError};
@@ -246,7 +247,18 @@ impl Engine {
     /// the request of a query or the envelope of a command. A refusal is an answer too; an error
     /// says that there is none.
     pub fn dispatch(&self, request: &str) -> Result<String, EngineError> {
-        match self.answer(OPERATIONS, request) {
+        self.dispatch_since(request, self.halts())
+    }
+
+    /// How many halts this run has had, for `dispatch_since`.
+    pub fn halts(&self) -> u64 {
+        self.modes.halts()
+    }
+
+    /// The same for a request that has waited. `halts` is the number from when it came, so a Resume
+    /// among them ends no halt that is newer than itself.
+    pub fn dispatch_since(&self, request: &str, halts: u64) -> Result<String, EngineError> {
+        match self.answer(OPERATIONS, request, halts) {
             Err(EngineError::Refused(refusal)) => written(&refusal),
             answer => answer,
         }
@@ -254,7 +266,12 @@ impl Engine {
 
     /// Only what `operations` declares is answered. The session comes first, then the shape, so a
     /// locked app says nothing about either (19 §1).
-    fn answer(&self, operations: &[Operation], request: &str) -> Result<String, EngineError> {
+    fn answer(
+        &self,
+        operations: &[Operation],
+        request: &str,
+        halts: u64,
+    ) -> Result<String, EngineError> {
         let request: Value = serde_json::from_str(request)
             .map_err(|error| Refusal::invalid_shape("request", &error.to_string()))?;
         let named = request.get("op").and_then(Value::as_str);
@@ -294,6 +311,16 @@ impl Engine {
             Some("owner.confirm_recovery_code") => {
                 let command = CommandEnvelope::read(request)?;
                 return written(&self.owner.confirm_recovery_code(command)?);
+            }
+            Some("owner.set_password") => {
+                return written(&self.owner.set_password(CommandEnvelope::read(request)?)?);
+            }
+            Some("owner.recover") => {
+                return written(&self.owner.recover(CommandEnvelope::read(request)?)?);
+            }
+            Some("owner.new_recovery_code") => {
+                let command = CommandEnvelope::read(request)?;
+                return written(&self.owner.new_recovery_code(command)?);
             }
             Some("owner.finish_setup") => {
                 return written(&self.modes.finish_setup(CommandEnvelope::read(request)?)?);
@@ -344,7 +371,7 @@ impl Engine {
             }
             Some("safety.resume") => {
                 let command = CommandEnvelope::<SafetyResume>::read(request)?;
-                return written(&self.resume(command)?);
+                return written(&self.resume(command, halts)?);
             }
             Some("studio.catalogue") => {
                 let NoFields {} = read_request(request)?;
@@ -415,14 +442,18 @@ impl Engine {
         }
     }
 
-    fn resume(&self, command: CommandEnvelope<SafetyResume>) -> Result<Accepted, EngineError> {
+    fn resume(
+        &self,
+        command: CommandEnvelope<SafetyResume>,
+        halts: u64,
+    ) -> Result<Accepted, EngineError> {
         let CommandEnvelope {
             command_id,
             idempotency_key: key,
             body: SafetyResume { reauth },
         } = command;
         let is_asked = || self.modes.asks_password(key);
-        let resume = |password| self.modes.resume(command_id, key, password);
+        let resume = |password| self.modes.resume(command_id, key, password, halts);
         self.owner
             .confirmed("safety.resume", reauth, is_asked, resume)
     }
@@ -892,7 +923,7 @@ impl Core {
 
     /// The check in front of a call that is no use of the session: a window where nobody sits
     /// makes such calls too. They are those of the transport and the questions about the market.
-    fn check_session(&mut self, call: &str) -> Result<(), Reason> {
+    pub(crate) fn check_session(&mut self, call: &str) -> Result<(), Reason> {
         let open = self.session.while_open(call, |_| ());
         open.inspect_err(|_| self.end_session())
     }
@@ -963,6 +994,36 @@ impl Core {
             self.modes.first_run_has_ended();
         }
         Ok(())
+    }
+
+    /// The password was set again with the recovery code. Returns once the record and its alert are
+    /// durable. The live environment needs no change: in this build nothing leads out of its
+    /// start-safe state (16 §4a).
+    pub(crate) fn record_recovery(&mut self, when: When, key: IdempotencyKey) -> Result<(), Fault> {
+        let local = |moment| self.studio.local_time(moment);
+        let made = recovery::records(&mut self.ids, &*self.clock, when, key, local);
+        let recorded = made.map_err(Fault::Id).and_then(|records| {
+            let handed = self.journal.hand_over(records);
+            let last = handed.map(|seqs| seqs.end.saturating_sub(1));
+            let durable = last.and_then(|last| self.journal.wait_durable(last));
+            durable.map_err(Fault::Journal)
+        });
+        recorded.inspect_err(|fault| self.modes.report(fault))
+    }
+
+    /// Makes up for the record of a recovery that a stop has lost: the owner's item has no code,
+    /// and the journal still names one. An item gets its code before the record of it, so nothing
+    /// else leaves the two like this.
+    pub(crate) fn find_recovery(&mut self) -> Result<(), Fault> {
+        let since = self.reader.recovery_code_since().map_err(Fault::NotRead);
+        let since = since.inspect_err(|fault| self.modes.report(fault))?;
+        match since {
+            Some(since) => {
+                let key = When::key_of_what_was_found(since);
+                self.record_recovery(When::Earlier(since), key)
+            }
+            None => Ok(()),
+        }
     }
 
     fn save_draft(&mut self, command: CommandEnvelope<ConfigSaveDraft>) -> Arc<Answer> {
@@ -1253,6 +1314,7 @@ pub(crate) mod tests {
     use intellect_core::id::{EventId, IdempotencyKey, PayloadHash, SeededIds, canonical_text};
     use intellect_core::reason::{EvidenceValue, Kind, ReasonCode};
     use intellect_core::time::{MonoNs, TsNs, VirtualClock};
+    use intellect_core::trading_types::HaltCause;
     use serde_json::json;
     use std::cell::RefCell;
     use std::fs;
@@ -1423,7 +1485,19 @@ pub(crate) mod tests {
     pub fn take_the_id_of_the_owner(engine: &Engine) {
         let mut ids = SeededIds::new(7);
         ids.continue_at(2);
-        let event_id = EventId::draw(&mut ids, TsNs(NOW)).unwrap();
+        take_the_next_id(engine, &mut ids, TsNs(NOW));
+    }
+
+    /// The same for the next record of an engine that has an owner.
+    pub fn fail_the_next_commit(engine: &Engine, now: TsNs) {
+        let mut ids = SeededIds::new(7);
+        // One for each record, and the one of the install.
+        ids.continue_at(journaled(engine) + 1);
+        take_the_next_id(engine, &mut ids, now);
+    }
+
+    fn take_the_next_id(engine: &Engine, ids: &mut SeededIds, at: TsNs) {
+        let event_id = EventId::draw(ids, at).unwrap();
         commit(
             engine,
             Record {
@@ -1431,6 +1505,18 @@ pub(crate) mod tests {
                 ..foreign()
             },
         );
+    }
+
+    /// How many records the journal has.
+    pub fn journaled(engine: &Engine) -> u64 {
+        engine.core.ask(|core| core.journal.durable_seq()).unwrap()
+    }
+
+    /// The platform halts, and what was wrong is over at once.
+    pub fn halt_for_a_moment(engine: &Engine) {
+        let cause = HaltCause::LedgerUnbalancedEntries;
+        engine.modes.halt(cause);
+        engine.modes.healthy(cause);
     }
 
     /// Durable first: in one transaction with a record that fails it would be rolled back too.
@@ -1860,7 +1946,7 @@ pub(crate) mod tests {
         for (at, operation) in OPERATIONS.iter().enumerate() {
             let request = call(operation.name, json!({}));
             // The list as it was before this operation came.
-            let error = engine.answer(&OPERATIONS[..at], &request).unwrap_err();
+            let error = engine.answer(&OPERATIONS[..at], &request, 0).unwrap_err();
             let problem = format!("no operation `{}`", operation.name);
             let refusal = json!(Refusal::invalid_shape("op", &problem));
             assert_eq!(refused(error), refusal);

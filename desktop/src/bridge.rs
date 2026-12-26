@@ -6,6 +6,9 @@
 //! Tauri calls a handler on the thread of the window, and the engine can wait for a commit before
 //! it answers. So a handler only queues the call, and one thread of the bridge makes the calls in
 //! the order in which they came. Until the engine runs, `Starting` answers in its place and at once.
+//!
+//! The calls that check a password or a code go on to a second thread. They can wait for the secret
+//! store of the computer, and a kill switch, a halt or a sign-out must not wait behind them.
 
 mod pages;
 
@@ -16,9 +19,10 @@ use api::ops::transport::{OneTopic, Topic, TopicCall, TopicList};
 use api::types::text::NoFields;
 use pages::{Pages, ToPage};
 use runtime::engine::{Clock, Engine, EngineError, Starting, SubscriberId, Subscription};
+use runtime::owner::store::StoreError;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::{Sender, SyncSender, TrySendError, channel, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::{self, JoinHandle};
 use tauri::ipc::{
@@ -30,6 +34,10 @@ use tauri::{Builder, Runtime};
 /// What the bridge calls: the engine handle. Only the tests put something else in its place.
 pub trait Backend: Send + Sync + 'static {
     fn dispatch(&self, request: &str) -> Result<String, EngineError>;
+    /// How many halts there have been, for `dispatch_since`.
+    fn halts(&self) -> u64;
+    /// The same as `dispatch` for a request that came when there had been this many halts.
+    fn dispatch_since(&self, request: &str, halts: u64) -> Result<String, EngineError>;
     fn refuse(&self, call: &str, refusal: Refusal) -> EngineError;
     fn subscribe(&self, topic: Topic) -> Result<Subscription, EngineError>;
     fn unsubscribe(&self, id: SubscriberId) -> Result<(), EngineError>;
@@ -39,6 +47,14 @@ pub trait Backend: Send + Sync + 'static {
 impl Backend for Engine {
     fn dispatch(&self, request: &str) -> Result<String, EngineError> {
         Engine::dispatch(self, request)
+    }
+
+    fn halts(&self) -> u64 {
+        Engine::halts(self)
+    }
+
+    fn dispatch_since(&self, request: &str, halts: u64) -> Result<String, EngineError> {
+        Engine::dispatch_since(self, request, halts)
     }
 
     fn refuse(&self, call: &str, refusal: Refusal) -> EngineError {
@@ -65,6 +81,14 @@ impl Backend for Starting {
         Starting::dispatch(self, request)
     }
 
+    fn halts(&self) -> u64 {
+        0
+    }
+
+    fn dispatch_since(&self, request: &str, _: u64) -> Result<String, EngineError> {
+        Starting::dispatch(self, request)
+    }
+
     fn refuse(&self, call: &str, refusal: Refusal) -> EngineError {
         Starting::refuse(call, refusal)
     }
@@ -84,6 +108,32 @@ impl Backend for Starting {
 
 /// Work for the thread of the bridge.
 type Job = Box<dyn FnOnce(&mut Worker) + Send>;
+
+/// The operations that check a password or a code, or write to the secret store. Signing out does
+/// neither.
+const ENTRIES: [&str; 8] = [
+    "owner.create",
+    "owner.confirm_recovery_code",
+    "owner.set_password",
+    "owner.recover",
+    "owner.new_recovery_code",
+    "session.login",
+    "safety.resume",
+    "studio.restore",
+];
+
+/// How many entries can wait behind the one that is being checked. The page sends one at a time, so
+/// more of them say that the store does not answer.
+const WAITING: usize = 4;
+
+/// A call for the second thread.
+struct Entry {
+    engine: Arc<dyn Backend>,
+    request: String,
+    /// The number of halts when the call came.
+    halts: u64,
+    reply: Box<dyn FnOnce(Result<String, Value>) + Send>,
+}
 
 /// The handle of the bridge. Its thread and its subscriptions end when the last clone is dropped.
 #[derive(Clone)]
@@ -181,7 +231,10 @@ impl Bridge {
             reply.send(Worker::new(Ok(early), &self.pages).answer(command, &message));
             return true;
         }
-        self.queue(move |worker| reply.send(worker.answer(command, &message)));
+        self.queue(move |worker| match worker.entry(command, &message) {
+            Some((engine, request)) => worker.hand_on(engine, command, request, reply),
+            None => reply.send(worker.answer(command, &message)),
+        });
         true
     }
 }
@@ -278,6 +331,9 @@ struct Worker {
     /// The one subscription to each topic, by the label of the window and the topic.
     topics: BTreeMap<(String, Topic), Forwarder>,
     pages: Arc<Pages>,
+    /// The way to the second thread, `None` until the first entry. Nobody waits for the end of that
+    /// thread: the store can hold it for as long as it likes.
+    entries: Option<SyncSender<Entry>>,
 }
 
 /// The thread that hands the messages of one subscription to its page.
@@ -293,6 +349,52 @@ impl Worker {
             engine,
             topics: BTreeMap::new(),
             pages: Arc::clone(pages),
+            entries: None,
+        }
+    }
+
+    /// The engine and the request, when this call belongs on the second thread. One with wrong
+    /// arguments is refused here and at once.
+    fn entry<R: Runtime>(
+        &self,
+        command: Command,
+        message: &InvokeMessage<R>,
+    ) -> Option<(Arc<dyn Backend>, Value)> {
+        let is_entry = ENTRIES.contains(&command.name());
+        let engine = self.engine.as_ref().ok().filter(|_| is_entry)?;
+        let (request, _) = arguments(command, message.payload()).ok()?;
+        Some((Arc::clone(engine), request))
+    }
+
+    fn hand_on<R: Runtime>(
+        &mut self,
+        engine: Arc<dyn Backend>,
+        command: Command,
+        request: Value,
+        mut reply: Reply<R>,
+    ) {
+        let entry = Entry {
+            request: json!({"op": command.name(), "request": request}).to_string(),
+            halts: engine.halts(),
+            engine,
+            reply: Box::new(move |answer| reply.send(answer)),
+        };
+        let entries = self.entries.get_or_insert_with(|| {
+            let (entries, queue) = sync_channel::<Entry>(WAITING);
+            thread::spawn(move || {
+                for entry in queue {
+                    let done = entry.engine.dispatch_since(&entry.request, entry.halts);
+                    (entry.reply)(told(done));
+                }
+            });
+            entries
+        });
+        // Without the thread the entry is dropped, and with it the reply, which rejects the call.
+        if let Err(TrySendError::Full(entry)) = entries.try_send(entry) {
+            let refused = entry
+                .engine
+                .refuse(command.name(), StoreError::NoAnswer.into());
+            (entry.reply)(told(Err(refused)));
         }
     }
 
@@ -309,11 +411,7 @@ impl Worker {
             })
         };
         let engine = Arc::clone(self.engine.as_ref().map_err(failed)?);
-        let answered = match self.call(&engine, command, message) {
-            Err(EngineError::Refused(refusal)) => written(&refusal),
-            answered => answered,
-        };
-        answered.map_err(|error| error.to_string().into())
+        told(self.call(&engine, command, message))
     }
 
     fn call<R: Runtime>(
@@ -450,6 +548,15 @@ impl Drop for Worker {
     }
 }
 
+/// What the page gets: a refusal is an answer too.
+fn told(answered: Result<String, EngineError>) -> Result<String, Value> {
+    let answered = match answered {
+        Err(EngineError::Refused(refusal)) => written(&refusal),
+        answered => answered,
+    };
+    answered.map_err(|error| error.to_string().into())
+}
+
 fn written(refusal: &Refusal) -> Result<String, EngineError> {
     serde_json::to_string(refusal).map_err(EngineError::NotWritten)
 }
@@ -527,6 +634,14 @@ mod tests {
             self.0.dispatch(request)
         }
 
+        fn halts(&self) -> u64 {
+            self.0.halts()
+        }
+
+        fn dispatch_since(&self, request: &str, halts: u64) -> Result<String, EngineError> {
+            self.0.dispatch_since(request, halts)
+        }
+
         fn refuse(&self, call: &str, refusal: Refusal) -> EngineError {
             self.0.refuse(call, refusal)
         }
@@ -579,6 +694,14 @@ mod tests {
     impl Backend for Slow {
         fn dispatch(&self, request: &str) -> Result<String, EngineError> {
             self.engine.dispatch(request)
+        }
+
+        fn halts(&self) -> u64 {
+            self.engine.halts()
+        }
+
+        fn dispatch_since(&self, request: &str, halts: u64) -> Result<String, EngineError> {
+            self.engine.dispatch_since(request, halts)
         }
 
         fn refuse(&self, call: &str, refusal: Refusal) -> EngineError {

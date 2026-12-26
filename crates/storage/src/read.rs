@@ -382,6 +382,20 @@ impl Reader {
     }
 }
 
+/// The table has one row (10 §3a).
+const RECOVERY_CODE: &str = "SELECT recovery_code_ts_ns FROM owner_profile";
+
+impl Reader {
+    /// Since when the recovery code is in force that the journal knows. `None` says that none is.
+    pub fn recovery_code_since(&self) -> Result<Option<TsNs>, ReadError> {
+        let since = self.0.query_row(RECOVERY_CODE, [], |row| row.get(0));
+        let since: Option<Option<i64>> = since
+            .optional()
+            .map_err(|error| ReadError(Cause::Owner(error)))?;
+        Ok(since.flatten().map(TsNs))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1057,5 +1071,25 @@ mod tests {
             .unwrap();
         let error = reader.open_trades("st_a").unwrap_err().to_string();
         assert!(error.starts_with(start) && error.len() > start.len());
+    }
+
+    #[test]
+    fn t_api_176_the_recovery_code_is_in_force_since_its_confirmation() {
+        let temp = Temp::new("recovery-code");
+        let writer = write_connection(&temp.file()).unwrap();
+        let reader = temp.reader().unwrap();
+        assert_eq!(reader.recovery_code_since().unwrap(), None);
+        let sql = "INSERT INTO owner_profile VALUES (1, 'x', 1, 1, NULL, 0, 1)";
+        writer.execute(sql, []).unwrap();
+        assert_eq!(reader.recovery_code_since().unwrap(), None);
+        let sql = "UPDATE owner_profile SET recovery_code_ts_ns = 7";
+        writer.execute(sql, []).unwrap();
+        assert_eq!(reader.recovery_code_since().unwrap(), Some(TsNs(7)));
+        // The table never has a second row, so nothing is searched.
+        assert_eq!(plan(&reader, RECOVERY_CODE, []), ["SCAN owner_profile"]);
+        writer.execute("DROP TABLE owner_profile", []).unwrap();
+        let error = reader.recovery_code_since().unwrap_err().to_string();
+        let start = "cannot read the table of the owner: ";
+        assert!(error.starts_with(start), "{error}");
     }
 }

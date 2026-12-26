@@ -149,10 +149,36 @@ mod tests {
 
     const OF_THE_MARKET: &str = " runtime::market_loop";
 
-    /// The market thread logs what it does in its own time.
+    /// What the thread says that reads the owner's item at the start.
+    const OF_THE_STORE: &str = " INFO runtime::owner: the owner's sign-in was read";
+
+    /// These two threads log what they do in their own time.
     fn without_the_market(log: &str) -> String {
         let lines = log.split_inclusive('\n');
-        lines.filter(|line| !line.contains(OF_THE_MARKET)).collect()
+        let is_other = |line: &&str| !line.contains(OF_THE_MARKET) && !line.contains(OF_THE_STORE);
+        lines.filter(is_other).collect()
+    }
+
+    /// The smoke test of the installed app waits for this line.
+    #[test]
+    fn t_sec_001_the_start_says_that_it_has_read_the_owners_item() {
+        let Some(folder) = child_folder() else {
+            run_alone("t_sec_001_the_start_says_that_it_has_read_the_owners_item");
+            return;
+        };
+        let dir = data(&folder, "data");
+        engine(&dir, clock()).shutdown().unwrap();
+        log::start(&dir, clock()).unwrap();
+        let _engine = engine(&dir, clock());
+        let line = format!("{OF_THE_STORE} from the secret store\n");
+        for _ in 0..5_000 {
+            let log = fs::read_to_string(dir.logs().join("intellect.log")).unwrap();
+            if log.contains(&line) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        panic!("the line is not there");
     }
 
     /// Version 2, with the id that the next record of an engine draws at `NOW + 1`. Version 1 has
@@ -552,13 +578,18 @@ mod tests {
     #[test]
     fn no_password_no_code_and_no_hash_is_in_a_file_in_a_later_answer_or_in_an_error() {
         const WRONG: &str = "a wrong password";
+        const NEW: &str = "staple the battery twice";
         let Some(folder) = child_folder() else {
             let output = run_alone(
                 "no_password_no_code_and_no_hash_is_in_a_file_in_a_later_answer_or_in_an_error",
             );
             for shown in [output.stdout, output.stderr] {
                 let shown = String::from_utf8(shown).unwrap();
-                assert!(!shown.contains(PASSWORD) && !shown.contains(WRONG));
+                assert!(
+                    ![PASSWORD, WRONG, NEW]
+                        .iter()
+                        .any(|word| shown.contains(word))
+                );
             }
             return;
         };
@@ -579,7 +610,7 @@ mod tests {
         };
 
         let refused = send(1, create, twice(WRONG));
-        let codes = [
+        let mut codes = vec![
             offered(send(2, create, twice(PASSWORD))),
             offered(send(3, login, password(PASSWORD))),
         ];
@@ -596,9 +627,33 @@ mod tests {
             send(8, confirm, code(&codes[1])),
             send(9, login, password(PASSWORD)),
             send(10, create, twice(PASSWORD)),
+        ];
+        // The three changes, each with an entry that is wrong first.
+        let (new, change) = ("owner.new_recovery_code", "owner.set_password");
+        let reauth = |entry| json!({"reauth": password(entry)});
+        let set = |entry| {
+            let mut body = json!({"password": NEW, "password_again": NEW});
+            body["reauth"] = password(entry);
+            body
+        };
+        let recover = |code: &str| json!({"recovery_code": code, "password": PASSWORD, "password_again": PASSWORD});
+        said.push(send(20, new, reauth(WRONG)));
+        codes.push(offered(send(21, new, reauth(PASSWORD))));
+        said.extend([
+            send(21, new, reauth(PASSWORD)),
+            send(22, confirm, code(&codes[2])),
+            send(23, change, set(WRONG)),
+            send(24, change, set(PASSWORD)),
+            send(25, "owner.recover", recover(&codes[1])),
+            send(26, "owner.recover", recover(&codes[2])),
+            send(27, "owner.recover", recover(&codes[2])),
+        ]);
+        codes.push(offered(send(28, login, password(PASSWORD))));
+        said.extend([
+            send(29, confirm, code(&codes[3])),
             send(11, "session.logout", json!({})),
             send(12, confirm, code(&codes[1])),
-        ];
+        ]);
         said.push(try_send(&engine, "system.status", json!({})));
         engine.shutdown().unwrap();
         said.push(send(13, login, password(PASSWORD)));
@@ -608,7 +663,8 @@ mod tests {
         let item: Value = serde_json::from_str(item.text()).unwrap();
         let mut secrets = Vec::new();
         let mut hashes = Vec::new();
-        for text in [PASSWORD, WRONG, &codes[0], &codes[1]] {
+        let codes = codes.iter().map(String::as_str);
+        for text in [PASSWORD, WRONG, NEW].into_iter().chain(codes) {
             secrets.push(text.as_bytes().to_vec());
             hashes.push(PayloadHash::of(text.as_bytes()).as_bytes().to_vec());
         }
@@ -717,7 +773,7 @@ mod tests {
         let confirm = "owner.confirm_recovery_code";
         let confirmed = try_send(&first, confirm, command(2, code)).unwrap();
         assert!(confirmed["command_id"].is_string(), "{confirmed}");
-        let code = "runtime::owner: a recovery code is in force without its record: an identifier \
+        let code = "runtime::owner: a change of the owner's sign-in has no record: an identifier \
                     cannot hold a time before 1970";
         let halts = "runtime::mode_controller::state: the platform halts: journal_append_failures";
         let lost = "runtime::mode_controller::state: a change has no record, and without one a \
@@ -739,7 +795,9 @@ mod tests {
         let start = "runtime::owner: the start could not read the owner's sign-in: Intellect \
                      cannot use the password store of this computer: it refused. Allow Intellect \
                      to use it, then try again";
-        expected.push(line("ERROR", start));
+        let item =
+            "runtime::owner: the owner's item was not read from the secret store: it refused";
+        expected.extend([item, start].map(|text| line("ERROR", text)));
         // The start does not wait for the store.
         for _ in 0..5_000 {
             if faults().len() == expected.len() {

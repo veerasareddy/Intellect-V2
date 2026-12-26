@@ -22,6 +22,9 @@ result() {
   echo "{\"step\":\"$step\",\"checks\":[{\"name\":\"the banner\",\"held\":$1,\"reason\":\"gone\"}]}" > "$file"
 }
 echo "app in $(basename "$PWD") on $(basename "$data"): ${step:-a second start}" >> "$dir/calls"
+if [ "$(basename "$data")" = owner ]; then
+  echo "a time $(cat "$dir/finds")" >> "$data/logs/intellect.log"; echo $$ > "$dir/hangs"; exec sleep 20
+fi
 case "$mode $step" in
 "banner first") result false; exit 1 ;;
 "code first" | "ends instance") result true; exit 4 ;;
@@ -86,6 +89,20 @@ instance)
 esac
 [ -z "$web_view" ] || kill "$web_view"
 [ -e "$file" ] || result true"#;
+
+/// `intellect-headless`, which makes an owner and lets them in again, or refuses with the code in
+/// `refuses`. Its log says what an app that has read the item says.
+const HEADLESS: &str = r#"
+read -r line
+mkdir -p "$2/logs"; echo "a time the owner's sign-in was read from the secret store" >> "$2/logs/intellect.log"
+password=$(printf '%s' "$line" | sed 's/.*"password":"\([^"]*\)".*/\1/')
+echo "$1 $(basename "$2"): $(printf '%s' "$line" | sed 's/.*"op":"\([^"]*\)".*/\1/')" >> "$dir/calls"
+if [ -e "$dir/refuses" ]; then echo "{\"answer\":{\"reason_code\":\"$(cat "$dir/refuses")\"}}"; exit; fi
+case "$line" in
+*owner.create*) echo "$password" > "$dir/password"; code=',"recovery_code":"a new code"' ;;
+*) [ "$password" = "$(cat "$dir/password")" ] || exit 1 ;;
+esac
+echo "{\"answer\":{\"command_id\":\"an id\"$code}}""#;
 
 /// The app ends it. When the test has ended the app, it ends with the folder of the test, and after
 /// ten minutes when nobody has removed that.
@@ -351,6 +368,74 @@ fn t_rel_015_each_installer_is_installed_checked_and_removed() {
                         the data: the installed app has read it back\n";
         assert_eq!(over, expected, "{ending}");
     }
+}
+
+/// The test on an installer with an owner in the secret store, about which the log of the app says
+/// `finds`. Gives how it ended, and what the measurement says.
+fn with_an_owner(os: &str, ending: &str, finds: &str) -> (Temp, Result<(), String>, String) {
+    let temp = setup(ending);
+    let dir = temp.0.display();
+    temp.script(store::HEADLESS, &format!("dir='{dir}'{HEADLESS}"));
+    fs::write(temp.0.join("finds"), finds).unwrap();
+    let result = test(&temp, os, ending);
+    let said = fs::read_to_string(logs(&temp, ending).join("store.txt")).unwrap_or_default();
+    (temp, result, said)
+}
+
+const FOUND: &str = "INFO the owner's sign-in was read from the secret store";
+const SILENT: &str =
+    "ERROR the owner's item was not read from the secret store: it does not answer";
+const LOST: &str = "ERROR the start could not read the owner's sign-in: there is no item";
+
+/// The answer of the program can hold a recovery code, and its input holds the password.
+#[test]
+fn t_sec_001_the_installed_app_reads_the_item_after_a_restart_and_after_an_update() {
+    let (temp, result, said) = with_an_owner("linux", "AppImage", FOUND);
+    assert_eq!(result, Ok(()));
+    let expected = "a first run: it has created the owner\n\
+                    the same program again: the password is right\n\
+                    store-first: the app has read the item\n\
+                    store-second: the app has read the item\n\
+                    store-update: the app has read the item\n";
+    assert_eq!(said, expected);
+    let on_owner = "app in run on owner: a second start\n";
+    let created = "serve owner: owner.create\nserve owner: session.login\n";
+    let (before, over) = RUNS.split_at(RUNS.rfind("app in run").unwrap());
+    let expected = format!("{before}{created}{on_owner}{on_owner}{over}{OVER}{on_owner}");
+    assert_eq!(calls(&temp), expected);
+    assert!(!runs(&temp, "hangs"), "the last app");
+    let password = fs::read_to_string(temp.0.join("password")).unwrap();
+    assert_eq!(password.trim().len(), 32);
+    for file in fs::read_dir(logs(&temp, "AppImage")).unwrap() {
+        let text = fs::read_to_string(file.unwrap().path()).unwrap();
+        assert!(!text.contains(password.trim()) && !text.contains("a new code"));
+    }
+}
+
+/// macOS may ask a person after an update, which is measured. Everywhere else the item has to be
+/// read, and nowhere may it look as if it were missing.
+#[test]
+fn t_sec_001_an_item_that_the_installed_app_cannot_read_is_said_and_only_macos_may_ask() {
+    let silent = "the app has not read the item: it does not answer";
+    let (_, result, said) = with_an_owner("macos", "dmg", SILENT);
+    assert_eq!(result, Ok(()));
+    assert_eq!(said.matches(silent).count(), 3, "{said}");
+    let (_, result, said) = with_an_owner("linux", "AppImage", SILENT);
+    assert!(result.unwrap_err().contains(&format!("store: {silent}")));
+    assert_eq!(said.matches(silent).count(), 1, "{said}");
+    let (_, result, _) = with_an_owner("macos", "dmg", LOST);
+    assert!(result.unwrap_err().contains("there is no item"));
+}
+
+#[test]
+fn t_sec_001_an_owner_who_is_not_created_fails_with_the_code_of_the_refusal() {
+    let temp = setup("AppImage");
+    let dir = temp.0.display();
+    temp.script(store::HEADLESS, &format!("dir='{dir}'{HEADLESS}"));
+    fs::write(temp.0.join("refuses"), "SECRET_STORE_UNAVAILABLE").unwrap();
+    let failed = test(&temp, "linux", "AppImage").unwrap_err();
+    let said = "store: owner.create was refused: SECRET_STORE_UNAVAILABLE";
+    assert!(failed.contains(said), "{failed}");
 }
 
 /// Each row: what is wrong, and what the failure says.

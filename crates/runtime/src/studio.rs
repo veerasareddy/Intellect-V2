@@ -14,6 +14,7 @@ use intellect_core::enums::DefinitionState::Draft;
 use intellect_core::event::{DefinitionId, EventType, SavedDefinition};
 use intellect_core::reason::Reason;
 use intellect_core::scope::InstrumentId;
+use intellect_core::time::TsNs;
 use market::registry::Registry;
 use std::sync::Arc;
 use storage::read::{NamedBy, ReadError, Reader};
@@ -30,6 +31,11 @@ impl Studio {
             definitions,
             registry,
         }
+    }
+
+    /// A moment on the clocks of New York, for a text of the platform itself.
+    pub(crate) fn local_time(&self, moment: TsNs) -> String {
+        self.registry.local_time(InstrumentId::Spy, moment)
     }
 
     /// `studio.definitions`, and the snapshot of the topic when nothing narrows it down.
@@ -54,7 +60,7 @@ impl Studio {
         reader: &Reader,
         one: &Definition,
     ) -> Result<DefinitionDetail, ReadError> {
-        let at = |ts| self.registry.local_time(InstrumentId::Spy, ts);
+        let at = |ts| self.local_time(ts);
         let applied = one.history().iter().rev();
         let applied = applied.filter_map(|step| Some((step.at, one.version(step.applied)?)));
         let versions = applied.map(|(ts, saved)| {

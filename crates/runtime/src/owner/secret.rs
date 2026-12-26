@@ -75,12 +75,34 @@ impl Item {
         })
     }
 
+    /// The same item with this password in place of the one before.
+    pub fn with_password(&self, password: &Secret) -> Result<Self, SecretError> {
+        Ok(Self {
+            password: Hash::of(password)?,
+            ..self.clone()
+        })
+    }
+
+    /// The item after the code was used: it has this password, and no code any more.
+    pub fn recovered(&self, password: &Secret) -> Result<Self, SecretError> {
+        Ok(Self {
+            recovery_code: None,
+            ..self.with_password(password)?
+        })
+    }
+
     pub fn has_code(&self) -> bool {
         self.recovery_code.is_some()
     }
 
     pub fn is_password(&self, entry: &Secret) -> Result<bool, SecretError> {
         self.password.is_of(entry)
+    }
+
+    /// `entry` as `counted` gives it. Without a code none is right.
+    pub fn is_code(&self, entry: &Secret) -> Result<bool, SecretError> {
+        let code = self.recovery_code.as_ref();
+        code.map_or(Ok(false), |code| code.is_of(entry))
     }
 
     /// `None` when the text is not an item of this build.
@@ -220,6 +242,23 @@ mod tests {
         let read = Item::read(&text).unwrap();
         assert!(read.is_password(&secret("correct horse battery")).unwrap());
         assert!(!read.is_password(&secret("Correct horse battery")).unwrap());
+        assert!(read.is_code(&secret("ABCDEFGH2345")).unwrap());
+        assert!(!read.is_code(&secret("ABCDEFGH2346")).unwrap());
+    }
+
+    /// Used up and changed are one item, so there is no moment with half of it.
+    #[test]
+    fn t_api_176_a_recovery_leaves_the_new_password_and_no_code() {
+        let (old, new, code) = (secret("an old one"), secret("a new one"), secret("ABCD"));
+        let item = Item::new(&old).unwrap();
+        assert!(!item.is_code(&secret("")).unwrap());
+        let item = item.with_code(&code).unwrap();
+        let changed = item.with_password(&new).unwrap();
+        assert!(changed.is_password(&new).unwrap() && !changed.is_password(&old).unwrap());
+        assert!(changed.is_code(&code).unwrap());
+        let recovered = item.recovered(&new).unwrap();
+        assert!(recovered.is_password(&new).unwrap() && !recovered.is_password(&old).unwrap());
+        assert!(!recovered.has_code() && !recovered.is_code(&code).unwrap());
     }
 
     #[test]

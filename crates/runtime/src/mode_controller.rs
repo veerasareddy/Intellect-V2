@@ -281,12 +281,20 @@ impl ModeController {
         Ok(!is_known && !state.answers.contains_key(&key) && permits::resume(&state).is_ok())
     }
 
-    /// `safety.resume`. `password` is what the check of the owner's password said.
+    /// How many halts this run has had. A Resume names those that were there when it was asked for.
+    pub(crate) fn halts(&self) -> u64 {
+        self.lock().halts
+    }
+
+    /// `safety.resume`. `password` is what the check of the owner's password said, and `halts` is
+    /// the number from before that check: it can wait for the secret store, and a halt that came in
+    /// the meantime is one that the owner has not seen.
     pub(crate) fn resume(
         &self,
         id: CommandId,
         key: IdempotencyKey,
         password: Result<(), Reason>,
+        halts: u64,
     ) -> Result<Accepted, EngineError> {
         let change = Change {
             operation: "safety.resume",
@@ -295,7 +303,11 @@ impl ModeController {
         };
         self.command(id, key, change, |state| {
             permits::resume(state)?;
-            password
+            password?;
+            match state.effective().halts.last() {
+                Some((newest, _)) if state.halts != halts => Err(halted_by(*newest)),
+                _ => Ok(()),
+            }
         })
     }
 

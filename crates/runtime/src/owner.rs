@@ -5,6 +5,7 @@
 //! neither. It knows whether the session is open and what a locked app may show.
 
 pub mod keychain;
+pub(crate) mod recovery;
 mod secret;
 pub(crate) mod session;
 pub mod store;
@@ -13,18 +14,20 @@ use crate::config_authority::Fault;
 use crate::engine::{Core, EngineError, ToCore};
 use api::envelope::{Accepted, CommandEnvelope, Refusal};
 use api::ops::session::{
-    OwnerConfirmRecoveryCode, OwnerCreate, Reauth, Secret, SessionLogin, SessionLogout, SignedIn,
+    OwnerConfirmRecoveryCode, OwnerCreate, OwnerNewRecoveryCode, OwnerRecover, OwnerSetPassword,
+    Reauth, Secret, SessionLogin, SessionLogout, SignedIn,
 };
 use api::ops::system::OwnerState;
 use intellect_core::event::OwnerProfileChanged;
 use intellect_core::id::{CommandId, IdempotencyKey, InstallId};
 use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
 use intellect_core::time::{Clock, MonoNs};
+use recovery::When;
 use secret::{Item, are_equal, counted, digest, new_code};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use storage::paths::DataDir;
-use store::{MARKER, SecretStore, owner_item};
+use store::{MARKER, Reads, SecretStore, marker, owner_item};
 
 pub use secret::SecretError;
 
@@ -40,11 +43,15 @@ pub(crate) struct Owner {
     /// As `OWNER_SECRET_MISSING` names it.
     data_folder: String,
     sign_in: Mutex<SignIn>,
+    /// The first answer to every key since the start, without the code that it may have had. Never
+    /// locked for long, so a sign-out waits for no store.
+    answers: Mutex<HashMap<IdempotencyKey, Result<CommandId, Refusal>>>,
 }
 
 /// What an entry is checked against. The lock is held for a whole command, so entries that come at
 /// the same time are counted one after the other.
 struct SignIn {
+    reads: Reads,
     /// `None` on a first run.
     install_id: Option<InstallId>,
     /// The owner's item, `None` until the store has given it. It then stays until the engine ends,
@@ -55,8 +62,6 @@ struct SignIn {
     wrong_in_a_row: i64,
     /// When the last wait began.
     waits_since: Option<MonoNs>,
-    /// The first answer to every key since the start, without the code that it may have had.
-    answers: HashMap<IdempotencyKey, Result<CommandId, Refusal>>,
 }
 
 impl Owner {
@@ -69,12 +74,12 @@ impl Owner {
         install_id: Option<InstallId>,
     ) -> Self {
         let sign_in = SignIn {
+            reads: Reads::new(Arc::clone(&store)),
             install_id,
             item: None,
             offered: None,
             wrong_in_a_row: 0,
             waits_since: None,
-            answers: HashMap::new(),
         };
         Self {
             core,
@@ -82,6 +87,7 @@ impl Owner {
             store,
             data_folder: dir.path().display().to_string(),
             sign_in: Mutex::new(sign_in),
+            answers: Mutex::default(),
         }
     }
 
@@ -90,10 +96,13 @@ impl Owner {
     pub fn read_ahead(&self) {
         let mut sign_in = self.sign_in();
         let read = match sign_in.install_id {
-            Some(install_id) => self.item(&mut sign_in, &install_id).map(drop),
+            // The smoke test of the installed app waits for this line, or for the one of a failure.
+            Some(install_id) => self
+                .item(&mut sign_in, &install_id)
+                .map(|_| tracing::info!("the owner's sign-in was read from the secret store")),
             None => {
                 // One that cannot be read changes nothing.
-                let earlier = matches!(self.store.read(MARKER), Ok(Some(_)));
+                let earlier = matches!(sign_in.reads.read(MARKER), Ok(Some(_)));
                 self.core
                     .ask(move |core| core.owner.earlier_install = earlier)
             }
@@ -131,8 +140,7 @@ impl Owner {
             sign_in.install_id = Some(install_id);
             sign_in.item = Some(item);
             sign_in.offered = Some(digest(&code));
-            let marker = Secret::new("An owner was created on this computer".to_owned());
-            if let Err(error) = self.store.write(MARKER, &marker) {
+            if let Err(error) = self.store.write(MARKER, &marker()) {
                 tracing::warn!("the marker is not in the secret store: {error}");
             }
             Ok(signed_in(command_id, Some(code)))
@@ -143,11 +151,11 @@ impl Owner {
     pub fn login(&self, command: CommandEnvelope<SessionLogin>) -> Result<SignedIn, EngineError> {
         self.once(command.idempotency_key, |sign_in| {
             sign_in.check_wait(self.clock.mono_ns())?;
-            let is_right = self.is_right(sign_in, &command.body.password)?;
-            sign_in.count(is_right, self.clock.mono_ns())?;
-            let code = match &sign_in.item {
-                Some(item) if !item.has_code() => Some(new_code()?),
-                _ => None,
+            let (_, item) =
+                self.entered(sign_in, |item| item.is_password(&command.body.password))?;
+            let code = match item.has_code() {
+                true => None,
+                false => Some(new_code()?),
             };
             self.core.ask(Core::open_session)?;
             sign_in.offered = code.as_ref().map(digest);
@@ -155,9 +163,9 @@ impl Owner {
         })
     }
 
-    /// `session.logout`.
+    /// `session.logout`. It checks nothing, so it waits for no entry that is being checked.
     pub fn logout(&self, command: CommandEnvelope<SessionLogout>) -> Result<Accepted, EngineError> {
-        let answer = self.once(command.idempotency_key, |_| {
+        let answer = self.answered(command.idempotency_key, || {
             self.core.ask(Core::end_session)?;
             Ok(signed_in(command.command_id, None))
         });
@@ -170,16 +178,9 @@ impl Owner {
         command: CommandEnvelope<OwnerConfirmRecoveryCode>,
     ) -> Result<Accepted, EngineError> {
         let (command_id, key) = (command.command_id, command.idempotency_key);
-        let answer = self.once(key, |sign_in| {
-            let earlier = self
-                .core
-                .ask(move |core| core.command_of(&key, command_id))?;
-            // A journal that cannot be read holds up no change of the sign-in.
-            if let Ok(Some(earlier)) = earlier {
-                return Ok(signed_in(earlier, None));
-            }
+        let answer = self.once_recorded(command_id, key, |sign_in| {
             let code = counted(&command.body.recovery_code);
-            let (Some(install_id), Some(item)) = (&sign_in.install_id, &sign_in.item) else {
+            let (Some(install_id), Some(item)) = (sign_in.install_id, &sign_in.item) else {
                 return Err(not_offered());
             };
             let digest = digest(&code);
@@ -189,21 +190,82 @@ impl Owner {
             {
                 return Err(not_offered());
             }
+            if !item.has_code() {
+                // With the new code the item would no longer show that the one before was used.
+                self.find_recovery()?;
+            }
             let item = item.with_code(&code)?;
-            self.write(install_id, &item)?;
-            sign_in.item = Some(item);
+            self.change(sign_in, install_id, item)?;
             sign_in.offered = None;
             let confirmed = OwnerProfileChanged::RecoveryCodeConfirmed;
-            let recorded = self
-                .core
-                .ask(move |core| core.record_owner(command_id, key, confirmed))?;
-            if let Err(fault) = recorded {
-                // The item is what counts.
-                tracing::error!("a recovery code is in force without its record: {fault}");
-            }
+            self.record(move |core| core.record_owner(command_id, key, confirmed))?;
             Ok(signed_in(command_id, None))
         });
         Ok(answer?.accepted)
+    }
+
+    /// `owner.set_password`. The session goes on.
+    pub fn set_password(
+        &self,
+        command: CommandEnvelope<OwnerSetPassword>,
+    ) -> Result<Accepted, EngineError> {
+        let (command_id, key) = (command.command_id, command.idempotency_key);
+        let body = command.body;
+        let answer = self.once_recorded(command_id, key, |sign_in| {
+            let old = asked_again("owner.set_password", body.reauth)?;
+            sign_in.check_wait(self.clock.mono_ns())?;
+            check_new(&body.password, &body.password_again)?;
+            let (install_id, item) = self.entered(sign_in, |item| item.is_password(&old))?;
+            // The check of the old one takes its time, and the session may have ended in it.
+            self.core
+                .ask(|core| core.check_session("owner.set_password"))??;
+            self.change(sign_in, install_id, item.with_password(&body.password)?)?;
+            let changed = OwnerProfileChanged::PasswordChanged;
+            self.record(move |core| core.record_owner(command_id, key, changed))?;
+            Ok(signed_in(command_id, None))
+        });
+        Ok(answer?.accepted)
+    }
+
+    /// `owner.recover`. It opens no session and ends one that is open: whoever holds the code and
+    /// not the password is not the one who opened it, as far as the engine can know. The new
+    /// password and the end of the code are one write, so no stop leaves a used code that works.
+    pub fn recover(&self, command: CommandEnvelope<OwnerRecover>) -> Result<Accepted, EngineError> {
+        let (command_id, key) = (command.command_id, command.idempotency_key);
+        let body = command.body;
+        let answer = self.once_recorded(command_id, key, |sign_in| {
+            sign_in.check_wait(self.clock.mono_ns())?;
+            check_new(&body.password, &body.password_again)?;
+            let code = counted(&body.recovery_code);
+            let (install_id, item) = self.entered(sign_in, |item| item.is_code(&code))?;
+            self.change(sign_in, install_id, item.recovered(&body.password)?)?;
+            sign_in.offered = None;
+            self.record(move |core| {
+                core.end_session();
+                core.record_recovery(When::Now(command_id), key)
+            })?;
+            Ok(signed_in(command_id, None))
+        });
+        Ok(answer?.accepted)
+    }
+
+    /// `owner.new_recovery_code`. The new one is in memory only until it is confirmed, and the one
+    /// before it works on until then.
+    pub fn new_recovery_code(
+        &self,
+        command: CommandEnvelope<OwnerNewRecoveryCode>,
+    ) -> Result<SignedIn, EngineError> {
+        let reauth = command.body.reauth;
+        self.once(command.idempotency_key, |sign_in| {
+            let password = asked_again("owner.new_recovery_code", reauth)?;
+            sign_in.check_wait(self.clock.mono_ns())?;
+            self.entered(sign_in, |item| item.is_password(&password))?;
+            self.core
+                .ask(|core| core.check_session("owner.new_recovery_code"))??;
+            let code = new_code()?;
+            sign_in.offered = Some(digest(&code));
+            Ok(signed_in(command.command_id, Some(code)))
+        })
     }
 
     /// Asks for the password again before a command that needs it (19 §1), and hands the answer to
@@ -219,27 +281,39 @@ impl Owner {
     ) -> Result<A, EngineError> {
         let mut sign_in = self.sign_in();
         let is_asked = is_asked()?;
-        let Some(Reauth { password }) = reauth.filter(|_| is_asked) else {
-            // Also when it was not asked: the command never goes on without it.
-            let evidence = [("operation", text(operation))];
-            return then(Err(Reason::new(ReasonCode::ReauthRequired, evidence)));
+        // Also when it was not asked: the command never goes on without it.
+        let password = match asked_again(operation, reauth.filter(|_| is_asked)) {
+            Ok(password) => password,
+            Err(missing) => return then(Err(missing)),
         };
         if let Err(waits) = sign_in.check_wait(self.clock.mono_ns()) {
             return then(Err(waits));
         }
-        let is_right = self.is_right(&mut sign_in, &password)?;
-        then(sign_in.count(is_right, self.clock.mono_ns()))
+        let found = self.find(&mut sign_in, |item| item.is_password(&password))?;
+        then(sign_in.count(found, self.clock.mono_ns()).map(drop))
     }
 
-    fn is_right(&self, sign_in: &mut SignIn, password: &Secret) -> Result<bool, EngineError> {
-        match sign_in.install_id {
-            Some(install_id) => {
-                let item = self.item(sign_in, &install_id)?;
-                Ok(item.is_password(password)?)
-            }
-            // Without an owner no password is right.
-            None => Ok(false),
-        }
+    /// Counts an entry and gives what it was right for.
+    fn entered(
+        &self,
+        sign_in: &mut SignIn,
+        is_right: impl FnOnce(&Item) -> Result<bool, SecretError>,
+    ) -> Result<(InstallId, Item), EngineError> {
+        let found = self.find(sign_in, is_right)?;
+        Ok(sign_in.count(found, self.clock.mono_ns())?)
+    }
+
+    /// `None` when the entry is wrong. Without an owner every one is.
+    fn find(
+        &self,
+        sign_in: &mut SignIn,
+        is_right: impl FnOnce(&Item) -> Result<bool, SecretError>,
+    ) -> Result<Option<(InstallId, Item)>, EngineError> {
+        let Some(install_id) = sign_in.install_id else {
+            return Ok(None);
+        };
+        let item = self.item(sign_in, &install_id)?;
+        Ok(is_right(item)?.then(|| (install_id, item.clone())))
     }
 
     /// Runs `first` only for a key that this engine has not answered yet (REQ-A-017). Any other one
@@ -250,18 +324,47 @@ impl Owner {
         first: impl FnOnce(&mut SignIn) -> Result<SignedIn, EngineError>,
     ) -> Result<SignedIn, EngineError> {
         let mut sign_in = self.sign_in();
-        if let Some(answer) = sign_in.answers.get(&key) {
-            let answer = answer.clone().map_err(EngineError::Refused);
+        self.answered(key, || first(&mut sign_in))
+    }
+
+    /// The same for a command with a record, whose key can have its answer from an earlier run.
+    fn once_recorded(
+        &self,
+        command_id: CommandId,
+        key: IdempotencyKey,
+        first: impl FnOnce(&mut SignIn) -> Result<SignedIn, EngineError>,
+    ) -> Result<SignedIn, EngineError> {
+        self.once(key, |sign_in| {
+            let earlier = self
+                .core
+                .ask(move |core| core.command_of(&key, command_id))?;
+            match earlier {
+                Ok(Some(earlier)) => Ok(signed_in(earlier, None)),
+                // A journal that cannot be read holds up no change of the sign-in.
+                Ok(None) | Err(_) => first(sign_in),
+            }
+        })
+    }
+
+    fn answered(
+        &self,
+        key: IdempotencyKey,
+        first: impl FnOnce() -> Result<SignedIn, EngineError>,
+    ) -> Result<SignedIn, EngineError> {
+        let answers = || self.answers.lock().unwrap_or_else(PoisonError::into_inner);
+        let earlier = answers().get(&key).cloned();
+        if let Some(answer) = earlier {
+            let answer = answer.map_err(EngineError::Refused);
             return answer.map(|command_id| signed_in(command_id, None));
         }
-        let answer = first(&mut sign_in);
+        let answer = first();
         let kept = match &answer {
             Ok(answer) => Ok(answer.accepted.command_id),
             Err(EngineError::Refused(refusal)) => Err(refusal.clone()),
             // That is no answer, so the key can still get one.
             Err(_) => return answer,
         };
-        sign_in.answers.insert(key, kept);
+        answers().insert(key, kept);
         answer
     }
 
@@ -272,14 +375,20 @@ impl Owner {
         install_id: &InstallId,
     ) -> Result<&'a Item, EngineError> {
         if sign_in.item.is_none() {
-            let stored = self.store.read(&owner_item(install_id));
-            let stored = stored.map_err(Reason::from)?;
+            let stored = sign_in.reads.read(&owner_item(install_id));
+            let stored = stored.map_err(|error| {
+                tracing::error!("the owner's item was not read from the secret store: {error}");
+                Reason::from(error)
+            })?;
             sign_in.item = stored.as_ref().and_then(Item::read);
             let state = match sign_in.item {
                 Some(_) => OwnerState::Present,
                 None => OwnerState::SecretMissing,
             };
             self.core.ask(move |core| core.owner.state = state)?;
+            if sign_in.item.as_ref().is_some_and(|item| !item.has_code()) {
+                self.find_recovery()?;
+            }
         }
         sign_in.item.as_ref().ok_or_else(|| {
             let evidence = [("data_folder", text(&self.data_folder))];
@@ -290,6 +399,36 @@ impl Owner {
     fn write(&self, install_id: &InstallId, item: &Item) -> Result<(), EngineError> {
         let written = self.store.write(&owner_item(install_id), &item.written()?);
         Ok(written.map_err(Reason::from)?)
+    }
+
+    /// A change of the sign-in is one write of the whole item. A stop before it leaves the old one
+    /// and a stop after it the new one, and what is in memory follows the store.
+    fn change(
+        &self,
+        sign_in: &mut SignIn,
+        install_id: InstallId,
+        item: Item,
+    ) -> Result<(), EngineError> {
+        self.write(&install_id, &item)?;
+        sign_in.item = Some(item);
+        Ok(())
+    }
+
+    /// Makes the record of a change that is in force. The item is what counts, so a record that is
+    /// not durable is missing from the history and from nothing else.
+    fn record(
+        &self,
+        make: impl FnOnce(&mut Core) -> Result<(), Fault> + Send + 'static,
+    ) -> Result<(), EngineError> {
+        if let Err(fault) = self.core.ask(make)? {
+            tracing::error!("a change of the owner's sign-in has no record: {fault}");
+        }
+        Ok(())
+    }
+
+    /// For an item without a code: whether a recovery took it whose record was lost.
+    fn find_recovery(&self) -> Result<(), EngineError> {
+        self.record(Core::find_recovery)
     }
 
     fn sign_in(&self) -> MutexGuard<'_, SignIn> {
@@ -319,11 +458,11 @@ impl SignIn {
         Err(Reason::new(ReasonCode::SignInWait, evidence))
     }
 
-    /// Counts an entry that was compared. A wrong one is refused.
-    fn count(&mut self, is_right: bool, now: MonoNs) -> Result<(), Reason> {
-        if is_right {
+    /// Counts an entry that was compared. A wrong one, which has found nothing, is refused.
+    fn count<T>(&mut self, found: Option<T>, now: MonoNs) -> Result<T, Reason> {
+        if let Some(found) = found {
             self.wrong_in_a_row = 0;
-            return Ok(());
+            return Ok(found);
         }
         self.wrong_in_a_row += 1;
         if self.wrong_in_a_row >= WAIT_FROM {
@@ -335,6 +474,13 @@ impl SignIn {
         )];
         Err(Reason::new(ReasonCode::SignInRefused, evidence))
     }
+}
+
+/// The password in the body of a command that asks for it again.
+fn asked_again(operation: &str, reauth: Option<Reauth>) -> Result<Secret, Reason> {
+    let evidence = [("operation", text(operation))];
+    let missing = || Reason::new(ReasonCode::ReauthRequired, evidence);
+    reauth.map(|reauth| reauth.password).ok_or_else(missing)
 }
 
 /// The only rule for a new password. A character is one of Unicode, not a byte.
@@ -378,6 +524,9 @@ fn text(value: &str) -> EvidenceValue {
 
 #[cfg(test)]
 mod tests {
+    mod changes;
+    mod slow;
+
     use crate::engine::Engine;
     use crate::engine::tests::{
         NO_DAY, NOW, Temp, break_reader, call, clock, command, id, open_session, send,
@@ -392,7 +541,7 @@ mod tests {
     use intellect_core::time::{Clock, MonoNs, TsNs, VirtualClock};
     use serde_json::{Value, json};
     use std::collections::BTreeMap;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use std::thread;
     use std::time::Duration;
@@ -409,6 +558,12 @@ mod tests {
         /// The answer for every item whose name ends with the text.
         fault: Mutex<Option<(&'static str, StoreError)>>,
         was_read: AtomicBool,
+        /// How many writes have begun.
+        writes: AtomicUsize,
+        /// Whoever has it holds up every call from its beginning on, as long as they like.
+        turn: Mutex<()>,
+        /// Whether an entry waits for a moment only.
+        is_impatient: AtomicBool,
     }
 
     impl Store {
@@ -431,15 +586,25 @@ mod tests {
     impl SecretStore for Store {
         fn read(&self, name: &str) -> Result<Option<Secret>, StoreError> {
             self.was_read.store(true, Ordering::Release);
+            let _turn = self.turn.lock();
             self.check(name)?;
             Ok(self.items().remove(name).map(Secret::new))
         }
 
         fn write(&self, name: &str, item: &Secret) -> Result<(), StoreError> {
+            self.writes.fetch_add(1, Ordering::SeqCst);
+            let _turn = self.turn.lock();
             self.check(name)?;
             let mut items = self.items.lock().unwrap();
             items.insert(name.to_owned(), item.text().to_owned());
             Ok(())
+        }
+
+        fn patience(&self) -> Duration {
+            match self.is_impatient.load(Ordering::SeqCst) {
+                true => Duration::from_millis(100),
+                false => Duration::from_secs(60),
+            }
         }
     }
 

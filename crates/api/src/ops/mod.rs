@@ -59,6 +59,27 @@ pub const OPERATIONS: &[Operation] = &[
     },
     Operation {
         kind: Kind::Command,
+        name: "owner.set_password",
+        owner: "api (session)",
+        test_id: "T-API-175",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Command,
+        name: "owner.recover",
+        owner: "api (session)",
+        test_id: "T-API-176",
+        while_locked: true,
+    },
+    Operation {
+        kind: Kind::Command,
+        name: "owner.new_recovery_code",
+        owner: "api (session)",
+        test_id: "T-API-177",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Command,
         name: "owner.finish_setup",
         owner: "api (session)",
         test_id: "T-API-178",

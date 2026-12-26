@@ -1,5 +1,4 @@
-//! The owner and their session (19 §4, 21 §5): `COMMAND owner.create`, `COMMAND session.login`,
-//! `COMMAND session.logout`, `COMMAND owner.confirm_recovery_code` and `COMMAND owner.finish_setup`.
+//! The owner and their session (19 §4, 21 §5): the commands `owner.…` and `session.…`.
 
 use crate::envelope::Accepted;
 use serde::de::Error;
@@ -84,10 +83,11 @@ pub struct SessionLogin {
     pub password: Secret,
 }
 
-/// The answer to an accepted `owner.create` or `session.login`: the session is open.
+/// The answer to an accepted `owner.create`, `session.login` or `owner.new_recovery_code`: the
+/// session is open.
 ///
-/// The code is there while none is confirmed. The answer to a resend has none, so a page that did
-/// not see it gets another one at the next sign-in.
+/// At a sign-in the code is there while none is confirmed. The answer to a resend has none, so a
+/// page that did not see it asks for another one, or gets it at the next sign-in.
 #[derive(Debug, Serialize, TS)]
 pub struct SignedIn {
     #[serde(flatten)]
@@ -109,6 +109,39 @@ pub struct SessionLogout {}
 pub struct OwnerConfirmRecoveryCode {
     #[ts(type = "string")]
     pub recovery_code: Secret,
+}
+
+/// The body of `owner.set_password`. Its accepted answer is `Accepted`.
+#[derive(Debug, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerSetPassword {
+    #[ts(type = "string")]
+    pub password: Secret,
+    #[ts(type = "string")]
+    pub password_again: Secret,
+    // Without it the command is refused with `REAUTH_REQUIRED`.
+    pub reauth: Option<Reauth>,
+}
+
+/// The body of `owner.recover`. Its accepted answer is `Accepted`: it opens no session.
+#[derive(Debug, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerRecover {
+    #[ts(type = "string")]
+    pub recovery_code: Secret,
+    #[ts(type = "string")]
+    pub password: Secret,
+    #[ts(type = "string")]
+    pub password_again: Secret,
+}
+
+/// The body of `owner.new_recovery_code`. Its accepted answer is `SignedIn` with the code, which
+/// counts from its confirmation on. Until then the code before it does.
+#[derive(Debug, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerNewRecoveryCode {
+    // Without it the command is refused with `REAUTH_REQUIRED`.
+    pub reauth: Option<Reauth>,
 }
 
 /// The body of `owner.finish_setup`: whether the set-up list comes back at the next start. Its
@@ -195,10 +228,92 @@ mod tests {
     }
 
     #[test]
+    fn t_api_175_a_new_password_comes_twice_and_with_the_old_one() {
+        let body = json!({"password": "a", "password_again": "b", "reauth": {"password": "c"}});
+        let read_whole = read::<OwnerSetPassword>(body).unwrap().body;
+        assert_eq!(read_whole.password.text(), "a");
+        assert_eq!(read_whole.password_again.text(), "b");
+        assert_eq!(read_whole.reauth.unwrap().password.text(), "c");
+        // Refused later, with its own reason.
+        let without = read::<OwnerSetPassword>(json!({"password": "a", "password_again": "a"}));
+        assert!(without.unwrap().body.reauth.is_none());
+        for (body, problem) in [
+            (json!({"password": "a"}), "missing field `password_again`"),
+            (json!({"password_again": "a"}), "missing field `password`"),
+            (
+                json!({"password": "a", "password_again": "a", "more": 1}),
+                "unknown field `more`",
+            ),
+        ] {
+            let refused = read::<OwnerSetPassword>(body).unwrap_err();
+            assert!(refused.contains(problem), "{refused}");
+        }
+    }
+
+    #[test]
+    fn t_api_176_a_recovery_carries_the_code_and_the_new_password_twice() {
+        let body = json!({"recovery_code": "a", "password": "b", "password_again": "c"});
+        let read_whole = read::<OwnerRecover>(body).unwrap().body;
+        assert_eq!(read_whole.recovery_code.text(), "a");
+        assert_eq!(read_whole.password.text(), "b");
+        assert_eq!(read_whole.password_again.text(), "c");
+        for (body, problem) in [
+            (
+                json!({"password": "a", "password_again": "a"}),
+                "missing field `recovery_code`",
+            ),
+            (
+                json!({"recovery_code": "a", "password": "a"}),
+                "missing field `password_again`",
+            ),
+            (
+                json!({"recovery_code": "a", "password_again": "a"}),
+                "missing field `password`",
+            ),
+            (
+                json!({"recovery_code": "a", "password": "a", "password_again": "a", "more": 1}),
+                "unknown field `more`",
+            ),
+        ] {
+            let refused = read::<OwnerRecover>(body).unwrap_err();
+            assert!(refused.contains(problem), "{refused}");
+        }
+    }
+
+    #[test]
+    fn t_api_177_a_new_code_is_asked_for_with_the_password() {
+        let read_whole = read::<OwnerNewRecoveryCode>(json!({"reauth": {"password": "a"}}));
+        let reauth = read_whole.unwrap().body.reauth.unwrap();
+        assert_eq!(reauth.password.text(), "a");
+        let without = read::<OwnerNewRecoveryCode>(json!({}));
+        assert!(without.unwrap().body.reauth.is_none());
+        let refused = read::<OwnerNewRecoveryCode>(json!({"more": 1})).unwrap_err();
+        assert!(refused.contains("unknown field `more`"), "{refused}");
+    }
+
+    #[test]
     fn no_refusal_and_no_debug_text_repeats_a_secret() {
         // As a number, in a list and in an object serde would name what it found.
         for value in [json!(8_675_309), json!(["8675309"]), json!({"8675309": 1})] {
+            let set = |password: &Value, again: &Value, old: &Value| {
+                let reauth = json!({"password": old});
+                let body = json!({"password": password, "password_again": again, "reauth": reauth});
+                read::<OwnerSetPassword>(body).err()
+            };
+            let recover = |code: &Value, password: &Value, again: &Value| {
+                let body =
+                    json!({"recovery_code": code, "password": password, "password_again": again});
+                read::<OwnerRecover>(body).err()
+            };
+            let none = &json!("");
             let refused = [
+                set(&value, none, none),
+                set(none, &value, none),
+                set(none, none, &value),
+                recover(&value, none, none),
+                recover(none, &value, none),
+                recover(none, none, &value),
+                read::<OwnerNewRecoveryCode>(json!({"reauth": {"password": value}})).err(),
                 read::<SessionLogin>(json!({"password": value})).err(),
                 read::<OwnerCreate>(json!({"password": value, "password_again": ""})).err(),
                 read::<OwnerCreate>(json!({"password": "", "password_again": value})).err(),
@@ -219,7 +334,22 @@ mod tests {
         let confirm = OwnerConfirmRecoveryCode {
             recovery_code: secret(),
         };
+        let reauth = || Some(Reauth { password: secret() });
+        let set = OwnerSetPassword {
+            password: secret(),
+            password_again: secret(),
+            reauth: reauth(),
+        };
+        let recover = OwnerRecover {
+            recovery_code: secret(),
+            password: secret(),
+            password_again: secret(),
+        };
+        let new_code = OwnerNewRecoveryCode { reauth: reauth() };
         let texts = [
+            format!("{set:?}"),
+            format!("{recover:?}"),
+            format!("{new_code:?}"),
             format!("{:?}", secret()),
             format!("{create:?}"),
             format!("{login:?}"),
@@ -284,6 +414,20 @@ mod tests {
         assert_eq!(
             OwnerConfirmRecoveryCode::decl(cfg),
             "type OwnerConfirmRecoveryCode = { recovery_code: string, };"
+        );
+        assert_eq!(
+            OwnerSetPassword::decl(cfg),
+            "type OwnerSetPassword = { password: string, password_again: string, \
+             reauth: Reauth | null, };"
+        );
+        assert_eq!(
+            OwnerRecover::decl(cfg),
+            "type OwnerRecover = { recovery_code: string, password: string, \
+             password_again: string, };"
+        );
+        assert_eq!(
+            OwnerNewRecoveryCode::decl(cfg),
+            "type OwnerNewRecoveryCode = { reauth: Reauth | null, };"
         );
         assert_eq!(
             OwnerFinishSetup::decl(cfg),
