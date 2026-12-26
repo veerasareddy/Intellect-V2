@@ -14,16 +14,17 @@
 - **You should know:** four of your limits count all accounts together; live, paper and Dry Run are counted each by itself. With 5 open positions allowed and two live accounts, it is 5 together, not 5 each (points 9 and 28).
 - **You should know: a sell order of the app that got lost can hold an exit until the broker says what became of it,** at worst until the contract expires. Your word that it never arrived does not free the exit, and Flatten does not either. You can sell at the broker yourself; if the lost order fills after that, you end up short (point 25). No rule changes here.
 - **You should know: when the broker names fewer contracts than the app counts, the last ones wait.** The app counts 11, the broker names 10, and 10 are sold. The last one may not exist. It waits for the broker's next report, with a critical alert. Look at the broker first: sell there only if it still shows the contract, because otherwise you open a short position (point 26).
+- **You should know: when the password store of your computer does not answer, nobody may know for a while whether your new password or recovery code was stored.** The old and the new one then both work, until the store shows the new one or you start the app again. So a password that somebody else knows can still open the app in that time. The app says so. Keep both, also after that start: only the stored one works then (point 30).
 
 No limit and no default has another value, and there is no new page.
 
 **Changes the wording of six requirements:** REQ-SAF-004 and REQ-PRT-014 (point 3), REQ-PRT-017 (point 26), REQ-PRT-011 (point 14), REQ-UI-017 (point 12) and REQ-RSH-006 (point 13). None is added or retired.
 **Changes what an order means:** points 1, 2, 3, 24, 26 and 29. Point 3 delays an exit, against the rule that risk reduction always goes. **Changes who decides:** point 13, because an approval can end without a command of the owner that names it. **Changes durability:** points 17 and 18.
 **No identity changes.**
-**Amends:** 01 (those six), 09 §6, 04 §6, 05 §1a, §3 (`mono_ns`) and the reserved names of §5, 08 §Order (T-FSM-367, 369 and 371, new; T-FSM-039; "What counts as more" and "The time of an entry", new), §Protection (T-FSM-045, 159), §Stop ladder (T-FSM-068, 069, 277, 280, 281, 301, 308; T-FSM-370, "A rung has a number" and "The one try", new), §Venue
+**Amends:** 01 (those six), 09 §6, 04 §6, 05 §1a, §3 (`mono_ns`), the reserved names of §5 and there two new pairs of `SECRET_STORE_UNAVAILABLE`, 08 §Order (T-FSM-367, 369 and 371, new; T-FSM-039; "What counts as more" and "The time of an entry", new), §Protection (T-FSM-045, 159), §Stop ladder (T-FSM-068, 069, 277, 280, 281, 301, 308; T-FSM-370, "A rung has a number" and "The one try", new), §Venue
 connection (T-FSM-079, 084; T-FSM-368, new; "The first list after a start or a reconnect", new), §Platform mode (T-FSM-230, 326) and §Update by hand (T-FSM-330, 364; three paragraphs), 10 §2, §3, §3b and §4, 12 §4, §9.1, §9.5 and §9.10,
-13 §1, §2, §5, §5a and §5c, 16 §7 and §8, 17 §3, 18 (`ladder.reprices` and `ladder.round_pause_ms`, one sentence each), 19 §1 to §5, 20 (`database_integrity`), 21 §3 and §5, 25 §7, 26 (T-CONF-008; scenario 90; scenarios 115, 116 and 117, new), 28 (one row of the page rules, F4), 30 §3 to §6 and T-RSK-003, 31 §5a, 33 §5, and
-in the M1 list twenty-five tasks, two of them new, the packages P42 and P51 with rule 3 of §4, and the proof of §9.
+13 §1, §2, §5, §5a and §5c, 16 §7 and §8, 17 §3, 18 (`ladder.reprices` and `ladder.round_pause_ms`, one sentence each), 19 §1 to §5, 20 (`database_integrity`), 21 §2, §3 and §5, 25 §7, 26 (T-CONF-008; scenarios 90 and 104; scenarios 115, 116 and 117, new), 28 (one row of the page rules, F4), 30 §3 to §6 and T-RSK-003, 31 §5a, 33 §5, and
+in the M1 list twenty-nine tasks, two of them new, the packages P33, P42 and P51 with rule 3 of §4, two rounds, §7, and the proof of §9.
 **Keeps unchanged:** every setting with its default and its bounds, every table with its columns, and every state of 08. Five transitions are new. Four reason codes, two alerts, one cause of a record and six fields are new:
 `quit_waits` and `session` of `system.status`, `over` of the topic `player`, `position_unconfirmed` in an exit and in the flatten, and `scanners` in the record of a live approval. No crate is added.
 **Changes a rule of the owner's own, and is part of what the owner freezes:** rule 4 in §5 of `CLAUDE.md`. In place of "risk reduction stays allowed." it then reads: "risk reduction stays allowed. A sell can still wait for the causes
@@ -112,7 +113,7 @@ All readings about limits stand here together. Points 5 to 11 are built in M1-27
 15. **Two smaller places.** "The position is seen" was defined nowhere and nothing needs it, so the words and `LADDER_TO_MKT:POSITION_NOT_SEEN` go: what is held is what the ledger says. And a step whose record could not be stored in time is decided again
     at once when a record can be stored, with at most one new order for one event. While none can be stored, the exit is held. *Built by* M1-31.
 
-Points 24 to 29 came later, so their numbers stand out of order.
+Points 24 to 30 came later, so their numbers stand out of order.
 
 24. **A refused exit that still has room.** This changes P25 of ADR-0041.
     *Today* (T-FSM-308, T-FSM-279) an exit that the engine's last check refused waits one `ladder.round_pause_ms`. *Wrong:* 11 are asked and there is room for 10, and the 10 wait too. *New:* after a refusal for the sell bound, or because the contract is set apart (`SELL_OVERLAP`, for example
@@ -156,10 +157,12 @@ Points 24 to 29 came later, so their numbers stand out of order.
 22. **The page.** What the host and the page do around the heartbeat is written down as built (19 §5, M1-98). A question that a page asks by itself is no activity and does not keep the app unlocked (21 §5, built for the market; M1-70 for the rest). A Quit
     that waits for the check of the data is carried in one new field, `quit_waits` of `system.status`; the start page shows it (M1-108).
 27. **What the page of the sample day could not know.** A locked page could not tell that a session is loaded, so it could not show "Leave", as 33 §5 asks. `system.status` gets `session`, with the session and its kind. The topic `player` gets
-    `over`, true from the last message of the day on. Two things are written down as built: a start that fails rejects every call with `{"start_failed": reason}`, and `not_loaded` also ends with a LOAD that is refused. The starting capital gets an upper bound of 1,000,000,000 USD, so that no money of a run leaves the range that can be stored (19 §4). A copy of the owner's ACTIVE strategies brings the PAUSED scanners along that these name, because 12 lets a strategy listen to them. *Built by* M1-42; the page by M1-72.
+    `over`, true from the last message of the day on. Two things are written down as built: a start that fails rejects every call with `{"start_failed": reason}`, and `not_loaded` also ends with a LOAD that is refused. The starting capital gets an upper bound of 1,000,000,000 USD, so that no money of a run leaves the range that can be stored (19 §4). A copy of the owner's ACTIVE strategies brings the PAUSED scanners along that these name, because 12 lets a strategy name them. They stay paused and give no signal. *Built by* M1-42; the page by M1-72.
 30. **A password store that does not say whether it stored something.** *Today* `SECRET_STORE_UNAVAILABLE` knows three causes: locked, none, refused. *Wrong:* on Linux a slow store can keep a new password or a new recovery code and still report an error. "It is locked" is then not true, and an owner who throws the new paper away
-    may hold only the one that no longer counts. *New:* the engine reads the item back. While it cannot, the old one and the new one both count, until the store has answered or the app has started again; then what is stored counts. The code gets a fourth pair for this: "it did not answer, so nobody knows yet whether the change was stored", "Keep
-    the old and the new sign-in at hand". *Built by* M1-65; the pair is added to 05 §5 after the freeze.
+    may hold only the one that no longer counts. *New:* the engine reads the item back. While that does not show the new state, the old one and the new one both count, each as a whole with its password, its recovery code and its TOTP (21 §5). It ends when the item shows the new state, when a
+    later change is stored, or when the app starts again; then what is stored counts. An item that still shows the old state ends nothing, because the write can still arrive. **The price:** an old password that somebody knows opens the app that much longer. A read without an answer changes nothing; after an update macOS asks the
+    owner on the screen, and gives no answer until they have answered. The code gets two more pairs. A write: "it did not answer, so nobody knows yet whether the change was stored", "Keep the old and the new sign-in at hand". A read, and `owner.create`, which has no old sign-in: "it does not answer",
+    "Answer the question of your computer if there is one, or wait a moment". *Built by* M1-65; the pairs are added to 05 §5 after the freeze.
 23. **Four reason codes.** Each task writes its entry into 05 §5 with its refusal path. `SESSION_NOT_LOADED` is the reason in `not_loaded` when no other code fits. Its text is true in all its cases: no data to copy or read, a data file that needs
     this build's form first, no folder for the run, or any other cause that keeps the run from beginning.
 
@@ -184,7 +187,7 @@ Points 24 to 29 came later, so their numbers stand out of order.
 | 01 | REQ-SAF-004, REQ-PRT-014; REQ-PRT-017; REQ-PRT-011; REQ-UI-017; REQ-RSH-006 | 3; 26; 14; 12; 13 |
 | 09 | §6, "Protection while RECONCILING" | 26 |
 | 04 | §6, steps 1, 2 and 4, "Halted before step 3 is done" | 3, 17 |
-| 05 | §1a, a new paragraph; §3, `mono_ns`; §5, the reserved names; one sentence in the text of `SELL_WOULD_EXCEED_LONG`, whose entry comes with P22; a fourth pair of `SECRET_STORE_UNAVAILABLE`, whose entry changes after the freeze | 4; 29; 23, 28; 24; 30 |
+| 05 | §1a, a new paragraph; §3, `mono_ns`; §5, the reserved names; one sentence in the text of `SELL_WOULD_EXCEED_LONG`, whose entry comes with P22; a fourth and a fifth pair of `SECRET_STORE_UNAVAILABLE`, whose entry changes after the freeze | 4; 29; 23, 28; 24; 30 |
 | 08 | §Order: T-FSM-039, 367, 369, the table of events, "What counts as more"; T-FSM-371, "The time of an entry" | 1, 2; 29 |
 | 08 | §Protection, T-FSM-045 and 159; §Venue connection, T-FSM-079, 084, 368, "The first list after a start or a reconnect" | 3, 24; 3 |
 | 08 | §Stop ladder: T-FSM-068, 069, 277, 280, 281, 301, 308, 370; "A rung has a number"; "The one try" | 3, 14, 15, 24, 26 |
@@ -195,17 +198,18 @@ Points 24 to 29 came later, so their numbers stand out of order.
 | 16 | §7; §8 | 3, 16, 17; 13 |
 | 17 | §3: `engine.instance_lock_lost`, `journal.log_set_aside`, `order.late_fill_after_resolution`, `position.exit_not_closed`, `protection.gap` | 16; 17; 1; 24, 25, 26; 26 |
 | 18 | The sentence below the settings of the ladder; the open figure `ladder.round_pause_ms`, its use | 14; 24 |
-| 19 | §1; §2, `system.status`; §3; §4; §5 | 27; 27; 23, 28; 3, 13, 14, 22, 23, 27; 22, 27 |
+| 19 | §1; §2, `system.status`; §3; §4; §5 | 27; 27; 23, 28, 30; 3, 13, 14, 22, 23, 27; 22, 27 |
 | 20 | `database_integrity`, where it is evaluated from | 17 |
-| 21 | §3; §5 | 16; 22 |
+| 21 | §2; §3; §5 | 30; 16; 22, 30 |
 | 25 | §7 | 17, 18, 20 |
-| 26 | T-CONF-008; scenarios 115, 116 and 117; §3b; scenario 90 | 4; 1, 3, 16, 17, 18, 26, 28, 29; 24 |
+| 26 | T-CONF-008; scenarios 115, 116 and 117; §3b; scenario 90; scenario 104 | 4; 1, 3, 16, 17, 18, 26, 28, 29; 24; 30 |
 | 28 | The page rules, a new row for Positions and Manual; F4 | 3; 12 |
 | 30 | §3; §4; §5; §6; T-RSK-003 | 5 to 8; 6, 9 to 11, 28; 1, 2, 11; 12, 28; 5 |
 | 31 | §5a | 4 |
-| 33 | §5, point 1 | 23, 27 |
-| M1 list | M1-18, 19, 20, 27, 28, 31, 35, 42, 43, 45, 46, 48, 50, 55, 70, 72, 77, 80, 90, 98, 102, 108; M1-112 and 113, new; the packages P42 and P51; rule 3 of §4; §9 | The task stands at each point |
+| 33 | §5, points 1 and 3 | 23, 27 |
+| M1 list | M1-18, 19, 20, 27, 28, 31, 35, 42, 43, 45, 46, 48, 50, 55, 65, 70, 72, 77, 80, 90, 98, 102, 108; M1-112 and 113, new; the packages P42 and P51; rule 3 of §4; §9 | The task stands at each point |
 | M1 list | M1-34 names the setting that it reads, `lane.{lane}.hold_to_cash_settlement` | No rule changes (13 §5d) |
+| M1 list | M1-30, 49 and 91 share T-FSM-258 anew; the package P33; the rounds 8 and 9; §7 | "Consequences" |
 
 ## Considered and not taken
 
@@ -224,6 +228,8 @@ Points 24 to 29 came later, so their numbers stand out of order.
 - **Still to be built:** the task stands at each point.
 - **What has to be merged together:** `SESSION_NOT_LOADED` before M1-42 and M1-72 go into `main`.
 - **The order of the work:** package P51 has a third task, M1-113, and waits for no more packages than before. Package P42 now waits for P38, because M1-112 needs the start and the alerts. A script followed the needs of all packages: no circle arises, and every package still stands in a later round than what it needs.
+- **A protective sell that was withdrawn before it left (T-FSM-258).** Its row says that it is decided again at once. It stood only under M1-91, which waits for a figure of the spike. But without it a position can stay without its sell after the Resume that M1-49
+  builds. So M1-30 builds the part "at once", which needs no figure, M1-91 keeps the slow pace, and M1-49 comes after M1-30. No rule changes. Package P33 now waits for P30, and P30 changes its round with P29. The longest chain is no longer than before.
 - **Not decided here:**
   - *When the watch over an order ends that never got an id from the venue* (T-FSM-162). It waits for what the brokers show in M1b.
   - *A new sell while the broker's own link is lost and the connection to Intellect stands.* It is tried as today, becomes UNKNOWN, and holds the exit until the return shows what became of it. That is safe but slow. M1b should show what IBKR does.

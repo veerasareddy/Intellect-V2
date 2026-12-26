@@ -36,10 +36,16 @@ not its alert chat and not its backup key. The one item without an id is the mar
 
 The support bundle runs the same redaction filter and adds a manifest of what was removed.
 
-**When the computer's secret store is locked, missing or refuses (ADR-0045).**
+**When the computer's secret store is locked, missing, refuses or does not answer (ADR-0045, ADR-0056).**
 
 - The app's own reads and writes are the check. A call that fails is refused with
   `SECRET_STORE_UNAVAILABLE`, which says what to do, and can be tried again.
+- **A write without an answer can have been done all the same (ADR-0056).** So after a write of the owner's item the engine
+  reads the item back. When it shows the new state, the change is made and answered like any other. Otherwise the command is
+  refused with `SECRET_STORE_UNAVAILABLE`, which says that nobody knows yet whether the change was stored, and §5 says what
+  counts until then. An `owner.create` that ends so leaves a first run, and is told only that the store does not answer (§5).
+- **A read without an answer changes nothing (ADR-0056).** The computer may be asking the owner on the screen whether
+  Intellect may use the store, for example after an update, and the store then answers only after the owner has. The refusal says so.
 - No secret is ever put anywhere else (REQ-SEC-003). On a computer without a secret store no owner can
   be created, and the first screen says so and what to install or unlock.
 - The engine never stops for it. Protection and exits go on wherever a venue is connected.
@@ -179,19 +185,33 @@ Intellect could hold the new one already.
   confirmed code, TOTP) is one write of the whole item, and the journal record follows it. The item alone
   says whether TOTP is on. A record that cannot be made durable is missing from the history and changes
   nothing else, so signing in and every one of these changes also work while the platform is HALTED.
+- **The one exception: nobody knows whether a change was stored (§2, ADR-0056).** The state before it and the state after it then
+  both count, for signing in, for re-authentication and for a recovery.
+  - **Each counts as a whole:** its password, its recovery code and its TOTP. An entry is correct when it fits one of them. A
+    password of the one with the TOTP of the other, or without the TOTP that its own state asks for, is wrong.
+  - **It ends** when the item shows the new state, when a later change is stored, or when the app starts again. Then the item alone
+    counts. An item that still shows the old state ends nothing, because the write can still arrive. The item is read again at
+    every such entry until then.
+  - **A later change** starts from the state that its entry fits, from the newest when it fits several. When it gets no answer
+    either, its state counts beside the others.
+  - **The record** of the change is made when the new state is seen.
+  - **A recovery** whose outcome is not known ends an open session and returns the live environment to its start-safe state
+    (16 §4a) at once.
 
 **The recovery code (ADR-0045).** It is the one way back from a forgotten password or a lost TOTP device.
 
 - It holds 24 characters of the base32 alphabet from the operating system's random source; case, spaces
   and hyphens do not count. The screen says to write it down and to keep it away from this computer.
 - **A code counts from the moment the owner confirms it** with `owner.confirm_recovery_code`. Until then it
-  is held in memory only, and the code before it works on.
+  is held in memory only, and the code before it works on. While nobody knows whether the confirmation was stored, both
+  codes count (above, ADR-0056).
 - `owner.create` shows the first one. While no code is confirmed, and after a code was used, each sign-in
   offers a new one. "Later" closes that screen and changes nothing. So neither a crash nor a closed window
   locks anyone out. A signed-in owner makes a new one at any time with `owner.new_recovery_code`.
 - `owner.recover` takes the code and a new password. It sets the password, switches TOTP off and opens no
   session. It returns the live environment to its start-safe state (16 §4a), is journaled and is alerted
-  on every channel. The code never serves for Go Live, Resume or any other command.
+  on every channel. The code never serves for Go Live, Resume or any other command. A used code never works again; only
+  while nobody knows whether the recovery was stored does it still count (above, ADR-0056).
 - **When neither the password nor the code is left, or the store itself is lost,** there is no way into
   this install until a restore has its text (25 §8). First cancel the resting orders and close the open
   positions in the broker's own app. Quit asks for the password, so end Intellect with the computer's own

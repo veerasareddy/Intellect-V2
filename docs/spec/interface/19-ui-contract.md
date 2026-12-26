@@ -274,7 +274,7 @@ owner reads are the entry's `text`, written by the rule of 05 §5; a page adds n
 | `SIGN_IN_WAIT` | A password or a code came while the wait after five wrong entries runs; `evidence` gives the seconds left | REQ-UI-010, 21 §5 |
 | `OWNER_EXISTS` | `owner.create` when the install has an owner | REQ-G-002, 21 §5 |
 | `PASSWORD_NOT_ACCEPTED` | A new password is too short, too long, or typed differently the second time | REQ-SEC-001, 21 §5 |
-| `SECRET_STORE_UNAVAILABLE` | The computer's secret store is locked, missing or refuses | REQ-SEC-003, 21 §2 |
+| `SECRET_STORE_UNAVAILABLE` | The computer's secret store is locked, missing, refuses or does not answer (ADR-0056) | REQ-SEC-003, 21 §2 |
 | `OWNER_SECRET_MISSING` | The journal holds an owner and the store answers that it has no item for this install | REQ-SEC-001, 21 §5 |
 | `NOT_SIMULATOR_MODE` | The session player is asked to play, pause, step or leave with no session loaded | REQ-UI-046 |
 | `SESSION_LOADED` | A command that changes what the owner keeps, or the LOAD of another session, is asked while a session is played (§4) | REQ-UI-046, 33 §5 |
