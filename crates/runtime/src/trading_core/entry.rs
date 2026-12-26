@@ -160,6 +160,7 @@ impl Core {
             proposed = proposed.pass(gated, &market)?;
         }
         proposed.receipt.resolved.append(&mut judged.resolved);
+        (proposed.receipt.adjustments).append(&mut judged.adjustments);
 
         let terms = Terms::of(&proposal, offer.account, book, now, world);
         for gated in world.operational(&proposal, &terms, now) {

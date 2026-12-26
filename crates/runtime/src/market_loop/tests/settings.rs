@@ -6,6 +6,8 @@ use crate::config_authority::tests::{body_with, foreign};
 use crate::engine::tests::clock;
 use intellect_core::config::{Activation, MANIFEST, Shipped, ValueType};
 use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
 use storage::journal::{CHECKPOINT_THRESHOLD, JournalWriter};
 use storage::read::Reader;
 
@@ -54,6 +56,112 @@ const OF_A_TRADE: [&str; 19] = [
     "ladder.ticks_below_bid",
     "ladder.rung_interval_ms",
     "ladder.reprices",
+];
+
+/// The settings of a scanner and of a strategy stand in its versions, and no version of the
+/// settings holds one. Each has the test that shows what it does to a signal, a size or an order.
+/// Whether that test begins at the setting is for the reader of a change: nothing here can tell.
+const OF_A_DEFINITION: [(&str, &str); 31] = [
+    (
+        "scanner.{scanner}.enabled",
+        "t_fsm_196_t_fsm_197_a_pause_ends_the_evaluation_and_a_resume_begins_it_again",
+    ),
+    (
+        "scanner.{scanner}.instrument",
+        "a_scanner_of_another_instrument_reads_and_names_that_one",
+    ),
+    (
+        "scanner.{scanner}.direction",
+        "t_sig_003_a_scanner_fires_on_its_own_side_only",
+    ),
+    (
+        "scanner.{scanner}.cooldown_seconds",
+        "t_sig_003_the_cooldown_is_kept_for_each_contract_and_is_read",
+    ),
+    (
+        "scanner.{scanner}.conditions",
+        "t_sig_010_a_scanner_says_what_it_judged_and_what_did_not_hold",
+    ),
+    ("oss.{scanner}.price_min", OF_A_BAND),
+    ("oss.{scanner}.price_max", OF_A_BAND),
+    ("oss.{scanner}.delta_min", OF_A_BAND),
+    ("oss.{scanner}.delta_max", OF_A_BAND),
+    (
+        "lane.{lane}.enabled",
+        "t_stu_015_a_proposal_that_waited_is_refused_after_an_archive_a_pause_or_an_edit",
+    ),
+    (
+        "lane.{lane}.scanner_ids",
+        "t_fsm_002_each_strategy_that_lists_the_scanner_hears_the_signal",
+    ),
+    (
+        "lane.{lane}.direction",
+        "t_fsm_002_each_strategy_that_lists_the_scanner_hears_the_signal",
+    ),
+    (
+        "lane.{lane}.only_if.{side}",
+        "t_sig_014_a_signal_is_judged_by_the_rules_of_its_own_side",
+    ),
+    (
+        "lane.{lane}.confirm",
+        "t_sig_009_a_refused_strike_names_every_condition_with_what_it_gave",
+    ),
+    (
+        "lane.{lane}.vog.bypass",
+        "t_sig_008_a_bypass_lets_missing_data_go_on_and_never_a_condition_that_fails",
+    ),
+    ("lane.{lane}.vog.min_bars", OF_THE_DATA_RULES),
+    ("lane.{lane}.vog.max_last_bar_age_min", OF_THE_DATA_RULES),
+    ("lane.{lane}.vog.fresh_bars", OF_THE_DATA_RULES),
+    (
+        "lane.{lane}.vog.no_go_cooldown_s",
+        "t_sig_009_after_a_no_go_the_strike_waits_for_the_pause",
+    ),
+    (
+        "lane.{lane}.target_delta",
+        "t_sig_005_the_strike_of_the_side_with_the_nearest_delta_is_taken",
+    ),
+    (
+        "lane.{lane}.strike_from_signal",
+        "t_sig_005_the_strike_of_the_signal_is_taken_as_it_is",
+    ),
+    ("lane.{lane}.entry_price_basis", OF_THE_PRICE),
+    ("lane.{lane}.entry_discount_pct", OF_THE_PRICE),
+    (
+        "lane.{lane}.order_timeout_s",
+        "an_entry_of_a_strategy_is_cancelled_when_its_time_is_over",
+    ),
+    ("lane.{lane}.target_pct", OF_THE_TARGET),
+    (
+        "lane.{lane}.target_pct_by_instrument.{instrument}",
+        OF_THE_TARGET,
+    ),
+    ("lane.{lane}.target_pct_by_vix.{bucket}", OF_THE_TARGET),
+    (
+        "lane.{lane}.shield",
+        "t_fsm_058_a_trade_has_the_shield_that_its_strategy_names",
+    ),
+    ("lane.{lane}.trade_windows", OF_THE_WINDOWS),
+    ("lane.{lane}.time_zone", OF_THE_WINDOWS),
+    (
+        "lane.{lane}.cooldown_minutes",
+        "t_sig_013_a_strategy_cools_for_its_minutes_after_a_trade",
+    ),
+];
+const OF_A_BAND: &str = "t_sig_003_both_ends_of_the_premium_band_and_of_the_delta_range_are_inside";
+const OF_THE_DATA_RULES: &str = "t_sig_007_each_data_rule_has_the_number_of_the_strategy";
+const OF_THE_PRICE: &str =
+    "the_entry_is_priced_from_the_quote_that_the_strategy_names_and_put_on_the_step_below";
+const OF_THE_TARGET: &str = "t_sig_017_the_first_place_with_a_value_gives_the_target";
+const OF_THE_WINDOWS: &str =
+    "t_areq_032_a_window_includes_its_start_and_excludes_its_end_in_its_own_zone";
+
+/// Nothing obeys these yet. Each has the task that will read it, and the line goes up there with it.
+const WAITS_FOR: [(&str, &str); 4] = [
+    ("lane.{lane}.max_concurrent", "M1-44"),
+    ("lane.{lane}.wealth_plan", "M1-44"),
+    ("lane.{lane}.per_trade_risk_pct", "M1-44"),
+    ("lane.{lane}.hold_to_cash_settlement", "M1-34"),
 ];
 
 const HOUR: i64 = 3_600;
@@ -229,8 +337,7 @@ fn t_cfg_002_every_setting_of_the_manifest_has_an_effect_in_the_running_engine()
     let effects = effects();
     let shown = effects.iter().map(|effect| effect.id);
     let known: BTreeSet<_> = shown.chain(NOT_YET).chain(OF_A_TRADE).collect();
-    // The value of a scanner or a strategy stands in its versions, and `definitions` shows that each
-    // of them is used.
+    // Those of a scanner and of a strategy have the next test.
     let of_the_settings = MANIFEST
         .iter()
         .filter(|it| it.of_all_definitions().is_none());
@@ -261,6 +368,63 @@ fn t_cfg_002_every_setting_of_the_manifest_has_an_effect_in_the_running_engine()
         assert_eq!(seen(true, true), *changed, "{id} after a start");
         let at_once = if waits { shipped } else { changed };
         assert_eq!(seen(true, false), *at_once, "{id}");
+    }
+}
+
+/// The tables of 18 name them all. The manifest has only those with a number of their own.
+#[test]
+fn t_cfg_002_every_setting_of_a_definition_has_a_test_of_its_effect_or_a_task_that_reads_it() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let tables = root.join("docs/spec/interface/18-config-manifest.md");
+    let tables = fs::read_to_string(tables).unwrap();
+    let rows = tables.lines().filter_map(|line| line.strip_prefix("| `"));
+    let ids = rows.filter_map(|row| Some(row.split_once('`')?.0));
+    let of_one = |id: &&str| {
+        let kinds = ["scanner.{", "oss.{", "lane.{"];
+        kinds.iter().any(|kind| id.starts_with(kind))
+    };
+    let mut asked: Vec<_> = ids.filter(of_one).collect();
+    asked.sort_unstable();
+    let lists = OF_A_DEFINITION.iter().chain(&WAITS_FOR);
+    let mut known: Vec<_> = lists.map(|(id, _)| *id).collect();
+    // One that stands in both lists is there twice.
+    known.sort_unstable();
+    let why = "a setting of a scanner or a strategy enters with the task that reads it";
+    assert_eq!(known, asked, "{why}");
+    let of_the_manifest = MANIFEST
+        .iter()
+        .filter(|it| it.of_all_definitions().is_some());
+    for entry in of_the_manifest {
+        assert!(asked.contains(&entry.id), "{} is not in 18", entry.id);
+    }
+
+    let mut sources = String::new();
+    for krate in ["trading", "runtime"] {
+        read_all(&root.join("crates").join(krate).join("src"), &mut sources);
+    }
+    for (id, test) in OF_A_DEFINITION {
+        let found = sources.split_once(&format!("#[test]\nfn {test}() {{"));
+        let body = found.and_then(|(_, rest)| rest.split_once("\n}\n"));
+        let asserts = body.is_some_and(|(body, _)| body.contains("assert"));
+        assert!(asserts, "{id}: no test {test} asserts anything");
+    }
+    let tasks = root.join("docs/proposals/2026-12-24-m1-task-list.md");
+    let tasks = fs::read_to_string(tasks).unwrap();
+    for (id, task) in WAITS_FOR {
+        let is_there = tasks.contains(&format!("\n| {task} |"));
+        assert!(is_there, "{id}: there is no task {task}");
+    }
+}
+
+/// Every source file under this folder, one after the other.
+fn read_all(folder: &Path, into: &mut String) {
+    for entry in fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            read_all(&path, into);
+        } else if path.extension().is_some_and(|it| it == "rs") {
+            *into += &fs::read_to_string(&path).unwrap();
+        }
     }
 }
 

@@ -573,6 +573,7 @@ impl Bench {
             let multiplier = self.multiplier;
             let lent = Lent {
                 series: &|contract, _| Ok(series(&contract.to_string(), multiplier)),
+                entry_timeout: &|_| Some(Duration::from_secs(300)),
             };
             let restored = Account::restored(account, records, &lent).unwrap();
             assert_eq!(restored.differences(), []);

@@ -7,7 +7,7 @@ use intellect_core::event::OrderReplaceRequested;
 use intellect_core::signal_types::{Target, TargetSource};
 
 /// An entry of 3 at 1.20 that works, for what that can cost.
-fn an_entry() -> (Desk, OrderId) {
+pub(super) fn an_entry() -> (Desk, OrderId) {
     let mut desk = Desk::new();
     let (order_id, record) = desk.enter(Intent {
         reservation: usd(360),
@@ -19,7 +19,7 @@ fn an_entry() -> (Desk, OrderId) {
 }
 
 impl Desk {
-    fn wants_raised(&mut self, order_id: OrderId, qty: u32, cents: i64) -> Step {
+    pub(super) fn wants_raised(&mut self, order_id: OrderId, qty: u32, cents: i64) -> Step {
         self.step(What::Raise(raise(order_id, qty, cents, self.now)))
     }
 

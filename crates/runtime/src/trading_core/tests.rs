@@ -11,6 +11,7 @@ use bench::{
     Bench, CALL, LIMIT, MARKET, OTHER, OWN, Setup, offer_of, option, plan, press, px, simulated,
     snapshot,
 };
+use intellect_core::config::SettingValue;
 use intellect_core::enums::{Book, Side};
 use intellect_core::event::{Event, OrderCancelRequested, Stream};
 use intellect_core::fees::Fill;
@@ -159,6 +160,22 @@ fn a_refused_proposal_leaves_its_decision_and_nothing_else() {
     let (seq, _) = bench.record(decision.decision_id.as_bytes()).unwrap();
     assert_eq!((seq, bench.written()), (before + 1, before + 1));
     assert!(bench.core.waiting.is_empty());
+}
+
+/// REQ-CFG-010: the receipt of the decision says what the RiskAuthority has cut off from the size.
+#[test]
+fn what_was_cut_off_from_the_size_stands_in_the_receipt() {
+    let mut bench = Bench::new();
+    let decision = bench.propose(CALL);
+    let order_id = bench.last_order();
+    let account = bench.core.seats[0].account();
+    let bought = account.order(order_id).unwrap().open_qty();
+    let adjustments = decision.receipt.unwrap().adjustments;
+    let [adjusted] = &adjustments[..] else {
+        panic!("{adjustments:?}");
+    };
+    assert_eq!(adjusted.reason_code, ReasonCode::QtyRoundedDown);
+    assert_eq!(adjusted.applied, SettingValue::Int(bought.into()));
 }
 
 // Nothing leaves that the owner or the plan has stopped.

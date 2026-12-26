@@ -823,6 +823,9 @@ impl Node {
             // Only the cover and the room for a sell read it, and here there is room for every one.
             shown_last: _,
             inquiry,
+            // No order here is of a strategy.
+            time_to_fill: _,
+            left_at: _,
         } = self.order();
         assert!(new_ids.is_empty() && ended_at.is_none());
         // Every later question has a higher number than all of these. So of a number only this

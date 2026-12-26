@@ -27,7 +27,7 @@ pub use orders::Order;
 pub use shield::{MaxHoldAction, Missing, Shield, ShieldSettings, SoftStop};
 pub use trade::{Difference, Lent};
 
-use crate::risk::intent::{ApprovedChange, ApprovedIntent, Entry, Intent};
+use crate::risk::intent::{ApprovedChange, ApprovedIntent, Change, Entry, Intent};
 use intellect_core::calendar::SessionDate;
 use intellect_core::contract::{
     ContractId, ExpiryDate, ExposureKey, Holding, OptionSeries, VenueContractRef,
@@ -285,7 +285,8 @@ pub struct Step {
 }
 
 /// Why the account did not do what the input asked for. Nothing has changed then, but for
-/// `Unbalanced` and for a release that the bound on the sells refuses.
+/// `Unbalanced`, for a release that the bound on the sells refuses, and for a change that waited to
+/// leave: it gives way to a later one also when the venue is away.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Refusal {
     Because(Reason),
@@ -299,9 +300,9 @@ pub enum Refusal {
     NoOpenOrder(OrderId),
     /// There is no such trade here, or no order of the engine has entered it.
     NoTrade(TradeId),
-    /// The order waits for its release or for an answer of the venue, somebody wants it dead, or
-    /// another submit of the account has no answer yet. Whoever wants the step asks again when the
-    /// state has changed (08 §Order).
+    /// The order waits for its release or for an answer of the venue, somebody wants it dead,
+    /// another submit of the account has no answer yet, or the venue of a change is away. Whoever
+    /// wants the step asks again when the state has changed (08 §Order).
     NotNow(OrderId),
     /// It is known what became of the order, or the owner has said already what this says.
     NotUnknown(OrderId),
@@ -350,9 +351,16 @@ impl Error for RestoreError {}
 pub struct Restored {
     account: Account,
     differences: Vec<Difference>,
+    without_a_timeout: Vec<OrderId>,
 }
 
 impl Restored {
+    /// The entries that can still fill and whose strategy version cannot be read, so nobody knows
+    /// how long they may wait. The first step cancels them; whoever starts the account logs why.
+    pub fn without_a_timeout(&self) -> &[OrderId] {
+        &self.without_a_timeout
+    }
+
     /// Where this build works out something else than the records say. The account goes on with the
     /// quantities of the executions and with the money of the records.
     pub fn differences(&self) -> &[Difference] {
@@ -423,6 +431,8 @@ impl Account {
             shields.replay(&record);
         }
         let (trades, differences) = trades.done();
+        let without_a_timeout =
+            orders.give_time_again(|trade_id| trades.strategy_of(trade_id).map(lent.entry_timeout));
         let account = Self {
             account,
             orders,
@@ -435,6 +445,7 @@ impl Account {
         Ok(Restored {
             account,
             differences,
+            without_a_timeout,
         })
     }
 
@@ -490,7 +501,7 @@ impl Account {
                 price,
             } => match self.bound().against(order_id, qty) {
                 Some(reason) => turn.refuse(reason),
-                None => (self.orders).change(order_id, (qty, price), None, &mut turn)?,
+                None => self.change(order_id, (qty, price), None, &mut turn)?,
             },
             What::Raise(approved) => {
                 let raise = approved.change();
@@ -501,7 +512,7 @@ impl Account {
                     .or_else(|| turn.expired(raise.expires_at));
                 match reason {
                     Some(reason) => turn.refuse(reason),
-                    None => (self.orders).change(raise.order_id, terms, Some(raise), &mut turn)?,
+                    None => self.change(raise.order_id, terms, Some(raise), &mut turn)?,
                 }
             }
             What::Acknowledge(known) => self.orders.acknowledged(known, &mut turn)?,
@@ -551,7 +562,25 @@ impl Account {
         // The place of the window: each reads what the ones before it have changed.
         sell_bound::end_the_excess(orders, trades, turn)?;
         self.protection.tell(&judged, orders, trades, turn)?;
-        self.orders.cancel_what_is_wanted_dead(turn)
+        self.orders.end_late_entries(turn);
+        let is_cut_off = trades.is_cut_off();
+        self.orders.cancel_what_is_wanted_dead(is_cut_off, turn)
+    }
+
+    /// While the venue is away no change is decided that could not leave. The ladder asks for none
+    /// then either.
+    fn change(
+        &mut self,
+        order_id: OrderId,
+        terms: (NonZeroU32, OrderPrice),
+        raise: Option<&Change>,
+        turn: &mut Turn,
+    ) -> Result<(), IdError> {
+        if self.trades.is_cut_off() {
+            self.orders.cannot_change_now(order_id, turn);
+            return Ok(());
+        }
+        self.orders.change(order_id, terms, raise, turn)
     }
 
     const fn bound(&self) -> Bound<'_> {
@@ -622,10 +651,13 @@ impl Account {
         };
         let trade_id = TradeId::draw(turn.wiring.ids, turn.ts_ns)?;
         let planned = trade::planned(trade_id, self.account.clone(), intent);
-        self.orders
-            .create(trade_id, Some(planned.clone()), new, turn)?;
-        if turn.step.refused.is_none() {
+        let created = (self.orders).create(trade_id, Some(planned.clone()), new, turn)?;
+        if let Some(order_id) = created {
             self.trades.enter(planned, contract_id.clone(), series);
+            if let Entry::Strategy { proposal, .. } = &intent.entry {
+                let time = Duration::from_secs(proposal.entry.timeout_s.into());
+                self.orders.gives_time_to_fill(order_id, time);
+            }
         }
         Ok(())
     }

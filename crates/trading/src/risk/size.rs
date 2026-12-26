@@ -38,6 +38,18 @@ impl Size {
             qty: u32::try_from(qty).unwrap_or(u32::MAX),
         })
     }
+
+    /// How many contracts the budget was enough for, to a millionth and not rounded up. `None` when
+    /// that is the size.
+    pub(super) fn before_rounding(&self) -> Option<String> {
+        let (budget, loss) = (self.budget.micros(), self.loss_per_unit.micros());
+        if loss.checked_mul(self.qty.into()) == Some(budget) {
+            return None;
+        }
+        let millionths = budget.checked_mul(WHOLE)?.checked_div(loss)?;
+        let (whole, part) = (millionths / WHOLE, millionths % WHOLE);
+        Some(format!("{whole}.{part:06}"))
+    }
 }
 
 /// The part of the risk capital that one trade may lose, as a share of 1. Both settings are in

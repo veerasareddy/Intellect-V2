@@ -127,6 +127,41 @@ fn t_rsk_002_the_worked_examples_of_30() {
     }
 }
 
+/// REQ-CFG-010, and scenario 47: what was cut off from the size is said.
+#[test]
+fn a_size_that_is_rounded_down_says_so() {
+    for (price, full, percent, expected) in [
+        // 50 dollars for contracts that can lose 24 each, and 150 for the same.
+        ("1.20", false, "1", Some(("2.083333", 2))),
+        ("1.20", false, "3", Some(("6.250000", 6))),
+        ("1.24", false, "1", Some(("2.016129", 2))),
+        // For contracts that can lose all of their 45.
+        ("0.45", true, "1", Some(("1.111111", 1))),
+        // Exactly two, and exactly one: nothing was cut off.
+        ("1.25", false, "1", None),
+        ("2.50", false, "1", None),
+        ("0.25", true, "1", None),
+    ] {
+        let mut bench = Bench::new();
+        bench.settings.risk_size_on_full_premium = full;
+        bench.settings.risk_per_trade_risk_pct = pct(percent);
+        let judged = bench.judge(automated(SPY, price), Book::Paper);
+        assert!(judged.approval.is_some(), "{price}");
+        let expected = expected.map(|(configured, applied)| Adjustment {
+            field: "qty".to_owned(),
+            configured: SettingValue::Text(configured.to_owned()),
+            applied: SettingValue::Int(applied),
+            reason_code: ReasonCode::QtyRoundedDown,
+        });
+        assert_eq!(judged.adjustments, Vec::from_iter(expected), "{price}");
+    }
+    // Nobody rounds what the owner asks for, and what is no contract at all is a refusal.
+    let mut bench = Bench::new();
+    for asked in [manual("0.45", 2), automated(SPX, "4.00")] {
+        assert_eq!(bench.judge(asked, Book::Paper).adjustments, []);
+    }
+}
+
 /// Scenario 76: with both amounts as evidence, whatever the plan could give.
 #[test]
 fn t_rsk_003_below_one_contract_no_trade_is_made() {
