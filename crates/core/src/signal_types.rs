@@ -90,7 +90,7 @@ pub struct StrategyRef {
 }
 
 /// What a signal is about.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SignalOn {
     /// The strike that a scanner of option strikes chose.
     Contract(ContractId),
@@ -109,6 +109,8 @@ pub enum StrikeFault {
     Quote(Unqualified),
     /// Its delta is too old to be compared with the delta range (`GREEKS_STALE`).
     GreeksStale,
+    /// The newest completed bar of its own chart is not the bar at whose close it was to be judged.
+    OtherBar,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -813,6 +815,7 @@ mod tests {
         starts(&StrikeFault::History(HistoryState::Unfilled), 0);
         starts(&StrikeFault::Quote(Unqualified::Warming), 1);
         starts(&StrikeFault::GreeksStale, 2);
+        starts(&StrikeFault::OtherBar, 3);
         starts(&OrderPrice::Limit(Px::from_micros(1)), 0);
         starts(&OrderPrice::Market, 1);
         let reason = || Reason::new(ReasonCode::UnknownId, []);

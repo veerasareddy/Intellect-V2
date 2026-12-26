@@ -1,0 +1,37 @@
+# The conditions with which a gate of a strategy starts when its preset is chosen (12 §3). A gate that
+# carries the name of a preset has exactly these conditions, in this order, or it is refused.
+#
+# Whoever changes a preset turns every stored gate of that name into one that Validate refuses, until its
+# owner calls it CUSTOM or takes the new conditions.
+
+[only_if.call.standard]
+group = "ALL"
+members = [
+    { type = "price_vs_ema", look_at = "SPY", time_frame = "5m", length = 21, relation = "above" },
+    { type = "price_vs_ema", look_at = "VIX", time_frame = "5m", length = 21, relation = "below" },
+]
+
+[only_if.call.strict]
+group = "ALL"
+members = [
+    { type = "price_vs_ema", look_at = "SPY", time_frame = "5m", length = 21, relation = "above" },
+    { type = "price_vs_ema", look_at = "VIX", time_frame = "5m", length = 21, relation = "below" },
+    { type = "ema_relation", look_at = "SPY", time_frame = "10m", fast = 8, slow = 21, relation = "above" },
+    { type = "adx_threshold", look_at = "SPY", time_frame = "5m", length = 14, min = "20", di = "any" },
+]
+
+[only_if.put.standard]
+group = "ALL"
+members = [
+    { type = "price_vs_ema", look_at = "SPY", time_frame = "5m", length = 21, relation = "below" },
+    { type = "price_vs_ema", look_at = "VIX", time_frame = "5m", length = 21, relation = "above" },
+]
+
+[only_if.put.strict]
+group = "ALL"
+members = [
+    { type = "price_vs_ema", look_at = "SPY", time_frame = "5m", length = 21, relation = "below" },
+    { type = "price_vs_ema", look_at = "VIX", time_frame = "5m", length = 21, relation = "above" },
+    { type = "ema_relation", look_at = "SPY", time_frame = "10m", fast = 8, slow = 21, relation = "below" },
+    { type = "adx_threshold", look_at = "SPY", time_frame = "5m", length = 14, min = "20", di = "any" },
+]

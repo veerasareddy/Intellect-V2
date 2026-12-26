@@ -1,4 +1,4 @@
-//! The architecture test, from `cargo metadata` and `cargo tree` (T-A-002, T-A-014, AT-02,
+//! The architecture test, from `cargo metadata` and `cargo tree` (T-A-002, T-A-006, T-A-014, AT-02,
 //! T-G-011).
 
 use crate::step_result;
@@ -74,6 +74,7 @@ pub fn check(cargo: &OsStr, root: &Path) -> Result<(), String> {
         fs::read_to_string(path)
     }))?;
     verdict(durable_command::violations(&metadata))?;
+    verdict(pure_signal::violations(&metadata))?;
     println!("xtask: the architecture test passed");
     Ok(())
 }
@@ -519,6 +520,186 @@ pub mod durable_command {
             for_tests = line == "#[cfg(test)]";
         }
         outside
+    }
+}
+
+/// What `trading/signal` holds are pure functions, and there is one evaluator (06 L6). The module
+/// names itself, `core`, where the types of a market snapshot lie too, and what only computes.
+/// Nothing beside it in the crate reads a chart, so no second evaluator can grow there.
+mod pure_signal {
+    use super::durable_command::{outside_tests, sources};
+    use super::{Workspace, json, read_text};
+    use std::collections::BTreeSet;
+    use std::fs;
+    use std::path::Path;
+
+    const CRATES: [&str; 3] = ["intellect_core", "serde", "toml"];
+    const OF_STD: [&str; 5] = ["collections", "error", "fmt", "hash", "num"];
+    const NUMBERS: [&str; 7] = ["i64", "i128", "u8", "u16", "u32", "u64", "usize"];
+    /// What `core` has for a time and for a new identifier.
+    const FROM_OUTSIDE: [&str; 6] = [
+        "Clock",
+        "SystemClock",
+        "VirtualClock",
+        "IdSource",
+        "RandomIds",
+        "SeededIds",
+    ];
+    const OF_THE_EVALUATOR: [&str; 4] = ["Chart", "charts", "Indicator", "eval"];
+
+    pub fn violations(metadata: &[u8]) -> Result<Vec<String>, String> {
+        let metadata = json(metadata)?;
+        let (mut found, mut read) = (Vec::new(), 0);
+        for member in Workspace::from_metadata(&metadata)?.members {
+            if member.name != "trading" {
+                continue;
+            }
+            let folder = member.manifest.with_file_name("");
+            let files = sources(&folder)
+                .map_err(|error| format!("{} could not be read: {error}", folder.display()))?;
+            for path in files {
+                let file = path.strip_prefix(&folder).unwrap_or(&path);
+                let module = file.with_extension("");
+                if !module.starts_with("src") || module.iter().any(|part| part == "tests") {
+                    continue;
+                }
+                let text = read_text(&path, &|path| fs::read_to_string(path))?;
+                let words = words(&text);
+                let (named, may) = if module.starts_with("src/signal") {
+                    read += 1;
+                    (not_pure(&text, &words, &module), "`trading/signal` may not")
+                } else {
+                    let own = |word: &&Word<'_>| OF_THE_EVALUATOR.contains(&word.0);
+                    let named = words.iter().filter(own);
+                    let named = named.map(|(name, line)| ((*name).to_owned(), *line));
+                    (named.collect(), "only `trading/signal` may")
+                };
+                for (name, line) in named {
+                    let file = file.display();
+                    found.push(format!(
+                        "`{file}` of `trading` names `{name}`, which {may} (06 L6, T-A-006): {line}"
+                    ));
+                }
+            }
+        }
+        if read == 0 {
+            return Err("`trading/src/signal` has no source file (T-A-006)".to_owned());
+        }
+        Ok(found)
+    }
+
+    /// A name, a `::` or another sign, and the line in which it stands.
+    type Word<'a> = (&'a str, &'a str);
+
+    /// Without the comments and the module `tests`.
+    fn words(text: &str) -> Vec<Word<'_>> {
+        let mut words = Vec::new();
+        for line in outside_tests(text) {
+            let mut rest = line.split("//").next().unwrap_or_default().trim_start();
+            while let Some(first) = rest.chars().next() {
+                let length = match rest.find(|letter| !in_a_name(letter)) {
+                    Some(0) if rest.starts_with("::") => 2,
+                    Some(0) => first.len_utf8(),
+                    end => end.unwrap_or(rest.len()),
+                };
+                let (word, after) = rest.split_at(length);
+                words.push((word, line.trim()));
+                rest = after.trim_start();
+            }
+        }
+        words
+    }
+
+    fn in_a_name(letter: char) -> bool {
+        letter.is_alphanumeric() || letter == '_'
+    }
+
+    /// What a file of the module names and may not.
+    fn not_pure<'a>(text: &'a str, words: &[Word<'a>], module: &Path) -> Vec<(String, &'a str)> {
+        let mut found = Vec::new();
+        // `super` may be said so often before it leaves the module.
+        let folders = module.iter().skip(2).filter(|part| *part != "mod");
+        let depth = folders.count();
+        let modules = words.iter().zip(words.iter().skip(1));
+        let modules = modules.filter(|((word, _), _)| *word == "mod");
+        let mut known: BTreeSet<&str> = modules.map(|(_, (name, _))| *name).collect();
+        let (mut code, mut rest) = (Vec::new(), words.iter().copied());
+        let mut imported = BTreeSet::new();
+        while let Some((word, line)) = rest.next() {
+            // `cargo fmt` begins a line with each import. A message can have the word too.
+            let begins = line.starts_with("use ") || line.starts_with("pub");
+            if word != "use" || !begins {
+                code.push((word, line));
+                continue;
+            }
+            let import = rest.by_ref().map(|(word, _)| word);
+            let import: Vec<_> = import.take_while(|word| *word != ";").collect();
+            let climbs = import.iter().filter(|word| **word == "super").count();
+            let path = path(import.iter().copied());
+            if climbs > depth || !may_be_named(&path, depth, &known) {
+                found.push((path.join("::"), line));
+            }
+            imported.extend(import.into_iter().skip(1));
+        }
+        known.extend(imported);
+        let mut before = "";
+        for (at, (word, line)) in code.iter().enumerate() {
+            let from = |at| path(code.iter().skip(at).map(|(word, _)| *word));
+            let path = from(at);
+            // `.parse::<u32>()` is no path, and a `::` after no name begins one at a crate.
+            if before != "::" && path.len() > 1 && !may_be_named(&path, depth, &known) {
+                found.push((path.join("::"), *line));
+            }
+            if *word == "::" && !before.ends_with(|end| in_a_name(end) || end == '>') {
+                found.push((from(at + 1).join("::"), *line));
+            }
+            before = word;
+        }
+        let from_outside = words.iter().filter(|(word, _)| FROM_OUTSIDE.contains(word));
+        found.extend(from_outside.map(|(word, line)| ((*word).to_owned(), *line)));
+        let mut before = "";
+        for line in text.lines().map(str::trim) {
+            // The files of a module `tests` are not read, so it has to be one, and no other module
+            // may have its code from there.
+            let is_no_test = line.ends_with("mod tests;") && before != "#[cfg(test)]";
+            for (is_there, name) in [
+                (is_no_test, "tests"),
+                (line.starts_with("#[path"), "path"),
+                (line.contains("include!"), "include!"),
+            ] {
+                if is_there {
+                    found.push((name.to_owned(), line));
+                }
+            }
+            before = line;
+        }
+        found
+    }
+
+    /// The names with which these words begin, each after a `::`.
+    fn path<'a>(mut words: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
+        let mut path = Vec::new();
+        while let Some(name) = words.next().filter(|word| word.starts_with(in_a_name)) {
+            path.push(name);
+            if words.next() != Some("::") {
+                break;
+            }
+        }
+        path
+    }
+
+    /// `known`: what the file declares or imports. Every import is judged by itself.
+    fn may_be_named(path: &[&str], depth: usize, known: &BTreeSet<&str>) -> bool {
+        match path {
+            ["crate", next, ..] => *next == "signal",
+            ["std", next, ..] => OF_STD.contains(next),
+            ["self" | "super", ..] => path.iter().filter(|name| **name == "super").count() <= depth,
+            [first, ..] => {
+                let is_type = first.starts_with(char::is_uppercase);
+                is_type || [&CRATES[..], &NUMBERS].concat().contains(first) || known.contains(first)
+            }
+            [] => false,
+        }
     }
 }
 
@@ -1104,6 +1285,9 @@ mod tests {
     fn check_on_disk(sources: &[(&str, &str)]) -> Result<(), String> {
         let temp = crate::tests::Temp::new("sources");
         let mut sample = Sample::new();
+        if !sources.iter().any(|(path, _)| path.contains("signal.")) {
+            sample.write("", "trading/src/signal.rs", "");
+        }
         for (path, text) in sources {
             sample.write("", path, text);
         }
@@ -1123,11 +1307,167 @@ mod tests {
     }
 
     #[cfg(unix)]
+    const DEFINED_IN: &str = "core/src/trading_types/venue.rs";
+    #[cfg(unix)]
+    const DEFINITION: &str =
+        "impl X {\n    pub fn after_durable_record(command: VenueCommand) -> Self {\n";
+
+    #[cfg(unix)]
+    #[test]
+    fn t_a_006_the_signal_module_names_only_itself_core_and_what_computes() {
+        let good = "//! See `crate::risk::Rails`.\n\
+                    mod gates;\n\
+                    #[cfg(test)]\n\
+                    pub(super) mod tests;\n\
+                    \n\
+                    pub use gates::Gated;\n\
+                    \n\
+                    use super::eval::{Catalogue, evaluate};\n\
+                    use crate::signal::eval::place;\n\
+                    use intellect_core::signal_types::{\n\
+                    \x20   Outcome, Verdict,\n\
+                    };\n\
+                    use std::collections::BTreeMap;\n\
+                    use std::fmt;\n\
+                    \n\
+                    fn f(account: u32, risk: &Risk) -> u32 {\n\
+                    \x20   let one = gates::of(\"1\".parse::<u32>());\n\
+                    \x20   let all = u32::from(one) + Vec::<u32>::new().len();\n\
+                    \x20   let text = \"It cannot use this\";\n\
+                    \x20   risk.account + account + all // like crate::account::Orders\n\
+                    }\n\
+                    \n\
+                    impl fmt::Display for Gated {}\n";
+        let tests = "#[cfg(test)]\nmod tests {\n    use market::registry::Registry;\n}\n";
+        let deeper = "pub use super::super::eval::Catalogue;";
+        for (path, text) in [
+            ("trading/src/signal/scan.rs", good),
+            ("trading/src/signal.rs", tests),
+            ("trading/src/signal/scan/gates.rs", deeper),
+            (
+                "trading/src/signal/scan/tests.rs",
+                "use market::bars::BarBook;",
+            ),
+            ("trading/src/signal/scan/tests/a.rs", "use tokio::spawn;"),
+            ("trading/src/signals.rs", "use crate::risk::Rails;"),
+            ("trading/src/account.rs", "use crate::risk::Rails;"),
+            ("runtime/src/signal.rs", "use trading::risk::Rails;"),
+        ] {
+            let sources = [
+                (DEFINED_IN, DEFINITION),
+                ("trading/src/signal.rs", ""),
+                (path, text),
+            ];
+            assert_eq!(check_on_disk(&sources), Ok(()), "{path}");
+        }
+        let refused = |file: &str, line: &str, name: &str, may: &str| {
+            let path = format!("trading/{file}");
+            let text = format!("//! What it does.\n\n    {line}\n");
+            let sources = [
+                (DEFINED_IN, DEFINITION),
+                ("trading/src/signal.rs", ""),
+                (&path, &text),
+            ];
+            // Of an import over several lines the first one is shown.
+            let shown = line.lines().next().unwrap();
+            let refused = format!(
+                "`{file}` of `trading` names `{name}`, which {may} (06 L6, T-A-006): {shown}\n\
+                 xtask: the architecture test failed: violations found: 1"
+            );
+            assert_eq!(check_on_disk(&sources), Err(refused), "{line}");
+        };
+        let not_in_signal = "`trading/signal` may not";
+        for (name, line) in [
+            // The authorities, what `lib.rs` exports again, and a module beside `signal`.
+            (
+                "crate::account::orders::Order",
+                "use crate::account::orders::Order;",
+            ),
+            (
+                "crate::account::Order::new",
+                "let order = crate ::account:: Order::new();",
+            ),
+            ("crate::risk", "pub(super) use crate::risk;"),
+            ("crate", "use crate::{risk as r, signal::eval};"),
+            ("crate", "use crate as all;"),
+            ("crate::Order", "use crate::Order;"),
+            ("crate::helpers::now", "let now = crate::helpers::now();"),
+            ("crate::wealth::stage", "crate::wealth::stage(),"),
+            // Another crate.
+            ("tokio::spawn", "tokio::spawn(work);"),
+            ("tokio", "use tokio;"),
+            ("tokio", "pub(super) use tokio;"),
+            ("market::bars::BarBook", "use market::bars::BarBook;"),
+            ("market", "use market::{\n        bars::BarBook,\n    };"),
+            ("storage::Journal", "let journal: storage::Journal;"),
+            ("", "use {storage::Journal};"),
+            ("", "use ::storage::Journal;"),
+            ("storage::open", "work(::storage::open());"),
+            // What reads or keeps something outside the arguments.
+            ("std::fs::read", "let file = std::fs::read(path);"),
+            ("std::env::var", "std::env::var(name)"),
+            ("std::net::TcpStream", "use std::net::TcpStream;"),
+            (
+                "std::sync::atomic::AtomicU32",
+                "static COUNT: std::sync::atomic::AtomicU32;",
+            ),
+            ("std", "use std::{fmt, fs};"),
+            ("core::cell::Cell", "use core::cell::Cell;"),
+            ("SystemClock", "let clock = SystemClock::start();"),
+            ("RandomIds", "let ids = RandomIds;"),
+            // Code that this check does not read.
+            ("tests", "mod tests;"),
+            ("path", "#[path = \"tests/a.rs\"]"),
+            ("include!", "include!(\"tests/a.rs\");"),
+        ] {
+            for file in [
+                "src/signal.rs",
+                "src/signal/eval.rs",
+                "src/signal/eval/rules.rs",
+            ] {
+                refused(file, line, name, not_in_signal);
+            }
+        }
+        for (file, name, line) in [
+            ("src/signal.rs", "super::risk", "use super::risk;"),
+            (
+                "src/signal/eval.rs",
+                "super::super::risk::rails",
+                "let rails = super::super::risk::rails();",
+            ),
+            (
+                "src/signal/eval/rules.rs",
+                "self::super::super::super::risk",
+                "use self::super::super::super::risk;",
+            ),
+            (
+                "src/signal/eval.rs",
+                "super",
+                "use super::{eval, super::risk};",
+            ),
+        ] {
+            refused(file, line, name, not_in_signal);
+        }
+        for (name, line) in [
+            ("Chart", "fn holds(chart: &Chart) -> bool {"),
+            ("Indicator", "use intellect_core::market_types::Indicator;"),
+            ("charts", "let close = state.charts.first();"),
+            ("eval", "pub use signal::eval::evaluate;"),
+        ] {
+            for file in ["src/lib.rs", "src/account.rs", "src/risk/evaluator.rs"] {
+                refused(file, line, name, "only `trading/signal` may");
+            }
+        }
+        // A folder that was renamed must not pass because nothing was read.
+        let none = [(DEFINED_IN, DEFINITION), ("trading/src/signal.md", "")];
+        let expected = "xtask: the architecture test failed: `trading/src/signal` has no source \
+                        file (T-A-006)";
+        assert_eq!(check_on_disk(&none), Err(expected.to_owned()));
+    }
+
+    #[cfg(unix)]
     #[test]
     fn only_the_trading_core_and_tests_make_a_durable_command() {
-        const DEFINED_IN: &str = "core/src/trading_types/venue.rs";
-        const DEFINITION: &str =
-            "impl X {\n    pub fn after_durable_record(command: VenueCommand) -> Self {\n";
         const CALL: &str = "    let command = Released::after_durable_record(command);\n";
         let tests = format!("use x;\n\n#[cfg(test)]\nmod tests {{\n{CALL}}}\n");
         let (outside, item, always) = (

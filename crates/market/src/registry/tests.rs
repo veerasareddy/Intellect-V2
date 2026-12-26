@@ -613,6 +613,33 @@ fn t_areq_032_a_moment_is_shown_in_the_zone_of_its_instrument() {
 }
 
 #[test]
+fn t_areq_032_a_moment_has_another_time_in_each_zone() {
+    let shown = |zone: &str, at: &str| {
+        let time = clock_time(&zone.parse().unwrap(), utc(at));
+        time.map(|time| time.to_string())
+    };
+    for (zone, at, expected) in [
+        ("America/New_York", "2027-01-15T14:35:00Z", "09:35"),
+        ("America/Chicago", "2027-01-15T14:35:00Z", "08:35"),
+        // The day before in one zone, and the last minute of a day.
+        (
+            "America/New_York",
+            "2027-01-15T04:59:59.999999999Z",
+            "23:59",
+        ),
+        ("Asia/Tokyo", "2027-01-15T15:00:00Z", "00:00"),
+        // Summer time begins and ends.
+        ("America/New_York", "2027-03-14T06:59:00Z", "01:59"),
+        ("America/New_York", "2027-03-14T07:00:00Z", "03:00"),
+        ("America/New_York", "2027-11-07T05:30:00Z", "01:30"),
+        ("America/New_York", "2027-11-07T06:30:00Z", "01:30"),
+    ] {
+        assert_eq!(shown(zone, at).as_deref(), Some(expected), "{zone} {at}");
+    }
+    assert_eq!(shown("America/Nowhere", "2027-01-15T14:35:00Z"), None);
+}
+
+#[test]
 fn the_session_moves_on_when_the_regular_hours_end() {
     let registry = shipped();
     let next = |id, now: &str| registry.session(id, utc(now)).map(|session| session.date);
