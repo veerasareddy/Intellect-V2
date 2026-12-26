@@ -158,11 +158,12 @@ A venue order carrying an Intellect reference or a journaled native id but no jo
       25 §7. The window and the watch for a second start begin here. Until step 1 is done the window
       says "Checking your data", or "Updating your data. Do not close Intellect." while the
       database of an earlier build is copied, migrated and checked.
-   2. Verify database integrity (`PRAGMA integrity_check`).
+   2. Look at the log of the database before SQLite opens it, and put it aside when it holds more than SQLite
+      will read (10 §4, ADR-0056). Then verify database integrity (`PRAGMA integrity_check`).
    3. Copy, migrate and check a database of an earlier build (08 §Update by hand).
    4. Replay `emergency.log` into the journal (10 §2).
    5. Journal `ModeChanged(UNPLANNED_STOP_FOUND)` when the run before did not end by a planned
-      stop (10 §2).
+      stop (10 §2), and `ModeChanged(LOG_SET_ASIDE)` when a log could not be read whole (10 §4, ADR-0056).
    6. Journal this build's version at its first start on this database (10 §10).
    7. Journal the configuration version with the cause `UPDATE` when the stored one does not fit this
       build (18, "A new build and the stored values", ADR-0047).
@@ -170,10 +171,11 @@ A venue order carrying an Intellect reference or a journaled native id but no jo
       values are in force before any component reads the configuration (18 §Activation,
       ADR-0038). If that record cannot be committed, the values in force stay.
 2. Load state from the journal and its projections; a HALTED latch that was set before the
-   restart is still set (REQ-SAF-002).
+   restart is still set (REQ-SAF-002). `ModeChanged(LOG_SET_ASIDE)` sets the same latch, and the start goes on with it as with
+   one from an earlier run (10 §4, ADR-0056).
 3. Restore shield state for open trades before the first evaluation (REQ-PRT-010).
 4. Connect venues. Each goes `CONNECTING → AUTHENTICATED → SYNCING`; protection starts during
-   SYNCING (REQ-PRT-014).
+   SYNCING (REQ-PRT-014), new protective sells only once the first list and the position are here, exits once the position is here and after a short wait for the list (08 §Venue connection, ADR-0056).
 5. Reconcile orders, executions and positions per ExposureKey; import unknown positions as
    EXTERNAL/UNRESOLVED (REQ-A-023).
 6. Run a protection sweep; then the venue becomes READY.
@@ -191,6 +193,7 @@ exactly this, names the fault, and says that what rests at the broker works on a
 watch and close positions there; it is repeated every 60 s. Every page shows "—" for positions, never
 zero. The owner's Resume, once the storage is healthy, leads back to BOOTING, and every step above runs
 from the first (08 T-FSM-309). The same holds for a halt later in the start, up to its end. The platform never reaches READY without steps 2 and 3.
+A latch that step 2 finds or that a damaged log sets is not meant here: the start goes on, and stops and exits run (ADR-0056).
 
 ## 7. Failure behaviour
 

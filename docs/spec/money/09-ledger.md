@@ -307,8 +307,9 @@ Policy (decision D-23):
   (REQ-PRT-017). Broker **above** ledger (a fill not yet seen): protect the ledger quantity now,
   fetch execution history at once, and raise CRITICAL for the unexplained excess; a recovered
   fill joins its trade and is protected immediately. Broker **below** ledger with a snapshot
-  newer than the last fill (an exit not yet seen): new sells are capped at the broker quantity;
-  working sells stay; history is fetched. An older snapshot never limits protection.
+  asked for, or sent unasked, after the last fill was reported (an exit not yet seen): new sells are capped at the broker quantity,
+  also after further fills, until a newer position is here (13 §1 "A position below the ledger goes on limiting", ADR-0056);
+  working sells stay; history is fetched. An older snapshot never begins such a limit.
 
 ## 7. Worked example (required fixture `T-ACC-010`)
 
