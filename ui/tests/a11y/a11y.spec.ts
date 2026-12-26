@@ -49,6 +49,8 @@ const controls = async (page: Page) => {
 /** Waits until the page and the card have faded in and the fonts are there. */
 async function settled(page: Page) {
   await controls(page)
+  // The mouse still lies where it clicked last, and what lies under it has another colour.
+  await page.mouse.move(0, 0)
   await page.evaluate(async () => {
     await document.fonts.ready
     await Promise.all(document.getAnimations().filter((a) => a.effect?.getTiming().iterations !== Infinity).map((a) => a.finished))
