@@ -571,7 +571,14 @@ fn t_fsm_096_no_session_is_loaded_when_the_modes_cannot_be_read() {
         let lock = InstanceLock::take(&temp.0).unwrap();
         Prepared::new(load(), session, &temp.0, &lock)
     };
-    assert!(prepare().is_ok());
+    // The folder stays as long as the bar store is open in it, whatever else has gone before.
+    let (prepared, bars) = prepare().unwrap();
+    let folder = folders(temp.0.path());
+    assert_eq!(folder, [prepared.folder.path()]);
+    drop(prepared);
+    assert_eq!(folders(temp.0.path()), folder);
+    drop(bars);
+    assert!(folders(temp.0.path()).is_empty());
     let held = hold(&temp.0).unwrap();
     held.write("DROP TABLE mode_state").unwrap();
     let found = prepare().err().unwrap();

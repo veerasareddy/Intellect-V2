@@ -35,7 +35,7 @@ use api::types::market::{
 use api::types::text::{NoFields, Text, Word};
 use books::Books;
 use chart::Chart;
-use day::Scratch;
+use day::{Bars, Scratch};
 use intellect_core::config::LANE_VOG_MIN_BARS;
 use intellect_core::event::{Event, Record, Stream};
 use intellect_core::id::{EventId, IdempotencyKey, SeededIds};
@@ -59,7 +59,6 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use storage::journal::{JournalError, JournalWriter};
-use storage::market_db::MarketDb;
 use store::Store;
 use topics::{ChainShown, QuoteShown, Topics};
 
@@ -188,7 +187,7 @@ type Panic = Box<dyn Any + Send>;
 /// Starts the market thread, and for a session that was loaded the writer of its bars. The first
 /// job is the first moment of the day, so every answer has it.
 pub(crate) fn start(
-    session_to_play: Option<(Prepared, MarketDb, Arc<JournalWriter>)>,
+    session_to_play: Option<(Prepared, Bars, Arc<JournalWriter>)>,
     not_loaded: Option<Refusal>,
     registry: Arc<Registry>,
     clock: Arc<dyn Clock>,
@@ -201,14 +200,16 @@ pub(crate) fn start(
     let mut store = None;
     if let Some((prepared, bars, journal)) = session_to_play {
         let (to_store, writes) = Store::new();
-        let (alive, folder) = (alive.clone(), Arc::clone(&prepared.folder));
+        let alive = alive.clone();
         let load: Job<Market> = Box::new(|market| market.load(prepared, to_store, journal));
         // Nobody else has the queue yet, so there is room.
         let _ = jobs.try_send(Some(load));
         let thread = thread::Builder::new().name("market-store".to_owned());
         store = Some(thread.spawn(move || {
-            let (_alive, _folder) = (alive, folder);
-            store::work(bars, &writes);
+            let _alive = alive;
+            let Bars { db, folder } = bars;
+            store::work(db, &writes);
+            drop(folder);
         })?);
     } else {
         tracing::info!("every feed is down, because no broker is connected");

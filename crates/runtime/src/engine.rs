@@ -66,7 +66,6 @@ use std::thread::{self, JoinHandle};
 use storage::boot::update::{self, UpdateError};
 use storage::boot::{self, IntegrityError};
 use storage::journal::{CHECKPOINT_THRESHOLD, JournalError, JournalWriter};
-use storage::market_db::MarketDb;
 use storage::open::OpenError;
 use storage::paths::{BUILD, COMMIT, build_name};
 use storage::read::{ReadError, Reader};
@@ -1211,7 +1210,7 @@ fn begin_run(
     jobs: &SyncSender<Option<Job<Core>>>,
     clock: &Arc<dyn Clock>,
     registry: &Arc<Registry>,
-) -> Result<(Records, Parts, Prepared, MarketDb), NotLoaded> {
+) -> Result<(Records, Parts, Prepared, day::Bars), NotLoaded> {
     log::mark(Some(session.name));
     let (mut prepared, bars) = Prepared::new(load, session, dir, lock)?;
     let records = |error| NotLoaded::Records(Box::new(error));

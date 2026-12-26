@@ -28,6 +28,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{TryRecvError, channel};
 use std::sync::{LazyLock, Mutex};
 use storage::journal::CHECKPOINT_THRESHOLD;
+use storage::market_db::MarketDb;
 use storage::paths::DataDir;
 use storage::read::Reader;
 use tracing::Dispatch;
@@ -71,8 +72,8 @@ pub(super) fn shipped() -> Limits {
 }
 
 /// What `start` gets for a session file, on a data directory without an owner.
-fn prepared(test: &str, text: &str) -> (Prepared, MarketDb, Arc<JournalWriter>) {
-    let folder = Scratch::new(&data(test)).unwrap();
+fn prepared(test: &str, text: &str) -> (Prepared, Bars, Arc<JournalWriter>) {
+    let folder = Arc::new(Scratch::new(&data(test)).unwrap());
     let (day, bars) = day::open(&folder, text).unwrap();
     let dir = DataDir::open(Some(folder.path())).unwrap();
     let journal = JournalWriter::start(&dir, CHECKPOINT_THRESHOLD).unwrap();
@@ -91,7 +92,7 @@ fn prepared(test: &str, text: &str) -> (Prepared, MarketDb, Arc<JournalWriter>) 
         },
         install_id: InstallId::draw(&mut SeededIds::new(9), TsNs(NOW)).unwrap(),
         copied: Vec::new(),
-        folder: Arc::new(folder),
+        folder,
         dir,
         time: Arc::new(VirtualClock::new(day.messages[0].recv_ts, MonoNs(0))),
         day,
@@ -139,12 +140,12 @@ impl Driven {
     pub fn standing(test: &str, day: &str, begin: i64) -> Self {
         let clock = Arc::new(VirtualClock::new(TsNs(begin), MonoNs(5)));
         let mut market = market(&clock);
-        let (prepared, db, journal) = prepared(test, day);
+        let (prepared, bars, journal) = prepared(test, day);
         let (store, writes) = Store::new();
-        let folder = Arc::clone(&prepared.folder);
         let writer = thread::spawn(move || {
-            let _folder = folder;
+            let Bars { db, folder } = bars;
             store::work(db, &writes);
+            drop(folder);
         });
         market.load(prepared, store, journal);
         Self {
@@ -695,11 +696,16 @@ fn what_is_left_behind_at_the_stop_harms_no_later_engine() {
         first.shutdown().unwrap();
         assert!(!is_over.load(Ordering::SeqCst));
         let second = opened(day(FIRST), &temp, clock());
-        let new = folders(temp.0.path());
-        assert!(new.len() == 1 && new != old, "{new:?}");
+        let (left, new): (Vec<_>, Vec<_>) = folders(temp.0.path())
+            .into_iter()
+            .partition(|folder| old.contains(folder));
+        assert_eq!(new.len(), 1);
+        // Windows removes no file that is open, so there the old folder stays for now.
+        assert_eq!(left.len(), usize::from(cfg!(windows)), "{left:?}");
         go_on.send(()).unwrap();
         until(|| is_over.load(Ordering::SeqCst));
-        assert_eq!(folders(temp.0.path()), new);
+        // It goes with the last thread of the old run at the latest, and not that of the new one.
+        until(|| folders(temp.0.path()) == new);
         assert!(new[0].join("market.db").is_file());
         second.shutdown().unwrap();
         until(|| folders(temp.0.path()).is_empty());

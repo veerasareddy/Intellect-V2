@@ -23,6 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::thread;
 use std::time::Duration;
 
 /// From the folder of this crate, in which `cargo test` runs.
@@ -469,6 +470,7 @@ impl Recorder {
     fn pages_open(&mut self) {
         self.send_all(&[PLAYER, PLAYER_ENDED, PLAYER]);
         if self.day_loaded {
+            self.day_has_begun();
             self.send_all(&[EVENTS, EVENTS_ENDED, EVENTS]);
         }
         // An event is told after its commit, so a playing day would put it behind one line or
@@ -476,6 +478,24 @@ impl Recorder {
         if self.day_plays {
             self.send(EVENTS_ENDED);
         }
+    }
+
+    /// Waits for the four records of the first moment: the feeds of SPX and VIX each warm up and go
+    /// live. An event is told after its commit, and nothing else says when that is.
+    fn day_has_begun(&self) {
+        let has_begun = || {
+            let open = self.engine.subscribe(Topic::Events).unwrap();
+            let events = open.messages.recv_timeout(Duration::from_secs(10)).unwrap();
+            self.engine.unsubscribe(open.id).unwrap();
+            events.matches("FeedQualityChanged").count() >= 4
+        };
+        for _ in 0..1_000 {
+            if has_begun() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the day has not begun");
     }
 
     fn create(&mut self, password: &str, again: &str) -> Value {

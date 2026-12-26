@@ -9,7 +9,7 @@ mod tests;
 
 use crate::definitions::{self, Registry};
 use crate::engine::StartError;
-use crate::market_loop::day::{self, DayError, Scratch};
+use crate::market_loop::day::{self, Bars, DayError, Scratch};
 use crate::mode_controller::halted_by;
 use adapters::replay::text::{self, SAMPLE_DAY};
 use api::envelope::Refusal;
@@ -28,7 +28,6 @@ use std::io;
 use std::sync::Arc;
 use storage::copy::copy_files;
 use storage::instance::InstanceLock;
-use storage::market_db::MarketDb;
 use storage::open::OpenError;
 use storage::paths::{BUILD, COMMIT, DataDir, PathsError, build_name};
 use storage::read::{ReadError, Reader};
@@ -196,8 +195,8 @@ impl Prepared {
         session: Session,
         data: &DataDir,
         lock: &InstanceLock,
-    ) -> Result<(Self, MarketDb), NotLoaded> {
-        let folder = Scratch::new(data.path()).map_err(NotLoaded::Folder)?;
+    ) -> Result<(Self, Bars), NotLoaded> {
+        let folder = Arc::new(Scratch::new(data.path()).map_err(NotLoaded::Folder)?);
         let own = own_records(data, lock, &folder, load.runs)?;
         let OwnRecords {
             install_id,
@@ -227,7 +226,7 @@ impl Prepared {
             install_id,
             copied,
             dir: DataDir::open(Some(folder.path())).map_err(NotLoaded::Place)?,
-            folder: Arc::new(folder),
+            folder,
             time: Arc::new(VirtualClock::new(begin.unwrap_or(TsNs(0)), MonoNs(0))),
             day,
             catalogue,
