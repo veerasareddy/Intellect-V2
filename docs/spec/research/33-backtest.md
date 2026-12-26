@@ -171,7 +171,7 @@ whether it is played or stepped through (§1).
    - **The log (ADR-0055).** A run writes into the owner's `logs/`, and each of its lines carries the mark of the played session, so that none
      reads like the owner's own trading.
 3. **What runs.** Every run is in the paper environment with Dry Run ON and the manual route SIM, whatever
-   the copied settings say, so each order goes to the SimBroker. A recorded session runs with a copy of the owner's settings and ACTIVE definitions, in the
+   the copied settings say, so each order goes to the SimBroker. A recorded session runs with a copy of the owner's settings and ACTIVE definitions, and of the PAUSED scanners that these name (ADR-0056), in the
    scratch database. For the sample day the owner chooses when loading it: the shipped settings and
    templates, ACTIVE in the scratch database only, or that same copy of their own. The shipped ones are
    preselected, and are the only choice while no strategy of the owner is ACTIVE; the page then says that

@@ -165,7 +165,7 @@ Points 24 to 29 came later, so their numbers stand out of order.
 | `SETTING_TAKES_EFFECT` | `CONFIG` | "A changed setting is taking effect at this moment, so this entry was not judged and nothing was sent. Try again" | `{venue: text}` | M1-28 |
 | `STRATEGY_TRADES_FULL`, right after `RISK_MAX_POSITIONS` | `RISK` | "As many trades of this strategy as you allow at once are open or wait for their entry to fill: {open}, and {limit} is the most. It opens no new one until one of them has ended. Stops and exits go on. This is the rule working. Nothing to do" | `{strategy: StrategyId, open: integer, limit: integer}` | M1-113 |
 | `INSTANCE_LOCK_LOST` | `SYSTEM` | "The file that keeps a second Intellect away from your data was removed. No new trade is taken, and exits go on. Close any other Intellect window, then quit this one and open it again" | `{file: text}` | M1-48 |
-| `SESSION_NOT_LOADED` | `MODE` | "The session was not loaded, because {problem}. The attempt changed none of your trades and settings, and Intellect is in its normal start. Load the session again. If the same reason comes back, it has to be put right first" | `{session: text, problem: text}` | M1-42 |
+| `SESSION_NOT_LOADED` | `MODE` | "The session was not loaded, because {problem}. The attempt changed none of your trades, and Intellect is in its normal start. Load the session again. If the same reason comes back, it has to be put right first" | `{session: text, problem: text}` | M1-42 |
 
 **Places left open for work that still runs**
 
