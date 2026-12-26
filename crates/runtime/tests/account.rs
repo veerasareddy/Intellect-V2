@@ -26,7 +26,7 @@ use market::registry::Registry;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
-use trading::account::{Account, Input, Refusal, Step, Waits, What, Wiring};
+use trading::account::{Account, Input, LadderSettings, Refusal, Step, Waits, What, Wiring};
 use trading::risk::intent::{ApprovedIntent, Entry, Intent};
 
 const CALL: &str = "SPXW:SPX:20261228:5900:C";
@@ -156,10 +156,16 @@ impl Station {
             session: &|_, _| Ok("20260105".parse().unwrap()),
             capabilities: &self.capabilities,
             cancels_remainder: &|_| false,
+            ladder: &|_| LadderSettings {
+                fresh_bid_max_age: Duration::from_secs(15),
+                ticks_below_bid: 2,
+                rung_interval: Duration::from_secs(1),
+                reprices: 3,
+            },
+            can_record: true,
             waits: Waits {
                 ack_timeout: Duration::from_secs(3),
                 replace_gap: Duration::from_secs(2),
-                rung_interval: Duration::from_secs(1),
                 fee_report: Duration::from_secs(30 * 60),
                 unknown_min_settle: Duration::from_secs(60),
                 settlement_report: Duration::from_secs(24 * 3_600),

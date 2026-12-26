@@ -11,6 +11,7 @@ mod replay;
 pub(super) use replay::Replay;
 pub use replay::{Difference, Lent};
 
+use super::ladder::LadderSettings;
 use super::ledger::{Allocation, Booked, Counts, Ledger};
 use super::orders::{Orders, Standing};
 use super::settlement::{self, Ending, Judged, Outcome, Part};
@@ -28,9 +29,10 @@ use intellect_core::scope::AccountRef;
 use intellect_core::time::TsNs;
 use intellect_core::trading_types::{
     ExecutionReport, ExpiryReport, Lot, Management, PositionReport, QuestionNo, ReceiptFigures,
-    ReceiptStatus, TradeSource, TradeState,
+    ReceiptStatus, StandingExits, TradeSource, TradeState,
 };
 use position::{Positions, Unsettled};
+use std::collections::BTreeMap;
 use std::mem;
 use std::num::NonZeroU32;
 
@@ -40,6 +42,17 @@ pub(super) struct Trades {
     pub(super) ledger: Ledger,
     trades: Vec<Trade>,
     positions: Positions,
+    /// The exits that stand. Only the ladder writes them, and a restart forgets them (07 §6).
+    pub(super) exits: BTreeMap<TradeId, StandingExit>,
+}
+
+/// An exit of a trade that is decided and has not ended (13 §5c).
+#[derive(Clone, Copy, Debug)]
+#[cfg_attr(test, derive(PartialEq))]
+pub(super) struct StandingExit {
+    pub(super) exits: StandingExits,
+    /// It still sells, or will. One that the venue has rejected for good does not.
+    pub(super) sells_on: bool,
 }
 
 #[derive(Debug)]
@@ -174,6 +187,12 @@ impl Trades {
     pub(super) fn chain(&self, trade_id: TradeId) -> &[TradeId] {
         let trade = self.newest(trade_id);
         trade.map_or(&[], |trade| trade.chain.as_slice())
+    }
+
+    /// The values that an exit of this trade goes by: those of the version that it was made under.
+    pub(super) fn ladder(&self, trade_id: TradeId, turn: &Turn) -> Option<LadderSettings> {
+        let trade = self.newest(trade_id)?;
+        Some((turn.wiring.ladder)(trade.planned.config_version))
     }
 
     /// What the broker holds of a contract, by an answer that is newer than the last execution in
@@ -325,10 +344,12 @@ impl Trades {
             ledger,
             trades,
             positions,
+            exits,
         } = self;
         let mut lacks = Vec::new();
         for trade in trades {
-            lacks.extend(trade.follow(orders, ledger, positions, turn)?);
+            let exit_stands = exits.contains_key(&trade.planned.trade_id);
+            lacks.extend(trade.follow(exit_stands, orders, ledger, positions, turn)?);
         }
         Ok(lacks)
     }
@@ -468,9 +489,10 @@ impl Trade {
     }
 
     /// Goes through the rows of the table as long as one applies. Gives since when an answer of the
-    /// broker is needed that is not there.
+    /// broker is needed that is not there. `exit_stands` says that an exit of it is decided.
     fn follow(
         &mut self,
+        exit_stands: bool,
         orders: &mut Orders,
         ledger: &mut Ledger,
         positions: &mut Positions,
@@ -500,7 +522,12 @@ impl Trade {
         if self.state == TradeState::FlatPendingFinal && self.receipt.is_none() && !has_moved {
             self.issue(ReceiptStatus::Provisional, ledger, turn)?;
         }
-        while let Some(state) = self.next(&standing, has_moved, ledger, positions, turn.ts_ns) {
+        let is_exiting = exit_stands
+            || counts.sells > self.seen.counts.sells
+            || standing.exits > self.seen.exits;
+        let now = turn.ts_ns;
+        while let Some(state) = self.next(&standing, has_moved, is_exiting, ledger, positions, now)
+        {
             // It opens a trade once in a step. No other row goes back, so this comes to an end.
             has_moved &= state != TradeState::Open;
             self.go(state, orders, ledger, positions, turn)?;
@@ -513,11 +540,12 @@ impl Trade {
     }
 
     /// The state that the trade goes to, by the rows of 08 §Trade cycle. `has_moved` says that what
-    /// it holds has changed since the last step.
+    /// it holds has changed since the last step, and `is_exiting` that an exit is decided or sells.
     fn next(
         &self,
         standing: &Standing,
         has_moved: bool,
+        is_exiting: bool,
         ledger: &Ledger,
         positions: &Positions,
         now: TsNs,
@@ -527,8 +555,6 @@ impl Trade {
         let counts = allocation.counts();
         let is_flat = || self.is_flat(QuestionNo::default(), ledger, positions);
         let can_be_final = || self.can_be_final(ledger, positions);
-        let is_sold = counts.sells > self.seen.counts.sells;
-        let is_exiting = is_sold || standing.exits > self.seen.exits;
         match &self.state {
             // It opens with an execution.
             TradeState::Planned if self.planned.continuation_of.is_some() => Some(TradeState::Open),

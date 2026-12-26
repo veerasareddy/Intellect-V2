@@ -720,6 +720,32 @@ registry! {
         "This draft was not applied, because it was never previewed, or it has changed since its \
          last preview. Preview it, and look at what it would have done. Then apply it",
         &[text("id")];
+    // 05 §5 lists the pairs of `missing` and `cause`.
+    LadderSkipped: "LADDER_SKIPPED", Protection,
+        "The stop of {contract} sells at the market price at once and sets no limit, because \
+         {cause}. This is the rule working. Nothing to do",
+        &[
+            field("contract", Kind::Text("ContractId")),
+            text("missing"),
+            text("cause"),
+        ];
+    MarketSellRefusedLiveSell: "MARKET_SELL_REFUSED_LIVE_SELL", Protection,
+        "The exit of {contract} waits. It is not certain what became of an earlier sell of it, \
+         {order_id}, and that one can still fill. A second sell beside it could sell more than you \
+         hold. This is the rule working. The exit goes on by itself once that is certain. If it \
+         takes more than a few minutes, look for that sell in the app of your broker and tell \
+         Intellect what you found",
+        &[
+            field("contract", Kind::Text("ContractId")),
+            field("order_id", Kind::Text("OrderId")),
+            text("state"),
+        ];
+    NoDurableRecord: "NO_DURABLE_RECORD", Protection,
+        "The exit of {contract} waits, because Intellect cannot store what it is about to do, and \
+         it sends nothing that it has not stored. It goes on by itself once it can. Look whether \
+         the disk of this computer is full. If the position has to be closed now, close it in the \
+         app of your broker",
+        &[field("contract", Kind::Text("ContractId"))];
 }
 
 impl fmt::Display for ReasonCode {

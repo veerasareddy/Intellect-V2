@@ -15,7 +15,7 @@ use intellect_core::trading_types::{
 use market::registry::Registry;
 use std::num::NonZeroU32;
 use std::time::Duration;
-use trading::account::{Account, Input, Step, Waits, What, Wiring};
+use trading::account::{Account, Input, LadderSettings, Step, Waits, What, Wiring};
 use trading::risk::intent::{ApprovedIntent, Entry as Ordered, Intent};
 
 const CALL: &str = "SPXW:SPX:20261228:5900:C";
@@ -82,10 +82,16 @@ impl Desk {
                 ],
             },
             cancels_remainder: &|_| false,
+            ladder: &|_| LadderSettings {
+                fresh_bid_max_age: wait,
+                ticks_below_bid: 2,
+                rung_interval: wait,
+                reprices: 3,
+            },
+            can_record: true,
             waits: Waits {
                 ack_timeout: wait,
                 replace_gap: wait,
-                rung_interval: wait,
                 fee_report: wait,
                 unknown_min_settle: wait,
                 settlement_report: wait,

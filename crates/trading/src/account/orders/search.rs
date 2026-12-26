@@ -7,7 +7,7 @@
 
 use super::super::tests::{BOUGHT, report, restarted_at, shown, step_at, terms, with_an_entry};
 use super::super::tests::{MS, a_sell_of, corrected, execution, heard, reason};
-use super::super::{Account, Asked, Refusal, Step, What};
+use super::super::{Account, Refusal, Step, What};
 use super::*;
 use intellect_core::enums::Side;
 use intellect_core::num::Qty;
@@ -857,11 +857,10 @@ impl Node {
             }
             Told::Restart => {
                 let account = Account {
-                    account: next.account.account.clone(),
                     orders: next.replayed.clone(),
                     trades: next.account.trades.by_the_records(),
                     protection: next.account.protection.clone(),
-                    asked: Asked::default(),
+                    ..Account::new(next.account.account.clone())
                 };
                 let (account, step) = restarted_at(account, 0, seed);
                 next.account = account;

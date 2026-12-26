@@ -80,17 +80,21 @@ fn t_api_064_what_an_earlier_build_stored_is_read_and_one_version_tells_each_dif
 
     let (key, applied) = newest(&temp);
     // SHA-256 of `UPDATE 3 ` and the 32 bytes of SHA-256(body), computed outside this program.
-    let expected = "e14c39e47ac10673e83adf8c98100dfd351e6dd8fe833a5e3a4fdc410b7cf5d6";
+    let expected = "66b136a5b3f981fa04892668b8558d185a1a91ae3f40b5ea54f3b5e4886dcb7e";
     assert_eq!(key, expected.parse().unwrap());
     let added = |field, value| change(field, ["", value], "NEW_FIELD");
     let changes = vec![
         change("gone.setting", [r#"[true,"x"]"#, ""], "FIELD_GONE"),
+        added("ladder.reprices", "3"),
+        added("ladder.rung_interval_ms", "1000"),
+        added("ladder.ticks_below_bid", "2"),
         added("market.feed_down_s", "60"),
         added("market.feed_stale_s", "15"),
         added("market.option_bar_sessions", "10"),
         added("md.exec_quote_max_age_ms", "2000"),
         added("md.history.entry_gate_coverage_pct", r#""100.00""#),
         added("owner.session_hours", "12"),
+        added("shield.fresh_bid_max_age_s", "15"),
         added("studio.max_conditions_per_scanner", "12"),
         added("studio.max_group_depth", "3"),
     ];

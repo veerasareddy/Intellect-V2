@@ -247,6 +247,7 @@ pub fn t_api_064_config_schema<T: Transport>() -> Result<(), Failure> {
     let strike = "Option Strike Scanners";
     let (lanes, lane) = ("Strategies (lanes)", ["1.00", "strategy", "HOT"]);
     let share = ["100.00", "strategy", "NEXT_TRADE"];
+    let (shields, next_trade) = ("Shields", ["1.00", "global", "NEXT_TRADE"]);
     // In the order of 18, with the limits and the defaults of its tables.
     let expected = json!([
         field(
@@ -390,6 +391,34 @@ pub fn t_api_064_config_schema<T: Transport>() -> Result<(), Failure> {
             hot
         ),
         field("studio.max_group_depth", lanes, "int", count(1, 5, 3), hot),
+        field(
+            "shield.fresh_bid_max_age_s",
+            shields,
+            "seconds",
+            count(1, 60, 15),
+            next_trade,
+        ),
+        field(
+            "ladder.ticks_below_bid",
+            shields,
+            "int",
+            count(0, 10, 2),
+            next_trade,
+        ),
+        field(
+            "ladder.rung_interval_ms",
+            shields,
+            "int",
+            count(200, 5_000, 1_000),
+            ["0.001", "global", "NEXT_TRADE"],
+        ),
+        field(
+            "ladder.reprices",
+            shields,
+            "int",
+            count(0, 10, 3),
+            next_trade,
+        ),
         field(
             "backups.keep",
             "Updates & Backups",

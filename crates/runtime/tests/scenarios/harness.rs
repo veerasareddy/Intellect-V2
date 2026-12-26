@@ -9,10 +9,12 @@ use adapters::venue::ExecutionVenue;
 use intellect_core::calendar::SessionDate;
 use intellect_core::contract::{ContractId, OptionSeries, VenueContractRef};
 use intellect_core::enums::{Book, Environment, Side};
-use intellect_core::event::{Event, ReceiptIssued, Record, Stream};
+use intellect_core::event::{Event, OrderResolvedOffPlatform, ReceiptIssued, Record, Stream};
 use intellect_core::fees::Fill;
-use intellect_core::id::{ConfigVersion, DecisionId, EventId, IdempotencyKey, OrderId, SeededIds};
-use intellect_core::market_types::{OptionFigures, Quote};
+use intellect_core::id::{
+    ConfigVersion, DecisionId, EventId, IdempotencyKey, OrderId, SeededIds, TradeId,
+};
+use intellect_core::market_types::{FeedEpoch, OptionFigures, Quote, QuoteSide, Timed};
 use intellect_core::num::{CurrencyCode, Money, Pct, Px, Qty};
 use intellect_core::reason::{Evidence, Reason};
 use intellect_core::scope::{AccountRef, InstrumentId, UnderlyingId, VenueId};
@@ -21,9 +23,9 @@ use intellect_core::signal_types::{
 };
 use intellect_core::time::{MonoNs, TsNs, VirtualClock};
 use intellect_core::trading_types::{
-    CancelCause, DurableCommand, NativeId, OrderClass, OrderLookup, OrderReport, OrderState,
-    OrderTerms, QuestionNo, ReplaceMode, ReportedStatus, TimeInForce, VenueCapabilities,
-    VenueQuery, VenueReport,
+    CancelCause, DurableCommand, LadderState, NativeId, OrderClass, OrderLookup, OrderReport,
+    OrderState, OrderTerms, QuestionNo, ReplaceMode, ReportedStatus, StopExit, TimeInForce,
+    VenueCapabilities, VenueQuery, VenueReport,
 };
 use market::registry::Registry;
 use std::collections::{BTreeMap, BTreeSet};
@@ -36,7 +38,9 @@ use std::{env, fs, mem, process};
 use storage::journal::{CHECKPOINT_THRESHOLD, JournalWriter};
 use storage::paths::DataDir;
 use storage::read::Reader;
-use trading::account::{Account, Closed, Input, Lent, Refusal, Step, Waits, What, Wiring};
+use trading::account::{
+    Account, Closed, Exit, Input, LadderSettings, Lent, Refusal, Step, Waits, What, Wiring,
+};
 use trading::risk::intent::{ApprovedIntent, Entry, Intent};
 
 /// It trades until 15:00 in Chicago, and a scenario starts four hours before that.
@@ -155,6 +159,11 @@ pub struct Harness {
     owners: BTreeSet<String>,
     /// How many contracts it holds, by its last answer about all of its positions.
     held_at_broker: Option<i64>,
+    /// How long the sells there may be above what is held. The engine cannot keep an order from
+    /// working or filling after its end, only answer it.
+    pub forgives: Duration,
+    /// Since when they are.
+    above_since: Option<i64>,
     /// The engine: its account, its journal, and the records whose commands wait for their release.
     account: Option<Account>,
     journal: JournalWriter,
@@ -176,10 +185,19 @@ impl Harness {
     }
 
     pub fn with_crash(seed: u64, crash: Option<Crash>) -> Self {
+        Self::with(seed, crash, ReplaceMode::CancelThenPlace)
+    }
+
+    /// At a broker that changes an order where it rests.
+    pub fn replacing_in_place(seed: u64) -> Self {
+        Self::with(seed, None, ReplaceMode::AtomicAmend)
+    }
+
+    fn with(seed: u64, crash: Option<Crash>, replace_mode: ReplaceMode) -> Self {
         let world = World {
             registry: Registry::shipped().unwrap(),
             capabilities: VenueCapabilities {
-                replace_mode: ReplaceMode::CancelThenPlace,
+                replace_mode,
                 lookup: OrderLookup::ByNativeId,
                 knows_ended_orders: true,
                 day_orders: vec![
@@ -222,6 +240,8 @@ impl Harness {
             at_broker: BTreeMap::new(),
             owners: BTreeSet::new(),
             held_at_broker: None,
+            forgives: Duration::ZERO,
+            above_since: None,
             account: Some(Account::new(simulated())),
             journal,
             waiting: Vec::new(),
@@ -308,6 +328,65 @@ impl Harness {
         self.takes(What::Cancel { order_id, cause });
     }
 
+    /// The owner wants these terms for an order that works.
+    pub fn change(&mut self, order_id: OrderId, qty: u32, limit: &str) {
+        self.takes(What::Change {
+            order_id,
+            qty: NonZeroU32::new(qty).unwrap(),
+            price: OrderPrice::Limit(px(limit)),
+        });
+    }
+
+    /// The hard stop of the trade that this order has entered is breached. The shields decide it in
+    /// M1-32.
+    pub fn stops(&mut self, entry: OrderId) {
+        self.takes(What::StopExit {
+            trade_id: self.trade_of(entry),
+            stop: StopExit::HardStop,
+            record: None,
+        });
+    }
+
+    fn trade_of(&self, entry: OrderId) -> TradeId {
+        let mut created = self.records.iter().filter_map(|it| match &it.event {
+            Event::OrderCreated(it) if it.order_id == entry => Some(it.trade_id),
+            _ => None,
+        });
+        created.next().unwrap()
+    }
+
+    /// The market shows this bid to the engine. The broker fills an exit only when the test says
+    /// so.
+    pub fn bids(&mut self, price: &str) {
+        let now = TsNs(self.start + self.now);
+        let bid = Timed {
+            value: QuoteSide {
+                price: px(price),
+                size: None,
+            },
+            source_ts: Some(now),
+            recv_ts: now,
+            epoch: FeedEpoch(1),
+            seq: None,
+        };
+        self.takes(What::Quote {
+            contract: CALL.parse().unwrap(),
+            quote: Quote {
+                bid: Some(bid),
+                ask: None,
+            },
+        });
+    }
+
+    /// The owner has asked the broker, who has no such order that works.
+    pub fn resolves(&mut self, order_id: OrderId) {
+        self.takes(What::ResolvedOffPlatform(OrderResolvedOffPlatform {
+            order_id,
+            broker_reference: "T-1".to_owned(),
+            note: String::new(),
+        }));
+    }
+
     /// Time passes, and the timer of the trading core with it.
     pub fn wait(&mut self, time: Duration) {
         let end = self.now + ns(time);
@@ -326,7 +405,7 @@ impl Harness {
 
     /// Whatever a scenario is about, the sells of the engine at the broker are never for more than
     /// is held there (REQ-PRT-015).
-    fn watch(&self) {
+    fn watch(&mut self) {
         let (mut held, mut sells) = (0, 0);
         for (id, order) in &self.at_broker {
             let (terms, filled) = (order.terms.as_ref().unwrap(), order.filled.unwrap().get());
@@ -340,7 +419,16 @@ impl Harness {
                 sells += terms.qty.get() - filled;
             }
         }
-        assert!(sells <= held, "{sells} are to be sold, {held} are held");
+        if sells <= held {
+            self.above_since = None;
+            return;
+        }
+        let since = *self.above_since.get_or_insert(self.now);
+        let may_last = ns(self.forgives);
+        assert!(
+            self.now - since < may_last,
+            "{sells} are to be sold, {held} are held"
+        );
     }
 
     /// Waits until the broker has answered everything and nobody asks for more.
@@ -377,20 +465,31 @@ impl Harness {
 
     // What a scenario sees.
 
-    /// What still works at the broker, by its own last word: how much, and at which limit.
+    /// Where the exit of the trade stands that this order has entered: its state, and the code of
+    /// what holds it.
+    pub fn exit(&self, entry: OrderId) -> String {
+        let account = self.account.as_ref().unwrap();
+        match account.exit(self.trade_of(entry)).map(Exit::state) {
+            None => "—".to_owned(),
+            Some(LadderState::Clearing { next }) => format!("CLEARING {next}"),
+            Some(LadderState::Held { next, cause }) => format!("HELD {next} {}", cause.code),
+            Some(state) => state.to_string(),
+        }
+    }
+
+    /// What still works at the broker, by its own last word: how much, and at which limit. An order
+    /// at the market says MKT.
     pub fn resting(&self, side: Side) -> Vec<(i64, String)> {
         let working = self.at_broker.values();
         let working = working.filter(|it| it.status == ReportedStatus::Working);
         let mut resting: Vec<_> = working
             .filter_map(|it| {
                 let terms = it.terms.as_ref().filter(|terms| terms.side == side)?;
-                let Some(OrderPrice::Limit(limit)) = terms.price else {
-                    panic!("{it:?}");
+                let price = match terms.price.unwrap() {
+                    OrderPrice::Limit(limit) => limit.to_string(),
+                    OrderPrice::Market => "MKT".to_owned(),
                 };
-                Some((
-                    terms.qty.get() - it.filled.unwrap().get(),
-                    limit.to_string(),
-                ))
+                Some((terms.qty.get() - it.filled.unwrap().get(), price))
             })
             .collect();
         resting.sort_unstable();
@@ -509,10 +608,16 @@ impl Harness {
             session: &|underlying, now| world.session(underlying, now),
             capabilities: &world.capabilities,
             cancels_remainder: &|_| false,
+            ladder: &|_| LadderSettings {
+                fresh_bid_max_age: 15 * SECOND,
+                ticks_below_bid: 2,
+                rung_interval: SECOND,
+                reprices: 3,
+            },
+            can_record: true,
             waits: Waits {
                 ack_timeout: 3 * SECOND,
                 replace_gap: 2 * SECOND,
-                rung_interval: SECOND,
                 fee_report: 30 * 60 * SECOND,
                 unknown_min_settle: 60 * SECOND,
                 settlement_report: 24 * 3_600 * SECOND,

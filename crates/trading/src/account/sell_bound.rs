@@ -61,10 +61,19 @@ impl<'a> Bound<'a> {
     /// The sells of this trade that can still fill, with those of the trades that it continues.
     /// When another trade goes on with it, that one has them all.
     pub(super) fn sells_of(self, share: &Allocation) -> impl Iterator<Item = &'a Order> + use<'a> {
+        self.every_sell_of(share)
+            .filter(|order| order.open_qty() > 0)
+    }
+
+    /// The same with those that can fill no more.
+    pub(super) fn every_sell_of(
+        self,
+        share: &Allocation,
+    ) -> impl Iterator<Item = &'a Order> + use<'a> {
         let chain = self.trades.chain(share.id.trade_id);
         let goes_on = chain.last() != Some(&share.id.trade_id);
         let chain = if goes_on { &[] } else { chain };
-        let sells = self.sells();
+        let sells = self.orders.sells();
         sells.filter(move |order| chain.contains(&order.created().trade_id))
     }
 
@@ -146,10 +155,15 @@ impl<'a> Bound<'a> {
     }
 
     /// What the exits of the other trades in the contract still have to sell, beyond the orders
-    /// that they have already. A protective sell leaves them the room for that.
+    /// that they have already. A protective sell leaves them the room for that, also while an exit
+    /// has no order.
     fn kept_for_exits(self, share: &'a Allocation) -> i64 {
         let exits = self.sells_on(&share.id.exposure);
-        let exits = self.trades_of(exits.filter(|order| is_exit(order)));
+        let mut exits = self.trades_of(exits.filter(|order| is_exit(order)));
+        let running = self.trades.exits.iter().filter(|(_, exit)| exit.sells_on);
+        let running = running.filter_map(|(trade_id, _)| self.trades.ledger.get(*trade_id));
+        let running = running.filter(|other| other.id.exposure == share.id.exposure);
+        exits.extend(running.map(|other| (other.id.trade_id, other)));
         let others = exits.into_values().filter(|other| other.id != share.id);
         others
             .map(|other| (other.held() - executable_sell_qty(self.sells_of(other))).max(0))
@@ -225,14 +239,21 @@ impl<'a> Bound<'a> {
     /// all dead, or an order with the engine's own mark is there that it has no record of. That one
     /// stands in the way whatever becomes of it, until it has a record (ADR-0011).
     pub(super) fn overlap(self, exposure: &'a ExposureKey) -> Option<Reason> {
+        let too_many = || {
+            let mut shares = self.trades_of(self.sells_on(exposure)).into_values();
+            let is_set_apart =
+                self.has_too_many_on(exposure) || shares.any(|share| self.is_overlapped(share));
+            is_set_apart.then(|| self.sell_overlap(exposure))
+        };
+        self.without_a_record(exposure).or_else(too_many)
+    }
+
+    /// The part of it that no end of a sell takes away.
+    pub(super) fn without_a_record(self, exposure: &'a ExposureKey) -> Option<Reason> {
         let contract = contract_of(exposure)?;
         let mut others = self.orders.others();
-        let is_lost = others.any(|it| it.is_marked && it.side_on(contract).is_some());
-        let mut shares = self.trades_of(self.sells_on(exposure)).into_values();
-        let is_set_apart = is_lost
-            || self.has_too_many_on(exposure)
-            || shares.any(|share| self.is_overlapped(share));
-        is_set_apart.then(|| self.sell_overlap(exposure))
+        let is_there = others.any(|it| it.is_marked && it.side_on(contract).is_some());
+        is_there.then(|| self.sell_overlap(exposure))
     }
 
     /// What is held of the contract, and every sell that can still fill there.
@@ -340,7 +361,7 @@ fn works_on(order: &Order) -> bool {
 }
 
 /// The id as every other text of the engine has it.
-fn in_full(id: OrderId) -> String {
+pub(super) fn in_full(id: OrderId) -> String {
     let id = u128::from_be_bytes(*id.as_bytes());
     let part = |shift: u32, digits: u32| id >> shift & ((1 << (4 * digits)) - 1);
     let (time, more, version) = (part(96, 8), part(80, 4), part(64, 4));

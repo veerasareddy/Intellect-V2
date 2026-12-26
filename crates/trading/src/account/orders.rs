@@ -202,22 +202,23 @@ impl Orders {
         Ok(())
     }
 
-    /// Records a new order, after the trade that it opens. Its command waits for that record.
+    /// Records a new order, after the trade that it opens. Its command waits for that record. Gives
+    /// its id, or `None` when it is refused.
     pub(super) fn create(
         &mut self,
         trade_id: TradeId,
         opens: Option<TradePlanned>,
         new: NewOrder,
         turn: &mut Turn,
-    ) -> Result<(), IdError> {
+    ) -> Result<Option<OrderId>, IdError> {
         if let Some(reason) = self.reason_against(&new, turn) {
             turn.refuse(reason);
-            return Ok(());
+            return Ok(None);
         }
         let order_id = OrderId::draw(turn.wiring.ids, turn.ts_ns)?;
         let Some(identity) = (turn.wiring.identify)(order_id) else {
             turn.refuse(turn.not_ready("not connected"));
-            return Ok(());
+            return Ok(None);
         };
         if let Some(planned) = opens {
             turn.record(Some(trade_id), Event::TradePlanned(planned))?;
@@ -241,7 +242,7 @@ impl Orders {
             held: Some(Held { record, command }),
             ..Order::new(created, turn.ts_ns)
         });
-        Ok(())
+        Ok(Some(order_id))
     }
 
     /// Lets the command of a record leave.
@@ -321,6 +322,7 @@ impl Orders {
         &mut self,
         record: EventId,
         reason: Reason,
+        trades: &Trades,
         turn: &mut Turn,
     ) -> Result<(), IdError> {
         let Some((order, waiting)) = self.take_held(record, turn) else {
@@ -331,7 +333,7 @@ impl Orders {
             Waiting::Cancel(_) => {}
             Waiting::Change(_) => order.known.change_never_left(),
         }
-        order.cancel_later(turn);
+        order.cancel_later(trades, turn);
         order.look_up(turn);
         Ok(())
     }
@@ -531,7 +533,9 @@ impl Orders {
         };
         let mark = match order.known.created.purpose {
             OrderPurpose::Entry => None,
-            OrderPurpose::Protect(_) | OrderPurpose::Exit(_) => Some(OrderMark::OwnerModify),
+            OrderPurpose::Protect(_) => Some(OrderMark::OwnerModify),
+            // Only its exit lowers an order of an exit (13 §5c, point 8).
+            OrderPurpose::Exit(mark) => Some(mark),
         };
         if let Some(reason) = order.reason_against(terms) {
             turn.refuse(reason);
@@ -1109,10 +1113,12 @@ impl Order {
         self.become_unknown(cause, 0, turn)
     }
 
-    /// A cancel that did not work is decided again after a step of the ladder (13 §5c, point 7).
-    fn cancel_later(&mut self, turn: &Turn) {
-        if let Some(wanted) = &mut self.wanted_dead {
-            wanted.not_before = turn.after(turn.wiring.waits.rung_interval);
+    /// A cancel that did not work is decided again after a step of the ladder (13 §5c, point 7), as
+    /// long as one is in the version that the trade was made under (13 §4).
+    fn cancel_later(&mut self, trades: &Trades, turn: &Turn) {
+        let settings = trades.ladder(self.known.created.trade_id, turn);
+        if let Some((wanted, settings)) = self.wanted_dead.as_mut().zip(settings) {
+            wanted.not_before = turn.after(settings.rung_interval);
         }
     }
 
@@ -1251,7 +1257,7 @@ impl Order {
             }
             ReportedStatus::CancelRefused => {
                 self.count_more(report, turn)?;
-                self.cancel_refused(turn);
+                self.cancel_refused(trades, turn);
                 Ok(())
             }
             ReportedStatus::ChangeRefused => self.change_refused(report, turn),
@@ -1445,11 +1451,11 @@ impl Order {
 
     /// The venue refused the cancel that is on its way. What the order is has to be asked
     /// (T-FSM-249), and the cancel comes again when it still works.
-    fn cancel_refused(&mut self, turn: &mut Turn) {
+    fn cancel_refused(&mut self, trades: &Trades, turn: &mut Turn) {
         if self.state() != OrderState::CancelPending || self.asked.is_some() {
             return;
         }
-        self.cancel_later(turn);
+        self.cancel_later(trades, turn);
         self.look_up(turn);
     }
 
@@ -1822,5 +1828,24 @@ impl Order {
         } else {
             Some(Why::Working(id))
         }
+    }
+}
+
+// What the stop ladder reads (M1-31).
+
+impl Order {
+    /// The terms of the last change that is open, or else those in force.
+    pub(super) fn asked_terms(&self) -> OrderTerms {
+        self.known.change.unwrap_or(self.known.terms)
+    }
+
+    pub(super) fn why_not_sent(&self) -> Option<&Reason> {
+        self.known.not_sent.as_ref()
+    }
+
+    /// Whether it works on after a cancel that did not reach it, and waits for the next one.
+    pub(super) fn has_outlived_a_cancel(&self, turn: &Turn) -> bool {
+        let waits = |wanted: WantedDead| wanted.not_before.0 > turn.mono_ns.0;
+        self.known.is_settled() && self.wanted_dead.is_some_and(waits)
     }
 }

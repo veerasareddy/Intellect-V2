@@ -172,10 +172,13 @@ mod tests {
                 number: 2,
                 // Every setting of the build, so that the next start writes no version.
                 body: concat!(
-                    r#"{"backups.keep":20,"market.feed_down_s":60,"market.feed_stale_s":15,"#,
-                    r#""market.option_bar_sessions":10,"md.exec_quote_max_age_ms":2000,"#,
+                    r#"{"backups.keep":20,"ladder.reprices":3,"ladder.rung_interval_ms":1000,"#,
+                    r#""ladder.ticks_below_bid":2,"market.feed_down_s":60,"#,
+                    r#""market.feed_stale_s":15,"market.option_bar_sessions":10,"#,
+                    r#""md.exec_quote_max_age_ms":2000,"#,
                     r#""md.history.entry_gate_coverage_pct":"100.00","owner.session_hours":12,"#,
-                    r#""studio.max_conditions_per_scanner":12,"studio.max_group_depth":3}"#,
+                    r#""shield.fresh_bid_max_age_s":15,"studio.max_conditions_per_scanner":12,"#,
+                    r#""studio.max_group_depth":3}"#,
                 )
                 .to_owned(),
                 cause: ConfigCause::OwnerEdit,
@@ -383,7 +386,7 @@ mod tests {
         // connection of the queries has not read it yet.
         let content = fs::read(dir.intellect_db()).unwrap();
         let row =
-            br#"7fca18463f1e4c54db24fccb13c2b9f170b6e6bb1f6426de324ba301698a43b4{"backups.keep":1"#;
+            br#"5d336ba9b5df67932e0e03b3463a5aaf35b6a18d10e2ec976480c8013c391e64{"backups.keep":1"#;
         let mut windows = content.windows(row.len());
         let at = windows.position(|bytes| bytes == row).unwrap() + row.len() - 1;
         let mut file = fs::File::options()
