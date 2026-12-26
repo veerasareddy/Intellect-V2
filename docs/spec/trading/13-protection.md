@@ -41,7 +41,7 @@ engine cancels it (08 T-FSM-312).
   orders Intellect chooses to count as coverage.
 - **The excess rule (ADR-0041, REQ-PRT-018).** One rule for every state of protection and of the ladder,
   NONE, HELD, OWNER_ORDER and ENDED included. When the sells that can still fill are above the long,
-  zero included, the ExposureKey is quarantined, nothing new is sent, and every sell of the engine is
+  zero included, the ExposureKey is quarantined, nothing new is sent (but the owner's buy of §5c), and every sell of the engine is
   cancelled at once and followed until it is dead. An excess of one allocation ends only the sells of
   that allocation; an excess of the ExposureKey ends every sell of the engine on it. The oldest acked
   sell stays only when no exit runs and it is within the long together with every sell the engine did
@@ -394,6 +394,29 @@ is later. An exit decision that the journal does not show as older than the owne
 10. **A limit exit that still waited when the engine stopped** is not taken up again. No order of it
     exists, and its price may be old. CRITICAL `position.exit_not_closed` says so.
 
+**A short that a late sell left (ADR-0053).** A sell that fills after everything was sold leaves the account
+short, and the open quantity of the trade is below zero (08 T-FSM-138, 139).
+
+- **The engine never buys it back by itself,** and no target, stop or liquidation window acts on it. CRITICAL
+  `trade.fill_after_terminal` or `trade.fill_after_final` tells the owner.
+- **The owner closes it with `positions.limit_exit`.** On a short this command is one limit buy for the whole
+  short quantity, at the owner's price and in every safety state (16 §7). It is sent only when the checks of 14 §7
+  "Pre-order checks before every buyback rung" hold, all but the one on the price, and a check that
+  fails refuses the command with its reason. For this buy, "the leg" in them is the short of the trade. No other
+  buy that can still fill may stand on the key, one under a late-fill watch included.
+- **It is never sent for more than the short.** So `OPPOSING_ALLOCATION_ON_CONTRACT` does not refuse it. When the
+  short becomes smaller than what the buy can still fill, the buy is cancelled at once. The cancel needs time, and
+  the buy can fill first. Then the account is long: CRITICAL `protection.gap` says so, and that quantity is
+  protected at once under the trade's policy, as after an entry fill (08 T-FSM-043).
+- **Its life.** This buy is no step of the stop ladder and no protection, so no row of 08 §Protection or §Stop
+  ladder speaks of it. It waits for no sell, and the quarantine of the excess rule (§1) does not hold it back.
+  While it can still fill, a second one is refused with `BUYBACK_COMPETING_ORDER`. The owner can cancel it; a new
+  price is a cancel and then a new buy with the same checks. When it ends and a short is left, nothing more is sent,
+  CRITICAL `position.exit_not_closed` says so, and the owner orders again. After a restart one that works goes on,
+  and one that has no order yet is dropped.
+- **A flatten only sells.** On a short it is refused with `SELL_WOULD_EXCEED_LONG`, and
+  `positions.flatten_all` leaves the short out and names it.
+
 ## 5d. The liquidation window (ADR-0041, decision D-23)
 
 The window opens `expiry.liquidation_offset_min` before the contract's calendar close (11 §1) on its
@@ -489,7 +512,8 @@ Time without full cover counts in one stretch while the policy asks for protecti
 policy while the owner has not been told. When it passes the critical limit and the owner has not been
 told, CRITICAL `protection.gap` says that the position is not covered and that no alert has said why. The
 owner has been told when
-- `protection.gap`, `protection.replace_stuck` or `position.exit_not_closed` is open for that allocation, or
+- `protection.gap`, `protection.replace_stuck` or `position.exit_not_closed` is open for that allocation (the
+  alert of 08 T-FSM-363 does not count here: it says nothing about the cover, ADR-0053), or
 - the policy asks for no protection, and an alert said so with or after the latest of these: the position last
   became flat, an exit of it was last decided, the policy last changed to one that asks for no protection. If
   none of them has happened, an alert since its entry was ordered counts. For the first opening of a manual

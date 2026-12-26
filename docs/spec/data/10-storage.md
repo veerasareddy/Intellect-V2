@@ -172,13 +172,14 @@ own, writes it, so a hung journal writer does not block it.
    |---|---|
    | The cancel of an entry order | Less exposure (REQ-SAF-004) |
    | A protective or exit sell within the attributable long quantity | The same |
-   | A buy that closes an attributable short spread leg | The same |
+   | A buy that closes an attributable short spread leg, or the short that a late sell left (13 §5c, ADR-0053) | The same |
    | The cancel or the change of a sell the engine sent, when it serves an exit already decided | Without it no exit can start while the target rests: the ladder clears first (13 §5) |
    | The cancel of a sell the engine sent that is above the long, in an exit or outside one, and of one that came back after its end (08 T-FSM-312) | The excess rule (13 §1): such a sell can only make the owner short |
    | The cancel or the change of a protective sell whose quantity no longer fits the open quantity | Without it a part of the position stays uncovered, or the sell is above the long |
    | A lower price of a protective sell, decided by `SOFT_STOP`, `TIME_STOP_PROFIT_LOCK`, `EXTENSION_LOSS` or `MAX_HOLD` | The order fills more easily. A higher price, and every other new target price, waits for the journal |
    | The owner's cancel of a sell the engine sent (13 §5c) | The owner's word on an order that rests. For a sell the engine placed for itself the record also carries the policy USER_MANAGED |
    | The cancel or the change of a buy that closes a short spread leg, in a buyback already decided | The buyback clears first too (14 §7) |
+   | The cancel of the owner's buy that closes the short a late sell left (13 §5c, ADR-0053) | Without it the buy could open a long |
    | The refusal record of a withdrawn create | It proves that no venue command was released. It is written before the record of the order that replaces the withdrawn one |
    | The HALTED latch | 16 §7 |
    | The mark of the planned stop | Without it the next start would report a crash (below) |
@@ -430,7 +431,7 @@ CREATE TABLE broker_positions (
   native_contract TEXT NOT NULL,           -- the venue's own contract reference, as reported
   contract_id TEXT,                        -- NULL: the reference maps to no ContractId (delivered stock, 09 §5a)
   broker_qty INTEGER NOT NULL, broker_avg_cost TEXT,
-  after_exec_seq INTEGER NOT NULL,          -- journal seq of the last execution on the key when observed (REQ-PRT-017)
+  after_exec_seq INTEGER,                   -- journal seq of the last execution on the key when observed (REQ-PRT-017); NULL: no execution yet (ADR-0053)
   observed_ts INTEGER NOT NULL,
   source TEXT NOT NULL CHECK (source IN ('QUERY','STREAM')),   -- the adapter's own label, not a venue value
   reconciling INTEGER NOT NULL DEFAULT 0);
@@ -513,6 +514,7 @@ CREATE TABLE shield_state (
 CREATE TABLE decisions (
   decision_id TEXT PRIMARY KEY, ts_ns INTEGER NOT NULL, source TEXT NOT NULL,
   strategy_id TEXT, strategy_version INTEGER, scanner_id TEXT, scanner_version INTEGER, plan_epoch INTEGER,
+  instrument TEXT NOT NULL,                -- also when no contract was chosen: decisions.list filters by it (19 §4, ADR-0053)
   contract_id TEXT, outcome TEXT NOT NULL, reason_code TEXT,
   gates_json TEXT NOT NULL, trace_json TEXT NOT NULL, book TEXT NOT NULL,
   strike_json TEXT);                       -- how the chosen strike stood at the signal (§2); NULL: no strike was chosen
@@ -604,7 +606,7 @@ the content.
 | `config_audit` | Per change of a version: field, old value, new value, time, reason, what the new value waits for (nothing, `NEXT_FLAT` or `RESTART`), and whether the old value was itself still waiting | `ConfigVersionApplied` | 18 |
 | `mode_state` | One row: the environment, Dry Run and the manual route of each environment, the kill switch, and the HALTED latch with its cause and time. `QUERY mode.get` reads it (REQ-API-003) | `ModeChanged` | 16 §1 |
 | `strategy_live_approvals` | Per strategy version: approval or withdrawal, the study and reports it names, time. Append-only (REQ-RSH-006) | `StrategyLiveApproved` and its withdrawal | 16 §8 |
-| `owner_profile` | One row, or none before the owner is created (21 §5): the install id, when the owner was created, when the password, the recovery code and TOTP were last changed, whether the first run has ended, and whether the set-up list is still shown. No hash and no secret, and not whether TOTP is on: that is in the owner's item of the OS keychain alone (21 §5, REQ-SEC-001) | `OwnerProfileChanged`. It records what changed and whether the recovery code was used for it, never a hash or a secret, so no old hash stays in the journal or in a backup | 21, 25 §2 |
+| `owner_profile` | One row, or none before the owner is created (21 §5): the install id, when the owner was created, when the password, the recovery code and TOTP were last changed (for TOTP empty until it is switched on for the first time, ADR-0053), whether the first run has ended, and whether the set-up list is still shown. No hash and no secret, and not whether TOTP is on: that is in the owner's item of the OS keychain alone (21 §5, REQ-SEC-001) | `OwnerProfileChanged`. It records what changed and whether the recovery code was used for it, never a hash or a secret, so no old hash stays in the journal or in a backup | 21, 25 §2 |
 | `linked_venues` | Per linked account: venue, environment, account, label, link state. No secret | `VenueLinked`, `VenueUnlinked` | 21, 31 |
 | `update_state` | Installed version, a staged update and its verification result | `UpdateStateChanged` | 25 |
 | `backups` | One row per backup: file name, time, the last journal `seq` it holds, size, checksum, cause | `BackupCompleted` | §5 |
@@ -656,11 +658,12 @@ Two records write it, and a rebuild replays them in journal order to the same ro
 ## 3b. Scanner and strategy definitions (REQ-STU-001, REQ-STU-010, REQ-STU-011, ADR-0020, ADR-0033)
 
 ConfigAuthority decides every lifecycle change. Each change is one journal record (stream
-`config`): `DefinitionCreated`, `DefinitionDraftSaved`, `DefinitionRenamed`, `DefinitionApplied`,
-`DefinitionPaused`, `DefinitionResumed`, `DefinitionArchived`, `DefinitionRestored`,
+`config`): `DefinitionCreated`, `DefinitionDraftSaved`, `DefinitionDraftDiscarded`, `DefinitionRenamed`,
+`DefinitionApplied`, `DefinitionPaused`, `DefinitionResumed`, `DefinitionArchived`, `DefinitionRestored`,
 `DefinitionRefused`, `PlanActivated`. `DefinitionDraftSaved` and `DefinitionApplied` carry the
 body, so every version can be rebuilt from the journal. The journal writer applies the record to
-these tables in the same transaction.
+these tables in the same transaction. `DefinitionDraftDiscarded` (ADR-0053) names the draft's version. It deletes no
+row: the applied version is the current one again, also after the tables are rebuilt.
 
 ```sql
 -- One row per id, for ever. A row is never deleted; an id is never reused (REQ-STU-001).
@@ -986,7 +989,10 @@ session did (11 §4b).
 - **Putting the copy back.** The database is closed so that no `-wal` or `-shm` file is left beside it. A
   second copy of the backup is written into the data directory and synced, and one rename puts it in the
   place of `intellect.db`. So the name never points at half a file, and the backup itself stays, also when
-  the step fails.
+  the step fails. The second copy passes the same check as the backup (§5) before the rename.
+- **When the copy may go back (ADR-0053).** Only when the journal in `intellect.db` can be read and ends at the last record of the
+  copy: the same `seq` with the same `event_id`. Otherwise the file holds records that the copy lacks, or nobody can
+  say that it does not. Then nothing is replaced, and 08 T-FSM-360 follows.
 - Every build journals its version at its first start on a database (`UpdateStateChanged`), once the
   checks of 08 §Update by hand have passed and at its place in the order of 04 §6 step 1. The column
   of `update_state` that holds it is never renamed or removed, so an earlier build can read which build a

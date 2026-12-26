@@ -249,7 +249,7 @@ The strike filter of a scanner that has a condition looking at the option strike
 | `lane.{lane}.direction` | enum | BOTH | CALL/PUT/BOTH | HOT | REQ-SIG-004 |
 | `lane.{lane}.only_if.{side}` | gate | OFF | preset OFF/STANDARD/STRICT/CUSTOM with its condition group; instruments and the VIX only; one per side traded (12 §3) | HOT | REQ-SIG-014 |
 | `lane.{lane}.confirm` | gate | STANDARD | preset OFF/STANDARD/STRICT/CUSTOM with its condition group; the option strike only (12 §6) | HOT | REQ-SIG-007 |
-| `lane.{lane}.vog.bypass` | bool | false | when true, an entry that would end INSUFFICIENT_DATA goes on with a badge (12 §6) | HOT | REQ-SIG-008 |
+| `lane.{lane}.vog.bypass` | bool | false | when true, an entry that would end INSUFFICIENT_DATA for missing market data alone goes on with a badge (12 §6) | HOT | REQ-SIG-008 |
 | `lane.{lane}.vog.min_bars` | int | 200 | 50–2500 | HOT | REQ-SIG-007 |
 | `lane.{lane}.vog.max_last_bar_age_min` | minutes | 10 | 1–60 | HOT | REQ-SIG-007 |
 | `lane.{lane}.vog.fresh_bars` | int | 8 | 0–50 | HOT | REQ-SIG-007 |

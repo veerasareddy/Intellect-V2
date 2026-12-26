@@ -87,6 +87,8 @@ Cr `POS` 120.00. BUY 1 @ 0.60 closes it, Dr `POS` 120.00 / Cr `CASH` 60.00, Cr `
   left to work a price out from, CRITICAL `protection.gap` says that no price stop can act. The amount reserved for it counts as committed
   risk and, once it is sold, as today's loss (30 §4, §5). New entries on the contract are blocked
   (`EXPOSURE_RECONCILING`, 16 §7), and CRITICAL `reconcile.mismatch` names the execution. It opens no EXTERNAL trade.
+  When a correction brings such a price to an ended trade, the entry of the execution is taken back, and so is that of each sell that
+  closed it. The FINAL receipt stands until a price comes that can be booked; that one brings the REVISED receipt (ADR-0053).
 - `realized = Σ (exit_px − lot_cost) × qty × mult` over closed long lot quantities, and
   `Σ (lot_px − exit_px) × qty × mult` over closed short lot quantities.
 - `fees_allocated` = the trade's own execution fees.
@@ -156,7 +158,8 @@ and `fees_estimated` = the estimated part, and the wealth posting uses that net.
 broker's report arrives, the difference to the estimate is posted as a fee correction (§2), a
 REVISED receipt is issued and the wealth plan receives the difference, as for any late
 correction (§7). A report equal to the estimate posts no money; the revision only sets
-`fees_estimated` to 0.
+`fees_estimated` to 0. No estimate is posted for a trade while an execution of its chain has no price that can be
+booked (§3), because a fee can depend on the price (ADR-0053).
 
 **Where a wealth posting goes (ADR-0042).** To the book of the plan stored on the trade, in the
 environment of the trade's account, and it stores that environment and that account (15 §2, 10 §3). A
@@ -179,6 +182,9 @@ A missing position in a broker snapshot is never treated as zero. It triggers a 
 and, if the answer is still missing, the RECONCILING overlay. **Where the ledger holds 0 (ADR-0052),** a venue that has nothing may simply not name
 the contract. Two complete answers in a row that do not name it, the first asked for after the last execution in it and the
 second after the first had come, then mean 0. This never ends a late-fill watch (08 T-FSM-168).
+
+**Which answer about positions counts (ADR-0053).** Only one that was asked for after the last sign-in at the venue. A lost
+connection ends every question and every answer from before it, so the two answers above both come from one connection.
 
 ## 5a. Expiration, exercise, assignment and settlement (REQ-ACC-013, third review item 9)
 
@@ -265,13 +271,18 @@ Policy (decision D-23):
   the window opens (REQ-PRT-013).
 - **Closure barrier.** A trade holding a contract on its expiry day cannot become FINAL until the
   broker reports the outcome for every open lot (state EXPIRY_PENDING_SETTLEMENT, 08). The
-  receipt stays PROVISIONAL until the settlement value is reported.
+  trade has no receipt before that; the PROVISIONAL one comes with the outcome (08 T-FSM-165, ADR-0053).
 - **One outcome for several trades (ADR-0051).** The broker reports an outcome for a contract and not for a
   trade. It is divided among the lots that are open in this contract on the reported side: each trade closes its
   own quantity at the same price. If the quantities of all outcomes reported for the contract together are
-  not the sum of these lots, nothing is booked, every receipt concerned stays PROVISIONAL, and the difference is
+  not the sum of these lots, nothing is booked, no trade concerned gets a FINAL receipt, and the difference is
   a mismatch (§6). When outcomes of two kinds are reported and several trades hold the contract, the owner says
   which trade had which (19 §4). Until then nothing is booked.
+- **An outcome that cannot be booked, or that changes (ADR-0053).** An outcome whose amounts cannot be booked (§3) waits and closes
+  nothing; T-FSM-167 of 08 then shows the difference. A correction that comes before the booking takes the place of the report; one to 0
+  leaves no outcome. After the booking, a corrected value for the same quantity is booked in place of the old one, and a FINAL receipt
+  is REVISED. A corrected quantity books nothing, and neither does a correction to 0, by which the broker takes the outcome back: the trade
+  stays as booked, the difference is a mismatch (§6), and no FINAL receipt is issued while it stands.
 - **Pin risk.** A short leg within `expiry.pin_warning_points` of the underlying in the window
   raises CRITICAL `spread.pin_risk`; the owner is told that assignment may happen after the
   close.
@@ -284,7 +295,7 @@ Policy (decision D-23):
   (REQ-ACC-007).
 - Equal → nothing.
 - Different → RECONCILING overlay on that key, entries blocked on that key, alert
-  `reconcile.mismatch` with both numbers.
+  `reconcile.mismatch` with both numbers. A number that the broker has not given is shown as "—", never as 0 (ADR-0053).
 - Repair: request the broker's execution history for the contract since the last confirmed
   execution; append any missing executions as normal fill entries (REQ-ACC-008). Never infer a
   fill from a position change.
