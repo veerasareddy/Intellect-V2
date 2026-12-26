@@ -292,12 +292,15 @@ impl<'a> Bound<'a> {
     fn too_many(self, share: &'a Allocation) -> Vec<OrderId> {
         let exposure = &share.id.exposure;
         let mut all = Vec::new();
+        // Nobody doubts what the one that stays is. So all of the others counts beside it, and all
+        // that was sold is gone.
+        let others: i64 = self.others_on(exposure).map(|(_, qty)| qty).sum();
         if self.has_too_many(share) {
-            let within = share.held() - self.beside(exposure, false);
+            let within = share.held() - others;
             all.extend(without_the_oldest(self.sells_of(share), within));
         }
         if self.has_too_many_on(exposure) {
-            let within = self.held(exposure) - self.beside(exposure, true);
+            let within = self.long(exposure) - others;
             all.extend(without_the_oldest(self.sells_on(exposure), within));
         }
         all
