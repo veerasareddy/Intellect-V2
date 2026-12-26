@@ -1,24 +1,34 @@
 //! The ConfigAuthority: it alone decides whether a change of the owner's settings takes effect
 //! (19 §4, 18 §Activation). It holds one draft in memory and makes one version from it or none.
 //!
-//! No field of the M0 manifest can wait, so every applied value is in force from its committed
-//! record on.
+//! A value is in force once the record that puts it in force is durable. That is the record of its
+//! version, or `ConfigFieldsActivated` when it has to wait. Until then every reader of [`InForce`]
+//! gets the value before it.
+
+mod effective;
+mod flat;
+mod latest;
+mod stored;
+
+pub use effective::{EffectiveConfig, InForce};
+pub use flat::{Open, SeenVenue};
 
 use api::envelope::{Accepted, CommandEnvelope};
 use api::ops::config::{
     self, ConfigApply, ConfigDraftSaved, ConfigOutcome, ConfigSaveDraft, ConfigSnapshot,
+    ConfigWaitingItem,
 };
-use api::read::config::{ConfigReadError, section};
-use intellect_core::config::{Defined, Entry, MANIFEST, SettingValue, fields};
+use api::read::config::ConfigReadError;
+use flat::Scope;
+use intellect_core::config::{Defined, Entry, Field, MODE_FIELDS, SettingValue, fields};
 use intellect_core::event::{
-    ConfigCause, ConfigChange, ConfigVersionApplied, Event, LinkedId, Record, Stream, WaitsFor,
-    baseline_key,
+    ConfigCause, ConfigChange, ConfigFieldsActivated, ConfigVersionApplied, Event, LinkedId,
+    Record, Stream, WaitsFor, baseline_key, update_key,
 };
-use intellect_core::id::{
-    CommandId, ConfigVersion, EventId, IdError, IdSource, IdempotencyKey, PayloadHash,
-};
-use intellect_core::reason::ReasonCode;
+use intellect_core::id::{CommandId, EventId, IdError, IdSource, IdempotencyKey, PayloadHash};
+use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
 use intellect_core::time::{Clock, TsNs};
+use latest::{Edit, Latest};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap};
@@ -28,28 +38,29 @@ use storage::journal::{JournalError, JournalWriter};
 use storage::open::OpenError;
 use storage::paths::DataDir;
 use storage::read::{ReadError, Reader};
+use stored::{Build, THIS_BUILD, stored, waits_for};
 
 /// Values by field id, in ascending order of the ids.
 type Values = BTreeMap<String, SettingValue>;
 /// Those of a draft, as the page sent them.
 type Edits = BTreeMap<String, config::SettingValue>;
+/// Asks for what the engine sees of every venue. It asks anew at each call, and the thread that
+/// approves the entries answers.
+pub type See<'a> = &'a mut dyn FnMut() -> Vec<SeenVenue>;
 
 pub struct ConfigAuthority {
     recorder: Recorder,
     reader: Reader,
+    manifest: &'static [Entry],
     latest: Latest,
+    /// The values of `latest` that are in force, as the engine reads them.
+    in_force: InForce,
     /// Its base is always `latest`: every way to a new version takes the draft out.
     draft: Option<Draft>,
     /// The first answer to every key since the start.
     answers: HashMap<IdempotencyKey, Arc<Answer>>,
     /// Why every new command is refused. Only a restart clears it.
     halt: Option<Fault>,
-}
-
-/// The latest version. All its values are in force.
-struct Latest {
-    version: u64,
-    values: Values,
 }
 
 struct Draft {
@@ -72,10 +83,39 @@ pub struct Refused {
     pub evidence: Map<String, Value>,
 }
 
+/// What became of the values that wait until their scope is flat.
+#[derive(Debug)]
+#[must_use]
+pub enum Activated {
+    /// No value waits whose scope is flat now.
+    NothingDue,
+    /// These took effect. The caller publishes it.
+    InForce(ConfigOutcome),
+    /// The journal had no room, so the values wait on, and entries go on by the values before. The
+    /// caller asks again soon: there may be no other change that makes it ask.
+    AskAgain,
+    /// Nothing takes effect until a restart, and no entry is approved where a value was about to.
+    /// [`ConfigAuthority::halt`] says why.
+    Halted,
+}
+
 impl ConfigAuthority {
-    /// Loads the latest version. Only when neither the tables nor the journal have one it journals
-    /// version 1 with the defaults of the manifest.
+    /// Loads the latest version. It journals one itself in two cases only: version 1 with the
+    /// shipped values, when neither the tables nor the journal have any (19 §4), and one with the
+    /// cause `UPDATE`, when the latest does not fit this build (18). After that it puts every value
+    /// in force that waits for a start.
     pub fn start(
+        dir: &DataDir,
+        journal: Arc<JournalWriter>,
+        clock: Arc<dyn Clock>,
+        ids: Box<dyn IdSource>,
+    ) -> Result<Self, StartError> {
+        Self::start_as(&THIS_BUILD, dir, journal, clock, ids)
+    }
+
+    /// The same as a build that knows these settings.
+    fn start_as(
+        build: &Build,
         dir: &DataDir,
         journal: Arc<JournalWriter>,
         clock: Arc<dyn Clock>,
@@ -87,26 +127,55 @@ impl ConfigAuthority {
             clock,
             ids,
         };
-        let latest = match stored(&mut reader)? {
-            Some(latest) => latest,
-            None => first(&mut recorder).map_err(StartError::Fault)?,
+        let (latest, to_make) = match stored(&mut reader, build)? {
+            Some(stored) if stored.changes.is_empty() => (stored.latest, None),
+            Some(stored) => {
+                let to_make = (ConfigCause::Update, stored.changes);
+                (stored.latest, Some(to_make))
+            }
+            None => {
+                let to_make = (ConfigCause::Defaults, Vec::new());
+                (Latest::first(defaults(build.manifest)), Some(to_make))
+            }
         };
+        let due = latest.due(|item| item.waits_for == config::WaitsFor::Restart);
+        let (started, _) = latest.activated(&due);
+        let version = latest.number;
+        let config = EffectiveConfig::of(&started).ok_or(StartError::Incomplete { version })?;
+        if let Some((cause, changes)) = to_make {
+            let made = recorder.make(&latest, cause, changes);
+            made.map_err(StartError::Fault)?;
+        }
+        if !due.fields.is_empty() {
+            recorder.activate(due).map_err(StartError::Fault)?;
+        }
         Ok(Self {
             recorder,
             reader,
-            latest,
+            manifest: build.manifest,
+            latest: started,
+            in_force: InForce::new(config),
             draft: None,
             answers: HashMap::new(),
             halt: None,
         })
     }
 
+    /// Where the other threads find the values in force.
+    pub fn in_force(&self) -> InForce {
+        self.in_force.clone()
+    }
+
     /// The state of the topic `config`.
     pub fn snapshot(&self) -> ConfigSnapshot {
         ConfigSnapshot {
-            version: self.latest.version,
-            waiting: Vec::new(),
+            version: self.latest.number,
+            waiting: self.waiting(),
         }
+    }
+
+    fn waiting(&self) -> Vec<ConfigWaitingItem> {
+        self.latest.waiting.values().cloned().collect()
     }
 
     /// Why the authority has stopped taking commands.
@@ -119,7 +188,7 @@ impl ConfigAuthority {
         let command_id = command.command_id;
         let values = command.body.values;
         let (answer, _) = self.once(command_id, command.idempotency_key, |authority| {
-            let hash = draft_hash(authority.latest.version, &values);
+            let hash = draft_hash(authority.latest.number, &values);
             let saved = Answer::DraftSaved(ConfigDraftSaved {
                 accepted: Accepted { command_id },
                 draft_hash: hash.clone(),
@@ -132,9 +201,12 @@ impl ConfigAuthority {
 
     /// Makes one version of the draft or none. The outcome is there when the apply was accepted,
     /// and not when the key comes again. An applied version is durable when the call returns.
+    ///
+    /// It asks `see` only when the draft changes a value that takes effect once its scope is flat.
     pub fn apply(
         &mut self,
         command: CommandEnvelope<ConfigApply>,
+        see: See<'_>,
     ) -> (Arc<Answer>, Option<ConfigOutcome>) {
         let (command_id, key) = (command.command_id, command.idempotency_key);
         let named = command.body.draft_hash;
@@ -144,7 +216,7 @@ impl ConfigAuthority {
                 let refused = Refused::new(ReasonCode::UnknownId, evidence);
                 return (Answer::Refused(refused), None);
             };
-            let outcome = match authority.make_version(command_id, key, draft.values) {
+            let outcome = match authority.make_version(command_id, key, &draft.values, see) {
                 Ok(applied) => applied,
                 Err(refused) => ConfigOutcome::Rejected {
                     reason_code: refused.reason_code,
@@ -185,36 +257,133 @@ impl ConfigAuthority {
         (answer, outcome)
     }
 
-    /// The version and its values are used only once the record is durable.
+    /// Every value of the draft gets its place in the one version: in force, or waiting.
     fn make_version(
         &mut self,
         command_id: CommandId,
         key: IdempotencyKey,
-        edits: Edits,
+        draft: &Edits,
+        see: See<'_>,
     ) -> Result<ConfigOutcome, Refused> {
-        let checked = check(MANIFEST, &self.latest.values, &edits);
-        let (edits, changes) = checked.map_err(Refused::problems)?;
-        let values = merged(&self.latest.values, edits);
+        let fields = fields(self.manifest, &Defined::default());
+        let edits = check(&fields, &self.latest, draft).map_err(Refused::problems)?;
+        let edits = self.when_flat(edits, see);
         // The authority alone makes versions, one after the other, so this is the next number in
         // the order of the hand-over.
-        let version = self.latest.version + 1;
+        let (next, changes) = self.latest.after(edits);
+        let version = next.number;
         let applied = ConfigVersionApplied {
             number: version,
-            body: body(&values),
+            body: body(&next.values),
             cause: ConfigCause::OwnerEdit,
             changes,
         };
-        match self.recorder.commit(Some(command_id.into()), key, applied) {
+        let event = Event::ConfigVersionApplied(applied);
+        match self.commit(next, Some(command_id.into()), key, event) {
             Ok(applied_ts_ns) => {
                 tracing::info!("configuration version {version} is applied");
-                self.latest = Latest { version, values };
                 Ok(ConfigOutcome::Applied {
                     version,
                     applied_ts_ns,
-                    waiting: Vec::new(),
+                    waiting: self.waiting(),
                 })
             }
-            Err(fault) => Err(self.stop(fault)),
+            Err(NotDone::Halted(refused)) => Err(refused),
+            Err(NotDone::NotTaken) => {
+                let problem = "it was not saved, because too much waits to be written at this \
+                               moment: save it again";
+                let edited = draft.keys().map(|id| (id.clone(), problem.to_owned()));
+                Err(Refused::problems(edited.collect()))
+            }
+        }
+    }
+
+    /// Puts every value in force that waits until its scope is flat, when it is now. The caller asks
+    /// after each change of an account or a venue.
+    pub fn activate(&mut self, see: See<'_>) -> Activated {
+        if self.halt.is_some() {
+            return Activated::Halted;
+        }
+        let fields = fields(self.manifest, &Defined::default());
+        let waiting = self.latest.waiting.values();
+        let waiting = waiting.filter(|item| item.waits_for == config::WaitsFor::NextFlat);
+        let scopes = waiting.filter_map(|item| {
+            let field = fields.iter().find(|field| field.id == item.field)?;
+            Some((item.field.clone(), Scope::of(field)))
+        });
+        let scopes: BTreeMap<String, Scope> = scopes.collect();
+        let flat = self.hold_flat(scopes.values().copied().collect(), see);
+        let is_flat = |field: &str| scopes.get(field).is_some_and(|scope| flat.contains(scope));
+        let due = self.latest.due(|item| is_flat(&item.field));
+        if due.fields.is_empty() {
+            return Activated::NothingDue;
+        }
+        let (next, fields) = self.latest.activated(&due);
+        let (key, event) = (due.key(), Event::ConfigFieldsActivated(due));
+        match self.commit(next, None, key, event) {
+            Ok(_) => Activated::InForce(ConfigOutcome::InForce { fields }),
+            Err(NotDone::NotTaken) => Activated::AskAgain,
+            Err(NotDone::Halted(_)) => Activated::Halted,
+        }
+    }
+
+    /// The edits, where a value waits for nothing when its scope is flat now.
+    fn when_flat(&self, edits: Vec<(Edit, Scope)>, see: See<'_>) -> Vec<Edit> {
+        let waits = |edit: &Edit| edit.waits_for == WaitsFor::NextFlat;
+        let scopes = edits.iter().filter(|(edit, _)| waits(edit));
+        let flat = self.hold_flat(scopes.map(|(_, scope)| *scope).collect(), see);
+        let edits = edits.into_iter().map(|(mut edit, scope)| {
+            if waits(&edit) && flat.contains(&scope) {
+                edit.waits_for = WaitsFor::Nothing;
+            }
+            edit
+        });
+        edits.collect()
+    }
+
+    /// Those of the scopes that are flat. From here to the end of the commit no entry is approved in
+    /// them: a value never takes effect under new exposure (18).
+    fn hold_flat(&self, mut scopes: Vec<Scope>, see: See<'_>) -> Vec<Scope> {
+        let mut keep_flat = |scopes: &mut Vec<Scope>| {
+            if !scopes.is_empty() {
+                let seen = see();
+                scopes.retain(|scope| scope.is_flat(&seen));
+            }
+        };
+        keep_flat(&mut scopes);
+        self.in_force.hold(scopes.clone());
+        // An entry that was approved before the hold is seen now, and there is none after it.
+        keep_flat(&mut scopes);
+        self.in_force.hold(scopes.clone());
+        scopes
+    }
+
+    /// Hands the record over. Once it is durable, `next` is the latest version and its values are in
+    /// force.
+    fn commit(
+        &mut self,
+        next: Latest,
+        causation_id: Option<LinkedId>,
+        key: IdempotencyKey,
+        event: Event,
+    ) -> Result<TsNs, NotDone> {
+        let Some(config) = EffectiveConfig::of(&next) else {
+            // Every value has gone through the check of its setting, so nothing comes here.
+            self.in_force.hold(Vec::new());
+            return Err(NotDone::NotTaken);
+        };
+        match self.recorder.commit(causation_id, key, event) {
+            Ok(ts_ns) => {
+                self.latest = next;
+                self.in_force.replace(config);
+                Ok(ts_ns)
+            }
+            Err(Fault::Journal(JournalError::Full)) => {
+                self.in_force.hold(Vec::new());
+                Err(NotDone::NotTaken)
+            }
+            // The record may be stored all the same, so what is held stays held.
+            Err(fault) => Err(NotDone::Halted(self.stop(fault))),
         }
     }
 
@@ -231,61 +400,23 @@ impl ConfigAuthority {
     }
 }
 
-/// Tries whether an authority can start on what is stored. It writes nothing.
-pub(crate) fn try_stored(reader: &mut Reader) -> Result<(), StartError> {
-    stored(reader).map(drop)
+/// Why the values of a record are not in force.
+enum NotDone {
+    /// The journal took nothing of it and goes on, and so does the authority.
+    NotTaken,
+    Halted(Refused),
 }
 
-/// The latest version of the tables, `None` when there is no version.
-fn stored(reader: &mut Reader) -> Result<Option<Latest>, StartError> {
-    let not_read = |error| StartError::Fault(Fault::NotRead(error));
-    let stored = reader.configuration().map_err(not_read)?;
-    let tables = stored.map(|stored| ConfigVersion::of(stored.version, stored.body.as_bytes()));
-    let journal = reader.journaled_version().map_err(not_read)?;
-    // Without this an earlier version or the defaults would silently replace the owner's values.
-    if tables != journal {
-        let [tables, journal] = [tables, journal].map(|newest| newest.map(|one| one.number));
-        return Err(StartError::NotThatOfTheJournal { tables, journal });
-    }
-    let Some(newest) = tables else {
-        return Ok(None);
-    };
-    let version = newest.number;
-    if reader.stored_hash(version).map_err(not_read)? != hex(&newest.hash) {
-        return Err(StartError::OtherHash { version });
-    }
-    let mut values = Values::new();
-    for entry in MANIFEST {
-        // It refuses a body that does not fit the manifest, whatever the section.
-        let read = section(reader, entry.section).map_err(StartError::NotFitting)?;
-        if !read.waiting.is_empty() {
-            return Err(StartError::Waiting {
-                section: entry.section,
-            });
-        }
-        values.extend(read.values);
-    }
-    Ok(Some(Latest { version, values }))
+/// Tries whether this build can start on the stored settings and brings none over: an update asks it
+/// before anything is journaled (08 §Update by hand).
+pub(crate) fn try_stored(reader: &mut Reader) -> Result<(), StartError> {
+    stored(reader, &THIS_BUILD).map(drop)
 }
 
 /// The shipped values. Those of the scanners and the strategies are in their definitions.
 fn defaults(manifest: &[Entry]) -> Values {
     let fields = fields(manifest, &Defined::default()).into_iter();
     fields.map(|field| (field.id, field.default)).collect()
-}
-
-/// Journals version 1 with the defaults of the manifest (19 §4).
-fn first(recorder: &mut Recorder) -> Result<Latest, Fault> {
-    let values = defaults(MANIFEST);
-    let version = 1;
-    let applied = ConfigVersionApplied {
-        number: version,
-        body: body(&values),
-        cause: ConfigCause::Defaults,
-        changes: Vec::new(),
-    };
-    recorder.commit(None, baseline_key(&applied.version()), applied)?;
-    Ok(Latest { version, values })
 }
 
 /// Makes the records and hands them to the journal.
@@ -296,13 +427,44 @@ struct Recorder {
 }
 
 impl Recorder {
+    /// Journals a version that no command asked for.
+    fn make(
+        &mut self,
+        latest: &Latest,
+        cause: ConfigCause,
+        changes: Vec<ConfigChange>,
+    ) -> Result<(), Fault> {
+        let version = latest.number;
+        let applied = ConfigVersionApplied {
+            number: version,
+            body: body(&latest.values),
+            cause,
+            changes,
+        };
+        let key = match cause {
+            ConfigCause::Update => update_key(&applied.version()),
+            _ => baseline_key(&applied.version()),
+        };
+        self.commit(None, key, Event::ConfigVersionApplied(applied))?;
+        if cause == ConfigCause::Update {
+            tracing::info!("configuration version {version} brings the settings to this build");
+        }
+        Ok(())
+    }
+
+    /// Journals that the start puts these waiting values in force.
+    fn activate(&mut self, due: ConfigFieldsActivated) -> Result<(), Fault> {
+        let (key, event) = (due.key(), Event::ConfigFieldsActivated(due));
+        self.commit(None, key, event).map(drop)
+    }
+
     /// Hands the record over and returns its time once it is durable. The authority waits here and
     /// nowhere else.
     fn commit(
         &mut self,
         causation_id: Option<LinkedId>,
         idempotency_key: IdempotencyKey,
-        applied: ConfigVersionApplied,
+        event: Event,
     ) -> Result<TsNs, Fault> {
         let ts_ns = self.clock.ts_ns();
         let record = Record {
@@ -313,7 +475,7 @@ impl Recorder {
             causation_id,
             correlation_id: None,
             idempotency_key,
-            event: Event::ConfigVersionApplied(applied),
+            event,
         };
         let seq = self.journal.append(record).map_err(Fault::Journal)?;
         self.journal.wait_durable(seq).map_err(Fault::Journal)?;
@@ -324,19 +486,22 @@ impl Recorder {
 /// The field ids of a draft with what is wrong with each.
 type Problems = Vec<(String, String)>;
 
-/// Checks the whole draft. Gives its values and a line for each that differs from the latest
-/// version.
+/// Checks the whole draft. Gives each value that differs from the latest version, with what its
+/// class says that it waits for and with its scope. The value in force itself waits for nothing.
 fn check(
-    manifest: &[Entry],
-    latest: &Values,
-    edits: &Edits,
-) -> Result<(Values, Vec<ConfigChange>), Problems> {
-    let fields = fields(manifest, &Defined::default());
-    let mut values = Values::new();
-    let (mut changes, mut unchanged, mut problems) = (Vec::new(), Vec::new(), Vec::new());
-    for (id, new) in edits {
+    fields: &[Field<'_>],
+    latest: &Latest,
+    draft: &Edits,
+) -> Result<Vec<(Edit, Scope)>, Problems> {
+    let (mut edits, mut unchanged, mut problems) = (Vec::new(), Vec::new(), Vec::new());
+    for (id, new) in draft {
+        if MODE_FIELDS.contains(&id.as_str()) {
+            let problem = "a command of its own switches it, and never a saved setting";
+            problems.push((id.clone(), problem.to_owned()));
+            continue;
+        }
         let field = fields.iter().find(|field| field.id == *id);
-        let (Some(field), Some(old)) = (field, latest.get(id)) else {
+        let (Some(field), Some(old)) = (field, latest.values.get(id)) else {
             problems.push((id.clone(), "the manifest has no such field".to_owned()));
             continue;
         };
@@ -351,31 +516,26 @@ fn check(
             let problem = format!("{new} is its value already, so it changes nothing");
             unchanged.push((id.clone(), problem));
         } else {
-            changes.push(ConfigChange {
+            let waits_for = if latest.is_in_force(id, &new) {
+                WaitsFor::Nothing
+            } else {
+                waits_for(field.entry)
+            };
+            let edit = Edit {
                 field: id.clone(),
-                old: json!(old).to_string(),
-                new: json!(new).to_string(),
-                reason: None,
-                waits_for: WaitsFor::Nothing,
-                old_was_waiting: false,
-            });
+                value: new,
+                waits_for,
+            };
+            edits.push((edit, Scope::of(field)));
         }
-        values.insert(id.clone(), new);
     }
     if !problems.is_empty() {
         Err(problems)
-    } else if changes.is_empty() {
+    } else if edits.is_empty() {
         Err(unchanged)
     } else {
-        Ok((values, changes))
+        Ok(edits)
     }
-}
-
-/// The values of the latest version with the edits in their place.
-fn merged(latest: &Values, edits: Values) -> Values {
-    let mut values = latest.clone();
-    values.extend(edits);
-    values
 }
 
 /// The name of a draft: the SHA-256 of the number of its base in decimal, one space and its values
@@ -456,8 +616,9 @@ impl std::error::Error for Fault {}
 #[derive(Debug)]
 pub enum StartError {
     NotOpened(OpenError),
-    /// The database could not be read, or the journal did not confirm version 1.
+    /// The journal did not confirm the version that the start had to make.
     Fault(Fault),
+    NotRead(ReadError),
     /// The newest version of the tables, by its number and its body, is not that of the journal.
     /// These are the numbers, `None` where there is no version.
     NotThatOfTheJournal {
@@ -468,12 +629,38 @@ pub enum StartError {
     OtherHash {
         version: u64,
     },
-    /// The latest version does not fit the manifest of this build.
-    NotFitting(ConfigReadError),
-    /// A value waits, and this build has no rule for one.
-    Waiting {
-        section: &'static str,
+    /// The latest version cannot be brought to this build, because no record names a value for what
+    /// does not fit (18).
+    NotFitting {
+        version: u64,
+        error: ConfigReadError,
     },
+    /// The version has no value for a setting that this build reads.
+    Incomplete {
+        version: u64,
+    },
+}
+
+impl StartError {
+    /// The refusal of the owner's stored settings (18). `None`: they are not at fault, but the file
+    /// or the journal is.
+    pub fn reason(&self) -> Option<Reason> {
+        let version = match self {
+            Self::NotOpened(_) | Self::Fault(_) => return None,
+            // No version could be found.
+            Self::NotRead(_) => 0,
+            Self::NotThatOfTheJournal { tables, .. } => tables.unwrap_or_default(),
+            Self::OtherHash { version }
+            | Self::NotFitting { version, .. }
+            | Self::Incomplete { version } => *version,
+        };
+        let version = i64::try_from(version).unwrap_or(i64::MAX);
+        let evidence = [
+            ("version", EvidenceValue::Integer(version)),
+            ("problem", EvidenceValue::Text(self.to_string())),
+        ];
+        Some(Reason::new(ReasonCode::ConfigNotReadable, evidence))
+    }
 }
 
 impl fmt::Display for StartError {
@@ -495,10 +682,11 @@ impl fmt::Display for StartError {
                 f,
                 "the stored hash of configuration version {version} is not that of its body"
             ),
-            Self::NotFitting(error) => error.fmt(f),
-            Self::Waiting { section } => write!(
+            Self::NotRead(error) => error.fmt(f),
+            Self::NotFitting { error, .. } => error.fmt(f),
+            Self::Incomplete { version } => write!(
                 f,
-                "a value of the section `{section}` waits, and this build has no rule for it"
+                "configuration version {version} lacks a value of a setting that this build reads"
             ),
         }
     }
@@ -506,12 +694,17 @@ impl fmt::Display for StartError {
 
 impl std::error::Error for StartError {}
 
+/// The tests of the engine use the body of a version too.
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    mod activation;
+
     use super::*;
-    use api::read::config::answer;
+    use api::read::config::{answer, section};
     use intellect_core::calendar::ClockTime;
-    use intellect_core::config::{Activation, Range, Scope, Shipped, ValueType, Widget, read};
+    use intellect_core::config::{
+        Activation, Level, MANIFEST, Range, Scope, Shipped, ValueType, Widget, read,
+    };
     use intellect_core::id::RandomIds;
     use intellect_core::num::{CurrencyCode, Money, Pct, Px};
     use intellect_core::scope::OptionClass;
@@ -528,41 +721,61 @@ mod tests {
     const NOW: i64 = 1_767_225_600_000_000_000;
 
     /// A fresh data directory under the system's temporary folder, removed at the end of the test.
-    struct Temp(DataDir);
+    pub(super) struct Temp(DataDir);
 
     impl Temp {
-        fn new(test: &str) -> Self {
+        pub(super) fn new(test: &str) -> Self {
             let name = format!("intellect-config-{}-{test}", std::process::id());
             let dir = std::env::temp_dir().join(name);
             fs::create_dir(&dir).unwrap();
             Self(DataDir::open(Some(&dir)).unwrap())
         }
 
-        fn journal(&self) -> Arc<JournalWriter> {
+        pub(super) fn journal(&self) -> Arc<JournalWriter> {
             Arc::new(JournalWriter::start(&self.0, CHECKPOINT_THRESHOLD).unwrap())
         }
 
         /// The authority on this journal, with a clock that stands at `NOW`.
         fn authority(&self, journal: &Arc<JournalWriter>) -> Result<ConfigAuthority, StartError> {
-            let clock = VirtualClock::new(TsNs(NOW), MonoNs(5));
+            self.authority_as(&THIS_BUILD, journal)
+        }
+
+        /// The same of another build.
+        pub(super) fn authority_as(
+            &self,
+            build: &Build,
+            journal: &Arc<JournalWriter>,
+        ) -> Result<ConfigAuthority, StartError> {
+            let clock = Arc::new(VirtualClock::new(TsNs(NOW), MonoNs(5)));
             let journal = Arc::clone(journal);
-            ConfigAuthority::start(&self.0, journal, Arc::new(clock), Box::new(RandomIds))
+            ConfigAuthority::start_as(build, &self.0, journal, clock, Box::new(RandomIds))
         }
 
         fn start(&self) -> ConfigAuthority {
             self.authority(&self.journal()).unwrap()
         }
 
-        fn start_error(&self, journal: &Arc<JournalWriter>) -> String {
-            self.authority(journal).err().unwrap().to_string()
+        /// What ends the start, and the version that `CONFIG_NOT_READABLE` names when the stored
+        /// settings are at fault.
+        fn start_error(&self, journal: &Arc<JournalWriter>) -> (Option<Value>, String) {
+            let error = self.authority(journal).err().unwrap();
+            let text = error.to_string();
+            let version = error.reason().map(|reason| {
+                assert_eq!(reason.code, ReasonCode::ConfigNotReadable);
+                assert!(reason.fits_schema(), "{reason:?}");
+                let evidence = to_value(&reason.evidence).unwrap();
+                assert_eq!(evidence["problem"], text);
+                evidence["version"].clone()
+            });
+            (version, text)
         }
 
-        fn reader(&self) -> Reader {
+        pub(super) fn reader(&self) -> Reader {
             Reader::open(&self.0).unwrap()
         }
 
         /// The highest committed version. Nothing waits beside it.
-        fn stored(&self) -> (u64, String) {
+        pub(super) fn stored(&self) -> (u64, String) {
             let stored = self.reader().configuration().unwrap().unwrap();
             assert_eq!(stored.waiting, []);
             (stored.version, stored.body)
@@ -641,6 +854,13 @@ mod tests {
         values.into()
     }
 
+    /// The body of a version with this `backups.keep` and the shipped values beside it.
+    pub(crate) fn body_with(keep: i64) -> String {
+        let mut every = defaults(MANIFEST);
+        every.extend(values([(KEEP, keep)]));
+        body(&every)
+    }
+
     /// The same as the page sends it.
     fn sent<const N: usize>(values: [(&str, i64); N]) -> Edits {
         let number = config::SettingValue::Int;
@@ -694,10 +914,16 @@ mod tests {
         answer["draft_hash"].as_str().unwrap().to_owned()
     }
 
+    /// Nobody asks what is open when no value of a draft waits for that.
+    fn not_asked() -> Vec<SeenVenue> {
+        panic!("asked what is open");
+    }
+
     /// The answer, and the outcome or null.
     fn apply(authority: &mut ConfigAuthority, n: u8, hash: &str) -> (Value, Value) {
         let draft_hash = hash.to_owned();
-        let (answer, outcome) = authority.apply(command(n, ConfigApply { draft_hash }));
+        let (answer, outcome) =
+            authority.apply(command(n, ConfigApply { draft_hash }), &mut not_asked);
         (shown(&answer), to_value(outcome).unwrap())
     }
 
@@ -729,8 +955,12 @@ mod tests {
         to_value(authority.snapshot()).unwrap()
     }
 
+    fn not_readable(version: u64, problem: &str) -> (Option<Value>, String) {
+        (Some(json!(version)), problem.to_owned())
+    }
+
     /// The record of a version that somebody else hands over.
-    fn foreign(number: u64, body: &str, changes: Vec<ConfigChange>) -> Record {
+    pub(super) fn foreign(number: u64, body: &str, changes: Vec<ConfigChange>) -> Record {
         Record {
             event_id: EventId::draw(&mut RandomIds, TsNs(NOW)).unwrap(),
             stream: Stream::Config,
@@ -762,7 +992,12 @@ mod tests {
     #[test]
     fn a_new_directory_holds_version_1_with_the_defaults_and_a_later_start_adds_nothing() {
         let temp = Temp::new("new");
-        let body = r#"{"backups.keep":14}"#;
+        // The defaults of 18.
+        let body = concat!(
+            r#"{"backups.keep":14,"market.feed_down_s":60,"market.feed_stale_s":15,"#,
+            r#""market.option_bar_sessions":10,"md.exec_quote_max_age_ms":2000,"#,
+            r#""md.history.entry_gate_coverage_pct":"100.00","owner.session_hours":12}"#,
+        );
         for _ in 0..2 {
             let authority = temp.start();
             assert_eq!(snapshot(&authority), json!({"version": 1, "waiting": []}));
@@ -770,7 +1005,7 @@ mod tests {
             assert_eq!(authority.recorder.journal.durable_seq(), 1);
         }
         // Computed outside this program: SHA-256 of `DEFAULTS` and the 32 bytes of SHA-256(body).
-        let key = "81281c46f0d5ea0b1926bef69bec1fb7300eba954a93b99abbff79444df245dc";
+        let key = "9d475ed16b1250306c87661d05a32bbb983cee713d44727640893e4690261f29";
         let found = temp.reader().record_by_key(&key.parse().unwrap());
         let (seq, record) = found.unwrap().unwrap();
         let mut expected = foreign(1, body, vec![]);
@@ -799,7 +1034,7 @@ mod tests {
 
             let state = json!({"version": version, "waiting": []});
             assert_eq!(snapshot(&authority), state);
-            let body = format!(r#"{{"backups.keep":{new}}}"#);
+            let body = body_with(new);
             assert_eq!(temp.stored(), (version, body.clone()));
             let read = to_value(section(&mut temp.reader(), BACKUPS).unwrap()).unwrap();
             let served = json!({"version": version, "values": {KEEP: new}, "waiting": []});
@@ -854,7 +1089,7 @@ mod tests {
             let (answer, outcome) = apply(&mut authority, n + 1, &hash);
             assert_eq!(answer, accepted(n + 1));
             assert_eq!(outcome, rejected(problems));
-            assert_eq!(temp.stored(), (1, r#"{"backups.keep":14}"#.to_owned()));
+            assert_eq!(temp.stored(), (1, body_with(14)));
             assert_eq!(authority.recorder.journal.durable_seq(), 1);
             // The accepted apply has ended the draft.
             let (answer, outcome) = apply(&mut authority, n + 2, &hash);
@@ -918,34 +1153,45 @@ mod tests {
         assert_eq!(body(&values([])), "{}");
     }
 
-    const fn entry(id: &'static str, value_type: ValueType) -> Entry {
+    pub(super) const fn entry(id: &'static str, value_type: ValueType) -> Entry {
         Entry {
             id,
             section: "",
             label: "",
             help: "",
+            level: Level::Basic,
             value_type,
             unit: None,
+            factor: None,
             scope: Scope::Global,
             activation: Activation::Hot,
             ui_widget: Widget::Number,
         }
     }
 
-    const fn from_0_to_9(default: Shipped<i64>) -> ValueType {
+    pub(super) const fn from_0_to_9(default: Shipped<i64>) -> ValueType {
         let (min, max) = (0, Some(9));
         ValueType::Int(Range { min, max, default })
     }
 
-    /// M0's own manifest has one field, which cannot show what a draft of several does.
+    /// The version that these checked edits make, and its lines.
+    fn after(latest: &Latest, edits: Vec<(Edit, flat::Scope)>) -> (Latest, Vec<ConfigChange>) {
+        latest.after(edits.into_iter().map(|(edit, _)| edit).collect())
+    }
+
     #[test]
     fn a_line_is_made_for_each_value_that_differs_and_every_problem_is_named() {
         let manifest = ["a", "b", "c", "d"].map(|id| entry(id, from_0_to_9(Shipped::One(5))));
-        let latest = values([("a", 1), ("b", 2), ("c", 3), ("d", 4)]);
-        let check = |edits| check(&manifest, &latest, &edits);
-        let lines = vec![line("a", ["1", "0"]), line("d", ["4", "9"])];
-        let edits = [("d", 9), ("b", 2), ("a", 0)];
-        assert_eq!(check(sent(edits)), Ok((values(edits), lines)));
+        let fields = fields(&manifest, &Defined::default());
+        let latest = Latest::first(values([("a", 1), ("b", 2), ("c", 3), ("d", 4)]));
+        let check = |edits| check(&fields, &latest, &edits);
+        let edits = check(sent([("d", 9), ("b", 2), ("a", 0)])).unwrap();
+        let (next, lines) = after(&latest, edits);
+        assert_eq!(lines, [line("a", ["1", "0"]), line("d", ["4", "9"])]);
+        // Every other value of the latest version is in the new one too.
+        let values = values([("a", 0), ("b", 2), ("c", 3), ("d", 9)]);
+        assert_eq!((next.number, next.values), (2, values));
+        assert!(next.waiting.is_empty());
 
         let problem = |id: &str, text: &str| (id.to_owned(), text.to_owned());
         let refused = vec![
@@ -1012,6 +1258,7 @@ mod tests {
             "basis",
             ValueType::Choice {
                 of: &["BID", "MID", "ASK"],
+                words: &["Bid", "Middle", "Ask"],
                 default: Shipped::One("BID"),
             },
         ),
@@ -1062,24 +1309,24 @@ mod tests {
             "price": "3.00", "stop.day": "0.55", "stop.rapid": "0.01", "wait.ibkr": 0,
         });
 
-        let first = defaults(EVERY_TYPE);
-        assert_eq!(body(&first), shipped.to_string());
-        let check = |latest: &Values, values: &Value| {
+        let first = Latest::first(defaults(EVERY_TYPE));
+        assert_eq!(body(&first.values), shipped.to_string());
+        let fields = fields(EVERY_TYPE, &Defined::default());
+        let check = |latest: &Latest, values: &Value| {
             let draft: ConfigSaveDraft = from_value(json!({"values": values})).unwrap();
-            check(EVERY_TYPE, latest, &draft.values)
+            check(&fields, latest, &draft.values)
         };
         let problems: BTreeMap<String, String> = from_value(problems).unwrap();
         assert_eq!(check(&first, &outside), Err(problems.into_iter().collect()));
 
-        let (edits, lines) = check(&first, &inside).unwrap();
+        let (next, lines) = after(&first, check(&first, &inside).unwrap());
         let ids: Vec<&String> = stored.as_object().unwrap().keys().collect();
         let changed = |id: &&String| {
             let [old, new] = [&shipped, &stored].map(|values| values[*id].to_string());
             line(id, [&old, &new])
         };
         assert_eq!(lines, ids.iter().map(changed).collect::<Vec<_>>());
-        let next = merged(&first, edits);
-        assert_eq!(body(&next), stored.to_string());
+        assert_eq!(body(&next.values), stored.to_string());
         let same = stored.as_object().unwrap().iter().map(|(id, value)| {
             let value = value.as_str().map_or(value.to_string(), str::to_owned);
             let problem = format!("{value} is its value already, so it changes nothing");
@@ -1118,19 +1365,29 @@ mod tests {
     }
 
     #[test]
-    fn the_new_version_has_the_edits_and_every_other_value_of_the_latest() {
-        let latest = values([("a", 1), ("b", 2)]);
-        let edited = values([("a", 1), ("b", 3)]);
-        assert_eq!(merged(&latest, values([("b", 3)])), edited);
-    }
+    fn t_fsm_235_a_value_is_in_force_once_its_record_is_durable_and_not_before() {
+        let temp = Temp::new("in-force");
+        let journal = temp.journal();
+        let mut authority = temp.authority(&journal).unwrap();
+        let in_force = authority.in_force();
+        let stale = || in_force.now().settings().market_feed_stale_s.as_secs();
+        let before = in_force.now();
+        assert_eq!(stale(), 15);
+        let edits = [("market.feed_stale_s", 20)];
+        assert_eq!(change(&mut authority, 1, edits), applied(2));
+        assert_eq!(stale(), 20);
+        // What was read before does not change under its reader.
+        assert_eq!(before.settings().market_feed_stale_s.as_secs(), 15);
 
-    /// `check` says of every line that nothing waits. A field that can wait needs its rules first.
-    #[test]
-    fn no_field_of_the_manifest_can_wait() {
-        for entry in MANIFEST {
-            let never = [Activation::Hot, Activation::NextTrade];
-            assert!(never.contains(&entry.activation), "{}", entry.id);
-        }
+        // Somebody else takes the number 3, so the transaction of the next one fails.
+        let seq = journal.append(foreign(3, &body_with(14), vec![])).unwrap();
+        journal.wait_durable(seq).unwrap();
+        let outcome = change(&mut authority, 3, [("market.feed_stale_s", 25)]);
+        assert_eq!(outcome["state"], "REJECTED");
+        assert_eq!(stale(), 20);
+        drop((authority, journal));
+        let stored = temp.start().in_force();
+        assert_eq!(stored.now().settings().market_feed_stale_s.as_secs(), 15);
     }
 
     #[test]
@@ -1179,18 +1436,18 @@ mod tests {
             command_id: command_id(99),
             ..command(2, ConfigApply { draft_hash })
         };
-        let (answer, outcome) = authority.apply(resent);
+        let (answer, outcome) = authority.apply(resent, &mut not_asked);
         assert_eq!(shown(&answer), accepted(2));
         assert!(outcome.is_none());
         assert_eq!(save(&mut authority, 4, [(KEEP, 19)]), accepted(4));
         // The engine used this key itself.
-        let own = "81281c46f0d5ea0b1926bef69bec1fb7300eba954a93b99abbff79444df245dc";
+        let own = "9d475ed16b1250306c87661d05a32bbb983cee713d44727640893e4690261f29";
         let draft_hash = next.clone();
         let with_own_key = CommandEnvelope {
             idempotency_key: own.parse().unwrap(),
             ..command(8, ConfigApply { draft_hash })
         };
-        let (answer, outcome) = authority.apply(with_own_key);
+        let (answer, outcome) = authority.apply(with_own_key, &mut not_asked);
         assert_eq!(shown(&answer), accepted(8));
         assert!(outcome.is_none());
         assert_eq!(temp.stored().0, 3);
@@ -1205,8 +1462,7 @@ mod tests {
         assert_eq!(change(&mut temp.start(), 1, [(KEEP, 15)]), applied(2));
         let journal = temp.journal();
         let mut authority = temp.authority(&journal).unwrap();
-        let body = r#"{"backups.keep":20}"#;
-        journal.append(foreign(3, body, vec![])).unwrap();
+        journal.append(foreign(3, &body_with(20), vec![])).unwrap();
         let outcome = change(&mut authority, 3, [(KEEP, 16)]);
         assert_eq!(outcome["reason_code"], "HALTED_RESUME_REQUIRED");
         assert!(authority.halt().is_some());
@@ -1244,8 +1500,8 @@ mod tests {
         let mut authority = temp.authority(&journal).unwrap();
         assert!(authority.halt().is_none());
         // Somebody else takes the number 2, so the transaction of the authority's own fails.
-        let body = r#"{"backups.keep":20}"#;
-        let seq = journal.append(foreign(2, body, vec![])).unwrap();
+        let body = body_with(20);
+        let seq = journal.append(foreign(2, &body, vec![])).unwrap();
         journal.wait_durable(seq).unwrap();
 
         let halted = halted("journal_append_failures");
@@ -1253,7 +1509,7 @@ mod tests {
         outcome["state"] = json!("REJECTED");
         assert_eq!(change(&mut authority, 1, [(KEEP, 15)]), outcome);
         assert_eq!(snapshot(&authority), json!({"version": 1, "waiting": []}));
-        assert_eq!(temp.stored(), (2, body.to_owned()));
+        assert_eq!(temp.stored(), (2, body));
         let cause = "the journal commit failed: configuration version 2 does not follow 2";
         assert_eq!(authority.halt().unwrap().to_string(), cause);
 
@@ -1320,11 +1576,11 @@ mod tests {
     fn a_version_whose_hash_is_not_that_of_its_body_is_an_error_of_the_start() {
         let temp = Temp::new("hash");
         drop(temp.start());
-        // SHA-256 of `{"backups.keep":14}`, computed outside this program.
-        temp.damage(b"e54282c7a313e017ee84b6fe4bc702f0fac6fc8775a8ea26a37bf06d9718924c");
+        // SHA-256 of the body with the defaults, computed outside this program.
+        temp.damage(b"bfb05ee4c73e252af89b2dc48144555fa39b17ec1070a1c228670c7dcc7426cc");
         let journal = temp.journal();
         let message = "the stored hash of configuration version 1 is not that of its body";
-        assert_eq!(temp.start_error(&journal), message);
+        assert_eq!(temp.start_error(&journal), not_readable(1, message));
         assert_eq!(journal.durable_seq(), 1);
     }
 
@@ -1356,7 +1612,8 @@ mod tests {
                     "the newest configuration version of the tables, {tables}, is not that of the \
                      journal, {journal}, by its number or its body"
                 );
-                assert_eq!(temp.start_error(&writer), message);
+                let version = tables.parse().unwrap_or(0);
+                assert_eq!(temp.start_error(&writer), not_readable(version, &message));
                 assert_eq!(writer.durable_seq(), seq);
             }
         }
@@ -1365,52 +1622,27 @@ mod tests {
         let temp = Temp::new("newest-body");
         assert_eq!(change(&mut temp.start(), 1, [(KEEP, 15)]), applied(2));
         // The hash, computed outside this program, stands before the body only in the tables.
-        let hash = "6547b9d35408c9df916aa2c3d86f1605550eea469d902c89b065e4ce1050a273";
+        let hash = "358bf82b2b9da7583e1dec27e9ef2def0796053c7d5aca8f8845637560afa12a";
         temp.damage(format!(r#"{hash}{{"backups.keep":15"#).as_bytes());
         let message = "the newest configuration version of the tables, 2, is not that of the \
                        journal, 2, by its number or its body";
-        assert_eq!(temp.start_error(&temp.journal()), message);
+        assert_eq!(temp.start_error(&temp.journal()), not_readable(2, message));
         // Without its record nothing says that it is the newest.
         temp.damage(command_id(2).as_bytes());
         let message = "the checksum of journal row 2 is wrong";
-        assert_eq!(temp.start_error(&temp.journal()), message);
+        assert_eq!(temp.start_error(&temp.journal()), not_readable(0, message));
     }
 
     #[test]
     fn a_version_that_does_not_fit_this_build_is_an_error_of_the_start_and_stays_as_it_is() {
-        let waits = ConfigChange {
-            waits_for: WaitsFor::Restart,
-            ..line(KEEP, ["14", "15"])
-        };
-        for (name, body, changes, message) in [
-            (
-                "bounds",
-                r#"{"backups.keep":91}"#,
-                vec![],
-                "the stored value of `backups.keep`: 91 is outside the bounds 3 to 90",
-            ),
-            (
-                "missing",
-                "{}",
-                vec![],
-                "configuration version 2 has no value for `backups.keep`",
-            ),
-            (
-                "waiting",
-                r#"{"backups.keep":15}"#,
-                vec![waits],
-                "a value of the section `Updates & Backups` waits, and this build has no rule for \
-                 it",
-            ),
-        ] {
-            let temp = Temp::new(name);
-            let journal = temp.journal();
-            drop(temp.authority(&journal).unwrap());
-            let seq = journal.append(foreign(2, body, changes)).unwrap();
-            journal.wait_durable(seq).unwrap();
-            assert_eq!(temp.start_error(&journal), message);
-            assert_eq!(journal.durable_seq(), seq);
-        }
+        let temp = Temp::new("bounds");
+        let journal = temp.journal();
+        drop(temp.authority(&journal).unwrap());
+        let seq = journal.append(foreign(2, &body_with(91), vec![])).unwrap();
+        journal.wait_durable(seq).unwrap();
+        let message = "the stored value of `backups.keep`: 91 is outside the bounds 3 to 90";
+        assert_eq!(temp.start_error(&journal), not_readable(2, message));
+        assert_eq!(journal.durable_seq(), seq);
     }
 
     #[test]
@@ -1418,15 +1650,19 @@ mod tests {
         let temp = Temp::new("not-open");
         let other = Temp::new("not-open-other");
         let journal = temp.journal();
-        let error = other.start_error(&journal);
+        // The settings are not at fault here.
+        let (version, error) = other.start_error(&journal);
         let start = "cannot open the database: unable to open database file";
         assert!(error.starts_with(start), "{error}");
+        assert_eq!(version, None);
         journal.shutdown().unwrap();
-        assert_eq!(temp.start_error(&journal), "the journal writer is stopped");
+        let stopped = "the journal writer is stopped".to_owned();
+        assert_eq!(temp.start_error(&journal), (None, stopped));
         // An empty file is a database without tables.
         fs::write(other.0.intellect_db(), "").unwrap();
-        let error = other.start_error(&journal);
+        let (version, error) = other.start_error(&journal);
         let start = "cannot read the configuration: no such table: config_versions";
         assert!(error.starts_with(start), "{error}");
+        assert_eq!(version, Some(json!(0)));
     }
 }

@@ -10,7 +10,8 @@ const SPX: SeriesKey = SeriesKey::Instrument(InstrumentId::Spx);
 
 fn of(held: &Held, underlying: UnderlyingId) -> Options<'_> {
     let books = &held.books;
-    Options::of(&books.registry, Some(books), underlying, books.now)
+    let (registry, limits) = (&books.registry, books.limits);
+    Options::of(registry, Some(books), limits, underlying, books.now)
 }
 
 fn known(value: impl Into<Value>) -> Value {

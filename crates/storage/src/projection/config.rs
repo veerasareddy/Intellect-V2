@@ -1,6 +1,6 @@
 //! The configuration tables: `config_versions`, `config_audit` and `config_effective` (10 §3a).
 
-use intellect_core::event::{ConfigChange, ConfigVersionApplied, WaitsFor};
+use intellect_core::event::{ConfigChange, ConfigFieldsActivated, ConfigVersionApplied, WaitsFor};
 use intellect_core::time::TsNs;
 use rusqlite::{Error, Transaction, ffi, params};
 
@@ -88,6 +88,22 @@ fn condition(waits_for: WaitsFor) -> Option<&'static str> {
     }
 }
 
+/// Rule 2 of 10 §3a: what waited is in force, so its row goes.
+pub(super) fn activate(
+    tx: &Transaction,
+    activated: &ConfigFieldsActivated,
+) -> rusqlite::Result<()> {
+    for (field, version) in &activated.fields {
+        let sql = "DELETE FROM config_effective WHERE field = ?1 AND version = ?2";
+        if tx.execute(sql, params![field, version])? == 0 {
+            return Err(contradiction(format!(
+                "{field} has no value of configuration version {version} that waits"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// The record contradicts the tables, so the engine built it wrongly. It fails the commit like a
 /// constraint of a table (10 §3).
 fn contradiction(message: String) -> Error {
@@ -98,7 +114,8 @@ fn contradiction(message: String) -> Error {
 mod tests {
     use crate::projection::project;
     use intellect_core::event::{
-        ConfigCause, ConfigChange, ConfigVersionApplied, Event, Record, Stream, WaitsFor,
+        ConfigCause, ConfigChange, ConfigFieldsActivated, ConfigVersionApplied, Event, Record,
+        Stream, WaitsFor,
     };
     use intellect_core::id::{EventId, IdempotencyKey};
     use intellect_core::time::{MonoNs, TsNs};
@@ -267,6 +284,44 @@ mod tests {
         apply(&mut db, &record(2, vec![keep])).unwrap();
         assert_eq!(rows(&db, "config_audit").len(), 1);
         assert_eq!(rows(&db, "config_effective"), NONE);
+    }
+
+    /// 10 §3a, rule 2. The row goes, and the version that holds the value stays the current one.
+    #[test]
+    fn a_waiting_value_that_took_effect_has_no_row_and_the_same_record_twice_is_an_error() {
+        let mut db = database();
+        apply(&mut db, &record(1, Vec::new())).unwrap();
+        let lines = ["port", "window", "zone"];
+        let lines = lines.map(|field| line(field, ["1", "2"], WaitsFor::NextFlat));
+        apply(&mut db, &record(2, lines.to_vec())).unwrap();
+        let later = after_waiting(line("window", ["2", "3"], WaitsFor::Restart));
+        apply(&mut db, &record(3, vec![later])).unwrap();
+        let activated = |fields: &[(&str, u64)]| {
+            let fields = fields.iter();
+            let fields = fields.map(|(field, version)| ((*field).to_owned(), *version));
+            Record {
+                event: Event::ConfigFieldsActivated(ConfigFieldsActivated {
+                    fields: fields.collect(),
+                }),
+                ..record(4, Vec::new())
+            }
+        };
+        let [versions, audit, waiting] = tables(&db);
+        // The value of version 2 was replaced while it waited, and `other` never waited.
+        for (field, version) in [("window", 2), ("other", 3)] {
+            let wrong = activated(&[("port", 2), (field, version)]);
+            let message =
+                format!("{field} has no value of configuration version {version} that waits");
+            assert_eq!(apply(&mut db, &wrong), Err(message));
+            let before = [versions.clone(), audit.clone(), waiting.clone()];
+            assert_eq!(tables(&db), before);
+        }
+        let took_effect = activated(&[("port", 2), ("window", 3)]);
+        apply(&mut db, &took_effect).unwrap();
+        let rest = vec!["'zone' '1' '2' 2 'NEXT_FLAT'".to_owned()];
+        assert_eq!(tables(&db), [versions, audit, rest]);
+        let message = "port has no value of configuration version 2 that waits";
+        assert_eq!(apply(&mut db, &took_effect).unwrap_err(), message);
     }
 
     #[test]

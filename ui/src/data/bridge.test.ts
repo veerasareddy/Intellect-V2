@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
-import type { ConfigApply, ConfigDraftSaved, ConfigOutcome, ConfigSaveDraft, ConfigSection, ConfigSnapshot, ConfigWaitingItem, SystemVersion } from '@/contract/types'
+import type { ConfigApply, ConfigDraftSaved, ConfigInForceItem, ConfigOutcome, ConfigSaveDraft, ConfigSection, ConfigSnapshot, ConfigWaitingItem, SystemVersion } from '@/contract/types'
 import { ACCEPTED, contractSchema, createBridge, insideApp } from './bridge'
 import type { Answer, TopicEvent, Transport } from './bridge'
 
@@ -25,12 +25,14 @@ const SETTING = z.union([z.boolean(), z.number(), z.string(), z.array(z.string()
 const WAITING = contractSchema<ConfigWaitingItem>()(z.strictObject({ field: z.string(), in_force: SETTING, value: SETTING, version: z.int(), waits_for: z.enum(['NEXT_FLAT', 'RESTART']) }))
 const SECTION = contractSchema<ConfigSection>()(z.strictObject({ version: z.int(), values: z.record(z.string(), SETTING), waiting: z.array(WAITING) }))
 const SAVED = contractSchema<ConfigDraftSaved>()(z.strictObject({ draft_hash: z.string(), command_id: z.string() }))
+const IN_FORCE = contractSchema<ConfigInForceItem>()(z.strictObject({ field: z.string(), value: SETTING, version: z.int() }))
 const APPLIED = z.strictObject({ state: z.literal('APPLIED'), version: z.int(), applied_ts_ns: z.number(), waiting: z.array(WAITING) })
 const CONFIG = {
   snapshot: contractSchema<ConfigSnapshot>()(z.strictObject({ version: z.int(), waiting: z.array(WAITING) })),
   delta: contractSchema<ConfigOutcome>()(z.discriminatedUnion('state', [
     APPLIED,
     z.strictObject({ state: z.literal('REJECTED'), reason_code: z.string(), evidence: z.record(z.string(), z.unknown()) }),
+    z.strictObject({ state: z.literal('IN_FORCE'), fields: z.array(IN_FORCE) }),
   ])),
 }
 
@@ -340,6 +342,13 @@ describe('the config shapes of 19 §4', () => {
       { kind: 'snapshot', data: held },
       { kind: 'delta', data: applied(45, [{ ...item, waits_for: 'NEXT_FLAT' }]) },
     ])
+  })
+
+  it('delivers a delta of waiting values that took effect as it was sent', () => {
+    const topic = listening()
+    const took = { state: 'IN_FORCE', fields: [{ field: 'market.option_bar_sessions', value: 7, version: 44 }] }
+    topic.push(snapshot(1), message('delta', 2, took))
+    expect(topic.events[1]).toEqual({ kind: 'delta', data: took })
   })
 
   it('reads the waiting item with one schema in the three lists', () => {

@@ -7,12 +7,12 @@
 #[cfg(test)]
 mod tests;
 
+use super::Limits;
 use super::books::Books;
 use super::topics::state_words;
-use super::{ENTRY_GATE, LIMITS, OPTION_BAR_SESSIONS, VOG_MIN_BARS};
 use api::types::market as page;
 use api::types::text::{Text, Word};
-use intellect_core::config::VixBucket;
+use intellect_core::config::{LANE_VOG_MIN_BARS, VixBucket};
 use intellect_core::contract::{ContractId, Right};
 use intellect_core::market_types::{HistoryState, LastPrice, Provider, SeriesKey, Timed};
 use intellect_core::num::{CurrencyCode, Px, Reading};
@@ -34,6 +34,7 @@ pub(super) const SERVED: [InstrumentId; 2] = [InstrumentId::Spx, InstrumentId::V
 pub(super) struct Options<'a> {
     registry: &'a Arc<Registry>,
     books: Option<&'a Books>,
+    limits: Limits,
     underlying: UnderlyingId,
     now: TsNs,
     options: Vec<OptionNow<'a>>,
@@ -43,6 +44,7 @@ impl<'a> Options<'a> {
     pub(super) fn of(
         registry: &'a Arc<Registry>,
         books: Option<&'a Books>,
+        limits: Limits,
         underlying: UnderlyingId,
         now: TsNs,
     ) -> Self {
@@ -56,7 +58,7 @@ impl<'a> Options<'a> {
                 values: quotes.values(&key),
                 history: books
                     .bars
-                    .history(contract, now, VOG_MIN_BARS, quotes, &LIMITS),
+                    .history(contract, now, LANE_VOG_MIN_BARS, quotes, &limits.bars),
                 bars: books.bars.bars(&books.series(key, TimeFrame::Min2)),
             }
         };
@@ -70,6 +72,7 @@ impl<'a> Options<'a> {
         Self {
             registry,
             books,
+            limits,
             underlying,
             now,
             options,
@@ -117,7 +120,7 @@ impl<'a> Options<'a> {
             currency: Text(self.registry.instrument(instrument).currency),
             zone: Text(self.registry.zone(instrument).clone()),
             atm_strike: spot.and_then(|spot| at_the_money(strikes, spot)).map(Text),
-            min_bars: VOG_MIN_BARS,
+            min_bars: LANE_VOG_MIN_BARS,
             instruments: instruments(),
             strikes: of_each.collect(),
         }
@@ -125,7 +128,8 @@ impl<'a> Options<'a> {
 
     pub(super) fn context(&self) -> page::MarketContext {
         let watched = self.watched();
-        let (figures, readiness) = (watched.figures(), watched.readiness(ENTRY_GATE));
+        let readiness = watched.readiness(self.limits.entry_gate);
+        let figures = watched.figures();
         let vix = self.last(InstrumentId::Vix).map(|last| last.value.price);
         let state = |side: Known<AggregateSide>| side.ok().map(|side| state_words(side.state));
         page::MarketContext {
@@ -207,7 +211,7 @@ impl<'a> Options<'a> {
 
     pub(super) fn readiness(&self) -> page::InstrumentReadiness {
         let instrument = self.instrument();
-        let readiness = self.watched().readiness(ENTRY_GATE);
+        let readiness = self.watched().readiness(self.limits.entry_gate);
         let named = |state: HistoryState| {
             let options = self.options.iter().filter(|it| it.history == state);
             options.map(|it| Text(it.contract.clone())).collect()
@@ -243,7 +247,7 @@ impl<'a> Options<'a> {
         page::InstrumentReadiness {
             symbol: Text(instrument),
             ready_pct: readiness.share.map(Text),
-            gate_pct: Text(ENTRY_GATE),
+            gate_pct: Text(self.limits.entry_gate),
             entries_open: readiness.entries_open,
             complete: count(readiness.complete),
             fillable: count(readiness.fillable),
@@ -258,12 +262,12 @@ impl<'a> Options<'a> {
             // Nothing asks a provider for history yet.
             last_topup: None,
             next_topup: None,
-            vog_ready: with(VOG_MIN_BARS),
-            vog_min_bars: VOG_MIN_BARS,
+            vog_ready: with(LANE_VOG_MIN_BARS),
+            vog_min_bars: LANE_VOG_MIN_BARS,
             moxy_ready: with(count(BARS_NEEDED)),
             moxy_min_bars: count(BARS_NEEDED),
             full_history: count(complete.filter(reaches_back).count()),
-            window_sessions: OPTION_BAR_SESSIONS,
+            window_sessions: self.limits.option_bar_sessions,
         }
     }
 }

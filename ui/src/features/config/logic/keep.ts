@@ -138,7 +138,9 @@ function saver(engine: ConfigEngine, store: Cell, read: () => Promise<void>) {
         if (outcome.reason_code === HALTED) void read()
         return
       }
-      if (applying !== null) end({ kind: 'applied', sent: applying, version: outcome.version })
+      // A value that waited took effect: that answers no command, so it ends no save and no notice.
+      if (outcome.state === 'IN_FORCE') { if (!outcome.fields.some((taken) => taken.field === KEEP_ID)) return }
+      else if (applying !== null) end({ kind: 'applied', sent: applying, version: outcome.version })
       else if (!isBusy(store.get().save)) store.set({ save: null }) // somebody else's change: the old notice is over
       store.set({ value: null, unread: null })
       void read()

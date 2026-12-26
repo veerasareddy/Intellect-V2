@@ -19,9 +19,10 @@ const BACKUPS: &str = "Updates & Backups";
 /// SHA-256 of `1 {"backups.keep":15}`, computed outside this program.
 const DRAFT: &str = "b6bc3bfc36ef8eccf95294926e77af8e8c7215be84ddc8b7da83964b0fd0a635";
 
-/// SHA-256 of `{"backups.keep":14}`, computed outside this program. Only `config_versions` has it.
+/// SHA-256 of the body with the defaults of 18, computed outside this program. Only
+/// `config_versions` has it.
 const HASH_OF_VERSION_1: &[u8] =
-    b"e54282c7a313e017ee84b6fe4bc702f0fac6fc8775a8ea26a37bf06d9718924c";
+    b"bfb05ee4c73e252af89b2dc48144555fa39b17ec1070a1c228670c7dcc7426cc";
 
 /// A fresh folder under the system's temporary folder, removed at the end of the test.
 struct Temp(PathBuf);

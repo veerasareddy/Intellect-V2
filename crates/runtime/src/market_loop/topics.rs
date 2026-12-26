@@ -6,7 +6,6 @@
 #[cfg(test)]
 mod tests;
 
-use super::LIMITS;
 use super::books::Books;
 use super::chart::Chart;
 use crate::engine::{SubscriberId, Subscription};
@@ -107,7 +106,7 @@ fn by_options(books: &Books, instrument: InstrumentId, last: &Timed<LastPrice>) 
         Some(books.quotes.values(&key))
     };
     let pair = [values(Right::Call)?, values(Right::Put)?];
-    let (connection, max_age) = (books.quotes.connection(), LIMITS.quote_max_age);
+    let (connection, max_age) = (books.quotes.connection(), books.limits.bars.quote_max_age);
     implied(strike, pair, connection, last, books.now, max_age)
 }
 

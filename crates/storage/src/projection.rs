@@ -11,6 +11,7 @@ use rusqlite::Transaction;
 pub(crate) fn project(tx: &Transaction, record: &Record) -> rusqlite::Result<()> {
     match &record.event {
         Event::ConfigVersionApplied(applied) => config::apply_version(tx, record.ts_ns, applied),
+        Event::ConfigFieldsActivated(activated) => config::activate(tx, activated),
         Event::UpdateStateChanged(UpdateStateChanged::Installed { build }) => {
             let sql = "INSERT INTO update_state VALUES (1, ?1) \
                        ON CONFLICT (id) DO UPDATE SET installed_build = excluded.installed_build";
@@ -50,7 +51,6 @@ pub(crate) fn project(tx: &Transaction, record: &Record) -> rusqlite::Result<()>
         | Event::DecisionRecorded(_)
         | Event::ReconcileMismatch(_)
         | Event::ReconcileResolved(_)
-        | Event::ConfigFieldsActivated(_)
         | Event::ModeChanged(_)
         | Event::VenueStateChanged(_)
         | Event::FeedQualityChanged(_)

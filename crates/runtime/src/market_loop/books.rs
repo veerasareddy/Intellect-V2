@@ -7,7 +7,7 @@
 #[cfg(test)]
 pub(super) mod tests;
 
-use super::LIMITS;
+use super::Limits;
 use super::store::Write;
 use adapters::feed::{FeedError, MarketFeed};
 use intellect_core::contract::ContractId;
@@ -46,7 +46,10 @@ pub(super) struct Books {
     pub(super) quotes: QuoteBook,
     pub(super) bars: BarBook,
     pub(super) feed: Box<dyn MarketFeed>,
+    /// It holds from the start on: its setting changes at a start only.
     pub(super) retention: Retention,
+    /// The market thread sets it before each step.
+    pub(super) limits: Limits,
     /// The contracts that are subscribed, each with its lines of two minutes.
     contracts: HashMap<ContractId, Indicators>,
     /// The time up to which it has taken everything in.
@@ -57,16 +60,22 @@ pub(super) struct Books {
 
 impl Books {
     /// Subscribes what the feed declares.
-    pub(super) fn new(feed: Box<dyn MarketFeed>, registry: Arc<Registry>, now: TsNs) -> Self {
+    pub(super) fn new(
+        feed: Box<dyn MarketFeed>,
+        registry: Arc<Registry>,
+        limits: Limits,
+        now: TsNs,
+    ) -> Self {
         let provider = feed.capabilities().provider;
         // The catalogue of the conditions ships with M1-21, and with it the bars that they need.
-        let retention = Retention::new(&[], super::OPTION_BAR_SESSIONS);
+        let retention = Retention::new(&[], limits.option_bar_sessions);
         let mut books = Self {
             quotes: QuoteBook::new(provider),
             bars: BarBook::new(provider, Arc::clone(&registry), retention.clone()),
             registry,
             feed,
             retention,
+            limits,
             contracts: HashMap::new(),
             now,
             session_ends: HashMap::new(),
@@ -96,14 +105,15 @@ impl Books {
         let at = TsNs(received.0.max(self.now.0).min(now.0));
         self.now = at;
         let mut writes = self.tidy(at);
-        let mut closed = self.bars.advance(at, &self.quotes, &LIMITS);
+        let limits = self.limits.bars;
+        let mut closed = self.bars.advance(at, &self.quotes, &limits);
         let changes = match message {
             Some(message) => {
-                let changes = self.quotes.apply(message, at, &LIMITS.feed);
-                closed.extend(self.bars.apply(message, at, &self.quotes, &LIMITS));
+                let changes = self.quotes.apply(message, at, &limits.feed);
+                closed.extend(self.bars.apply(message, at, &self.quotes, &limits));
                 changes
             }
-            None => self.quotes.advance(at, &LIMITS.feed),
+            None => self.quotes.advance(at, &limits.feed),
         };
         for (series, bars) in &closed {
             self.draw(series, bars);

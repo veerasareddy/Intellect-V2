@@ -9,6 +9,7 @@ mod arch;
 mod golden;
 mod notices;
 mod release;
+mod settings;
 mod smoke;
 
 use std::env;
@@ -22,8 +23,10 @@ usage: cargo xtask <subcommand>
 
 subcommands:
   check         format, clippy, the generated contract, tests, cargo-deny, the
-                golden files, one implementation per concept, the architecture
-                test, and spec-check when Node is present
+                golden files, one implementation per concept, the manifest of
+                the settings, the architecture test, and spec-check when Node
+                is present
+  gen-config    writes the manifest of the settings and their reference page
   gen-contract  writes the generated files of the UI contract
   spec-check    the specification checker; needs Node
   rebuild-projections <data directory> <folder>
@@ -134,6 +137,7 @@ fn rebuild_projections(args: &[OsString]) -> Result<ExitCode, String> {
 fn subcommand(args: &[OsString]) -> Result<fn() -> Result<(), String>, String> {
     match args {
         [name] if name == "check" => Ok(check),
+        [name] if name == "gen-config" => Ok(gen_config),
         [name] if name == "gen-contract" => Ok(gen_contract),
         [name] if name == "release" => Ok(release::run),
         [name] if name == "spec-check" => Ok(spec_check),
@@ -153,6 +157,7 @@ fn check() -> Result<(), String> {
 
 fn laws(cargo: &OsStr, root: &Path) -> Result<(), String> {
     golden::check(root)?;
+    settings::check(root)?;
     arch::check(cargo, root)
 }
 
@@ -171,6 +176,10 @@ fn check_from(
         Some(result) => result.map(|()| None),
         None => Ok(Some(SPEC_CHECK_NOT_RUN)),
     }
+}
+
+fn gen_config() -> Result<(), String> {
+    settings::write(&workspace_root(env::var_os("CARGO_MANIFEST_DIR"))?)
 }
 
 fn gen_contract() -> Result<(), String> {
@@ -313,11 +322,16 @@ mod tests {
     }
 
     #[test]
-    fn check_judges_the_golden_files_and_the_architecture() {
+    fn check_judges_the_golden_files_the_settings_and_the_architecture() {
         let no_cargo = OsStr::new("no-such-program");
         let empty = Temp::new("laws");
         let message = laws(no_cargo, &empty.0).unwrap_err();
         assert!(message.contains("golden"), "{message}");
+        for folder in ["testdata/golden", "crates", "desktop"] {
+            std::fs::create_dir_all(empty.0.join(folder)).unwrap();
+        }
+        let message = laws(no_cargo, &empty.0).unwrap_err();
+        assert!(message.contains("18-config-manifest.md"), "{message}");
         let root = workspace_root(env::var_os("CARGO_MANIFEST_DIR")).unwrap();
         let message = laws(no_cargo, &root).unwrap_err();
         assert!(message.contains("cargo metadata"), "{message}");
@@ -364,6 +378,7 @@ mod tests {
         type Run = fn() -> Result<(), String>;
         for (name, run) in [
             ("check", check as Run),
+            ("gen-config", gen_config),
             ("gen-contract", gen_contract),
             ("release", release::run),
             ("spec-check", spec_check),

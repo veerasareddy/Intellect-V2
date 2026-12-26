@@ -141,6 +141,11 @@ fn t_api_006_system_version_headless() -> Result<(), Failure> {
 }
 
 #[test]
+fn t_api_064_config_schema_headless() -> Result<(), Failure> {
+    contract_suite::t_api_064_config_schema::<Headless>()
+}
+
+#[test]
 fn t_api_065_config_section_headless() -> Result<(), Failure> {
     contract_suite::t_api_065_config_section::<Headless>()
 }

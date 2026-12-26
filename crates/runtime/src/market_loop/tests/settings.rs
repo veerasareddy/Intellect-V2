@@ -1,0 +1,227 @@
+//! Every setting of the manifest changes what the engine does. The owner changes it while the engine
+//! runs, and then an answer of the engine is another one.
+
+use super::*;
+use crate::engine::tests::clock;
+use intellect_core::config::{Activation, MANIFEST, Shipped, ValueType};
+use std::collections::BTreeSet;
+
+/// M0 brought it for its page, and M2 deletes the backups that are too many.
+const NOT_YET: &str = "backups.keep";
+
+/// It is a value of a strategy and never one of a version of the settings. Until there are
+/// strategies the shipped one counts for all of them.
+const OF_A_STRATEGY: &str = "lane.{lane}.vog.min_bars";
+
+const HOUR: i64 = 3_600;
+
+/// What one place that reads a setting makes of it.
+struct Effect {
+    id: &'static str,
+    /// The value that the owner sets.
+    value: Value,
+    /// When it is looked at, in seconds after the first moment of the day.
+    second: i64,
+    seen: fn(&Engine) -> Value,
+    /// With the shipped value, and with that of the owner.
+    is: Value,
+}
+
+/// Each place that reads a setting has a line here.
+fn effects() -> Vec<Effect> {
+    let mut effects = Vec::new();
+    let mut effect = |id, value: Value, second, seen, is| {
+        effects.push(Effect {
+            id,
+            value,
+            second,
+            seen,
+            is,
+        });
+    };
+    // The options are quiet for four seconds, and the instrument for twelve.
+    let (id, age) = ("md.exec_quote_max_age_ms", json!(15_000));
+    effect(id, age, 12, implied, json!([null, "5991.00"]));
+    // Ten of eleven histories are complete.
+    let (id, share) = ("md.history.entry_gate_coverage_pct", json!("90.00"));
+    effect(id, share.clone(), 12, entries_open, json!([false, true]));
+    effect(id, share, 12, gate_shown, json!(["1.00", "0.90"]));
+    let (id, late) = ("market.feed_stale_s", json!(60));
+    effect(id, late.clone(), 30, quality, json!(["STALE", "LIVE"]));
+    effect(id, late, 30, history, json!(["GAPPED", "LISTED_LATE"]));
+    let (id, lost) = ("market.feed_down_s", json!(300));
+    effect(id, lost, 80, quality, json!(["DOWN", "STALE"]));
+    let (id, sessions) = ("market.option_bar_sessions", json!(1));
+    effect(id, sessions.clone(), 12, bars_kept, json!([2, 1]));
+    effect(id, sessions, 12, sessions_shown, json!([10, 1]));
+    let (id, hours) = ("owner.session_hours", json!(24));
+    effect(
+        id,
+        hours,
+        13 * HOUR,
+        refused,
+        json!(["NOT_LOGGED_IN", null]),
+    );
+    effects
+}
+
+/// The last message comes in the eighth second. Ten calls have the bars of the two days before
+/// without a hole, 5990C has a bar at the beginning of ten sessions and one in the last of them,
+/// and 5990P has none.
+fn a_day() -> &'static str {
+    let whole: Vec<_> = (0..10)
+        .map(|step| format!("{}C", 6_000 + 5 * step))
+        .collect();
+    let mut lines = format!(
+        "@09:29\n00 connected\n00 chain 5990C 5990P {}\n00 SPX 5990\n00 VIX 16",
+        whole.join(" ")
+    );
+    let options = whole.iter().map(|option| (option.as_str(), 2, None));
+    for (option, before, one) in options.chain([("5990C", 14, Some(1))]) {
+        for (time_frame, all) in [("2m", 195), ("5m", 78), ("15m", 26)] {
+            let bars = vec!["5.00/5.00/5.00/5.00"; one.unwrap_or(all)].join(" ");
+            lines += &format!("\n00 bars {option} {time_frame} MID -14/09:30 0/09:29");
+            lines += &format!("\n- -{before}/09:30 {bars}\n- -1/09:30 {bars}");
+        }
+    }
+    lines += "\n08 5990C 4.00x1 4.20x1\n08 5990P 3.00x1 3.20x1";
+    for option in &whole {
+        lines += &format!("\n08 {option} 1.00x1 1.10x1");
+    }
+    day(&lines)
+}
+
+/// The day is played up to so many seconds after its first moment.
+fn play_to(clock: &VirtualClock, second: i64) {
+    let gone = second * SECOND;
+    clock.set(TsNs(NOW + gone), MonoNs(5 + gone));
+}
+
+fn asked(engine: &Engine, op: &str, request: Value) -> Value {
+    send(engine, &call(op, request))
+}
+
+fn of_spx(engine: &Engine, op: &str) -> Value {
+    asked(engine, op, json!({"symbol": "SPX"}))
+}
+
+fn readiness(engine: &Engine) -> Value {
+    asked(engine, "market.history_readiness", json!({}))["instruments"][0].take()
+}
+
+fn implied(engine: &Engine) -> Value {
+    let request = json!({"symbols": ["SPX"]});
+    asked(engine, "market.quotes", request)["quotes"][0]["implied"].take()
+}
+
+fn entries_open(engine: &Engine) -> Value {
+    readiness(engine)["entries_open"].take()
+}
+
+fn gate_shown(engine: &Engine) -> Value {
+    readiness(engine)["gate_pct"].take()
+}
+
+fn sessions_shown(engine: &Engine) -> Value {
+    readiness(engine)["window_sessions"].take()
+}
+
+fn quality(engine: &Engine) -> Value {
+    asked(engine, "market.feed_health", json!({}))["instruments"][0]["quality"].take()
+}
+
+/// The state of 5990C. It has too few bars, and with a hole they would be GAPPED.
+fn history(engine: &Engine) -> Value {
+    let strikes = of_spx(engine, "market.strikes");
+    let mut strikes = strikes["strikes"].as_array().unwrap().iter();
+    let call = strikes.find(|it| it["contract_id"] == "SPXW:SPX:20270310:5990:C");
+    call.unwrap()["state"].clone()
+}
+
+fn bars_kept(engine: &Engine) -> Value {
+    let request = json!({"contract_id": "SPXW:SPX:20270310:5990:C", "tf": "2m", "sessions": 20});
+    let bars = asked(engine, "market.bars", request);
+    json!(bars["bars"].as_array().unwrap().len())
+}
+
+fn refused(engine: &Engine) -> Value {
+    asked(engine, "config.schema", json!({}))["reason_code"].take()
+}
+
+/// As the owner does it: a draft, and then its use.
+fn change(engine: &Engine, values: &Value) {
+    let draft = json!({"values": values});
+    let saved = send(engine, &command(1, "config.save_draft", draft));
+    let apply = json!({"draft_hash": saved["draft_hash"]});
+    let applied = send(engine, &command(2, "config.apply", apply));
+    assert_eq!(applied["reason_code"], Value::Null, "{values}: {applied}");
+}
+
+#[test]
+fn t_cfg_002_every_setting_of_the_manifest_has_an_effect_in_the_running_engine() {
+    let day = a_day();
+    let effects = effects();
+    let shown = effects.iter().map(|effect| effect.id);
+    let known: BTreeSet<_> = shown.chain([NOT_YET, OF_A_STRATEGY]).collect();
+    let ids: BTreeSet<_> = MANIFEST.iter().map(|entry| entry.id).collect();
+    let why = "a setting enters with the task that reads it, and that task shows its effect here";
+    assert_eq!(known, ids, "{why}");
+    for (number, effect) in effects.into_iter().enumerate() {
+        let id = effect.id;
+        let entry = MANIFEST.iter().find(|entry| entry.id == id);
+        let waits = entry.unwrap().activation == Activation::Restart;
+        // What is seen without a change, after it, and after the start that follows it.
+        let seen = |is_changed: bool, is_started_again: bool| {
+            let temp = Temp::new(&format!("effect-{number}"));
+            let clock = clock();
+            let mut engine = opened(day, &temp, clock.clone());
+            if is_changed {
+                change(&engine, &json!({id: effect.value}));
+            }
+            if is_started_again {
+                drop(engine);
+                engine = opened(day, &temp, clock.clone());
+            }
+            play_to(&clock, effect.second);
+            (effect.seen)(&engine)
+        };
+        let [shipped, changed] = [&effect.is[0], &effect.is[1]];
+        assert_eq!(seen(false, false), *shipped, "{id}");
+        assert_eq!(seen(true, true), *changed, "{id} after a start");
+        let at_once = if waits { shipped } else { changed };
+        assert_eq!(seen(true, false), *at_once, "{id}");
+    }
+}
+
+/// No page asks for another number of bars than the manifest says.
+#[test]
+fn the_value_of_a_strategy_is_the_shipped_one_of_the_manifest() {
+    let temp = Temp::new("of-a-strategy");
+    let engine = opened(a_day(), &temp, clock());
+    let entry = MANIFEST.iter().find(|entry| entry.id == OF_A_STRATEGY);
+    let ValueType::Int(bars) = &entry.unwrap().value_type else {
+        panic!("a number of bars is a count");
+    };
+    let Shipped::One(bars) = bars.default else {
+        panic!("every strategy begins with the same one");
+    };
+    let strikes = of_spx(&engine, "market.strikes");
+    assert_eq!(strikes["min_bars"], json!(bars));
+    let ready = readiness(&engine);
+    assert_eq!(ready["vog_min_bars"], json!(bars));
+}
+
+/// The bounds of the two settings overlap, so the owner can set them the other way round. A feed is
+/// late before it is lost even then.
+#[test]
+fn a_feed_is_not_lost_before_it_is_late() {
+    let temp = Temp::new("late-and-lost");
+    let clock = clock();
+    let engine = opened(day(FIRST), &temp, clock.clone());
+    let the_other_way_round = json!({"market.feed_stale_s": 60, "market.feed_down_s": 15});
+    change(&engine, &the_other_way_round);
+    for (second, expected) in [(16, "LIVE"), (60, "LIVE"), (61, "DOWN")] {
+        play_to(&clock, second);
+        assert_eq!(quality(&engine), expected, "{second}");
+    }
+}

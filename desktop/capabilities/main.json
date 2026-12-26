@@ -9,6 +9,7 @@
     "allow-owner-confirm-recovery-code",
     "allow-session-login",
     "allow-session-logout",
+    "allow-config-schema",
     "allow-config-section",
     "allow-config-save-draft",
     "allow-config-apply",
