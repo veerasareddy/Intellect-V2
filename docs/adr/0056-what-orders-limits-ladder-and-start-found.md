@@ -156,7 +156,10 @@ Points 24 to 29 came later, so their numbers stand out of order.
 22. **The page.** What the host and the page do around the heartbeat is written down as built (19 §5, M1-98). A question that a page asks by itself is no activity and does not keep the app unlocked (21 §5, built for the market; M1-70 for the rest). A Quit
     that waits for the check of the data is carried in one new field, `quit_waits` of `system.status`; the start page shows it (M1-108).
 27. **What the page of the sample day could not know.** A locked page could not tell that a session is loaded, so it could not show "Leave", as 33 §5 asks. `system.status` gets `session`, with the session and its kind. The topic `player` gets
-    `over`, true from the last message of the day on. Two things are written down as built: a start that fails rejects every call with `{"start_failed": reason}`, and `not_loaded` also ends with a LOAD that is refused. The starting capital gets an upper bound of 1,000,000,000 USD, so that no money of a run leaves the range that can be stored (19 §4). *Built by* M1-42; the page by M1-72.
+    `over`, true from the last message of the day on. Two things are written down as built: a start that fails rejects every call with `{"start_failed": reason}`, and `not_loaded` also ends with a LOAD that is refused. The starting capital gets an upper bound of 1,000,000,000 USD, so that no money of a run leaves the range that can be stored (19 §4). A copy of the owner's ACTIVE strategies brings the PAUSED scanners along that these name, because 12 lets a strategy listen to them. *Built by* M1-42; the page by M1-72.
+30. **A password store that does not say whether it stored something.** *Today* `SECRET_STORE_UNAVAILABLE` knows three causes: locked, none, refused. *Wrong:* on Linux a slow store can keep a new password or a new recovery code and still report an error. "It is locked" is then not true, and an owner who throws the new paper away
+    may hold only the one that no longer counts. *New:* the engine reads the item back. While it cannot, the old one and the new one both count, until the store has answered or the app has started again; then what is stored counts. The code gets a fourth pair for this: "it did not answer, so nobody knows yet whether the change was stored", "Keep
+    the old and the new sign-in at hand". *Built by* M1-65; the pair is added to 05 §5 after the freeze.
 23. **Four reason codes.** Each task writes its entry into 05 §5 with its refusal path. `SESSION_NOT_LOADED` is the reason in `not_loaded` when no other code fits. Its text is true in all its cases: no data to copy or read, a data file that needs
     this build's form first, no folder for the run, or any other cause that keeps the run from beginning.
 
@@ -181,7 +184,7 @@ Points 24 to 29 came later, so their numbers stand out of order.
 | 01 | REQ-SAF-004, REQ-PRT-014; REQ-PRT-017; REQ-PRT-011; REQ-UI-017; REQ-RSH-006 | 3; 26; 14; 12; 13 |
 | 09 | §6, "Protection while RECONCILING" | 26 |
 | 04 | §6, steps 1, 2 and 4, "Halted before step 3 is done" | 3, 17 |
-| 05 | §1a, a new paragraph; §3, `mono_ns`; §5, the reserved names; one sentence in the text of `SELL_WOULD_EXCEED_LONG`, whose entry comes with P22 | 4; 29; 23, 28; 24 |
+| 05 | §1a, a new paragraph; §3, `mono_ns`; §5, the reserved names; one sentence in the text of `SELL_WOULD_EXCEED_LONG`, whose entry comes with P22; a fourth pair of `SECRET_STORE_UNAVAILABLE`, whose entry changes after the freeze | 4; 29; 23, 28; 24; 30 |
 | 08 | §Order: T-FSM-039, 367, 369, the table of events, "What counts as more"; T-FSM-371, "The time of an entry" | 1, 2; 29 |
 | 08 | §Protection, T-FSM-045 and 159; §Venue connection, T-FSM-079, 084, 368, "The first list after a start or a reconnect" | 3, 24; 3 |
 | 08 | §Stop ladder: T-FSM-068, 069, 277, 280, 281, 301, 308, 370; "A rung has a number"; "The one try" | 3, 14, 15, 24, 26 |
