@@ -404,6 +404,21 @@ fn t_fsm_147_the_old_sell_counts_until_it_is_dead() {
     assert_eq!(trade.fills(2, "S", 1), ["REPLACING 9 3 3"]);
 }
 
+/// A sell is replaced once for one fact, and never without one: not because the venue repeats
+/// itself, and not because time passes.
+#[test]
+fn t_fsm_147_a_sell_is_replaced_once_for_one_fact() {
+    let mut trade = Guarded::with_a_gap();
+    trade.leaves();
+    trade.is_cancelled(2, 0);
+    trade.leaves();
+    // This one is for all that is held, at the price that is wanted.
+    assert_eq!(trade.works(3, 0), ["COVERED 8 8 8"]);
+    assert_eq!(trade.works(3, 0), NOTHING);
+    assert_eq!(trade.does(holds(8)), NOTHING);
+    assert_eq!(trade.waits(60 * SECOND), NOTHING);
+}
+
 /// Six ways to a sell raced on one contract until 27 of them stood there.
 #[test]
 fn t_l_001_whatever_happens_one_protective_sell_stands() {

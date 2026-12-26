@@ -79,6 +79,9 @@ const MIN_SETTLE: i64 = 60_000 * MS;
 const SETTLEMENT_REPORT: i64 = 24 * 3_600_000 * MS;
 /// What the trade of a sell holds: more than any test sells.
 pub(super) const BOUGHT: u32 = 1_000;
+/// Far more words and commands than a random run needs until all is said. An engine that goes on
+/// after that does something again and again without a new fact.
+const MOST_WITHOUT_A_FACT: usize = 1_000;
 
 const ACCOUNT: &str = "ibkr:paper:DU1234567";
 const CONTRACT: &str = "SPY:SPY:20261112:590:C";

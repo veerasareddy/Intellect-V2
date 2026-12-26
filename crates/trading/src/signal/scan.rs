@@ -108,10 +108,18 @@ impl ScannerError {
     }
 }
 
+/// The mutation run looks into no function named `new`, so what they compare stands beside them.
+fn rises([min, max]: [i64; 2]) -> bool {
+    0 < min && min < max
+}
+
+fn is_daily(time_frame: TimeFrame) -> bool {
+    time_frame == TimeFrame::Day1
+}
+
 impl StrikeFilter {
     /// The lowest and the highest of each. A refusal names each of them that is wrong.
     pub fn new(price: [Px; 2], delta: [Pct; 2]) -> Result<Self, Vec<ScannerError>> {
-        let rises = |[min, max]: [i64; 2]| 0 < min && min < max;
         let mut wrong = Vec::new();
         if !rises(price.map(Px::micros)) {
             wrong.push(ScannerError::PremiumBand);
@@ -251,7 +259,7 @@ impl Scanner {
         strikes: Option<StrikeFilter>,
     ) -> Result<Self, ScannerError> {
         let clock = conditions.smallest().ok_or(ScannerError::NoCondition)?;
-        if clock.1 == TimeFrame::Day1 {
+        if is_daily(clock.1) {
             return Err(ScannerError::OnlyDaily);
         }
         match (conditions.look_at_the_strike(), &strikes) {
@@ -562,8 +570,10 @@ impl Memory {
         };
         let traded = trade_key(&strategy.id, signal);
         // What a duplicate repeats can still be open, also under the same id.
-        let repeats = matches!(&decision.outcome,
-            Outcome::Suppressed(reason) if reason.code == ReasonCode::DuplicateSignal);
+        let repeats = match &decision.outcome {
+            Outcome::Suppressed(reason) => reason.code == ReasonCode::DuplicateSignal,
+            _ => false,
+        };
         if !repeats {
             self.proposed
                 .remove(&(decision.decision_id, traded.clone()));

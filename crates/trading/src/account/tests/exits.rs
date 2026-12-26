@@ -888,9 +888,10 @@ impl Run {
         self.does(What::Tick);
     }
 
-    /// Everything arrives, and then this time passes.
+    /// Everything arrives, and then this time passes. No new fact comes in between, so the engine
+    /// has to be content at some time: a sell that is replaced again and again never is.
     fn is_quiet(&mut self, time: i64) {
-        loop {
+        for _ in 0..MOST_WITHOUT_A_FACT {
             if let Some(execution) = self.fills.pop_front() {
                 self.hears(VenueReport::Execution(execution));
             } else if let Some(word) = self.words.pop_front() {
@@ -900,10 +901,10 @@ impl Run {
             } else if !self.commands.is_empty() {
                 self.command_arrives();
             } else {
-                break;
+                return self.passes(time);
             }
         }
-        self.passes(time);
+        self.fails("THE ENGINE DOES NOT COME TO REST without a new fact");
     }
 
     /// When nothing goes wrong any more, the exit comes to its end in a bounded number of steps, or
