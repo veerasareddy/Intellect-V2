@@ -2,6 +2,7 @@
 //! checksum of every journal row is checked.
 
 pub mod definitions;
+pub mod log;
 pub mod update;
 
 use crate::copy::log_of;
