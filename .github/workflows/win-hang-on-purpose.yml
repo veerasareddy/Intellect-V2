@@ -1,0 +1,78 @@
+# TEMPORARY. For the branch `win-hang-on-purpose`, which is never merged: the tree of `p13-win-keep2`
+# and this file. The app that it builds hangs in the step `second` with its window open. The smoke
+# test has to fail, name that step and leave no process of its own. A process that is not its own has
+# to run on. The job is green when all of that holds.
+name: win-hang-on-purpose
+on:
+  push: { branches: [win-hang-on-purpose] }
+permissions: { contents: read }
+jobs:
+  hang:
+    runs-on: windows-2025
+    timeout-minutes: 70
+    env: { CARGO_TAURI_VERSION: 2.13.1 }
+    defaults: { run: { shell: pwsh } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 22 }
+      - name: the app hangs in the step `second`
+        run: |
+          $file = 'desktop/src/self_check.rs'
+          $step = "            Step::Second => {`n"
+          $text = [IO.File]::ReadAllText("$PWD/$file").Replace("`r`n", "`n")
+          if ($text.Split($step).Count -ne 2) { Write-Output 'the place is not there once'; exit 1 }
+          $hang = "                std::thread::sleep(std::time::Duration::from_secs(1200));`n"
+          [IO.File]::WriteAllText("$PWD/$file", $text.Replace($step, $step + $hang))
+          git diff --stat
+          # A release is built from a commit only. This one stays on the runner.
+          git -c user.name=ci -c user.email=ci@example.invalid commit -qam 'hangs on purpose'
+      - run: npm ci
+        working-directory: ui
+      - run: rustup toolchain install
+      - id: tauri-cli
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-tauri*
+          key: tauri-cli-${{ env.CARGO_TAURI_VERSION }}-windows-2025
+      - if: steps.tauri-cli.outputs.cache-hit != 'true'
+        run: cargo install --locked tauri-cli@${{ env.CARGO_TAURI_VERSION }}
+      - id: release
+        run: cargo xtask release
+      - name: the unit tests of the smoke test
+        run: cargo test -p xtask --bin xtask smoke
+      - name: the smoke test ends by itself
+        if: ${{ !cancelled() && steps.release.outcome == 'success' }}
+        timeout-minutes: 20
+        run: |
+          function Ours {
+            Get-CimInstance Win32_Process | Where-Object {
+              $_.Name -in 'intellect-v2.exe', 'xtask.exe', 'msedgewebview2.exe', 'netstat.exe', 'powershell.exe' -or
+              ($_.Name -eq 'msiexec.exe' -and $_.CommandLine -like '*OWNER-BUILD*') }
+          }
+          $foreign = Start-Process ping.exe -ArgumentList '-n 3600 127.0.0.1' -WindowStyle Hidden -PassThru
+          $before = @(Ours | ForEach-Object { "$($_.ProcessId) $($_.CreationDate.Ticks)" })
+          Write-Output "$($before.Count) processes of these names were there before"
+          $installer = (Get-ChildItem target/installers/*_OWNER-BUILD.msi).FullName
+          $clock = [Diagnostics.Stopwatch]::StartNew()
+          cargo xtask smoke $installer 2>&1 | ForEach-Object { "$_" } | Tee-Object -Variable lines
+          $code = $LASTEXITCODE
+          $text = $lines -join "`n"
+          # What Windows is still taking away.
+          Start-Sleep 5
+          $left = @(Ours | Where-Object { "$($_.ProcessId) $($_.CreationDate.Ticks)" -notin $before })
+          $left | Format-Table ProcessId, ParentProcessId, Name, CommandLine | Out-String -Width 200
+          $said = 'failed: second: `second` passed the limit of 180s and was ended as process '
+          $order = "(?s)smoke: second\n.*smoke: failed: second: .*smoke: remove\n.*smoke: remove: ok\n"
+          $checks = [ordered]@{
+            "it failed (exit code $code)" = $code -ne 0
+            'it names the step and the program' = $text.Contains($said)
+            'the step, the reason and the removal come in this order' = $text -match $order
+            'no process of it is left' = $left.Count -eq 0
+            'the process that is not its own still runs' = -not $foreign.HasExited
+            "it took $([int]$clock.Elapsed.TotalSeconds) s, less than 8 minutes" = $clock.Elapsed.TotalMinutes -lt 8
+          }
+          $checks.GetEnumerator() | ForEach-Object { Write-Output "$(if ($_.Value) { 'ok   ' } else { 'WRONG' }) $($_.Key)" }
+          Stop-Process -Id $foreign.Id -ErrorAction SilentlyContinue
+          if ($checks.Values -contains $false) { exit 1 }
+          exit 0
