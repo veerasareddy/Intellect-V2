@@ -519,7 +519,11 @@ impl Row<'_> {
     /// second schema version, each of the two is read in its own way here.
     pub(crate) fn record(&self) -> Result<Record, RecordError> {
         let kind = EventType::from_row(self.event_type, self.schema_version)?;
-        let event = decoded(kind, self.payload)?;
+        let event = match (kind, self.schema_version) {
+            // It ends before the sells that are too many, so it is read as one that names none.
+            (EventType::ProtectionChanged, 1) => decoded(kind, &[self.payload, &[0]].concat())?,
+            _ => decoded(kind, self.payload)?,
+        };
         let linked = |id: Option<&[u8; 16]>| id.map(|id| LinkedId::from_bytes(*id)).transpose();
         Ok(Record {
             event_id: EventId::from_bytes(*self.event_id)?,
@@ -1195,6 +1199,49 @@ mod tests {
         // Computed outside this program, from the wire format of `postcard` and the polynomial.
         assert_eq!(row(Some(&id), None), 0xbcc3_eb99);
         assert_eq!(row(None, Some(&id)), 0xe956_343d);
+    }
+
+    /// 10 §2: a record of protection from before the sells that are too many were named names none
+    /// of them.
+    #[test]
+    fn a_record_of_protection_of_the_first_version_is_read_with_no_overlap() {
+        let first = [
+            &b"\x0esim:paper:SIM1\x00\x18SPXW:SPX:20261112:5900:C"[..], // the contract
+            &uuid(5),                                                   // the trade
+            b"\x03\x04\x03\x02",                                        // COVERED and what counts
+            b"\x00\x00\x00\x00",                                        // no target and no exit
+            b"\x00",                                                    // no adjustment
+        ]
+        .concat();
+        let id = uuid(1);
+        let read = |schema_version, payload: &[u8]| {
+            let row = Row {
+                seq: 1,
+                event_id: &id,
+                stream: "acct:sim:SIM1:paper",
+                stream_seq: 1,
+                event_type: 23,
+                schema_version,
+                ts_ns: 1_000,
+                mono_ns: -5,
+                causation_id: None,
+                correlation_id: None,
+                idempotency_key: &[9; 32],
+                payload,
+            };
+            row.record().map(|record| record.event)
+        };
+        let Ok(Event::ProtectionChanged(changed)) = read(1, &first) else {
+            panic!("version 1 is not read");
+        };
+        assert_eq!(changed.state.to_string(), "COVERED");
+        assert_eq!((changed.required_qty, changed.working_qty), (4, 3));
+        assert_eq!(changed.overlap, None);
+        // The same words of today end with the empty field, and never without it.
+        let second = [&first[..], b"\x00"].concat();
+        assert_eq!(read(2, &second), Ok(Event::ProtectionChanged(changed)));
+        assert!(matches!(read(2, &first), Err(RecordError::Payload(_))));
+        assert_eq!(read(1, &second), Err(RecordError::LeftOver(1)));
     }
 
     #[test]

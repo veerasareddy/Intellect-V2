@@ -5,8 +5,8 @@
 //! on one can overtake what is on another. Whatever happens, no command may leave that must not,
 //! and the account may never count less than what the venue can still fill.
 
+use super::super::tests::{BOUGHT, report, restarted_at, shown, step_at, terms, with_an_entry};
 use super::super::tests::{MS, a_sell_of, corrected, execution, heard, reason};
-use super::super::tests::{report, restarted_at, shown, step_at, terms, with_an_entry};
 use super::super::{Account, Asked, Refusal, Step, What};
 use super::*;
 use intellect_core::enums::Side;
@@ -705,9 +705,11 @@ impl World {
     fn positions(&self, no: QuestionNo) -> VenueReport {
         let ExecutionReport { key, contract, .. } = execution("0", 1);
         let fills = self.fills.iter().filter(|fill| !fill.is_void);
-        let held: i64 = fills
-            .map(|_| if self.side == Side::Buy { 1 } else { -1 })
-            .sum();
+        let filled = i64::try_from(fills.count()).unwrap();
+        let held = match self.side {
+            Side::Buy => filled,
+            Side::Sell => i64::from(BOUGHT) - filled,
+        };
         let position = PositionReport {
             contract,
             qty: Qty::new(held),
@@ -758,11 +760,9 @@ pub(super) fn in_short(terms: &OrderTerms) -> Terms {
 }
 
 impl Node {
+    /// The one that is searched. The trade of a sell has bought before, with an order that is done.
     fn order(&self) -> &Order {
-        let [order] = self.account.orders.orders.as_slice() else {
-            panic!("one order");
-        };
-        order
+        self.account.orders.orders.last().unwrap()
     }
 
     /// Everything that decides what can come next, and no id. A new field has to be named here.
@@ -775,6 +775,8 @@ impl Node {
             asked,
             wanted_dead,
             ended_at,
+            // Only the cover and the room for a sell read it, and here there is room for every one.
+            shown_last: _,
             inquiry,
         } = self.order();
         assert!(new_ids.is_empty() && ended_at.is_none());
@@ -858,6 +860,7 @@ impl Node {
                     account: next.account.account.clone(),
                     orders: next.replayed.clone(),
                     trades: next.account.trades.by_the_records(),
+                    protection: next.account.protection.clone(),
                     asked: Asked::default(),
                 };
                 let (account, step) = restarted_at(account, 0, seed);
@@ -901,7 +904,7 @@ impl Node {
         let is_open = next.world.sent.contains(&Sent::Cancel);
         let waits = next.order().state() == OrderState::CancelPending;
         next.world.a_cancel_is_forgotten |= is_open && !waits;
-        let order = next.account.orders.orders.first_mut().unwrap();
+        let order = next.account.orders.orders.last_mut().unwrap();
         // A wait is over or it is not. When it began decides nothing.
         order.answer_by = order.answer_by.map(|_| MonoNs(1));
         order.inquiry.has_waited_until(at);
@@ -941,9 +944,7 @@ impl Node {
         for record in &step.records {
             self.replayed.replay(record).unwrap();
         }
-        let [read] = self.replayed.orders.as_slice() else {
-            panic!("one order");
-        };
+        let read = self.replayed.orders.last().unwrap();
         let order = self.order();
         let (mut read, mut known) = (read.known.clone(), order.known.clone());
         // That a command has left has no record of its own, and that one was withdrawn neither.

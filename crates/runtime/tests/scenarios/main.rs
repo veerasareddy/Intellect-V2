@@ -1,0 +1,8 @@
+//! The scenarios of 26 §2, each in the harness and written as its row says it.
+
+#![cfg(test)]
+#![forbid(unsafe_code)]
+
+mod harness;
+mod protection;
+mod sell_bound;

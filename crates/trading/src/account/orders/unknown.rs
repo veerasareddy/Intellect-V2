@@ -405,7 +405,7 @@ impl Orders {
         // Only a list from after a submit says anything about it, so one that leaves now is first.
         let is_submit = |command: &VenueCommand| matches!(command, VenueCommand::Place { .. });
         let submits = turn.step.commands.iter().any(is_submit);
-        let mut asks_for_all = false;
+        let mut asks_for_all = self.others.asks_for_a_list();
         for order in &mut self.orders {
             if !order.is_due(turn) || submits && order.is_sought(turn) {
                 continue;

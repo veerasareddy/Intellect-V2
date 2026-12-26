@@ -205,7 +205,8 @@ fn t_a_026_no_time_ends_an_order_of_unknown_fate() {
         let end = CLOSE + SETTLEMENT_REPORT;
         for time in [1, ACK_TIMEOUT, MIN_SETTLE, CLOSE, end, end] {
             let step = desk.wait(time);
-            assert_eq!(step, only_asks(step.queries.clone()));
+            // The trade of a sell holds contracts, and says that they have expired.
+            assert_eq!((events(&step), &step.commands), (vec![], &vec![]));
             assert_eq!(step.queries.is_empty(), time == 1);
             assert_eq!((desk.state(order_id), desk.sums(order_id)), (state, sums));
         }

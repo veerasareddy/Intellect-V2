@@ -4,17 +4,23 @@ mod back;
 mod cancels;
 mod changes;
 mod closing;
+mod cover;
 mod create;
 mod entries;
 mod fills;
+mod flat;
 mod hold;
 mod ids;
 mod ledger;
 mod lost;
+mod others;
+mod oversell;
+mod protection;
 mod random;
 mod receipt;
 mod restart;
 mod restore;
+mod sell_bound;
 mod settlement;
 mod trade;
 mod unknown;
@@ -26,9 +32,7 @@ use intellect_core::contract::{ExposureKey, Holding, TickGrid, TickTier};
 use intellect_core::event::OrderResolvedOffPlatform;
 use intellect_core::event::{BrokerFact, OrderFill, RiskReservationReleased};
 use intellect_core::event::{ExecutionConfirmed, OrderAcked, OrderSubmitted, OrderUnknown};
-use intellect_core::event::{
-    OrderCancelRequested, OrderCreated, OrderOwnerAcknowledged, TradePlanned,
-};
+use intellect_core::event::{OrderCancelRequested, OrderCreated, OrderOwnerAcknowledged};
 use intellect_core::id::{ConfigVersion, DecisionId, SeededIds};
 use intellect_core::market_types::{OptionFigures, Quote};
 use intellect_core::num::{CurrencyCode, Money, Multiplier, Px, Qty};
@@ -40,6 +44,7 @@ use intellect_core::trading_types::{
     OrderState, QuestionNo, RejectClass, ReplaceMode, ReportSource, ReportedContract, ReportedIds,
     ReportedStatus, ReportedTerms, UnknownCause, VenueOrder, WorkingState,
 };
+use std::cell::Cell;
 
 /// The start of a test on the clock of the wall. The other clock starts at zero.
 const START: i64 = 1_800_000_000_000_000_000;
@@ -56,6 +61,8 @@ const CLOSE: i64 = 4 * 3_600_000 * MS;
 const MIN_SETTLE: i64 = 60_000 * MS;
 /// The time that the broker has for its reports after an expiry.
 const SETTLEMENT_REPORT: i64 = 24 * 3_600_000 * MS;
+/// What the trade of a sell holds: more than any test sells.
+pub(super) const BOUGHT: u32 = 1_000;
 
 const ACCOUNT: &str = "ibkr:paper:DU1234567";
 const CONTRACT: &str = "SPY:SPY:20261112:590:C";
@@ -201,6 +208,12 @@ struct Desk {
     fees: Option<FeeSchedule>,
     /// The official close of every underlying on the day of the test.
     official_close: Option<Px>,
+    /// Between which sessions the test is, when it is.
+    closed: Option<Closed>,
+    /// Since when the session after the first one runs, when it does.
+    next_session: Option<TsNs>,
+    /// How often the account has asked for the session. It does so for each trade that it judges.
+    sessions_asked: Cell<u32>,
     /// The version of the configuration that cancels what is left of an entry.
     cancels_remainder: Option<u64>,
     /// After every step the records so far have to tell the same account. A test that starts in the
@@ -287,6 +300,9 @@ impl Desk {
             fee_report: FEE_REPORT,
             fees: None,
             official_close: None,
+            closed: None,
+            next_session: None,
+            sessions_asked: Cell::default(),
             cancels_remainder: None,
             reads_back: true,
             open: vec![],
@@ -302,6 +318,8 @@ impl Desk {
             identity: self.identity.clone(),
             capabilities: self.capabilities.clone(),
             fees: self.fees.clone(),
+            closed: self.closed.clone(),
+            sessions_asked: Cell::default(),
             open: self.open.clone(),
             ..*self
         }
@@ -391,6 +409,13 @@ impl Desk {
                 self.fees.clone().filter(|_| is_it)
             },
             official_close: &|_, _| self.official_close,
+            session: &|_, at| {
+                self.sessions_asked.update(|number| number + 1);
+                let is_next = self.next_session.is_some_and(|since| since.0 <= at.0);
+                let date = if is_next { "20261112" } else { "20261111" };
+                let closed = self.closed.clone();
+                closed.map_or_else(|| Ok(date.parse().unwrap()), Err)
+            },
             capabilities: &self.capabilities,
             cancels_remainder: &|version| self.cancels_remainder == Some(version),
             waits: Waits {
@@ -477,47 +502,89 @@ impl Desk {
         created(&self.sell(OrderPurpose::Protect(OrderMark::FillProtection), qty))
     }
 
-    /// Asks for a sell at 1.60 in a trade of its own, which holds nothing.
+    /// Asks for a sell at 1.60 in a trade of its own, which holds `BOUGHT` contracts.
     fn sell(&mut self, purpose: OrderPurpose, qty: u32) -> Step {
+        let trade_id = self.has_bought(BOUGHT);
+        self.sell_of(trade_id, purpose, qty)
+    }
+
+    /// A trade that holds so many contracts, without the steps that lead there. The owner watches
+    /// over it, so nothing protects it.
+    fn has_bought(&mut self, qty: u32) -> TradeId {
         let ts_ns = TsNs(START + self.now);
         let trade_id = TradeId::draw(&mut self.ids, ts_ns).unwrap();
+        let order_id = OrderId::draw(&mut self.ids, ts_ns).unwrap();
+        // No number that an order of a test gets.
+        let number = 1_000 + u32::try_from(self.journal.len()).unwrap();
+        let contract = self.order_contract();
+        let bought = ExecutionReport {
+            ids: numbered(&number.to_string()),
+            contract: ReportedContract {
+                native: "756733".to_owned(),
+                holding: Some(Holding::Contract(contract.contract_id.clone())),
+            },
+            ..execution(&format!("bought {number}"), qty.into())
+        };
         let account = self.account.account.clone();
-        let planned = super::trade::planned(trade_id, account, &intent(qty));
-        let step = self.create_sell(trade_id, Some(planned.clone()), purpose, qty);
-        if step.refused.is_none() {
-            let contract = self.contract.parse().unwrap();
-            let series = series_of(&contract);
-            self.account.trades.enter(planned, contract, series);
-        }
-        step
+        let planned = super::trade::planned(trade_id, account.clone(), &intent(qty));
+        let created = OrderCreated {
+            order_id,
+            trade_id,
+            account,
+            contract: contract.clone(),
+            purpose: OrderPurpose::Entry,
+            terms: terms(Side::Buy, qty, 120),
+            identity: identity(number),
+            wealth_plan: None,
+            reservation: usd(0),
+        };
+        self.in_a_turn(|account, turn| {
+            turn.record(Some(trade_id), Event::TradePlanned(planned.clone()))?;
+            turn.record(Some(trade_id), Event::OrderCreated(created))?;
+            let sent = Event::OrderSubmitted(OrderSubmitted { order_id });
+            turn.record(Some(trade_id), sent)?;
+            let Account { orders, trades, .. } = account;
+            for record in &turn.step.records {
+                orders.replay(record).unwrap();
+            }
+            let series = series_of(&contract.contract_id);
+            trades.enter(planned, contract.contract_id, series);
+            orders.executed(bought, trades, turn)?;
+            trades.follow(orders, turn)
+        });
+        assert_eq!(self.state(order_id), OrderState::Filled);
+        trade_id
     }
 
     /// Asks for a sell at 1.60. Only the protection and the exits create one (M1-29, M1-31), so no
     /// input does yet.
     fn sell_of(&mut self, trade_id: TradeId, purpose: OrderPurpose, qty: u32) -> Step {
-        self.create_sell(trade_id, None, purpose, qty)
-    }
-
-    fn create_sell(
-        &mut self,
-        trade_id: TradeId,
-        opens: Option<TradePlanned>,
-        purpose: OrderPurpose,
-        qty: u32,
-    ) -> Step {
         let new = NewOrder {
-            contract: OrderContract {
-                contract_id: self.contract.parse().unwrap(),
-                series_version: NonZeroU32::MIN,
-                reference: reference(),
-            },
+            contract: self.order_contract(),
             purpose,
             terms: terms(Side::Sell, qty, 160),
             wealth_plan: None,
             reservation: usd(0),
             expires_at: None,
         };
-        self.in_a_turn(|account, turn| account.orders.create(trade_id, opens, new, turn))
+        self.in_a_turn(|account, turn| account.orders.create(trade_id, None, new, turn))
+    }
+
+    /// The command of this record leaves although no bound on the sells was asked: a mistake that
+    /// only the excess rule can still meet.
+    fn slips_out(&mut self, record: EventId) -> Step {
+        self.in_a_turn(|account, turn| {
+            account.orders.release(record, turn)?;
+            account.follow(turn)
+        })
+    }
+
+    fn order_contract(&self) -> OrderContract {
+        OrderContract {
+            contract_id: self.contract.parse().unwrap(),
+            series_version: NonZeroU32::MIN,
+            reference: reference(),
+        }
     }
 
     /// A step of something that no input does.
@@ -552,12 +619,21 @@ impl Desk {
         self.step(What::Tick)
     }
 
-    /// The broker answers every question about what it holds, and names no contract. Gives the last
-    /// step.
+    /// The broker answers every question about what it holds, and names no contract but what a test
+    /// has bought for its sells. Gives the last step.
     fn broker_holds_nothing(&mut self) -> Step {
-        let mut step = self.step(holds_nothing());
+        let exposure = ExposureKey {
+            account: self.account.account.clone(),
+            holding: Holding::Contract(self.contract.parse().unwrap()),
+        };
+        let held = self.account.trades.ledger.held(&exposure).unwrap_or(0);
+        let answer = || match held {
+            0 => holds_nothing(),
+            held => trade::positions(ReportSource::Query, &[(self.contract, held)]),
+        };
+        let mut step = self.step(answer());
         while self.is_asking_for_positions() {
-            step = self.step(holds_nothing());
+            step = self.step(answer());
         }
         step
     }
@@ -978,12 +1054,13 @@ fn filled(id: &str, qty: i64) -> What {
     heard(VenueReport::Execution(execution(id, qty)))
 }
 
-/// Whether the record says what the ledger or the trade made of a fact. The tests of the orders
-/// leave these out, and `ledger` and `trade` judge them.
+/// Whether the record says what the ledger, the trade or its protection made of a fact. The tests
+/// of the orders leave these out, and `ledger`, `trade` and `protection` judge them.
 pub(super) const fn is_of_the_trade(event: &Event) -> bool {
     matches!(
         event,
         Event::LedgerEntryPosted(_)
+            | Event::ProtectionChanged(_)
             | Event::AllocationChanged(_)
             | Event::TradePlanned(_)
             | Event::TradeStateChanged(_)

@@ -164,6 +164,17 @@ impl Positions {
         position.answer.filter(|answer| answer.to > since)
     }
 
+    /// What the broker holds, asked after the last execution. One that has left the contract out
+    /// twice in a row holds none for a sell: too few is the safe side here.
+    pub(super) fn broker_long(&self, exposure: &ExposureKey) -> Option<i64> {
+        let answer = self.answer(exposure, QuestionNo::default())?;
+        Some(answer.qty.map_or(0, Qty::get))
+    }
+
+    pub(super) const fn is_cut_off(&self) -> bool {
+        self.is_lost
+    }
+
     /// Whether the broker has said since then that it holds what the trades hold.
     pub(super) fn agrees(
         &self,

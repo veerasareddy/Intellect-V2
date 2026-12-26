@@ -5,19 +5,27 @@
 //! the records of that input and the commands that may leave now. The time comes with the input and
 //! an id from the source that the wiring gives, so the same inputs make the same records.
 
+mod flat;
 mod ledger;
 mod orders;
+mod others;
+mod protection;
 mod receipt;
+mod sell_bound;
 mod settlement;
 #[cfg(test)]
 mod tests;
 mod trade;
 
+pub use flat::{NotFlat, Why};
 pub use orders::Order;
 pub use trade::{Difference, Lent};
 
 use crate::risk::intent::{ApprovedIntent, Entry, Intent};
-use intellect_core::contract::{ContractId, ExpiryDate, OptionSeries, VenueContractRef};
+use intellect_core::calendar::SessionDate;
+use intellect_core::contract::{
+    ContractId, ExpiryDate, ExposureKey, Holding, OptionSeries, VenueContractRef,
+};
 use intellect_core::enums::{Book, Side};
 use intellect_core::event::{
     CommissionReported, Event, LinkedId, OrderOwnerAcknowledged, OrderResolvedOffPlatform, Record,
@@ -36,6 +44,8 @@ use intellect_core::trading_types::{
     VenueCapabilities, VenueCommand, VenueQuery, VenueReport,
 };
 use orders::{NewOrder, Orders};
+use protection::Protection;
+use sell_bound::Bound;
 use std::error::Error;
 use std::fmt;
 use std::num::NonZeroU32;
@@ -80,6 +90,7 @@ pub struct Account {
     orders: Orders,
     /// With the ledger.
     trades: Trades,
+    protection: Protection,
     asked: Asked,
 }
 
@@ -118,7 +129,8 @@ pub enum What {
     },
     /// The command of this record may leave now. The trading core promises that it has seen the
     /// record durable and that its re-check before dispatch has just passed (REQ-API-009); the
-    /// account promises that a command leaves once, and never after it was withdrawn.
+    /// account promises that a command leaves once, and never after it was withdrawn. The account
+    /// itself judges the bound on the sells once more. When it refuses, the command is withdrawn.
     Release(EventId),
     /// The command of this record may never leave: the record did not become durable in time, or
     /// the re-check failed.
@@ -163,10 +175,22 @@ pub struct Wiring<'a> {
     /// is known. An outcome at the expiry needs it when the broker names no settlement price (09
     /// §5a).
     pub official_close: &'a dyn Fn(UnderlyingId, ExpiryDate) -> Option<Px>,
+    /// The session in which the options on an underlying trade at a moment, or between which ones
+    /// that moment is (11 §1).
+    pub session: &'a dyn Fn(UnderlyingId, TsNs) -> Result<SessionDate, Closed>,
     pub capabilities: &'a VenueCapabilities,
     /// `trade.cancel_entry_remainder_on_flat` in this version of the configuration.
     pub cancels_remainder: &'a dyn Fn(u64) -> bool,
     pub waits: Waits,
+}
+
+/// Between which sessions a moment is.
+#[derive(Clone, Debug)]
+pub struct Closed {
+    /// The last session before it. `None` when no calendar has it.
+    pub ended: Option<SessionDate>,
+    /// When the next one opens: date, time and zone. `None` as above.
+    pub next_open: Option<String>,
 }
 
 /// The settings that say how long the account waits.
@@ -198,7 +222,7 @@ pub struct Step {
 }
 
 /// Why the account did not do what the input asked for. Nothing has changed then, but for
-/// `Unbalanced`.
+/// `Unbalanced` and for a release that the bound on the sells refuses.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Refusal {
     Because(Reason),
@@ -310,6 +334,7 @@ impl Account {
             account,
             orders: Orders::default(),
             trades: Trades::default(),
+            protection: Protection::default(),
             asked: Asked::default(),
         }
     }
@@ -322,15 +347,18 @@ impl Account {
     ) -> Result<Restored, RestoreError> {
         let mut orders = Orders::default();
         let mut trades = Replay::new(lent);
+        let mut protection = Protection::default();
         for record in records {
             orders.replay(&record)?;
             trades.read(&record, &orders)?;
+            protection.replay(&record);
         }
         let (trades, differences) = trades.done();
         let account = Self {
             account,
             orders,
             trades,
+            protection,
             asked: Asked::default(),
         };
         Ok(Restored {
@@ -362,7 +390,13 @@ impl Account {
                 approved,
                 reference,
             } => self.enter(approved.intent(), reference, &mut turn)?,
-            What::Release(record) => self.orders.release(record, &mut turn)?,
+            What::Release(record) => match self.against_the_release(record) {
+                Some(reason) => {
+                    self.orders.withdraw(record, reason.clone(), &mut turn)?;
+                    turn.refuse(reason);
+                }
+                None => self.orders.release(record, &mut turn)?,
+            },
             What::Withdraw { record, reason } => self.orders.withdraw(record, reason, &mut turn)?,
             What::Report(report) => self.report(*report, &mut turn)?,
             What::Cancel { order_id, cause } => self.orders.cancel(order_id, cause, &mut turn)?,
@@ -370,7 +404,10 @@ impl Account {
                 order_id,
                 qty,
                 price,
-            } => self.orders.change(order_id, qty, price, &mut turn)?,
+            } => match self.bound().against(order_id, qty) {
+                Some(reason) => turn.refuse(reason),
+                None => self.orders.change(order_id, qty, price, &mut turn)?,
+            },
             What::Acknowledge(known) => self.orders.acknowledged(known, &mut turn)?,
             What::ResolvedOffPlatform(resolved) => {
                 self.orders.resolved_off_platform(resolved, &mut turn)?;
@@ -386,9 +423,27 @@ impl Account {
     fn follow(&mut self, turn: &mut Turn) -> Result<(), IdError> {
         self.orders.find_out(&mut self.trades, turn)?;
         self.trades.follow(&mut self.orders, turn)?;
-        // The places of the protection, the ladder, the shields and the window, in this order: each
-        // reads what the ones before it have changed.
+        let Self { orders, trades, .. } = self;
+        let judged = self.protection.judged(orders, trades);
+        self.protection.follow(&judged, orders, trades, turn)?;
+        // The places of the ladder, the shields and the window, in this order: each reads what the
+        // ones before it have changed.
+        sell_bound::end_the_excess(orders, trades, turn)?;
+        self.protection.tell(&judged, orders, trades, turn)?;
         self.orders.cancel_what_is_wanted_dead(turn)
+    }
+
+    const fn bound(&self) -> Bound<'_> {
+        Bound {
+            orders: &self.orders,
+            trades: &self.trades,
+        }
+    }
+
+    /// The part of the re-check before dispatch that only the account can do (T-FSM-233).
+    fn against_the_release(&self, record: EventId) -> Option<Reason> {
+        let (order_id, qty) = self.orders.quantity_of(record)?;
+        self.bound().against(order_id, qty)
     }
 
     fn enter(
@@ -409,6 +464,14 @@ impl Account {
             ),
             Entry::Manual { ticket, .. } => (&ticket.contract, ticket.series_version, ticket.price),
         };
+        let exposure = ExposureKey {
+            account: self.account.clone(),
+            holding: Holding::Contract(contract_id.clone()),
+        };
+        if let Some(reason) = self.bound().overlap(&exposure) {
+            turn.refuse(reason);
+            return Ok(());
+        }
         let series = match (turn.wiring.series)(contract_id, series_version) {
             Ok(series) => series,
             Err(reason) => {

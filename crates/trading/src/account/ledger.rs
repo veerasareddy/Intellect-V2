@@ -22,7 +22,7 @@ use intellect_core::scope::{AccountRef, ExecKey};
 use intellect_core::time::TsNs;
 use intellect_core::trading_types::{
     EntryKind, ExecutionReport, ExpiryReport, FeeReport, LedgerAccount, LedgerLine, Lot,
-    Management, Posting, ReportedIds,
+    Management, Posting, ReportedContract, ReportedIds,
 };
 use std::mem;
 use std::num::NonZeroU32;
@@ -203,6 +203,11 @@ impl Ledger {
         if let Some(allocation) = self.get_mut(trade_id) {
             allocation.is_over = true;
         }
+    }
+
+    /// The share of every trade, the oldest first, also of those that have ended.
+    pub(super) fn all(&self) -> impl Iterator<Item = &Allocation> {
+        self.allocations.iter()
     }
 
     fn in_exposure(&self, exposure: &ExposureKey) -> impl Iterator<Item = &Allocation> + Clone {
@@ -554,12 +559,20 @@ impl Ledger {
 
     /// What the executions and the ends of positions are in that nobody has taken.
     fn unmatched_holdings(&self, account: &AccountRef) -> impl Iterator<Item = Option<&Holding>> {
+        let all = self.unmatched_contracts(account);
+        all.map(|contract| contract.holding.as_ref())
+    }
+
+    /// The same as the venue names them.
+    pub(super) fn unmatched_contracts(
+        &self,
+        account: &AccountRef,
+    ) -> impl Iterator<Item = &ReportedContract> {
         let executions = self.open_unmatched(account).map(|it| &it.contract);
         let outcomes = self.outcomes.iter().map(|it| &it.report);
         let outcomes = outcomes.filter(|it| !self.is_nothing(it));
         let outcomes = outcomes.filter(move |it| it.key.account() == account);
-        let all = executions.chain(outcomes.map(|it| &it.contract));
-        all.map(|contract| contract.holding.as_ref())
+        executions.chain(outcomes.map(|it| &it.contract))
     }
 
     /// The ids of the executions that nobody has taken in a contract that the mapping does not
@@ -574,7 +587,10 @@ impl Ledger {
     }
 
     /// Only the last word on each execution counts, and one that was a mistake is nothing.
-    fn open_unmatched(&self, account: &AccountRef) -> impl Iterator<Item = &ExecutionReport> {
+    pub(super) fn open_unmatched(
+        &self,
+        account: &AccountRef,
+    ) -> impl Iterator<Item = &ExecutionReport> {
         let is_last = |it: &&ExecutionReport| {
             let mut all = self.unmatched();
             !all.any(|other| other.key != it.key && is_at_least(&other.key, &it.key))
@@ -780,6 +796,18 @@ impl Allocation {
     /// Whether all that was bought is sold again, or the venue has taken every execution back.
     pub(super) fn is_closed(&self) -> bool {
         self.held() == 0 && !self.executions.is_empty()
+    }
+
+    /// Whether its trade has ended.
+    pub(super) const fn is_over(&self) -> bool {
+        self.is_over
+    }
+
+    /// The mean price of all that was bought, also of what is sold again (13 §2). An execution
+    /// without a price that counts is left out, and without any there is none.
+    pub(super) fn entry_vwap(&self) -> Option<Px> {
+        let bought = self.executions.iter().filter(|it| it.qty > 0);
+        average_price(bought.filter_map(|it| Some((it.qty, it.counted_px?))))
     }
 
     /// All fees that are known, and the part of them that is estimated.

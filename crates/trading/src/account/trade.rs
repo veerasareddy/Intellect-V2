@@ -170,6 +170,23 @@ impl Trades {
         trades.find(|trade| trade.chain.contains(&trade_id))
     }
 
+    /// The trades whose orders fill for this one, itself last.
+    pub(super) fn chain(&self, trade_id: TradeId) -> &[TradeId] {
+        let trade = self.newest(trade_id);
+        trade.map_or(&[], |trade| trade.chain.as_slice())
+    }
+
+    /// What the broker holds of a contract, by an answer that is newer than the last execution in
+    /// it. `None` while there is no such answer (REQ-PRT-017).
+    pub(super) fn broker_long(&self, exposure: &ExposureKey) -> Option<i64> {
+        self.positions.broker_long(exposure)
+    }
+
+    /// Whether the connection to the venue is lost.
+    pub(super) const fn is_cut_off(&self) -> bool {
+        self.positions.is_cut_off()
+    }
+
     /// Takes an execution of an order of this trade. When all that share it have ended, another one
     /// goes on after them. `None` when the ledger has it already.
     pub(super) fn book(

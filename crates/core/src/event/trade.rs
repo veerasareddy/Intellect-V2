@@ -5,6 +5,7 @@ use crate::contract::AllocationId;
 use crate::enums::{Book, Structure};
 use crate::id::TradeId;
 use crate::num::{Px, Qty};
+use crate::reason::Reason;
 use crate::scope::{AccountRef, ExecKey, UnderlyingId};
 use crate::signal_types::Adjustment;
 use crate::trading_types::{
@@ -73,6 +74,10 @@ pub struct ProtectionChanged {
     /// What this change worked out other than configured, such as a price put onto its tick
     /// (REQ-CFG-010). One that an earlier record of the trade has is not repeated.
     pub adjustments: Vec<Adjustment>,
+    /// `SELL_OVERLAP` with every sell that can still fill, from the moment the excess rule (13 §1)
+    /// finds too many until each one that it ends is dead. The alerts name the sells from it.
+    /// Version 1 of the payload ends before it.
+    pub overlap: Option<Reason>,
 }
 
 /// The shield of a trade is armed, or one of its rules has fired. Which shield that is stands in
@@ -205,6 +210,7 @@ pub(super) mod tests {
                 SettingValue::Px(px(412)),
                 SettingValue::Px(px(420)),
             )],
+            overlap: None,
         };
         let retried = ProtectionChanged {
             state: ProtectionState::SlowRetry {
@@ -220,11 +226,13 @@ pub(super) mod tests {
                 limit_exit: Some(px(410)),
             },
             adjustments: vec![],
+            overlap: Some(reason()),
             ..covered.clone()
         };
         let open = |state| {
             Event::ProtectionChanged(ProtectionChanged {
                 state,
+                overlap: None,
                 ..retried.clone()
             })
         };
@@ -293,26 +301,27 @@ pub(super) mod tests {
                 Event::ProtectionChanged(covered),
                 "0e73696d3a70617065723a53494d310018535058573a5350583a32303236313131323a353930303a\
                  43019b76daa87b7f5a875ca9ea93f1ed0103c801c801c8010180d980040000000001097461726765\
-                 745f70780380f7f6030380d980040c4f55545f4f465f53434f5045",
+                 745f70780380f7f6030380d980040c4f55545f4f465f53434f504500",
             ),
             (
                 open(ProtectionState::Gap { waits_for }),
                 "0e73696d3a70617065723a53494d310018535058573a5350583a32303236313131323a353930303a\
                  43019b76daa87b7f5a875ca9ea93f1ed0104011648414c5445445f524553554d455f524551554952\
                  4544010b68616c745f726561736f6e001264617461626173655f696e74656772697479c801327800\
-                 01030101c0bef40300",
+                 01030101c0bef4030000",
             ),
             (
                 open(ProtectionState::CannotPlace { after: order_id() }),
                 "0e73696d3a70617065723a53494d310018535058573a5350583a32303236313131323a353930303a\
                  43019b76daa87b7f5a875ca9ea93f1ed0108019b76daa87b7f5a875ca9ea93f1ed02c80132780001\
-                 030101c0bef40300",
+                 030101c0bef4030000",
             ),
             (
                 Event::ProtectionChanged(retried),
                 "0e73696d3a70617065723a53494d310018535058573a5350583a32303236313131323a353930303a\
                  43019b76daa87b7f5a875ca9ea93f1ed0107019b76daa87b7f5a875ca9ea93f1ed0280d0acf30ec8\
-                 0132780001030101c0bef40300",
+                 0132780001030101c0bef40300011648414c5445445f524553554d455f5245515549524544010b68\
+                 616c745f726561736f6e001264617461626173655f696e74656772697479",
             ),
             (
                 shield(ShieldState::Armed, None, None, vec![level]),
