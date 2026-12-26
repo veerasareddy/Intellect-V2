@@ -15,12 +15,17 @@ use api::envelope::read_request;
 use api::ops::transport::{OneTopic, Topic, TopicCall, TopicList};
 use contract_suite::{Failure, Transport};
 use memory_store::MemoryStore;
-use runtime::engine::{DataDir, Engine, EngineError, RandomIds, Subscription, SystemClock};
+use runtime::engine::{
+    DataDir, Engine, EngineError, RandomIds, SubscriberId, Subscription, SystemClock,
+};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::thread;
 use std::time::Duration;
 
 /// A fresh folder under the system's temporary folder, removed at the end of the test.
@@ -34,33 +39,39 @@ impl Drop for Temp {
 
 struct InProcess {
     engine: Engine,
-    /// The last one is the current one. The older ones stay, to show an event that comes too late.
-    subscriptions: Vec<Subscription>,
+    subscriptions: BTreeMap<Topic, SubscriberId>,
+    /// Of every subscription there was, so an event that comes too late is seen.
+    events: Receiver<String>,
+    to_events: Sender<String>,
     /// After the engine, so that its files are closed when they are removed.
     _dir: Temp,
 }
 
 impl InProcess {
-    fn current(&self) -> Result<&Subscription, EngineError> {
-        self.subscriptions.last().ok_or(EngineError::NotSubscribed)
-    }
-
     fn transport(&mut self, call: Value) -> Result<(), EngineError> {
         let read = read_request(call.clone());
         let name = call["op"].as_str().unwrap();
         match read.map_err(|refusal| self.engine.refuse(name, refusal))? {
             TopicCall::Subscribe(TopicList { topics }) => {
-                for topic in topics {
-                    self.subscriptions.push(self.engine.subscribe(topic)?);
+                let subscribe = |topic| self.engine.subscribe(topic);
+                let unsubscribe = |id| self.engine.unsubscribe(id);
+                for (topic, new) in Subscription::to_each(topics, subscribe, unsubscribe)? {
+                    if let Some(old) = self.subscriptions.insert(topic, new.id) {
+                        unsubscribe(old)?;
+                    }
+                    let to_events = self.to_events.clone();
+                    let messages = new.messages.into_iter();
+                    thread::spawn(move || messages.for_each(|it| drop(to_events.send(it))));
                 }
                 Ok(())
             }
-            TopicCall::Unsubscribe(_) => self.engine.unsubscribe(self.current()?.id),
-            TopicCall::Resync(OneTopic {
-                topic: Topic::Config,
-            }) => {
-                let current = self.subscriptions.last();
-                self.engine.resync(current.map(|current| current.id))
+            TopicCall::Unsubscribe(TopicList { topics }) => {
+                let mut ended = topics.iter().filter_map(|it| self.subscriptions.remove(it));
+                ended.try_for_each(|id| self.engine.unsubscribe(id))
+            }
+            TopicCall::Resync(OneTopic { topic }) => {
+                let current = self.subscriptions.get(&topic);
+                self.engine.resync(current.copied())
             }
         }
     }
@@ -75,9 +86,12 @@ impl Transport for InProcess {
         let data = DataDir::open(Some(&dir.0))?;
         let clock = Arc::new(SystemClock::start());
         let store = Arc::new(MemoryStore::default());
+        let (to_events, events) = channel();
         Ok(Self {
             engine: Engine::start(&data, clock, Box::new(RandomIds), store)?,
-            subscriptions: Vec::new(),
+            subscriptions: BTreeMap::new(),
+            events,
+            to_events,
             _dir: dir,
         })
     }
@@ -95,12 +109,7 @@ impl Transport for InProcess {
     }
 
     fn event(&mut self) -> Result<String, Box<dyn Error>> {
-        let older = self.subscriptions.iter().rev().skip(1);
-        if let Some(late) = older.flat_map(|old| old.messages.try_iter()).next() {
-            return Ok(late);
-        }
-        let messages = &self.current()?.messages;
-        Ok(messages.recv_timeout(Duration::from_secs(60))?)
+        Ok(self.events.recv_timeout(Duration::from_secs(60))?)
     }
 }
 
@@ -152,6 +161,71 @@ fn t_api_068_config_apply_in_process() -> Result<(), Failure> {
 #[test]
 fn t_api_165_topic_config_in_process() -> Result<(), Failure> {
     contract_suite::t_api_165_topic_config::<InProcess>()
+}
+
+#[test]
+fn t_api_020_market_quotes_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_020_market_quotes::<InProcess>()
+}
+
+#[test]
+fn t_api_021_market_expiries_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_021_market_expiries::<InProcess>()
+}
+
+#[test]
+fn t_api_022_market_chain_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_022_market_chain::<InProcess>()
+}
+
+#[test]
+fn t_api_023_market_bars_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_023_market_bars::<InProcess>()
+}
+
+#[test]
+fn t_api_024_market_feed_health_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_024_market_feed_health::<InProcess>()
+}
+
+#[test]
+fn t_api_123_market_history_readiness_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_123_market_history_readiness::<InProcess>()
+}
+
+#[test]
+fn t_api_116_market_intelligence_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_116_market_intelligence::<InProcess>()
+}
+
+#[test]
+fn t_api_117_market_strikes_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_117_market_strikes::<InProcess>()
+}
+
+#[test]
+fn t_api_118_market_context_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_118_market_context::<InProcess>()
+}
+
+#[test]
+fn t_api_026_tracking_market_context_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_026_tracking_market_context::<InProcess>()
+}
+
+#[test]
+fn t_api_147_topic_quotes_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_147_topic_quotes::<InProcess>()
+}
+
+#[test]
+fn t_api_148_topic_chain_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_148_topic_chain::<InProcess>()
+}
+
+#[test]
+fn t_api_149_topic_bars_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_149_topic_bars::<InProcess>()
 }
 
 #[test]

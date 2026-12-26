@@ -88,6 +88,18 @@ const DRAFT_16: &str = "263655c15687bdbba2a2988f499086dbcd03c16bc119353a71fe5661
 /// 2026-01-01 in nanoseconds. A time in another unit is far below it.
 const START_OF_2026: i64 = 1_767_225_600_000_000_000;
 
+/// Ten minutes in milliseconds. An age in a smaller unit is far above it.
+const OLD: u64 = 600_000;
+
+/// The sample day, and the strikes that it has on both sides (33 §5).
+const EXPIRY: &str = "20270310";
+const STRIKES: [&str; 11] = [
+    "5970", "5975", "5980", "5985", "5990", "5995", "6000", "6005", "6010", "6015", "6020",
+];
+
+/// More events than can wait for a page. So a wait among events that go on ends too.
+const EVENTS: usize = 200;
+
 pub fn t_api_001_owner_create<T: Transport>() -> Result<(), Failure> {
     let mut page = Page::<T>::start("t-api-001")?;
     let new = |password: &str, again: &str| json!({"password": password, "password_again": again});
@@ -263,6 +275,9 @@ pub fn t_api_165_topic_config<T: Transport>() -> Result<(), Failure> {
     // 19 does not say where the numbers start.
     let seq = part(&first, "/seq");
     let seq = seq.as_u64().ok_or_else(|| different("a number", seq))?;
+    let is_event = |found: &Value, kind: &str, seq: u64, data: Value| {
+        is_event(found, "config", kind, seq, data)
+    };
     is_event(&first, "snapshot", seq, snapshot(1))?;
 
     page.change(1, 15)?;
@@ -300,6 +315,411 @@ pub fn t_api_165_topic_config<T: Transport>() -> Result<(), Failure> {
     Ok(())
 }
 
+/// The sample day is the market of this build. It has nothing of SPY and QQQ (33 §5).
+pub fn t_api_020_market_quotes<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::open_market("t-api-020")?;
+    // In the order in which they are asked for.
+    let request = json!({"symbols": ["VIX", "SPY", "SPX"]});
+    let found = page.request("market.quotes", request)?;
+    let vix = quote(part(&found, "/quotes/0"), "VIX")?;
+    let spx = quote(part(&found, "/quotes/2"), "SPX")?;
+    same(&found, json!({"quotes": [vix, no_quote("SPY"), spx]}))?;
+    let none = page.request("market.quotes", json!({"symbols": []}))?;
+    same(&none, json!({"quotes": []}))?;
+    // One that this build does not know, and the others are not answered either.
+    let found = page.request("market.quotes", json!({"symbols": ["SPX", "ES"]}))?;
+    is_out_of_scope(&found, "instrument", "ES")
+}
+
+pub fn t_api_021_market_expiries<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::open_market("t-api-021")?;
+    for (symbol, expiries) in [("SPX", json!([EXPIRY])), ("SPY", json!([]))] {
+        let found = page.request("market.expiries", json!({"symbol": symbol}))?;
+        same(&found, json!({"symbol": symbol, "expiries": expiries}))?;
+    }
+    for (symbol, kind) in [("VIX", "underlying"), ("ES", "instrument")] {
+        let found = page.request("market.expiries", json!({"symbol": symbol}))?;
+        is_out_of_scope(&found, kind, symbol)?;
+    }
+    Ok(())
+}
+
+pub fn t_api_022_market_chain<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::open_market("t-api-022")?;
+    let of = |symbol: &str, expiry: &str| json!({"symbol": symbol, "expiry": expiry});
+    let found = page.request("market.chain", of("SPX", EXPIRY))?;
+    is_whole_chain(&found)?;
+    let found = page.request("market.chain", of("SPX", "20270311"))?;
+    same(&found, unknown("expiry", "20270311"))?;
+    // Nobody says what is listed of an instrument without a feed.
+    let found = page.request("market.chain", of("SPY", EXPIRY))?;
+    let nothing = json!({
+        "symbol": "SPY", "expiry": EXPIRY, "spot": null, "atm_strike": null, "quality": "DOWN",
+        "greeks_age_ms": null, "strikes": [],
+    });
+    same(&found, nothing)?;
+    let found = page.request("market.chain", of("VIX", EXPIRY))?;
+    is_out_of_scope(&found, "underlying", "VIX")
+}
+
+pub fn t_api_023_market_bars<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::open_market("t-api-023")?;
+    let of = |symbol: &str, tf: &str| json!({"symbol": symbol, "tf": tf, "sessions": 2});
+    for symbol in ["SPX", "VIX"] {
+        let found = page.request("market.bars", of(symbol, "1d"))?;
+        // The day begins shortly before the open, and the session of the day before is the newest.
+        let count = chart(&found, symbol, &Value::Null, "1d")?;
+        let newest = part(&found, &format!("/bars/{}/start", count.saturating_sub(1)));
+        same(newest, json!("2027-03-09T08:30:00-06:00"))?;
+    }
+    // Without a feed there are no bars.
+    let found = page.request("market.bars", of("SPY", "5m"))?;
+    same(&chart(&found, "SPY", &Value::Null, "5m")?.into(), 0.into())?;
+    let id = format!("SPXW:SPX:{EXPIRY}:5990:C");
+    let of_contract = |id: &str, tf: &str| json!({"contract_id": id, "tf": tf, "sessions": 2});
+    let found = page.request("market.bars", of_contract(&id, "2m"))?;
+    // A session has 195 bars of two minutes.
+    if chart(&found, "SPX", &json!(id), "2m")? < 195 {
+        return Err(different("the bars of a session", part(&found, "/bars")));
+    }
+
+    is_invalid_shape(&page.request("market.bars", of_contract(&id, "1m"))?, "tf")?;
+    let found = page.request("market.bars", of_contract("5990C", "2m"))?;
+    is_invalid_shape(&found, "contract_id")?;
+    let other = "SPXW:SPX:20270311:5990:C";
+    let found = page.request("market.bars", of_contract(other, "2m"))?;
+    same(&found, unknown("contract", other))?;
+    is_out_of_scope(
+        &page.request("market.bars", of("ES", "5m"))?,
+        "instrument",
+        "ES",
+    )?;
+    let found = page.request("market.bars", of_contract("ES:ES:20270310:5990:C", "2m"))?;
+    is_out_of_scope(&found, "underlying", "ES")
+}
+
+pub fn t_api_123_market_history_readiness<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::open_market("t-api-123")?;
+    let readiness = |symbol: &str, ready_pct: Value, contracts: u32, source: Value| {
+        json!({
+            "symbol": symbol,
+            "ready_pct": ready_pct,
+            "gate_pct": "1.00",
+            "entries_open": contracts > 0,
+            "complete": contracts,
+            "fillable": contracts,
+            "filling": [],
+            "gapped": [],
+            "listed_late": [],
+            "vendor_unavailable": [],
+            "unfilled": [],
+            "quiet": [],
+            "oldest_incomplete": null,
+            "source": source,
+            "last_topup": null,
+            "next_topup": null,
+            "vog_ready": contracts,
+            "vog_min_bars": 200,
+            "moxy_ready": contracts,
+            "moxy_min_bars": 35,
+            "full_history": contracts,
+            "window_sessions": 10,
+        })
+    };
+    // The call and the put of each strike, and the sample day is invented.
+    let instruments = [
+        readiness("SPX", json!("1.00"), 22, json!("synthetic")),
+        readiness("SPY", Value::Null, 0, Value::Null),
+        readiness("QQQ", Value::Null, 0, Value::Null),
+    ];
+    let found = page.request("market.history_readiness", json!({}))?;
+    same(&found, json!({"instruments": instruments}))
+}
+
+pub fn t_api_116_market_intelligence<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::open_market("t-api-116")?;
+    let found = page.request("market.intelligence", json!({"symbol": "SPX"}))?;
+    let of = |at: &str| part(&found, at);
+    let value = |at: &str| -> Result<Value, Failure> {
+        let value = of(&format!("{at}/value"));
+        Ok(json!({"value": is_decimal(value)?}))
+    };
+    let one_of = |at: &str, words: &[&str]| is_one_of(of(at), words).cloned();
+    let lean = |at: &str| one_of(at, &["BULL", "BEAR", "NEUTRAL"]);
+    let vote = |at: &str| is_count(of(at)).map(Value::from);
+    let strikes = |at: &str, field: &str| -> Result<Value, Failure> {
+        let mut strikes = Vec::new();
+        for found in list(of(at))? {
+            let strike = is_decimal(part(found, "/strike"))?;
+            let figure = is_decimal(part(found, &format!("/{field}")))?;
+            strikes.push(json!({"strike": strike, field: figure}));
+        }
+        Ok(strikes.into())
+    };
+    let expected = json!({
+        "symbol": "SPX",
+        "instruments": ["SPX"],
+        "now": is_local_time(of("/now"))?,
+        "expiry": EXPIRY,
+        "spot": is_decimal(of("/spot"))?,
+        "currency": "USD",
+        "signal": {
+            "lean": lean("/signal/lean")?,
+            "enough": false,
+            "voted": vote("/signal/voted")?,
+            "up": vote("/signal/up")?,
+            "neither": vote("/signal/neither")?,
+            "down": vote("/signal/down")?,
+        },
+        "iv": {
+            "call_iv": value("/iv/call_iv")?,
+            "put_iv": value("/iv/put_iv")?,
+            "atm_iv": value("/iv/atm_iv")?,
+            "realised": {"value": {
+                "value": is_decimal(of("/iv/realised/value/value"))?,
+                "sessions": 20,
+            }},
+            "iv_to_realised": value("/iv/iv_to_realised")?,
+            "favours": {
+                "value": one_of("/iv/favours/value", &["BUYERS", "SELLERS", "FAIR"])?,
+            },
+            "iv_rank": is_unknown(of("/iv/iv_rank"))?,
+            "spread": value("/iv/spread")?,
+            "gamma": value("/iv/gamma")?,
+            "theta": value("/iv/theta")?,
+            "vega": value("/iv/vega")?,
+        },
+        "expected_move": {"value": {
+            "amount": is_decimal(of("/expected_move/value/amount"))?,
+            "low": is_decimal(of("/expected_move/value/low"))?,
+            "high": is_decimal(of("/expected_move/value/high"))?,
+            "pct": is_decimal(of("/expected_move/value/pct"))?,
+            "prior_close": value("/expected_move/value/prior_close")?,
+            "lean": {"value": lean("/expected_move/value/lean/value")?},
+        }},
+        // The day has no trades of options.
+        "put_call": is_unknown(of("/put_call"))?,
+        "gamma": {"value": {
+            "currency": "USD",
+            "net_gex": is_decimal(of("/gamma/value/net_gex"))?,
+            "regime": {"value": one_of("/gamma/value/regime/value", &["SHORT", "LONG"])?},
+            "call_wall": is_decimal(of("/gamma/value/call_wall"))?,
+            "put_wall": is_decimal(of("/gamma/value/put_wall"))?,
+            "top_calls": strikes("/gamma/value/top_calls", "gex")?,
+        }},
+        "zones": {
+            "max_pain": value("/zones/max_pain")?,
+            "atm_gamma": value("/zones/atm_gamma")?,
+            "resistance": {"value": strikes("/zones/resistance/value", "gamma")?},
+            "support": {"value": strikes("/zones/support/value", "gamma")?},
+            "lean": {"value": lean("/zones/lean/value")?},
+        },
+        // It needs more than an hour of the session.
+        "moxy": {
+            "calls": is_unknown(of("/moxy/calls"))?,
+            "puts": is_unknown(of("/moxy/puts"))?,
+            "lean": is_unknown(of("/moxy/lean"))?,
+        },
+    });
+    same(&found, expected)?;
+    page.needs_an_underlying("market.intelligence")
+}
+
+pub fn t_api_117_market_strikes<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::open_market("t-api-117")?;
+    let found = page.request("market.strikes", json!({"symbol": "SPX"}))?;
+    let strikes = |symbol: &str, zone: &str, atm_strike: Value, strikes: Vec<Value>| {
+        json!({
+            "symbol": symbol,
+            "currency": "USD",
+            "zone": zone,
+            "atm_strike": atm_strike,
+            "min_bars": 200,
+            "instruments": ["SPX"],
+            "strikes": strikes,
+        })
+    };
+    let sides = STRIKES
+        .iter()
+        .flat_map(|strike| [("CALL", "C"), ("PUT", "P")].map(|side| (strike, side)));
+    let mut histories = Vec::new();
+    for (at, (strike, (side, right))) in sides.enumerate() {
+        histories.push(json!({
+            "contract_id": format!("SPXW:SPX:{EXPIRY}:{strike}:{right}"),
+            "side": side,
+            "strike": format!("{strike}.00"),
+            "state": "COMPLETE",
+            "bars": is_count(part(&found, &format!("/strikes/{at}/bars")))?,
+        }));
+    }
+    let atm_strike = is_decimal(part(&found, "/atm_strike"))?.into();
+    same(
+        &found,
+        strikes("SPX", "America/Chicago", atm_strike, histories),
+    )?;
+    let found = page.request("market.strikes", json!({"symbol": "SPY"}))?;
+    same(
+        &found,
+        strikes("SPY", "America/New_York", Value::Null, Vec::new()),
+    )?;
+    page.needs_an_underlying("market.strikes")
+}
+
+pub fn t_api_118_market_context<T: Transport>() -> Result<(), Failure> {
+    is_market_context::<T>("t-api-118", "market.context")
+}
+
+pub fn t_api_026_tracking_market_context<T: Transport>() -> Result<(), Failure> {
+    is_market_context::<T>("t-api-026", "tracking.market_context")
+}
+
+/// Two pages ask for the same thing under the names of their own.
+fn is_market_context<T: Transport>(test: &str, operation: &str) -> Result<(), Failure> {
+    let mut page = Page::<T>::open_market(test)?;
+    let found = page.request(operation, json!({"symbol": "SPX"}))?;
+    let decimal = |at: &str| is_decimal(part(&found, at));
+    let buckets = ["under_15", "15_to_20", "20_to_25", "from_25"];
+    let expected = json!({
+        "symbol": "SPX",
+        "vix": {
+            "value": decimal("/vix/value")?,
+            "regime": is_one_of(part(&found, "/vix/regime"), &buckets)?,
+        },
+        "expected_move": {
+            "amount": decimal("/expected_move/amount")?,
+            "low": decimal("/expected_move/low")?,
+            "high": decimal("/expected_move/high")?,
+        },
+        // They need more than an hour of the session.
+        "moxy_calls": null,
+        "moxy_puts": null,
+        "strikes_ready": 22,
+        "strikes_total": 22,
+    });
+    same(&found, expected)?;
+    page.needs_an_underlying(operation)
+}
+
+pub fn t_api_024_market_feed_health<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::open_market("t-api-024")?;
+    let feed = |symbol: &str, quality: &str| json!({"symbol": symbol, "quality": quality});
+    let feeds = [
+        feed("SPX", "LIVE"),
+        feed("SPY", "DOWN"),
+        feed("QQQ", "DOWN"),
+        feed("VIX", "LIVE"),
+    ];
+    let found = page.request("market.feed_health", json!({}))?;
+    same(&found, json!({"instruments": feeds}))
+}
+
+pub fn t_api_147_topic_quotes<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::open_market("t-api-147")?;
+    let (spx, vix) = ("quotes:SPX", "quotes:VIX");
+    page.done(subscribe(&[spx]))?;
+    let (seq, data) = page.snapshot_of(spx)?;
+    same(&data, quote(&data, "SPX")?)?;
+    let (_, data) = page.delta_of(spx, seq)?;
+    same(&data, quote(&data, "SPX")?)?;
+
+    // Several topics in one call, and one of them is open already. Each begins with its snapshot.
+    page.done(subscribe(&[vix, spx]))?;
+    let first = page.find(|event| part(event, "/kind") == "snapshot")?;
+    let (one, other) = match part(&first, "/topic") == spx {
+        true => ("SPX", vix),
+        false => ("VIX", spx),
+    };
+    let (_, data) = numbered(&first, &format!("quotes:{one}"), "snapshot")?;
+    same(&data, quote(&data, one)?)?;
+    page.snapshot_of(other)?;
+    // Neither of the two has ended the other.
+    for topic in [spx, vix] {
+        page.done(json!({"op": "resync", "topic": topic}))?;
+        page.snapshot_of(topic)?;
+    }
+
+    // Each one ends by itself, and one that is refused changes none of them.
+    page.done(json!({"op": "unsubscribe", "topics": [spx]}))?;
+    page.is_not_subscribed(spx)?;
+    let found = page.call(subscribe(&["quotes:SPX", "quotes:ES"]))?;
+    is_out_of_scope(&found, "instrument", "ES")?;
+    page.is_not_subscribed(spx)?;
+    page.done(json!({"op": "resync", "topic": vix}))?;
+    page.snapshot_of(vix)?;
+    // One that has no feed is shown as `market.quotes` shows it, and the other one with it.
+    page.done(subscribe(&["quotes:QQQ", spx]))?;
+    same(&page.snapshot_of("quotes:QQQ")?.1, no_quote("QQQ"))?;
+    page.done(json!({"op": "resync", "topic": spx}))?;
+    page.snapshot_of(spx)?;
+
+    // The end of the session ends them, as it does every topic.
+    page.logout(1)?;
+    is_not_logged_in(&page.call(subscribe(&[vix]))?, "subscribe")?;
+    let resync = json!({"op": "resync", "topic": vix});
+    is_not_logged_in(&page.call(resync)?, "resync")
+}
+
+pub fn t_api_148_topic_chain<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::open_market("t-api-148")?;
+    let topic = format!("chain:SPX:{EXPIRY}");
+    page.done(subscribe(&[&topic]))?;
+    let (seq, data) = page.snapshot_of(&topic)?;
+    is_whole_chain(&data)?;
+    let (_, data) = page.delta_of(&topic, seq)?;
+    let strikes = chain(&data)?;
+    // Only what changed, and something did.
+    if strikes.is_empty() || strikes.len() == STRIKES.len() {
+        return Err(different("some strikes", part(&data, "/strikes")));
+    }
+    // A second subscription ends the first one, so no number comes twice.
+    page.done(subscribe(&[&topic]))?;
+    let (seq, _) = page.snapshot_of(&topic)?;
+    let (seq, _) = page.delta_of(&topic, seq)?;
+    page.delta_of(&topic, seq)?;
+    let found = page.call(subscribe(&["chain:SPX:20270311"]))?;
+    same(&found, unknown("expiry", "20270311"))?;
+    let found = page.call(subscribe(&[&format!("chain:VIX:{EXPIRY}")]))?;
+    is_out_of_scope(&found, "underlying", "VIX")?;
+    page.done(json!({"op": "resync", "topic": topic}))?;
+    is_whole_chain(&page.snapshot_of(&topic)?.1)
+}
+
+/// A new bar comes minutes later, so a delta is a matter of the engine's own tests.
+pub fn t_api_149_topic_bars<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::open_market("t-api-149")?;
+    let id = format!("SPXW:SPX:{EXPIRY}:5990:P");
+    let (of_day, of_put) = ("bars:SPX:1d", format!("bars:{id}:2m"));
+    page.done(subscribe(&[of_day, &of_put, "bars:SPY:5m"]))?;
+    let (_, data) = page.snapshot_of(of_day)?;
+    let days = chart(&data, "SPX", &Value::Null, "1d")?;
+    if days < 20 {
+        return Err(different("more days", part(&data, "/bars")));
+    }
+    page.done(json!({"op": "resync", "topic": of_put}))?;
+    let (_, data) = page.snapshot_of(&of_put)?;
+    // More than those of one session.
+    if chart(&data, "SPX", &json!(id), "2m")? <= 195 {
+        return Err(different("more bars", part(&data, "/bars")));
+    }
+    page.done(json!({"op": "resync", "topic": "bars:SPY:5m"}))?;
+    let (_, data) = page.snapshot_of("bars:SPY:5m")?;
+    same(&chart(&data, "SPY", &Value::Null, "5m")?.into(), 0.into())?;
+
+    // Another time frame is another topic, and a refusal ends none of them.
+    page.done(json!({"op": "unsubscribe", "topics": [of_day]}))?;
+    page.is_not_subscribed(of_day)?;
+    let other = "SPXW:SPX:20270311:5990:C";
+    let found = page.call(subscribe(&[&format!("bars:{other}:2m")]))?;
+    same(&found, unknown("contract", other))?;
+    is_invalid_shape(&page.call(subscribe(&[&format!("bars:{id}:1m")]))?, "tf")?;
+    is_out_of_scope(&page.call(subscribe(&["bars:ES:1m"]))?, "instrument", "ES")?;
+    page.done(json!({"op": "resync", "topic": of_put}))?;
+    page.snapshot_of(&of_put)?;
+
+    page.logout(1)?;
+    is_not_logged_in(&page.call(subscribe(&[of_day]))?, "subscribe")
+}
+
 pub fn t_apireq_010_every_operation<T: Transport>() -> Result<(), Failure> {
     let mut page = Page::<T>::start("t-apireq-010")?;
     // The functions above.
@@ -313,7 +733,20 @@ pub fn t_apireq_010_every_operation<T: Transport>() -> Result<(), Failure> {
         "T-API-065",
         "T-API-066",
         "T-API-068",
-        "T-API-165"
+        "T-API-165",
+        "T-API-020",
+        "T-API-021",
+        "T-API-022",
+        "T-API-023",
+        "T-API-024",
+        "T-API-123",
+        "T-API-116",
+        "T-API-117",
+        "T-API-118",
+        "T-API-026",
+        "T-API-147",
+        "T-API-148",
+        "T-API-149"
     ]);
     same(&OPERATIONS.iter().map(|o| o.test_id).collect(), tested)?;
     for is_locked in [true, false] {
@@ -405,6 +838,44 @@ pub fn t_a_018_refusals<T: Transport>() -> Result<(), Failure> {
             command(1, json!({"section": section, "draft_hash": DRAFT_15})),
             "body",
         ),
+        ("market.quotes", json!({}), "request"),
+        ("market.quotes", json!({"symbols": "SPX"}), "request"),
+        ("market.expiries", json!({"symbols": ["SPX"]}), "request"),
+        ("market.chain", json!({"symbol": "SPX"}), "request"),
+        (
+            "market.chain",
+            json!({"symbol": "SPX", "expiry": "2027-03-10"}),
+            "request",
+        ),
+        ("market.feed_health", json!({"symbol": "SPX"}), "request"),
+        (
+            "market.bars",
+            json!({"symbol": "SPX", "tf": "5m"}),
+            "request",
+        ),
+        (
+            "market.bars",
+            json!({"symbol": "SPX", "tf": "3m", "sessions": 1}),
+            "request",
+        ),
+        (
+            "market.bars",
+            json!({"symbol": "SPX", "tf": "5m", "sessions": 0}),
+            "request",
+        ),
+        (
+            "market.history_readiness",
+            json!({"symbol": "SPX"}),
+            "request",
+        ),
+        ("market.intelligence", json!({}), "request"),
+        ("market.strikes", json!({"symbol": 1}), "request"),
+        ("market.context", json!({"symbol": null}), "request"),
+        (
+            "tracking.market_context",
+            json!({"symbols": ["SPX"]}),
+            "request",
+        ),
     ] {
         let found = page.request(operation, request)?;
         is_invalid_shape(&found, field)?;
@@ -415,6 +886,12 @@ pub fn t_a_018_refusals<T: Transport>() -> Result<(), Failure> {
         json!({"op": "unsubscribe", "topics": ["orders"]}),
         json!({"op": "resync", "topic": "orders"}),
         json!({"op": "subscribe", "topics": ["config"], "more": 1}),
+        // These have a key.
+        json!({"op": "subscribe", "topics": ["config", "quotes"]}),
+        json!({"op": "subscribe", "topics": ["chain:SPX"]}),
+        json!({"op": "resync", "topic": "chain:SPX:2027-03-10"}),
+        json!({"op": "subscribe", "topics": ["bars:SPX"]}),
+        json!({"op": "subscribe", "topics": ["bars:SPX:3m"]}),
     ] {
         let found = page.call(call)?;
         is_invalid_shape(&found, "request")?;
@@ -452,6 +929,59 @@ impl<T: Transport> Page<T> {
         let mut page = Self::start(test)?;
         page.create_owner()?;
         Ok(page)
+    }
+
+    /// The same, once the first prices of the sample day are there.
+    fn open_market(test: &str) -> Result<Self, Failure> {
+        let mut page = Self::open(test)?;
+        page.done(subscribe(&["quotes:SPX"]))?;
+        page.find(|event| part(event, "/data/quality") == "LIVE")?;
+        page.done(json!({"op": "unsubscribe", "topics": ["quotes:SPX"]}))?;
+        Ok(page)
+    }
+
+    /// The next event that is meant. Events of another topic, or of an earlier subscription, can
+    /// have been on their way before it.
+    fn find(&mut self, is_meant: impl Fn(&Value) -> bool) -> Result<Value, Failure> {
+        for _ in 0..EVENTS {
+            let event = self.next_event()?;
+            if is_meant(&event) {
+                return Ok(event);
+            }
+        }
+        Err(different("an event that never came", &Value::Null))
+    }
+
+    /// The number and the state of the next snapshot of this topic.
+    fn snapshot_of(&mut self, topic: &str) -> Result<(u64, Value), Failure> {
+        let is_snapshot = |event: &Value| part(event, "/kind") == "snapshot";
+        let event = self.find(|event| part(event, "/topic") == topic && is_snapshot(event))?;
+        numbered(&event, topic, "snapshot")
+    }
+
+    /// The next event of this topic, which is the delta after `before`.
+    fn delta_of(&mut self, topic: &str, before: u64) -> Result<(u64, Value), Failure> {
+        let event = self.find(|event| part(event, "/topic") == topic)?;
+        let (seq, data) = numbered(&event, topic, "delta")?;
+        same(&seq.into(), (before + 1).into())?;
+        Ok((seq, data))
+    }
+
+    fn is_not_subscribed(&mut self, topic: &str) -> Result<(), Failure> {
+        let resync = json!({"op": "resync", "topic": topic});
+        match self.0.call(&resync.to_string()) {
+            Ok(answer) => Err(different("no answer", &answer.into())),
+            Err(_) => Ok(()),
+        }
+    }
+
+    /// The operation is for an instrument that has options.
+    fn needs_an_underlying(&mut self, operation: &str) -> Result<(), Failure> {
+        for (symbol, kind) in [("VIX", "underlying"), ("ES", "instrument")] {
+            let found = self.request(operation, json!({"symbol": symbol}))?;
+            is_out_of_scope(&found, kind, symbol)?;
+        }
+        Ok(())
     }
 
     /// Command 0. Gives the recovery code.
@@ -619,12 +1149,229 @@ fn is_time(found: &Value) -> Result<i64, Failure> {
     ts_ns.ok_or_else(|| different("a time in nanoseconds", found))
 }
 
-fn is_event(found: &Value, kind: &str, seq: u64, data: Value) -> Result<(), Failure> {
+fn is_event(found: &Value, topic: &str, kind: &str, seq: u64, data: Value) -> Result<(), Failure> {
     let ts_ns = is_time(part(found, "/ts_ns"))?;
     let expected = json!({
-        "v": 1, "topic": "config", "kind": kind, "seq": seq, "ts_ns": ts_ns, "data": data,
+        "v": 1, "topic": topic, "kind": kind, "seq": seq, "ts_ns": ts_ns, "data": data,
     });
     same(found, expected)
+}
+
+/// The number and the data of an event of this topic and kind.
+fn numbered(found: &Value, topic: &str, kind: &str) -> Result<(u64, Value), Failure> {
+    let seq = part(found, "/seq");
+    let seq = seq.as_u64().ok_or_else(|| different("a number", seq))?;
+    let data = part(found, "/data").clone();
+    is_event(found, topic, kind, seq, data.clone())?;
+    Ok((seq, data))
+}
+
+fn subscribe(topics: &[&str]) -> Value {
+    json!({"op": "subscribe", "topics": topics})
+}
+
+/// A number as a text, as every price and figure is written.
+fn is_decimal(found: &Value) -> Result<&str, Failure> {
+    let text = is_text(found)?;
+    let (whole, rest) = text.split_once('.').unwrap_or((text, "0"));
+    let whole = whole.strip_prefix('-').unwrap_or(whole);
+    let is_number = |text: &str| !text.is_empty() && text.chars().all(|it| it.is_ascii_digit());
+    if is_number(whole) && is_number(rest) {
+        return Ok(text);
+    }
+    Err(different("a decimal number", found))
+}
+
+fn is_age(found: &Value) -> Result<u64, Failure> {
+    let age = found.as_u64().filter(|age| *age < OLD);
+    age.ok_or_else(|| different("an age in milliseconds", found))
+}
+
+/// What a live quote of the instrument looks like, with the numbers of this one.
+fn quote(found: &Value, symbol: &str) -> Result<Value, Failure> {
+    let implied = match part(found, "/implied") {
+        Value::Null => None,
+        implied => Some(is_decimal(implied)?),
+    };
+    Ok(json!({
+        "symbol": symbol,
+        "last": is_decimal(part(found, "/last"))?,
+        "change": is_decimal(part(found, "/change"))?,
+        "change_pct": is_decimal(part(found, "/change_pct"))?,
+        "quality": "LIVE",
+        "age_ms": is_age(part(found, "/age_ms"))?,
+        "implied": implied,
+    }))
+}
+
+/// The quote of an instrument that has no feed.
+fn no_quote(symbol: &str) -> Value {
+    json!({
+        "symbol": symbol, "last": null, "change": null, "change_pct": null, "quality": "DOWN",
+        "age_ms": null, "implied": null,
+    })
+}
+
+fn is_count(found: &Value) -> Result<u64, Failure> {
+    found.as_u64().ok_or_else(|| different("a count", found))
+}
+
+fn is_one_of<'a>(found: &'a Value, words: &[&str]) -> Result<&'a Value, Failure> {
+    let is_known = found.as_str().is_some_and(|found| words.contains(&found));
+    is_known
+        .then_some(found)
+        .ok_or_else(|| different(&words.join(" or "), found))
+}
+
+/// A figure that nobody can work out yet, with the reason in words that 19 does not fix.
+fn is_unknown(found: &Value) -> Result<Value, Failure> {
+    Ok(json!({"unknown": is_text(part(found, "/unknown"))?}))
+}
+
+/// A moment around the sample day, in the zone of the exchange of SPX or of SPY.
+fn is_local_time(found: &Value) -> Result<&str, Failure> {
+    let text = is_text(found)?;
+    let has_zone = ["-06:00", "-05:00"].iter().any(|zone| text.ends_with(zone));
+    if text.starts_with("2027-0") && text.len() == 25 && has_zone {
+        return Ok(text);
+    }
+    Err(different("a time with its distance to UTC", found))
+}
+
+fn list(found: &Value) -> Result<&Vec<Value>, Failure> {
+    found.as_array().ok_or_else(|| different("a list", found))
+}
+
+/// Checks a chart of the sample day, where no instrument has a volume, and gives the number of its
+/// bars. Each list has a value for each bar, and a line has none before its first one.
+fn chart(found: &Value, symbol: &str, contract: &Value, tf: &str) -> Result<usize, Failure> {
+    let of = |field: &str| part(found, &format!("/{field}"));
+    let count = list(of("bars"))?.len();
+    let each = |field: &str, form: &dyn Fn(&Value) -> Result<Value, Failure>| {
+        let values = list(of(field))?;
+        same(&values.len().into(), count.into())?;
+        let values: Result<Vec<_>, Failure> = values.iter().map(form).collect();
+        Ok(Value::from(values?))
+    };
+    let line = |field: &str| {
+        each(field, &|found| match found {
+            Value::Null => Ok(Value::Null),
+            _ => Ok(is_decimal(found)?.into()),
+        })
+    };
+    let bar = |found: &Value| {
+        Ok(json!({
+            "start": is_local_time(part(found, "/start"))?,
+            "open": is_decimal(part(found, "/open"))?,
+            "high": is_decimal(part(found, "/high"))?,
+            "low": is_decimal(part(found, "/low"))?,
+            "close": is_decimal(part(found, "/close"))?,
+        }))
+    };
+    let candle = |found: &Value| {
+        Ok(json!({
+            "open": is_decimal(part(found, "/open"))?,
+            "high": is_decimal(part(found, "/high"))?,
+            "low": is_decimal(part(found, "/low"))?,
+            "close": is_decimal(part(found, "/close"))?,
+        }))
+    };
+    let point = |found: &Value| match found {
+        Value::Null => Ok(Value::Null),
+        _ => Ok(json!({
+            "momentum": is_decimal(part(found, "/momentum"))?,
+            "signal": is_decimal(part(found, "/signal"))?,
+            "histogram": is_decimal(part(found, "/histogram"))?,
+        })),
+    };
+    // It compares the last bar with the one before.
+    let newest = list(of("moxy"))?.iter().rev().take(2);
+    let state = match newest.filter(|point| point.is_object()).count() {
+        2 => json!({
+            "momentum": is_one_of(of("moxy_state/momentum"), &["BULL", "BEAR"])?,
+            "acceleration": is_one_of(of("moxy_state/acceleration"), &["UP", "DOWN"])?,
+            "zero_line": is_one_of(of("moxy_state/zero_line"), &["ABOVE", "BELOW"])?,
+        }),
+        _ => Value::Null,
+    };
+    let expected = json!({
+        "symbol": symbol,
+        "contract_id": contract,
+        "tf": tf,
+        "bars": each("bars", &bar)?,
+        "origins": each("origins", &|it| is_one_of(it, &["live", "vendor_hist"]).cloned())?,
+        "heikin_ashi": each("heikin_ashi", &candle)?,
+        "ema_8": line("ema_8")?,
+        "ema_21": line("ema_21")?,
+        "ema_50": line("ema_50")?,
+        "ema_100": line("ema_100")?,
+        "sma_18": line("sma_18")?,
+        "hma_21": line("hma_21")?,
+        "vwap": null,
+        "moxy": each("moxy", &point)?,
+        "moxy_state": state,
+    });
+    same(found, expected)?;
+    Ok(count)
+}
+
+/// Checks a chain of the sample day and gives its strikes.
+fn chain(found: &Value) -> Result<Vec<&str>, Failure> {
+    let (mut strikes, mut expected) = (Vec::new(), Vec::new());
+    for found in list(part(found, "/strikes"))? {
+        let price = is_decimal(part(found, "/strike"))?;
+        let strike = price.trim_end_matches(".00");
+        let call = option(part(found, "/call"), strike, "C")?;
+        let put = option(part(found, "/put"), strike, "P")?;
+        strikes.push(strike);
+        expected.push(json!({"strike": price, "call": call, "put": put}));
+    }
+    let expected = json!({
+        "symbol": "SPX",
+        "expiry": EXPIRY,
+        "spot": is_decimal(part(found, "/spot"))?,
+        "atm_strike": is_decimal(part(found, "/atm_strike"))?,
+        "quality": "LIVE",
+        "greeks_age_ms": is_age(part(found, "/greeks_age_ms"))?,
+        "strikes": expected,
+    });
+    same(found, expected)?;
+    Ok(strikes)
+}
+
+fn is_whole_chain(found: &Value) -> Result<(), Failure> {
+    let strikes = chain(found)?;
+    same(&json!(strikes), json!(STRIKES))
+}
+
+/// What an option of the sample day looks like while it is quoted, with the numbers of this one.
+fn option(found: &Value, strike: &str, right: &str) -> Result<Value, Failure> {
+    let moxy = part(found, "/moxy");
+    if moxy != "BULL" && moxy != "BEAR" {
+        return Err(different("BULL or BEAR", moxy));
+    }
+    Ok(json!({
+        "contract_id": format!("SPXW:SPX:{EXPIRY}:{strike}:{right}"),
+        "bid": is_decimal(part(found, "/bid"))?,
+        "ask": is_decimal(part(found, "/ask"))?,
+        "mid": is_decimal(part(found, "/mid"))?,
+        "delta": is_decimal(part(found, "/delta"))?,
+        "gamma": is_decimal(part(found, "/gamma"))?,
+        "theta": is_decimal(part(found, "/theta"))?,
+        "vega": is_decimal(part(found, "/vega"))?,
+        "iv": is_decimal(part(found, "/iv"))?,
+        "age_ms": is_age(part(found, "/age_ms"))?,
+        "moxy": moxy,
+    }))
+}
+
+fn is_out_of_scope(found: &Value, kind: &str, value: &str) -> Result<(), Failure> {
+    let message = format!(
+        "Intellect does not work with the {kind} {value}. The list is fixed on purpose. Choose one \
+         from the list"
+    );
+    let evidence = json!({"kind": kind, "value": value});
+    is_refusal(found, "OUT_OF_SCOPE", &message, evidence)
 }
 
 /// The text of the problem is for a person, and 19 does not fix it.

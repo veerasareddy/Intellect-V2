@@ -621,6 +621,40 @@ fn t_fsm_156_two_fresh_sides_of_the_current_epoch_qualify() {
     assert_eq!(hub.call_at(4_000), Ok(()));
 }
 
+/// What a page shows of a quote. It says nothing of whether the quote is good.
+#[test]
+fn the_mid_needs_both_sides_and_the_age_is_that_of_the_provider() {
+    let shown = |bid, ask| {
+        let mut hub = Hub::connected();
+        hub.gets(1_000, of_call(bid, ask));
+        mid(&hub.held())
+    };
+    assert_eq!(shown(now("4.00"), now("4.05")), Some(px("4.025")));
+    assert_eq!(shown(now("4.05"), now("4.05")), Some(px("4.05")));
+    for (bid, ask) in [
+        (now("4.00"), SideChange::Gone),
+        (SideChange::Gone, now("4.05")),
+        (now("4.06"), now("4.05")),
+        (now("0"), now("0.05")),
+    ] {
+        assert_eq!(shown(bid, ask), None);
+    }
+
+    let mut hub = Hub::connected();
+    let (bid, ask) = (side("4.00", None, Some(at(700))), now("4.10"));
+    hub.gets(1_000, of_call(bid, ask));
+    let Quote { bid, ask } = hub.held();
+    let ages = [bid, ask].map(|side| age(&side.unwrap(), at(3_000)).as_millis());
+    assert_eq!(ages, [2_300, 2_000]);
+    // A provider whose clock is ahead makes nothing younger than its receipt.
+    hub.gets(
+        2_000,
+        of_call(side("4.00", None, Some(at(9_000))), now("4.10")),
+    );
+    let bid = hub.held().bid.unwrap();
+    assert_eq!(age(&bid, at(3_000)).as_millis(), 1_000);
+}
+
 #[test]
 fn t_fsm_157_each_condition_that_fails_has_its_reason() {
     let (bid, ask) = (|| now("4.00"), || now("4.10"));

@@ -103,6 +103,13 @@ fn start_with(args: &[&Path], output: fn() -> Stdio, errors: fn() -> Stdio) -> C
     let mut program = Command::new(env!("CARGO_BIN_EXE_intellect-headless"));
     program.args(args).stdin(Stdio::piped());
     program.stdout(output()).stderr(errors());
+    // A session can end before its day is written. What it leaves then goes with the test's folder.
+    let test = args.get(1).and_then(|data| data.parent());
+    if let Some(folder) = test.filter(|folder| folder.is_absolute()) {
+        for name in ["TMPDIR", "TMP", "TEMP"] {
+            program.env(name, folder);
+        }
+    }
     program.spawn().unwrap()
 }
 
@@ -347,7 +354,9 @@ fn only_one_process_uses_a_data_directory() {
 fn a_session_leaves_its_start_the_applied_version_and_its_end_in_the_log() {
     let temp = Temp::new("log");
     temp.serve(&[save(1, 15), apply(2)]);
-    let log = temp.log();
+    let mut log = temp.log();
+    // The market data log in their own time, and this session can end before their day is open.
+    log.retain(|line| !line.contains(" runtime::market_loop"));
     let start = "INFO runtime::engine: the engine started: ";
     assert!(log[0].starts_with(start), "{log:?}");
     let more = [

@@ -185,6 +185,13 @@ impl Refusal {
         let evidence = evidence.map(|(name, value)| (name.to_owned(), value.into()));
         Self::new(ReasonCode::InvalidShape, evidence.into_iter().collect())
     }
+
+    /// What the request names is not there. `kind` is a plain noun.
+    pub fn unknown_id(kind: &str, id: String) -> Self {
+        let evidence = [("kind", kind.to_owned()), ("id", id)];
+        let evidence = evidence.map(|(name, value)| (name.to_owned(), value.into()));
+        Self::new(ReasonCode::UnknownId, evidence.into_iter().collect())
+    }
 }
 
 /// A reason as a page shows it: its code, and the text of the registry with the evidence in it.
@@ -466,7 +473,7 @@ mod tests {
         let unknown = problem::<ConfigSectionRequest>(json!({"section": "x", "at": 1}));
         assert!(unknown.starts_with("unknown field `at`"), "{unknown}");
         let topic = problem::<TopicCall>(json!({"op": "resync", "topic": "orders"}));
-        assert!(topic.starts_with("unknown variant `orders`"), "{topic}");
+        assert_eq!(topic, "there is no topic `orders`");
         let call = problem::<TopicCall>(json!({"op": "publish", "topic": "config"}));
         assert!(call.starts_with("unknown variant `publish`"), "{call}");
     }

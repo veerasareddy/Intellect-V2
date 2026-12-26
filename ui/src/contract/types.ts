@@ -60,7 +60,7 @@ export type TopicList = { topics: Array<Topic>, };
 
 export type OneTopic = { topic: Topic, };
 
-export type Topic = "config";
+export type Topic = "config" | `quotes:${string}` | `${"chain" | "bars"}:${string}:${string}`;
 
 export type OptionSide = "CALL" | "PUT";
 
@@ -112,7 +112,9 @@ export type ZeroLine = "ABOVE" | "BELOW";
 
 export type HistoryReadiness = { instruments: Array<InstrumentReadiness>, };
 
-export type InstrumentReadiness = { symbol: string, ready_pct: string | null, gate_pct: string, entries_open: boolean, complete: number, fillable: number, filling: Array<string>, gapped: Array<string>, listed_late: Array<string>, vendor_unavailable: Array<string>, unfilled: Array<string>, oldest_incomplete: string | null, source: "tastytrade" | "ibkr" | "synthetic" | null, last_topup: string | null, next_topup: string | null, vog_ready: number, vog_min_bars: number, moxy_ready: number, moxy_min_bars: number, full_history: number, window_sessions: number, };
+export type InstrumentReadiness = { symbol: string, ready_pct: string | null, gate_pct: string, entries_open: boolean, complete: number, fillable: number, filling: Array<string>, gapped: Array<string>, listed_late: Array<string>, vendor_unavailable: Array<string>, unfilled: Array<string>, quiet: Array<QuietStretch>, oldest_incomplete: string | null, source: "tastytrade" | "ibkr" | "synthetic" | null, last_topup: string | null, next_topup: string | null, vog_ready: number, vog_min_bars: number, moxy_ready: number, moxy_min_bars: number, full_history: number, window_sessions: number, };
+
+export type QuietStretch = { contract_id: string, from: string, to: string, };
 
 export type Strikes = { symbol: string, currency: string, zone: string, atm_strike: string | null, min_bars: number, instruments: Array<string>, strikes: Array<StrikeHistory>, };
 
@@ -142,13 +144,13 @@ export type MoveCard = { pct: string, prior_close: Known<string>, lean: Known<Le
 
 export type PutCall = { ratio: string, call_premium: string, put_premium: string, call_share: string, lean: Lean, };
 
-export type GammaExposure = { currency: string, net_gex: string, regime: GammaRegime, call_wall: string | null, put_wall: string | null, top_calls: Array<StrikeExposure>, };
+export type GammaExposure = { currency: string, net_gex: string, regime: Known<GammaRegime>, call_wall: string | null, put_wall: string | null, top_calls: Array<StrikeExposure>, };
 
 export type GammaRegime = "SHORT" | "LONG";
 
 export type StrikeExposure = { strike: string, gex: string, };
 
-export type StrikeZones = { max_pain: Known<string>, atm_gamma: Known<string>, resistance: Array<StrikeGamma>, support: Array<StrikeGamma>, lean: Known<Lean>, };
+export type StrikeZones = { max_pain: Known<string>, atm_gamma: Known<string>, resistance: Known<Array<StrikeGamma>>, support: Known<Array<StrikeGamma>>, lean: Known<Lean>, };
 
 export type StrikeGamma = { strike: string, gamma: string, };
 

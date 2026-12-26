@@ -33,7 +33,7 @@ const LIMIT: Duration = Duration::from_secs(60);
 const QUIET: Duration = Duration::from_millis(300);
 
 /// The commands of the operations, each with the name of its operation.
-const OPERATIONS: [(&str, &str); 9] = [
+const OPERATIONS: [(&str, &str); 19] = [
     ("system_version", "system.version"),
     ("system_status", "system.status"),
     ("owner_create", "owner.create"),
@@ -43,6 +43,16 @@ const OPERATIONS: [(&str, &str); 9] = [
     ("config_section", "config.section"),
     ("config_save_draft", "config.save_draft"),
     ("config_apply", "config.apply"),
+    ("market_quotes", "market.quotes"),
+    ("market_expiries", "market.expiries"),
+    ("market_chain", "market.chain"),
+    ("market_bars", "market.bars"),
+    ("market_feed_health", "market.feed_health"),
+    ("market_history_readiness", "market.history_readiness"),
+    ("market_intelligence", "market.intelligence"),
+    ("market_strikes", "market.strikes"),
+    ("market_context", "market.context"),
+    ("tracking_market_context", "tracking.market_context"),
 ];
 
 const TRANSPORT: [&str; 3] = ["subscribe", "unsubscribe", "resync"];
@@ -66,7 +76,8 @@ impl Temp {
         Self(DataDir::open(Some(&dir)).unwrap())
     }
 
-    /// On a first run, so the app is locked.
+    /// On a first run, so the app is locked. Each test ends its engine itself: the mock app is
+    /// never dropped, and it would keep the engine and the folder of its run.
     fn start(&self) -> Arc<Engine> {
         let (clock, store) = (Arc::new(SystemClock::start()), MemoryStore::default());
         let engine = Engine::start(&self.0, clock, Box::new(RandomIds), Arc::new(store));
@@ -321,6 +332,71 @@ fn t_apireq_010_topic_config_shell() -> Result<(), Failure> {
 }
 
 #[test]
+fn t_apireq_010_market_quotes_shell() -> Result<(), Failure> {
+    contract_suite::t_api_020_market_quotes::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_market_expiries_shell() -> Result<(), Failure> {
+    contract_suite::t_api_021_market_expiries::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_market_chain_shell() -> Result<(), Failure> {
+    contract_suite::t_api_022_market_chain::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_market_bars_shell() -> Result<(), Failure> {
+    contract_suite::t_api_023_market_bars::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_market_feed_health_shell() -> Result<(), Failure> {
+    contract_suite::t_api_024_market_feed_health::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_market_history_readiness_shell() -> Result<(), Failure> {
+    contract_suite::t_api_123_market_history_readiness::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_market_intelligence_shell() -> Result<(), Failure> {
+    contract_suite::t_api_116_market_intelligence::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_market_strikes_shell() -> Result<(), Failure> {
+    contract_suite::t_api_117_market_strikes::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_market_context_shell() -> Result<(), Failure> {
+    contract_suite::t_api_118_market_context::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_tracking_market_context_shell() -> Result<(), Failure> {
+    contract_suite::t_api_026_tracking_market_context::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_topic_quotes_shell() -> Result<(), Failure> {
+    contract_suite::t_api_147_topic_quotes::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_topic_chain_shell() -> Result<(), Failure> {
+    contract_suite::t_api_148_topic_chain::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_topic_bars_shell() -> Result<(), Failure> {
+    contract_suite::t_api_149_topic_bars::<Shell>()
+}
+
+#[test]
 fn t_apireq_010_every_operation_shell() -> Result<(), Failure> {
     contract_suite::t_apireq_010_every_operation::<Shell>()
 }
@@ -433,7 +509,17 @@ fn wrong_arguments(command: &str) -> Vec<(InvokeBody, &'static str)> {
 /// Requests that are none of this command, with the field that the refusal names.
 fn wrong_requests(command: &str) -> Vec<(Value, &'static str)> {
     let (wrong, field) = match command {
-        "system_version" | "system_status" => (json!({"more": 1}), "request"),
+        "system_version" | "system_status" | "market_feed_health" | "market_history_readiness" => {
+            (json!({"more": 1}), "request")
+        }
+        "market_quotes" => (json!({"symbols": "SPX"}), "request"),
+        "market_expiries"
+        | "market_intelligence"
+        | "market_strikes"
+        | "market_context"
+        | "tracking_market_context" => (json!({"symbol": 1}), "request"),
+        "market_chain" => (json!({"symbol": "SPX"}), "request"),
+        "market_bars" => (json!({"symbol": "SPX", "tf": "5m"}), "request"),
         "owner_create" => (envelope(1, json!({"password": "none"})), "body"),
         "owner_confirm_recovery_code" => (envelope(1, json!({"recovery_code": 1})), "body"),
         "session_login" => (envelope(1, json!({"password": 1})), "body"),
@@ -473,7 +559,17 @@ fn wrong_requests(command: &str) -> Vec<(Value, &'static str)> {
 /// A request that has the shape of this command.
 fn good(command: &str) -> Value {
     match command {
-        "system_version" | "system_status" => json!({}),
+        "system_version" | "system_status" | "market_feed_health" | "market_history_readiness" => {
+            json!({})
+        }
+        "market_quotes" => json!({"symbols": ["SPX"]}),
+        "market_expiries"
+        | "market_intelligence"
+        | "market_strikes"
+        | "market_context"
+        | "tracking_market_context" => json!({"symbol": "SPX"}),
+        "market_chain" => json!({"symbol": "SPX", "expiry": "20270310"}),
+        "market_bars" => json!({"symbol": "SPX", "tf": "5m", "sessions": 1}),
         "owner_create" => envelope(1, json!({"password": "a", "password_again": "b"})),
         "owner_confirm_recovery_code" => envelope(1, json!({"recovery_code": "none"})),
         "session_login" => envelope(1, json!({"password": "none"})),
@@ -710,6 +806,47 @@ fn a_subscription_is_followed_until_it_ends_and_leaves_no_thread_behind() {
     page.reject(3);
     page.nothing_more();
     assert_eq!(page.resync(), not_subscribed);
+    engine.shutdown().unwrap();
+}
+
+#[test]
+fn every_topic_of_a_page_begins_and_ends_by_itself() {
+    let dir = Temp::new("topics");
+    let engine = dir.engine();
+    let page = Page::new(Bridge::new(engine.clone()));
+    let (config, spx, vix) = ("config", "quotes:SPX", "quotes:VIX");
+    let call = |op: &str, topics: &[&str]| {
+        let request = json!({"op": op, "topics": topics});
+        page.invoke(op, arguments(op, request))
+    };
+    let resync = |topic: &str| {
+        let request = json!({"op": "resync", "topic": topic});
+        page.invoke("resync", json!({"request": request}))
+    };
+    // One for each topic: the test and the bridge hold the other two.
+    let threads = || Arc::strong_count(&engine) - 2;
+    let done = Ok("null".to_owned());
+
+    // One that is refused lets none of its call begin.
+    let refused = call("subscribe", &[config, spx, "quotes:XSP"]);
+    assert_refused(&refused, ("OUT_OF_SCOPE", "value", "XSP"), "XSP");
+    assert_eq!(threads(), 0);
+    assert_eq!(call("subscribe", &[config, spx]), done);
+    assert_eq!(threads(), 2);
+    // A later call adds its topics and ends only the subscription that it replaces.
+    assert_eq!(call("subscribe", &[spx, vix]), done);
+    assert_eq!(threads(), 3);
+    // One that was not subscribed is no error.
+    assert_eq!(call("unsubscribe", &[spx, "quotes:QQQ"]), done);
+    assert_eq!(threads(), 2);
+    assert!(resync(spx).is_err());
+    assert_eq!([resync(config), resync(vix)], [done.clone(), done]);
+    page.bridge.end("main");
+    for topic in [config, vix] {
+        assert!(resync(topic).is_err());
+    }
+    assert_eq!(threads(), 0);
+    engine.shutdown().unwrap();
 }
 
 #[test]
@@ -728,6 +865,7 @@ fn the_answer_to_unsubscribe_comes_after_the_last_message() {
     drop(open);
     assert_eq!(answer(&answers).as_deref(), Ok("null"));
     assert_eq!(page.events.try_iter().count(), 1);
+    engine.shutdown().unwrap();
 }
 
 /// A reload ends the subscription of its window, and of no other.
@@ -745,6 +883,7 @@ fn the_end_of_a_page_ends_its_subscription() {
     // The bridge works in order, so this answer comes after the end.
     assert!(page.resync().is_err());
     assert_eq!(Arc::strong_count(&engine), 2);
+    engine.shutdown().unwrap();
 }
 
 #[test]
@@ -784,6 +923,7 @@ fn a_subscription_that_fell_behind_goes_on_with_a_new_snapshot() {
     assert_eq!(page.next_step(), ("delta".to_owned(), u64::from(MANY) + 1));
     page.unsubscribe();
     assert_eq!(Arc::strong_count(&engine), 2);
+    engine.shutdown().unwrap();
 }
 
 /// The page signs out and in again without a reload.
@@ -807,4 +947,5 @@ fn a_sign_out_ends_the_subscription_and_a_resync_says_so() {
     page.subscribe();
     assert_eq!(page.next_step(), ("snapshot".to_owned(), 0));
     page.unsubscribe();
+    engine.shutdown().unwrap();
 }

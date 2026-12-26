@@ -69,8 +69,12 @@ impl Transport for Headless {
         fs::create_dir(&dir)?;
         let dir = Temp(dir);
         let mut program = Command::new(env!("CARGO_BIN_EXE_intellect-headless"));
-        program.arg("serve").arg(&dir.0);
+        program.arg("serve").arg(dir.0.join("data"));
         program.stdin(Stdio::piped()).stdout(Stdio::piped());
+        // It is killed, so what it keeps in the temporary folder must go with that of the test.
+        for name in ["TMPDIR", "TMP", "TEMP"] {
+            program.env(name, &dir.0);
+        }
         let mut process = Process(program.spawn()?);
         let input = process.0.stdin.take().ok_or("no input")?;
         let output = process.0.stdout.take().ok_or("no output")?;
@@ -154,6 +158,71 @@ fn t_api_068_config_apply_headless() -> Result<(), Failure> {
 #[test]
 fn t_api_165_topic_config_headless() -> Result<(), Failure> {
     contract_suite::t_api_165_topic_config::<Headless>()
+}
+
+#[test]
+fn t_api_020_market_quotes_headless() -> Result<(), Failure> {
+    contract_suite::t_api_020_market_quotes::<Headless>()
+}
+
+#[test]
+fn t_api_021_market_expiries_headless() -> Result<(), Failure> {
+    contract_suite::t_api_021_market_expiries::<Headless>()
+}
+
+#[test]
+fn t_api_022_market_chain_headless() -> Result<(), Failure> {
+    contract_suite::t_api_022_market_chain::<Headless>()
+}
+
+#[test]
+fn t_api_023_market_bars_headless() -> Result<(), Failure> {
+    contract_suite::t_api_023_market_bars::<Headless>()
+}
+
+#[test]
+fn t_api_024_market_feed_health_headless() -> Result<(), Failure> {
+    contract_suite::t_api_024_market_feed_health::<Headless>()
+}
+
+#[test]
+fn t_api_123_market_history_readiness_headless() -> Result<(), Failure> {
+    contract_suite::t_api_123_market_history_readiness::<Headless>()
+}
+
+#[test]
+fn t_api_116_market_intelligence_headless() -> Result<(), Failure> {
+    contract_suite::t_api_116_market_intelligence::<Headless>()
+}
+
+#[test]
+fn t_api_117_market_strikes_headless() -> Result<(), Failure> {
+    contract_suite::t_api_117_market_strikes::<Headless>()
+}
+
+#[test]
+fn t_api_118_market_context_headless() -> Result<(), Failure> {
+    contract_suite::t_api_118_market_context::<Headless>()
+}
+
+#[test]
+fn t_api_026_tracking_market_context_headless() -> Result<(), Failure> {
+    contract_suite::t_api_026_tracking_market_context::<Headless>()
+}
+
+#[test]
+fn t_api_147_topic_quotes_headless() -> Result<(), Failure> {
+    contract_suite::t_api_147_topic_quotes::<Headless>()
+}
+
+#[test]
+fn t_api_148_topic_chain_headless() -> Result<(), Failure> {
+    contract_suite::t_api_148_topic_chain::<Headless>()
+}
+
+#[test]
+fn t_api_149_topic_bars_headless() -> Result<(), Failure> {
+    contract_suite::t_api_149_topic_bars::<Headless>()
 }
 
 #[test]

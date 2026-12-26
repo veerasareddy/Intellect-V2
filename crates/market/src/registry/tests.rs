@@ -587,6 +587,32 @@ fn t_areq_032_a_time_belongs_to_the_zone_that_is_named() {
 }
 
 #[test]
+fn t_areq_032_a_moment_is_shown_in_the_zone_of_its_instrument() {
+    let registry = shipped();
+    let shown = |instrument, moment| registry.local_time(instrument, moment);
+    let winter = utc("2027-01-15T09:35:07Z");
+    let in_chicago = "2027-01-15T03:35:07-06:00";
+    assert_eq!(shown(InstrumentId::Spx, winter), in_chicago);
+    assert_eq!(shown(InstrumentId::Vix, winter), in_chicago);
+    let in_new_york = "2027-01-15T04:35:07-05:00";
+    assert_eq!(shown(InstrumentId::Spy, winter), in_new_york);
+    // The offset is that of the day, and in autumn it says which of two alike a time is.
+    let first = shown(InstrumentId::Qqq, utc("2027-11-07T05:30:00Z"));
+    let second = shown(InstrumentId::Qqq, utc("2027-11-07T06:30:00Z"));
+    assert_eq!(first, "2027-11-07T01:30:00-04:00");
+    assert_eq!(second, "2027-11-07T01:30:00-05:00");
+    // Whole seconds are shown, and every number is a moment.
+    let last = TsNs(winter.0 + 999_999_999);
+    assert_eq!(shown(InstrumentId::Spy, last), in_new_york);
+    for (end, year) in [(i64::MIN, "1677-"), (i64::MAX, "2262-")] {
+        assert!(shown(InstrumentId::Spy, TsNs(end)).starts_with(year));
+    }
+    let zone = |instrument| registry.zone(instrument).to_string();
+    assert_eq!(zone(InstrumentId::Spx), "America/Chicago");
+    assert_eq!(zone(InstrumentId::Spy), "America/New_York");
+}
+
+#[test]
 fn the_session_moves_on_when_the_regular_hours_end() {
     let registry = shipped();
     let next = |id, now: &str| registry.session(id, utc(now)).map(|session| session.date);

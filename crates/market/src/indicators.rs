@@ -13,6 +13,7 @@ mod tests;
 use crate::registry::Registry;
 use average::{Missing, Value, read};
 use intellect_core::market_types::{Bar, Indicator, Line};
+use intellect_core::num::{Px, Reading};
 use intellect_core::rule::TimeFrame;
 use intellect_core::scope::InstrumentId;
 use intellect_core::time::TsNs;
@@ -45,6 +46,35 @@ impl fmt::Display for IndicatorError {
 }
 
 impl Error for IndicatorError {}
+
+/// The three states of Veera Moxy on a bar (11 §5). Equal is the other state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MoxyState {
+    /// MOM: the momentum is above its signal.
+    pub bull: bool,
+    /// ACCEL: the histogram is above that of the bar before.
+    pub up: bool,
+    /// ZERO: the momentum is above zero.
+    pub above_zero: bool,
+}
+
+impl MoxyState {
+    /// From the lines of `Indicators`, as they are read.
+    pub fn of(momentum: Reading, signal: Reading, histogram: Reading, before: Reading) -> Self {
+        Self {
+            bull: momentum > signal,
+            up: histogram > before,
+            above_zero: momentum.millionths() > 0,
+        }
+    }
+}
+
+/// The high and the low of the Heikin-Ashi candle of a bar with this open and this close (11 §5).
+pub fn heikin_ashi_range(bar: &Bar, open: Reading, close: Reading) -> (Reading, Reading) {
+    let read = |price: Px| Reading::from_millionths(price.micros());
+    let high = read(bar.high).max(open).max(close);
+    (high, read(bar.low).min(open).min(close))
+}
 
 /// The lines of one series of bars.
 pub struct Indicators {

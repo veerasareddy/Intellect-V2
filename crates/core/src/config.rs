@@ -197,6 +197,17 @@ closed_enum! {
     }
 }
 
+impl VixBucket {
+    pub fn of(level: Px) -> Self {
+        match level.micros() {
+            ..15_000_000 => Self::Under15,
+            15_000_000..20_000_000 => Self::From15To20,
+            20_000_000..25_000_000 => Self::From20To25,
+            25_000_000.. => Self::From25,
+        }
+    }
+}
+
 /// As an id writes it (18, Manifest entry format).
 impl fmt::Display for Item {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -543,6 +554,21 @@ mod tests {
             Activation::ALL.iter().map(|v| name(v)).collect(),
         );
         check("ui_widget", Widget::ALL.iter().map(|v| name(v)).collect());
+    }
+
+    #[test]
+    fn a_vix_on_a_border_is_in_the_higher_bucket() {
+        use VixBucket::{From15To20, From20To25, From25, Under15};
+        for (level, bucket) in [
+            ("14.999999", Under15),
+            ("15", From15To20),
+            ("19.999999", From15To20),
+            ("20", From20To25),
+            ("24.999999", From20To25),
+            ("25", From25),
+        ] {
+            assert_eq!(VixBucket::of(level.parse().unwrap()), bucket, "{level}");
+        }
     }
 
     #[test]

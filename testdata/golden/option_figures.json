@@ -1,0 +1,54 @@
+{
+  "about": "Option figures, carried in trillionths (11 §5a, §6). `closes` are daily closes, the oldest first; `minutes` are those that count of the regular session.",
+  "vectors": [
+    {
+      "name": "expected move with a whole session left, example 3 of 11 §5a",
+      "provenance": {
+        "definition": "11 §5a, worked example 3, and its rows Move of a year and Expected move",
+        "by_hand": [
+          "the move of a year is 6000 × 0.15 = 900",
+          "900² × 390 ÷ 525,600 = 315,900,000 ÷ 525,600 = 601.0273972602…",
+          "its root is 24.5158601166727…, carried 24.515860116673"
+        ]
+      },
+      "spot": "6000", "iv": "0.15", "minutes": 390, "move": "24.515860116673"
+    },
+    {
+      "name": "expected move with 97 minutes left, example 3 of 11 §5a",
+      "provenance": {
+        "definition": "11 §5a, worked example 3, and its rows Move of a year and Expected move",
+        "by_hand": [
+          "900² × 97 ÷ 525,600 = 78,570,000 ÷ 525,600 = 149.4863013698…",
+          "its root is 12.2264590691606…, carried 12.226459069161"
+        ]
+      },
+      "spot": "6000", "iv": "0.15", "minutes": 97, "move": "12.226459069161"
+    },
+    {
+      "name": "realised volatility of two moves",
+      "provenance": {
+        "definition": "11 §5a, rows Move from close to close and HV(n)",
+        "by_hand": [
+          "the moves are 10 ÷ 100 = 0.1 and −11 ÷ 110 = −0.1",
+          "252 × (2 × 0.02 − 0²) ÷ (2 × 1) = 5.04",
+          "its root is 2.24499443206436…, carried 2.244994432064"
+        ]
+      },
+      "closes": ["100", "110", "99"], "moves": 2, "volatility": "2.244994432064"
+    },
+    {
+      "name": "realised volatility of three moves that are rounded",
+      "provenance": {
+        "definition": "11 §5a, rows Move from close to close and HV(n)",
+        "by_hand": [
+          "the moves are 1 ÷ 3, carried 0.333333333333, −1 ÷ 4 = −0.25, and 0.333333333333 again",
+          "their sum is 0.416666666666, and the sum of their squares 0.284722222221777777777778",
+          "3 × 0.284722222221777777777778 − 0.416666666666² = 0.680555555554777777777778",
+          "252 × 0.680555555554777777777778 ÷ (3 × 2) = 28.583333333300666666666676",
+          "its root is 5.346338310779…, carried 5.346338310779"
+        ]
+      },
+      "closes": ["3", "4", "3", "4"], "moves": 3, "volatility": "5.346338310779"
+    }
+  ]
+}
