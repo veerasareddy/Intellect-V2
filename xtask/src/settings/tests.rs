@@ -641,7 +641,6 @@ fn every_form_of_18_is_read_as_it_is_meant() {
     // The settings of this build bring theirs. That of `lane.{lane}.vog.bypass` is the whole cell.
     let mut remarks = BUILD.remarks.to_vec();
     remarks.extend([
-        ("risk.max_daily_loss_account", " (off)"),
         (
             "wealth.projection_min_trades",
             "; with fewer closed trades the Wealth page shows \"not enough trades\"",
@@ -683,6 +682,13 @@ fn every_form_of_18_is_read_as_it_is_meant() {
         (off.kind, off.default),
         (Kind::Money, Shipped::One(whole(0)))
     );
+    // The least amount above zero is one cent.
+    let cap = read("risk.capital_cap");
+    assert_eq!((cap.kind, cap.bounds), (Kind::Money, Some((10_000, None))));
+    assert_eq!(cap.default, Shipped::Unset);
+    let age = read("venue.{venue}.account_summary_max_age_s");
+    let each = vec![("ibkr", whole(200)), ("tastytrade", whole(30))];
+    assert_eq!(age.default, Shipped::PerItem(each));
     assert_eq!(read("risk.intent_ttl_ms").bounds, Some((1_000_000, None)));
     assert_eq!(
         read("wealth.projection_min_trades").bounds,
@@ -913,10 +919,13 @@ fn code(rows: &[&str]) -> Result<String, String> {
 #[test]
 fn a_setting_that_the_engine_cannot_hold_yet_is_refused() {
     for (id, rest) in [
-        ("a.b", "bool | true | — | HOT | R"),
+        ("a.b", "px | 1 | 0–5 | HOT | R"),
         ("a.b", "int | 0 | −1–5 | HOT | R"),
-        ("venue.{venue}.wait_ms", "ms | 5 | 1–9 | HOT | R"),
+        ("venue.{venue}.wait_s", "seconds | 5 | 1–9 | HOT | R"),
+        ("venue.{venue}.wait_ms", "ms | 5 / 6 | 1–9 | HOT | R"),
+        ("shield.{shield}.wait_s", "seconds | 5 / 6 | 1–9 | HOT | R"),
         ("a.b", "seconds or unset | unset | 1–9 | HOT | R"),
+        ("lane.{lane}.b", "money or unset | unset | 1–9 | HOT | R"),
     ] {
         let why = code(&[&format!("`{id}` | {rest}")]).unwrap_err();
         let expected = "the code has no form yet in which the engine reads such a setting";
@@ -924,7 +933,32 @@ fn a_setting_that_the_engine_cannot_hold_yet_is_refused() {
     }
 }
 
-/// Only definitions have settings of the last three types so far.
+#[test]
+fn each_form_has_its_type_and_its_reader() {
+    for (id, rest, form) in [
+        ("a.b", "bool | true | —", ("bool", "flag")),
+        ("a.b", "money | 1 | 0–5", ("Money", "amount")),
+        (
+            "a.b",
+            "money or unset | unset | 1–5",
+            ("Option<Money>", "amount_or_unset"),
+        ),
+        (
+            "venue.{venue}.b",
+            "seconds | 5 (tastytrade), 6 (IBKR) | 1–9",
+            ("[(VenueId, Duration); 2]", "seconds_by_venue"),
+        ),
+    ] {
+        let code = code(&[&format!("`{id}` | {rest} | HOT | R")]).unwrap();
+        let name = if id == "a.b" { "a_b" } else { "venue_b" };
+        let (rust_type, reader) = form;
+        assert!(code.contains(&format!("    pub {name}: {rust_type},\n")));
+        let line = format!("            {name}: {reader}(values, \"{id}\")?,\n");
+        assert!(code.contains(&line), "{line}{code}");
+    }
+}
+
+/// Only definitions have settings of the types minutes and px so far.
 #[test]
 fn the_shipped_value_of_a_setting_of_a_definition_is_a_constant() {
     for (rest, constant) in [

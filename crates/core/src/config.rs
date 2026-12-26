@@ -528,9 +528,41 @@ fn seconds(values: &BTreeMap<String, SettingValue>, id: &str) -> Option<Duration
     whole(values, id).map(Duration::from_secs)
 }
 
+/// The simulator has no such setting (`Defined::items`), so it has no value here.
+fn seconds_by_venue(
+    values: &BTreeMap<String, SettingValue>,
+    id: &str,
+) -> Option<[(VenueId, Duration); 2]> {
+    let of = |venue: VenueId| {
+        let id = id.replace("{venue}", &venue.to_string());
+        Some((venue, seconds(values, &id)?))
+    };
+    Some([of(VenueId::Ibkr)?, of(VenueId::Tastytrade)?])
+}
+
 fn percent(values: &BTreeMap<String, SettingValue>, id: &str) -> Option<Pct> {
     match values.get(id)? {
         SettingValue::Pct(percent) => Some(*percent),
+        _ => None,
+    }
+}
+
+fn flag(values: &BTreeMap<String, SettingValue>, id: &str) -> Option<bool> {
+    match values.get(id)? {
+        SettingValue::Flag(flag) => Some(*flag),
+        _ => None,
+    }
+}
+
+fn amount(values: &BTreeMap<String, SettingValue>, id: &str) -> Option<Money> {
+    amount_or_unset(values, id)?
+}
+
+/// `Some(None)`: the owner has set no amount.
+fn amount_or_unset(values: &BTreeMap<String, SettingValue>, id: &str) -> Option<Option<Money>> {
+    match values.get(id)? {
+        SettingValue::Money(amount) => Some(Some(*amount)),
+        SettingValue::Unset => Some(None),
         _ => None,
     }
 }
@@ -543,67 +575,124 @@ mod tests {
 
     const SPEC: &str = include_str!("../../../docs/spec/interface/18-config-manifest.md");
 
-    /// The cells of the one row whose first cell is `key`, and the heading above it. The table of
-    /// examples for the words has rows of the same settings, and none of them is meant.
-    fn row(key: &str) -> (&'static str, Vec<&'static str>) {
+    /// The heading above each row whose first cell is `key`, and the cells of the row.
+    fn rows(key: &str) -> impl Iterator<Item = (&'static str, Vec<&'static str>)> {
         let start = format!("| `{key}` |");
-        let heading = |at: usize| {
-            let above = &SPEC[..at];
-            above.lines().rfind(|line| line.starts_with("## ")).unwrap()
-        };
-        let rows = SPEC.match_indices(&start).map(|(at, _)| at);
-        let mut rows = rows.filter(|&at| !heading(at).starts_with("## The words of a setting"));
-        let at = rows.next().unwrap();
+        let rows: Vec<_> = SPEC.match_indices(&start).map(|(at, _)| at).collect();
+        rows.into_iter().map(|at| {
+            let (above, from_row) = SPEC.split_at(at);
+            let heading = above.lines().rfind(|line| line.starts_with("## ")).unwrap();
+            let cells = from_row.lines().next().unwrap().trim_matches('|');
+            let cells = cells.split('|').map(str::trim).collect();
+            (heading.trim_start_matches("## "), cells)
+        })
+    }
+
+    /// Where 18 gives the words of a setting, its table has these three columns.
+    fn is_of_the_words(cells: &[&str]) -> bool {
+        cells.len() == 3
+    }
+
+    /// The one row of `key` that says what it is.
+    fn row(key: &str) -> (&'static str, Vec<&'static str>) {
+        let mut rows = rows(key).filter(|(_, cells)| !is_of_the_words(cells));
+        let row = rows.next().unwrap();
         assert!(rows.next().is_none(), "two rows of {key}");
-        let cells = SPEC[at..].lines().next().unwrap().trim_matches('|');
-        let cells = cells.split('|').map(str::trim).collect();
-        (heading(at).trim_start_matches("## "), cells)
+        row
+    }
+
+    #[test]
+    fn t_cfg_001_the_words_that_18_writes_out_are_those_of_the_setting() {
+        let mut found = 0;
+        for entry in MANIFEST {
+            let of_it = rows(entry.id).map(|(_, cells)| cells);
+            for cells in of_it.filter(|cells| is_of_the_words(cells)) {
+                assert_eq!([entry.label, entry.help], cells[1..], "{}", entry.id);
+                found += 1;
+            }
+        }
+        assert_eq!(found, 2);
     }
 
     /// Reads the cells by itself: the generator, which wrote the manifest from them, is not asked.
     #[test]
     fn t_cfg_001_every_setting_of_the_manifest_is_its_row_of_18() {
-        fn numbers<T: Copy + PartialEq + fmt::Debug + FromStr>(range: Range<T>, cells: &[&str]) {
-            let number = |text: &str| text.replace(',', "").parse::<T>().ok().unwrap();
-            let bounds = cells[3].split(';').next().unwrap();
-            let (min, max) = bounds.split_once('–').unwrap();
-            let Shipped::One(default) = range.default else {
-                panic!("not one default");
+        /// What stands before the remark of a cell.
+        fn first(text: &str) -> &str {
+            let end = text.find([';', ' ']).unwrap_or(text.len());
+            text[..end].trim_end_matches([',', '.'])
+        }
+        fn numbers<T>(range: Range<T>, cells: &[&str], read: fn(&str) -> Option<T>)
+        where
+            T: Copy + PartialEq + fmt::Debug,
+        {
+            let number = |text: &str| read(&text.replace(',', "")).unwrap();
+            let (min, max) = match first(cells[3]).split_once('–') {
+                Some((min, max)) => (number(min), Some(number(max))),
+                None => {
+                    // The least amount above zero is one cent, and the least count is one.
+                    assert!(cells[3].starts_with("> 0"), "{}", cells[3]);
+                    let is_money = cells[1].starts_with("money");
+                    (number(if is_money { "0.01" } else { "1" }), None)
+                }
             };
-            let written = [cells[2], min, max].map(number);
-            assert_eq!([default, range.min, range.max.unwrap()], written);
+            assert_eq!((range.min, range.max), (min, max));
+            match range.default {
+                Shipped::One(default) => assert_eq!(default, number(first(cells[2]))),
+                Shipped::Unset => assert_eq!(cells[2], "unset"),
+                Shipped::PerItem(values) => {
+                    let written = cells[2].split(", ").map(|one| {
+                        let (value, name) = one.split_once(" (").unwrap();
+                        (name.trim_end_matches(')').to_lowercase(), number(value))
+                    });
+                    let values = values
+                        .iter()
+                        .map(|(name, value)| ((*name).to_owned(), *value));
+                    assert!(values.eq(written));
+                }
+            }
+        }
+        fn plain<T: FromStr>(text: &str) -> Option<T> {
+            text.parse().ok()
         }
         for entry in MANIFEST {
             let (section, cells) = row(entry.id);
             assert_eq!(entry.section, section);
             let written_type = match entry.value_type {
                 ValueType::Int(range) => {
-                    numbers(range, &cells);
+                    numbers(range, &cells, plain);
                     "int"
                 }
                 ValueType::Ms(range) => {
-                    numbers(range, &cells);
+                    numbers(range, &cells, plain);
                     "ms"
                 }
                 ValueType::Seconds(range) => {
-                    numbers(range, &cells);
+                    numbers(range, &cells, plain);
                     "seconds"
                 }
                 ValueType::Pct(range) => {
-                    numbers(range, &cells);
+                    numbers(range, &cells, plain);
                     "pct"
                 }
-                ValueType::Minutes(range) => {
-                    numbers(range, &cells);
-                    "minutes"
-                }
-                ValueType::Px(range) => {
-                    numbers(range, &cells);
-                    "px"
+                ValueType::Money(range) => {
+                    numbers(range, &cells, |text| Money::parse(text, "USD").ok());
+                    match range.default {
+                        Shipped::Unset => "money or unset",
+                        _ => "money",
+                    }
                 }
                 ValueType::Flag(Shipped::One(default)) => {
                     assert_eq!(default.to_string(), cells[2]);
                     "bool"
+                }
+                ValueType::Minutes(range) => {
+                    numbers(range, &cells, plain);
+                    "minutes"
+                }
+                ValueType::Px(range) => {
+                    numbers(range, &cells, plain);
+                    "px"
                 }
                 _ => panic!(
                     "{}: the first setting of its type is compared here",
@@ -616,6 +705,7 @@ mod tests {
             let scope = match entry.id.split('.').nth(1) {
                 Some("{lane}") => Scope::Strategy,
                 Some("{scanner}") => Scope::Scanner,
+                Some("{venue}") => Scope::Venue,
                 _ => Scope::Global,
             };
             assert_eq!(entry.scope, scope, "{}", entry.id);
@@ -628,7 +718,7 @@ mod tests {
 
     #[test]
     fn the_values_of_a_version_are_read_as_their_types() {
-        use SettingValue::{Flag, Int, Pct as Percent};
+        use SettingValue::{Flag, Int, Pct as Percent, Unset};
         let shipped: BTreeMap<_, _> = fields(MANIFEST, &Defined::default())
             .into_iter()
             .map(|field| (field.id, field.default))
@@ -645,24 +735,41 @@ mod tests {
             ladder_ticks_below_bid: 2,
             ladder_rung_interval_ms: 1_000,
             ladder_reprices: 3,
+            risk_per_trade_risk_pct: pct(100),
+            risk_capital_cap: None,
+            risk_size_on_full_premium: true,
+            risk_max_position_cost_pct: pct(2_000),
+            risk_intent_ttl_ms: Duration::from_secs(2),
+            risk_max_daily_loss_owner: usd(100_000),
+            risk_max_daily_loss_account: usd(0),
+            risk_max_open_positions: 5,
+            risk_max_qty_per_contract: 50,
+            risk_max_orders_per_second: 5,
+            risk_fat_finger_pct: pct(20),
+            venue_account_summary_max_age_s: [
+                (VenueId::Ibkr, Duration::from_secs(200)),
+                (VenueId::Tastytrade, Duration::from_secs(30)),
+            ],
             backups_keep: 14,
             owner_session_hours: 12,
         };
-        assert_eq!(Settings::of(&shipped), Some(settings));
+        assert_eq!(Settings::of(&shipped), Some(settings.clone()));
         assert_eq!(LANE_VOG_MIN_BARS, 200);
         assert_eq!(LANE_COOLDOWN_MINUTES, Duration::from_secs(15 * 60));
         assert_eq!(OSS_PRICE_MIN, px(250));
-        // The value of a scanner or a strategy is in the version of its definition.
+        // The value of a scanner or a strategy is in the version of its definition, and one setting
+        // has a value for each of the two brokers.
         let of_a_definition = |entry: &&Entry| entry.of_all_definitions().is_some();
         let of_definitions = MANIFEST.iter().filter(of_a_definition).count();
         assert_eq!(of_definitions, 14);
-        assert_eq!(shipped.len(), MANIFEST.len() - of_definitions);
+        assert_eq!(shipped.len(), MANIFEST.len() - of_definitions + 1);
         for (id, shipped_value) in &shipped {
             let mut values = shipped.clone();
             values.remove(id);
             assert_eq!(Settings::of(&values), None, "{id}");
             let other = match shipped_value {
-                Int(_) => vec![Flag(true), Int(-1), Percent(pct(100))],
+                Int(_) => vec![Flag(true), Int(-1), Percent(pct(100)), Unset],
+                SettingValue::Money(_) => vec![Int(100), Unset],
                 _ => vec![Int(100)],
             };
             for value in other {
@@ -671,6 +778,13 @@ mod tests {
             }
         }
         let mut values = shipped;
+        let cap = SettingValue::Money(usd(250_000));
+        values.insert("risk.capital_cap".to_owned(), cap);
+        let with_a_cap = Settings {
+            risk_capital_cap: Some(usd(250_000)),
+            ..settings
+        };
+        assert_eq!(Settings::of(&values), Some(with_a_cap));
         values.insert("backups.keep".to_owned(), Int(1 << 32));
         assert_eq!(Settings::of(&values), None);
     }

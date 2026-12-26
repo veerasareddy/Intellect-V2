@@ -1,5 +1,6 @@
 //! The trade cycle through the one entry of the account (08 §Trade cycle): a test for each row.
 
+use super::at_risk::agrees_with_the_receipt;
 use super::create::of_a_strategy;
 use super::ledger::{
     Books, SECOND, cents, charged, fees, heard_of, is_correction, of, posted_in, told_of,
@@ -247,6 +248,7 @@ impl Cycle {
             }
             Event::ReceiptIssued(receipt) => {
                 is_of(receipt.trade_id);
+                agrees_with_the_receipt(&self.desk, receipt);
                 self.issued.push(receipt.clone());
                 let figures = &receipt.figures;
                 let was = match &receipt.status {

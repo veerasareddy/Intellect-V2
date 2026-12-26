@@ -7,6 +7,7 @@
 use adapters::sim::{Act, Call, Fault, SimBroker, SimSettings};
 use adapters::venue::ExecutionVenue;
 use intellect_core::calendar::SessionDate;
+use intellect_core::config::{Defined, MANIFEST, Settings, fields};
 use intellect_core::contract::{ContractId, OptionSeries, VenueContractRef};
 use intellect_core::enums::{Book, Environment, Side};
 use intellect_core::event::{Event, OrderResolvedOffPlatform, ReceiptIssued, Record, Stream};
@@ -16,16 +17,17 @@ use intellect_core::id::{
 };
 use intellect_core::market_types::{FeedEpoch, OptionFigures, Quote, QuoteSide, Timed};
 use intellect_core::num::{CurrencyCode, Money, Pct, Px, Qty};
-use intellect_core::reason::{Evidence, Reason};
+use intellect_core::reason::{Evidence, EvidenceValue, Reason};
 use intellect_core::scope::{AccountRef, InstrumentId, UnderlyingId, VenueId};
 use intellect_core::signal_types::{
-    ConfigReceipt, Decision, EntryMarket, Judged, OrderPrice, Outcome, Target, TargetSource, Ticket,
+    ConfigReceipt, Decision, EntryMarket, GateRecord, Judged, OrderPrice, Outcome, Target,
+    TargetSource, Ticket,
 };
 use intellect_core::time::{MonoNs, TsNs, VirtualClock};
 use intellect_core::trading_types::{
-    CancelCause, DurableCommand, LadderState, NativeId, OrderClass, OrderLookup, OrderReport,
-    OrderState, OrderTerms, QuestionNo, ReplaceMode, ReportedStatus, StopExit, TimeInForce,
-    VenueCapabilities, VenueQuery, VenueReport,
+    AccountSummary, CancelCause, DurableCommand, LadderState, NativeId, OrderClass, OrderLookup,
+    OrderReport, OrderState, OrderTerms, QuestionNo, ReplaceMode, ReportedStatus, StopExit,
+    TimeInForce, VenueCapabilities, VenueQuery, VenueReport,
 };
 use market::registry::Registry;
 use std::collections::{BTreeMap, BTreeSet};
@@ -41,6 +43,8 @@ use storage::read::Reader;
 use trading::account::{
     Account, Closed, Exit, Input, LadderSettings, Lent, Refusal, Step, Waits, What, Wiring,
 };
+use trading::risk::Now;
+use trading::risk::approve::{Asked, RiskAuthority, Seat, Sources, void};
 use trading::risk::intent::{ApprovedIntent, Entry, Intent};
 
 /// It trades until 15:00 in Chicago, and a scenario starts four hours before that.
@@ -64,7 +68,7 @@ fn ns(time: Duration) -> i64 {
     time.as_nanos().try_into().unwrap()
 }
 
-fn simulated() -> AccountRef {
+pub fn simulated() -> AccountRef {
     AccountRef::new(VenueId::Sim, Environment::Paper, "RUN1").unwrap()
 }
 
@@ -128,6 +132,25 @@ impl World {
         series.map_err(|refusal| refusal.reason())
     }
 
+    /// What a judgement borrows. The contract stands at this price, and nothing blocks an entry.
+    fn lend<T>(
+        &self,
+        settings: &Settings,
+        price: Option<Px>,
+        act: impl FnOnce(&Sources) -> T,
+    ) -> T {
+        act(&Sources {
+            in_force: &|_, _| Some(settings.clone()),
+            series: &|id, version| self.series(id, version),
+            fees: &|_, underlying| self.registry.fees(underlying, STANDS_FOR).cloned(),
+            price: &|_, _| price,
+            day: &|now| self.session(UnderlyingId::Spx, now).ok(),
+            nbbo: &|_| price.zip(price),
+            blocked: &|_, _| None,
+            is_reconciling: &|_| false,
+        })
+    }
+
     /// The session of the options on this underlying, or between which ones they are. They trade in
     /// its regular one.
     fn session(&self, underlying: UnderlyingId, now: TsNs) -> Result<SessionDate, Closed> {
@@ -164,8 +187,11 @@ pub struct Harness {
     pub forgives: Duration,
     /// Since when they are.
     above_since: Option<i64>,
-    /// The engine: its account, its journal, and the records whose commands wait for their release.
-    account: Option<Account>,
+    /// The engine: its account with the one that judges entries, its journal, and the records whose
+    /// commands wait for their release.
+    seats: Vec<Seat>,
+    risk: RiskAuthority,
+    pub settings: Settings,
     journal: JournalWriter,
     waiting: Vec<EventId>,
     /// Every record that was made, also one that a crash has lost.
@@ -185,15 +211,26 @@ impl Harness {
     }
 
     pub fn with_crash(seed: u64, crash: Option<Crash>) -> Self {
-        Self::with(seed, crash, ReplaceMode::CancelThenPlace)
+        Self::of(CALL, 1_000_000, seed, crash, ReplaceMode::CancelThenPlace)
     }
 
     /// At a broker that changes an order where it rests.
     pub fn replacing_in_place(seed: u64) -> Self {
-        Self::with(seed, None, ReplaceMode::AtomicAmend)
+        Self::of(CALL, 1_000_000, seed, None, ReplaceMode::AtomicAmend)
     }
 
-    fn with(seed: u64, crash: Option<Crash>, replace_mode: ReplaceMode) -> Self {
+    /// Trades this contract, and the run begins with so many dollars.
+    pub fn with_capital(contract: &str, dollars: i128, seed: u64) -> Self {
+        Self::of(contract, dollars, seed, None, ReplaceMode::CancelThenPlace)
+    }
+
+    fn of(
+        contract: &str,
+        dollars: i128,
+        seed: u64,
+        crash: Option<Crash>,
+        replace_mode: ReplaceMode,
+    ) -> Self {
         let world = World {
             registry: Registry::shipped().unwrap(),
             capabilities: VenueCapabilities {
@@ -208,13 +245,13 @@ impl Harness {
                 ],
             },
         };
-        let id: ContractId = CALL.parse().unwrap();
+        let id: ContractId = contract.parse().unwrap();
         let series = world.series(&id, NonZeroU32::MIN).unwrap();
         let start = series.times.last_trade().0 - ns(4 * 3_600 * SECOND);
         let clock = Arc::new(VirtualClock::new(TsNs(start), MonoNs(0)));
         let settings = SimSettings {
             account: simulated(),
-            starting_capital: usd(1_000_000),
+            starting_capital: usd(dollars),
             slippage_ticks: 1,
             latency_ms: LATENCY.as_millis().try_into().unwrap(),
             capabilities: world.capabilities.clone(),
@@ -242,7 +279,9 @@ impl Harness {
             held_at_broker: None,
             forgives: Duration::ZERO,
             above_since: None,
-            account: Some(Account::new(simulated())),
+            seats: vec![Seat::new(Account::new(simulated()), TsNs(start))],
+            risk: RiskAuthority,
+            settings: shipped(),
             journal,
             waiting: Vec::new(),
             made: vec![decided.clone()],
@@ -252,11 +291,44 @@ impl Harness {
             data,
             _folder: folder,
         };
+        harness.broker.ask(VenueQuery::AccountSummary(simulated()));
         harness.listen();
         harness
     }
 
     // What a scenario does.
+
+    /// Proposes an entry to the RiskAuthority, which hands it over in the same step when it
+    /// approves it. Before the order may leave, the price of the contract is this one (30 §3).
+    pub fn propose(&mut self, asked: Asked, of: &str, limit: &str, price: &str) -> Proposed {
+        let now = self.moment();
+        let world = &self.world;
+        let (risk, seats) = (&self.risk, &mut self.seats);
+        let judged = world.lend(&self.settings, Some(px(price)), |sources| {
+            risk.judge(asked, Book::Paper, now, seats, sources)
+        });
+        let gates = judged.gates.into_iter();
+        let mut proposed = Proposed {
+            gates: gates.map(|gate| gate.record).collect(),
+            order_id: None,
+        };
+        let Some(approval) = judged.approval else {
+            return proposed;
+        };
+        let reference = VenueContractRef::new(VenueId::Sim, of, NonZeroU32::MIN).unwrap();
+        let step = wired(world, &mut self.ids, &mut self.broker, |wiring| {
+            approval.hand_over(reference, None, wiring).unwrap()
+        });
+        let step = self.keep(step);
+        let record = self.waiting.pop().unwrap();
+        proposed.order_id = created_in(&step);
+        let series = self.world.series(&of.parse().unwrap(), NonZeroU32::MIN);
+        match void(px(limit), px(price), &series.unwrap().tick_grid) {
+            Some(reason) => self.takes(What::Withdraw { record, reason }),
+            None => self.takes(What::Release(record)),
+        };
+        proposed
+    }
 
     /// Orders an approved buy, and waits until it works at the broker. One that a crash has kept
     /// from getting there is ordered again, as the owner would.
@@ -267,10 +339,7 @@ impl Harness {
                 approved: Box::new(ApprovedIntent::for_tests(intent(buy, at))),
                 reference: VenueContractRef::new(VenueId::Sim, buy.of, NonZeroU32::MIN).unwrap(),
             });
-            let created = step.records.iter().find_map(|record| match &record.event {
-                Event::OrderCreated(created) => Some(created.order_id),
-                _ => None,
-            });
+            let created = created_in(&step);
             let order_id = created.unwrap_or_else(|| panic!("{:?}", step.refused));
             self.settle();
             if self.state(order_id) == Some(OrderState::Acked) {
@@ -281,8 +350,18 @@ impl Harness {
     }
 
     pub fn state(&self, order_id: OrderId) -> Option<OrderState> {
-        let account = self.account.as_ref().unwrap();
-        account.order(order_id).map(|order| order.state())
+        self.account().order(order_id).map(|order| order.state())
+    }
+
+    pub fn account(&self) -> &Account {
+        self.seats[0].account()
+    }
+
+    fn moment(&self) -> Now {
+        Now {
+            ts_ns: TsNs(self.start + self.now),
+            mono_ns: MonoNs(self.now),
+        }
     }
 
     /// The broker fills so much of an order at this price, whatever the market shows.
@@ -448,7 +527,7 @@ impl Harness {
             Event::OrderCreated(created) => Some(created.order_id),
             _ => None,
         });
-        let account = self.account.as_ref().unwrap();
+        let account = self.account();
         let mut states = created.filter_map(|id| Some(account.order(id)?.state()));
         self.waiting.is_empty()
             && states.all(|state| {
@@ -468,7 +547,7 @@ impl Harness {
     /// Where the exit of the trade stands that this order has entered: its state, and the code of
     /// what holds it.
     pub fn exit(&self, entry: OrderId) -> String {
-        let account = self.account.as_ref().unwrap();
+        let account = self.account();
         match account.exit(self.trade_of(entry)).map(Exit::state) {
             None => "—".to_owned(),
             Some(LadderState::Clearing { next }) => format!("CLEARING {next}"),
@@ -543,8 +622,19 @@ impl Harness {
     /// Every report of the broker goes to the account.
     fn listen(&mut self) {
         while let Some(report) = self.next_report() {
+            if let VenueReport::AccountSummary(summary) = &report {
+                self.hears(summary.clone());
+            }
             self.takes(What::Report(Box::new(report)));
         }
+    }
+
+    fn hears(&mut self, summary: AccountSummary) {
+        let now = self.moment();
+        let (risk, seats) = (&self.risk, &mut self.seats);
+        self.world.lend(&self.settings, None, |sources| {
+            risk.hears(summary, now, seats, sources);
+        });
     }
 
     /// What the broker says next. The test keeps it too, also when no engine hears it.
@@ -591,38 +681,12 @@ impl Harness {
             command: None,
             what,
         };
-        let account = self.account.take().unwrap();
-        let (account, step) = self.wired(|wiring| account.step(input, wiring).unwrap());
-        self.account = Some(account);
+        let seat = self.seats.remove(0);
+        let (seat, step) = wired(&self.world, &mut self.ids, &mut self.broker, |wiring| {
+            seat.step(input, wiring).unwrap()
+        });
+        self.seats.insert(0, seat);
         self.keep(step)
-    }
-
-    fn wired<T>(&mut self, act: impl FnOnce(&mut Wiring) -> T) -> T {
-        let world = &self.world;
-        act(&mut Wiring {
-            ids: &mut self.ids,
-            identify: &mut |order_id| self.broker.identify(order_id),
-            series: &|id, version| world.series(id, version),
-            fees: &|underlying| world.registry.fees(underlying, STANDS_FOR).cloned(),
-            official_close: &|_, _| None,
-            session: &|underlying, now| world.session(underlying, now),
-            capabilities: &world.capabilities,
-            cancels_remainder: &|_| false,
-            ladder: &|_| LadderSettings {
-                fresh_bid_max_age: 15 * SECOND,
-                ticks_below_bid: 2,
-                rung_interval: SECOND,
-                reprices: 3,
-            },
-            can_record: true,
-            waits: Waits {
-                ack_timeout: 3 * SECOND,
-                replace_gap: 2 * SECOND,
-                fee_report: 30 * 60 * SECOND,
-                unknown_min_settle: 60 * SECOND,
-                settlement_report: 24 * 3_600 * SECOND,
-            },
-        })
     }
 
     /// Writes the records of a step, and lets go only what they allow.
@@ -672,10 +736,13 @@ impl Harness {
         let restored = Account::restored(simulated(), records, &lent).unwrap();
         assert_eq!(restored.differences(), []);
         let (ts, mono) = (TsNs(self.start + self.now), MonoNs(self.now));
-        let (account, step) = self.wired(|wiring| restored.resume(ts, mono, wiring).unwrap());
-        self.account = Some(account);
+        let (account, step) = wired(world, &mut self.ids, &mut self.broker, |wiring| {
+            restored.resume(ts, mono, wiring).unwrap()
+        });
+        self.seats = vec![Seat::new(account, ts)];
         self.keep(step);
         self.broker.connect(last.as_ref());
+        self.broker.ask(VenueQuery::AccountSummary(simulated()));
         // The comparison after a reconnect asks this (T-FSM-079). It comes with M1-35.
         self.broker.ask(VenueQuery::Executions {
             no: QuestionNo::default(),
@@ -698,6 +765,61 @@ impl Harness {
         stored.sort_by_key(|(seq, _)| *seq);
         stored.into_iter().map(|(_, record)| record).collect()
     }
+}
+
+/// What came of a proposal.
+pub struct Proposed {
+    /// What each gate of the RiskAuthority compared, in their order.
+    pub gates: Vec<GateRecord>,
+    /// `None`: it was not approved.
+    pub order_id: Option<OrderId>,
+}
+
+fn wired<T>(
+    world: &World,
+    ids: &mut SeededIds,
+    broker: &mut SimBroker,
+    act: impl FnOnce(&mut Wiring) -> T,
+) -> T {
+    act(&mut Wiring {
+        ids,
+        identify: &mut |order_id| broker.identify(order_id),
+        series: &|id, version| world.series(id, version),
+        fees: &|underlying| world.registry.fees(underlying, STANDS_FOR).cloned(),
+        official_close: &|_, _| None,
+        session: &|underlying, now| world.session(underlying, now),
+        capabilities: &world.capabilities,
+        cancels_remainder: &|_| false,
+        ladder: &|_| LadderSettings {
+            fresh_bid_max_age: 15 * SECOND,
+            ticks_below_bid: 2,
+            rung_interval: SECOND,
+            reprices: 3,
+        },
+        can_record: true,
+        waits: Waits {
+            ack_timeout: 3 * SECOND,
+            replace_gap: 2 * SECOND,
+            fee_report: 30 * 60 * SECOND,
+            unknown_min_settle: 60 * SECOND,
+            settlement_report: 24 * 3_600 * SECOND,
+        },
+    })
+}
+
+/// Every setting as it is shipped.
+fn shipped() -> Settings {
+    let all = fields(MANIFEST, &Defined::default()).into_iter();
+    let all = all.map(|field| (field.id, field.default)).collect();
+    Settings::of(&all).unwrap()
+}
+
+/// The order that this step has created.
+fn created_in(step: &Step) -> Option<OrderId> {
+    step.records.iter().find_map(|record| match &record.event {
+        Event::OrderCreated(created) => Some(created.order_id),
+        _ => None,
+    })
 }
 
 /// The highest number of an order that the journal has.
@@ -725,7 +847,8 @@ fn in_short(event: &Event) -> String {
     }
 }
 
-fn decision_id() -> DecisionId {
+/// Of the one decision that every trade here names.
+pub fn decision_id() -> DecisionId {
     let bytes = 0x019b76da_a87b_7f5a_875c_a9ea93f1edc5_u128.to_be_bytes();
     DecisionId::from_bytes(bytes).unwrap()
 }
@@ -802,7 +925,7 @@ fn intent(buy: &Buy, now: TsNs) -> Intent {
         book: Book::Paper,
         risk_capital: usd(1_000_000),
         bounds: Evidence::new(),
-        rails: Evidence::new(),
+        rails: Evidence::from([("open_positions".to_owned(), EvidenceValue::Integer(1))]),
         reservation: usd(500_000),
         expires_at: TsNs(now.0 + ns(2 * SECOND)),
     }

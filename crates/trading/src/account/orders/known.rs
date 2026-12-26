@@ -6,10 +6,12 @@
 //! function of its own at the end of `Known`, and a restart does not know it.
 
 use super::super::OwnerCommand;
+use super::adds_exposure;
 #[cfg(test)]
 use super::search::in_short;
 use intellect_core::event::{
-    BrokerFact, Event, ExecutionCorrected, OrderAcked, OrderCreated, WatchEvidence,
+    BrokerFact, Event, ExecutionCorrected, OrderAcked, OrderCreated, OrderReplaceRequested,
+    WatchEvidence,
 };
 use intellect_core::id::OrderId;
 use intellect_core::num::Money;
@@ -20,6 +22,7 @@ use intellect_core::trading_types::{
 };
 use std::collections::BTreeMap;
 use std::mem;
+use std::num::NonZeroU32;
 use std::ops::Deref;
 
 /// The facts, which everybody can read and only the functions below can write.
@@ -52,6 +55,13 @@ pub(super) struct Facts {
     /// Whether that change is to more contracts than were in force when it was asked for, or than
     /// the order ended with. What the venue has shown since does not answer it.
     pub(super) is_increase: bool,
+    /// What the RiskAuthority approved for the terms in force.
+    approved: Approved,
+    /// What it approved for a change that adds exposure. It counts from the record of the change
+    /// on, until it is known that the change has not taken effect (30 §5).
+    raised: Option<Raised>,
+    /// The approval in which a contract could cost most.
+    pub(super) dearest: Approved,
     /// The terms that were in force before. What a venue says about a change does not name it, so a
     /// late word about these would be taken for the answer to a change back to them.
     pub(super) past_terms: Vec<OrderTerms>,
@@ -80,6 +90,49 @@ pub(super) struct Facts {
     fills: BTreeMap<String, Fill>,
     /// The venue's own ids, oldest first.
     pub(super) host_ids: Vec<NativeId>,
+}
+
+/// The most that so many contracts can cost together.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Approved {
+    pub(super) amount: Money,
+    pub(super) qty: NonZeroU32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Raised {
+    /// For what could still fill at the record of the change.
+    approved: Approved,
+    /// The most that could have filled in the end by then, without the change.
+    before: u32,
+}
+
+impl Approved {
+    /// What it holds for so many contracts, in micro-dollars. A part of one is held as a whole one,
+    /// and more contracts than were approved hold as much each.
+    pub(super) fn holds(self, open: u32) -> i128 {
+        let (amount, qty) = (self.amount.micros(), i128::from(self.qty.get()));
+        let open = i128::from(open);
+        if open == 0 {
+            0
+        } else if open <= qty {
+            amount - amount.div_euclid(qty) * (qty - open)
+        } else {
+            self.of_one() * open
+        }
+    }
+
+    fn of_one(self) -> i128 {
+        -(-self.amount.micros()).div_euclid(self.qty.get().into())
+    }
+
+    fn or_dearer(self, other: Self) -> Self {
+        if other.of_one() > self.of_one() {
+            other
+        } else {
+            self
+        }
+    }
 }
 
 /// Why somebody wants an order dead, and the owner's command that it comes from.
@@ -152,7 +205,14 @@ const fn filled_order(fact: &BrokerFact) -> Option<OrderId> {
 
 impl Known {
     pub(super) const fn new(created: OrderCreated, created_at: TsNs) -> Self {
+        let approved = Approved {
+            amount: created.reservation,
+            qty: created.terms.qty,
+        };
         Self(Facts {
+            approved,
+            raised: None,
+            dearest: approved,
             terms: created.terms,
             total: created.terms.qty.get(),
             total_before: 0,
@@ -234,6 +294,10 @@ impl Known {
                 it.stand(OrderState::Cancelled);
             }
             Event::OrderReplaceRequested(requested) => {
+                it.raised = it.raised_by(requested);
+                if let Some(raised) = it.raised {
+                    it.dearest = it.dearest.or_dearer(raised.approved);
+                }
                 it.is_increase = requested.terms.qty > it.terms.qty;
                 it.change = Some(requested.terms);
                 it.ids_before_change = it.host_ids.len();
@@ -243,6 +307,9 @@ impl Known {
                 it.put_in_force(replaced.terms);
                 it.total = replaced.terms.qty.get();
                 it.change = None;
+                if let Some(raised) = it.raised.take() {
+                    it.approved = raised.approved;
+                }
                 it.stand(replaced.state.into());
             }
             Event::OrderExpired(expired) => {
@@ -303,6 +370,18 @@ impl Known {
     /// after a restart it counts as open until the venue has answered.
     pub(super) const fn change_never_left(&mut self) {
         self.0.change = None;
+        self.0.raised = None;
+    }
+
+    /// The same for one that the venue may have taken: what it raised counts on.
+    #[cfg(test)]
+    pub(super) const fn change_is_gone(&mut self) {
+        self.0.change = None;
+    }
+
+    #[cfg(test)]
+    pub(super) const fn is_raised(&self) -> bool {
+        self.0.raised.is_some()
     }
 
     #[cfg(test)]
@@ -330,6 +409,10 @@ impl Facts {
             total_before,
             change,
             is_increase,
+            approved,
+            raised,
+            // It says only what an execution without a price has cost.
+            dearest: _,
             past_terms,
             ids_before_change: _,
             ids_before_refusal,
@@ -355,7 +438,10 @@ impl Facts {
         let change = change
             .as_ref()
             .map(|change| (in_short(change), is_increase));
-        let terms = (in_short(terms), total, total_before, change, past);
+        let holds = |it: &Approved| (it.amount.micros(), it.qty);
+        let raised = raised.map(|it| (holds(&it.approved), it.before));
+        let holds = (holds(approved), raised);
+        let terms = (in_short(terms), total, total_before, change, past, holds);
         let wish = wish.map(|wish| wish.cause);
         let end = (rested_on, came_back, is_watched, was_shown, wish);
         // How often the venue has not found the order decides nothing.
@@ -375,9 +461,15 @@ impl Facts {
         let qty = acked.terms.qty.get();
         self.total = self.total.max(qty);
         match &acked.outcome {
-            AckOutcome::Works(_) => self.change = None,
+            // It is said only while no change is open. One that is open here has never left.
+            AckOutcome::Works(_) => {
+                if self.change.take().is_some() {
+                    self.raised = None;
+                }
+            }
             AckOutcome::ChangeRefused { .. } => {
                 self.change = None;
+                self.raised = None;
                 self.ids_before_refusal
                     .get_or_insert(self.ids_before_change);
             }
@@ -515,17 +607,44 @@ impl Facts {
         most.saturating_sub(self.filled_qty())
     }
 
-    /// What the order holds of the risk capital, for the part that can still fill (30 §5). A part
-    /// of a micro-dollar is held as a whole one.
-    pub(super) fn reservation(&self) -> Money {
-        let whole = self.created.reservation;
-        let qty = i128::from(self.created.terms.qty.get());
-        let per_contract = whole.micros() / qty;
-        let micros = match self.open_qty() {
-            0 => 0,
-            open => whole.micros() - per_contract * (qty - i128::from(open)),
+    /// Whether these terms are for more contracts than those in force, or can cost more for each
+    /// (30 §5). Only an entry can cost anything.
+    pub(super) fn is_raised_by(&self, asked: OrderTerms) -> bool {
+        self.is_entry()
+            && adds_exposure((self.terms.qty, self.terms.price), (asked.qty, asked.price))
+    }
+
+    fn raised_by(&self, requested: &OrderReplaceRequested) -> Option<Raised> {
+        let open = requested.terms.qty.get().saturating_sub(self.filled_qty());
+        let approved = Approved {
+            amount: requested.reservation,
+            qty: NonZeroU32::new(open)?,
         };
-        Money::from_micros(micros, whole.currency())
+        self.is_raised_by(requested.terms).then(|| Raised {
+            approved,
+            before: self.counted(),
+        })
+    }
+
+    /// What the order holds of the risk capital, for the part that can still fill (30 §5). While
+    /// nobody knows whether a raise is in force, the higher amount of the two terms.
+    pub(super) fn reservation(&self) -> Money {
+        let micros = self.raised.filter(|_| !self.is_over()).map_or_else(
+            || self.approved.holds(self.open_qty()),
+            |raised| self.holds_with(raised),
+        );
+        Money::from_micros(micros, self.approved.amount.currency())
+    }
+
+    fn holds_with(&self, raised: Raised) -> i128 {
+        let counted = self.counted();
+        // The venue has shown more than either, or the order has filled and nobody knows by which
+        // terms. Then all of it can have the new price.
+        let asked = self.change.map(|change| change.qty.get());
+        let asked = asked.filter(|asked| counted <= raised.before.max(*asked));
+        let open = |most: u32| most.saturating_sub(self.filled_qty());
+        let in_force = self.approved.holds(open(counted));
+        in_force.max(raised.approved.holds(open(asked.unwrap_or(counted))))
     }
 
     pub(super) const fn id(&self) -> OrderId {

@@ -332,8 +332,12 @@ fn numbers(kind: &Kind, text: &str) -> Option<(i64, Option<i64>)> {
     if let Some((min, max)) = text.split_once('–') {
         return Some((number(kind, min)?, Some(number(kind, max)?)));
     }
-    if text == "> 0" && kind.is_whole() {
-        return Some((MILLION, None));
+    if text == "> 0" {
+        return match kind {
+            // The least amount of money is one cent.
+            Kind::Money => Some((MILLION / 100, None)),
+            _ => kind.is_whole().then_some((MILLION, None)),
+        };
     }
     Some((number(kind, text.strip_prefix("≥ ")?)?, None))
 }

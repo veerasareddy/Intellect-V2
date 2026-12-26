@@ -9,6 +9,7 @@ use super::ledger::{Booked, Ledger};
 use super::others::{Other, Others};
 use super::trade::Trades;
 use super::{OwnerCommand, Refusal, RestoreError, Turn, Why};
+use crate::risk::intent::Change;
 use intellect_core::contract::Holding;
 use intellect_core::enums::{Side, WealthPlan};
 use intellect_core::event::{
@@ -29,7 +30,7 @@ use intellect_core::trading_types::{
     ReportedContract, ReportedIds, ReportedStatus, UnknownCause, VenueCommand, VenueOrder,
     VenueQuery, WorkingState,
 };
-use known::{Known, Wish};
+use known::{Approved, Known, Wish};
 use std::collections::HashSet;
 use std::mem;
 use std::num::NonZeroU32;
@@ -109,7 +110,11 @@ enum Waiting {
         expires_at: Option<TsNs>,
     },
     Cancel(CancelCause),
-    Change(OrderTerms),
+    Change {
+        terms: OrderTerms,
+        /// The end of the approval, for one that adds exposure.
+        expires_at: Option<TsNs>,
+    },
 }
 
 /// Somebody wants the order dead. A state that takes no cancel and a refusal of the venue only
@@ -281,7 +286,7 @@ impl Orders {
                 order.has_left(OrderState::CancelPending);
                 VenueCommand::Cancel { order: at_venue }
             }
-            Waiting::Change(terms) => {
+            Waiting::Change { terms, .. } => {
                 order.has_left(OrderState::ReplacePending);
                 VenueCommand::Replace {
                     order: at_venue,
@@ -331,7 +336,7 @@ impl Orders {
         match waiting {
             Waiting::Place { .. } => return order.not_sent(reason, turn),
             Waiting::Cancel(_) => {}
-            Waiting::Change(_) => order.known.change_never_left(),
+            Waiting::Change { .. } => order.known.change_never_left(),
         }
         order.cancel_later(trades, turn);
         order.look_up(turn);
@@ -515,11 +520,12 @@ impl Orders {
     }
 
     /// Asks for the terms that the owner wants. An earlier change that has not left gives way.
+    /// `raise` is the approval of these terms, when they add exposure.
     pub(super) fn change(
         &mut self,
         order_id: OrderId,
-        qty: NonZeroU32,
-        price: OrderPrice,
+        (qty, price): (NonZeroU32, OrderPrice),
+        raise: Option<&Change>,
         turn: &mut Turn,
     ) -> Result<(), IdError> {
         let Some(order) = self.open(order_id, turn) else {
@@ -537,7 +543,7 @@ impl Orders {
             // Only its exit lowers an order of an exit (13 §5c, point 8).
             OrderPurpose::Exit(mark) => Some(mark),
         };
-        if let Some(reason) = order.reason_against(terms) {
+        if let Some(reason) = order.reason_against(terms).filter(|_| raise.is_none()) {
             turn.refuse(reason);
             return Ok(());
         }
@@ -563,12 +569,22 @@ impl Orders {
             order_id,
             terms,
             mark,
-            reservation: order.reservation(),
+            reservation: order.reservation_with(raise),
         };
         let record = order.tell(Event::OrderReplaceRequested(requested), turn)?;
-        let command = Waiting::Change(terms);
+        let expires_at = raise.map(|raise| raise.expires_at);
+        let command = Waiting::Change { terms, expires_at };
         order.held = Some(Held { record, command });
         Ok(())
+    }
+
+    /// When the approval of the change ends that waits for this record.
+    pub(super) fn end_of_raise(&self, record: EventId) -> Option<TsNs> {
+        let mut held = self.orders.iter().filter_map(|order| order.held.as_ref());
+        match held.find(|held| held.record == record)?.command {
+            Waiting::Change { expires_at, .. } => expires_at,
+            Waiting::Place { .. } | Waiting::Cancel(_) => None,
+        }
     }
 
     /// Decides the cancels whose time has come: the last thing in every step, so that whatever has
@@ -712,6 +728,28 @@ const fn strength(cause: CancelCause) -> u8 {
     }
 }
 
+/// Whether the terms asked for are for more contracts than those in force, or can cost more for
+/// each (30 §5).
+pub(super) fn adds_exposure(
+    in_force: (NonZeroU32, OrderPrice),
+    asked: (NonZeroU32, OrderPrice),
+) -> bool {
+    let costs_more = match (in_force.1, asked.1) {
+        (OrderPrice::Limit(now), OrderPrice::Limit(asked)) => asked > now,
+        // The cost of a market order has no bound to compare.
+        (now, asked) => now != asked,
+    };
+    costs_more || asked.0 > in_force.0
+}
+
+/// The one of the two at which a contract can cost more. The cost of a market order has no bound.
+pub(super) fn dearer(one: OrderPrice, other: OrderPrice) -> OrderPrice {
+    match (one, other) {
+        (OrderPrice::Limit(one), OrderPrice::Limit(other)) => OrderPrice::Limit(one.max(other)),
+        _ => OrderPrice::Market,
+    }
+}
+
 impl Order {
     const fn new(created: OrderCreated, created_at: TsNs) -> Self {
         Self {
@@ -756,7 +794,7 @@ impl Order {
 
     /// The change that has left, and that the venue has not settled.
     fn sent_change(&self) -> Option<OrderTerms> {
-        let waits = |held: &Held| matches!(held.command, Waiting::Change(_));
+        let waits = |held: &Held| matches!(held.command, Waiting::Change { .. });
         let has_left = !self.held.as_ref().is_some_and(waits);
         self.known.change.filter(|_| has_left)
     }
@@ -808,22 +846,29 @@ impl Order {
             OrderPrice::Market => None,
         };
         let in_force = self.known.terms;
-        let limits = (limit(in_force), limit(asked));
-        let costs_more = match limits {
-            (Some(now), Some(asked)) => asked > now,
-            // The cost of a market order has no bound to compare.
-            (now, asked) => now != asked,
-        };
-        let raises = self.known.is_entry() && (costs_more || asked.qty > in_force.qty);
         let qty = |terms: OrderTerms| EvidenceValue::Integer(terms.qty.get().into());
         let price = |limit: Option<Px>| limit.map_or(EvidenceValue::Absent, EvidenceValue::Price);
         let evidence = [
             ("allowed_qty", qty(in_force)),
             ("asked_qty", qty(asked)),
-            ("allowed_limit", price(limits.0)),
-            ("asked_limit", price(limits.1)),
+            ("allowed_limit", price(limit(in_force))),
+            ("asked_limit", price(limit(asked))),
         ];
-        raises.then(|| Reason::new(ReasonCode::IntentTermsChanged, evidence))
+        let is_raise = self.known.is_raised_by(asked);
+        is_raise.then(|| Reason::new(ReasonCode::IntentTermsChanged, evidence))
+    }
+
+    /// What it holds from the record of a change on: the higher amount of the two terms (30 §5).
+    fn reservation_with(&self, raise: Option<&Change>) -> Money {
+        let held = self.reservation();
+        let raised = raise.map_or(0, |raise| {
+            let approved = Approved {
+                amount: raise.reservation,
+                qty: raise.qty,
+            };
+            approved.holds(raise.qty.get().saturating_sub(self.filled_qty()))
+        });
+        Money::from_micros(raised.max(held.micros()), held.currency())
     }
 
     fn host_ids(&self) -> impl Iterator<Item = &NativeId> {
@@ -962,7 +1007,7 @@ impl Order {
     /// Gives whether a command waited. Then it never leaves.
     fn drop_held(&mut self) -> bool {
         let held = self.held.take();
-        if let Some(Waiting::Change(_)) = held.as_ref().map(|held| held.command) {
+        if let Some(Waiting::Change { .. }) = held.as_ref().map(|held| held.command) {
             self.known.change_never_left();
         }
         held.is_some()
@@ -1737,7 +1782,7 @@ impl Orders {
             let held = order.held.as_ref().filter(|held| held.record == record)?;
             let terms = match held.command {
                 Waiting::Place { .. } => order.known.terms,
-                Waiting::Change(terms) => terms,
+                Waiting::Change { terms, .. } => terms,
                 Waiting::Cancel(_) => return None,
             };
             Some((order.id(), terms.qty))
@@ -1783,6 +1828,25 @@ impl Order {
     /// The terms in force, as far as the venue has said.
     pub(super) fn terms(&self) -> OrderTerms {
         self.known.terms
+    }
+
+    /// What was approved for it when a contract could cost most, and for how many. Nobody knows
+    /// under which terms an execution without a price was made.
+    pub(super) fn dearest(&self) -> (Money, NonZeroU32) {
+        (self.known.dearest.amount, self.known.dearest.qty)
+    }
+
+    /// The highest limit of all terms that were in force, are, or can still come into force.
+    pub(super) fn dearest_limit(&self) -> OrderPrice {
+        let others = self.known.past_terms.iter().chain(&self.known.change);
+        others.fold(self.known.terms.price, |dearest, terms| {
+            dearer(dearest, terms.price)
+        })
+    }
+
+    /// The terms of a change that nobody has settled.
+    pub(super) fn open_change(&self) -> Option<OrderTerms> {
+        self.known.change
     }
 
     pub(super) fn created_at(&self) -> TsNs {

@@ -177,8 +177,15 @@ mod tests {
                     r#""market.feed_stale_s":15,"market.option_bar_sessions":10,"#,
                     r#""md.exec_quote_max_age_ms":2000,"#,
                     r#""md.history.entry_gate_coverage_pct":"100.00","owner.session_hours":12,"#,
-                    r#""shield.fresh_bid_max_age_s":15,"studio.max_conditions_per_scanner":12,"#,
-                    r#""studio.max_group_depth":3}"#,
+                    r#""risk.capital_cap":null,"risk.fat_finger_pct":"0.20","#,
+                    r#""risk.intent_ttl_ms":2000,"risk.max_daily_loss_account":"0.00","#,
+                    r#""risk.max_daily_loss_owner":"1000.00","risk.max_open_positions":5,"#,
+                    r#""risk.max_orders_per_second":5,"risk.max_position_cost_pct":"20.00","#,
+                    r#""risk.max_qty_per_contract":50,"risk.per_trade_risk_pct":"1.00","#,
+                    r#""risk.size_on_full_premium":true,"shield.fresh_bid_max_age_s":15,"#,
+                    r#""studio.max_conditions_per_scanner":12,"studio.max_group_depth":3,"#,
+                    r#""venue.ibkr.account_summary_max_age_s":200,"#,
+                    r#""venue.tastytrade.account_summary_max_age_s":30}"#,
                 )
                 .to_owned(),
                 cause: ConfigCause::OwnerEdit,
@@ -386,7 +393,7 @@ mod tests {
         // connection of the queries has not read it yet.
         let content = fs::read(dir.intellect_db()).unwrap();
         let row =
-            br#"5d336ba9b5df67932e0e03b3463a5aaf35b6a18d10e2ec976480c8013c391e64{"backups.keep":1"#;
+            br#"ae20664f11e3f3ee9a7778065d383f8d52980a29d58070937fda3607648ba238{"backups.keep":1"#;
         let mut windows = content.windows(row.len());
         let at = windows.position(|bytes| bytes == row).unwrap() + row.len() - 1;
         let mut file = fs::File::options()

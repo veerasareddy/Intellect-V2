@@ -7,12 +7,25 @@ use intellect_core::config::{Activation, MANIFEST, Shipped, ValueType};
 use std::collections::BTreeSet;
 
 /// M0 brought the first one for its page, and M2 deletes the backups that are too many. The check of
-/// a scanner or a strategy asks for the others, and M1-19 brings its command (19 §4). Until then
-/// `definitions` shows their effect.
-const NOT_YET: [&str; 3] = [
+/// a scanner or a strategy asks for the next two, and M1-19 brings its command (19 §4). Until then
+/// `definitions` shows their effect. The RiskAuthority reads the others, and M1-43 brings it into the
+/// engine. Until then `trading::risk` shows theirs.
+const NOT_YET: [&str; 15] = [
     "backups.keep",
     "studio.max_conditions_per_scanner",
     "studio.max_group_depth",
+    "risk.per_trade_risk_pct",
+    "risk.capital_cap",
+    "risk.size_on_full_premium",
+    "risk.max_position_cost_pct",
+    "risk.intent_ttl_ms",
+    "risk.max_daily_loss_owner",
+    "risk.max_daily_loss_account",
+    "risk.max_open_positions",
+    "risk.max_qty_per_contract",
+    "risk.max_orders_per_second",
+    "risk.fat_finger_pct",
+    "venue.{venue}.account_summary_max_age_s",
 ];
 
 /// It is a value of a strategy and never one of a version of the settings. Until there are

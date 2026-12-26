@@ -182,6 +182,92 @@
       "ui_widget": "number",
       "unit": "hours"
     },
+    "risk.capital_cap": {
+      "factor": "1",
+      "help": "The size and the limits of a trade are worked out from this amount while the account holds more, and from the money in the account while it holds less. Left empty, everything in the account counts, so trades can be larger and cost you more.",
+      "label": "Capital to trade with at most",
+      "level": "basic",
+      "ui_widget": "number",
+      "unit": "USD"
+    },
+    "risk.fat_finger_pct": {
+      "factor": "100",
+      "help": "Intellect refuses an entry whose limit is further than this from the middle between the bid and the ask, because such a price is probably a slip. With a larger distance a mistyped price can go out and fill.",
+      "label": "Largest distance of an entry price",
+      "level": "advanced",
+      "ui_widget": "percent",
+      "unit": "%"
+    },
+    "risk.intent_ttl_ms": {
+      "factor": "0.001",
+      "help": "An approved entry that has not gone out within this time is dropped and never sent. With a longer time an order can go out on prices that have already moved.",
+      "label": "Time an approved entry may wait",
+      "level": "advanced",
+      "ui_widget": "number",
+      "unit": "seconds"
+    },
+    "risk.max_daily_loss_account": {
+      "factor": "1",
+      "help": "While the loss counted today on one account, open trades included, is at or above this amount, Intellect takes no new trade on that account; at 0 there is no limit for a single account. Stops and exits keep working, and trades that are open can still lose more than this amount.",
+      "label": "Daily loss limit of each account",
+      "level": "advanced",
+      "ui_widget": "number",
+      "unit": "USD"
+    },
+    "risk.max_daily_loss_owner": {
+      "factor": "1",
+      "help": "While the loss counted today, open trades included, is at or above this amount, Intellect takes no new trade; at 0 it takes none at all. Stops and exits keep working, and trades that are open can still lose more than this amount.",
+      "label": "Daily loss limit",
+      "level": "basic",
+      "ui_widget": "number",
+      "unit": "USD"
+    },
+    "risk.max_open_positions": {
+      "factor": "1",
+      "help": "While this many trades in single options are open or wait for their entry to fill, Intellect takes no new one; simulated trades are counted apart from the others. With a higher number more trades can lose at the same time.",
+      "label": "Most trades open at once",
+      "level": "basic",
+      "ui_widget": "number",
+      "unit": "trades"
+    },
+    "risk.max_orders_per_second": {
+      "factor": "1",
+      "help": "Intellect refuses an entry when this many orders, stops and exits included, have already been made within one second; a stop or an exit is never held back. With a higher number a fault can open more trades before anybody sees it.",
+      "label": "Most orders in one second",
+      "level": "advanced",
+      "ui_widget": "number",
+      "unit": "orders"
+    },
+    "risk.max_position_cost_pct": {
+      "factor": "1",
+      "help": "Intellect refuses an entry that costs more than this share of your risk capital, also one that you place yourself. An option can lose all that it cost, so a larger share can cost you more in one trade.",
+      "label": "Largest cost of one trade",
+      "level": "basic",
+      "ui_widget": "percent",
+      "unit": "%"
+    },
+    "risk.max_qty_per_contract": {
+      "factor": "1",
+      "help": "Intellect refuses an entry that would bring you above this many contracts of the same option, together with those that you hold and those that an order can still buy. With a higher number more of your money depends on one option.",
+      "label": "Most contracts of one option",
+      "level": "advanced",
+      "ui_widget": "number",
+      "unit": "contracts"
+    },
+    "risk.per_trade_risk_pct": {
+      "factor": "1",
+      "help": "Intellect buys as many contracts as keep the planned loss of an automated trade within this share of your risk capital, and makes no trade when not even one contract fits. With a larger share every losing trade costs you more.",
+      "label": "Risk of one automated trade",
+      "level": "basic",
+      "ui_widget": "percent",
+      "unit": "%"
+    },
+    "risk.size_on_full_premium": {
+      "help": "When this is on, the planned loss of a trade is the whole price of the option. When it is off, it is the loss at the hard stop, so Intellect buys more contracts, and a price that falls through the stop costs you more than planned.",
+      "label": "Plan for the loss of the whole price",
+      "level": "basic",
+      "ui_widget": "toggle"
+    },
     "scanner.{scanner}.cooldown_seconds": {
       "factor": "1",
       "help": "After a signal, the scanner gives no other one for this long. When its signals name an option, each option has its own rest. With a shorter time one move of the price can give several signals.",
@@ -213,6 +299,14 @@
       "level": "advanced",
       "ui_widget": "number",
       "unit": "levels"
+    },
+    "venue.{venue}.account_summary_max_age_s": {
+      "factor": "1",
+      "help": "When the broker has not reported the money in an account for this long, Intellect takes no new trade on that account until it does; stops and exits keep working. With a longer time a trade can be sized on money that is no longer there.",
+      "label": "Oldest account report an entry may use",
+      "level": "advanced",
+      "ui_widget": "number",
+      "unit": "seconds"
     }
   },
   "labels": {

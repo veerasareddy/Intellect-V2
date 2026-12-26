@@ -479,13 +479,28 @@ impl Orders {
         if names_in_the_answer(turn) && self.holds_back(contract, side, new.purpose) {
             return Some(submit_hold(turn));
         }
-        if new.purpose != OrderPurpose::Entry || !self.is_unsure_of(contract) {
+        if new.purpose != OrderPurpose::Entry {
             return None;
         }
+        self.unsure_of(contract, turn)
+    }
+
+    /// What speaks against more contracts or a higher limit for this entry, as it does against a
+    /// new entry.
+    pub(in crate::account) fn reason_against_raise(
+        &self,
+        order_id: OrderId,
+        turn: &Turn,
+    ) -> Option<Reason> {
+        self.unsure_of(&self.get(order_id)?.created().contract, turn)
+    }
+
+    fn unsure_of(&self, contract: &OrderContract, turn: &Turn) -> Option<Reason> {
         let venue = EvidenceValue::Text(turn.venue().to_owned());
-        let contract = EvidenceValue::Text(contract.contract_id.to_string());
-        let evidence = [("venue", venue), ("contract", contract)];
-        Some(Reason::new(ReasonCode::OrderUnknown, evidence))
+        let named = EvidenceValue::Text(contract.contract_id.to_string());
+        let evidence = [("venue", venue), ("contract", named)];
+        let is_unsure = self.is_unsure_of(contract);
+        is_unsure.then(|| Reason::new(ReasonCode::OrderUnknown, evidence))
     }
 
     /// Looks for the orders without a name among all that the venue has (05 §1a, rule 3). `answer`
