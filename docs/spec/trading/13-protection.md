@@ -509,7 +509,7 @@ and ends with it. No order rests at a broker beyond that session.
 
 | Order class | Time in force |
 |---|---|
-| Entry, automated or manual | Day. The lane's `order_timeout_s` cancels an automated entry earlier |
+| Entry, automated or manual | Day. The lane's `order_timeout_s` cancels an automated entry earlier: what has filled by then stays and is protected, the rest is cancelled, and a restart does not start the time anew (08 "The time of an entry", ADR-0056) |
 | Target, and every repriced target | Day |
 | Stop ladder: limit rungs and the market order | Day |
 | Owner's exit | Day |

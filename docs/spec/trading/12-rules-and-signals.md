@@ -184,9 +184,9 @@ what must be true first, the order and the exit. A strategy never sets position 
 | `per_trade_risk_pct` | Optional. A risk fraction **lower** than the global one, for this strategy's entries. It can never raise it (REQ-RSK-002, 30 §3) |
 | `trade_windows` | Windows in the lane's `time_zone` (default `America/New_York`), e.g. `09:35–11:30, 13:30–15:30`, or `open+N`/`close−N` offsets (05 §3a). A window includes its start and excludes its end: with `09:35–11:30`, a signal evaluated at 09:35:00 is inside and one evaluated at 11:30:00 is outside. The time compared is the close of the signal's bar |
 | `cooldown_minutes` | Signal cooling (default 15) keyed by (lane, scanner, symbol, direction) (REQ-SIG-013). A proposal of the same key that is still being decided counts as the trade of its bar, until it ends without an order (ADR-0053) |
-| `max_concurrent` | Open trades allowed for this lane |
+| `max_concurrent` | Open trades allowed for this lane. The RiskAuthority judges it at every entry of the strategy and refuses with `STRATEGY_TRADES_FULL` (30 §4, ADR-0056) |
 | `entry_price_basis`, `entry_discount_pct` | The quote the entry limit is priced from (BID default, MID or ASK), and how far below it (default 0). Entries are limit orders; a market entry is not offered (a 0DTE option can fill far from its quote) |
-| `order_timeout_s` | Unfilled entry cancel after (default 300) |
+| `order_timeout_s` | Unfilled entry cancel after (default 300), counted from the release of the order; a part that has filled stays (08 "The time of an entry", ADR-0056) |
 
 The venue is always the configured execution venue (`routing.execution_venue`, ADR-0021), never
 a lane setting. Every field's id, default and bounds are in 18.

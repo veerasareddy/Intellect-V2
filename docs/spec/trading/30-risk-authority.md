@@ -188,6 +188,7 @@ quantity is `qty_risk` or less, so it satisfies every row too.
 | Committed risk | `risk_capital − Σ committed risk − this reservation ≥ 0`, for the account and book of the entry (§5) | `RISK_BUDGET_EXCEEDED` |
 | Max daily loss | The loss counted today is below the limit (below this table) | `RISK_DAILY_LOSS` |
 | Max open positions | Single-leg positions only; spreads have their own count (REQ-SPR-008) | `RISK_MAX_POSITIONS` |
+| Open trades of the strategy | Automated entries only: the trades of this strategy that count, and this one, ≤ its `max_concurrent` (12 §4; below this table, ADR-0056) | `STRATEGY_TRADES_FULL` |
 | Max per-contract quantity | Against the configured cap | `RISK_MAX_QTY` |
 | Max orders per second | Against the configured rate | `RISK_ORDER_RATE` |
 | Fat-finger band | Limit price against the NBBO | `RISK_FAT_FINGER` |
@@ -202,6 +203,12 @@ refuse it.
 - **What counts.** Open positions: each trade that holds something or has an entry that can still fill, and this entry.
   Quantity per contract: what is held, what can still fill, and this entry. Orders per second: every new order of the last
   second, an exit too, and this entry; but an exit never waits for this row (REQ-SIG-012).
+- **Open trades of a strategy.** They count for one StrategyId over all its versions, in the scope of the first point: the
+  same environment and the same book, so live, paper and Dry Run each by itself. A trade counts while it holds something or
+  has an entry that can still fill. So an entry that is approved and not sent, one that works and one whose fate is unknown
+  count too. A trade that is flat and waits only for its fees does not count. A trade and the continuation that a late fill
+  opened (09 §3) count once. A trade that the owner has taken over goes on counting. A manual trade belongs to no strategy
+  and does not count. The value in force at that moment is the limit; a lower one closes nothing and cancels nothing.
 - **At the limit.** An entry that brings the figure exactly to the limit is allowed, as the "≤" and the "max" of the table say. The daily loss is the one
   exception: there the limit itself refuses (below).
 - **The fat-finger band** is measured from the middle of bid and ask. When one of the two is missing, the entry is
@@ -301,7 +308,7 @@ like an ApprovedIntent.
 
 The owner chooses the quantity. The RiskAuthority checks it against every row of §4 except the
 first (the per-trade risk budget is a sizing rule for automated entries and is shown in the
-ticket as information). A broken rail refuses the order with its reason; the quantity is never
+ticket as information) and that of the open trades of a strategy, because a manual order has none (ADR-0056). A broken rail refuses the order with its reason; the quantity is never
 changed. Preflight (19) runs the same checks and shows each one before the owner confirms.
 
 **A manual entry has a limit price (ADR-0056; the owner decides).** A market buy names no price, so nobody can say what it

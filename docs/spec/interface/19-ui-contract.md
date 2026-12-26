@@ -309,6 +309,7 @@ owner reads are the entry's `text`, written by the rule of 05 §5; a page adds n
 | `RISK_COMMITTED_OVER_CAPITAL` | An entry is asked while the committed risk of an account is above its risk capital | 16 §7, 30 §4 |
 | `BROKER_SUMMARY_STALE` | The broker summary is older than its venue's limit, `venue.{venue}.account_summary_max_age_s` | REQ-RSK-005 |
 | `RISK_DAILY_LOSS`, `RISK_MAX_POSITIONS`, `RISK_ORDER_RATE`, `RISK_FAT_FINGER` | A risk rail refuses a new entry | REQ-SIG-012, 30 §4 |
+| `STRATEGY_TRADES_FULL` | An automated entry is asked while its strategy has as many open trades as its `max_concurrent` allows (ADR-0056) | REQ-SIG-004, 30 §4 |
 | `STRATEGY_NOT_LIVE_APPROVED` | A strategy version without a live approval would send a live entry | REQ-RSH-006 |
 | `STRATEGY_NOT_ACTIVE`, `SCANNER_NOT_ACTIVE` | A proposal names a version that is not ACTIVE in the plan in force | REQ-STU-007 |
 | `QUOTE_NOT_QUALIFIED` | The exact contract's quote is not execution-qualified | REQ-MD-015 |

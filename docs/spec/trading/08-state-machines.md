@@ -244,6 +244,7 @@ The diagram shows the usual paths. The table is complete.
 | ACKED, PARTIAL, CANCEL_PENDING or REPLACE_PENDING | Engine restart | UNKNOWN(`RESTARTED`) until the order sync answers. A cancel or a change that was pending is not sent again; it is decided again when its reason still stands | T-FSM-251 |
 | REPLACE_PENDING | Fill on the original before the venue confirms the change | REPLACE_PENDING with filled qty; one native order under certified ATOMIC_AMEND counts max(old, new) remaining once | T-FSM-146 |
 | SUBMITTING, ACKED, PARTIAL, CANCEL_PENDING or REPLACE_PENDING | Venue expiry (end of day, 0DTE) | EXPIRED (terminal) | T-FSM-042 |
+| SUBMITTING, ACKED, PARTIAL, CANCEL_PENDING, REPLACE_PENDING, UNKNOWN or UNKNOWN_OWNER_ACKNOWLEDGED | The order is an automated entry, and the `order_timeout_s` of its strategy version has passed since `OrderSubmitted` ("The time of an entry", below; ADR-0056) | The same state: from now on its cancel is wanted, with the cause EntryTimeout, until the order has ended ("A wanted cancel", below). It is sent as soon as the state takes a cancel and the account may send. What has filled stays and is protected | T-FSM-371 |
 
 Events that change no order state (ADR-0041):
 
@@ -345,6 +346,18 @@ cause, also through a refusal, a withdrawal and UNKNOWN.
   (13 §5c). After a refusal, a withdrawal and a restart it is judged anew, from the short and from what the buy
   can still fill. The owner's own cancel of that buy lasts like every wish of the owner.
 - **When a second cause comes,** the one that stands longer is kept and recorded.
+
+**The time of an entry (ADR-0056).** An automated entry may work for the `order_timeout_s` of its strategy (12 §4), and not
+longer. The value is that of the strategy version which `TradePlanned` names, also after a later change. When that version
+cannot be read, the time counts as over.
+- **From when.** From the record `OrderSubmitted`. An order that was still CREATED when the engine stopped was possibly sent,
+  so its time runs from its creation. So a restart neither forgets the time nor starts it anew, and a fill does not start
+  it anew either.
+- **After a start** the cancel waits until the order sync has answered for the order and the account may send. Then it
+  goes at once when the time has passed.
+- **An order whose fate is unknown** is asked for first, like every other. The end of its time proves nothing about it and
+  releases nothing.
+- **A manual entry** has no such time. It is a day order (13 §5a).
 
 **Two kinds of refusal while a change is pending.** A code can refuse the change or end the order. The
 adapter tells them apart by the certified lists (31 §5a). When the lists do not settle it, the order
