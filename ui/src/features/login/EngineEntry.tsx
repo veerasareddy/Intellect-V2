@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import type { SystemStatus } from '@/contract/types'
+import type { OwnerStatus } from '@/contract/types'
 import { Notice } from './Notice'
 import { PasswordField } from './PasswordField'
 import { SubmitButton } from './SubmitButton'
@@ -15,7 +15,7 @@ const WAITING = 'Intellect is still waiting. If your computer asks about Intelle
 const AGAIN = 'You can also quit Intellect and open it again.'
 
 interface EngineEntryProps {
-  readonly owner: SystemStatus['owner']
+  readonly owner: OwnerStatus
   readonly entry: ReturnType<typeof useEntry>
   readonly notice: string | null
   /** How long what was sent has had no answer; `useWaiting`. */

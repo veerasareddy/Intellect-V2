@@ -10,19 +10,23 @@ export type ShownReason = { reason_code: string, message: string, };
 
 export type EventEnvelope<D> = { v: number, topic: string, kind: "snapshot" | "delta", seq: number, ts_ns: number, data: D, };
 
+export type Heartbeat = { v: number, kind: "heartbeat", ts_ns: number, };
+
 export type SystemVersionRequest = Record<symbol, never>;
 
 export type SystemVersion = { build_version: string, build_commit: string, contract_version: string, };
 
 export type SystemStatusRequest = Record<symbol, never>;
 
-export type SystemStatus = { data_state: DataState, owner: OwnerStatus, };
+export type SystemStatus = { data_state: DataState, owner?: OwnerStatus, };
 
 export type DataState = "CHECKING" | "UPDATING" | "READY";
 
 export type OwnerStatus = { state: OwnerState, earlier_install: boolean, };
 
 export type OwnerState = "NONE" | "PRESENT" | "SECRET_MISSING";
+
+export type StartFailure = { start_failed: string, };
 
 export type OwnerCreate = { password: string, password_again: string, };
 
@@ -58,7 +62,7 @@ export type ConfigInForceItem = { field: string, value: SettingValue, version: n
 
 export type ConfigOutcome = { "state": "APPLIED", version: number, applied_ts_ns: number, waiting: Array<ConfigWaitingItem>, } | { "state": "REJECTED", reason_code: string, evidence: Record<string, unknown>, } | { "state": "IN_FORCE", fields: Array<ConfigInForceItem>, };
 
-export type TopicCall = { "op": "subscribe" } & TopicList | { "op": "unsubscribe" } & TopicList | { "op": "resync" } & OneTopic;
+export type TopicCall = { "op": "subscribe" } & TopicList | { "op": "unsubscribe" } & TopicList | { "op": "resync" } & OneTopic | { "op": "heartbeat" } & NoFields;
 
 export type TopicList = { topics: Array<Topic>, };
 

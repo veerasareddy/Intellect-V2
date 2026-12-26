@@ -348,6 +348,7 @@ impl Recorder {
             Ok(TopicCall::Resync(OneTopic { topic })) => {
                 self.engine.resync(Some(self.subscriber(&topic))).unwrap();
             }
+            Ok(TopicCall::Heartbeat(_)) => {}
             Err(_) => return self.engine.dispatch(line).unwrap(),
         }
         "null".to_owned()

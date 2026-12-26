@@ -1,4 +1,4 @@
-//! What the page may do (T-SEC-002, M0 part; 21 §4): the operations of this build and the three
+//! What the page may do (T-SEC-002, M0 part; 21 §4): the operations of this build and the
 //! transport calls of 19 §5 from the window `main` and nothing else, no other origin, and no remote
 //! origin in the policy. That the engine opens no socket is checked from outside (M0-48).
 
@@ -22,8 +22,8 @@ use tauri::utils::platform::Target;
 use tauri::webview::InvokeRequest;
 use tauri::{App, Context, Url, WebviewWindow, WebviewWindowBuilder};
 
-/// The operations and the three transport calls of 19 §5, as the commands of the shell.
-const COMMANDS: [&str; 23] = [
+/// The operations and the transport calls of 19 §5, as the commands of the shell.
+const COMMANDS: [&str; 24] = [
     "system_version",
     "system_status",
     "owner_create",
@@ -47,6 +47,7 @@ const COMMANDS: [&str; 23] = [
     "subscribe",
     "unsubscribe",
     "resync",
+    "heartbeat",
 ];
 
 /// What `tauri-build` wrote of the permissions and of every file in `capabilities/`.

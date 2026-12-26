@@ -1,6 +1,6 @@
 {
   "identifier": "main",
-  "description": "The app's own window: the operations of this build and the three transport calls of 19 §5.",
+  "description": "The app's own window: the operations of this build and the transport calls of 19 §5.",
   "windows": ["main"],
   "permissions": [
     "allow-system-version",
@@ -25,6 +25,7 @@
     "allow-tracking-market-context",
     "allow-subscribe",
     "allow-unsubscribe",
-    "allow-resync"
+    "allow-resync",
+    "allow-heartbeat"
   ]
 }

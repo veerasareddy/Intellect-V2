@@ -653,6 +653,10 @@ registry! {
          sell of {contract}. It takes none from the settings of today. You can sell the position \
          on the Positions page",
         &[field("contract", Kind::Text("ContractId"))];
+    PlatformNotReady: "PLATFORM_NOT_READY", Mode,
+        "Intellect is still getting ready, so this is not possible yet. Nothing to do: it goes on \
+         by itself as soon as its start has finished",
+        &[text("platform_mode")];
 }
 
 impl fmt::Display for ReasonCode {

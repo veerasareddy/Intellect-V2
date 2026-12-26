@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { CONTRACT_VERSION } from '@/contract/version'
 import type { SystemVersion } from '@/contract/types'
 import type { Transport } from './bridge'
-import { checkEngine, engineCheck } from './system'
+import { checkEngine, engineCheck, startQuestion } from './system'
 
 /** An engine that answers every call with `reply`; what it was asked is kept. */
 function engine(reply: () => unknown) {
@@ -33,8 +33,9 @@ describe('the start check inside the app', () => {
   })
 
   it('is a match when the two contract versions are equal, whatever the build says', async () => {
-    const { check } = engine(() => ({ ...same, build_version: CONTRACT_VERSION.slice(1), build_commit: 'other' }))
-    expect(await check()).toEqual({ kind: 'match' })
+    const answer = { ...same, build_version: CONTRACT_VERSION.slice(1), build_commit: 'other' }
+    const { check } = engine(() => answer)
+    expect(await check()).toEqual({ kind: 'match', engine: answer })
   })
 
   it('is a mismatch when they differ, even when the build version equals the UI contract version', async () => {
@@ -51,6 +52,71 @@ describe('the start check inside the app', () => {
   ])('is unanswered, never a match, after %s', async (_name, reply, reason) => {
     const { check } = engine(reply)
     expect(await check()).toEqual({ kind: 'unanswered', ui: CONTRACT_VERSION, reason: expect.stringContaining(reason) as string })
+  })
+})
+
+const REASON = 'The data folder cannot be written: /tmp/x\nGive Intellect access to it, or free disk space.'
+
+describe('a failed start', () => {
+  it('is told in the engine’s own words, whole, when the version question is rejected with them', async () => {
+    const { check } = engine(fail({ start_failed: REASON }))
+    expect(await check()).toEqual({ kind: 'failed', reason: REASON })
+  })
+
+  it.each([
+    ['a plain text', 'Command system_version not found'],
+    ['another object', { start_failed: REASON, extra: 1 }],
+  ])('is not one after %s', async (_name, rejection) => {
+    const { check } = engine(fail(rejection))
+    expect(await check()).toMatchObject({ kind: 'unanswered' })
+  })
+})
+
+describe('one question about the start', () => {
+  const ask = (reply: () => unknown) => {
+    const calls: { command: string; args: Record<string, unknown> }[] = []
+    const transport: Transport = {
+      invoke: (command, args) => {
+        calls.push({ command, args })
+        return new Promise((resolve) => { resolve(reply()) })
+      },
+      channel: () => null,
+      now: () => 0,
+      randomBytes: (length) => new Uint8Array(length),
+    }
+    return { calls, question: startQuestion(transport) }
+  }
+  const owner = { state: 'NONE', earlier_install: false }
+
+  it('is system.status', async () => {
+    const { calls, question } = ask(() => ({ data_state: 'CHECKING' }))
+    await question()
+    expect(calls).toEqual([{ command: 'system_status', args: { request: {} } }])
+  })
+
+  it.each(['CHECKING', 'UPDATING'] as const)('says to wait at %s, which comes with no owner', async (step) => {
+    expect(await ask(() => ({ data_state: step })).question()).toEqual({ kind: 'waiting', step })
+  })
+
+  it('says ready at READY', async () => {
+    expect(await ask(() => ({ data_state: 'READY', owner })).question()).toEqual({ kind: 'ready' })
+  })
+
+  it('says why the start failed, with the line breaks, and without words of the page', async () => {
+    expect(await ask(fail({ start_failed: REASON })).question()).toEqual({ kind: 'failed', reason: REASON })
+  })
+
+  it.each([REASON, 'Command system_status not found', 'system_status not allowed'])('is unanswered after the plain text %s', async (text) => {
+    expect(await ask(fail(text)).question()).toEqual({ kind: 'unanswered', ui: CONTRACT_VERSION, reason: expect.stringContaining('system.status failed') as string })
+  })
+
+  it.each([
+    ['a bridge error', fail(new Error('ipc down')), 'Intellect could not read from its engine whether it has started.'],
+    ['a refusal', fail({ reason_code: 'PLATFORM_NOT_READY', message: 'not yet', evidence: {} }), 'Intellect’s engine refused to say whether it has started (PLATFORM_NOT_READY).'],
+    ['another data state', () => ({ data_state: 'BOOTING' }), 'Intellect could not read from its engine whether it has started.'],
+    ['an unknown field', () => ({ data_state: 'CHECKING', percent: 3 }), 'Intellect could not read from its engine whether it has started.'],
+  ])('is failed, never ready, after %s, in the page’s plain words with its advice', async (_name, reply, reason) => {
+    expect(await ask(reply).question()).toEqual({ kind: 'failed', reason, advise: true })
   })
 })
 

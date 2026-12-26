@@ -66,8 +66,10 @@ function fake(reply: (call: Call) => unknown = () => null, byte?: number) {
 const fail = (value: unknown) => (): never => { throw value }
 const flush = () => new Promise<void>((resolve) => { setTimeout(resolve) })
 
+/** `fromShell` is there for a call rejected with a text only; its own test holds it. */
 function errorOf<T>(answer: Answer<T>): string {
-  expect(answer).toEqual({ kind: 'bridge_error', message: expect.any(String) as string })
+  expect(Object.keys(answer).filter((key) => key !== 'fromShell')).toEqual(['kind', 'message'])
+  expect(answer.kind).toBe('bridge_error')
   return answer.kind === 'bridge_error' ? answer.message : ''
 }
 
@@ -110,6 +112,21 @@ describe('query', () => {
   ])('reports a transport failure with %s as a bridge error', async (_name, reply, text) => {
     const { bridge } = fake(reply)
     expect(errorOf(await bridge.query('system.version', {}, VERSION))).toContain(text)
+  })
+
+  it('tells a failed start of the host from a rejection with a text and from any other', async () => {
+    const reason = 'The folder cannot be written.\nFree "disk" space.'
+    const rejected = (value: unknown) => fake(fail(value)).bridge.query('system.version', {}, VERSION)
+    expect(await rejected({ start_failed: reason })).toMatchObject({ kind: 'bridge_error', startFailed: reason })
+    expect(await rejected({ start_failed: reason })).not.toHaveProperty('fromShell')
+    expect(await rejected(reason)).toMatchObject({ kind: 'bridge_error', fromShell: true })
+    expect(await rejected(reason)).not.toHaveProperty('startFailed')
+    for (const other of [new Error(reason), { start_failed: reason, extra: 1 }, { start_failed: 1 }]) {
+      expect(await rejected(other)).not.toHaveProperty('startFailed')
+      expect(await rejected(other)).not.toHaveProperty('fromShell')
+    }
+    // Only a rejection says so, never an answer.
+    expect(await fake(() => ({ start_failed: reason })).bridge.query('system.version', {}, VERSION)).not.toHaveProperty('startFailed')
   })
 })
 

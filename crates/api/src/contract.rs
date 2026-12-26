@@ -2,7 +2,7 @@
 //! (REQ-API-008, 19 §1). `cargo xtask gen-contract` writes them, `cargo xtask check` compares them.
 
 use crate::envelope::{
-    Accepted, CommandEnvelope, EventEnvelope, Refusal, ShownReason, typescript_config,
+    Accepted, CommandEnvelope, EventEnvelope, Heartbeat, Refusal, ShownReason, typescript_config,
 };
 use crate::ops::config::{
     ConfigApply, ConfigDraftSaved, ConfigInForceItem, ConfigOutcome, ConfigSaveDraft,
@@ -12,8 +12,8 @@ use crate::ops::session::{
     OwnerConfirmRecoveryCode, OwnerCreate, Reauth, SessionLogin, SessionLogout, SignedIn,
 };
 use crate::ops::system::{
-    DataState, OwnerState, OwnerStatus, SystemStatus, SystemStatusRequest, SystemVersion,
-    SystemVersionRequest,
+    DataState, OwnerState, OwnerStatus, StartFailure, SystemStatus, SystemStatusRequest,
+    SystemVersion, SystemVersionRequest,
 };
 use crate::ops::transport::{OneTopic, Topic, TopicCall, TopicList};
 use crate::types::{market, studio, system, text, trading};
@@ -40,6 +40,7 @@ fn declarations() -> Vec<String> {
         Refusal::decl(cfg),
         ShownReason::decl(cfg),
         EventEnvelope::<()>::decl(cfg),
+        Heartbeat::decl(cfg),
         SystemVersionRequest::decl(cfg),
         SystemVersion::decl(cfg),
         SystemStatusRequest::decl(cfg),
@@ -47,6 +48,7 @@ fn declarations() -> Vec<String> {
         DataState::decl(cfg),
         OwnerStatus::decl(cfg),
         OwnerState::decl(cfg),
+        StartFailure::decl(cfg),
         OwnerCreate::decl(cfg),
         SessionLogin::decl(cfg),
         SignedIn::decl(cfg),

@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
-import type { EngineCheck } from '@/data/system'
+import type { EngineCheck, StartStep } from '@/data/system'
 import { App } from './App'
 import { EngineGate, GateView } from './EngineGate'
 
@@ -8,7 +8,8 @@ const start = vi.hoisted(() => ({ checkEngine: vi.fn<() => Promise<unknown> | nu
 vi.mock('@/data/system', async (original) => ({ ...await original<object>(), checkEngine: start.checkEngine }))
 
 const app = <nav>the whole app</nav>
-const view = (result: EngineCheck | null) => renderToStaticMarkup(<GateView result={result}>{app}</GateView>)
+type Seen = Exclude<EngineCheck, { kind: 'match' }> | StartStep
+const view = (result: Seen | null) => renderToStaticMarkup(<GateView result={result}>{app}</GateView>)
 const text = (markup: string) => markup.replace(/<[^>]+>/g, '\n').split('\n').filter(Boolean)
 const never = () => new Promise<EngineCheck>(() => undefined)
 
@@ -17,8 +18,34 @@ const mismatch: EngineCheck = {
 }
 
 describe('what the gate shows', () => {
-  it('shows the app, unchanged, when the versions match', () => {
-    expect(view({ kind: 'match' })).toBe(renderToStaticMarkup(app))
+  it('shows the app, unchanged, when the data is ready', () => {
+    expect(view({ kind: 'ready' })).toBe(renderToStaticMarkup(app))
+  })
+
+  it.each([
+    ['CHECKING', 'Checking your data'],
+    ['UPDATING', 'Updating your data. Do not close Intellect.'],
+  ] as const)('shows exactly one sentence, as a status, while the data is %s', (step, sentence) => {
+    const markup = view({ kind: 'waiting', step })
+    expect(text(markup)).toEqual([sentence])
+    expect(markup).toMatch(/^<p [^>]*role="status"/)
+  })
+
+  it('shows the reason of a failed start as an alert, whole, with its line breaks and no table', () => {
+    const reason = 'The data folder cannot be written.\nFree disk space, then open the app again.'
+    const markup = view({ kind: 'failed', reason })
+    expect(markup).toMatch(/^<div [^>]*role="alert"/)
+    expect(markup.replace(/<[^>]+>/g, '|').split('|').filter(Boolean)).toEqual(['The app cannot start', reason])
+    expect(markup).not.toMatch(/<dl|the whole app|<nav|<button|<a /)
+  })
+
+  it('ends a reason of the page’s own with what to do', () => {
+    const markup = view({ kind: 'failed', reason: 'Intellect could not read from its engine whether it has started.', advise: true })
+    expect(text(markup)).toEqual([
+      'The app cannot start',
+      'Intellect could not read from its engine whether it has started.',
+      'Quit Intellect with its icon in the menu bar or system tray, then open it again. If you see this again, install the app again.',
+    ])
   })
 
   it('shows one quiet line and nothing of the app before the answer', () => {
@@ -57,6 +84,7 @@ describe('what the gate shows', () => {
       'Contract version of the engine', '—',
       'Engine build version', '—',
       'Engine build commit', '—',
+      'Quit Intellect with its icon in the menu bar or system tray, then open it again. If you see this again, install the app again.',
     ])
     expect(markup).not.toMatch(/the whole app|<nav|<button|<a /)
   })

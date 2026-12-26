@@ -1,19 +1,25 @@
 //! The bridge between the page and the engine: one command for each operation of 19 and for each of
-//! the three transport calls of §5. It holds no business logic (REQ-API-010): the engine checks
-//! the session and the body and answers, and the messages of a topic go on as they come.
+//! the transport calls of §5. It holds no business logic (REQ-API-010): the engine checks the
+//! session and the body and answers, and the messages of a topic go on as they come, as long as the
+//! page reads them (`pages`).
 //!
 //! Tauri calls a handler on the thread of the window, and the engine can wait for a commit before
 //! it answers. So a handler only queues the call, and one thread of the bridge makes the calls in
-//! the order in which they came.
+//! the order in which they came. Until the engine runs, `Starting` answers in its place and at once.
+
+mod pages;
 
 use api::envelope::{Refusal, read_request};
 use api::ops::OPERATIONS;
+use api::ops::system::StartFailure;
 use api::ops::transport::{OneTopic, Topic, TopicCall, TopicList};
-use runtime::engine::{Engine, EngineError, SubscriberId, Subscription};
+use api::types::text::NoFields;
+use pages::{Pages, ToPage};
+use runtime::engine::{Clock, Engine, EngineError, Starting, SubscriberId, Subscription};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::mpsc::{Sender, channel};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::{self, JoinHandle};
 use tauri::ipc::{
     Invoke, InvokeBody, InvokeMessage, InvokeResolver, InvokeResponseBody, JavaScriptChannelId,
@@ -52,6 +58,30 @@ impl Backend for Engine {
     }
 }
 
+/// The place of the engine until it runs. There is no topic then: only `unsubscribe` and
+/// `heartbeat`, which do nothing for a page without one, are answered as always.
+impl Backend for Starting {
+    fn dispatch(&self, request: &str) -> Result<String, EngineError> {
+        Starting::dispatch(self, request)
+    }
+
+    fn refuse(&self, call: &str, refusal: Refusal) -> EngineError {
+        Starting::refuse(call, refusal)
+    }
+
+    fn subscribe(&self, _: Topic) -> Result<Subscription, EngineError> {
+        Err(Starting::not_ready())
+    }
+
+    fn unsubscribe(&self, _: SubscriberId) -> Result<(), EngineError> {
+        Err(Starting::not_ready())
+    }
+
+    fn resync(&self, _: Option<SubscriberId>) -> Result<(), EngineError> {
+        Err(Starting::not_ready())
+    }
+}
+
 /// Work for the thread of the bridge.
 type Job = Box<dyn FnOnce(&mut Worker) + Send>;
 
@@ -59,30 +89,51 @@ type Job = Box<dyn FnOnce(&mut Worker) + Send>;
 #[derive(Clone)]
 pub struct Bridge {
     jobs: Sender<Job>,
+    pages: Arc<Pages>,
+    /// What answers while the engine starts. It is gone from the end of the start on.
+    early: Weak<dyn Backend>,
 }
 
 impl Bridge {
-    pub fn new(engine: Arc<dyn Backend>) -> Self {
-        Self::start(Ok(engine))
+    /// `clock` counts the seconds in which a page is silent.
+    pub fn new(engine: Arc<dyn Backend>, clock: Arc<dyn Clock>) -> Self {
+        Self::with(clock, Weak::<Starting>::new(), || Ok(engine))
     }
 
     /// A bridge without an engine: every call is rejected with `why`, which the start screen shows.
-    pub fn unavailable(why: String) -> Self {
-        Self::start(Err(why))
+    pub fn unavailable(why: String, clock: Arc<dyn Clock>) -> Self {
+        Self::with(clock, Weak::<Starting>::new(), || Err(why))
     }
 
-    fn start(engine: Result<Arc<dyn Backend>, String>) -> Self {
+    /// The thread of the bridge makes the start first. A call that comes before its end gets the
+    /// answer of `early` at once (19 §4).
+    pub fn starting(
+        clock: Arc<dyn Clock>,
+        early: Arc<dyn Backend>,
+        start: impl FnOnce() -> Result<Arc<dyn Backend>, String> + Send + 'static,
+    ) -> Self {
+        Self::with(clock, Arc::downgrade(&early), move || {
+            // It goes with the end of the start, also when that one panics.
+            let _early = early;
+            start()
+        })
+    }
+
+    fn with(
+        clock: Arc<dyn Clock>,
+        early: Weak<dyn Backend>,
+        start: impl FnOnce() -> Result<Arc<dyn Backend>, String> + Send + 'static,
+    ) -> Self {
         let (jobs, queue) = channel::<Job>();
+        let pages = Pages::start(clock);
+        let reading = Arc::clone(&pages);
         thread::spawn(move || {
-            let mut worker = Worker {
-                engine,
-                topics: BTreeMap::new(),
-            };
+            let mut worker = Worker::new(start(), &reading);
             for job in queue {
                 job(&mut worker);
             }
         });
-        Self { jobs }
+        Self { jobs, pages, early }
     }
 
     /// Registers the handlers, and ends the subscriptions of a page that is loaded again.
@@ -118,6 +169,18 @@ impl Bridge {
             message, resolver, ..
         } = invoke;
         let mut reply = Reply(Some(resolver));
+        // At once, because the page makes no second call before the answer, and the calls before
+        // this one can take longer than it may be silent.
+        if is_heartbeat(command, message.payload())
+            && self.pages.hear(message.webview_ref().label())
+        {
+            reply.send(Ok("null".to_owned()));
+            return true;
+        }
+        if let Some(early) = self.early.upgrade() {
+            reply.send(Worker::new(Ok(early), &self.pages).answer(command, &message));
+            return true;
+        }
         self.queue(move |worker| reply.send(worker.answer(command, &message)));
         true
     }
@@ -128,7 +191,7 @@ impl Bridge {
 struct Reply<R: Runtime>(Option<InvokeResolver<R>>);
 
 impl<R: Runtime> Reply<R> {
-    fn send(&mut self, answer: Result<String, String>) {
+    fn send(&mut self, answer: Result<String, Value>) {
         let Some(page) = self.0.take() else { return };
         match answer {
             Ok(answer) => page.resolve(InvokeResponseBody::Json(answer)),
@@ -140,7 +203,7 @@ impl<R: Runtime> Reply<R> {
 impl<R: Runtime> Drop for Reply<R> {
     fn drop(&mut self) {
         let why = "the bridge has stopped, and the request is not confirmed";
-        self.send(Err(why.to_owned()));
+        self.send(Err(why.into()));
     }
 }
 
@@ -151,6 +214,7 @@ enum Command {
     Subscribe,
     Unsubscribe,
     Resync,
+    Heartbeat,
 }
 
 impl Command {
@@ -159,6 +223,7 @@ impl Command {
             "subscribe" => Self::Subscribe,
             "unsubscribe" => Self::Unsubscribe,
             "resync" => Self::Resync,
+            "heartbeat" => Self::Heartbeat,
             // Tauri takes no dot in a name.
             _ => {
                 let mut operations = OPERATIONS.iter();
@@ -175,6 +240,7 @@ impl Command {
             Self::Subscribe => "subscribe",
             Self::Unsubscribe => "unsubscribe",
             Self::Resync => "resync",
+            Self::Heartbeat => "heartbeat",
         }
     }
 }
@@ -197,11 +263,21 @@ fn arguments(command: Command, body: &InvokeBody) -> Result<(Value, Option<Value
     }
 }
 
+fn is_heartbeat(command: Command, body: &InvokeBody) -> bool {
+    let read = |(request, _)| read_request(request);
+    matches!(command, Command::Heartbeat)
+        && matches!(
+            arguments(command, body).and_then(read),
+            Ok(TopicCall::Heartbeat(NoFields {}))
+        )
+}
+
 /// What the thread of the bridge owns.
 struct Worker {
     engine: Result<Arc<dyn Backend>, String>,
     /// The one subscription to each topic, by the label of the window and the topic.
     topics: BTreeMap<(String, Topic), Forwarder>,
+    pages: Arc<Pages>,
 }
 
 /// The thread that hands the messages of one subscription to its page.
@@ -212,18 +288,32 @@ struct Forwarder {
 }
 
 impl Worker {
-    /// The answer as JSON, a refusal among them, or why there is none.
+    fn new(engine: Result<Arc<dyn Backend>, String>, pages: &Arc<Pages>) -> Self {
+        Self {
+            engine,
+            topics: BTreeMap::new(),
+            pages: Arc::clone(pages),
+        }
+    }
+
+    /// The answer as JSON, a refusal among them, or why there is none: a text, or `StartFailure`
+    /// when the engine did not start.
     fn answer<R: Runtime>(
         &mut self,
         command: Command,
         message: &InvokeMessage<R>,
-    ) -> Result<String, String> {
-        let engine = Arc::clone(self.engine.as_ref().map_err(String::clone)?);
+    ) -> Result<String, Value> {
+        let failed = |why: &String| {
+            json!(StartFailure {
+                start_failed: why.clone()
+            })
+        };
+        let engine = Arc::clone(self.engine.as_ref().map_err(failed)?);
         let answered = match self.call(&engine, command, message) {
             Err(EngineError::Refused(refusal)) => written(&refusal),
             answered => answered,
         };
-        answered.map_err(|error| error.to_string())
+        answered.map_err(|error| error.to_string().into())
     }
 
     fn call<R: Runtime>(
@@ -247,9 +337,9 @@ impl Worker {
                 // One for all topics of the call: the page puts its messages in the order in which
                 // this one counted them.
                 let page = channel.channel_on(message.webview());
-                self.subscribe(engine, window, topics, move |event| {
-                    page.send(InvokeResponseBody::Json(event)).is_ok()
-                })?;
+                let to_page: ToPage =
+                    Arc::new(move |event| page.send(InvokeResponseBody::Json(event)).is_ok());
+                self.subscribe(engine, window, topics, &to_page)?;
             }
             (Command::Unsubscribe, TopicCall::Unsubscribe(TopicList { topics })) => {
                 for topic in topics {
@@ -263,6 +353,11 @@ impl Worker {
                     // It has fallen behind, and its thread starts a new one with a snapshot.
                     Err(EngineError::NotSubscribed) if id.is_some() => {}
                     result => result?,
+                }
+            }
+            (Command::Heartbeat, TopicCall::Heartbeat(NoFields {})) => {
+                if self.pages.is_silent(window) {
+                    self.begin_again(engine, window)?;
                 }
             }
             _ => {
@@ -279,22 +374,47 @@ impl Worker {
         engine: &Arc<dyn Backend>,
         window: &str,
         topics: Vec<Topic>,
-        send: impl Fn(String) -> bool + Clone + Send + 'static,
+        to_page: &ToPage,
     ) -> Result<(), EngineError> {
         let subscribe = |topic| engine.subscribe(topic);
         let new = Subscription::to_each(topics, subscribe, |id| engine.unsubscribe(id))?;
         for (topic, subscription) in new {
             let of_window = (window.to_owned(), topic.clone());
             self.stop(&of_window)?;
+            self.pages.add(window, topic.clone(), Arc::clone(to_page));
             let current = Arc::new(Mutex::new(Some(subscription.id)));
             let (engine, followed) = (Arc::clone(engine), Arc::clone(&current));
-            let send = send.clone();
+            let (pages, to_page) = (Arc::clone(&self.pages), Arc::clone(to_page));
+            let label = window.to_owned();
             let thread = thread::spawn(move || {
+                // What a silent page misses is not sent later: its topics begin again.
+                let send = |event| !pages.takes(&label, &topic) || to_page(event);
                 let subscribe = || engine.subscribe(topic.clone());
-                subscription.follow(&followed, send, subscribe, |id| engine.unsubscribe(id));
+                let unsubscribe = |id| engine.unsubscribe(id);
+                if subscription.follow(&followed, send, subscribe, unsubscribe) {
+                    pages.end(&label, &topic);
+                }
             });
             let forwarder = Forwarder { current, thread };
             self.topics.insert(of_window, forwarder);
+        }
+        Ok(())
+    }
+
+    /// For a silent page that answers. The old subscriptions end first, while it still counts as
+    /// silent, so no message from before comes after the new snapshots.
+    fn begin_again(&mut self, engine: &Arc<dyn Backend>, window: &str) -> Result<(), EngineError> {
+        let topics = self.pages.topics(window);
+        self.stop_all(window);
+        for (topic, to_page) in topics {
+            let begun = self.subscribe(engine, window, vec![topic], &to_page);
+            begun.map_err(|error| match error {
+                // The page has made this call and no other.
+                EngineError::Refused(refusal) => {
+                    refusal.for_operation(Command::Heartbeat.name()).into()
+                }
+                error => error,
+            })?;
         }
         Ok(())
     }
@@ -317,6 +437,7 @@ impl Worker {
         // An error says that the engine has stopped, and then the messages have ended too.
         let ended = id.map_or(Ok(()), |id| engine.unsubscribe(id));
         let _ = forwarder.thread.join();
+        self.pages.remove(&topic.0, &topic.1);
         ended
     }
 }
@@ -349,6 +470,10 @@ mod tests {
     use std::sync::mpsc::Receiver;
     use std::time::Duration;
 
+    fn pages() -> Arc<Pages> {
+        Pages::start(Arc::new(SystemClock::start()))
+    }
+
     /// A worker on a real engine with an open session, whose data directory is removed at the end.
     fn worker(test: &str) -> (Worker, Arc<Engine>, DataDir) {
         let name = format!("intellect-bridge-unit-{}-{test}", std::process::id());
@@ -359,10 +484,7 @@ mod tests {
         let engine = Engine::start(&dir, clock, Box::new(RandomIds), Arc::new(store));
         let engine = Arc::new(engine.unwrap());
         engine.dispatch(OWNER).unwrap();
-        let worker = Worker {
-            engine: Ok(engine.clone()),
-            topics: BTreeMap::new(),
-        };
+        let worker = Worker::new(Ok(engine.clone()), &pages());
         (worker, engine, dir)
     }
 
@@ -375,11 +497,11 @@ mod tests {
     fn subscribe(
         worker: &mut Worker,
         window: &str,
-        send: impl Fn(String) -> bool + Clone + Send + 'static,
+        send: impl Fn(String) -> bool + Send + Sync + 'static,
     ) {
         let engine = worker.engine.clone().unwrap();
-        let topics = vec![Topic::Config];
-        worker.subscribe(&engine, window, topics, send).unwrap();
+        let (topics, to_page): (_, ToPage) = (vec![Topic::Config], Arc::new(send));
+        worker.subscribe(&engine, window, topics, &to_page).unwrap();
     }
 
     fn config(window: &str) -> (String, Topic) {
@@ -430,7 +552,7 @@ mod tests {
         worker.engine = Ok(Arc::new(Ended(engine.clone(), ended.clone())));
         let (sent, messages) = channel();
         let (open, gate) = channel::<()>();
-        let gate = Arc::new(Mutex::new(gate));
+        let gate = Mutex::new(gate);
         subscribe(&mut worker, "main", move |message| {
             sent.send(message).unwrap();
             let _ = locked(&gate).recv_timeout(Duration::from_secs(60));
@@ -508,12 +630,43 @@ mod tests {
         remove(&engine, &dir);
     }
 
+    /// Off the list it would count as one that reads, and what has waited for it would come after
+    /// the new snapshots.
+    #[test]
+    fn a_silent_page_stays_on_the_list_until_its_thread_has_ended() {
+        let (mut worker, engine, dir) = worker("silent-ends");
+        let (sent, messages) = channel();
+        let (open, gate) = channel::<()>();
+        let gate = Mutex::new(gate);
+        subscribe(&mut worker, "main", move |message| {
+            sent.send(message).unwrap();
+            let _ = locked(&gate).recv_timeout(Duration::from_secs(60));
+            true
+        });
+        messages.recv_timeout(Duration::from_secs(60)).unwrap();
+        worker.pages.end("main", &Topic::Config);
+        let id = *locked(&worker.topics[&config("main")].current);
+        engine.resync(id).unwrap();
+        let (done, stopped) = channel();
+        thread::spawn(move || {
+            worker.stop(&config("main")).unwrap();
+            done.send(()).unwrap();
+        });
+        // Time to take the page off the list, which must not be possible now.
+        thread::sleep(Duration::from_millis(100));
+        drop(open);
+        stopped.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(messages.try_recv().is_err(), "the page got a snapshot more");
+        remove(&engine, &dir);
+    }
+
     #[test]
     fn a_thread_ends_with_the_engine_and_with_the_bridge() {
         let (mut first, engine, dir) = worker("ends");
         let market = || vec![Topic::Quotes("SPX".to_owned()), Topic::Config];
+        let to_page: ToPage = Arc::new(|_| true);
         let backend = first.engine.clone().unwrap();
-        let begun = first.subscribe(&backend, "main", market(), |_| true);
+        let begun = first.subscribe(&backend, "main", market(), &to_page);
         begun.unwrap();
         drop(backend);
         subscribe(&mut first, "other", |_| true);
@@ -528,12 +681,9 @@ mod tests {
         dropped.recv_timeout(Duration::from_secs(10)).unwrap();
         assert_eq!(Arc::strong_count(&engine), 1);
 
-        let mut second = Worker {
-            engine: Ok(engine.clone()),
-            topics: BTreeMap::new(),
-        };
+        let mut second = Worker::new(Ok(engine.clone()), &pages());
         let backend = second.engine.clone().unwrap();
-        let begun = second.subscribe(&backend, "main", market(), |_| true);
+        let begun = second.subscribe(&backend, "main", market(), &to_page);
         begun.unwrap();
         engine.shutdown().unwrap();
         assert_eq!(second.topics.len(), 2);

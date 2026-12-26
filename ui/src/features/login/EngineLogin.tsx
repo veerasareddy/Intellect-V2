@@ -1,7 +1,7 @@
 // The sign-in of the app, on the engine (21 §5, 19 §4). The page holds no rule of its own: the
 // engine says whether there is an owner, judges every entry and words every refusal.
 import { useEffect, useState, type ReactNode } from 'react'
-import type { SystemStatus } from '@/contract/types'
+import type { OwnerStatus } from '@/contract/types'
 import type { OwnerEngine } from '@/data/owner'
 import { EngineEntry } from './EngineEntry'
 import { LoginFrame } from './LoginFrame'
@@ -20,19 +20,20 @@ const SILENT = 'Intellect’s engine does not answer.'
 const SIGNING_OUT = 'Wait, Intellect is signing you out.'
 const UNCONFIRMED = 'Intellect’s engine has not confirmed the sign-out. This page keeps asking. If this stays, quit Intellect to make sure it is locked.'
 
+/** The owner's state while the card shows its fields, else null. */
+const ownerOf = (state: State): OwnerStatus | null =>
+  (state.kind === 'status' && state.status.data_state === 'READY' ? state.status.owner ?? null : null)
+
 /** The one sentence under "Secure Access": what to do next. */
 function ledeFor(state: State): string {
   if (state.kind === 'asking') return 'Intellect is starting. Wait a moment.'
   if (state.kind === 'silent') return 'Quit Intellect and open it again.'
-  if (state.status.data_state !== 'READY') return 'Intellect is checking its records. Wait, this page goes on by itself.'
-  if (state.status.owner.state === 'NONE') return 'Choose a password for Intellect, type it twice, then press Create Password.'
-  if (state.status.owner.state === 'SECRET_MISSING') return 'Type your password, then press Sign In to see what to do.'
+  const owner = ownerOf(state)
+  if (owner === null) return 'Intellect is checking its records. Wait, this page goes on by itself.'
+  if (owner.state === 'NONE') return 'Choose a password for Intellect, type it twice, then press Create Password.'
+  if (owner.state === 'SECRET_MISSING') return 'Type your password, then press Sign In to see what to do.'
   return 'Type your password, then press Sign In.'
 }
-
-/** The owner's state while the card shows its fields, else null. */
-const ownerOf = (state: State): SystemStatus['owner'] | null =>
-  (state.kind === 'status' && state.status.data_state === 'READY' ? state.status.owner : null)
 
 /** What the card of the recovery code shows while it is up, else null. */
 function codeCard(phase: ReturnType<typeof useEntry>['phase']) {

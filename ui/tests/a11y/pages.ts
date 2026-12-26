@@ -15,6 +15,24 @@ const create = {
   events: [],
 }
 
+const status = (answer: unknown) => ({ line: { op: 'system.status', request: {} }, answer, events: [] })
+
+/** What the window shows before the app may show, each with a text that says it is there. */
+export const STARTS = [
+  { name: 'while the data is checked', shows: 'Checking your data', exchanges: [version, status({ data_state: 'CHECKING' })] },
+  { name: 'while the data is updated', shows: 'Updating your data. Do not close Intellect.', exchanges: [version, status({ data_state: 'UPDATING' })] },
+  {
+    name: 'of an app that cannot start',
+    shows: 'The app cannot start',
+    exchanges: [version, status({ reason_code: 'PLATFORM_NOT_READY', message: 'Intellect is not ready yet', evidence: {} })],
+  },
+  {
+    name: 'of two parts that do not match',
+    shows: 'To fix this, install the app again.',
+    exchanges: [{ ...version, answer: { ...version.answer, contract_version: 'another' } }],
+  },
+]
+
 interface Moved {
   readonly name: string
   /** Opens the app and brings the page into its state. */
