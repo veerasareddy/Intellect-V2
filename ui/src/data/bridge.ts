@@ -7,9 +7,11 @@ import type {
   Accepted, CommandEnvelope, ConfigApply, ConfigDraftSaved, ConfigOutcome, ConfigSaveDraft, ConfigSection,
   ConfigSectionRequest, ConfigSnapshot, EventEnvelope, OwnerConfirmRecoveryCode, OwnerCreate, Refusal, SessionLogin,
   SessionLogout, SignedIn, SystemStatus, SystemStatusRequest, SystemVersion, SystemVersionRequest, Topic, TopicCall,
-  Heartbeat, StartFailure, JournalEvent, PlayerControl, PlayerSessions, PlayerState, RecentEvents,
+  Heartbeat, StartFailure, JournalEvent, PlayerControl, PlayerSessions, PlayerState, RecentEvents, Definitions,
+  StudioChange,
 } from '@/contract/types'
 import { after, createLink, type After } from './link'
+import { STUDIO_CALLS, type StudioCommands, type StudioQueries } from './studioCalls'
 
 // The market queries that the Options and Manual pages ask (19 §4), here in one block.
 import type {
@@ -37,6 +39,7 @@ interface MarketQueries {
 // body of a query, the envelope of a command or a transport call; `subscribe` also gets `channel`.
 const CALL = {
   ...MARKET_CALLS,
+  ...STUDIO_CALLS,
   'system.version': 'system_version',
   'system.status': 'system_status',
   'owner.create': 'owner_create',
@@ -55,13 +58,13 @@ const CALL = {
 } as const
 
 // What each operation and topic carries. A caller's schema must be of exactly the type named here.
-interface Queries extends MarketQueries {
+interface Queries extends MarketQueries, StudioQueries {
   'system.version': { request: SystemVersionRequest; answer: SystemVersion }
   'system.status': { request: SystemStatusRequest; answer: SystemStatus }
   'config.section': { request: ConfigSectionRequest; answer: ConfigSection }
   'player.sessions': { request: Record<string, never>; answer: PlayerSessions }
 }
-interface Commands {
+interface Commands extends StudioCommands {
   'owner.create': { body: OwnerCreate; answer: SignedIn }
   'owner.confirm_recovery_code': { body: OwnerConfirmRecoveryCode; answer: Accepted }
   'session.login': { body: SessionLogin; answer: SignedIn }
@@ -74,6 +77,7 @@ interface Topics {
   config: { snapshot: ConfigSnapshot; delta: ConfigOutcome }
   player: { snapshot: PlayerState; delta: PlayerState }
   events: { snapshot: RecentEvents; delta: JournalEvent }
+  studio: { snapshot: Definitions; delta: StudioChange }
   [quotes: `quotes:${string}`]: { snapshot: InstrumentQuote; delta: InstrumentQuote }
 }
 type CommandBody = Commands[keyof Commands]['body']

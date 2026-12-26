@@ -24,7 +24,7 @@
 .switch span { position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #94a3b8; transition: transform 0.15s, background 0.15s; }
 .switch[aria-checked='true'] { background: rgba(34, 197, 94, 0.25); border-color: rgba(34, 197, 94, 0.6); }
 .switch[aria-checked='true'] span { transform: translateX(18px); background: var(--tone-good); }
-.switch:disabled { opacity: 0.5; cursor: wait; }
+.switch[aria-disabled='true'] { opacity: 0.5; cursor: wait; }
 .noSwitch { width: 40px; }
 .badge { padding: 1px 8px; border-radius: 999px; font: 700 10px var(--font-mono); letter-spacing: 0.4px; border: 1px solid currentColor; white-space: nowrap; }
 .badge[data-state='ACTIVE'] { color: var(--tone-good); }
@@ -34,7 +34,7 @@
 .badge[data-state='ARCHIVED'], .badge[data-state='PURGED'] { color: #64748b; }
 .empty { padding: 20px 12px; text-align: center; font: 12px var(--font-ui); color: #64748b; }
 .detail { display: flex; flex-direction: column; gap: 12px; padding: 16px 18px; border-radius: 12px; border: 1px solid #1c2740; background: #0b1424; }
-.detailHead { display: grid; grid-template-columns: 1fr auto; grid-template-areas: 'back back' 'titles actions'; align-items: center; gap: 8px 12px; }
+.detailHead { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: 'back back' 'titles actions'; align-items: center; gap: 8px 12px; }
 .back { grid-area: back; justify-self: start; padding: 4px 0; border: 0; background: transparent; font: 700 12px var(--font-ui); color: #94a3b8; cursor: pointer; }
 .back:hover { color: var(--gold); }
 .titles { grid-area: titles; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
@@ -46,7 +46,12 @@
 .primary, .quiet { padding: 8px 14px; border-radius: 8px; font: 700 12px var(--font-ui); cursor: pointer; }
 .primary { color: #0b1220; background: var(--gold); border: 1px solid var(--gold); }
 .quiet { color: #cbd5e1; background: #111c30; border: 1px solid var(--border-strong); }
-.primary:disabled, .quiet:disabled { opacity: 0.45; cursor: not-allowed; }
+.primary:disabled, .quiet:disabled, .primary[aria-disabled='true'] { opacity: 0.45; cursor: not-allowed; }
+/* A line under a row or a detail's head, across its whole width. */
+.under { grid-column: 1 / -1; }
+.close { float: right; padding: 0 2px; border: 0; background: transparent; color: inherit; cursor: pointer; }
+/* A long word breaks, so that the buttons beside it stay in view. */
+.titles h3, .main strong, .dialogTitle { overflow-wrap: anywhere; }
 .result { margin: 0; padding: 8px 12px; border-radius: 8px; font: 12.5px var(--font-ui); }
 .result[data-ok='true'] { color: var(--tone-good); background: rgba(34, 197, 94, 0.08); border: 1px solid rgba(34, 197, 94, 0.35); }
 .result[data-ok='false'] { color: var(--tone-bad); background: rgba(239, 68, 68, 0.08); border: 1px solid rgba(239, 68, 68, 0.35); }

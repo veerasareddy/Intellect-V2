@@ -21,7 +21,7 @@ import { Nav } from './parts/Nav'
 import { Results } from './parts/Results'
 import { ReviewDialog } from './parts/ReviewDialog'
 import { SectionView } from './parts/SectionView'
-import { StudioWorkspace } from './studio/StudioWorkspace'
+import { Studio } from './studio/Studio'
 import { useKeep } from './useKeep'
 import { useSettings } from './useSettings'
 import styles from './ConfigPage.module.css'
@@ -114,7 +114,7 @@ function Body({ s: given, reload }: { s: Settings; reload: () => void }) {
         <main className={styles.main}>
           <EngineRowContext.Provider value={engine.row}>
             {query.trim() !== '' ? <Results query={query.trim()} matches={matches} groups={s.groups} edits={edits} problems={shown} onEdit={edit} onOpen={(k) => { setSection(k); setQuery('') }} />
-              : section === 'studio' ? <StudioWorkspace />
+              : section === 'studio' ? <Studio />
               : current ? <SectionView key={current.key} section={current} fields={s.fields.filter((f) => f.section === current.key)} edits={edits} problems={shown} onEdit={edit} extra={extraFor(current.key, notice)} /> : null}
           </EngineRowContext.Provider>
         </main>
