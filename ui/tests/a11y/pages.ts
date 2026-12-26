@@ -56,6 +56,17 @@ export const PAGES: readonly Moved[] = [
     },
   },
   {
+    name: 'options',
+    open: async (page, engine) => {
+      await engine.play('sample-day-afternoon')
+      await page.goto('/')
+      await page.getByLabel('Password', { exact: true }).fill('a password of this test')
+      await page.getByRole('button', { name: 'Sign In' }).click()
+      await page.getByRole('navigation', { name: 'Pages' }).getByRole('button', { name: 'Options' }).click()
+      await expect(page.getByRole('region', { name: "Today's signal" })).toBeVisible()
+    },
+  },
+  {
     name: 'config-backups',
     // Grey on the dark panels, 3.3 to 4.0 to 1, in the section list and in the rows' small lines;
     // and one gold text on a light ground, 2.2 to 1.

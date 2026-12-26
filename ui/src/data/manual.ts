@@ -19,13 +19,6 @@ const manual = z.object({
   symbol: z.string(), currency: z.string().length(3), zone: z.string(), multiplier: z.number(), chain: chain.nullable(),
   readiness: z.object({ state: z.enum(['READY', 'FILLING']), ready: z.number(), total: z.number(), min_bars: z.number(), blocking_reason: z.string().nullable() }),
   spreads_open: z.number(),
-  rules: z.object({
-    vix: z.object({ value: z.number(), change: z.number(), tier: z.string(), label: z.string(), scale_max: z.number() }).nullable(),
-    trend: z.object({
-      direction: z.enum(['STRONG_UP', 'LEAN_UP', 'CHOP', 'LEAN_DOWN', 'STRONG_DOWN']), bull_score: z.number(), bear_score: z.number(), confidence: z.number(), reason: z.string(), timeframe: z.string(), basis: z.string(),
-      conditions: z.array(z.object({ name: z.string(), lean: z.enum(['bull', 'bear', 'flat']), detail: z.string() })),
-    }),
-  }),
   venues: z.array(z.object({ id: z.string(), label: z.string(), state: z.string(), linked: z.boolean(), net_liq: z.number().nullable(), data: z.boolean(), exec: z.boolean() })),
 })
 const candle = z.object({ t: z.string(), o: z.number(), h: z.number(), l: z.number(), c: z.number() })

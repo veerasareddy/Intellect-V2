@@ -401,6 +401,10 @@ impl Check {
     fn pages(&self, page: &impl Page) -> Result<(), Stopped> {
         let config = self.opens_config(page);
         self.record("the page Config shows Backups kept", config)?;
+        let options = self.opens_options(page);
+        self.record("the page Options shows the signal of the engine", options)?;
+        let manual = self.opens_manual(page);
+        self.record("the page Manual shows the chain of the engine", manual)?;
         self.record("no page raised a script error", self.raised_nothing(page))
     }
 
@@ -829,7 +833,13 @@ mod tests {
                 json!(DRAWN)
             } else if script == pages::ERRORS {
                 self.errors.clone()
-            } else if [pages::SIGNED_IN, pages::CONFIG_SHOWN].contains(&script)
+            } else if [
+                pages::SIGNED_IN,
+                pages::CONFIG_SHOWN,
+                pages::OPTIONS_SHOWN,
+                pages::MANUAL_SHOWN,
+            ]
+            .contains(&script)
                 || script.starts_with("window.__selfCheck.fill(")
                 || script.starts_with("window.__selfCheck.press(")
             {
@@ -925,7 +935,7 @@ mod tests {
         format!("{code:?}")
     }
 
-    const FIRST: [&str; 12] = [
+    const FIRST: [&str; 14] = [
         "the app is not a development build",
         "the page asked for system.version",
         "the simulated-data banner is shown",
@@ -936,6 +946,8 @@ mod tests {
         "a second export keeps the first",
         "a refused download leaves no file",
         "the page Config shows Backups kept",
+        "the page Options shows the signal of the engine",
+        "the page Manual shows the chain of the engine",
         "no page raised a script error",
         "the engine ended cleanly",
     ];
@@ -1086,11 +1098,11 @@ mod tests {
     #[test]
     fn a_step_stops_at_the_first_check_that_does_not_hold_and_says_why() {
         type Spoil = fn(&mut Fake);
-        let cases: [(Spoil, usize, &str); 21] = [
+        let cases: [(Spoil, usize, &str); 25] = [
             (
                 // The script of the web view did not run, so nothing listened.
                 |page| page.missing = Some("?.errors"),
-                10,
+                12,
                 "within 200ms",
             ),
             (|page| page.missing = Some(".draw()"), 4, "within 200ms"),
@@ -1120,8 +1132,28 @@ mod tests {
                 "no heading, or no Backups kept of 15",
             ),
             (
-                |page| page.errors = json!(["TypeError: x is not a function"]),
+                |page| page.missing = Some(r#"press("options")"#),
                 10,
+                "no button to press for options",
+            ),
+            (
+                |page| page.missing = Some(".optionsShown()"),
+                10,
+                "no heading, or no signal on the page Options",
+            ),
+            (
+                |page| page.missing = Some(r#"press("manual")"#),
+                11,
+                "no button to press for manual",
+            ),
+            (
+                |page| page.missing = Some(".manualShown()"),
+                11,
+                "no heading, or no chain on the page Manual",
+            ),
+            (
+                |page| page.errors = json!(["TypeError: x is not a function"]),
+                12,
                 "the page raised [\"TypeError: x is not a function\"]",
             ),
             (
@@ -1248,6 +1280,8 @@ mod tests {
             FIRST[9],
             FIRST[10],
             FIRST[11],
+            FIRST[12],
+            FIRST[13],
         ];
         assert_eq!(names, expected);
         assert!(checks.iter().all(|(_, held, _)| *held), "{checks:?}");
@@ -1319,6 +1353,10 @@ mod tests {
             pages::press("section"),
             pages::press("advanced"),
             pages::CONFIG_SHOWN.to_owned(),
+            pages::press("options"),
+            pages::OPTIONS_SHOWN.to_owned(),
+            pages::press("manual"),
+            pages::MANUAL_SHOWN.to_owned(),
             pages::ERRORS.to_owned(),
         ];
         let at = order.map(|script| scripts.iter().position(|one| *one == script).unwrap());

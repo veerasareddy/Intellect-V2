@@ -1,29 +1,32 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import type { OptionView } from '@/data/manual'
-import { useBars } from '../useBars'
 import { DEFAULT_INDICATORS, type Indicators } from '@/shared/chart/indicators'
-import { CandleChart } from '@/shared/chart/CandleChart'
-import { ChartToolbar } from '@/shared/chart/ChartToolbar'
+import { written } from '@/shared/decimal'
+import { Stale } from '@/shared/Stale'
+import { noChain, type Contract } from '../logic/market'
+import { CHAIN_MS, type ChainFeed, type Market } from '../useMarket'
+import { EngineChart, type Timeframe } from './EngineChart'
 import styles from './StrikeChartModal.module.css'
-interface ModalProps { readonly open: boolean; readonly symbol: string; readonly currency: string; readonly zone: string; readonly option: OptionView | null; readonly onClose: () => void }
-function Body({ symbol, currency, zone, option }: { symbol: string; currency: string; zone: string; option: OptionView }) {
-  const [frame, setFrame] = useState('2m')
+
+interface ModalProps { readonly open: boolean; readonly market: Market; readonly chain: ChainFeed; readonly symbol: string; readonly currency: string; readonly zone: string; readonly contract: Contract | null; readonly onClose: () => void }
+
+function Body({ market, chain, symbol, currency, zone, contract }: { market: Market; chain: ChainFeed; symbol: string; currency: string; zone: string; contract: Contract }) {
+  const [frame, setFrame] = useState<Timeframe>('2m')
   const [on, setOn] = useState<Indicators>({ ...DEFAULT_INDICATORS, ema8: true })
-  const feed = useBars(symbol, frame, option.contract_id)
-  const bars = feed.state === 'ready' ? feed.value : null
+  const { option } = contract
   return (
     <>
       <div className={styles.head}>
-        <strong>{option.label}</strong><span className={styles.delta}>Δ {option.delta.toFixed(2)}</span>
-        <span>B <b data-side="bid">{option.bid.toFixed(2)}</b></span><span>A <b data-side="ask">{option.ask.toFixed(2)}</b></span><span>Mid <b>{option.mid.toFixed(2)}</b></span>
+        <strong>{contract.label}</strong><span className={styles.delta}>Δ {written(option.delta)}</span>
+        <span>B <b data-side="bid">{written(option.bid)}</b></span><span>A <b data-side="ask">{written(option.ask)}</b></span><span>Mid <b>{written(option.mid)}</b></span>
       </div>
-      <ChartToolbar frames={bars?.frames ?? [frame]} frame={frame} on={on} onFrame={setFrame} onToggle={(key) => { setOn((o) => ({ ...o, [key]: !o[key] })) }} volumeNote={bars?.volume_note} />
-      {bars ? <CandleChart bars={bars} currency={currency} zone={zone} on={on} height={430} moxyHeight={150} /> : <p className={styles.empty} role="status">{feed.state === 'failed' ? 'The chart could not be loaded.' : 'Loading the chart…'}</p>}
+      <Stale asked={chain} everyMs={CHAIN_MS} className={styles.stale} />
+      <EngineChart market={market} symbol={symbol} contractId={contract.contractId} frame={frame} on={on} currency={currency} zone={zone} height={430} moxyHeight={150} onFrame={setFrame} onToggle={(key) => { setOn((o) => ({ ...o, [key]: !o[key] })) }} />
     </>
   )
 }
-/** The loaded contract's own chart, large (REQ-UI-016's chart button): candles, the lines you choose, and Moxy, with the live quote above. Esc closes it. */
-export function StrikeChartModal({ open, symbol, currency, zone, option, onClose }: ModalProps) {
+
+/** The chosen contract's own chart, large (REQ-UI-016's chart button): candles, the lines you choose, and Moxy, with the live quote above. Esc closes it. */
+export function StrikeChartModal({ open, market, chain, symbol, currency, zone, contract, onClose }: ModalProps) {
   const ref = useRef<HTMLDialogElement>(null)
   const titleId = useId()
   useEffect(() => {
@@ -32,10 +35,13 @@ export function StrikeChartModal({ open, symbol, currency, zone, option, onClose
     if (open && !dialog.open) dialog.showModal()
     if (!open && dialog.open) dialog.close()
   }, [open])
+  const noPrices = noChain(symbol, chain, market.known, market.readiness.problem)?.text ?? 'Intellect has no prices of this strike, so there is no chart of it.'
+  const why = market.engine === null ? 'This chart needs the Intellect app.' : noPrices
   return (
     <dialog ref={ref} className={styles.dialog} aria-labelledby={titleId} onCancel={(e) => { e.preventDefault(); onClose() }}>
       <header className={styles.top}><h2 id={titleId}>Strike chart</h2><button type="button" onClick={onClose} aria-label="Close the strike chart">✕</button></header>
-      {open && option ? <Body symbol={symbol} currency={currency} zone={zone} option={option} /> : null}
+      {open && contract ? <Body market={market} chain={chain} symbol={symbol} currency={currency} zone={zone} contract={contract} /> : null}
+      {open && !contract ? <p className={styles.empty} role="status">{why}</p> : null}
     </dialog>
   )
 }

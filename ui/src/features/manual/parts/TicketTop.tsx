@@ -3,9 +3,9 @@ import { ageText } from '../logic/format'
 import { DELTA_PRESETS, type Right } from '../logic/ticket'
 import parts from './TicketParts.module.css'
 import styles from './TicketTop.module.css'
-interface TopProps { readonly option: OptionView | null; readonly symbol: string; readonly strike: number | null; readonly right: Right; readonly delta: number; readonly onRight: (r: Right) => void; readonly onDelta: (d: number) => void; readonly onChart: () => void }
+interface TopProps { readonly option: OptionView | null; readonly symbol: string; readonly strike: number | null; readonly right: Right; readonly delta: number; /** The quote is of the old sample data, so its age is not said. */ readonly oldPrices: boolean; readonly onRight: (r: Right) => void; readonly onDelta: (d: number) => void; readonly onChart: () => void }
 /** Call or put, the loaded strike large, how fresh its quote is, and the five delta presets. */
-export function TicketTop({ option, symbol, strike, right, delta, onRight, onDelta, onChart }: TopProps) {
+export function TicketTop({ option, symbol, strike, right, delta, oldPrices, onRight, onDelta, onChart }: TopProps) {
   return (
     <div className={`${parts.section} ${styles.top}`}>
       <div className={styles.head}>
@@ -15,7 +15,7 @@ export function TicketTop({ option, symbol, strike, right, delta, onRight, onDel
         </span>
         <div className={styles.strike} aria-label="Loaded contract">
           <strong>{option ? option.label : `${symbol} ${strike === null ? '—' : String(strike)}`}</strong>
-          <span>{option ? <><i data-fresh={option.age_ms < 1000}>{ageText(option.age_ms).toUpperCase()}</i> · Δ {option.delta.toFixed(2)} · IV {option.iv.toFixed(1)}% · spread {(option.ask - option.bid).toFixed(2)}</> : 'Click a bid or ask in the chain, or press 1–5'}</span>
+          <span>{option ? <>{oldPrices ? null : <><i data-fresh={option.age_ms < 1000}>{ageText(option.age_ms).toUpperCase()}</i> · </>}Δ {option.delta.toFixed(2)} · IV {option.iv.toFixed(1)}% · spread {(option.ask - option.bid).toFixed(2)}</> : strike === null ? 'Click a bid or ask in the chain, or press 1–5' : 'The old sample data has no price for this strike.'}</span>
         </div>
         <button type="button" className={styles.chart} disabled={option === null} onClick={onChart} title="Open this contract's chart, large">📈</button>
       </div>
