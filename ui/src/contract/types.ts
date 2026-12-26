@@ -56,13 +56,13 @@ export type ConfigSaveDraft = { values: { [key in string]: SettingValue }, };
 
 export type ConfigDraftSaved = { draft_hash: string, command_id: string, };
 
-export type ConfigApply = { draft_hash: string, };
+export type ConfigApply = { draft_hash: string, reauth: Reauth | null, };
 
 export type ConfigSnapshot = { version: number, waiting: Array<ConfigWaitingItem>, };
 
 export type ConfigInForceItem = { field: string, value: SettingValue, version: number, };
 
-export type ConfigOutcome = { "state": "APPLIED", version: number, applied_ts_ns: number, waiting: Array<ConfigWaitingItem>, } | { "state": "REJECTED", reason_code: string, evidence: Record<string, unknown>, } | { "state": "IN_FORCE", fields: Array<ConfigInForceItem>, };
+export type ConfigOutcome = { "state": "APPLIED", command_id: string | null, version: number, applied_ts_ns: number, waiting: Array<ConfigWaitingItem>, } | { "state": "REJECTED", command_id: string | null, reason_code: string, evidence: Record<string, unknown>, } | { "state": "IN_FORCE", fields: Array<ConfigInForceItem>, };
 
 export type TopicCall = { "op": "subscribe" } & TopicList | { "op": "unsubscribe" } & TopicList | { "op": "resync" } & OneTopic | { "op": "heartbeat" } & NoFields;
 

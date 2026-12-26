@@ -6,6 +6,7 @@
 //! journal writer is the second thread. Two more have the market data (`market_loop`). What the
 //! sign-in has to wait for is done by the threads of the callers (`owner`).
 
+mod settings;
 mod starting;
 
 use crate::config_authority::{self, Answer, ConfigAuthority, Fault};
@@ -20,7 +21,7 @@ use crate::studio::Studio;
 use adapters::replay::text::SAMPLE_DAY;
 use api::contract_version::CONTRACT_VERSION;
 use api::envelope::{Accepted, CommandEnvelope, Refusal, read_request};
-use api::ops::config::{ConfigApply, ConfigOutcome, ConfigSaveDraft, ConfigSectionRequest};
+use api::ops::config::{ConfigOutcome, ConfigSectionRequest};
 use api::ops::system::{
     DataState, OwnerState, OwnerStatus, SystemStatus, SystemStatusRequest, SystemVersion,
     SystemVersionRequest,
@@ -82,6 +83,8 @@ pub struct Engine {
     /// It is asked here and never through the core, which can wait for the journal.
     modes: ModeController,
     session: SharedSession,
+    /// For the times in the history of the settings.
+    registry: Registry,
     end: End,
     owner: Arc<Owner>,
 }
@@ -213,6 +216,7 @@ impl Engine {
         // Before the core: these threads hold nothing of the data directory and end by themselves,
         // so everything is closed when the core does not start.
         let (data, time) = (dir.path().to_owned(), Arc::clone(&clock));
+        let own_registry = Registry::shipped().map_err(StartError::Registry)?;
         let registry = Registry::shipped().map_err(StartError::Registry)?;
         let market = market_loop::start(data, day, registry, time, in_force, session.clone());
         let (market, market_threads) = market.map_err(StartError::Thread)?;
@@ -230,6 +234,7 @@ impl Engine {
             market,
             modes,
             session,
+            registry: own_registry,
             end: LazyLock::new(Box::new(move || end(ended, core))),
         };
         let owner = Arc::clone(&engine.owner);
@@ -320,12 +325,23 @@ impl Engine {
                 };
             }
             Some("config.save_draft") => {
-                let command = CommandEnvelope::<ConfigSaveDraft>::read(request)?;
-                self.core.ask(|core| core.save_draft(command))?
+                let command = CommandEnvelope::read(request)?;
+                self.of_authority(|authority| authority.save_draft(command))?
             }
-            Some("config.apply") => {
-                let command = CommandEnvelope::<ConfigApply>::read(request)?;
-                self.core.ask(|core| core.apply(command))?
+            Some("config.validate") => self.validate(CommandEnvelope::read(request)?)?,
+            Some("config.import") => {
+                let command = CommandEnvelope::read(request)?;
+                self.of_authority(|authority| authority.import(command))?
+            }
+            Some("config.apply") => self.apply(CommandEnvelope::read(request)?)?,
+            Some("config.rollback") => self.rollback(CommandEnvelope::read(request)?)?,
+            Some("config.versions") => {
+                let NoFields {} = read_request(request)?;
+                return written(&self.versions()?);
+            }
+            Some("config.export") => {
+                let NoFields {} = read_request(request)?;
+                return written(&self.export()?);
             }
             Some("mode.get") => {
                 let NoFields {} = read_request(request)?;
@@ -408,6 +424,7 @@ impl Engine {
         };
         match &*answer {
             Answer::DraftSaved(saved) => written(saved),
+            Answer::Checked(checked) => written(checked),
             Answer::Accepted(accepted) => written(accepted),
             Answer::Refused(refused) => {
                 Err(Refusal::new(refused.reason_code, refused.evidence.clone()).into())
@@ -965,10 +982,6 @@ impl Core {
         Ok(())
     }
 
-    fn save_draft(&mut self, command: CommandEnvelope<ConfigSaveDraft>) -> Arc<Answer> {
-        self.of_authority(|authority| authority.save_draft(command))
-    }
-
     /// Runs `work` and halts when the authority stopped in it.
     fn of_authority<A>(&mut self, work: impl FnOnce(&mut ConfigAuthority) -> A) -> A {
         let had_stopped = self.authority.halt().is_some();
@@ -977,27 +990,6 @@ impl Core {
             self.modes.report(fault);
         }
         done
-    }
-
-    /// Publishes the outcome once `apply` has returned it, so an applied version is durable.
-    fn apply(&mut self, command: CommandEnvelope<ConfigApply>) -> Arc<Answer> {
-        if let Err(why) = self.modes.permits(Action::ConfigApply) {
-            let (id, key) = (command.command_id, command.idempotency_key);
-            return self.of_authority(|authority| authority.refuse(id, key, why));
-        }
-        // This engine has no account yet, so it sees no venue, and what it cannot see is not flat.
-        let applied = self.of_authority(|authority| authority.apply(command, &mut Vec::new));
-        let (answer, outcome) = applied;
-        let is_applied = matches!(&outcome, Some(ConfigOutcome::Applied { .. }));
-        if let Some(outcome) = outcome {
-            self.publish(outcome);
-        }
-        if is_applied && let Err(refused) = self.studio(Definitions::settings_changed) {
-            // The settings are applied and stay so. The definitions take no command from now on.
-            let code = refused.code;
-            tracing::error!("the scanners and strategies do not follow the settings: {code}");
-        }
-        answer
     }
 
     /// Never waits: a subscriber without room for the message is ended.
@@ -1243,6 +1235,7 @@ impl std::error::Error for StartError {}
 #[cfg(test)]
 pub(crate) mod tests {
     mod modes;
+    mod settings;
     mod studio;
 
     use super::*;
@@ -1502,9 +1495,11 @@ pub(crate) mod tests {
         message("snapshot", seq, NOW, data)
     }
 
-    fn applied(seq: u64, version: u64) -> Value {
+    /// The outcome of command `n`.
+    fn applied(seq: u64, n: u32, version: u64) -> Value {
         let data = json!({
-            "state": "APPLIED", "version": version, "applied_ts_ns": NOW, "waiting": [],
+            "state": "APPLIED", "command_id": id(n), "version": version, "applied_ts_ns": NOW,
+            "waiting": [],
         });
         message("delta", seq, NOW, data)
     }
@@ -1619,7 +1614,8 @@ pub(crate) mod tests {
                 let draft = CommandEnvelope::read(envelope(n, values)).unwrap();
                 let hash = hash(&core.authority.save_draft(draft));
                 let body = json!({"draft_hash": hash});
-                core.apply(CommandEnvelope::read(envelope(100 + n, body)).unwrap());
+                let command = CommandEnvelope::read(envelope(100 + n, body)).unwrap();
+                core.apply(command, Ok(()));
                 answer.send(n).unwrap();
             });
             engine.core.0.send(Some(work)).unwrap();
@@ -1636,8 +1632,8 @@ pub(crate) mod tests {
         assert_eq!(answers.try_iter().count(), 20);
         // The subscription has every message and then its end.
         assert_eq!(next(&subscription), snapshot(0, 1));
-        for seq in 1..=20 {
-            assert_eq!(next(&subscription), applied(seq, seq + 1));
+        for (seq, n) in (1..=20).zip(101..) {
+            assert_eq!(next(&subscription), applied(seq, n, seq + 1));
         }
         assert_eq!(nothing_more(&subscription), TryRecvError::Disconnected);
     }
@@ -1958,6 +1954,7 @@ pub(crate) mod tests {
             clock.set(TsNs(NOW + after), MonoNs(5 + after));
             let publish = |core: &mut Core| {
                 core.publish(ConfigOutcome::Applied {
+                    command_id: None,
                     version: 2,
                     applied_ts_ns: TsNs(NOW),
                     waiting: Vec::new(),
@@ -1987,7 +1984,7 @@ pub(crate) mod tests {
         assert_eq!(next(&first), snapshot(0, 1));
         // A draft that is saved is no outcome.
         change(&engine, 1, 15);
-        assert_eq!(next(&first), applied(1, 2));
+        assert_eq!(next(&first), applied(1, 2, 2));
         // The key comes again, and an apply is refused.
         apply(&engine, 2, &json!("any"));
         apply(&engine, 3, &json!("any"));
@@ -2000,6 +1997,7 @@ pub(crate) mod tests {
         let problem = json!({"field": KEEP, "problem": "2 is outside the bounds 3 to 90"});
         let rejected = json!({
             "state": "REJECTED",
+            "command_id": id(6),
             "reason_code": "CONFIG_VALIDATION_FAILED",
             "evidence": {"target": "config", "problems": [problem]},
         });
@@ -2017,7 +2015,7 @@ pub(crate) mod tests {
         assert!(matches!(error, EngineError::NotSubscribed), "{error:?}");
         engine.unsubscribe(first.id).unwrap();
         change(&engine, 7, 16);
-        assert_eq!(next(&second), applied(3, 3));
+        assert_eq!(next(&second), applied(3, 8, 3));
     }
 
     /// Of topics that two threads own.

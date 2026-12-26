@@ -156,8 +156,33 @@ fn t_api_066_config_save_draft_headless() -> Result<(), Failure> {
 }
 
 #[test]
+fn t_api_067_config_validate_headless() -> Result<(), Failure> {
+    contract_suite::t_api_067_config_validate::<Headless>()
+}
+
+#[test]
 fn t_api_068_config_apply_headless() -> Result<(), Failure> {
     contract_suite::t_api_068_config_apply::<Headless>()
+}
+
+#[test]
+fn t_api_069_config_rollback_headless() -> Result<(), Failure> {
+    contract_suite::t_api_069_config_rollback::<Headless>()
+}
+
+#[test]
+fn t_api_070_config_versions_headless() -> Result<(), Failure> {
+    contract_suite::t_api_070_config_versions::<Headless>()
+}
+
+#[test]
+fn t_api_071_config_export_headless() -> Result<(), Failure> {
+    contract_suite::t_api_071_config_export::<Headless>()
+}
+
+#[test]
+fn t_api_072_config_import_headless() -> Result<(), Failure> {
+    contract_suite::t_api_072_config_import::<Headless>()
 }
 
 #[test]

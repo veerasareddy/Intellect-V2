@@ -401,7 +401,8 @@ impl Recorder {
     fn save_and_apply(&mut self, keep: u32) {
         let body = format!(r#"{{"values":{{"backups.keep":{keep}}}}}"#);
         let saved = self.command("config.save_draft", &body);
-        let body = format!(r#"{{"draft_hash":{}}}"#, saved["draft_hash"]);
+        let hash = &saved["draft_hash"];
+        let body = format!(r#"{{"draft_hash":{hash},"reauth":null}}"#);
         self.command("config.apply", &body);
     }
 

@@ -1,5 +1,6 @@
 //! What the tests of the commands share.
 
+mod back;
 mod commands;
 mod derived;
 mod faults;

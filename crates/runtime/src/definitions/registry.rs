@@ -3,10 +3,11 @@
 
 use super::compile::SetAside;
 use super::hex;
-use intellect_core::definition::DefinitionVersion;
+use intellect_core::definition::{DefinitionVersion, ScannerId};
 use intellect_core::enums::DefinitionState::{self, Active, Archived, Draft, Paused};
 use intellect_core::event::{
-    DefinitionId, DefinitionOrigin, Event, EventType, PlanActivated, PlanMember, SavedDefinition,
+    DefinitionId, DefinitionOrigin, DefinitionTarget, Event, EventType, PlanActivated, PlanMember,
+    SavedDefinition,
 };
 use intellect_core::id::PayloadHash;
 use intellect_core::time::TsNs;
@@ -117,6 +118,18 @@ impl Registry {
     /// In the order of the ids.
     pub fn all(&self) -> impl Iterator<Item = &Definition> {
         self.definitions.values().map(|one| &**one)
+    }
+
+    /// The strategies that are ACTIVE or PAUSED and name this scanner, each with its version in
+    /// force.
+    pub fn heard_by(
+        &self,
+        scanner: &ScannerId,
+    ) -> impl Iterator<Item = (&Definition, &SavedDefinition)> {
+        let named = DefinitionTarget::Scanner(scanner.clone());
+        let in_force = self.all();
+        let in_force = in_force.filter_map(|one| Some((one, one.in_force()?)));
+        in_force.filter(move |(_, applied)| applied.targets.contains(&named))
     }
 
     pub fn plan(&self) -> Option<&PlanActivated> {

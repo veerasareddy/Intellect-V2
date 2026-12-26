@@ -34,7 +34,7 @@ const LIMIT: Duration = Duration::from_secs(60);
 const QUIET: Duration = Duration::from_millis(300);
 
 /// The commands of the operations, each with the name of its operation.
-const OPERATIONS: [(&str, &str); 26] = [
+const OPERATIONS: [(&str, &str); 31] = [
     ("system_version", "system.version"),
     ("system_status", "system.status"),
     ("owner_create", "owner.create"),
@@ -45,7 +45,12 @@ const OPERATIONS: [(&str, &str); 26] = [
     ("config_schema", "config.schema"),
     ("config_section", "config.section"),
     ("config_save_draft", "config.save_draft"),
+    ("config_validate", "config.validate"),
     ("config_apply", "config.apply"),
+    ("config_rollback", "config.rollback"),
+    ("config_versions", "config.versions"),
+    ("config_export", "config.export"),
+    ("config_import", "config.import"),
     ("mode_get", "mode.get"),
     ("mode_set_dry_run", "mode.set_dry_run"),
     ("mode_set_kill_switch", "mode.set_kill_switch"),
@@ -371,8 +376,33 @@ fn t_apireq_010_config_save_draft_shell() -> Result<(), Failure> {
 }
 
 #[test]
+fn t_apireq_010_config_validate_shell() -> Result<(), Failure> {
+    contract_suite::t_api_067_config_validate::<Shell>()
+}
+
+#[test]
 fn t_apireq_010_config_apply_shell() -> Result<(), Failure> {
     contract_suite::t_api_068_config_apply::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_config_rollback_shell() -> Result<(), Failure> {
+    contract_suite::t_api_069_config_rollback::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_config_versions_shell() -> Result<(), Failure> {
+    contract_suite::t_api_070_config_versions::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_config_export_shell() -> Result<(), Failure> {
+    contract_suite::t_api_071_config_export::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_config_import_shell() -> Result<(), Failure> {
+    contract_suite::t_api_072_config_import::<Shell>()
 }
 
 #[test]
@@ -676,6 +706,8 @@ fn wrong_requests(command: &str) -> Vec<(Value, &'static str)> {
         "system_version"
         | "system_status"
         | "config_schema"
+        | "config_versions"
+        | "config_export"
         | "mode_get"
         | "safety_state"
         | "market_feed_health"
@@ -698,7 +730,9 @@ fn wrong_requests(command: &str) -> Vec<(Value, &'static str)> {
             envelope(1, json!({"values": {"backups.keep": 15.5}})),
             "body",
         ),
-        "config_apply" => (envelope(1, json!({"draft_hash": 1})), "body"),
+        "config_validate" | "config_apply" => (envelope(1, json!({"draft_hash": 1})), "body"),
+        "config_rollback" => (envelope(1, json!({"version": 1, "values": {}})), "body"),
+        "config_import" => (envelope(1, json!({"values": {}})), "body"),
         "mode_set_dry_run" => (envelope(1, json!({"environment": "live"})), "body"),
         "mode_set_kill_switch" => (envelope(1, json!({"engaged": 1})), "body"),
         "safety_resume" => (envelope(1, json!({"reauth": {}})), "body"),
@@ -735,6 +769,8 @@ fn good(command: &str) -> Value {
         "system_version"
         | "system_status"
         | "config_schema"
+        | "config_versions"
+        | "config_export"
         | "mode_get"
         | "safety_state"
         | "market_feed_health"
@@ -754,7 +790,9 @@ fn good(command: &str) -> Value {
         "session_logout" => envelope(1, json!({})),
         "config_section" => json!({"section": "Updates & Backups"}),
         "config_save_draft" => envelope(1, json!({"values": {}})),
-        "config_apply" => envelope(1, json!({"draft_hash": "none"})),
+        "config_validate" | "config_apply" => envelope(1, json!({"draft_hash": "none"})),
+        "config_rollback" => envelope(1, json!({"version": 9, "values": {}, "base": 9})),
+        "config_import" => envelope(1, json!({"bundle": "", "values": {}})),
         "mode_set_dry_run" => envelope(1, json!({"environment": "paper", "enabled": true})),
         "mode_set_kill_switch" => envelope(1, json!({"engaged": true})),
         "safety_resume" => envelope(1, json!({})),

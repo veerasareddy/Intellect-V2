@@ -1,13 +1,15 @@
 //! `QUERY config.section`, `COMMAND config.save_draft`, `COMMAND config.apply` and the topic
-//! `config`.
+//! `config`. The check of a change, the history and the bundle are in `types::studio`.
 //!
 //! A setting is named by its id in the manifest.
 
 use crate::envelope::Accepted;
+use crate::ops::session::Reauth;
 use intellect_core::config::{self, ConfigError, Field};
+use intellect_core::id::{CommandId, canonical_text};
 use intellect_core::reason::ReasonCode;
 use intellect_core::time::TsNs;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use ts_rs::TS;
@@ -22,6 +24,18 @@ pub enum SettingValue {
     Text(String),
     List(Vec<String>),
     Unset,
+}
+
+impl From<&config::SettingValue> for SettingValue {
+    fn from(value: &config::SettingValue) -> Self {
+        match value {
+            config::SettingValue::Flag(flag) => Self::Flag(*flag),
+            config::SettingValue::Int(number) => Self::Int(*number),
+            config::SettingValue::List(items) => Self::List(items.clone()),
+            config::SettingValue::Unset => Self::Unset,
+            text => Self::Text(text.to_string()),
+        }
+    }
 }
 
 impl SettingValue {
@@ -124,6 +138,8 @@ pub struct ConfigDraftSaved {
 #[serde(deny_unknown_fields)]
 pub struct ConfigApply {
     pub draft_hash: String,
+    // Where the check asks for it.
+    pub reauth: Option<Reauth>,
 }
 
 /// The snapshot of the topic: the latest version of the configuration and every waiting item.
@@ -133,11 +149,16 @@ pub struct ConfigSnapshot {
     pub waiting: Vec<ConfigWaitingItem>,
 }
 
-/// A delta of the topic: how an apply ended, or that waiting values took effect.
+/// A delta of the topic: how an apply or a rollback ended, or that waiting values took effect.
+/// `command_id` is that of the command it answers, and `null` when the engine made the version
+/// itself.
 #[derive(Debug, Serialize, TS)]
 #[serde(tag = "state", rename_all = "UPPERCASE")]
 pub enum ConfigOutcome {
     Applied {
+        #[serde(with = "id_or_null")]
+        #[ts(type = "string | null")]
+        command_id: Option<CommandId>,
         version: u64,
         #[serde(with = "crate::envelope::ts_ns_integer")]
         #[ts(as = "i64")]
@@ -145,6 +166,9 @@ pub enum ConfigOutcome {
         waiting: Vec<ConfigWaitingItem>,
     },
     Rejected {
+        #[serde(with = "id_or_null")]
+        #[ts(type = "string | null")]
+        command_id: Option<CommandId>,
         #[serde(with = "crate::envelope::code_text")]
         #[ts(type = "string")]
         reason_code: ReasonCode,
@@ -154,6 +178,17 @@ pub enum ConfigOutcome {
     /// The listed fields wait no more.
     #[serde(rename = "IN_FORCE")]
     InForce { fields: Vec<ConfigInForceItem> },
+}
+
+mod id_or_null {
+    use super::{CommandId, Serializer, canonical_text};
+
+    pub fn serialize<S: Serializer>(id: &Option<CommandId>, to: S) -> Result<S::Ok, S::Error> {
+        match id {
+            Some(id) => to.serialize_str(&canonical_text(id.as_bytes())),
+            None => to.serialize_none(),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -305,12 +340,14 @@ mod tests {
             waiting: vec![],
         });
         assert_eq!(&written.unwrap(), snapshot);
+        let command_id = Some(accepted_answer().command_id);
         let written = to_string(&ConfigOutcome::Applied {
+            command_id,
             version,
             applied_ts_ns: TsNs(7),
             waiting: vec![waits()],
         });
-        assert_eq!(&written.unwrap(), applied);
+        assert_eq!(written.unwrap(), with_id(applied));
         let written = to_string(&ConfigSection {
             version,
             values: values([("instrument.SPX.strike_window", 20), (sessions, 5)]),
@@ -319,8 +356,9 @@ mod tests {
         assert_eq!(&written.unwrap(), answer);
 
         // Compared as values: the evidence is a map, which has an order of its own.
-        let rejected: Value = from_str(rejected).unwrap();
+        let rejected: Value = from_str(&with_id(rejected)).unwrap();
         let written = to_value(ConfigOutcome::Rejected {
+            command_id,
             reason_code: ReasonCode::ConfigValidationFailed,
             evidence: rejected["evidence"].as_object().unwrap().clone(),
         });
@@ -339,22 +377,38 @@ mod tests {
     #[test]
     fn an_outcome_has_all_its_fields_when_its_list_or_its_evidence_is_empty() {
         let applied = ConfigOutcome::Applied {
+            command_id: None,
             version: 2,
             applied_ts_ns: TsNs(7),
             waiting: vec![],
         };
         assert_eq!(
             to_string(&applied).unwrap(),
-            r#"{"state":"APPLIED","version":2,"applied_ts_ns":7,"waiting":[]}"#
+            r#"{"state":"APPLIED","command_id":null,"version":2,"applied_ts_ns":7,"waiting":[]}"#
         );
         let rejected = ConfigOutcome::Rejected {
+            command_id: None,
             reason_code: ReasonCode::ConfigValidationFailed,
             evidence: Map::new(),
         };
-        assert_eq!(
-            to_string(&rejected).unwrap(),
-            r#"{"state":"REJECTED","reason_code":"CONFIG_VALIDATION_FAILED","evidence":{}}"#
+        let written = to_string(&rejected).unwrap();
+        let expected = concat!(
+            r#"{"state":"REJECTED","command_id":null,"#,
+            r#""reason_code":"CONFIG_VALIDATION_FAILED","evidence":{}}"#,
         );
+        assert_eq!(written, expected);
+    }
+
+    #[test]
+    fn an_apply_carries_the_password_only_where_it_is_asked_for() {
+        let apply = json!({"draft_hash": "9f1c", "reauth": {"password": "a word"}});
+        assert!(from_value::<ConfigApply>(apply).unwrap().reauth.is_some());
+        for without in [
+            json!({"draft_hash": "9f1c"}),
+            json!({"draft_hash": "9f1c", "reauth": null}),
+        ] {
+            assert!(from_value::<ConfigApply>(without).unwrap().reauth.is_none());
+        }
     }
 
     #[test]
@@ -471,7 +525,7 @@ mod tests {
             ),
             (
                 ConfigApply::decl(cfg),
-                "type ConfigApply = { draft_hash: string, };",
+                "type ConfigApply = { draft_hash: string, reauth: Reauth | null, };",
             ),
             (
                 ConfigSnapshot::decl(cfg),
@@ -479,9 +533,9 @@ mod tests {
             ),
             (
                 ConfigOutcome::decl(cfg),
-                "type ConfigOutcome = { \"state\": \"APPLIED\", version: number, \
-                 applied_ts_ns: number, waiting: Array<ConfigWaitingItem>, } | \
-                 { \"state\": \"REJECTED\", reason_code: string, \
+                "type ConfigOutcome = { \"state\": \"APPLIED\", command_id: string | null, \
+                 version: number, applied_ts_ns: number, waiting: Array<ConfigWaitingItem>, } | \
+                 { \"state\": \"REJECTED\", command_id: string | null, reason_code: string, \
                  evidence: Record<string, unknown>, } | \
                  { \"state\": \"IN_FORCE\", fields: Array<ConfigInForceItem>, };",
             ),

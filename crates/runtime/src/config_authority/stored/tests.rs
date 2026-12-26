@@ -1,6 +1,8 @@
 //! Each test of a whole start uses another build than this one, or a version of an earlier one: no
 //! record has renamed or narrowed a setting yet.
 
+mod update;
+
 use super::*;
 use crate::config_authority::tests::{Temp, body_with, entry, foreign, from_0_to_9};
 use intellect_core::config::{Range, Shipped, ValueType};

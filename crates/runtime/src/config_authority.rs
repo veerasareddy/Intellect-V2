@@ -5,14 +5,20 @@
 //! version, or `ConfigFieldsActivated` when it has to wait. Until then every reader of [`InForce`]
 //! gets the value before it.
 
+mod bundle;
+mod check;
 mod effective;
 mod flat;
+mod history;
 mod latest;
+mod raises;
 mod stored;
 
 pub use effective::{EffectiveConfig, InForce};
 pub use flat::{Open, SeenVenue};
+pub use history::versions;
 
+use crate::definitions::{Back, Carried};
 use crate::mode_controller::Halting;
 use api::envelope::{Accepted, CommandEnvelope, in_json};
 use api::ops::config::{
@@ -20,8 +26,13 @@ use api::ops::config::{
     ConfigWaitingItem,
 };
 use api::read::config::ConfigReadError;
+use api::types::studio::{
+    CheckDraft, CheckRollback, ConfigBundle, ConfigChecked, ConfigImport, ConfigRollback,
+    ConfigValidate,
+};
+use check::{Asked, Check, check, is_fact};
 use flat::Scope;
-use intellect_core::config::{Defined, Entry, Field, MODE_FIELDS, SettingValue, fields};
+use intellect_core::config::{Defined, Entry, Field, SettingValue, fields};
 use intellect_core::event::{
     ConfigCause, ConfigChange, ConfigFieldsActivated, ConfigVersionApplied, Event, LinkedId,
     Record, Stream, WaitsFor, baseline_key, update_key,
@@ -40,7 +51,7 @@ use storage::journal::{JournalError, JournalWriter};
 use storage::open::OpenError;
 use storage::paths::DataDir;
 use storage::read::{ReadError, Reader};
-use stored::{Build, THIS_BUILD, stored, waits_for};
+use stored::{Build, THIS_BUILD, stored};
 
 /// Values by field id, in ascending order of the ids.
 type Values = BTreeMap<String, SettingValue>;
@@ -49,6 +60,9 @@ type Edits = BTreeMap<String, config::SettingValue>;
 /// Asks for what the engine sees of every venue. It asks anew at each call, and the thread that
 /// approves the entries answers.
 pub type See<'a> = &'a mut dyn FnMut() -> Vec<SeenVenue>;
+/// What the check of the owner's password said, or that there was none. It counts only for a change
+/// that needs it.
+pub type Password = Result<(), Reason>;
 
 pub struct ConfigAuthority {
     recorder: Recorder,
@@ -67,13 +81,17 @@ pub struct ConfigAuthority {
 
 struct Draft {
     hash: String,
-    values: Edits,
+    asked: Asked,
+    /// The scanners and strategies of a bundle.
+    carried: Vec<Carried>,
+    cause: ConfigCause,
 }
 
 /// The answer to a command.
 #[derive(Debug)]
 pub enum Answer {
     DraftSaved(ConfigDraftSaved),
+    Checked(ConfigChecked),
     Accepted(Accepted),
     Refused(Refused),
 }
@@ -188,61 +206,293 @@ impl ConfigAuthority {
     /// Holds the edits as the one draft. They are checked when it is applied.
     pub fn save_draft(&mut self, command: CommandEnvelope<ConfigSaveDraft>) -> Arc<Answer> {
         let command_id = command.command_id;
-        let values = command.body.values;
-        let (answer, _) = self.once(command_id, command.idempotency_key, |authority| {
-            let hash = draft_hash(authority.latest.number, &values);
-            let saved = Answer::DraftSaved(ConfigDraftSaved {
-                accepted: Accepted { command_id },
-                draft_hash: hash.clone(),
-            });
-            authority.draft = Some(Draft { hash, values });
-            (saved, None)
+        let asked = Asked {
+            edits: command.body.values,
+            left_out: Vec::new(),
+        };
+        self.answer(command_id, command.idempotency_key, |authority| {
+            authority.hold(command_id, asked, Vec::new(), ConfigCause::OwnerEdit)
+        })
+    }
+
+    /// Makes a draft of a bundle. Everything in it is checked like that of any draft.
+    pub fn import(&mut self, command: CommandEnvelope<ConfigImport>) -> Arc<Answer> {
+        let command_id = command.command_id;
+        let ConfigImport { bundle, values } = command.body;
+        self.answer(
+            command_id,
+            command.idempotency_key,
+            |authority| match bundle::read(&bundle) {
+                Ok((of_the_file, carried)) => {
+                    let asked = Asked::of(of_the_file, values, &authority.fields());
+                    authority.hold(command_id, asked, carried, ConfigCause::Import)
+                }
+                Err(error) => {
+                    let problem: String = error.to_string().chars().take(PROBLEM_CHARS).collect();
+                    let evidence = [("problem", problem.into())];
+                    Answer::Refused(Refused::new(ReasonCode::BundleNotReadable, evidence))
+                }
+            },
+        )
+    }
+
+    fn hold(
+        &mut self,
+        command_id: CommandId,
+        asked: Asked,
+        carried: Vec<Carried>,
+        cause: ConfigCause,
+    ) -> Answer {
+        let hash = draft_hash(self.latest.number, &asked.edits, &carried);
+        let saved = Answer::DraftSaved(ConfigDraftSaved {
+            accepted: Accepted { command_id },
+            draft_hash: hash.clone(),
         });
-        answer
+        // The hash says nothing of the cause (19 §4). To save the values of an import again is no
+        // edit, so they stay those of the import, with what it has left out.
+        let is_import = |held: &Draft| held.hash == hash && held.cause == ConfigCause::Import;
+        if self.draft.as_ref().is_some_and(is_import) && cause == ConfigCause::OwnerEdit {
+            return saved;
+        }
+        self.draft = Some(Draft {
+            hash,
+            asked,
+            carried,
+            cause,
+        });
+        saved
+    }
+
+    /// The scanners and strategies of the draft with this hash. Of no draft there are none.
+    pub fn carried(&self, draft_hash: &str) -> Vec<Carried> {
+        let draft = self.held(draft_hash);
+        draft.map_or_else(|_| Vec::new(), |draft| draft.carried.clone())
+    }
+
+    /// The number of the version that the next change makes.
+    pub fn next_number(&self) -> u64 {
+        self.latest.number + 1
+    }
+
+    /// The latest version and the scanners and strategies in force as one file. `build` is the
+    /// version of this app.
+    pub fn export(&self, carried: Vec<Carried>, build: &str) -> ConfigBundle {
+        ConfigBundle {
+            bundle: bundle::write(&self.latest.values, carried, build),
+        }
+    }
+
+    /// Says what a draft or a rollback would do. A draft that cannot be applied is held no longer,
+    /// and nothing else changes. `back` is what the definitions say of the same change, here and in
+    /// every method below.
+    ///
+    /// It asks `see` only when a value takes effect once its scope is flat.
+    pub fn validate(
+        &mut self,
+        command: CommandEnvelope<ConfigValidate>,
+        back: &Back,
+        see: See<'_>,
+    ) -> Arc<Answer> {
+        let command_id = command.command_id;
+        self.answer(command_id, command.idempotency_key, |authority| {
+            let checked = match command.body {
+                ConfigValidate::Draft(CheckDraft { draft_hash }) => {
+                    let asked = authority.held(&draft_hash).map(|draft| draft.asked.clone());
+                    asked.map(|asked| (Some(draft_hash), asked))
+                }
+                ConfigValidate::Rollback(CheckRollback {
+                    rollback_to,
+                    values,
+                }) => {
+                    let asked = authority.asked_of(rollback_to, values);
+                    asked.map(|asked| (None, asked))
+                }
+            };
+            let (draft_hash, asked) = match checked {
+                Ok(checked) => checked,
+                Err(refused) => return Answer::Refused(refused),
+            };
+            let mut check = authority.check(&asked, back);
+            let valid = check.is_valid();
+            if !valid && draft_hash.is_some() {
+                authority.draft = None;
+            }
+            Answer::Checked(ConfigChecked {
+                accepted: Accepted { command_id },
+                base: authority.latest.number,
+                draft_hash,
+                valid,
+                strategies: check.take_strategies(),
+                fields: check.shown(|scope| scope.is_flat(&see())),
+                left_out: asked.left_out,
+            })
+        })
+    }
+
+    /// Whether the apply with this key gets as far as the owner's password.
+    pub fn apply_asks_password(&self, key: &IdempotencyKey, draft_hash: &str, back: &Back) -> bool {
+        let draft = self.held(draft_hash);
+        self.is_new(key) && draft.is_ok_and(|draft| self.check(&draft.asked, back).asks_password())
+    }
+
+    /// The same of a rollback.
+    pub fn rollback_asks_password(
+        &mut self,
+        key: &IdempotencyKey,
+        body: &ConfigRollback,
+        back: &Back,
+    ) -> bool {
+        if !self.is_new(key) {
+            return false;
+        }
+        let asked = self.asked_by(body);
+        asked.is_ok_and(|asked| self.check(&asked, back).asks_password())
+    }
+
+    fn is_new(&self, key: &IdempotencyKey) -> bool {
+        let is_answered = self.halt.is_some() || self.answers.contains_key(key);
+        // When it cannot be read, the command itself halts.
+        !is_answered && matches!(self.reader.record_by_key(key), Ok(None))
     }
 
     /// Makes one version of the draft or none. The outcome is there when the apply was accepted,
-    /// and not when the key comes again. An applied version is durable when the call returns.
+    /// and not when the key comes again. An applied version is durable when the call returns, and
+    /// with it what comes back of the scanners and strategies. The caller tells the definitions.
     ///
     /// It asks `see` only when the draft changes a value that takes effect once its scope is flat.
     pub fn apply(
         &mut self,
         command: CommandEnvelope<ConfigApply>,
+        back: &Back,
+        password: Password,
         see: See<'_>,
     ) -> (Arc<Answer>, Option<ConfigOutcome>) {
         let (command_id, key) = (command.command_id, command.idempotency_key);
         let named = command.body.draft_hash;
         self.once(command_id, key, |authority| {
-            let Some(draft) = authority.draft.take_if(|draft| draft.hash == named) else {
-                let evidence = [("kind", "draft".into()), ("id", named.into())];
-                let refused = Refused::new(ReasonCode::UnknownId, evidence);
-                return (Answer::Refused(refused), None);
+            let (asked, cause) = match authority.held(&named) {
+                Ok(draft) => (draft.asked.clone(), draft.cause),
+                Err(refused) => return (Answer::Refused(refused), None),
             };
-            let outcome = match authority.make_version(command_id, key, &draft.values, see) {
-                Ok(applied) => applied,
-                Err(refused) => ConfigOutcome::Rejected {
-                    reason_code: refused.reason_code,
-                    evidence: refused.evidence,
-                },
+            let change = Made {
+                command_id,
+                key,
+                cause,
+                operation: "config.apply",
             };
-            (Answer::Accepted(Accepted { command_id }), Some(outcome))
+            let (answer, outcome) = authority.decide(change, &asked, back, password, see);
+            if outcome.is_some() {
+                authority.draft = None;
+            }
+            (answer, outcome)
         })
     }
 
-    /// The answer to an apply that the safety state refuses. The draft stays.
+    /// Makes one version with the values of an earlier one, or none. All the rest is as with an
+    /// apply.
+    pub fn rollback(
+        &mut self,
+        command: &CommandEnvelope<ConfigRollback>,
+        back: &Back,
+        password: Password,
+        see: See<'_>,
+    ) -> (Arc<Answer>, Option<ConfigOutcome>) {
+        let (command_id, key) = (command.command_id, command.idempotency_key);
+        self.once(command_id, key, |authority| {
+            let asked = match authority.asked_by(&command.body) {
+                Ok(asked) => asked,
+                Err(refused) => return (Answer::Refused(refused), None),
+            };
+            let change = Made {
+                command_id,
+                key,
+                cause: ConfigCause::Rollback,
+                operation: "config.rollback",
+            };
+            authority.decide(change, &asked, back, password, see)
+        })
+    }
+
+    /// The change is checked again as a whole. One that needs the password and does not have it is
+    /// refused, and the draft stays.
+    fn decide(
+        &mut self,
+        change: Made,
+        asked: &Asked,
+        back: &Back,
+        password: Password,
+        see: See<'_>,
+    ) -> (Answer, Option<ConfigOutcome>) {
+        let check = self.check(asked, back);
+        if check.asks_password()
+            && let Err(why) = password
+        {
+            return (Answer::Refused(Refused::of(why)), None);
+        }
+        let command_id = change.command_id;
+        let outcome = match self.make_version(change, check, back, see) {
+            Ok(applied) => applied,
+            Err(refused) => ConfigOutcome::Rejected {
+                command_id: Some(command_id),
+                reason_code: refused.reason_code,
+                evidence: refused.evidence,
+            },
+        };
+        (Answer::Accepted(Accepted { command_id }), Some(outcome))
+    }
+
+    fn fields(&self) -> Vec<Field<'static>> {
+        fields(self.manifest, &Defined::default())
+    }
+
+    fn check(&self, asked: &Asked, back: &Back) -> Check {
+        check(&self.fields(), &self.latest, &asked.edits, back)
+    }
+
+    fn held(&self, hash: &str) -> Result<&Draft, Refused> {
+        let draft = self.draft.as_ref().filter(|draft| draft.hash == hash);
+        draft.ok_or_else(|| Refused::unknown("draft", hash.to_owned()))
+    }
+
+    /// What a rollback asks for. The owner may have seen the check of another latest version.
+    fn asked_by(&mut self, body: &ConfigRollback) -> Result<Asked, Refused> {
+        if body.base != self.latest.number {
+            return Err(Refused::unknown(SETTINGS_VERSION, body.base.to_string()));
+        }
+        self.asked_of(body.version, body.values.clone())
+    }
+
+    /// The values of an earlier version with what the owner has corrected in them.
+    fn asked_of(&mut self, version: u64, corrected: Edits) -> Result<Asked, Refused> {
+        let versions = self.reader.journaled_versions();
+        let versions = versions.map_err(|error| self.stop(Fault::NotRead(error)))?;
+        let found = versions.into_iter().find(|found| found.number == version);
+        let values = found.and_then(|found| serde_json::from_str::<Edits>(&found.body).ok());
+        let values = values.ok_or_else(|| Refused::unknown(SETTINGS_VERSION, version.to_string()));
+        let mut values = values?;
+        // The facts of the instruments stay those of the latest version (19 §4).
+        values.retain(|id, _| !is_fact(id));
+        Ok(Asked::of(values, corrected, &self.fields()))
+    }
+
+    /// The answer to a change that the safety state refuses. A draft stays.
     pub fn refuse(
         &mut self,
         command_id: CommandId,
         key: IdempotencyKey,
         why: Reason,
     ) -> Arc<Answer> {
-        let (answer, _) = self.once(command_id, key, |_| {
-            let refused = Refused {
-                reason_code: why.code,
-                evidence: in_json(why.evidence),
-            };
-            (Answer::Refused(refused), None)
-        });
+        self.answer(command_id, key, |_| Answer::Refused(Refused::of(why)))
+    }
+
+    /// The same as `once`, for a command that no outcome follows.
+    fn answer(
+        &mut self,
+        command_id: CommandId,
+        key: IdempotencyKey,
+        first: impl FnOnce(&mut Self) -> Answer,
+    ) -> Arc<Answer> {
+        let (answer, _) = self.once(command_id, key, |authority| (first(authority), None));
         answer
     }
 
@@ -276,16 +526,18 @@ impl ConfigAuthority {
         (answer, outcome)
     }
 
-    /// Every value of the draft gets its place in the one version: in force, or waiting.
+    /// Every value of the change gets its place in the one version: in force, or waiting.
     fn make_version(
         &mut self,
-        command_id: CommandId,
-        key: IdempotencyKey,
-        draft: &Edits,
+        change: Made,
+        check: Check,
+        back: &Back,
         see: See<'_>,
     ) -> Result<ConfigOutcome, Refused> {
-        let fields = fields(self.manifest, &Defined::default());
-        let edits = check(&fields, &self.latest, draft).map_err(Refused::problems)?;
+        let edits = check.edits().map_err(Refused::problems)?;
+        if let Some(why) = &back.refused {
+            return Err(Refused::of(why.clone()));
+        }
         let edits = self.when_flat(edits, see);
         // The authority alone makes versions, one after the other, so this is the next number in
         // the order of the hand-over.
@@ -294,14 +546,20 @@ impl ConfigAuthority {
         let applied = ConfigVersionApplied {
             number: version,
             body: body(&next.values),
-            cause: ConfigCause::OwnerEdit,
+            cause: change.cause,
             changes,
         };
-        let event = Event::ConfigVersionApplied(applied);
-        match self.commit(next, Some(command_id.into()), key, event) {
+        // The version stands before what comes back with it: the order says which plan was its own.
+        let mut events = vec![Event::ConfigVersionApplied(applied)];
+        events.extend(back.events.iter().cloned());
+        let command_id = change.command_id;
+        match self.commit(next, Some(command_id.into()), change.key, events) {
             Ok(applied_ts_ns) => {
                 tracing::info!("configuration version {version} is applied");
+                // It was made for the version before.
+                self.draft = None;
                 Ok(ConfigOutcome::Applied {
+                    command_id: Some(command_id),
                     version,
                     applied_ts_ns,
                     waiting: self.waiting(),
@@ -309,10 +567,8 @@ impl ConfigAuthority {
             }
             Err(NotDone::Halted(refused)) => Err(refused),
             Err(NotDone::NotTaken) => {
-                let problem = "it was not saved, because too much waits to be written at this \
-                               moment: save it again";
-                let edited = draft.keys().map(|id| (id.clone(), problem.to_owned()));
-                Err(Refused::problems(edited.collect()))
+                let evidence = [("operation", change.operation.into())];
+                Err(Refused::new(ReasonCode::JournalBusy, evidence))
             }
         }
     }
@@ -339,7 +595,7 @@ impl ConfigAuthority {
         }
         let (next, fields) = self.latest.activated(&due);
         let (key, event) = (due.key(), Event::ConfigFieldsActivated(due));
-        match self.commit(next, None, key, event) {
+        match self.commit(next, None, key, vec![event]) {
             Ok(_) => Activated::InForce(ConfigOutcome::InForce { fields }),
             Err(NotDone::NotTaken) => Activated::AskAgain,
             Err(NotDone::Halted(_)) => Activated::Halted,
@@ -377,21 +633,21 @@ impl ConfigAuthority {
         scopes
     }
 
-    /// Hands the record over. Once it is durable, `next` is the latest version and its values are in
-    /// force.
+    /// Hands the records over. Once they are durable, `next` is the latest version and its values
+    /// are in force.
     fn commit(
         &mut self,
         next: Latest,
         causation_id: Option<LinkedId>,
         key: IdempotencyKey,
-        event: Event,
+        events: Vec<Event>,
     ) -> Result<TsNs, NotDone> {
         let Some(config) = EffectiveConfig::of(&next) else {
             // Every value has gone through the check of its setting, so nothing comes here.
             self.in_force.hold(Vec::new());
             return Err(NotDone::NotTaken);
         };
-        match self.recorder.commit(causation_id, key, event) {
+        match self.recorder.commit(causation_id, key, events) {
             Ok(ts_ns) => {
                 self.latest = next;
                 self.in_force.replace(config);
@@ -401,7 +657,7 @@ impl ConfigAuthority {
                 self.in_force.hold(Vec::new());
                 Err(NotDone::NotTaken)
             }
-            // The record may be stored all the same, so what is held stays held.
+            // The records may be stored all the same, so what is held stays held.
             Err(fault) => Err(NotDone::Halted(self.stop(fault))),
         }
     }
@@ -417,6 +673,21 @@ impl ConfigAuthority {
         });
         fault.refused()
     }
+}
+
+/// How much the refusal of a bundle says at most.
+const PROBLEM_CHARS: usize = 300;
+
+/// The noun for a version in a refusal.
+const SETTINGS_VERSION: &str = "settings version";
+
+/// What a version is made for.
+struct Made {
+    command_id: CommandId,
+    key: IdempotencyKey,
+    cause: ConfigCause,
+    /// The name of the command.
+    operation: &'static str,
 }
 
 /// Why the values of a record are not in force.
@@ -464,7 +735,7 @@ impl Recorder {
             ConfigCause::Update => update_key(&applied.version()),
             _ => baseline_key(&applied.version()),
         };
-        self.commit(None, key, Event::ConfigVersionApplied(applied))?;
+        self.commit(None, key, vec![Event::ConfigVersionApplied(applied)])?;
         if cause == ConfigCause::Update {
             tracing::info!("configuration version {version} brings the settings to this build");
         }
@@ -474,30 +745,34 @@ impl Recorder {
     /// Journals that the start puts these waiting values in force.
     fn activate(&mut self, due: ConfigFieldsActivated) -> Result<(), Fault> {
         let (key, event) = (due.key(), Event::ConfigFieldsActivated(due));
-        self.commit(None, key, event).map(drop)
+        self.commit(None, key, vec![event]).map(drop)
     }
 
-    /// Hands the record over and returns its time once it is durable. The authority waits here and
-    /// nowhere else.
+    /// Hands the records over as one item and returns their time once they are durable. The
+    /// authority waits here and nowhere else.
     fn commit(
         &mut self,
         causation_id: Option<LinkedId>,
         idempotency_key: IdempotencyKey,
-        event: Event,
+        events: Vec<Event>,
     ) -> Result<TsNs, Fault> {
-        let ts_ns = self.clock.ts_ns();
-        let record = Record {
-            event_id: EventId::draw(&mut *self.ids, ts_ns).map_err(Fault::Id)?,
-            stream: Stream::Config,
-            ts_ns,
-            mono_ns: self.clock.mono_ns(),
-            causation_id,
-            correlation_id: None,
-            idempotency_key,
-            event,
-        };
-        let seq = self.journal.append(record).map_err(Fault::Journal)?;
-        self.journal.wait_durable(seq).map_err(Fault::Journal)?;
+        let (ts_ns, mono_ns) = (self.clock.ts_ns(), self.clock.mono_ns());
+        let records = events.into_iter().map(|event| {
+            Ok(Record {
+                event_id: EventId::draw(&mut *self.ids, ts_ns)?,
+                stream: Stream::Config,
+                ts_ns,
+                mono_ns,
+                causation_id,
+                correlation_id: None,
+                idempotency_key,
+                event,
+            })
+        });
+        let records = records.collect::<Result<_, _>>().map_err(Fault::Id)?;
+        let handed = self.journal.hand_over(records).map_err(Fault::Journal)?;
+        let durable = self.journal.wait_durable(handed.end.saturating_sub(1));
+        durable.map_err(Fault::Journal)?;
         Ok(ts_ns)
     }
 }
@@ -505,63 +780,15 @@ impl Recorder {
 /// The field ids of a draft with what is wrong with each.
 type Problems = Vec<(String, String)>;
 
-/// Checks the whole draft. Gives each value that differs from the latest version, with what its
-/// class says that it waits for and with its scope. The value in force itself waits for nothing.
-fn check(
-    fields: &[Field<'_>],
-    latest: &Latest,
-    draft: &Edits,
-) -> Result<Vec<(Edit, Scope)>, Problems> {
-    let (mut edits, mut unchanged, mut problems) = (Vec::new(), Vec::new(), Vec::new());
-    for (id, new) in draft {
-        if MODE_FIELDS.contains(&id.as_str()) {
-            let problem = "a command of its own switches it, and never a saved setting";
-            problems.push((id.clone(), problem.to_owned()));
-            continue;
-        }
-        let field = fields.iter().find(|field| field.id == *id);
-        let (Some(field), Some(old)) = (field, latest.values.get(id)) else {
-            problems.push((id.clone(), "the manifest has no such field".to_owned()));
-            continue;
-        };
-        let new = match new.read(field) {
-            Ok(new) => new,
-            Err(error) => {
-                problems.push((id.clone(), error.to_string()));
-                continue;
-            }
-        };
-        if new == *old {
-            let problem = format!("{new} is its value already, so it changes nothing");
-            unchanged.push((id.clone(), problem));
-        } else {
-            let waits_for = if latest.is_in_force(id, &new) {
-                WaitsFor::Nothing
-            } else {
-                waits_for(field.entry)
-            };
-            let edit = Edit {
-                field: id.clone(),
-                value: new,
-                waits_for,
-            };
-            edits.push((edit, Scope::of(field)));
-        }
-    }
-    if !problems.is_empty() {
-        Err(problems)
-    } else if edits.is_empty() {
-        Err(unchanged)
-    } else {
-        Ok(edits)
-    }
-}
-
 /// The name of a draft: the SHA-256 of the number of its base in decimal, one space and its values
 /// as `body` writes them. The number ends at the space, and JSON writes two different sets of
-/// values differently, so no two drafts have the same bytes.
-fn draft_hash(base: u64, edits: &Edits) -> String {
-    let bytes = format!("{base} {}", body(edits));
+/// values differently, so no two drafts have the same bytes. The scanners and strategies of a bundle
+/// follow after one more space, when it has any.
+fn draft_hash(base: u64, edits: &Edits, carried: &[Carried]) -> String {
+    let mut bytes = format!("{base} {}", body(edits));
+    if !carried.is_empty() {
+        bytes = format!("{bytes} {}", bundle::written(carried));
+    }
     hex(PayloadHash::of(bytes.as_bytes()).as_bytes())
 }
 
@@ -582,6 +809,18 @@ impl Refused {
             reason_code,
             evidence: evidence.into_iter().collect(),
         }
+    }
+
+    fn of(why: Reason) -> Self {
+        Self {
+            reason_code: why.code,
+            evidence: in_json(why.evidence),
+        }
+    }
+
+    fn unknown(kind: &str, id: String) -> Self {
+        let evidence = [("kind", kind.into()), ("id", id.into())];
+        Self::new(ReasonCode::UnknownId, evidence)
     }
 
     fn problems(problems: Problems) -> Self {
@@ -729,12 +968,13 @@ impl std::error::Error for StartError {}
 #[cfg(test)]
 pub(crate) mod tests {
     mod activation;
+    pub(crate) mod changes;
 
     use super::*;
     use api::read::config::{answer, section};
     use intellect_core::calendar::ClockTime;
     use intellect_core::config::{
-        Activation, Level, MANIFEST, Range, Scope, Shipped, ValueType, Widget, read,
+        Activation, Level, MANIFEST, MODE_FIELDS, Range, Scope, Shipped, ValueType, Widget, read,
     };
     use intellect_core::id::RandomIds;
     use intellect_core::num::{CurrencyCode, Money, Pct, Px};
@@ -946,6 +1186,7 @@ pub(crate) mod tests {
     fn shown(answer: &Answer) -> Value {
         match answer {
             Answer::DraftSaved(saved) => to_value(saved).unwrap(),
+            Answer::Checked(checked) => to_value(checked).unwrap(),
             Answer::Accepted(accepted) => to_value(accepted).unwrap(),
             Answer::Refused(refused) => json!({
                 "reason_code": refused.reason_code.to_string(),
@@ -993,12 +1234,35 @@ pub(crate) mod tests {
         panic!("asked what is open");
     }
 
+    fn apply_of(hash: &str) -> ConfigApply {
+        ConfigApply {
+            draft_hash: hash.to_owned(),
+            reauth: None,
+        }
+    }
+
+    /// What the owner's side says to a command without the password.
+    fn no_password() -> Password {
+        let evidence = [("operation", EvidenceValue::Text("the command".to_owned()))];
+        Err(Reason::new(ReasonCode::ReauthRequired, evidence))
+    }
+
     /// The answer, and the outcome or null.
     fn apply(authority: &mut ConfigAuthority, n: u8, hash: &str) -> (Value, Value) {
-        let draft_hash = hash.to_owned();
-        let (answer, outcome) =
-            authority.apply(command(n, ConfigApply { draft_hash }), &mut not_asked);
-        (shown(&answer), to_value(outcome).unwrap())
+        let (apply, back) = (command(n, apply_of(hash)), Back::default());
+        let applied = authority.apply(apply, &back, no_password(), &mut not_asked);
+        told(n, applied)
+    }
+
+    /// The answer to command `n`, and its outcome or null. The outcome names the command, and here
+    /// it is without that name.
+    fn told(n: u8, (answer, outcome): (Arc<Answer>, Option<ConfigOutcome>)) -> (Value, Value) {
+        let mut outcome = to_value(outcome).unwrap();
+        if let Some(fields) = outcome.as_object_mut() {
+            let named = fields.remove("command_id");
+            assert_eq!(named.as_ref(), accepted(n).get("command_id"));
+        }
+        (shown(&answer), outcome)
     }
 
     /// Saves the edits with command `n`, applies them with command `n + 1` and returns the outcome.
@@ -1034,7 +1298,7 @@ pub(crate) mod tests {
     }
 
     /// The record of a version that somebody else hands over.
-    pub(super) fn foreign(number: u64, body: &str, changes: Vec<ConfigChange>) -> Record {
+    pub(crate) fn foreign(number: u64, body: &str, changes: Vec<ConfigChange>) -> Record {
         Record {
             event_id: EventId::draw(&mut RandomIds, TsNs(NOW)).unwrap(),
             stream: Stream::Config,
@@ -1214,10 +1478,10 @@ pub(crate) mod tests {
             "9892d4b5bec2c320c46ba559109b25a6898b0501b4c4c6e43ed792429db3fd42",
         ];
         let keep = sent([(KEEP, 15)]);
-        assert_eq!(draft_hash(1, &keep), vectors[0]);
-        assert_eq!(draft_hash(2, &keep), vectors[1]);
+        assert_eq!(draft_hash(1, &keep, &[]), vectors[0]);
+        assert_eq!(draft_hash(2, &keep, &[]), vectors[1]);
         let two = sent([(KEEP, 15), ("a\"b", -1)]);
-        assert_eq!(draft_hash(1, &two), vectors[2]);
+        assert_eq!(draft_hash(1, &two, &[]), vectors[2]);
 
         let temp = Temp::new("name");
         let mut authority = temp.start();
@@ -1284,7 +1548,7 @@ pub(crate) mod tests {
         let manifest = ["a", "b", "c", "d"].map(|id| entry(id, from_0_to_9(Shipped::One(5))));
         let fields = fields(&manifest, &Defined::default());
         let latest = Latest::first(values([("a", 1), ("b", 2), ("c", 3), ("d", 4)]));
-        let check = |edits| check(&fields, &latest, &edits);
+        let check = |edits| check(&fields, &latest, &edits, &Back::default()).edits();
         let edits = check(sent([("d", 9), ("b", 2), ("a", 0)])).unwrap();
         let (next, lines) = after(&latest, edits);
         assert_eq!(lines, [line("a", ["1", "0"]), line("d", ["4", "9"])]);
@@ -1414,7 +1678,7 @@ pub(crate) mod tests {
         let fields = fields(EVERY_TYPE, &Defined::default());
         let check = |latest: &Latest, values: &Value| {
             let draft: ConfigSaveDraft = from_value(json!({"values": values})).unwrap();
-            check(&fields, latest, &draft.values)
+            check(&fields, latest, &draft.values, &Back::default()).edits()
         };
         let problems: BTreeMap<String, String> = from_value(problems).unwrap();
         assert_eq!(check(&first, &outside), Err(problems.into_iter().collect()));
@@ -1531,23 +1795,23 @@ pub(crate) mod tests {
         assert_eq!(apply(&mut authority, 6, &lost).0, unknown(&lost));
         let next = saved(&mut authority, 7, [(KEEP, 18)]);
         // The id is that of the first send, not of this one.
-        let draft_hash = next.clone();
         let resent = CommandEnvelope {
             command_id: command_id(99),
-            ..command(2, ConfigApply { draft_hash })
+            ..command(2, apply_of(&next))
         };
-        let (answer, outcome) = authority.apply(resent, &mut not_asked);
+        let back = Back::default();
+        let (answer, outcome) = authority.apply(resent, &back, no_password(), &mut not_asked);
         assert_eq!(shown(&answer), accepted(2));
         assert!(outcome.is_none());
         assert_eq!(save(&mut authority, 4, [(KEEP, 19)]), accepted(4));
         // The engine used this key itself.
         let own = "1c5701faf4f6392e4ca1eb0c056f5c47411a17e699b327eb23bc161829eee727";
-        let draft_hash = next.clone();
         let with_own_key = CommandEnvelope {
             idempotency_key: own.parse().unwrap(),
-            ..command(8, ConfigApply { draft_hash })
+            ..command(8, apply_of(&next))
         };
-        let (answer, outcome) = authority.apply(with_own_key, &mut not_asked);
+        let done = authority.apply(with_own_key, &back, no_password(), &mut not_asked);
+        let (answer, outcome) = done;
         assert_eq!(shown(&answer), accepted(8));
         assert!(outcome.is_none());
         assert_eq!(temp.stored().0, 3);

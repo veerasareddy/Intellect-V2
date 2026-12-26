@@ -23,7 +23,7 @@ use tauri::webview::InvokeRequest;
 use tauri::{App, Context, Url, WebviewWindow, WebviewWindowBuilder};
 
 /// The operations and the transport calls of 19 §5, as the commands of the shell.
-const COMMANDS: [&str; 45] = [
+const COMMANDS: [&str; 50] = [
     "system_version",
     "system_status",
     "owner_create",
@@ -34,7 +34,12 @@ const COMMANDS: [&str; 45] = [
     "config_schema",
     "config_section",
     "config_save_draft",
+    "config_validate",
     "config_apply",
+    "config_rollback",
+    "config_versions",
+    "config_export",
+    "config_import",
     "mode_get",
     "mode_set_dry_run",
     "mode_set_kill_switch",
@@ -231,7 +236,7 @@ fn t_sec_002_a_call_that_is_not_granted_is_refused_before_any_handler() {
         "plugin:event|emit",
         "plugin:window|close",
         "plugin:webview|create_webview_window",
-        "config_rollback",
+        "config_delete",
     ] {
         assert_refused(page.call(&page.main, APP, command), command);
     }

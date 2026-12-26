@@ -683,12 +683,152 @@ pub fn t_api_068_config_apply<T: Transport>() -> Result<(), Failure> {
     same(&page.apply(7, hash)?, no_draft(hash))
 }
 
+/// What the check says of a change of `backups.keep`, in answer to command `n`.
+fn checked(n: u32, hash: Option<&str>, [old, new]: [i64; 2], problem: Option<&str>) -> Value {
+    let takes_effect = problem.is_none().then_some("NOW");
+    json!({
+        "command_id": id(n), "base": 1, "draft_hash": hash, "valid": problem.is_none(),
+        "fields": [{
+            "field": "backups.keep", "old": old, "new": new, "problem": problem,
+            "takes_effect": takes_effect, "reauth": null,
+        }],
+        "left_out": [], "strategies": [],
+    })
+}
+
+pub fn t_api_067_config_validate<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::open("t-api-067")?;
+    let check =
+        |page: &mut Page<T>, n: u32, body: Value| page.request("config.validate", command(n, body));
+    let of_15 = json!({"draft_hash": DRAFT_15});
+    same(&check(&mut page, 1, of_15.clone())?, no_draft(DRAFT_15))?;
+    page.save(2, json!({"backups.keep": 15}))?;
+    let found = check(&mut page, 3, of_15.clone())?;
+    same(&found, checked(3, Some(DRAFT_15), [14, 15], None))?;
+    // Nothing has changed, and the draft is held still.
+    page.section_is(1, 14)?;
+    // The way back to a version is checked before it is taken, with what the owner has corrected.
+    let back = json!({"rollback_to": 1, "values": {"backups.keep": 16}});
+    same(
+        &check(&mut page, 4, back)?,
+        checked(4, None, [14, 16], None),
+    )?;
+    let missing = json!({"rollback_to": 7, "values": {}});
+    same(
+        &check(&mut page, 5, missing)?,
+        unknown("settings version", "7"),
+    )?;
+    same(&page.apply(6, DRAFT_15)?, accepted(6))?;
+
+    let mut page = Page::<T>::open("t-api-067-refused")?;
+    let saved = page.save(1, json!({"backups.keep": 2}))?;
+    let hash = is_text(part(&saved, "/draft_hash"))?;
+    let found = check(&mut page, 2, json!({"draft_hash": hash}))?;
+    let problem = "2 is outside the bounds 3 to 90";
+    same(&found, checked(2, Some(hash), [14, 2], Some(problem)))?;
+    // A draft that failed the check is held no longer.
+    same(&page.apply(3, hash)?, no_draft(hash))
+}
+
+pub fn t_api_069_config_rollback<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::open("t-api-069")?;
+    page.change(1, 15)?;
+    let back = |page: &mut Page<T>, n: u32, version: u64, base: u64| {
+        let body = json!({"version": version, "values": {}, "base": base});
+        page.request("config.rollback", command(n, body))
+    };
+    // The owner has seen the check of another latest version.
+    let other = unknown("settings version", "1");
+    same(&back(&mut page, 3, 1, 1)?, other)?;
+    let missing = unknown("settings version", "9");
+    same(&back(&mut page, 4, 9, 2)?, missing)?;
+    page.section_is(2, 15)?;
+    same(&back(&mut page, 5, 1, 2)?, accepted(5))?;
+    // It is a new version with the values of the first.
+    page.section_is(3, 14)?;
+    same(&back(&mut page, 5, 1, 2)?, accepted(5))?;
+    page.section_is(3, 14)
+}
+
+pub fn t_api_070_config_versions<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::open("t-api-070")?;
+    page.change(1, 15)?;
+    let found = page.request("config.versions", json!({}))?;
+    let part_of = |index: usize, name: &str| part(&found, &format!("/versions/{index}/{name}"));
+    let version = |index: usize, number: u64, cause: &str, changes: Value| {
+        let applied = is_text(part_of(index, "applied"))?;
+        // In New York. The text of the moment itself is checked where the time is given.
+        let has_zone = ["-05:00", "-04:00"]
+            .iter()
+            .any(|zone| applied.ends_with(zone));
+        if applied.len() != 25 || !has_zone {
+            return Err(different("a time of New York", &applied.into()));
+        }
+        Ok(json!({
+            "version": number, "cause": cause,
+            "applied_ts_ns": is_time(part_of(index, "applied_ts_ns"))?,
+            "applied": applied,
+            "changes": changes,
+        }))
+    };
+    let change = json!([{"field": "backups.keep", "old": 14, "new": 15, "reason": null}]);
+    let expected = [
+        version(0, 2, "OWNER_EDIT", change)?,
+        version(1, 1, "DEFAULTS", json!([]))?,
+    ];
+    same(&found, json!({"versions": expected}))
+}
+
+pub fn t_api_071_config_export<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::open("t-api-071")?;
+    page.change(1, 15)?;
+    let found = page.request("config.export", json!({}))?;
+    let bundle = is_text(part(&found, "/bundle"))?;
+    same(&found, json!({"bundle": bundle}))?;
+    let bundle = read(Ok(bundle.to_owned()))?;
+    same(part(&bundle, "/format"), "intellect-settings".into())?;
+    same(part(&bundle, "/format_version"), 1.into())?;
+    is_text(part(&bundle, "/build"))?;
+    is_text(part(&bundle, "/sha256"))?;
+    same(part(&bundle, "/values/backups.keep"), 15.into())
+}
+
+pub fn t_api_072_config_import<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::open("t-api-072")?;
+    page.change(1, 15)?;
+    let exported = page.request("config.export", json!({}))?;
+    let bundle = is_text(part(&exported, "/bundle"))?;
+    page.change(3, 16)?;
+    let import = |page: &mut Page<T>, n: u32, bundle: &str| {
+        page.request(
+            "config.import",
+            command(n, json!({"bundle": bundle, "values": {}})),
+        )
+    };
+    let found = import(&mut page, 5, bundle)?;
+    let hash = is_text(part(&found, "/draft_hash"))?;
+    same(&found, json!({"command_id": id(5), "draft_hash": hash}))?;
+    // It is a draft and nothing more until it is applied.
+    page.section_is(3, 16)?;
+    let damaged = import(&mut page, 6, &bundle.replace(":15", ":17"))?;
+    let problem = "the file was changed after Intellect wrote it. Use the one that was exported, \
+                   or export again";
+    let message = "This file is not a complete settings export of Intellect, or it was damaged. \
+                   Nothing was changed. Choose another file, or export the settings again";
+    let evidence = json!({"problem": problem});
+    is_refusal(&damaged, "BUNDLE_NOT_READABLE", message, evidence)?;
+    same(&page.apply(7, hash)?, accepted(7))?;
+    page.section_is(4, 15)
+}
+
 pub fn t_api_165_topic_config<T: Transport>() -> Result<(), Failure> {
     let mut page = Page::<T>::open("t-api-165")?;
     let snapshot = |version: u64| json!({"version": version, "waiting": []});
-    let rejected = |problem: &str| {
+    // Each outcome names the command that it answers.
+    let rejected = |n: u32, problem: &str| {
         json!({
             "state": "REJECTED",
+            "command_id": id(n),
             "reason_code": "CONFIG_VALIDATION_FAILED",
             "evidence": {
                 "target": "config",
@@ -707,22 +847,22 @@ pub fn t_api_165_topic_config<T: Transport>() -> Result<(), Failure> {
     is_event(&first, "snapshot", seq, snapshot(1))?;
 
     page.change(1, 15)?;
-    let is_applied = |event: &Value, seq: u64, version: u64, waiting: &Value| {
+    let is_applied = |event: &Value, seq: u64, n: u32, version: u64, waiting: &Value| {
         let applied_ts_ns = is_time(part(event, "/data/applied_ts_ns"))?;
         let applied = json!({
-            "state": "APPLIED", "version": version, "applied_ts_ns": applied_ts_ns,
-            "waiting": waiting,
+            "state": "APPLIED", "command_id": id(n), "version": version,
+            "applied_ts_ns": applied_ts_ns, "waiting": waiting,
         });
         is_event(event, "delta", seq, applied)
     };
-    is_applied(&page.next_event()?, seq + 1, 2, &json!([]))?;
+    is_applied(&page.next_event()?, seq + 1, 2, 2, &json!([]))?;
 
     // The same apply again and an apply that is refused have no outcome: the next number is that of
     // the next outcome.
     same(&page.apply(2, DRAFT_15)?, accepted(2))?;
     same(&page.apply(3, "none")?, no_draft("none"))?;
     page.change(4, 2)?;
-    let outside = rejected("2 is outside the bounds 3 to 90");
+    let outside = rejected(5, "2 is outside the bounds 3 to 90");
     is_event(&page.next_event()?, "delta", seq + 2, outside)?;
 
     page.done(json!({"op": "resync", "topic": "config"}))?;
@@ -737,7 +877,7 @@ pub fn t_api_165_topic_config<T: Transport>() -> Result<(), Failure> {
     // A draft can hold a value of any type. The check refuses it for a setting of another type.
     for (n, seq, wrong) in [(8, seq + 4, json!("15")), (10, seq + 5, json!([]))] {
         page.change(n, wrong)?;
-        let other_type = rejected("the setting does not take such a value");
+        let other_type = rejected(n + 1, "the setting does not take such a value");
         is_event(&page.next_event()?, "delta", seq, other_type)?;
         page.section_is(3, 16)?;
     }
@@ -750,7 +890,7 @@ pub fn t_api_165_topic_config<T: Transport>() -> Result<(), Failure> {
     let waiting = json!([{
         "field": id, "in_force": 10, "value": 5, "version": 4, "waits_for": "RESTART",
     }]);
-    is_applied(&page.next_event()?, seq + 6, 4, &waiting)?;
+    is_applied(&page.next_event()?, seq + 6, 13, 4, &waiting)?;
     page.done(json!({"op": "resync", "topic": "config"}))?;
     let state = json!({"version": 4, "waiting": waiting});
     is_event(&page.next_event()?, "snapshot", seq + 6, state)?;
@@ -1357,7 +1497,12 @@ pub fn t_apireq_010_every_operation<T: Transport>() -> Result<(), Failure> {
         "T-API-064",
         "T-API-065",
         "T-API-066",
+        "T-API-067",
         "T-API-068",
+        "T-API-069",
+        "T-API-070",
+        "T-API-071",
+        "T-API-072",
         "T-API-165",
         "T-API-009",
         "T-API-011",
@@ -1493,6 +1638,25 @@ pub fn t_a_018_refusals<T: Transport>() -> Result<(), Failure> {
             command(1, json!({"section": section, "draft_hash": DRAFT_15})),
             "body",
         ),
+        ("config.validate", command(1, json!({})), "body"),
+        // A check is of a draft or of a rollback, and never of both.
+        (
+            "config.validate",
+            command(
+                1,
+                json!({"draft_hash": DRAFT_15, "rollback_to": 1, "values": {}}),
+            ),
+            "body",
+        ),
+        // Without the version that the owner compared with.
+        (
+            "config.rollback",
+            command(1, json!({"version": 1, "values": {}})),
+            "body",
+        ),
+        ("config.versions", json!({"more": 1}), "request"),
+        ("config.export", json!({"more": 1}), "request"),
+        ("config.import", command(1, json!({"values": {}})), "body"),
         ("owner.finish_setup", command(1, json!({})), "body"),
         ("mode.get", json!({"environment": "paper"}), "request"),
         ("safety.state", json!({"more": 1}), "request"),
