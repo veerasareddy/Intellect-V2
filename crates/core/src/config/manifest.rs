@@ -148,7 +148,8 @@ pub const MANIFEST: &[Entry] = &[
         section: "Owner Profile",
         label: "Stay signed in for",
         help: "When you have not used Intellect for this many hours, it locks and asks for your \
-               password again. An open trade goes on as before while it is locked.",
+               password again. Only looking at prices and option figures does not count as use. An \
+               open trade goes on as before while it is locked.",
         level: Level::Basic,
         value_type: ValueType::Int(Range {
             min: 1,

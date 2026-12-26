@@ -353,6 +353,7 @@ mod tests {
         take_the_id_of_the_owner,
     };
     use crate::owner::store::{MARKER, SecretStore, StoreError, owner_item};
+    use api::ops::OPERATIONS;
     use api::ops::session::Secret;
     use intellect_core::event::{Event, OwnerProfileChanged, Stream};
     use intellect_core::id::{InstallId, SeededIds};
@@ -966,6 +967,28 @@ mod tests {
         assert!(install.is_open());
         assert_eq!(install.logout(), install.accepted());
         assert!(!install.is_open());
+    }
+
+    /// A page that stays open asks again and again, and nobody has to sit there.
+    #[test]
+    fn a_question_about_the_market_does_not_move_the_end_of_a_session() {
+        let markets = OPERATIONS
+            .iter()
+            .filter(|one| one.name.starts_with("market.") || one.owner == "MarketHub");
+        let markets: Vec<_> = markets.map(|one| one.name).collect();
+        for name in ["market.intelligence", "tracking.market_context"] {
+            assert!(markets.contains(&name), "{markets:?}");
+        }
+        for name in markets {
+            let (install, _) = Install::with_owner("owner-market");
+            install.wait(12 * HOUR - 1);
+            let answer = send(&install.engine, &call(name, json!({})));
+            assert_ne!(answer["reason_code"], "NOT_LOGGED_IN", "{name}");
+            install.wait(1);
+            let answer = send(&install.engine, &call(name, json!({})));
+            assert_eq!(answer["reason_code"], "NOT_LOGGED_IN", "{name}");
+            assert!(!install.is_open(), "{name}");
+        }
     }
 
     #[test]

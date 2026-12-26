@@ -105,14 +105,19 @@ impl fmt::Display for Unknown {
         let text = match self {
             Self::NoSession => "the calendar knows no session for this moment",
             Self::NoPrice => "the instrument has no price yet",
-            Self::NoOptions => "no calls and puts that expire in this session are watched",
+            Self::NoOptions => {
+                "the calls and the puts that expire in this session are not both loaded"
+            }
             Self::Missing { part, have, of } => {
                 return write!(
                     f,
-                    "the {part} is known for {have} of {of} options, and the figure needs them all"
+                    "the {part} is missing for {} of {of} options",
+                    of.saturating_sub(*have)
                 );
             }
-            Self::NotAtTheMoney => "no two neighbouring strikes have a delta of 0.50 between them",
+            Self::NotAtTheMoney => {
+                "the loaded options do not lie on both sides of the money (delta 0.50)"
+            }
             Self::NoneInTheBand => "no option has a delta between 0.10 and 0.70",
             Self::NoQuote => "the option at the money has no bid and ask",
             Self::NoPriorClose => "the close of the session before is not stored",
@@ -124,7 +129,7 @@ impl fmt::Display for Unknown {
                 );
             }
             Self::NoIvHistory => {
-                "it ranks the ATM IV among those of 252 sessions, and none of them is kept yet"
+                "this needs the implied volatility of 252 earlier sessions, and none is stored yet"
             }
             Self::NoCallsTraded => "no call between delta 0.10 and 0.70 was traded today",
             Self::NoOpenInterest => "no option has any open interest",
@@ -132,19 +137,18 @@ impl fmt::Display for Unknown {
             Self::Warming { ready, of } => {
                 return write!(
                     f,
-                    "warming: {ready} of {of} strikes have a delta and a complete history, and at \
-                     least {STRIKES_NEEDED} are needed"
+                    "not enough data yet: {ready} of {of} strikes have a delta and a complete \
+                     history, and at least {STRIKES_NEEDED} are needed"
                 );
             }
             Self::FewBars { have } => {
                 return write!(
                     f,
-                    "warming: the strikes have {have} two-minute bars of today in common, and \
-                     {BARS_NEEDED} are needed"
+                    "not enough data yet today: {have} of the {BARS_NEEDED} two-minute bars needed"
                 );
             }
             Self::NothingToCompare => "what it would be compared with is zero",
-            Self::OutOfRange => "a number is too large to compute with, which is a defect",
+            Self::OutOfRange => "this figure could not be worked out, which should never happen",
         };
         f.write_str(text)
     }
