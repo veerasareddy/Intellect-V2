@@ -1036,7 +1036,7 @@ and the reason when it is stopped (REQ-RSH-002, REQ-MD-024).
 `QUERY player.sessions` lists the recorded and synthetic sessions, each with its kind. `COMMAND
 player.control` `{ "action": "LOAD", "session": "…", "start_capital": "…", "runs": "SHIPPED" | "OWN" }`
 enters a session, and `{ "action": "PLAY" | "PAUSE" | "STEP" | "LEAVE" }` drives or ends it (33 §5).
-`start_capital` is the owner's input in USD: a LOAD without it, or with zero or less, is refused with
+`start_capital` is the owner's input in USD: a LOAD without it, with zero or less, or with more than 1,000,000,000 USD (ADR-0056), is refused with
 `INVALID_SHAPE`, and the page proposes no figure. `runs` names the settings and definitions that play: the
 shipped ones, or a copy of the owner's. `SHIPPED` for a recorded session, and `OWN` for the sample day
 while no strategy of the owner is ACTIVE, are refused with `INVALID_SHAPE`. The first LOAD ends the

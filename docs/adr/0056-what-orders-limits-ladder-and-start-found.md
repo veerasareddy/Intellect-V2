@@ -156,7 +156,7 @@ Points 24 to 29 came later, so their numbers stand out of order.
 22. **The page.** What the host and the page do around the heartbeat is written down as built (19 §5, M1-98). A question that a page asks by itself is no activity and does not keep the app unlocked (21 §5, built for the market; M1-70 for the rest). A Quit
     that waits for the check of the data is carried in one new field, `quit_waits` of `system.status`; the start page shows it (M1-108).
 27. **What the page of the sample day could not know.** A locked page could not tell that a session is loaded, so it could not show "Leave", as 33 §5 asks. `system.status` gets `session`, with the session and its kind. The topic `player` gets
-    `over`, true from the last message of the day on. Two things are written down as built: a start that fails rejects every call with `{"start_failed": reason}`, and `not_loaded` also ends with a LOAD that is refused. *Built by* M1-42; the page by M1-72.
+    `over`, true from the last message of the day on. Two things are written down as built: a start that fails rejects every call with `{"start_failed": reason}`, and `not_loaded` also ends with a LOAD that is refused. The starting capital gets an upper bound of 1,000,000,000 USD, so that no money of a run leaves the range that can be stored (19 §4). *Built by* M1-42; the page by M1-72.
 23. **Four reason codes.** Each task writes its entry into 05 §5 with its refusal path. `SESSION_NOT_LOADED` is the reason in `not_loaded` when no other code fits. Its text is true in all its cases: no data to copy or read, a data file that needs
     this build's form first, no folder for the run, or any other cause that keeps the run from beginning.
 
