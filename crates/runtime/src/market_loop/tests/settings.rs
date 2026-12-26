@@ -38,9 +38,11 @@ const NOT_YET: [&str; 13] = [
 /// strategies the shipped one counts for all of them.
 const OF_A_STRATEGY: &str = "lane.{lane}.vog.min_bars";
 
-/// The stop ladder and the shields read them (M1-31, M1-32), and this engine has trades from M1-43
-/// on. Until then the tests of both in `trading` show what each of them does.
-const OF_A_TRADE: [&str; 19] = [
+/// The stop ladder, the shields and the window before the close read them (M1-31, M1-32, M1-34),
+/// and this engine has trades from M1-43 on. Until then the tests in `trading` show what each of
+/// them does.
+const OF_A_TRADE: [&str; 20] = [
+    "expiry.liquidation_offset_min",
     "shield.{shield}.hard_stop_pct",
     "shield.{shield}.time_stop_minutes",
     "shield.{shield}.time_stop_trail_pct",
@@ -65,7 +67,7 @@ const OF_A_TRADE: [&str; 19] = [
 /// The settings of a scanner and of a strategy stand in its versions, and no version of the
 /// settings holds one. Each has the test that shows what it does to a signal, a size or an order.
 /// Whether that test begins at the setting is for the reader of a change: nothing here can tell.
-const OF_A_DEFINITION: [(&str, &str); 31] = [
+const OF_A_DEFINITION: [(&str, &str); 32] = [
     (
         "scanner.{scanner}.enabled",
         "t_fsm_196_t_fsm_197_a_pause_ends_the_evaluation_and_a_resume_begins_it_again",
@@ -151,6 +153,10 @@ const OF_A_DEFINITION: [(&str, &str); 31] = [
         "lane.{lane}.cooldown_minutes",
         "t_sig_013_a_strategy_cools_for_its_minutes_after_a_trade",
     ),
+    (
+        "lane.{lane}.hold_to_cash_settlement",
+        "the_window_leaves_what_a_strategy_holds_to_settlement",
+    ),
 ];
 const OF_A_BAND: &str = "t_sig_003_both_ends_of_the_premium_band_and_of_the_delta_range_are_inside";
 const OF_THE_DATA_RULES: &str = "t_sig_007_each_data_rule_has_the_number_of_the_strategy";
@@ -161,11 +167,10 @@ const OF_THE_WINDOWS: &str =
     "t_areq_032_a_window_includes_its_start_and_excludes_its_end_in_its_own_zone";
 
 /// Nothing obeys these yet. Each has the task that will read it, and the line goes up there with it.
-const WAITS_FOR: [(&str, &str); 4] = [
+const WAITS_FOR: [(&str, &str); 3] = [
     ("lane.{lane}.max_concurrent", "M1-44"),
     ("lane.{lane}.wealth_plan", "M1-44"),
     ("lane.{lane}.per_trade_risk_pct", "M1-44"),
-    ("lane.{lane}.hold_to_cash_settlement", "M1-34"),
 ];
 
 /// Those that have nothing to do with the market.

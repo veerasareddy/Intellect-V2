@@ -104,6 +104,19 @@ impl<'a> Bound<'a> {
         sells.filter(move |order| chain.contains(&order.created().trade_id))
     }
 
+    /// The entries of this trade, and of those that it continues, that can still fill.
+    pub(super) fn entries_of(
+        self,
+        share: &Allocation,
+    ) -> impl Iterator<Item = &'a Order> + use<'a> {
+        let chain = self.trades.chain(share.id.trade_id);
+        let entries = self
+            .orders
+            .all()
+            .filter(|order| order.created().purpose == OrderPurpose::Entry && order.open_qty() > 0);
+        entries.filter(move |order| chain.contains(&order.created().trade_id))
+    }
+
     /// Every sell of the engine in the contract that can still fill, whichever trade it is of.
     fn sells_on(self, exposure: &'a ExposureKey) -> impl Iterator<Item = &'a Order> {
         let is_in = |order: &&Order| {

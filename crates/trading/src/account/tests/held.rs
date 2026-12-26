@@ -7,7 +7,9 @@ use super::hold::nameless;
 use super::ladder::{Leaving, MINUTE, no_record};
 use super::ledger::{SECOND, told_of};
 use super::others::{owners_end, owners_sell, sell};
+use super::owner_exit::limits;
 use super::protection::manual_of;
+use super::shield::{day, guarded, is_at};
 use super::trade::{NOTHING, holds};
 use super::unknown::settled_with_the_broker;
 use super::*;
@@ -882,14 +884,15 @@ fn t_fsm_370_an_order_that_became_too_large_goes_once_more_for_the_room() {
     assert_eq!(trade.leaves(), [TOO_MUCH, "sell 1 at 0.48"]);
 }
 
-/// A cancel by somebody else says nothing about a bound, so it uses up no try.
+/// A cancel by somebody else says nothing about a bound, so it uses up no try. The owner's own cancel
+/// is a takeover and ends the exit (T-FSM-296).
 #[test]
 fn t_fsm_370_a_cancel_of_another_cause_does_not_count() {
     let mut trade = of_eleven();
     for order in [3, 4, 5] {
         let is_cancelled = What::Cancel {
             order_id: trade.orders[order - 1],
-            cause: CancelCause::Owner,
+            cause: CancelCause::KillSwitch,
         };
         let goes_on = [
             &format!("not sent {order} CANCELLED_BEFORE_SEND"),
@@ -1104,6 +1107,107 @@ fn t_fsm_308_an_order_that_meets_a_contract_set_apart_goes_on_once() {
     trade.does(owners_end("502", ReportedStatus::Cancelled, 0));
     trade.waits(MINUTE);
     assert_eq!(trade.stood(), refused);
+}
+
+/// The owner's own order gets no try at the owner's price, whether a stop stands or not
+/// (T-FSM-292, T-FSM-293). It uses none either: the round after it still has its one.
+#[test]
+fn t_fsm_370_the_owners_own_order_has_no_try_and_uses_none() {
+    let mut trade = of_eleven();
+    let own = ["not sent 3 CANCELLED_BEFORE_SEND", "sell 11 at 1.30"];
+    assert_eq!(limits(&mut trade, 130)[..2], own);
+    trade.does(holds(10));
+    let round = ["not sent 4 SELL_WOULD_EXCEED_LONG", RUNG, "RUNG0"];
+    assert_eq!(trade.last_leaves(), round);
+    trade.fills(1, "C", 1);
+    trade.does(holds(5));
+    let once_more = ["not sent 5 SELL_WOULD_EXCEED_LONG", "sell 5 at 0.48"];
+    assert_eq!(trade.leaves(), once_more);
+    trade.fills(1, "D", 1);
+    trade.does(holds(4));
+    let refused = held("RUNG0", ReasonCode::SellWouldExceedLong);
+    let second = ["not sent 6 SELL_WOULD_EXCEED_LONG", &refused];
+    assert_eq!(trade.leaves(), second);
+
+    let mut trade = Leaving::holding(4, 20);
+    trade.bids(50);
+    trade.stops();
+    trade.arrives(2);
+    trade.fills(2, "S", 4);
+    trade.does(holds(3));
+    trade.fills(1, "B", 11);
+    assert_eq!(limits(&mut trade, 130), ["sell 11 at 1.30", "OWNER_ORDER"]);
+    trade.does(holds(10));
+    assert_eq!(trade.leaves(), [TOO_MUCH, "DONE"]);
+    assert_eq!(trade.exit().not_closed(), Some(NotClosed::OwnersEnded));
+    assert_eq!(trade.waits(MINUTE), NOTHING);
+}
+
+/// Two orders in a row were too much, so the exit is held. The owner's own order comes over it. It
+/// is order number 5 and waits for its record.
+fn over_two_refusals() -> Leaving {
+    let mut trade = of_eleven();
+    trade.does(holds(4));
+    trade.leaves();
+    trade.fills(1, "C", 1);
+    trade.does(holds(2));
+    trade.leaves();
+    let refused = held("RUNG0", ReasonCode::SellWouldExceedLong);
+    assert_eq!(trade.stood(), refused);
+    assert_eq!(limits(&mut trade, 130), ["sell 2 at 1.30", "OWNER_ORDER"]);
+    trade
+}
+
+/// "Only a released order gives a new one": a new round alone does not, and the owner's own order
+/// does, when it has left.
+#[test]
+fn t_fsm_370_a_new_round_has_a_try_only_after_an_order_that_left() {
+    let refused = held("RUNG0", ReasonCode::SellWouldExceedLong);
+    let mut trade = over_two_refusals();
+    let round = [
+        "not sent 5 CANCELLED_BEFORE_SEND",
+        "sell 2 at 0.48",
+        "RUNG0",
+    ];
+    assert_eq!(trade.exits_by(StopExit::MaxHold), round);
+    trade.fills(1, "D", 1);
+    trade.does(holds(1));
+    let not_sent = "not sent 6 SELL_WOULD_EXCEED_LONG";
+    assert_eq!(trade.last_leaves(), [not_sent, &refused]);
+
+    let mut trade = over_two_refusals();
+    trade.arrives(5);
+    trade.exits_by(StopExit::MaxHold);
+    trade.leaves();
+    assert_eq!(trade.is_cancelled(5, 0), ["sell 2 at 0.48", "RUNG0"]);
+    trade.fills(1, "D", 1);
+    trade.does(holds(1));
+    assert_eq!(trade.leaves(), [not_sent, "sell 1 at 0.48"]);
+}
+
+/// The same when the stop is decided in the very step in which the owner's order leaves.
+#[test]
+fn t_fsm_370_an_order_that_leaves_under_a_new_stop_counts() {
+    let mut trade = guarded(day);
+    trade.bids(48);
+    trade.leaves();
+    assert_eq!(trade.is_cancelled(2, 0), ["sell 10 at 0.46", "RUNG0"]);
+    for (number, qty) in [("501", 5), ("502", 3)] {
+        trade.does(owners_sell(number, qty));
+        trade.waits(100 * MS);
+    }
+    assert_eq!(trade.stood(), held("RUNG0", ReasonCode::SellOverlap));
+    assert_eq!(limits(&mut trade, 60), ["sell 2 at 0.60", "OWNER_ORDER"]);
+    is_at(&mut trade, 60 * MINUTE);
+    assert_eq!(trade.last_leaves(), ["CLEARING RUNG0"]);
+    assert_eq!(trade.works(5, 0), ["cancel 5 STOP_LADDER"]);
+    trade.leaves();
+    let market = ["sell 2 at the market", "MKT"];
+    assert_eq!(trade.is_cancelled(5, 0), market);
+    trade.does(owners_sell("503", 1));
+    trade.waits(100 * MS);
+    assert_eq!(trade.stood(), "MKT");
+    assert_eq!(trade.order(7).created().terms.qty.get(), 1);
 }
 
 /// No event takes such a refusal back. The time after which the step is tried again is M1-90.

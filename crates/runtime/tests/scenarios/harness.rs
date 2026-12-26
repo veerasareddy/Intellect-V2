@@ -25,8 +25,9 @@ use intellect_core::signal_types::{
 };
 use intellect_core::time::{Clock, MonoNs, SystemClock, TsNs, VirtualClock};
 use intellect_core::trading_types::{
-    CancelCause, LadderState, NativeId, OrderClass, OrderLookup, OrderState, OrderTerms,
-    QuestionNo, ReplaceMode, ReportedStatus, StopExit, TimeInForce, VenueCapabilities, VenueQuery,
+    CancelCause, LadderState, NativeId, OrderClass, OrderLookup, OrderPurpose, OrderState,
+    OrderTerms, QuestionNo, ReplaceMode, ReportedStatus, StopExit, TimeInForce, VenueCapabilities,
+    VenueQuery,
 };
 use market::registry::Registry;
 use runtime::trading_core::by_hand::{ByHand, Run};
@@ -40,7 +41,7 @@ use std::{env, fs, process};
 use storage::journal::{Answer, CHECKPOINT_THRESHOLD, JournalWriter};
 use storage::paths::DataDir;
 use storage::read::Reader;
-use trading::account::{Account, Exit, Lent, Restored, What};
+use trading::account::{Account, Exit, Lent, LimitAt, Policy, Restored, What};
 use trading::risk::intent::{ApprovedIntent, Entry, Intent, PlanStep};
 
 /// It trades until 15:00 in Chicago, and a scenario starts four hours before that.
@@ -153,6 +154,8 @@ impl Store {
 
 pub struct Harness {
     registry: Registry,
+    /// The one that is traded, and quoted.
+    contract: &'static str,
     clock: Arc<VirtualClock>,
     start: i64,
     /// Since the start, the same on both clocks.
@@ -168,6 +171,8 @@ pub struct Harness {
     above_since: Option<i64>,
     /// Whether a buy is one of a strategy with the Day Shield. If not, it is the owner's own.
     has_a_shield: bool,
+    /// How long an entry of a strategy waits for its fill, in seconds.
+    entry_timeout_s: u32,
     core: ByHand,
     changes: BTreeMap<String, SettingValue>,
     store: Store,
@@ -226,8 +231,26 @@ impl Harness {
         harness
     }
 
+    /// The same on this contract, and nothing that goes by the time comes before the window: neither
+    /// a rule of the shield nor the end of an entry that waits.
+    pub fn until_the_window(contract: &'static str, seed: u64) -> Self {
+        const DAY_IN_MINUTES: i64 = 24 * 60;
+        let never = SettingValue::Int(DAY_IN_MINUTES);
+        let changes = [
+            ("stale_sell_enabled", SettingValue::Flag(false)),
+            ("time_stop_minutes", never.clone()),
+            ("max_hold_minutes", never),
+        ];
+        let changes = changes.map(|(id, value)| (format!("shield.day.{id}"), value));
+        let mode = ReplaceMode::CancelThenPlace;
+        let mut harness = Self::of(contract, 1_000_000, seed, None, mode, changes.into());
+        harness.has_a_shield = true;
+        harness.entry_timeout_s = 24 * 3_600;
+        harness
+    }
+
     fn of(
-        contract: &str,
+        contract: &'static str,
         dollars: i128,
         seed: u64,
         crash: Option<Crash>,
@@ -267,6 +290,7 @@ impl Harness {
         let core = begin(&registry, &clock, &ids, &line, &store, &changes, None);
         let mut harness = Self {
             registry,
+            contract,
             clock,
             start,
             now: 0,
@@ -276,6 +300,7 @@ impl Harness {
             forgives: Duration::ZERO,
             above_since: None,
             has_a_shield: false,
+            entry_timeout_s: 300,
             core,
             changes,
             store,
@@ -321,7 +346,7 @@ impl Harness {
         for _ in 0..2 {
             let intent = intent(buy, self.at());
             let intent = match self.has_a_shield {
-                true => of_a_strategy(intent),
+                true => of_a_strategy(intent, self.entry_timeout_s),
                 false => intent,
             };
             let entry = What::Entry {
@@ -462,6 +487,27 @@ impl Harness {
         });
     }
 
+    /// The owner wants to be out of the trade that this order has entered.
+    pub fn flattens(&mut self, entry: OrderId) {
+        self.takes(What::Flatten(self.trade_of(entry)));
+    }
+
+    /// The same at a limit of the owner's own.
+    pub fn exits_at(&mut self, entry: OrderId, limit: &str) {
+        self.takes(What::LimitExit {
+            trade_id: self.trade_of(entry),
+            at: LimitAt::Price(px(limit)),
+        });
+    }
+
+    /// The owner says who manages the trade that this order has entered.
+    pub fn sets(&mut self, entry: OrderId, policy: Policy) {
+        self.takes(What::Policy {
+            trade_id: self.trade_of(entry),
+            policy,
+        });
+    }
+
     fn trade_of(&self, entry: OrderId) -> TradeId {
         let mut created = self.records.iter().filter_map(|it| match &it.event {
             Event::OrderCreated(it) if it.order_id == entry => Some(it.trade_id),
@@ -473,7 +519,7 @@ impl Harness {
     /// The market shows this bid to the engine. The broker fills an exit only when the test says
     /// so.
     pub fn bids(&mut self, price: &str) {
-        let shown = option(CALL, price, None, self.at());
+        let shown = option(self.contract, price, None, self.at());
         self.core.to_core().quote(Arc::new(shown));
         self.laps();
     }
@@ -557,6 +603,25 @@ impl Harness {
     }
 
     // What a scenario sees.
+
+    /// The moment that it is, in seconds since 1970 UTC.
+    pub const fn second(&self) -> i64 {
+        (self.start + self.now) / 1_000_000_000
+    }
+
+    /// The reason that each order of this side was created for (13 §2), the oldest first.
+    pub fn purposes(&self, side: Side) -> Vec<String> {
+        let created = self.records.iter().filter_map(|it| match &it.event {
+            Event::OrderCreated(it) if it.terms.side == side => Some(it),
+            _ => None,
+        });
+        created
+            .map(|it| match it.purpose {
+                OrderPurpose::Protect(mark) | OrderPurpose::Exit(mark) => mark.to_string(),
+                purpose => format!("{purpose:?}"),
+            })
+            .collect()
+    }
 
     /// Where the exit of the trade stands that this order has entered: its state, and the code of
     /// what holds it.
@@ -706,6 +771,13 @@ impl Harness {
         }
     }
 
+    /// The engine ends when it has done all that it had to, and another one takes over.
+    pub fn restart(&mut self) {
+        let last = self.records.len() as u64;
+        self.ends((last + 1, last), End::After);
+        self.laps();
+    }
+
     /// The engine ends in the step that has made these records, and another one takes over what the
     /// journal has by then.
     fn ends(&mut self, (first, last): (u64, u64), how: End) {
@@ -738,7 +810,7 @@ impl Harness {
             &self.line,
             &self.store,
             &self.changes,
-            Some(&self.records),
+            Some((&self.records, self.entry_timeout_s)),
         );
         self.goes_on();
         // The comparison after a reconnect asks this (T-FSM-079). It comes with M1-35.
@@ -759,7 +831,8 @@ pub struct Proposed {
     pub order_id: Option<OrderId>,
 }
 
-/// The core on this journal. `before`: what an engine before it has written there.
+/// The core on this journal. `before`: what an engine before it has written there, and how long an
+/// entry of a strategy waits, in seconds.
 fn begin(
     registry: &Registry,
     clock: &Arc<VirtualClock>,
@@ -767,7 +840,7 @@ fn begin(
     line: &Line,
     store: &Store,
     changes: &BTreeMap<String, SettingValue>,
-    before: Option<&[Record]>,
+    before: Option<(&[Record], u32)>,
 ) -> ByHand {
     let core = ByHand::start(Run {
         clock: Arc::<VirtualClock>::clone(clock) as Arc<dyn Clock>,
@@ -778,19 +851,20 @@ fn begin(
         venue: Box::new(line.clone()),
         account: simulated(),
         stands_for: STANDS_FOR,
-        restored: before.map(|records| restored(registry, records)),
-        last_recorded: before.and_then(last_number),
+        restored: before.map(|(records, timeout_s)| restored(registry, records, timeout_s)),
+        last_recorded: before.and_then(|(records, _)| last_number(records)),
         changes: changes.clone(),
         plan: Arc::new(plan()),
     });
     core.unwrap()
 }
 
-fn restored(registry: &Registry, records: &[Record]) -> Restored {
+fn restored(registry: &Registry, records: &[Record], timeout_s: u32) -> Restored {
+    let timeout = Duration::from_secs(timeout_s.into());
     let lent = Lent {
         series: &|id, version| series(registry, id, version),
         // The one of every proposal here.
-        entry_timeout: &|_| Some(Duration::from_secs(300)),
+        entry_timeout: &|_| Some(timeout),
     };
     let restored = Account::restored(simulated(), records.to_vec(), &lent).unwrap();
     assert_eq!(restored.differences(), []);
@@ -916,7 +990,7 @@ fn intent(buy: &Buy, now: TsNs) -> Intent {
 }
 
 /// The same buy as a strategy with the Day Shield proposes it.
-fn of_a_strategy(intent: Intent) -> Intent {
+fn of_a_strategy(intent: Intent, timeout_s: u32) -> Intent {
     let Entry::Manual {
         decision_id,
         config,
@@ -945,7 +1019,7 @@ fn of_a_strategy(intent: Intent) -> Intent {
             entry: EntryTerms {
                 basis: EntryBasis::Bid,
                 limit,
-                timeout_s: 300,
+                timeout_s,
             },
             exit: ExitTerms {
                 shield: Shield::Day,

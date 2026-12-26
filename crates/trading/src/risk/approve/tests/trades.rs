@@ -2,6 +2,7 @@
 //! 117).
 
 use super::*;
+use crate::account::{LimitAt, Policy};
 use intellect_core::definition::DefinitionVersion;
 use intellect_core::signal_types::StrategyRef;
 use intellect_core::trading_types::{ReportedStatus, UnknownCause};
@@ -182,6 +183,46 @@ fn t_rsk_005_a_lower_limit_only_stops_new_trades() {
         bench.is_said(open, ReportedStatus::Cancelled, 0);
     }
     assert!(bench.judge(own(1), Book::Paper).approval.is_some());
+}
+
+/// What the owner orders about a trade is no new one, also when the strategy has all that it may.
+#[test]
+fn t_rsk_005_an_exit_a_takeover_and_a_hand_back_are_no_new_trade() {
+    let mut bench = wide();
+    let entry = bench.enters(own(1), Book::Paper).order_id;
+    let step = bench.fills(entry, 1, "1.00");
+    let (mut sell, record) = created_in(&step).unwrap();
+    bench.sends(sell, record);
+    let (at, trade_id) = (bench.seat_of(entry), bench.order(entry).trade_id);
+    let manages = |policy| What::Policy { trade_id, policy };
+    let at_a_limit = LimitAt::Price(px("1.10"));
+    let orders = [
+        manages(Policy::UserManaged { with_target: false }),
+        manages(Policy::SystemManaged),
+        What::LimitExit {
+            trade_id,
+            at: at_a_limit,
+        },
+        What::Flatten(trade_id),
+    ];
+    for what in orders {
+        let name = format!("{what:?}");
+        let step = bench.step(at, what);
+        assert_eq!(step.refused, None, "{name}");
+        assert_eq!(others(&mut bench), 1, "{name}");
+        // The sell before it is dead, so the next one can go.
+        let next = created_in(&step);
+        let step = bench.is_said(sell, ReportedStatus::Cancelled, 0);
+        assert_eq!(others(&mut bench), 1, "{name}");
+        if let Some((order_id, record)) = next.or_else(|| created_in(&step)) {
+            bench.sends(order_id, record);
+            sell = order_id;
+        }
+        let refused = bench.refuses(own(1), Book::Paper);
+        assert_eq!(refused.code, ReasonCode::StrategyTradesFull, "{name}");
+    }
+    bench.fills(sell, 1, "1.05");
+    assert_eq!(others(&mut bench), 0);
 }
 
 /// A fill comes after the trade has closed, and its order works again. The new trade goes on for

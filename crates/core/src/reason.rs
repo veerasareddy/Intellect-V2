@@ -760,6 +760,11 @@ registry! {
          the disk of this computer is full. If the position has to be closed now, close it in the \
          app of your broker",
         &[field("contract", Kind::Text("ContractId"))];
+    OrderOfRunningExit: "ORDER_OF_RUNNING_EXIT", Protection,
+        "The price of this order was not changed. Intellect is selling {contract} with it now, and \
+         sets that price itself, step by step. To sell at a price of your own, order a limit exit \
+         on the Positions page. To stop this exit, cancel the order: then you manage the position",
+        &[field("contract", Kind::Text("ContractId"))];
     // An adjustment (REQ-CFG-010) has the same three values beside its code.
     ShieldHardStopLevelInvalid: "SHIELD_HARD_STOP_LEVEL_INVALID", Protection,
         "The stored loss at which this trade is sold is not a share between 0 and 1, so Intellect \

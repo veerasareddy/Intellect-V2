@@ -82,10 +82,11 @@ fn t_api_064_what_an_earlier_build_stored_is_read_and_one_version_tells_each_dif
 
     let (key, applied) = newest(&temp);
     // SHA-256 of `UPDATE 3 ` and the 32 bytes of SHA-256(body), computed outside this program.
-    let expected = "827fd4beb212d67c59c7f629b02f2505c438c2f64db41e5ec37dff83ca511a86";
+    let expected = "f0e9d4fb74c1ea7a6201dffcd8ed55da1716614c7cf14e20fc036bb3b28518aa";
     assert_eq!(key, expected.parse().unwrap());
     let added = |field, value| change(field, ["", value], "NEW_FIELD");
     let changes = vec![
+        added("expiry.liquidation_offset_min", "15"),
         change("gone.setting", [r#"[true,"x"]"#, ""], "FIELD_GONE"),
         added("ladder.reprices", "3"),
         added("ladder.rung_interval_ms", "1000"),

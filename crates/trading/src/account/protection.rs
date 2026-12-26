@@ -5,7 +5,7 @@
 //! missing. Nothing else places, changes or ends a protective sell. It asks `Orders` for each order
 //! and each cancel, and sends nothing itself.
 
-use super::ladder::is_closed;
+use super::ladder::{is_closed, is_the_owners};
 use super::ledger::Allocation;
 use super::orders::{NewOrder, Order, Orders};
 use super::sell_bound::{Bound, executable_sell_qty};
@@ -323,9 +323,7 @@ impl Guard {
         }
         // An exit that is decided stands also while no order of it can fill (13 §5c). Of a sell
         // that is left from before a start only the owner's own is an exit (T-FSM-272).
-        let is_owners = |order: &Order| {
-            order.created().purpose == OrderPurpose::Exit(OrderMark::OwnerLimitExit)
-        };
+        let is_owners = |order: &Order| is_the_owners(order.created().purpose);
         if view.exits().is_some() || view.sells().any(is_owners) {
             return (ProtectionState::ExitMode, None);
         }
@@ -517,14 +515,33 @@ pub(super) fn target_at(share: &Allocation, pct: Pct) -> Option<Target> {
     Some(Target { exact, price })
 }
 
+/// Whether a policy asks for a target sell (13 §1).
+pub(super) const fn is_protected(management: &Management) -> bool {
+    match management {
+        Management::SystemManaged { .. } | Management::ProtectionOnly { .. } => true,
+        Management::UserManaged { target_pct } => target_pct.is_some(),
+        Management::Unresolved => false,
+    }
+}
+
 /// The percentage that the trade itself names for its target.
 pub(super) const fn own_target(share: &Allocation) -> Option<Pct> {
-    match share.management {
+    target_in(&share.management)
+}
+
+pub(super) const fn target_in(management: &Management) -> Option<Pct> {
+    match management {
         Management::SystemManaged { target_pct, .. }
         | Management::ProtectionOnly { target_pct, .. }
-        | Management::UserManaged { target_pct } => target_pct,
+        | Management::UserManaged { target_pct } => *target_pct,
         Management::Unresolved => None,
     }
+}
+
+/// Why no target can be placed when the trade names none (REQ-A-020).
+pub(super) fn no_target(contract: String) -> Reason {
+    let contract = EvidenceValue::Text(contract);
+    Reason::new(ReasonCode::TargetProvenanceBroken, [("contract", contract)])
 }
 
 impl<'a> View<'a, '_, '_> {
@@ -537,18 +554,9 @@ impl<'a> View<'a, '_, '_> {
         (self.turn.wiring.session)(self.share.series.underlying, self.turn.ts_ns).err()
     }
 
-    /// Whether the policy of the trade asks for a target sell (13 §1).
-    const fn is_protected(&self) -> bool {
-        match self.share.management {
-            Management::SystemManaged { .. } | Management::ProtectionOnly { .. } => true,
-            Management::UserManaged { target_pct } => target_pct.is_some(),
-            Management::Unresolved => false,
-        }
-    }
-
     /// What a sell has to cover now.
     fn required(&self) -> u32 {
-        if self.is_protected() && self.trades_still() {
+        if is_protected(&self.share.management) && self.trades_still() {
             u32::try_from(self.share.held().max(0)).unwrap_or(u32::MAX)
         } else {
             0
@@ -576,10 +584,9 @@ impl<'a> View<'a, '_, '_> {
         self.sells().filter(is_protective)
     }
 
-    /// A sell of an exit from before a start that no rule asks for any more. It goes before
+    /// A sell of an exit from before a start that nothing asks for any more. It goes before
     /// anything else comes in its place (T-FSM-045), and only when every rule that could want it
-    /// has been judged now. A flatten or the window is not judged here, so their sells stay
-    /// (M1-33).
+    /// has been judged now. A flatten and the window have been, in every step before this.
     fn left_over(&self) -> Option<OrderId> {
         // After the close nothing more leaves (T-FSM-297).
         let is_unjudged = self.trades.unjudged.contains(&self.share.id.trade_id);
@@ -587,15 +594,8 @@ impl<'a> View<'a, '_, '_> {
             return None;
         }
         let is_it = |order: &&Order| {
-            let mark = match order.created().purpose {
-                OrderPurpose::Exit(mark) => mark,
-                _ => return false,
-            };
-            let is_of_a_shield = matches!(
-                mark,
-                OrderMark::HardStop | OrderMark::MaxHold | OrderMark::StaleSellRescue
-            );
-            is_of_a_shield && matches!(stage_of(&order.state()), Stage::Works)
+            matches!(order.created().purpose, OrderPurpose::Exit(_))
+                && matches!(stage_of(&order.state()), Stage::Works)
         };
         self.sells().find(is_it).map(|it| it.created().order_id)
     }
@@ -615,10 +615,7 @@ impl<'a> View<'a, '_, '_> {
     fn target(&self) -> Result<Target, Reason> {
         let moved = self.trades.moved.get(&self.share.id.trade_id);
         let pct = moved.map(|moved| moved.pct).or(own_target(self.share));
-        let pct = pct.ok_or_else(|| {
-            let contract = EvidenceValue::Text(self.contract());
-            Reason::new(ReasonCode::TargetProvenanceBroken, [("contract", contract)])
-        })?;
+        let pct = pct.ok_or_else(|| no_target(self.contract()))?;
         target_at(self.share, pct).ok_or_else(|| self.unknown("no_target"))
     }
 
@@ -694,14 +691,14 @@ impl Target {
 }
 
 /// The price that is so much above another one, and not a part of a micro-dollar below that.
-fn above(paid: Px, pct: Pct) -> Option<Px> {
+pub(super) fn above(paid: Px, pct: Pct) -> Option<Px> {
     const ONE: i128 = 1_000_000;
     let exact = i128::from(paid.micros()) * (ONE + i128::from(pct.micros()));
     let price = -(-exact).div_euclid(ONE);
     i64::try_from(price).ok().map(Px::from_micros)
 }
 
-fn unknown(contract: String, missing: &str) -> Reason {
+pub(super) fn unknown(contract: String, missing: &str) -> Reason {
     let evidence = [
         ("contract", EvidenceValue::Text(contract)),
         ("missing", EvidenceValue::Text(missing.to_owned())),

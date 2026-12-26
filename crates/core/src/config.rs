@@ -759,7 +759,9 @@ mod tests {
                     entry.id
                 ),
             };
-            assert_eq!(written_type, cells[1], "{}", entry.id);
+            // The cell of one type also says from what its minutes count.
+            let (cell, _) = cells[1].split_once(" before ").unwrap_or((cells[1], ""));
+            assert_eq!(written_type, cell, "{}", entry.id);
             let activation = cells[4].replace('_', "");
             assert!(activation.eq_ignore_ascii_case(&format!("{:?}", entry.activation)));
             let scope = match entry.id.split('.').nth(1) {
@@ -825,6 +827,7 @@ mod tests {
             risk_max_qty_per_contract: 50,
             risk_max_orders_per_second: 5,
             risk_fat_finger_pct: pct(20),
+            expiry_liquidation_offset_min: minutes(15),
             venue_account_summary_max_age_s: [
                 (VenueId::Ibkr, Duration::from_secs(200)),
                 (VenueId::Tastytrade, Duration::from_secs(30)),

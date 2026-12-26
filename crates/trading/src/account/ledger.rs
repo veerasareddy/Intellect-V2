@@ -941,21 +941,41 @@ impl Allocation {
             qty_remaining: Qty::new(0),
             ..lot
         }));
-        let remaining = now.lots.iter();
-        // An earlier price of what cannot be booked counts too.
-        let counted = remaining.filter_map(|lot| {
-            let px = self.part(&lot.opened_by)?.counted_px?;
-            Some((lot.qty_remaining.get(), px))
-        });
         follows.push(Event::AllocationChanged(AllocationChanged {
             allocation: self.id.clone(),
             management: self.management,
             open_qty: Qty::new(self.held()),
-            avg_cost: average_price(counted),
+            avg_cost: self.cost_of(&now.lots),
             lots,
             execution: Some(cause.clone()),
         }));
         follows
+    }
+
+    /// The mean price of what is open (09 §3).
+    pub(super) fn avg_cost(&self) -> Option<Px> {
+        self.cost_of(&self.work_out().lots)
+    }
+
+    fn cost_of(&self, lots: &[Lot]) -> Option<Px> {
+        // An earlier price of what cannot be booked counts too.
+        average_price(lots.iter().filter_map(|lot| {
+            let px = self.part(&lot.opened_by)?.counted_px?;
+            Some((lot.qty_remaining.get(), px))
+        }))
+    }
+
+    /// Somebody else manages the position from now on. No execution did it, and no lot changed.
+    pub(super) fn is_managed_by(&mut self, management: Management) -> AllocationChanged {
+        self.management = management;
+        AllocationChanged {
+            allocation: self.id.clone(),
+            management,
+            open_qty: Qty::new(self.held()),
+            avg_cost: self.avg_cost(),
+            lots: Vec::new(),
+            execution: None,
+        }
     }
 
     fn lines(&self, entry: Entry) -> Vec<LedgerLine> {

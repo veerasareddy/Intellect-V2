@@ -5,17 +5,22 @@
 //! no two sells of an exit stand beside each other. Like the protection it is judged after every
 //! input. It asks `Orders` for each order, each change and each cancel, and sends nothing itself.
 //!
-//! It lives in memory only: after a restart the exit is decided anew (07 §6).
+//! The owner's own limit exit is a step here too, so that the same clearing comes before it (13
+//! §5c).
+//!
+//! It lives in memory only: after a restart the exit is decided anew (07 §6), but for what the
+//! owner has ordered.
 
 use super::ledger::Allocation;
 use super::orders::{NewOrder, Order, Orders};
 use super::protection::{self, stage_of};
 use super::sell_bound::{Bound, executable_sell_qty, in_full};
+use super::shield::is_of_this_session;
 use super::trade::{StandingExit, Trades};
 use super::{Refusal, Turn, Why};
 use intellect_core::contract::{ContractId, Holding, TickGrid, TickTier};
 use intellect_core::enums::{Side, WealthPlan};
-use intellect_core::event::Event;
+use intellect_core::event::{Event, Record};
 use intellect_core::id::{EventId, IdError, OrderId, TradeId};
 use intellect_core::market_types::{Quote, QuoteSide, Timed};
 use intellect_core::num::{Money, Px};
@@ -23,8 +28,8 @@ use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
 use intellect_core::signal_types::OrderPrice;
 use intellect_core::time::{MonoNs, TsNs};
 use intellect_core::trading_types::{
-    AckOutcome, CancelCause, LadderState, LadderStep, OrderContract, OrderMark, OrderPurpose,
-    OrderState, OrderTerms, RejectClass, StandingExits, StopExit, TimeInForce,
+    AckOutcome, CancelCause, LadderState, LadderStep, Management, OrderContract, OrderMark,
+    OrderPurpose, OrderState, OrderTerms, RejectClass, StandingExits, StopExit, TimeInForce,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::mem;
@@ -57,6 +62,25 @@ pub enum NotClosed {
     Rejected,
     /// The session of the contract has closed over it.
     SessionClosed,
+    /// The owner's own order works, and this stop had been decided before it (T-FSM-291).
+    OverAStop(StopExit),
+    /// This stop has replaced the owner's own order (T-FSM-294).
+    ReplacedTheOwners(StopExit),
+    /// Nobody knows what became of the owner's own order (T-FSM-295).
+    OwnersUnknown(OrderId),
+    /// So much is held above the owner's own order, and the policy keeps no stop (T-FSM-317).
+    Uncovered(u32),
+    /// The owner's own order has ended, and the policy asks for no protection (T-FSM-293).
+    OwnersEnded,
+    /// The owner manages the position now, so no stop protects it (T-FSM-296, T-FSM-302).
+    /// `can_end`: the owner's own order goes on, and its cancel had left already.
+    TakenOver {
+        can_end: bool,
+    },
+    /// A limit exit of the owner's that still waited at the last stop is not taken up again.
+    LimitExitDropped,
+    /// A flatten of an earlier session is not taken up again.
+    FlattenDropped,
 }
 
 #[derive(Debug, Default)]
@@ -65,13 +89,42 @@ pub(super) struct Ladder {
     exits: BTreeMap<TradeId, Exit>,
     /// The last bid of each contract that a trade is in.
     bids: HashMap<ContractId, Timed<QuoteSide>>,
+    /// What stood by the records, until the first step after a restart takes it up.
+    before: BTreeMap<TradeId, Before>,
+}
+
+/// The exits of a trade in its last record.
+#[derive(Clone, Copy, Debug)]
+struct Before {
+    exits: StandingExits,
+    at: TsNs,
+    /// The order of the owner's limit exit that is named there. An older one is not it.
+    own: Option<OrderId>,
+    /// That order has ended since, and nothing came after it.
+    is_after_the_owners: bool,
 }
 
 /// The exit of one trade.
 #[derive(Clone, Debug)]
 pub struct Exit {
-    stop: StopExit,
+    /// The newest stop that stands.
+    stop: Option<StopExit>,
     decided_by: Option<EventId>,
+    /// The stops that were decided so far. Judged again, one of them is the same decision, until it
+    /// was seen not breached under an order of the owner's (13 §5c, point 4).
+    known: Vec<StopExit>,
+    /// The stop is from before a restart, and nobody has judged yet whether it is still breached.
+    is_unconfirmed: bool,
+    /// The owner's flatten stands.
+    flatten: bool,
+    /// Whose rounds these are.
+    mark: OrderMark,
+    /// The owner's own limit exit, while the step is the owner's.
+    own: Option<Own>,
+    /// What stays to be said while the exit runs.
+    note: Option<NotClosed>,
+    /// It has had something to sell. A flatten waits for the first fill (13 §5c, point 9).
+    has_held: bool,
     /// As its entry names it.
     contract: OrderContract,
     wealth_plan: Option<WealthPlan>,
@@ -90,7 +143,8 @@ pub struct Exit {
     lowest: Option<Px>,
     /// An order of it was rejected for good.
     is_last_round: bool,
-    /// An order was refused for a sell bound, and none has left since (08 "The one try").
+    /// An order of the rounds was refused for a sell bound, and none has left since (08 "The one
+    /// try"). A new round alone does not end that.
     was_too_much: bool,
     skipped: Option<Reason>,
 }
@@ -102,6 +156,18 @@ enum Step {
     Market,
     /// The end of the round.
     Pause,
+    /// The owner's own limit exit. It is of no round.
+    Owner,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Own {
+    price: Px,
+    /// The venue has had the order.
+    is_accepted: bool,
+    is_lost: bool,
+    /// What is held above it.
+    uncovered: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -115,10 +181,10 @@ enum Stage {
     /// which it is tried again comes with M1-90.
     Refused(Reason),
     Ended,
-    Done {
-        /// The session closed over a position that is still there.
-        is_left: bool,
-    },
+    /// Done after the owner's own order, with nothing held for now.
+    SoldOut,
+    /// With what the owner has to know when the position is still there.
+    Done(Option<NotClosed>),
 }
 
 /// How the present step ends.
@@ -161,6 +227,7 @@ impl Step {
             Self::Rung(_) => LadderStep::Rung3,
             Self::Market => LadderStep::Market,
             Self::Pause => LadderStep::RoundPause,
+            Self::Owner => LadderStep::OwnerOrder,
         }
     }
 }
@@ -170,8 +237,21 @@ impl Ladder {
         self.exits.get(&trade_id)
     }
 
+    /// Whether an exit of the trade stands, and its step is not the owner's own order.
+    pub(super) fn has_rounds(&self, trade_id: TradeId) -> bool {
+        let exit = self.exit(trade_id);
+        exit.is_some_and(|exit| !exit.is_done() && !exit.is_the_owners())
+    }
+
+    /// The exit of a trade that is not done.
+    pub(super) fn running(&mut self, trade_id: TradeId) -> Option<&mut Exit> {
+        let exit = self.exits.get_mut(&trade_id);
+        exit.filter(|exit| !exit.is_done())
+    }
+
     /// A stop exit is decided. One that runs goes on as it is, and so does one that the venue has
-    /// rejected for good (08, "Events that change no step").
+    /// rejected for good (08, "Events that change no step"), unless the window opens. It replaces
+    /// an order of the owner's own that is older (13 §5c).
     pub(super) fn starts(
         &mut self,
         trade_id: TradeId,
@@ -181,34 +261,160 @@ impl Ladder {
         trades: &mut Trades,
         turn: &mut Turn,
     ) {
-        let share = trades.ledger.get(trade_id);
-        let entry = orders.entry_of(trades.chain(trade_id));
-        let settings = trades.ladder(trade_id, turn);
-        let (Some(share), Some(entry), Some(settings)) = (share, entry, settings) else {
+        let Some(new) = Exit::new(trade_id, orders, trades, turn) else {
             turn.step.refused = Some(Refusal::NoTrade(trade_id));
             return;
         };
-        let runs = self.exit(trade_id).is_some_and(|exit| !exit.is_done());
-        if runs || share.held() <= 0 || is_closed(share, turn) {
+        let share = trades.ledger.get(trade_id);
+        if share.is_none_or(|share| share.held() <= 0 || is_closed(share, turn)) {
             return;
         }
-        let exit = Exit {
-            stop,
-            decided_by,
-            contract: entry.contract.clone(),
-            wealth_plan: entry.wealth_plan,
-            settings,
-            stage: Stage::Clearing(None),
-            step: Step::Rung(0),
-            due: turn.mono_ns,
-            order: None,
-            lowest: None,
-            is_last_round: false,
-            was_too_much: false,
-            skipped: None,
-        };
+        let exit = self.running_or(trade_id, new);
+        // The owner's own order can have left in this very step, and a new round forgets it.
+        exit.sees_what_has_left(orders);
+        exit.takes(stop, decided_by);
         exit.tells(trade_id, trades);
-        self.exits.insert(trade_id, exit);
+    }
+
+    /// The owner orders an exit through the ladder. One that runs goes on, and the flatten stands
+    /// beside what has started it.
+    pub(super) fn flattens(&mut self, trade_id: TradeId, new: Exit, trades: &mut Trades) {
+        let is_new = self.running(trade_id).is_none();
+        let exit = self.running_or(trade_id, new);
+        let pauses = matches!(exit.stage, Stage::At) && exit.step == Step::Pause;
+        if is_new || pauses || exit.is_the_owners() || matches!(exit.stage, Stage::Ended) {
+            exit.begins(Step::Rung(0));
+            exit.mark = OrderMark::OwnerFlatten;
+            exit.note = None;
+        }
+        exit.flatten = true;
+        exit.tells(trade_id, trades);
+    }
+
+    /// The owner's own limit exit takes the place of the rounds.
+    pub(super) fn takes_the_limit(
+        &mut self,
+        trade_id: TradeId,
+        new: Exit,
+        price: Px,
+        trades: &mut Trades,
+    ) {
+        let exit = self.running_or(trade_id, new);
+        exit.waits_with(price);
+        exit.tells(trade_id, trades);
+    }
+
+    fn running_or(&mut self, trade_id: TradeId, new: Exit) -> &mut Exit {
+        let exit = self.exits.entry(trade_id).or_insert_with(|| new.clone());
+        if exit.is_done() {
+            *exit = new;
+        }
+        exit
+    }
+
+    /// The owner manages the position from now on, so no stop and no flatten stands any more. Only
+    /// `own` goes on, the owner's own order that can still fill (T-FSM-296, T-FSM-302).
+    pub(super) fn is_taken_over(
+        &mut self,
+        trade_id: TradeId,
+        own: Option<(OrderId, Px, bool)>,
+        trades: &mut Trades,
+    ) {
+        let Some(exit) = self.running(trade_id) else {
+            return;
+        };
+        exit.stop = None;
+        exit.known.clear();
+        exit.is_unconfirmed = false;
+        exit.flatten = false;
+        let can_end = own.is_some_and(|(_, _, can_end)| can_end);
+        let told = Some(NotClosed::TakenOver { can_end });
+        if let Some((order_id, price, _)) = own {
+            exit.waits_with(price);
+            exit.stage = Stage::At;
+            exit.order = Some(order_id);
+            exit.note = told;
+        } else {
+            exit.stage = Stage::Done(told);
+        }
+        exit.tells(trade_id, trades);
+    }
+
+    /// Takes over a record of the journal, in the order of the journal. Of an exit only what the
+    /// owner has ordered is taken up again; the rules are judged anew (T-FSM-298).
+    pub(super) fn replay(&mut self, record: &Record) {
+        match &record.event {
+            Event::ProtectionChanged(said) => {
+                let before = self.before.get(&said.allocation.trade_id);
+                // An order from before the last flatten or stop is not the one that is named.
+                let own = before.and_then(|it| it.own);
+                let ends_it = |it: &Before| it.own.is_some() || it.is_after_the_owners;
+                let is_over = said.exits == StandingExits::default();
+                let now = Before {
+                    exits: said.exits,
+                    at: record.ts_ns,
+                    own: own.filter(|_| said.exits.limit_exit.is_some()),
+                    is_after_the_owners: is_over && before.is_some_and(ends_it),
+                };
+                self.before.insert(said.allocation.trade_id, now);
+            }
+            Event::OrderCreated(created) if is_the_owners(created.purpose) => {
+                let before = self.before.entry(created.trade_id).or_insert(Before {
+                    exits: StandingExits::default(),
+                    at: record.ts_ns,
+                    own: None,
+                    is_after_the_owners: false,
+                });
+                before.own = Some(created.order_id);
+            }
+            _ => {}
+        }
+    }
+
+    /// Takes up what the owner had ordered, before any rule is judged.
+    pub(super) fn takes_up(&mut self, orders: &Orders, trades: &mut Trades, turn: &Turn) {
+        for (trade_id, before) in mem::take(&mut self.before) {
+            let new = Exit::new(trade_id, orders, trades, turn);
+            let share = trades.ledger.get(trade_id);
+            let Some((mut exit, share)) = new.zip(share).filter(|(_, it)| !it.is_over()) else {
+                continue;
+            };
+            let sells = Bound { orders, trades }.sells_of(share);
+            let own = sells.filter(|it| is_the_owners(it.created().purpose));
+            let own = own.last().and_then(|it| Some((id_of(it), limit_of(it)?)));
+            let is_named = own.is_some_and(|(order_id, _)| before.own == Some(order_id));
+            let StandingExits {
+                stop,
+                flatten,
+                limit_exit,
+            } = before.exits;
+            let has_its_price = |price| is_named && own.is_some_and(|(_, own)| own == price);
+            let is_dropped = limit_exit.is_some_and(|price| !has_its_price(price));
+            exit.note = is_dropped.then_some(NotClosed::LimitExitDropped);
+            exit.flatten = flatten && is_of_this_session(before.at, share, turn);
+            exit.mark = OrderMark::OwnerFlatten;
+            match own {
+                Some((order_id, price)) if is_named || !exit.flatten => {
+                    let note = exit.note.take();
+                    exit.waits_with(price);
+                    exit.stage = Stage::At;
+                    exit.order = Some(order_id);
+                    exit.note = note;
+                    if let Some(stop) = stop.filter(|_| is_named) {
+                        exit.stop = Some(stop);
+                        exit.known.push(stop);
+                        exit.is_unconfirmed = true;
+                    }
+                }
+                _ if exit.flatten => {}
+                _ if flatten => exit.stage = Stage::Done(Some(NotClosed::FlattenDropped)),
+                _ if is_dropped => exit.stage = Stage::Done(exit.note.take()),
+                _ if before.is_after_the_owners => exit.stage = Stage::SoldOut,
+                _ => continue,
+            }
+            exit.tells(trade_id, trades);
+            self.exits.insert(trade_id, exit);
+        }
     }
 
     /// Keeps the bid of a contract that a trade is in or was in. One for no contracts is none (11
@@ -235,22 +441,211 @@ impl Ladder {
     }
 
     /// Lets every exit go as far as it can now. One that is done and has been told is forgotten
-    /// when nothing is held any more.
+    /// when nothing is held any more, and one that has sold out when its trade has ended.
     pub(super) fn follow(
         &mut self,
         orders: &mut Orders,
         trades: &mut Trades,
         turn: &mut Turn,
     ) -> Result<(), IdError> {
-        let Self { exits, bids } = self;
-        let is_held = |id| trades.ledger.get(id).is_some_and(|share| share.held() > 0);
-        exits.retain(|trade_id, exit| !exit.is_done() || is_held(*trade_id));
+        let Self { exits, bids, .. } = self;
+        exits.retain(|trade_id, exit| {
+            let share = trades.ledger.get(*trade_id);
+            match exit.stage {
+                Stage::SoldOut => share.is_some_and(|share| !share.is_over()),
+                Stage::Done(_) => share.is_some_and(|share| share.held() > 0),
+                _ => true,
+            }
+        });
         exits.iter_mut().try_for_each(|(trade_id, exit)| {
             let bid = bids.get(&exit.contract.contract_id);
             exit.follow(*trade_id, bid, orders, trades, turn)?;
             exit.tells(*trade_id, trades);
             Ok(())
         })
+    }
+}
+
+/// What decides an exit, and what takes its place.
+impl Exit {
+    /// One that nobody has decided yet. `None` when there is no such trade, or none that an order
+    /// of the engine has entered.
+    pub(super) fn new(
+        trade_id: TradeId,
+        orders: &Orders,
+        trades: &Trades,
+        turn: &Turn,
+    ) -> Option<Self> {
+        let entry = orders.entry_of(trades.chain(trade_id))?;
+        Some(Self {
+            stop: None,
+            decided_by: None,
+            known: Vec::new(),
+            is_unconfirmed: false,
+            flatten: false,
+            mark: OrderMark::OwnerFlatten,
+            own: None,
+            note: None,
+            has_held: false,
+            contract: entry.contract.clone(),
+            wealth_plan: entry.wealth_plan,
+            settings: trades.ladder(trade_id, turn)?,
+            stage: Stage::Clearing(None),
+            step: Step::Rung(0),
+            due: turn.mono_ns,
+            order: None,
+            lowest: None,
+            is_last_round: false,
+            was_too_much: false,
+            skipped: None,
+        })
+    }
+
+    /// An order that has left gives the exit a new try.
+    fn sees_what_has_left(&mut self, orders: &Orders) {
+        let order = self.order.and_then(|order_id| orders.get(order_id));
+        let has_left =
+            |it: &Order| !matches!(it.state(), OrderState::Created | OrderState::NotSent);
+        self.was_too_much &= !order.is_some_and(has_left);
+    }
+
+    /// A stop is decided, or judged again.
+    fn takes(&mut self, stop: StopExit, decided_by: Option<EventId>) {
+        if self.known.contains(&stop) {
+            self.stands_on(stop, true, decided_by);
+            return;
+        }
+        self.known.push(stop);
+        let is_the_owners = self.is_the_owners();
+        let was_over = matches!(self.stage, Stage::Ended) && stop == StopExit::LiquidationWindow;
+        if is_the_owners || was_over {
+            self.begins(Step::Rung(0));
+            self.note = is_the_owners.then_some(NotClosed::ReplacedTheOwners(stop));
+        } else if self.stop.is_some() {
+            return;
+        }
+        self.stop = Some(stop);
+        self.decided_by = decided_by;
+        self.is_unconfirmed = false;
+        if is_the_owners || !self.flatten {
+            self.mark = mark_of(stop);
+        }
+    }
+
+    /// Whether a stop that was decided before is still breached. One that is not can be breached
+    /// anew. It stands all the same until the exit ends, but for one from before a restart, which
+    /// nobody but this judgement has confirmed (T-FSM-298).
+    pub(super) fn stands_on(
+        &mut self,
+        stop: StopExit,
+        is_breached: bool,
+        decided_by: Option<EventId>,
+    ) {
+        let is_in_doubt = self.is_unconfirmed && self.stop == Some(stop);
+        if is_breached {
+            if is_in_doubt {
+                self.is_unconfirmed = false;
+                self.decided_by = decided_by;
+            }
+            return;
+        }
+        self.known.retain(|known| *known != stop);
+        if is_in_doubt {
+            self.is_unconfirmed = false;
+            self.stop = None;
+        }
+    }
+
+    /// The owner's own order comes next, at this price.
+    pub(super) fn waits_with(&mut self, price: Px) {
+        self.begins(Step::Owner);
+        self.note = None;
+        self.own = Some(Own {
+            price,
+            is_accepted: false,
+            is_lost: false,
+            uncovered: 0,
+        });
+    }
+
+    /// Clears for this step, with nothing left of the round before it.
+    fn begins(&mut self, step: Step) {
+        self.stage = Stage::Clearing(None);
+        self.step = step;
+        self.own = None;
+        self.order = None;
+        self.lowest = None;
+        self.is_last_round = false;
+        self.skipped = None;
+    }
+
+    /// Whether the owner's own order is the present step or the next one.
+    pub(super) fn is_the_owners(&self) -> bool {
+        self.step == Step::Owner && !self.is_done()
+    }
+
+    /// The same, and that order does not exist yet.
+    pub(super) fn waits_for_the_owners(&self) -> bool {
+        self.is_the_owners() && !matches!(self.stage, Stage::At)
+    }
+
+    /// The price of the owner's own order.
+    pub(super) fn own_price(&self) -> Option<Px> {
+        self.own.map(|own| own.price)
+    }
+
+    /// The stops that are no news.
+    pub(super) fn known(&self) -> &[StopExit] {
+        &self.known
+    }
+
+    /// The owner's own order has ended, and nothing follows it. When something is held, at that end
+    /// or after a further fill of the entry, the owner hears that nothing protects it.
+    fn hears_of_more(&mut self, share: &Allocation) {
+        if matches!(self.stage, Stage::SoldOut) && share.held() > 0 {
+            let is_bare = !protection::is_protected(&share.management);
+            self.stage = Stage::Done(is_bare.then_some(NotClosed::OwnersEnded));
+        }
+    }
+
+    /// Goes on from the owner's own order, which is created. Gives whether something follows.
+    fn follows_the_owners(&mut self, order: &Order, view: &View) -> bool {
+        let is_accepted = matches!(
+            order.state(),
+            OrderState::Acked
+                | OrderState::Partial
+                | OrderState::CancelPending
+                | OrderState::ReplacePending
+                | OrderState::Filled
+                | OrderState::Cancelled
+                | OrderState::Expired
+        );
+        if is_accepted {
+            // It was ordered after the flatten, so it has replaced it (T-FSM-291).
+            self.flatten = false;
+        }
+        let can_fill = order.open_qty() > 0;
+        let above = view.share.held() - i64::from(order.open_qty());
+        let uncovered = u32::try_from(above).unwrap_or(0);
+        if let Some(own) = self.own.as_mut() {
+            own.is_accepted |= is_accepted;
+            own.is_lost = can_fill && view.lost(order).is_some();
+            own.uncovered = if view.keeps_stops() { 0 } else { uncovered };
+        }
+        if can_fill {
+            return false;
+        }
+        if self.stop.is_none() && !self.flatten {
+            self.stage = Stage::SoldOut;
+            self.hears_of_more(view.share);
+            return false;
+        }
+        self.begins(Step::Rung(0));
+        self.note = None;
+        if let Some(stop) = self.stop.filter(|_| !self.flatten) {
+            self.mark = mark_of(stop);
+        }
+        true
     }
 }
 
@@ -265,12 +660,12 @@ impl Exit {
                 cause: cause.clone(),
             },
             Stage::Ended => LadderState::Ended,
-            Stage::Done { .. } => LadderState::Done,
+            Stage::SoldOut | Stage::Done(_) => LadderState::Done,
         }
     }
 
-    /// The rule that has decided it.
-    pub const fn stop(&self) -> StopExit {
+    /// The newest rule that has decided it. `None` when only the owner has.
+    pub const fn stop(&self) -> Option<StopExit> {
         self.stop
     }
 
@@ -287,18 +682,26 @@ impl Exit {
 
     /// `None` while the exit runs as it should, and when it has closed the position.
     pub fn not_closed(&self) -> Option<NotClosed> {
-        Some(match &self.stage {
-            Stage::Held(cause) | Stage::Refused(cause) => NotClosed::Held(cause.clone()),
-            Stage::Clearing(refused) => NotClosed::NotCancelled((*refused)?),
-            Stage::At if self.step == Step::Pause => NotClosed::RoundEnded,
-            Stage::Ended => NotClosed::Rejected,
-            Stage::Done { is_left: true } => NotClosed::SessionClosed,
-            Stage::At | Stage::Done { is_left: false } => return None,
-        })
+        let own = self.own.filter(|_| matches!(self.stage, Stage::At));
+        let of_now = match &self.stage {
+            Stage::Held(cause) | Stage::Refused(cause) => Some(NotClosed::Held(cause.clone())),
+            Stage::Clearing(refused) => refused.map(NotClosed::NotCancelled),
+            Stage::At if self.step == Step::Pause => Some(NotClosed::RoundEnded),
+            Stage::Ended => Some(NotClosed::Rejected),
+            Stage::Done(left) => return left.clone(),
+            Stage::SoldOut => return None,
+            Stage::At => None,
+        };
+        let of_the_owners = own.and_then(|own| match self.stop {
+            _ if own.is_lost => self.order.map(NotClosed::OwnersUnknown),
+            Some(stop) => own.is_accepted.then_some(NotClosed::OverAStop(stop)),
+            None => (own.uncovered > 0).then_some(NotClosed::Uncovered(own.uncovered)),
+        });
+        of_now.or(of_the_owners).or_else(|| self.note.clone())
     }
 
     const fn is_done(&self) -> bool {
-        matches!(self.stage, Stage::Done { .. })
+        matches!(self.stage, Stage::SoldOut | Stage::Done(_))
     }
 
     /// Lets the others know whether it stands.
@@ -308,8 +711,9 @@ impl Exit {
             return;
         }
         let exits = StandingExits {
-            stop: Some(self.stop),
-            ..StandingExits::default()
+            stop: self.stop,
+            flatten: self.flatten,
+            limit_exit: self.own_price(),
         };
         let sells_on = !matches!(self.stage, Stage::Ended);
         let standing = StandingExit { exits, sells_on };
@@ -324,9 +728,13 @@ impl Exit {
         trades: &Trades,
         turn: &mut Turn,
     ) -> Result<(), IdError> {
-        let Some(share) = trades.ledger.get(trade_id).filter(|_| !self.is_done()) else {
+        let Some(share) = trades.ledger.get(trade_id) else {
             return Ok(());
         };
+        if self.is_done() {
+            self.hears_of_more(share);
+            return Ok(());
+        }
         if is_closed(share, turn) {
             return self.closes(share, orders, trades, turn);
         }
@@ -337,14 +745,16 @@ impl Exit {
             turn,
             bid,
         };
+        self.has_held |= share.held() > 0;
+        self.sees_what_has_left(orders);
         let order = self.order.and_then(|order_id| orders.get(order_id));
         let was_rejected = |it: &Order| it.state() == OrderState::Rejected(RejectClass::Permanent);
-        self.is_last_round |= order.is_some_and(was_rejected);
-        let has_left =
-            |it: &Order| !matches!(it.state(), OrderState::Created | OrderState::NotSent);
-        self.was_too_much &= !order.is_some_and(has_left);
+        self.is_last_round |= !self.is_the_owners() && order.is_some_and(was_rejected);
         let goes_on = match self.stage {
             Stage::Clearing(_) | Stage::Held(_) => true,
+            Stage::At if self.step == Step::Owner => {
+                order.is_some_and(|order| self.follows_the_owners(order, &view))
+            }
             Stage::At if self.step != Step::Pause => {
                 let way = order.and_then(|order| self.way(order, &view));
                 match way {
@@ -401,7 +811,7 @@ impl Exit {
         end_what_has_not_left(share, orders, trades, turn)?;
         take_cancels_back(share, orders, trades, turn);
         let is_left = share.held() > 0;
-        self.stage = Stage::Done { is_left };
+        self.stage = Stage::Done(is_left.then_some(NotClosed::SessionClosed));
         Ok(())
     }
 
@@ -428,7 +838,7 @@ impl Exit {
         let after = match self.step {
             step if order.state() == OrderState::Created => step,
             Step::Rung(_) => Step::Market,
-            Step::Market | Step::Pause => Step::Pause,
+            Step::Market | Step::Pause | Step::Owner => Step::Pause,
         };
         // The market order needs nothing more, so a lost connection takes nothing from it.
         if view.lost(order).is_some() || is_rung && view.trades.is_cut_off() {
@@ -478,7 +888,7 @@ impl Exit {
         Way::Clears(match self.step {
             step if order.state() == OrderState::Filled => step,
             Step::Rung(_) => Step::Market,
-            Step::Market | Step::Pause => Step::Pause,
+            Step::Market | Step::Pause | Step::Owner => Step::Pause,
         })
     }
 
@@ -575,7 +985,12 @@ impl Exit {
         let is_flat = view.share.held() <= 0;
         let is_over = self.step == Step::Pause;
         if is_flat && sells.is_empty() {
-            return Next::Stands(Stage::Done { is_left: false });
+            let waits = !self.has_held && view.entries().next().is_some();
+            return Next::Stands(if waits {
+                Stage::Clearing(None)
+            } else {
+                Stage::Done(None)
+            });
         }
         if let Some(lost) = sells.iter().find_map(|order| view.lost(order)) {
             return Next::Stands(Stage::Held(lost));
@@ -610,7 +1025,11 @@ impl Exit {
         let purpose = self.purpose();
         let qty = view.quantity(purpose);
         let qty = qty.ok_or_else(|| view.no_room(purpose))?;
-        let limit = matches!(self.step, Step::Rung(_)).then(|| self.limit(view));
+        let limit = match self.step {
+            Step::Rung(_) => Some(self.limit(view)),
+            Step::Owner => self.own_price().map(Ok),
+            Step::Market | Step::Pause => None,
+        };
         let (step, price, skipped) = match limit {
             None => (self.step, OrderPrice::Market, None),
             Some(Err(reason)) => (Step::Market, OrderPrice::Market, Some(reason)),
@@ -662,13 +1081,24 @@ impl Exit {
     }
 
     const fn purpose(&self) -> OrderPurpose {
-        OrderPurpose::Exit(match self.stop {
-            StopExit::HardStop => OrderMark::HardStop,
-            StopExit::MaxHold => OrderMark::MaxHold,
-            StopExit::StaleSellRescue => OrderMark::StaleSellRescue,
-            StopExit::LiquidationWindow => OrderMark::LiquidationWindow,
+        OrderPurpose::Exit(match self.step {
+            Step::Owner => OrderMark::OwnerLimitExit,
+            _ => self.mark,
         })
     }
+}
+
+const fn mark_of(stop: StopExit) -> OrderMark {
+    match stop {
+        StopExit::HardStop => OrderMark::HardStop,
+        StopExit::MaxHold => OrderMark::MaxHold,
+        StopExit::StaleSellRescue => OrderMark::StaleSellRescue,
+        StopExit::LiquidationWindow => OrderMark::LiquidationWindow,
+    }
+}
+
+pub(super) fn is_the_owners(purpose: OrderPurpose) -> bool {
+    purpose == OrderPurpose::Exit(OrderMark::OwnerLimitExit)
 }
 
 /// Ends each sell of the trade that has not left. Its command never leaves then, and there is
@@ -721,6 +1151,16 @@ impl<'a> View<'a, '_, '_> {
     /// Every sell of the trade that can still fill.
     fn sells(&self) -> impl Iterator<Item = &'a Order> + use<'a> {
         self.bound().sells_of(self.share)
+    }
+
+    /// Every entry of the trade that can still fill.
+    fn entries(&self) -> impl Iterator<Item = &'a Order> + use<'a> {
+        self.bound().entries_of(self.share)
+    }
+
+    /// Whether a stop of the policy covers what an order of the owner's does not (13 §6).
+    const fn keeps_stops(&self) -> bool {
+        closes_by_itself(&self.share.management)
     }
 
     /// The room for an order that comes when all of these have ended.
@@ -831,6 +1271,14 @@ pub(super) fn is_closed(share: &Allocation, turn: &Turn) -> bool {
     let now = turn.ts_ns;
     now.0 >= share.series.times.last_trade().0
         || (turn.wiring.session)(share.series.underlying, now).is_err()
+}
+
+/// Whether a position under this policy has stops, and is sold before its contract expires (13 §6).
+pub(super) const fn closes_by_itself(management: &Management) -> bool {
+    matches!(
+        management,
+        Management::SystemManaged { .. } | Management::ProtectionOnly { .. }
+    )
 }
 
 fn was_refused_a_change(order: &Order, turn: &Turn) -> bool {

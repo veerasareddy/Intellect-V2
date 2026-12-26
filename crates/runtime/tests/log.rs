@@ -203,7 +203,8 @@ mod tests {
                 number: 2,
                 // Every setting of the build, so that the next start writes no version.
                 body: concat!(
-                    r#"{"backups.keep":20,"ladder.reprices":3,"ladder.rung_interval_ms":1000,"#,
+                    r#"{"backups.keep":20,"expiry.liquidation_offset_min":15,"ladder.reprices":3,"#,
+                    r#""ladder.rung_interval_ms":1000,"#,
                     r#""ladder.ticks_below_bid":2,"market.feed_down_s":60,"#,
                     r#""market.feed_stale_s":15,"market.option_bar_sessions":10,"#,
                     r#""md.exec_quote_max_age_ms":2000,"#,
@@ -476,7 +477,7 @@ mod tests {
         // connection of the queries has not read it yet.
         let content = fs::read(dir.intellect_db()).unwrap();
         let row =
-            br#"8d9182811eeddd1a4863bd3bf75b4e4033d4f19378fa937811d9ea536a07d6f3{"backups.keep":1"#;
+            br#"23f8b4cb7bd6f8f9f94553b55029222822b56169cc4f5cb44d74a90c5251abf5{"backups.keep":1"#;
         let mut windows = content.windows(row.len());
         let at = windows.position(|bytes| bytes == row).unwrap() + row.len() - 1;
         let mut file = fs::File::options()

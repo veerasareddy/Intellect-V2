@@ -780,6 +780,26 @@ pub const MANIFEST: &[Entry] = &[
         ui_widget: Widget::Number,
     },
     Entry {
+        id: "expiry.liquidation_offset_min",
+        section: "Spreads",
+        label: "Sell before the last close",
+        help: "Intellect starts to sell an option that is still held this many minutes before it \
+               stops trading for good, unless you manage the trade yourself. When the market \
+               closes early, the sale starts earlier too. With fewer minutes there is less time to \
+               get out before the close.",
+        level: Level::Advanced,
+        value_type: ValueType::Minutes(Range {
+            min: 1,
+            max: Some(120),
+            default: Shipped::One(15),
+        }),
+        unit: Some("minutes"),
+        factor: Some(Reading::from_millionths(1_000_000)),
+        scope: Scope::Global,
+        activation: Activation::NextTrade,
+        ui_widget: Widget::Number,
+    },
+    Entry {
         id: "risk.per_trade_risk_pct",
         section: "Risk Rails",
         label: "Risk of one automated trade",
@@ -1212,6 +1232,8 @@ pub struct Settings {
     pub ladder_rung_interval_ms: u32,
     /// `ladder.reprices`
     pub ladder_reprices: u32,
+    /// `expiry.liquidation_offset_min`
+    pub expiry_liquidation_offset_min: Duration,
     /// `risk.per_trade_risk_pct`
     pub risk_per_trade_risk_pct: Pct,
     /// `risk.capital_cap`
@@ -1323,6 +1345,7 @@ impl Settings {
             ladder_ticks_below_bid: count(values, "ladder.ticks_below_bid")?,
             ladder_rung_interval_ms: count(values, "ladder.rung_interval_ms")?,
             ladder_reprices: count(values, "ladder.reprices")?,
+            expiry_liquidation_offset_min: minutes(values, "expiry.liquidation_offset_min")?,
             risk_per_trade_risk_pct: percent(values, "risk.per_trade_risk_pct")?,
             risk_capital_cap: amount_or_unset(values, "risk.capital_cap")?,
             risk_size_on_full_premium: flag(values, "risk.size_on_full_premium")?,

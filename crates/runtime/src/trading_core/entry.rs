@@ -45,6 +45,8 @@ pub struct Offer {
     pub risk_pct: Option<Pct>,
     /// `lane.{lane}.max_concurrent` in the version that is in force now.
     pub max_concurrent: u32,
+    /// `lane.{lane}.hold_to_cash_settlement` in the version of the proposal.
+    pub holds_to_settlement: bool,
     /// The hard stop of its shield, as a share of the premium.
     pub hard_stop: Pct,
     pub plan_step: PlanStep,
@@ -160,9 +162,13 @@ impl Core {
             plan_step: offer.plan_step,
             wealth_plan: offer.wealth_plan,
         });
-        // The step in which the account takes the entry already asks for its ladder and its shield.
+        // The step in which the account takes the entry already asks for its ladder and its shield,
+        // and whether the window would sell it.
         let version = proposal.config.number;
         (self.world.values).keep(version, offer.config.settings());
+        if offer.holds_to_settlement {
+            self.world.values.hold(proposal.strategy.clone());
+        }
         let can_record = self.can_record();
         let (world, seats) = (&self.world, &mut self.seats);
         let mut judged =

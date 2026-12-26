@@ -172,6 +172,7 @@ pub fn offer(
         risk_pct: None,
         // One of the scenarios has three entries at once.
         max_concurrent: 3,
+        holds_to_settlement: false,
         hard_stop: pct("0.20"),
         plan_step: PlanStep::NotConnected,
         wealth_plan: WealthPlan::Wm235k,

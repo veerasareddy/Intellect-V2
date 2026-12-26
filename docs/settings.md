@@ -68,6 +68,12 @@ What a setting is stands in `docs/spec/interface/18-config-manifest.md`, and its
 | Wait before a stop's sell order is lowered | When the sell order of a stop has not filled after this many seconds, Intellect looks at the newest bid and lowers the order if the bid has fallen. A longer wait can mean a lower price while the market falls. | 1 seconds | 0.2 to 5 seconds | For new trades | `ladder.rung_interval_ms` | REQ-PRT-011 |
 | Times a stop's sell order is lowered | When the sell order of a stop does not fill, Intellect lowers it at most this many times and then sells at the market price. At 0 the market order follows the first sell order. More times keep a limit on the price for longer, and that can cost more while the market falls. | 3 times | 0 to 10 times | For new trades | `ladder.reprices` | REQ-PRT-011 |
 
+## Spreads
+
+| Setting | What it does | Shipped | Allowed | A new value is in force | Id | Requirement |
+|---|---|---|---|---|---|---|
+| Sell before the last close | Intellect starts to sell an option that is still held this many minutes before it stops trading for good, unless you manage the trade yourself. When the market closes early, the sale starts earlier too. With fewer minutes there is less time to get out before the close. | 15 minutes | 1 to 120 minutes | For new trades | `expiry.liquidation_offset_min` | REQ-ACC-013 |
+
 ## Risk Rails
 
 | Setting | What it does | Shipped | Allowed | A new value is in force | Id | Requirement |

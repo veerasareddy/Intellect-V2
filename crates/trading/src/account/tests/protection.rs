@@ -660,9 +660,9 @@ fn t_fsm_311_a_gap_ends_when_the_sell_covers_what_is_left() {
     trade.connection(ConnectionChange::Lost);
     let waits = "GAP 4 4 4: PROTECTION_STATE_UNKNOWN:venue_not_syncing";
     assert_eq!(trade.takes_back("B", 4), [waits]);
-    // And not while the owner ends it.
+    // And not while it is being ended.
     let mut trade = Guarded::covered();
-    let (order_id, cause) = (trade.orders[1], CancelCause::Owner);
+    let (order_id, cause) = (trade.orders[1], CancelCause::CameBack);
     trade.does(What::Cancel { order_id, cause });
     assert_eq!(trade.fills(1, "B", 4), ["GAP 8 4 4"]);
     assert_eq!(trade.takes_back("B", 4), ["GAP 4 4 4"]);
@@ -1111,15 +1111,15 @@ fn a_refused_sell_is_sent_again_only_on_new_terms() {
     assert_eq!(placed, ["sell 4 at 1.50", "OBLIGATED 4 0 4"]);
 }
 
-/// A cancel that the engine or the owner wanted is no refusal of the venue. That the owner takes
-/// the target away for good is T-FSM-270 (M1-33).
+/// A cancel that the engine wanted is no refusal of the venue. One of the owner takes the target
+/// away for good (T-FSM-270).
 #[test]
 fn a_sell_that_was_ended_on_purpose_comes_again() {
     let mut trade = Guarded::covered();
-    let (order_id, cause) = (trade.orders[1], CancelCause::Owner);
+    let (order_id, cause) = (trade.orders[1], CancelCause::CameBack);
     assert_eq!(
         trade.does(What::Cancel { order_id, cause }),
-        ["cancel 2 OWNER"]
+        ["cancel 2 CAME_BACK"]
     );
     // Its place is still covered while the cancel is on its way.
     assert_eq!(trade.leaves(), NOTHING);

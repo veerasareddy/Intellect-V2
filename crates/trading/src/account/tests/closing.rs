@@ -185,7 +185,8 @@ impl Walk {
         let mut cycle = Cycle::working(1_000);
         cycle.desk.fees = has_table.then(fee_table);
         cycle.desk.reads_back = false;
-        cycle.exits(1_000);
+        // Not the owner's own order: that one would be placed again after a restart.
+        cycle.sells(OrderPurpose::Exit(OrderMark::HardStop), 1_000);
         let mut walk = Self {
             states: BTreeMap::from([(cycle.trades[0], "ENTRY_WORKING".to_owned())]),
             cycle,
