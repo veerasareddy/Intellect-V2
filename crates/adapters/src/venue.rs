@@ -32,6 +32,13 @@ pub trait ExecutionVenue: Send {
     fn send(&mut self, command: DurableCommand);
 
     /// Asks the venue. A question changes nothing there, so it needs no record.
+    ///
+    /// The answer names the number of its question. An adapter whose venue has no numbers asks one
+    /// question of a kind at a time and names the oldest that is open. It never gives an answer a
+    /// higher number than that of its question: the engine would take it for newer than it is.
+    ///
+    /// The answer about one order that the venue has names its terms, also when the order has
+    /// ended: without them a filled order can stay in doubt for good.
     fn ask(&mut self, query: VenueQuery);
 
     /// The next event, in the order in which they came. `None` when there is none now.
@@ -48,7 +55,7 @@ mod tests {
     use intellect_core::signal_types::OrderPrice;
     use intellect_core::time::{MonoNs, TsNs};
     use intellect_core::trading_types::{
-        OrderClass, OrderContract, OrderLookup, OrderReport, OrderTerms, ReplaceMode, ReportSource,
+        OrderClass, OrderContract, OrderLookup, OrderReport, OrderTerms, QuestionNo, ReplaceMode,
         ReportedContract, ReportedIds, ReportedStatus, ReportedTerms, TimeInForce, VenueCommand,
         VenueOrder, VenueReport,
     };
@@ -60,11 +67,12 @@ mod tests {
     struct Accepting {
         capabilities: VenueCapabilities,
         last_native_id: u32,
+        terms: Option<ReportedTerms>,
         events: VecDeque<VenueEvent>,
     }
 
     impl Accepting {
-        fn working(&mut self, order: &VenueOrder, terms: Option<ReportedTerms>) {
+        fn working(&mut self, order: &VenueOrder, answer_to: Option<QuestionNo>) {
             let report = OrderReport {
                 account: order.account.clone(),
                 order_id: Some(order.order_id),
@@ -72,8 +80,8 @@ mod tests {
                     native_order_id: order.identity.native_order_id.clone(),
                     ..ReportedIds::default()
                 },
-                source: ReportSource::Stream,
-                terms,
+                answer_to,
+                terms: self.terms.clone(),
                 filled: None,
                 status: ReportedStatus::Working,
                 venue_ts: None,
@@ -114,7 +122,7 @@ mod tests {
                     contract,
                     terms,
                 } => {
-                    let terms = ReportedTerms {
+                    self.terms = Some(ReportedTerms {
                         contract: ReportedContract {
                             native: contract.reference.native_id().to_owned(),
                             holding: Some(Holding::Contract(contract.contract_id.clone())),
@@ -123,16 +131,16 @@ mod tests {
                         qty: intellect_core::num::Qty::new(terms.qty.get().into()),
                         price: Some(terms.price),
                         placed_ts: None,
-                    };
-                    self.working(order, Some(terms));
+                    });
+                    self.working(order, None);
                 }
                 VenueCommand::Cancel { .. } | VenueCommand::Replace { .. } => {}
             }
         }
 
         fn ask(&mut self, query: VenueQuery) {
-            if let VenueQuery::Order(order) = query {
-                self.working(&order, None);
+            if let VenueQuery::Order { no, order } = query {
+                self.working(&order, Some(no));
             }
         }
 
@@ -150,6 +158,7 @@ mod tests {
                 day_orders: vec![OrderClass::Entry],
             },
             last_native_id: 0,
+            terms: None,
             events: VecDeque::new(),
         })
     }
@@ -208,19 +217,23 @@ mod tests {
             },
         };
         venue.send(DurableCommand::after_durable_record(place));
-        venue.ask(VenueQuery::Order(order));
+        let no = QuestionNo(7);
+        venue.ask(VenueQuery::Order { no, order });
 
-        for shows_terms in [true, false] {
+        for answer_to in [None, Some(no)] {
             let Some(VenueReport::Order(report)) = venue.next_event().map(|event| event.report)
             else {
                 panic!("no report of an order");
             };
-            assert_eq!(report.order_id, Some(order_id));
+            assert_eq!(
+                (report.order_id, report.answer_to),
+                (Some(order_id), answer_to)
+            );
             assert_eq!(report.ids.native_order_id, native("1"));
             assert_eq!(report.status, ReportedStatus::Working);
             let holding = report.terms.and_then(|terms| terms.contract.holding);
             let expected = Holding::Contract(contract_id.clone());
-            assert_eq!(holding, shows_terms.then_some(expected));
+            assert_eq!(holding, Some(expected));
         }
         assert_eq!(venue.next_event(), None);
     }

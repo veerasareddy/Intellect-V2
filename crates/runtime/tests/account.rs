@@ -20,7 +20,7 @@ use intellect_core::signal_types::{EntryMarket, OrderPrice, Ticket};
 use intellect_core::time::{MonoNs, TsNs, VirtualClock};
 use intellect_core::trading_types::{
     AccountSummary, CancelCause, DurableCommand, LedgerAccount, NativeId, OrderClass, OrderLookup,
-    Posting, ReplaceMode, VenueCapabilities, VenueQuery, VenueReport,
+    Posting, QuestionNo, ReplaceMode, VenueCapabilities, VenueQuery, VenueReport,
 };
 use market::registry::Registry;
 use std::num::NonZeroU32;
@@ -160,6 +160,7 @@ impl Station {
                 replace_gap: Duration::from_secs(2),
                 rung_interval: Duration::from_secs(1),
                 fee_report: Duration::from_secs(30 * 60),
+                unknown_min_settle: Duration::from_secs(60),
                 settlement_report: Duration::from_secs(24 * 3_600),
             },
         };
@@ -384,10 +385,14 @@ fn the_ledger_has_the_money_and_the_contracts_that_the_broker_has() {
     let start = TsNs(station.start);
     for query in [
         VenueQuery::Executions {
+            no: QuestionNo(1),
             account: simulated(),
             since: start,
         },
-        VenueQuery::Orders(simulated()),
+        VenueQuery::Orders {
+            no: QuestionNo(2),
+            account: simulated(),
+        },
     ] {
         station.broker.ask(query);
     }

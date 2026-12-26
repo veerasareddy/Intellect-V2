@@ -14,30 +14,33 @@ mod tests;
 mod trade;
 
 pub use orders::Order;
+pub use trade::{Difference, Lent};
 
 use crate::risk::intent::{ApprovedIntent, Entry, Intent};
-use intellect_core::contract::{
-    AllocationId, ContractId, ExpiryDate, ExposureKey, Holding, OptionSeries, VenueContractRef,
-};
+use intellect_core::contract::{ContractId, ExpiryDate, OptionSeries, VenueContractRef};
 use intellect_core::enums::{Book, Side};
-use intellect_core::event::{CommissionReported, Event, LinkedId, Record, Stream};
+use intellect_core::event::{
+    CommissionReported, Event, LinkedId, OrderOwnerAcknowledged, OrderResolvedOffPlatform, Record,
+    Stream,
+};
 use intellect_core::fees::FeeSchedule;
 use intellect_core::id::{CommandId, EventId, IdError, IdSource, IdempotencyKey, OrderId, TradeId};
-use intellect_core::num::Px;
+use intellect_core::num::{Money, Px};
 use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
 use intellect_core::scope::{AccountRef, UnderlyingId, VenueId};
 use intellect_core::signal_types::OrderPrice;
 use intellect_core::time::{MonoNs, TsNs};
 use intellect_core::trading_types::{
     CancelCause, ConnectionChange, EntryKind, FeeReport, Management, NativeOrderIdentity,
-    OrderClass, OrderContract, OrderPurpose, OrderTerms, ReportSource, TimeInForce,
+    OrderClass, OrderContract, OrderPurpose, OrderTerms, QuestionNo, TimeInForce,
     VenueCapabilities, VenueCommand, VenueQuery, VenueReport,
 };
-use ledger::Allocation;
 use orders::{NewOrder, Orders};
+use std::error::Error;
+use std::fmt;
 use std::num::NonZeroU32;
 use std::time::Duration;
-use trade::Trades;
+use trade::{Replay, Trades};
 
 /// The state of one account. Everybody can read it:
 ///
@@ -77,6 +80,16 @@ pub struct Account {
     orders: Orders,
     /// With the ledger.
     trades: Trades,
+    asked: Asked,
+}
+
+/// The numbers of the questions that the account has asked. A restart begins them anew, on a new
+/// connection.
+#[derive(Clone, Copy, Debug, Default)]
+struct Asked {
+    last: QuestionNo,
+    /// The last one when the connection was last lost or made.
+    before_connection: QuestionNo,
 }
 
 /// One input, with the time at which the trading core took it.
@@ -90,7 +103,7 @@ pub struct Input {
 }
 
 /// How a command of the owner is known again (REQ-A-017).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OwnerCommand {
     pub id: CommandId,
     pub key: IdempotencyKey,
@@ -126,6 +139,12 @@ pub enum What {
         qty: NonZeroU32,
         price: OrderPrice,
     },
+    /// The owner knows the risk of an order of which nobody knows what became, and repeats it. That
+    /// releases nothing. Whoever hands it in has asked for the password again (T-FSM-143).
+    Acknowledge(OrderOwnerAcknowledged),
+    /// The owner has found out from the broker that there is no such order, in the same way. That
+    /// releases nothing either: a watch goes on (T-FSM-160).
+    ResolvedOffPlatform(OrderResolvedOffPlatform),
     /// Time has passed.
     Tick,
 }
@@ -161,6 +180,8 @@ pub struct Waits {
     pub rung_interval: Duration,
     /// `mode.fee_final_timeout_min`.
     pub fee_report: Duration,
+    /// `order.unknown_min_settle_s`.
+    pub unknown_min_settle: Duration,
     /// `expiry.settlement_report_timeout_h`.
     pub settlement_report: Duration,
 }
@@ -193,12 +214,85 @@ pub enum Refusal {
     /// another submit of the account has no answer yet. Whoever wants the step asks again when the
     /// state has changed (08 §Order).
     NotNow(OrderId),
+    /// It is known what became of the order, or the owner has said already what this says.
+    NotUnknown(OrderId),
+    /// The owner has to repeat this exposure, and named another one.
+    NotRepeated(Money),
+    /// The broker's ticket, chat or confirmation has to be named.
+    NoReference(OrderId),
     /// The order has these terms already, and no change of it is open.
     NothingToChange(OrderId),
     /// The order works and cannot be changed in place: its venue cannot do that, or an answer to
     /// this change could be taken for that to an earlier one. What is wanted is reached by a cancel
     /// and a new order (T-FSM-147).
     NotInPlace(OrderId),
+}
+
+/// Why the records of an account cannot be read as one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RestoreError {
+    /// This record is about an order that no record before it has created.
+    NoSuchOrder(EventId, OrderId),
+    /// This record is about a trade that no record before it has planned.
+    NoSuchTrade(EventId),
+    /// There is no record of the contract, in the version that this order was made under.
+    NoSeries(EventId),
+}
+
+impl fmt::Display for RestoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoSuchOrder(record, order) => {
+                write!(f, "no record before {record:?} has created {order:?}")
+            }
+            Self::NoSuchTrade(record) => {
+                write!(f, "no record before {record:?} has planned its trade")
+            }
+            Self::NoSeries(record) => write!(f, "the contract of {record:?} has no record"),
+        }
+    }
+}
+
+impl Error for RestoreError {}
+
+/// An account as its records say it was. It becomes one again only with the questions that a
+/// restart asks, so nobody can use it without them.
+#[derive(Debug)]
+pub struct Restored {
+    account: Account,
+    differences: Vec<Difference>,
+}
+
+impl Restored {
+    /// Where this build works out something else than the records say. The account goes on with the
+    /// quantities of the executions and with the money of the records.
+    pub fn differences(&self) -> &[Difference] {
+        &self.differences
+    }
+
+    /// The first step after a restart, at this time. Nobody knows what became of an order while the
+    /// engine was away: each that can still fill is unknown, and the venue is asked for it.
+    pub fn resume(
+        self,
+        ts_ns: TsNs,
+        mono_ns: MonoNs,
+        wiring: &mut Wiring,
+    ) -> Result<(Account, Step), IdError> {
+        let Self { mut account, .. } = self;
+        let mut turn = Turn {
+            account: account.account.clone(),
+            ts_ns,
+            mono_ns,
+            command: None,
+            wiring,
+            asked: account.asked,
+            step: Step::default(),
+        };
+        account.orders.restarted(&mut turn)?;
+        account.follow(&mut turn)?;
+        account.asked = turn.asked;
+        Ok((account, turn.step))
+    }
 }
 
 /// The orders that a position of one leg can need. A venue that cannot take each of them as a day
@@ -216,7 +310,33 @@ impl Account {
             account,
             orders: Orders::default(),
             trades: Trades::default(),
+            asked: Asked::default(),
         }
+    }
+
+    /// Reads an account back from its records, which come in the order of the journal.
+    pub fn restored(
+        account: AccountRef,
+        records: impl IntoIterator<Item = Record>,
+        lent: &Lent,
+    ) -> Result<Restored, RestoreError> {
+        let mut orders = Orders::default();
+        let mut trades = Replay::new(lent);
+        for record in records {
+            orders.replay(&record)?;
+            trades.read(&record, &orders)?;
+        }
+        let (trades, differences) = trades.done();
+        let account = Self {
+            account,
+            orders,
+            trades,
+            asked: Asked::default(),
+        };
+        Ok(Restored {
+            account,
+            differences,
+        })
     }
 
     pub fn order(&self, id: OrderId) -> Option<&Order> {
@@ -234,6 +354,7 @@ impl Account {
             mono_ns: input.mono_ns,
             command: input.command,
             wiring,
+            asked: self.asked,
             step: Step::default(),
         };
         match input.what {
@@ -250,13 +371,24 @@ impl Account {
                 qty,
                 price,
             } => self.orders.change(order_id, qty, price, &mut turn)?,
+            What::Acknowledge(known) => self.orders.acknowledged(known, &mut turn)?,
+            What::ResolvedOffPlatform(resolved) => {
+                self.orders.resolved_off_platform(resolved, &mut turn)?;
+            }
             What::Tick => self.orders.tick(&mut turn)?,
         }
-        self.trades.follow(&mut self.orders, &mut turn)?;
+        self.follow(&mut turn)?;
+        self.asked = turn.asked;
+        Ok((self, turn.step))
+    }
+
+    /// Does what follows from the state, whatever has changed it.
+    fn follow(&mut self, turn: &mut Turn) -> Result<(), IdError> {
+        self.orders.find_out(&mut self.trades, turn)?;
+        self.trades.follow(&mut self.orders, turn)?;
         // The places of the protection, the ladder, the shields and the window, in this order: each
         // reads what the ones before it have changed.
-        self.orders.cancel_what_is_wanted_dead(&mut turn)?;
-        Ok((self, turn.step))
+        self.orders.cancel_what_is_wanted_dead(turn)
     }
 
     fn enter(
@@ -302,19 +434,11 @@ impl Account {
             expires_at: Some(intent.expires_at),
         };
         let trade_id = TradeId::draw(turn.wiring.ids, turn.ts_ns)?;
-        let id = AllocationId {
-            exposure: ExposureKey {
-                account: self.account.clone(),
-                holding: Holding::Contract(contract_id.clone()),
-            },
-            trade_id,
-        };
         let planned = trade::planned(trade_id, self.account.clone(), intent);
         self.orders
             .create(trade_id, Some(planned.clone()), new, turn)?;
         if turn.step.refused.is_none() {
-            let allocation = Allocation::new(id, intent.book, planned.management, series);
-            self.trades.open(planned, allocation);
+            self.trades.enter(planned, contract_id.clone(), series);
         }
         Ok(())
     }
@@ -346,34 +470,49 @@ impl Account {
         // to gives it there first, and counts it only when the ledger has taken it.
         let trades = &mut self.trades;
         match report {
-            VenueReport::Order(report) => {
-                self.orders.reported(&report, trades, turn)?;
+            VenueReport::Order(report) => self.orders.reported(&report, trades, turn),
+            VenueReport::Orders {
+                answer_to,
+                account,
+                orders,
+            } => (self.orders).listed(answer_to, &account, &orders, trades, turn),
+            VenueReport::Execution(execution) => self.orders.executed(execution, trades, turn),
+            VenueReport::Executions {
+                answer_to,
+                account,
+                since,
+                executions,
+            } => {
+                for execution in executions {
+                    self.orders.executed(execution, trades, turn)?;
+                }
+                (self.orders).has_history(answer_to, &account, since, turn);
                 Ok(())
             }
-            VenueReport::Orders { account, orders } => {
-                self.orders.listed(&account, &orders, trades, turn)
-            }
-            VenueReport::Execution(execution) => self.orders.executed(execution, trades, turn),
-            VenueReport::Executions { executions, .. } => executions
-                .into_iter()
-                .try_for_each(|execution| self.orders.executed(execution, trades, turn)),
             VenueReport::Fees(fees) => self.charged(fees, turn),
             // The stream is no answer: nobody knows what it had seen when it left (09 §5).
             VenueReport::Positions {
+                answer_to: Some(to),
                 account,
-                source: ReportSource::Query,
                 positions,
-            } if account == self.account => trades.answered(&positions, turn),
+            } if account == self.account && turn.has_asked(to) => {
+                trades.answered(to, &positions, turn)
+            }
             VenueReport::Connection {
                 venue,
                 change: change @ (ConnectionChange::SignedIn | ConnectionChange::Lost),
             } if venue == self.account.venue() => {
-                trades.connection(change == ConnectionChange::Lost);
+                // A lost connection proves nothing about an order (08 §Order).
+                let is_lost = change == ConnectionChange::Lost;
+                turn.asked.before_connection = turn.asked.last;
+                trades.connection(is_lost);
+                if !is_lost {
+                    self.orders.connected();
+                }
                 Ok(())
             }
             VenueReport::Expiry(expiry) => trades.expired(expiry, turn),
-            // A lost connection proves nothing about an order (08 §Order), and the others are the
-            // facts of the reconciliation.
+            // The facts of the reconciliation.
             VenueReport::Connection { .. }
             | VenueReport::AccountSummary(_)
             | VenueReport::Positions { .. } => Ok(()),
@@ -414,10 +553,25 @@ struct Turn<'a, 'w> {
     mono_ns: MonoNs,
     command: Option<OwnerCommand>,
     wiring: &'a mut Wiring<'w>,
+    asked: Asked,
     step: Step,
 }
 
 impl Turn<'_, '_> {
+    /// Asks the venue, under the next number.
+    fn ask(&mut self, query: impl FnOnce(QuestionNo, AccountRef) -> VenueQuery) -> QuestionNo {
+        self.asked.last.0 += 1;
+        let query = query(self.asked.last, self.account.clone());
+        self.step.queries.push(query);
+        self.asked.last
+    }
+
+    /// Whether the account has asked this question on the connection of now. The answer to any
+    /// other one is no more than a report of the stream.
+    fn has_asked(&self, no: QuestionNo) -> bool {
+        self.asked.before_connection < no && no <= self.asked.last
+    }
+
     /// Adds a record and gives its id, for which a command can wait.
     fn record(&mut self, trade_id: Option<TradeId>, event: Event) -> Result<EventId, IdError> {
         let command = self.command.map(|command| command.id.into());

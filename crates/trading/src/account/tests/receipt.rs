@@ -23,12 +23,17 @@ fn charge(side: Option<Side>, amount: i128) -> Charge {
 
 /// The fee fixture of 09 §7.
 pub(super) fn fee_table() -> FeeSchedule {
+    table_of(65, 30)
+}
+
+/// So many cents of commission and for the exchange, for each contract.
+pub(super) fn table_of(commission: i128, exchange: i128) -> FeeSchedule {
     FeeSchedule {
-        commission: charge(None, 65),
+        commission: charge(None, commission),
         least_per_order: None,
         most_per_order: None,
         closing_is_free: false,
-        exchange: vec![charge(None, 30)],
+        exchange: vec![charge(None, exchange)],
         exercise: usd(0),
     }
 }
@@ -701,6 +706,8 @@ fn t_acc_012_an_execution_that_comes_back_brings_its_own_fees() {
         cycle.desk.fees = has_table.then(fee_table);
         cycle.fills(1, "B2", 2, 400, 1);
         cycle.corrects(2, fill(1, "B2", 0, 400, 1));
+        // The order was over all the same (T-FSM-362).
+        cycle.has_ended(1, 10);
         cycle.exits(10);
         cycle.fills(2, "S1", -10, 420, 2);
         cycle.pays("B1", 100);

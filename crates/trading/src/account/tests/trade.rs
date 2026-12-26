@@ -22,6 +22,8 @@ const ALMOST_TO_THE_CLOSE: i64 = 3 * 3_600;
 pub(super) struct Cycle {
     pub(super) desk: Desk,
     pub(super) trades: Vec<TradeId>,
+    /// As they are created: the first one is number 1.
+    pub(super) orders: Vec<OrderId>,
     pub(super) planned: Vec<TradePlanned>,
     receipts: Vec<ReceiptId>,
     /// Every revision of every receipt.
@@ -45,6 +47,7 @@ impl Cycle {
         Self {
             desk: Desk::new(),
             trades: Vec::new(),
+            orders: Vec::new(),
             planned: Vec::new(),
             receipts: Vec::new(),
             issued: Vec::new(),
@@ -129,8 +132,15 @@ impl Cycle {
     /// A sell of the newest trade that leaves at once, and what the trade makes of it.
     pub(super) fn sells(&mut self, purpose: OrderPurpose, qty: u32) -> Vec<String> {
         let trade_id = *self.trades.last().unwrap();
-        let (_, record) = created(&self.desk.sell_of(trade_id, purpose, qty));
-        self.does(What::Release(record))
+        let step = self.desk.sell_of(trade_id, purpose, qty);
+        self.reads(&step);
+        self.does(What::Release(created(&step).1))
+    }
+
+    /// The venue answers that the order has ended, with so many filled.
+    pub(super) fn has_ended(&mut self, number: usize, filled: i64) -> Vec<String> {
+        let order_id = self.orders[number - 1];
+        self.does(answered(order_id, ReportedStatus::Cancelled, filled))
     }
 
     pub(super) fn exits(&mut self, qty: u32) -> Vec<String> {
@@ -187,7 +197,7 @@ impl Cycle {
         self.entries.clear();
         let records = step.records.iter();
         let mut said: Vec<_> = records.filter_map(|record| self.read(record)).collect();
-        let asks = |query: &&VenueQuery| matches!(query, VenueQuery::Positions(_));
+        let asks = |query: &&VenueQuery| matches!(query, VenueQuery::Positions { .. });
         said.extend(step.queries.iter().filter(asks).map(|_| "asks".to_owned()));
         said
     }
@@ -262,6 +272,10 @@ impl Cycle {
             }
             Event::ReconcileResolved(_) => "broker agrees".to_owned(),
             Event::OrderCancelRequested(request) => format!("cancel {}", request.cause),
+            Event::OrderCreated(created) => {
+                self.orders.push(created.order_id);
+                return None;
+            }
             _ => return None,
         })
     }
@@ -289,6 +303,14 @@ pub(super) fn in_contract(contract: &str) -> ReportedContract {
     }
 }
 
+/// One that the mapping does not know.
+pub(super) fn unknown_contract() -> ReportedContract {
+    ReportedContract {
+        native: "1".to_owned(),
+        holding: None,
+    }
+}
+
 /// The broker says how much it holds of some contracts.
 pub(super) fn positions(source: ReportSource, positions: &[(&str, i64)]) -> What {
     positions_of(ACCOUNT, source, positions)
@@ -301,8 +323,8 @@ pub(super) fn positions_of(account: &str, source: ReportSource, positions: &[(&s
         avg_cost: None,
     };
     heard(VenueReport::Positions {
+        answer_to: answer_to(source),
         account: account.parse().unwrap(),
-        source,
         positions: positions.iter().map(one).collect(),
     })
 }
@@ -313,11 +335,30 @@ pub(super) fn holds(qty: i64) -> What {
 }
 
 const ANOTHER: &str = "SPY:SPY:20261112:595:C";
-const ANOTHER_ACCOUNT: &str = "ibkr:paper:DU7654321";
+pub(super) const ANOTHER_ACCOUNT: &str = "ibkr:paper:DU7654321";
 
 /// Its answer leaves `CONTRACT` out.
 pub(super) fn leaves_out() -> What {
     positions(ReportSource::Query, &[(ANOTHER, 1)])
+}
+
+/// The answer to the question `no`: how much of `CONTRACT` it holds, or `None` where it leaves
+/// that out.
+pub(super) fn answer(no: QuestionNo, qty: Option<i64>) -> What {
+    let mut what = qty.map_or_else(leaves_out, holds);
+    if let What::Report(report) = &mut what
+        && let VenueReport::Positions { answer_to, .. } = &mut **report
+    {
+        *answer_to = Some(no);
+    }
+    what
+}
+
+pub(super) fn exposure() -> ExposureKey {
+    ExposureKey {
+        account: ACCOUNT.parse().unwrap(),
+        holding: Holding::Contract(CONTRACT.parse().unwrap()),
+    }
 }
 
 /// The venue says how an order stands, and how much of it has filled.
@@ -445,7 +486,7 @@ fn t_fsm_008_a_trade_whose_entry_never_leaves_is_abandoned_with_the_reason() {
     for (act, reason) in [
         (not_durable, ReasonCode::HaltedResumeRequired),
         (too_late, ReasonCode::IntentExpired),
-        (not_wanted, ReasonCode::IntentVoid),
+        (not_wanted, ReasonCode::CancelledBeforeSend),
     ] {
         let mut cycle = Cycle::new();
         let step = cycle.desk.step(entry(intent(10)));
@@ -493,7 +534,9 @@ fn t_fsm_313_a_fill_after_the_trade_was_abandoned_opens_one_that_continues_it() 
     let mut cycle = Cycle::working(10);
     assert_eq!(cycle.does(ends(1, 0)), ["T1 ABANDONED"]);
     let bought = cycle.fills(1, "B1", 4, 400, 1);
-    assert_eq!(bought, ["T2 PLANNED after T1", "B1.1 T2", "T2 OPEN"]);
+    // The order has come back (T-FSM-312).
+    let back = "cancel CAME_BACK";
+    assert_eq!(bought, ["T2 PLANNED after T1", "B1.1 T2", "T2 OPEN", back]);
     // The next one belongs to it too.
     assert_eq!(cycle.fills(1, "B2", 6, 400, 1), ["B2.1 T2"]);
 }
@@ -556,6 +599,7 @@ fn t_fsm_010_an_entry_that_is_sold_in_the_same_step_has_opened() {
 /// The answer of the broker to the question about its executions.
 pub(super) fn history(executions: Vec<ExecutionReport>) -> What {
     heard(VenueReport::Executions {
+        answer_to: NO,
         account: ACCOUNT.parse().unwrap(),
         since: TsNs(START),
         executions,
@@ -622,6 +666,158 @@ fn t_fsm_009_an_answer_from_before_the_last_fill_closes_nothing() {
     assert_eq!(ten, ["S1.3 T1", "asks"]);
     assert_eq!(cycle.does(holds(0)), NOTHING);
     assert_eq!(cycle.does(holds(0)), FLAT);
+}
+
+/// 09 §5, T-FSM-168: an order that nobody has seen ends when the broker holds what the trades hold,
+/// and the watch for its late fills only when the broker has named the contract. Both rest on an
+/// answer to a question of after the wish for one.
+#[test]
+fn an_order_learns_in_two_ways_what_the_broker_holds() {
+    let exposure = exposure();
+    let wants = |cycle: &mut Cycle| cycle.desk.account.trades.ask_positions(&exposure);
+    let says = |cycle: &Cycle, since| {
+        let trades = &cycle.desk.account.trades;
+        let shows = trades.shows_what_is_held(&exposure, since);
+        (trades.agrees(&exposure, since), shows)
+    };
+    let (nothing, agrees, shows) = ((false, false), (true, false), (true, true));
+
+    // No trade was ever in it.
+    let mut cycle = Cycle::new();
+    let since = wants(&mut cycle);
+    assert_eq!(cycle.does(holds(0)), ["asks"], "an answer to no question");
+    assert_eq!(says(&cycle, since), nothing);
+    assert_eq!(cycle.does(leaves_out()), ["asks"]);
+    assert_eq!(says(&cycle, since), nothing);
+    assert_eq!(cycle.does(leaves_out()), NOTHING);
+    assert_eq!(says(&cycle, since), agrees);
+
+    let since = wants(&mut cycle);
+    assert_eq!(says(&cycle, since), nothing);
+    assert_eq!(cycle.does(What::Tick), ["asks"]);
+    assert_eq!(cycle.does(holds(0)), NOTHING);
+    assert_eq!(says(&cycle, since), shows);
+    let since = wants(&mut cycle);
+    assert_eq!(cycle.does(What::Tick), ["asks"]);
+    assert_eq!(cycle.does(holds(3)), NOTHING);
+    assert_eq!(says(&cycle, since), nothing);
+
+    // Ten are held, and a contract that the broker leaves out is not one that it holds ten of.
+    let mut cycle = Cycle::holding(10);
+    let since = wants(&mut cycle);
+    assert_eq!(cycle.does(What::Tick), ["asks"]);
+    assert_eq!(cycle.does(holds(10)), NOTHING);
+    assert_eq!(says(&cycle, since), shows);
+    // What is bought after it makes it old.
+    cycle.fills(1, "B2", 2, 400, 3);
+    assert_eq!(says(&cycle, since), nothing);
+    let since = wants(&mut cycle);
+    assert_eq!(cycle.does(What::Tick), ["asks"]);
+    cycle.does(leaves_out());
+    cycle.does(leaves_out());
+    assert_eq!(says(&cycle, since), nothing);
+}
+
+fn last_question(cycle: &Cycle) -> QuestionNo {
+    let Some(VenueQuery::Positions { no, .. }) = cycle.desk.open.last() else {
+        panic!("{:?}", cycle.desk.open);
+    };
+    *no
+}
+
+/// When the answer to the question for a wish leaves the contract out, it is asked for once more,
+/// also when the answer to an older question has named it since.
+#[test]
+fn t_fsm_168_an_older_answer_does_not_fulfil_a_later_wish() {
+    let mut cycle = Cycle::holding(10);
+    let mut asks = || {
+        let since = cycle.desk.account.trades.ask_positions(&exposure());
+        assert_eq!(cycle.does(What::Tick), ["asks"]);
+        (since, last_question(&cycle))
+    };
+    let (_, first) = asks();
+    let (since, second) = asks();
+    assert_eq!(cycle.does(answer(first, Some(10))), NOTHING);
+    assert!(!cycle.desk.account.trades.agrees(&exposure(), since));
+    assert_eq!(cycle.does(answer(second, None)), ["asks"]);
+
+    // Once it is fulfilled nobody needs an answer any more, also over a new connection.
+    let third = last_question(&cycle);
+    assert_eq!(cycle.does(answer(third, Some(10))), NOTHING);
+    let (venue, change) = (VenueId::Ibkr, ConnectionChange::SignedIn);
+    let signed_in = heard(VenueReport::Connection { venue, change });
+    assert_eq!(cycle.does(signed_in), NOTHING);
+}
+
+/// The number of its question says what an answer proves, whatever is lost and in whatever order
+/// the rest comes.
+#[test]
+fn t_fsm_009_an_answer_proves_what_was_true_when_its_question_left() {
+    // It does not come, and the next question is as good.
+    let mut cycle = Cycle::sold(10);
+    let lost = last_question(&cycle);
+    cycle.desk.account.trades.ask_positions(&exposure());
+    assert_eq!(cycle.does(What::Tick), ["asks"]);
+    let next = last_question(&cycle);
+    assert_eq!(next.0, lost.0 + 1);
+    assert_eq!(cycle.does(answer(next, Some(0))), FLAT);
+    // It comes after all, and is older than what is known.
+    assert_eq!(cycle.does(answer(lost, Some(10))), NOTHING);
+
+    // One that comes twice does not leave the contract out twice.
+    let mut cycle = Cycle::sold(10);
+    let first = last_question(&cycle);
+    assert_eq!(cycle.does(answer(first, None)), ["asks"]);
+    assert_eq!(cycle.does(answer(first, None)), NOTHING);
+    let second = last_question(&cycle);
+    assert_eq!(cycle.does(answer(second, None)), FLAT);
+
+    // Nor do two whose questions left before one of them came.
+    let mut cycle = Cycle::sold(10);
+    let first = last_question(&cycle);
+    cycle.desk.account.trades.ask_positions(&exposure());
+    assert_eq!(cycle.does(What::Tick), ["asks"]);
+    let second = last_question(&cycle);
+    assert_eq!(cycle.does(answer(second, None)), ["asks"]);
+    assert_eq!(cycle.does(answer(first, None)), NOTHING);
+    let third = last_question(&cycle);
+    assert_eq!(cycle.does(answer(third, None)), FLAT);
+
+    // One from before the last execution, before and after the one from after it.
+    let mut cycle = Cycle::sold(10);
+    let before = last_question(&cycle);
+    cycle.fills(1, "B2", 2, 400, 3);
+    assert_eq!(cycle.fills(2, "S2", -2, 420, 4), ["S2.1 T1", "asks"]);
+    let after = last_question(&cycle);
+    assert_eq!(cycle.does(answer(before, Some(0))), NOTHING);
+    assert_eq!(cycle.does(answer(after, Some(0)))[0], FLAT[0]);
+    assert_eq!(cycle.does(answer(before, Some(2))), NOTHING);
+}
+
+/// What came over an earlier connection, and what nobody has asked, answers nothing.
+#[test]
+fn t_acc_006_only_a_question_of_this_connection_has_an_answer() {
+    let changed = |change| {
+        let venue = VenueId::Ibkr;
+        heard(VenueReport::Connection { venue, change })
+    };
+    for lost_first in [true, false] {
+        let mut cycle = Cycle::sold(10);
+        let old = last_question(&cycle);
+        if lost_first {
+            assert_eq!(cycle.does(changed(ConnectionChange::Lost)), NOTHING);
+            assert_eq!(cycle.does(answer(old, Some(3))), NOTHING);
+        }
+        assert_eq!(cycle.does(changed(ConnectionChange::SignedIn)), ["asks"]);
+        let now = last_question(&cycle);
+        for no in [old, QuestionNo(now.0 + 1)] {
+            // One that agrees says nothing, and would hide the others under the same number.
+            for qty in [Some(3), None, Some(0)] {
+                assert_eq!(cycle.does(answer(no, qty)), NOTHING, "{no:?} {qty:?}");
+            }
+        }
+        assert_eq!(cycle.does(answer(now, Some(0))), FLAT);
+    }
 }
 
 /// The answers that were on their way over the old connection never come.
@@ -819,6 +1015,8 @@ fn t_fsm_016_a_broker_that_still_holds_something_keeps_the_trade_exiting() {
     let seven = cycle.corrects(2, fill(2, "S1", -7, 420, 2));
     assert_eq!(seven, ["S1.2 T1", "asks"]);
     assert_eq!(cycle.does(holds(3)), ["broker agrees"]);
+    // The order was over all the same (T-FSM-362).
+    assert_eq!(cycle.has_ended(2, 7), NOTHING);
     cycle.exits(3);
     assert_eq!(cycle.fills(3, "S2", -3, 420, 3), ["S2.1 T1", "asks"]);
     assert_eq!(cycle.does(holds(0)), FLAT);
@@ -876,26 +1074,91 @@ fn t_fsm_017_the_broker_is_asked_again_before_the_end() {
     assert_eq!(cycle.does(holds(5)), expected);
 }
 
-/// An execution that no order has taken can be one of this trade.
+/// An execution that no order has taken can be one of this trade. The owner can trade anything else
+/// in the same account, so one in a contract that the mapping does not know keeps no trade open.
 #[test]
 fn t_fsm_017_an_unmatched_execution_in_its_contract_keeps_the_trade_from_its_end() {
     let end = ["R1.1 T1 FINAL 200 - 19 = 181", "T1 CLOSED_FINAL"];
     for (account, contract, expected) in [
-        (ACCOUNT, CONTRACT, &end[..0]),
-        (ACCOUNT, ANOTHER, &end[..]),
-        (ANOTHER_ACCOUNT, CONTRACT, &end[..]),
+        (ACCOUNT, in_contract(CONTRACT), &end[..0]),
+        (ACCOUNT, in_contract(ANOTHER), &end[..]),
+        (ACCOUNT, unknown_contract(), &end[..]),
+        (ANOTHER_ACCOUNT, in_contract(CONTRACT), &end[..]),
     ] {
         let mut cycle = Cycle::flat(10);
         cycle.pays("B1", 950);
         let of_nobody = ExecutionReport {
             key: ExecKey::new(account.parse().unwrap(), "X1", NonZeroU32::MIN).unwrap(),
             ids: ReportedIds::default(),
-            contract: in_contract(contract),
+            contract,
             ..fill(2, "X1", -1, 420, 3)
         };
         assert_eq!(cycle.does(heard_of(of_nobody)), ["X1.1 nobody"]);
         assert_eq!(cycle.pays("S1", 950), expected);
         assert_eq!(cycle.waits(86_400), NOTHING);
+    }
+}
+
+/// In a contract that the mapping does not know, it counts for the trade whose order it names, also
+/// where the mark of the engine alone proves nothing (05 §1a).
+#[test]
+fn t_fsm_017_an_execution_in_an_unknown_contract_counts_for_the_trade_whose_order_it_names() {
+    let end = ["R1.1 T1 FINAL 200 - 19 = 181", "T1 CLOSED_FINAL"];
+    let of_host = |id| ReportedIds {
+        host_ids: vec![native(id)],
+        ..ReportedIds::default()
+    };
+    let another_number = ReportedIds {
+        client_ref: marked(1).client_ref,
+        ..numbered("9")
+    };
+    let known = in_contract(ANOTHER);
+    // The entry has bought. A sell under its ids is none of its own, and still it names the order.
+    for (account, ids, contract, expected) in [
+        (ACCOUNT, marked(1), unknown_contract(), &end[..0]),
+        (ACCOUNT, marked(2), unknown_contract(), &end[..0]),
+        (ACCOUNT, numbered("1"), unknown_contract(), &end[..0]),
+        (ACCOUNT, of_host("H1"), unknown_contract(), &end[..0]),
+        // The orders of another trade, and of nobody.
+        (ACCOUNT, marked(3), unknown_contract(), &end[..]),
+        (ACCOUNT, marked(9), unknown_contract(), &end[..]),
+        (ACCOUNT, of_host("H9"), unknown_contract(), &end[..]),
+        // The number says that the mark is wrong, and so does a contract that is another one.
+        (ACCOUNT, another_number, unknown_contract(), &end[..]),
+        (ACCOUNT, marked(1), known, &end[..]),
+        (ANOTHER_ACCOUNT, marked(1), unknown_contract(), &end[..]),
+    ] {
+        let mut cycle = Cycle::working(10);
+        cycle.does(told_of(OrderReport {
+            order_id: Some(cycle.orders[0]),
+            ids: of_host("H1"),
+            ..report(cycle.orders[0], ReportedStatus::Working, 0)
+        }));
+        cycle.fills(1, "B1", 10, 400, 1);
+        cycle.exits(10);
+        cycle.fills(2, "S1", -10, 420, 2);
+        cycle.does(holds(0));
+        cycle.buys_another(3, 5);
+        cycle.pays("B1", 950);
+        let report = ExecutionReport {
+            key: ExecKey::new(account.parse().unwrap(), "X1", NonZeroU32::MIN).unwrap(),
+            ids: ids.clone(),
+            contract,
+            ..fill(2, "X1", -1, 420, 3)
+        };
+        assert_eq!(cycle.does(heard_of(report.clone())), ["X1.1 nobody"]);
+        assert_eq!(cycle.pays("S1", 950), expected, "{account}, {ids:?}");
+        // After a day only the other trade has come to its expiry.
+        assert_eq!(cycle.waits(86_400), ["T2 EXPIRY_PENDING_SETTLEMENT"]);
+        if expected.is_empty() {
+            // The venue takes it back.
+            let mistake = ExecutionReport {
+                qty: Qty::new(0),
+                ..report
+            };
+            let said = cycle.corrects(2, mistake);
+            assert_eq!(said, ["X1.2 nobody", end[0], end[1]]);
+        }
     }
 }
 
@@ -1169,10 +1432,15 @@ fn t_acc_011_a_trade_whose_fills_are_all_taken_back_ends_with_its_fees_as_the_lo
         cycle.pays("B1", 260);
         cycle.does(ends(1, 5));
         assert_eq!(cycle.corrects(2, fill(1, "B1", 0, price, 1)), ["B1.2 T1"]);
+        // The order was over all the same, each time (T-FSM-362).
+        assert_eq!(cycle.has_ended(1, 1), NOTHING);
         let taken = cycle.corrects(2, fill(1, "B2", 0, price, 6));
         assert_eq!(taken, ["B2.2 T1", "asks"]);
         // The broker has to say that nothing is held, as for any trade.
         assert_eq!(cycle.waits(60), NOTHING);
+        assert_eq!(cycle.has_ended(1, 0), ["asks"]);
+        // The first answer was asked for before the order had ended.
+        assert_eq!(cycle.does(holds(0)), NOTHING);
         let ended = [
             "T1 FLAT_PENDING_FINAL",
             "R1.0 T1 PROVISIONAL 0 - 2.6 = -2.6",
@@ -1244,6 +1512,7 @@ fn t_acc_011_a_trade_whose_sell_does_not_balance_has_no_receipt() {
     let ledger = &mut cycle.desk.account.trades.ledger;
     let allocation = ledger.get_mut(cycle.trades[0]).unwrap();
     allocation.mistaken = Some(fill(2, "S1", -10, 420, 2).key);
+    cycle.desk.reads_back = false;
     assert_eq!(cycle.fills(2, "S1", -10, 420, 2), ["S1.1 T1", "asks"]);
     assert_eq!(cycle.does(holds(0)), ["T1 FLAT_PENDING_FINAL"]);
     cycle.pays("B1", 100);

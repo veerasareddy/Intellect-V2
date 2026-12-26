@@ -5,19 +5,65 @@
 //! on one can overtake what is on another. Whatever happens, no command may leave that must not,
 //! and the account may never count less than what the venue can still fill.
 
-use super::super::tests::{MS, a_sell_of, execution, heard, reason, report, shown, step_at};
-use super::super::tests::{is_of_the_trade, terms, with_an_entry};
-use super::super::{Account, Refusal, Step, What};
+use super::super::tests::{MS, a_sell_of, corrected, execution, heard, reason};
+use super::super::tests::{report, restarted_at, shown, step_at, terms, with_an_entry};
+use super::super::{Account, Asked, Refusal, Step, What};
 use super::*;
 use intellect_core::enums::Side;
-use intellect_core::trading_types::{RejectClass, VenueReport};
+use intellect_core::num::Qty;
+use intellect_core::scope::VenueId;
+use intellect_core::trading_types::{
+    ConnectionChange, PositionReport, QuestionNo, RejectClass, ReportSource, VenueReport,
+};
 use std::collections::{HashSet, VecDeque};
 
 impl Orders {
     /// Puts every order into a state that no input of this milestone's machine leads to.
     pub(in crate::account) fn put_into(&mut self, state: OrderState) {
         for order in &mut self.orders {
-            order.stand(state);
+            order.known.put_into(state);
+        }
+    }
+
+    /// Reads the records of a step and compares what each of them says that an order holds with
+    /// what the order holds by then (30 §5). The tables see nothing but the record.
+    pub(in crate::account) fn hold_what_is_said(&mut self, records: &[Record]) {
+        for record in records {
+            let subject = known::subject(&record.event);
+            let held = |orders: &Self| Some(orders.get(subject?)?.reservation());
+            let before = held(self);
+            self.replay(record).unwrap();
+            let (order_id, said) = match &record.event {
+                Event::OrderCreated(it) => (it.order_id, it.reservation),
+                Event::OrderAcked(it) => (it.order_id, it.reservation),
+                Event::OrderUnknown(it) => (it.order_id, it.reservation),
+                Event::OrderReplaceRequested(it) => (it.order_id, it.reservation),
+                Event::OrderReplaced(it) => (it.order_id, it.reservation),
+                Event::ExecutionConfirmed(now)
+                | Event::ExecutionCorrected(ExecutionCorrected { now, .. }) => match &now.fact {
+                    BrokerFact::Fill { order, .. } => (order.order_id, order.reservation),
+                    _ => continue,
+                },
+                _ => {
+                    // It names no amount, so it can only be an end, with which nothing is held.
+                    let now = held(self);
+                    let is_nothing = now.is_some_and(|now| now.micros() == 0);
+                    assert!(is_nothing || now == before, "{:?}", record.event);
+                    continue;
+                }
+            };
+            let order = self.get(order_id).unwrap();
+            assert_eq!(said, order.reservation(), "{:?}", record.event);
+            if let Event::OrderUnknown(it) = &record.event {
+                // As the comment at the field tells a reader to count. More can have filled than an
+                // order was for.
+                let known = &order.known;
+                let increase = known.change.filter(|_| known.is_increase);
+                let increase = increase.map_or(0, |terms| terms.qty.get());
+                let open = it.counted_qty.max(increase);
+                let open = open.saturating_sub(order.filled_qty());
+                assert_eq!(open, order.open_qty(), "{it:?}");
+            }
         }
     }
 }
@@ -28,22 +74,55 @@ struct Bound {
     side: Side,
     /// The contracts of the order. Each fills by itself.
     qty: u32,
-    /// How often the order sync asks without a reason.
-    syncs: u8,
     /// How many messages about the order can be on their way at once.
     unheard: usize,
-    /// How often one of them comes twice.
-    repeats: u8,
+    /// While so many questions for the order are open, time leads to no other one.
+    questions: usize,
     /// Why somebody wants the order dead, each once and in this order.
     causes: &'static [CancelCause],
-    /// How often other terms are asked for, and which.
-    changes: u8,
+    /// Which other terms are asked for.
     wishes: &'static [Terms],
+    /// The count of the venue at the end still names what it has taken back.
+    names_what_it_took: bool,
+    often: Often,
 }
+
+/// How often it can happen.
+#[derive(Clone, Copy, Debug)]
+struct Often {
+    /// The order sync asks without a reason.
+    syncs: u8,
+    /// The connection is lost, with every question that is open.
+    losses: u8,
+    /// The engine starts anew.
+    restarts: u8,
+    /// A message or an answer comes twice.
+    repeats: u8,
+    /// A question or its answer is lost, and the connection stays.
+    unanswered: u8,
+    /// Other terms are asked for.
+    changes: u8,
+    /// The venue takes an execution back.
+    corrections: u8,
+}
+
+/// No more than so many are on their way to the venue at once: a cancel without an answer leads to
+/// another one, and so on without end.
+const MOST_COMMANDS: usize = 2;
+
+const NEVER: Often = Often {
+    syncs: 0,
+    losses: 0,
+    restarts: 0,
+    repeats: 0,
+    unanswered: 0,
+    changes: 0,
+    corrections: 0,
+};
 
 /// The quantity, and the limit in cents.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct Terms(u32, i64);
+pub(super) struct Terms(u32, i64);
 
 /// What is true at the venue, and what is on its way there and back.
 #[derive(Clone, Debug)]
@@ -52,23 +131,48 @@ struct World {
     /// Commands on their way to the venue, oldest first.
     sent: VecDeque<Sent>,
     order: AtVenue,
-    filled: u32,
+    /// Every contract that has ever filled.
+    fills: Vec<Fill>,
+    /// The contracts that the venue does not work again after it took them back.
+    void: u32,
     /// What the venue has said about the order and nobody has heard yet, oldest first.
     said: VecDeque<Said>,
     /// The answers to questions about it, in the same way.
     answers: VecDeque<Said>,
-    /// The account has heard one refusal of a cancel twice. It has no name, so the second one is
-    /// taken for that of the next cancel.
-    a_refusal_came_again: bool,
-    /// Which executions the account has been told of.
-    told: Vec<bool>,
-    order_is_asked: bool,
-    history_is_asked: bool,
-    syncs_left: u8,
-    repeats_left: u8,
+    /// A cancel can be on its way although the account may send another: it had no answer in time,
+    /// or one refusal came twice. That has no name, so the second one is taken for that of the next
+    /// cancel.
+    a_cancel_is_forgotten: bool,
+    /// The questions for the order and for the executions that the venue has not answered, oldest
+    /// first.
+    order_asked: VecDeque<Question>,
+    history_asked: VecDeque<QuestionNo>,
+    /// The newest question for the positions, until it is answered.
+    positions_asked: Option<QuestionNo>,
+    has_settled: bool,
+    /// As in the bound.
+    questions: usize,
+    names_what_it_took: bool,
+    /// What can still happen.
+    left: Often,
     causes_left: &'static [CancelCause],
-    changes_left: u8,
     is_wanted_dead: bool,
+}
+
+/// One contract that has filled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Fill {
+    /// The venue has taken it back.
+    is_void: bool,
+    heard: Heard,
+}
+
+/// What the account was told of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Heard {
+    Nothing,
+    ItFilled,
+    ItIsVoid,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,15 +198,35 @@ enum End {
 }
 
 #[derive(Clone, Copy, Debug)]
+struct Question {
+    no: QuestionNo,
+    /// It left before the venue had to have the order.
+    is_early: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
 struct Said {
     word: Word,
     filled: u32,
-    source: ReportSource,
+    /// The question that it answers.
+    answer_to: Option<QuestionNo>,
+    /// It is in the list of every order, and no answer to a question about this one.
+    is_listed: bool,
+}
+
+/// What a question is for that is lost.
+#[derive(Clone, Copy, Debug)]
+enum For {
+    Order,
+    Executions,
+    Positions,
 }
 
 #[derive(Clone, Copy, Debug)]
 enum Word {
     Order(AtVenue),
+    /// It never accepted the order.
+    NeverAccepted,
     CancelRefused,
     ChangeRefused,
 }
@@ -128,16 +252,32 @@ enum Action {
         way: ReportSource,
         again: bool,
     },
-    IsLost(ReportSource),
+    AMessageIsLost,
+    /// The oldest question for this never gets an answer.
+    NoAnswerComes(For),
     ExecutionArrives(usize),
-    /// The venue answers a question about the order, or about every execution.
+    /// The venue takes the execution back, and works the contract again or not.
+    TheVenueTakesBack {
+        number: usize,
+        works_again: bool,
+    },
+    CorrectionArrives(usize),
+    /// The venue answers a question about the order, the oldest one or the newest first, or about
+    /// every execution. When it was asked too early, it can deny an order that is still on its way.
     OrderIsAnswered,
+    TheNewestQuestionIsAnswered,
     TheAnswerDoesNotNameIt,
+    TheVenueDeniesIt,
     HistoryIsAnswered,
+    /// The broker says what it holds.
+    PositionsAreAnswered,
     OrderSync,
+    /// The connection is lost, and the venue is signed in again.
+    ConnectionIsLost,
+    Restart,
 }
 
-const EVERY_ACTION: [Action; 22] = [
+const EVERY_ACTION: [Action; 29] = [
     Action::Release { late: false },
     Action::Release { late: true },
     Action::Withdraw,
@@ -166,17 +306,26 @@ const EVERY_ACTION: [Action; 22] = [
         way: ReportSource::Query,
         again: true,
     },
-    Action::IsLost(ReportSource::Stream),
-    Action::IsLost(ReportSource::Query),
+    Action::AMessageIsLost,
+    Action::NoAnswerComes(For::Order),
+    Action::NoAnswerComes(For::Executions),
+    Action::NoAnswerComes(For::Positions),
     Action::OrderIsAnswered,
+    Action::TheNewestQuestionIsAnswered,
     Action::TheAnswerDoesNotNameIt,
+    Action::TheVenueDeniesIt,
     Action::HistoryIsAnswered,
+    Action::PositionsAreAnswered,
     Action::OrderSync,
+    Action::ConnectionIsLost,
+    Action::Restart,
 ];
 
 #[derive(Clone)]
 struct Node {
     account: Account,
+    /// The orders as the records alone tell them.
+    replayed: Orders,
     world: World,
     /// As in the bound.
     unheard: usize,
@@ -189,6 +338,11 @@ enum Told {
     Nothing,
     What(What),
     Late(What),
+    Restart,
+    /// What the broker holds, by now.
+    Positions,
+    /// Nothing yet: the order sync has asked for every order, and the venue has made its list.
+    Sync,
 }
 
 impl World {
@@ -197,19 +351,31 @@ impl World {
             side: bound.side,
             sent: VecDeque::new(),
             order: AtVenue::NeverSeen,
-            filled: 0,
+            fills: Vec::new(),
+            void: 0,
             said: VecDeque::new(),
             answers: VecDeque::new(),
-            a_refusal_came_again: false,
-            told: Vec::new(),
-            order_is_asked: false,
-            history_is_asked: false,
-            syncs_left: bound.syncs,
-            repeats_left: bound.repeats,
+            a_cancel_is_forgotten: false,
+            order_asked: VecDeque::new(),
+            history_asked: VecDeque::new(),
+            positions_asked: None,
+            has_settled: false,
+            questions: bound.questions,
+            names_what_it_took: bound.names_what_it_took,
+            left: bound.often,
             causes_left: bound.causes,
-            changes_left: bound.changes,
             is_wanted_dead: false,
         }
+    }
+
+    /// The contracts that have filled and that the venue has not taken back.
+    fn filled(&self) -> u32 {
+        self.fills.iter().filter(|fill| !fill.is_void).count() as u32
+    }
+
+    /// The contracts of an order that the venue does not work any more, for one reason or another.
+    fn done(&self) -> u32 {
+        self.filled() + self.void
     }
 
     /// The contracts that can still fill at the venue, now or when a command arrives.
@@ -221,13 +387,9 @@ impl World {
         let on_its_way = self.sent.iter().map(on_its_way).max().unwrap_or(0);
         match self.order {
             AtVenue::NeverSeen => on_its_way,
-            AtVenue::Working(Terms(qty, _)) => qty.max(on_its_way) - self.filled,
+            AtVenue::Working(Terms(qty, _)) => qty.max(on_its_way) - self.done(),
             AtVenue::Over(_) => 0,
         }
-    }
-
-    fn untold(&self) -> usize {
-        self.told.iter().filter(|told| !**told).count()
     }
 
     fn way(&mut self, source: ReportSource) -> &mut VecDeque<Said> {
@@ -237,18 +399,69 @@ impl World {
         }
     }
 
-    fn says(&mut self, source: ReportSource, word: Word) {
-        let filled = self.filled;
+    fn says(&mut self, word: Word) {
+        self.answers(None, word, false);
+    }
+
+    fn answers(&mut self, answer_to: Option<QuestionNo>, word: Word, is_listed: bool) {
+        let filled = if self.names_what_it_took {
+            self.fills.len() as u32
+        } else {
+            self.filled()
+        };
+        let source = match answer_to {
+            None => ReportSource::Stream,
+            Some(_) => ReportSource::Query,
+        };
         self.way(source).push_back(Said {
             word,
             filled,
-            source,
+            answer_to,
+            is_listed,
         });
+    }
+
+    /// Nothing that was asked or answered before gets through any more.
+    fn loses_every_question(&mut self) {
+        self.answers.clear();
+        self.order_asked.clear();
+        self.history_asked.clear();
+        self.positions_asked = None;
+    }
+
+    /// What a step asks for is open until it is answered.
+    fn is_asked_for(&mut self, step: &Step) {
+        let is_early = !self.has_settled;
+        for query in &step.queries {
+            match query {
+                VenueQuery::Order { no, .. } => {
+                    self.order_asked.push_back(Question { no: *no, is_early });
+                }
+                VenueQuery::Executions { no, .. } => self.history_asked.push_back(*no),
+                VenueQuery::Positions { no, .. } => self.positions_asked = Some(*no),
+                _ => panic!("{query:?}"),
+            }
+        }
+    }
+
+    /// The numbers of the answers that can still come, each once and in their order.
+    fn can_be_answered(&self) -> Vec<QuestionNo> {
+        let of_the_order = self.order_asked.iter().map(|question| question.no);
+        let on_their_way = self.answers.iter().filter_map(|said| said.answer_to);
+        let others = self
+            .history_asked
+            .iter()
+            .copied()
+            .chain(self.positions_asked);
+        let mut all: Vec<_> = of_the_order.chain(on_their_way).chain(others).collect();
+        all.sort_unstable();
+        all.dedup();
+        all
     }
 
     fn turns(&mut self, order: AtVenue) {
         self.order = order;
-        self.says(ReportSource::Stream, Word::Order(order));
+        self.says(Word::Order(order));
     }
 
     /// The venue does what the oldest command asks for. `None` when it cannot.
@@ -259,7 +472,7 @@ impl World {
             Sent::Cancel if works => self.turns(AtVenue::Over(End::Cancelled)),
             Sent::Replace(terms) if works => {
                 self.turns(AtVenue::Working(terms));
-                if terms.0 <= self.filled {
+                if terms.0 <= self.done() {
                     self.turns(AtVenue::Over(End::Filled));
                 }
             }
@@ -274,7 +487,7 @@ impl World {
         match action {
             Action::Release { late } => {
                 // Only the approval of an entry ends.
-                if late && (self.side == Side::Sell || order.state != OrderState::Created) {
+                if late && (self.side == Side::Sell || !order.known.is_created()) {
                     return None;
                 }
                 let release = What::Release(held?);
@@ -285,7 +498,7 @@ impl World {
                 let (record, reason) = (held?, reason());
                 return Some(Told::What(What::Withdraw { record, reason }));
             }
-            Action::SomebodyWantsItDead if order.has_ended() => return None,
+            Action::SomebodyWantsItDead if order.known.has_ended() => return None,
             Action::SomebodyWantsItDead => {
                 let (cause, left) = self.causes_left.split_first()?;
                 self.causes_left = left;
@@ -295,9 +508,9 @@ impl World {
                     cause: *cause,
                 }));
             }
-            Action::OtherTermsAreWanted(_) if order.has_ended() => return None,
+            Action::OtherTermsAreWanted(_) if order.known.has_ended() => return None,
             Action::OtherTermsAreWanted(Terms(qty, cents)) => {
-                self.changes_left = self.changes_left.checked_sub(1)?;
+                self.left.changes = self.left.changes.checked_sub(1)?;
                 let terms = terms(self.side, qty, cents);
                 return Some(Told::What(What::Change {
                     order_id: order.id(),
@@ -307,7 +520,13 @@ impl World {
             }
             Action::TimePasses => {
                 let waits = |wanted: &WantedDead| wanted.not_before.0 > 0;
-                if order.answer_by.is_none() && !order.wanted_dead.as_ref().is_some_and(waits) {
+                let has_a_wait = order.answer_by.is_some()
+                    || order.wanted_dead.as_ref().is_some_and(waits)
+                    || order.known.is_unknown();
+                // Every wait that is over leads to another question.
+                let open = self.order_asked.len() + self.answers.len();
+                let open = open.max(self.history_asked.len());
+                if !has_a_wait || open >= self.questions {
                     return None;
                 }
                 return Some(Told::Late(What::Tick));
@@ -315,8 +534,8 @@ impl World {
             Action::CommandArrives => self.takes()?,
             Action::CommandIsRefused => match self.sent.pop_front()? {
                 Sent::Place(_) => self.turns(AtVenue::Over(End::Rejected)),
-                Sent::Cancel => self.says(ReportSource::Stream, Word::CancelRefused),
-                Sent::Replace(_) => self.says(ReportSource::Stream, Word::ChangeRefused),
+                Sent::Cancel => self.says(Word::CancelRefused),
+                Sent::Replace(_) => self.says(Word::ChangeRefused),
             },
             Action::CommandIsLost => {
                 self.sent.pop_front()?;
@@ -325,10 +544,25 @@ impl World {
                 let AtVenue::Working(Terms(qty, _)) = self.order else {
                     return None;
                 };
-                self.filled += 1;
-                self.told.push(false);
-                if self.filled == qty {
+                self.fills.push(Fill {
+                    is_void: false,
+                    heard: Heard::Nothing,
+                });
+                if self.done() == qty {
                     self.turns(AtVenue::Over(End::Filled));
+                }
+            }
+            Action::TheVenueTakesBack {
+                number,
+                works_again,
+            } => {
+                let fill = self.fills.get_mut(number).filter(|fill| !fill.is_void)?;
+                self.left.corrections = self.left.corrections.checked_sub(1)?;
+                fill.is_void = true;
+                self.void += u32::from(!works_again);
+                if let (AtVenue::Over(_), true) = (self.order, works_again) {
+                    let Terms(_, cents) = in_short(&order.known.terms);
+                    self.turns(AtVenue::Working(Terms(self.done() + 1, cents)));
                 }
             }
             Action::TheVenueEndsIt(end) => {
@@ -337,77 +571,165 @@ impl World {
                 };
                 self.turns(AtVenue::Over(end));
             }
-            Action::IsLost(way) => {
-                self.way(way).pop_front()?;
+            Action::AMessageIsLost => {
+                self.said.pop_front()?;
+            }
+            Action::NoAnswerComes(of) => {
+                self.left.unanswered = self.left.unanswered.checked_sub(1)?;
+                match of {
+                    For::Order => self.order_asked.pop_front().map(|question| question.no),
+                    For::Executions => self.history_asked.pop_front(),
+                    For::Positions => self.positions_asked.take(),
+                }?;
+            }
+            Action::ConnectionIsLost => {
+                self.left.losses = self.left.losses.checked_sub(1)?;
+                self.loses_every_question();
+                let venue = VenueId::Ibkr;
+                let change = ConnectionChange::SignedIn;
+                return Some(Told::What(heard(VenueReport::Connection { venue, change })));
+            }
+            Action::Restart => {
+                self.left.restarts = self.left.restarts.checked_sub(1)?;
+                self.loses_every_question();
+                self.said.clear();
+                return Some(Told::Restart);
             }
             Action::Arrives { way, again } => {
                 let said = *self.way(way).front()?;
                 if again {
-                    self.repeats_left = self.repeats_left.checked_sub(1)?;
-                    self.a_refusal_came_again |= matches!(said.word, Word::CancelRefused);
+                    self.left.repeats = self.left.repeats.checked_sub(1)?;
+                    self.a_cancel_is_forgotten |= matches!(said.word, Word::CancelRefused);
                 } else {
                     self.way(way).pop_front();
                 }
-                let report = VenueReport::Order(self.in_words(order.id(), said));
-                return Some(Told::What(heard(report)));
+                let report = self.in_words(order.id(), said);
+                if !said.is_listed {
+                    return Some(Told::What(heard(VenueReport::Order(report))));
+                }
+                let account = report.account.clone();
+                let mut orders = vec![report];
+                orders.retain(|report| report.status != ReportedStatus::NotFound);
+                return Some(Told::What(heard(VenueReport::Orders {
+                    answer_to: said.answer_to?,
+                    account,
+                    orders,
+                })));
             }
             Action::ExecutionArrives(number) => {
-                let told = self.told.get_mut(number)?;
-                if mem::replace(told, true) {
+                let fill = self.fills.get_mut(number)?;
+                if fill.heard != Heard::Nothing {
                     return None;
                 }
-                let report = VenueReport::Execution(self.numbered(number));
+                fill.heard = Heard::ItFilled;
+                let report = VenueReport::Execution(self.numbered(number, false));
+                return Some(Told::What(heard(report)));
+            }
+            Action::CorrectionArrives(number) => {
+                let fill = self.fills.get_mut(number).filter(|fill| fill.is_void)?;
+                if mem::replace(&mut fill.heard, Heard::ItIsVoid) == Heard::ItIsVoid {
+                    return None;
+                }
+                let report = VenueReport::Execution(self.numbered(number, true));
                 return Some(Told::What(heard(report)));
             }
             Action::OrderIsAnswered => {
-                if !mem::take(&mut self.order_is_asked) {
-                    return None;
-                }
-                self.says(ReportSource::Query, Word::Order(self.order));
+                let question = self.order_asked.pop_front()?;
+                self.answers(Some(question.no), Word::Order(self.order), false);
+            }
+            Action::TheNewestQuestionIsAnswered => {
+                let question = self.order_asked.pop_back()?;
+                self.answers(Some(question.no), Word::Order(self.order), false);
             }
             Action::TheAnswerDoesNotNameIt => {
-                if !mem::take(&mut self.order_is_asked) {
+                let question = self.order_asked.pop_front()?;
+                self.answers(Some(question.no), Word::Order(AtVenue::NeverSeen), false);
+            }
+            Action::TheVenueDeniesIt => {
+                let question = self.order_asked.pop_front()?;
+                let was_placed = |sent: &Sent| matches!(sent, Sent::Place(_));
+                let is_seen = self.order != AtVenue::NeverSeen;
+                if !question.is_early && (is_seen || self.sent.iter().any(was_placed)) {
                     return None;
                 }
-                self.says(ReportSource::Query, Word::Order(AtVenue::NeverSeen));
+                self.answers(Some(question.no), Word::NeverAccepted, false);
             }
             Action::HistoryIsAnswered => {
-                if !mem::take(&mut self.history_is_asked) {
-                    return None;
+                let question = self.history_asked.pop_front()?;
+                for fill in &mut self.fills {
+                    fill.heard = if fill.is_void {
+                        Heard::ItIsVoid
+                    } else {
+                        Heard::ItFilled
+                    };
                 }
-                self.told.fill(true);
-                return Some(Told::What(heard(self.history())));
+                return Some(Told::What(heard(self.history(question))));
+            }
+            Action::PositionsAreAnswered => {
+                order.inquiry.asks_for_positions().then_some(())?;
+                return Some(Told::Positions);
             }
             Action::OrderSync => {
-                self.syncs_left = self.syncs_left.checked_sub(1)?;
-                self.says(ReportSource::Query, Word::Order(self.order));
+                self.left.syncs = self.left.syncs.checked_sub(1)?;
+                return Some(Told::Sync);
             }
         }
         Some(Told::Nothing)
     }
 
-    fn numbered(&self, number: usize) -> ExecutionReport {
-        ExecutionReport {
+    fn numbered(&self, number: usize, is_void: bool) -> ExecutionReport {
+        let filled = ExecutionReport {
             side: self.side,
             ..execution(&number.to_string(), 1)
+        };
+        if is_void {
+            corrected(&filled, 2, 0)
+        } else {
+            filled
         }
     }
 
-    fn history(&self) -> VenueReport {
-        let numbers = 0..self.told.len();
+    fn history(&self, answer_to: QuestionNo) -> VenueReport {
+        let fills = self.fills.iter().enumerate();
         VenueReport::Executions {
+            answer_to,
             account: execution("0", 1).key.account().clone(),
             since: TsNs(0),
-            executions: numbers.map(|number| self.numbered(number)).collect(),
+            executions: fills
+                .map(|(number, fill)| self.numbered(number, fill.is_void))
+                .collect(),
+        }
+    }
+
+    /// What the broker holds of the contract, in the answer to the question `no`.
+    fn positions(&self, no: QuestionNo) -> VenueReport {
+        let ExecutionReport { key, contract, .. } = execution("0", 1);
+        let fills = self.fills.iter().filter(|fill| !fill.is_void);
+        let held: i64 = fills
+            .map(|_| if self.side == Side::Buy { 1 } else { -1 })
+            .sum();
+        let position = PositionReport {
+            contract,
+            qty: Qty::new(held),
+            avg_cost: None,
+        };
+        VenueReport::Positions {
+            answer_to: Some(no),
+            account: key.account().clone(),
+            positions: vec![position],
         }
     }
 
     fn in_words(&self, order_id: OrderId, said: Said) -> OrderReport {
         let filled = i64::from(said.filled);
+        let answer_to = said.answer_to.filter(|_| !said.is_listed);
         let status = match said.word {
             Word::Order(AtVenue::Working(Terms(qty, cents))) => {
                 let terms = terms(self.side, qty, cents);
-                return shown(order_id, said.source, terms, filled);
+                return OrderReport {
+                    answer_to,
+                    ..shown(order_id, ReportSource::Stream, terms, filled)
+                };
             }
             Word::Order(AtVenue::NeverSeen) => ReportedStatus::NotFound,
             Word::Order(AtVenue::Over(End::Filled)) => ReportedStatus::Filled,
@@ -417,17 +739,18 @@ impl World {
                 reason: reason(),
             },
             Word::Order(AtVenue::Over(End::Expired)) => ReportedStatus::Expired,
+            Word::NeverAccepted => ReportedStatus::NotAccepted,
             Word::CancelRefused => ReportedStatus::CancelRefused,
             Word::ChangeRefused => ReportedStatus::ChangeRefused,
         };
         OrderReport {
-            source: said.source,
+            answer_to,
             ..report(order_id, status, filled)
         }
     }
 }
 
-fn in_short(terms: &OrderTerms) -> Terms {
+pub(super) fn in_short(terms: &OrderTerms) -> Terms {
     let OrderPrice::Limit(limit) = terms.price else {
         panic!("{terms:?}");
     };
@@ -445,56 +768,62 @@ impl Node {
     /// Everything that decides what can come next, and no id. A new field has to be named here.
     fn key(&self) -> String {
         let Order {
-            created: _,
-            created_at: _,
-            state,
-            not_sent: _,
-            terms,
-            change,
-            past_terms,
-            change_was_refused,
+            known,
+            new_ids,
             held,
             answer_by,
             asked,
-            hinted,
             wanted_dead,
-            fills,
-            host_ids,
-            recorded_host_ids,
+            ended_at,
+            inquiry,
         } = self.order();
-        assert!(host_ids.is_empty() && *recorded_host_ids == 0 && !hinted);
+        assert!(new_ids.is_empty() && ended_at.is_none());
+        // Every later question has a higher number than all of these. So of a number only this
+        // decides anything: which of the answers that can still come are later.
+        let can_come = self.world.can_be_answered();
+        let rank = |no: QuestionNo| can_come.iter().filter(|it| **it <= no).count();
         // The ledger follows from the executions that the order has counted.
-        assert!(!self.account.orders.submit_hold);
-        let filled: Vec<_> = fills.keys().collect();
         let held = held.as_ref().map(|held| held.command);
-        let mut past: Vec<_> = past_terms.iter().map(in_short).collect();
-        past.sort_unstable();
-        past.dedup();
-        let change = (change.as_ref().map(in_short), change_was_refused, past);
-        let terms = (in_short(terms), change);
-        let wanted_dead = wanted_dead.map(|wanted| (wanted.cause, wanted.not_before));
-        let account = (state, terms, held, answer_by, asked, wanted_dead, filled);
+        let wanted_dead = wanted_dead.map(|wanted| (wanted.wish.cause, wanted.not_before));
+        let asked = (asked.map(rank), rank(self.account.orders.listed.0));
+        let exposure = self.order().exposure();
+        let inquiry = inquiry.key(rank, &self.account.trades, &exposure);
+        let account = (known.key(), held, answer_by, asked, wanted_dead, inquiry);
         let World {
             side: _,
             sent,
             order,
-            filled: _,
+            fills,
+            void,
             said,
             answers,
-            a_refusal_came_again,
-            told,
-            order_is_asked,
-            history_is_asked,
-            syncs_left,
-            repeats_left,
+            a_cancel_is_forgotten,
+            order_asked,
+            history_asked,
+            positions_asked,
+            has_settled,
+            questions: _,
+            names_what_it_took: _,
+            left,
             causes_left,
-            changes_left,
             is_wanted_dead: _,
         } = &self.world;
-        let ways = (said, answers, repeats_left, a_refusal_came_again);
-        let asked = (order_is_asked, history_is_asked, syncs_left);
-        let left = (causes_left.len(), changes_left);
-        format!("{account:?} {sent:?} {order:?} {ways:?} {told:?} {asked:?} {left:?}")
+        let way = |way: &VecDeque<Said>| -> Vec<_> {
+            let said = way.iter();
+            said.map(|it| (it.word, it.filled, it.answer_to.map(rank), it.is_listed))
+                .collect()
+        };
+        let ways = (way(said), way(answers), a_cancel_is_forgotten);
+        let of_the_order = order_asked.iter().map(|it| (rank(it.no), it.is_early));
+        let of_the_history = history_asked.iter().map(|no| rank(*no));
+        let asked = (
+            of_the_order.collect::<Vec<_>>(),
+            of_the_history.collect::<Vec<_>>(),
+            positions_asked.map(rank),
+            has_settled,
+        );
+        let left = (left, causes_left.len());
+        format!("{account:?} {sent:?} {order:?} {fills:?} {void} {ways:?} {asked:?} {left:?}")
     }
 
     fn tell(&mut self, what: What, at: i64, seed: u64) -> Step {
@@ -508,15 +837,45 @@ impl Node {
         let mut next = self.clone();
         let before = self.order();
         let told = next.world.moves(action, before)?;
-        let (what, at) = match told {
-            Told::Nothing => {
+        if let Told::Sync = told {
+            let last = &mut next.account.asked.last;
+            last.0 += 1;
+            let shown = Word::Order(next.world.order);
+            next.world.answers(Some(*last), shown, true);
+        }
+        let (step, at) = match told {
+            Told::Nothing | Told::Sync => {
                 let unheard = next.world.said.len() + next.world.answers.len();
                 return (unheard <= self.unheard).then_some(next);
             }
-            Told::What(what) => (what, 0),
-            Told::Late(what) => (what, 1_000_000 * MS),
+            Told::What(what) => (next.tell(what, 0, seed), 0),
+            Told::Late(what) => {
+                let late = 1_000_000 * MS;
+                (next.tell(what, late, seed), late)
+            }
+            Told::Restart => {
+                let account = Account {
+                    account: next.account.account.clone(),
+                    orders: next.replayed.clone(),
+                    trades: next.account.trades.by_the_records(),
+                    asked: Asked::default(),
+                };
+                let (account, step) = restarted_at(account, 0, seed);
+                next.account = account;
+                (step, 0)
+            }
+            Told::Positions => {
+                // Until no question for them is open.
+                let mut all = Step::default();
+                while let Some(no) = next.world.positions_asked.take() {
+                    let step = next.tell(heard(next.world.positions(no)), 0, seed);
+                    next.world.is_asked_for(&step);
+                    all.records.extend(step.records);
+                    all.commands.extend(step.commands);
+                }
+                (all, 0)
+            }
         };
-        let step = next.tell(what, at, seed);
         if step.refused.is_some() {
             // Only other terms can be refused here, and then nothing happens at all.
             assert!(matches!(action, Action::OtherTermsAreWanted(_)));
@@ -533,17 +892,19 @@ impl Node {
             assert!(matches!(action, Action::Release { late: false }));
             next.leaves(before, command);
         }
-        for query in &step.queries {
-            match query {
-                VenueQuery::Order(_) => next.world.order_is_asked = true,
-                VenueQuery::Executions { .. } => next.world.history_is_asked = true,
-                _ => panic!("{query:?}"),
-            }
-        }
+        next.world.has_settled |= at > 0;
+        next.world.is_asked_for(&step);
         next.records_tell_the_state(before, &step);
+        if next.world.sent.len() > MOST_COMMANDS {
+            return None;
+        }
+        let is_open = next.world.sent.contains(&Sent::Cancel);
+        let waits = next.order().state() == OrderState::CancelPending;
+        next.world.a_cancel_is_forgotten |= is_open && !waits;
         let order = next.account.orders.orders.first_mut().unwrap();
         // A wait is over or it is not. When it began decides nothing.
         order.answer_by = order.answer_by.map(|_| MonoNs(1));
+        order.inquiry.has_waited_until(at);
         if let Some(wanted) = &mut order.wanted_dead {
             wanted.not_before = MonoNs(i64::from(wanted.not_before.0 > at));
         }
@@ -554,18 +915,18 @@ impl Node {
     fn leaves(&mut self, before: &Order, command: &VenueCommand) {
         let sent = match command {
             VenueCommand::Place { terms, .. } => {
-                assert_eq!(before.state, OrderState::Created, "it leaves once");
+                assert!(before.known.is_created(), "it leaves once");
                 assert!(!self.world.is_wanted_dead, "somebody wanted it dead");
                 Sent::Place(in_short(terms))
             }
             VenueCommand::Cancel { .. } => {
-                assert!(before.is_settled());
+                assert!(before.known.is_settled());
                 let is_alone = !self.world.sent.contains(&Sent::Cancel);
-                assert!(is_alone || self.world.a_refusal_came_again, "two at once");
+                assert!(is_alone || self.world.a_cancel_is_forgotten, "two at once");
                 Sent::Cancel
             }
             VenueCommand::Replace { terms, .. } => {
-                assert!(before.is_settled() && before.change.is_none());
+                assert!(before.known.is_settled() && before.sent_change().is_none());
                 assert!(!self.world.is_wanted_dead, "somebody wanted it dead");
                 let is_change = |sent: &Sent| matches!(sent, Sent::Replace(_));
                 assert!(!self.world.sent.iter().any(is_change), "two at once");
@@ -576,85 +937,111 @@ impl Node {
     }
 
     /// The journal has to give the same order after a restart.
-    fn records_tell_the_state(&self, before: &Order, step: &Step) {
+    fn records_tell_the_state(&mut self, before: &Order, step: &Step) {
+        for record in &step.records {
+            self.replayed.replay(record).unwrap();
+        }
+        let [read] = self.replayed.orders.as_slice() else {
+            panic!("one order");
+        };
         let order = self.order();
-        let told = step.records.iter().rev().find_map(|record| {
-            Some(match &record.event {
-                Event::OrderSubmitted(_) => OrderState::Submitting,
-                Event::OrderNotSent(_) => OrderState::NotSent,
-                Event::OrderAcked(acked) => {
-                    assert_eq!(acked.reservation, order.reservation());
-                    assert_eq!(acked.terms, order.terms);
-                    let unsettled = matches!(acked.outcome, AckOutcome::ChangeUnsettled { .. });
-                    assert_eq!(unsettled, order.change.is_some());
-                    acked.outcome.state()
-                }
-                Event::OrderReplaced(replaced) => {
-                    assert_eq!(replaced.reservation, order.reservation());
-                    assert_eq!(replaced.terms, order.terms);
-                    assert_eq!(order.change, None);
-                    replaced.state.into()
-                }
-                Event::OrderRejected(rejected) => OrderState::Rejected(rejected.class),
-                Event::OrderCancelled(_) => OrderState::Cancelled,
-                Event::OrderExpired(_) => OrderState::Expired,
-                Event::OrderUnknown(unknown) => OrderState::Unknown(unknown.cause),
-                Event::ExecutionConfirmed(confirmed) => {
-                    let BrokerFact::Fill { order: fill, .. } = &confirmed.fact else {
-                        panic!("{confirmed:?}");
-                    };
-                    fill.state
-                }
-                Event::RiskReservationReleased(_)
-                | Event::OrderCancelRequested(_)
-                | Event::OrderReplaceRequested(_) => return None,
-                event if is_of_the_trade(event) => return None,
-                event => panic!("{event:?}"),
-            })
-        });
-        // The record of a cancel or a change was written before its command leaves.
-        let sent = step.commands.iter().find_map(|command| match command {
-            VenueCommand::Place { .. } => None,
-            VenueCommand::Cancel { .. } => Some(OrderState::CancelPending),
-            VenueCommand::Replace { .. } => Some(OrderState::ReplacePending),
-        });
-        assert_eq!(order.state, told.or(sent).unwrap_or(before.state));
-        let is_release = |event: &Event| matches!(event, Event::RiskReservationReleased(_));
-        let releases = step
+        let (mut read, mut known) = (read.known.clone(), order.known.clone());
+        // That a command has left has no record of its own, and that one was withdrawn neither.
+        if let OrderState::CancelPending | OrderState::ReplacePending = known.state {
+            assert!(read.is_settled() || read.state == known.state);
+            known.has_left(read.state);
+        }
+        if known.change.is_none() {
+            assert!(read.open_qty() >= known.open_qty());
+            read.change_never_left();
+        }
+        assert_eq!(read, known);
+        let holds = step
             .records
             .iter()
-            .filter(|record| is_release(&record.event));
-        let ends = order.has_ended() && !before.has_ended();
-        assert_eq!(releases.count(), usize::from(ends));
+            .rev()
+            .find_map(|record| match &record.event {
+                Event::OrderAcked(acked) => Some(acked.reservation),
+                Event::OrderReplaceRequested(requested) => Some(requested.reservation),
+                Event::OrderReplaced(replaced) => Some(replaced.reservation),
+                Event::OrderUnknown(unknown) => Some(unknown.reservation),
+                Event::ExecutionConfirmed(now)
+                | Event::ExecutionCorrected(ExecutionCorrected { now, .. }) => match &now.fact {
+                    BrokerFact::Fill { order, .. } => Some(order.reservation),
+                    _ => None,
+                },
+                _ => None,
+            });
+        assert_eq!(
+            holds.unwrap_or_else(|| order.reservation()),
+            order.reservation()
+        );
+        // What it holds is given back with each end, and once.
+        let mut is_over = before.known.is_over();
+        for record in &step.records {
+            match &record.event {
+                Event::RiskReservationReleased(_) => {
+                    assert!(!is_over);
+                    is_over = true;
+                }
+                Event::OrderAcked(_) | Event::OrderUnknown(_) => is_over = false,
+                Event::ExecutionConfirmed(now) => {
+                    let is_partial = |fact: &BrokerFact| {
+                        matches!(fact, BrokerFact::Fill { order, .. }
+                            if order.state == OrderState::Partial)
+                    };
+                    is_over &= !is_partial(&now.fact);
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(is_over, order.known.is_over());
     }
 
     /// What holds in every state.
     fn check(&mut self) {
         let (world, order) = (&self.world, self.order());
-        let told = world.told.iter().filter(|told| **told).count();
-        assert_eq!(order.filled_qty() as usize, told, "every execution once");
-        let can_come = world.can_fill() as usize + world.untold();
-        assert!(order.open_qty() as usize >= can_come, "{can_come} can come");
-        let ended = order.has_ended();
-        assert_eq!(order.open_qty() == 0, ended);
+        let told = world
+            .fills
+            .iter()
+            .filter(|fill| fill.heard == Heard::ItFilled);
+        let told = told.count() as u32;
+        assert_eq!(order.filled_qty(), told, "every execution once");
+        // Until the account has heard that one is taken back, it stands for the contract that the
+        // venue works again.
+        let can_be = world.filled() + world.can_fill();
+        assert!(told + order.open_qty() >= can_be, "{can_be} can fill");
+        let state = order.state();
+        let ended = order.known.has_ended();
+        // What the venue took back can have filled again before it has said how the order stands.
+        let has_void = world.fills.iter().any(|fill| fill.is_void);
+        assert!(ended || order.open_qty() > 0 || has_void);
+        assert!(!ended || order.open_qty() == 0);
         let holds = order.reservation().micros() > 0;
-        assert_eq!(holds, !ended && world.side == Side::Buy);
-        if order.state == OrderState::Filled {
-            assert!(told as u32 >= order.terms.qty.get());
+        assert_eq!(holds, order.open_qty() > 0 && world.side == Side::Buy);
+        if state == OrderState::Filled {
+            let void = world.fills.iter().filter(|fill| fill.is_void);
+            assert!(told + void.count() as u32 >= order.known.terms.qty.get());
         }
-        if order.state == OrderState::NotSent {
+        if let OrderState::NotSent | OrderState::NotAccepted = state {
             assert!(matches!(world.order, AtVenue::NeverSeen) && world.sent.is_empty());
         }
         let owes_an_answer = matches!(
-            order.state,
+            state,
             OrderState::Submitting | OrderState::CancelPending | OrderState::ReplacePending
         );
         assert_eq!(order.answer_by.is_some(), owes_an_answer);
-        // What somebody wants dead is not forgotten, and nothing but a refusal delays it.
-        assert!(ended || order.wanted_dead.is_some() == world.is_wanted_dead);
-        if let Some(wanted) = order.wanted_dead.filter(|_| order.is_settled()) {
+        // What somebody wants dead is not forgotten, and nothing but a refusal delays it. An order
+        // that came back is wanted dead by the engine itself.
+        let came_back = order.known.came_back;
+        let is_back = came_back && order.known.rested_on.is_none();
+        let is_wanted = order.wanted_dead.is_some();
+        assert!(ended || is_wanted || !(world.is_wanted_dead || is_back));
+        assert!(ended || !is_wanted || world.is_wanted_dead || came_back);
+        if let Some(wanted) = order.wanted_dead.filter(|_| order.known.is_settled()) {
             let held = order.held.as_ref().map(|held| held.command);
-            let is_decided = matches!(held, Some(Waiting::Cancel(cause)) if cause == wanted.cause);
+            let cause = wanted.wish.cause;
+            let is_decided = matches!(held, Some(Waiting::Cancel(held)) if held == cause);
             assert!(is_decided || wanted.not_before.0 > 0);
         }
         self.check_what_changes_nothing();
@@ -678,25 +1065,45 @@ impl Node {
                 assert_eq!(self.tell(what, 0, 0), refused);
             }
         }
-        for (number, told) in self.world.told.clone().into_iter().enumerate() {
-            if told {
-                let again = VenueReport::Execution(self.world.numbered(number));
+        for (number, fill) in self.world.fills.clone().into_iter().enumerate() {
+            let known: &[bool] = match fill.heard {
+                Heard::Nothing => &[],
+                Heard::ItFilled => &[false],
+                Heard::ItIsVoid => &[false, true],
+            };
+            for is_void in known {
+                let again = VenueReport::Execution(self.world.numbered(number, *is_void));
                 assert_eq!(self.tell(heard(again), 0, 0), Step::default());
             }
         }
+        // Nobody has asked this question, or it was on a connection of before.
+        for status in [ReportedStatus::NotFound, ReportedStatus::NotAccepted] {
+            let denied = OrderReport {
+                answer_to: Some(QuestionNo(0)),
+                ..report(id, status, 0)
+            };
+            let denied = heard(VenueReport::Order(denied));
+            assert_eq!(self.tell(denied, 0, 0), Step::default());
+        }
+        let nothing = VenueReport::Orders {
+            answer_to: QuestionNo(0),
+            account: self.account.account.clone(),
+            orders: vec![],
+        };
+        assert_eq!(self.tell(heard(nothing), 0, 0), Step::default());
         // While a change waits for its answer, such a message is a reason to ask (T-FSM-232).
-        if self.order().state != OrderState::ReplacePending {
+        if self.order().state() != OrderState::ReplacePending {
             let unlisted = VenueReport::Order(report(id, ReportedStatus::Unlisted, 0));
             assert_eq!(self.tell(heard(unlisted), 0, 0), Step::default());
         }
         if let Some(wanted) = self
             .order()
             .wanted_dead
-            .filter(|_| !self.order().has_ended())
+            .filter(|_| !self.order().known.has_ended())
         {
             let again = What::Cancel {
                 order_id: id,
-                cause: wanted.cause,
+                cause: wanted.wish.cause,
             };
             assert_eq!(self.tell(again, 0, 0), Step::default());
         }
@@ -707,21 +1114,41 @@ impl Node {
 
 /// Every state that can be reached, each once.
 fn search(bound: Bound) -> (usize, HashSet<String>) {
+    let account = match bound.side {
+        Side::Buy => with_an_entry(bound.qty),
+        Side::Sell => a_sell_of(bound.qty),
+    };
+    let mut replayed = account.orders.clone();
+    // No record brings a held command back.
+    replayed
+        .orders
+        .iter_mut()
+        .for_each(|order| order.held = None);
     let start = Node {
-        account: match bound.side {
-            Side::Buy => with_an_entry(bound.qty),
-            Side::Sell => a_sell_of(bound.qty),
-        },
+        replayed,
+        account,
         world: World::new(bound),
         unheard: bound.unheard,
         done: Vec::new(),
     };
     let most = bound.wishes.iter().map(|Terms(qty, _)| *qty).max();
-    let executions = 0..most.unwrap_or(0).max(bound.qty) as usize;
+    let most = most.unwrap_or(0).max(bound.qty) + u32::from(bound.often.corrections);
+    let takes_back = |number, works_again| Action::TheVenueTakesBack {
+        number,
+        works_again,
+    };
+    let of_an_execution = |number| {
+        [
+            Action::ExecutionArrives(number),
+            Action::CorrectionArrives(number),
+            takes_back(number, false),
+            takes_back(number, true),
+        ]
+    };
     let wishes = bound.wishes.iter().copied();
     let actions: Vec<Action> = EVERY_ACTION
         .into_iter()
-        .chain(executions.map(Action::ExecutionArrives))
+        .chain((0..most as usize).flat_map(of_an_execution))
         .chain(wishes.map(Action::OtherTermsAreWanted))
         .collect();
     let mut seen = HashSet::from([start.key()]);
@@ -736,7 +1163,10 @@ fn search(bound: Bound) -> (usize, HashSet<String>) {
             last: None,
         };
         node.check();
-        states.insert(format!("{:?}", node.order().state));
+        states.insert(match node.order().state() {
+            OrderState::Unknown(UnknownCause::NotFound { .. }) => "Unknown(NotFound)".to_owned(),
+            state => format!("{state:?}"),
+        });
         for action in &actions {
             trail.last = Some(*action);
             // The seed of the start is 1.
@@ -777,7 +1207,7 @@ impl Drop for Trail<'_> {
 }
 
 /// The states of an order that nobody wants dead or changed.
-const OF_A_NEW_ORDER: [&str; 12] = [
+const OF_AN_ORDER: [&str; 13] = [
     "Created",
     "NotSent",
     "Submitting",
@@ -787,12 +1217,16 @@ const OF_A_NEW_ORDER: [&str; 12] = [
     "Cancelled",
     "Expired",
     "Rejected(Permanent)",
+    "NotAccepted",
     "Unknown(SubmitUnanswered)",
     "Unknown(ExecutionsMissing)",
-    "Unknown(NotFound { attempt: 1 })",
+    "Unknown(NotFound)",
 ];
 
+/// Also of an order that comes back, which the engine cancels itself.
 const OF_A_CANCEL: [&str; 2] = ["CancelPending", "Unknown(CancelUnanswered)"];
+
+const OF_A_RESTART: [&str; 2] = ["Unknown(PossiblySent)", "Unknown(Restarted)"];
 
 const OF_A_CHANGE: [&str; 2] = ["ReplacePending", "Unknown(ChangeUnanswered)"];
 
@@ -804,45 +1238,110 @@ fn search_finds(bound: Bound, expected: &[&[&str]]) {
     assert_eq!(states, expected);
 }
 
-#[test]
-fn t_fsm_023_no_order_of_events_sends_twice_or_frees_what_can_still_fill() {
-    let bound = Bound {
-        side: Side::Buy,
-        qty: 2,
-        syncs: 1,
-        unheard: 4,
-        repeats: 1,
-        causes: &[],
-        changes: 0,
-        wishes: &[],
-    };
-    search_finds(bound, &[&OF_A_NEW_ORDER]);
-}
-
-const STOP_THEN_OWNER: &[CancelCause] = &[CancelCause::PlatformStopping, CancelCause::Owner];
-
-const A_CANCEL: Bound = Bound {
+const AN_ENTRY: Bound = Bound {
     side: Side::Buy,
     qty: 2,
-    syncs: 0,
     unheard: 2,
-    repeats: 0,
-    causes: STOP_THEN_OWNER,
-    changes: 0,
+    questions: 1,
+    causes: &[],
     wishes: &[],
+    names_what_it_took: false,
+    often: NEVER,
+};
+
+#[test]
+fn t_fsm_023_no_order_of_events_sends_twice_or_frees_what_can_still_fill() {
+    let often = Often {
+        repeats: 1,
+        ..NEVER
+    };
+    let bound = Bound { often, ..AN_ENTRY };
+    search_finds(bound, &[&OF_AN_ORDER, &OF_A_CANCEL]);
+}
+
+/// The order sync asks, and the connection is lost with whatever is open.
+#[test]
+fn t_fsm_141_no_order_of_events_ends_an_order_on_an_answer_that_leaves_it_out() {
+    let often = Often {
+        syncs: 1,
+        losses: 1,
+        ..NEVER
+    };
+    let bound = Bound { often, ..AN_ENTRY };
+    search_finds(bound, &[&OF_AN_ORDER, &OF_A_CANCEL]);
+}
+
+/// One answer never comes, and one word or answer comes twice.
+#[test]
+fn t_fsm_141_no_order_of_events_takes_an_answer_for_that_to_another_question() {
+    let often = Often {
+        unanswered: 1,
+        repeats: 1,
+        ..NEVER
+    };
+    let bound = Bound { often, ..AN_ENTRY };
+    search_finds(bound, &[&OF_AN_ORDER, &OF_A_CANCEL]);
+}
+
+/// The engine starts anew at every step of the way.
+#[test]
+fn t_fsm_145_no_order_of_events_counts_less_after_a_restart() {
+    let often = Often {
+        restarts: 1,
+        ..NEVER
+    };
+    let bound = Bound { often, ..AN_ENTRY };
+    search_finds(bound, &[&OF_AN_ORDER, &OF_A_CANCEL, &OF_A_RESTART]);
+}
+
+/// The venue takes an execution back, and works the contract again or not.
+const A_CORRECTION: Bound = Bound {
+    qty: 1,
+    often: Often {
+        corrections: 1,
+        ..NEVER
+    },
+    ..AN_ENTRY
+};
+
+#[test]
+fn t_fsm_362_no_order_of_events_counts_less_after_a_correction() {
+    search_finds(A_CORRECTION, &[&OF_AN_ORDER, &OF_A_CANCEL]);
+}
+
+/// The same at a venue whose count still names what it has taken back.
+#[test]
+fn t_fsm_362_no_count_of_the_venue_hides_what_a_correction_took_back() {
+    let bound = Bound {
+        names_what_it_took: true,
+        ..A_CORRECTION
+    };
+    search_finds(bound, &[&OF_AN_ORDER, &OF_A_CANCEL]);
+}
+
+const A_CANCEL: Bound = Bound {
+    unheard: 1,
+    causes: &[CancelCause::PlatformStopping, CancelCause::Owner],
+    ..AN_ENTRY
 };
 
 #[test]
 fn t_fsm_035_no_order_of_events_loses_a_cancel_or_sends_two_at_once() {
-    search_finds(A_CANCEL, &[&OF_A_NEW_ORDER, &OF_A_CANCEL]);
+    search_finds(A_CANCEL, &[&OF_AN_ORDER, &OF_A_CANCEL]);
 }
 
-/// Fewer contracts, the terms that it has, and more contracts, which an entry never gets.
-const A_CHANGED_ENTRY: Bound = Bound {
-    causes: &[CancelCause::Owner],
+const A_CHANGE: Often = Often {
     changes: 1,
-    wishes: &[Terms(1, 110), Terms(2, 120), Terms(3, 120)],
-    ..A_CANCEL
+    ..NEVER
+};
+
+/// Fewer contracts, and more contracts, which an entry never gets.
+const A_CHANGED_ENTRY: Bound = Bound {
+    unheard: 1,
+    causes: &[CancelCause::Owner],
+    wishes: &[Terms(1, 110), Terms(3, 120)],
+    often: A_CHANGE,
+    ..AN_ENTRY
 };
 
 /// More can have filled than the smaller total before the venue takes the change.
@@ -854,12 +1353,12 @@ fn t_fsm_361_no_order_of_events_lets_a_smaller_total_hide_a_fill() {
         wishes: &[Terms(1, 120)],
         ..A_CHANGED_ENTRY
     };
-    search_finds(bound, &[&OF_A_NEW_ORDER, &OF_A_CHANGE]);
+    search_finds(bound, &[&OF_AN_ORDER, &OF_A_CHANGE]);
 }
 
 #[test]
 fn t_fsm_146_no_order_of_events_counts_less_than_a_changed_entry_can_fill() {
-    let expected: [&[&str]; 3] = [&OF_A_NEW_ORDER, &OF_A_CANCEL, &OF_A_CHANGE];
+    let expected: [&[&str]; 3] = [&OF_AN_ORDER, &OF_A_CANCEL, &OF_A_CHANGE];
     search_finds(A_CHANGED_ENTRY, &expected);
 }
 
@@ -873,51 +1372,122 @@ const A_CHANGED_SELL: Bound = Bound {
 
 #[test]
 fn t_fsm_146_no_order_of_events_counts_less_than_a_changed_sell_can_fill() {
-    let expected: [&[&str]; 3] = [&OF_A_NEW_ORDER, &OF_A_CANCEL, &OF_A_CHANGE];
+    let expected: [&[&str]; 3] = [&OF_AN_ORDER, &OF_A_CANCEL, &OF_A_CHANGE];
     search_finds(A_CHANGED_SELL, &expected);
 }
 
 /// More contracts and the way back: a word about the one change can come when the other has left.
 const TWO_CHANGES: Bound = Bound {
-    repeats: 1,
     causes: &[],
-    changes: 2,
+    often: Often {
+        repeats: 1,
+        changes: 2,
+        ..NEVER
+    },
     ..A_CHANGED_SELL
 };
 
 #[test]
 fn t_fsm_147_no_order_of_events_takes_the_answer_to_one_change_for_that_to_another() {
-    search_finds(TWO_CHANGES, &[&OF_A_NEW_ORDER, &OF_A_CHANGE]);
+    search_finds(TWO_CHANGES, &[&OF_AN_ORDER, &OF_A_CHANGE]);
 }
 
-/// The same with a message that comes twice, an order sync and other limits.
+/// The same searches with more of everything. Each takes a minute or more in a release build.
 #[test]
-#[ignore = "it takes minutes in a release build"]
-fn t_fsm_146_the_deeper_searches() {
-    let cancel = Bound {
-        syncs: 1,
+#[ignore = "deep"]
+fn t_fsm_141_deep_two_questions_are_open_at_once() {
+    let bound = Bound {
+        unheard: 3,
+        questions: 2,
+        often: Often {
+            syncs: 1,
+            losses: 1,
+            ..NEVER
+        },
+        ..AN_ENTRY
+    };
+    search_finds(bound, &[&OF_AN_ORDER, &OF_A_CANCEL]);
+}
+
+#[test]
+#[ignore = "deep"]
+fn t_fsm_145_deep_a_restart_of_an_order_that_is_corrected_and_wanted_dead() {
+    let bound = Bound {
+        unheard: 1,
+        causes: &[CancelCause::Owner],
+        often: Often {
+            restarts: 1,
+            corrections: 1,
+            ..NEVER
+        },
+        ..AN_ENTRY
+    };
+    search_finds(bound, &[&OF_AN_ORDER, &OF_A_CANCEL, &OF_A_RESTART]);
+}
+
+#[test]
+#[ignore = "deep"]
+fn t_fsm_362_deep_two_contracts() {
+    for names_what_it_took in [false, true] {
+        let bound = Bound {
+            qty: 2,
+            names_what_it_took,
+            ..A_CORRECTION
+        };
+        search_finds(bound, &[&OF_AN_ORDER, &OF_A_CANCEL]);
+    }
+}
+
+#[test]
+#[ignore = "deep"]
+fn t_fsm_035_deep_a_cancel_of_two_contracts() {
+    let often = Often {
         repeats: 1,
+        ..NEVER
+    };
+    let bound = Bound {
+        unheard: 2,
+        often,
         ..A_CANCEL
     };
-    search_finds(cancel, &[&OF_A_NEW_ORDER, &OF_A_CANCEL]);
-    let all: [&[&str]; 3] = [&OF_A_NEW_ORDER, &OF_A_CANCEL, &OF_A_CHANGE];
-    let entry = Bound {
-        repeats: 1,
-        wishes: &[Terms(1, 110), Terms(2, 100)],
+    search_finds(bound, &[&OF_AN_ORDER, &OF_A_CANCEL]);
+}
+
+#[test]
+#[ignore = "deep"]
+fn t_fsm_146_deep_a_changed_entry() {
+    let bound = Bound {
+        unheard: 2,
+        wishes: &[Terms(1, 110), Terms(2, 100), Terms(3, 120)],
         ..A_CHANGED_ENTRY
     };
-    search_finds(entry, &all);
-    let sell = Bound {
-        qty: 2,
-        repeats: 1,
-        wishes: &[Terms(1, 150), Terms(2, 150), Terms(3, 160)],
+    search_finds(bound, &[&OF_AN_ORDER, &OF_A_CANCEL, &OF_A_CHANGE]);
+}
+
+#[test]
+#[ignore = "deep"]
+fn t_fsm_146_deep_a_changed_sell_after_a_restart() {
+    let bound = Bound {
+        unheard: 2,
+        wishes: &[Terms(1, 150), Terms(2, 160)],
+        often: Often {
+            restarts: 1,
+            ..A_CHANGE
+        },
         ..A_CHANGED_SELL
     };
-    search_finds(sell, &all);
-    let two_changes = Bound {
+    let expected: [&[&str]; 4] = [&OF_AN_ORDER, &OF_A_CANCEL, &OF_A_CHANGE, &OF_A_RESTART];
+    search_finds(bound, &expected);
+}
+
+#[test]
+#[ignore = "deep"]
+fn t_fsm_147_deep_two_changes_and_a_cancel() {
+    let bound = Bound {
+        unheard: 2,
         causes: &[CancelCause::Owner],
         wishes: &[Terms(2, 160), Terms(1, 160), Terms(2, 150)],
         ..TWO_CHANGES
     };
-    search_finds(two_changes, &all);
+    search_finds(bound, &[&OF_AN_ORDER, &OF_A_CANCEL, &OF_A_CHANGE]);
 }

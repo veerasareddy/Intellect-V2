@@ -2,7 +2,9 @@
 //! §5).
 //!
 //! Only the answer to a question counts, and only for a contract in which nothing was booked since
-//! the question left: an older answer neither closes a trade nor says that the two differ.
+//! the question left: an older answer neither closes a trade nor says that the two differ. So each
+//! moment here is the number of the last question before it. An answer shows what was true after
+//! that moment when its own number is higher, in whatever order the answers come.
 
 use super::super::Turn;
 use super::super::ledger::Ledger;
@@ -10,37 +12,31 @@ use intellect_core::contract::ExposureKey;
 use intellect_core::event::{Event, ReconcileMismatch, ReconcileResolved};
 use intellect_core::id::IdError;
 use intellect_core::num::Qty;
-use intellect_core::trading_types::{PositionReport, VenueQuery};
-use std::collections::VecDeque;
-
-/// A count of what makes the answers before it worthless. It has nothing to do with a clock.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct Moment(u64);
+use intellect_core::trading_types::{PositionReport, QuestionNo, VenueQuery};
 
 #[derive(Debug, Default)]
-#[cfg_attr(test, derive(Clone))]
+#[cfg_attr(test, derive(Clone, PartialEq))]
 pub(super) struct Positions {
-    now: Moment,
-    /// When each question left that has no answer yet, the oldest first. An answer does not name
-    /// its question. When one is lost, the next one is taken for it, so an answer can count as
-    /// older than it is and never as newer.
-    asked: VecDeque<Moment>,
+    /// The last question.
+    asked: QuestionNo,
     /// When the connection was last lost or made. What the broker has said before that is not
     /// fresh: an execution can have been reported while nobody listened.
-    connection: Moment,
+    connection: QuestionNo,
     is_lost: bool,
     known: Vec<Position>,
 }
 
 #[derive(Debug)]
-#[cfg_attr(test, derive(Clone))]
+#[cfg_attr(test, derive(Clone, PartialEq))]
 struct Position {
     exposure: ExposureKey,
     /// When an execution last changed what is held.
-    moved: Moment,
+    moved: QuestionNo,
+    /// Since when an order needs an answer that has not come.
+    wanted: Option<QuestionNo>,
     answer: Option<Answer>,
     /// When the first of the last answers in a row came that did not name the contract.
-    left_out: Option<Moment>,
+    left_out: Option<QuestionNo>,
     /// The contract has expired, and what the broker said of its end does not fit or did not come
     /// in time. No answer about what is held can settle that.
     unsettled: Option<Unsettled>,
@@ -53,8 +49,9 @@ struct Position {
 pub(super) struct Unsettled(pub(super) Option<Qty>);
 
 #[derive(Clone, Copy, Debug)]
+#[cfg_attr(test, derive(PartialEq))]
 struct Answer {
-    asked: Moment,
+    to: QuestionNo,
     /// `None` when it was the second one in a row that left the contract out.
     qty: Option<Qty>,
 }
@@ -66,28 +63,66 @@ fn is_word_of(broker_qty: Option<Qty>, held: Qty) -> bool {
 }
 
 impl Positions {
-    /// Something has happened, and only what is asked from now on knows of it.
-    pub(super) const fn begin(&mut self) -> Moment {
-        self.now.0 += 1;
-        self.now
+    /// The moment of now. Only an answer to a later question knows what has happened by now.
+    pub(super) const fn now(&self) -> QuestionNo {
+        self.asked
     }
 
     /// An execution has changed what is held.
     pub(super) fn moved(&mut self, exposure: &ExposureKey) {
-        let moved = self.begin();
+        let moved = self.now();
+        self.know(exposure);
         if let Some(position) = self.find(exposure) {
             position.moved = moved;
             position.left_out = None;
-            return;
         }
-        self.known.push(Position {
-            exposure: exposure.clone(),
-            moved,
-            answer: None,
-            left_out: None,
-            unsettled: None,
-            mismatch: None,
-        });
+    }
+
+    /// Wants an answer about a contract, also about one in which nothing was ever booked.
+    pub(super) fn want(&mut self, exposure: &ExposureKey) -> QuestionNo {
+        let since = self.now();
+        self.know(exposure);
+        if let Some(position) = self.find(exposure) {
+            position.wanted = Some(since);
+        }
+        since
+    }
+
+    /// Takes over from a record whether the broker and the trades differ.
+    pub(super) fn recorded(&mut self, exposure: &ExposureKey, mismatch: Option<ReconcileMismatch>) {
+        self.know(exposure);
+        if let Some(position) = self.find(exposure) {
+            position.mismatch = mismatch;
+        }
+    }
+
+    /// The contracts that the answers are compared in, and which of them differ.
+    #[cfg(test)]
+    pub(super) fn by_the_records(&self, ledger: &Ledger) -> Self {
+        let mut compared = Self::default();
+        let known = self.known.iter();
+        let mut known: Vec<_> = known
+            .filter(|it| it.mismatch.is_some() || ledger.held(&it.exposure).is_some())
+            .collect();
+        known.sort_by_key(|it| format!("{:?}", it.exposure));
+        for position in known {
+            compared.recorded(&position.exposure, position.mismatch.clone());
+        }
+        compared
+    }
+
+    fn know(&mut self, exposure: &ExposureKey) {
+        if self.find(exposure).is_none() {
+            self.known.push(Position {
+                exposure: exposure.clone(),
+                moved: QuestionNo::default(),
+                wanted: None,
+                answer: None,
+                left_out: None,
+                unsettled: None,
+                mismatch: None,
+            });
+        }
     }
 
     /// Says whether the end of a contract is open although it should not be. When that is over, the
@@ -109,12 +144,10 @@ impl Positions {
         Ok(())
     }
 
-    /// The connection is lost or made. A question that left over another one gets no answer any
-    /// more, and none leaves while there is none.
+    /// The connection is lost or made. No question leaves while there is none.
     pub(super) fn connection(&mut self, is_lost: bool) {
         self.is_lost = is_lost;
-        self.asked.clear();
-        self.connection = self.begin();
+        self.connection = self.now();
         for position in &mut self.known {
             position.left_out = None;
         }
@@ -124,43 +157,58 @@ impl Positions {
         self.known.iter_mut().find(|it| it.exposure == *exposure)
     }
 
-    /// The answer about a contract that counts, when it was asked for at `since` or later.
-    fn answer(&self, exposure: &ExposureKey, since: Moment) -> Option<Answer> {
+    /// The answer about a contract that counts, when it was asked for after `since`.
+    fn answer(&self, exposure: &ExposureKey, since: QuestionNo) -> Option<Answer> {
         let position = self.known.iter().find(|it| it.exposure == *exposure)?;
         let since = since.max(position.moved).max(self.connection);
-        position.answer.filter(|answer| answer.asked >= since)
+        position.answer.filter(|answer| answer.to > since)
     }
 
     /// Whether the broker has said since then that it holds what the trades hold.
-    pub(super) fn agrees(&self, exposure: &ExposureKey, since: Moment, ledger: &Ledger) -> bool {
+    pub(super) fn agrees(
+        &self,
+        exposure: &ExposureKey,
+        since: QuestionNo,
+        ledger: &Ledger,
+    ) -> bool {
+        let held = Qty::new(ledger.held(exposure).unwrap_or(0));
         let answer = self.answer(exposure, since);
-        let both = answer.zip(ledger.held(exposure));
-        both.is_some_and(|(answer, held)| is_word_of(answer.qty, Qty::new(held)))
+        answer.is_some_and(|answer| is_word_of(answer.qty, held))
     }
 
-    /// Takes the answer to the oldest question.
+    /// Whether the broker has named the contract since then.
+    pub(super) fn names_it(&self, exposure: &ExposureKey, since: QuestionNo) -> bool {
+        let answer = self.answer(exposure, since);
+        answer.is_some_and(|answer| answer.qty.is_some())
+    }
+
+    /// Takes the answer to a question. What it says of a contract counts when nothing was booked
+    /// there since the question left, and no answer to that or to a later question has come.
     pub(super) fn answered(
         &mut self,
+        to: QuestionNo,
         positions: &[PositionReport],
         ledger: &Ledger,
         turn: &mut Turn,
     ) -> Result<(), IdError> {
-        let Some(asked) = self.asked.pop_front() else {
-            return Ok(());
-        };
-        let came = self.begin();
-        for position in self.known.iter_mut().filter(|it| asked >= it.moved) {
+        let came = self.now();
+        for position in &mut self.known {
+            let before = position.answer.map(|answer| answer.to);
+            if Some(to) <= before.max(Some(position.moved)) {
+                continue;
+            }
             let is_it = |it: &&PositionReport| {
                 it.contract.holding.as_ref() == Some(&position.exposure.holding)
             };
             let qty = positions.iter().find(is_it).map(|it| it.qty);
             if qty.is_some() {
                 position.left_out = None;
-            } else if asked < *position.left_out.get_or_insert(came) {
+            } else if to <= *position.left_out.get_or_insert(came) {
                 // One answer without the contract is a reason to ask again, after it has come.
                 continue;
             }
-            position.answer = Some(Answer { asked, qty });
+            position.answer = Some(Answer { to, qty });
+            position.wanted = position.wanted.filter(|since| to <= *since);
             position.compare(ledger, turn)?;
         }
         Ok(())
@@ -179,27 +227,24 @@ impl Positions {
         }
     }
 
-    /// Asks for the positions, unless a question that is new enough waits for its answer already.
-    /// The answer is for every contract.
-    pub(super) fn ask(&mut self, since: impl IntoIterator<Item = Moment>, turn: &mut Turn) {
-        let differs = self.known.iter().filter(|it| it.mismatch.is_some());
-        let differs = differs.filter_map(|it| self.lacks(&it.exposure, it.moved));
-        let needed = since.into_iter().chain(differs).max();
-        let newest = self.asked.back();
-        let is_new = |needed| newest.is_none_or(|asked| *asked < needed);
-        if !self.is_lost && needed.is_some_and(is_new) {
-            self.asked.push_back(self.now);
-            let query = VenueQuery::Positions(turn.account.clone());
-            turn.step.queries.push(query);
+    /// Asks for the positions, unless a question that is new enough has left already. The answer is
+    /// for every contract.
+    pub(super) fn ask(&mut self, since: impl IntoIterator<Item = QuestionNo>, turn: &mut Turn) {
+        let own = self.known.iter().filter_map(|it| {
+            let differs = it.mismatch.as_ref().map(|_| it.moved);
+            self.lacks(&it.exposure, it.wanted.max(differs)?)
+        });
+        let needed = since.into_iter().chain(own).max();
+        if !self.is_lost && needed.is_some_and(|since| self.asked <= since) {
+            self.asked = turn.ask(|no, account| VenueQuery::Positions { no, account });
         }
     }
 
     /// Since when an answer about a contract is needed that has none.
-    pub(super) fn lacks(&self, exposure: &ExposureKey, since: Moment) -> Option<Moment> {
+    pub(super) fn lacks(&self, exposure: &ExposureKey, since: QuestionNo) -> Option<QuestionNo> {
         let position = self.known.iter().find(|it| it.exposure == *exposure)?;
         let has_none = self.answer(exposure, since).is_none();
-        // Every question that waits is newer than the connection.
-        let since = since.max(position.moved);
+        let since = since.max(position.moved).max(self.connection);
         has_none.then_some(position.left_out.map_or(since, |came| came.max(since)))
     }
 }
@@ -211,7 +256,7 @@ impl Position {
         let Some(now) = self.difference(ledger) else {
             return Ok(());
         };
-        let is_fresh = self.answer.is_some_and(|it| it.asked >= self.moved);
+        let is_fresh = self.answer.is_some_and(|it| it.to > self.moved);
         if now == self.mismatch || now.is_none() && !is_fresh {
             return Ok(());
         }

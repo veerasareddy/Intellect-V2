@@ -31,7 +31,7 @@ fn t_fsm_024_an_ack_says_that_the_order_works_and_never_that_it_filled() {
     for source in [ReportSource::Stream, ReportSource::Query] {
         let (mut desk, order_id) = Desk::with_order(OrderState::Submitting);
         let ack = OrderReport {
-            source,
+            answer_to: answer_to(source),
             ..report(order_id, ReportedStatus::Working, 6)
         };
         let step = desk.step(with_host_ids(ack, &["H1", "H2"]));
@@ -72,12 +72,8 @@ fn t_fsm_024_the_answer_to_a_query_for_all_orders_is_read_for_each() {
         desk.step(What::Release(record));
         order_id
     });
-    let step = desk.step(heard(VenueReport::Orders {
-        account: ACCOUNT.parse().unwrap(),
-        orders: orders
-            .map(|order_id| report(order_id, ReportedStatus::Working, 0))
-            .to_vec(),
-    }));
+    let all = orders.map(|order_id| report(order_id, ReportedStatus::Working, 0));
+    let step = desk.step(listed(all.to_vec()));
     assert_eq!(step.records.len(), 2);
     assert_eq!(orders.map(|id| desk.state(id)), [OrderState::Acked; 2]);
 }
@@ -158,6 +154,7 @@ fn a_report_of_another_contract_or_side_is_not_about_the_order() {
                 assert_eq!(desk.sums(order_id), sums);
             }
             // So a list that has no other order of these ids does not have it.
+            desk.asks_for_all();
             desk.step(listed(vec![listed_one]));
             if !waits(state) {
                 let attempt = NonZeroU32::MIN;
@@ -217,9 +214,18 @@ fn the_mark_of_the_engine_alone_changes_nothing_and_leads_to_one_question() {
                 assert_eq!(step.queries, []);
                 assert_eq!(desk.state(order_id), state);
                 assert_eq!(desk.sums(order_id), sums);
-                // Something that is about the order by an identity makes the next hint a new one.
-                desk.step(said(order_id, ReportedStatus::CancelRefused, 0));
+                // The answer to the question makes the next hint a new one.
+                desk.step(answered(order_id, ReportedStatus::CancelRefused, 0));
                 assert_eq!(desk.step(hint(ReportedStatus::Working)), question());
+                assert_eq!(desk.step(hint(ReportedStatus::Working)), Step::default());
+                // The answer to that question does not come any more in a new connection.
+                let mut connection = |change| {
+                    let venue = VenueId::Ibkr;
+                    desk.step(heard(VenueReport::Connection { venue, change }))
+                };
+                assert_eq!(connection(ConnectionChange::Lost), Step::default());
+                assert_eq!(connection(ConnectionChange::SignedIn), question());
+                assert_eq!(desk.step(hint(ReportedStatus::Working)), Step::default());
             }
         }
     }
@@ -264,19 +270,20 @@ fn an_id_that_comes_with_the_mark_alone_is_not_learnt() {
 }
 
 #[test]
-fn a_late_ack_changes_nothing_and_its_new_id_waits_for_the_next_record() {
+fn a_late_ack_says_nothing_but_the_ids_that_are_new() {
     for state in [OrderState::Acked, OrderState::Partial] {
         let (mut desk, order_id) = Desk::with_order(state);
-        for host_ids in [&["H1"][..], &["H1", "H2"], &["H2"]] {
+        for (host_ids, is_new) in [(&["H1"][..], true), (&["H1", "H2"], true), (&["H2"], false)] {
             let ack = report(order_id, ReportedStatus::Working, 0);
-            assert_eq!(desk.step(with_host_ids(ack, host_ids)), Step::default());
+            let step = desk.step(with_host_ids(ack, host_ids));
+            assert_eq!(step != Step::default(), is_new);
             assert_eq!(desk.state(order_id), state);
         }
         let end = report(order_id, ReportedStatus::Expired, 0);
         let step = desk.step(with_host_ids(end, &["H1", "H3"]));
         let expired = Event::OrderExpired(OrderExpired {
             order_id,
-            host_ids: vec![native("H1"), native("H2"), native("H3")],
+            host_ids: vec![native("H3")],
         });
         assert_eq!(events(&step), [expired, released(order_id)]);
     }
@@ -289,13 +296,8 @@ fn t_fsm_025_a_submit_without_an_answer_is_unknown_and_is_asked_for_and_not_sent
     assert_eq!(desk.step(What::Tick), Step::default());
     desk.now += 1;
     let step = desk.step(What::Tick);
-    let unknown = Event::OrderUnknown(OrderUnknown {
-        order_id,
-        cause: UnknownCause::SubmitUnanswered,
-        owner_acknowledged: false,
-        host_ids: vec![],
-    });
-    assert_eq!(events(&step), [unknown]);
+    let cause = UnknownCause::SubmitUnanswered;
+    assert_eq!(events(&step), [unknown(&desk, order_id, cause)]);
     assert_eq!(step.queries, [asked_for(order_id, 1, &[])]);
     assert_eq!(step.commands, []);
     let state = OrderState::Unknown(UnknownCause::SubmitUnanswered);
@@ -304,7 +306,8 @@ fn t_fsm_025_a_submit_without_an_answer_is_unknown_and_is_asked_for_and_not_sent
 
     // Silence is no refusal, however long it lasts.
     desk.now += 86_400_000 * MS;
-    assert_eq!(desk.step(What::Tick), Step::default());
+    let asks = only_asks(vec![asked_for(order_id, 1, &[])]);
+    assert_eq!(desk.step(What::Tick), asks);
     assert_eq!(desk.sums(order_id), (0, 10, 240));
 }
 
@@ -318,7 +321,8 @@ fn t_fsm_025_every_submit_whose_time_is_over_is_unknown() {
     });
     let step = desk.wait(ACK_TIMEOUT);
     let cause = UnknownCause::SubmitUnanswered;
-    assert_eq!(events(&step), orders.map(|id| unknown(id, cause)));
+    let expected = orders.map(|id| unknown(&desk, id, cause));
+    assert_eq!(events(&step), expected);
     assert_eq!(step.queries.len(), 2);
 }
 
@@ -506,15 +510,20 @@ fn t_fsm_256_an_end_with_more_filled_than_the_ledger_holds_frees_nothing() {
                     ..report(order_id, end.clone(), 0)
                 };
                 let step = desk_of_case.step(with_host_ids(end, &["H1"]));
-                let unknown = Event::OrderUnknown(OrderUnknown {
-                    order_id,
-                    cause: UnknownCause::ExecutionsMissing,
-                    owner_acknowledged: false,
+                let cause = UnknownCause::ExecutionsMissing;
+                let unknown = OrderUnknown {
                     host_ids: vec![native("H1")],
-                });
-                assert_eq!(events(&step), [unknown]);
-                assert_eq!(step.queries, [history()]);
-                let missing = OrderState::Unknown(UnknownCause::ExecutionsMissing);
+                    ..lost(&desk_of_case, order_id, cause, 10)
+                };
+                assert_eq!(events(&step), [Event::OrderUnknown(unknown)]);
+                let asked: &[_] = if state == unanswered {
+                    // The question for the order is on its way already.
+                    &[history()]
+                } else {
+                    &[history(), asked_for(order_id, 1, &["H1"])]
+                };
+                assert_eq!(step.queries, asked);
+                let missing = OrderState::Unknown(cause);
                 assert_eq!(desk_of_case.state(order_id), missing);
                 assert_eq!(desk_of_case.sums(order_id), sums);
             }
@@ -527,9 +536,10 @@ fn t_fsm_256_a_repeated_end_asks_for_the_history_again_without_a_new_record() {
     let (mut desk, order_id) = Desk::with_order(OrderState::Acked);
     let end = || said(order_id, ReportedStatus::Cancelled, 4);
     desk.step(end());
-    let step = desk.step(end());
-    assert_eq!(events(&step), []);
-    assert_eq!(step.queries, [history()]);
+    // The answer is still on its way.
+    assert_eq!(desk.step(end()), Step::default());
+    desk.step(the_history(vec![]));
+    assert_eq!(desk.step(end()), only_asks(vec![history()]));
 
     // A part of what is missing changes nothing, and the last of it lets the end count.
     desk.step(filled("a", 3));
@@ -544,6 +554,31 @@ fn t_fsm_256_a_repeated_end_asks_for_the_history_again_without_a_new_record() {
     assert_eq!(desk.sums(order_id), (4, 0, 0));
 }
 
+/// ADR-0053: a new sign-in ends every open question, also that for the history. An answer that
+/// still comes then is not taken for the one to the question of now.
+#[test]
+fn t_fsm_256_a_history_of_an_earlier_connection_is_no_answer() {
+    let (mut desk, order_id) = Desk::with_order(OrderState::Acked);
+    let end = || said(order_id, ReportedStatus::Cancelled, 4);
+    desk.step(end());
+    let old = desk.oldest();
+    let step = desk.step(heard(VenueReport::Connection {
+        venue: VenueId::Ibkr,
+        change: ConnectionChange::SignedIn,
+    }));
+    assert!(step.queries.contains(&history()));
+    desk.step(heard(VenueReport::Executions {
+        answer_to: old,
+        account: ACCOUNT.parse().unwrap(),
+        since: TsNs(START),
+        executions: vec![],
+    }));
+    // The answer is still on its way.
+    assert_eq!(desk.step(end()), Step::default());
+    desk.step(the_history(vec![]));
+    assert_eq!(desk.step(end()), only_asks(vec![history()]));
+}
+
 /// The owner's acknowledgement stands beside the missing execution, and nothing is freed by it.
 #[test]
 fn t_fsm_256_an_acknowledged_order_stays_acknowledged() {
@@ -552,14 +587,12 @@ fn t_fsm_256_an_acknowledged_order_stays_acknowledged() {
         .orders
         .put_into(OrderState::UnknownOwnerAcknowledged);
     let step = desk.step(said(order_id, ReportedStatus::Cancelled, 5));
-    let unknown = Event::OrderUnknown(OrderUnknown {
-        order_id,
-        cause: UnknownCause::ExecutionsMissing,
+    let unknown = OrderUnknown {
         owner_acknowledged: true,
-        host_ids: vec![],
-    });
-    assert_eq!(events(&step), [unknown]);
-    assert_eq!(step.queries, [history()]);
+        ..lost(&desk, order_id, UnknownCause::ExecutionsMissing, 10)
+    };
+    assert_eq!(events(&step), [Event::OrderUnknown(unknown)]);
+    assert_eq!(step.queries, [history(), asked_for(order_id, 1, &[])]);
     assert_eq!(desk.state(order_id), OrderState::UnknownOwnerAcknowledged);
     assert_eq!(desk.sums(order_id), (4, 6, 144));
 }
@@ -568,9 +601,8 @@ fn t_fsm_256_an_acknowledged_order_stays_acknowledged() {
 /// ledger has. Nothing says why, so the order is asked for and goes on counting.
 #[test]
 fn t_fsm_256_a_filled_order_that_does_not_add_up_is_unknown_and_not_left_hanging() {
-    let sources = [(ReportSource::Stream, true), (ReportSource::Query, false)];
     for (state, part) in LIVE.into_iter().flat_map(|state| [(state, 0), (state, 2)]) {
-        for (source, asks) in sources {
+        for source in [ReportSource::Stream, ReportSource::Query] {
             let (mut desk, order_id) = Desk::with_order(state);
             if part > 0 {
                 desk.step(filled("b", part));
@@ -579,16 +611,13 @@ fn t_fsm_256_a_filled_order_that_does_not_add_up_is_unknown_and_not_left_hanging
             for counted in 0..=sums.0 {
                 let mut desk = desk.copy();
                 let status = || OrderReport {
-                    source,
+                    answer_to: answer_to(source),
                     ..report(order_id, ReportedStatus::Filled, i64::from(counted))
                 };
                 let step = desk.step(told(status()));
                 let cause = UnknownCause::ExecutionsMissing;
-                assert_eq!(events(&step), [unknown(order_id, cause)]);
-                // The answer to that question asks for the history alone, so it ends.
-                let mut queries = vec![history()];
-                queries.extend(asks.then(|| asked_for(order_id, 1, &[])));
-                assert_eq!(step.queries, queries);
+                assert_eq!(events(&step), [unknown(&desk, order_id, cause)]);
+                assert_eq!(step.queries, [history(), asked_for(order_id, 1, &[])]);
                 assert_eq!(desk.state(order_id), OrderState::Unknown(cause));
                 assert_eq!(desk.sums(order_id), sums);
                 assert_eq!(events(&desk.step(told(status()))), []);

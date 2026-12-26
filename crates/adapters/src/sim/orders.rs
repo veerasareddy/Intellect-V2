@@ -9,8 +9,8 @@ use intellect_core::scope::{AccountRef, VenueId};
 use intellect_core::signal_types::OrderPrice;
 use intellect_core::time::TsNs;
 use intellect_core::trading_types::{
-    OrderReport, OrderTerms, RejectClass, ReportSource, ReportedContract, ReportedIds,
-    ReportedStatus, ReportedTerms, VenueText,
+    OrderReport, OrderTerms, RejectClass, ReportedContract, ReportedIds, ReportedStatus,
+    ReportedTerms, VenueText,
 };
 use std::sync::Arc;
 
@@ -140,12 +140,12 @@ impl Order {
 
     /// What the venue knows about it, which is not the order of the engine. Every end names what has
     /// filled, a rejection too: without it no end counts (T-FSM-256).
-    pub fn report(&self, source: ReportSource, at: TsNs) -> OrderReport {
+    pub fn report(&self, at: TsNs) -> OrderReport {
         let report = OrderReport {
             account: self.account.clone(),
             order_id: None,
             ids: self.ids.clone(),
-            source,
+            answer_to: None,
             terms: Some(ReportedTerms {
                 contract: self.contract(),
                 side: self.terms.side,

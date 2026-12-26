@@ -91,19 +91,35 @@ impl DurableCommand {
     }
 }
 
+/// The number of a question about an account. It rises as long as the engine runs and is never used
+/// twice, so an answer that names it can be late, lost or doubled and is taken for no other one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct QuestionNo(pub u64);
+
 /// A question to a venue. It changes nothing there, so it needs no record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VenueQuery {
     /// Asks for one order, by the strongest lookup that the venue is certified for.
-    Order(VenueOrder),
+    Order {
+        no: QuestionNo,
+        order: VenueOrder,
+    },
     /// Asks for every order that works and for those that have ended, as far as the venue keeps
     /// them.
-    Orders(AccountRef),
+    Orders {
+        no: QuestionNo,
+        account: AccountRef,
+    },
     Executions {
+        no: QuestionNo,
         account: AccountRef,
         since: TsNs,
     },
-    Positions(AccountRef),
+    Positions {
+        no: QuestionNo,
+        account: AccountRef,
+    },
+    /// The answer has the time of the venue, and that says how new it is.
     AccountSummary(AccountRef),
 }
 
@@ -172,21 +188,21 @@ pub enum VenueReport {
     Expiry(ExpiryReport),
     AccountSummary(AccountSummary),
     Positions {
+        /// An answer has every position of the account. `None` is a report of the stream, which has
+        /// only those that changed.
+        answer_to: Option<QuestionNo>,
         account: AccountRef,
-        /// A query gives every position of the account, the stream only those that changed. The
-        /// first is only ever the answer to a question of the engine, and answers come in the order
-        /// of the questions: no other list of positions may call itself one. An adapter never hands
-        /// on the answer to a question that left on an earlier connection.
-        source: ReportSource,
         positions: Vec<PositionReport>,
     },
     /// The answer to `VenueQuery::Orders`. The order sync looks here for each of its orders.
     Orders {
+        answer_to: QuestionNo,
         account: AccountRef,
         orders: Vec<OrderReport>,
     },
     /// The answer to `VenueQuery::Executions`.
     Executions {
+        answer_to: QuestionNo,
         account: AccountRef,
         /// The answer has everything from here on. It can be later than what was asked for.
         since: TsNs,
@@ -249,7 +265,9 @@ pub struct OrderReport {
     /// only when the venue sent the order's client reference back.
     pub order_id: Option<OrderId>,
     pub ids: ReportedIds,
-    pub source: ReportSource,
+    /// The question for this one order. `None` for what the venue says by itself or to a command,
+    /// and in a list of orders, which names its own question.
+    pub answer_to: Option<QuestionNo>,
     pub terms: Option<ReportedTerms>,
     /// What has filled by the venue's own count; of an ended order the final quantity.
     pub filled: Option<Qty>,
