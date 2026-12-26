@@ -23,13 +23,14 @@ The owner froze the specification on 2026-12-23 (`DESIGN_FROZEN`, decision D-44;
 ADR-0035), renewed the freeze the same day with ADR-0036 (decision D-47) and five times on
 2026-12-24, with ADR-0037 (decision D-51), with ADR-0038 and ADR-0039 (decision D-56), with
 ADR-0040 to ADR-0043 (decision D-61), with ADR-0044 to ADR-0047 (decision D-66) and with ADR-0048
-(decision D-68), and six times on 2026-12-25, with ADR-0049 (decision D-70), with
+(decision D-68), six times on 2026-12-25, with ADR-0049 (decision D-70), with
 ADR-0050 (decision D-71), with ADR-0051 (decision D-73), with ADR-0052 (decision D-74), with
-ADR-0053 and ADR-0054 (decision D-75) and with ADR-0055 (decision D-76). A change to it needs an ADR,
-the owner's approval and a new freeze. Two things are not such a change: a result written into a
-cell or a licence row of 31, which needs the strict review and the owner's merge (31 §2, §6), and
-the entry of a reason code whose name the specification reserves, which the task that builds its
-refusal path writes and its review judges (05 §5).
+ADR-0053 and ADR-0054 (decision D-75) and with ADR-0055 (decision D-76), and on 2026-12-26 with
+ADR-0056 (decision D-77). A change to it needs an ADR, the owner's approval and a new freeze. Two
+things are not such a change: a result written into a cell or a licence row of 31, which needs the
+strict review and the owner's merge (31 §2, §6), and the entry of a reason code whose name the
+specification reserves, which the task that builds its refusal path writes and its review judges
+(05 §5).
 
 The owner approved the M0 task list on 2026-12-23 (decision D-45;
 `docs/proposals/2026-12-23-m0-task-list.md`) and signed M0 off on 2026-12-24 (decision D-65). He
@@ -107,8 +108,9 @@ redesigns an approved interface.
 3. **Durable before effect.** Nothing reaches a broker before its record is committed (ADR-0011).
    An acknowledgement is never a fill.
 4. **Safety states.** NORMAL, DEGRADED, HALTED (16 §7). Stale data, uncertain broker state or a
-   reconciliation mismatch blocks new exposure; risk reduction stays allowed. HALTED ends only by
-   the owner's Resume.
+   reconciliation mismatch blocks new exposure; risk reduction stays allowed. A sell can still wait
+   for the causes that 13 §5 names, and after a start or a lost link for the broker's answer (08
+   §Venue connection). HALTED ends only by the owner's Resume.
 5. **No strategy goes live on a backtest or a model.** Live automated entries need registered
    evidence and the owner's approval of that strategy version (16 §8, 32).
 6. **No filter is relaxed to produce a trade.** Rules and configs are versioned data (REQ-SIG-018).

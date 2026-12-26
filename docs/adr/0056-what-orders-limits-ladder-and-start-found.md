@@ -1,13 +1,13 @@
 # ADR-0056 — What the orders, the limits, the stop ladder and the start found
 
-**Status:** PROPOSED. **Nothing of it holds before the owner freezes it.**
+**Status:** Accepted. **The owner renewed the freeze with this record on 2026-12-26** (decision D-77).
 
 **What changes for you:**
 
-- **You decide: a new version of a scanner ends the live approval** of the strategies that listen to it. You approve them again before they trade live (point 13).
-- **You decide: the ticket offers no market order for an entry.** A market buy does not say what it can cost. For an exit it stays (point 12).
-- **You decide: after a start with a real broker, or a lost connection that comes back,** a stop that is hit can sell some seconds late. If the broker does not even say what you hold, the app does not sell by itself: it warns you, and waits for the broker or for your Flatten. A missing target order is placed only when the broker has said what you hold and which orders you have there (point 3).
-- **You decide: a damaged file can lose the newest records.** The app then keeps the file if it can, starts, warns you as critical, and takes new trades only after you press Resume. Stops and exits go on (point 17).
+- **You decided: a new version of a scanner ends the live approval** of the strategies that listen to it. You approve them again before they trade live (point 13).
+- **You decided: the ticket offers no market order for an entry.** A market buy does not say what it can cost. For an exit it stays (point 12).
+- **You decided: after a start with a real broker, or a lost connection that comes back,** a stop that is hit can sell some seconds late. If the broker does not even say what you hold, the app does not sell by itself: it warns you, and waits for the broker or for your Flatten. A missing target order is placed only when the broker has said what you hold and which orders you have there (point 3).
+- **You decided: a damaged file can lose the newest records.** The app then keeps the file if it can, starts, warns you as critical, and takes new trades only after you press Resume. Stops and exits go on (point 17).
 - **When you make a sell of the app larger at the broker,** and it had already filled, the app cancels the rest. It places no second sell beside it.
 - **When somebody deletes the lock file of the running app,** it takes no new trade until you open it again. Exits go on.
 - **Two settings of a strategy now do what their page says.** With "Open trades at once" on 1, a strategy opens no second trade while it has one open (point 28). "Cancel if not filled in" cancels what a strategy could not buy in that time; what it did buy stays and is protected (point 29). Unless you change them, that is one trade at a time and five minutes.
@@ -28,7 +28,7 @@ in the M1 list twenty-nine tasks, two of them new, the packages P33, P42 and P51
 **Keeps unchanged:** every setting with its default and its bounds, every table with its columns, and every state of 08. Five transitions are new. Four reason codes, two alerts, one cause of a record and six fields are new:
 `quit_waits` and `session` of `system.status`, `over` of the topic `player`, `position_unconfirmed` in an exit and in the flatten, and `scanners` in the record of a live approval. No crate is added.
 **Changes a rule of the owner's own, and is part of what the owner freezes:** rule 4 in §5 of `CLAUDE.md`. In place of "risk reduction stays allowed." it then reads: "risk reduction stays allowed. A sell can still wait for the causes
-that 13 §5 names, and after a start or a lost link for the broker's answer (08 §Venue connection)." The file itself is not changed yet. The words go in with the owner's yes.
+that 13 §5 names, and after a start or a lost link for the broker's answer (08 §Venue connection)." The words went in with the freeze.
 
 ## The problem
 
@@ -52,7 +52,7 @@ In M1 only the simulated broker takes orders, and nobody can change an order the
    *Today* "more" and "fewer" are said without saying than what. *Wrong:* 20 is changed to 10, an old report of 20 comes in, then 15 is asked for. Measured against 20 this is fewer, and five contracts are
    counted by nobody. *New:* "more" is measured against the smallest quantity that may be in force at that moment, and for a buy also against the lowest limit. In doubt a change is an increase.
    *Built by* M1-35.
-3. **After a start or a lost link, an exit waits for what the broker says. (The owner decides.)**
+3. **After a start or a lost link, an exit waits for what the broker says. (The owner decided.)**
    *Today* (T-FSM-079) a new sell goes as soon as the connection stands. *Wrong:* you may have sold at the broker in between, or placed a sell there. The list of orders shows only what still rests; only the position shows what was sold. *New:* a new protective
    order waits for both. An exit waits for the list at most one answer time of the broker, 3 s at IBKR and 5 s at tastytrade (`venue.{venue}.ack_timeout_ms`, unchanged). Then it goes without the list, but never before the broker has named the position in answer to a question asked since the return; one that it sends unasked can be old.
    Until then it is held with a critical alert and without a limit of time, and cancels no sell of the engine. Your own Flatten goes at once after a confirmation; Flatten all asks once and names each position that waits so. The confirmation holds until the engine stops.
@@ -82,13 +82,13 @@ All readings about limits stand here together. Points 5 to 11 are built in M1-27
     goes and the sixth is refused. The daily loss is the exception, as before: there the limit itself refuses. The fat-finger band is measured from the middle of bid and ask; without both the entry is refused.
 11. **An entry while a changed setting takes effect** is judged neither by the old value nor by the new one. It is refused with a code of its own, `SETTING_TAKES_EFFECT` (point 23). Until then the engine says `VENUE_NOT_READY`, which blames the broker.
     **The raise of a manual entry** is judged for the new total. More contracts and a higher limit each count by themselves. Its approval names the order and the new terms, holds for this change alone, and expires.
-12. **A manual entry has a limit price. (The owner decides.)**
+12. **A manual entry has a limit price. (The owner decided.)**
     *Today* REQ-UI-017 offers LMT and MKT in the ticket. *Wrong:* a market buy has no worst price, so three limits cannot be judged, and the engine already refuses it with `POSITION_COST_EXCEEDED`. *New:* the ticket offers no market order for an
     entry; exits keep it. *The other way:* it goes out as a limit at the ask plus a margin that the ticket states; the figure would be the owner's. *Built by* M1-45 and M1-80.
 
 **Strategies and scanners**
 
-13. **A new version of a scanner ends the live approval. (The owner decides.)**
+13. **A new version of a scanner ends the live approval. (The owner decided.)**
     *Today* (16 §8) the approval names one version of a strategy. *Wrong:* its scanners find its entries, and they can be replaced without touching the approval. The strategy would then trade live by rules
     that no evidence covers. *New:* the approval also names the version of each scanner. When another one takes effect, it ends, and the strategy runs in Dry Run until it is approved again. The page names the approvals that will end
     before the owner confirms. **The price:** even a small change of a scanner stops live trading of these strategies until they are approved again. *Needed* in M3: the fields and the record of such an end are written by the task of M3 that builds
@@ -137,7 +137,7 @@ Points 24 to 30 came later, so their numbers stand out of order.
 16. **The lock file is taken away while the app runs.**
     *Today* (21 §3) nothing looks. *Wrong:* a second Intellect could start on the same data. *New:* the watch that looks into this folder anyway compares the file with the one that is held. When it is
     another one or none: no new exposure until the next start, and a critical alert. Exits go on. *Built by* M1-48.
-17. **A damaged log of the database. (The owner decides.)**
+17. **A damaged log of the database. (The owner decided.)**
     *Today* (10 §4) the start checks the database, not its log. The log holds the newest records. *Wrong:* SQLite reads a damaged log up to the damage and drops the rest without an error. In a trial 60 of 120
     stored records were gone, and the next write overwrote them. *New:* the start compares what the log holds with what SQLite reads. When the log holds more, it is put aside as a file of its own, the start goes on, and a critical
     alert says that records may be missing. The comparison with the broker finds missing orders and positions, but not a missing kill switch, halt or lowered limit. So the platform is HALTED from the start on, by the cause `database_integrity` that exists
