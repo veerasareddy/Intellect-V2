@@ -40,6 +40,24 @@ const LINES: [Indicator; 12] = [
     Indicator::MoxyHistogram,
 ];
 
+/// When the hours of the current session begin in which a series has bars. `None`: the calendar
+/// does not know it.
+pub(super) fn opens(registry: &Registry, key: &SeriesKey, now: TsNs) -> Option<TsNs> {
+    let instrument = match key {
+        SeriesKey::Instrument(instrument) => *instrument,
+        SeriesKey::Contract(contract) => contract.underlying().into(),
+    };
+    let session = registry.session(instrument, now).ok()?;
+    Some(first_bar(session, key))
+}
+
+/// An option has no bars of the extended hours.
+fn first_bar(session: &Session, key: &SeriesKey) -> TsNs {
+    let extended = session.extended;
+    let extended = extended.filter(|_| matches!(key, SeriesKey::Instrument(_)));
+    extended.unwrap_or(session.regular).open
+}
+
 pub(super) struct Chart {
     registry: Arc<Registry>,
     key: SeriesKey,
@@ -153,12 +171,7 @@ impl Chart {
     /// The bars of so many sessions, the last of them the newest that has begun.
     pub(super) fn sessions(&self, sessions: NonZeroU32, now: TsNs) -> ChartBars {
         let all = self.registry.sessions(self.instrument()).rev();
-        // An option has no bars of the extended hours.
-        let extended = |session: &Session| {
-            let extended = session.extended.filter(|_| self.is_instrument());
-            extended.unwrap_or(session.regular)
-        };
-        let opens = all.map(|session| extended(session).open);
+        let opens = all.map(|session| first_bar(session, &self.key));
         let begun = opens.skip_while(|open| now.0 < open.0);
         let before = usize::try_from(sessions.get() - 1).unwrap_or(usize::MAX);
         let from = begun.skip(before).map(|open| open.0).next();

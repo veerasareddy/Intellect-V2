@@ -9,6 +9,7 @@ use std::{env, fmt, fs, io, process};
 use storage::market_db::{MarketDb, MarketDbError};
 use storage::paths::BUILD;
 use storage::recording::{RecordedDay, RecordingError, read_day, write_day};
+use trading::signal::eval::CatalogueError;
 
 /// The folder of a run. It is gone when this is dropped.
 #[derive(Debug)]
@@ -114,6 +115,8 @@ pub(super) enum DayError {
     Text(TextError),
     Recording(RecordingError),
     Store(MarketDbError),
+    /// How many bars the conditions need is not known.
+    Catalogue(CatalogueError),
 }
 
 impl fmt::Display for DayError {
@@ -123,6 +126,7 @@ impl fmt::Display for DayError {
             Self::Text(error) => write!(f, "the session file cannot be read: {error}"),
             Self::Recording(error) => write!(f, "the recording of the day failed: {error}"),
             Self::Store(error) => write!(f, "the bar store of the run cannot be opened: {error}"),
+            Self::Catalogue(error) => write!(f, "the conditions cannot be read: {error}"),
         }
     }
 }

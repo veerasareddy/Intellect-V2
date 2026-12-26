@@ -5,16 +5,19 @@
 //! gets its reason in words.
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 use super::Limits;
 use super::books::Books;
+use super::snapshot::shared;
 use super::topics::state_words;
 use api::types::market as page;
 use api::types::text::{Text, Word};
 use intellect_core::config::{LANE_VOG_MIN_BARS, VixBucket};
 use intellect_core::contract::{ContractId, Right};
-use intellect_core::market_types::{HistoryState, LastPrice, Provider, SeriesKey, Timed};
+use intellect_core::market_types::{
+    HistoryState, LastPrice, OptionFigures, OptionState, Provider, SeriesKey, Timed,
+};
 use intellect_core::num::{CurrencyCode, Px, Reading};
 use intellect_core::rule::TimeFrame;
 use intellect_core::scope::{InstrumentId, UnderlyingId};
@@ -23,6 +26,7 @@ use market::intelligence::{
     AggregateSide, BARS_NEEDED, Favours, GammaExposure, GammaRegime, Known, Lean, MoveCard,
     OptionNow, Unknown, Volatility, Watched, Zones, at_the_money, is_fillable,
 };
+use market::quotes::qualified;
 use market::registry::Registry;
 use std::sync::Arc;
 
@@ -41,12 +45,14 @@ pub(super) struct Options<'a> {
 }
 
 impl<'a> Options<'a> {
+    /// `min_bars`: so many bars of two minutes make a history complete (11 §4a).
     pub(super) fn of(
         registry: &'a Arc<Registry>,
         books: Option<&'a Books>,
         limits: Limits,
         underlying: UnderlyingId,
         now: TsNs,
+        min_bars: u32,
     ) -> Self {
         let session = registry.session(underlying.into(), now);
         let today = session.ok().map(|session| session.date);
@@ -58,7 +64,7 @@ impl<'a> Options<'a> {
                 values: quotes.values(&key),
                 history: books
                     .bars
-                    .history(contract, now, LANE_VOG_MIN_BARS, quotes, &limits.bars),
+                    .history(contract, now, min_bars, quotes, &limits.bars),
                 bars: books.bars.bars(&books.series(key, TimeFrame::Min2)),
             }
         };
@@ -101,6 +107,45 @@ impl<'a> Options<'a> {
             spot: self.last(instrument).map(|last| last.value.price),
             days: days.unwrap_or_default(),
             options: &self.options,
+        }
+    }
+
+    /// Everything that is known of each contract. `before`: those of the last snapshot.
+    pub(super) fn states(&self, before: &[Arc<OptionState>]) -> Vec<Arc<OptionState>> {
+        let Some(books) = self.books else {
+            return Vec::new();
+        };
+        let (connection, max_age) = (books.quotes.connection(), self.limits.bars.quote_max_age);
+        let states = self.options.iter().enumerate().map(|(at, it)| {
+            let values = it.values;
+            let key = SeriesKey::Contract(it.contract.clone());
+            let state = OptionState {
+                contract: it.contract.clone(),
+                quote: values.quote.unwrap_or_default(),
+                qualified: qualified(values, connection, self.now, max_age),
+                last: values.last,
+                greeks: values.greeks,
+                open_interest: values.open_interest,
+                history: it.history,
+                charts: books.charts(&key).cloned().collect(),
+            };
+            // They stand at the same places as long as nothing new is listed.
+            shared(before.get(at), state)
+        });
+        states.collect()
+    }
+
+    /// Those that the record of an entry keeps.
+    pub(super) fn figures(&self) -> OptionFigures {
+        let figures = self.watched().figures();
+        let amount = figures.expected_move.ok().map(|card| card.amount.micros());
+        OptionFigures {
+            atm_iv: figures.volatility.atm_iv.ok(),
+            iv_rank: figures.volatility.rank.ok(),
+            expected_move: amount.map(Reading::from_millionths),
+            put_call: figures.put_call.ok().map(|card| card.ratio),
+            net_gex: figures.gamma.ok().map(|card| card.net),
+            max_pain: figures.zones.max_pain.ok(),
         }
     }
 
