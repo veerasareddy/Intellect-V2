@@ -406,7 +406,7 @@ CREATE TABLE native_order_ids (
 -- (05 §1a native_host_ids). IBKR: one permId. tastytrade: its order id, then one more for every
 -- replace. A broker fact: no foreign key, and no UNIQUE on the id.
 CREATE TABLE native_host_ids (
-  order_id TEXT NOT NULL, seq INTEGER NOT NULL,     -- seq 1 is the first id reported; the highest seq is the primary lookup key
+  order_id TEXT NOT NULL, seq INTEGER NOT NULL,     -- seq 1 is the first id reported; the newest that can still work is the primary lookup key (05 §1a)
   venue TEXT NOT NULL, environment TEXT NOT NULL, account TEXT NOT NULL,
   native_host_id TEXT NOT NULL, reported_ts_ns INTEGER NOT NULL,
   PRIMARY KEY (order_id, seq));                     -- seq is assigned by the engine, in journal order
@@ -607,6 +607,16 @@ secrets redacted as anywhere else (17 §5, REQ-SEC-003).
 summary of each account, with its time (30 §3). No table holds earlier ones, so no screen shows a
 history of the account's value. The trade-results curve is built from the ledger instead
 (`QUERY portfolio.growth`, 19 §4).
+
+**What `exposure_reservations.qty` counts (ADR-0055).** It is what the account counts for the order (08 §Order), and the
+account counts from the order's records alone. So the projection takes the largest quantity that these records have
+named since the last one that settled the order's quantity, and not that of the newest record: a `counted_qty` of `OrderUnknown`
+stands until then, also when an `OrderAcked` or a fill after it names less. An `OrderReplaced` settles the quantity, and so
+does an `OrderAcked` that says that a smaller total has filled. A change counts from its `OrderReplaceRequested` on, when it
+is the larger one, until it is confirmed or an `OrderAcked` says that it was refused or that none is open. An order that has
+ended counts nothing, an open change included. When its end was wrong, it counts again as 08 says (T-FSM-255, T-FSM-312,
+T-FSM-362), whatever a record had settled at that end: an order of 10 that ended with a total of 8 counts 10 again when it
+comes back. Only a page reads this table; the engine rebuilds its risk from the journal (30 §5).
 
 There is no checkpoint table: a record and its rows commit together.
 
