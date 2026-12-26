@@ -285,7 +285,10 @@ impl Guard {
         let reason = events.rev().find_map(|event| match event {
             Event::OrderRejected(it) if it.order_id == order_id => Some(it.reason.clone()),
             Event::OrderNotSent(it) if it.order_id == order_id => Some(it.reason.clone()),
-            Event::OrderCancelled(it) if it.order_id == order_id => {
+            // A restart forgets who wants it dead, and the records do not.
+            Event::OrderCancelled(it)
+                if it.order_id == order_id && !order.has_a_recorded_wish() =>
+            {
                 Some(ended_by_venue(it.venue_code.as_deref(), turn))
             }
             Event::OrderExpired(it) if it.order_id == order_id && !is_its_time => {

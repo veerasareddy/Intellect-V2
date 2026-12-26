@@ -587,12 +587,13 @@ impl Run {
             let Some(stays) = stay.next() else {
                 continue;
             };
+            // Nobody doubts what this one is, so all of the others counts beside it.
             let may_stay = stays.works
-                && stays.open + counted <= held
+                && stays.open + others <= held
                 && own.iter().all(|it| !it.is_exit)
                 && stay.next().is_none();
             if !may_stay {
-                return Err(format!("LEFT standing: {trade:?} {own:?}+{counted}>{held}"));
+                return Err(format!("LEFT standing: {trade:?} {own:?}+{others}>{held}"));
             }
             self.seen.insert("the oldest one stays");
         }
@@ -661,10 +662,13 @@ fn number_of(ids: &ReportedIds) -> u32 {
     name.trim_start_matches('H').parse().unwrap()
 }
 
+/// Runs that have found a fault.
+const FOUND: [u64; 4] = [9_005_030, 9_008_642, 9_009_701, 9_011_870];
+
 /// What has happened in all of these runs, when nothing broke.
 fn runs(times_out: bool) -> BTreeSet<&'static str> {
     let mut seen = BTreeSet::new();
-    for seed in 0..320 {
+    for seed in (0..320).chain(FOUND) {
         let of_the_seed = rules(seed % 8);
         let mut run = Run::new(
             seed,

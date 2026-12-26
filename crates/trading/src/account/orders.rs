@@ -1908,6 +1908,11 @@ impl Order {
         self.wanted_dead.map(|wanted| wanted.wish.cause)
     }
 
+    /// Whether a record says that somebody wanted it dead, whatever became of the wish since.
+    pub(super) fn has_a_recorded_wish(&self) -> bool {
+        self.known.wish.is_some()
+    }
+
     /// What it keeps its account from being flat with (18 §Activation).
     pub(super) fn keeps_open(&self) -> Option<Why> {
         let id = self.id();
