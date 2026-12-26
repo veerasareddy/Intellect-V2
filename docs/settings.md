@@ -44,6 +44,15 @@ What a setting is stands in `docs/spec/interface/18-config-manifest.md`, and its
 | Most conditions in one list | A scanner, and each check of a strategy, can hold at most this many conditions. Intellect does not take a longer list. The more conditions there are, the harder it is to see why a signal came or did not come. | 12 conditions | 1 to 40 conditions | At once | `studio.max_conditions_per_scanner` | REQ-STU-014 |
 | Most levels of groups | Conditions stand in groups, and a group can hold other groups, down to this many levels. Intellect does not take a deeper one. The more levels there are, the harder it is to see why a signal came or did not come. | 3 levels | 1 to 5 levels | At once | `studio.max_group_depth` | REQ-STU-003 |
 
+## Shields
+
+| Setting | What it does | Shipped | Allowed | A new value is in force | Id | Requirement |
+|---|---|---|---|---|---|---|
+| Oldest bid a stop may use | A stop sets the limit of its sell order by the bid of the option only while that bid is no older than this. When it is older, the stop sells at the market price at once. With a longer time the limit can stand on a bid that is no longer there. | 15 seconds | 1 to 60 seconds | For new trades | `shield.fresh_bid_max_age_s` | REQ-PRT-008 |
+| How far below the bid a stop sells | The sell order of a stop has a limit this many price steps below the bid, so that it still fills when the bid falls a little. At 0 the limit is the bid itself. With more steps the order fills more surely, and the price can be lower. | 2 price steps | 0 to 10 price steps | For new trades | `ladder.ticks_below_bid` | REQ-PRT-011 |
+| Wait before a stop's sell order is lowered | When the sell order of a stop has not filled after this many seconds, Intellect looks at the newest bid and lowers the order if the bid has fallen. A longer wait can mean a lower price while the market falls. | 1 seconds | 0.2 to 5 seconds | For new trades | `ladder.rung_interval_ms` | REQ-PRT-011 |
+| Times a stop's sell order is lowered | When the sell order of a stop does not fill, Intellect lowers it at most this many times and then sells at the market price. At 0 the market order follows the first sell order. More times keep a limit on the price for longer, and that can cost more while the market falls. | 3 times | 0 to 10 times | For new trades | `ladder.reprices` | REQ-PRT-011 |
+
 ## Updates & Backups
 
 | Setting | What it does | Shipped | Allowed | A new value is in force | Id | Requirement |

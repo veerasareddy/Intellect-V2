@@ -543,17 +543,21 @@ mod tests {
 
     const SPEC: &str = include_str!("../../../docs/spec/interface/18-config-manifest.md");
 
-    /// The cells of the one row whose first cell is `key`, and the heading above it.
+    /// The cells of the one row whose first cell is `key`, and the heading above it. The table of
+    /// examples for the words has rows of the same settings, and none of them is meant.
     fn row(key: &str) -> (&'static str, Vec<&'static str>) {
         let start = format!("| `{key}` |");
-        let mut rows = SPEC.match_indices(&start);
-        let (at, _) = rows.next().unwrap();
+        let heading = |at: usize| {
+            let above = &SPEC[..at];
+            above.lines().rfind(|line| line.starts_with("## ")).unwrap()
+        };
+        let rows = SPEC.match_indices(&start).map(|(at, _)| at);
+        let mut rows = rows.filter(|&at| !heading(at).starts_with("## The words of a setting"));
+        let at = rows.next().unwrap();
         assert!(rows.next().is_none(), "two rows of {key}");
-        let (above, from_row) = SPEC.split_at(at);
-        let heading = above.lines().rfind(|line| line.starts_with("## ")).unwrap();
-        let cells = from_row.lines().next().unwrap().trim_matches('|');
+        let cells = SPEC[at..].lines().next().unwrap().trim_matches('|');
         let cells = cells.split('|').map(str::trim).collect();
-        (heading.trim_start_matches("## "), cells)
+        (heading(at).trim_start_matches("## "), cells)
     }
 
     /// Reads the cells by itself: the generator, which wrote the manifest from them, is not asked.
@@ -637,6 +641,10 @@ mod tests {
             market_option_bar_sessions: 10,
             studio_max_conditions_per_scanner: 12,
             studio_max_group_depth: 3,
+            shield_fresh_bid_max_age_s: Duration::from_secs(15),
+            ladder_ticks_below_bid: 2,
+            ladder_rung_interval_ms: 1_000,
+            ladder_reprices: 3,
             backups_keep: 14,
             owner_session_hours: 12,
         };

@@ -400,6 +400,83 @@ pub const MANIFEST: &[Entry] = &[
         ui_widget: Widget::Number,
     },
     Entry {
+        id: "shield.fresh_bid_max_age_s",
+        section: "Shields",
+        label: "Oldest bid a stop may use",
+        help: "A stop sets the limit of its sell order by the bid of the option only while that \
+               bid is no older than this. When it is older, the stop sells at the market price at \
+               once. With a longer time the limit can stand on a bid that is no longer there.",
+        level: Level::Advanced,
+        value_type: ValueType::Seconds(Range {
+            min: 1,
+            max: Some(60),
+            default: Shipped::One(15),
+        }),
+        unit: Some("seconds"),
+        factor: Some(Reading::from_millionths(1_000_000)),
+        scope: Scope::Global,
+        activation: Activation::NextTrade,
+        ui_widget: Widget::Number,
+    },
+    Entry {
+        id: "ladder.ticks_below_bid",
+        section: "Shields",
+        label: "How far below the bid a stop sells",
+        help: "The sell order of a stop has a limit this many price steps below the bid, so that \
+               it still fills when the bid falls a little. At 0 the limit is the bid itself. With \
+               more steps the order fills more surely, and the price can be lower.",
+        level: Level::Advanced,
+        value_type: ValueType::Int(Range {
+            min: 0,
+            max: Some(10),
+            default: Shipped::One(2),
+        }),
+        unit: Some("price steps"),
+        factor: Some(Reading::from_millionths(1_000_000)),
+        scope: Scope::Global,
+        activation: Activation::NextTrade,
+        ui_widget: Widget::Number,
+    },
+    Entry {
+        id: "ladder.rung_interval_ms",
+        section: "Shields",
+        label: "Wait before a stop's sell order is lowered",
+        help: "When the sell order of a stop has not filled after this many seconds, Intellect \
+               looks at the newest bid and lowers the order if the bid has fallen. A longer wait \
+               can mean a lower price while the market falls.",
+        level: Level::Advanced,
+        value_type: ValueType::Int(Range {
+            min: 200,
+            max: Some(5_000),
+            default: Shipped::One(1_000),
+        }),
+        unit: Some("seconds"),
+        factor: Some(Reading::from_millionths(1_000)),
+        scope: Scope::Global,
+        activation: Activation::NextTrade,
+        ui_widget: Widget::Number,
+    },
+    Entry {
+        id: "ladder.reprices",
+        section: "Shields",
+        label: "Times a stop's sell order is lowered",
+        help: "When the sell order of a stop does not fill, Intellect lowers it at most this many \
+               times and then sells at the market price. At 0 the market order follows the first \
+               sell order. More times keep a limit on the price for longer, and that can cost more \
+               while the market falls.",
+        level: Level::Advanced,
+        value_type: ValueType::Int(Range {
+            min: 0,
+            max: Some(10),
+            default: Shipped::One(3),
+        }),
+        unit: Some("times"),
+        factor: Some(Reading::from_millionths(1_000_000)),
+        scope: Scope::Global,
+        activation: Activation::NextTrade,
+        ui_widget: Widget::Number,
+    },
+    Entry {
         id: "backups.keep",
         section: "Updates & Backups",
         label: "Backups kept",
@@ -569,6 +646,14 @@ pub struct Settings {
     pub studio_max_conditions_per_scanner: u32,
     /// `studio.max_group_depth`
     pub studio_max_group_depth: u32,
+    /// `shield.fresh_bid_max_age_s`
+    pub shield_fresh_bid_max_age_s: Duration,
+    /// `ladder.ticks_below_bid`
+    pub ladder_ticks_below_bid: u32,
+    /// `ladder.rung_interval_ms`
+    pub ladder_rung_interval_ms: u32,
+    /// `ladder.reprices`
+    pub ladder_reprices: u32,
     /// `backups.keep`
     pub backups_keep: u32,
     /// `owner.session_hours`
@@ -589,6 +674,10 @@ impl Settings {
             market_option_bar_sessions: count(values, "market.option_bar_sessions")?,
             studio_max_conditions_per_scanner: count(values, "studio.max_conditions_per_scanner")?,
             studio_max_group_depth: count(values, "studio.max_group_depth")?,
+            shield_fresh_bid_max_age_s: seconds(values, "shield.fresh_bid_max_age_s")?,
+            ladder_ticks_below_bid: count(values, "ladder.ticks_below_bid")?,
+            ladder_rung_interval_ms: count(values, "ladder.rung_interval_ms")?,
+            ladder_reprices: count(values, "ladder.reprices")?,
             backups_keep: count(values, "backups.keep")?,
             owner_session_hours: count(values, "owner.session_hours")?,
         })

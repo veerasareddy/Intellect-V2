@@ -1885,7 +1885,7 @@ pub(crate) mod tests {
             const PAGE: usize = 4096;
             assert_eq!(content[16..18], [16, 0]);
             // SHA-256 of the body with the defaults, computed outside this program.
-            let hash = b"7fca18463f1e4c54db24fccb13c2b9f170b6e6bb1f6426de324ba301698a43b4";
+            let hash = b"5d336ba9b5df67932e0e03b3463a5aaf35b6a18d10e2ec976480c8013c391e64";
             let page = find(content, hash) / PAGE * PAGE;
             assert_eq!(content[page], 0x0d);
             content[page + 1..page + 8].copy_from_slice(&[0, 0, 0, 0, 16, 0, 0]);
@@ -2048,7 +2048,7 @@ pub(crate) mod tests {
         assert_eq!(temp.stored(), (5, body_with(30)));
         assert_eq!(installed(&temp, THIS_BUILD).unwrap().0, 5);
         // SHA-256 of `UPDATE 5 ` and the 32 bytes of SHA-256(body), computed outside this program.
-        let key = "441598b7d4e7ce9f08edeff2da96a49bc467f93b7bb5b9d51731291ff54168cf";
+        let key = "80f4aa644017fa8460bfc5964fd4dd8ef4712b6aff0f955ecbf43d8fdfd64eb2";
         let found = Reader::open(&temp.0).unwrap();
         let found = found.record_by_key(&key.parse().unwrap()).unwrap().unwrap();
         assert_eq!(found.0, 6);

@@ -71,7 +71,7 @@ enum Act {
 }
 
 /// What an order that can still fill does for the protection.
-enum Stage {
+pub(super) enum Stage {
     Created,
     Submitting,
     /// The venue has it.
@@ -80,7 +80,7 @@ enum Stage {
     Lost(&'static str),
 }
 
-const fn stage_of(state: &OrderState) -> Stage {
+pub(super) const fn stage_of(state: &OrderState) -> Stage {
     match state {
         OrderState::Created => Stage::Created,
         OrderState::Submitting => Stage::Submitting,
@@ -312,7 +312,8 @@ impl Guard {
         if !view.trades_still() {
             return (ProtectionState::None, None);
         }
-        if view.sells().any(is_exit) {
+        // An exit that is decided stands also while no order of it can fill (13 §5c).
+        if view.exits().is_some() || view.sells().any(is_exit) {
             return (ProtectionState::ExitMode, None);
         }
         if view.overlap(self).is_some() {
@@ -575,6 +576,12 @@ impl<'a> View<'a, '_, '_> {
         self.share.id.exposure.holding.to_string()
     }
 
+    /// The exits of the trade that stand, as the ladder has written them.
+    fn exits(&self) -> Option<StandingExits> {
+        let exit = self.trades.exits.get(&self.share.id.trade_id)?;
+        Some(exit.exits)
+    }
+
     fn unknown(&self, missing: &str) -> Reason {
         unknown(self.contract(), missing)
     }
@@ -622,8 +629,7 @@ impl<'a> View<'a, '_, '_> {
                 price: target.price,
                 mark: OrderMark::FillProtection,
             }),
-            // The rules that exit write theirs here (M1-31, M1-33).
-            exits: StandingExits::default(),
+            exits: self.exits().unwrap_or_default(),
             adjustments: adjusted.map(Target::adjustment).into_iter().collect(),
             overlap: self.overlap(guard),
         }

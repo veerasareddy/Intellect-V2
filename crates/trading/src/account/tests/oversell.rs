@@ -375,7 +375,7 @@ impl Run {
 
     // What the engine does.
 
-    /// In place of the rules of an exit, which come with M1-31: it goes out for the room there is.
+    /// An exit of any quantity that has room. The ones of the ladder are in `exits`.
     fn exits(&mut self) {
         let trade_id = self.trades[1];
         let bound = self.desk.account.bound();

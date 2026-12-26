@@ -19,6 +19,15 @@ const NOT_YET: [&str; 3] = [
 /// strategies the shipped one counts for all of them.
 const OF_A_STRATEGY: &str = "lane.{lane}.vog.min_bars";
 
+/// The stop ladder reads them (M1-31), and this engine has trades from M1-43 on. Until then the
+/// tests of the ladder in `trading` show what each of them does.
+const OF_A_TRADE: [&str; 4] = [
+    "shield.fresh_bid_max_age_s",
+    "ladder.ticks_below_bid",
+    "ladder.rung_interval_ms",
+    "ladder.reprices",
+];
+
 const HOUR: i64 = 3_600;
 
 /// What one place that reads a setting makes of it.
@@ -168,7 +177,7 @@ fn t_cfg_002_every_setting_of_the_manifest_has_an_effect_in_the_running_engine()
     let day = a_day();
     let effects = effects();
     let shown = effects.iter().map(|effect| effect.id);
-    let known: BTreeSet<_> = shown.chain(NOT_YET).collect();
+    let known: BTreeSet<_> = shown.chain(NOT_YET).chain(OF_A_TRADE).collect();
     // The value of a scanner or a strategy stands in its versions, and `definitions` shows that each
     // of them is used.
     let of_the_settings = MANIFEST

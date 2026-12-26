@@ -6,6 +6,7 @@
 //! an id from the source that the wiring gives, so the same inputs make the same records.
 
 mod flat;
+mod ladder;
 mod ledger;
 mod orders;
 mod others;
@@ -18,6 +19,7 @@ mod tests;
 mod trade;
 
 pub use flat::{NotFlat, Why};
+pub use ladder::{Exit, LadderSettings, NotClosed};
 pub use orders::Order;
 pub use trade::{Difference, Lent};
 
@@ -33,6 +35,7 @@ use intellect_core::event::{
 };
 use intellect_core::fees::FeeSchedule;
 use intellect_core::id::{CommandId, EventId, IdError, IdSource, IdempotencyKey, OrderId, TradeId};
+use intellect_core::market_types::Quote;
 use intellect_core::num::{Money, Px};
 use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
 use intellect_core::scope::{AccountRef, UnderlyingId, VenueId};
@@ -40,9 +43,10 @@ use intellect_core::signal_types::OrderPrice;
 use intellect_core::time::{MonoNs, TsNs};
 use intellect_core::trading_types::{
     CancelCause, ConnectionChange, EntryKind, FeeReport, Management, NativeOrderIdentity,
-    OrderClass, OrderContract, OrderPurpose, OrderTerms, QuestionNo, TimeInForce,
+    OrderClass, OrderContract, OrderPurpose, OrderTerms, QuestionNo, StopExit, TimeInForce,
     VenueCapabilities, VenueCommand, VenueQuery, VenueReport,
 };
+use ladder::Ladder;
 use orders::{NewOrder, Orders};
 use protection::Protection;
 use sell_bound::Bound;
@@ -91,6 +95,7 @@ pub struct Account {
     /// With the ledger.
     trades: Trades,
     protection: Protection,
+    ladder: Ladder,
     asked: Asked,
 }
 
@@ -157,6 +162,20 @@ pub enum What {
     /// The owner has found out from the broker that there is no such order, in the same way. That
     /// releases nothing either: a watch goes on (T-FSM-160).
     ResolvedOffPlatform(OrderResolvedOffPlatform),
+    /// A rule exits this trade (13 §4, §5d). One exit of a trade runs at a time, and the one that
+    /// was decided first goes on.
+    StopExit {
+        trade_id: TradeId,
+        stop: StopExit,
+        /// The record that says so. Its place in the journal tells what is newer (13 §5c).
+        record: Option<EventId>,
+    },
+    /// The prices of a contract as they are now. A side is absent as soon as nobody knows it any
+    /// more, also when the feed was lost (REQ-MD-014).
+    Quote {
+        contract: ContractId,
+        quote: Quote,
+    },
     /// Time has passed.
     Tick,
 }
@@ -181,6 +200,10 @@ pub struct Wiring<'a> {
     pub capabilities: &'a VenueCapabilities,
     /// `trade.cancel_entry_remainder_on_flat` in this version of the configuration.
     pub cancels_remainder: &'a dyn Fn(u64) -> bool,
+    /// The values of the stop ladder in this version of the configuration.
+    pub ladder: &'a dyn Fn(u64) -> LadderSettings,
+    /// Whether the journal or `emergency.log` takes records now (08 T-FSM-278).
+    pub can_record: bool,
     pub waits: Waits,
 }
 
@@ -200,8 +223,6 @@ pub struct Waits {
     pub ack_timeout: Duration,
     /// `protection.replace_gap_max_ms`.
     pub replace_gap: Duration,
-    /// `ladder.rung_interval_ms`.
-    pub rung_interval: Duration,
     /// `mode.fee_final_timeout_min`.
     pub fee_report: Duration,
     /// `order.unknown_min_settle_s`.
@@ -234,6 +255,8 @@ pub enum Refusal {
     NothingHeld(EventId),
     /// There is no such order here, or it has ended.
     NoOpenOrder(OrderId),
+    /// There is no such trade here, or no order of the engine has entered it.
+    NoTrade(TradeId),
     /// The order waits for its release or for an answer of the venue, somebody wants it dead, or
     /// another submit of the account has no answer yet. Whoever wants the step asks again when the
     /// state has changed (08 §Order).
@@ -335,6 +358,7 @@ impl Account {
             orders: Orders::default(),
             trades: Trades::default(),
             protection: Protection::default(),
+            ladder: Ladder::default(),
             asked: Asked::default(),
         }
     }
@@ -359,6 +383,7 @@ impl Account {
             orders,
             trades,
             protection,
+            ladder: Ladder::default(),
             asked: Asked::default(),
         };
         Ok(Restored {
@@ -369,6 +394,11 @@ impl Account {
 
     pub fn order(&self, id: OrderId) -> Option<&Order> {
         self.orders.get(id)
+    }
+
+    /// The last stop exit of a trade, also after its end. A restart forgets it.
+    pub fn exit(&self, trade_id: TradeId) -> Option<&Exit> {
+        self.ladder.exit(trade_id)
     }
 
     /// The one way to change an account.
@@ -392,12 +422,15 @@ impl Account {
             } => self.enter(approved.intent(), reference, &mut turn)?,
             What::Release(record) => match self.against_the_release(record) {
                 Some(reason) => {
-                    self.orders.withdraw(record, reason.clone(), &mut turn)?;
+                    let trades = &self.trades;
+                    (self.orders).withdraw(record, reason.clone(), trades, &mut turn)?;
                     turn.refuse(reason);
                 }
                 None => self.orders.release(record, &mut turn)?,
             },
-            What::Withdraw { record, reason } => self.orders.withdraw(record, reason, &mut turn)?,
+            What::Withdraw { record, reason } => {
+                (self.orders).withdraw(record, reason, &self.trades, &mut turn)?;
+            }
             What::Report(report) => self.report(*report, &mut turn)?,
             What::Cancel { order_id, cause } => self.orders.cancel(order_id, cause, &mut turn)?,
             What::Change {
@@ -412,6 +445,19 @@ impl Account {
             What::ResolvedOffPlatform(resolved) => {
                 self.orders.resolved_off_platform(resolved, &mut turn)?;
             }
+            What::StopExit {
+                trade_id,
+                stop,
+                record,
+            } => {
+                let (orders, trades) = (&self.orders, &mut self.trades);
+                (self.ladder).starts(trade_id, stop, record, orders, trades, &mut turn);
+            }
+            What::Quote { contract, quote } => {
+                if !self.ladder.hears(contract, &quote, &self.trades) {
+                    return Ok((self, turn.step));
+                }
+            }
             What::Tick => self.orders.tick(&mut turn)?,
         }
         self.follow(&mut turn)?;
@@ -424,10 +470,12 @@ impl Account {
         self.orders.find_out(&mut self.trades, turn)?;
         self.trades.follow(&mut self.orders, turn)?;
         let Self { orders, trades, .. } = self;
+        // The exits come first: what one has begun or ended decides what the protection may do.
+        self.ladder.follow(orders, trades, turn)?;
         let judged = self.protection.judged(orders, trades);
         self.protection.follow(&judged, orders, trades, turn)?;
-        // The places of the ladder, the shields and the window, in this order: each reads what the
-        // ones before it have changed.
+        // The places of the shields and the window, in this order: each reads what the ones before
+        // it have changed.
         sell_bound::end_the_excess(orders, trades, turn)?;
         self.protection.tell(&judged, orders, trades, turn)?;
         self.orders.cancel_what_is_wanted_dead(turn)

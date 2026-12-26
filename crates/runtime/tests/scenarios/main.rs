@@ -4,5 +4,6 @@
 #![forbid(unsafe_code)]
 
 mod harness;
+mod ladder;
 mod protection;
 mod sell_bound;

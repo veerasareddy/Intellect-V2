@@ -363,6 +363,7 @@ impl Trades {
             ledger: self.ledger.clone(),
             trades,
             positions: self.positions.by_the_records(&self.ledger),
+            ..Self::default()
         }
     }
 }

@@ -7,10 +7,13 @@ mod closing;
 mod cover;
 mod create;
 mod entries;
+mod exits;
 mod fills;
 mod flat;
+mod held;
 mod hold;
 mod ids;
+mod ladder;
 mod ledger;
 mod lost;
 mod others;
@@ -53,6 +56,13 @@ pub(super) const MS: i64 = 1_000_000;
 const APPROVED_FOR: i64 = 2_000 * MS;
 const ACK_TIMEOUT: i64 = 3_000 * MS;
 const RUNG_INTERVAL: i64 = 1_000 * MS;
+/// The stop ladder as it is shipped (18).
+const SHIPPED: LadderSettings = LadderSettings {
+    fresh_bid_max_age: Duration::from_secs(15),
+    ticks_below_bid: 2,
+    rung_interval: Duration::from_nanos(RUNG_INTERVAL.unsigned_abs()),
+    reprices: 3,
+};
 /// The wait for the reports of the fees after a trade is flat.
 const FEE_REPORT: i64 = 30 * 60_000 * MS;
 /// The contracts of a test stop trading at this time after its start.
@@ -216,6 +226,9 @@ struct Desk {
     sessions_asked: Cell<u32>,
     /// The version of the configuration that cancels what is left of an entry.
     cancels_remainder: Option<u64>,
+    /// The stop ladder in each version of the configuration.
+    ladder: fn(u64) -> LadderSettings,
+    can_record: bool,
     /// After every step the records so far have to tell the same account. A test that starts in the
     /// middle has no such records, and the long random runs restart now and then.
     reads_back: bool,
@@ -304,6 +317,8 @@ impl Desk {
             next_session: None,
             sessions_asked: Cell::default(),
             cancels_remainder: None,
+            ladder: |_| SHIPPED,
+            can_record: true,
             reads_back: true,
             open: vec![],
         }
@@ -418,10 +433,11 @@ impl Desk {
             },
             capabilities: &self.capabilities,
             cancels_remainder: &|version| self.cancels_remainder == Some(version),
+            ladder: &self.ladder,
+            can_record: self.can_record,
             waits: Waits {
                 ack_timeout: ns(ACK_TIMEOUT),
                 replace_gap: ns(self.replace_gap),
-                rung_interval: ns(RUNG_INTERVAL),
                 fee_report: ns(self.fee_report),
                 unknown_min_settle: ns(MIN_SETTLE),
                 settlement_report: ns(SETTLEMENT_REPORT),
@@ -556,8 +572,7 @@ impl Desk {
         trade_id
     }
 
-    /// Asks for a sell at 1.60. Only the protection and the exits create one (M1-29, M1-31), so no
-    /// input does yet.
+    /// Asks for a sell at 1.60. Only the protection and the exits create one, so no input does.
     fn sell_of(&mut self, trade_id: TradeId, purpose: OrderPurpose, qty: u32) -> Step {
         let new = NewOrder {
             contract: self.order_contract(),
@@ -567,7 +582,10 @@ impl Desk {
             reservation: usd(0),
             expires_at: None,
         };
-        self.in_a_turn(|account, turn| account.orders.create(trade_id, None, new, turn))
+        self.in_a_turn(|account, turn| {
+            account.orders.create(trade_id, None, new, turn)?;
+            Ok(())
+        })
     }
 
     /// The command of this record leaves although no bound on the sells was asked: a mistake that
