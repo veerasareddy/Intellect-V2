@@ -29,16 +29,16 @@ case "$mode $step" in
 "silent first") exit 0 ;;
 "stuck first") mkdir -p "$data/kept/file"; chmod 500 "$data/kept"; exit 1 ;;
 "killed first") result true; kill -9 $$ ;;
-"hangs first") echo $$ > "$dir/hangs"; exec sleep 20 ;;
+"hangs first") echo $$ > "$dir/hangs"; exec sleep 600 ;;
 esac
 case "$mode $file" in
 "early "*/over.json) exit ;;
 "after "*/over.json)
   echo 'intellect-v2: ready for a second start'; : > "$data/ready"
-  echo $$ > "$dir/hangs"; exec sleep 20 ;;
-"late "*/over-data.json) echo $$ > "$dir/hangs"; exec sleep 20 ;;
+  echo $$ > "$dir/hangs"; exec sleep 600 ;;
+"late "*/over-data.json) echo $$ > "$dir/hangs"; exec sleep 600 ;;
 "loses "*/over-data.json | "spare "*/over-data.json) result false; exit 1 ;;
-"spare "*/over-data-spare.json) echo $$ > "$dir/hangs"; exec sleep 20 ;;
+"spare "*/over-data-spare.json) echo $$ > "$dir/hangs"; exec sleep 600 ;;
 esac
 case "$mode" in *@"$step")
   case "$mode" in
@@ -47,10 +47,11 @@ case "$mode" in *@"$step")
   to-*) port=${mode#to-}; port=${port%@*}
     node -e "require('net').connect($port, '127.0.0.1', $listens" "$dir/listens" & ;;
   esac
+  node=$!
   until [ -e "$dir/listens" ]; do sleep 0.05; done ;;
 esac
-# The web view, until two looks of the watch have seen it. The step `over` has no watch, and a
-# second start waits only if it is to hold a socket.
+# The web view, and Node with its socket, until two looks of the watch have seen them. The step
+# `over` has no watch, and a second start waits only if it is to hold a socket.
 if [ "$step" ] && [ "$mode" != blind ]; then
   "$dir/WebKitNetworkProcess" & web_view=$!
 fi
@@ -59,6 +60,7 @@ case "$file $mode" in
 */over* | " "*[!@] | " ") ;;
 *) seen=$(looks); until [ "$(looks)" -gt $((seen + 1)) ]; do sleep 0.05; done ;;
 esac
+[ -z "$node" ] || { kill "$node"; wait "$node"; } 2>/dev/null
 case "$step" in
 first) mkdir -p "$data/logs" && : > "$data/setting" || exit 9 ;;
 second) [ -e "$data/setting" ] || result false ;;
@@ -66,12 +68,12 @@ instance)
   echo $$ > "$dir/pid"
   : > "$data/ready"; echo 'intellect-v2: ready for a second start'
   tries=0
-  until [ -e "$data/raise.request" ] || [ $((tries += 1)) -gt 200 ]; do sleep 0.05; done
+  until [ -e "$data/raise.request" ] || [ $((tries += 1)) -gt 6000 ]; do sleep 0.05; done
   rm "$data/raise.request" ;;
 "")
   [ -e "$data/ready" ] || exit 6
   if [ "$mode" = waits ] && [ -e "$dir"/smoke-*/over.txt ]; then
-    echo $$ > "$dir/hangs"; exec sleep 20
+    echo $$ > "$dir/hangs"; exec sleep 600
   fi
   [ "$mode" = mute ] || said='the engine did not start: already running'
   echo "$said" > "$data/logs/intellect.log"
@@ -82,12 +84,16 @@ esac
 [ -z "$web_view" ] || kill "$web_view"
 [ -e "$file" ] || result true"#;
 
-/// It ends by itself, also when the test ends its parent.
-const WEB_VIEW: &str = "tries=0; until [ $((tries += 1)) -gt 400 ]; do sleep 0.05; done";
+/// The app ends it. When the test has ended the app, it ends with the folder of the test, and after
+/// ten minutes when nobody has removed that.
+const WEB_VIEW: &str =
+    "tries=0; while [ -e \"$0\" ] && [ $((tries += 1)) -le 1200 ]; do sleep 0.5; done";
 
-/// Node ends by itself, also when the test ends its parent.
-const LISTENS: &str = "() => { require('fs').writeFileSync(process.argv[1], ''); \
-    setTimeout(() => process.exit(), 5000) })";
+/// Node says that its socket is open. It ends as the web view does.
+const LISTENS: &str = "() => { const { existsSync, writeFileSync } = require('fs'); \
+    const file = process.argv[1]; writeFileSync(file, ''); \
+    setTimeout(() => process.exit(), 600000); \
+    setInterval(() => existsSync(file) || process.exit(), 500) })";
 
 const TOOLS: &str = r#"
 name=$(basename "$0")
@@ -141,7 +147,10 @@ const NETTOP: &str = r#"/usr/bin/nettop "$@" |
   awk -v ours="[.]($ours),+\$" '!/<->/ { keep = $0 ~ ours } keep'"#;
 const SS: &str = r#"ss "$@" | grep -E "pid=($ours),""#;
 
-const LONG: Duration = Duration::from_secs(60);
+/// For what ends by itself. Nothing takes so long but on a computer that hardly gets on.
+const LONG: Duration = Duration::from_secs(300);
+/// The same time in looks.
+const LONG_LOOKS: u32 = 3000;
 /// Only for a program that hangs. Any other may need longer on a busy computer, so a test with this
 /// limit takes single steps.
 const SHORT: Duration = Duration::from_millis(300);
@@ -213,20 +222,21 @@ fn test_until(temp: &Temp, os: &str, ending: &str, stop: Stop) -> Result<(), Str
     smoke(&installer, os, run, limits, stop, &tool(temp))
 }
 
-/// Runs the test and stops it as soon as the file `moment` is there. Says why it failed, and gives
-/// the calls after that moment.
+/// Runs the test and stops it as soon as the file `moment` is there. The file `stopped` says so to
+/// the stand-ins. Says why it failed, and gives the calls after that moment.
 fn stopped(temp: &Temp, os: &str, ending: &str, moment: &str) -> (String, String) {
     let (stop, file) = (Stop::default(), temp.0.join(moment));
-    let (there, before) = (Arc::clone(&stop), temp.0.join("calls"));
+    let (there, dir) = (Arc::clone(&stop), temp.0.clone());
     let stops = thread::spawn(move || {
-        let came = comes_true(600, || file.exists());
-        let before = fs::read_to_string(before).unwrap_or_default();
+        let came = comes_true(LONG_LOOKS, || file.exists());
+        let before = fs::read_to_string(dir.join("calls")).unwrap_or_default();
         there.store(true, SeqCst);
-        assert!(came);
-        before
+        fs::write(dir.join("stopped"), "").unwrap();
+        came.then_some(before)
     });
     let failed = test_until(temp, os, ending, stop).unwrap_err();
     let before = stops.join().unwrap();
+    let before = before.unwrap_or_else(|| panic!("`{moment}` never came: {failed}"));
     let after = calls(temp).strip_prefix(&before).unwrap().to_owned();
     (failed, after)
 }
@@ -426,7 +436,7 @@ fn a_test_that_is_stopped_ends_the_app_and_removes_everything() {
     assert_eq!(after, "sudo -n dpkg --purge intellect-v2\n");
     assert!(!temp.0.join("run").exists());
     assert!(!runs(&temp, "hangs"), "the app still runs");
-    let ended = comes_true(50, || !runs(&temp, "watch"));
+    let ended = comes_true(LONG_LOOKS, || !runs(&temp, "watch"));
     assert!(ended, "the watch still runs");
 }
 
@@ -434,8 +444,9 @@ fn a_test_that_is_stopped_ends_the_app_and_removes_everything() {
 /// new begins but the removal, which is not stopped.
 #[test]
 fn a_change_goes_on_when_the_test_is_stopped_and_is_then_undone() {
-    let slow = ": > \"$dir/changing\"; sleep 1; echo intellect-v2 >> \"$dir/packages\"
-        echo changed >> \"$dir/calls\"";
+    // After the stop it still needs a second.
+    let slow = ": > \"$dir/changing\"; until [ -e \"$dir/stopped\" ]; do sleep 0.05; done
+        sleep 1; echo intellect-v2 >> \"$dir/packages\"; echo changed >> \"$dir/calls\"";
     let temp = setup("deb");
     fs::write(temp.0.join("change"), slow).unwrap();
     let (failed, after) = stopped(&temp, "linux", "deb", "changing");
@@ -471,7 +482,7 @@ fn a_test_that_is_stopped_does_not_judge_the_data() {
 #[test]
 fn a_watch_that_hangs_ends_with_an_error() {
     let temp = setup("AppImage");
-    temp.script("ps", "exec sleep 20");
+    temp.script("ps", "exec sleep 600");
     let (app, run, tool) = (temp.0.join("x.AppImage"), temp.0.join("run"), tool(&temp));
     let smoke = Smoke::new(&app, "linux", run, limits(SHORT, LONG), &tool).unwrap();
     let failed = Watch::start(&smoke).err().unwrap();
@@ -480,7 +491,7 @@ fn a_watch_that_hangs_ends_with_an_error() {
 
     let temp = setup("AppImage");
     // It says that it hangs.
-    let hangs = "[ ! -e \"$0.hang\" ] || { echo $$ > \"$0.hangs\"; exec sleep 20; }";
+    let hangs = "[ ! -e \"$0.hang\" ] || { echo $$ > \"$0.hangs\"; exec sleep 600; }";
     temp.script("ps", &format!("{hangs}\n{PS}"));
     let (app, run, tool) = (
         temp.0.join("x.AppImage"),
@@ -490,16 +501,12 @@ fn a_watch_that_hangs_ends_with_an_error() {
     let smoke = Smoke::new(&app, "linux", run, limits(LONG, LONG), &tool).unwrap();
     let watch = Watch::start(&smoke).unwrap_or_else(|error| panic!("{error}"));
     fs::write(temp.0.join("ps.hang"), "").unwrap();
-    let hangs = (0..600).any(|_| {
-        thread::sleep(LOOK);
-        temp.0.join("ps.hangs").exists()
-    });
-    assert!(hangs);
+    assert!(comes_true(LONG_LOOKS, || temp.0.join("ps.hangs").exists()));
     smoke.stop.store(true, SeqCst);
     let failed = watch.end(&[]).unwrap_err();
     let said = "the test was stopped, and `watch` was ended";
     assert!(failed.starts_with(said), "{failed}");
-    let ended = comes_true(50, || !runs(&temp, "ps.hangs"));
+    let ended = comes_true(LONG_LOOKS, || !runs(&temp, "ps.hangs"));
     assert!(ended, "the tool of the watch still runs");
 
     let temp = setup("AppImage");
@@ -509,8 +516,8 @@ fn a_watch_that_hangs_ends_with_an_error() {
     assert!(failed.contains(said), "{failed}");
 }
 
-/// Windows keeps the files of a program for a moment after its end. Here the folder opens after two
-/// seconds, of the five that the removal waits.
+/// Windows keeps the files of a program for a moment after its end. Here the folder opens after half
+/// a second, of the five that the removal waits.
 #[test]
 fn a_folder_that_opens_after_a_moment_is_removed() {
     assert_eq!(ENDING * LOOK, Duration::from_secs(5));
@@ -521,7 +528,7 @@ fn a_folder_that_opens_after_a_moment_is_removed() {
     fs::create_dir_all(kept.join("file")).unwrap();
     fs::set_permissions(&kept, Permissions::from_mode(0o500)).unwrap();
     let opens = thread::spawn(move || {
-        thread::sleep(Duration::from_secs(2));
+        thread::sleep(5 * LOOK);
         fs::set_permissions(kept, Permissions::from_mode(0o700)).unwrap();
     });
     assert_eq!(smoke.remove(), Ok(()));
@@ -571,7 +578,7 @@ fn the_sockets_in_these_tests_are_not_those_of_anybody_else() {
         ("ss", "-H -t -u -a -n -p", format!("pid={this},"))
     };
     // A busy computer leaves out a part of a list now and then.
-    let shown = comes_true(50, || {
+    let shown = comes_true(LONG_LOOKS, || {
         let mut list = Command::new(temp.0.join(tool));
         let list = list.args(arguments.split(' ')).output().unwrap();
         let list = String::from_utf8(list.stdout).unwrap();
@@ -622,9 +629,17 @@ fn t_sec_002_a_socket_of_a_process_that_no_list_of_processes_has_is_found() {
     }
     let temp = setup("AppImage");
     fs::write(temp.0.join("mode"), "tcp@first").unwrap();
-    // Its last argument is this file. Another test can have a Node of its own at the same time.
-    let listens = temp.0.join("listens");
-    temp.script("ps", &format!("({PS}) | grep -vF '{}'", listens.display()));
+    // Of what the app has started only the web view is listed. The names do not say what that is:
+    // Node has that of the app before it begins, and both lose theirs while they end. So the id of
+    // a process that was left out once is kept, and it is left out from then on.
+    let hides = "BEGIN { while ((getline id < ids) > 0) hidden[id] }
+        { line[NR] = $0 } index($0, app) { apps[$1] } END { for (n = 1; n <= NR; n++) {
+        split(line[n], word); if (line[n] !~ /WebKit/ && (word[1] in hidden || word[2] in apps))
+        print word[1] >> ids; else print line[n] } }";
+    let [app, ids] = ["run/app.AppImage", "hidden"].map(|name| temp.0.join(name));
+    let (app, ids) = (app.display(), ids.display());
+    let shows = format!("({PS}) | awk -v app='{app}' -v ids='{ids}' '{hides}'");
+    temp.script("ps", &shows);
     let failed = test(&temp, "linux", "AppImage").unwrap_err();
     let said = "sockets: no list of processes has the owner of tcp 127.0.0.1:";
     assert!(failed.contains(said), "{failed}");
@@ -736,7 +751,7 @@ fn a_package_that_the_system_does_not_list_fails_and_is_removed() {
 fn a_change_that_passed_the_limit_is_undone_and_a_failed_attach_is_not() {
     for (os, ending) in [("macos", "dmg"), ("linux", "deb")] {
         let temp = setup(ending);
-        fs::write(temp.0.join("change"), "exec sleep 20").unwrap();
+        fs::write(temp.0.join("change"), "exec sleep 600").unwrap();
         let installer = temp.0.join(format!("x.{ending}"));
         let (run, tool) = (temp.0.join("run"), tool(&temp));
         let mut smoke = Smoke::new(&installer, os, run, limits(SHORT, LONG), &tool).unwrap();
@@ -768,7 +783,8 @@ fn over(over: &str) -> (Result<(), String>, String) {
     fs::write(temp.0.join("over"), over).unwrap();
     let result = test(&temp, "linux", "deb");
     assert!(calls(&temp).ends_with("sudo -n dpkg --purge intellect-v2\n"));
-    let said = fs::read_to_string(logs(&temp, "deb").join("over.txt")).unwrap();
+    let said = fs::read_to_string(logs(&temp, "deb").join("over.txt"));
+    let said = said.unwrap_or_else(|_| panic!("it never came to `over`: {result:?}"));
     (result, said.replace(&temp.0.display().to_string(), "DIR"))
 }
 
@@ -804,7 +820,7 @@ fn what_an_installer_does_over_the_running_app_is_measured() {
 #[test]
 fn an_app_that_the_windows_installer_ends_has_time_for_its_end() {
     let temp = setup("msi");
-    let ends = "(sleep 1; kill -9 \"$(cat \"$dir/pid\")\") &";
+    let ends = "(sleep 0.5; kill -9 \"$(cat \"$dir/pid\")\") &";
     fs::write(temp.0.join("over"), ends).unwrap();
     assert_eq!(test(&temp, "windows", "msi"), Ok(()));
     let said = fs::read_to_string(logs(&temp, "msi").join("over.txt")).unwrap();
@@ -814,16 +830,20 @@ fn an_app_that_the_windows_installer_ends_has_time_for_its_end() {
 }
 
 /// The package has a second program that could read the data after a hang, and it does not count.
+/// The limit is for every program of this step, so what is slow before it is left out.
 fn hangs_over_the_running_app(mode: &str, over: &str, name: &str) {
     let temp = setup("deb");
     fs::write(temp.0.join("mode"), mode).unwrap();
     fs::write(temp.0.join("over"), over).unwrap();
     let (package, run, tool) = (temp.0.join("x.deb"), temp.0.join("run"), tool(&temp));
-    // Every other program is over sooner, also on a busy computer.
-    let limits = limits(Duration::from_secs(10), 10 * LONG);
-    let mut smoke = Smoke::new(&package, "linux", run, limits, &tool).unwrap();
-    let failed = smoke.test().unwrap_err();
-    let said = format!("over: `{name}` passed the limit of 10s and was ended as process ");
+    let mut smoke = Smoke::new(&package, "linux", run, limits(LONG, LONG), &tool).unwrap();
+    let spare = smoke.unpack().unwrap().join("bin/intellect-v2");
+    let app = smoke.install().unwrap();
+    fs::create_dir_all(temp.0.join("run/data/logs")).unwrap();
+    fs::write(temp.0.join("run/data/setting"), "").unwrap();
+    smoke.limits.program = Duration::from_secs(20);
+    let failed = smoke.over(&app, Some(&spare)).unwrap_err();
+    let said = format!("`{name}` passed the limit of 20s and was ended as process ");
     assert!(failed.starts_with(&said), "{failed}");
     assert!(!runs(&temp, "hangs"));
     assert_eq!(smoke.remove(), Ok(()));
@@ -831,7 +851,7 @@ fn hangs_over_the_running_app(mode: &str, over: &str, name: &str) {
 
 #[test]
 fn an_installer_that_hangs_over_the_running_app_fails() {
-    let hangs = "echo $$ > \"$dir/hangs\"; exec sleep 20";
+    let hangs = "echo $$ > \"$dir/hangs\"; exec sleep 600";
     hangs_over_the_running_app("", hangs, "over-install");
 }
 
@@ -886,7 +906,7 @@ case "$2" in
 pid/999999) service=999998; name=com.apple.audio.SandboxHelper ;;
 *) service=999999; name=com.apple.WebKit.Networking.B71E ;;
 esac
-printf '%s = {\n\ttype = pid\n\tenvironment = {\n\t\tTOKEN => of-the-app-5a5a\n\t}\n' "$2"
+printf '%s = {\n\ttype = pid\n\tenvironment = {\n\t\tTOKEN => SECRET\n\t}\n' "$2"
 printf '\tservices = {\n\t\t   %s      - \t%s\n\t}\n\tservice stubs = {\n\t}\n}\n' $service $name"#;
     let (ours, all) = ("*) service=999999", "*) service=0");
     // Every second list has a gap: the flow of the watch, or the UDP sockets of this test.
@@ -899,6 +919,9 @@ printf '\tservices = {\n\t\t   %s      - \t%s\n\t}\n\tservice stubs = {\n\t}\n}\
         format!("{socket}->192.0.2.1:443 of process 999998 (com.apple.audio.SandboxHelper)")
     };
     let (held_tcp, held_quic) = (held("tcp 10.0.0.4:7"), held("quic 10.0.0.4:8"));
+    // Of this process alone. The `ps` of a test lists whole commands, and one of them can be that
+    // which writes this script for another run of the same test.
+    let secret = format!("of-the-app-{}", process::id());
     for (launchctl, gap, sockets, said) in [
         (LAUNCHCTL.to_owned(), flow, ":", None),
         (LAUNCHCTL.to_owned(), own, ":", None),
@@ -913,7 +936,7 @@ printf '\tservices = {\n\t\t   %s      - \t%s\n\t}\n\tservice stubs = {\n\t}\n}\
     ] {
         let temp = setup("AppImage");
         fs::write(temp.0.join("mode"), "blind").unwrap();
-        temp.script("launchctl", &launchctl);
+        temp.script("launchctl", &launchctl.replace("SECRET", &secret));
         // It is there from the first start of the app on.
         let started = format!("[ -e '{}' ] || exit 0", temp.0.join("calls").display());
         let pgrep =
@@ -935,9 +958,9 @@ printf '\tservices = {\n\t\t   %s      - \t%s\n\t}\n\tservice stubs = {\n\t}\n}\
         // The logs are uploaded, and the environment of a process can hold a secret.
         let log = fs::read_to_string(logs(&temp, "AppImage").join("watch.log")).unwrap();
         assert!(log.contains("\n\tservices = {\n"));
-        assert!(!log.contains("of-the-app-5a5a"));
+        assert!(!log.contains(&secret));
         // The flow of the watch ends with it.
-        let wait = "for n in $(seq 9); do kill -0 $(cat \"$0\") || exit 0; sleep 1; done; exit 1";
+        let wait = "for n in $(seq 300); do kill -0 $(cat \"$0\") || exit 0; sleep 1; done; exit 1";
         let mut sh = Command::new("sh");
         sh.args(["-c", wait]).arg(temp.0.join("osascript.id"));
         assert!(sh.output().unwrap().status.success());
