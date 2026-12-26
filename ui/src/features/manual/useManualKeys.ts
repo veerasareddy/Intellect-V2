@@ -3,19 +3,22 @@ import type { PositionRow } from '@/data/positions'
 import type { HotAction } from './logic/keymap'
 import { DELTA_PRESETS } from './logic/ticket'
 import type { StripAction } from './logic/stripText'
+import { TRADED } from './logic/market'
 import { useHotkeys } from './useHotkeys'
 import type { TicketSession } from './useTicketSession'
 interface KeyDeps {
   readonly data: Manual
   readonly session: TicketSession
   readonly selectedRow: PositionRow | null
-  readonly dialogOpen: boolean
   readonly legend: boolean
   readonly onLegend: (open: boolean) => void
   readonly onInstrument: (symbol: string) => void
   readonly onAsk: (a: StripAction) => void
 }
-const neighbour = (data: Manual, step: 1 | -1): string | undefined => data.instruments[data.instruments.findIndex((i) => i.selected) + step]?.symbol
+function neighbour(data: Manual, step: 1 | -1): string | undefined {
+  const tabs = data.instruments.filter((i) => TRADED.includes(i.symbol))
+  return tabs[tabs.findIndex((i) => i.selected) + step]?.symbol
+}
 /** The keys that choose what to buy: delta, call or put, strike, instrument. */
 function choose(a: HotAction, { data, session, onInstrument }: KeyDeps): void {
   switch (a.kind) {
@@ -44,5 +47,5 @@ export function useManualKeys(deps: KeyDeps): void {
     if (a.kind === 'legend') onLegend(!legend)
     else if (a.kind === 'escape') { if (legend) onLegend(false); else deps.session.flow.cancel() }
     else { choose(a, deps); act(a, deps) }
-  }, deps.dialogOpen || legend)
+  })
 }

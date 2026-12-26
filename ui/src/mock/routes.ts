@@ -3,7 +3,6 @@
 import * as A from './adapter'
 import { analyticsWire } from './analytics'
 import { contextWire } from './context'
-import { intelWire } from './intel'
 import { portfolioWire } from './portfolio'
 import { positionsWire } from './positions'
 import { handlePositionCommand } from './positionCommands'
@@ -69,7 +68,6 @@ export function handle(method: string, path: string, q: URLSearchParams, raw: un
   if (GET && path === '/api/portfolio') return ok(portfolioWire())
   if (GET && path === '/api/analytics') return ok(analyticsWire(q.get('range'), q.get('book')))
   if (GET && path === '/api/market/context') { const wire = contextWire((q.get('symbol') ?? E.focus).toUpperCase()); return wire ? ok(wire) : fail(404, 'That instrument is not watched, or has no option chain.') }
-  if (GET && path === '/api/market/intelligence') { const wire = intelWire(q.get('symbol')); return wire ? ok(wire) : fail(404, 'That instrument is not watched, or has no option chain.') }
   if (GET && path === '/api/positions') return ok(positionsWire())
   const command = handlePositionCommand(method, path, b) ?? handleWealth(method, path, q, b) ?? handleManual(method, path, q, b) ?? handleSpreads(method, path, q, b) ?? handleSettings(method, path, b) ?? handleStudio(method, path, q, b)
   if (command) return command

@@ -71,6 +71,36 @@ test('the second step signs in, and another value or one half of the page is not
   expect(await ask(page, 'window.__selfCheck.configShown()')).toBeNull() // the value alone
 })
 
+test('the page Options is opened and seen only once it shows the signal of the engine', async ({ page, engine }) => {
+  await engine.play('sample-day-afternoon')
+  await open(page)
+  await until(page, 'window.__selfCheck.fill(1, "a password of this test")')
+  await until(page, 'window.__selfCheck.press("sign_in")')
+  await until(page, 'window.__selfCheck.signedIn()')
+  expect(await ask(page, 'window.__selfCheck.optionsShown()')).toBeNull() // another page
+  await until(page, 'window.__selfCheck.press("options")')
+  await until(page, 'window.__selfCheck.optionsShown()')
+  await page.getByText('SPX · expiry 2027-03-10').evaluate((line) => { line.textContent = 'SPX · no expiry today' })
+  expect(await ask(page, 'window.__selfCheck.optionsShown()')).toBeNull() // no expiry in the head
+  await page.getByText('SPX · no expiry today').evaluate((line) => { line.textContent = 'SPX · expiry 2027-03-10' })
+  await until(page, 'window.__selfCheck.optionsShown()')
+  await page.evaluate(() => { document.querySelector('section[aria-label="Today\'s signal"]')?.remove() })
+  expect(await ask(page, 'window.__selfCheck.optionsShown()')).toBeNull() // the heading alone
+})
+
+test('the page Manual is opened and seen only once it shows the chain of the engine', async ({ page, engine }) => {
+  await engine.play('sample-day-afternoon')
+  await open(page)
+  await until(page, 'window.__selfCheck.fill(1, "a password of this test")')
+  await until(page, 'window.__selfCheck.press("sign_in")')
+  await until(page, 'window.__selfCheck.signedIn()')
+  expect(await ask(page, 'window.__selfCheck.manualShown()')).toBeNull() // another page
+  await until(page, 'window.__selfCheck.press("manual")')
+  await until(page, 'window.__selfCheck.manualShown()')
+  await page.evaluate(() => { document.querySelector('[role="grid"]')?.remove() })
+  expect(await ask(page, 'window.__selfCheck.manualShown()')).toBeNull() // the heading alone
+})
+
 test('an error of the page’s first line is heard, and so is one that nobody awaits', async ({ page, engine }) => {
   await engine.play({ exchanges: [version, ready('PRESENT')] })
   await page.route('**/', async (route) => {

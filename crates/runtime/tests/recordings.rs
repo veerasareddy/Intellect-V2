@@ -67,11 +67,12 @@ type Script = fn(&mut Recorder);
 const FEEDS: &str = r#"{"op":"market.feed_health","request":{}}"#;
 
 /// Every query of the market, for the sample day (33 §5) that the engine plays from its start on.
-const MARKET: [&str; 11] = [
+const MARKET: [&str; 12] = [
     r#"{"op":"market.quotes","request":{"symbols":["SPX","SPY","QQQ","VIX"]}}"#,
     r#"{"op":"market.expiries","request":{"symbol":"SPX"}}"#,
     r#"{"op":"market.chain","request":{"symbol":"SPX","expiry":"20270310"}}"#,
     r#"{"op":"market.bars","request":{"symbol":"SPX","tf":"5m","sessions":1}}"#,
+    r#"{"op":"market.bars","request":{"symbol":"SPX","tf":"1m","sessions":1}}"#,
     concat!(
         r#"{"op":"market.bars","request":{"contract_id":"SPXW:SPX:20270310:5990:C","#,
         r#""tf":"2m","sessions":1}}"#,
@@ -82,6 +83,24 @@ const MARKET: [&str; 11] = [
     r#"{"op":"market.strikes","request":{"symbol":"SPX"}}"#,
     r#"{"op":"market.context","request":{"symbol":"SPX"}}"#,
     r#"{"op":"tracking.market_context","request":{"symbol":"SPX"}}"#,
+];
+
+/// What the Manual page asks when its tab of an instrument without options is chosen.
+const WITHOUT_OPTIONS: [&str; 2] = [
+    r#"{"op":"market.expiries","request":{"symbol":"SPY"}}"#,
+    r#"{"op":"market.bars","request":{"symbol":"SPY","tf":"1m","sessions":1}}"#,
+];
+
+/// The pages follow each price on its own topic, and let it go when they are left.
+const PRICE_TOPICS: [&str; 8] = [
+    r#"{"op":"subscribe","topics":["quotes:VIX"]}"#,
+    r#"{"op":"unsubscribe","topics":["quotes:VIX"]}"#,
+    r#"{"op":"subscribe","topics":["quotes:SPX"]}"#,
+    r#"{"op":"unsubscribe","topics":["quotes:SPX"]}"#,
+    r#"{"op":"subscribe","topics":["quotes:SPY"]}"#,
+    r#"{"op":"unsubscribe","topics":["quotes:SPY"]}"#,
+    r#"{"op":"subscribe","topics":["quotes:QQQ"]}"#,
+    r#"{"op":"unsubscribe","topics":["quotes:QQQ"]}"#,
 ];
 
 const MARKET_TOPICS: &str = concat!(
@@ -104,6 +123,7 @@ const RECORDINGS: [(&str, Before, Script); 10] = [
             engine.sign_in();
             engine.later(at_ns(9, 29, 7));
             engine.send_all(&MARKET);
+            engine.send_all(&PRICE_TOPICS);
             engine.send(MARKET_TOPICS);
         },
     ),
@@ -113,6 +133,8 @@ const RECORDINGS: [(&str, Before, Script); 10] = [
         engine.sign_in();
         engine.later(at_ns(12, 59, 32));
         engine.send_all(&MARKET);
+        engine.send_all(&WITHOUT_OPTIONS);
+        engine.send_all(&PRICE_TOPICS);
         engine.send(MARKET_TOPICS);
         engine.later(at_ns(13, 0, 32));
         engine.send(r#"{"op":"market.quotes","request":{"symbols":["SPX"]}}"#);
@@ -122,6 +144,7 @@ const RECORDINGS: [(&str, Before, Script); 10] = [
         engine.sign_in();
         engine.later(at_ns(16, 2, 30));
         engine.send_all(&MARKET);
+        engine.send_all(&PRICE_TOPICS);
         engine.send(MARKET_TOPICS);
     }),
     ("sign-in-first.json", Before::NoOwner, |engine| {

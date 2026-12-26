@@ -57,16 +57,6 @@ describe('manual page wire (REQ-UI-015, REQ-UI-016)', () => {
       expect(new Set(side.entry_prices.map((e) => e.price)).size).toBe(side.entry_prices.length)
     }
   })
-  it('says what the VIX is, which regime it is in, and what the trend decision is and why', () => {
-    const rules = page().rules as { vix: { value: number; tier: string; label: string }; trend: { direction: string; bull_score: number; bear_score: number; conditions: { name: string; lean: string }[]; basis: string } }
-    expect(rules.vix.value).toBeGreaterThan(0)
-    expect(['CALM', 'NORMAL', 'ELEVATED', 'HIGH', 'EXTREME']).toContain(rules.vix.tier)
-    expect(['STRONG_UP', 'LEAN_UP', 'CHOP', 'LEAN_DOWN', 'STRONG_DOWN']).toContain(rules.trend.direction)
-    expect(rules.trend.conditions.length).toBe(4)
-    expect(rules.trend.bull_score).toBe(rules.trend.conditions.filter((c) => c.lean === 'bull').length)
-    expect(rules.trend.bear_score).toBe(rules.trend.conditions.filter((c) => c.lean === 'bear').length)
-    expect(rules.trend.basis).toContain('not in the simulated feed')
-  })
   it('lists every broker, and which one supplies prices and which takes orders for the instrument', () => {
     const venues = page().venues as { id: string; label: string; linked: boolean; data: boolean; exec: boolean }[]
     expect(venues.length).toBeGreaterThanOrEqual(3)

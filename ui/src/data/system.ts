@@ -64,7 +64,7 @@ const readiness = z.object({
 
 export type OptionReadiness = z.infer<typeof readiness>
 
-export const fetchOptionReadiness = (symbol?: string) => getJson(symbol === undefined ? '/api/health/option-readiness' : `/api/health/option-readiness?symbol=${encodeURIComponent(symbol)}`, readiness)
+export const fetchOptionReadiness = () => getJson('/api/health/option-readiness', readiness)
 
 /** True when the app's own page can be fetched, i.e. the frontend server is back after a restart. */
 export async function isFrontendReachable(): Promise<boolean> {

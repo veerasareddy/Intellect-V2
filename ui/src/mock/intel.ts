@@ -1,4 +1,5 @@
-// The Options Intelligence page as the UI reads it. Stand-in for the Rust MarketHub (REQ-MD-010): the numbers come from the engine's simulated chain, and the page only shows them.
+// The expected move and the Moxy of the old sample data, which the strip of Trade Story (`context.ts`) still reads. The Options
+// page asks the Rust engine since M1-73 and reads nothing from here.
 import { TRADEABLE } from '@engine/fixtures/instruments'
 import { intelFor } from '@engine/intel'
 import { engine, expiryToday, iso, vogMinBars } from './adapter'

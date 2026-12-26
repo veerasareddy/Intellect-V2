@@ -1,21 +1,34 @@
-import type { Intel } from '@/data/intel'
+import type { Intelligence, Lean } from '@/contract/types'
+import { percentWritten, written } from '@/shared/decimal'
+import { formatMoney } from '@/shared/money'
 import { useCssVar } from '@/shared/useCssVar'
-import { dollars, leanChip, percent } from '../logic/format'
+import { leanChip, reasonsOf, valueOf } from '../logic/format'
 import { Figure, IntelCard } from './IntelCard'
 import styles from './Cards.module.css'
-function Split({ calls }: { readonly calls: number }) {
-  const ref = useCssVar<HTMLSpanElement>('--calls', `${String(Math.round(calls * 100))}%`)
-  return <span ref={ref} className={styles.split} role="img" aria-label={`Calls ${percent(calls, 0)}, puts ${percent(1 - calls, 0)}`}><span /></span>
+
+const SAYS: Readonly<Record<Lean, readonly [string, string]>> = {
+  BULL: ['Calls take more money', 'More money went into calls than into puts today.'],
+  BEAR: ['Puts take more money', 'More money went into puts than into calls today.'],
+  NEUTRAL: ['Even between calls and puts', 'Neither side takes clearly more premium today.'],
 }
+
+function Split({ calls }: { readonly calls: string }) {
+  const ref = useCssVar<HTMLSpanElement>('--calls', `${String(Number(calls) * 100)}%`)
+  return <span ref={ref} className={styles.split} role="img" aria-label={`Calls ${percentWritten(calls, 0)} of the premium`}><span /></span>
+}
+
 /** Premium that traded in puts against calls today, between delta 0.10 and 0.70. */
-export function FlowCard({ flow }: { readonly flow: Intel['flow'] }) {
+export function FlowCard({ intel }: { readonly intel: Intelligence }) {
+  const flow = valueOf(intel.put_call)
+  const [headline, detail] = flow === null ? ['', ''] : SAYS[flow.lean]
+  const premium = (text: string | null): string => (text === null ? '—' : formatMoney(Number(text), intel.currency, { whole: true }))
   return (
-    <IntelCard title="Put / call ratio" headline={flow.headline} detail={flow.detail} chip={leanChip(flow.lean)} why="Put premium over call premium: below 0.80 leans up, above 1.25 leans down.">
-      <Figure label="P/C premium ratio" value={flow.ratio === null ? '—' : flow.ratio.toFixed(2)} />
-      {flow.call_pct === null ? null : <><div className={styles.splitText}><span>CALLS {percent(flow.call_pct, 0)}</span><span>PUTS {percent(1 - flow.call_pct, 0)}</span></div><Split calls={flow.call_pct} /></>}
+    <IntelCard title="Put / call ratio" headline={headline} detail={detail} reasons={reasonsOf([['Ratio and premiums', intel.put_call]])} chip={flow === null ? null : leanChip(flow.lean)} why="Put premium over call premium: below 0.80 leans up, above 1.25 leans down.">
+      <Figure label="P/C premium ratio" value={written(flow?.ratio ?? null)} />
+      {flow === null ? null : <><div className={styles.splitText}><span>CALLS {percentWritten(flow.call_share, 0)} of the premium</span></div><Split calls={flow.call_share} /></>}
       <div className={styles.pair}>
-        <Figure label="Call prem" value={dollars(flow.call_premium)} tone="good" />
-        <Figure label="Put prem" value={dollars(flow.put_premium)} tone="bad" />
+        <Figure label="Call prem" value={premium(flow?.call_premium ?? null)} tone="good" />
+        <Figure label="Put prem" value={premium(flow?.put_premium ?? null)} tone="bad" />
       </div>
     </IntelCard>
   )

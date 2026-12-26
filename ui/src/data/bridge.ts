@@ -9,9 +9,32 @@ import type {
   SessionLogout, SignedIn, SystemStatus, SystemStatusRequest, SystemVersion, SystemVersionRequest, Topic, TopicCall,
 } from '@/contract/types'
 
+// The market queries that the Options and Manual pages ask (19 §4), here in one block.
+import type {
+  BarsRequest, ChainRequest, ChartBars, Expiries, HistoryReadiness, InstrumentRequest, Intelligence,
+  InstrumentQuote, MarketContext, NoFields, OptionChain,
+} from '@/contract/types'
+const MARKET_CALLS = {
+  'market.expiries': 'market_expiries',
+  'market.chain': 'market_chain',
+  'market.bars': 'market_bars',
+  'market.history_readiness': 'market_history_readiness',
+  'market.intelligence': 'market_intelligence',
+  'market.context': 'market_context',
+} as const
+interface MarketQueries {
+  'market.expiries': { request: InstrumentRequest; answer: Expiries }
+  'market.chain': { request: ChainRequest; answer: OptionChain }
+  'market.bars': { request: BarsRequest; answer: ChartBars }
+  'market.history_readiness': { request: NoFields; answer: HistoryReadiness }
+  'market.intelligence': { request: InstrumentRequest; answer: Intelligence }
+  'market.context': { request: InstrumentRequest; answer: MarketContext }
+}
+
 // The shell must register the same names and read the same arguments: `request` holds the JSON
 // body of a query, the envelope of a command or a transport call; `subscribe` also gets `channel`.
 const CALL = {
+  ...MARKET_CALLS,
   'system.version': 'system_version',
   'system.status': 'system_status',
   'owner.create': 'owner_create',
@@ -27,7 +50,7 @@ const CALL = {
 } as const
 
 // What each operation and topic carries. A caller's schema must be of exactly the type named here.
-interface Queries {
+interface Queries extends MarketQueries {
   'system.version': { request: SystemVersionRequest; answer: SystemVersion }
   'system.status': { request: SystemStatusRequest; answer: SystemStatus }
   'config.section': { request: ConfigSectionRequest; answer: ConfigSection }
@@ -40,7 +63,10 @@ interface Commands {
   'config.save_draft': { body: ConfigSaveDraft; answer: ConfigDraftSaved }
   'config.apply': { body: ConfigApply; answer: Accepted }
 }
-interface Topics { config: { snapshot: ConfigSnapshot; delta: ConfigOutcome } }
+interface Topics {
+  config: { snapshot: ConfigSnapshot; delta: ConfigOutcome }
+  [quotes: `quotes:${string}`]: { snapshot: InstrumentQuote; delta: InstrumentQuote }
+}
 type CommandBody = Commands[keyof Commands]['body']
 
 export interface Transport {
