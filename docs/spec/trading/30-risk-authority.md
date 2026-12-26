@@ -80,11 +80,13 @@ defined, not guessed:
 | A gain is realized after the last summary | Nothing is added. Equity rises only when a newer summary says so |
 | Open positions and working entries | Not subtracted here: they are already counted by the committed-risk check (§5) |
 | The summary is older than its venue's limit | New entries on that account are blocked with `BROKER_SUMMARY_STALE` (16 §7). Exits and protection are never blocked |
+| The venue corrects an execution of the account, takes one back, or first reports one as a correction | The same block, on the account and on the simulated account that stands for it, until a summary comes that is later than the report of the correction. "Later" is judged as in the first row. An adapter asks for the summary anew after a correction, and only that answer counts (ADR-0057) |
 
 Between two summaries the equity used for sizing can only be at or below the broker's figure. The lowest value since the last
 summary counts, also when a loss is corrected afterwards; only a summary with a later time raises it, judged as in the first row, so an old one that arrives late raises nothing. The buying power (§4) follows the same
 figure. This value is kept beside the summary and has no record. After a restart there is neither, so there is no equity and no new
-entry until the broker reports again (ADR-0056).
+entry until the broker reports again (ADR-0056). A summary from before the start does not count, and when the clock is set back a new
+summary counts as older. **Known limit (ADR-0057):** a summary without a time of its own that was made before a correction and arrives after it ends the block.
 
 **Worked example.** Account equity $5,000, `risk.per_trade_risk_pct` 1.0, full-premium sizing on.
 Budget $50. SPX option at 4.00: loss per unit $400 → quantity 0 → NO_TRADE,

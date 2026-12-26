@@ -98,10 +98,24 @@ Plain OS threads and bounded channels. No core pinning, no lock-free structures,
 | Emergency writer | 1 | Append records to `emergency.log`, sync, and answer the trading core (10 §2, ADR-0041). Idle while the journal commits |
 | Watchdog | 1 | Every second: the age of the oldest record that waits for its commit, and the age of the heartbeats of the trading core and of the market thread (§7a). It decides nothing about an order |
 | Market-store writer | 1 | Write bars to `market.db` and recorder files |
+| Reader | 1 | Answer the queries of the pages from the projection tables, one after the other, over a connection of its own that cannot write (ADR-0057). It decides nothing. So a query that takes long holds up other queries, and never a command such as the kill switch |
 | Edge runtime | Tokio pool | Venue sockets, market feeds, alert delivery, Doctor |
 
 Venue events come first in the drain order, so a fill is always applied before a command that
 depends on it is judged.
+
+**A Decision that ends before a proposal (ADR-0057)** goes to the journal through the queue of the trading core too, in the place of
+the proposals (4). So the order of all Decisions is the order of one queue.
+
+**What the trading core shows (ADR-0057).** Some of what a page shows stands in no table: the step of an exit, the stops, what a shield
+does next, the loss counted today, the balance of the broker. After each pass that changed one of them the core hands out one
+finished view that nobody can change, with the `seq` of the last record it rests on. A page gets the view only when the tables have
+reached that `seq`, so the two never contradict each other. Nobody asks the core a question for a page.
+
+**After a fault of the market thread (ADR-0057)** the trading core gets a snapshot without instruments. So nothing in it looks
+like a price of now. While the provider's list of contracts is not known, the chain holds no contracts and the feed is DOWN.
+
+**The market and the core read one clock (ADR-0057).** In a played session, a replay and a test both run on the time of the recording.
 
 **Determinism (REQ-A-012).** An AccountAuthority is a pure function of its ordered input:
 `(state, input) → (state', [journal records], [venue commands])`. Time comes from the input

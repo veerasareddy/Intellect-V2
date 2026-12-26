@@ -293,7 +293,7 @@ owner reads are the entry's `text`, written by the rule of 05 §5; a page adds n
 | `INSTANCE_LOCK_LOST` | An entry is asked after the lock file was deleted or replaced while the app runs (ADR-0056) | REQ-REL-016, 16 §7, 21 §3 |
 | `SETTING_TAKES_EFFECT` | An entry is judged in the moment in which a changed setting takes effect (ADR-0056) | REQ-CFG-005, 30 §4 |
 | `OUT_OF_SCOPE` | A venue, instrument or option class outside the closed sets is named | REQ-G-010 |
-| `HALTED_RESUME_REQUIRED` | An entry, Go Live, a config apply, a wealth command, an approval, the release of the kill switch or the LOAD of a session is asked while the safety state is HALTED, `owner.create` is asked while the journal cannot commit (21 §5), or the record of an accepted command of the list in 10 §2 could not be confirmed as stored (§4): a config apply, rollback or import, a Studio apply or resume, a strategy approval, a Go Live, Dry Run off, a change of environment or manual route, a kill-switch release, a wealth command | REQ-SAF-002, 16 §7 |
+| `HALTED_RESUME_REQUIRED` | An entry, Go Live, a config apply, a wealth command, an approval, the release of the kill switch, a Studio apply or resume (ADR-0057) or the LOAD of a session is asked while the safety state is HALTED, `owner.create` or `owner.finish_setup` (ADR-0057) is asked while the journal cannot commit (21 §5) or its record could not be confirmed, or the record of an accepted command of the list in 10 §2 could not be confirmed as stored (§4): a config apply, rollback or import, a Studio apply or resume, a strategy approval, a Go Live, Dry Run off, a change of environment or manual route, a kill-switch release, a wealth command | REQ-SAF-002, 16 §7 |
 | `KILL_SWITCH` | An entry is asked while the kill switch is engaged | 16 §4 |
 | `MANUAL_ROUTE_UNCONFIRMED` | The first live manual order after install or a route change | REQ-DRY-009 |
 | `SWITCH_CONFLICT` | An instrument switch meets open exposure and is not confirmed | REQ-MD-012 |
@@ -307,11 +307,12 @@ owner reads are the entry's `text`, written by the rule of 05 §5; a page adds n
 | `POSITION_COST_EXCEEDED` | The position cost is above `risk.max_position_cost_pct` of risk capital | REQ-RSK-004 |
 | `INSUFFICIENT_BUYING_POWER` | The broker's buying power after committed reservations does not cover the order | REQ-RSK-004 |
 | `RISK_COMMITTED_OVER_CAPITAL` | An entry is asked while the committed risk of an account is above its risk capital | 16 §7, 30 §4 |
-| `BROKER_SUMMARY_STALE` | The broker summary is older than its venue's limit, `venue.{venue}.account_summary_max_age_s` | REQ-RSK-005 |
+| `BROKER_SUMMARY_STALE` | The broker summary is older than its venue's limit, `venue.{venue}.account_summary_max_age_s`, or the venue has corrected an execution of the account since that summary (ADR-0057) | REQ-RSK-005, 30 §3 |
 | `RISK_DAILY_LOSS`, `RISK_MAX_POSITIONS`, `RISK_ORDER_RATE`, `RISK_FAT_FINGER` | A risk rail refuses a new entry | REQ-SIG-012, 30 §4 |
 | `STRATEGY_TRADES_FULL` | An automated entry is asked while its strategy has as many open trades as its `max_concurrent` allows, or more (ADR-0056) | REQ-SIG-004, 30 §4 |
 | `STRATEGY_NOT_LIVE_APPROVED` | A strategy version without a live approval would send a live entry | REQ-RSH-006 |
 | `STRATEGY_NOT_ACTIVE`, `SCANNER_NOT_ACTIVE` | A proposal names a version that is not ACTIVE in the plan in force | REQ-STU-007 |
+| `PROPOSAL_TOO_OLD` | Shown on a Decision: its proposal waited longer than `risk.intent_ttl_ms` before it was judged (ADR-0057) | 12 §5 |
 | `QUOTE_NOT_QUALIFIED` | The exact contract's quote is not execution-qualified | REQ-MD-015 |
 | `FEED_STALE` | The feed of the instrument or its underlying is STALE or DOWN | REQ-MD-002 |
 | `GREEKS_STALE` | The Greeks of a strike are older than `md.greeks_max_age_ms`, or have neither a source time nor a receive time; shown on a Decision and on a scanner's strike row | REQ-MD-014, 12 §2, §4 |
@@ -331,7 +332,7 @@ owner reads are the entry's `text`, written by the rule of 05 §5; a page adds n
 | `INVALID_SPREAD_CLOSE_PRICE` | A spread close price is outside 0 … width plus tolerance | REQ-SPR-005 |
 | `LEG_EXPOSURE` | Spread entries are blocked on the account after a leg divergence | REQ-SPR-007 |
 | `CONFIG_VALIDATION_FAILED` | A config or Studio draft fails validation. A settings draft that carries `mode.environment` or a `mode.dry_run.*` field fails it (§4) | REQ-CFG-003, REQ-A-005 |
-| `JOURNAL_BUSY` | An apply, a rollback or an import of settings is not saved, because the journal writer took no more records at that moment. Nothing was changed, and the owner can save again (ADR-0055) | REQ-CFG-003, REQ-A-013 |
+| `JOURNAL_BUSY` | An apply, a rollback or an import of settings, or a command that lets new entries start, such as the release of the kill switch or Dry Run off (ADR-0057), is not saved, because the journal writer took no more records at that moment. Nothing was changed, and the owner can try again (ADR-0055) | REQ-CFG-003, REQ-A-013 |
 | `RULE_UNSUPPORTED`, `RULE_PARAMETER_INVALID` | A definition uses a primitive or a value the catalogue does not allow | REQ-STU-003, REQ-STU-006 |
 | `PREVIEW_REQUIRED` | Apply names a draft that changed since its preview, or that no Preview has replayed | REQ-STU-006 |
 | `NO_SESSION_TO_REPLAY` | Preview of a draft while no stored session holds every instrument it reads | REQ-STU-006, 12 §9.5 |
@@ -340,6 +341,7 @@ owner reads are the entry's `text`, written by the rule of 05 §5; a page adds n
 | `BUNDLE_NOT_READABLE` | The file of a config import cannot be read, or its checksum does not match | REQ-CFG-007 |
 | `DEFINITION_ARCHIVED` | A lifecycle command other than restore names an archived definition; a rollback or import would restore a strategy version that names an archived scanner | REQ-STU-010 |
 | `NO_DRAFT`, `NEVER_APPLIED` | Discard of a draft that does not wait, or with no applied version to return to | REQ-STU-006 |
+| `DRAFT_WAITS` | Shown in `strategies` of the check and of the outcome of a rollback or an import: a scanner or a strategy stays out, because a draft of it waits and would be lost (ADR-0057) | REQ-STU-010, 12 §9.7 |
 
 ## 4. Key payloads
 
@@ -619,6 +621,10 @@ the reason, never as markup, and reads nothing from it.
 **VIX at entry.** A trade carries `vix_at_entry`, a decimal string, or null when the VIX had no
 live value at the entry decision (10 §3).
 
+**The lists of signals and Decisions (ADR-0057).** `QUERY decisions.list` takes `before`, the last Decision that the page holds, as `trades.list` does with
+its trades, and a list that was cut says so. Only a signal with a Decision stands in `signals.tape`. A signal that no strategy listens to leaves no record
+today. So for a scanner without a listener `signals_today` and its first and last signal are absent, and the page shows "—", never zero.
+
 **The trade-results curve.** `QUERY portfolio.growth` takes no parameter and returns one curve per
 account:
 
@@ -651,7 +657,8 @@ fills every field; the UI words them and decides nothing.
 
 The protection state of a position is a state of 08 §Protection. `SLOW_RETRY` and `CANNOT_PLACE` carry
 the rejection as an order does (`reject`, above), its class (`TEMPORARY`, `PERMANENT` or
-`UNCLASSIFIED`) and, for `SLOW_RETRY`, the time of the next try. `hard_stop_armed` says whether a
+`UNCLASSIFIED`) and, for `SLOW_RETRY`, the time of the next try. That time is null while `protection.slow_retry_s` has no value
+(18): no time is known then, the page shows "—", and nothing says that a try will come (ADR-0057). `hard_stop_armed` says whether a
 hard stop still protects the position.
 
 - `COMMAND positions.limit_exit` is accepted when the engine has taken over the task, not when the
@@ -812,7 +819,8 @@ fields from the latest version, not from the earlier version, and so has no chan
 them. For an import it means: the draft that `config.import` makes does not carry them,
 whatever the bundle holds. A rollback whose new version would differ from the latest version
 in no value makes no version: it ends `REJECTED` in the same way as a draft that changes
-nothing.
+nothing. One that brings a scanner or a strategy back does make a version, although no setting differs (ADR-0057). The same holds
+for the apply of an import. The outcome `APPLIED` of either then carries `strategies`, as in the check below, with what came back and what stayed out.
 
 `config.apply` and `config.rollback` carry `reauth` in the cases 21 §5 lists (the result raises a
 risk limit, sets the live manual route to `ACCOUNT` or enables automatic buyback); without a
@@ -855,9 +863,18 @@ takes effect (REQ-UI-056). It takes `{ "draft_hash": "9f1c…" }`, a draft saved
   `AUTOMATIC_BUYBACK`. The live manual route joins with the text ADR-0038 leaves open. The page lists these
   changes first and asks for the password there.
 - `left_out` names the fields of an earlier version or a bundle that this build does not have.
-- `strategies` names each strategy version that a rollback or an import would bring back. `refused` is null,
-  or `DEFINITION_ARCHIVED` for one that stays out (Studio, below). Both lists are empty for a draft that
+- `strategies` names each strategy version that a rollback or an import would bring back, and each scanner version too, which `kind` tells
+  apart (ADR-0057). `version` is the version of then; a bundle names none, so there it is the version here with the same body. `comes_as` is `VERSION` for one that comes as a new version, `DRAFT` for one that
+  comes as a draft and has to be checked, previewed and applied, and null for one that stays out. `refused` is null, or why it stays out:
+  `DEFINITION_ARCHIVED` (Studio, below) or `DRAFT_WAITS` (ADR-0057). Both lists are empty for a draft that
   `config.save_draft` made.
+- `problem` is null, or the reason why nothing can come back at all: `{ "id": "st_m2x9d1ab", "reason_code": "SLOT_CAPACITY_EXCEEDED",
+  "message": "…" }`, when one body fails the check of today or the provider cannot carry the plan (12 §9.7). `valid` is then false (ADR-0057).
+- `approvals_end` names the strategy versions whose live approval would end, each with `id` and `version`: also one that does not change itself, when
+  another version of its scanner comes back (16 §8). The page shows them before the owner confirms (ADR-0057).
+- `kind`, `comes_as`, `approvals_end` and `problem` are not in the example above yet: the task that builds them (M1-54) writes them into it, because a test compares the
+  example with the contract types (ADR-0057).
+- "Nothing would change" means here: no field differs, and no scanner or strategy comes back (ADR-0057).
 
 **What raises a risk limit.** The new value is compared with the one in `base`:
 
@@ -883,6 +900,16 @@ for it, is refused with `UNKNOWN_ID` when `base` is no longer the latest version
 answer that no longer holds. `COMMAND config.import` `{ "bundle": "…", "values": {} }` answers with a
 `draft_hash` as `config.save_draft` does. A bundle that cannot be read, or whose checksum does not match, is
 refused with `BUNDLE_NOT_READABLE`.
+
+**The form of a bundle (ADR-0057).** One JSON object of at most 1 MiB: `format`, the name of the form; `format_version`, now 1; `build`, the build that
+wrote it; `values`, the settings; `scanners_and_strategies`, each scanner and strategy in force with its id and its body, without a version, and with
+every scanner that a strategy names; and `sha256` over all the rest.
+- **It is read only in exactly the form that its number stands for.** A higher number, a field given twice, and a file that somebody has changed or only laid
+  out anew are refused with `BUNDLE_NOT_READABLE`. The checksum protects against damage and not against a person, so every value is checked
+  like one that is typed.
+- **What it never holds:** a `mode.*` value, a fact of an instrument (below), a secret, an account number. The id of
+  `spread.leg_exposure_auto_buyback.{venue}.{account}` holds one, so an export leaves that field out; M4 builds the field and this rule.
+- **An import that is saved again** with the same values by `config.save_draft` stays an import, with its definitions and its `left_out`.
 
 **An earlier version or a bundle of another build.** A field it does not have keeps its latest value. A value
 outside today's bounds is a problem of the check and is never changed in silence. It closes no version
@@ -959,7 +986,7 @@ makes a DRAFT of it, and is refused with `UNKNOWN_ID` while a scanner it listens
 **Validate** `COMMAND studio.validate {"draft_version": 4}` → accepted, then on `studio`:
 `{"id":"st_m2x9d1ab","draft_version":4,"state":"VALIDATED","warmup_bars":{"sc_7f3k2q4m":34},"slot_use":{"current":61,"adds":8,"limit":95},"draft_hash":"9f1c…"}`
 or `{"state":"REJECTED","reason_code":"RULE_PARAMETER_INVALID","evidence":{"path":"condition.members[1].level","allowed":"0–100","got":"155"}}`.
-`slot_use` counts market-data subscriptions against the provider's certified capacity (REQ-STU-014).
+`slot_use` counts market-data subscriptions against the provider's certified capacity (REQ-STU-014). It is null while no provider is connected (ADR-0057).
 **Preview** `COMMAND studio.preview` (`id` alone; it runs the draft saved beside the definition, or the applied version when there is none) → accepted with the result:
 `{"engine":"REPLAY","label":"SIMULATED · …","kind":"SCANNER|STRATEGY","draft_hash":"9f1c…","sessions":5,"synthetic_sessions":1,"from":…,"to":…,"counts":[{"key":"moments","count":815},…],"samples":[{"at":…,"outcome":"SIGNAL|ENTRY|BYPASSED|OUTSIDE_WINDOW|COOLING|ONLY_IF_FAILED|ONLY_IF_SKIPPED|NO_STRIKE|NO_GO_WAIT|NO_GO|INSUFFICIENT_DATA","scanner":"…","contract":"…","strike":…,"premium":…,"gates":[{"name":"signal|only_if|confirm","verdict":"PASS|FAIL|SKIP","recorded":[{"path":[0],"on":"…","frame":"2m","type":"…","result":"PASS|FAIL|SKIP|NOT_EVALUATED","reason":"CODE: text"}],"note":"bars:150/200"}]}],"samples_total":78,"skipped":[{"code":"INSUFFICIENT_BARS","count":3}],"conditions":[{"gate":"signal","path":[0],"type":"…","on":"…","frame":"2m","pass":14,"fail":615,"skip":0,"not_evaluated":0}],"notes":["…"]}`.
 `counts` for a scanner are `moments` (judged), `passed` (every condition true), `cooled` (held back by its cooldown) and `fired`; for a strategy they are `heard` and the number of signals that ended in each outcome. A scanner is judged at every close of its smallest time frame, on completed bars only; it fires at most one strike per direction, the one nearest the middle of its premium band, with its cooldown per contract (REQ-SIG-003). A strategy takes each signal through the trade window, cooling, Only-if, strike selection, the wait after a NO-GO and VOG with its data rules and bypass, in that order (REQ-SIG-006); the limit on open trades is not judged. A condition the engine cannot judge on that chart is SKIP with a reason code, never PASS (`INSUFFICIENT_BARS`, `STALE`, `NO_BARS`, `NO_VALUE`, `NO_VOLUME`, `FRAME_NOT_BUILT`, `NOT_BUILT`). `engine` is always `REPLAY`: Preview runs on the Rust replay engine with the one evaluator (REQ-STU-006, ADR-0028). No order is placed, no message is sent, no subscription changes. The engine remembers the `draft_hash` it last previewed for each definition. `synthetic_sessions` counts those of `sessions` that were made and not recorded; when it is above zero the screen says so beside the result. A Preview with no session to replay is refused with `NO_SESSION_TO_REPLAY` and leaves the remembered hash as it was (12 §9.5).
@@ -976,6 +1003,11 @@ without a live approval and runs in Dry Run only until it has one (16 §8).
   "open": { "open_trades": 0, "working_orders": 0 },
   "history_kept": { "decisions": 412, "trades": 9, "versions": 4 } }
 ```
+`open` gets two more fields, `at_risk`, such as `{ "amount": "412.00", "currency": "USD" }`, and `at_risk_unknown`. M1-57 or the task after it builds them and
+writes them into the example (ADR-0057). `at_risk` is the money at risk in the open trades of the definition: what the quantity that is still open has cost, by the ledger, over every version of it
+(12 §9.9, ADR-0057). For a credit spread, which costs nothing, M4 says what it is. For a scanner these are the trades that its signals began. When it cannot be worked out, `at_risk` is null, and
+`at_risk_unknown` says why in plain words, for example that a position is being compared with the broker. The page then shows "—" with that reason, never zero.
+`versions` counts every saved version.
 The list is information for the owner. The engine judges the archive command on the state it
 holds when the command is applied (REQ-STU-012).
 **Archive** `COMMAND studio.archive {"id"}` → accepted, then on `studio` the definition's state
@@ -988,7 +1020,20 @@ UI shows how many are still open (REQ-STU-009). Nothing is removed (REQ-STU-011)
 new DRAFT must pass validation and apply again (REQ-STU-010).
 **Rename** `COMMAND studio.rename {"name":"My SPX scalper"}` → `{"state":"RENAMED"}`; no plan swap, no new rule version.
 **Discard draft** `COMMAND studio.discard_draft` is refused `NO_DRAFT` when none waits and `NEVER_APPLIED` when the definition has no applied version to return to.
-**`studio` topic delta** (every event): `{"id","kind","name","state","version","live_approved?","open_trades?","reason_code?"}`.
+**`studio` topic delta** (every event): `{"id","kind","name","state","version","runs","problem","live_approved?","open_trades?","reason_code?","evidence?","command_id?"}`.
+- **`runs` (ADR-0057)** is true when the plan in force evaluates the definition. A row of `QUERY studio.definitions` and a delta both carry it. `state` alone does
+  not say it: an ACTIVE strategy can wait for a scanner or be set aside, because this build cannot read it.
+- **`problem` (ADR-0057)** is null, or `{ "reason_code", "message", "path" }`: why the definition does not run although it is ACTIVE, why its draft cannot be read, or
+  which condition of what runs never gives a result. `path` is the place in the definition, such as `condition.members[1]`, or null when it is about the
+  whole. A row, the detail and a delta carry it. The body of a version that this build cannot read is null, with the `problem` beside it. Every condition
+  that can never give a result is told, whatever the cause: an unknown type, a wrong value, a time frame or a look-at that the catalogue does not
+  allow for it, an empty group.
+- **What is told of a refusal (ADR-0057).** A command that is refused in its answer has only that answer. A validate, pause, resume, archive or restore that
+  was accepted and then refused is told as `REJECTED` with `reason_code` and `evidence`. A delta that answers a command carries its `command_id`, by the rule
+  of the `config` topic; every other delta carries none.
+- **The choices of the catalogue (ADR-0057).** In `QUERY studio.catalogue` a parameter that is a choice carries `options`, a list of `{ "key", "text" }`, and its
+  `default` is a key. A definition stores the key, and a page shows the text.
+- **A strategy template before its scanners (ADR-0057).** The page says from `listens_to` which scanners have to be made first, and does not send the command.
 `COMMAND config.rollback` and `COMMAND config.import` never edit a stored version and are
 validated as a whole before apply. A strategy version they would restore that names an ARCHIVED
 scanner is not restored: it is refused with `DEFINITION_ARCHIVED` and listed in `evidence`, and
@@ -1048,7 +1093,8 @@ and kill switch).
 While a session is loaded, `orders.*`, `spreads.*`, `positions.*`, `market.set_focus` and
 `mode.set_kill_switch` act on the played session only, and `player.control` but for LOAD, `session.*`, `system.*`,
 `alerts.ack` (for the alerts of the run, 17 §1a) and `doctor.run` work as always. Every other command that
-changes something is refused with `SESSION_LOADED`.
+changes something is refused with `SESSION_LOADED`, and so is `config.validate`. Queries show the run and never the owner's own data,
+`config.versions`, `config.export` and the definitions among them. So the page offers no Export then: the file could be taken for the owner's settings (ADR-0057).
 
 The `player` topic carries the loaded session, its kind, its starting capital, what `runs`, its position in
 time, whether it is playing, whether it is over, and whether a linked broker is not watched meanwhile (33 §5). `over` is

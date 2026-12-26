@@ -133,6 +133,9 @@ CREATE INDEX journal_differences ON journal (seq) WHERE type IN (31, 32);
   journal failure: no commit depends on it; it is logged and tried again. The threshold comes
   from the M0 measurement, which also shows whether the file needs a hard bound. Nothing more
   is built before that (§2a, ADR-0031).
+  **When the writer opens the file it empties the log once (ADR-0057),** at a start and at a Resume that opens a new writer.
+  Otherwise the pieces behind a damaged place would keep the mark of the log, and the next start after a crash would halt again
+  for the same damage. While a reader holds the log, the writer waits a few seconds at most and then goes on.
 - **Crash.** SQLite rolls back a transaction that did not finish. A record is either in the
   journal together with its projection rows, or absent. Nothing is truncated by hand.
 - **An error does not prove absence (ADR-0040).** A commit can return an error after SQLite has
@@ -158,7 +161,8 @@ step, when it reads the answer or the watchdog's event:
    says that it was withdrawn. The tables therefore show the order as pending. That is no evidence of a
    cancel: the engine looks the order up once, as soon as the venue can answer, and journals the answer
    as its state (T-FSM-252). After a restart the order sync settles it (T-FSM-251). The time a cancel
-   may stay unanswered (T-FSM-248) runs from its release, never from its record.
+   may stay unanswered (T-FSM-248) runs from its release, never from its record. A withdrawn entry carries the reason
+   `HALTED_RESUME_REQUIRED`, and every other withdrawn command `NO_DURABLE_RECORD` (ADR-0057).
 2. **It latches HALTED** (16 §7).
 3. **It decides again what reduces risk,** with new identifiers, through `emergency.log`. Entries
    are not decided again.
@@ -185,7 +189,7 @@ own, writes it, so a hung journal writer does not block it.
 
    | Record | Why it is admitted |
    |---|---|
-   | The cancel of an entry order | Less exposure (REQ-SAF-004) |
+   | The cancel of an entry order, also as the wish alone (08 "A wanted cancel", ADR-0057) | Less exposure (REQ-SAF-004). Without the wish an UNKNOWN entry could go on after a restart and fill |
    | A protective or exit sell within the attributable long quantity | The same |
    | A buy that closes an attributable short spread leg, or the short that a late sell left (13 §5c, ADR-0053) | The same |
    | The cancel or the change of a sell the engine sent, when it serves an exit already decided | Without it no exit can start while the target rests: the ladder clears first (13 §5) |
@@ -197,11 +201,41 @@ own, writes it, so a hung journal writer does not block it.
    | The cancel of the owner's buy that closes the short a late sell left (13 §5c, ADR-0053) | Without it the buy could open a long |
    | The refusal record of a withdrawn create | It proves that no venue command was released. It is written before the record of the order that replaces the withdrawn one |
    | The HALTED latch | 16 §7 |
+   | `ModeChanged` that engages the kill switch (ADR-0057) | Less exposure. It counts at once, also without a record. Without this row a restart after a failed journal would forget it. A release is not admitted |
    | The mark of the planned stop | Without it the next start would report a crash (below) |
+   | `TradePlanned` of a trade that only memory knows and whose contracts are held already: one that continues an ended trade (08 T-FSM-139, T-FSM-313), or an EXTERNAL one (REQ-A-023). Only in the append of the sell, the buy or the owner's word (the next two rows) that needs it, and before it (ADR-0057) | Without it that record names a trade that no table has, and the next start could replay nothing of the file. It opens no position and approves no entry |
+   | `AllocationChanged` by which the owner takes a position over, USER_MANAGED (ADR-0057) | The engine sells less by itself. Without it a restart would sell what the owner has taken over. A hand-back, and every other policy, is not admitted |
+   | `ProtectionChanged` by which a flatten of the owner begins to stand, and the one by which a flatten that the journal or this file holds stands no more (ADR-0057) | Less exposure. Without the first a restart forgets the flatten; without the second it takes up one that is over, and sells what was bought since |
 
    The latch and the refusal records of one failure go in one append, the latch first. So a crash can
    lose the refusal records, which leaves their orders UNKNOWN, but it cannot keep them and lose the
-   latch.
+   latch. **Until an append with the latch was answered "yes", every append begins with it (ADR-0057).** Otherwise a sell could stand in
+   the file without the latch.
+
+   **The trade of an order (ADR-0057).** When the trade continues one that no table has either, that one stands before it, the oldest first. The
+   record keeps its `event_id` and goes along again until an append with it was answered "yes"; the replay skips the second copy.
+   - **Which trade gets a fill.** After a restart such a trade holds nothing yet; its fill comes from the execution history (step 5). The
+     `TradePlanned` of a continued trade also names the execution that opened it. After a replay an execution goes to the trade that its order
+     names. One of an order of an earlier trade of the chain goes to the last trade of the chain whose opening execution is not later than it. That
+     holds also when the tables do not show yet that the earlier trade has ended.
+   - **An EXTERNAL one.** The import takes this trade and opens no second one. It takes what the broker holds now, plus what the sells
+     of this trade have filled.
+
+   **The kill switch and the owner's word (ADR-0057).** The owner's word is a takeover, and the beginning and the end of a flatten. These records
+   stand in the file in the order in which they came, before the cancels and the orders that follow from them. Each counts at once.
+   - **When they are appended.** At once, also when no order follows, and they go along until an append with them was answered "yes". One whose
+     record stood in the failed commit goes into the first append, after the latch, with its own `event_id`.
+   - **Nothing is judged from missing fills.** After a start nothing is judged from an empty ledger before the order sync and the execution
+     history have answered and the position asked for since then agrees: no end of a flatten, no end of a trade and no sell above the long.
+   - **The replay takes from them only the owner's word,** not their quantities and prices: these can rest on fills that only memory knew, and
+     the tables get them with the fills. When the trade has no allocation in the tables yet, the first of these records makes it, as an order does.
+   - **The later word wins.** A takeover, also in the form of the owner's cancel of a sell that the engine placed (13 §5c point 7), ends a
+     flatten before it, also when the file has no other record of that end; a flatten after a takeover
+     stands. A flatten of an earlier session is dropped (08 T-FSM-298).
+   - **A start that finds a takeover in the file** raises the alert of a takeover for that position again (13 §5c), because it was in memory only.
+   - **A hand-back while the journal is dead** counts in memory, and its answer says that it is not confirmed. A restart before the Resume
+     forgets it: the position is the owner's again, and that alert says so.
+   - **Known limit:** when the end of a flatten could not be stored at all and the entry has filled further since, a restart takes the flatten up again.
 
 2. The record is appended and synced, with the same full sync as the journal, before its command
    is released. If the append or the sync fails, nothing is sent; protective orders already resting
@@ -220,12 +254,21 @@ own, writes it, so a hung journal writer does not block it.
    later Resume has released is not set again. Only the others are inserted, so one duplicate never
    fails the whole commit. `UNIQUE (event_id)` stays the last guard. The file is reset only after that
    commit, and nothing waits for the reset. A record whose CRC fails ends the replay there; its command
-   was never sent (rule 2), and the cut is logged and alerted. A refusal record
-   whose order never reached the journal changes no row. A Resume finds the latch of a stalled core
+   was never sent (rule 2), and the cut is logged and alerted. Whole records can still stand behind the damage. So a file that was cut is
+   put aside under a name of its own before a new one is laid out, and the alert names it (ADR-0057). A refusal record
+   whose order never reached the journal changes no row. **The release of a reservation is not in the file.** So after a replay an order can
+   be NOT_SENT while its reservation is still held, and it would block entries without a reason that anybody sees. The start releases it with a record of its own,
+   but only with the refusal record of that order, which proves that nothing was sent (ADR-0057). A Resume finds the latch of a stalled core
    there too, so it goes the same way and resets the file (T-FSM-299).
+   **A record that contradicts the tables (ADR-0057),** for example an order whose trade no table has and the file does not name: the whole
+   commit fails, and nothing of the file is left out by itself. The file stays as it is. The engine answers, is HALTED with
+   `journal_append_failures`, and the cause names the record. At a start that is a start that failed before its state was
+   loaded, with everything that 04 §6 says of it: no stop is judged, and the owner has to watch the positions at the broker.
+   At a Resume the platform is HALTED again (08 T-FSM-096). What leads out of it is not written yet (ADR-0057, group C).
 5. Venue events that arrive while the journal is down cannot be journaled at once. They wait in
    memory with the records of step 4 above. **At a Resume** the writer commits them together with the
-   records of the file, in the order in which all of them were made, and the Resume record last. **After
+   records of the file, in the order in which all of them were made, and the Resume record last. One step of the core gives all its records one
+   time. When the times are equal, what was kept in memory goes before what only the file has; the refusal of an order follows its create all the same (ADR-0057). **After
    a restart** they are lost, and the engine recovers them from the broker: the UNKNOWN protocol for
    orders and the execution history for fills (08 §Order, REQ-ACC-008).
 
@@ -259,7 +302,8 @@ V2.0, so the file only grows. No figure is assumed: its growth per session is me
 
 Event families (types): `TradePlanned` (carries the VIX at entry and the trade's wealth plan, §3),
 `OrderCreated` (carries the native identity, the venue contract reference of every contract the order
-names, the time in force (13 §5a), the trade's wealth plan and the risk reservation, 30 §5),
+names, the time in force (13 §5a), the trade's wealth plan and the risk reservation, 30 §5; and, from version 2 of its payload, yes or no
+for an exit that went without the list of orders, 08 §Venue connection, where absent means that nobody recorded it, and not "no", ADR-0057),
 `OrderSubmitted`, `OrderAcked`, `OrderRejected` (carries the reason code with its evidence, and the
 venue's text, §3), `OrderUnknown`,
 `OrderNotSent` (the refusal record: the order, the reason, and that no venue command was released,
@@ -285,7 +329,7 @@ row of `alert_inbox` (§3).
 and of SMA 18, the states MOM, ACCEL and ZERO of Moxy (11 §5), how many of the last Heikin-Ashi bars were green
 and of how many, and the number of its bars, as the snapshot of the signal held them. The Trade Story
 page shows them (REQ-UI-035) and they judge nothing. A value that the snapshot did not hold is recorded as
-missing (ADR-0050).
+missing (ADR-0050). "The last" Heikin-Ashi bars are at least six, and more when a condition of the plan compares more (ADR-0057).
 
 **The ConfigReceipt has no record of its own.** It is written inside the `DecisionRecorded` record
 of the trade's entry decision, so the decision and the configuration it was judged under commit
@@ -604,6 +648,18 @@ the adapter takes the reason code from the venue's code and reads nothing from t
 text leaves the app, in an alert, a log or a support bundle, account numbers in it are masked and
 secrets redacted as anywhere else (17 §5, REQ-SEC-003).
 
+**From a fill to its protection (ADR-0057).** The table `orders` gets one more column, `acked_ts INTEGER`: the time of the first `OrderAcked` of
+the order, and NULL when the venue never acknowledged it. The two figures of 28 that say how long it took from an entry fill to the
+acknowledged protective sell need it. It is information and judges nothing. M1-57 adds it with a migration, and writes it into the table above in the
+same change, because a test compares that table with the database.
+
+**An order whose purpose nobody knows (ADR-0057).** An order with the engine's own mark and no record is imported (13 §1). Its purpose is none
+of those that `role` of `orders` and `OrderCreated` know today, so both get one more value for "unknown". A page shows it in words, never as an
+entry or an exit. M1-35 adds it with a migration, and writes it into the table above in the same change.
+
+**The excursion of a trade (ADR-0057).** Each record of the shield says whether its two figures hold every price since the first fill.
+`shield_state` has no column for that. A page that shows the excursion takes that word from the record, and says so when prices are missing.
+
 **The broker's account summary has no history (ADR-0040).** The engine keeps only the latest
 summary of each account, with its time (30 §3). No table holds earlier ones, so no screen shows a
 history of the account's value. The trade-results curve is built from the ledger instead
@@ -766,7 +822,8 @@ milliseconds each time. Raw bars come from `market.db` while it still holds them
 through the journal. When a trade's CLOSED_FINAL is committed, the MarketHub emits one
 `TradeWindowCaptured` record (stream `market`) that carries **only the raw bars of the study
 window**: 30 option bars and 14 instrument bars before the first fill, 20 and 8 after the last,
-with volume. Its projection is the `trade_windows` row: one row, never updated.
+with volume. Its projection is the `trade_windows` row: one row, never updated. M1-57 builds this (ADR-0057); a trade that
+ended before has no window.
 
 **How the bars are written (ADR-0054).** Each of the two rows of bars has one unit for its prices: the largest that
 all of them are whole multiples of. A tick would not do, because the middle of a bid and an ask can lie between two
@@ -812,10 +869,14 @@ overwrites it. So at a start, before SQLite opens the database:
   same log follows behind the place where SQLite stops, or when its head cannot be read. What an earlier log has left at
   the end of the file is no piece of it. The piece at which SQLite stops counts too when it carries the mark of this log. Damage to
   that mark in the last commit cannot be told from the end of the log; the comparison with the broker is then the only net.
-- **What follows.** The log is copied to a file of its own beside the database, `intellect-log_set-aside_` with the time, and
+- **A head of the round before (ADR-0057)** counts as damaged too. The disk can lose the write of a new head and keep the pieces behind
+  it. They carry the mark that comes right after the one in the head.
+- **What follows.** The log is copied to a file of its own beside the database, `intellect-log_set-aside_` with the time of its
+  last write, in UTC, so that the next start knows a log it has already put aside (ADR-0057), and
   synced. It is written under a name of its own and gets this name only when it is whole and synced. A part that is found at a
   start is deleted. Then the start goes on. It is not refused, because a power cut in the middle of a commit can leave the same
-  picture with no confirmed record lost, and a stop needs a running engine. When the copy cannot be written, the start goes
+  picture with no confirmed record lost, and a stop needs a running engine. A log that cannot be read at all is a failed start
+  instead, HALTED with `database_integrity` (04 §6, ADR-0057). When the copy cannot be written, the start goes
   on as well, and the alert says that the rest of the log is lost. When the process is then killed before the record below, nothing
   is left that tells of it.
 - **What is said.** `ModeChanged(LOG_SET_ASIDE)` with the name of the file is journaled in step 1 of the start (04 §6), once
@@ -882,7 +943,7 @@ owned what.
 | Manual average while an automated sell works | 1 row, qty 8 | T1 (SYSTEM) 5, T2 (USER_MANAGED) 3 | T1's sell covers 5 only; T2 gets nothing automatic (REQ-PRT-013) |
 | Spread short leg on a contract held long by a single-leg trade | — | — | Refused before sending (`OPPOSING_ALLOCATION_ON_CONTRACT`); the broker would net the two |
 | Spread long leg and single-leg long, same contract | 1 row, qty 6 | S1 leg 1, T1 open 5 | Single-leg protection covers 5; the spread desk owns its 1 (REQ-SPR-008) |
-| External fill found after reconnect | 1 row, qty 6 | T1 open 5 | Execution history explains it → posted to the owning trade; otherwise an EXTERNAL/UNRESOLVED allocation of 1, alerted, not managed (REQ-A-023) |
+| External fill found after reconnect | 1 row, qty 6 | T1 open 5 | Execution history explains it → posted to the owning trade; otherwise no import, because a trade holds the contract: RECONCILING, alerted, and the owner decides (09 §6, ADR-0057) |
 
 Required tests: T-A-042 … T-A-046 (one per row).
 
