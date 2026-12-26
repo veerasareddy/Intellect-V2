@@ -6,8 +6,8 @@
 use api::envelope::{Refusal, read_request};
 use api::ops::transport::{OneTopic, Topic, TopicCall, TopicList};
 use runtime::engine::{
-    DataDir, Engine, EngineError, RandomIds, StartError, Starting, SubscriberId, Subscription,
-    SystemClock,
+    DataDir, Engine, EngineError, RandomIds, ShutdownError, StartError, Starting, SubscriberId,
+    Subscription, SystemClock,
 };
 use runtime::log;
 use runtime::owner::store::SecretStore;
@@ -250,8 +250,8 @@ fn report(rebuilt: Rebuilt, output: &mut impl Write) -> Result<(), Failure> {
 type Signal = Result<Option<Vec<u8>>, Failure>;
 
 /// Answers every line of the input in its order. At the end of the input, or when the output
-/// takes no more, the engine is shut down. After a LOAD or a LEAVE `again` gives the engine that
-/// answers the lines which follow. It is locked, and nobody has a subscription there.
+/// takes no more, the engine is shut down. After a Restart, a LOAD or a LEAVE `again` gives the
+/// engine that answers the lines which follow. It is locked, and nobody has a subscription there.
 fn serve(
     mut engine: Engine,
     again: impl Fn(Restart) -> Result<Engine, Failure>,
@@ -274,6 +274,10 @@ fn serve(
         let restart = session.engine.shutdown_for_restart();
         // It has ended already, and this says how.
         let stopped = session.engine.shutdown();
+        if let Err(hangs @ ShutdownError::Hangs) = stopped {
+            // The owner has quit all the same, and what hangs may never end its events.
+            return Err(failed(hangs));
+        }
         // Only now is the last event written, or not.
         let written = join(&mut events);
         stopped.map_err(failed).and(ended).and(written)?;
@@ -330,7 +334,8 @@ fn answer_all<W: Write + Send + 'static>(
             Err(error) => json!({"error": error.to_string()}).to_string(),
         };
         session.write(answer)?;
-        if session.engine.restart_asked() {
+        // The next line is for the engine after this one, or it answers the question of the stop.
+        if session.engine.waits_for_stop() {
             break;
         }
     }
@@ -474,6 +479,7 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 mod tests {
     use super::*;
     use intellect_core::id::PayloadHash;
+    use intellect_core::time::{MonoNs, TsNs, VirtualClock};
     use std::io::{Cursor, Read};
     use std::sync::mpsc::{Sender, channel};
     use std::time::Duration;
@@ -492,8 +498,11 @@ mod tests {
             Self(DataDir::open(Some(&dir)).unwrap(), secret_store())
         }
 
+        /// It is always 20:00 in New York on 2026-01-02, a Friday. No market is near, so a LOAD
+        /// asks nothing.
         fn start(&self) -> Result<Engine, StartError> {
-            let clock = Arc::new(SystemClock::start());
+            let now = TsNs(1_767_402_000_000_000_000);
+            let clock = Arc::new(VirtualClock::new(now, MonoNs(0)));
             Engine::start(&self.0, clock, Box::new(RandomIds), Arc::clone(&self.1))
         }
 

@@ -62,6 +62,8 @@ pub struct JournalWriter<R = Record> {
 struct Handover<R> {
     next_seq: u64,
     queue: SyncSender<Item<R>>,
+    /// It has had its last record.
+    is_closed: bool,
 }
 
 /// What the writer tells the trading core (04 §4).
@@ -152,6 +154,7 @@ impl<R: Send + 'static> JournalWriter<R> {
             handover: Mutex::new(Some(Handover {
                 next_seq: durable_seq + 1,
                 queue,
+                is_closed: false,
             })),
             thread: Mutex::new(Some(thread)),
             progress,
@@ -167,10 +170,9 @@ impl<R> JournalWriter<R> {
     /// record needs no room.
     pub fn hand_over(&self, records: Vec<R>) -> Result<Range<u64>, JournalError> {
         let mut handover = locked(&self.handover);
-        let open = handover.as_mut().filter(|_| self.progress.is_running());
-        let Some(Handover { next_seq, queue }) = open else {
-            return Err(self.progress.refusal());
-        };
+        let Handover {
+            next_seq, queue, ..
+        } = self.open(&mut handover)?;
         let seqs = *next_seq..*next_seq + records.len() as u64;
         if !records.is_empty() {
             queue
@@ -203,6 +205,30 @@ impl<R> JournalWriter<R> {
             }
             state.end.as_ref().map(|end| Err(end.error()))
         })
+    }
+
+    /// Refuses new records from now on when `seq` is the last record that was handed over: then no
+    /// other will ever follow it. Otherwise nothing changes, and it gives the `seq` of the last one.
+    /// It waits for nothing. What was handed over is still committed, and `shutdown` ends the
+    /// thread as always.
+    pub fn close_behind(&self, seq: u64) -> Result<Option<u64>, JournalError> {
+        let mut handover = locked(&self.handover);
+        let handover = self.open(&mut handover)?;
+        let last = handover.next_seq - 1;
+        // The queue stays, and with it the thread and its connection: the last connection to the
+        // database that closes brings the write-ahead log into the file, and no reader can do that.
+        handover.is_closed = last == seq;
+        Ok((last != seq).then_some(last))
+    }
+
+    /// `Err` once no record is taken any more.
+    fn open<'a>(
+        &self,
+        handover: &'a mut Option<Handover<R>>,
+    ) -> Result<&'a mut Handover<R>, JournalError> {
+        let open = handover.as_mut().filter(|it| !it.is_closed);
+        let open = open.filter(|_| self.progress.is_running());
+        open.ok_or_else(|| self.progress.refusal())
     }
 
     /// Refuses new records, commits those already handed over and ends the thread. The error is
@@ -986,6 +1012,41 @@ mod tests {
     }
 
     #[test]
+    fn the_journal_closes_behind_its_last_record_and_behind_no_other() {
+        let temp = Temp::new("close-behind");
+        let writer = JournalWriter::start_with(&temp.0, u32::MAX, 4, mark).unwrap();
+        assert_eq!(writer.append(record(1)).unwrap(), 1);
+        assert_eq!(writer.append(record(2)).unwrap(), 2);
+        // The other one came between: the caller hears of it, and nothing has changed.
+        assert_eq!(writer.close_behind(1).unwrap(), Some(2));
+        assert_eq!(writer.append(record(3)).unwrap(), 3);
+        assert_eq!(writer.close_behind(3).unwrap(), None);
+        let stopped = "the journal writer is stopped";
+        assert_error(writer.append(record(4)), stopped);
+        assert_error(writer.hand_over(Vec::new()), stopped);
+        assert_error(writer.close_behind(3), stopped);
+        // What was handed over before is stored all the same.
+        writer.shutdown().unwrap();
+        assert_eq!(committed(&temp), [vec![1, 2, 3], vec![1, 2, 3]]);
+    }
+
+    /// The disk hangs: whoever asks for the end is answered at once.
+    #[test]
+    fn closing_waits_for_no_commit() {
+        let temp = Temp::new("close-hangs");
+        let (writer, at, word) = gated(&temp, 4, 1);
+        writer.append(record(1)).unwrap();
+        assert_eq!(next(&at), 1);
+        writer.append(record(2)).unwrap();
+        assert_eq!(writer.close_behind(2).unwrap(), None);
+        assert_eq!(writer.durable_seq(), 0);
+        word.send(false).unwrap();
+        assert_error(writer.shutdown(), REFUSED);
+        assert_error(writer.close_behind(2), REFUSED);
+        assert_eq!(committed(&temp).concat(), [0_i64; 0]);
+    }
+
+    #[test]
     fn items_of_several_threads_have_the_order_of_their_seq_and_durable_ones_can_be_read() {
         const THREADS: usize = 4;
         const EACH: u64 = 20;
@@ -1652,7 +1713,11 @@ mod tests {
         let temp = Temp::new("unread");
         let (queue, _) = sync_channel(1);
         let writer = JournalWriter {
-            handover: Mutex::new(Some(Handover { next_seq: 1, queue })),
+            handover: Mutex::new(Some(Handover {
+                next_seq: 1,
+                queue,
+                is_closed: false,
+            })),
             thread: Mutex::new(None),
             progress: Arc::new(Progress::new(0)),
             _instance: InstanceLock::take(&temp.0).unwrap(),

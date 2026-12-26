@@ -37,9 +37,12 @@ const LIMIT: Duration = Duration::from_secs(60);
 const QUIET: Duration = Duration::from_millis(300);
 
 /// The commands of the operations, each with the name of its operation.
-const OPERATIONS: [(&str, &str); 36] = [
+const OPERATIONS: [(&str, &str); 39] = [
     ("system_version", "system.version"),
     ("system_status", "system.status"),
+    ("system_restart", "system.restart"),
+    ("system_shutdown", "system.shutdown"),
+    ("system_answer_stop", "system.answer_stop"),
     ("owner_create", "owner.create"),
     ("owner_confirm_recovery_code", "owner.confirm_recovery_code"),
     ("owner_set_password", "owner.set_password"),
@@ -297,7 +300,7 @@ struct Shell {
 }
 
 impl Shell {
-    /// After a LOAD and a LEAVE the next process answers, with a page of its own.
+    /// After a Restart, a LOAD and a LEAVE the next process answers, with a page of its own.
     fn restart(&mut self) -> Result<(), Box<dyn Error>> {
         let restart = self.engine.shutdown_for_restart();
         let (lock, clock) = (InstanceLock::take(&self.dir.0)?, SystemClock::start());
@@ -332,7 +335,7 @@ impl Transport for Shell {
         let request: Value = serde_json::from_str(request)?;
         let command = operation.replace('.', "_");
         let answer = self.page.invoke(&command, json!({"request": request}))?;
-        if self.engine.restart_asked() {
+        if self.engine.waits_for_stop() && self.engine.restart_asked() {
             self.restart()?;
         }
         Ok(answer)
@@ -461,6 +464,31 @@ fn t_apireq_010_mode_get_shell() -> Result<(), Failure> {
 #[test]
 fn t_apireq_010_mode_set_dry_run_shell() -> Result<(), Failure> {
     contract_suite::t_api_011_mode_set_dry_run::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_system_restart_shell() -> Result<(), Failure> {
+    contract_suite::stop::t_api_007_system_restart::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_system_shutdown_shell() -> Result<(), Failure> {
+    contract_suite::stop::t_api_008_system_shutdown::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_system_shutdown_before_the_owner_exists_shell() -> Result<(), Failure> {
+    contract_suite::stop::t_api_008_a_quit_before_the_owner_exists::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_system_answer_stop_shell() -> Result<(), Failure> {
+    contract_suite::stop::t_api_169_system_answer_stop::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_topic_system_shell() -> Result<(), Failure> {
+    contract_suite::stop::t_api_143_topic_system::<Shell>()
 }
 
 #[test]
@@ -814,6 +842,8 @@ fn wrong_requests(command: &str) -> Vec<(Value, &'static str)> {
         "config_rollback" => (envelope(1, json!({"version": 1, "values": {}})), "body"),
         "config_import" => (envelope(1, json!({"values": {}})), "body"),
         "player_control" => (envelope(1, json!({"action": "LOAD"})), "body"),
+        "system_restart" | "system_shutdown" => (envelope(1, json!({"token": 1})), "body"),
+        "system_answer_stop" => (envelope(1, json!({"answer": "QUIT_ANYWAY"})), "body"),
         "mode_set_dry_run" => (envelope(1, json!({"environment": "live"})), "body"),
         "mode_set_kill_switch" => (envelope(1, json!({"engaged": 1})), "body"),
         "safety_resume" => (envelope(1, json!({"reauth": {}})), "body"),
@@ -882,6 +912,8 @@ fn good(command: &str) -> Value {
         "config_rollback" => envelope(1, json!({"version": 9, "values": {}, "base": 9})),
         "config_import" => envelope(1, json!({"bundle": "", "values": {}})),
         "player_control" => envelope(1, json!({"action": "PLAY"})),
+        "system_restart" | "system_shutdown" => envelope(1, json!({"token": null})),
+        "system_answer_stop" => envelope(1, json!({"answer": "KEEP_RUNNING"})),
         "mode_set_dry_run" => envelope(1, json!({"environment": "paper", "enabled": true})),
         "mode_set_kill_switch" => envelope(1, json!({"engaged": true})),
         "safety_resume" => envelope(1, json!({})),
@@ -911,6 +943,8 @@ fn a_call_that_is_malformed_is_refused_after_the_check_of_the_session() {
         "owner_create",
         "owner_recover",
         "session_login",
+        // Nobody owns the app yet.
+        "system_shutdown",
         "unsubscribe",
         "heartbeat",
     ];
@@ -1189,6 +1223,65 @@ fn t_sec_001_a_store_that_hangs_holds_neither_the_bridge_nor_the_kill_switch_nor
     let stopping = engine.clone();
     thread::spawn(move || stopped.send(stopping.shutdown().is_ok()));
     assert_eq!(end.recv_timeout(Duration::from_secs(10)), Ok(true));
+    assert!(held.try_recv().is_err(), "the store still holds it");
+    drop(turn);
+    answer(&held).unwrap_err();
+}
+
+/// The call before them waits for a journal that hangs, for example. "Quit anyway" has to get past it.
+#[test]
+fn t_fsm_320_the_calls_of_a_stop_wait_behind_no_other_call() {
+    let (spy, arrivals, open) = Spy::new();
+    let page = Page::new(bridge(spy.clone()));
+    let send = |command: &str| {
+        let request = json!({"request": good(command)});
+        page.send(command, InvokeBody::Json(request))
+    };
+    let held = send("config_save_draft");
+    arrivals.recv_timeout(LIMIT).unwrap();
+    let mut stops = Vec::new();
+    for command in ["system_shutdown", "system_restart", "system_answer_stop"] {
+        stops.push(send(command));
+        arrivals.recv_timeout(LIMIT).unwrap();
+        let call = spy.calls().last().cloned().unwrap();
+        assert!(call.contains(&command.replacen('_', ".", 1)), "{call}");
+    }
+    // Every other call keeps its place.
+    let behind = send("mode_get");
+    assert!(arrivals.recv_timeout(QUIET).is_err());
+    drop(open);
+    for answers in stops.iter().chain([&held, &behind]) {
+        assert_eq!(answer(answers).as_deref(), Ok("{}"));
+    }
+}
+
+/// The third thread waits in the store. The engine writes its mark and ends all the same.
+#[test]
+fn t_fsm_318_a_planned_stop_waits_for_no_store() {
+    let dir = Temp::new("held-stop");
+    let store = Arc::new(HeldStore::default());
+    let clock = Arc::new(SystemClock::start());
+    let engine = Engine::start(&dir.0, clock, Box::new(RandomIds), store.clone());
+    let engine = Arc::new(engine.unwrap());
+    engine.dispatch(OWNER).unwrap();
+    let page = Page::new(bridge(engine.clone()));
+    let (sent, writes) = channel();
+    *store.writes.lock().unwrap() = Some(sent);
+    let turn = store.turn.lock().unwrap();
+    let change = json!({"password": NEW, "password_again": NEW, "reauth": {"password": OLD}});
+    let request = json!({"request": envelope(1, change)});
+    let held = page.send("owner_set_password", InvokeBody::Json(request));
+    writes.recv_timeout(LIMIT).unwrap();
+
+    let stop = |n, token: Value| page.ask("system_shutdown", envelope(n, json!({"token": token})));
+    let mut done = stop(2, Value::Null);
+    // The engine has the time of the computer, so it asks first while the market is open.
+    if done["reason_code"] == "STOP_NEEDS_CONFIRMATION" {
+        done = stop(3, done["evidence"]["token"].take());
+    }
+    assert!(done["command_id"].is_string(), "{done}");
+    assert!(engine.waits_for_stop());
+    engine.shutdown().unwrap();
     assert!(held.try_recv().is_err(), "the store still holds it");
     drop(turn);
     answer(&held).unwrap_err();

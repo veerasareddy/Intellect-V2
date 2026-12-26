@@ -29,5 +29,7 @@ pub mod mode_controller;
 pub mod owner;
 pub mod player;
 mod publisher;
+mod sessions;
+mod stop;
 mod studio;
 pub mod trading_core;

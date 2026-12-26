@@ -534,8 +534,14 @@ mod tests {
             });
             lines.collect::<Vec<_>>()
         };
-        let control = |engine: &Engine, n: u32, body: Value| {
-            let answer = try_send(engine, "player.control", command(n, body)).unwrap();
+        // In the time before and after the regular session, and in it, the engine asks first.
+        let control = |engine: &Engine, n: u32, mut body: Value| {
+            let send = |command| try_send(engine, "player.control", command).unwrap();
+            let mut answer = send(command(n, body.clone()));
+            if answer["reason_code"] == "STOP_NEEDS_CONFIRMATION" {
+                body["token"] = answer["evidence"]["token"].take();
+                answer = send(command(n + 100, body));
+            }
             assert!(answer["reason_code"].is_null(), "{answer}");
         };
         let load = json!({"action": "LOAD", "session": "sample-day", "start_capital": "25000.00",
@@ -599,7 +605,11 @@ mod tests {
         assert_eq!(playing.shutdown_for_restart(), Restart::Normal);
         assert_eq!(
             of_the_run(logged()),
-            ["INFO runtime::engine: the engine ended"]
+            [
+                "INFO runtime::stop: the planned stop begins, and it ends in a Leave",
+                "INFO runtime::stop: the planned stop is over",
+                "INFO runtime::engine: the engine ended"
+            ]
         );
 
         // The run has left nothing behind, and now there is no place for the folder of another.

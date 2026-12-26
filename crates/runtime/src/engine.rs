@@ -22,9 +22,10 @@ use crate::owner::session::SharedSession;
 use crate::owner::store::SecretStore;
 use crate::owner::{Owner, SecretError};
 use crate::player::{
-    self, Asked, Begin, Control, Load, Loaded, NotLoaded, Prepared, Restart, SEED, Session,
+    self, Begin, Control, Load, Loaded, NotLoaded, Prepared, Restart, SEED, Session,
 };
 use crate::publisher::Publisher;
+use crate::stop::{self, Around, Ending, NO_ANSWER, PlannedStop};
 use crate::studio::Studio;
 use api::contract_version::CONTRACT_VERSION;
 use api::envelope::{Accepted, CommandEnvelope, Refusal, canonical_text, read_request};
@@ -42,7 +43,7 @@ use api::types::market::{PlayedWith, PlayerControl, PlayerSession};
 use api::types::studio::{
     DefinitionRequest, DefinitionsRequest, StudioCreated, StudioRestore, StudioTemplates,
 };
-use api::types::system::SafetyResume;
+use api::types::system::{SafetyResume, StopRequest};
 use api::types::text::NoFields;
 use api::types::trading::{JournalEvent, RecentEvents};
 use intellect_core::event::{
@@ -62,8 +63,9 @@ use std::io;
 use std::mem;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 use storage::boot::update::{self, UpdateError};
 use storage::boot::{self, IntegrityError};
 use storage::journal::{CHECKPOINT_THRESHOLD, JournalError, JournalWriter};
@@ -103,13 +105,15 @@ pub struct Engine {
     session: SharedSession,
     /// For the times in the history of the settings.
     registry: Arc<Registry>,
-    end: End,
+    end: Arc<End>,
+    /// How it ended after a planned stop, which waits for that no longer than `NO_ANSWER`.
+    ended: OnceLock<Result<(), ShutdownError>>,
     owner: Arc<Owner>,
     /// The session that is played, `None` after a normal start.
     loaded: Option<Loaded>,
     control: Mutex<Control>,
-    /// The data directory of the owner.
-    data: PathBuf,
+    stop: Arc<PlannedStop>,
+    left: Left,
 }
 
 impl Engine {
@@ -234,6 +238,18 @@ impl Engine {
             None => OwnerState::None,
         };
         let journal = Arc::clone(&records.journal);
+        let to_core = ToThread::new(jobs);
+        let left = Left::default();
+        let stop = Arc::new(PlannedStop::new(Around {
+            modes: modes.clone(),
+            registry: Arc::clone(&registry),
+            time: Arc::clone(&time),
+            clock: Arc::clone(&clock),
+            core: None,
+            is_played: loaded.is_some(),
+            leaves_for: leaves_for(to_core.clone(), dir.path().to_owned(), Arc::clone(&left)),
+            stays: stays(dir.path().to_owned(), Arc::clone(&left)),
+        }));
         let core = Core {
             modes: modes.clone(),
             authority: records.authority,
@@ -265,9 +281,10 @@ impl Engine {
             .name("engine-core".to_owned())
             .spawn(move || core.work(&queue))
             .map_err(StartError::Thread)?;
-        let to_core = ToThread::new(jobs);
         let core = (to_core.clone(), thread);
         let ended = (market.clone(), market_threads);
+        let stop_ends = Arc::clone(&stop);
+        let stop_thread = stop.start().map_err(StartError::Thread)?;
         let offers_codes = loaded.is_none();
         let (owner, words) =
             Owner::new(to_core.clone(), clock, store, dir, install_id, offers_codes);
@@ -278,15 +295,21 @@ impl Engine {
             modes,
             session,
             registry,
-            end: LazyLock::new(Box::new(move || {
+            end: Arc::new(LazyLock::new(Box::new(move || {
+                // It reads the journal and asks the core, so it ends before them. A panic of it is
+                // in the log, and it has nothing that the others need.
+                stop_ends.end();
+                let _ = stop_thread.join();
                 let ended = end(ended, core);
                 // The folder of the run, and then the lock on the owner's data.
                 drop(held);
                 ended
-            })),
+            }))),
+            ended: OnceLock::new(),
             loaded,
             control: Mutex::default(),
-            data: dir.path().to_owned(),
+            stop,
+            left,
         };
         let owner = Arc::clone(&engine.owner);
         // Nobody waits for this thread: the store can wait for a person.
@@ -330,6 +353,10 @@ impl Engine {
         request: &str,
         halts: u64,
     ) -> Result<String, EngineError> {
+        // The journal is closed, so nothing that is asked now could be done.
+        if self.stop.is_over() {
+            return Err(EngineError::Stopped);
+        }
         let request: Value = serde_json::from_str(request)
             .map_err(|error| Refusal::invalid_shape("request", &error.to_string()))?;
         let named = request.get("op").and_then(Value::as_str);
@@ -363,6 +390,21 @@ impl Engine {
                     kind: loaded.session.kind,
                 });
                 return written(&self.core.ask(|core| core.status(session))?);
+            }
+            Some("system.shutdown") => {
+                return written(&self.stops(Ending::Quit, CommandEnvelope::read(request)?)?);
+            }
+            Some("system.restart") => {
+                return written(&self.stops(Ending::Restart, CommandEnvelope::read(request)?)?);
+            }
+            Some("system.answer_stop") => {
+                let CommandEnvelope {
+                    command_id,
+                    idempotency_key: key,
+                    body,
+                } = CommandEnvelope::read(request)?;
+                let command_id = self.stop.answer(command_id, key, &body)?;
+                return written(&Accepted { command_id });
             }
             Some("owner.create") => {
                 return written(&self.owner.create(CommandEnvelope::read(request)?)?);
@@ -527,10 +569,48 @@ impl Engine {
     }
 
     /// Whether a locked app serves this request. Of `player.control` it serves only the way out of
-    /// a session, for an owner who has forgotten the password (33 §5, point 4).
+    /// a session, for an owner who has forgotten the password (33 §5, point 4). As long as there is
+    /// no owner nobody can sign in, and Quit stops the app all the same (19 §4).
     fn is_free(&self, operation: &Operation, request: &Value) -> bool {
-        let leaves = self.loaded.is_some() && action(request) == Some("LEAVE");
-        operation.while_locked && (operation.name != "player.control" || leaves)
+        match operation.name {
+            "player.control" => self.loaded.is_some() && action(request) == Some("LEAVE"),
+            "system.shutdown" => !self.has_owner(),
+            _ => operation.while_locked,
+        }
+    }
+
+    /// The journal of a run says nothing about the owner, and without one no session is played.
+    fn has_owner(&self) -> bool {
+        self.loaded.is_some() || self.modes.has_owner()
+    }
+
+    /// `system.shutdown` and `system.restart`.
+    fn stops(
+        &self,
+        ending: Ending,
+        command: CommandEnvelope<StopRequest>,
+    ) -> Result<Accepted, EngineError> {
+        let CommandEnvelope {
+            command_id: id,
+            idempotency_key: key,
+            body: StopRequest { token },
+        } = command;
+        // The run before this one has ended by it, and this one does not.
+        if let Some(command_id) = self.modes.recorded(key, Some(id))? {
+            return Ok(Accepted { command_id });
+        }
+        self.begin_stop((id, key), ending, token.as_deref())
+    }
+
+    fn begin_stop(
+        &self,
+        (id, key): (CommandId, IdempotencyKey),
+        ending: Ending,
+        token: Option<&str>,
+    ) -> Result<Accepted, EngineError> {
+        let request = stop::Request { id, key, ending };
+        let command_id = self.stop.request(request, token, || self.has_owner())?;
+        Ok(Accepted { command_id })
     }
 
     /// While a session is played, what would change the owner's own data is refused (33 §5), and so
@@ -557,18 +637,8 @@ impl Engine {
             let command_id = answer.clone()?;
             return Ok(Accepted { command_id });
         }
-        let answer = match self.act(command_id, command.body) {
-            Ok(restart) => {
-                if let Some(restart) = restart {
-                    let asked = Asked {
-                        command_id,
-                        key,
-                        restart,
-                    };
-                    control.asked = Some(asked);
-                }
-                Ok(command_id)
-            }
+        let answer = match self.act((command_id, key), command.body) {
+            Ok(()) => Ok(command_id),
             Err(EngineError::Refused(refusal)) => Err(refusal),
             // That is no answer, so the key can still get one.
             Err(error) => return Err(error),
@@ -578,73 +648,83 @@ impl Engine {
         Ok(Accepted { command_id })
     }
 
-    /// Gives what the next process does when the owner loads or leaves a session.
+    /// LOAD and LEAVE end this process, so each of them is a planned stop.
     fn act(
         &self,
-        command_id: CommandId,
+        command: (CommandId, IdempotencyKey),
         body: PlayerControl,
-    ) -> Result<Option<Restart>, EngineError> {
-        // Nobody asks for the confirmation of a restart before M1-51, which also checks `token`.
+    ) -> Result<(), EngineError> {
         let (action, drive) = match body {
             PlayerControl::Load(load) => {
                 // A LOAD needs no market data, so one that has ended early does not stop it.
                 let _ = self.ask_market(Market::forget_not_loaded);
+                let token = load.token;
                 let load = Load {
                     session: load.session,
                     start_capital: load.start_capital.0,
                     runs: load.runs,
-                    command_id: canonical_text(command_id.as_bytes()),
+                    command_id: canonical_text(command.0.as_bytes()),
                 };
                 player::check(&load)?;
                 let runs = load.runs;
                 self.core.ask(move |core| core.may_load(runs))??;
-                return Ok(Some(Restart::Load(load)));
+                let ending = Ending::Load(load);
+                return self.begin_stop(command, ending, token.as_deref()).map(drop);
             }
             PlayerControl::Play(NoFields {}) => ("PLAY", Drive::Play),
             PlayerControl::Pause(NoFields {}) => ("PAUSE", Drive::Pause),
             PlayerControl::Step(NoFields {}) => ("STEP", Drive::Step),
-            // The run ends at once, so its clock stands still (33 §5, point 4).
+            PlayerControl::Leave(leave) if self.loaded.is_some() => {
+                self.begin_stop(command, Ending::Leave, leave.token.as_deref())?;
+                // The run ends now, so its clock stands still (33 §5, point 4). The way out stays
+                // open when the market data has ended early.
+                let _ = self.ask_market(|market| market.drive(Drive::Pause));
+                return Ok(());
+            }
             PlayerControl::Leave(_) => ("LEAVE", Drive::Pause),
         };
         if self.loaded.is_none() {
             let evidence = [("action", EvidenceValue::Text(action.to_owned()))];
             return Err(Reason::new(ReasonCode::NotSimulatorMode, evidence).into());
         }
-        let driven = self.ask_market(move |market| market.drive(drive));
-        if action == "LEAVE" {
-            // The way out stays open when the market data has ended early.
-            return Ok(Some(Restart::Normal));
-        }
-        driven.map(|()| None)
+        self.ask_market(move |market| market.drive(drive))
     }
 
     fn controlled(&self) -> MutexGuard<'_, Control> {
-        self.control.lock().unwrap_or_else(PoisonError::into_inner)
+        locked(&self.control)
     }
 
-    /// Whether the owner has loaded or left a session. The host then ends this engine with
-    /// `shutdown_for_restart`, right after the answer.
+    /// Whether a planned stop has finished, so that the host ends this process now: with
+    /// `shutdown_for_restart` when another one follows, and with `shutdown` otherwise.
+    pub fn stop_is_over(&self) -> bool {
+        self.stop.is_over()
+    }
+
+    /// The same for a host that has nothing else to do meanwhile. `false`: no stop runs, or it asks
+    /// the owner.
+    pub fn waits_for_stop(&self) -> bool {
+        self.stop.wait();
+        self.stop_is_over()
+    }
+
+    /// Whether another process follows this one, because the stop that is over was that of a
+    /// Restart, a LOAD or a LEAVE.
     pub fn restart_asked(&self) -> bool {
-        self.controlled().asked.is_some()
+        self.stop_is_over() && self.stop.ending().is_some_and(|it| it != Ending::Quit)
     }
 
-    /// The same as `shutdown`, and what the next start does. Whether a session may be loaded is
-    /// judged here once more (33 §5, point 1).
+    /// The same as `shutdown`, behind the planned stop if one runs, and what the next start does.
     pub fn shutdown_for_restart(&self) -> Restart {
-        let asked = self.controlled().asked.clone();
-        let Some(Asked {
-            command_id,
-            key,
-            restart: Restart::Load(load),
-        }) = asked
-        else {
+        let is_planned = self.waits_for_stop();
+        let ended = self.shutdown();
+        let Some(Ending::Load(load)) = self.stop.ending().filter(|_| is_planned) else {
             // The error is still there for the host, which calls `shutdown` for it.
-            let _ = self.shutdown();
             return Restart::Normal;
         };
-        let left = self.leave_for(command_id, key, &load);
-        let ended = self.shutdown();
         let ended = ended.map_err(|error| NotLoaded::NotEnded(error.to_string()));
+        // Without a word there was no mark either.
+        let without = || Err(NotLoaded::NotEnded(ShutdownError::Hangs.to_string()));
+        let left = locked(&self.left).take().unwrap_or_else(without);
         match left.and(ended) {
             Ok(()) => Restart::Load(load),
             Err(error) => {
@@ -652,25 +732,6 @@ impl Engine {
                 Restart::NotLoaded(written(&error.shown(&load.session)).unwrap_or_default())
             }
         }
-    }
-
-    fn leave_for(
-        &self,
-        command_id: CommandId,
-        key: IdempotencyKey,
-        load: &Load,
-    ) -> Result<(), NotLoaded> {
-        let runs = load.runs;
-        let judged = self
-            .core
-            .ask(move |core| core.leave_for(command_id, key, runs));
-        match judged.and_then(|judged| Ok(judged?)) {
-            Ok(()) => {}
-            Err(EngineError::Refused(refusal)) => return Err(NotLoaded::Refused(refusal)),
-            Err(error) => return Err(NotLoaded::NotEnded(error.to_string())),
-        }
-        // While this process has the lock, so that no other start can come between.
-        day::ask(&self.data, load).map_err(NotLoaded::Folder)
     }
 
     fn resume(
@@ -815,7 +876,7 @@ impl Engine {
             Topic::Config | Topic::Studio | Topic::Events => {
                 self.core.ask(move |core| core.subscribe(&topic))??
             }
-            Topic::Mode | Topic::Safety => self.modes.subscribe(&topic)?,
+            Topic::System | Topic::Mode | Topic::Safety => self.modes.subscribe(&topic)?,
             topic => self.ask_market(|market| market.subscribe(topic))??,
         })
     }
@@ -856,10 +917,74 @@ impl Engine {
 
     /// Finishes the requests that were accepted, ends the threads and frees the data directory.
     /// When it returns, the last commit is done. The error is the one that ended a thread early.
+    ///
+    /// Behind a planned stop it waits no longer than `NO_ANSWER`. The mark is durable then, or the
+    /// owner has quit without it, so a thread that hangs is left to the end of the process.
     pub fn shutdown(&self) -> Result<(), ShutdownError> {
         self.owner.stop();
-        LazyLock::force(&self.end).clone()
+        if !self.stop.is_over() {
+            return LazyLock::force(&self.end).clone();
+        }
+        let in_time = || {
+            let (tell, told) = sync_channel(1);
+            let end = Arc::clone(&self.end);
+            let ends = thread::Builder::new().name("engine-end".to_owned());
+            let started = ends.spawn(move || {
+                // Whoever has asked may have stopped waiting.
+                let _ = tell.send(LazyLock::force(&end).clone());
+            });
+            let ended = started.ok().and_then(|_| told.recv_timeout(NO_ANSWER).ok());
+            ended.unwrap_or_else(|| {
+                tracing::error!("{}. It is left behind", ShutdownError::Hangs);
+                Err(ShutdownError::Hangs)
+            })
+        };
+        self.ended.get_or_init(in_time).clone()
     }
+}
+
+/// What a planned stop does before its mark when it ends in a LOAD. Whether the session may be
+/// loaded is judged here once more (33 §5, point 1), and its record comes before the mark. It waits
+/// for the core for a limited time, because the core can wait for the journal.
+fn leaves_for(
+    core: ToCore,
+    data: PathBuf,
+    left: Left,
+) -> Box<dyn Fn(&stop::Request) + Send + Sync> {
+    Box::new(move |request| {
+        let stop::Request { id, key, ending } = request;
+        let Ending::Load(load) = ending else {
+            return;
+        };
+        let (id, key, runs) = (*id, *key, load.runs);
+        let judged = core.ask_for(NO_ANSWER, move |core| core.leave_for(id, key, runs));
+        let judged = match judged {
+            // While this process has the lock, so that no other start can come between.
+            Some(Ok(())) => {
+                day::clear(&data);
+                day::ask(&data, load).map_err(NotLoaded::Folder)
+            }
+            Some(Err(refusal)) => Err(NotLoaded::Refused(refusal)),
+            None => Err(NotLoaded::NotEnded(ShutdownError::Hangs.to_string())),
+        };
+        *locked(&left) = Some(judged);
+    })
+}
+
+/// The owner keeps this process running, so the next start plays nothing.
+fn stays(data: PathBuf, left: Left) -> Box<dyn Fn() + Send + Sync> {
+    Box::new(move || {
+        *locked(&left) = None;
+        day::takes_back(&data);
+    })
+}
+
+/// Whether the LOAD goes on in the next process, as judged when this one was about to end. `None`
+/// before that.
+type Left = Arc<Mutex<Option<Result<(), NotLoaded>>>>;
+
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Drop for Engine {
@@ -888,9 +1013,9 @@ pub(crate) trait Owned {
 }
 
 /// Around a job. The unwinding drops it before the reply, so no caller knows of the panic first.
-struct Around<'a, T: Owned>(&'a mut T);
+struct WhileItWorks<'a, T: Owned>(&'a mut T);
 
-impl<T: Owned> Drop for Around<'_, T> {
+impl<T: Owned> Drop for WhileItWorks<'_, T> {
     fn drop(&mut self) {
         if thread::panicking() {
             self.0.breaks_off();
@@ -909,16 +1034,35 @@ impl<T: Owned> ToThread<T> {
         &self,
         work: impl FnOnce(&mut T) -> A + Send + 'static,
     ) -> Result<A, EngineError> {
-        let (reply, result) = sync_channel(1);
-        let job: Job<T> = Box::new(move |owned| {
-            let around = Around(owned);
-            // The caller waits below, so it is there.
-            let _ = reply.send(work(&mut *around.0));
-        });
+        let (job, result) = job(work);
         let sent = self.0.send(Some(job));
         sent.map_err(|_| EngineError::Stopped)?;
         result.recv().map_err(|_| EngineError::Stopped)
     }
+
+    /// The same for a caller that waits no longer than this. `None`: there is no answer, and the
+    /// work may still be done.
+    fn ask_for<A: Send + 'static>(
+        &self,
+        limit: Duration,
+        work: impl FnOnce(&mut T) -> A + Send + 'static,
+    ) -> Option<A> {
+        let (job, result) = job(work);
+        self.0.try_send(Some(job)).ok()?;
+        result.recv_timeout(limit).ok()
+    }
+}
+
+/// The work with the way back for its result. The caller can have gone.
+fn job<T: Owned, A: Send + 'static>(
+    work: impl FnOnce(&mut T) -> A + Send + 'static,
+) -> (Job<T>, Receiver<A>) {
+    let (reply, result) = sync_channel(1);
+    let job: Job<T> = Box::new(move |owned| {
+        let around = WhileItWorks(owned);
+        let _ = reply.send(work(&mut *around.0));
+    });
+    (job, result)
 }
 
 /// The one id source of the engine, for the two that make records. Both are on the core thread, so
@@ -1673,6 +1817,8 @@ pub enum ShutdownError {
     Journal(Arc<JournalError>),
     /// The core or the market thread panicked.
     Panicked,
+    /// A thread did not end in time after a planned stop.
+    Hangs,
 }
 
 impl fmt::Display for ShutdownError {
@@ -1680,6 +1826,7 @@ impl fmt::Display for ShutdownError {
         match self {
             Self::Journal(error) => error.fmt(f),
             Self::Panicked => f.write_str("a thread of the engine panicked"),
+            Self::Hangs => f.write_str("a thread of the engine did not answer in time"),
         }
     }
 }
@@ -1765,6 +1912,7 @@ impl std::error::Error for StartError {}
 #[cfg(test)]
 pub(crate) mod tests {
     mod modes;
+    mod planned_stop;
     mod settings;
     mod studio;
 
@@ -1894,6 +2042,14 @@ pub(crate) mod tests {
             ..foreign()
         };
         commit(engine, record);
+    }
+
+    /// A record that nobody waits for, which holds up a planned stop until it is durable.
+    pub fn hand_a_record_over(engine: &Engine) {
+        let handed = engine
+            .core
+            .ask(|core| core.journal.append(foreign_build(200)));
+        handed.unwrap().unwrap();
     }
 
     /// What a LOAD of the sample day carries.
@@ -2490,8 +2646,13 @@ pub(crate) mod tests {
         engine.core.ask(Core::end_session).unwrap();
         for operation in OPERATIONS {
             let name = operation.name;
-            // It leads out of a session, and none is loaded.
-            let is_free = operation.while_locked && name != "player.control";
+            let is_free = match name {
+                // It leads out of a session, and none is loaded.
+                "player.control" => false,
+                // There is no owner yet.
+                "system.shutdown" => true,
+                _ => operation.while_locked,
+            };
             // The body does not fit, or there is none.
             for request in [call(name, json!([])), json!({"op": name}).to_string()] {
                 let malformed = send(&engine, &request);

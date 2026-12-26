@@ -246,6 +246,31 @@ fn t_api_145_topic_safety_headless() -> Result<(), Failure> {
 }
 
 #[test]
+fn t_api_007_system_restart_headless() -> Result<(), Failure> {
+    contract_suite::stop::t_api_007_system_restart::<Headless>()
+}
+
+#[test]
+fn t_api_008_system_shutdown_headless() -> Result<(), Failure> {
+    contract_suite::stop::t_api_008_system_shutdown::<Headless>()
+}
+
+#[test]
+fn t_api_008_a_quit_before_the_owner_exists_headless() -> Result<(), Failure> {
+    contract_suite::stop::t_api_008_a_quit_before_the_owner_exists::<Headless>()
+}
+
+#[test]
+fn t_api_169_system_answer_stop_headless() -> Result<(), Failure> {
+    contract_suite::stop::t_api_169_system_answer_stop::<Headless>()
+}
+
+#[test]
+fn t_api_143_topic_system_headless() -> Result<(), Failure> {
+    contract_suite::stop::t_api_143_topic_system::<Headless>()
+}
+
+#[test]
 fn t_api_020_market_quotes_headless() -> Result<(), Failure> {
     contract_suite::t_api_020_market_quotes::<Headless>()
 }

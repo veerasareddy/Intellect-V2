@@ -8,6 +8,8 @@
 //! function starts an engine of its own, so they run in any order and at the same time.
 
 // With the path, because three test programs include this file by its own path.
+#[path = "contract_suite/stop.rs"]
+pub mod stop;
 #[path = "contract_suite/studio.rs"]
 pub mod studio;
 
@@ -77,13 +79,14 @@ const PASSWORD: &str = "correct horse battery";
 /// The one that a test puts in its place.
 const NEW: &str = "staple the battery twice";
 
-/// The operations that a locked app answers (19 §1).
-const WHILE_LOCKED: [&str; 5] = [
+/// The operations that a locked app answers (19 §1), and the Quit of one without an owner (19 §4).
+const WHILE_LOCKED: [&str; 6] = [
     "system.version",
     "system.status",
     "owner.create",
     "owner.recover",
     "session.login",
+    "system.shutdown",
 ];
 
 /// The file that the page compares the answer of `system.version` with.
@@ -1717,6 +1720,10 @@ pub fn t_apireq_010_every_operation<T: Transport>() -> Result<(), Failure> {
     let tested = json!([
         "T-API-006",
         "T-API-005",
+        "T-API-007",
+        "T-API-008",
+        "T-API-169",
+        "T-API-143",
         "T-API-001",
         "T-API-180",
         "T-API-175",
@@ -2083,10 +2090,9 @@ impl<T: Transport> Page<T> {
         same(&self.login(81, PASSWORD)?, accepted(81))
     }
 
-    /// One action of the player, which is accepted.
+    /// One action of the player, which is accepted. A LOAD and a LEAVE can be asked about first.
     fn control(&mut self, n: u32, body: Value) -> Result<(), Failure> {
-        let found = self.request("player.control", command(n, body))?;
-        same(&found, accepted(n))
+        self.confirmed("player.control", n, body)
     }
 
     /// The next event that is meant. Events of another topic, or of an earlier subscription, can

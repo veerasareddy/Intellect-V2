@@ -18,7 +18,7 @@ use intellect_core::time::{MonoNs, TsNs, VirtualClock};
 use memory_store::MemoryStore;
 use runtime::engine::{DataDir, Engine, InstanceLock, Starting, SubscriberId, Subscription};
 use runtime::player::Restart;
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -81,9 +81,6 @@ enum Before {
 type Script = fn(&mut Recorder);
 
 const FEEDS: &str = r#"{"op":"market.feed_health","request":{}}"#;
-
-const LOAD: &str =
-    r#"{"action":"LOAD","session":"sample-day","start_capital":"25000.00","runs":"SHIPPED"}"#;
 
 /// Every query of the market, for the sample day.
 const MARKET: [&str; 12] = [
@@ -150,25 +147,64 @@ fn load_of(capital: &str) -> String {
     format!(r#"{{"action":"LOAD",{fields},"start_capital":"{capital}"}}"#)
 }
 
+const LEAVE: &str = r#"{"action":"LEAVE","token":null}"#;
+
+fn with_token(body: &str, token: &Value) -> String {
+    body.replacen(r#""token":null"#, &format!(r#""token":{token}"#), 1)
+}
+
+/// From `NOW` to 10:00 in New York on 2026-01-02: the market is open.
+const TO_AN_OPEN_MARKET_NS: i64 = 39 * 3_600 * 1_000_000_000;
+
+/// From `NOW` to 20:00 in New York on that Friday: no market opens before Monday.
+const TO_A_QUIET_EVENING_NS: i64 = 49 * 3_600 * 1_000_000_000;
+
 /// The day begins at 09:29:00 in New York.
 const fn at_ns(hour: i64, minute: i64, second: i64) -> i64 {
     ((hour * 60 + minute - (9 * 60 + 29)) * 60 + second) * 1_000_000_000
 }
 
 /// Every file, what came before it, and what is sent to a fresh engine for it.
-const RECORDINGS: [(&str, Before, Script); 19] = [
+const RECORDINGS: [(&str, Before, Script); 21] = [
     // The page lists the days, is refused an amount that is too large to hold, and loads the day.
+    // Nothing asks for a confirmation of the restart.
     ("player-load.json", Before::SignedOut, |engine| {
+        engine.later(TO_A_QUIET_EVENING_NS);
         engine.sign_in();
         engine.send(r#"{"op":"player.sessions","request":{}}"#);
         engine.command("player.control", &load_of(&"9".repeat(40)));
         engine.command("player.control", &load_of("25000"));
     }),
+    // The same while the market is open: the engine asks first (19 §4). The question is closed and
+    // comes again, the token of the first one is out of date, and that of the last one counts.
+    ("player-load-asked.json", Before::SignedOut, |engine| {
+        engine.later(TO_AN_OPEN_MARKET_NS);
+        engine.sign_in();
+        engine.send(r#"{"op":"player.sessions","request":{}}"#);
+        let load = load_of("25000");
+        let first = engine.is_asked(&load);
+        engine.is_asked(&load);
+        let last = engine.is_asked(&with_token(&load, &first));
+        engine.command("player.control", &with_token(&load, &last));
+    }),
+    // The same with an open position and a sell that rests at the broker. No trading core is started
+    // yet (M1-44), so the test puts into the answer what a core has said to such a stop.
+    (
+        "player-load-open-position-by-the-test.json",
+        Before::SignedOut,
+        |engine| {
+            engine.later(TO_AN_OPEN_MARKET_NS);
+            engine.sign_in();
+            engine.send(r#"{"op":"player.sessions","request":{}}"#);
+            engine.has_a_position = true;
+            engine.confirmed(&load_of("25000"));
+        },
+    ),
     // The new process at the sign-in card: the day is left without signing in (33 §5).
     ("player-locked-leave.json", Before::Loaded, |engine| {
         engine.send(VERSION);
         engine.send(STATUS);
-        engine.command("player.control", r#"{"action":"LEAVE","token":null}"#);
+        engine.confirmed(LEAVE);
     }),
     // The new process: the day stands still, is stepped, played, paused and left.
     ("player-day.json", Before::Loaded, |engine| {
@@ -182,7 +218,9 @@ const RECORDINGS: [(&str, Before, Script); 19] = [
         engine.later(at_ns(16, 1, 20));
         engine.command("player.control", r#"{"action":"PAUSE"}"#);
         engine.awaited(&Topic::Events, 2);
-        engine.command("player.control", r#"{"action":"LEAVE","token":null}"#);
+        engine.confirmed(LEAVE);
+        // The mark of the stop.
+        engine.awaited(&Topic::Events, 1);
     }),
     // Every page is visited while the day stands at its first moment.
     ("player-pages.json", Before::Loaded, |engine| {
@@ -412,6 +450,23 @@ struct Recorder {
     day_loaded: bool,
     /// Whether that day plays from the start of the recording on.
     day_plays: bool,
+    /// Whether a list of what is open names `OPEN`.
+    has_a_position: bool,
+}
+
+/// What a trading core with a position has answered to a stop. Its test compares it
+/// (`trading_core/tests/planned_stop.rs`).
+const OPEN: &str = include_str!("open_at_stop.json");
+
+/// The answer with `OPEN` in the list that the owner has to confirm.
+fn with_a_position(answer: &str) -> String {
+    let mut answer: Value = serde_json::from_str(answer).unwrap();
+    if let Some(list) = answer.get_mut("evidence").and_then(Value::as_object_mut) {
+        let open: Map<String, Value> = serde_json::from_str(OPEN).unwrap();
+        assert!(list["token"].is_string());
+        list.extend(open);
+    }
+    answer.to_string()
 }
 
 /// The text without the value of a secret key, or unchanged where it holds none.
@@ -548,9 +603,26 @@ impl Recorder {
         self.send(&format!(r#"{{"op":"{op}","request":{envelope}}}"#))
     }
 
+    /// Gives the token of the list that the owner has to confirm.
+    fn is_asked(&mut self, body: &str) -> Value {
+        let asked = self.command("player.control", body);
+        assert_eq!(asked["reason_code"], "STOP_NEEDS_CONFIRMATION", "{asked}");
+        asked["evidence"]["token"].clone()
+    }
+
+    /// A LOAD or a LEAVE that the owner confirms. `body` has no token yet.
+    fn confirmed(&mut self, body: &str) {
+        let token = self.is_asked(body);
+        let done = self.command("player.control", &with_token(body, &token));
+        assert!(done["command_id"].is_string(), "{done}");
+    }
+
     /// Takes the line as the headless engine reads it. The texts go into the file as they are.
     fn send(&mut self, line: &str) -> Value {
-        let answer = self.answer(line);
+        let mut answer = self.answer(line);
+        if self.has_a_position {
+            answer = with_a_position(&answer);
+        }
         // Each thread sends the messages of a call before the call returns, and a call to the
         // market thread plays the day up to now first. So none comes later.
         let messages = self.subscriptions.values();
@@ -636,6 +708,7 @@ fn recorded(test: &str) -> (BTreeMap<String, String>, Vec<String>) {
             codes: Vec::new(),
             day_loaded: false,
             day_plays: false,
+            has_a_position: false,
         };
         if before != Before::NoOwner {
             // Numbers that the recording never reaches, so that it counts from 1.
@@ -646,7 +719,7 @@ fn recorded(test: &str) -> (BTreeMap<String, String>, Vec<String>) {
             let body = format!(r#"{{"recovery_code":{code}}}"#);
             recorder.command("owner.confirm_recovery_code", &body);
             if matches!(before, Before::Playing | Before::Loaded) {
-                recorder.command("player.control", LOAD);
+                recorder.confirmed(&load_of("25000.00"));
                 let restart = recorder.engine.shutdown_for_restart();
                 assert!(matches!(restart, Restart::Load(_)), "{restart:?}");
                 recorder.engine = start(restart);

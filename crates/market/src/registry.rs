@@ -21,7 +21,7 @@ use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
 use intellect_core::scope::{InstrumentId, OptionClass, UnderlyingId, VenueId};
 use intellect_core::time::TsNs;
 use jiff::Timestamp;
-use jiff::civil::{Date, Time};
+use jiff::civil::{Date, Time, Weekday};
 use jiff::tz::{TimeZone, TimeZoneDatabase};
 use serde::Deserialize;
 use std::error::Error;
@@ -193,6 +193,14 @@ pub struct Registry {
 }
 
 impl Registry {
+    /// All that it has, in the order in which the pages show them.
+    pub const INSTRUMENTS: [InstrumentId; 4] = [
+        InstrumentId::Spx,
+        InstrumentId::Spy,
+        InstrumentId::Qqq,
+        InstrumentId::Vix,
+    ];
+
     /// Reads the files that ship inside the app.
     pub fn shipped() -> Result<Self, RegistryError> {
         Self::read(files::SHIPPED)
@@ -428,6 +436,14 @@ pub fn date(zone: &ZoneName, at: TsNs) -> Option<SessionDate> {
     let at = Timestamp::from_nanosecond(at.0.into()).ok()?;
     let shown = clocks(zone)?.to_datetime(at);
     shown.strftime("%Y%m%d").to_string().parse().ok()
+}
+
+/// Whether the calendars of a zone show a Saturday or a Sunday at a moment. `None` when no such zone
+/// exists.
+pub fn is_weekend(zone: &ZoneName, at: TsNs) -> Option<bool> {
+    let at = Timestamp::from_nanosecond(at.0.into()).ok()?;
+    let day = clocks(zone)?.to_datetime(at).weekday();
+    Some(matches!(day, Weekday::Saturday | Weekday::Sunday))
 }
 
 fn moment(clocks: &TimeZone, date: SessionDate, time: ClockTime) -> Option<TsNs> {

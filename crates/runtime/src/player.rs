@@ -157,15 +157,6 @@ pub(crate) struct Loaded {
 pub(crate) struct Control {
     /// The first answer to every key since the start (REQ-A-017).
     pub(crate) answers: HashMap<IdempotencyKey, Result<CommandId, Refusal>>,
-    /// The accepted LOAD or LEAVE for which the host has to end this engine.
-    pub(crate) asked: Option<Asked>,
-}
-
-#[derive(Clone, Debug)]
-pub(crate) struct Asked {
-    pub(crate) command_id: CommandId,
-    pub(crate) key: IdempotencyKey,
-    pub(crate) restart: Restart,
 }
 
 /// A session that can be played, before the first record of its run.

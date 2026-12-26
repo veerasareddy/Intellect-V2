@@ -51,7 +51,7 @@ struct InProcess {
 }
 
 impl InProcess {
-    /// What the host does after a LOAD and a LEAVE. The subscriptions end with their engine.
+    /// What the host does after a Restart, a LOAD and a LEAVE. The subscriptions end with their engine.
     fn restart(&mut self) -> Result<(), Box<dyn Error>> {
         let restart = self.engine.shutdown_for_restart();
         self.subscriptions.clear();
@@ -118,7 +118,7 @@ impl Transport for InProcess {
     fn request(&mut self, operation: &str, request: &str) -> Result<String, Box<dyn Error>> {
         let request = format!(r#"{{"op":"{operation}","request":{request}}}"#);
         let answer = self.engine.dispatch(&request)?;
-        if self.engine.restart_asked() {
+        if self.engine.waits_for_stop() && self.engine.restart_asked() {
             self.restart()?;
         }
         Ok(answer)
@@ -269,6 +269,31 @@ fn t_api_122_safety_resume_in_process() -> Result<(), Failure> {
 #[test]
 fn t_api_145_topic_safety_in_process() -> Result<(), Failure> {
     contract_suite::t_api_145_topic_safety::<InProcess>()
+}
+
+#[test]
+fn t_api_007_system_restart_in_process() -> Result<(), Failure> {
+    contract_suite::stop::t_api_007_system_restart::<InProcess>()
+}
+
+#[test]
+fn t_api_008_system_shutdown_in_process() -> Result<(), Failure> {
+    contract_suite::stop::t_api_008_system_shutdown::<InProcess>()
+}
+
+#[test]
+fn t_api_008_a_quit_before_the_owner_exists_in_process() -> Result<(), Failure> {
+    contract_suite::stop::t_api_008_a_quit_before_the_owner_exists::<InProcess>()
+}
+
+#[test]
+fn t_api_169_system_answer_stop_in_process() -> Result<(), Failure> {
+    contract_suite::stop::t_api_169_system_answer_stop::<InProcess>()
+}
+
+#[test]
+fn t_api_143_topic_system_in_process() -> Result<(), Failure> {
+    contract_suite::stop::t_api_143_topic_system::<InProcess>()
 }
 
 #[test]
