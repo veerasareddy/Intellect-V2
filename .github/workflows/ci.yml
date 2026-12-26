@@ -132,7 +132,7 @@ jobs:
           - { system: macos-arm64, image: macos-26 }
           - { system: windows-x64, image: windows-2025 }
     runs-on: ${{ matrix.image }}
-    timeout-minutes: 60
+    timeout-minutes: 70
     env:
       # `cargo xtask release` takes no other version, and refuses a variable named `TAURI_…`.
       CARGO_TAURI_VERSION: 2.13.1
@@ -143,13 +143,12 @@ jobs:
       - run: npm ci
         working-directory: ui
       # To build: the packages of the job `rust`. The `.AppImage` takes its libraries from them.
-      # To test: `xvfb` is the display. `dbus-daemon` has `dbus-run-session`, and `at-spi2-core` the
-      # accessibility bus that GTK asks for at each start. `fuse3` mounts an `.AppImage`.
+      # `debootstrap` makes the clean Ubuntu of the smoke test.
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
-          sudo apt-get install -y xvfb dbus-daemon at-spi2-core fuse3
+          sudo apt-get install -y debootstrap
       # The bundler would fetch these programs and run them without a check, one of them from an
       # address whose content changes. It takes what is in its folder, so they are put there first.
       # None may be run before its checksum is right.
@@ -191,17 +190,84 @@ jobs:
       - if: steps.tauri-cli.outputs.cache-hit != 'true'
         run: cargo install --locked tauri-cli@${{ env.CARGO_TAURI_VERSION }}
       - run: cargo xtask release
-      # A run ends by itself after 15 minutes at the latest, and Linux has two of them. This holds if
-      # even that fails, and leaves time to upload the logs.
+      # `cargo tauri` rewrites the features in `desktop/Cargo.toml` if it takes others for right.
+      - run: git diff --exit-code
+      # A run ends by itself after 15 minutes at the latest, and Linux has three of them below. The
+      # limits hold if even that fails, and leave time to upload the logs.
       - name: smoke test
+        if: runner.os != 'Linux'
         shell: bash
-        timeout-minutes: 35
+        timeout-minutes: 20
+        run: cargo xtask smoke target/installers/*_OWNER-BUILD.*
+      # The machine that builds has the libraries of the app through the packages above, so it does not
+      # show a dependency that an installer fails to name. This makes a plain Ubuntu in a folder, from
+      # the archive of this machine, with only what the test itself needs: `xvfb` is the display,
+      # `dbus-daemon` has `dbus-run-session`, `at-spi2-core` the accessibility bus that GTK asks for
+      # at each start, and `fuse3` mounts an `.AppImage`.
+      - name: smoke test on a clean Ubuntu
+        if: runner.os == 'Linux'
+        shell: bash
+        timeout-minutes: 50
         run: |
-          if [ "$RUNNER_OS" = Linux ]; then display="xvfb-run -a dbus-run-session --"; else display=; fi
+          root=/clean user=$(id -u)
+          in_root() { sudo chroot "$root" "$@"; }
+          # A user of a desktop, with nothing from the environment of this machine.
+          smoke() {
+            in_root runuser -u tester -- env -i USER=tester HOME=/home/tester LANG=C.UTF-8 \
+              PATH=/usr/local/bin:/usr/sbin:/usr/bin XDG_RUNTIME_DIR="/run/user/$user" \
+              xvfb-run -a dbus-run-session -- xtask smoke "$1"
+          }
+          # Removes what the last installer brought. Then no library of the app may be there.
+          clean() {
+            in_root apt-get autoremove -y --purge > /dev/null
+            packages=$(in_root dpkg-query --show --showformat='${Package}\n')
+            # An empty list would name none of them either.
+            grep -x xvfb <<< "$packages"
+            if grep -E -- '-dev$|webkit|^libgtk|indicator' <<< "$packages"; then
+              echo 'the clean Ubuntu has these packages before the install, so it proves nothing'
+              return 1
+            fi
+          }
+          . /etc/os-release
+          sudo debootstrap --variant=minbase --force-check-gpg --components=main,universe \
+            "$VERSION_CODENAME" "$root" http://azure.archive.ubuntu.com/ubuntu
+          for folder in dev proc sys; do sudo mount --rbind "/$folder" "$root/$folder"; done
+          sudo cp -L /etc/resolv.conf /etc/machine-id "$root/etc/"
+          in_root apt-get install -y --no-install-recommends \
+            sudo procps iproute2 xvfb xauth dbus-daemon at-spi2-core fuse3
+          in_root useradd --create-home --uid "$user" tester
+          echo 'tester ALL=(ALL) NOPASSWD: ALL' | sudo tee "$root/etc/sudoers.d/tester"
+          sudo install -d -o "$user" -m 700 "$root/run/user/$user"
+          sudo cp "$(command -v node)" target/debug/xtask "$root/usr/local/bin/"
+          # The logs are written beside the installers, where the next step takes them from.
+          sudo mkdir "$root/installers"
+          sudo mount --bind target/installers "$root/installers"
+          deb=$(basename target/installers/*.deb)
+          image=$(basename target/installers/*.AppImage)
+
+          # A test that cannot fail proves nothing. So the `.deb` has to fail when it does not name
+          # one of its dependencies: with its exit code, and for that reason.
+          in_root sh -ec 'mkdir /home/tester/cut && cd /home/tester/cut && dpkg-deb -R "$1" files
+            sed -i "/^Depends:/ s/libwebkit2gtk-4.1-0, //" files/DEBIAN/control
+            dpkg-deb --root-owner-group -b files cut.deb && sha256sum cut.deb > SHA256SUMS
+            chown -R tester .' sh "/installers/$deb"
+          clean
+          code=0
+          smoke /home/tester/cut/cut.deb > cut.log 2>&1 || code=$?
+          cat cut.log
+          test "$code" != 0
+          grep -q 'failed: first: .* libwebkit2gtk-4.1.so.0: cannot open' cut.log
+
           status=0
-          for installer in target/installers/*_OWNER-BUILD.*; do
-            $display cargo xtask smoke "$installer" || status=1
-          done
+          clean
+          smoke "/installers/$deb" || status=1
+          clean
+          # An `.AppImage` leaves out some of what a desktop has. Without any one of these three it
+          # does not start: two libraries for the screen, and the programs that read images. The
+          # others come with them: those of fonts, and what else is on the list of its project,
+          # `excludelist` in github.com/AppImageCommunity/pkg2appimage.
+          in_root apt-get install -y --no-install-recommends libegl1 libgles2 glycin-loaders
+          smoke "/installers/$image" || status=1
           exit "$status"
       # The installers, their checksums and the logs of the smoke test. Nothing is published.
       - if: always()

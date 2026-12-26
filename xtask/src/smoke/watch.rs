@@ -6,9 +6,9 @@
 //! What this cannot see:
 //! - a socket that lives shorter than a look, of which there are several in a second. On Windows
 //!   that holds for all of the second start;
-//! - a socket that the list leaves out or gives no owner: a closed connection that only waits out
-//!   its time (TIME_WAIT), on Linux each line without `users:`, and on macOS now and then any one,
-//!   which the next look then has;
+//! - a socket that the list leaves out or gives no owner: on Linux each line without `users:`, on
+//!   macOS now and then any one, which the next look then has, and on all three nearly every closed
+//!   connection that only waits out its time (TIME_WAIT). One that has the app as its owner counts;
 //! - a child of the app that detached itself before a look saw whose it was;
 //! - what a service of the system does for the app: it looks up a name, checks a certificate, or is
 //!   asked over D-Bus or through the kernel of Windows (process 4).
@@ -17,9 +17,11 @@
 //! channel, and a list can miss all of these without a word. So the watch holds one itself there,
 //! and every look has to show it: a UDP flow to 192.0.2.1, on which it sends nothing. That address
 //! is nobody's, since it is reserved for documentation (RFC 5737). The flow needs a network route.
+//! It proves that the list has the channels of UDP. That it has those of TCP and QUIC is measured,
+//! and no run proves it.
 
-use super::Smoke;
 use super::started::Started;
+use super::{Smoke, group_of_its_own};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io;
@@ -44,7 +46,11 @@ const AGAIN: &str = "== again";
 const GAP: &str = "== gap";
 const LOOKED: &str = "== look";
 
-/// Each script ends with its parent, which is this program, also when that is killed.
+/// Each script ends with its parent, which is this program, also when that is killed. On macOS and
+/// Linux it has a guard for a tool that hangs then, or when the script itself was killed. The guard
+/// ends their whole group of processes, which has the id of the script. Without a group of its own
+/// the script has no such group, and the guard ends nothing. On Windows a `netstat` that hangs
+/// stays.
 ///
 /// The system, not the app, starts the processes of a web view on macOS: their parent is process 1.
 /// But `launchctl` lists for a process the services that run for it alone. A service can have some
@@ -61,6 +67,8 @@ const LOOKED: &str = "== look";
 /// again until a list has the flow and every socket of this program, which are the other arguments.
 /// What a list with a gap shows counts too.
 const MACOS: &str = r#"ps=$1; nettop=$2; pgrep=$3; launchctl=$4; osascript=$5; shift 5
+{ while kill -0 "$PPID" && kill -0 "$$"; do sleep 0.2; done
+kill -s KILL -- "-$$"; } 2>/dev/null &
 processes() {
 "$ps" -axc -o pid=,ppid=,comm=
 for id in $("$pgrep" -P "$PPID") $("$pgrep" 'com[.]apple[.]WebKit'); do
@@ -96,7 +104,10 @@ has "$flow" || { echo 'a list of sockets misses the flow to 192.0.2.1, so it pro
 'there is no network route, or nettop does not show every connection'; exit 1; }
 echo '== look'; sleep 0.1
 done"#;
-const LINUX: &str = r#"while kill -0 "$PPID" 2>/dev/null; do
+const LINUX: &str = r#"
+{ while kill -0 "$PPID" && kill -0 "$$"; do sleep 0.2; done
+kill -s KILL -- "-$$"; } 2>/dev/null &
+while kill -0 "$PPID" 2>/dev/null; do
 "$1" -ax -o pid=,ppid=,comm=
 echo '== sockets'; "$2" -H -t -u -a -n -p
 echo '== again'; "$1" -ax -o pid=,ppid=,comm=
@@ -107,7 +118,7 @@ const WINDOWS: &str = "$ErrorActionPreference = 'Stop'; \
     function Processes { Get-CimInstance -Query $query | \
     ForEach-Object { \"$($_.ProcessId) $($_.ParentProcessId) $($_.Name)\" } }; \
     $this_one = Get-CimInstance -Query \"$query WHERE ProcessId = $PID\"; \
-    $parent = Get-Process -Id $this_one.ParentProcessId; \
+    $parent = Get-Process -Id $this_one.ParentProcessId; $null = $parent.Handle; \
     while (-not $parent.HasExited) { Processes; '== sockets'; netstat.exe -ano; \
     '== again'; Processes; '== look'; Start-Sleep -Milliseconds 100 }";
 
@@ -154,9 +165,11 @@ impl Watch {
     pub(super) fn start(smoke: &Smoke) -> Result<Self, String> {
         let (own, open) = own_sockets()
             .map_err(|error| format!("this test could not open a socket of its own: {error}"))?;
-        let (script, read) = script(smoke, &own);
+        let (mut script, read) = script(smoke, &own);
+        // Its guard ends this group.
+        group_of_its_own(&mut script);
         let mut watch = Self {
-            script: smoke.start("watch", script)?,
+            script: smoke.start("watch", script)?.ends_with(&smoke.stop),
             read,
             own,
             _open: open,
@@ -264,6 +277,9 @@ struct Socket {
     id: u32,
     /// Its own address, and after `->` the other end if it is connected.
     address: String,
+    /// A closed connection that only waits out its time (TIME_WAIT). Its process may have ended
+    /// before any list, so it does not have to be in one.
+    closed: bool,
 }
 
 impl Socket {
@@ -272,6 +288,7 @@ impl Socket {
             protocol: protocol.to_lowercase(),
             id: id.parse().ok()?,
             address,
+            closed: false,
         })
     }
 
@@ -290,7 +307,8 @@ impl Socket {
 impl fmt::Display for Socket {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (protocol, address, id) = (&self.protocol, &self.address, self.id);
-        write!(f, "{protocol} {address} of process {id}")
+        let closed = if self.closed { "closed " } else { "" };
+        write!(f, "{closed}{protocol} {address} of process {id}")
     }
 }
 
@@ -314,10 +332,6 @@ fn from_nettop(text: &str) -> Vec<Socket> {
         };
         let (protocol, own) = own.split_once(' ').unwrap_or((own, ""));
         let (other, state) = other.split_once(',').unwrap_or((other, ""));
-        // Its process may have ended before any list. The other systems name no owner then.
-        if state == "TimeWait," {
-            continue;
-        }
         let address = |text: &str| match text.rsplit_once('.') {
             Some(("*", port)) if protocol.ends_with('6') => format!("*:{port}"),
             Some((ip, port)) if protocol.ends_with('6') => format!("[{ip}]:{port}"),
@@ -325,7 +339,9 @@ fn from_nettop(text: &str) -> Vec<Socket> {
         };
         let (own, other) = (address(own), address(other));
         let protocol = protocol.trim_end_matches(['4', '6']);
-        found.extend(Socket::of_columns(protocol, id, &own, &other));
+        let closed = state == "TimeWait,";
+        let socket = Socket::of_columns(protocol, id, &own, &other);
+        found.extend(socket.map(|socket| Socket { closed, ..socket }));
     }
     found
 }
@@ -378,6 +394,7 @@ fn own_sockets() -> io::Result<(Vec<Socket>, Open)> {
             protocol: protocol.to_owned(),
             id: process::id(),
             address,
+            closed: false,
         });
     };
     let loopback = [
@@ -442,7 +459,7 @@ fn judge(looks: &[Look], own: &[Socket], apps: &[App]) -> Result<String, String>
         for socket in &look.sockets {
             if !before.sockets.contains(socket) {
                 sockets.insert(socket);
-                if !named.contains(&socket.id) {
+                if !socket.closed && !named.contains(&socket.id) {
                     nameless.get_or_insert(socket);
                 }
             }
@@ -494,7 +511,10 @@ fn judge(looks: &[Look], own: &[Socket], apps: &[App]) -> Result<String, String>
 mod tests {
     use super::*;
     #[cfg(unix)]
-    use crate::{smoke::LOOK, tests::Temp};
+    use crate::{
+        smoke::started::{LOOK, comes_true},
+        tests::Temp,
+    };
     #[cfg(unix)]
     use std::{cell::Cell, rc::Rc, thread, time::Duration};
 
@@ -508,6 +528,13 @@ mod tests {
 
     fn socket(protocol: &str, id: u32, address: &str) -> Socket {
         Socket::new(protocol, &id.to_string(), address.to_owned()).unwrap()
+    }
+
+    fn closed(socket: Socket) -> Socket {
+        Socket {
+            closed: true,
+            ..socket
+        }
     }
 
     /// As macOS 27.2 answered; the stranger is made up.
@@ -581,6 +608,7 @@ udp6 fe80::1%lo0.3283<->*.*,,
 a, b.3.13.92269,,
 tcp4 127.0.0.1:51115<->127.0.0.1:51114,Established,
 tcp6 ::1.51117<->::1.51116,FinWait2,
+tcp4 127.0.0.1:51119<->127.0.0.1:51118,CloseWait,
 nscurl.98971,,
 tcp4 10.0.0.4:59549<->192.0.2.1:443,SynSent,
 net prog:x.38495,,
@@ -591,12 +619,14 @@ udp4 10.0.0.4:61885<->192.0.2.1:9,,
         assert_eq!(
             from_nettop(nettop),
             [
+                closed(socket("tcp", 5947, "127.0.0.1:55317->127.0.0.1:5173")),
                 socket("tcp", 770, "*:56931"),
                 socket("tcp", 770, "*:56931"),
                 socket("udp", 770, "*:*"),
                 socket("udp", 770, "[fe80::1%lo0]:3283"),
                 socket("tcp", 92269, "127.0.0.1:51115->127.0.0.1:51114"),
                 socket("tcp", 92269, "[::1]:51117->[::1]:51116"),
+                socket("tcp", 92269, "127.0.0.1:51119->127.0.0.1:51118"),
                 socket("tcp", 98971, "10.0.0.4:59549->192.0.2.1:443"),
                 socket("quic", 38495, "[2001:db8::4]:54624->[2001:db8::1]:443"),
                 socket("udp", 0, "10.0.0.4:61885->192.0.2.1:9"),
@@ -662,6 +692,54 @@ tcp   TIME-WAIT 0   0              10.0.0.4:40023     192.0.2.1:443
                 [[process(id, 1, name)], [process(id, 2, name)]]
             );
             assert_eq!(look.sockets, [socket("tcp", 8, &format!("*:{id}"))]);
+        }
+    }
+
+    /// No line of the script comes after a tool that hangs. The parent has to be a process that
+    /// this test can kill, and `detached` gives the script a group of its own.
+    #[cfg(unix)]
+    #[test]
+    fn a_tool_that_hangs_ends_with_the_parent_of_the_watch() {
+        if Command::new("node").arg("--version").output().is_err() {
+            return;
+        }
+        let parent = "const [script, shell, ...tools] = process.argv.slice(1);
+            const options = { detached: true, stdio: 'ignore' };
+            require('child_process').spawn(shell, ['-c', script, 'sh', ...tools], options);
+            setTimeout(() => {}, 30000)";
+        // Linux often has `dash` as its `sh`, and macOS has it too.
+        for (name, script, shell, hanging) in [
+            ("linux", LINUX, "sh", 1),
+            ("linux", LINUX, "dash", 1),
+            ("macos", MACOS, "sh", 2),
+        ] {
+            let temp = Temp::new(name);
+            let tool = temp.script("tool", "echo $$ >> \"$0.ids\"; exec sleep 30");
+            let mut node = Command::new("node");
+            node.args(["-e", parent, script, shell]).args([&tool; 5]);
+            let mut node = node.spawn().unwrap();
+            let ids = || std::fs::read_to_string(temp.0.join("tool.ids")).unwrap_or_default();
+            let hang = comes_true(100, || ids().lines().count() == hanging);
+            node.kill().unwrap();
+            node.wait().unwrap();
+            assert!(hang, "{name}, {shell}: {}", ids());
+            for id in ids().lines() {
+                let runs = || Command::new("kill").args(["-0", id]).output().unwrap();
+                let ended = comes_true(50, || !runs().status.success());
+                assert!(ended, "{name}, {shell}: process {id} still runs");
+            }
+        }
+    }
+
+    /// A socket that lives shorter than a look is not seen, so the pause has to stay short.
+    #[test]
+    fn the_watch_looks_again_after_a_tenth_of_a_second() {
+        for (script, pause) in [
+            (LINUX, "echo '== look'; sleep 0.1\ndone"),
+            (MACOS, "echo '== look'; sleep 0.1\ndone"),
+            (WINDOWS, "'== look'; Start-Sleep -Milliseconds 100 }"),
+        ] {
+            assert!(script.ends_with(pause), "{script}");
         }
     }
 
@@ -743,12 +821,16 @@ tcp   TIME-WAIT 0   0              10.0.0.4:40023     192.0.2.1:443
             printf 'osascript.%s,,\\nudp4 \\n' \"$(cat \"$0.id\")\"";
         let tool = temp.script("tool", tool);
         let parent = "sh -c \"$0\" sh \"$1\" \"$1\" \"$1\" \"$1\" \"$1\" > \"$2\" 2>&1 & echo $!
-            until grep -q '== look' \"$2\"; do sleep 0.1; done";
+            tries=0
+            until grep -q '^== look' \"$2\" || [ $((tries += 1)) -gt 100 ]; do sleep 0.1; done";
         for (name, script) in [("linux", LINUX), ("macos", MACOS)] {
             let mut sh = Command::new("sh");
             sh.args(["-c", parent, script]);
-            sh.args([&tool, &temp.0.join(name)]);
+            let log = temp.0.join(name);
+            sh.args([&tool, &log]);
             let id = String::from_utf8(sh.output().unwrap().stdout).unwrap();
+            let log = std::fs::read_to_string(log).unwrap();
+            assert!(log.contains("\n== look\n"), "{name} made no look: {log}");
             let kill = |signal: &str| {
                 let sent = Command::new("kill").args([signal, id.trim()]).output();
                 sent.unwrap().status.success()
@@ -762,6 +844,33 @@ tcp   TIME-WAIT 0   0              10.0.0.4:40023     192.0.2.1:443
             }
             assert!(ended, "the watch of {name} runs on");
         }
+    }
+
+    /// The same on Windows. The parent is a PowerShell, and the watch prints to a file, so that
+    /// this test does not wait for a watch that goes on.
+    #[cfg(windows)]
+    #[test]
+    fn t_sec_002_the_watch_of_windows_ends_with_its_parent() {
+        let temp = crate::tests::Temp::new("orphan");
+        let (log, id) = (temp.0.join("log"), temp.0.join("id"));
+        let parent = "$ErrorActionPreference = 'Stop'; $arguments = '-NoProfile', \
+            '-NonInteractive', '-Command', 'Invoke-Expression $env:WATCH'; \
+            $watch = Start-Process powershell.exe -ArgumentList $arguments -NoNewWindow -PassThru \
+            -RedirectStandardOutput $env:WATCH_LOG; Set-Content $env:WATCH_ID $watch.Id; \
+            foreach ($try in 1..300) { Start-Sleep -Milliseconds 100; \
+            if (Select-String -Quiet '^== look' $env:WATCH_LOG) { exit 0 } }; exit 1";
+        let powershell = |script: &str| {
+            let mut powershell = Command::new("powershell.exe");
+            powershell.args(["-NoProfile", "-NonInteractive", "-Command", script]);
+            powershell.env_remove("PSModulePath").env("WATCH", WINDOWS);
+            powershell.env("WATCH_LOG", &log).env("WATCH_ID", &id);
+            powershell.status().unwrap().code()
+        };
+        assert_eq!(powershell(parent), Some(0), "it made no look");
+        let gone = "$id = Get-Content $env:WATCH_ID; \
+            if (Get-Process -Id $id -ErrorAction SilentlyContinue) { exit 7 }; exit 0";
+        let ended = crate::smoke::started::comes_true(50, || powershell(gone) == Some(0));
+        assert!(ended, "the watch runs on");
     }
 
     #[test]
@@ -971,6 +1080,23 @@ tcp   TIME-WAIT 0   0              10.0.0.4:40023     192.0.2.1:443
         looks[1].processes[1].push(process(555, 101, "ours"));
         let refused = judged(&looks, &[(100, true)]).unwrap_err();
         assert!(refused.contains(" of process 555 ("), "{refused}");
+    }
+
+    /// Its process may have ended before any list, so a closed connection counts only by its owner.
+    #[test]
+    fn t_sec_002_a_closed_connection_counts_if_a_process_of_the_app_had_it() {
+        let address = "10.0.0.4:7->192.0.2.1:443";
+        for (id, passes) in [(100, false), (101, false), (30, true), (555, true)] {
+            let mut looks = seen();
+            looks[1].sockets.push(closed(socket("tcp", id, address)));
+            let judged = judged(&looks, &[(100, true)]);
+            assert_eq!(judged.is_ok(), passes, "{id}: {judged:?}");
+            if let Err(refused) = judged {
+                let said =
+                    format!("holds a network socket: closed tcp {address} of process {id} (");
+                assert!(refused.contains(&said), "{refused}");
+            }
+        }
     }
 
     /// The system gives the id of an ended process to a new one. So another program with that id

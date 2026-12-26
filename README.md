@@ -73,6 +73,14 @@ folder and never in this repository.
 | `cargo xtask smoke <installer>` | Install it, test the app in a real window, remove it |
 | `./scripts/review-zip.sh` | Pack the project, and only the project, into one zip for review |
 
+A smoke test removes what it has made, also after Ctrl-C. One that was killed (`kill -9`, or the
+computer went off) could not. End its app, and then remove:
+
+- on macOS its disk image: `hdiutil detach <folder>/unpacked`, if it is still attached;
+- on Linux the package, if it tested the `.deb`: `sudo dpkg --purge intellect-v2`;
+- on Windows "Intellect V2" in the list of installed apps;
+- on each of them its folder `intellect-smoke-<number>`, which is in the temporary folder.
+
 Node 22 is required. `scripts/dev.sh` uses a private Node 22 in `~/.intellect-v2-tools/node`
 (outside this folder; set `INTELLECT_TOOLS` to move it) when present, otherwise the Node 22 on
 your PATH. Rust work needs `rustup`, `cargo-deny` and `tauri-cli`.
