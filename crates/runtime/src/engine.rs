@@ -21,7 +21,7 @@ use api::ops::system::{
     SystemVersionRequest,
 };
 use api::ops::transport::Topic;
-use api::ops::{OPERATIONS, Operation};
+use api::ops::{Kind, OPERATIONS, Operation};
 use api::read::config::{ConfigReadError, schema, section};
 use api::types::text::NoFields;
 use intellect_core::event::{
@@ -189,9 +189,14 @@ impl Engine {
             .map_err(|error| Refusal::invalid_shape("request", &error.to_string()))?;
         let named = request.get("op").and_then(Value::as_str);
         let operation = operations.iter().find(|one| Some(one.name) == named);
-        if let Some(Operation { name, .. }) = operation.filter(|one| !one.while_locked) {
-            let name = *name;
-            self.core.ask(move |core| core.use_session(name))??;
+        if let Some(one) = operation.filter(|one| !one.while_locked) {
+            let name = one.name;
+            // An open page asks for prices and option figures again and again by itself.
+            let is_no_use = one.kind != Kind::Command && one.owner == "MarketHub";
+            self.core.ask(move |core| match is_no_use {
+                true => core.check_session(name),
+                false => core.use_session(name),
+            })??;
         }
         let Request { op, request } = read_request(request)?;
         let answer = match operation.map(|one| one.name) {
@@ -616,8 +621,8 @@ impl Core {
         Ok(())
     }
 
-    /// The check in front of a call of the transport. That is no use of the session: a window
-    /// where nobody sits makes such calls too.
+    /// The check in front of a call that is no use of the session: a window where nobody sits
+    /// makes such calls too. They are those of the transport and the questions about the market.
     fn check_session(&mut self, call: &str) -> Result<(), Reason> {
         let open = self.session.while_open(call, |_| ());
         open.inspect_err(|_| self.end_session())

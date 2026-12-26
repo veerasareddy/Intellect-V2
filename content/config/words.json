@@ -58,7 +58,7 @@
     },
     "owner.session_hours": {
       "factor": "1",
-      "help": "When you have not used Intellect for this many hours, it locks and asks for your password again. An open trade goes on as before while it is locked.",
+      "help": "When you have not used Intellect for this many hours, it locks and asks for your password again. Only looking at prices and option figures does not count as use. An open trade goes on as before while it is locked.",
       "label": "Stay signed in for",
       "level": "basic",
       "ui_widget": "number",
