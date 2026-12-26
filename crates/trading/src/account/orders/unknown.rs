@@ -919,12 +919,13 @@ impl Order {
         if answer.is_none() {
             return !is_open && names_all;
         }
-        // The newest id decides (ADR-0053, point 14). One that came with a refusal or after it can
-        // be that of the refused change, and then the order can still work under an older one.
-        let before = self.known.ids_before_refusal;
-        let can_be_refused = before.is_some_and(|ids| self.host_ids().nth(ids).is_some());
-        if is_renamed && has_others && can_be_refused {
-            return names_all;
+        // The newest id decides (ADR-0053, point 14). One that came after a change was asked for can
+        // be that of the change that was refused, and then the order still works under the newest
+        // from before it. So the end has to name that one too, and every later one.
+        let before = self.known.ids_before_refusal.unwrap_or(0);
+        if has_others && self.host_ids().nth(before).is_some() {
+            let mut since = self.host_ids().skip(before.saturating_sub(1));
+            return since.all(|id| named.contains(id));
         }
         names_the_last || self.host_ids().next().is_none()
     }

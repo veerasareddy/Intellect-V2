@@ -55,8 +55,11 @@ pub(super) struct Facts {
     /// The terms that were in force before. What a venue says about a change does not name it, so a
     /// late word about these would be taken for the answer to a change back to them.
     pub(super) past_terms: Vec<OrderTerms>,
+    /// How many ids were known when the last change was asked for.
+    ids_before_change: usize,
     /// In the same way, a refusal that comes twice would be taken for that of the next change. It
-    /// says how many ids were known before the first one: a later id can be that of the change.
+    /// says how many ids were known before the change that it refused: a later one can be the id
+    /// of that change.
     pub(super) ids_before_refusal: Option<usize>,
     /// What had filled when the order ended. It stays when a correction takes that end back, and
     /// says how much counts until the venue has answered (T-FSM-362).
@@ -161,6 +164,7 @@ impl Known {
             change: None,
             is_increase: false,
             past_terms: Vec::new(),
+            ids_before_change: 0,
             ids_before_refusal: None,
             rested_on: None,
             came_back: false,
@@ -232,6 +236,7 @@ impl Known {
             Event::OrderReplaceRequested(requested) => {
                 it.is_increase = requested.terms.qty > it.terms.qty;
                 it.change = Some(requested.terms);
+                it.ids_before_change = it.host_ids.len();
             }
             Event::OrderReplaced(replaced) => {
                 it.learn(&replaced.host_ids);
@@ -326,6 +331,7 @@ impl Facts {
             change,
             is_increase,
             past_terms,
+            ids_before_change: _,
             ids_before_refusal,
             rested_on,
             came_back,
@@ -364,7 +370,6 @@ impl Facts {
 
 impl Facts {
     fn acked(&mut self, acked: &OrderAcked) {
-        let ids_before = self.host_ids.len();
         self.learn(&acked.host_ids);
         self.put_in_force(acked.terms);
         let qty = acked.terms.qty.get();
@@ -373,7 +378,8 @@ impl Facts {
             AckOutcome::Works(_) => self.change = None,
             AckOutcome::ChangeRefused { .. } => {
                 self.change = None;
-                self.ids_before_refusal.get_or_insert(ids_before);
+                self.ids_before_refusal
+                    .get_or_insert(self.ids_before_change);
             }
             AckOutcome::ChangeUnsettled { .. } | AckOutcome::IncreaseNeverTookEffect => {}
             AckOutcome::SmallerTotalFilled => {

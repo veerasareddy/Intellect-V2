@@ -278,6 +278,67 @@ fn t_fsm_038_an_answer_with_the_id_of_the_refused_change_alone_does_not_end_the_
     }
 }
 
+/// The answer itself can be the first word with the id of the refused change.
+#[test]
+fn t_fsm_038_an_answer_that_brings_the_id_of_the_refused_change_does_not_end_the_order() {
+    for lookup in [OrderLookup::ByClientRef, OrderLookup::ByHostId] {
+        let (mut desk, order_id) = working_as(lookup, &["X"]);
+        desk.change(order_id, 5, 110);
+        desk.step(said(order_id, ReportedStatus::ChangeRefused, 0));
+        desk.asks_for(order_id);
+        desk.step(ended(order_id, ANSWER, &["Y"]));
+        assert_eq!(desk.state(order_id), OrderState::Acked);
+        assert_eq!(desk.sums(order_id), (0, 10, 240));
+    }
+}
+
+/// The id of the change can be known before the venue refuses it.
+#[test]
+fn t_fsm_038_an_id_from_between_the_change_and_its_refusal_does_not_end_the_order_alone() {
+    for lookup in [OrderLookup::ByClientRef, OrderLookup::ByHostId] {
+        for restarts in [false, true] {
+            let (mut desk, order_id) = working_as(lookup, &["X"]);
+            desk.change(order_id, 5, 110);
+            desk.wait(ACK_TIMEOUT);
+            let old = shown(order_id, ANSWER, terms(Side::Buy, 10, 120), 0);
+            desk.step(with_host_ids(old, &["X", "Y"]));
+            desk.step(said(order_id, ReportedStatus::ChangeRefused, 0));
+            if restarts {
+                desk.restart();
+            }
+            desk.asks_for(order_id);
+            desk.step(ended(order_id, ANSWER, &["Y"]));
+            assert_ne!(desk.state(order_id), OrderState::Cancelled);
+            assert_eq!(desk.sums(order_id), (0, 10, 240));
+        }
+    }
+}
+
+/// An id that an earlier change has replaced works no more, so nobody has to name it.
+#[test]
+fn t_fsm_038_the_newest_id_from_before_the_change_and_the_later_ones_end_the_order() {
+    for lookup in [OrderLookup::ByClientRef, OrderLookup::ByHostId] {
+        let (mut desk, order_id) = working_as(lookup, &["X"]);
+        desk.change(order_id, 8, 115);
+        let new = shown(order_id, STREAM, terms(Side::Buy, 8, 115), 0);
+        desk.step(with_host_ids(new, &["Y"]));
+        desk.change(order_id, 5, 110);
+        let refusal = report(order_id, ReportedStatus::ChangeRefused, 0);
+        desk.step(with_host_ids(refusal, &["Z"]));
+        for (of_the_end, is_over) in [
+            (&["Z"][..], false),
+            (&["X", "Z"], false),
+            (&["Y", "Z"], true),
+        ] {
+            let mut desk = desk.copy();
+            desk.asks_for(order_id);
+            desk.step(ended(order_id, ANSWER, of_the_end));
+            let has_ended = desk.state(order_id) == OrderState::Cancelled;
+            assert_eq!(has_ended, is_over, "{of_the_end:?}");
+        }
+    }
+}
+
 /// As long as a change is open, the answer has to show the newest id as ended. One that names none
 /// can be about an older one.
 #[test]
