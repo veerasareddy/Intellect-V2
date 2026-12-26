@@ -1,5 +1,6 @@
-//! The three calls of the bridge for topics (19 §5). They are not operations and have no owner.
+//! The calls of the bridge for topics (19 §5). They are not operations and have no owner.
 
+use crate::types::text::NoFields;
 use intellect_core::contract::ExpiryDate;
 use intellect_core::rule::TimeFrame;
 use serde::de::value::Error as ValueError;
@@ -15,6 +16,8 @@ pub enum TopicCall {
     Subscribe(TopicList),
     Unsubscribe(TopicList),
     Resync(OneTopic),
+    /// The page still reads: its answer to a heartbeat (ADR-0053).
+    Heartbeat(NoFields),
 }
 
 #[derive(Debug, PartialEq, Eq, Deserialize, TS)]
@@ -131,6 +134,13 @@ mod tests {
             TopicCall::Resync(OneTopic { topic: config() }),
         ];
         assert_eq!(written.collect::<Vec<_>>(), expected);
+        // The fourth one stands in the rule of the heartbeat.
+        let (_, after) = SPEC.split_once("with the transport call\n  `").unwrap();
+        let (call, _) = after.split_once('`').unwrap();
+        assert_eq!(
+            serde_json::from_str::<TopicCall>(call).unwrap(),
+            TopicCall::Heartbeat(NoFields {})
+        );
     }
 
     #[test]
@@ -175,11 +185,12 @@ mod tests {
     }
 
     #[test]
-    fn a_fourth_call_a_second_topic_and_an_unknown_field_are_refused() {
+    fn a_fifth_call_a_second_topic_and_an_unknown_field_are_refused() {
         // serde names the whole closed list.
         assert_eq!(
             refused(json!({"op": "publish", "topic": "config"})),
-            "unknown variant `publish`, expected one of `subscribe`, `unsubscribe`, `resync`"
+            "unknown variant `publish`, expected one of `subscribe`, `unsubscribe`, `resync`, \
+             `heartbeat`"
         );
         assert_eq!(
             refused(json!({"op": "resync", "topic": "orders"})),
@@ -189,6 +200,7 @@ mod tests {
             json!({"op": "subscribe", "topics": ["config"], "from": 1}),
             json!({"op": "unsubscribe", "topics": ["config"], "from": 1}),
             json!({"op": "resync", "topic": "config", "from": 1}),
+            json!({"op": "heartbeat", "from": 1}),
         ] {
             assert!(refused(call).starts_with("unknown field `from`"));
         }
@@ -206,7 +218,8 @@ mod tests {
             TopicCall::decl(cfg),
             "type TopicCall = { \"op\": \"subscribe\" } & TopicList | \
              { \"op\": \"unsubscribe\" } & TopicList | \
-             { \"op\": \"resync\" } & OneTopic;"
+             { \"op\": \"resync\" } & OneTopic | \
+             { \"op\": \"heartbeat\" } & NoFields;"
         );
         assert_eq!(
             TopicList::decl(cfg),

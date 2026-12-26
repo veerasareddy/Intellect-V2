@@ -1,6 +1,6 @@
-//! The life of the app: the engine starts before the window and runs on when the window is closed
-//! (REQ-REL-004), until Quit in the tray or the system's own quit. A second start raises the
-//! window of the first (REQ-REL-016).
+//! The life of the app: once it holds the data directory the window opens, and the engine starts
+//! beside it and runs on when the window is closed (REQ-REL-004), until Quit in the tray or the
+//! system's own quit. A second start raises the window of the first (REQ-REL-016).
 //!
 //! An engine that cannot start still gets a window: the start screen of the page shows why.
 //! A self-check is this same app, and ends with its result instead.
@@ -8,7 +8,10 @@
 use crate::bridge::{Backend, Bridge};
 use crate::self_check::{self, Check};
 use crate::{context, dev_server, download, may_follow};
-use runtime::engine::{DataDir, Engine, RandomIds, StartError, SystemClock};
+use runtime::engine::{
+    Clock, DataDir, Engine, InstanceError, InstanceLock, RaiseAnswer, RandomIds, SystemClock,
+    wait_for_answer,
+};
 use runtime::log;
 use runtime::owner::keychain::Keychain;
 use runtime::owner::store::SecretStore;
@@ -19,7 +22,7 @@ use std::io::{self, Write};
 use std::panic;
 use std::path::{Path, PathBuf};
 use std::process::{self, ExitCode};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
 use tauri::menu::{Menu, MenuItem};
@@ -54,76 +57,91 @@ pub fn run() -> ExitCode {
         check.fail("the data directory is new", "it has a database".to_owned());
         return check.finish();
     }
-    let started = start(options.data_dir.as_deref(), |dir| match &check {
-        None => Ok(Arc::new(Keychain)),
-        Some(check) => check.secret_store(dir),
-    });
-    let (engine, raise_request, bridge) = match started {
-        Start::Elsewhere => {
+    let clock: Arc<dyn Clock> = Arc::new(SystemClock::start());
+    let opened = open(
+        options.data_dir.as_deref(),
+        options.restart.is_some(),
+        &clock,
+        |dir| match &check {
+            None => Ok(Arc::new(Keychain)),
+            Some(check) => check.secret_store(dir),
+        },
+    );
+    let (starting, bridge) = match opened {
+        Opened::Elsewhere => {
             return check.map_or(ExitCode::SUCCESS, |check| {
                 let why = "another app runs on this data directory".to_owned();
                 check.fail("the engine started", why);
                 check.finish()
             });
         }
-        Start::Running {
-            engine,
-            raise_request,
-        } => {
-            let backend: Arc<dyn Backend> = engine.clone();
-            let backend = match &check {
-                Some(check) => check.watched(backend),
-                None => backend,
-            };
-            (Some(engine), Some(raise_request), Bridge::new(backend))
+        Opened::Held(held) => {
+            let (started, raise_request) = (Started::default(), held.raise_request());
+            let (starts, checks) = (started.clone(), check.clone());
+            let bridge = Bridge::starting(Arc::clone(&clock), move || {
+                let engine: Arc<dyn Backend> = starts.run(|| {
+                    start_engine(held, clock).inspect_err(|why| {
+                        if let Some(check) = &checks {
+                            check.fail("the engine started", why.clone());
+                        }
+                    })
+                })?;
+                Ok(match checks {
+                    Some(check) => check.watched(engine),
+                    None => engine,
+                })
+            });
+            (Some((started, raise_request)), bridge)
         }
-        Start::Failed(why) => {
+        Opened::Failed(why) => {
             if let Some(check) = check {
                 check.fail("the engine started", why);
                 return check.finish();
             }
-            (None, None, Bridge::unavailable(why))
+            (None, Bridge::unavailable(why, clock))
         }
     };
     // A given data directory holds all that the app keeps, so the web view keeps nothing of its own.
     let private = options.data_dir.is_some();
-    let checked = check.clone().zip(engine.clone());
-    match build(&bridge, raise_request, private, checked) {
+    let started = starting.as_ref().map(|(started, _)| started.clone());
+    let has_run = match build(&bridge, starting, private, check.clone()) {
         Ok(app) => {
-            let (kept, seen) = (engine.clone(), check.clone());
+            let (kept, seen) = (started.clone(), check.clone());
             app.run_return(move |app, event| {
                 let failed = self_check::quits_a_failed_check(&event, seen.as_deref());
-                on_event(app, event, kept.as_deref());
+                on_event(app, event, kept.as_ref());
                 if failed {
                     process::exit(1);
                 }
             });
+            true
         }
         Err(error) => {
             complain(&error);
             tracing::error!("the app did not start: {error}");
-            if let Some(check) = check {
+            if let Some(check) = &check {
                 check.fail("the app started", error.to_string());
             }
-            return ExitCode::FAILURE;
+            false
         }
-    }
-    // It has ended already, and says how.
+    };
+    // It has ended already when the app has run, and says how.
+    let engine = started.and_then(|started| started.wait());
     let ended = engine.map(|engine| engine.shutdown());
     match (check, ended) {
         (Some(check), _) => check.finish(),
-        (None, Some(Ok(()))) => ExitCode::SUCCESS,
+        (None, Some(Ok(()))) if has_run => ExitCode::SUCCESS,
         _ => ExitCode::FAILURE,
     }
 }
 
-/// The app with its window. With a `raise_request` to watch, which only a running engine has, it
-/// also has the tray entry and makes the checks of a self-check.
+/// The app with its window. With an engine that is `starting` it also has the tray entry, answers
+/// a second start and makes the checks of a self-check.
 fn build(
     bridge: &Bridge,
-    raise_request: Option<PathBuf>,
+    starting: Option<(Started, PathBuf)>,
     private: bool,
-    checked: Option<(Arc<Check>, Arc<Engine>)>,
+    checked: Option<Arc<Check>>,
 ) -> tauri::Result<App> {
     bridge
         .attach(tauri::Builder::default())
@@ -133,7 +151,7 @@ fn build(
             for window in &app.config().app.windows {
                 let dev_server = dev_server.clone();
                 let page = dev_server.clone();
-                let seen = checked.as_ref().map(|(check, _)| check.clone());
+                let seen = checked.clone();
                 // A self-check saves into a folder of its own, never into the person's.
                 let own = seen.as_ref().map(|check| check.downloads());
                 let checking = own.is_some();
@@ -167,18 +185,47 @@ fn build(
                     .on_new_window(|_, _| NewWindowResponse::Deny)
                     .build()?;
             }
-            if let Some(raise_request) = raise_request {
-                if let Some((check, engine)) = &checked {
-                    let (check, engine) = (check.clone(), engine.clone());
-                    self_check::drive(check, app.handle().clone(), raise_request.clone(), engine);
-                }
-                tray(app.handle(), &title)?;
-                let handle = app.handle().clone();
-                thread::spawn(move || watch(&handle, &raise_request));
+            if let Some((started, raise_request)) = starting {
+                tray(app.handle(), &title, &started)?;
+                let exit = |app: &AppHandle| app.exit(0);
+                accompany(
+                    app.handle(),
+                    &raise_request,
+                    &started,
+                    checked.clone(),
+                    raise,
+                    exit,
+                );
             }
             Ok(())
         })
         .build(context())
+}
+
+/// Answers second starts from now on, and does what has to wait for the end of the start. `raise`
+/// brings the window to the front, and `exit` ends the app.
+fn accompany<R: Runtime>(
+    app: &AppHandle<R>,
+    raise_request: &Path,
+    started: &Started,
+    checked: Option<Arc<Check>>,
+    raise: impl Fn(&AppHandle<R>) -> tauri::Result<()> + Clone + Send + 'static,
+    exit: impl FnOnce(&AppHandle<R>) + Send + 'static,
+) {
+    let (handle, request, watched) = (app.clone(), raise_request.to_owned(), started.clone());
+    let answer = raise.clone();
+    thread::spawn(move || watch(&request, &watched, || answer(&handle)));
+    let (app, request, started) = (app.clone(), raise_request.to_owned(), started.clone());
+    thread::spawn(move || match (started.wait(), checked) {
+        (Some(engine), Some(check)) => self_check::drive(check, app, request, engine),
+        (None, Some(_)) => exit(&app),
+        _ if started.has_kept_quit() => exit(&app),
+        // The start screen says why, also when the window was closed meanwhile.
+        (None, None) => {
+            let _ = raise(&app);
+        }
+        (Some(_), None) => {}
+    });
 }
 
 /// Writes every panic into the log: an installed app has no console. Tauri also panics when the
@@ -190,53 +237,174 @@ fn log_panics() {
     }));
 }
 
-enum Start {
-    Running {
-        engine: Arc<Engine>,
-        raise_request: PathBuf,
-    },
-    /// Another process runs the engine of this data directory, and was asked for its window.
+/// The data directory, locked for this process.
+struct Held {
+    lock: InstanceLock,
+    dir: DataDir,
+    store: Arc<dyn SecretStore>,
+}
+
+impl Held {
+    fn raise_request(&self) -> PathBuf {
+        self.dir.raise_request()
+    }
+}
+
+enum Opened {
+    Held(Held),
+    /// Another process runs the engine of this data directory, and has raised its window.
     Elsewhere,
     Failed(String),
 }
 
-/// Starts the engine with its log, as `intellect-headless` does, on the data directory of this
-/// system or on `given`. `secret_store` gives the store for this directory, or why there is none.
-fn start(
+/// What the owner reads when the first process does not answer (25 §7).
+const NO_ANSWER: &str = "Another Intellect process holds the data of this app and has not \
+    answered for 10 seconds. Its stops may not be running. Check your open positions in the \
+    broker's own app now. To close one there, first cancel its resting orders. End that process in \
+    Activity Monitor or in the Task Manager, or restart the computer. Then open Intellect again.";
+/// The same when that process has ended meanwhile.
+const FIRST_IS_GONE: &str = "The Intellect process that was running has ended. No stop runs now. Open \
+    Intellect again.";
+
+/// Takes the data directory of this system or `given`, and starts the log there. Nothing in it is
+/// touched before the lock is held, except for the request of a second start and, once that one has
+/// its answer, a line in the log. `secret_store` gives the store for this directory, or why there is
+/// none.
+fn open(
     given: Option<&Path>,
+    is_restart: bool,
+    clock: &Arc<dyn Clock>,
     secret_store: impl FnOnce(&DataDir) -> Result<Arc<dyn SecretStore>, String>,
-) -> Start {
-    let opened = DataDir::open(given).map_err(|error| error.to_string());
-    let opened = opened.and_then(|dir| Ok((secret_store(&dir)?, dir)));
-    let (store, dir) = match opened {
-        Ok(opened) => opened,
+) -> Opened {
+    match hold(given, is_restart, clock, secret_store) {
+        Ok(Some(held)) => {
+            start_log(&held.dir, clock);
+            Opened::Held(held)
+        }
+        Ok(None) => Opened::Elsewhere,
         Err(why) => {
             complain(&why);
-            return Start::Failed(why);
+            Opened::Failed(why)
         }
-    };
-    let clock = Arc::new(SystemClock::start());
-    // The engine starts without a log too.
-    if let Err(error) = log::start(&dir, clock.clone()) {
+    }
+}
+
+/// The app runs without a log too.
+fn start_log(dir: &DataDir, clock: &Arc<dyn Clock>) {
+    if let Err(error) = log::start(dir, clock.clone()) {
         complain(&error);
     }
-    match Engine::start(&dir, clock, Box::new(RandomIds), store) {
-        Ok(engine) => Start::Running {
-            engine: Arc::new(engine),
-            raise_request: dir.raise_request(),
+}
+
+/// `None` when another process has raised its window.
+fn hold(
+    given: Option<&Path>,
+    is_restart: bool,
+    clock: &Arc<dyn Clock>,
+    secret_store: impl FnOnce(&DataDir) -> Result<Arc<dyn SecretStore>, String>,
+) -> Result<Option<Held>, String> {
+    let dir = DataDir::open(given).map_err(|error| error.to_string())?;
+    let store = secret_store(&dir)?;
+    let lock = if is_restart {
+        InstanceLock::wait(&dir, &**clock)
+    } else {
+        InstanceLock::take(&dir)
+    };
+    match lock {
+        Ok(lock) => Ok(Some(Held { lock, dir, store })),
+        Err(InstanceError::AlreadyRunning) => match wait_for_answer(&dir, &**clock) {
+            RaiseAnswer::Raised => {
+                // The line is in the log of the app that runs, and that one has no fault.
+                start_log(&dir, clock);
+                tracing::info!("the engine did not start: already running");
+                Ok(None)
+            }
+            RaiseAnswer::None => Err(NO_ANSWER.to_owned()),
+            RaiseAnswer::Ended => Err(FIRST_IS_GONE.to_owned()),
         },
-        Err(error) => {
-            let why = format!("the engine did not start: {error}");
-            if matches!(error, StartError::AlreadyRunning) {
-                // The line is in the log of the engine that runs, and that one has no fault.
-                tracing::info!("{why}");
-                Start::Elsewhere
-            } else {
-                complain(&why);
-                tracing::error!("{why}");
-                Start::Failed(why)
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+fn start_engine(held: Held, clock: Arc<dyn Clock>) -> Result<Arc<Engine>, String> {
+    let Held { lock, dir, store } = held;
+    let engine = Engine::start_locked(lock, &dir, clock, Box::new(RandomIds), store);
+    engine.map(Arc::new).map_err(|error| {
+        let why = format!("the engine did not start: {error}");
+        complain(&why);
+        tracing::error!("{why}");
+        why
+    })
+}
+
+/// How far the start of the engine is. The window, the tray and the watch are there before it has
+/// ended (04 §6).
+#[derive(Clone, Default)]
+struct Started(Arc<(Mutex<State>, Condvar)>);
+
+#[derive(Default)]
+struct State {
+    /// Without an engine when it did not start.
+    ended: Option<Option<Arc<Engine>>>,
+    /// The owner has asked for the end before that.
+    quit: bool,
+    /// The app has begun to end.
+    ending: bool,
+}
+
+impl Started {
+    /// Makes the start and tells its end, also when it panics: a Quit waits for it.
+    fn run(
+        &self,
+        start: impl FnOnce() -> Result<Arc<Engine>, String>,
+    ) -> Result<Arc<Engine>, String> {
+        struct End<'a>(&'a Started, Option<Arc<Engine>>);
+        impl Drop for End<'_> {
+            fn drop(&mut self) {
+                self.0.end(self.1.take());
             }
         }
+        let mut end = End(self, None);
+        let engine = start()?;
+        end.1 = Some(engine.clone());
+        Ok(engine)
+    }
+
+    fn end(&self, engine: Option<Arc<Engine>>) {
+        self.state().ended = Some(engine);
+        self.0.1.notify_all();
+    }
+
+    /// Waits for the end of the start.
+    fn wait(&self) -> Option<Arc<Engine>> {
+        let is_starting = |state: &mut State| state.ended.is_none();
+        let state = self.0.1.wait_while(self.state(), is_starting);
+        let state = state.unwrap_or_else(PoisonError::into_inner);
+        state.ended.clone().flatten()
+    }
+
+    fn has_failed(&self) -> bool {
+        matches!(self.state().ended, Some(None))
+    }
+
+    /// Whether a Quit may end the app now. One that comes while the data is checked waits for the
+    /// end of that (19 §4).
+    fn may_quit(&self) -> bool {
+        let mut state = self.state();
+        state.quit = true;
+        state.ended.is_some()
+    }
+
+    fn has_kept_quit(&self) -> bool {
+        self.state().quit
+    }
+
+    fn is_ending(&self) -> bool {
+        self.state().ending
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.0.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -250,9 +418,11 @@ fn title(version: impl Display) -> String {
     format!("Intellect V2 {version} OWNER BUILD")
 }
 
-fn on_event<R: Runtime>(app: &AppHandle<R>, event: RunEvent, engine: Option<&Engine>) {
+fn on_event<R: Runtime>(app: &AppHandle<R>, event: RunEvent, started: Option<&Started>) {
     // Without an engine there is nothing to keep running: the window closes and the app ends.
-    let Some(engine) = engine else { return };
+    let Some(started) = started.filter(|started| !started.has_failed()) else {
+        return;
+    };
     match event {
         RunEvent::WindowEvent {
             label,
@@ -270,24 +440,32 @@ fn on_event<R: Runtime>(app: &AppHandle<R>, event: RunEvent, engine: Option<&Eng
             let _ = raise(app);
         }
         // The last event. The system's own quit ends the process right after it, so the engine
-        // ends here: `shutdown` returns after the last commit, and it logs its error.
-        RunEvent::Exit if engine.shutdown().is_err() => process::exit(1),
+        // ends here, once it has started: `shutdown` returns after the last commit, and it logs
+        // its error.
+        RunEvent::Exit => {
+            started.state().ending = true;
+            let engine = started.wait();
+            if engine.is_some_and(|engine| engine.shutdown().is_err()) {
+                process::exit(1);
+            }
+        }
         _ => {}
     }
 }
 
-fn tray<R: Runtime>(app: &AppHandle<R>, title: &str) -> tauri::Result<()> {
+fn tray<R: Runtime>(app: &AppHandle<R>, title: &str, started: &Started) -> tauri::Result<()> {
     let show = MenuItem::with_id(app, SHOW, "Show", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, QUIT, "Quit", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&show, &quit])?;
+    let started = started.clone();
     let mut tray = TrayIconBuilder::new()
         .menu(&menu)
         .tooltip(title)
-        .on_menu_event(|app, event| match event.id().as_ref() {
+        .on_menu_event(move |app, event| match event.id().as_ref() {
             SHOW => {
                 let _ = raise(app);
             }
-            QUIT => app.exit(0),
+            QUIT if started.may_quit() => app.exit(0),
             _ => {}
         });
     if let Some(icon) = app.default_window_icon() {
@@ -309,11 +487,16 @@ fn raise<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     Ok(())
 }
 
-/// Answers the request that a second start leaves (21 §3).
-fn watch<R: Runtime>(app: &AppHandle<R>, raise_request: &Path) {
+/// Answers the request that a second start leaves (21 §3), as long as this process keeps the lock: an
+/// engine that did not start has given it back, and an app that is ending gives it back soon. A
+/// second start that has its answer ends, and then nothing would run.
+fn watch(raise_request: &Path, started: &Started, raise: impl Fn() -> tauri::Result<()>) {
     loop {
         thread::sleep(LOOK);
-        if raise_request.exists() && raise(app).is_ok() {
+        if started.has_failed() || started.is_ending() {
+            return;
+        }
+        if raise_request.exists() && raise().is_ok() {
             // A request that stays is answered again at the next look.
             let _ = fs::remove_file(raise_request);
         }
@@ -323,7 +506,7 @@ fn watch<R: Runtime>(app: &AppHandle<R>, raise_request: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use runtime::engine::{DataDir, EngineError, RandomIds, SystemClock};
+    use runtime::engine::{EngineError, MonoNs, TsNs};
     use runtime::memory_store::MemoryStore;
     use std::fs;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -358,8 +541,34 @@ mod tests {
         Arc::new(Engine::start(&dir, clock, Box::new(RandomIds), Arc::new(store)).unwrap())
     }
 
-    fn start(given: &Path) -> Start {
-        super::start(Some(given), |_| Ok(Arc::new(MemoryStore::default())))
+    /// A start that has ended, with this engine or without one.
+    fn ended(engine: Option<Arc<Engine>>) -> Started {
+        let started = Started::default();
+        started.end(engine);
+        started
+    }
+
+    /// The first time that it is read is the start of a wait, and every later one is `later`.
+    struct Jumps(AtomicBool, i64);
+
+    impl Clock for Jumps {
+        fn ts_ns(&self) -> TsNs {
+            TsNs(0)
+        }
+
+        fn mono_ns(&self) -> MonoNs {
+            let is_later = self.0.swap(true, Ordering::SeqCst);
+            MonoNs(if is_later { self.1 } else { 0 })
+        }
+    }
+
+    fn after(seconds: i64) -> Arc<Jumps> {
+        Arc::new(Jumps(AtomicBool::new(false), seconds * 1_000_000_000))
+    }
+
+    fn open(given: &Path, is_restart: bool, clock: Arc<dyn Clock>) -> Opened {
+        let store = |_: &DataDir| Ok(Arc::new(MemoryStore::default()) as Arc<dyn SecretStore>);
+        super::open(Some(given), is_restart, &clock, store)
     }
 
     /// An app without the icon of the real one: a debug build puts that icon into the Dock when its
@@ -375,7 +584,7 @@ mod tests {
     /// `close` that comes before the loop is handled by the mock itself, without an event.
     fn run_loop(
         app: App<MockRuntime>,
-        engine: Option<Arc<Engine>>,
+        started: Option<Started>,
         steps: impl FnOnce() + Send + 'static,
     ) {
         let (ready, running) = channel();
@@ -387,13 +596,20 @@ mod tests {
             if matches!(event, RunEvent::Ready) {
                 ready.send(()).unwrap();
             }
-            on_event(app, event, engine.as_deref());
+            on_event(app, event, started.as_ref());
         });
     }
 
-    fn failure(start: Start) -> String {
-        match start {
-            Start::Failed(why) => why,
+    fn held(opened: Opened) -> Held {
+        match opened {
+            Opened::Held(held) => held,
+            _ => panic!("it is not held"),
+        }
+    }
+
+    fn failure(opened: Opened) -> String {
+        match opened {
+            Opened::Failed(why) => why,
             _ => panic!("it did not fail"),
         }
     }
@@ -402,40 +618,65 @@ mod tests {
     #[test]
     fn t_rel_016_a_start_runs_the_engine_or_leaves_it_to_the_one_that_runs() {
         let temp = Temp::new("start");
-        let Start::Running {
-            engine,
-            raise_request,
-        } = start(&temp.0)
-        else {
-            panic!("no engine");
-        };
-        assert_eq!(raise_request, temp.0.join("raise.request"));
-        assert!(!raise_request.exists());
-        assert!(matches!(start(&temp.0), Start::Elsewhere));
-        assert!(raise_request.exists());
-        let log = fs::read_to_string(temp.0.join("logs").join("intellect.log")).unwrap();
-        assert!(log.contains("the engine started"), "{log}");
-        assert!(
-            log.contains("the engine did not start: already running"),
-            "{log}"
-        );
+        let (request, now) = (temp.0.join("raise.request"), after(0));
+        let first = held(open(&temp.0, false, now.clone()));
+        assert_eq!(first.raise_request(), request);
+        assert!(!request.exists());
+        // No answer comes, also while the engine of the first one has not started yet.
+        let why = failure(open(&temp.0, false, after(10)));
+        assert!(why.starts_with("Another Intellect process holds"), "{why}");
+        assert!(request.exists());
+        // An answer comes.
+        fs::remove_file(&request).unwrap();
+        let (watched, answered) = (request.clone(), Arc::new(AtomicBool::new(false)));
+        let seen = answered.clone();
+        let answers = thread::spawn(move || {
+            while fs::remove_file(&watched).is_err() {
+                thread::sleep(Duration::from_millis(10));
+            }
+            seen.store(true, Ordering::SeqCst);
+        });
+        assert!(matches!(open(&temp.0, false, after(9)), Opened::Elsewhere));
+        answers.join().unwrap();
+        assert!(answered.load(Ordering::SeqCst));
+        let log = || fs::read_to_string(temp.0.join("logs").join("intellect.log")).unwrap();
+        assert!(log().contains("the engine did not start: already running"));
+        // The new process of a Restart asks for nothing. The owner can have opened the first one by
+        // hand meanwhile, so it can be healthy.
+        let why = failure(open(&temp.0, true, after(30)));
+        let is_healthy = "Intellect did not start again, because another Intellect is open on \
+                          this data. If its window works, close this one and go on there. ";
+        assert!(why.starts_with(is_healthy), "{why}");
+        assert!(!request.exists());
+
+        let engine = start_engine(first, now.clone()).unwrap();
+        assert!(log().contains("the engine started"), "{}", log());
+        // The starts without an answer have written nothing, not even into the log.
+        assert!(!log().contains("ntellect process"), "{}", log());
         engine.shutdown().unwrap();
+        drop(engine);
+        // The lock is free now.
+        start_engine(held(open(&temp.0, true, after(30))), now.clone())
+            .unwrap()
+            .shutdown()
+            .unwrap();
 
         let damaged = Temp::new("damaged");
         fs::write(damaged.0.join("intellect.db"), "not a database".repeat(100)).unwrap();
-        let why = failure(start(&damaged.0));
+        let why = start_engine(held(open(&damaged.0, false, now.clone())), now.clone());
+        let why = why.err().unwrap();
         assert!(why.starts_with("the engine did not start: "), "{why}");
-        let log = fs::read_to_string(temp.0.join("logs").join("intellect.log")).unwrap();
-        assert!(log.contains("ERROR") && log.contains(&why), "{log}");
+        assert!(log().contains("ERROR") && log().contains(&why), "{}", log());
 
-        let why = failure(start(Path::new("relative")));
+        let why = failure(open(Path::new("relative"), false, now.clone()));
         assert!(why.contains("not an absolute path"), "{why}");
 
         // A folder that is refused stays as it is.
         let other = Temp::new("other");
         let refused = |_: &DataDir| Err("not this folder".to_owned());
+        let now: Arc<dyn Clock> = now;
         assert_eq!(
-            failure(super::start(Some(&other.0), refused)),
+            failure(super::open(Some(&other.0), false, &now, refused)),
             "not this folder"
         );
         assert_eq!(fs::read_dir(&other.0).unwrap().count(), 0);
@@ -510,13 +751,31 @@ mod tests {
                      Arc::new(Check::new(step,file,dir,tauri::is_dev())));";
         assert!(source.contains(check), "{source}");
         assert_eq!(source.matches("Check::new(").count(), 1);
-        let store = "letstarted=start(options.data_dir.as_deref(),|dir|match&check{\
-                     None=>Ok(Arc::new(Keychain)),Some(check)=>check.secret_store(dir),});";
+        let store = "letopened=open(options.data_dir.as_deref(),options.restart.is_some(),&clock,\
+                     |dir|match&check{\
+                     None=>Ok(Arc::new(Keychain)),Some(check)=>check.secret_store(dir),},);";
         assert!(source.contains(store), "{source}");
-        assert_eq!(source.matches("Engine::start(").count(), 1);
+        assert_eq!(source.matches("Engine::start_locked(").count(), 1);
+        assert_eq!(source.matches("Engine::start(").count(), 0);
+        // The tray and the watch wait for nothing of the engine.
+        let begins = "tray(app.handle(),&title,&started)?;letexit=|app:&AppHandle|app.exit(0);\
+                      accompany(app.handle(),&raise_request,&started,checked.clone(),raise,exit,);";
+        assert!(source.contains(begins), "{source}");
+        assert!(source.contains("QUITifstarted.may_quit()=>app.exit(0),"));
         let quit = "letfailed=self_check::quits_a_failed_check(&event,seen.as_deref());\
-                    on_event(app,event,kept.as_deref());iffailed{process::exit(1);}";
+                    on_event(app,event,kept.as_ref());iffailed{process::exit(1);}";
         assert!(source.contains(quit), "{source}");
+    }
+
+    #[test]
+    fn t_fsm_326_a_start_without_an_answer_opens_no_log() {
+        let temp = Temp::new("no-answer");
+        let dir = DataDir::open(Some(&temp.0)).unwrap();
+        let _first = InstanceLock::take(&dir).unwrap();
+        for (is_restart, seconds) in [(true, 30), (false, 10)] {
+            failure(open(&temp.0, is_restart, after(seconds)));
+            assert!(!temp.0.join("logs").exists(), "{is_restart}");
+        }
     }
 
     #[test]
@@ -531,7 +790,7 @@ mod tests {
         let (app, window) = app();
         let destroyed = Arc::new(AtomicBool::new(false));
         let by_hand = destroyed.clone();
-        run_loop(app, Some(engine.clone()), move || {
+        run_loop(app, Some(ended(Some(engine.clone()))), move || {
             window.close().unwrap();
             // The mock loop takes a message a second.
             thread::sleep(Duration::from_millis(2_500));
@@ -544,37 +803,212 @@ mod tests {
         assert!(matches!(asked, Err(EngineError::Stopped)), "{asked:?}");
     }
 
+    /// Nothing holds the data directory, or its engine did not start.
     #[test]
     fn without_an_engine_the_window_closes() {
-        let (app, window) = app();
-        let destroyed = Arc::new(AtomicBool::new(false));
-        let by_hand = destroyed.clone();
-        run_loop(app, None, move || {
-            window.close().unwrap();
-            // Only a close that was held back leaves the loop running until here.
-            thread::sleep(Duration::from_secs(10));
-            by_hand.store(true, Ordering::SeqCst);
-            let _ = window.destroy();
-        });
-        assert!(!destroyed.load(Ordering::SeqCst), "the close was held back");
+        for started in [None, Some(ended(None))] {
+            let (app, window) = app();
+            let destroyed = Arc::new(AtomicBool::new(false));
+            let by_hand = destroyed.clone();
+            run_loop(app, started, move || {
+                window.close().unwrap();
+                // Only a close that was held back leaves the loop running until here.
+                thread::sleep(Duration::from_secs(10));
+                by_hand.store(true, Ordering::SeqCst);
+                let _ = window.destroy();
+            });
+            assert!(!destroyed.load(Ordering::SeqCst), "the close was held back");
+        }
+    }
+
+    /// The limit only turns something that never comes into a failed test.
+    fn comes(what: impl Fn() -> bool) -> bool {
+        (0..1_000).any(|_| {
+            thread::sleep(Duration::from_millis(10));
+            what()
+        })
     }
 
     #[test]
-    fn a_raise_request_is_removed_once_the_window_is_raised() {
+    fn t_rel_016_a_second_start_is_answered_while_the_data_is_still_checked() {
         let temp = Temp::new("raise");
         let request = temp.0.join("raise.request");
         let (app, _window) = app();
-        let (handle, watched) = (app.handle().clone(), request.clone());
-        thread::spawn(move || watch(&handle, &watched));
-        for _ in 0..2 {
-            fs::write(&request, "").unwrap();
-            for _ in 0..500 {
-                if !request.exists() {
-                    break;
-                }
-                thread::sleep(Duration::from_millis(10));
+        let started = Started::default();
+        accompany(app.handle(), &request, &started, None, raise, |_| ());
+        for engine in [None, Some(engine(&temp))] {
+            if engine.is_some() {
+                started.end(engine);
             }
-            assert!(!request.exists());
+            for _ in 0..2 {
+                fs::write(&request, "").unwrap();
+                assert!(comes(|| !request.exists()));
+            }
         }
+        started.wait().unwrap().shutdown().unwrap();
+    }
+
+    /// It has let go of the data directory, so a request there is for another process.
+    #[test]
+    fn t_rel_016_an_app_whose_engine_did_not_start_answers_no_second_start() {
+        let temp = Temp::new("raise-failed");
+        let request = temp.0.join("raise.request");
+        let (app, _window) = app();
+        accompany(app.handle(), &request, &ended(None), None, raise, |_| ());
+        fs::write(&request, "").unwrap();
+        thread::sleep(LOOK * 5);
+        assert!(request.exists());
+    }
+
+    /// The second start would end, and the owner would see no window at all.
+    #[test]
+    fn t_rel_016_a_request_stays_as_long_as_the_window_cannot_be_raised() {
+        let temp = Temp::new("not-raised");
+        let request = temp.0.join("raise.request");
+        let (app, _window) = app();
+        let can = Arc::new(AtomicBool::new(false));
+        let shows = can.clone();
+        let raise = move |_: &AppHandle<_>| match shows.load(Ordering::SeqCst) {
+            true => Ok(()),
+            false => Err(tauri::Error::WindowNotFound),
+        };
+        accompany(
+            app.handle(),
+            &request,
+            &Started::default(),
+            None,
+            raise,
+            |_| (),
+        );
+        fs::write(&request, "").unwrap();
+        thread::sleep(LOOK * 5);
+        assert!(request.exists());
+        can.store(true, Ordering::SeqCst);
+        assert!(comes(|| !request.exists()));
+    }
+
+    /// The system's own quit, while the data is still checked. After the end nothing runs, so the
+    /// second start has to say that.
+    #[test]
+    fn t_rel_016_an_app_that_is_ending_answers_no_second_start() {
+        let temp = Temp::new("raise-ending");
+        let request = temp.0.join("raise.request");
+        let (engine, started) = (engine(&temp), Started::default());
+        let (app, window) = app();
+        accompany(app.handle(), &request, &started, None, raise, |_| ());
+        let (start, left) = (started.clone(), request.clone());
+        let (send, seen) = channel();
+        run_loop(app, Some(started.clone()), move || {
+            window.destroy().unwrap();
+            let is_ending = comes(|| start.is_ending());
+            fs::write(&left, "").unwrap();
+            thread::sleep(LOOK * 5);
+            send.send((is_ending, left.exists())).unwrap();
+            // The loop waits for this, so what was seen is judged after it.
+            start.end(Some(engine));
+        });
+        let (is_ending, stays) = seen.recv().unwrap();
+        assert!(is_ending, "it waits for the start and does not say so");
+        assert!(stays, "it said that it has raised its window");
+    }
+
+    /// The owner may have closed it while the data was checked, and only it says what happened.
+    #[test]
+    fn the_window_comes_back_when_the_engine_did_not_start() {
+        let temp = Temp::new("comes-back");
+        let (app, _window) = app();
+        let (started, (send, raised)) = (Started::default(), channel());
+        let raise = move |_: &AppHandle<_>| {
+            send.send(()).unwrap();
+            Ok(())
+        };
+        let request = temp.0.join("raise.request");
+        accompany(app.handle(), &request, &started, None, raise, |_| ());
+        assert!(raised.recv_timeout(LOOK * 2).is_err());
+        started.end(None);
+        raised.recv_timeout(Duration::from_secs(60)).unwrap();
+    }
+
+    /// An update that is cut short would have to begin again at the next start (19 §4).
+    #[test]
+    fn a_quit_while_the_data_is_checked_waits_for_the_end_of_the_start() {
+        for (has_engine, quits) in [(true, true), (false, true), (true, false), (false, false)] {
+            let temp = Temp::new(&format!("quit-{has_engine}-{quits}"));
+            let engine = has_engine.then(|| engine(&temp));
+            let (app, _window) = app();
+            let (started, request) = (Started::default(), temp.0.join("raise.request"));
+            let (send, exits) = channel();
+            accompany(app.handle(), &request, &started, None, raise, move |_| {
+                send.send(()).unwrap();
+            });
+            if quits {
+                assert!(!started.may_quit());
+            }
+            assert!(exits.recv_timeout(LOOK * 2).is_err());
+            started.end(engine);
+            // Without a Quit the other end of the channel is dropped, and nothing was sent.
+            assert_eq!(exits.recv_timeout(Duration::from_secs(60)).is_ok(), quits);
+            assert!(started.may_quit());
+        }
+    }
+
+    /// Nobody is there who reads the start screen.
+    #[test]
+    fn a_self_check_whose_engine_did_not_start_ends_the_app() {
+        let temp = Temp::new("check-failed");
+        let (app, _window) = app();
+        let result = temp.0.join("result.json");
+        let check = Check::new(self_check::Step::First, result, &temp.0, false);
+        let (check, request) = (Some(Arc::new(check)), temp.0.join("raise.request"));
+        let (send, exits) = channel();
+        accompany(
+            app.handle(),
+            &request,
+            &ended(None),
+            check,
+            raise,
+            move |_| {
+                send.send(()).unwrap();
+            },
+        );
+        exits.recv_timeout(Duration::from_secs(60)).unwrap();
+    }
+
+    /// The system's own quit asks nobody, so its last event waits. A closed window is only hidden.
+    #[test]
+    fn the_end_of_the_app_waits_for_the_start_and_ends_its_engine() {
+        let temp = Temp::new("system-quit");
+        let (engine, started) = (engine(&temp), Started::default());
+        let (start, given) = (started.clone(), engine.clone());
+        let (app, window) = app();
+        let [closed, has_started] = [(); 2].map(|()| Arc::new(AtomicBool::new(false)));
+        let (by_hand, at_last) = (closed.clone(), has_started.clone());
+        run_loop(app, Some(started), move || {
+            window.close().unwrap();
+            // The mock loop takes a message a second.
+            thread::sleep(Duration::from_millis(2_500));
+            by_hand.store(true, Ordering::SeqCst);
+            window.destroy().unwrap();
+            thread::sleep(Duration::from_millis(2_500));
+            at_last.store(true, Ordering::SeqCst);
+            start.end(Some(given));
+        });
+        assert!(closed.load(Ordering::SeqCst), "the window was closed");
+        assert!(has_started.load(Ordering::SeqCst), "it did not wait");
+        let asked = engine.dispatch(r#"{"op":"system.version","request":{}}"#);
+        assert!(matches!(asked, Err(EngineError::Stopped)), "{asked:?}");
+    }
+
+    /// Or a Quit would wait for ever.
+    #[test]
+    fn a_start_that_panics_has_ended_too() {
+        let (started, (send, waited)) = (Started::default(), channel());
+        let starts = started.clone();
+        let _bridge = Bridge::starting(Arc::new(SystemClock::start()), move || {
+            starts.run(|| panic!("the start panics"))?;
+            Err(String::new())
+        });
+        thread::spawn(move || send.send(started.wait().is_none()));
+        assert!(waited.recv_timeout(Duration::from_secs(60)).unwrap());
     }
 }

@@ -8,21 +8,21 @@
 #[cfg(test)]
 mod tests;
 
-use super::{IntegrityError, check, check_file, connection};
-use crate::copy::{CopyError, Partial, beside, copy_pages, last_seq, replace, sync_name};
+use super::{IntegrityError, check, check_file, connection, is_surely_empty};
+use crate::copy::{CopyError, Partial, copy_pages, log_of, replace, sync_name};
 use crate::instance::InstanceLock;
 use crate::open::{MAIN, OpenError, migrate, without_log};
 use crate::paths::DataDir;
 use crate::read::Reader;
 use crate::rebuild::{self, RebuildError, rebuild};
 use intellect_core::event::{EventType, Stream, UpdateStateChanged};
-use rusqlite::config::DbConfig;
+use intellect_core::id::canonical_text;
 use rusqlite::{OptionalExtension, params};
 use rusqlite_migration::M;
 use std::error::Error;
 use std::fmt;
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 /// How many copies stay when none is needed any more (10 §5).
@@ -111,7 +111,10 @@ impl Update<'_> {
         settings: impl FnOnce(&mut Reader) -> Result<(), E>,
     ) -> Result<bool, UpdateError> {
         let Some(found) = self.look().map_err(|error| self.not_opened(error))? else {
-            return Ok(self.build.is_some());
+            return match self.missing() {
+                Some(error) => Err(error),
+                None => Ok(self.build.is_some()),
+            };
         };
         let latest = self.migrations.len();
         if found.version > latest {
@@ -171,26 +174,47 @@ impl Update<'_> {
     fn not_opened(&self, error: OpenError) -> UpdateError {
         let newest = self.copies().ok().and_then(|mut copies| copies.pop());
         UpdateError::NotOpened {
-            error,
+            live: self.dir.intellect_db(),
+            error: Box::new(error),
             copy: newest.map(|copy| copy.path),
         }
+    }
+
+    /// Without a database this is a first start only when it is sure that there is no copy of one
+    /// and that it has left no log.
+    fn missing(&self) -> Option<UpdateError> {
+        let live = self.dir.intellect_db();
+        let journal = Some(log_of(&live, "-journal"));
+        let journal = journal.filter(|journal| !is_of_a_first_start(journal));
+        let logs = [Some(log_of(&live, "-wal")), journal];
+        // The log of a file with something in it was read together with it.
+        let is_left = |log: &PathBuf| is_surely_empty(&live) && !is_surely_empty(log);
+        let log = logs.into_iter().flatten().find(is_left);
+        let copies = self.copies();
+        let copy = copies.map(|mut copies| copies.pop().map(|copy| Newest::of(copy.path)));
+        if log.is_none() && matches!(copy, Ok(None)) {
+            return None;
+        }
+        Some(UpdateError::Missing {
+            live,
+            log,
+            copy: Box::new(copy),
+        })
     }
 
     fn at(&self, step: Step, path: &Path) -> Result<(), Cause> {
         (self.before)(step).map_err(|error| not_written(path, error))
     }
 
-    /// `None` when there is no file, or one in which nothing was ever made. It changes nothing.
+    /// `None` when there is no file, or one in which nothing was ever made. It changes nothing:
+    /// only a migration that was cut short is taken back, by SQLite itself.
     fn look(&self) -> Result<Option<Found>, OpenError> {
         let path = self.dir.intellect_db();
-        if matches!(path.try_exists(), Ok(false)) {
+        // SQLite deletes the log of an empty file when it opens it.
+        if is_surely_empty(&path) {
             return Ok(None);
         }
-        // SQLite would move the log into the file when the last connection is closed.
-        let log = fs::metadata(beside(&path, "-wal"));
-        let has_log = log.is_ok_and(|log| log.len() > 0);
         let db = connection(&path)?;
-        db.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, has_log)?;
         let version = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
         let sql = "SELECT EXISTS (SELECT 1 FROM sqlite_schema)";
         if version == 0 && !db.query_row(sql, [], |row| row.get(0))? {
@@ -299,7 +323,7 @@ impl Update<'_> {
     /// Puts the data from before the last migration back, if no build has journaled its version
     /// since. It is of the schema that this start found, or of an older one: a later build can have
     /// left a copy of a newer schema. Only a copy that ends at the last record of the file goes back:
-    /// a file that goes on holds records that the copy lacks. With an error comes the copy that stays.
+    /// any other file can hold records that the copy lacks. With an error comes the copy that stays.
     fn undo(&self, found: &Found) -> Result<(), (PathBuf, Box<NotBack>)> {
         let newer = self.migrations.len().min(found.version + 1);
         let copies = self.copies_before(newer, found.last_build_seq);
@@ -309,22 +333,38 @@ impl Update<'_> {
             return Ok(());
         };
         let live = self.dir.intellect_db();
-        let last = match connection(&live).and_then(|db| Ok(last_seq(&db)?)) {
+        let last = match LastRecord::of(&live) {
             Ok(last) => last,
             Err(error) => {
                 let why = NotBack::NotRead { live, error };
                 return Err((newest.path.clone(), Box::new(why)));
             }
         };
-        let copied = newest.seq;
-        let mut why = (newest, NotBack::OtherRecords { live, last, copied });
-        for copy in copies.iter().rev().filter(|copy| copy.seq == last) {
-            match self.put_back(&copy.path) {
+        let mut failed = None;
+        for copy in copies.iter().rev().filter(|copy| copy.seq == last.seq) {
+            let back = match LastRecord::of(&copy.path) {
+                Ok(copied) if copied == last => self.put_back(&copy.path),
+                Ok(_) => continue,
+                Err(error) => Err(Cause::CopyDamaged(IntegrityError::Open(error))),
+            };
+            match back {
                 Ok(()) => return Ok(()),
-                Err(error) => why = (copy, NotBack::Failed(error)),
+                // The first one is the data from before this update.
+                Err(error) => {
+                    failed.get_or_insert((copy.path.clone(), NotBack::Failed(error)));
+                }
             }
         }
-        Err((why.0.path.clone(), Box::new(why.1)))
+        // One that failed can go back later, so it is named before one that never may.
+        let (copy, why) = failed.unwrap_or_else(|| {
+            let copied = LastRecord::of(&newest.path).unwrap_or(LastRecord {
+                seq: newest.seq,
+                event_id: None,
+            });
+            let why = NotBack::OtherRecords { live, last, copied };
+            (newest.path.clone(), why)
+        });
+        Err((copy, Box::new(why)))
     }
 
     /// The copies from before a schema of this version that no build has journaled its version
@@ -339,13 +379,18 @@ impl Update<'_> {
     fn copies(&self) -> Result<Vec<Copy>, Cause> {
         let folder = self.dir.backups();
         let entries = match fs::read_dir(&folder) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            // Not a link that leads nowhere: the folder can lie on a disk that is away.
+            Err(error) if error.kind() == io::ErrorKind::NotFound && !folder.is_symlink() => {
+                return Ok(Vec::new());
+            }
             entries => entries,
         };
         let paths = entries.and_then(|entries| {
             let paths = entries.map(|entry| {
-                let entry = entry?;
-                Ok(entry.file_type()?.is_file().then(|| entry.path()))
+                let path = entry?.path();
+                // A link counts as what it leads to, and as a copy when it leads nowhere.
+                let is_none = fs::metadata(&path).is_ok_and(|file| !file.is_file());
+                Ok((!is_none).then_some(path))
             });
             paths.collect::<io::Result<Vec<Option<PathBuf>>>>()
         });
@@ -392,6 +437,51 @@ impl Update<'_> {
     }
 }
 
+/// Where a journal ends. Two that end at the same record hold the same records.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LastRecord {
+    /// 0 for an empty journal.
+    seq: u64,
+    /// `None` for an empty journal, and for a file that cannot say it.
+    event_id: Option<[u8; 16]>,
+}
+
+impl LastRecord {
+    fn of(path: &Path) -> Result<Self, OpenError> {
+        let sql = "SELECT seq, event_id FROM journal ORDER BY seq DESC LIMIT 1";
+        let last = connection(path)?.query_row(sql, [], |row| {
+            Ok(Self {
+                seq: row.get(0)?,
+                event_id: Some(row.get(1)?),
+            })
+        });
+        Ok(last.optional()?.unwrap_or(Self {
+            seq: 0,
+            event_id: None,
+        }))
+    }
+}
+
+/// The newest copy, for the owner who has to look for the records.
+#[derive(Debug)]
+pub struct Newest {
+    copy: PathBuf,
+    /// The time of its last record, or why the copy cannot be read.
+    is_from: Result<String, OpenError>,
+}
+
+impl Newest {
+    fn of(copy: PathBuf) -> Self {
+        let sql = "SELECT strftime('%Y-%m-%d %H:%M UTC', ts_ns / 1000000000, 'unixepoch') \
+                   FROM journal ORDER BY seq DESC LIMIT 1";
+        let time = connection(&copy).and_then(|db| Ok(db.query_row(sql, [], |row| row.get(0))?));
+        Self {
+            copy,
+            is_from: time,
+        }
+    }
+}
+
 impl Copy {
     /// `None` for a file that is no such copy.
     fn read(path: PathBuf) -> Option<Self> {
@@ -412,14 +502,31 @@ fn not_written(path: &Path, error: io::Error) -> Cause {
     Cause::Copy(CopyError::File(path.to_owned(), error))
 }
 
+/// Whether this rollback journal takes back the first transaction of a first start that was killed.
+/// It holds nothing else then. Its bytes 16 to 19 are the pages that the database had before.
+fn is_of_a_first_start(journal: &Path) -> bool {
+    let mut header = [0; 20];
+    let read = fs::File::open(journal).and_then(|mut file| file.read_exact(&mut header));
+    read.is_ok() && header.ends_with(&[0; 4])
+}
+
 /// Why no engine starts on this data.
 #[derive(Debug)]
 pub enum UpdateError {
-    /// The file does not say what it is. Nothing was changed. `copy` is the newest one, when there
-    /// is one.
+    /// The file does not say what it is: the damaged database of 25 §7, and no failed update.
+    /// Nothing was changed. `copy` is the newest one, when there is one.
     NotOpened {
-        error: OpenError,
+        live: PathBuf,
+        error: Box<OpenError>,
         copy: Option<PathBuf>,
+    },
+    /// REFUSED: `live` is not there or empty, and this is no first start. Nothing was changed.
+    /// `log` is what it left, and can hold records that no copy has. The error says why nobody can
+    /// tell whether there is a copy.
+    Missing {
+        live: PathBuf,
+        log: Option<PathBuf>,
+        copy: Box<Result<Option<Newest>, Cause>>,
     },
     /// The integrity check failed on a database that this build has journaled its version in.
     Integrity(IntegrityError),
@@ -448,8 +555,8 @@ pub enum NotBack {
     /// `copied`. Nothing was replaced.
     OtherRecords {
         live: PathBuf,
-        last: u64,
-        copied: u64,
+        last: LastRecord,
+        copied: LastRecord,
     },
     /// Nobody can tell how far the journal of the file goes. Nothing was replaced.
     NotRead {
@@ -473,19 +580,62 @@ pub enum Cause {
     Settings(Box<dyn Error + Send + Sync>),
 }
 
-/// The sentences of 25 §5. The open positions come with M1-38.
+/// The one way on without the records, until a restore has its text (25 §8).
+fn start_again(live: &Path) -> String {
+    let folder = live.parent().unwrap_or(live).display();
+    format!("move the whole folder \"{folder}\" away and start again with a new one.")
+}
+
+/// The sentences of 25 §5 and §7. The open positions come with M1-38.
 impl fmt::Display for UpdateError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        const POSITIONS: &str = "Nothing was changed, and no stop runs now. Check your open \
+                                 positions in the broker's own app now. To close one there, first \
+                                 cancel its resting orders.";
         match self {
-            Self::NotOpened { error, copy } => {
-                error.fmt(f)?;
-                let Some(copy) = copy else { return Ok(()) };
+            Self::NotOpened { live, error, copy } => {
+                write!(f, "your records cannot be read: {error}. {POSITIONS} ")?;
+                if let Some(copy) = copy {
+                    let copy = copy.display();
+                    write!(f, "The newest copy of the records is \"{copy}\". ")?;
+                    f.write_str("It can lack the newest ones. ")?;
+                }
+                let again = start_again(live);
                 write!(
                     f,
-                    ". Nothing was changed, and no stop runs now. Keep the file. The newest copy \
-                     from before an update is \"{}\". It can lack records.",
-                    copy.display()
+                    "Keep the data folder as it is. To go on without these records, {again}"
                 )
+            }
+            Self::Missing { live, log, copy } => {
+                let (file, again) = (live.display(), start_again(live));
+                write!(
+                    f,
+                    "your records are missing: \"{file}\" is not there or empty. {POSITIONS} "
+                )?;
+                if let Some(log) = log {
+                    let log = log.display();
+                    write!(
+                        f,
+                        "Its log \"{log}\" is still there and can hold the newest "
+                    )?;
+                    f.write_str("records, so keep it. ")?;
+                }
+                match copy.as_ref() {
+                    Ok(None) => {}
+                    Ok(Some(Newest { copy, is_from })) => {
+                        let copy = copy.display();
+                        write!(f, "The newest copy of the records is \"{copy}\", ")?;
+                        match is_from {
+                            Ok(time) => write!(f, "from {time}. It can lack the newest ones. "),
+                            Err(error) => write!(f, "but it cannot be read: {error}. "),
+                        }?;
+                    }
+                    Err(error) => write!(
+                        f,
+                        "Nobody can tell whether there is a copy of the records: {error}. "
+                    )?,
+                }
+                write!(f, "If you moved intellect.db, put it back. If not, {again}")
             }
             Self::Integrity(error) => error.fmt(f),
             Self::Refused { needed } => {
@@ -514,16 +664,32 @@ impl fmt::Display for UpdateError {
                 )?;
                 let copy = copy.display();
                 match &**why {
+                    // Neither space nor the same build helps here.
+                    NotBack::Failed(Cause::CopyDamaged(_)) => write!(
+                        f,
+                        "That copy is \"{copy}\". Keep it and the rest of the data folder as they \
+                         are. The earlier build does not help; a corrected build is needed."
+                    ),
                     NotBack::Failed(_) => write!(
                         f,
                         "That data is in \"{copy}\". Keep it, free disk space and open this same \
                          build again. The earlier build does not help yet."
                     ),
-                    NotBack::OtherRecords { live, .. } | NotBack::NotRead { live, .. } => write!(
+                    NotBack::OtherRecords { live, .. } => write!(
                         f,
                         "Both files stay: \"{}\" and the copy \"{copy}\". Keep both. The earlier \
                          build does not help; a corrected build is needed.",
                         live.display()
+                    ),
+                    // No build helps here.
+                    NotBack::NotRead { live, .. } => write!(
+                        f,
+                        "Both files stay: \"{}\" and the copy \"{copy}\". The copy can lack the \
+                         newest records. To close a position in the broker's own app, first \
+                         cancel its resting orders. Keep the data folder as it is. To go on \
+                         without these records, {}",
+                        live.display(),
+                        start_again(live)
                     ),
                 }
             }
@@ -539,12 +705,24 @@ impl fmt::Display for NotBack {
         match self {
             Self::Failed(error) => write!(f, "could not be put back: {error}")?,
             Self::OtherRecords { last, copied, .. } => {
-                write!(
-                    f,
-                    "was not put back: your data ends at record {last} and the copy at record \
-                     {copied}"
-                )?;
-                if last > copied {
+                let (seq, copied_seq) = (last.seq, copied.seq);
+                f.write_str("was not put back: your data ")?;
+                if let (true, Some(id), Some(copied)) =
+                    (seq == copied_seq, last.event_id, copied.event_id)
+                {
+                    let [id, copied] = [id, copied].map(|id| canonical_text(&id));
+                    write!(
+                        f,
+                        "and the copy both end at record {seq}, but it is not the same one: {id} \
+                         and {copied}"
+                    )?;
+                } else {
+                    write!(
+                        f,
+                        "ends at record {seq} and the copy at record {copied_seq}"
+                    )?;
+                }
+                if seq > copied_seq {
                     f.write_str(", so your data holds records that the copy lacks")?;
                 }
             }

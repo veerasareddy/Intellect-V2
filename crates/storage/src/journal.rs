@@ -1472,6 +1472,26 @@ mod tests {
         writer.wait_durable(2).unwrap();
     }
 
+    /// The text of the error leaves it out. The test is here because the log is.
+    #[test]
+    fn the_log_says_what_the_check_of_a_start_found() {
+        let temp = Temp::new("check-found");
+        let writer = JournalWriter::start(&temp.0, 0).unwrap();
+        writer.append(record(1)).unwrap();
+        writer.shutdown().unwrap();
+        let sql = "PRAGMA writable_schema = ON; UPDATE sqlite_schema \
+                   SET sql = replace(sql, '(idempotency_key)', '(event_id)') \
+                   WHERE name = 'journal_idempotency'";
+        temp.reader().execute_batch(sql).unwrap();
+        logged();
+        crate::boot::check(&temp.0).unwrap_err();
+        let line = format!(
+            "ERROR \"{}\" is damaged: row 1 missing from index journal_idempotency",
+            temp.0.intellect_db().display()
+        );
+        assert_eq!(logged(), [line]);
+    }
+
     /// Makes the call while the writer stands still, and only after that lets the writer go on with
     /// `free`. The limit turns a call that waits for the writer into a failure.
     fn while_it_stands_still<T: Send>(call: impl FnOnce() -> T + Send, free: impl FnOnce()) -> T {

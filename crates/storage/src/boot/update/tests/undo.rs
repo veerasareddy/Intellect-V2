@@ -226,6 +226,97 @@ fn t_fsm_360_a_copy_never_takes_the_place_of_fewer_records_either() {
     assert_eq!(last_seq(&temp.0), 119);
 }
 
+/// The migrated file with another record in the place of the last one of its copy, as when both
+/// went on for themselves after a folder was copied.
+fn with_another_last_record(test: &str) -> (Temp, PathBuf) {
+    let (temp, _) = migrated(test);
+    let copy = temp.copy();
+    temp.edit("DROP TRIGGER journal_no_delete; DELETE FROM journal WHERE seq = 120");
+    journal_more(&temp, 1);
+    assert_eq!(last_seq(&temp.0), RECORDS);
+    (temp, copy)
+}
+
+fn event_id(number: u64) -> String {
+    let record = version(number);
+    intellect_core::id::canonical_text(record.event_id.as_bytes())
+}
+
+#[test]
+fn t_fsm_360_a_copy_never_takes_the_place_of_another_record_with_the_same_number() {
+    let (temp, copy) = with_another_last_record("other-record");
+    let before = fs::read(temp.0.intellect_db()).unwrap();
+    for _ in 0..2 {
+        let (opened, steps) = failing(Some(BUILD)).open(&temp);
+        assert_eq!(steps, [Step::Rebuild]);
+        let text = assert_both_stay(&temp, opened, &copy);
+        let why = format!(
+            "Your data from before the update was not put back: your data and the copy both end \
+             at record 120, but it is not the same one: {} and {}. ",
+            event_id(50_000 + RECORDS),
+            event_id(RECORDS)
+        );
+        assert!(text.contains(&why), "{text}");
+        assert!(fs::read(temp.0.intellect_db()).unwrap() == before);
+    }
+}
+
+/// The name of a copy says how far it goes, and the file itself decides.
+#[test]
+fn t_fsm_360_a_copy_that_ends_before_its_name_says_does_not_go_back() {
+    let (temp, _) = migrated("other-name");
+    let db = Connection::open(temp.copy()).unwrap();
+    db.execute_batch("DROP TRIGGER journal_no_delete; DELETE FROM journal WHERE seq = 120")
+        .unwrap();
+    drop(db);
+    let text = assert_both_stay(&temp, failing(Some(BUILD)).open(&temp).0, &temp.copy());
+    let why = "your data ends at record 120 and the copy at record 119, so your data holds";
+    assert!(text.contains(why), "{text}");
+}
+
+/// The newest copy has a last record of its own, and the one before it that of the file.
+#[test]
+fn t_fsm_337_the_copy_with_the_same_last_record_goes_back_also_beside_another_one() {
+    let (temp, before) = migrated("one-of-two");
+    let (other, _) = with_another_last_record("one-of-two-other");
+    let name = format!("before-update_schema-2_seq-120_by-{LATER}.db");
+    let newest = temp.0.backups().join(name);
+    fs::copy(other.0.intellect_db(), &newest).unwrap();
+    // While the right one cannot go back, the message names it and says that free space helps.
+    let start = Start {
+        before: &full(Step::EndLog),
+        ..failing(Some(BUILD))
+    };
+    let error = start.open(&temp).0.unwrap_err();
+    let UpdateError::NotPutBack { copy, why, .. } = &error else {
+        panic!("{error:?}");
+    };
+    assert!(copy.ends_with(format!("before-update_schema-1_seq-120_by-{BUILD}.db")));
+    assert!(matches!(**why, NotBack::Failed(_)), "{why:?}");
+
+    let opened = failing(Some(BUILD)).open(&temp).0;
+    assert_not_updated(&temp, opened, &before);
+    assert_eq!(temp.copies().len(), 2);
+}
+
+#[test]
+fn t_fsm_360_a_copy_that_could_go_back_is_named_before_one_that_must_not() {
+    let (temp, _) = migrated("failed-first");
+    let (other, _) = with_another_last_record("failed-first-other");
+    let older = temp
+        .0
+        .backups()
+        .join("before-update_schema-0_seq-120_by-x.db");
+    fs::copy(other.0.intellect_db(), older).unwrap();
+    let start = Start {
+        before: &full(Step::EndLog),
+        ..failing(Some(BUILD))
+    };
+    let error = start.open(&temp).0.unwrap_err();
+    let named = format!("before-update_schema-1_seq-120_by-{BUILD}.db\". Keep it, free disk");
+    assert!(error.to_string().contains(&named), "{error}");
+}
+
 #[test]
 fn t_fsm_360_a_file_that_cannot_be_read_is_not_replaced() {
     let temp = Temp::first_build("not-read");
@@ -249,19 +340,22 @@ fn t_fsm_360_a_file_that_cannot_be_read_is_not_replaced() {
     let text = assert_both_stay(&temp, opened, &newest);
     let why = "nobody can tell which records your data holds: cannot open the database: ";
     assert!(text.contains(why), "{text}");
+    // No build helps here, so it offers what it offers for a damaged database (25 §5).
+    assert!(!text.contains("build"), "{text}");
+    let end = format!(
+        " The copy can lack the newest records. To close a position in the broker's own app, \
+         first cancel its resting orders. Keep the data folder as it is. To go on without these \
+         records, move the whole folder \"{}\" away and start again with a new one.",
+        temp.0.path().display()
+    );
+    assert!(text.ends_with(&end), "{text}");
 
     // The next start does not know the build of the file.
     let live = fs::read(temp.0.intellect_db()).unwrap();
     let (opened, steps) = Start::of(BUILD).open(&temp);
     assert_eq!(steps, []);
-    let text = opened.unwrap_err().to_string();
-    assert!(text.starts_with("cannot open the database: "), "{text}");
-    let end = format!(
-        ". Nothing was changed, and no stop runs now. Keep the file. The newest copy from before \
-         an update is \"{}\". It can lack records.",
-        newest.display()
-    );
-    assert!(text.ends_with(&end), "{text}");
+    let error = opened.unwrap_err();
+    assert!(matches!(error, UpdateError::NotOpened { .. }), "{error:?}");
     assert!(fs::read(temp.0.intellect_db()).unwrap() == live);
     assert!(contents(&newest) == before);
 }
@@ -282,6 +376,9 @@ fn t_fsm_360_a_file_that_is_gone_is_not_replaced() {
     let why = "nobody can tell which records your data holds: cannot open the database: ";
     assert!(text.contains(why), "{text}");
     assert!(!temp.0.intellect_db().exists());
+    // The next start takes the folder for no new one.
+    let error = Start::of(BUILD).open(&temp).0.unwrap_err();
+    assert!(matches!(error, UpdateError::Missing { .. }), "{error:?}");
 }
 
 /// `integrity_check` finds nothing in such a copy, the checksums of the journal do.
@@ -369,7 +466,38 @@ fn t_fsm_337_the_next_copy_with_the_same_records_goes_back_for_a_damaged_one() {
         let error = opened.unwrap_err();
         assert!(matches!(error, UpdateError::NotPutBack { .. }), "{error}");
         assert_eq!(temp.live().0, MAIN.len());
+        // Nobody frees disk space for a damaged copy.
+        assert!(!error.to_string().contains("disk"), "{error}");
     }
+}
+
+/// Its records are not other ones: nobody can say which it has.
+#[test]
+fn t_fsm_360_a_copy_that_cannot_be_opened_is_a_damaged_one() {
+    let (temp, _) = migrated("copy-not-opened");
+    fs::write(temp.copy(), "text and no database").unwrap();
+    let error = failing(Some(BUILD)).open(&temp).0.unwrap_err();
+    let damaged = "put back: the copy of your data is damaged: cannot open the database: ";
+    assert!(error.to_string().contains(damaged), "{error}");
+    assert_eq!(temp.live().0, MAIN.len());
+}
+
+/// The copy from before this update is the one that the owner has to keep.
+#[test]
+fn t_fsm_360_of_two_copies_that_cannot_go_back_the_newest_schema_is_named() {
+    let (temp, _) = migrated("first-named");
+    let newest = temp.copy();
+    let older = format!("before-update_schema-0_seq-{RECORDS}_by-x.db");
+    fs::copy(&newest, temp.0.backups().join(older)).unwrap();
+    let start = Start {
+        before: &full(Step::EndLog),
+        ..failing(Some(BUILD))
+    };
+    let error = start.open(&temp).0.unwrap_err();
+    let UpdateError::NotPutBack { copy, .. } = &error else {
+        panic!("{error:?}");
+    };
+    assert_eq!(*copy, newest);
 }
 
 #[test]

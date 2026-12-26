@@ -2,7 +2,7 @@
 //! (REQ-API-008, 19 §1). `cargo xtask gen-contract` writes them, `cargo xtask check` compares them.
 
 use crate::envelope::{
-    Accepted, CommandEnvelope, EventEnvelope, Refusal, ShownReason, typescript_config,
+    Accepted, CommandEnvelope, EventEnvelope, Heartbeat, Refusal, ShownReason, typescript_config,
 };
 use crate::ops::config::{
     ConfigApply, ConfigDraftSaved, ConfigInForceItem, ConfigOutcome, ConfigSaveDraft,
@@ -40,6 +40,7 @@ fn declarations() -> Vec<String> {
         Refusal::decl(cfg),
         ShownReason::decl(cfg),
         EventEnvelope::<()>::decl(cfg),
+        Heartbeat::decl(cfg),
         SystemVersionRequest::decl(cfg),
         SystemVersion::decl(cfg),
         SystemStatusRequest::decl(cfg),

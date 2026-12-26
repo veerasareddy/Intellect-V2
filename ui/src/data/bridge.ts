@@ -7,7 +7,9 @@ import type {
   Accepted, CommandEnvelope, ConfigApply, ConfigDraftSaved, ConfigOutcome, ConfigSaveDraft, ConfigSection,
   ConfigSectionRequest, ConfigSnapshot, EventEnvelope, OwnerConfirmRecoveryCode, OwnerCreate, Refusal, SessionLogin,
   SessionLogout, SignedIn, SystemStatus, SystemStatusRequest, SystemVersion, SystemVersionRequest, Topic, TopicCall,
+  Heartbeat,
 } from '@/contract/types'
+import { after, createLink, type After } from './link'
 
 // The shell must register the same names and read the same arguments: `request` holds the JSON
 // body of a query, the envelope of a command or a transport call; `subscribe` also gets `channel`.
@@ -24,6 +26,7 @@ const CALL = {
   subscribe: 'subscribe',
   unsubscribe: 'unsubscribe',
   resync: 'resync',
+  heartbeat: 'heartbeat',
 } as const
 
 // What each operation and topic carries. A caller's schema must be of exactly the type named here.
@@ -49,6 +52,8 @@ export interface Transport {
   readonly channel: (onMessage: (message: unknown) => void) => unknown
   readonly now: () => number
   readonly randomBytes: (length: number) => Uint8Array
+  /** The timers of the link; without it those of the window. */
+  readonly after?: After
 }
 
 const TAURI: Transport = {
@@ -94,6 +99,12 @@ const EVENT = contractSchema<EventEnvelope<unknown>>()(z.strictObject({
   seq: z.int().nonnegative(),
   ts_ns: z.number(), // larger than a safe integer, so `z.int()` would refuse it (19 §1)
   data: z.unknown(),
+}))
+// No message of a topic, though it comes on the channel of one (19 §5).
+const HEARTBEAT = contractSchema<Heartbeat>()(z.strictObject({
+  v: z.number().refine((v): boolean => v === 1, 'unknown envelope version'),
+  kind: z.literal('heartbeat'),
+  ts_ns: z.number(),
 }))
 
 type Locked = (message: string) => void
@@ -175,18 +186,34 @@ function readMessage<S, D>(topic: Topic, schemas: TopicSchemas<S, D>, message: u
   return read.success ? { kind, seq, data: read.data } : mismatch(what, read.error)
 }
 
+// One link for each transport, so one for the page, however many bridges it makes.
+const links = new WeakMap<Transport, ReturnType<typeof createLink>>()
+function linkOf(transport: Transport) {
+  let link = links.get(transport)
+  if (link === undefined) {
+    link = createLink(transport.after ?? after, async () => {
+      const request: TopicCall = { op: 'heartbeat' }
+      const answer = await call(transport, request.op, { request }, DONE)
+      return answer.kind === 'refused' && answer.refusal.reason_code === 'NOT_LOGGED_IN'
+    })
+    links.set(transport, link)
+  }
+  return link
+}
+
 /**
  * Follows one topic. The first message must be a snapshot and each delta must have the last `seq`
  * plus one. Anything else (a gap, a repeat, a lower `seq`, a malformed message) asks for one
  * resync, and deltas are dropped until the next snapshot starts the count again. A topic that was
  * in step and leaves it at a delta says `stale` once; a malformed message is a bridge error. If the
  * snapshot that answers a resync is itself malformed, the error is shown and no second resync is
- * sent, so that the two sides cannot loop.
+ * sent, so that the two sides cannot loop. A stale link takes the topic out of step too (`link.ts`).
  */
 function subscribe<S, D>(transport: Transport, topic: Topic, schemas: TopicSchemas<S, D>, listener: (event: TopicEvent<S, D>) => void) {
   let next: number | null = null // null: waiting for a snapshot
   let resyncAsked = false
   let stopped = false
+  const link = linkOf(transport)
   const send = async (request: TopicCall, more: Record<string, unknown> = {}) => {
     const answer = await call(transport, request.op, { request, ...more }, DONE)
     if (answer.kind !== 'answer' && !stopped) listener(answer)
@@ -199,7 +226,21 @@ function subscribe<S, D>(transport: Transport, topic: Topic, schemas: TopicSchem
     const answer = await send({ op: 'resync', topic })
     if (answer.kind !== 'answer') resyncAsked = false // it did not happen: ask again next time
   }
+  const followed = link.follow({
+    drop: () => {
+      if (next === null) return false
+      next = null
+      listener({ kind: 'stale' })
+      return true
+    },
+    ask: () => { if (next === null) void resync() },
+  })
   const receive = (message: unknown) => {
+    // Before the check: the engine lives, also when the topic of this channel has just been left.
+    if (HEARTBEAT.safeParse(message).success) {
+      link.heard()
+      return
+    }
     if (stopped) return
     const read = readMessage(topic, schemas, message)
     if (read.kind === 'bridge_error' || read.kind === 'refused') {
@@ -212,12 +253,16 @@ function subscribe<S, D>(transport: Transport, topic: Topic, schemas: TopicSchem
     } else {
       next = read.seq + 1
       resyncAsked = false
+      if (read.kind === 'snapshot') followed.snapshot()
       listener(read.kind === 'snapshot' ? { kind: read.kind, data: read.data } : { kind: read.kind, data: read.data })
     }
   }
-  void send({ op: 'subscribe', topics: [topic] }, { channel: transport.channel(receive) })
+  void send({ op: 'subscribe', topics: [topic] }, { channel: transport.channel(receive) }).then((answer) => {
+    if (answer.kind === 'refused') followed.leave() // there is no subscription
+  })
   return () => {
     stopped = true
+    followed.leave()
     return send({ op: 'unsubscribe', topics: [topic] })
   }
 }
@@ -237,6 +282,8 @@ export function createBridge(transport: Transport = TAURI) {
       schemas: { readonly snapshot: Exact<Topics[K]['snapshot'], S>; readonly delta: Exact<Topics[K]['delta'], D> },
       listener: (event: TopicEvent<Topics[K]['snapshot'], Topics[K]['delta']>) => void,
     ) => subscribe<Topics[K]['snapshot'], Topics[K]['delta']>(transport, topic, schemas, listener),
+    /** Whether the engine has been silent for too long; the banner of REQ-UI-007 shows it. */
+    linkStale: () => linkOf(transport).stale(),
   }
 }
 

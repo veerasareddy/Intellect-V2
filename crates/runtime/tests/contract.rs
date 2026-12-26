@@ -73,6 +73,7 @@ impl InProcess {
                 let current = self.subscriptions.get(&topic);
                 self.engine.resync(current.copied())
             }
+            TopicCall::Heartbeat(_) => Ok(()),
         }
     }
 }
