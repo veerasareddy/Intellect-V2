@@ -141,10 +141,12 @@ fn t_fsm_025_what_waits_behind_a_lost_answer_is_not_sent_and_nothing_new_is_crea
 
     let refused = || not_done(Refusal::Because(hold()));
     let nothing_new = |desk: &mut Desk| {
+        let trade_id = desk.has_bought(5);
+        desk.wait(0);
         let before = format!("{:?}", desk.account);
         let approved = new_entry(desk);
         assert_eq!(desk.step(approved), refused());
-        assert_eq!(desk.sell(PROTECTION, 5), refused());
+        assert_eq!(desk.sell_of(trade_id, PROTECTION, 5), refused());
         assert_eq!(format!("{:?}", desk.account), before);
     };
     nothing_new(&mut desk);
@@ -581,6 +583,8 @@ fn t_fsm_025_an_early_list_without_the_order_lets_only_what_is_apart_go() {
         let contract = OTHER_CONTRACT.parse().unwrap();
         terms.contract.holding = Some(Holding::Contract(contract));
     });
+    // A sell of the owner, of what is held.
+    desk.has_bought(10);
     let other_side = among_all("H9", terms(Side::Sell, 10, 120), 0);
     let step = desk.step(listed(vec![elsewhere, other_side]));
     let expected = [not_found(&desk, order_id, 1), compared(&["H8", "H9"])];

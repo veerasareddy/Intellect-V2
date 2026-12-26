@@ -1,0 +1,691 @@
+//! What protects each trade (08 §Protection, 13 §1 to §3).
+//!
+//! Protection is a state that is wanted, and never an answer to one event: after every input the
+//! same function reads what the trade holds and what its sells can still fill, and says what is
+//! missing. Nothing else places, changes or ends a protective sell. It asks `Orders` for each order
+//! and each cancel, and sends nothing itself.
+
+use super::ledger::Allocation;
+use super::orders::{NewOrder, Order, Orders};
+use super::sell_bound::{Bound, executable_sell_qty, is_exit};
+use super::trade::Trades;
+use super::{Closed, Refusal, Turn};
+use intellect_core::config::SettingValue;
+use intellect_core::contract::AllocationId;
+use intellect_core::enums::Side;
+use intellect_core::event::{Event, ProtectionChanged, Record};
+use intellect_core::id::{IdError, OrderId, TradeId};
+use intellect_core::num::{Money, Pct, Px};
+use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
+use intellect_core::signal_types::{Adjustment, OrderPrice};
+use intellect_core::trading_types::{
+    CancelCause, DesiredTarget, Management, OrderMark, OrderPurpose, OrderState, OrderTerms,
+    ProtectionState, StandingExits, TimeInForce,
+};
+use std::collections::BTreeMap;
+use std::mem;
+use std::num::NonZeroU32;
+
+/// What every protective sell is for, until the shields change one (M1-32).
+const FOR_FILLS: OrderPurpose = OrderPurpose::Protect(OrderMark::FillProtection);
+
+#[derive(Debug, Default)]
+#[cfg_attr(test, derive(Clone))]
+pub(super) struct Protection {
+    guards: BTreeMap<TradeId, Guard>,
+}
+
+/// What protects one trade.
+#[derive(Debug)]
+#[cfg_attr(test, derive(Clone))]
+struct Guard {
+    state: ProtectionState,
+    /// The last record of it, without its adjustments.
+    said: ProtectionChanged,
+    /// What the last record before the start named as too many. It stands until the venue has sent
+    /// its list: before that nobody knows what became of the orders of others (10 §2).
+    from_before: Option<Reason>,
+    /// The adjustments that the records of the trade have.
+    adjusted: Vec<Adjustment>,
+    /// The protective order that could still fill after the last step.
+    order: Option<OrderId>,
+    refused: Option<Refused>,
+}
+
+/// What the venue or the re-check has refused. The same terms are not sent again. The tries of
+/// 13 §3a take the place of this (M1-30).
+#[derive(Clone, Debug)]
+struct Refused {
+    /// What was left of the order.
+    qty: u32,
+    price: OrderPrice,
+    reason: Reason,
+}
+
+enum Act {
+    Place(NewOrder),
+    /// The order goes, so that another one can come.
+    End(OrderId),
+    /// It was to go, and is what is wanted again before its cancel has left.
+    Keep(OrderId),
+}
+
+/// What an order that can still fill does for the protection.
+enum Stage {
+    Created,
+    Submitting,
+    /// The venue has it.
+    Works,
+    /// Nobody knows what became of it. This names what is missing (13 §3).
+    Lost(&'static str),
+}
+
+const fn stage_of(state: &OrderState) -> Stage {
+    match state {
+        OrderState::Created => Stage::Created,
+        OrderState::Submitting => Stage::Submitting,
+        OrderState::Acked
+        | OrderState::Partial
+        | OrderState::CancelPending
+        | OrderState::ReplacePending => Stage::Works,
+        OrderState::Unknown(_) | OrderState::UnknownOwnerAcknowledged => {
+            Stage::Lost("order_unknown")
+        }
+        // One that has ended can fill only while it is watched.
+        OrderState::OffPlatformResolved
+        | OrderState::NotSent
+        | OrderState::Filled
+        | OrderState::Cancelled
+        | OrderState::Rejected(_)
+        | OrderState::Expired
+        | OrderState::NotAccepted => Stage::Lost("late_fill_watch"),
+    }
+}
+
+impl Protection {
+    /// Takes over a record of the journal, in the order of the journal. It says only what is said
+    /// already: after a restart the state itself begins anew, and the questions of the restart
+    /// settle which sells can still fill (T-FSM-272).
+    pub(super) fn replay(&mut self, record: &Record) {
+        if let Event::ProtectionChanged(changed) = &record.event {
+            let guard = self.guard(&changed.allocation);
+            guard.from_before.clone_from(&changed.overlap);
+            guard.has_said(changed.clone());
+        }
+    }
+
+    /// The trades to judge in this step, the oldest first. One that has ended is left out when none
+    /// of its sells can fill and its last record names nothing more: such trades become more with
+    /// every day.
+    pub(super) fn judged<'a>(&self, orders: &Orders, trades: &'a Trades) -> Vec<&'a Allocation> {
+        let bound = Bound { orders, trades };
+        let selling = bound.trades_of(bound.sells());
+        let is_judged = |share: &&Allocation| {
+            let id = share.id.trade_id;
+            let guard = self.guards.get(&id);
+            let is_at_rest = guard.is_none_or(|guard| says_nothing(&guard.said));
+            !(share.is_over() && is_at_rest) || selling.contains_key(&id)
+        };
+        trades.ledger.all().filter(is_judged).collect()
+    }
+
+    /// Does for each of these trades what it lacks now, whatever has made it so.
+    pub(super) fn follow(
+        &mut self,
+        judged: &[&Allocation],
+        orders: &mut Orders,
+        trades: &Trades,
+        turn: &mut Turn,
+    ) -> Result<(), IdError> {
+        judged.iter().try_for_each(|share| {
+            let guard = self.guard(&share.id);
+            guard.follow(share, orders, trades, turn)
+        })
+    }
+
+    /// Records what has changed, when everything that this step does to the sells is done.
+    pub(super) fn tell(
+        &mut self,
+        judged: &[&Allocation],
+        orders: &Orders,
+        trades: &Trades,
+        turn: &mut Turn,
+    ) -> Result<(), IdError> {
+        judged.iter().try_for_each(|share| {
+            let guard = self.guard(&share.id);
+            guard.tell(share, orders, trades, turn)
+        })
+    }
+
+    fn guard(&mut self, id: &AllocationId) -> &mut Guard {
+        let guard = self.guards.entry(id.trade_id);
+        guard.or_insert_with(|| Guard::new(id.clone()))
+    }
+}
+
+fn says_nothing(changed: &ProtectionChanged) -> bool {
+    changed.state == ProtectionState::None && changed.overlap.is_none()
+}
+
+impl Guard {
+    const fn new(allocation: AllocationId) -> Self {
+        Self {
+            state: ProtectionState::None,
+            said: ProtectionChanged {
+                allocation,
+                state: ProtectionState::None,
+                required_qty: 0,
+                working_qty: 0,
+                executable_sell_qty: 0,
+                desired: None,
+                exits: StandingExits {
+                    stop: None,
+                    flatten: false,
+                    limit_exit: None,
+                },
+                adjustments: Vec::new(),
+                overlap: None,
+            },
+            from_before: None,
+            adjusted: Vec::new(),
+            order: None,
+            refused: None,
+        }
+    }
+
+    fn has_said(&mut self, mut changed: ProtectionChanged) {
+        self.adjusted.append(&mut changed.adjustments);
+        self.said = changed;
+    }
+
+    fn follow(
+        &mut self,
+        share: &Allocation,
+        orders: &mut Orders,
+        trades: &Trades,
+        turn: &mut Turn,
+    ) -> Result<(), IdError> {
+        let refused_now = self.judge_the_end(share, orders, turn);
+        let view = View {
+            share,
+            orders,
+            trades,
+            turn,
+        };
+        if view.closed().is_some() {
+            // The next session tries again.
+            self.refused = None;
+        }
+        let (state, act) = self.decide(&view, refused_now);
+        self.state = state;
+        match act {
+            Some(Act::End(order_id)) => {
+                orders.cancel(order_id, CancelCause::Replacement, turn)?;
+            }
+            Some(Act::Keep(order_id)) => {
+                orders.no_longer_wanted(order_id, CancelCause::Replacement, turn);
+            }
+            Some(Act::Place(new)) => self.place(new, orders, turn)?,
+            None => {}
+        }
+        Ok(())
+    }
+
+    fn tell(
+        &mut self,
+        share: &Allocation,
+        orders: &Orders,
+        trades: &Trades,
+        turn: &mut Turn,
+    ) -> Result<(), IdError> {
+        let view = View {
+            share,
+            orders,
+            trades,
+            turn,
+        };
+        self.order = view.cover().map(|order| order.created().order_id);
+        let mut changed = view.said(self);
+        let adjusted = &self.adjusted;
+        changed.adjustments.retain(|it| !adjusted.contains(it));
+        // While nothing is required, the records of the orders say all there is.
+        if changed != self.said && !(says_nothing(&self.said) && says_nothing(&changed)) {
+            self.has_said(changed.clone());
+            let trade_id = Some(share.id.trade_id);
+            turn.record(trade_id, Event::ProtectionChanged(changed))?;
+        }
+        Ok(())
+    }
+
+    /// Reads how the protective order has ended, if it has. The records of this step say why. What
+    /// the engine has ended itself was not refused. Gives the reason when the re-check waits for
+    /// the venue: then nothing is decided again in this step (T-FSM-045).
+    fn judge_the_end(
+        &mut self,
+        share: &Allocation,
+        orders: &Orders,
+        turn: &Turn,
+    ) -> Option<Reason> {
+        let order = orders.get(self.order?)?;
+        let order_id = order.created().order_id;
+        let session = |at| (turn.wiring.session)(share.series.underlying, at).ok();
+        // A day order ends with its session, also when the engine hears of it later (T-FSM-267).
+        let is_its_time = session(order.created_at()) != session(turn.ts_ns);
+        let is_rejected = matches!(order.state(), OrderState::Rejected(_));
+        if is_rejected || order.state() == OrderState::Expired {
+            self.state = ProtectionState::Obligated { waits_for: None };
+        }
+        let events = turn.step.records.iter().map(|record| &record.event);
+        let reason = events.rev().find_map(|event| match event {
+            Event::OrderRejected(it) if it.order_id == order_id => Some(it.reason.clone()),
+            Event::OrderNotSent(it) if it.order_id == order_id => Some(it.reason.clone()),
+            Event::OrderCancelled(it) if it.order_id == order_id => {
+                Some(ended_by_venue(it.venue_code.as_deref(), turn))
+            }
+            Event::OrderExpired(it) if it.order_id == order_id && !is_its_time => {
+                Some(ended_by_venue(None, turn))
+            }
+            _ => None,
+        });
+        let reason = reason.filter(|_| order.wanted_dead_by().is_none())?;
+        match reason.code {
+            ReasonCode::VenueNotReady | ReasonCode::AccountSubmitHold => return Some(reason),
+            // Nobody has refused these terms: it was cancelled before it left, or was too much by
+            // then. What is wanted now is decided anew.
+            ReasonCode::CancelledBeforeSend
+            | ReasonCode::SellWouldExceedLong
+            | ReasonCode::SellOverlap => return None,
+            _ => {}
+        }
+        let terms = order.created().terms;
+        self.refused = Some(Refused {
+            qty: terms.qty.get().saturating_sub(order.filled_qty()),
+            price: terms.price,
+            reason,
+        });
+        None
+    }
+
+    /// The one place that decides about a protective sell: what the state is now, and what is to be
+    /// done. It reads and changes nothing.
+    fn decide(&self, view: &View, refused_now: Option<Reason>) -> (ProtectionState, Option<Act>) {
+        if !view.trades_still() {
+            return (ProtectionState::None, None);
+        }
+        if view.sells().any(is_exit) {
+            return (ProtectionState::ExitMode, None);
+        }
+        if view.overlap(self).is_some() {
+            return (ProtectionState::OverlapDetected, None);
+        }
+        // A sell that can still fill after the position is gone is above it (T-FSM-266).
+        let Some(required) = NonZeroU32::new(view.required()) else {
+            return (ProtectionState::None, None);
+        };
+        let cover = view.cover();
+        let next = match refused_now {
+            Some(reason) => Err(awaited(reason, view.contract())),
+            None => self.next_order(required, cover, view),
+        };
+        let Some(cover) = cover else {
+            return match next {
+                Ok(new) => (self.lacks(None), Some(Act::Place(new))),
+                Err(reason) => (self.lacks(Some(reason)), None),
+            };
+        };
+        match stage_of(&cover.state()) {
+            Stage::Created => (self.lacks(None), None),
+            Stage::Submitting => (ProtectionState::Placing, None),
+            Stage::Works => self.with_cover(cover, required, next, view),
+            Stage::Lost(missing) => {
+                let waits_for = Some(view.unknown(missing));
+                (ProtectionState::Obligated { waits_for }, None)
+            }
+        }
+    }
+
+    /// The same while an order of it works at the venue.
+    fn with_cover(
+        &self,
+        cover: &Order,
+        required: NonZeroU32,
+        next: Result<NewOrder, Reason>,
+        view: &View,
+    ) -> (ProtectionState, Option<Act>) {
+        let is_replaced = cover.wanted_dead_by() == Some(CancelCause::Replacement);
+        if is_replaced && cover.state() == OrderState::CancelPending {
+            return (ProtectionState::Replacing, None);
+        }
+        let (required, working) = (required.get(), cover.working_qty());
+        let is_worth_it = |new: &NewOrder| {
+            let qty = new.terms.qty.get();
+            let is_other = new.terms.price != cover.created().terms.price;
+            // Less than before is no gain, whatever its price.
+            qty > working || is_other && qty == working
+        };
+        let is_better = next.as_ref().is_ok_and(is_worth_it);
+        let is_right_again = is_replaced && next.is_ok() && !is_better;
+        let waits_for_a_change = cover.waits_for_a_change();
+        let is_changing = cover.is_being_ended() && !is_right_again || waits_for_a_change;
+        let order_id = cover.created().order_id;
+        let act = if is_right_again {
+            Some(Act::Keep(order_id))
+        } else {
+            (is_better && !is_changing).then_some(Act::End(order_id))
+        };
+        let was_gap = matches!(self.state, ProtectionState::Gap { .. });
+        if working >= required && !(was_gap && is_changing) {
+            return (ProtectionState::Covered, act);
+        }
+        let waits_for = match next {
+            // A cancel that is on its way waits for the venue too.
+            Err(reason) => Some(reason),
+            // The old sell cannot go before that, so it has the room.
+            Ok(_) if waits_for_a_change => Some(view.no_room(required, None)),
+            Ok(_) if is_better || is_changing => None,
+            Ok(_) => Some(view.no_room(required, Some(cover))),
+        };
+        (ProtectionState::Gap { waits_for }, act)
+    }
+
+    /// The state without an order at the venue: a gap when there was one, or else the obligation.
+    fn lacks(&self, waits_for: Option<Reason>) -> ProtectionState {
+        match self.state {
+            ProtectionState::Placing | ProtectionState::Covered | ProtectionState::Gap { .. } => {
+                ProtectionState::Gap { waits_for }
+            }
+            _ => ProtectionState::Obligated { waits_for },
+        }
+    }
+
+    /// The protective order that has to go out now, or what stands in its way (T-FSM-045).
+    /// `replaced` is the one that would end for it.
+    fn next_order(
+        &self,
+        required: NonZeroU32,
+        replaced: Option<&Order>,
+        view: &View,
+    ) -> Result<NewOrder, Reason> {
+        if let Some(closed) = view.closed() {
+            return Err(view.session_closed(&closed));
+        }
+        if let Some(reason) = view.bound().overlap(&view.share.id.exposure) {
+            return Err(reason);
+        }
+        let price = view.target()?.price;
+        let chain = view.trades.chain(view.share.id.trade_id);
+        let entry = view.orders.entry_of(chain);
+        let entry = entry.ok_or_else(|| view.unknown("no_contract_mapping"))?;
+        let without = replaced.map(|order| order.created().order_id);
+        let others = || {
+            view.sells()
+                .filter(|it| Some(it.created().order_id) != without)
+        };
+        let lost = others().find_map(|order| match stage_of(&order.state()) {
+            Stage::Lost(missing) => Some(missing),
+            _ => None,
+        });
+        if let Some(missing) = lost {
+            return Err(view.unknown(missing));
+        }
+        if view.trades.is_cut_off() {
+            return Err(view.unknown("venue_not_syncing"));
+        }
+        let room = view.bound().room(view.share, FOR_FILLS, without);
+        let room = u32::try_from(room).ok().and_then(NonZeroU32::new);
+        // Any other sell of the trade has to be dead first (T-FSM-049).
+        let room = room.filter(|_| others().next().is_none());
+        let room = room.ok_or_else(|| view.no_room(required.get(), replaced))?;
+        let terms = OrderTerms {
+            side: Side::Sell,
+            qty: required.min(room),
+            price: OrderPrice::Limit(price),
+            time_in_force: TimeInForce::Day,
+        };
+        let is_same = |it: &&Refused| (it.qty, it.price) == (terms.qty.get(), terms.price);
+        if let Some(refused) = self.refused.as_ref().filter(is_same) {
+            return Err(refused.reason.clone());
+        }
+        let new = NewOrder {
+            contract: entry.contract.clone(),
+            purpose: FOR_FILLS,
+            terms,
+            wealth_plan: entry.wealth_plan,
+            reservation: Money::from_micros(0, view.share.series.currency),
+            expires_at: None,
+        };
+        match view.orders.would_refuse(&new, view.turn) {
+            Some(reason) => Err(reason),
+            None => Ok(new),
+        }
+    }
+
+    fn place(
+        &mut self,
+        new: NewOrder,
+        orders: &mut Orders,
+        turn: &mut Turn,
+    ) -> Result<(), IdError> {
+        // What the input asked for has its own answer.
+        let answer = turn.step.refused.take();
+        orders.create(self.said.allocation.trade_id, None, new, turn)?;
+        match mem::replace(&mut turn.step.refused, answer) {
+            Some(Refusal::Because(reason)) => {
+                let contract = self.said.allocation.exposure.holding.to_string();
+                self.state = self.lacks(Some(awaited(reason, contract)));
+            }
+            _ => self.refused = None,
+        }
+        Ok(())
+    }
+}
+
+/// What the judgement of one trade reads.
+struct View<'a, 'b, 'w> {
+    share: &'a Allocation,
+    orders: &'a Orders,
+    trades: &'a Trades,
+    turn: &'a Turn<'b, 'w>,
+}
+
+/// The price of a target, before and after it was put onto a step of the contract.
+struct Target {
+    exact: Px,
+    price: Px,
+}
+
+impl<'a> View<'a, '_, '_> {
+    /// Whether the contract still trades on its last day (13 §3).
+    fn trades_still(&self) -> bool {
+        self.turn.ts_ns.0 < self.share.series.times.last_trade().0
+    }
+
+    fn closed(&self) -> Option<Closed> {
+        (self.turn.wiring.session)(self.share.series.underlying, self.turn.ts_ns).err()
+    }
+
+    /// Whether the policy of the trade asks for a target sell (13 §1).
+    const fn is_protected(&self) -> bool {
+        match self.share.management {
+            Management::SystemManaged { .. } | Management::ProtectionOnly { .. } => true,
+            Management::UserManaged { target_pct } => target_pct.is_some(),
+            Management::Unresolved => false,
+        }
+    }
+
+    /// What a sell has to cover now.
+    fn required(&self) -> u32 {
+        if self.is_protected() && self.trades_still() {
+            u32::try_from(self.share.held().max(0)).unwrap_or(u32::MAX)
+        } else {
+            0
+        }
+    }
+
+    /// Every sell of the trade that can still fill.
+    fn sells(&self) -> impl Iterator<Item = &'a Order> + use<'a> {
+        self.bound().sells_of(self.share)
+    }
+
+    const fn bound(&self) -> Bound<'a> {
+        Bound {
+            orders: self.orders,
+            trades: self.trades,
+        }
+    }
+
+    /// Its protective orders, which are more than one only while the excess rule ends them. One
+    /// that came back after its end is none (T-FSM-312).
+    fn covers(&self) -> impl Iterator<Item = &'a Order> + use<'a> {
+        let is_protective = |it: &&Order| {
+            matches!(it.created().purpose, OrderPurpose::Protect(_)) && !it.came_back()
+        };
+        self.sells().filter(is_protective)
+    }
+
+    fn cover(&self) -> Option<&'a Order> {
+        self.covers().last()
+    }
+
+    /// The percentage comes from the trade and never from the settings, and the price goes up to
+    /// the next step (REQ-A-020).
+    fn target(&self) -> Result<Target, Reason> {
+        let pct = match self.share.management {
+            Management::SystemManaged { target_pct, .. }
+            | Management::ProtectionOnly { target_pct, .. }
+            | Management::UserManaged { target_pct } => target_pct,
+            Management::Unresolved => None,
+        };
+        let pct = pct.ok_or_else(|| {
+            let contract = EvidenceValue::Text(self.contract());
+            Reason::new(ReasonCode::TargetProvenanceBroken, [("contract", contract)])
+        })?;
+        let exact = self.share.entry_vwap().and_then(|paid| above(paid, pct));
+        let grid = &self.share.series.tick_grid;
+        let target = exact.and_then(|exact| {
+            let price = grid.up(exact)?;
+            Some(Target { exact, price })
+        });
+        // Nobody sells for nothing.
+        let target = target.filter(|target| target.price.micros() > 0);
+        target.ok_or_else(|| self.unknown("no_target"))
+    }
+
+    fn contract(&self) -> String {
+        self.share.id.exposure.holding.to_string()
+    }
+
+    fn unknown(&self, missing: &str) -> Reason {
+        unknown(self.contract(), missing)
+    }
+
+    fn no_room(&self, asked: u32, replaced: Option<&Order>) -> Reason {
+        let without = replaced.map(|order| order.created().order_id);
+        self.bound().no_room(self.share, FOR_FILLS, asked, without)
+    }
+
+    fn session_closed(&self, closed: &Closed) -> Reason {
+        let text = EvidenceValue::Text;
+        let not_known = |what: &str| format!("a {what} that is not known yet");
+        let ended = closed.ended.map(|date| date.to_string());
+        let next_open = closed.next_open.clone();
+        let next_step = "Nothing to do: the protective sell is placed when it opens.";
+        let evidence = [
+            ("instrument", text(self.share.series.underlying.to_string())),
+            (
+                "session_date",
+                text(ended.unwrap_or_else(|| not_known("date"))),
+            ),
+            (
+                "next_open",
+                text(next_open.unwrap_or_else(|| not_known("time"))),
+            ),
+            ("next_step", text(next_step.to_owned())),
+        ];
+        Reason::new(ReasonCode::SessionClosed, evidence)
+    }
+
+    /// The record of the state as it is after this step.
+    fn said(&self, guard: &Guard) -> ProtectionChanged {
+        let state = &guard.state;
+        let count = |qty: i64| u32::try_from(qty).unwrap_or(u32::MAX);
+        let is_wanted = !matches!(state, ProtectionState::None | ProtectionState::ExitMode);
+        let target = self.target().ok().filter(|_| is_wanted);
+        let adjusted = target.as_ref().filter(|it| it.price != it.exact);
+        ProtectionChanged {
+            allocation: self.share.id.clone(),
+            state: state.clone(),
+            required_qty: self.required(),
+            working_qty: self.covers().map(Order::working_qty).sum(),
+            executable_sell_qty: count(executable_sell_qty(self.sells())),
+            desired: target.as_ref().map(|target| DesiredTarget {
+                price: target.price,
+                mark: OrderMark::FillProtection,
+            }),
+            // The rules that exit write theirs here (M1-31, M1-33).
+            exits: StandingExits::default(),
+            adjustments: adjusted.map(Target::adjustment).into_iter().collect(),
+            overlap: self.overlap(guard),
+        }
+    }
+
+    /// The sells of the trade, when they are too many (T-FSM-158, T-FSM-159). Nothing new is found
+    /// after the last trade. What the last record had found is followed until it is over.
+    fn overlap(&self, guard: &Guard) -> Option<Reason> {
+        let from_before = guard.from_before.as_ref();
+        if let Some(before) = from_before.filter(|_| !self.orders.has_the_list()) {
+            return Some(before.clone());
+        }
+        let is_judged = guard.said.overlap.is_some() || self.trades_still();
+        let is_overlapped = is_judged && self.bound().is_overlapped(self.share);
+        is_overlapped.then(|| self.bound().sell_overlap(&self.share.id.exposure))
+    }
+}
+
+impl Target {
+    fn adjustment(&self) -> Adjustment {
+        Adjustment {
+            field: "target_px".to_owned(),
+            configured: SettingValue::Px(self.exact),
+            applied: SettingValue::Px(self.price),
+            reason_code: ReasonCode::AdjustedToTick,
+        }
+    }
+}
+
+/// The price that is so much above another one, and not a part of a micro-dollar below that.
+fn above(paid: Px, pct: Pct) -> Option<Px> {
+    const ONE: i128 = 1_000_000;
+    let exact = i128::from(paid.micros()) * (ONE + i128::from(pct.micros()));
+    let price = -(-exact).div_euclid(ONE);
+    i64::try_from(price).ok().map(Px::from_micros)
+}
+
+fn unknown(contract: String, missing: &str) -> Reason {
+    let evidence = [
+        ("contract", EvidenceValue::Text(contract)),
+        ("missing", EvidenceValue::Text(missing.to_owned())),
+    ];
+    Reason::new(ReasonCode::ProtectionStateUnknown, evidence)
+}
+
+/// What the protection waits for when the account cannot order now. A venue that is not ready has a
+/// name of its own there (13 §3).
+fn awaited(reason: Reason, contract: String) -> Reason {
+    match reason.code {
+        ReasonCode::VenueNotReady => unknown(contract, "venue_not_syncing"),
+        _ => reason,
+    }
+}
+
+/// The reason of an order that the venue has ended by itself.
+fn ended_by_venue(code: Option<&str>, turn: &Turn) -> Reason {
+    let evidence = [
+        ("venue", EvidenceValue::Text(turn.venue().to_owned())),
+        (
+            "venue_code",
+            EvidenceValue::Text(code.unwrap_or("none").to_owned()),
+        ),
+    ];
+    Reason::new(ReasonCode::VenueRejected, evidence)
+}

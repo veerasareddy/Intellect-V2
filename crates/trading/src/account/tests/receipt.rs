@@ -183,7 +183,14 @@ fn t_fsm_107_the_provisional_receipt_names_its_trade() {
         ..intent(10)
     });
     cycle.fills(1, "B1", 10, 120, 1);
-    cycle.exits(10);
+    // The engine itself sells what such a trade holds, at its target.
+    let is_target = |it: &&Record| match &it.event {
+        Event::OrderCreated(order) => order.terms.side == Side::Sell,
+        _ => false,
+    };
+    let target = cycle.desk.journal.iter().find(is_target).unwrap();
+    let target = target.event_id;
+    cycle.does(What::Release(target));
     cycle.fills(2, "S1", -10, 130, 2);
     cycle.does(holds(0));
     let strategy = cycle.issued[0].strategy.clone().unwrap();

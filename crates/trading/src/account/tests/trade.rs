@@ -129,12 +129,14 @@ impl Cycle {
         }))
     }
 
-    /// A sell of the newest trade that leaves at once, and what the trade makes of it.
+    /// A sell of the newest trade that leaves at once, whatever room there is, and what the trade
+    /// makes of it.
     pub(super) fn sells(&mut self, purpose: OrderPurpose, qty: u32) -> Vec<String> {
         let trade_id = *self.trades.last().unwrap();
         let step = self.desk.sell_of(trade_id, purpose, qty);
         self.reads(&step);
-        self.does(What::Release(created(&step).1))
+        let step = self.desk.slips_out(created(&step).1);
+        self.reads(&step)
     }
 
     /// The venue answers that the order has ended, with so many filled.
@@ -641,10 +643,11 @@ fn t_fsm_009_the_trade_is_flat_when_ledger_broker_and_orders_say_so() {
     assert_eq!(cycle.does(of_another), NOTHING);
     assert_eq!(cycle.does(holds(0)), FLAT);
 
-    // The exit can still sell more than was held, so nobody asks yet.
+    // The exit can still sell more than was held, so nobody asks yet. The excess rule ends it.
     let mut cycle = Cycle::holding(10);
     cycle.exits(12);
-    assert_eq!(cycle.fills(2, "S1", -10, 420, 2), ["S1.1 T1"]);
+    let sold = cycle.fills(2, "S1", -10, 420, 2);
+    assert_eq!(sold, ["S1.1 T1", "cancel EXCESS_RULE"]);
     assert_eq!(cycle.does(holds(0)), NOTHING);
     assert_eq!(cycle.does(ends(2, 10)), ["asks"]);
     assert_eq!(cycle.does(holds(0)), FLAT);

@@ -617,6 +617,42 @@ registry! {
         "This order was cancelled before it was sent. Nothing went to the broker, and no part of \
          it can fill. This is the rule working. Nothing to do",
         &[text("cause")];
+    // 05 §5 lists the values of `missing`.
+    ProtectionStateUnknown: "PROTECTION_STATE_UNKNOWN", Protection,
+        "Intellect does not know enough about the target sell of {contract} to place one now, so \
+         nothing was placed. It goes on as soon as it knows. Nothing to do at first. If it takes \
+         long, look at the position and its orders in the app of your broker",
+        &[field("contract", Kind::Text("ContractId")), text("missing")];
+    // Each of `sells` can still fill. `order` is its id, or that of the broker when Intellect did
+    // not send it.
+    SellWouldExceedLong: "SELL_WOULD_EXCEED_LONG", Protection,
+        "A sell of {asked_qty} on {contract} was not sent, because together with the sells that \
+         can still fill it could sell more than you hold. There is room for {room_qty} now. This \
+         is the rule working. What Intellect sells by itself goes out as soon as there is room. If \
+         one of the other sells is your own at the broker, cancel it there to make room",
+        &[
+            field("contract", Kind::Text("ContractId")),
+            field("asked_qty", Kind::Integer),
+            field("room_qty", Kind::Integer),
+            field("sells", Kind::Items(&[text("order"), field("qty", Kind::Integer)])),
+        ];
+    // `long_qty` is what is held by the executions, and `sells` is as above.
+    SellOverlap: "SELL_OVERLAP", Protection,
+        "Nothing new goes out on {contract}. The sells that can still fill there are for more than \
+         you hold, or an order there has the mark of Intellect and Intellect has no record of it. \
+         Intellect cancels those of its own sells that are too many, and goes on when they are \
+         gone. Look at the orders on this contract in the app of your broker. If one of them is \
+         your own and you do not want it, cancel it there",
+        &[
+            field("contract", Kind::Text("ContractId")),
+            field("long_qty", Kind::Integer),
+            field("sells", Kind::Items(&[text("order"), field("qty", Kind::Integer)])),
+        ];
+    TargetProvenanceBroken: "TARGET_PROVENANCE_BROKEN", Protection,
+        "This trade does not say at which profit it is sold, so Intellect has placed no target \
+         sell of {contract}. It takes none from the settings of today. You can sell the position \
+         on the Positions page",
+        &[field("contract", Kind::Text("ContractId"))];
 }
 
 impl fmt::Display for ReasonCode {

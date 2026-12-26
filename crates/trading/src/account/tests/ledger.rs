@@ -15,14 +15,29 @@ use std::collections::{BTreeMap, VecDeque};
 
 pub(super) const SECOND: i64 = 1_000 * MS;
 
-/// Opens a trade on `CONTRACT`. Its entry and its sell work for 1,000 contracts each. The orders of
-/// the first trade are number 1 and 2, those of the second one 3 and 4.
+/// Opens a trade on `CONTRACT`. Its entry and its sell work for 1,000 contracts each, and are
+/// number 1 and 2.
 fn open(desk: &mut Desk, book: Book) -> TradeId {
-    open_with(desk, book).0
+    let (trade_id, _) = one_buy(desk, book);
+    one_more_sell(desk, trade_id);
+    trade_id
 }
 
-/// The same, with its two orders.
-fn open_with(desk: &mut Desk, book: Book) -> (TradeId, [OrderId; 2]) {
+/// Two such trades, with their orders. Those of the second one are number 3 and 4. No entry goes
+/// out beside a sell of what nobody holds, so both entries come before the sells.
+fn open_two(desk: &mut Desk) -> [(TradeId, [OrderId; 2]); 2] {
+    let entries = [0, 2].map(|before| {
+        desk.identified = before;
+        (one_buy(desk, Book::Paper), before + 1)
+    });
+    entries.map(|((trade_id, buys), before)| {
+        desk.identified = before;
+        (trade_id, [buys, one_more_sell(desk, trade_id)])
+    })
+}
+
+/// A trade with its entry alone.
+fn one_buy(desk: &mut Desk, book: Book) -> (TradeId, OrderId) {
     let step = desk.step(entry(Intent {
         book,
         expires_at: TsNs(START + desk.now + APPROVED_FOR),
@@ -32,7 +47,7 @@ fn open_with(desk: &mut Desk, book: Book) -> (TradeId, [OrderId; 2]) {
     let trade_id = TradeId::from_bytes(*trade_id.as_bytes()).unwrap();
     let (buys, record) = created(&step);
     desk.step(What::Release(record));
-    (trade_id, [buys, one_more_sell(desk, trade_id)])
+    (trade_id, buys)
 }
 
 fn one_more_sell(desk: &mut Desk, trade_id: TradeId) -> OrderId {
@@ -180,6 +195,8 @@ fn kinds(step: &Step) -> Vec<&'static str> {
         Event::AllocationChanged(_) => "AllocationChanged",
         Event::RiskReservationReleased(_) => "RiskReservationReleased",
         Event::TradeStateChanged(_) => "TradeStateChanged",
+        // The test sells more than is held, and its record says how much that is.
+        Event::ProtectionChanged(_) => "ProtectionChanged",
         event => panic!("{event:?}"),
     };
     step.records.iter().map(kind).collect()
@@ -637,8 +654,7 @@ fn by_host(id: &str) -> ReportedIds {
 /// first.
 fn two_trades() -> (Desk, [OrderId; 5]) {
     let mut desk = Desk::new();
-    let (first, [one, two]) = open_with(&mut desk, Book::Paper);
-    let (_, [three, four]) = open_with(&mut desk, Book::Paper);
+    let [(first, [one, two]), (_, [three, four])] = open_two(&mut desk);
     let five = one_more_sell(&mut desk, first);
     (desk, [one, two, three, four, five])
 }
@@ -1014,7 +1030,7 @@ fn counts_for_its_own_account(accounts: [&'static str; 2]) {
 #[test]
 fn t_acc_003_two_trades_of_one_contract_keep_their_own_lots() {
     let mut desk = Desk::new();
-    let trades = [Book::Paper, Book::Paper].map(|book| open(&mut desk, book));
+    let trades = open_two(&mut desk).map(|(trade_id, _)| trade_id);
     let mut step = |report| {
         let step = desk.step(heard_of(report));
         let trade_id = step.records[0].correlation_id;
@@ -1076,7 +1092,10 @@ fn t_saf_005_an_acknowledgement_moves_no_position_and_no_money() {
                         ..report(some_order(&desk), status.clone(), filled)
                     };
                     let step = desk.step(told_of(told));
-                    let is_booked = |record: &Record| is_of_the_trade(&record.event);
+                    let is_booked = |record: &Record| {
+                        let is_protection = matches!(record.event, Event::ProtectionChanged(_));
+                        is_of_the_trade(&record.event) && !is_protection
+                    };
                     assert!(!step.records.iter().any(is_booked), "{status:?}");
                     // The next sell finds the position as it was.
                     let sell = desk.step(heard_of(of(2, "E2", 4, 130, 2)));
@@ -1602,7 +1621,9 @@ fn a_correction_reverses_its_entry_and_every_one_that_it_changes() {
     let open = "1 at 2.5 [E1.1 0/1 at 1, E2.1 0/2 at 2]";
     assert_eq!(allocations(&step), [open]);
     let cause = Some(LinkedId::from(step.records[0].event_id));
-    assert!(step.records[1..].iter().all(|it| it.causation_id == cause));
+    let of_the_ledger = |it: &&Record| !matches!(it.event, Event::ProtectionChanged(_));
+    let mut rest = step.records[1..].iter().filter(of_the_ledger);
+    assert!(rest.all(|it| it.causation_id == cause));
 
     // To nothing: the first sell has the second lot now. The second one sold a contract more than
     // there was, and the last buy brought it back.

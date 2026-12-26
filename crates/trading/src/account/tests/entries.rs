@@ -103,8 +103,14 @@ fn a_report_is_applied_to_the_order_that_its_ids_name() {
         },
         ..by_its_number()
     };
-    for other in [elsewhere, unknown, of_no_connection] {
-        assert_eq!(desk.step(told(other)), Step::default());
+    // Something is there that nobody knows, so the venue is asked for all it has.
+    let asks = || only_asks(vec![hold::every_order()]);
+    for (other, step) in [
+        (elsewhere, Step::default()),
+        (unknown, asks()),
+        (of_no_connection, asks()),
+    ] {
+        assert_eq!(desk.step(told(other)), step);
         assert_eq!(desk.state(order_id), OrderState::Submitting);
     }
     desk.step(told(by_its_number()));
@@ -149,7 +155,11 @@ fn a_report_of_another_contract_or_side_is_not_about_the_order() {
             }
             let listed_one = reports[0].clone();
             for report in reports {
-                assert_eq!(desk.step(told(report)), Step::default());
+                let step = desk.step(told(report));
+                // Only the protection has something to say: a sell of others can be too much.
+                let of_no_order = |it: &Record| matches!(it.event, Event::ProtectionChanged(_));
+                assert!(step.records.iter().all(of_no_order), "{step:?}");
+                assert_eq!((step.commands, step.refused), (vec![], None));
                 assert_eq!(desk.state(order_id), state);
                 assert_eq!(desk.sums(order_id), sums);
             }

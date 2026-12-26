@@ -436,10 +436,11 @@ impl Run {
             enters(&mut self.desk, contract)
         } else {
             self.desk.contract = contract;
+            *self.held.entry(contract).or_insert(0) += i64::from(BOUGHT);
             self.desk.sell(PROTECTION, 5)
         };
         if let Some(Refusal::Because(reason)) = &step.refused {
-            assert!(step.records.is_empty());
+            assert!(records(&step).is_empty());
             if reason.code == ReasonCode::AccountSubmitHold {
                 self.seen.insert("the hold refused");
             }

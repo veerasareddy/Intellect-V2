@@ -1,0 +1,349 @@
+//! The bound on the sells (13 §1): together they never fill more than is held.
+//!
+//! Every new sell asks here for its room, whoever wants it. When the sells that can still fill are
+//! above the long all the same, because the owner has sold at the broker or an end was wrong, the
+//! excess rule ends those of the engine. Nothing else decides that.
+
+use super::Turn;
+use super::ledger::Allocation;
+use super::orders::{Order, Orders};
+use super::others::Other;
+use super::trade::Trades;
+use intellect_core::contract::{ContractId, ExposureKey, Holding};
+use intellect_core::enums::Side;
+use intellect_core::id::{IdError, OrderId, TradeId};
+use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
+use intellect_core::trading_types::{
+    CancelCause, ExecutionReport, OrderPurpose, OrderState, ReportedIds,
+};
+use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU32;
+
+/// What these sells can still fill together. A sell counts from its creation to the evidence of its
+/// end, and `Order::open_qty` alone says how much of it.
+pub(super) fn executable_sell_qty<'a>(sells: impl Iterator<Item = &'a Order>) -> i64 {
+    sells.map(|order| i64::from(order.open_qty())).sum()
+}
+
+pub(super) fn is_exit(order: &Order) -> bool {
+    matches!(order.created().purpose, OrderPurpose::Exit(_))
+}
+
+/// The excess rule (T-FSM-158). It is judged after everything else in a step, in every state, for
+/// the share of each trade with a sell and for its contract, and only while the contract trades.
+/// `Orders` follows each cancel until the sell is dead.
+pub(super) fn end_the_excess(
+    orders: &mut Orders,
+    trades: &Trades,
+    turn: &mut Turn,
+) -> Result<(), IdError> {
+    let bound = Bound { orders, trades };
+    let shares = bound.trades_of(bound.sells()).into_values();
+    let shares = shares.filter(|share| turn.ts_ns.0 < share.series.times.last_trade().0);
+    let too_many: BTreeSet<OrderId> = shares.flat_map(|share| bound.too_many(share)).collect();
+    let mut too_many = too_many.into_iter();
+    too_many.try_for_each(|order_id| orders.cancel(order_id, CancelCause::ExcessRule, turn))
+}
+
+/// The account as the bound reads it.
+#[derive(Clone, Copy)]
+pub(super) struct Bound<'a> {
+    pub(super) orders: &'a Orders,
+    pub(super) trades: &'a Trades,
+}
+
+impl<'a> Bound<'a> {
+    /// Every sell of the engine that can still fill.
+    pub(super) fn sells(self) -> impl Iterator<Item = &'a Order> {
+        self.orders.sells().filter(|order| order.open_qty() > 0)
+    }
+
+    /// The sells of this trade that can still fill, with those of the trades that it continues.
+    /// When another trade goes on with it, that one has them all.
+    pub(super) fn sells_of(self, share: &Allocation) -> impl Iterator<Item = &'a Order> + use<'a> {
+        let chain = self.trades.chain(share.id.trade_id);
+        let goes_on = chain.last() != Some(&share.id.trade_id);
+        let chain = if goes_on { &[] } else { chain };
+        let sells = self.sells();
+        sells.filter(move |order| chain.contains(&order.created().trade_id))
+    }
+
+    /// Every sell of the engine in the contract that can still fill, whichever trade it is of.
+    fn sells_on(self, exposure: &'a ExposureKey) -> impl Iterator<Item = &'a Order> {
+        let is_in = |order: &&Order| {
+            let contract_id = &order.created().contract.contract_id;
+            contract_of(exposure) == Some(contract_id)
+        };
+        self.sells().filter(is_in)
+    }
+
+    /// The trades that have these sells now, each once. One that has ended is among them when a
+    /// sell of it came back (T-FSM-312). The rules ask for these and never judge every trade:
+    /// those that have ended become more with every day.
+    pub(super) fn trades_of(
+        self,
+        sells: impl Iterator<Item = &'a Order>,
+    ) -> BTreeMap<TradeId, &'a Allocation> {
+        let shares = sells.filter_map(|order| self.share_of(order));
+        shares.map(|share| (share.id.trade_id, share)).collect()
+    }
+
+    /// The last of the trades that go on with the one of this order.
+    fn share_of(self, order: &Order) -> Option<&'a Allocation> {
+        let trade_id = self.trades.chain(order.created().trade_id).last()?;
+        self.trades.ledger.get(*trade_id)
+    }
+
+    /// Every order of others that can still sell in the contract, and how much. It counts in full
+    /// against each trade in it, because nobody knows for which one it is.
+    fn others_on(self, exposure: &'a ExposureKey) -> impl Iterator<Item = (&'a Other, i64)> {
+        self.orders.others().filter_map(move |other| {
+            let side = other.side_on(contract_of(exposure)?)?;
+            let qty = other.open_qty(&exposure.account, &self.trades.ledger);
+            (side == Side::Sell && qty > 0).then_some((other, qty))
+        })
+    }
+
+    /// The sales in the contract of which nobody knows whose they are. What is held falls by them
+    /// at once, and what each trade holds only when somebody says which one it was.
+    fn sales_on(self, exposure: &'a ExposureKey) -> impl Iterator<Item = &'a ExecutionReport> {
+        let all = self.trades.ledger.open_unmatched(&exposure.account);
+        all.filter(|it| {
+            it.side == Side::Sell && it.contract.holding.as_ref() == Some(&exposure.holding)
+        })
+    }
+
+    /// What the trades hold of the contract together.
+    fn held(self, exposure: &ExposureKey) -> i64 {
+        self.trades.ledger.held(exposure).unwrap_or(0)
+    }
+
+    /// The long by the executions alone.
+    fn long(self, exposure: &'a ExposureKey) -> i64 {
+        let sales: i64 = self.sales_on(exposure).map(|it| it.qty.get()).sum();
+        self.held(exposure) - sales
+    }
+
+    /// How much one more sell of this trade may sell: what the trade holds and what is held of the
+    /// contract, each less the sells that can still fill, whichever leaves less. `without` is the
+    /// order that the new one replaces. It is zero or less when there is no room.
+    pub(super) fn room(
+        self,
+        share: &'a Allocation,
+        purpose: OrderPurpose,
+        without: Option<OrderId>,
+    ) -> i64 {
+        let exposure = &share.id.exposure;
+        let counts = |order: &&Order| Some(order.created().order_id) != without;
+        let own = executable_sell_qty(self.sells_of(share).filter(counts));
+        let all = executable_sell_qty(self.sells_on(exposure).filter(counts));
+        let others: i64 = self.others_on(exposure).map(|(_, qty)| qty).sum();
+        let kept = match purpose {
+            OrderPurpose::Protect(_) => self.kept_for_exits(share),
+            OrderPurpose::Entry | OrderPurpose::Exit(_) => 0,
+        };
+        (share.held() - own).min(self.sell_bound(exposure) - all - kept) - others
+    }
+
+    /// What the exits of the other trades in the contract still have to sell, beyond the orders
+    /// that they have already. A protective sell leaves them the room for that.
+    fn kept_for_exits(self, share: &'a Allocation) -> i64 {
+        let exits = self.sells_on(&share.id.exposure);
+        let exits = self.trades_of(exits.filter(|order| is_exit(order)));
+        let others = exits.into_values().filter(|other| other.id != share.id);
+        others
+            .map(|other| (other.held() - executable_sell_qty(self.sells_of(other))).max(0))
+            .sum()
+    }
+
+    /// What may be sold of the contract. An answer of the broker that names less than the long
+    /// counts only when it was asked for after the last execution, so an old one never holds
+    /// protection back (REQ-PRT-017).
+    fn sell_bound(self, exposure: &'a ExposureKey) -> i64 {
+        let long = self.long(exposure);
+        let shown = self.trades.broker_long(exposure);
+        shown.map_or(long, |shown| shown.min(long))
+    }
+
+    /// Why a sell of `asked` contracts, or a part of it, does not go out. The rest is as in `room`.
+    pub(super) fn no_room(
+        self,
+        share: &'a Allocation,
+        purpose: OrderPurpose,
+        asked: u32,
+        without: Option<OrderId>,
+    ) -> Reason {
+        let room = self.room(share, purpose, without);
+        let exposure = &share.id.exposure;
+        let evidence = [
+            (
+                "contract",
+                EvidenceValue::Text(exposure.holding.to_string()),
+            ),
+            ("asked_qty", EvidenceValue::Integer(asked.into())),
+            ("room_qty", EvidenceValue::Integer(room.max(0))),
+            ("sells", self.named(exposure, without)),
+        ];
+        Reason::new(ReasonCode::SellWouldExceedLong, evidence)
+    }
+
+    /// Each sell that can still fill, and how much.
+    fn named(self, exposure: &'a ExposureKey, without: Option<OrderId>) -> EvidenceValue {
+        let own = self.sells_on(exposure);
+        let own = own.map(|it| (it.created().order_id, i64::from(it.open_qty())));
+        let own = own.filter(|(id, _)| Some(*id) != without);
+        let own = own.map(|(id, qty)| (in_full(id), qty));
+        let others = self.others_on(exposure);
+        let others = others.map(|(other, qty)| (other.name(), qty));
+        let sells = own.chain(others).map(|(order, qty)| {
+            let order = ("order".to_owned(), EvidenceValue::Text(order));
+            [order, ("qty".to_owned(), EvidenceValue::Integer(qty))].into()
+        });
+        EvidenceValue::Items(sells.collect())
+    }
+
+    /// Why an order may not have this whole quantity at the venue: the one check before anything
+    /// leaves that could fill more than now, whether the order is new or changed (T-FSM-151,
+    /// T-FSM-233). It is asked when a change is wanted, and again at the release of every command,
+    /// because what is held or shown can have become less since.
+    pub(super) fn against(self, order_id: OrderId, qty: NonZeroU32) -> Option<Reason> {
+        let order = self.orders.get(order_id)?;
+        let asked = qty.get().saturating_sub(order.filled_qty());
+        if asked <= order.working_qty() {
+            return None;
+        }
+        let created = order.created();
+        let share = self.share_of(order)?;
+        let (purpose, without) = (created.purpose, Some(order_id));
+        let has_room = created.terms.side == Side::Buy
+            || i64::from(asked) <= self.room(share, purpose, without);
+        let no_room = || (!has_room).then(|| self.no_room(share, purpose, asked, without));
+        self.overlap(&share.id.exposure).or_else(no_room)
+    }
+
+    /// Why nothing new goes out on the contract (REQ-PRT-018): the sells were too many and are not
+    /// all dead, or an order with the engine's own mark is there that it has no record of. That one
+    /// stands in the way whatever becomes of it, until it has a record (ADR-0011).
+    pub(super) fn overlap(self, exposure: &'a ExposureKey) -> Option<Reason> {
+        let contract = contract_of(exposure)?;
+        let mut others = self.orders.others();
+        let is_lost = others.any(|it| it.is_marked && it.side_on(contract).is_some());
+        let mut shares = self.trades_of(self.sells_on(exposure)).into_values();
+        let is_set_apart = is_lost
+            || self.has_too_many_on(exposure)
+            || shares.any(|share| self.is_overlapped(share));
+        is_set_apart.then(|| self.sell_overlap(exposure))
+    }
+
+    /// What is held of the contract, and every sell that can still fill there.
+    pub(super) fn sell_overlap(self, exposure: &'a ExposureKey) -> Reason {
+        let evidence = [
+            (
+                "contract",
+                EvidenceValue::Text(exposure.holding.to_string()),
+            ),
+            ("long_qty", EvidenceValue::Integer(self.long(exposure))),
+            ("sells", self.named(exposure, None)),
+        ];
+        Reason::new(ReasonCode::SellOverlap, evidence)
+    }
+
+    /// Whether the sells of the trade were too many and are not all dead (T-FSM-158, T-FSM-159).
+    pub(super) fn is_overlapped(self, share: &'a Allocation) -> bool {
+        let is_ended = |order: &Order| order.wanted_dead_by() == Some(CancelCause::ExcessRule);
+        self.has_too_many_on(&share.id.exposure)
+            || self.has_too_many(share)
+            || self.sells_of(share).any(is_ended)
+    }
+
+    /// Without a sell of its own the trade has none too many: those of others only take its room.
+    fn has_too_many(self, share: &'a Allocation) -> bool {
+        let own = executable_sell_qty(self.sells_of(share));
+        own > 0 && own + self.beside(&share.id.exposure, false) > share.held()
+    }
+
+    fn has_too_many_on(self, exposure: &'a ExposureKey) -> bool {
+        let others = self.beside(exposure, true);
+        executable_sell_qty(self.sells_on(exposure)) + others > self.held(exposure)
+    }
+
+    /// The sells that have to go because of this trade or its contract.
+    fn too_many(self, share: &'a Allocation) -> Vec<OrderId> {
+        let exposure = &share.id.exposure;
+        let mut all = Vec::new();
+        if self.has_too_many(share) {
+            let within = share.held() - self.beside(exposure, false);
+            all.extend(without_the_oldest(self.sells_of(share), within));
+        }
+        if self.has_too_many_on(exposure) {
+            let within = self.held(exposure) - self.beside(exposure, true);
+            all.extend(without_the_oldest(self.sells_on(exposure), within));
+        }
+        all
+    }
+
+    /// What sells beside the orders of the engine, as the excess rule counts it: what the orders of
+    /// others can still sell, and with `and_sales` what was sold and is of nobody.
+    ///
+    /// Any of that can be an order of the engine whose name or whose fate nobody knows. Then both
+    /// count once until the venue has said which it is, so that no good sell is ended on a doubt.
+    fn beside(self, exposure: &'a ExposureKey, and_sales: bool) -> i64 {
+        let others = self.others_on(exposure);
+        let others = others.map(|(other, qty)| (&other.ids, qty));
+        let sales = self.sales_on(exposure).filter(|_| and_sales);
+        let sales = sales.map(|it| (&it.ids, it.qty.get()));
+        let all: Vec<_> = others.chain(sales).collect();
+        let can_be = |order: &Order, (ids, _): &(&ReportedIds, i64)| order.may_be(ids);
+        let unsure = self.sells_on(exposure);
+        let unsure =
+            executable_sell_qty(unsure.filter(|order| all.iter().any(|it| can_be(order, it))));
+        let (perhaps, surely): (Vec<_>, Vec<_>) = all
+            .iter()
+            .partition(|it| self.sells_on(exposure).any(|order| can_be(order, it)));
+        let sum = |some: Vec<&(_, i64)>| some.into_iter().map(|(_, qty)| qty).sum::<i64>();
+        sum(surely) + (sum(perhaps) - unsure).max(0)
+    }
+}
+
+const fn contract_of(exposure: &ExposureKey) -> Option<&ContractId> {
+    match &exposure.holding {
+        Holding::Contract(contract) => Some(contract),
+        Holding::DeliveredStock(_) => None,
+    }
+}
+
+/// Which of these sells go. The oldest one that works may stay when it is within what is left of
+/// the long and no exit runs. One that came back after its end is being ended already, so it never
+/// does.
+fn without_the_oldest<'a>(
+    sells: impl Iterator<Item = &'a Order>,
+    within: i64,
+) -> impl Iterator<Item = OrderId> {
+    let sells: Vec<&Order> = sells.collect();
+    let runs_exit = sells.iter().any(|order| is_exit(order));
+    let oldest = sells.iter().find(|order| works_on(order));
+    let stays = oldest.filter(|order| !runs_exit && i64::from(order.open_qty()) <= within);
+    let stays = stays.map(|order| order.created().order_id);
+    // One that has ended takes no cancel. It can still bring a late fill, so it counts.
+    let others = sells.into_iter().filter(|order| !order.has_ended());
+    let others = others.map(|order| order.created().order_id);
+    others.filter(move |order_id| Some(*order_id) != stays)
+}
+
+/// Whether the venue has acknowledged the order and nobody ends it.
+fn works_on(order: &Order) -> bool {
+    let is_acked = matches!(
+        order.state(),
+        OrderState::Acked | OrderState::Partial | OrderState::ReplacePending
+    );
+    is_acked && !order.is_being_ended()
+}
+
+/// The id as every other text of the engine has it.
+fn in_full(id: OrderId) -> String {
+    let id = u128::from_be_bytes(*id.as_bytes());
+    let part = |shift: u32, digits: u32| id >> shift & ((1 << (4 * digits)) - 1);
+    let (time, more, version) = (part(96, 8), part(80, 4), part(64, 4));
+    let (variant, node) = (part(48, 4), part(0, 12));
+    format!("{time:08x}-{more:04x}-{version:04x}-{variant:04x}-{node:012x}")
+}

@@ -153,6 +153,7 @@ impl Station {
             fees: &|underlying| self.registry.fees(underlying, STANDS_FOR).cloned(),
             // The simulated broker names the price of a settlement itself.
             official_close: &|_, _| None,
+            session: &|_, _| Ok("20260105".parse().unwrap()),
             capabilities: &self.capabilities,
             cancels_remainder: &|_| false,
             waits: Waits {
