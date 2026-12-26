@@ -8,24 +8,29 @@
 pub(super) mod tests;
 
 use super::Limits;
+use super::chart::opens;
+use super::needed::{Drawn, Needs};
 use super::store::Write;
 use adapters::feed::{FeedError, MarketFeed};
 use intellect_core::contract::ContractId;
 use intellect_core::enums::FeedQuality;
 use intellect_core::market_types::{
-    Bar, BarSeries, FeedEvent, FeedMessage, FeedQualityChanged, Indicator, PriceBasis, SeriesKey,
+    Bar, BarSeries, Chart, FeedEvent, FeedMessage, FeedQualityChanged, Indicator, PriceBasis,
+    SeriesKey,
 };
-use intellect_core::num::Reading;
 use intellect_core::rule::TimeFrame;
 use intellect_core::scope::{InstrumentId, UnderlyingId};
 use intellect_core::time::TsNs;
 use market::bars::{BarBook, Retention};
-use market::indicators::{Indicators, MoxyState};
+use market::indicators::MoxyState;
 use market::quotes::QuoteBook;
-use market::registry::Registry;
+use market::registry::{Refusal, Registry};
 use std::collections::HashMap;
 use std::sync::Arc;
 use storage::market_db::Kept;
+use trading::signal::eval::Catalogue;
+use trading::signal::plan::Plan;
+use trading::signal::scan::{BarClosed, BarOf};
 
 /// Every one that a chart can show.
 const TIME_FRAMES: [TimeFrame; 8] = [
@@ -50,8 +55,14 @@ pub(super) struct Books {
     pub(super) retention: Retention,
     /// The market thread sets it before each step.
     pub(super) limits: Limits,
-    /// The contracts that are subscribed, each with its lines of two minutes.
-    contracts: HashMap<ContractId, Indicators>,
+    /// What the charts below are drawn for.
+    plan: Arc<Plan>,
+    needs: Needs,
+    /// The instruments and the contracts that are subscribed, each with its charts from the
+    /// shortest time frame on. A contract always has that of two minutes.
+    drawn: HashMap<SeriesKey, Vec<Drawn>>,
+    /// The bars that closed since the market thread asked last.
+    pub(super) closed: Vec<BarClosed>,
     /// The time up to which it has taken everything in.
     pub(super) now: TsNs,
     /// When the session ends for which the old bars of an instrument are deleted already.
@@ -63,12 +74,13 @@ impl Books {
     pub(super) fn new(
         feed: Box<dyn MarketFeed>,
         registry: Arc<Registry>,
+        catalogue: &Catalogue,
         limits: Limits,
         now: TsNs,
     ) -> Self {
         let provider = feed.capabilities().provider;
-        // The catalogue of the conditions ships with M1-21, and with it the bars that they need.
-        let retention = Retention::new(&[], limits.option_bar_sessions);
+        let retention = Retention::new(catalogue.rules(), limits.option_bar_sessions);
+        let plan = Arc::default();
         let mut books = Self {
             quotes: QuoteBook::new(provider),
             bars: BarBook::new(provider, Arc::clone(&registry), retention.clone()),
@@ -76,7 +88,10 @@ impl Books {
             feed,
             retention,
             limits,
-            contracts: HashMap::new(),
+            needs: Needs::of(&plan),
+            plan,
+            drawn: HashMap::new(),
+            closed: Vec::new(),
             now,
             session_ends: HashMap::new(),
         };
@@ -87,6 +102,8 @@ impl Books {
                 let series = books.series(key.clone(), time_frame);
                 books.bars.follow(series, &[], now);
             }
+            let charts = books.charts_of(&key);
+            books.drawn.insert(key.clone(), charts);
             refused(books.feed.subscribe(&[key]));
             if let Ok(underlying) = UnderlyingId::try_from(instrument) {
                 refused(books.feed.request_chain(underlying));
@@ -107,6 +124,7 @@ impl Books {
         let mut writes = self.tidy(at);
         let limits = self.limits.bars;
         let mut closed = self.bars.advance(at, &self.quotes, &limits);
+        self.say_closed(&closed);
         let changes = match message {
             Some(message) => {
                 let changes = self.quotes.apply(message, at, &limits.feed);
@@ -153,7 +171,8 @@ impl Books {
     }
 
     pub(super) fn watches(&self, contract: &ContractId) -> bool {
-        self.contracts.contains_key(contract)
+        self.drawn
+            .contains_key(&SeriesKey::Contract(contract.clone()))
     }
 
     /// The series of the provider in use: trades of an instrument, and the mid of an option.
@@ -176,14 +195,100 @@ impl Books {
         if !self.bars.current(&series) {
             return None;
         }
-        let lines = self.contracts.get(contract)?.lines();
-        let mut lines = lines.iter().map(|line| line.values.as_slice());
-        let newest = |line: Option<&[Option<Reading>]>| line?.first().copied().flatten();
-        let (momentum, signal) = (newest(lines.next())?, newest(lines.next())?);
-        let [Some(histogram), Some(before), ..] = lines.next()? else {
-            return None;
+        let mut charts = self.charts(&series.key);
+        let chart = charts.find(|chart| chart.series.time_frame == TimeFrame::Min2)?;
+        let value = |indicator, back: usize| {
+            let line = chart.lines.iter().find(|it| it.indicator == indicator)?;
+            *line.values.get(back)?
         };
-        Some(MoxyState::of(momentum, signal, *histogram, *before))
+        Some(MoxyState::of(
+            value(Indicator::MoxyMomentum, 0)?,
+            value(Indicator::MoxySignal, 0)?,
+            value(Indicator::MoxyHistogram, 0)?,
+            value(Indicator::MoxyHistogram, 1)?,
+        ))
+    }
+
+    /// The charts of an instrument or a contract that the plan reads, as they were followed last.
+    pub(super) fn charts(&self, key: &SeriesKey) -> impl Iterator<Item = &Arc<Chart>> {
+        self.drawn
+            .get(key)
+            .into_iter()
+            .flatten()
+            .map(|it| &it.chart)
+    }
+
+    pub(super) fn min_bars(&self) -> u32 {
+        self.needs.min_bars
+    }
+
+    /// From here on the charts are those that this plan reads.
+    pub(super) fn go_by(&mut self, plan: &Arc<Plan>) {
+        if Arc::ptr_eq(plan, &self.plan) {
+            return;
+        }
+        (self.plan, self.needs) = (Arc::clone(plan), Needs::of(plan));
+        for key in self.drawn.keys().cloned().collect::<Vec<_>>() {
+            let charts = self.charts_of(&key);
+            self.drawn.insert(key, charts);
+        }
+        self.follow_all();
+    }
+
+    /// No bar is in them yet.
+    fn charts_of(&self, key: &SeriesKey) -> Vec<Drawn> {
+        let series = TIME_FRAMES.map(|time_frame| self.series(key.clone(), time_frame));
+        let charts = series.into_iter();
+        charts
+            .filter_map(|series| Drawn::of(&self.needs, &self.registry, series))
+            .collect()
+    }
+
+    /// Brings every chart up to this moment. One also changes without a new bar: when its time
+    /// frame goes on without one, and when a session begins.
+    pub(super) fn follow_all(&mut self) {
+        for (key, charts) in &mut self.drawn {
+            let opens = opens(&self.registry, key, self.now);
+            for drawn in charts {
+                let series = &drawn.chart.series;
+                let (bars, current) = (self.bars.bars(series), self.bars.current(series));
+                drawn.follow(bars, &[], current, opens);
+            }
+        }
+    }
+
+    /// Notes each bar that has just closed, those of all strikes as one. When a later bucket has
+    /// ended without a bar, the older one is no longer the bar to judge (11 §4).
+    fn say_closed(&mut self, closed: &[(BarSeries, Vec<Bar>)]) {
+        let before = self.closed.len();
+        for (series, bars) in closed {
+            let Some(bar) = bars.last().filter(|_| self.bars.current(series)) else {
+                continue;
+            };
+            let of = match &series.key {
+                SeriesKey::Instrument(instrument) => BarOf::Instrument(*instrument),
+                SeriesKey::Contract(contract) => BarOf::StrikesOf(contract.underlying()),
+            };
+            let (time_frame, ts) = (series.time_frame, bar.ts);
+            let is_it = |it: &BarClosed| (it.of, it.time_frame, it.ts) == (of, time_frame, ts);
+            if self.closed.iter().any(is_it) {
+                continue;
+            }
+            // A bar that has closed is one of a series that is followed.
+            if let Some(close) = self.bars.ends(series, ts) {
+                self.closed.push(BarClosed {
+                    of,
+                    time_frame,
+                    ts,
+                    close,
+                });
+            }
+        }
+        // The bar book gives them in no order, and every run has to say the same (REQ-A-012).
+        let place = |it: &BarClosed| (format!("{:?}", it.of), it.time_frame);
+        if let Some(new) = self.closed.get_mut(before..) {
+            new.sort_by_cached_key(place);
+        }
     }
 
     /// At each new session the bars that are older than their retention go (11 §4). While the
@@ -198,7 +303,8 @@ impl Books {
             let Ok(session) = self.registry.session(instrument, now) else {
                 continue;
             };
-            self.session_ends.insert(instrument, session.regular.close);
+            let ends = session.regular.close;
+            let mut unsaid = self.session_ends.insert(instrument, ends).is_none();
             let options = UnderlyingId::try_from(instrument).ok().map(|underlying| {
                 let oldest = self.retention.options(&self.registry, underlying, now);
                 (Kept::OptionsOf(underlying), oldest)
@@ -212,6 +318,12 @@ impl Books {
             for (kept, oldest) in options.into_iter().chain(own) {
                 match oldest {
                     Ok(oldest) => writes.push(Write::Forget(kept, oldest)),
+                    // The calendar knows the session, so it only begins too late for the retention.
+                    Err(refusal @ Refusal::CalendarUnknown { .. }) => {
+                        if std::mem::take(&mut unsaid) {
+                            tracing::info!("not all old bars of {instrument} go: {refusal}");
+                        }
+                    }
                     Err(refusal) => tracing::warn!("no old bars of {instrument} go: {refusal}"),
                 }
             }
@@ -224,51 +336,37 @@ impl Books {
         let Ok(session) = self.registry.session(underlying.into(), now) else {
             return;
         };
-        let is_new = |contract: &&ContractId| {
-            contract.expiry() == session.date && !self.contracts.contains_key(contract)
-        };
+        let is_new =
+            |contract: &&ContractId| contract.expiry() == session.date && !self.watches(contract);
         let new = self.listed(underlying).filter(is_new).cloned();
         for contract in new.collect::<Vec<_>>() {
-            let moxy = [
-                Indicator::MoxyMomentum,
-                Indicator::MoxySignal,
-                Indicator::MoxyHistogram,
-            ];
-            let (registry, instrument) = (Arc::clone(&self.registry), underlying.into());
-            // The state compares the newest value with the one before.
-            match Indicators::new(registry, instrument, TimeFrame::Min2, &moxy, 2) {
-                Ok(lines) => self.contracts.insert(contract.clone(), lines),
-                Err(error) => {
-                    tracing::error!("no Moxy of {contract}: {error}");
-                    continue;
-                }
-            };
             let key = SeriesKey::Contract(contract);
             for time_frame in OF_OPTIONS {
                 let series = self.series(key.clone(), time_frame);
                 self.bars.follow(series, &[], now);
             }
+            let charts = self.charts_of(&key);
+            self.drawn.insert(key.clone(), charts);
             refused(self.feed.subscribe(&[key]));
         }
     }
 
     fn draw(&mut self, series: &BarSeries, changed: &[Bar]) {
-        if let SeriesKey::Contract(contract) = &series.key
-            && series.time_frame == TimeFrame::Min2
-            && let Some(lines) = self.contracts.get_mut(contract)
-        {
-            for indicator in lines.follow(self.bars.bars(series), changed) {
-                tracing::error!("{indicator:?} of {contract} does not fit its number");
-            }
+        let mut charts = self.drawn.get_mut(&series.key).into_iter().flatten();
+        if let Some(drawn) = charts.find(|it| it.chart.series == *series) {
+            let opens = opens(&self.registry, &series.key, self.now);
+            let (bars, current) = (self.bars.bars(series), self.bars.current(series));
+            drawn.follow(bars, changed, current, opens);
         }
     }
 
     /// The instrument and its contracts.
     fn subscribe_again(&mut self, instrument: InstrumentId) {
-        let contracts = self.contracts.keys();
-        let of_it = contracts.filter(|contract| instrument == contract.underlying().into());
-        let mut keys = vec![SeriesKey::Instrument(instrument)];
-        keys.extend(of_it.cloned().map(SeriesKey::Contract));
+        let of_it = |key: &&SeriesKey| match key {
+            SeriesKey::Instrument(own) => *own == instrument,
+            SeriesKey::Contract(contract) => instrument == contract.underlying().into(),
+        };
+        let keys: Vec<_> = self.drawn.keys().filter(of_it).cloned().collect();
         self.feed.unsubscribe(&keys);
         refused(self.feed.subscribe(&keys));
     }
