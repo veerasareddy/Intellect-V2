@@ -147,14 +147,8 @@ fn t_stu_027_the_engine_corrects_a_state_and_does_not_start_on_another_version()
     let desk = with_a_strategy("engine");
     let hash = hex(&desk.one(CALL).in_force().unwrap().body_hash());
     let name = desk.one(CALL).name.clone();
-    let Desk {
-        own,
-        journal,
-        clock,
-        folder,
-        ..
-    } = desk;
-    drop((own, journal));
+    let clock = Arc::clone(&desk.clock);
+    let (folder, _) = desk.stopped();
     let dir = folder.dir();
     let start = || {
         // A build that is new here compares every table with the journal, so it is always this one.

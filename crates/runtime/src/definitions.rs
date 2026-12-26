@@ -15,6 +15,7 @@ pub use registry::{Definition, OutOfPlace, Registry};
 pub use templates::TemplateError;
 
 use crate::config_authority::InForce;
+use crate::mode_controller::{Halting, ModeController};
 use api::envelope::CommandEnvelope;
 use api::types::studio::{
     DefinitionBody, DefinitionRequest, StudioApply, StudioCreate, StudioRename, StudioRestore,
@@ -38,6 +39,7 @@ use intellect_core::event::{
 use intellect_core::id::{CommandId, EventId, IdError, IdSource, IdempotencyKey, PayloadHash};
 use intellect_core::reason::{Evidence, EvidenceValue, Reason, ReasonCode};
 use intellect_core::time::{Clock, MonoNs, TsNs};
+use intellect_core::trading_types::HaltCause;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fmt;
@@ -63,6 +65,8 @@ pub struct Definitions {
     ids: Box<dyn IdSource>,
     reader: Reader,
     in_force: InForce,
+    /// A fault that stops the commands halts the platform there.
+    modes: ModeController,
     /// The first answer to every key since the start.
     answers: HashMap<IdempotencyKey, Answer>,
     /// Why every new command is refused. Only a restart clears it.
@@ -153,6 +157,7 @@ impl Definitions {
         clock: Arc<dyn Clock>,
         ids: Box<dyn IdSource>,
         in_force: InForce,
+        modes: ModeController,
         instruments: Arc<market::registry::Registry>,
     ) -> Result<Self, StartError> {
         let reader = Reader::open(dir).map_err(StartError::NotOpened)?;
@@ -179,6 +184,7 @@ impl Definitions {
             ids,
             reader,
             in_force,
+            modes,
             answers: HashMap::new(),
             halt: None,
         };
@@ -854,6 +860,7 @@ impl Definitions {
                 "the command is not confirmed, and no scanner and no strategy is changed until a \
                  restart: {fault}"
             );
+            self.modes.report(&fault);
             fault
         });
         fault.reason()
@@ -986,14 +993,27 @@ pub enum Fault {
 }
 
 impl Fault {
-    /// The refusal of every command after it. It names the invariant of 20 that failed.
+    /// The invariant of 20 that failed.
+    fn invariant(&self) -> HaltCause {
+        match self {
+            Self::Id(_) | Self::NoId(_) | Self::Journal(_) => HaltCause::JournalAppendFailures,
+            Self::NotRead(_) | Self::OutOfPlace(_) => HaltCause::DatabaseIntegrity,
+        }
+    }
+
+    /// The refusal of every command after it.
     fn reason(&self) -> Reason {
-        let invariant = match self {
-            Self::Id(_) | Self::NoId(_) | Self::Journal(_) => "journal_append_failures",
-            Self::NotRead(_) | Self::OutOfPlace(_) => "database_integrity",
-        };
-        let evidence = [("halt_reason", EvidenceValue::Text(invariant.to_owned()))];
+        let invariant = self.invariant().to_string();
+        let evidence = [("halt_reason", EvidenceValue::Text(invariant))];
         Reason::new(ReasonCode::HaltedResumeRequired, evidence)
+    }
+}
+
+impl Halting for Fault {
+    /// Each one stops the commands until a restart. A command that finds no room in the journal
+    /// makes no fault.
+    fn halts(&self) -> Option<HaltCause> {
+        Some(self.invariant())
     }
 }
 

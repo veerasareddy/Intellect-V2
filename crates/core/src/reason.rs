@@ -653,6 +653,10 @@ registry! {
          sell of {contract}. It takes none from the settings of today. You can sell the position \
          on the Positions page",
         &[field("contract", Kind::Text("ContractId"))];
+    KillSwitch: "KILL_SWITCH", Mode,
+        "The kill switch is on, so no new entry is taken. Positions stay open, and their stops and \
+         exits go on. Release it at the top of the page when new entries may start again",
+        &[text("platform_mode")];
     PlatformNotReady: "PLATFORM_NOT_READY", Mode,
         "Intellect is still getting ready, so this is not possible yet. Nothing to do: it goes on \
          by itself as soon as its start has finished",
@@ -838,6 +842,17 @@ registry! {
             Field { name: "reference", kind: Kind::Price, may_be_absent: true },
             field("allowed_pct", Kind::Percent),
         ];
+    // `conditions` are invariant names of 20.
+    HaltConditionUnhealthy: "HALT_CONDITION_UNHEALTHY", Mode,
+        "Intellect stays halted, because what halted it is still wrong. The cause stands beside \
+         this. Put it right and press Resume again. If it stays, quit Intellect and open it again. \
+         Until then watch your open positions in the app of your broker",
+        &[field("conditions", Kind::Texts("text"))];
+    // Only for a command that needs its record first, so nothing has changed.
+    JournalBusy: "JOURNAL_BUSY", System,
+        "This was not saved, because too much waits to be written at this moment. Nothing was \
+         changed. Try it again in a moment",
+        &[text("operation")];
 }
 
 impl fmt::Display for ReasonCode {
@@ -1238,7 +1253,12 @@ mod tests {
             assert_eq!(code.to_string().parse(), Ok(*code));
         }
         // A reserved name, another case, a longer text.
-        for text in ["KILL_SWITCH", "invalid_shape", "INVALID_SHAPE ", ""] {
+        for text in [
+            "WEALTH_EXCLUDED_BOOK",
+            "invalid_shape",
+            "INVALID_SHAPE ",
+            "",
+        ] {
             assert_eq!(text.parse::<ReasonCode>(), Err(ReasonError::UnknownCode));
         }
     }

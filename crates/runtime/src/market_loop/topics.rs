@@ -289,8 +289,10 @@ impl Shown {
     /// Refuses what the query of the same thing refuses.
     fn of(topic: &Topic, registry: &Arc<Registry>, books: Option<&Books>) -> Result<Self, Refusal> {
         match topic {
-            // The core has this one.
-            Topic::Config => Err(Refusal::unknown_id("topic", topic.to_string())),
+            // The engine asks others for these.
+            Topic::Config | Topic::Mode | Topic::Safety => {
+                Err(Refusal::unknown_id("topic", topic.to_string()))
+            }
             Topic::Quotes(symbol) => Ok(Self::Quote(QuoteShown::of(books, instrument(symbol)?))),
             Topic::Chain(symbol, expiry) => {
                 ChainShown::asked(books, underlying(symbol)?, *expiry).map(Self::Chain)

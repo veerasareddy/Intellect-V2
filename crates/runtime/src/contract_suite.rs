@@ -647,6 +647,185 @@ pub fn t_api_165_topic_config<T: Transport>() -> Result<(), Failure> {
 }
 
 /// The sample day is the market of this build. It has nothing of SPY and QQQ (33 §5).
+pub fn t_api_178_owner_finish_setup<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::start("t-api-178")?;
+    page.create_owner()?;
+    page.done(subscribe(&["mode"]))?;
+    let (seq, data) = numbered(&page.next_event()?, "mode", "snapshot")?;
+    same(&data, modes(false, false))?;
+    let finish = |n: u32, show_again: bool| command(n, json!({"show_again": show_again}));
+    let name = "owner.finish_setup";
+    same(&page.request(name, finish(11, true))?, accepted(11))?;
+    // No paper account is linked, so paper goes on without one.
+    let mut on_the_simulator = modes(true, false);
+    if let Some(route) = on_the_simulator.pointer_mut("/manual_route/paper") {
+        *route = json!("SIM");
+    }
+    let found = page.next_event()?;
+    is_event(&found, "mode", "delta", seq + 1, on_the_simulator.clone())?;
+    // The list can come back at every start, and leaving it again changes no mode.
+    same(&page.request(name, finish(12, false))?, accepted(12))?;
+    same(&page.request("mode.get", json!({}))?, on_the_simulator)?;
+    let found = page.request("safety.state", json!({}))?;
+    same(&found, degraded(&[ReasonCode::PlatformNotReady]))
+}
+
+pub fn t_api_009_mode_get<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::open("t-api-009")?;
+    let get = json!({});
+    same(&page.request("mode.get", get.clone())?, modes(false, false))?;
+    page.logout(1)?;
+    is_not_logged_in(&page.request("mode.get", get)?, "mode.get")
+}
+
+pub fn t_api_011_mode_set_dry_run<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::open("t-api-011")?;
+    let set = "mode.set_dry_run";
+    let body = |environment: &str, enabled: bool, confirm: bool| json!({"environment": environment, "enabled": enabled, "confirm": confirm});
+    // On asks nothing.
+    let on = json!({"environment": "paper", "enabled": true});
+    same(&page.request(set, command(1, on))?, accepted(1))?;
+    same(
+        &page.request(set, command(2, body("live", true, false)))?,
+        accepted(2),
+    )?;
+    same(&page.request("mode.get", json!({}))?, modes(true, false))?;
+
+    // No account is linked, so no order could go anywhere else.
+    let entry = ReasonCode::VenueNotReady.entry().text;
+    for (n, environment, account) in [
+        (3, "paper", "The paper account"),
+        (4, "live", "The live account"),
+    ] {
+        let found = page.request(set, command(n, body(environment, false, true)))?;
+        let message = entry
+            .replace("{venue}", account)
+            .replace("{state}", "not linked");
+        let evidence = json!({"venue": account, "state": "not linked"});
+        is_refusal(&found, "VENUE_NOT_READY", &message, evidence)?;
+        is_registered(&found)?;
+    }
+    // Live asks first.
+    let found = page.request(set, command(5, body("live", false, false)))?;
+    asks_first(
+        &found,
+        "Turning live Dry Run off",
+        "LIVE",
+        "AUTO: REAL ORDERS",
+    )?;
+    same(&page.request("mode.get", json!({}))?, modes(true, false))
+}
+
+pub fn t_api_012_mode_set_kill_switch<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::open("t-api-012")?;
+    let set = "mode.set_kill_switch";
+    let engage = json!({"engaged": true});
+    same(&page.request(set, command(1, engage))?, accepted(1))?;
+    same(&page.request("mode.get", json!({}))?, modes(false, true))?;
+    let found = page.request(set, command(2, json!({"engaged": false})))?;
+    let action = "Releasing the kill switch";
+    asks_first(&found, action, "PAPER", "AUTO: PAPER ORDERS")?;
+    same(&page.request("mode.get", json!({}))?, modes(false, true))?;
+    let release = json!({"engaged": false, "confirm": true});
+    same(&page.request(set, command(3, release))?, accepted(3))?;
+    same(&page.request("mode.get", json!({}))?, modes(false, false))
+}
+
+pub fn t_api_144_topic_mode<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::open("t-api-144")?;
+    page.done(subscribe(&["mode"]))?;
+    let (seq, data) = numbered(&page.next_event()?, "mode", "snapshot")?;
+    same(&data, modes(false, false))?;
+    let engage = command(1, json!({"engaged": true}));
+    same(&page.request("mode.set_kill_switch", engage)?, accepted(1))?;
+    let found = page.next_event()?;
+    is_event(&found, "mode", "delta", seq + 1, modes(false, true))?;
+    page.done(json!({"op": "resync", "topic": "mode"}))?;
+    let found = page.next_event()?;
+    is_event(&found, "mode", "snapshot", seq + 1, modes(false, true))?;
+    page.done(json!({"op": "unsubscribe", "topics": ["mode"]}))?;
+    page.is_not_subscribed("mode")?;
+    page.logout(2)?;
+    is_not_logged_in(&page.call(subscribe(&["mode"]))?, "subscribe")
+}
+
+pub fn t_api_121_safety_state<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::open("t-api-121")?;
+    let found = page.request("safety.state", json!({}))?;
+    same(&found, degraded(&[ReasonCode::PlatformNotReady]))?;
+    let engage = command(1, json!({"engaged": true}));
+    same(&page.request("mode.set_kill_switch", engage)?, accepted(1))?;
+    let both = [ReasonCode::KillSwitch, ReasonCode::PlatformNotReady];
+    let found = page.request("safety.state", json!({}))?;
+    same(&found, degraded(&both))
+}
+
+pub fn t_api_122_safety_resume<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::open("t-api-122")?;
+    // Nothing has halted, so there is nothing to end, with a password or without one.
+    let password = json!({"reauth": {"password": PASSWORD}});
+    for (n, body) in [(1, password), (2, json!({}))] {
+        let found = page.request("safety.resume", command(n, body))?;
+        same(&found, unknown("halt", "HALTED"))?;
+        is_registered(&found)?;
+    }
+    let found = page.request("safety.state", json!({}))?;
+    same(&found, degraded(&[ReasonCode::PlatformNotReady]))
+}
+
+pub fn t_api_145_topic_safety<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::open("t-api-145")?;
+    page.done(subscribe(&["safety"]))?;
+    let (seq, data) = numbered(&page.next_event()?, "safety", "snapshot")?;
+    same(&data, degraded(&[ReasonCode::PlatformNotReady]))?;
+    let engage = command(1, json!({"engaged": true}));
+    same(&page.request("mode.set_kill_switch", engage)?, accepted(1))?;
+    let both = || degraded(&[ReasonCode::KillSwitch, ReasonCode::PlatformNotReady]);
+    is_event(&page.next_event()?, "safety", "delta", seq + 1, both())?;
+    page.done(json!({"op": "resync", "topic": "safety"}))?;
+    is_event(&page.next_event()?, "safety", "snapshot", seq + 1, both())?;
+    page.done(json!({"op": "unsubscribe", "topics": ["safety"]}))?;
+    page.is_not_subscribed("safety")
+}
+
+/// The modes of a new install, with the two that can change in it.
+fn modes(paper_dry_run: bool, kill_switch: bool) -> Value {
+    json!({
+        "environment": "paper",
+        "dry_run": {"paper": paper_dry_run, "live": true},
+        "manual_route": {"paper": "ACCOUNT", "live": "SIM"},
+        "kill_switch": kill_switch,
+    })
+}
+
+/// The safety state while these block the whole platform.
+fn degraded(codes: &[ReasonCode]) -> Value {
+    let blocks = codes.iter().map(|code| {
+        let message = code.entry().text;
+        json!({"scope": "PLATFORM", "reason_code": code.to_string(), "message": message})
+    });
+    let blocks: Vec<_> = blocks.collect();
+    json!({"state": "DEGRADED", "blocks": blocks, "halt": null})
+}
+
+fn asks_first(
+    found: &Value,
+    action: &str,
+    environment: &str,
+    auto_orders: &str,
+) -> Result<(), Failure> {
+    let message = format!(
+        "{action} lets new entries start again ({environment}, {auto_orders}, 0 active \
+         strategies). Confirm it, or leave it as it is"
+    );
+    let evidence = json!({
+        "action": action, "environment": environment, "auto_orders": auto_orders,
+        "active_strategies": 0,
+    });
+    is_refusal(found, "CONFIRMATION_REQUIRED", &message, evidence)?;
+    is_registered(found)
+}
+
 pub fn t_api_020_market_quotes<T: Transport>() -> Result<(), Failure> {
     let mut page = Page::<T>::open_market("t-api-020")?;
     // In the order in which they are asked for.
@@ -1059,6 +1238,7 @@ pub fn t_apireq_010_every_operation<T: Transport>() -> Result<(), Failure> {
         "T-API-005",
         "T-API-001",
         "T-API-180",
+        "T-API-178",
         "T-API-002",
         "T-API-003",
         "T-API-064",
@@ -1066,6 +1246,13 @@ pub fn t_apireq_010_every_operation<T: Transport>() -> Result<(), Failure> {
         "T-API-066",
         "T-API-068",
         "T-API-165",
+        "T-API-009",
+        "T-API-011",
+        "T-API-012",
+        "T-API-144",
+        "T-API-121",
+        "T-API-122",
+        "T-API-145",
         "T-API-020",
         "T-API-021",
         "T-API-022",
@@ -1177,6 +1364,22 @@ pub fn t_a_018_refusals<T: Transport>() -> Result<(), Failure> {
             command(1, json!({"section": section, "draft_hash": DRAFT_15})),
             "body",
         ),
+        ("owner.finish_setup", command(1, json!({})), "body"),
+        ("mode.get", json!({"environment": "paper"}), "request"),
+        ("safety.state", json!({"more": 1}), "request"),
+        // A Dry Run command that does not say on or off was once taken for "on" (L-18).
+        (
+            "mode.set_dry_run",
+            command(1, json!({"environment": "live"})),
+            "body",
+        ),
+        (
+            "mode.set_dry_run",
+            command(1, json!({"environment": "both", "enabled": true})),
+            "body",
+        ),
+        ("mode.set_kill_switch", command(1, json!({})), "body"),
+        ("safety.resume", command(1, json!({"reauth": {}})), "body"),
         ("market.quotes", json!({}), "request"),
         ("market.quotes", json!({"symbols": "SPX"}), "request"),
         ("market.expiries", json!({"symbols": ["SPX"]}), "request"),

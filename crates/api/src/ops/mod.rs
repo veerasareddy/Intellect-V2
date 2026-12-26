@@ -58,6 +58,13 @@ pub const OPERATIONS: &[Operation] = &[
     },
     Operation {
         kind: Kind::Command,
+        name: "owner.finish_setup",
+        owner: "api (session)",
+        test_id: "T-API-178",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Command,
         name: "session.login",
         owner: "api (session)",
         test_id: "T-API-002",
@@ -103,6 +110,55 @@ pub const OPERATIONS: &[Operation] = &[
         name: "topic.config",
         owner: "ConfigAuthority",
         test_id: "T-API-165",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Query,
+        name: "mode.get",
+        owner: "ModeController",
+        test_id: "T-API-009",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Command,
+        name: "mode.set_dry_run",
+        owner: "ModeController",
+        test_id: "T-API-011",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Command,
+        name: "mode.set_kill_switch",
+        owner: "ModeController",
+        test_id: "T-API-012",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Event,
+        name: "topic.mode",
+        owner: "ModeController",
+        test_id: "T-API-144",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Query,
+        name: "safety.state",
+        owner: "ModeController",
+        test_id: "T-API-121",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Command,
+        name: "safety.resume",
+        owner: "ModeController",
+        test_id: "T-API-122",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Event,
+        name: "topic.safety",
+        owner: "ModeController",
+        test_id: "T-API-145",
         while_locked: false,
     },
     Operation {
@@ -297,6 +353,36 @@ mod tests {
             owner: "engine",
             test_id,
             while_locked: false,
+        }
+    }
+
+    /// Live needs Go Live with the owner's password, which M3 builds (ADR-0015). Until then what
+    /// this build serves is written out here, so nobody adds a way to live without changing this.
+    #[test]
+    fn t_a_005_no_operation_of_this_build_switches_to_live() {
+        let of = |owner: &str| {
+            let served = OPERATIONS.iter().filter(|one| one.owner == owner);
+            served.map(|one| one.name).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            of("ModeController"),
+            [
+                "mode.get",
+                "mode.set_dry_run",
+                "mode.set_kill_switch",
+                "topic.mode",
+                "safety.state",
+                "safety.resume",
+                "topic.safety",
+            ]
+        );
+        for one in OPERATIONS {
+            let name = one.name;
+            let is_way = ["live", "environment"].iter().any(|it| name.contains(it));
+            assert!(!is_way, "{name}");
+            let is_of_modes = ["mode.", "safety.", "topic.mode", "topic.safety"];
+            let is_of_modes = is_of_modes.iter().any(|it| name.starts_with(it));
+            assert_eq!(is_of_modes, one.owner == "ModeController", "{name}");
         }
     }
 

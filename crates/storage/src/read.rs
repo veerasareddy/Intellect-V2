@@ -4,13 +4,18 @@
 use crate::journal::{RecordError, STORED_ROWS, checked_row};
 use crate::open::OpenError;
 use crate::paths::DataDir;
+use intellect_core::enums::Environment;
 use intellect_core::event::{
     ConfigVersionApplied, Event, EventType, OwnerProfileChanged, Record, Stream,
 };
 use intellect_core::id::{ConfigVersion, IdempotencyKey, InstallId, canonical_text};
-use rusqlite::{Connection, OpenFlags, OptionalExtension, Params, Transaction, params};
+use intellect_core::time::TsNs;
+use intellect_core::trading_types::{HaltCause, ManualRoute};
+use rusqlite::types::Type;
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Params, Row, Transaction, params};
 use std::fmt;
 use std::path::Path;
+use std::str::FromStr;
 
 /// A connection that cannot change the file. A missing file is an error and is not created.
 pub(crate) fn read_connection(path: &Path) -> Result<Connection, OpenError> {
@@ -39,6 +44,18 @@ pub struct WaitingRow {
     pub waiting: String,
     pub version: u64,
     pub waits_for: String,
+}
+
+/// What of the row of `mode_state` (10 §3a) holds after a start: Dry Run and the route of live do not
+/// (16 §1). `None` is what no record has set yet.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct StoredModes {
+    pub environment: Option<Environment>,
+    pub paper_dry_run: Option<bool>,
+    pub paper_manual_route: Option<ManualRoute>,
+    pub kill_switch: Option<bool>,
+    /// Every cause since the last Resume with its time, the first one first.
+    pub halts: Vec<(HaltCause, TsNs)>,
 }
 
 impl Reader {
@@ -120,6 +137,53 @@ impl Reader {
         }
     }
 
+    /// Whether the first run has ended (25 §2). `false` before there is an owner.
+    pub fn first_run_ended(&self) -> Result<bool, ReadError> {
+        let sql = "SELECT first_run_ended FROM owner_profile";
+        let ended = self.0.query_row(sql, [], |row| row.get(0)).optional();
+        let ended = ended.map_err(|error| ReadError(Cause::Owner(error)))?;
+        Ok(ended.unwrap_or(false))
+    }
+
+    /// What the ModeController held at its last record.
+    pub fn modes(&self) -> Result<StoredModes, ReadError> {
+        self.stored_modes()
+            .map_err(|error| ReadError(Cause::Modes(error)))
+    }
+
+    fn stored_modes(&self) -> rusqlite::Result<StoredModes> {
+        let sql = "SELECT environment, paper_dry_run, paper_manual_route, kill_switch \
+                   FROM mode_state";
+        let stored = self.0.query_row(sql, [], |row| {
+            Ok(StoredModes {
+                environment: word(row, 0)?,
+                paper_dry_run: row.get(1)?,
+                paper_manual_route: word(row, 2)?,
+                kill_switch: row.get(3)?,
+                halts: Vec::new(),
+            })
+        });
+        let mut stored = stored.optional()?.unwrap_or_default();
+        let mut causes = self.0.prepare(
+            "SELECT value ->> 'cause', value ->> 'ts_ns' \
+             FROM mode_state, json_each(halt_causes_json) ORDER BY key",
+        )?;
+        let causes = causes.query_map([], |row| {
+            let cause = word(row, 0)?;
+            let cause = cause.ok_or(rusqlite::Error::InvalidQuery)?;
+            Ok((cause, TsNs(row.get(1)?)))
+        })?;
+        stored.halts = causes.collect::<rusqlite::Result<_>>()?;
+        Ok(stored)
+    }
+
+    /// How many strategies are ACTIVE.
+    pub fn active_strategies(&self) -> Result<i64, ReadError> {
+        let sql = "SELECT count(*) FROM definitions WHERE kind = 'STRATEGY' AND state = 'ACTIVE'";
+        let count = self.0.query_row(sql, [], |row| row.get(0));
+        count.map_err(|error| ReadError(Cause::Definitions(error)))
+    }
+
     /// The record that this query for one of `STORED_ROWS` finds, with its `seq`.
     fn record(&self, sql: &str, values: impl Params) -> Result<Option<(u64, Record)>, ReadError> {
         Ok(self.records(sql, values)?.pop())
@@ -162,6 +226,18 @@ impl Reader {
             waiting: waiting_rows(&tx)?,
         }))
     }
+}
+
+/// One of a closed list of words, as its table holds it.
+fn word<T>(row: &Row<'_>, column: usize) -> rusqlite::Result<Option<T>>
+where
+    T: FromStr<Err: std::error::Error + Send + Sync + 'static>,
+{
+    let text: Option<String> = row.get(column)?;
+    let word = text.map(|text| text.parse()).transpose();
+    word.map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(column, Type::Text, Box::new(error))
+    })
 }
 
 fn waiting_rows(tx: &Transaction) -> rusqlite::Result<Vec<WaitingRow>> {
@@ -223,6 +299,8 @@ enum Cause {
     Owner(rusqlite::Error),
     /// Or only one of the two has an owner.
     NotTheOwnerOfTheJournal,
+    Modes(rusqlite::Error),
+    Definitions(rusqlite::Error),
     Journal(rusqlite::Error),
     /// The fields of the row do not give the checksum that is stored with them.
     Checksum {
@@ -241,6 +319,10 @@ impl fmt::Display for ReadError {
             Cause::Owner(error) => write!(f, "cannot read the table of the owner: {error}"),
             Cause::NotTheOwnerOfTheJournal => {
                 f.write_str("the table of the owner does not name the owner of the journal")
+            }
+            Cause::Modes(error) => write!(f, "cannot read the table of the modes: {error}"),
+            Cause::Definitions(error) => {
+                write!(f, "cannot read the table of the definitions: {error}")
             }
             Cause::Journal(error) => write!(f, "cannot read the journal: {error}"),
             Cause::Checksum { seq } => write!(f, "the checksum of journal row {seq} is wrong"),
@@ -713,6 +795,98 @@ mod tests {
             .unwrap();
         let error = find();
         let start = "cannot read the journal: Invalid column type Text";
+        assert!(error.starts_with(start), "{error}");
+    }
+
+    #[test]
+    fn t_fsm_096_the_modes_are_read_as_the_last_record_left_them() {
+        let temp = Temp::new("modes");
+        let writer = write_connection(&temp.file()).unwrap();
+        let reader = temp.reader().unwrap();
+        // No record has set any of them.
+        assert_eq!(reader.modes().unwrap(), StoredModes::default());
+        let write = |values: &str| {
+            let sql = format!("INSERT OR REPLACE INTO mode_state VALUES (1, {values})");
+            writer.execute(&sql, []).unwrap();
+        };
+        write("NULL, NULL, NULL, NULL, NULL, 1, NULL");
+        let engaged = StoredModes {
+            kill_switch: Some(true),
+            ..StoredModes::default()
+        };
+        assert_eq!(reader.modes().unwrap(), engaged);
+
+        write(
+            "'live', 1, 0, 'SIM', 'ACCOUNT', 0, \
+             '[{\"cause\":\"engine_heartbeat_age\",\"ts_ns\":9}, \
+               {\"cause\":\"database_integrity\",\"ts_ns\":7}]'",
+        );
+        let all = StoredModes {
+            environment: Some(Environment::Live),
+            paper_dry_run: Some(true),
+            paper_manual_route: Some(ManualRoute::Sim),
+            kill_switch: Some(false),
+            // In the order of the list, not of the times.
+            halts: vec![
+                (HaltCause::EngineHeartbeatAge, TsNs(9)),
+                (HaltCause::DatabaseIntegrity, TsNs(7)),
+            ],
+        };
+        assert_eq!(reader.modes().unwrap(), all);
+
+        // A cause that this build does not know is never taken for no cause.
+        for causes in [
+            r#"[{"cause":"other","ts_ns":9}]"#,
+            r#"[{"ts_ns":9}]"#,
+            r#"[{"cause":"database_integrity"}]"#,
+        ] {
+            write(&format!("NULL, NULL, NULL, NULL, NULL, NULL, '{causes}'"));
+            let error = reader.modes().unwrap_err().to_string();
+            let start = "cannot read the table of the modes: ";
+            assert!(error.starts_with(start), "{causes}: {error}");
+        }
+    }
+
+    #[test]
+    fn t_api_012_only_the_strategies_that_are_active_are_counted() {
+        let temp = Temp::new("active");
+        let writer = write_connection(&temp.file()).unwrap();
+        let reader = temp.reader().unwrap();
+        assert_eq!(reader.active_strategies().unwrap(), 0);
+        for (id, kind, state) in [
+            ("a", "STRATEGY", "ACTIVE"),
+            ("b", "STRATEGY", "ACTIVE"),
+            ("c", "STRATEGY", "DRAFT"),
+            ("d", "STRATEGY", "PAUSED"),
+            ("e", "STRATEGY", "ARCHIVED"),
+            ("f", "SCANNER", "ACTIVE"),
+        ] {
+            let sql = "INSERT INTO definitions VALUES \
+                       (?1, ?2, 'USER', 'n', ?3, NULL, 1, NULL, 1, 1, 1, NULL)";
+            writer.execute(sql, [id, kind, state]).unwrap();
+        }
+        assert_eq!(reader.active_strategies().unwrap(), 2);
+        writer.execute("DROP TABLE definitions", []).unwrap();
+        let error = reader.active_strategies().unwrap_err().to_string();
+        let start = "cannot read the table of the definitions: ";
+        assert!(error.starts_with(start), "{error}");
+    }
+
+    #[test]
+    fn t_api_178_the_first_run_has_ended_only_when_its_row_says_so() {
+        let temp = Temp::new("first-run");
+        let writer = write_connection(&temp.file()).unwrap();
+        let reader = temp.reader().unwrap();
+        assert!(!reader.first_run_ended().unwrap());
+        let sql = "INSERT INTO owner_profile VALUES (1, 'x', 1, 1, NULL, 0, 1)";
+        writer.execute(sql, []).unwrap();
+        assert!(!reader.first_run_ended().unwrap());
+        let sql = "UPDATE owner_profile SET first_run_ended = 1";
+        writer.execute(sql, []).unwrap();
+        assert!(reader.first_run_ended().unwrap());
+        writer.execute("DROP TABLE owner_profile", []).unwrap();
+        let error = reader.first_run_ended().unwrap_err().to_string();
+        let start = "cannot read the table of the owner: ";
         assert!(error.starts_with(start), "{error}");
     }
 

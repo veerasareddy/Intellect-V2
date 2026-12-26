@@ -38,6 +38,8 @@ export type SessionLogout = Record<symbol, never>;
 
 export type OwnerConfirmRecoveryCode = { recovery_code: string, };
 
+export type OwnerFinishSetup = { show_again: boolean, };
+
 export type Reauth = { password: string, };
 
 export type SettingValue = boolean | number | string | Array<string> | null;
@@ -68,7 +70,7 @@ export type TopicList = { topics: Array<Topic>, };
 
 export type OneTopic = { topic: Topic, };
 
-export type Topic = "config" | `quotes:${string}` | `${"chain" | "bars"}:${string}:${string}`;
+export type Topic = "config" | "mode" | "safety" | `quotes:${string}` | `${"chain" | "bars"}:${string}:${string}`;
 
 export type OptionSide = "CALL" | "PUT";
 

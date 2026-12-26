@@ -166,6 +166,46 @@ fn t_api_165_topic_config_headless() -> Result<(), Failure> {
 }
 
 #[test]
+fn t_api_178_owner_finish_setup_headless() -> Result<(), Failure> {
+    contract_suite::t_api_178_owner_finish_setup::<Headless>()
+}
+
+#[test]
+fn t_api_009_mode_get_headless() -> Result<(), Failure> {
+    contract_suite::t_api_009_mode_get::<Headless>()
+}
+
+#[test]
+fn t_api_011_mode_set_dry_run_headless() -> Result<(), Failure> {
+    contract_suite::t_api_011_mode_set_dry_run::<Headless>()
+}
+
+#[test]
+fn t_api_012_mode_set_kill_switch_headless() -> Result<(), Failure> {
+    contract_suite::t_api_012_mode_set_kill_switch::<Headless>()
+}
+
+#[test]
+fn t_api_144_topic_mode_headless() -> Result<(), Failure> {
+    contract_suite::t_api_144_topic_mode::<Headless>()
+}
+
+#[test]
+fn t_api_121_safety_state_headless() -> Result<(), Failure> {
+    contract_suite::t_api_121_safety_state::<Headless>()
+}
+
+#[test]
+fn t_api_122_safety_resume_headless() -> Result<(), Failure> {
+    contract_suite::t_api_122_safety_resume::<Headless>()
+}
+
+#[test]
+fn t_api_145_topic_safety_headless() -> Result<(), Failure> {
+    contract_suite::t_api_145_topic_safety::<Headless>()
+}
+
+#[test]
 fn t_api_020_market_quotes_headless() -> Result<(), Failure> {
     contract_suite::t_api_020_market_quotes::<Headless>()
 }

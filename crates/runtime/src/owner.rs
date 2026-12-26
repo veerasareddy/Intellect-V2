@@ -13,7 +13,7 @@ use crate::config_authority::Fault;
 use crate::engine::{Core, EngineError, ToCore};
 use api::envelope::{Accepted, CommandEnvelope, Refusal};
 use api::ops::session::{
-    OwnerConfirmRecoveryCode, OwnerCreate, Secret, SessionLogin, SessionLogout, SignedIn,
+    OwnerConfirmRecoveryCode, OwnerCreate, Reauth, Secret, SessionLogin, SessionLogout, SignedIn,
 };
 use api::ops::system::OwnerState;
 use intellect_core::event::OwnerProfileChanged;
@@ -143,14 +143,7 @@ impl Owner {
     pub fn login(&self, command: CommandEnvelope<SessionLogin>) -> Result<SignedIn, EngineError> {
         self.once(command.idempotency_key, |sign_in| {
             sign_in.check_wait(self.clock.mono_ns())?;
-            let is_right = match sign_in.install_id {
-                Some(install_id) => {
-                    let item = self.item(sign_in, &install_id)?;
-                    item.is_password(&command.body.password)?
-                }
-                // Without an owner no password is right.
-                None => false,
-            };
+            let is_right = self.is_right(sign_in, &command.body.password)?;
             sign_in.count(is_right, self.clock.mono_ns())?;
             let code = match &sign_in.item {
                 Some(item) if !item.has_code() => Some(new_code()?),
@@ -211,6 +204,42 @@ impl Owner {
             Ok(signed_in(command_id, None))
         });
         Ok(answer?.accepted)
+    }
+
+    /// Asks for the password again before a command that needs it (19 §1), and hands the answer to
+    /// `then`, which does the command. A wrong entry counts like one at the sign-in. `is_asked` says
+    /// whether the command gets as far as the password: one that is refused before, or that has its
+    /// answer already, costs no try.
+    pub fn confirmed<A>(
+        &self,
+        operation: &str,
+        reauth: Option<Reauth>,
+        is_asked: impl FnOnce() -> Result<bool, EngineError>,
+        then: impl FnOnce(Result<(), Reason>) -> Result<A, EngineError>,
+    ) -> Result<A, EngineError> {
+        let mut sign_in = self.sign_in();
+        let is_asked = is_asked()?;
+        let Some(Reauth { password }) = reauth.filter(|_| is_asked) else {
+            // Also when it was not asked: the command never goes on without it.
+            let evidence = [("operation", text(operation))];
+            return then(Err(Reason::new(ReasonCode::ReauthRequired, evidence)));
+        };
+        if let Err(waits) = sign_in.check_wait(self.clock.mono_ns()) {
+            return then(Err(waits));
+        }
+        let is_right = self.is_right(&mut sign_in, &password)?;
+        then(sign_in.count(is_right, self.clock.mono_ns()))
+    }
+
+    fn is_right(&self, sign_in: &mut SignIn, password: &Secret) -> Result<bool, EngineError> {
+        match sign_in.install_id {
+            Some(install_id) => {
+                let item = self.item(sign_in, &install_id)?;
+                Ok(item.is_password(password)?)
+            }
+            // Without an owner no password is right.
+            None => Ok(false),
+        }
     }
 
     /// Runs `first` only for a key that this engine has not answered yet (REQ-A-017). Any other one
@@ -321,11 +350,7 @@ fn check_new(password: &Secret, again: &Secret) -> Result<(), Reason> {
 /// The refusal while the journal cannot take the record. It names the invariant of 20 that failed.
 fn halted(fault: Fault) -> EngineError {
     tracing::error!("no owner was created: {fault}");
-    let invariant = match fault {
-        Fault::Id(_) | Fault::Journal(_) => "journal_append_failures",
-        Fault::NotRead(_) => "database_integrity",
-    };
-    let evidence = [("halt_reason", text(invariant))];
+    let evidence = [("halt_reason", text(&fault.invariant().to_string()))];
     Reason::new(ReasonCode::HaltedResumeRequired, evidence).into()
 }
 

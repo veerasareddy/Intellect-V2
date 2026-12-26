@@ -13,7 +13,8 @@ mod stored;
 pub use effective::{EffectiveConfig, InForce};
 pub use flat::{Open, SeenVenue};
 
-use api::envelope::{Accepted, CommandEnvelope};
+use crate::mode_controller::Halting;
+use api::envelope::{Accepted, CommandEnvelope, in_json};
 use api::ops::config::{
     self, ConfigApply, ConfigDraftSaved, ConfigOutcome, ConfigSaveDraft, ConfigSnapshot,
     ConfigWaitingItem,
@@ -28,6 +29,7 @@ use intellect_core::event::{
 use intellect_core::id::{CommandId, EventId, IdError, IdSource, IdempotencyKey, PayloadHash};
 use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
 use intellect_core::time::{Clock, TsNs};
+use intellect_core::trading_types::HaltCause;
 use latest::{Edit, Latest};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -225,6 +227,23 @@ impl ConfigAuthority {
             };
             (Answer::Accepted(Accepted { command_id }), Some(outcome))
         })
+    }
+
+    /// The answer to an apply that the safety state refuses. The draft stays.
+    pub fn refuse(
+        &mut self,
+        command_id: CommandId,
+        key: IdempotencyKey,
+        why: Reason,
+    ) -> Arc<Answer> {
+        let (answer, _) = self.once(command_id, key, |_| {
+            let refused = Refused {
+                reason_code: why.code,
+                evidence: in_json(why.evidence),
+            };
+            (Answer::Refused(refused), None)
+        });
+        answer
     }
 
     /// Runs `first` only for a key that was never processed (REQ-A-017). Any other key gets its
@@ -589,14 +608,26 @@ pub enum Fault {
 }
 
 impl Fault {
-    /// The refusal of every command after it. It names the invariant of 20 that failed.
+    /// The invariant of 20 that failed.
+    pub fn invariant(&self) -> HaltCause {
+        match self {
+            Self::Id(_) | Self::Journal(_) => HaltCause::JournalAppendFailures,
+            Self::NotRead(_) => HaltCause::DatabaseIntegrity,
+        }
+    }
+
+    /// The refusal of every command after it.
     fn refused(&self) -> Refused {
-        let invariant = match self {
-            Self::Id(_) | Self::Journal(_) => "journal_append_failures",
-            Self::NotRead(_) => "database_integrity",
-        };
-        let evidence = [("halt_reason", invariant.into())];
+        let evidence = [("halt_reason", self.invariant().to_string().into())];
         Refused::new(ReasonCode::HaltedResumeRequired, evidence)
+    }
+}
+
+impl Halting for Fault {
+    /// A journal that only has no room at this moment has not failed.
+    fn halts(&self) -> Option<HaltCause> {
+        let has_no_room = matches!(self, Self::Journal(JournalError::Full));
+        (!has_no_room).then(|| self.invariant())
     }
 }
 
@@ -852,6 +883,11 @@ pub(crate) mod tests {
     fn values<const N: usize>(values: [(&str, i64); N]) -> Values {
         let values = values.map(|(id, value)| (id.to_owned(), SettingValue::Int(value)));
         values.into()
+    }
+
+    /// From now on the authority looks for its keys here.
+    pub(crate) fn read_from(authority: &mut ConfigAuthority, reader: Reader) {
+        authority.reader = reader;
     }
 
     /// The body of a version with this `backups.keep` and the shipped values beside it.
