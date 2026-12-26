@@ -282,6 +282,10 @@ fn t_a_005_every_command_of_this_build_works_while_the_platform_is_not_ready() {
                 assert_eq!(code(&send(with(PASSWORD))), "UNKNOWN_ID");
                 continue;
             }
+            other if other.starts_with("studio.") => {
+                let mut answer = send(studio::ready(&engine, n, other));
+                json!({"command_id": answer["command_id"].take()})
+            }
             other => panic!("`{other}` is not tried here"),
         };
         assert_eq!(found, done(n), "{}", operation.name);

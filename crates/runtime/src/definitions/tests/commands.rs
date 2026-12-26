@@ -83,10 +83,16 @@ fn t_fsm_192_a_strategy_of_a_template_names_the_scanners_that_were_made_last() {
         DefinitionBody::Strategy(body) => body.scanner_ids,
         DefinitionBody::Scanner(_) => panic!("{id} is a scanner"),
     };
-    let no_call = no_such("scanner", CALL);
-    let no_put = no_such("scanner", PUT);
-    assert_eq!(refusal(desk.create(template(BOTH))), no_call);
+    let [call, put] = ["calls", "puts"]
+        .map(|side| format!("\"SPX {side} when the option's price turns up (2 minutes)\""));
+    let kind = format!("strategy template before its scanners {call} and {put} are made");
+    let ids = format!("{CALL}, {PUT}");
+    let all = desk.records();
+    assert_eq!(refusal(desk.create(template(BOTH))), no_such(&kind, &ids));
+    assert_eq!(desk.records(), all);
     desk.made(template(CALL));
+    let kind = format!("strategy template before its scanner {put} is made");
+    let no_put = no_such(&kind, PUT);
     assert_eq!(refusal(desk.create(template(BOTH))), no_put);
     desk.made(template(PUT));
     let first = desk.made(template(BOTH));
@@ -257,7 +263,7 @@ fn t_fsm_193_an_edit_that_is_not_finished_is_kept() {
     let id = desk.made(blank_one(DefinitionKind::Scanner, "Mine"));
     let body = desk.body(&id);
     desk.save(&id, None, body).unwrap();
-    let reason = desk.own.validate(&draft_of(&id, 2)).unwrap_err();
+    let reason = desk.check(&id, 2).unwrap_err();
     assert_eq!(reason.code, ReasonCode::ConfigValidationFailed);
 }
 
@@ -405,7 +411,7 @@ fn t_stu_022_what_is_archived_stays_readable_and_takes_no_command_but_restore() 
     assert_eq!(refusal(desk.rename(CALL, "Mine")), gone);
     assert_eq!(refusal(desk.discard(CALL)), gone);
     assert_eq!(refusal(desk.duplicate(CALL)), gone);
-    assert_eq!(refusal(desk.own.validate(&draft_of(CALL, 3))), gone);
+    assert_eq!(refusal(desk.check(CALL, 3)), gone);
     assert_eq!(desk.records(), all);
     assert_eq!(refusal(desk.archive(CALL)), gone);
     assert_eq!(desk.left(), ["DefinitionRefused"]);
@@ -415,15 +421,45 @@ fn t_stu_022_what_is_archived_stays_readable_and_takes_no_command_but_restore() 
     assert_eq!(desk.stands(CALL), (Archived, vec![1, 2, 3], None));
 }
 
+/// Each entry that is asked for in vain could cost the owner a try.
+#[test]
+fn the_password_is_asked_for_only_when_it_decides() {
+    let mut desk = Desk::new("asks");
+    desk.made(template(CALL));
+    desk.made(template(PUT));
+    desk.archive(CALL).unwrap();
+    let archive = desk.sent;
+    // This one leaves no record, so only the memory knows its key.
+    desk.check(PUT, 1).unwrap();
+    let check = desk.sent;
+    let asks = |desk: &Desk, n: u32, id: &str| desk.own.asks_for_password(&key(n), id);
+    assert!(asks(&desk, 900, CALL));
+    assert!(!asks(&desk, 900, PUT));
+    assert!(!asks(&desk, 900, "none"));
+    assert!(!asks(&desk, archive, CALL));
+    assert!(!asks(&desk, check, CALL));
+
+    let mut desk = desk.restarted();
+    assert!(asks(&desk, 900, CALL));
+    assert!(!asks(&desk, archive, CALL));
+    desk.own.stop(Fault::OutOfPlace(OutOfPlace::Plan(1)));
+    assert!(!asks(&desk, 900, CALL));
+}
+
 #[test]
 fn t_fsm_205_a_restore_with_the_password_gives_a_draft_and_never_what_ran() {
     let mut desk = Desk::new("restore");
     desk.made(template(CALL));
     desk.put_in_force(CALL);
     desk.rename(CALL, "Calls").unwrap();
+    let operation = EvidenceValue::Text("studio.restore".to_owned());
+    let without = Reason::new(ReasonCode::ReauthRequired, [("operation", operation)]);
+    // The request comes before the password.
     let not_archived = no_such("archived scanner or strategy", CALL);
-    assert_eq!(refusal(desk.restore(CALL, Ok(()))), not_archived);
-    assert_eq!(desk.left(), ["DefinitionRefused"]);
+    for password in [Ok(()), Err(without.clone())] {
+        assert_eq!(refusal(desk.restore(CALL, password)), not_archived);
+        assert_eq!(desk.left(), ["DefinitionRefused"]);
+    }
     // An edit that was never applied is part of what comes back.
     let mut body = desk.body(CALL);
     if let DefinitionBody::Scanner(scanner) = &mut body {
@@ -432,8 +468,6 @@ fn t_fsm_205_a_restore_with_the_password_gives_a_draft_and_never_what_ran() {
     desk.save(CALL, Some(2), body).unwrap();
     desk.archive(CALL).unwrap();
 
-    let operation = EvidenceValue::Text("studio.restore".to_owned());
-    let without = Reason::new(ReasonCode::ReauthRequired, [("operation", operation)]);
     let refused = refusal(desk.restore(CALL, Err(without)));
     let expected = json!(["REAUTH_REQUIRED", {"operation": "studio.restore"}]);
     assert_eq!(refused, expected);
@@ -631,7 +665,7 @@ fn a_changed_setting_counts_at_once_and_the_plan_names_its_version() {
     }
     desk.put_in_force(CALL);
     desk.put_in_force(PUT);
-    desk.own.validate(&draft_of(BOTH, 1)).unwrap();
+    desk.check(BOTH, 1).unwrap();
 
     let mut sent = 100;
     let mut set = |setting: &str, value: i64| {
@@ -646,7 +680,7 @@ fn a_changed_setting_counts_at_once_and_the_plan_names_its_version() {
     };
     // This one waits for a restart, and every receipt says so until then.
     set("market.option_bar_sessions", 7);
-    let checked = desk.own.validate(&draft_of(BOTH, 1)).unwrap();
+    let checked = desk.check(BOTH, 1).unwrap();
     let Ready::Strategy(ready) = checked.ready else {
         panic!("not a strategy");
     };
@@ -672,7 +706,7 @@ fn a_changed_setting_counts_at_once_and_the_plan_names_its_version() {
 
     desk.change(BOTH, |_| ());
     set("studio.max_conditions_per_scanner", 1);
-    let refused = desk.own.validate(&draft_of(BOTH, 3)).unwrap_err();
+    let refused = desk.check(BOTH, 3).unwrap_err();
     assert_eq!(refused.code, ReasonCode::ConfigValidationFailed);
     // What was applied under the old limit runs on. Its receipts name the new version when the plan
     // was made again, and that is no other plan.
@@ -703,19 +737,150 @@ fn a_draft_is_checked_as_an_apply_would_and_nothing_changes() {
     for name in [CALL, PUT, BOTH] {
         let id = desk.made(template(name));
         let all = desk.records();
-        let checked = desk.own.validate(&draft_of(&id, 1)).unwrap();
+        let checked = desk.check(&id, 1).unwrap();
         let draft = desk.one(&id).draft().unwrap();
+        assert_eq!(checked.draft_version, draft.version);
         assert_eq!(checked.draft_hash, hex(&draft.body_hash()));
         assert_eq!(checked.draft_hash.len(), 64);
         assert_eq!(matches!(checked.ready, Ready::Strategy(_)), name == BOTH);
-        let refused = desk.own.validate(&draft_of(&id, 2));
-        assert_eq!(refusal(refused), no_such("draft", "2"));
+        let warmup = |id: &str| (id.to_owned(), 22);
+        let expected = match name {
+            BOTH => [CALL, PUT].map(warmup).into(),
+            one => [one].map(warmup).into(),
+        };
+        assert_eq!(checked.warmup_bars, expected);
+        // Nobody has said what a provider carries that is not linked.
+        assert_eq!(checked.slot_use, None);
+        assert_eq!(refusal(desk.check(&id, 2)), no_such("draft", "2"));
         assert_eq!(desk.records(), all);
         desk.put_in_force(&id);
         // Nothing waits any more.
-        let refused = desk.own.validate(&draft_of(&id, 2));
-        assert_eq!(refusal(refused), no_such("draft", "2"));
+        assert_eq!(refusal(desk.check(&id, 2)), no_such("draft", "2"));
     }
+    assert_eq!(refusal(desk.check("sc_none", 1)), no_such(ANY, "sc_none"));
+
+    // It waits for the chart that needs the most bars, and says that number.
+    let spy = desk.made(template("spy_move_put_5m"));
+    assert_eq!(desk.check(&spy, 1).unwrap().warmup_bars[&spy], 2);
+    desk.change(&spy, |body| {
+        let cross = json!({
+            "type": "ema_cross", "look_at": "SPY", "time_frame": "2m", "direction": "below",
+            "fast": 8, "slow": 21,
+        });
+        body["condition"]["members"]
+            .as_array_mut()
+            .unwrap()
+            .push(cross);
+    });
+    assert_eq!(desk.check(&spy, 2).unwrap().warmup_bars[&spy], 22);
+}
+
+/// The strategy would run with the versions of its scanners in force, and not with their drafts.
+#[test]
+fn the_warmup_of_a_strategy_is_that_of_the_scanners_that_would_run() {
+    let mut desk = with_a_strategy("warmup-in-force");
+    desk.change(BOTH, |body| body["cooldown_minutes"] = json!(30));
+    let slower = |body: &mut Value| body["condition"]["members"][0]["slow"] = json!(200);
+    desk.change(CALL, slower);
+    let warmup = |desk: &mut Desk| {
+        let checked = desk.check(BOTH, 3).unwrap();
+        [CALL, PUT].map(|id| checked.warmup_bars[id])
+    };
+    assert_eq!(warmup(&mut desk), [22, 22]);
+    assert_eq!(desk.check(CALL, 3).unwrap().warmup_bars[CALL], 201);
+    desk.put_in_force(CALL);
+    assert_eq!(warmup(&mut desk), [201, 22]);
+}
+
+/// REQ-STU-014: the check counts as the apply does, says the same, and keeps nothing free.
+#[test]
+fn t_stu_014_a_check_says_whether_the_provider_would_carry_the_draft() {
+    let mut desk = with_a_strategy("validate-capacity");
+    let spy = "spy_move_put_5m";
+    desk.made(template(spy));
+    let held = ["QQQ:QQQ:20260102:600:C".parse().unwrap()];
+    let of = |subscriptions| Capacity::Certified {
+        subscriptions,
+        of_a_chain: 80,
+    };
+    let (all, plan) = (desk.records(), Arc::clone(desk.own.plan()));
+    let exceeded = json!(["SLOT_CAPACITY_EXCEEDED", {"capacity": 83, "in_use": 83, "added": 1}]);
+    assert_eq!(refusal(desk.check_for(spy, 1, of(83), &held)), exceeded);
+    let slots = |current, adds, limit| {
+        Some(SlotUse {
+            current,
+            adds,
+            limit,
+        })
+    };
+    for _ in 0..2 {
+        let checked = desk.check_for(spy, 1, of(84), &held).unwrap();
+        assert_eq!(checked.slot_use, slots(83, 1, 84));
+    }
+    let checked = desk.check_for(spy, 1, of(82), &[]).unwrap();
+    assert_eq!(checked.slot_use, slots(81, 1, 82));
+    assert_eq!(desk.records(), all);
+    assert!(Arc::ptr_eq(desk.own.plan(), &plan));
+
+    // What is paused starts nothing with an edit, so a provider that carries less refuses nothing.
+    desk.put_in_force(spy);
+    desk.pause(spy).unwrap();
+    desk.change(spy, |body| body["cooldown_seconds"] = json!(90));
+    let checked = desk.check_for(spy, 3, of(1), &[]).unwrap();
+    assert_eq!(checked.slot_use, slots(81, 0, 1));
+    // The strategy stops to hear the options, so the draft needs less than what runs.
+    desk.change(BOTH, |body| {
+        body["instrument"] = json!(null);
+        body["scanner_ids"] = json!([CALL]);
+    });
+    let checked = desk.check_for(BOTH, 3, of(81), &[]).unwrap();
+    assert_eq!(checked.slot_use.unwrap().adds, 0);
+}
+
+#[test]
+fn a_check_that_is_sent_again_has_its_answer_and_tells_nothing_more() {
+    let mut desk = Desk::new("validate-again");
+    desk.made(template(CALL));
+    let ask = || command(50, draft_of(CALL, 1));
+    let first = desk.own.validate(ask(), Capacity::NoLimit, &[]);
+    assert!(first.is_ok());
+    assert!(matches!(
+        desk.own.take_outcome(),
+        Some((_, Outcome::Checked(_)))
+    ));
+    assert!(desk.own.take_outcome().is_none());
+    desk.change(CALL, |body| body["cooldown_seconds"] = json!(90));
+    assert_eq!(desk.own.validate(ask(), Capacity::NoLimit, &[]), first);
+    assert!(desk.own.take_outcome().is_none());
+    // What nobody took is over with the next command.
+    desk.rename(CALL, "Mine").unwrap();
+    assert!(desk.own.validate(ask(), Capacity::NoLimit, &[]).is_ok());
+    assert!(desk.own.take_outcome().is_none());
+    desk.rename(CALL, "Mine too").unwrap();
+    let Some((id, Outcome::Renamed)) = desk.own.take_outcome() else {
+        panic!("nothing was told");
+    };
+    assert_eq!(id.to_string(), CALL);
+    // One that asks for no other state has its refusal and nothing more.
+    desk.rename(CALL, "").unwrap_err();
+    assert!(desk.own.take_outcome().is_none());
+    // A lifecycle command that was refused tells it, and only the first time.
+    let ask = || command(51, of(CALL));
+    desk.own.archive(ask()).unwrap();
+    assert!(matches!(
+        desk.own.take_outcome(),
+        Some((_, Outcome::Changed))
+    ));
+    desk.own.archive(ask()).unwrap();
+    assert!(desk.own.take_outcome().is_none());
+    let ask = || command(52, of(CALL));
+    let refused = desk.own.archive(ask()).unwrap_err();
+    let Some((id, Outcome::Refused(told))) = desk.own.take_outcome() else {
+        panic!("nothing was told");
+    };
+    assert_eq!((id.to_string().as_str(), &told), (CALL, &refused));
+    assert_eq!(desk.own.archive(ask()), Err(refused));
+    assert!(desk.own.take_outcome().is_none());
 }
 
 /// The draft that waits now, and no version before it: neither its hash nor what is wrong with it.
@@ -727,10 +892,10 @@ fn a_later_draft_is_judged_by_what_it_says_itself() {
     desk.change(CALL, |body| body["cooldown_seconds"] = json!(90));
     let second = desk.one(CALL).current().unwrap().body_hash();
     assert_ne!(first, second);
-    let checked = desk.own.validate(&draft_of(CALL, 2)).unwrap();
+    let checked = desk.check(CALL, 2).unwrap();
     assert_eq!(checked.draft_hash, hex(&second));
     desk.change(CALL, |body| body["cooldown_seconds"] = json!(9));
-    let refused = refusal(desk.own.validate(&draft_of(CALL, 3)));
+    let refused = refusal(desk.check(CALL, 3));
     let problem = json!({
         "field": "cooldown_seconds", "problem": "9 is outside the bounds 10 to 3600"
     });

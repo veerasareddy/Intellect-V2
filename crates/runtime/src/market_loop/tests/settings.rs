@@ -6,14 +6,11 @@ use crate::engine::tests::clock;
 use intellect_core::config::{Activation, MANIFEST, Shipped, ValueType};
 use std::collections::BTreeSet;
 
-/// M0 brought the first one for its page, and M2 deletes the backups that are too many. The check of
-/// a scanner or a strategy asks for the next two, and M1-19 brings its command (19 §4). Until then
-/// `definitions` shows their effect. The RiskAuthority reads the others, and M1-43 brings it into the
-/// engine. Until then `trading::risk` shows theirs.
-const NOT_YET: [&str; 15] = [
+/// M0 brought the first one for its page, and M2 deletes the backups that are too many. The
+/// RiskAuthority reads the others, and M1-43 brings it into the engine. Until then `trading::risk`
+/// shows their effect.
+const NOT_YET: [&str; 13] = [
     "backups.keep",
-    "studio.max_conditions_per_scanner",
-    "studio.max_group_depth",
     "risk.per_trade_risk_pct",
     "risk.capital_cap",
     "risk.size_on_full_premium",
@@ -90,6 +87,11 @@ fn effects() -> Vec<Effect> {
         refused,
         json!(["NOT_LOGGED_IN", null]),
     );
+    // The draft holds two conditions, and one of them stands in a group of its own.
+    let (id, most) = ("studio.max_conditions_per_scanner", json!(1));
+    effect(id, most, 0, checked, json!(["VALIDATED", "REJECTED"]));
+    let (id, levels) = ("studio.max_group_depth", json!(1));
+    effect(id, levels, 0, checked, json!(["VALIDATED", "REJECTED"]));
     effects
 }
 
@@ -174,6 +176,24 @@ fn bars_kept(engine: &Engine) -> Value {
 
 fn refused(engine: &Engine) -> Value {
     asked(engine, "config.schema", json!({}))["reason_code"].take()
+}
+
+/// What the check of a scanner with two levels of groups finds.
+fn checked(engine: &Engine) -> Value {
+    let create = json!({"template": "spy_move_put_5m"});
+    let id = send(engine, &command(10, "studio.create", create))["id"].take();
+    let mut body = asked(engine, "studio.definition", json!({"id": id}))["body"].take();
+    let members = body["condition"]["members"].as_array_mut().unwrap();
+    let inner = json!({"group": "ANY", "members": [members[0]]});
+    members.push(inner);
+    let draft = json!({"id": id, "base_version": null, "body": body});
+    let saved = send(engine, &command(11, "studio.save_draft", draft));
+    assert_eq!(saved["reason_code"], Value::Null, "{saved}");
+    let topic = engine.subscribe(Topic::Studio).unwrap();
+    let check = json!({"id": id, "draft_version": 2});
+    send(engine, &command(12, "studio.validate", check));
+    let last = topic.messages.try_iter().last().unwrap();
+    serde_json::from_str::<Value>(&last).unwrap()["data"]["state"].take()
 }
 
 /// As the owner does it: a draft, and then its use.

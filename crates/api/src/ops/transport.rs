@@ -38,12 +38,13 @@ pub struct OneTopic {
 /// own.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, TS)]
 #[ts(
-    type = r#""config" | "mode" | "safety" | `quotes:${string}` | `${"chain" | "bars"}:${string}:${string}`"#
+    type = r#""config" | "mode" | "safety" | "studio" | `quotes:${string}` | `${"chain" | "bars"}:${string}:${string}`"#
 )]
 pub enum Topic {
     Config,
     Mode,
     Safety,
+    Studio,
     /// Of the instrument with this symbol.
     Quotes(String),
     /// Of the options on this symbol that expire on this date.
@@ -66,6 +67,7 @@ impl Topic {
             "config" => Self::Config,
             "mode" => Self::Mode,
             "safety" => Self::Safety,
+            "studio" => Self::Studio,
             "quotes" => Self::Quotes(parts.next()?.to_owned()),
             "chain" => Self::Chain(parts.next()?.to_owned(), parts.next()?.parse().ok()?),
             _ => return None,
@@ -80,6 +82,7 @@ impl fmt::Display for Topic {
             Self::Config => f.write_str("config"),
             Self::Mode => f.write_str("mode"),
             Self::Safety => f.write_str("safety"),
+            Self::Studio => f.write_str("studio"),
             Self::Quotes(symbol) => write!(f, "quotes:{symbol}"),
             Self::Chain(symbol, expiry) => write!(f, "chain:{symbol}:{expiry}"),
             Self::Bars(of, time_frame) => {
@@ -164,6 +167,7 @@ mod tests {
             ("config", Topic::Config),
             ("mode", Topic::Mode),
             ("safety", Topic::Safety),
+            ("studio", Topic::Studio),
             // Whether it is traded is for the engine to say.
             ("quotes:ES", Topic::Quotes("ES".to_owned())),
             ("chain:SPX:20261112", chain()),
@@ -184,6 +188,7 @@ mod tests {
             "config:SPX",
             "mode:paper",
             "safety:",
+            "studio:sc_a",
             "quotes",
             "quotes:SPX:20261112",
             "chain",
@@ -230,7 +235,7 @@ mod tests {
         let cfg = &typescript_config();
         assert_eq!(
             Topic::decl(cfg),
-            "type Topic = \"config\" | \"mode\" | \"safety\" | `quotes:${string}` | \
+            "type Topic = \"config\" | \"mode\" | \"safety\" | \"studio\" | `quotes:${string}` | \
              `${\"chain\" | \"bars\"}:${string}:${string}`;"
         );
         assert_eq!(

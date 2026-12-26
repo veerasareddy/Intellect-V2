@@ -275,6 +275,86 @@ fn t_api_149_topic_bars_in_process() -> Result<(), Failure> {
 }
 
 #[test]
+fn t_api_098_studio_catalogue_in_process() -> Result<(), Failure> {
+    contract_suite::studio::t_api_098_studio_catalogue::<InProcess>()
+}
+
+#[test]
+fn t_api_099_studio_definitions_in_process() -> Result<(), Failure> {
+    contract_suite::studio::t_api_099_studio_definitions::<InProcess>()
+}
+
+#[test]
+fn t_api_179_studio_templates_in_process() -> Result<(), Failure> {
+    contract_suite::studio::t_api_179_studio_templates::<InProcess>()
+}
+
+#[test]
+fn t_api_100_studio_definition_in_process() -> Result<(), Failure> {
+    contract_suite::studio::t_api_100_studio_definition::<InProcess>()
+}
+
+#[test]
+fn t_api_101_studio_create_in_process() -> Result<(), Failure> {
+    contract_suite::studio::t_api_101_studio_create::<InProcess>()
+}
+
+#[test]
+fn t_api_102_studio_duplicate_in_process() -> Result<(), Failure> {
+    contract_suite::studio::t_api_102_studio_duplicate::<InProcess>()
+}
+
+#[test]
+fn t_api_103_studio_save_draft_in_process() -> Result<(), Failure> {
+    contract_suite::studio::t_api_103_studio_save_draft::<InProcess>()
+}
+
+#[test]
+fn t_api_104_studio_rename_in_process() -> Result<(), Failure> {
+    contract_suite::studio::t_api_104_studio_rename::<InProcess>()
+}
+
+#[test]
+fn t_api_119_studio_discard_draft_in_process() -> Result<(), Failure> {
+    contract_suite::studio::t_api_119_studio_discard_draft::<InProcess>()
+}
+
+#[test]
+fn t_api_105_studio_validate_in_process() -> Result<(), Failure> {
+    contract_suite::studio::t_api_105_studio_validate::<InProcess>()
+}
+
+#[test]
+fn t_api_108_studio_pause_in_process() -> Result<(), Failure> {
+    contract_suite::studio::t_api_108_studio_pause::<InProcess>()
+}
+
+#[test]
+fn t_api_109_studio_resume_in_process() -> Result<(), Failure> {
+    contract_suite::studio::t_api_109_studio_resume::<InProcess>()
+}
+
+#[test]
+fn t_api_110_studio_archive_impact_in_process() -> Result<(), Failure> {
+    contract_suite::studio::t_api_110_studio_archive_impact::<InProcess>()
+}
+
+#[test]
+fn t_api_111_studio_archive_in_process() -> Result<(), Failure> {
+    contract_suite::studio::t_api_111_studio_archive::<InProcess>()
+}
+
+#[test]
+fn t_api_112_studio_restore_in_process() -> Result<(), Failure> {
+    contract_suite::studio::t_api_112_studio_restore::<InProcess>()
+}
+
+#[test]
+fn t_api_160_topic_studio_in_process() -> Result<(), Failure> {
+    contract_suite::studio::t_api_160_topic_studio::<InProcess>()
+}
+
+#[test]
 fn t_apireq_010_every_operation_in_process() -> Result<(), Failure> {
     contract_suite::t_apireq_010_every_operation::<InProcess>()
 }

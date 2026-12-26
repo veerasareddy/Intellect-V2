@@ -7,6 +7,7 @@ use intellect_core::event::{
     DefinitionApplied, DefinitionArchived, DefinitionAuthor, DefinitionCause, DefinitionCreated,
     DefinitionDraftSaved, DefinitionOrigin, DefinitionPaused, Event,
 };
+use intellect_core::time::TsNs;
 use serde_json::{Value, json};
 use std::fs::{self, File};
 use std::sync::LazyLock;
@@ -97,7 +98,7 @@ impl Bench {
             _ => {}
         }
         for event in events {
-            self.definitions.learn(&event).unwrap();
+            self.definitions.learn(TsNs(0), &event).unwrap();
         }
     }
 
@@ -932,7 +933,7 @@ fn a_scanner_is_found_by_its_id_and_read_as_it_runs() {
     // An edit of the scanner that waits for its apply.
     let draft = saved(CALL, Some(last), &bench.body(SPY_CALL));
     let draft = Event::DefinitionDraftSaved(DefinitionDraftSaved(draft));
-    bench.definitions.learn(&draft).unwrap();
+    bench.definitions.learn(TsNs(0), &draft).unwrap();
     let mut body = bench.body(BOTH);
     let read = bench.strategies(&body);
     assert_eq!(read[0].instrument, UnderlyingId::Spx);
@@ -1043,12 +1044,13 @@ fn what_was_applied_before_is_asked_for_its_values_and_not_for_its_conditions() 
 }
 
 /// What `work` logs on this thread.
-fn logged(work: impl FnOnce()) -> String {
+pub fn logged(work: impl FnOnce()) -> String {
     // While a process has one log only, the library asks the thread that comes first to a line
     // whether anybody wants it, and the threads of the other tests have none.
     static ANOTHER: LazyLock<Dispatch> = LazyLock::new(|| Dispatch::new(NoSubscriber::new()));
     LazyLock::force(&ANOTHER);
-    let name = format!("intellect-definitions-{}-log", std::process::id());
+    let (process, thread) = (std::process::id(), std::thread::current().id());
+    let name = format!("intellect-definitions-{process}-{thread:?}-log");
     let path = std::env::temp_dir().join(name);
     let log = tracing_subscriber::fmt()
         .with_ansi(false)

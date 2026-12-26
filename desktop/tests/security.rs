@@ -23,7 +23,7 @@ use tauri::webview::InvokeRequest;
 use tauri::{App, Context, Url, WebviewWindow, WebviewWindowBuilder};
 
 /// The operations and the transport calls of 19 §5, as the commands of the shell.
-const COMMANDS: [&str; 30] = [
+const COMMANDS: [&str; 45] = [
     "system_version",
     "system_status",
     "owner_create",
@@ -50,6 +50,21 @@ const COMMANDS: [&str; 30] = [
     "market_strikes",
     "market_context",
     "tracking_market_context",
+    "studio_catalogue",
+    "studio_definitions",
+    "studio_templates",
+    "studio_definition",
+    "studio_create",
+    "studio_duplicate",
+    "studio_save_draft",
+    "studio_rename",
+    "studio_discard_draft",
+    "studio_validate",
+    "studio_pause",
+    "studio_resume",
+    "studio_archive_impact",
+    "studio_archive",
+    "studio_restore",
     "subscribe",
     "unsubscribe",
     "resync",
@@ -81,7 +96,8 @@ fn t_sec_002_the_capabilities_grant_these_calls_to_the_window_main_and_nothing_e
     // The file says these keys and no other: no `remote`, no `webviews`, no platform.
     let written: Value = serde_json::from_str(include_str!("../capabilities/main.json")).unwrap();
     let granted = COMMANDS.map(|command| format!("allow-{}", command.replace('_', "-")));
-    let mut expected = json!({"identifier": "main", "windows": ["main"], "permissions": granted});
+    let mut expected =
+        json!({"identifier": "main", "windows": ["main"], "permissions": &granted[..]});
     expected["description"] = written["description"].clone();
     assert_eq!(written, expected);
 

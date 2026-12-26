@@ -1,4 +1,5 @@
 use super::*;
+use crate::definitions::check::tests::logged;
 use intellect_core::enums::DefinitionState::Draft;
 use intellect_core::event::{PlanActivated, UpdateStateChanged};
 use std::sync::mpsc::channel;
@@ -94,14 +95,33 @@ fn after_a_commit_error_nothing_changed_and_every_later_command_is_refused() {
     // The resend of a command that came before is no later command.
     let first = desk.own.create(command(1, template(CALL)));
     assert_eq!(first.unwrap().id.to_string(), CALL);
-    // What is stored can still be checked.
-    desk.own.validate(&draft_of(CALL, 1)).unwrap();
+    // No apply can follow a check now.
+    assert_eq!(refusal(desk.check(CALL, 1)), refused);
 
     // The first send left no record, so it is a new command after the restart.
     let mut desk = desk.restarted();
     let again = command(save, edit(CALL, None, body));
     desk.own.save_draft(again).unwrap();
     assert_eq!(desk.stands(CALL), (Draft, vec![1, 2, 3], None));
+}
+
+/// The owner gets the refusal, and the topic and the log have it: only the record is missing.
+#[test]
+fn a_refusal_whose_record_is_lost_is_told_and_logged() {
+    let mut desk = Desk::new("refusal-lost");
+    desk.made(template(CALL));
+    desk.journal.shutdown().unwrap();
+    let mut answer = None;
+    let log = logged(|| answer = Some(desk.pause(CALL)));
+    let refused = answer.unwrap().unwrap_err();
+    assert_eq!(refused.code, ReasonCode::UnknownId);
+    let line = format!("the journal has no record of a refused PAUSE of {CALL}");
+    assert!(log.contains(&line), "{log}");
+    let told = desk.own.take_outcome();
+    assert!(
+        matches!(&told, Some((id, Outcome::Refused(why))) if id.to_string() == CALL && *why == refused),
+        "{told:?}"
+    );
 }
 
 /// The second record of the command cannot be stored, so the first one is not stored either.

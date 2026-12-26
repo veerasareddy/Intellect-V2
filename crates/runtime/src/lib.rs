@@ -28,3 +28,4 @@ pub mod memory_store;
 pub mod mode_controller;
 pub mod owner;
 mod publisher;
+mod studio;

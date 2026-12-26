@@ -3,7 +3,7 @@
 //! one of them accepts runs as it was read.
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 use super::registry::Registry;
 use crate::config_authority::EffectiveConfig;
@@ -135,6 +135,36 @@ pub fn body_of(saved: &SavedDefinition) -> Result<DefinitionBody, Reason> {
         }
     };
     Err(not_valid(&id.to_string(), "body", &problem))
+}
+
+/// The first condition that this version evaluates and that has no rule in this build, or the first
+/// group without a condition. It is a SKIP at every bar (12 §6, §9.1). What else a draft is refused
+/// for is not asked here, because what runs with it has a result.
+pub fn without_result(saved: &SavedDefinition, catalogue: &Catalogue) -> Option<Reason> {
+    let body = body_of(saved).ok()?;
+    let trees = match &body {
+        DefinitionBody::Scanner(scanner) => vec![("condition", scanner.condition.as_ref())],
+        DefinitionBody::Strategy(strategy) => {
+            let only_if = strategy.only_if.as_ref();
+            let [call, put] = [
+                only_if.and_then(|it| it.call.as_ref()),
+                only_if.and_then(|it| it.put.as_ref()),
+            ];
+            let tree = |gate: Option<_>| {
+                let on = gate.filter(|gate: &&RuleGate| gate.preset != GatePreset::Off);
+                on.and_then(|gate| gate.condition.as_ref())
+            };
+            vec![
+                ("only_if.call.condition", tree(call)),
+                ("only_if.put.condition", tree(put)),
+                ("confirm.condition", tree(strategy.confirm.as_ref())),
+            ]
+        }
+    };
+    trees.into_iter().find_map(|(name, tree)| {
+        let refused = catalogue.check(&group(tree?).ok()?, NO_LIMITS).err()?;
+        Some(refused.reason(&saved.id.to_string(), name))
+    })
 }
 
 impl Check<'_> {

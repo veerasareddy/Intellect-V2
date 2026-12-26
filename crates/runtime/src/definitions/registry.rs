@@ -6,9 +6,10 @@ use super::hex;
 use intellect_core::definition::DefinitionVersion;
 use intellect_core::enums::DefinitionState::{self, Active, Archived, Draft, Paused};
 use intellect_core::event::{
-    DefinitionId, DefinitionOrigin, Event, PlanActivated, PlanMember, SavedDefinition,
+    DefinitionId, DefinitionOrigin, Event, EventType, PlanActivated, PlanMember, SavedDefinition,
 };
 use intellect_core::id::PayloadHash;
+use intellect_core::time::TsNs;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
@@ -26,8 +27,18 @@ pub struct Definition {
     versions: Vec<SavedDefinition>,
     current: Option<DefinitionVersion>,
     applied: Option<DefinitionVersion>,
+    history: Vec<Step>,
     /// How many were made before it.
     place: usize,
+}
+
+/// A record that asked for a state (08), also for the one that the definition had already.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Step {
+    pub at: TsNs,
+    pub event: EventType,
+    /// The version that an apply put in force.
+    pub applied: Option<DefinitionVersion>,
 }
 
 impl Definition {
@@ -35,7 +46,12 @@ impl Definition {
         &self.versions
     }
 
-    fn version(&self, number: Option<DefinitionVersion>) -> Option<&SavedDefinition> {
+    /// The oldest first.
+    pub fn history(&self) -> &[Step] {
+        &self.history
+    }
+
+    pub fn version(&self, number: Option<DefinitionVersion>) -> Option<&SavedDefinition> {
         let mut versions = self.versions.iter();
         versions.find(|saved| Some(saved.version) == number)
     }
@@ -157,8 +173,27 @@ impl Registry {
     }
 
     /// Takes in a record that is durable. There is no other way in, so what is held here cannot
-    /// differ from the journal. After an error nothing of the record is taken.
-    pub fn learn(&mut self, event: &Event) -> Result<(), OutOfPlace> {
+    /// differ from the journal. `at` is the time of the record. After an error nothing of it is
+    /// taken.
+    pub fn learn(&mut self, at: TsNs, event: &Event) -> Result<(), OutOfPlace> {
+        self.take(event)?;
+        let (id, applied) = match event {
+            Event::DefinitionCreated(created) => (&created.id, None),
+            Event::DefinitionApplied(applied) => (&applied.saved.id, Some(applied.saved.version)),
+            Event::DefinitionPaused(paused) => (&paused.id, None),
+            Event::DefinitionResumed(resumed) => (&resumed.id, None),
+            Event::DefinitionArchived(archived) => (&archived.id, None),
+            Event::DefinitionRestored(restored) => (&restored.id, None),
+            _ => return Ok(()),
+        };
+        if let Some(one) = self.definitions.get_mut(&id.to_string()) {
+            let event = event.event_type();
+            Arc::make_mut(one).history.push(Step { at, event, applied });
+        }
+        Ok(())
+    }
+
+    fn take(&mut self, event: &Event) -> Result<(), OutOfPlace> {
         match event {
             Event::DefinitionCreated(created) => {
                 let id = created.id.to_string();
@@ -174,6 +209,7 @@ impl Registry {
                     versions: Vec::new(),
                     current: None,
                     applied: None,
+                    history: Vec::new(),
                     place: self.definitions.len(),
                 };
                 self.definitions.insert(id, Arc::new(definition));
@@ -351,8 +387,8 @@ mod tests {
 
     fn after(events: &[Event]) -> Registry {
         let mut registry = Registry::default();
-        for event in events {
-            registry.learn(event).unwrap();
+        for (at, event) in (0..).zip(events) {
+            registry.learn(TsNs(at), event).unwrap();
         }
         registry
     }
@@ -399,6 +435,28 @@ mod tests {
         // No version was changed by what came after it, and none is missing.
         let all: Vec<_> = (1..=9).map(saved).collect();
         assert_eq!(one.versions(), all);
+        // Record n came at n. A draft, its end and a new name are no step.
+        let steps = one.history().iter().map(|step| {
+            let applied = step.applied.map(DefinitionVersion::get);
+            (step.at.0, format!("{:?}", step.event), applied)
+        });
+        let steps: Vec<_> = steps.collect();
+        let of = |at, event: &str, applied| (at, format!("Definition{event}"), applied);
+        assert_eq!(
+            steps,
+            [
+                of(0, "Created", None),
+                of(4, "Applied", Some(3)),
+                of(8, "Paused", None),
+                of(9, "Applied", Some(6)),
+                of(10, "Resumed", None),
+                of(12, "Archived", None),
+                of(13, "Restored", None),
+                of(16, "Archived", None),
+                of(17, "Restored", None),
+                of(18, "Applied", Some(9)),
+            ]
+        );
     }
 
     #[test]
@@ -453,7 +511,7 @@ mod tests {
             let before = after(&before);
             for event in events {
                 let mut registry = before.clone();
-                registry.learn(&event).unwrap_err();
+                registry.learn(TsNs(99), &event).unwrap_err();
                 assert_eq!(registry, before, "{event:?}");
             }
         }

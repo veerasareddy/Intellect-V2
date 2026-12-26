@@ -302,6 +302,7 @@ enum Cause {
     Modes(rusqlite::Error),
     Definitions(rusqlite::Error),
     Journal(rusqlite::Error),
+    Trading(rusqlite::Error),
     /// The fields of the row do not give the checksum that is stored with them.
     Checksum {
         seq: u64,
@@ -325,6 +326,7 @@ impl fmt::Display for ReadError {
                 write!(f, "cannot read the table of the definitions: {error}")
             }
             Cause::Journal(error) => write!(f, "cannot read the journal: {error}"),
+            Cause::Trading(error) => write!(f, "cannot read the decisions and trades: {error}"),
             Cause::Checksum { seq } => write!(f, "the checksum of journal row {seq} is wrong"),
             Cause::NotARecord { seq, error } => write!(
                 f,
@@ -335,6 +337,50 @@ impl fmt::Display for ReadError {
 }
 
 impl std::error::Error for ReadError {}
+
+/// What names a scanner or a strategy, at any version.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NamedBy {
+    pub decisions: u64,
+    pub trades: u64,
+    pub open_trades: u32,
+    /// Those that can still fill (08), also one whose state is unknown.
+    pub working_orders: u32,
+}
+
+/// The trades of a strategy that are open. It reads the trades alone: the decisions grow with every
+/// signal, and the Studio asks this for every strategy at every change.
+const OPEN_TRADES: &str = "SELECT count(*) FROM trades WHERE strategy_id = ?1 \
+                           AND opened_ts IS NOT NULL AND closed_ts IS NULL";
+
+impl Reader {
+    pub fn open_trades(&self, strategy: &str) -> Result<u32, ReadError> {
+        let counted = self.0.query_row(OPEN_TRADES, [strategy], |row| row.get(0));
+        counted.map_err(|error| ReadError(Cause::Trading(error)))
+    }
+
+    /// For the question what an archive affects, which is asked once before each. It reads every
+    /// decision, because `history_kept` of 19 §4 has their number (12 §9.9). No scanner and strategy
+    /// share an id.
+    pub fn named_by(&self, definition: &str) -> Result<NamedBy, ReadError> {
+        let sql = "WITH own AS (SELECT trade_id, opened_ts IS NOT NULL AND closed_ts IS NULL AS open \
+                   FROM trades WHERE ?1 IN (strategy_id, scanner_id)) SELECT \
+                   (SELECT count(*) FROM decisions WHERE ?1 IN (strategy_id, scanner_id)), \
+                   (SELECT count(*) FROM own), (SELECT count(*) FROM own WHERE open), \
+                   (SELECT count(*) FROM orders JOIN own USING (trade_id) WHERE state NOT IN \
+                   ('NOT_SENT', 'FILLED', 'REJECTED', 'CANCELLED', 'EXPIRED', 'OFF_PLATFORM_RESOLVED', \
+                   'NOT_ACCEPTED'))";
+        let counted = self.0.query_row(sql, [definition], |row| {
+            Ok(NamedBy {
+                decisions: row.get(0)?,
+                trades: row.get(1)?,
+                open_trades: row.get(2)?,
+                working_orders: row.get(3)?,
+            })
+        });
+        counted.map_err(|error| ReadError(Cause::Trading(error)))
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -914,5 +960,102 @@ mod tests {
             writer.execute(repair, []).unwrap();
             assert_eq!(reader.configuration().unwrap(), Some(committed(1)));
         }
+    }
+
+    #[test]
+    fn t_stu_025_what_names_a_definition_is_counted_for_it_alone() {
+        const ENDED: [&str; 7] = [
+            "NOT_SENT",
+            "FILLED",
+            "REJECTED",
+            "CANCELLED",
+            "EXPIRED",
+            "OFF_PLATFORM_RESOLVED",
+            "NOT_ACCEPTED",
+        ];
+        const CAN_FILL: [&str; 8] = [
+            "CREATED",
+            "SUBMITTING",
+            "ACKED",
+            "PARTIAL",
+            "CANCEL_PENDING",
+            "REPLACE_PENDING",
+            "UNKNOWN",
+            "UNKNOWN_OWNER_ACKNOWLEDGED",
+        ];
+        let temp = Temp::new("named-by");
+        let writer = write_connection(&temp.file()).unwrap();
+        let reader = temp.reader().unwrap();
+        let counts = |id: &str| reader.named_by(id).unwrap();
+        assert_eq!(counts("st_a"), NamedBy::default());
+
+        let decide = |id: &str, strategy: Option<&str>, scanner: Option<&str>| {
+            let sql = "INSERT INTO decisions (decision_id, ts_ns, source, strategy_id, scanner_id, \
+                       instrument, outcome, gates_json, trace_json, book) \
+                       VALUES (?1, 1, 's', ?2, ?3, 'SPX', 'o', '[]', '[]', 'DRY')";
+            writer.execute(sql, params![id, strategy, scanner]).unwrap();
+        };
+        decide("d1", Some("st_a"), Some("sc_a"));
+        decide("d2", Some("st_a"), Some("sc_b"));
+        decide("d3", None, Some("sc_a"));
+        decide("d4", None, None);
+        let trade = |id: &str, by: [Option<&str>; 2], opened: Option<i64>, closed: Option<i64>| {
+            let sql = "INSERT INTO trades (trade_id, book, venue, environment, account, origin, \
+                       policy, strategy_id, scanner_id, instrument, structure, state, \
+                       config_version, opened_ts, closed_ts, last_seq) VALUES (?1, 'DRY', 'v', \
+                       'paper', 'a', 'o', 'p', ?2, ?3, 'SPX', 's', 'x', 1, ?4, ?5, 1)";
+            let values = params![id, by[0], by[1], opened, closed];
+            writer.execute(sql, values).unwrap();
+        };
+        let both = [Some("st_a"), Some("sc_a")];
+        trade("waits", both, None, None);
+        trade("open", both, Some(1), None);
+        trade("open too", [Some("st_a"), Some("sc_b")], Some(1), None);
+        trade("closed", both, Some(1), Some(2));
+        trade("by hand", [None, None], Some(1), None);
+        let order = |id: &str, trade: &str, state: &str| {
+            let sql = "INSERT INTO orders (order_id, trade_id, role, side, type, qty, state, \
+                       created_ts, updated_ts) VALUES (?1, ?2, 'ENTRY', 'b', 'l', 1, ?3, 1, 1)";
+            writer.execute(sql, [id, trade, state]).unwrap();
+        };
+        for state in ENDED.iter().chain(&CAN_FILL) {
+            order(state, "waits", state);
+        }
+        order("second", "open too", "ACKED");
+        order("other", "by hand", "ACKED");
+
+        let named = |decisions, trades, open_trades, working_orders| NamedBy {
+            decisions,
+            trades,
+            open_trades,
+            working_orders,
+        };
+        assert_eq!(counts("st_a"), named(2, 4, 2, 9));
+        assert_eq!(counts("sc_a"), named(2, 3, 1, 8));
+        assert_eq!(counts("sc_b"), named(1, 1, 1, 1));
+        assert_eq!(counts("st_b"), NamedBy::default());
+
+        let open = |id: &str| reader.open_trades(id).unwrap();
+        // A scanner has no trades of its own.
+        assert_eq!(["st_a", "st_b", "sc_a"].map(open), [2, 0, 0]);
+        let mut plan = reader
+            .0
+            .prepare(&format!("EXPLAIN QUERY PLAN {OPEN_TRADES}"))
+            .unwrap();
+        let steps = plan.query_map(["st_a"], |row| row.get::<_, String>("detail"));
+        let steps: Vec<_> = steps.unwrap().map(Result::unwrap).collect();
+        assert_eq!(steps, ["SCAN trades"]);
+        drop(plan);
+
+        writer.execute_batch("DROP TABLE decisions").unwrap();
+        assert_eq!(open("st_a"), 2);
+        let start = "cannot read the decisions and trades: ";
+        let error = reader.named_by("st_a").unwrap_err().to_string();
+        assert!(error.starts_with(start) && error.len() > start.len());
+        writer
+            .execute_batch("DROP TABLE orders; DROP TABLE trades")
+            .unwrap();
+        let error = reader.open_trades("st_a").unwrap_err().to_string();
+        assert!(error.starts_with(start) && error.len() > start.len());
     }
 }

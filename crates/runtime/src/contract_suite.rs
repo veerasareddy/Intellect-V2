@@ -7,6 +7,10 @@
 //! a refusal names, the kinds of an unknown id, and the `null` that answers a transport call. Every
 //! function starts an engine of its own, so they run in any order and at the same time.
 
+// With the path, because three test programs include this file by its own path.
+#[path = "contract_suite/studio.rs"]
+pub mod studio;
+
 use api::ops::{Kind as OperationKind, OPERATIONS};
 use intellect_core::reason::{Field, Kind, ReasonCode};
 use serde_json::{Value, json};
@@ -1265,7 +1269,23 @@ pub fn t_apireq_010_every_operation<T: Transport>() -> Result<(), Failure> {
         "T-API-026",
         "T-API-147",
         "T-API-148",
-        "T-API-149"
+        "T-API-149",
+        "T-API-098",
+        "T-API-099",
+        "T-API-179",
+        "T-API-100",
+        "T-API-101",
+        "T-API-102",
+        "T-API-103",
+        "T-API-104",
+        "T-API-119",
+        "T-API-105",
+        "T-API-108",
+        "T-API-109",
+        "T-API-110",
+        "T-API-111",
+        "T-API-112",
+        "T-API-160"
     ]);
     same(&OPERATIONS.iter().map(|o| o.test_id).collect(), tested)?;
     for is_locked in [true, false] {
@@ -1417,6 +1437,41 @@ pub fn t_a_018_refusals<T: Transport>() -> Result<(), Failure> {
             "tracking.market_context",
             json!({"symbols": ["SPX"]}),
             "request",
+        ),
+        ("studio.catalogue", json!({"version": 1}), "request"),
+        ("studio.templates", json!({"kind": "SCANNER"}), "request"),
+        ("studio.definitions", json!({"state": "LIVE"}), "request"),
+        ("studio.definition", json!({}), "request"),
+        ("studio.archive_impact", json!({"id": 1}), "request"),
+        (
+            "studio.create",
+            command(1, json!({"template": "x", "name": "Mine"})),
+            "body",
+        ),
+        ("studio.duplicate", command(1, json!({})), "body"),
+        (
+            "studio.save_draft",
+            command(1, json!({"id": "x", "base_version": null, "body": {}})),
+            "body",
+        ),
+        ("studio.rename", command(1, json!({"id": "x"})), "body"),
+        (
+            "studio.discard_draft",
+            command(1, json!({"id": "x", "version": 1})),
+            "body",
+        ),
+        ("studio.validate", command(1, json!({"id": "x"})), "body"),
+        (
+            "studio.pause",
+            command(1, json!({"id": "x", "version": "1"})),
+            "body",
+        ),
+        ("studio.resume", command(1, json!({"id": "x"})), "body"),
+        ("studio.archive", command(1, json!({"ids": []})), "body"),
+        (
+            "studio.restore",
+            command(1, json!({"id": "x", "password": PASSWORD})),
+            "body",
         ),
     ] {
         let found = page.request(operation, request)?;

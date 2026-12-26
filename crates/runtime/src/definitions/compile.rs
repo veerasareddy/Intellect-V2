@@ -9,6 +9,7 @@ use intellect_core::definition::DefinitionVersion;
 use intellect_core::enums::DefinitionState::Active;
 use intellect_core::event::{DefinitionId, Event};
 use intellect_core::reason::Reason;
+use intellect_core::time::TsNs;
 use std::sync::Arc;
 use trading::signal::plan::Plan;
 
@@ -37,10 +38,11 @@ impl Next {
         rules: &Rules,
         config: &EffectiveConfig,
         mut registry: Registry,
+        at: TsNs,
         mut events: Vec<Event>,
     ) -> Result<Self, OutOfPlace> {
         for event in &events {
-            registry.learn(event)?;
+            registry.learn(at, event)?;
         }
         let check = Check {
             rules,
@@ -67,7 +69,7 @@ impl Next {
         let config_version = config.version().number;
         if let Some(plan) = registry.following_plan(config_version, &set_aside) {
             let plan = Event::PlanActivated(plan);
-            registry.learn(&plan)?;
+            registry.learn(at, &plan)?;
             events.push(plan);
         }
         let plan = Plan::new(registry.plan().cloned(), scanners, strategies);
