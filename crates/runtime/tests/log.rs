@@ -182,7 +182,28 @@ mod tests {
                     r#""risk.max_daily_loss_owner":"1000.00","risk.max_open_positions":5,"#,
                     r#""risk.max_orders_per_second":5,"risk.max_position_cost_pct":"20.00","#,
                     r#""risk.max_qty_per_contract":50,"risk.per_trade_risk_pct":"1.00","#,
-                    r#""risk.size_on_full_premium":true,"shield.fresh_bid_max_age_s":15,"#,
+                    r#""risk.size_on_full_premium":true,"#,
+                    r#""shield.day.extension_loss_enabled":false,"shield.day.extension_loss_pct":"0.08","#,
+                    r#""shield.day.hard_stop_pct":"0.60","shield.day.max_hold_action":"market_sell","#,
+                    r#""shield.day.max_hold_custom_pct":"0.00","shield.day.max_hold_minutes":60,"#,
+                    r#""shield.day.soft_stop_enabled":true,"shield.day.soft_stop_modify_pct":"0.25","#,
+                    r#""shield.day.soft_stop_pct":"0.30","shield.day.stale_sell_enabled":true,"#,
+                    r#""shield.day.stale_sell_gap_pct":"0.20","#,
+                    r#""shield.day.time_stop_extension_minutes":5,"shield.day.time_stop_minutes":15,"#,
+                    r#""shield.day.time_stop_negative_trail_pct":"0.02","#,
+                    r#""shield.day.time_stop_trail_pct":"0.05","shield.fresh_bid_max_age_s":15,"#,
+                    r#""shield.rapid.extension_loss_enabled":false,"#,
+                    r#""shield.rapid.extension_loss_pct":"0.06","shield.rapid.hard_stop_pct":"0.20","#,
+                    r#""shield.rapid.max_hold_action":"market_sell","#,
+                    r#""shield.rapid.max_hold_custom_pct":"0.00","shield.rapid.max_hold_minutes":10,"#,
+                    r#""shield.rapid.soft_stop_enabled":true,"#,
+                    r#""shield.rapid.soft_stop_modify_pct":"0.20","shield.rapid.soft_stop_pct":"0.25","#,
+                    r#""shield.rapid.stale_sell_enabled":false,"#,
+                    r#""shield.rapid.stale_sell_gap_pct":"0.20","#,
+                    r#""shield.rapid.time_stop_extension_minutes":2,"#,
+                    r#""shield.rapid.time_stop_minutes":6,"#,
+                    r#""shield.rapid.time_stop_negative_trail_pct":"0.01","#,
+                    r#""shield.rapid.time_stop_trail_pct":"0.03","#,
                     r#""studio.max_conditions_per_scanner":12,"studio.max_group_depth":3,"#,
                     r#""venue.ibkr.account_summary_max_age_s":200,"#,
                     r#""venue.tastytrade.account_summary_max_age_s":30}"#,
@@ -366,11 +387,19 @@ mod tests {
         drop(authority);
         // The writer, closing as the last connection, moves the write-ahead log into the file.
         drop(JournalWriter::start(&dir, CHECKPOINT_THRESHOLD).unwrap());
-        // The id of command 2 is only in its journal row, which cannot be read after this.
+        // The id of command 2 is only in its journal row, which cannot be read after this. A page
+        // that was split can keep an old copy of it.
         let mut content = fs::read(dir.intellect_db()).unwrap();
         let id = 0x019b_76da_a87b_7f5a_875c_0000_0000_0002_u128.to_be_bytes();
-        let at = content.windows(16).position(|bytes| bytes == id).unwrap();
-        content[at + 15] ^= 1;
+        let windows = content.windows(16).enumerate();
+        let places: Vec<usize> = windows
+            .filter(|(_, bytes)| *bytes == id)
+            .map(|(at, _)| at)
+            .collect();
+        assert!(!places.is_empty());
+        for at in places {
+            content[at + 15] ^= 1;
+        }
         fs::write(dir.intellect_db(), content).unwrap();
 
         let errors = || {
@@ -415,7 +444,7 @@ mod tests {
         // connection of the queries has not read it yet.
         let content = fs::read(dir.intellect_db()).unwrap();
         let row =
-            br#"ae20664f11e3f3ee9a7778065d383f8d52980a29d58070937fda3607648ba238{"backups.keep":1"#;
+            br#"8d9182811eeddd1a4863bd3bf75b4e4033d4f19378fa937811d9ea536a07d6f3{"backups.keep":1"#;
         let mut windows = content.windows(row.len());
         let at = windows.position(|bytes| bytes == row).unwrap() + row.len() - 1;
         let mut file = fs::File::options()

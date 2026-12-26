@@ -80,7 +80,7 @@ fn t_api_064_what_an_earlier_build_stored_is_read_and_one_version_tells_each_dif
 
     let (key, applied) = newest(&temp);
     // SHA-256 of `UPDATE 3 ` and the 32 bytes of SHA-256(body), computed outside this program.
-    let expected = "4ec6fbe9c6b20667e5db29acf9df6941edb3daf24009a711cfaa51038e744eb7";
+    let expected = "827fd4beb212d67c59c7f629b02f2505c438c2f64db41e5ec37dff83ca511a86";
     assert_eq!(key, expected.parse().unwrap());
     let added = |field, value| change(field, ["", value], "NEW_FIELD");
     let changes = vec![
@@ -105,7 +105,37 @@ fn t_api_064_what_an_earlier_build_stored_is_read_and_one_version_tells_each_dif
         added("risk.max_qty_per_contract", "50"),
         added("risk.per_trade_risk_pct", r#""1.00""#),
         added("risk.size_on_full_premium", "true"),
+        added("shield.day.extension_loss_enabled", "false"),
+        added("shield.day.extension_loss_pct", r#""0.08""#),
+        added("shield.day.hard_stop_pct", r#""0.60""#),
+        added("shield.day.max_hold_action", r#""market_sell""#),
+        added("shield.day.max_hold_custom_pct", r#""0.00""#),
+        added("shield.day.max_hold_minutes", "60"),
+        added("shield.day.soft_stop_enabled", "true"),
+        added("shield.day.soft_stop_modify_pct", r#""0.25""#),
+        added("shield.day.soft_stop_pct", r#""0.30""#),
+        added("shield.day.stale_sell_enabled", "true"),
+        added("shield.day.stale_sell_gap_pct", r#""0.20""#),
+        added("shield.day.time_stop_extension_minutes", "5"),
+        added("shield.day.time_stop_minutes", "15"),
+        added("shield.day.time_stop_negative_trail_pct", r#""0.02""#),
+        added("shield.day.time_stop_trail_pct", r#""0.05""#),
         added("shield.fresh_bid_max_age_s", "15"),
+        added("shield.rapid.extension_loss_enabled", "false"),
+        added("shield.rapid.extension_loss_pct", r#""0.06""#),
+        added("shield.rapid.hard_stop_pct", r#""0.20""#),
+        added("shield.rapid.max_hold_action", r#""market_sell""#),
+        added("shield.rapid.max_hold_custom_pct", r#""0.00""#),
+        added("shield.rapid.max_hold_minutes", "10"),
+        added("shield.rapid.soft_stop_enabled", "true"),
+        added("shield.rapid.soft_stop_modify_pct", r#""0.20""#),
+        added("shield.rapid.soft_stop_pct", r#""0.25""#),
+        added("shield.rapid.stale_sell_enabled", "false"),
+        added("shield.rapid.stale_sell_gap_pct", r#""0.20""#),
+        added("shield.rapid.time_stop_extension_minutes", "2"),
+        added("shield.rapid.time_stop_minutes", "6"),
+        added("shield.rapid.time_stop_negative_trail_pct", r#""0.01""#),
+        added("shield.rapid.time_stop_trail_pct", r#""0.03""#),
         added("studio.max_conditions_per_scanner", "12"),
         added("studio.max_group_depth", "3"),
         added("venue.ibkr.account_summary_max_age_s", "200"),

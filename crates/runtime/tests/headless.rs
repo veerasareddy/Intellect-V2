@@ -22,7 +22,7 @@ const DRAFT: &str = "b6bc3bfc36ef8eccf95294926e77af8e8c7215be84ddc8b7da83964b0fd
 /// SHA-256 of the body with the defaults of 18, computed outside this program. Only
 /// `config_versions` has it.
 const HASH_OF_VERSION_1: &[u8] =
-    b"ae20664f11e3f3ee9a7778065d383f8d52980a29d58070937fda3607648ba238";
+    b"8d9182811eeddd1a4863bd3bf75b4e4033d4f19378fa937811d9ea536a07d6f3";
 
 /// A fresh folder under the system's temporary folder, removed at the end of the test.
 struct Temp(PathBuf);
@@ -496,11 +496,14 @@ fn a_rebuild_removes_an_equal_file_and_keeps_and_names_one_that_differs() {
 
     let database = temp.data().join("intellect.db");
     let mut content = fs::read(&database).unwrap();
-    let mut windows = content.windows(HASH_OF_VERSION_1.len());
-    let at = windows
-        .position(|bytes| bytes == HASH_OF_VERSION_1)
-        .unwrap();
-    content[at] = b'f';
+    // Only one of the places is read: a page that was split can keep an old copy.
+    let windows = content.windows(HASH_OF_VERSION_1.len()).enumerate();
+    let places = windows.filter(|(_, bytes)| *bytes == HASH_OF_VERSION_1);
+    let places: Vec<usize> = places.map(|(at, _)| at).collect();
+    assert!(!places.is_empty());
+    for at in places {
+        content[at] = b'f';
+    }
     fs::write(&database, content).unwrap();
     let ended = temp.rebuild();
     assert_eq!(ended.code, Some(1));

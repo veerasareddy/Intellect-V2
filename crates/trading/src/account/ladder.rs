@@ -224,6 +224,11 @@ impl Ladder {
         is_held
     }
 
+    /// The last bid of a contract that a trade is in, however old it is.
+    pub(super) fn bid(&self, contract: &ContractId) -> Option<&Timed<QuoteSide>> {
+        self.bids.get(contract)
+    }
+
     /// Lets every exit go as far as it can now. One that is done and has been told is forgotten
     /// when nothing is held any more.
     pub(super) fn follow(
@@ -789,7 +794,7 @@ fn limit_of(order: &Order) -> Option<Px> {
 }
 
 /// Whether the session of the contract is over, on its last day by its own close (11 §1).
-fn is_closed(share: &Allocation, turn: &Turn) -> bool {
+pub(super) fn is_closed(share: &Allocation, turn: &Turn) -> bool {
     let now = turn.ts_ns;
     now.0 >= share.series.times.last_trade().0
         || (turn.wiring.session)(share.series.underlying, now).is_err()
@@ -807,7 +812,7 @@ fn was_refused_a_change(order: &Order, turn: &Turn) -> bool {
 
 /// How old a bid is, by the time of the provider or by its receipt when that was earlier or there
 /// is no other (11 §3a).
-fn age(bid: &Timed<QuoteSide>, now: TsNs) -> Duration {
+pub(super) fn age(bid: &Timed<QuoteSide>, now: TsNs) -> Duration {
     let received = bid.recv_ts.0;
     let since = bid.source_ts.map_or(received, |it| it.0.min(received));
     Duration::from_nanos(now.0.abs_diff(since))

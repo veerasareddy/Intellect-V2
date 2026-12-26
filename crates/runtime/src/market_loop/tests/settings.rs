@@ -29,9 +29,24 @@ const NOT_YET: [&str; 13] = [
 /// strategies the shipped one counts for all of them.
 const OF_A_STRATEGY: &str = "lane.{lane}.vog.min_bars";
 
-/// The stop ladder reads them (M1-31), and this engine has trades from M1-43 on. Until then the
-/// tests of the ladder in `trading` show what each of them does.
-const OF_A_TRADE: [&str; 4] = [
+/// The stop ladder and the shields read them (M1-31, M1-32), and this engine has trades from M1-43
+/// on. Until then the tests of both in `trading` show what each of them does.
+const OF_A_TRADE: [&str; 19] = [
+    "shield.{shield}.hard_stop_pct",
+    "shield.{shield}.time_stop_minutes",
+    "shield.{shield}.time_stop_trail_pct",
+    "shield.{shield}.time_stop_negative_trail_pct",
+    "shield.{shield}.time_stop_extension_minutes",
+    "shield.{shield}.extension_loss_enabled",
+    "shield.{shield}.extension_loss_pct",
+    "shield.{shield}.soft_stop_enabled",
+    "shield.{shield}.soft_stop_pct",
+    "shield.{shield}.soft_stop_modify_pct",
+    "shield.{shield}.max_hold_minutes",
+    "shield.{shield}.max_hold_action",
+    "shield.{shield}.max_hold_custom_pct",
+    "shield.{shield}.stale_sell_enabled",
+    "shield.{shield}.stale_sell_gap_pct",
     "shield.fresh_bid_max_age_s",
     "ladder.ticks_below_bid",
     "ladder.rung_interval_ms",

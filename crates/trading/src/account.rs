@@ -15,6 +15,7 @@ mod protection;
 mod receipt;
 mod sell_bound;
 mod settlement;
+mod shield;
 #[cfg(test)]
 mod tests;
 mod trade;
@@ -23,6 +24,7 @@ pub use at_risk::{AtRisk, ManualEntry, OpenEntry, OpenLot, Realized};
 pub use flat::{NotFlat, Why};
 pub use ladder::{Exit, LadderSettings, NotClosed};
 pub use orders::Order;
+pub use shield::{MaxHoldAction, Missing, Shield, ShieldSettings, SoftStop};
 pub use trade::{Difference, Lent};
 
 use crate::risk::intent::{ApprovedChange, ApprovedIntent, Entry, Intent};
@@ -30,14 +32,14 @@ use intellect_core::calendar::SessionDate;
 use intellect_core::contract::{
     ContractId, ExpiryDate, ExposureKey, Holding, OptionSeries, VenueContractRef,
 };
-use intellect_core::enums::{Book, Side};
+use intellect_core::enums::{Book, Shield as ShieldKind, Side};
 use intellect_core::event::{
     CommissionReported, Event, LinkedId, OrderOwnerAcknowledged, OrderResolvedOffPlatform, Record,
     Stream,
 };
 use intellect_core::fees::FeeSchedule;
 use intellect_core::id::{CommandId, EventId, IdError, IdSource, IdempotencyKey, OrderId, TradeId};
-use intellect_core::market_types::Quote;
+use intellect_core::market_types::{Quote, Timed};
 use intellect_core::num::{Money, Px};
 use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
 use intellect_core::scope::{AccountRef, UnderlyingId, VenueId};
@@ -52,6 +54,7 @@ use ladder::Ladder;
 use orders::{NewOrder, Orders};
 use protection::Protection;
 use sell_bound::Bound;
+use shield::Shields;
 use std::error::Error;
 use std::fmt;
 use std::num::NonZeroU32;
@@ -97,6 +100,7 @@ pub struct Account {
     /// With the ledger.
     trades: Trades,
     protection: Protection,
+    shields: Shields,
     ladder: Ladder,
     asked: Asked,
 }
@@ -181,6 +185,12 @@ pub enum What {
         contract: ContractId,
         quote: Quote,
     },
+    /// The value that the broker gives a contract. A stop reads it when there is no fresh bid (13
+    /// §4). `None` as soon as nobody knows it any more.
+    Mark {
+        contract: ContractId,
+        mark: Option<Timed<Px>>,
+    },
     /// Time has passed.
     Tick,
 }
@@ -207,6 +217,11 @@ pub struct Wiring<'a> {
     pub cancels_remainder: &'a dyn Fn(u64) -> bool,
     /// The values of the stop ladder in this version of the configuration.
     pub ladder: &'a dyn Fn(u64) -> LadderSettings,
+    /// The values of a shield in this version of the configuration.
+    pub shield: &'a dyn Fn(u64, ShieldKind) -> ShieldSettings,
+    /// For how long the options on an underlying could be traded between two moments: the market
+    /// time of 05 §3. `None` when no calendar has all of it.
+    pub market_time: &'a dyn Fn(UnderlyingId, TsNs, TsNs) -> Option<Duration>,
     /// Whether the journal or `emergency.log` takes records now (08 T-FSM-278).
     pub can_record: bool,
     pub waits: Waits,
@@ -363,6 +378,7 @@ impl Account {
             orders: Orders::default(),
             trades: Trades::default(),
             protection: Protection::default(),
+            shields: Shields::default(),
             ladder: Ladder::default(),
             asked: Asked::default(),
         }
@@ -377,10 +393,12 @@ impl Account {
         let mut orders = Orders::default();
         let mut trades = Replay::new(lent);
         let mut protection = Protection::default();
+        let mut shields = Shields::default();
         for record in records {
             orders.replay(&record)?;
             trades.read(&record, &orders)?;
             protection.replay(&record);
+            shields.replay(&record);
         }
         let (trades, differences) = trades.done();
         let account = Self {
@@ -388,6 +406,7 @@ impl Account {
             orders,
             trades,
             protection,
+            shields,
             ladder: Ladder::default(),
             asked: Asked::default(),
         };
@@ -404,6 +423,11 @@ impl Account {
     /// The last stop exit of a trade, also after its end. A restart forgets it.
     pub fn exit(&self, trade_id: TradeId) -> Option<&Exit> {
         self.ladder.exit(trade_id)
+    }
+
+    /// The shield of a trade. `None` when its policy has none, and before its first fill.
+    pub fn shield(&self, trade_id: TradeId) -> Option<&Shield> {
+        self.shields.shield(trade_id)
     }
 
     /// The one way to change an account.
@@ -475,6 +499,11 @@ impl Account {
                     return Ok((self, turn.step));
                 }
             }
+            What::Mark { contract, mark } => {
+                if !self.shields.hears(contract, mark, &self.trades) {
+                    return Ok((self, turn.step));
+                }
+            }
             What::Tick => self.orders.tick(&mut turn)?,
         }
         self.follow(&mut turn)?;
@@ -487,12 +516,17 @@ impl Account {
         self.orders.find_out(&mut self.trades, turn)?;
         self.trades.follow(&mut self.orders, turn)?;
         let Self { orders, trades, .. } = self;
-        // The exits come first: what one has begun or ended decides what the protection may do.
+        // The shields come first: they start an exit, or say where a target is.
+        let ladder = &mut self.ladder;
+        if self.shields.follow(ladder, orders, trades, turn)? {
+            // A trade is EXITING from the decision on (T-FSM-013).
+            trades.follow(orders, turn)?;
+        }
+        // Then the exits: what one has begun or ended decides what the protection may do.
         self.ladder.follow(orders, trades, turn)?;
         let judged = self.protection.judged(orders, trades);
         self.protection.follow(&judged, orders, trades, turn)?;
-        // The places of the shields and the window, in this order: each reads what the ones before
-        // it have changed.
+        // The place of the window: each reads what the ones before it have changed.
         sell_bound::end_the_excess(orders, trades, turn)?;
         self.protection.tell(&judged, orders, trades, turn)?;
         self.orders.cancel_what_is_wanted_dead(turn)

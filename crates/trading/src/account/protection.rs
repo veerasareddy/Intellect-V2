@@ -5,9 +5,10 @@
 //! missing. Nothing else places, changes or ends a protective sell. It asks `Orders` for each order
 //! and each cancel, and sends nothing itself.
 
+use super::ladder::is_closed;
 use super::ledger::Allocation;
 use super::orders::{NewOrder, Order, Orders};
-use super::sell_bound::{Bound, executable_sell_qty, is_exit};
+use super::sell_bound::{Bound, executable_sell_qty};
 use super::trade::Trades;
 use super::{Closed, Refusal, Turn};
 use intellect_core::config::SettingValue;
@@ -26,7 +27,7 @@ use std::collections::BTreeMap;
 use std::mem;
 use std::num::NonZeroU32;
 
-/// What every protective sell is for, until the shields change one (M1-32).
+/// What a protective sell is for, until a shield moves its price. The room is the same for each.
 const FOR_FILLS: OrderPurpose = OrderPurpose::Protect(OrderMark::FillProtection);
 
 #[derive(Debug, Default)]
@@ -217,6 +218,11 @@ impl Guard {
             self.refused = None;
         }
         let (state, act) = self.decide(&view, refused_now);
+        let act = match state {
+            // The exit clears it.
+            ProtectionState::ExitMode => act,
+            _ => act.or_else(|| view.left_over().map(Act::End)),
+        };
         self.state = state;
         match act {
             Some(Act::End(order_id)) => {
@@ -312,8 +318,12 @@ impl Guard {
         if !view.trades_still() {
             return (ProtectionState::None, None);
         }
-        // An exit that is decided stands also while no order of it can fill (13 §5c).
-        if view.exits().is_some() || view.sells().any(is_exit) {
+        // An exit that is decided stands also while no order of it can fill (13 §5c). Of a sell
+        // that is left from before a start only the owner's own is an exit (T-FSM-272).
+        let is_owners = |order: &Order| {
+            order.created().purpose == OrderPurpose::Exit(OrderMark::OwnerLimitExit)
+        };
+        if view.exits().is_some() || view.sells().any(is_owners) {
             return (ProtectionState::ExitMode, None);
         }
         if view.overlap(self).is_some() {
@@ -449,7 +459,7 @@ impl Guard {
         }
         let new = NewOrder {
             contract: entry.contract.clone(),
-            purpose: FOR_FILLS,
+            purpose: OrderPurpose::Protect(view.mark()),
             terms,
             wealth_plan: entry.wealth_plan,
             reservation: Money::from_micros(0, view.share.series.currency),
@@ -490,9 +500,28 @@ struct View<'a, 'b, 'w> {
 }
 
 /// The price of a target, before and after it was put onto a step of the contract.
-struct Target {
-    exact: Px,
-    price: Px,
+pub(super) struct Target {
+    pub(super) exact: Px,
+    pub(super) price: Px,
+}
+
+/// The target so much above the entry price of a trade, up to the next step (REQ-A-020). `None`
+/// without an entry price above zero. Nobody sells for nothing, so the lowest target is one step.
+pub(super) fn target_at(share: &Allocation, pct: Pct) -> Option<Target> {
+    let paid = share.entry_vwap().filter(|paid| paid.micros() > 0)?;
+    let exact = above(paid, pct)?;
+    let price = share.series.tick_grid.up(exact.max(Px::from_micros(1)))?;
+    Some(Target { exact, price })
+}
+
+/// The percentage that the trade itself names for its target.
+pub(super) const fn own_target(share: &Allocation) -> Option<Pct> {
+    match share.management {
+        Management::SystemManaged { target_pct, .. }
+        | Management::ProtectionOnly { target_pct, .. }
+        | Management::UserManaged { target_pct } => target_pct,
+        Management::Unresolved => None,
+    }
 }
 
 impl<'a> View<'a, '_, '_> {
@@ -544,32 +573,50 @@ impl<'a> View<'a, '_, '_> {
         self.sells().filter(is_protective)
     }
 
+    /// A sell of an exit from before a start that no rule asks for any more. It goes before
+    /// anything else comes in its place (T-FSM-045), and only when every rule that could want it
+    /// has been judged now. A flatten or the window is not judged here, so their sells stay
+    /// (M1-33).
+    fn left_over(&self) -> Option<OrderId> {
+        // After the close nothing more leaves (T-FSM-297).
+        let is_unjudged = self.trades.unjudged.contains(&self.share.id.trade_id);
+        if is_unjudged || is_closed(self.share, self.turn) {
+            return None;
+        }
+        let is_it = |order: &&Order| {
+            let mark = match order.created().purpose {
+                OrderPurpose::Exit(mark) => mark,
+                _ => return false,
+            };
+            let is_of_a_shield = matches!(
+                mark,
+                OrderMark::HardStop | OrderMark::MaxHold | OrderMark::StaleSellRescue
+            );
+            is_of_a_shield && matches!(stage_of(&order.state()), Stage::Works)
+        };
+        self.sells().find(is_it).map(|it| it.created().order_id)
+    }
+
     fn cover(&self) -> Option<&'a Order> {
         self.covers().last()
     }
 
-    /// The percentage comes from the trade and never from the settings, and the price goes up to
-    /// the next step (REQ-A-020).
+    /// The rule that asks for the target as it is now.
+    fn mark(&self) -> OrderMark {
+        let moved = self.trades.moved.get(&self.share.id.trade_id);
+        moved.map_or(OrderMark::FillProtection, |moved| moved.mark)
+    }
+
+    /// The percentage comes from the trade and never from the settings (REQ-A-020), until a rule of
+    /// its shield moves the target (13 §4).
     fn target(&self) -> Result<Target, Reason> {
-        let pct = match self.share.management {
-            Management::SystemManaged { target_pct, .. }
-            | Management::ProtectionOnly { target_pct, .. }
-            | Management::UserManaged { target_pct } => target_pct,
-            Management::Unresolved => None,
-        };
+        let moved = self.trades.moved.get(&self.share.id.trade_id);
+        let pct = moved.map(|moved| moved.pct).or(own_target(self.share));
         let pct = pct.ok_or_else(|| {
             let contract = EvidenceValue::Text(self.contract());
             Reason::new(ReasonCode::TargetProvenanceBroken, [("contract", contract)])
         })?;
-        let exact = self.share.entry_vwap().and_then(|paid| above(paid, pct));
-        let grid = &self.share.series.tick_grid;
-        let target = exact.and_then(|exact| {
-            let price = grid.up(exact)?;
-            Some(Target { exact, price })
-        });
-        // Nobody sells for nothing.
-        let target = target.filter(|target| target.price.micros() > 0);
-        target.ok_or_else(|| self.unknown("no_target"))
+        target_at(self.share, pct).ok_or_else(|| self.unknown("no_target"))
     }
 
     fn contract(&self) -> String {
@@ -627,7 +674,7 @@ impl<'a> View<'a, '_, '_> {
             executable_sell_qty: count(executable_sell_qty(self.sells())),
             desired: target.as_ref().map(|target| DesiredTarget {
                 price: target.price,
-                mark: OrderMark::FillProtection,
+                mark: self.mark(),
             }),
             exits: self.exits().unwrap_or_default(),
             adjustments: adjusted.map(Target::adjustment).into_iter().collect(),

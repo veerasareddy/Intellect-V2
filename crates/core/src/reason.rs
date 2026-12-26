@@ -750,6 +750,27 @@ registry! {
          the disk of this computer is full. If the position has to be closed now, close it in the \
          app of your broker",
         &[field("contract", Kind::Text("ContractId"))];
+    // An adjustment (REQ-CFG-010) has the same three values beside its code.
+    ShieldHardStopLevelInvalid: "SHIELD_HARD_STOP_LEVEL_INVALID", Protection,
+        "The stored loss at which this trade is sold is not a share between 0 and 1, so Intellect \
+         cannot use it. The stop of this trade goes by another one: the last usable value that was \
+         stored before it, or the one that Intellect ships. Both values stand beside this. Look at \
+         that setting on the Config page before the next trade",
+        &[
+            text("field"),
+            field("configured", Kind::Percent),
+            field("applied", Kind::Percent),
+        ];
+    ProfitLocked: "PROFIT_LOCKED", Protection,
+        "The sell price of this trade was not lowered, although its loss is now as large as the \
+         one at which that is done. The trade had no loss at its time stop, and from then on this \
+         rule does not lower the price. The price that it asked for and the price that stays stand \
+         beside this. This is the rule working. Nothing to do",
+        &[
+            text("field"),
+            field("configured", Kind::Price),
+            field("applied", Kind::Price),
+        ];
     SizeBelowOneContract: "SIZE_BELOW_ONE_CONTRACT", Risk,
         "No trade was made, because one contract can lose {loss_per_unit}, and one trade may lose \
          {budget} at most. This is the rule working. Nothing to do",

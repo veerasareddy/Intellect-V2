@@ -293,6 +293,8 @@ pub(super) fn change_shield(
         judged_at: _,
         excursion,
         adjustments,
+        // The table has no column for it (10 §3).
+        excursion_is_whole: _,
     } = changed;
     let branch = match state {
         ShieldState::TimeStopGreen => Some("GREEN"),
@@ -726,6 +728,7 @@ mod tests {
                 }),
                 excursion: excursion.map(|[max, min]| Excursion { max, min }),
                 adjustments: vec![],
+                excursion_is_whole: true,
             })
         };
         let seen = |cents: [i64; 2]| Some(cents.map(px));
@@ -793,6 +796,7 @@ mod tests {
                 judged_at: None,
                 excursion: None,
                 adjustments: vec![adjusted("hard_stop_pct", 422)],
+                excursion_is_whole: true,
             })
         };
         db.apply(shield(trade_id())).unwrap();
@@ -827,6 +831,7 @@ mod tests {
                 judged_at: None,
                 excursion: None,
                 adjustments: vec![],
+                excursion_is_whole: true,
             })
         };
         let mut db = with_order();

@@ -751,6 +751,54 @@ pub(crate) mod tests {
     /// 2026-01-01.
     const NOW: i64 = 1_767_225_600_000_000_000;
 
+    /// Removes the last cell of a small table or index in a database file, if it has one. That is the
+    /// newest row of a table, and in an index its entry when the keys rise. `root` is the number of
+    /// its first page.
+    pub(crate) fn remove_newest(content: &mut [u8], root: usize) {
+        const PAGE: usize = 4096;
+        assert_eq!(content[16..18], [16, 0]);
+        let start_of = |number: u32| (usize::try_from(number).unwrap() - 1) * PAGE;
+        let page = (root - 1) * PAGE;
+        if content[page] == 0x05 {
+            // Two rows that do not fit on one page have a page each. The first one moves to the
+            // root, and both pages go to the free list, whose first page names the other.
+            let number = |at: usize| u32::from_be_bytes(content[at..at + 4].try_into().unwrap());
+            let cell = usize::from(u16::from_be_bytes([content[page + 12], content[page + 13]]));
+            let (first, second) = (number(page + cell), number(page + 8));
+            for (at, kind) in [
+                (page, 0x05),
+                (start_of(first), 0x0d),
+                (start_of(second), 0x0d),
+            ] {
+                assert_eq!((content[at], &content[at + 3..at + 5]), (kind, &[0, 1][..]));
+            }
+            assert_eq!(content[32..40], [0; 8]);
+            let leaf = start_of(first);
+            content.copy_within(leaf..leaf + PAGE, page);
+            for (at, number) in [
+                (32, first),
+                (36, 2),
+                (leaf, 0),
+                (leaf + 4, 1),
+                (leaf + 8, second),
+            ] {
+                content[at..at + 4].copy_from_slice(&number.to_be_bytes());
+            }
+            return;
+        }
+        let page = &mut content[page..page + PAGE];
+        // A leaf of a table or of an index, with fewer than 256 cells.
+        assert!(matches!(page[0], 0x0d | 0x0a) && page[3] == 0);
+        let Some(left) = page[4].checked_sub(1) else {
+            return;
+        };
+        page[4] = left;
+        // The free space now ends at the cell before it, or at the end of the page.
+        let before = 6 + 2 * usize::from(left);
+        let start = [page[before], page[before + 1]];
+        page[5..7].copy_from_slice(if left == 0 { &[16, 0] } else { &start });
+    }
+
     /// A fresh data directory under the system's temporary folder, removed at the end of the test.
     pub(super) struct Temp(DataDir);
 
@@ -817,7 +865,8 @@ pub(crate) mod tests {
             self.reader().record_by_key(&key(n)).unwrap()
         }
 
-        /// Changes the last byte of the one place in the file that holds `bytes`.
+        /// Changes the last byte of each place in the file that holds `bytes`. Only one of them is
+        /// read, and a page that was split can keep an old copy.
         fn damage(&self, bytes: &[u8]) {
             // The writer, closing as the last connection, moves the write-ahead log into the file.
             drop(self.journal());
@@ -826,31 +875,20 @@ pub(crate) mod tests {
             let windows = content.windows(bytes.len()).enumerate();
             let places = windows.filter(|(_, at)| *at == bytes).map(|(at, _)| at);
             let places: Vec<usize> = places.collect();
-            assert_eq!(places.len(), 1);
-            content[places[0] + bytes.len() - 1] ^= 1;
+            assert!(!places.is_empty());
+            for place in places {
+                content[place + bytes.len() - 1] ^= 1;
+            }
             fs::write(&file, content).unwrap();
         }
 
-        /// Removes the last cell of each of these pages in the file, if it has one. That is the
-        /// newest row of a small table, and in an index its entry when the keys rise.
-        fn remove_newest(&self, pages: &[usize]) {
-            const PAGE: usize = 4096;
+        /// Removes the newest row of each of these tables, and its entry in each of these indexes.
+        fn remove_newest(&self, roots: &[usize]) {
             drop(self.journal());
             let file = self.0.intellect_db();
             let mut content = fs::read(&file).unwrap();
-            assert_eq!(content[16..18], [16, 0]);
-            for number in pages {
-                let page = content.chunks_mut(PAGE).nth(number - 1).unwrap();
-                // A leaf of a table or of an index, with fewer than 256 cells.
-                assert!(matches!(page[0], 0x0d | 0x0a) && page[3] == 0);
-                let Some(left) = page[4].checked_sub(1) else {
-                    continue;
-                };
-                page[4] = left;
-                // The free space now ends at the cell before it, or at the end of the page.
-                let before = 6 + 2 * usize::from(left);
-                let start = [page[before], page[before + 1]];
-                page[5..7].copy_from_slice(if left == 0 { &[16, 0] } else { &start });
+            for root in roots {
+                remove_newest(&mut content, *root);
             }
             fs::write(&file, content).unwrap();
         }
@@ -1039,7 +1077,23 @@ pub(crate) mod tests {
             r#""risk.max_open_positions":5,"risk.max_orders_per_second":5,"#,
             r#""risk.max_position_cost_pct":"20.00","risk.max_qty_per_contract":50,"#,
             r#""risk.per_trade_risk_pct":"1.00","risk.size_on_full_premium":true,"#,
-            r#""shield.fresh_bid_max_age_s":15,"#,
+            r#""shield.day.extension_loss_enabled":false,"shield.day.extension_loss_pct":"0.08","#,
+            r#""shield.day.hard_stop_pct":"0.60","shield.day.max_hold_action":"market_sell","#,
+            r#""shield.day.max_hold_custom_pct":"0.00","shield.day.max_hold_minutes":60,"#,
+            r#""shield.day.soft_stop_enabled":true,"shield.day.soft_stop_modify_pct":"0.25","#,
+            r#""shield.day.soft_stop_pct":"0.30","shield.day.stale_sell_enabled":true,"#,
+            r#""shield.day.stale_sell_gap_pct":"0.20","shield.day.time_stop_extension_minutes":5,"#,
+            r#""shield.day.time_stop_minutes":15,"shield.day.time_stop_negative_trail_pct":"0.02","#,
+            r#""shield.day.time_stop_trail_pct":"0.05","shield.fresh_bid_max_age_s":15,"#,
+            r#""shield.rapid.extension_loss_enabled":false,"shield.rapid.extension_loss_pct":"0.06","#,
+            r#""shield.rapid.hard_stop_pct":"0.20","shield.rapid.max_hold_action":"market_sell","#,
+            r#""shield.rapid.max_hold_custom_pct":"0.00","shield.rapid.max_hold_minutes":10,"#,
+            r#""shield.rapid.soft_stop_enabled":true,"shield.rapid.soft_stop_modify_pct":"0.20","#,
+            r#""shield.rapid.soft_stop_pct":"0.25","shield.rapid.stale_sell_enabled":false,"#,
+            r#""shield.rapid.stale_sell_gap_pct":"0.20","#,
+            r#""shield.rapid.time_stop_extension_minutes":2,"shield.rapid.time_stop_minutes":6,"#,
+            r#""shield.rapid.time_stop_negative_trail_pct":"0.01","#,
+            r#""shield.rapid.time_stop_trail_pct":"0.03","#,
             r#""studio.max_conditions_per_scanner":12,"studio.max_group_depth":3,"#,
             r#""venue.ibkr.account_summary_max_age_s":200,"#,
             r#""venue.tastytrade.account_summary_max_age_s":30}"#,
@@ -1051,7 +1105,7 @@ pub(crate) mod tests {
             assert_eq!(authority.recorder.journal.durable_seq(), 1);
         }
         // Computed outside this program: SHA-256 of `DEFAULTS` and the 32 bytes of SHA-256(body).
-        let key = "b6e138d035c74327ef690c48c8821b405b2c8e2e11d47bf2b4f617b25709ce1f";
+        let key = "1c5701faf4f6392e4ca1eb0c056f5c47411a17e699b327eb23bc161829eee727";
         let found = temp.reader().record_by_key(&key.parse().unwrap());
         let (seq, record) = found.unwrap().unwrap();
         let mut expected = foreign(1, body, vec![]);
@@ -1487,7 +1541,7 @@ pub(crate) mod tests {
         assert!(outcome.is_none());
         assert_eq!(save(&mut authority, 4, [(KEEP, 19)]), accepted(4));
         // The engine used this key itself.
-        let own = "b6e138d035c74327ef690c48c8821b405b2c8e2e11d47bf2b4f617b25709ce1f";
+        let own = "1c5701faf4f6392e4ca1eb0c056f5c47411a17e699b327eb23bc161829eee727";
         let draft_hash = next.clone();
         let with_own_key = CommandEnvelope {
             idempotency_key: own.parse().unwrap(),
@@ -1623,7 +1677,7 @@ pub(crate) mod tests {
         let temp = Temp::new("hash");
         drop(temp.start());
         // SHA-256 of the body with the defaults, computed outside this program.
-        temp.damage(b"ae20664f11e3f3ee9a7778065d383f8d52980a29d58070937fda3607648ba238");
+        temp.damage(b"8d9182811eeddd1a4863bd3bf75b4e4033d4f19378fa937811d9ea536a07d6f3");
         let journal = temp.journal();
         let message = "the stored hash of configuration version 1 is not that of its body";
         assert_eq!(temp.start_error(&journal), not_readable(1, message));
@@ -1668,7 +1722,7 @@ pub(crate) mod tests {
         let temp = Temp::new("newest-body");
         assert_eq!(change(&mut temp.start(), 1, [(KEEP, 15)]), applied(2));
         // The hash, computed outside this program, stands before the body only in the tables.
-        let hash = "d898b21877dcb34f94f52f6bc3baa1908c429085ea18288de1173719b906fc3c";
+        let hash = "51e82ae96ee8e94134dc771c35cfb1b8559ab29e8faedbb2e4759770aa39930a";
         temp.damage(format!(r#"{hash}{{"backups.keep":15"#).as_bytes());
         let message = "the newest configuration version of the tables, 2, is not that of the \
                        journal, 2, by its number or its body";

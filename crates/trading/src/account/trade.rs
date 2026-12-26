@@ -15,24 +15,25 @@ use super::ladder::LadderSettings;
 use super::ledger::{Allocation, Booked, Counts, Ledger};
 use super::orders::{Orders, Standing};
 use super::settlement::{self, Ending, Judged, Outcome, Part};
+use super::shield::ShieldSettings;
 use super::{Turn, management_of, receipt};
 use crate::risk::intent::{Entry, Intent};
 use intellect_core::contract::{AllocationId, ContractId, ExposureKey, Holding, OptionSeries};
-use intellect_core::enums::Structure;
+use intellect_core::enums::{Shield, Structure};
 use intellect_core::event::{
     AllocationChanged, BrokerFact, Event, ExecutionConfirmed, ExecutionCorrected, ReceiptIssued,
     TradePlanned, TradeStateChanged,
 };
 use intellect_core::id::{IdError, OrderId, ReceiptId, TradeId};
-use intellect_core::num::Px;
+use intellect_core::num::{Pct, Px};
 use intellect_core::scope::AccountRef;
 use intellect_core::time::TsNs;
 use intellect_core::trading_types::{
-    ExecutionReport, ExpiryReport, Lot, Management, PositionReport, QuestionNo, ReceiptFigures,
-    ReceiptStatus, StandingExits, TradeSource, TradeState,
+    ExecutionReport, ExpiryReport, Lot, Management, OrderMark, PositionReport, QuestionNo,
+    ReceiptFigures, ReceiptStatus, StandingExits, TradeSource, TradeState,
 };
 use position::{Positions, Unsettled};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
 use std::num::NonZeroU32;
 
@@ -44,6 +45,20 @@ pub(super) struct Trades {
     positions: Positions,
     /// The exits that stand. Only the ladder writes them, and a restart forgets them (07 §6).
     pub(super) exits: BTreeMap<TradeId, StandingExit>,
+    /// The targets that a rule of a shield has moved. Only the shields write them, and after a
+    /// restart they do so in the first step.
+    pub(super) moved: BTreeMap<TradeId, MovedTarget>,
+    /// The trades whose stop rules could not all be judged in this step. The shields write it anew
+    /// in each.
+    pub(super) unjudged: BTreeSet<TradeId>,
+}
+
+/// Where a target is now: so much above the entry price, or below it, and which rule says so.
+#[derive(Clone, Copy, Debug)]
+#[cfg_attr(test, derive(PartialEq))]
+pub(super) struct MovedTarget {
+    pub(super) pct: Pct,
+    pub(super) mark: OrderMark,
 }
 
 /// An exit of a trade that is decided and has not ended (13 §5c).
@@ -209,6 +224,17 @@ impl Trades {
         Some((turn.wiring.ladder)(trade.planned.config_version))
     }
 
+    /// The values of its shield, from the same version.
+    pub(super) fn shield(
+        &self,
+        trade_id: TradeId,
+        shield: Shield,
+        turn: &Turn,
+    ) -> Option<ShieldSettings> {
+        let trade = self.newest(trade_id)?;
+        Some((turn.wiring.shield)(trade.planned.config_version, shield))
+    }
+
     /// What the broker holds of a contract, by an answer that is newer than the last execution in
     /// it. `None` while there is no such answer (REQ-PRT-017).
     pub(super) fn broker_long(&self, exposure: &ExposureKey) -> Option<i64> {
@@ -359,6 +385,7 @@ impl Trades {
             trades,
             positions,
             exits,
+            ..
         } = self;
         let mut lacks = Vec::new();
         for trade in trades {
