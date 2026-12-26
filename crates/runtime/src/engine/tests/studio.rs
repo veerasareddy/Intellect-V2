@@ -141,7 +141,7 @@ fn a_password_that_was_not_asked_for_confirms_nothing() {
 }
 
 /// Entries that come at the same time are counted one after the other, so none may begin before the
-/// command of the one before it has ended.
+/// command of the one before it has ended. One without a password is no entry and holds up nobody.
 #[test]
 fn no_other_entry_begins_while_a_confirmed_command_runs() {
     let temp = Temp::new("one-at-a-time");
@@ -151,12 +151,16 @@ fn no_other_entry_begins_while_a_confirmed_command_runs() {
         let password = Secret::new("wrong".to_owned());
         Some(Reauth { password })
     };
-    for (given, is_confirmed) in [(password(), true), (wrong(), false), (None, false)] {
+    for (given, is_confirmed, is_entry) in [
+        (password(), true, true),
+        (wrong(), false, true),
+        (None, false, false),
+    ] {
         let then = |confirmed: Result<(), Reason>| Ok((confirmed.is_ok(), engine.owner.is_busy()));
         let seen = engine
             .owner
             .confirmed("studio.restore", given, || Ok(true), then);
-        assert_eq!(seen.unwrap(), (is_confirmed, true));
+        assert_eq!(seen.unwrap(), (is_confirmed, is_entry));
     }
     assert!(!engine.owner.is_busy());
 }

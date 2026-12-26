@@ -207,7 +207,8 @@ fn a_record_that_gets_no_id_or_does_not_fit_is_never_handed_over() {
     // It is said once: after a Resume the next command does not halt the platform again.
     desk.modes.healthy(HaltCause::DatabaseIntegrity);
     let key = key(1_000_000);
-    let resumed = desk.modes.resume(cause(8).id.unwrap(), key, Ok(()));
+    let halts = desk.modes.halts();
+    let resumed = desk.modes.resume(cause(8).id.unwrap(), key, Ok(()), halts);
     assert!(resumed.is_ok(), "{resumed:?}");
     refusal(desk.rename(CALL, "Mine"));
     assert!(desk.halted_by().is_empty());

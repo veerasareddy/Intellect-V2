@@ -9,8 +9,8 @@ use crate::ops::config::{
     ConfigSection, ConfigSectionRequest, ConfigSnapshot, ConfigWaitingItem, SettingValue, WaitsFor,
 };
 use crate::ops::session::{
-    OwnerConfirmRecoveryCode, OwnerCreate, OwnerFinishSetup, Reauth, SessionLogin, SessionLogout,
-    SignedIn,
+    OwnerConfirmRecoveryCode, OwnerCreate, OwnerFinishSetup, OwnerNewRecoveryCode, OwnerRecover,
+    OwnerSetPassword, Reauth, SessionLogin, SessionLogout, SignedIn,
 };
 use crate::ops::system::{
     DataState, OwnerState, OwnerStatus, PlayedSession, StartFailure, SystemStatus,
@@ -56,6 +56,9 @@ fn declarations() -> Vec<String> {
         SignedIn::decl(cfg),
         SessionLogout::decl(cfg),
         OwnerConfirmRecoveryCode::decl(cfg),
+        OwnerSetPassword::decl(cfg),
+        OwnerRecover::decl(cfg),
+        OwnerNewRecoveryCode::decl(cfg),
         OwnerFinishSetup::decl(cfg),
         Reauth::decl(cfg),
         SettingValue::decl(cfg),

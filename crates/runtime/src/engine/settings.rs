@@ -35,6 +35,7 @@ impl Engine {
         let reauth = command.body.reauth.take();
         let (key, hash) = (command.idempotency_key, command.body.draft_hash.clone());
         let is_asked = || {
+            let hash = hash.clone();
             self.core.ask(move |core| {
                 let back = core.with_draft(&hash);
                 core.asks_password(|authority| authority.apply_asks_password(&key, &hash, &back))
@@ -52,14 +53,15 @@ impl Engine {
         let reauth = command.body.reauth.take();
         let (id, key) = (command.command_id, command.idempotency_key);
         let command = Arc::new(command);
-        let asked = Arc::clone(&command);
         let is_asked = || {
+            let asked = Arc::clone(&command);
             self.core.ask(move |core| {
                 let (body, back) = (&asked.body, core.with_version(asked.body.version));
                 core.asks_password(|authority| authority.rollback_asks_password(&key, body, &back))
             })
         };
         let roll_back = |password: Password| {
+            let command = Arc::clone(&command);
             self.core.ask(move |core| {
                 let back = core.with_version(command.body.version);
                 core.change(id, key, &back, |authority, see| {

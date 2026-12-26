@@ -355,7 +355,10 @@ fn only_one_process_uses_a_data_directory() {
 fn a_session_leaves_its_start_the_applied_version_and_its_end_in_the_log() {
     let temp = Temp::new("log");
     temp.serve(&[save(1, 15), apply(2)]);
-    let log = temp.log();
+    let mut log = temp.log();
+    // The thread that reads the owner's item at the start logs in its own time, and this session
+    // can end before it.
+    log.retain(|line| !line.contains(" runtime::owner: the owner's sign-in was read"));
     let feeds = "INFO runtime::market_loop: every feed is down, because no broker is connected";
     assert_eq!(log[0], feeds);
     let start = "INFO runtime::engine: the engine started: ";

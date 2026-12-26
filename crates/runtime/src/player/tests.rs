@@ -344,9 +344,9 @@ fn what_would_change_the_data_of_the_owner_is_refused_while_a_day_is_played() {
             count += 1;
         }
     }
-    // The settings, what makes an owner and ends their first run, Dry Run and Resume, and what
-    // changes a scanner or a strategy in the Studio.
-    assert_eq!(count, 10 + 10);
+    // The settings, what makes an owner and ends their first run, Dry Run and Resume, what changes
+    // the sign-in of an owner, and what changes a scanner or a strategy in the Studio.
+    assert_eq!(count, 10 + 3 + 10);
     // The accounts and the safety state are read only by a normal start, so the owner leaves first.
     let another = control(&engine, 1, the_load());
     assert_eq!(another, session_loaded("player.control"));
