@@ -15,7 +15,7 @@ use std::env;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{self, Path, PathBuf};
-use std::process::{self, Command, Stdio};
+use std::process::{self, Child, Command, Stdio};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::SeqCst;
@@ -103,7 +103,7 @@ fn first(mut second: Command, looks: u32) -> Result<(), String> {
         Ok(Some(ended)) if ended.success() => return Ok(()),
         Ok(Some(ended)) => format!("the smoke test ended with {ended}"),
         Ok(None) => {
-            kill_all(second.id());
+            kill_all(&mut second);
             let why = format!("the smoke test passed the limit of {:?} and", looks * LOOK);
             broken_off(&why, second.id(), gone(&mut second, ENDING))
         }
@@ -115,18 +115,17 @@ fn first(mut second: Command, looks: u32) -> Result<(), String> {
     ))
 }
 
-/// Kills the second process, which has this id, with all that it has started. On Windows each of
-/// these holds the output of the CI step.
-fn kill_all(id: u32) {
-    let id = id.to_string();
-    let mut kill;
+/// Kills the second process, and on macOS and Linux all that it has started: each of these holds
+/// the output of the CI step. Windows knows them only by the number of their parent. It gives such
+/// a number again, so one could be a program of the user. There they live on, and the runner of
+/// GitHub ends the step without them.
+fn kill_all(second: &mut Child) {
     if cfg!(windows) {
-        kill = Command::new("taskkill");
-        kill.args(["/T", "/F", "/PID", &id]);
-    } else {
-        kill = Command::new("kill");
-        kill.args(["-s", "KILL", "--", &format!("-{id}")]);
+        let _ = second.kill();
+        return;
     }
+    let mut kill = Command::new("kill");
+    kill.args(["-s", "KILL", "--", &format!("-{}", second.id())]);
     if let Ok(mut kill) = kill.stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
         gone(&mut kill, ENDING);
     }
@@ -782,6 +781,7 @@ mod tests {
             assert!(job().contains(&format!("\n          - {{ system: {system}, image: ")));
         }
         assert!(!job().contains("continue-on-error"));
+        assert!(!job().contains("\n    if: "));
         for (step, system, run) in [
             (
                 "smoke test",
@@ -852,6 +852,10 @@ mod tests {
         let (passed, calls) = run("", PACKAGES, CUT, "1");
         assert!(passed, "{calls}");
         assert!(calls.starts_with("debootstrap --variant=minbase --force-check-gpg "));
+        // As a user of a desktop, with nothing from the environment of this machine.
+        let as_user = "chroot /clean runuser -u tester -- env -i USER=tester ";
+        let mut smokes = calls.lines().filter(|call| call.contains(" smoke "));
+        assert!(smokes.all(|call| call.starts_with(as_user)), "{calls}");
         let of_root = calls.lines().filter_map(|call| {
             let call = call.strip_prefix("chroot /clean ")?;
             let smoke = call.split_once(" xtask ").map(|(_, smoke)| smoke);
@@ -910,22 +914,23 @@ mod tests {
     /// the CI step does, waits for the end of both. `cat` would end if its input were closed.
     #[test]
     fn a_second_process_that_hangs_is_ended_with_all_that_holds_the_output() {
-        let (script, over) = if cfg!(windows) {
-            let ping = "ping -n 60 127.0.0.1";
-            (format!("start /b {ping} & {ping}"), "Sent")
+        let script = if cfg!(windows) {
+            "ping -n 10 127.0.0.1"
         } else {
-            let sleep = "(echo begun; sleep 60; echo over)";
-            (format!("{sleep} & cat; echo over"), "over")
+            "(echo begun; sleep 60; echo over) & cat; echo over"
         };
         let (mut output, held) = io::pipe().unwrap();
-        let mut second = shell(&script);
+        let mut second = shell(script);
         second.stdout(held);
         let failed = first(second, 20).unwrap_err();
         let said = "xtask: the smoke test passed the limit of 2s and was ended as process ";
         assert!(failed.starts_with(said), "{failed}");
-        let mut text = String::new();
-        output.read_to_string(&mut text).unwrap();
-        assert!(!text.is_empty() && !text.contains(over), "{text}");
+        // On Windows the program that it has started lives on, see `kill_all`.
+        if cfg!(unix) {
+            let mut text = String::new();
+            output.read_to_string(&mut text).unwrap();
+            assert_eq!(text, "begun\n");
+        }
     }
 
     #[test]
