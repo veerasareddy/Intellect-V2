@@ -728,7 +728,7 @@ ended (17 §3), the pace of the other open CRITICAL alerts of this file (T-FSM-1
 | DEGRADED | Heartbeat restored, and no loss of the link was reported or seen since READY | READY. Nothing was missed on a link that stood, so no list is waited for (ADR-0056) | T-FSM-084 |
 | DEGRADED | The venue reports or shows that its link is back after a loss | The list of all working orders and the positions are asked for at once; READY once both are here. Until then it stays DEGRADED, with the limit of "The first list after a start or a reconnect" (below, ADR-0056) | T-FSM-368 |
 
-**The first list after a start or a reconnect (ADR-0056; the owner decides).** After a start, and after a lost link that comes
+**The first list after a start or a reconnect (ADR-0056).** After a start, and after a lost link that comes
 back, nobody knows what the owner has done at the broker in between. The list of all working orders says what still rests there, and
 only the position says what was sold. A new sell without both could sell more than is held. So both are asked for at once, and again
 every `venue.{venue}.ack_timeout_ms` while an answer is missing and the connection stands. An answer to a question from before the

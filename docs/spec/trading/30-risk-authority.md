@@ -311,7 +311,7 @@ first (the per-trade risk budget is a sizing rule for automated entries and is s
 ticket as information) and that of the open trades of a strategy, because a manual order has none (ADR-0056). A broken rail refuses the order with its reason; the quantity is never
 changed. Preflight (19) runs the same checks and shows each one before the owner confirms.
 
-**A manual entry has a limit price (ADR-0056; the owner decides).** A market buy names no price, so nobody can say what it
+**A manual entry has a limit price (ADR-0056).** A market buy names no price, so nobody can say what it
 costs at most, and the rows on cost, buying power and committed risk cannot be judged. So the ticket offers no market
 order for an entry. One that comes all the same is refused with `POSITION_COST_EXCEEDED`, whose text says to give it a limit.
 An exit can still be a market order.
