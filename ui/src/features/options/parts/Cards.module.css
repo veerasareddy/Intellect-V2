@@ -13,7 +13,7 @@
 .says { display: flex; flex-direction: column; gap: 4px; padding-top: 8px; border-top: 1px solid #1c2740; font: 11.5px/1.5 var(--font-ui); color: #8ea0b8; }
 .says b { font: 700 13px var(--font-ui); color: #e5edf7; }
 .says p { margin: 0; }
-.action { color: #7dd3fc; }
+.reason i { font-style: normal; color: #cbd5e1; }
 .hint, .live { font: 10.5px var(--font-ui); color: #64748b; margin: 0; }
 .live { color: var(--tone-good); font-family: var(--font-mono); }
 .chip { align-self: stretch; padding: 7px 10px; text-align: center; border-radius: 8px; font: 800 11px var(--font-mono); letter-spacing: 0.8px; color: #cbd5e1; border: 1px solid #334155; background: #0a1120; cursor: help; }

@@ -100,42 +100,50 @@ impl WindowError {
 
 impl TradeWindows {
     /// Reads the windows of a strategy version. "ET" means exactly `America/New_York` (05 §3a), and
-    /// no other short name says which rules of summer time hold.
-    pub fn read(texts: &[String], zone: Option<&str>, clock: ClockIn) -> Result<Self, WindowError> {
-        let known = |text: &str| {
+    /// no other short name says which rules of summer time hold. A refusal names all that is wrong.
+    pub fn read(
+        texts: &[String],
+        zone: Option<&str>,
+        clock: ClockIn,
+    ) -> Result<Self, Vec<WindowError>> {
+        let (mut windows, mut wrong) = (Vec::new(), Vec::new());
+        for (place, text) in texts.iter().enumerate() {
+            let text = text.clone();
+            let window = Window::read(&text);
+            match window {
+                None => wrong.push(WindowError::NotAWindow { place, text }),
+                Some(window) if !window.ends_after_its_start() => {
+                    wrong.push(WindowError::Empty { place, text });
+                }
+                Some(_) => {}
+            }
+            windows.extend(window);
+        }
+        if texts.is_empty() {
+            wrong.push(WindowError::None);
+        }
+        let known = zone.and_then(|text| {
             let name = if text == "ET" { NEW_YORK } else { text };
             let zone = name.parse().ok();
-            let zone = zone.filter(|zone| clock(zone, TsNs(0)).is_some());
-            zone.ok_or_else(|| WindowError::UnknownZone(text.to_owned()))
-        };
-        let zone = zone.map(known).transpose()?;
-        let read = |(place, text): (usize, &String)| {
-            let window = Window::read(text).ok_or_else(|| WindowError::NotAWindow {
-                place,
-                text: text.clone(),
-            })?;
-            match window {
-                _ if !window.ends_after_its_start() => Err(WindowError::Empty {
-                    place,
-                    text: text.clone(),
-                }),
-                Window::OfTheDay(..) if zone.is_none() => Err(WindowError::NoZone),
-                _ => Ok(window),
+            zone.filter(|zone| clock(zone, TsNs(0)).is_some())
+        });
+        let mut of_the_day = windows.iter();
+        match zone {
+            Some(zone) if known.is_none() => wrong.push(WindowError::UnknownZone(zone.to_owned())),
+            None if of_the_day.any(|it| matches!(it, Window::OfTheDay(..))) => {
+                wrong.push(WindowError::NoZone);
             }
-        };
-        let windows: Vec<_> = texts
-            .iter()
-            .enumerate()
-            .map(read)
-            .collect::<Result<_, _>>()?;
-        if windows.is_empty() {
-            return Err(WindowError::None);
+            _ => {}
         }
-        Ok(Self {
-            windows,
-            zone,
-            clock,
-        })
+        if wrong.is_empty() {
+            Ok(Self {
+                windows,
+                zone: known,
+                clock,
+            })
+        } else {
+            Err(wrong)
+        }
     }
 
     pub(in crate::signal) const fn clock(&self) -> ClockIn {

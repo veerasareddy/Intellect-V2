@@ -7,7 +7,7 @@ fn zone(name: &str) -> ZoneName {
     name.parse().unwrap()
 }
 
-fn read(texts: &[&str], zone: Option<&str>) -> Result<TradeWindows, WindowError> {
+fn read(texts: &[&str], zone: Option<&str>) -> Result<TradeWindows, Vec<WindowError>> {
     let texts: Vec<_> = texts.iter().map(|text| (*text).to_owned()).collect();
     TradeWindows::read(&texts, zone, clock_time)
 }
@@ -78,7 +78,7 @@ fn a_text_that_is_no_window_is_refused() {
             text: text.to_owned(),
         };
         let refused = read(&["09:35-15:30", text], NEW_YORK).unwrap_err();
-        assert_eq!(refused, expected, "{text:?}");
+        assert_eq!(refused, [expected], "{text:?}");
     }
 }
 
@@ -98,7 +98,7 @@ fn a_window_ends_after_its_start_on_one_day() {
             place: 0,
             text: text.to_owned(),
         };
-        assert_eq!(read(&[text], NEW_YORK).unwrap_err(), expected, "{text}");
+        assert_eq!(read(&[text], NEW_YORK).unwrap_err(), [expected], "{text}");
     }
     for text in ["09:35-09:36", "open+5-open+6", "close-31-close-30"] {
         assert!(read(&[text], NEW_YORK).is_ok(), "{text}");
@@ -107,12 +107,10 @@ fn a_window_ends_after_its_start_on_one_day() {
 
 #[test]
 fn t_areq_032_a_window_without_a_zone_is_refused_and_none_is_guessed() {
-    assert_eq!(
-        read(&["09:35-15:30"], None).unwrap_err(),
-        WindowError::NoZone
-    );
-    let mixed = ["open+5-close-30", "09:35-15:30"];
-    assert_eq!(read(&mixed, None).unwrap_err(), WindowError::NoZone);
+    let no_zone = [WindowError::NoZone];
+    assert_eq!(read(&["09:35-15:30"], None).unwrap_err(), no_zone);
+    let mixed = ["open+5-close-30", "09:35-15:30", "10:00-11:00"];
+    assert_eq!(read(&mixed, None).unwrap_err(), no_zone);
     // Short names do not say which rules of summer time hold.
     for zone in [
         "America/Nowhere",
@@ -130,10 +128,32 @@ fn t_areq_032_a_window_without_a_zone_is_refused_and_none_is_guessed() {
     ] {
         for windows in [["09:35-15:30"], ["open+5-close-30"]] {
             let refused = read(&windows, Some(zone)).unwrap_err();
-            assert_eq!(refused, WindowError::UnknownZone(zone.to_owned()));
+            assert_eq!(refused, [WindowError::UnknownZone(zone.to_owned())]);
         }
     }
-    assert_eq!(read(&[], NEW_YORK).unwrap_err(), WindowError::None);
+    assert_eq!(read(&[], NEW_YORK).unwrap_err(), [WindowError::None]);
+}
+
+#[test]
+fn every_window_that_is_wrong_is_named_and_the_zone_beside_them() {
+    let windows = ["9-10", "10:00-11:00", "15:30-09:35"];
+    let wrong = |zone_error| {
+        [
+            WindowError::NotAWindow {
+                place: 0,
+                text: "9-10".to_owned(),
+            },
+            WindowError::Empty {
+                place: 2,
+                text: "15:30-09:35".to_owned(),
+            },
+            zone_error,
+        ]
+    };
+    let refused = read(&windows, None).unwrap_err();
+    assert_eq!(refused, wrong(WindowError::NoZone));
+    let refused = read(&windows, Some("EST")).unwrap_err();
+    assert_eq!(refused, wrong(WindowError::UnknownZone("EST".to_owned())));
 }
 
 /// 05 §3a: "ET" means exactly `America/New_York`. The record says the whole name.

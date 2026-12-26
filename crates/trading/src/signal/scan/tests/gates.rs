@@ -2,6 +2,8 @@
 
 use super::*;
 use crate::signal::eval::{GateRules, Preset, RuleGate};
+use crate::signal::plan::tests::{record, running};
+use intellect_core::event::DefinitionId;
 use intellect_core::signal_types::{EntryMarket, Gate, GateRecord, OrderPrice, SkipReason, Ticket};
 use std::slice;
 
@@ -331,6 +333,92 @@ fn t_sig_013_a_call_cools_without_the_put_and_each_scanner_and_strategy_for_itse
         cools(&memory, &signal_at("10:02", SignalOn::Contract(contract)))
     });
     assert_eq!(strikes, [true, true, false]);
+}
+
+/// The trading core refuses a proposal of the scanner that was archived meanwhile, and the Decision
+/// that says so brings nothing back.
+#[test]
+fn t_stu_015_an_archive_takes_the_cooldowns_with_it_and_a_pause_does_not() {
+    let call = |time| signal_at(time, on_index(Right::Call));
+    let of_the_other = |time| Signal {
+        scanner: scanner_ref("another"),
+        ..call(time)
+    };
+    let refused_strike = Decision {
+        judged: Judged::Signal {
+            strategy: strategy("own"),
+            signal: Box::new(of_the_other("10:00")),
+            contract: Some(strike("5900:C", "1").contract),
+            proposal: None,
+        },
+        vog: Some(VogOutcome::NoGo),
+        ..decided("own", call("10:00"), Outcome::Suppressed(no_trade()))
+    };
+    let all = [
+        decided("own", call("10:00"), Outcome::Approved),
+        decided("own", of_the_other("10:00"), Outcome::Approved),
+        decided("other", call("10:00"), Outcome::Approved),
+        refused_strike,
+    ];
+    let scanner = |id: &str| DefinitionId::Scanner(id.parse().unwrap());
+    let strategies = ["own", "other"].map(|id| DefinitionId::Strategy(id.parse().unwrap()));
+    let members = [scanner("own_spx"), scanner("another")]
+        .into_iter()
+        .chain(strategies);
+    let members: Vec<_> = members
+        .map(|id| running(id, DefinitionVersion::FIRST))
+        .collect();
+    let plan = |members| Plan::new(Some(record(2, members)), vec![], vec![]);
+
+    // A pause and an edit leave every time as it is.
+    let mut changed = members.clone();
+    changed[0].paused = true;
+    changed[2].paused = true;
+    changed[3].version = DefinitionVersion::new(2).unwrap();
+    let mut memory = remembered(&all);
+    memory.keep_those_of(&plan(changed));
+    assert_eq!(memory, remembered(&all));
+
+    let without = |gone: usize| {
+        let mut members = members.clone();
+        members.remove(gone);
+        plan(members)
+    };
+    // Without the scanner "own_spx".
+    let archived = without(0);
+    memory.keep_those_of(&archived);
+    let own_spx = scanner_ref("own_spx").id;
+    let mut expected = remembered(&all);
+    expected.judged.remove(&own_spx);
+    expected.fired.retain(|(id, _), _| *id != own_spx);
+    expected.traded.retain(|(_, id, ..), _| *id != own_spx);
+    let left = [
+        expected.judged.len(),
+        expected.fired.len(),
+        expected.traded.len(),
+        expected.refused.len(),
+    ];
+    assert_eq!(left, [1; 4]);
+    assert_eq!(memory, expected);
+    assert!(!cools(&memory, &call("10:02")));
+    assert!(cools(&memory, &of_the_other("10:02")));
+    let late = decided("own", call("10:02"), Outcome::Suppressed(no_trade()));
+    memory.learn(&late);
+    memory.keep_those_of(&archived);
+    expected
+        .heard
+        .insert(key(&strategy("own").id, &call("10:02")));
+    assert_eq!(memory, expected);
+
+    // Without the strategy "own": its trades and the strike that it refused.
+    let mut memory = remembered(&all);
+    memory.keep_those_of(&without(2));
+    let mut expected = remembered(&all);
+    let own = strategy("own").id;
+    expected.traded.retain(|(id, ..), _| *id != own);
+    expected.refused.clear();
+    assert_eq!(expected.traded.len(), 1);
+    assert_eq!(memory, expected);
 }
 
 #[test]

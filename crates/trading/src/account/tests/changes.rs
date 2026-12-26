@@ -135,11 +135,11 @@ fn a_change_of_a_sell_has_its_mark_and_counts_from_its_record_on() {
     assert_eq!(late.commands, []);
 }
 
-/// An order of the ladder has a mark like the one that covers a position.
+/// Only the exit itself lowers its order, so the change is for the same reason (13 §2).
 #[test]
-fn a_change_of_an_exit_has_its_mark_too() {
+fn a_change_of_an_exit_has_the_mark_of_its_exit() {
     let mut desk = Desk::new();
-    let step = desk.sell(OrderPurpose::Exit(OrderMark::HardStop), 5);
+    let step = desk.sell(OrderPurpose::Exit(OrderMark::OwnerFlatten), 5);
     let (order_id, record) = created(&step);
     desk.step(What::Release(record));
     desk.step(said(order_id, ReportedStatus::Working, 0));
@@ -147,7 +147,7 @@ fn a_change_of_an_exit_has_its_mark_too() {
     let [Event::OrderReplaceRequested(requested)] = only_records(&step)[..] else {
         panic!("{step:?}");
     };
-    assert_eq!(requested.mark, Some(OrderMark::OwnerModify));
+    assert_eq!(requested.mark, Some(OrderMark::OwnerFlatten));
 }
 
 #[test]

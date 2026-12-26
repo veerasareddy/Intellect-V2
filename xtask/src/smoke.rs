@@ -9,13 +9,13 @@ mod watch;
 
 use crate::release::{CHECKSUMS, INSTALLERS, NOTICES, Tool, sha256};
 use serde_json::Value;
-use started::{ENDING, LOOK, Started, Stop, broken_off, comes_true, gone};
+use started::{ENDING, LOOK, Started, Stop, broken_off, comes_true, gone, kill_tree};
 use std::cell::{Cell, RefCell};
 use std::env;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{self, Path, PathBuf};
-use std::process::{self, Child, Command, Stdio};
+use std::process::{self, Command, Stdio};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::SeqCst;
@@ -103,7 +103,8 @@ fn first(mut second: Command, looks: u32) -> Result<(), String> {
         Ok(Some(ended)) if ended.success() => return Ok(()),
         Ok(Some(ended)) => format!("the smoke test ended with {ended}"),
         Ok(None) => {
-            kill_all(&mut second);
+            kill_all(second.id());
+            let _ = second.kill();
             let why = format!("the smoke test passed the limit of {:?} and", looks * LOOK);
             broken_off(&why, second.id(), gone(&mut second, ENDING))
         }
@@ -115,17 +116,15 @@ fn first(mut second: Command, looks: u32) -> Result<(), String> {
     ))
 }
 
-/// Kills the second process, and on macOS and Linux its group: all that it has started but for the
-/// watch, which ends by itself. Windows knows a child only by the number of its parent, and gives
-/// such a number again, so one could be a program of the user. There they live on and hold the
-/// output of the CI step. The runner of GitHub waits for that only for a few seconds.
-fn kill_all(second: &mut Child) {
+/// Kills the second process with all that it has started. On macOS and Linux that is its group,
+/// without the watch, which ends by itself.
+fn kill_all(second: u32) {
     if cfg!(windows) {
-        let _ = second.kill();
+        kill_tree(second);
         return;
     }
     let mut kill = Command::new("kill");
-    kill.args(["-s", "KILL", "--", &format!("-{}", second.id())]);
+    kill.args(["-s", "KILL", "--", &format!("-{second}")]);
     if let Ok(mut kill) = kill.stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
         gone(&mut kill, ENDING);
     }
@@ -140,11 +139,13 @@ fn second(installer: &Path) -> Result<(), String> {
         let _ = io::copy(&mut io::stdin(), &mut io::sink());
         first_ended.store(true, SeqCst);
     });
-    within(LAST, move || {
+    let work = move || {
         smoke(&installer, env::consts::OS, temp, LIMITS, stop, &|name| {
             name.into()
         })
-    })
+    };
+    // Its programs would go on without it, and on Windows nobody could find them any more.
+    within(LAST, work, || kill_all(process::id()))
 }
 
 #[cfg(unix)]
@@ -160,22 +161,28 @@ fn group_of_its_own(command: &mut Command) {
 
 /// Prints a line. After Ctrl-C there may be no terminal left, and `println!` would break off then.
 fn print_line(line: &str) {
+    #[cfg(test)]
+    tests::PRINTED.with_borrow_mut(|lines| lines.push(line.to_owned()));
     let _ = writeln!(io::stdout(), "{line}");
 }
 
 /// Does `work` on a thread of its own and leaves it behind when it does not end. The process then
-/// ends with the error, and that thread with it.
+/// says so and ends with `end`, or else with the error, and that thread with it.
 fn within(
     limit: Duration,
     work: impl FnOnce() -> Result<(), String> + Send + 'static,
+    end: impl FnOnce(),
 ) -> Result<(), String> {
     let (tell, ended) = channel();
     thread::spawn(move || tell.send(work()));
     ended.recv_timeout(limit).unwrap_or_else(|error| {
-        Err(format!(
-            "xtask: the smoke test gave no result within {limit:?} ({error}), and may have removed \
-             nothing: see {CLEANING}"
-        ))
+        let why = format!(
+            "xtask: the smoke test gave no result within {limit:?} ({error}). It was in the step \
+             that the last line above names, and may have removed nothing: see {CLEANING}"
+        );
+        print_line(&why);
+        end();
+        Err(why)
     })
 }
 
@@ -193,7 +200,11 @@ fn smoke(
     let mut smoke = Smoke::new(installer, os, temp, limits, tool)?;
     smoke.stop = stop;
     let tested = smoke.test().err();
-    let left = smoke.remove().err();
+    // Said before the removal, which can hang too.
+    if let Some(why) = &tested {
+        print_line(&format!("xtask: smoke: failed: {why}"));
+    }
+    let left = step("remove", || smoke.remove()).err();
     let failures: Vec<String> = tested.into_iter().chain(left).collect();
     if failures.is_empty() {
         print_line(&format!("xtask: the smoke test of {name} passed"));
@@ -258,16 +269,16 @@ impl<'a> Smoke<'a> {
     }
 
     fn test(&mut self) -> Result<(), String> {
-        step("checksum", self.checksum())?;
-        let unpacked = step("unpack", self.unpack())?;
-        let files = step("contents", contents(&unpacked))?;
-        let app = step("install", self.install())?;
-        let watch = step("watch", Watch::start(self))?;
-        step("first", self.self_check(&app, "first", "first"))?;
-        step("second", self.self_check(&app, "second", "second"))?;
-        step("instance", self.instance(&app))?;
-        print_line(&step("sockets", watch.end(&self.apps.borrow()))?);
-        step("over", self.over(&app, program(&files)))
+        step("checksum", || self.checksum())?;
+        let unpacked = step("unpack", || self.unpack())?;
+        let files = step("contents", || contents(&unpacked))?;
+        let app = step("install", || self.install())?;
+        let watch = step("watch", || Watch::start(self))?;
+        step("first", || self.self_check(&app, "first", "first"))?;
+        step("second", || self.self_check(&app, "second", "second"))?;
+        step("instance", || self.instance(&app))?;
+        print_line(&step("sockets", || watch.end(&self.apps.borrow()))?);
+        step("over", || self.over(&app, program(&files)))
     }
 
     fn checksum(&self) -> Result<(), String> {
@@ -469,7 +480,7 @@ impl<'a> Smoke<'a> {
 
     /// Runs the installer again while the app runs with its window hidden, and says what became of
     /// the program and of the data (25 §5). It is a measurement: it fails only if the data cannot be
-    /// read back. `spare` is a program that no installer has touched.
+    /// read back or a program hangs. `spare` is a program that no installer has touched.
     fn over(&self, app: &Path, spare: Option<&PathBuf>) -> Result<(), String> {
         let mut running = self.start_app(app, "over", Some("instance"))?;
         if !running.prints(|text| text.contains(READY))? {
@@ -481,12 +492,12 @@ impl<'a> Smoke<'a> {
             "deb" => self.apt_install(&["--reinstall"]),
             _ => self.copy(),
         };
-        let result = |ended: Result<String, String>| match ended {
-            Ok(text) if text.contains(RESTART) => format!("it ended well, but {RESTART}"),
-            Ok(_) => "it ended well".to_owned(),
-            Err(why) => why,
-        };
-        self.say("the installer", &result(self.run("over-install", again)))?;
+        let again = self.end_of(self.start("over-install", again))?;
+        self.say("the installer", &how(again))?;
+        // The Windows Installer ends the app. One that is still at it would not answer a second
+        // start, which then waits in its window for the user.
+        let looks = if self.ending == "msi" { ENDING } else { 1 };
+        comes_true(looks, || running.ended().is_some());
         let ended = running.ended();
         let now = ended.map_or("still runs".to_owned(), |status| {
             // It also ends by itself, and says so, when no second start comes for a minute.
@@ -496,11 +507,12 @@ impl<'a> Smoke<'a> {
         self.say("the running app", &now)?;
         if ended.is_none() {
             // It lets the running app show its window again and end by itself.
-            let second = self.start_app(app, "over-second-start", None);
-            self.say("a second start", &result(second.and_then(Started::end)))?;
-            self.say("the running app after it", &result(running.end()))?;
+            let second = self.end_of(self.start_app(app, "over-second-start", None))?;
+            self.say("a second start", &how(second))?;
+            let running = self.end_of(Ok(running))?;
+            self.say("the running app after it", &how(running))?;
         }
-        let Err(why) = self.self_check(app, "over-data", "second") else {
+        let Err(why) = self.read_back(app, "over-data")? else {
             return self.say("the data", "the installed app has read it back");
         };
         self.say(
@@ -508,10 +520,26 @@ impl<'a> Smoke<'a> {
             &format!("does not open the data: {why}"),
         )?;
         let spare = spare.ok_or("there is no other program to read the data with")?;
-        let read = self.self_check(spare, "over-data-spare", "second");
-        self.goes_on()?;
+        let read = self.read_back(spare, "over-data-spare")?;
         read.map_err(|again| format!("the data is lost: {again}"))?;
         self.say("the data", "an unpacked copy of the app has read it back")
+    }
+
+    /// Whether this program reads the data back.
+    fn read_back(&self, app: &Path, name: &str) -> Result<Result<(), String>, String> {
+        let ended = self.end_of(self.start_app(app, name, Some("second")))?;
+        Ok(self.verdict(name, "second", ended))
+    }
+
+    /// How a program of the measurement ended, or why it did not start. One that hangs is no
+    /// measurement but a failure.
+    fn end_of(&self, started: Result<Started, String>) -> Result<Result<String, String>, String> {
+        let ended = match started {
+            Ok(mut program) => program.wait().map(|_| program.end()),
+            Err(why) => Ok(Err(why)),
+        };
+        self.goes_on()?;
+        ended
     }
 
     /// Prints a line of the measurement and keeps it with the logs. After a stop there is nothing
@@ -621,6 +649,15 @@ impl<'a> Smoke<'a> {
     }
 }
 
+/// How a program of the measurement ended, in words.
+fn how(ended: Result<String, String>) -> String {
+    match ended {
+        Ok(text) if text.contains(RESTART) => format!("it ended well, but {RESTART}"),
+        Ok(_) => "it ended well".to_owned(),
+        Err(why) => why,
+    }
+}
+
 /// The program of the app among the files of an installer.
 fn program(files: &[PathBuf]) -> Option<&PathBuf> {
     let names = [PROGRAM.to_owned(), format!("{PROGRAM}.exe")];
@@ -708,7 +745,10 @@ fn held(step: &str, result: &str) -> Result<(), String> {
     ))
 }
 
-fn step<T>(name: &str, result: Result<T, String>) -> Result<T, String> {
+/// The first line is there before the work, so the output of a test that hangs ends with its step.
+fn step<T>(name: &str, work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    print_line(&format!("xtask: smoke: {name}"));
+    let result = work();
     if result.is_ok() {
         print_line(&format!("xtask: smoke: {name}: ok"));
     }
@@ -721,8 +761,34 @@ fn failed(what: &str, path: &Path, error: &io::Error) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::started::KILLING;
     use super::*;
     use crate::tests::Temp;
+
+    thread_local! {
+        /// What the thread of a test has printed.
+        pub(super) static PRINTED: RefCell<Vec<String>> = RefCell::default();
+    }
+
+    /// The output of a test that hangs ends with its step.
+    #[test]
+    fn a_step_is_named_before_its_work_and_only_a_good_one_after_it() {
+        let printed = || PRINTED.take();
+        printed();
+        let good = step("a", || {
+            assert_eq!(printed(), ["xtask: smoke: a"]);
+            Ok(())
+        });
+        assert_eq!(
+            (good, printed()),
+            (Ok(()), vec!["xtask: smoke: a: ok".to_owned()])
+        );
+        let bad = step("b", || Err::<(), _>("why".to_owned()));
+        assert_eq!(
+            (bad, printed()),
+            (Err("b: why".to_owned()), vec!["xtask: smoke: b".to_owned()])
+        );
+    }
 
     /// The texts that belong to the app, which `xtask` may not depend on.
     #[test]
@@ -763,14 +829,16 @@ mod tests {
         assert!(LIMITS.program < LIMITS.together);
         assert!(LIMITS.together + LIMITS.program < LAST);
         // The second process ends by itself first, and says why.
-        assert!(LAST < LOOKS * LOOK);
+        // With the time that the end of all its programs takes on Windows.
+        let ending = (KILLING + 2 * ENDING) * LOOK;
+        assert!(LAST + ending < LOOKS * LOOK);
         for (tests, step) in [(1, "smoke test"), (3, "smoke test on a clean Ubuntu")] {
             let step = minutes(step_of_job(step));
-            assert!(tests * LOOKS * LOOK < step && step < minutes(job()));
+            assert!(tests * (LOOKS * LOOK + ending) < step && step < minutes(job()));
         }
         // The limits are around the whole test.
         let code = include_str!("smoke.rs");
-        assert!(code.contains("\n    within(LAST, move || {\n"));
+        assert!(code.contains("\n    within(LAST, work, || kill_all(process::id()))\n"));
         assert!(code.contains("\n    first(second, LOOKS)\n}\n"));
     }
 
@@ -915,7 +983,7 @@ mod tests {
     #[test]
     fn a_second_process_that_hangs_is_ended_with_all_that_holds_the_output() {
         let script = if cfg!(windows) {
-            "ping -n 10 127.0.0.1"
+            "ping -n 60 127.0.0.1"
         } else {
             "(echo begun; sleep 60; echo over) & cat; echo over"
         };
@@ -925,10 +993,12 @@ mod tests {
         let failed = first(second, 20).unwrap_err();
         let said = "xtask: the smoke test passed the limit of 2s and was ended as process ";
         assert!(failed.starts_with(said), "{failed}");
-        // On Windows the program that it has started lives on, see `kill_all`.
-        if cfg!(unix) {
-            let mut text = String::new();
-            output.read_to_string(&mut text).unwrap();
+        let mut text = String::new();
+        output.read_to_string(&mut text).unwrap();
+        if cfg!(windows) {
+            // In every language `ping` says at its end how many it has sent.
+            assert!(!text.contains("= 60"), "{text}");
+        } else {
             assert_eq!(text, "begun\n");
         }
     }
@@ -967,22 +1037,66 @@ mod tests {
     #[test]
     fn a_test_that_hangs_outside_a_program_ends_with_an_error() {
         let short = Duration::from_millis(50);
-        let hung = within(short, || {
+        let mut said = Vec::new();
+        PRINTED.take();
+        let hangs = || {
             thread::sleep(Duration::from_secs(3));
             Ok(())
-        });
-        let said = "xtask: the smoke test gave no result within 50ms";
-        let hung = hung.unwrap_err();
-        assert!(hung.starts_with(said) && hung.ends_with(CLEANING), "{hung}");
-        let long = Duration::from_secs(60);
-        assert_eq!(within(long, || Ok(())), Ok(()));
-        assert_eq!(
-            within(long, || Err("why".to_owned())),
-            Err("why".to_owned())
+        };
+        // Its programs are ended when it has said why: the end can take this process too.
+        let hung = within(short, hangs, || said = PRINTED.take()).unwrap_err();
+        let start = "xtask: the smoke test gave no result within 50ms";
+        assert!(
+            hung.starts_with(start) && hung.ends_with(CLEANING),
+            "{hung}"
         );
+        assert_eq!(said, [hung]);
+        let long = Duration::from_secs(60);
+        let never = || panic!("it has ended its programs itself");
+        assert_eq!(within(long, || Ok(()), never), Ok(()));
+        let why = Err("why".to_owned());
+        let failed = why.clone();
+        assert_eq!(within(long, || failed, never), why);
         // So does one that breaks off without a result.
-        let broken = within(long, || panic!("on purpose"));
+        let broken = within(long, || panic!("on purpose"), || ());
         assert!(broken.unwrap_err().contains("gave no result"));
+    }
+
+    /// Made-up processes stand in for those of Windows, and the numbers of those that would be ended
+    /// are printed. Windows gives the number of an ended process to a new one, so a program of the
+    /// user can name one of these as its parent.
+    #[cfg(windows)]
+    #[test]
+    fn only_what_a_program_has_started_is_ended_with_it() {
+        const ALL: &str = "@(@(10, 1, 5), @(11, 10, 6), @(12, 11, 6), @(13, 10, 4), @(14, 13, 7), \
+            @(15, 1, 8), @(16, 10, $null), @(17, 16, 9), @($PID, 10, 8), @(18, 10, 5)) | \
+            ForEach-Object { [pscustomobject]@{ ProcessId = $_[0]; ParentProcessId = $_[1]; \
+            CreationDate = $(if ($_[2]) { [datetime]::new(2026, 1, $_[2]) }) } }";
+        let script = started::KILL
+            .replace("Get-CimInstance -Query $query", ALL)
+            .replace(
+                "Stop-Process -Id $_.ProcessId -Force",
+                "Write-Output $_.ProcessId",
+            );
+        assert!(script.contains(ALL) && script.contains("Write-Output"));
+        for (root, ended) in [
+            ("10", &["10", "11", "18", "12"][..]),
+            ("16", &["16"]),
+            ("9", &[]),
+        ] {
+            let mut powershell = Command::new("powershell.exe");
+            powershell.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
+            powershell
+                .env_remove("PSModulePath")
+                .env("SMOKE_PROCESS", root);
+            let found = powershell.output().unwrap();
+            let found = String::from_utf8_lossy(&found.stdout).into_owned();
+            assert_eq!(
+                found.split_whitespace().collect::<Vec<_>>(),
+                ended,
+                "{root}: {found}"
+            );
+        }
     }
 
     /// `cmd.exe` stands in for the Windows Installer and ends with the code that it is told.

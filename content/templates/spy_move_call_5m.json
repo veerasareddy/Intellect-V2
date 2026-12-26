@@ -1,0 +1,18 @@
+{
+  "kind": "SCANNER",
+  "name": "SPY calls after a fast move up (5 minutes)",
+  "catalogue_version": 1,
+  "instrument": "SPY",
+  "direction": "CALL",
+  "cooldown_seconds": 60,
+  "price_min": null,
+  "price_max": null,
+  "delta_min": null,
+  "delta_max": null,
+  "condition": {
+    "group": "ALL",
+    "members": [
+      { "type": "price_move", "look_at": "SPY", "time_frame": "5m", "direction": "up", "points": "5", "bars": 1 }
+    ]
+  }
+}

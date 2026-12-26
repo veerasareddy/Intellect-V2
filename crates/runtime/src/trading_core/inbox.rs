@@ -1,0 +1,286 @@
+//! What the other threads hand to the trading core. Each kind has its own place with its own bound,
+//! so none can push another one out, and the core takes them in its order (04 §4).
+
+use super::entry::Offer;
+use crate::config_authority::SeenVenue;
+use intellect_core::id::OrderId;
+use intellect_core::market_types::{MarketSnapshot, OptionState};
+use intellect_core::signal_types::Decision;
+use intellect_core::trading_types::CancelCause;
+use std::collections::VecDeque;
+use std::error::Error;
+use std::fmt;
+use std::mem;
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+use storage::journal::Answer;
+use trading::account::{OwnerCommand, Refusal};
+use trading::signal::plan::Plan;
+
+/// How many commands of the owner can wait, and how many plans and proposals together.
+pub(super) const WAITING: usize = 64;
+
+/// The way to the trading core, for every other thread. Once the core has ended, everybody who asks
+/// or waits gets [`Stopped`].
+#[derive(Clone, Default)]
+pub struct ToCore(pub(super) Arc<Inbox>);
+
+/// The trading core has ended. What was asked of it did not happen, or nobody knows any more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stopped;
+
+/// A proposal that the core did not take. Its sender has it back.
+#[derive(Debug)]
+pub enum NotTaken {
+    /// So many wait already that this one would be late.
+    Full(Box<Offer>),
+    Stopped(Box<Offer>),
+    /// Its configuration is not the one that the proposal names. The trade would exit by values
+    /// that no record names.
+    OtherConfig(Box<Offer>),
+}
+
+/// What the owner asks, with the way back. The core never waits for the one who asked.
+pub(super) enum Request {
+    Cancel {
+        command: OwnerCommand,
+        order_id: OrderId,
+        cause: CancelCause,
+        answer: SyncSender<Result<(), Refusal>>,
+    },
+    /// What is open at every venue.
+    Open(SyncSender<Vec<SeenVenue>>),
+}
+
+/// In one queue, because a proposal is judged by the plan that is in force when its turn comes
+/// (12 §9.5).
+pub(super) enum Planned {
+    Plan(Arc<Plan>, SyncSender<()>),
+    /// With what the core waited for when it last passed the proposal by.
+    Offer(Box<Offer>, Option<&'static str>, SyncSender<Box<Decision>>),
+}
+
+#[derive(Default)]
+pub(super) struct Inbox {
+    places: Mutex<Places>,
+    /// Something has come in for the core.
+    came: Condvar,
+    /// There is room again.
+    went: Condvar,
+}
+
+#[derive(Default)]
+struct Places {
+    /// The last word of the journal writer. Each `Durable` says everything that the one before it
+    /// said, and nothing comes after `Failed`.
+    answer: Option<Answer>,
+    requests: VecDeque<Request>,
+    planned: VecDeque<Planned>,
+    market: Option<Arc<MarketSnapshot>>,
+    /// The newest of each contract since that snapshot. A list, because their order decides what
+    /// fills first at the simulator, and it has to be the same in every run (REQ-A-012).
+    quotes: Vec<Arc<OptionState>>,
+    has_news: bool,
+    /// Somebody wants the core to end.
+    is_to_end: bool,
+    has_ended: bool,
+}
+
+impl ToCore {
+    /// For `JournalWriter::start_telling`. It returns at once.
+    pub fn answered(&self, answer: Answer) {
+        self.0.put(|places| {
+            if !matches!(places.answer, Some(Answer::Failed { .. })) {
+                places.answer = Some(answer);
+            }
+        });
+    }
+
+    /// Hands a proposal over and never waits. The Decision comes back when the core has made it,
+    /// and an error in its place says that there will be none. A proposal that is older than an
+    /// approval holds when its turn comes is not approved any more.
+    pub fn propose(&self, offer: Box<Offer>) -> Result<Receiver<Box<Decision>>, NotTaken> {
+        if offer.config.version() != offer.proposed.proposal().config {
+            return Err(NotTaken::OtherConfig(offer));
+        }
+        let (answer, decided) = sync_channel(1);
+        let mut places = self.0.lock();
+        if places.has_ended {
+            return Err(NotTaken::Stopped(offer));
+        }
+        if places.planned.len() >= WAITING {
+            return Err(NotTaken::Full(offer));
+        }
+        let offer = Planned::Offer(offer, None, answer);
+        places.planned.push_back(offer);
+        self.0.wake(places);
+        Ok(decided)
+    }
+
+    /// Puts a plan in the place of the one in force. After it returns no proposal is judged by the
+    /// old one, and no entry that only the old one allowed can leave any more.
+    pub fn activate(&self, plan: Arc<Plan>) -> Result<(), Stopped> {
+        let (answer, taken) = sync_channel(1);
+        self.wait_for_room(|places| &mut places.planned, Planned::Plan(plan, answer))?;
+        taken.recv().map_err(|_| Stopped)
+    }
+
+    /// The owner wants an order dead (13 §5c).
+    pub fn cancel(
+        &self,
+        command: OwnerCommand,
+        order_id: OrderId,
+        cause: CancelCause,
+    ) -> Result<Result<(), Refusal>, Stopped> {
+        self.ask(|answer| Request::Cancel {
+            command,
+            order_id,
+            cause,
+            answer,
+        })
+    }
+
+    /// What is open at every venue, for `ConfigAuthority::activate`. A core that has ended sees no
+    /// venue, so nothing counts as flat.
+    pub fn open(&self) -> Vec<SeenVenue> {
+        self.ask(Request::Open).unwrap_or_default()
+    }
+
+    /// The newest snapshot. It is newer than every quote that came before it.
+    pub fn market(&self, market: Arc<MarketSnapshot>) {
+        self.0.put(|places| {
+            places.market = Some(market);
+            places.quotes.clear();
+        });
+    }
+
+    /// A contract has changed since the last snapshot. A side that the feed has lost is missing.
+    pub fn quote(&self, state: Arc<OptionState>) {
+        self.0.put(|places| {
+            let mut quotes = places.quotes.iter_mut();
+            match quotes.find(|it| it.contract == state.contract) {
+                Some(older) => *older = state,
+                None => places.quotes.push(state),
+            }
+        });
+    }
+
+    /// Lets the core end after the lap that it is in.
+    pub fn stop(&self) {
+        self.0.put(|places| places.is_to_end = true);
+    }
+
+    fn ask<A>(&self, request: impl FnOnce(SyncSender<A>) -> Request) -> Result<A, Stopped> {
+        let (answer, answered) = sync_channel(1);
+        self.wait_for_room(|places| &mut places.requests, request(answer))?;
+        answered.recv().map_err(|_| Stopped)
+    }
+
+    fn wait_for_room<T>(
+        &self,
+        queue: impl Fn(&mut Places) -> &mut VecDeque<T>,
+        item: T,
+    ) -> Result<(), Stopped> {
+        // The end empties every queue, so nobody waits longer than that.
+        let is_full = |places: &mut Places| queue(places).len() >= WAITING;
+        let places = self.0.went.wait_while(self.0.lock(), is_full);
+        let mut places = places.unwrap_or_else(PoisonError::into_inner);
+        if places.has_ended {
+            return Err(Stopped);
+        }
+        queue(&mut places).push_back(item);
+        self.0.wake(places);
+        Ok(())
+    }
+}
+
+impl Inbox {
+    fn lock(&self) -> MutexGuard<'_, Places> {
+        self.places.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// After the end nobody reads it any more.
+    fn put(&self, change: impl FnOnce(&mut Places)) {
+        let mut places = self.lock();
+        if !places.has_ended {
+            change(&mut places);
+            self.wake(places);
+        }
+    }
+
+    fn wake(&self, mut places: MutexGuard<'_, Places>) {
+        places.has_news = true;
+        drop(places);
+        self.came.notify_one();
+    }
+
+    // What only the core calls.
+
+    /// Returns when something has come in, or after this time. Nothing is decided by it: a lap
+    /// reads the clock itself.
+    pub fn wait(&self, at_most: Duration) {
+        let has_none = |places: &mut Places| !places.has_news;
+        let waited = self.came.wait_timeout_while(self.lock(), at_most, has_none);
+        let (mut places, _) = waited.unwrap_or_else(PoisonError::into_inner);
+        places.has_news = false;
+    }
+
+    pub fn is_to_end(&self) -> bool {
+        self.lock().is_to_end
+    }
+
+    pub fn answer(&self) -> Option<Answer> {
+        self.lock().answer.take()
+    }
+
+    pub fn request(&self) -> Option<Request> {
+        self.make_room(|places| places.requests.pop_front())
+    }
+
+    /// The next plan or proposal. `kept_by` names what no proposal may be judged before. Then the
+    /// first plan goes past those in front of it: the owner's pause must not wait for them.
+    pub fn planned(&self, kept_by: Option<&'static str>) -> Option<Planned> {
+        self.make_room(|places| {
+            for one in &mut places.planned {
+                if let Planned::Offer(_, waits_for, _) = one {
+                    *waits_for = kept_by.or(*waits_for);
+                }
+            }
+            let is_next = |one: &Planned| kept_by.is_none() || matches!(one, Planned::Plan(..));
+            let next = places.planned.iter().position(is_next)?;
+            places.planned.remove(next)
+        })
+    }
+
+    pub fn news(&self) -> (Option<Arc<MarketSnapshot>>, Vec<Arc<OptionState>>) {
+        let mut places = self.lock();
+        let quotes = mem::take(&mut places.quotes);
+        (places.market.take(), quotes)
+    }
+
+    /// Whoever waits for room or for an answer hears that there will be none.
+    pub fn end(&self) {
+        *self.lock() = Places {
+            has_ended: true,
+            ..Places::default()
+        };
+        self.went.notify_all();
+    }
+
+    fn make_room<T>(&self, take: impl FnOnce(&mut Places) -> Option<T>) -> Option<T> {
+        let taken = take(&mut self.lock());
+        if taken.is_some() {
+            self.went.notify_all();
+        }
+        taken
+    }
+}
+
+impl fmt::Display for Stopped {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the trading core has ended")
+    }
+}
+
+impl Error for Stopped {}

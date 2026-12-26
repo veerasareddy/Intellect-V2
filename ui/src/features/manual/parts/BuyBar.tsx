@@ -1,8 +1,9 @@
+import { useEffect, useRef } from 'react'
 import type { Manual } from '@/data/manual'
 import { useNow } from '@/shared/useNow'
 import type { BuyState } from '../logic/buyButton'
 import type { Followed, Placed } from '../logic/follow'
-import type { OrderFlow } from '../useOrderFlow'
+import type { OrderFlow, Staged } from '../useOrderFlow'
 import styles from './BuyBar.module.css'
 interface BuyProps {
   readonly buy: BuyState
@@ -14,15 +15,41 @@ interface BuyProps {
   readonly reason: string | null
   readonly onQuick: (on: boolean) => void
 }
-function Armed({ flow, armWindowS }: { flow: OrderFlow; armWindowS: number }) {
+/**
+ * While an order is armed the focus is on Send now, so that Enter presses exactly the button the owner sees it on, and no
+ * other control. When the order is disarmed the focus goes back to where it was. After a sending it does not: a further Enter
+ * there, on BUY above all, would be a second order.
+ */
+function useSendFocus(sending: boolean) {
+  const block = useRef<HTMLDivElement>(null)
+  const send = useRef<HTMLButtonElement>(null)
+  const sent = useRef(sending)
+  sent.current = sending
+  useEffect(() => {
+    const before = document.activeElement
+    const own = block.current
+    send.current?.focus()
+    return () => {
+      const now = document.activeElement
+      // Only if the focus is still ours to give back: the owner may have disarmed by going to another control.
+      const lost = now === document.body || own?.contains(now) === true
+      if (!sent.current && lost && before instanceof HTMLElement && before.isConnected) before.focus()
+    }
+  }, [])
+  return { block, send }
+}
+function Armed({ staged, flow, armWindowS }: { staged: Staged; flow: OrderFlow; armWindowS: number }) {
   const now = useNow(500).getTime()
-  const s = flow.staged
-  if (s?.mode !== 'armed') return null
-  const left = Math.max(0, Math.ceil(armWindowS - (now - s.at) / 1000))
+  const focus = useSendFocus(flow.busy)
+  const left = Math.max(0, Math.ceil(armWindowS - (now - staged.at) / 1000))
   return (
-    <div className={styles.armed} role="status">
-      <strong>ARMED</strong> {String(s.result.resolved.qty)} at {s.result.resolved.price}, cost {s.result.resolved.cost}. Press <kbd>Enter</kbd> to send, <kbd>Esc</kbd> to cancel. Disarms in {left}s.
-      <div className={styles.row}><button type="button" onClick={flow.commit}>Send now</button><button type="button" onClick={flow.cancel}>Disarm</button></div>
+    <div ref={focus.block} className={styles.armed} role="status">
+      <strong>ARMED</strong> {String(staged.result.resolved.qty)} at {staged.result.resolved.price}, cost {staged.result.resolved.cost}. Press <kbd>Enter</kbd> to send, <kbd>Esc</kbd> to cancel. Disarms in {left}s.
+      <div className={styles.row}>
+        {/* Space would press the button too; only Enter and a click send, as the text above says. */}
+        <button ref={focus.send} type="button" onClick={flow.commit} onKeyDown={(e) => { if (e.key === ' ') e.preventDefault() }}>Send now</button>
+        <button type="button" onClick={flow.cancel}>Disarm</button>
+      </div>
     </div>
   )
 }
@@ -49,7 +76,7 @@ export function BuyBar({ buy, flow, route, quick, armWindowS, followed, reason, 
         </label>
         <span className={styles.keys}><kbd>B</kbd> arm · <kbd>Enter</kbd> send</span>
       </div>
-      <Armed flow={flow} armWindowS={armWindowS} />
+      {flow.staged?.mode === 'armed' ? <Armed staged={flow.staged} flow={flow} armWindowS={armWindowS} /> : null}
       {flow.notice ? <p className={styles.notice} role="status">{flow.notice}</p> : null}
       {flow.error ? <p className={styles.error} role="alert">{flow.error}<button type="button" aria-label="Dismiss" onClick={flow.dismiss}>✕</button></p> : null}
       {flow.placed ? <Result placed={flow.placed} followed={followed} onDismiss={flow.dismiss} /> : null}

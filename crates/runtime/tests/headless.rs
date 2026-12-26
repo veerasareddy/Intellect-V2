@@ -22,7 +22,7 @@ const DRAFT: &str = "b6bc3bfc36ef8eccf95294926e77af8e8c7215be84ddc8b7da83964b0fd
 /// SHA-256 of the body with the defaults of 18, computed outside this program. Only
 /// `config_versions` has it.
 const HASH_OF_VERSION_1: &[u8] =
-    b"bfb05ee4c73e252af89b2dc48144555fa39b17ec1070a1c228670c7dcc7426cc";
+    b"8d9182811eeddd1a4863bd3bf75b4e4033d4f19378fa937811d9ea536a07d6f3";
 
 /// A fresh folder under the system's temporary folder, removed at the end of the test.
 struct Temp(PathBuf);
@@ -477,8 +477,13 @@ fn a_closed_output_ends_the_process_with_an_error_and_without_a_panic() {
 fn a_rebuild_removes_an_equal_file_and_keeps_and_names_one_that_differs() {
     let temp = Temp::new("rebuild");
     temp.serve(&[save(1, 15), apply(2)]);
-    let equal = "config_audit: equal\nconfig_effective: equal\n\
-                 config_versions: equal\njournal: equal\nupdate_state: equal\n";
+    let tables = "alert_inbox allocations broker_positions config_audit config_effective \
+                  config_receipts config_versions decisions definition_refs definition_versions \
+                  definitions evaluation_plans executions exposure_reservations journal \
+                  ledger_entries ledger_lines lots mode_state native_host_ids native_order_ids \
+                  order_contract_refs orders owner_profile plan_members receipts shield_state \
+                  trade_windows trades update_state";
+    let equal = format!("{}: equal\n", tables.replace(' ', ": equal\n"));
     let logs = temp.data().join("logs");
     fs::remove_dir_all(&logs).unwrap();
     for _ in 0..2 {
@@ -491,11 +496,14 @@ fn a_rebuild_removes_an_equal_file_and_keeps_and_names_one_that_differs() {
 
     let database = temp.data().join("intellect.db");
     let mut content = fs::read(&database).unwrap();
-    let mut windows = content.windows(HASH_OF_VERSION_1.len());
-    let at = windows
-        .position(|bytes| bytes == HASH_OF_VERSION_1)
-        .unwrap();
-    content[at] = b'f';
+    // Only one of the places is read: a page that was split can keep an old copy.
+    let windows = content.windows(HASH_OF_VERSION_1.len()).enumerate();
+    let places = windows.filter(|(_, bytes)| *bytes == HASH_OF_VERSION_1);
+    let places: Vec<usize> = places.map(|(at, _)| at).collect();
+    assert!(!places.is_empty());
+    for at in places {
+        content[at] = b'f';
+    }
     fs::write(&database, content).unwrap();
     let ended = temp.rebuild();
     assert_eq!(ended.code, Some(1));

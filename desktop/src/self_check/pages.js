@@ -14,6 +14,8 @@
     config: ['nav[aria-label="Pages"] button', 'Config'],
     section: ['nav[aria-label="Settings sections"] button', 'System & profile'],
     advanced: ['button', 'Advanced'],
+    options: ['nav[aria-label="Pages"] button', 'Options'],
+    manual: ['nav[aria-label="Pages"] button', 'Manual'],
   }
   const pressed = new Set()
   let password
@@ -47,5 +49,13 @@
     // The heading of the page Config and, in its row, the value that the first step applied.
     configShown: () => ([...document.querySelectorAll('h1')].some((heading) => heading.textContent.includes('Configuration Console'))
       && document.querySelector('input[aria-label="Backups kept"]')?.value === '15' ? true : null),
+    // The heading of the page Options with an expiry beside it and the signal, which the page draws
+    // from the engine alone.
+    optionsShown: () => ([...document.querySelectorAll('h1')].some((heading) => heading.textContent.includes('Options Intelligence')
+      && heading.closest('header').textContent.includes('expiry 20'))
+      && document.querySelector('section[aria-label="Today\'s signal"]') ? true : null),
+    // The heading of the page Manual and the option chain, which the page draws from the engine alone.
+    manualShown: () => ([...document.querySelectorAll('h1')].some((heading) => heading.textContent.includes('Manual Orders'))
+      && document.querySelector('[role="grid"][aria-label$="option chain"]') ? true : null),
   }
 })()

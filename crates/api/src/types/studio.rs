@@ -352,6 +352,16 @@ pub struct DefinitionRow {
     pub open_trades: Option<u32>,
     // What it does.
     pub sentence: String,
+    // Why it does not run although it is ACTIVE, or which condition of what runs never gives a
+    // result, or why a version of it cannot be shown.
+    pub problem: Option<DefinitionProblem>,
+}
+
+/// What this build cannot read or judge of a definition.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+pub struct DefinitionProblem {
+    pub reason_code: Text<ReasonCode>,
+    pub message: String,
 }
 
 /// The request of `studio.definition` and of `studio.archive_impact`, and the body of
@@ -367,8 +377,9 @@ pub struct DefinitionRequest {
 pub struct DefinitionDetail {
     #[serde(flatten)]
     pub row: DefinitionRow,
-    // What the editor opens: the draft, or the applied version when none waits.
-    pub body: DefinitionBody,
+    // What the editor opens: the draft, or the applied version when none waits. `null` beside a
+    // `problem`.
+    pub body: Option<DefinitionBody>,
     // The applied ones, the newest first.
     pub versions: Vec<AppliedVersion>,
     // The oldest first.
@@ -382,7 +393,9 @@ pub struct AppliedVersion {
     pub applied: String,
     // `null` for a scanner.
     pub live_approved: Option<bool>,
-    pub body: DefinitionBody,
+    // Either the body or the problem is `null`.
+    pub body: Option<DefinitionBody>,
+    pub problem: Option<DefinitionProblem>,
 }
 
 /// Why a version of a definition was made (12 §9.1).
@@ -980,7 +993,8 @@ pub enum StudioOutcome {
         draft_version: u32,
         // The completed bars that each scanner needs.
         warmup_bars: BTreeMap<String, u32>,
-        slot_use: SlotUse,
+        // `null` while no data provider is linked.
+        slot_use: Option<SlotUse>,
         draft_hash: String,
     },
     Rejected {
@@ -995,16 +1009,18 @@ pub enum StudioOutcome {
 pub struct DefinitionStanding {
     pub draft_version: Option<u32>,
     pub live_approved: Option<bool>,
+    // `null` for a strategy too, when its trades cannot be read.
     pub open_trades: Option<u32>,
+    // That of the `problem`.
+    pub reason_code: Option<Text<ReasonCode>>,
 }
 
 /// Market-data subscriptions (12 §9.10).
-#[derive(Debug, Serialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
 pub struct SlotUse {
     pub current: u32,
     pub adds: u32,
-    // `null` for a provider without a limit.
-    pub limit: Option<u32>,
+    pub limit: u32,
 }
 
 /// A definition at the version that was evaluated, with its name of today.
@@ -1230,6 +1246,7 @@ pub(crate) fn declarations(cfg: &Config) -> Vec<String> {
         DefinitionsRequest::decl(cfg),
         Definitions::decl(cfg),
         DefinitionRow::decl(cfg),
+        DefinitionProblem::decl(cfg),
         DefinitionRequest::decl(cfg),
         DefinitionDetail::decl(cfg),
         AppliedVersion::decl(cfg),
@@ -2114,6 +2131,7 @@ mod tests {
             draft_version,
             live_approved: Some(false),
             open_trades: Some(2),
+            reason_code: None,
         }
     }
 
@@ -2131,11 +2149,11 @@ mod tests {
         let validated = StudioOutcome::Validated {
             draft_version: 4,
             warmup_bars: [("sc_7f3k2q4m".to_owned(), 34)].into(),
-            slot_use: SlotUse {
+            slot_use: Some(SlotUse {
                 current: 61,
                 adds: 8,
-                limit: Some(95),
-            },
+                limit: 95,
+            }),
             draft_hash: "9f1c…".to_owned(),
         };
         holds(change(3, validated), &example(marker));
@@ -2179,9 +2197,16 @@ mod tests {
             let expected = json!({
                 "id": "st_m2x9d1ab", "kind": "STRATEGY", "name": "SPX momentum calls", "version": 3,
                 "state": state, "draft_version": 4, "live_approved": false, "open_trades": 2,
+                "reason_code": null,
             });
             assert_eq!(written, expected);
         }
+        let waits = DefinitionStanding {
+            reason_code: Some(Text(ReasonCode::RuleUnsupported)),
+            ..standing(None)
+        };
+        let written = to_value(change(3, StudioOutcome::Active(waits))).unwrap();
+        assert_eq!(written["reason_code"], "RULE_UNSUPPORTED");
     }
 
     #[test]
@@ -2203,11 +2228,16 @@ mod tests {
             live_approved: None,
             open_trades: None,
             sentence: "EMA 8 crosses above EMA 21".to_owned(),
+            problem: Some(DefinitionProblem {
+                reason_code: Text(ReasonCode::RuleUnsupported),
+                message: "Not known.".to_owned(),
+            }),
         };
         let shown = json!({
             "id": "sc_7f3k2q4m", "kind": "SCANNER", "name": "My SPX momentum", "state": "ACTIVE",
             "version": 3, "draft_version": 4, "live_approved": null, "open_trades": null,
             "sentence": "EMA 8 crosses above EMA 21",
+            "problem": {"reason_code": "RULE_UNSUPPORTED", "message": "Not known."},
         });
         let list = Definitions {
             definitions: vec![row()],
@@ -2217,13 +2247,14 @@ mod tests {
         let body: DefinitionBody = from_value(scanner_body()).unwrap();
         let detail = DefinitionDetail {
             row: row(),
-            body: body.clone(),
+            body: None,
             versions: vec![AppliedVersion {
                 version: 3,
                 cause: DefinitionCause::OwnerEdit,
                 applied: at(),
                 live_approved: Some(false),
-                body: body.clone(),
+                body: Some(body.clone()),
+                problem: None,
             }],
             history: vec![LifecycleStep {
                 at: at(),
@@ -2231,9 +2262,9 @@ mod tests {
             }],
         };
         let more = json!({
-            "body": body,
+            "body": null,
             "versions": [{"version": 3, "cause": "OWNER_EDIT", "applied": AT,
-                          "live_approved": false, "body": body}],
+                          "live_approved": false, "body": body, "problem": null}],
             "history": [{"at": AT, "event": "RESTORED"}],
         });
         assert_eq!(to_value(detail).unwrap(), with(shown, more));

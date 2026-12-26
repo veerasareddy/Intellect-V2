@@ -26,6 +26,7 @@ use serde_json::{Value, json};
 use tauri::{AppHandle, Manager, RunEvent, Runtime, Url, WebviewWindow};
 
 use crate::bridge::Backend;
+use crate::restart::{Load, Restart};
 use store::FileStore;
 
 /// What the web view of a self-check runs before the page's own scripts: it hears each error from
@@ -74,7 +75,7 @@ const LEAVE: &str = r#"(() => { window.__selfCheckPage = true; window.location.a
 const STILL_HERE: &str = "window.__selfCheckPage === true";
 const OUTCOME: &str =
     r#"window.__selfCheck?.events?.find((message) => message.kind === "delta")?.data ?? null"#;
-const SUBSCRIBE: &str = r#"{ request: { op: "subscribe", topics: ["config"] }, channel: "__CHANNEL__:" + window.__TAURI_INTERNALS__.transformCallback((raw) => { if (raw.message !== undefined) (s.events ??= []).push(raw.message) }) }"#;
+const SUBSCRIBE: &str = r#"{ request: { op: "subscribe", topics: ["config"] }, channel: "__CHANNEL__:" + window.__TAURI_INTERNALS__.transformCallback((raw) => { if (raw.message?.kind === "heartbeat") window.__TAURI_INTERNALS__.invoke("heartbeat", { request: { op: "heartbeat" } }); else if (raw.message !== undefined) (s.events ??= []).push(raw.message) }) }"#;
 const SECTION: &str = r#"{ request: { section: "Updates & Backups" } }"#;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -101,6 +102,7 @@ impl Step {
 pub(crate) struct Options {
     pub data_dir: Option<PathBuf>,
     pub check: Option<(Step, PathBuf)>,
+    pub restart: Option<Restart>,
 }
 
 /// Why the command line is refused.
@@ -111,6 +113,8 @@ pub(crate) enum BadArguments {
     NoValue(&'static str),
     NoStep(PathBuf),
     NoDataDir,
+    /// Only the shell itself loads a session, in the new process of a Restart.
+    NoRestart,
 }
 
 impl fmt::Display for BadArguments {
@@ -120,10 +124,12 @@ impl fmt::Display for BadArguments {
             Self::NoValue(option) => write!(f, "{option} lacks a value"),
             Self::NoStep(step) => write!(f, "no self-check step {step:?}"),
             Self::NoDataDir => f.write_str("--self-check needs --data-dir"),
+            Self::NoRestart => f.write_str("--load needs --after-restart"),
         }?;
         f.write_str(
             "; usage: intellect-v2 [--data-dir <path>] \
-             [--self-check <first|second|instance> <result file>]",
+             [--self-check <first|second|instance> <result file>] \
+             [--after-restart [--load <session> <starting capital> <SHIPPED|OWN>]]",
         )
     }
 }
@@ -136,7 +142,9 @@ pub(crate) fn options(args: impl IntoIterator<Item = OsString>) -> Result<Option
     let mut options = Options {
         data_dir: None,
         check: None,
+        restart: None,
     };
+    let mut load = None;
     while let Some(argument) = args.next() {
         if argument == "--data-dir" && options.data_dir.is_none() {
             options.data_dir = Some(value(&mut args, "--data-dir")?);
@@ -146,9 +154,26 @@ pub(crate) fn options(args: impl IntoIterator<Item = OsString>) -> Result<Option
             let step = steps.find(|step| named.as_os_str() == step.name());
             let step = step.ok_or(BadArguments::NoStep(named))?;
             options.check = Some((step, value(&mut args, "--self-check")?));
+        } else if argument == "--after-restart" && options.restart.is_none() {
+            options.restart = Some(Restart { load: None });
+        } else if argument == "--load" && load.is_none() {
+            let mut text = || {
+                let text = value(&mut args, "--load")?.into_os_string().into_string();
+                text.map_err(|_| BadArguments::NoValue("--load"))
+            };
+            load = Some(Load {
+                session: text()?,
+                start_capital: text()?,
+                runs: text()?,
+            });
         } else {
             return Err(BadArguments::Unexpected(argument));
         }
+    }
+    match &mut options.restart {
+        Some(restart) => restart.load = load,
+        None if load.is_some() => return Err(BadArguments::NoRestart),
+        None => {}
     }
     if options.check.is_some() && options.data_dir.is_none() {
         return Err(BadArguments::NoDataDir);
@@ -401,6 +426,10 @@ impl Check {
     fn pages(&self, page: &impl Page) -> Result<(), Stopped> {
         let config = self.opens_config(page);
         self.record("the page Config shows Backups kept", config)?;
+        let options = self.opens_options(page);
+        self.record("the page Options shows the signal of the engine", options)?;
+        let manual = self.opens_manual(page);
+        self.record("the page Manual shows the chain of the engine", manual)?;
         self.record("no page raised a script error", self.raised_nothing(page))
     }
 
@@ -735,11 +764,47 @@ mod tests {
         assert_eq!(Step::ALL.map(Step::name), ["first", "second", "instance"]);
     }
 
+    /// What the old process of a Restart gives is what the new one reads, on the same folder.
+    #[test]
+    fn the_new_process_of_a_restart_reads_what_the_old_one_gives() {
+        let load = Load {
+            session: "2026-11-12 SPX \"full\"".to_owned(),
+            start_capital: "25000.00".to_owned(),
+            runs: "OWN".to_owned(),
+        };
+        for data_dir in [None, Some(Path::new("/a folder/d"))] {
+            for load in [None, Some(load.clone())] {
+                let restart = Restart { load };
+                let read = options(restart.arguments(data_dir)).unwrap();
+                assert_eq!(read.data_dir.as_deref(), data_dir);
+                assert_eq!(read.restart, Some(restart));
+                assert_eq!(read.check, None);
+            }
+        }
+        assert_eq!(options(words("--data-dir /d")).unwrap().restart, None);
+    }
+
     #[test]
     fn anything_else_is_refused_with_one_line() {
-        use BadArguments::{NoDataDir, NoStep, NoValue, Unexpected};
+        use BadArguments::{NoDataDir, NoRestart, NoStep, NoValue, Unexpected};
         let unexpected = |word: &str| Unexpected(word.into());
         let cases = [
+            ("--load sample 25000.00 SHIPPED", NoRestart),
+            ("--data-dir /d --load sample 25000.00 SHIPPED", NoRestart),
+            ("--after-restart --load", NoValue("--load")),
+            ("--after-restart --load sample 1.00", NoValue("--load")),
+            (
+                "--after-restart --load sample --data-dir /d",
+                NoValue("--load"),
+            ),
+            (
+                "--after-restart --after-restart",
+                unexpected("--after-restart"),
+            ),
+            (
+                "--after-restart --load s 1.00 OWN --load s 1.00 OWN",
+                unexpected("--load"),
+            ),
             ("--nonsense", unexpected("--nonsense")),
             ("/d", unexpected("/d")),
             ("--data-dir /d more", unexpected("more")),
@@ -829,7 +894,13 @@ mod tests {
                 json!(DRAWN)
             } else if script == pages::ERRORS {
                 self.errors.clone()
-            } else if [pages::SIGNED_IN, pages::CONFIG_SHOWN].contains(&script)
+            } else if [
+                pages::SIGNED_IN,
+                pages::CONFIG_SHOWN,
+                pages::OPTIONS_SHOWN,
+                pages::MANUAL_SHOWN,
+            ]
+            .contains(&script)
                 || script.starts_with("window.__selfCheck.fill(")
                 || script.starts_with("window.__selfCheck.press(")
             {
@@ -925,7 +996,7 @@ mod tests {
         format!("{code:?}")
     }
 
-    const FIRST: [&str; 12] = [
+    const FIRST: [&str; 14] = [
         "the app is not a development build",
         "the page asked for system.version",
         "the simulated-data banner is shown",
@@ -936,6 +1007,8 @@ mod tests {
         "a second export keeps the first",
         "a refused download leaves no file",
         "the page Config shows Backups kept",
+        "the page Options shows the signal of the engine",
+        "the page Manual shows the chain of the engine",
         "no page raised a script error",
         "the engine ended cleanly",
     ];
@@ -1086,11 +1159,11 @@ mod tests {
     #[test]
     fn a_step_stops_at_the_first_check_that_does_not_hold_and_says_why() {
         type Spoil = fn(&mut Fake);
-        let cases: [(Spoil, usize, &str); 21] = [
+        let cases: [(Spoil, usize, &str); 25] = [
             (
                 // The script of the web view did not run, so nothing listened.
                 |page| page.missing = Some("?.errors"),
-                10,
+                12,
                 "within 200ms",
             ),
             (|page| page.missing = Some(".draw()"), 4, "within 200ms"),
@@ -1120,8 +1193,28 @@ mod tests {
                 "no heading, or no Backups kept of 15",
             ),
             (
-                |page| page.errors = json!(["TypeError: x is not a function"]),
+                |page| page.missing = Some(r#"press("options")"#),
                 10,
+                "no button to press for options",
+            ),
+            (
+                |page| page.missing = Some(".optionsShown()"),
+                10,
+                "no heading, or no signal on the page Options",
+            ),
+            (
+                |page| page.missing = Some(r#"press("manual")"#),
+                11,
+                "no button to press for manual",
+            ),
+            (
+                |page| page.missing = Some(".manualShown()"),
+                11,
+                "no heading, or no chain on the page Manual",
+            ),
+            (
+                |page| page.errors = json!(["TypeError: x is not a function"]),
+                12,
                 "the page raised [\"TypeError: x is not a function\"]",
             ),
             (
@@ -1248,6 +1341,8 @@ mod tests {
             FIRST[9],
             FIRST[10],
             FIRST[11],
+            FIRST[12],
+            FIRST[13],
         ];
         assert_eq!(names, expected);
         assert!(checks.iter().all(|(_, held, _)| *held), "{checks:?}");
@@ -1319,6 +1414,10 @@ mod tests {
             pages::press("section"),
             pages::press("advanced"),
             pages::CONFIG_SHOWN.to_owned(),
+            pages::press("options"),
+            pages::OPTIONS_SHOWN.to_owned(),
+            pages::press("manual"),
+            pages::MANUAL_SHOWN.to_owned(),
             pages::ERRORS.to_owned(),
         ];
         let at = order.map(|script| scripts.iter().position(|one| *one == script).unwrap());

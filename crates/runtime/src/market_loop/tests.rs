@@ -78,14 +78,15 @@ fn market(clock: &Arc<VirtualClock>) -> Market {
         in_force,
         session,
         topics: Topics::default(),
+        snapshots: Snapshots::new(Box::new(NobodyReads::default())),
         run: None,
     }
 }
 
 /// The same with a day, driven by the test and not by a thread.
-struct Driven {
-    market: Market,
-    clock: Arc<VirtualClock>,
+pub(super) struct Driven {
+    pub market: Market,
+    pub clock: Arc<VirtualClock>,
     /// What the computer says when the day begins.
     begin: i64,
     /// Writes the bars of the run, and removes its folder at the end.
@@ -93,7 +94,7 @@ struct Driven {
 }
 
 impl Driven {
-    fn new(test: &str, day: &str, begin: i64) -> Self {
+    pub fn new(test: &str, day: &str, begin: i64) -> Self {
         let clock = Arc::new(VirtualClock::new(TsNs(begin), MonoNs(5)));
         let mut market = market(&clock);
         let folder = scratch(&data(test));
@@ -104,7 +105,9 @@ impl Driven {
             store::work(db, &writes);
         });
         let registry = market.registry.clone();
-        market.run = Some(Run::new(day, store, registry, shipped(), &*clock));
+        let catalogue = Catalogue::shipped().unwrap();
+        let run = Run::new(day, store, registry, &catalogue, shipped(), &*clock);
+        market.run = Some(run);
         Self {
             market,
             clock,
@@ -114,13 +117,17 @@ impl Driven {
     }
 
     /// The day is played up to so many seconds after its first moment.
-    fn play_to(&mut self, second: i64) {
-        let gone = second * SECOND;
+    pub fn play_to(&mut self, second: i64) {
+        self.play_to_ms(second * 1_000);
+    }
+
+    pub fn play_to_ms(&mut self, ms: i64) {
+        let gone = ms * 1_000_000;
         self.clock.set(TsNs(self.begin + gone), MonoNs(5 + gone));
         self.market.play();
     }
 
-    fn run(&self) -> &Run {
+    pub fn run(&self) -> &Run {
         self.market.run.as_ref().unwrap()
     }
 

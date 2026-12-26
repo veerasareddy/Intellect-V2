@@ -1,11 +1,11 @@
 //! The bound on the sells (13 §1): the room for a new one, and the excess rule.
 
 use super::super::ledger::Allocation;
-use super::hold::PROTECTION;
-use super::ledger::{SECOND, charged, fees, told_of};
+use super::hold::{PROTECTION, under};
+use super::ledger::{SECOND, charged, fees, heard_of, told_of};
 use super::others::{owners, owners_end, owners_sell, sale, sell};
 use super::protection::{EXIT, Guarded, manual_of};
-use super::trade::{Cycle, NOTHING, ends, holds, leaves_out};
+use super::trade::{Cycle, NOTHING, ends, fill, holds, leaves_out};
 use super::unknown::settled_with_the_broker;
 use super::*;
 use intellect_core::trading_types::ProtectionState;
@@ -400,6 +400,54 @@ fn t_fsm_158_only_the_oldest_acked_sell_may_stay() {
     let both = ["OVERLAP_DETECTED 5 4 4", "cancel 2 EXCESS_RULE"];
     assert_eq!(more.does(owners_sell("78", 1)), both);
     assert_eq!(more.desk.state(more.orders[2]), OrderState::NotSent);
+}
+
+/// 13 §1: the one that stays is within the long together with every sell the engine did not send. A
+/// sell of unknown fate can be one of those, but what it may be is sold all the same.
+#[test]
+fn t_fsm_158_a_doubt_about_another_sell_leaves_none_above_the_long() {
+    // 4 and 3 are held. The sell of 4 works, and nobody knows what became of the one of 3.
+    let mut both = Guarded::covered();
+    both.enters(manual_of(10, Some(250_000)));
+    both.fills(3, "C", 3);
+    both.leaves();
+    both.waits(ACK_TIMEOUT);
+    for qty in 1..=7 {
+        let ids = under("H");
+        let sale = ExecutionReport {
+            ids: ids.clone(),
+            ..fill(77, "O", -i64::from(qty), 150, 1)
+        };
+        // It is sold already, or an order for it rests there.
+        let rests = OrderReport {
+            ids,
+            ..sell("77", qty)
+        };
+        for of_others in [heard_of(sale), told_of(rests)] {
+            let mut both = both.copy();
+            both.does(of_others);
+            assert_eq!(both.order(2).is_being_ended(), qty > 3, "{qty}");
+        }
+    }
+    // The first trade alone has too many, and the contract has room for all of them.
+    let mut both = two_covered();
+    both.fills(3, "D", 2);
+    both.withdraws(reason());
+    both.sells(PROTECTION, 1);
+    both.slips_out();
+    both.waits(ACK_TIMEOUT);
+    let is_excess =
+        |both: &Guarded, it| both.order(it).wanted_dead_by() == Some(CancelCause::ExcessRule);
+    assert!(!is_excess(&both, 2));
+    both.does(told_of(OrderReport {
+        ids: under("H"),
+        ..sell("77", 1)
+    }));
+    assert!(is_excess(&both, 2) && !is_excess(&both, 4));
+    // And the contract alone: 4 are left, the sell of 4 works, and one of the owner rests.
+    let mut trade = covered_beside_one();
+    trade.does(sale(78, "O", 1));
+    assert!(is_excess(&trade, 2));
 }
 
 /// One that the owner ends already is not the one that stays, although it works still.

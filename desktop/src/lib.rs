@@ -15,6 +15,7 @@ compile_error!(
 pub mod bridge;
 mod download;
 mod lifecycle;
+pub mod restart;
 mod self_check;
 
 pub use lifecycle::run;

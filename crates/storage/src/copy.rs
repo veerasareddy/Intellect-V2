@@ -43,6 +43,14 @@ pub(crate) fn beside(path: &Path, end: &str) -> PathBuf {
     name.into()
 }
 
+/// The log of this database whose name ends so. SQLite keeps it beside the file that a link leads
+/// to.
+pub(crate) fn log_of(database: &Path, end: &str) -> PathBuf {
+    let target = fs::canonicalize(database).ok();
+    let target = target.filter(|_| database.is_symlink());
+    beside(target.as_deref().unwrap_or(database), end)
+}
+
 fn refuse_existing(path: PathBuf) -> Result<(), CopyError> {
     match path.try_exists() {
         Ok(false) => Ok(()),

@@ -1,5 +1,6 @@
-//! The three calls of the bridge for topics (19 §5). They are not operations and have no owner.
+//! The calls of the bridge for topics (19 §5). They are not operations and have no owner.
 
+use crate::types::text::NoFields;
 use intellect_core::contract::ExpiryDate;
 use intellect_core::rule::TimeFrame;
 use serde::de::value::Error as ValueError;
@@ -15,6 +16,8 @@ pub enum TopicCall {
     Subscribe(TopicList),
     Unsubscribe(TopicList),
     Resync(OneTopic),
+    /// The page still reads: its answer to a heartbeat (ADR-0053).
+    Heartbeat(NoFields),
 }
 
 #[derive(Debug, PartialEq, Eq, Deserialize, TS)]
@@ -34,9 +37,14 @@ pub struct OneTopic {
 /// A symbol is a plain text here, because one that this build does not trade has a refusal of its
 /// own.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, TS)]
-#[ts(type = r#""config" | `quotes:${string}` | `${"chain" | "bars"}:${string}:${string}`"#)]
+#[ts(
+    type = r#""config" | "mode" | "safety" | "studio" | `quotes:${string}` | `${"chain" | "bars"}:${string}:${string}`"#
+)]
 pub enum Topic {
     Config,
+    Mode,
+    Safety,
+    Studio,
     /// Of the instrument with this symbol.
     Quotes(String),
     /// Of the options on this symbol that expire on this date.
@@ -57,6 +65,9 @@ impl Topic {
         let mut parts = text.split(':');
         let topic = match parts.next()? {
             "config" => Self::Config,
+            "mode" => Self::Mode,
+            "safety" => Self::Safety,
+            "studio" => Self::Studio,
             "quotes" => Self::Quotes(parts.next()?.to_owned()),
             "chain" => Self::Chain(parts.next()?.to_owned(), parts.next()?.parse().ok()?),
             _ => return None,
@@ -69,6 +80,9 @@ impl fmt::Display for Topic {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Config => f.write_str("config"),
+            Self::Mode => f.write_str("mode"),
+            Self::Safety => f.write_str("safety"),
+            Self::Studio => f.write_str("studio"),
             Self::Quotes(symbol) => write!(f, "quotes:{symbol}"),
             Self::Chain(symbol, expiry) => write!(f, "chain:{symbol}:{expiry}"),
             Self::Bars(of, time_frame) => {
@@ -112,7 +126,7 @@ mod tests {
         let (_, after) = SPEC.split_once("three transport calls").unwrap();
         let (_, block) = after.split_once("```json\n").unwrap();
         // The example names topics that this build does not have. `config` stands for them.
-        let not_yet = ["mode", "safety", "positions", "orders"];
+        let not_yet = ["positions", "orders"];
         let written = block.split_once("```").unwrap().0.lines().map(|line| {
             let known = not_yet.iter().fold(line.to_owned(), |line, topic| {
                 line.replace(&format!("\"{topic}\""), "\"config\"")
@@ -123,7 +137,14 @@ mod tests {
         let quotes = Topic::Quotes("SPX".to_owned());
         let expected = [
             TopicCall::Subscribe(TopicList {
-                topics: vec![config(), config(), config(), config(), quotes, chain()],
+                topics: vec![
+                    Topic::Mode,
+                    Topic::Safety,
+                    config(),
+                    config(),
+                    quotes,
+                    chain(),
+                ],
             }),
             TopicCall::Unsubscribe(TopicList {
                 topics: vec![chain()],
@@ -131,12 +152,22 @@ mod tests {
             TopicCall::Resync(OneTopic { topic: config() }),
         ];
         assert_eq!(written.collect::<Vec<_>>(), expected);
+        // The fourth one stands in the rule of the heartbeat.
+        let (_, after) = SPEC.split_once("with the transport call\n  `").unwrap();
+        let (call, _) = after.split_once('`').unwrap();
+        assert_eq!(
+            serde_json::from_str::<TopicCall>(call).unwrap(),
+            TopicCall::Heartbeat(NoFields {})
+        );
     }
 
     #[test]
     fn a_topic_prints_the_name_that_it_was_read_from() {
         for (name, topic) in [
             ("config", Topic::Config),
+            ("mode", Topic::Mode),
+            ("safety", Topic::Safety),
+            ("studio", Topic::Studio),
             // Whether it is traded is for the engine to say.
             ("quotes:ES", Topic::Quotes("ES".to_owned())),
             ("chain:SPX:20261112", chain()),
@@ -155,6 +186,9 @@ mod tests {
             "Config",
             "config:",
             "config:SPX",
+            "mode:paper",
+            "safety:",
+            "studio:sc_a",
             "quotes",
             "quotes:SPX:20261112",
             "chain",
@@ -175,11 +209,12 @@ mod tests {
     }
 
     #[test]
-    fn a_fourth_call_a_second_topic_and_an_unknown_field_are_refused() {
+    fn a_fifth_call_a_second_topic_and_an_unknown_field_are_refused() {
         // serde names the whole closed list.
         assert_eq!(
             refused(json!({"op": "publish", "topic": "config"})),
-            "unknown variant `publish`, expected one of `subscribe`, `unsubscribe`, `resync`"
+            "unknown variant `publish`, expected one of `subscribe`, `unsubscribe`, `resync`, \
+             `heartbeat`"
         );
         assert_eq!(
             refused(json!({"op": "resync", "topic": "orders"})),
@@ -189,6 +224,7 @@ mod tests {
             json!({"op": "subscribe", "topics": ["config"], "from": 1}),
             json!({"op": "unsubscribe", "topics": ["config"], "from": 1}),
             json!({"op": "resync", "topic": "config", "from": 1}),
+            json!({"op": "heartbeat", "from": 1}),
         ] {
             assert!(refused(call).starts_with("unknown field `from`"));
         }
@@ -199,14 +235,15 @@ mod tests {
         let cfg = &typescript_config();
         assert_eq!(
             Topic::decl(cfg),
-            "type Topic = \"config\" | `quotes:${string}` | \
+            "type Topic = \"config\" | \"mode\" | \"safety\" | \"studio\" | `quotes:${string}` | \
              `${\"chain\" | \"bars\"}:${string}:${string}`;"
         );
         assert_eq!(
             TopicCall::decl(cfg),
             "type TopicCall = { \"op\": \"subscribe\" } & TopicList | \
              { \"op\": \"unsubscribe\" } & TopicList | \
-             { \"op\": \"resync\" } & OneTopic;"
+             { \"op\": \"resync\" } & OneTopic | \
+             { \"op\": \"heartbeat\" } & NoFields;"
         );
         assert_eq!(
             TopicList::decl(cfg),

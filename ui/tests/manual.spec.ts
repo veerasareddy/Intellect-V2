@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page } from '@playwright/test'
 import { changeStub, readApi, signIn, stubApi } from './helpers'
 const open = async (page: Page): Promise<void> => { await page.goto('/#manual-orders'); await expect(page.getByRole('heading', { level: 1, name: /Manual Orders/ })).toBeVisible(); await expect(buy(page)).toBeVisible() }
 const buy = (page: Page) => page.getByRole('button', { name: /^(REAL ORDER · )?(BUY \d|Blocked|Checking|Choose a contract|Complete the ticket)/ })
@@ -62,17 +62,18 @@ async function openFrozen(page: Page) {
   return { before, move }
 }
 test.describe('manual', () => {
-  test('shows the instruments, the chart, the option chain, the ticket and the strip, with no console errors', async ({ page }) => {
+  // The chart, the chain and the strike charts are the engine's: see manualMarket.spec.ts.
+  test('shows the instruments, the ticket and the strip, says that the chart and the chain need the app, with no console errors', async ({ page }) => {
     const problems: string[] = []
     page.on('pageerror', (error) => problems.push(error.message))
     page.on('console', (msg) => { if (msg.type() === 'error') problems.push(msg.text()) })
     await signIn(page)
     await open(page)
-    await expect(page.getByRole('tab')).toHaveText([/^SPX/, /^SPY/, /^ES/, /^NQ/, /^QQQ/, /^IWM/])
+    await expect(page.getByRole('tab')).toHaveText([/^SPX/, /^SPY/, /^QQQ/])
     await expect(page.getByRole('tab', { name: /^SPX/ })).toHaveAttribute('aria-selected', 'true')
-    for (const heading of ['Chart', 'SPX option chain', 'Order ticket']) await expect(page.getByRole('heading', { level: 2, name: heading })).toBeVisible()
-    await expect(page.getByRole('grid', { name: 'SPX option chain' }).getByRole('row').first()).toBeVisible()
-    await expect(page.getByRole('table', { name: 'Open positions on SPX' }).or(page.getByText('No open positions on SPX.'))).toBeVisible()
+    await expect(page.getByRole('heading', { level: 2, name: 'Order ticket' })).toBeVisible()
+    await expect(page.getByRole('status').filter({ hasText: 'needs the Intellect app' })).toBeVisible()
+    await expect(page.getByRole('table',{ name: 'Open positions on SPX' }).or(page.getByText('No open positions on SPX.'))).toBeVisible()
     await ready(page)
     await expect(page.getByText(/Spreads/).first()).toBeVisible()
     expect(problems).toEqual([])
@@ -98,45 +99,15 @@ test.describe('manual', () => {
     expect(seen.detailsOpen.every(Boolean)).toBe(true)
     expect(seen.labels.every((l) => l.startsWith('BUY '))).toBe(true)
   })
-  test('shows the day beside the ticket: P&L, positions, orders, the VIX regime, the trend decision and which broker does what', async ({ page }) => {
+  test('shows the day beside the ticket: P&L, positions, orders and which broker does what, and no VIX or trend without the engine', async ({ page }) => {
     await signIn(page)
     await open(page)
     for (const label of ['Net P/L', 'Positions', 'Orders', 'Ticket capital']) await expect(page.getByText(label, { exact: true }).first()).toBeVisible()
-    await expect(page.getByRole('img', { name: /^VIX [\d.]+/ })).toBeVisible()
-    await expect(page.getByRole('img', { name: /^Trend (STRONG|LEAN|CHOP)/ })).toBeVisible()
+    await expect(page.getByRole('img', { name: 'No VIX reading' })).toContainText('—')
+    await expect(page.getByRole('img', { name: 'Intellect gives no trend here yet.' })).toContainText('—')
     await expect(page.getByText(/^Split: .* = prices → .* = orders$/)).toBeVisible()
     await expect(page.getByText('IBKR', { exact: true }).first()).toBeVisible()
     await expect(page.getByText('not set up').first()).toBeVisible()
-  })
-  test('draws Heikin-Ashi candles until the owner turns them off, and the lines you choose, in the market zone', async ({ page }) => {
-    await signIn(page)
-    await open(page)
-    await expect(page.getByRole('img', { name: /^Candles, \d+ bars$/ })).toBeVisible()
-    await expect(page.getByText(/^Times in [A-Za-z]+\/[A-Za-z_]+ \(/)).toBeVisible()
-    const indicators = page.getByRole('group', { name: 'Indicators' }).first()
-    const ha = indicators.getByRole('button', { name: 'HA', exact: true })
-    await expect(ha).toHaveAttribute('aria-pressed', 'true')
-    const lines = page.locator('polyline[data-line]')
-    const before = await lines.count()
-    await indicators.getByRole('button', { name: 'EMA 8', exact: true }).click()
-    await expect.poll(async () => lines.count()).toBeGreaterThan(before)
-    await ha.click()
-    await expect(ha).toHaveAttribute('aria-pressed', 'false')
-    await expect(page.getByText(/MOM: (BULL|BEAR)/).first()).toBeVisible()
-    const frames = page.getByRole('group', { name: 'Timeframe' }).first()
-    await frames.getByRole('button', { name: '5m', exact: true }).click()
-    await expect(frames.getByRole('button', { name: '5m', exact: true })).toHaveAttribute('aria-pressed', 'true')
-  })
-  test('draws VWAP when it is switched on, and says the volume behind it is simulated', async ({ page }) => {
-    await signIn(page)
-    await open(page)
-    const indicators = page.getByRole('group', { name: 'Indicators' }).first()
-    const vwap = indicators.getByRole('button', { name: 'VWAP', exact: true })
-    await expect(vwap).toBeEnabled()
-    await expect(vwap).toHaveAttribute('title', /simulated/)
-    await expect(page.locator('polyline[data-line="vwap"]')).toHaveCount(0)
-    await vwap.click()
-    await expect(page.locator('polyline[data-line="vwap"]').first()).toBeVisible()
   })
   test('lets the owner pick any connected broker for this order, starting at the order broker from Config', async ({ page }) => {
     await signIn(page)
@@ -152,94 +123,6 @@ test.describe('manual', () => {
     await pick.selectOption('ibkr')
     await expect(pick).toHaveValue('ibkr')
   })
-  test('opens the strike chart of the loaded contract, large, with its quote, its lines and Moxy, and Esc closes it', async ({ page }) => {
-    await signIn(page)
-    await open(page)
-    await ready(page)
-    await page.getByRole('button', { name: /Strike chart/ }).click()
-    const dialog = page.getByRole('dialog', { name: 'Strike chart' })
-    await expect(dialog).toBeVisible()
-    await expect(dialog.getByText(/^SPX \d+[CP]$/)).toBeVisible()
-    await expect(dialog.getByText(/Δ \d\.\d\d/)).toBeVisible()
-    await expect(dialog.getByRole('img', { name: /^Candles, \d+ bars$/ })).toBeVisible()
-    await expect(dialog.getByRole('img', { name: 'Moxy momentum' })).toBeVisible()
-    await expect(dialog.getByRole('button', { name: 'HA', exact: true })).toHaveAttribute('aria-pressed', 'true')
-    await expect(dialog.getByRole('button', { name: 'VWAP', exact: true })).toBeEnabled()
-    await expect(dialog.getByRole('group', { name: 'Timeframe' }).getByRole('button')).toHaveText(['2m', '5m', '15m'])
-    await page.keyboard.press('Escape')
-    await expect(dialog).toBeHidden()
-  })
-  test('a click on a bid or an ask loads that contract priced there, and a click on the delta leaves the price alone', async ({ page }) => {
-    await signIn(page)
-    await open(page)
-    const entries = page.getByRole('group', { name: 'Entry price' })
-    await page.getByRole('button', { name: /^Call 5955, bid [\d.]+: load it priced at the bid/ }).click()
-    await expect(ticket(page).getByText('SPX 5955C', { exact: true })).toBeVisible()
-    await expect(entries.getByRole('button', { name: /Bid$/ })).toHaveAttribute('aria-pressed', 'true')
-    await page.getByRole('button', { name: /^Put 5930, ask [\d.]+: load it priced at the ask/ }).click()
-    await expect(ticket(page).getByText('SPX 5930P', { exact: true })).toBeVisible()
-    await expect(entries.getByRole('button', { name: /Ask$/ })).toHaveAttribute('aria-pressed', 'true')
-    await entries.getByRole('button', { name: /Mid$/ }).click()
-    await page.getByRole('button', { name: /^Call 5935, delta/ }).click()
-    await expect(entries.getByRole('button', { name: /Mid$/ })).toHaveAttribute('aria-pressed', 'true')
-  })
-  test('marks where the market is and what is in the money: a spot line between the strikes, and a tint on the in-the-money side', async ({ page }) => {
-    await signIn(page)
-    await open(page)
-    const facts = await page.evaluate(() => {
-      const spot = Number(/Spot\s+([\d.]+)/.exec(document.body.textContent)?.[1])
-      const line = document.querySelector('[data-testid="spot-line"]')
-      const strikeOf = (el: Element | null | undefined): number => Number(el?.getAttribute('data-strike'))
-      const below = strikeOf(line?.nextElementSibling?.previousElementSibling ? line.previousElementSibling : null)
-      const above = strikeOf(line?.nextElementSibling)
-      const rows = [...document.querySelectorAll('[role="row"][data-strike]')]
-      const wrong = rows.filter((r) => {
-        const strike = Number(r.getAttribute('data-strike'))
-        const call = r.querySelector('[data-right="C"]')?.getAttribute('data-itm') === 'true'
-        const put = r.querySelector('[data-right="P"]')?.getAttribute('data-itm') === 'true'
-        return call !== strike < spot || put !== strike > spot
-      }).length
-      return { spot, lines: document.querySelectorAll('[data-testid="spot-line"]').length, below, above, wrong, rows: rows.length }
-    })
-    expect(facts.lines).toBe(1)
-    expect(facts.above).toBeGreaterThan(facts.spot)
-    expect(facts.rows).toBeGreaterThan(10)
-    expect(facts.wrong).toBe(0)
-  })
-  test('never jumps while prices tick: the chain changes its numbers and nothing else', async ({ page }) => {
-    await signIn(page)
-    await open(page)
-    await ready(page)
-    const seen = await page.evaluate(() => new Promise<{ added: number; removed: number }>((resolve) => {
-      const list = document.querySelector('[role="grid"]')
-      if (!list) throw new Error('no chain')
-      const log = { added: 0, removed: 0 }
-      const observer = new MutationObserver((records) => { for (const r of records) { log.added += r.addedNodes.length; log.removed += r.removedNodes.length } })
-      observer.observe(list, { subtree: true, childList: true })
-      setTimeout(() => { observer.disconnect(); resolve(log) }, 5000)
-    }))
-    expect(seen.added + seen.removed).toBe(0)
-  })
-  test('keeps the chain calm: no T, M or W marks, and only the contracts you are watching flash when they move', async ({ page }) => {
-    await signIn(page)
-    await open(page)
-    await ready(page)
-    await expect(page.getByRole('grid', { name: 'SPX option chain' }).getByText(/^[TMW]$/)).toHaveCount(0)
-    const flashed = await page.evaluate(() => new Promise<{ stray: number; watched: number }>((resolve) => {
-      const log = { stray: 0, watched: 0 }
-      const sample = (): void => {
-        for (const el of document.querySelectorAll('[role="grid"] [data-flash]')) {
-          const side = el.closest('[data-right]')
-          const watched = side?.getAttribute('data-chosen') === 'true' || side?.querySelector('[data-kind="held"], [data-kind="working"]') !== null
-          if (watched) log.watched++
-          else log.stray++
-        }
-      }
-      const timer = setInterval(sample, 40)
-      setTimeout(() => { clearInterval(timer); resolve(log) }, 5000)
-    }))
-    expect(flashed.stray).toBe(0)
-  })
   test('sets a common capital or quantity in one tap', async ({ page }) => {
     await signIn(page)
     await open(page)
@@ -253,13 +136,6 @@ test.describe('manual', () => {
     await expect(ticket(page).getByText(/Per contract: \$/)).toBeVisible()
     await quantity.getByRole('button', { name: 'AUTO' }).click()
     await expect(quantity.getByRole('button', { name: 'AUTO' })).toHaveAttribute('aria-pressed', 'true')
-  })
-  test('opens the chart of any strike from the chain', async ({ page }) => {
-    await signIn(page)
-    await open(page)
-    await page.getByRole('button', { name: /^Open the chart of SPX 5950P/ }).click({ force: true })
-    const dialog = page.getByRole('dialog', { name: 'Strike chart' })
-    await expect(dialog.getByText('SPX 5950P')).toBeVisible()
   })
   test('prices the entry from the mid with V1\'s discounts, and the target by percent or by dollars', async ({ page }) => {
     await signIn(page)
@@ -294,15 +170,6 @@ test.describe('manual', () => {
     await expect(page.getByText(/AUTO: Dry Run (ON|OFF)/)).toBeVisible()
     await expect(page.getByText('(automated entries only)')).toBeVisible()
     await expect(ticket(page).getByText(/Sends to/)).toContainText('IBKR')
-  })
-  test('loads a strike and a side from the chain into the ticket', async ({ page }) => {
-    await signIn(page)
-    await open(page)
-    await page.getByRole('button', { name: /^Put 5930, delta/ }).click()
-    await expect(ticket(page).getByText('SPX 5930P', { exact: true })).toBeVisible()
-    await expect(page.getByRole('button', { name: 'PUT P' })).toHaveAttribute('aria-pressed', 'true')
-    await page.getByRole('button', { name: /^Call 5955, delta/ }).click()
-    await expect(ticket(page).getByText('SPX 5955C', { exact: true })).toBeVisible()
   })
   test('the keys pick a delta, flip the side and move the strike, but not while typing', async ({ page }) => {
     await signIn(page)
@@ -519,8 +386,6 @@ test.describe('manual', () => {
     await page.getByRole('tab', { name: /^SPY/ }).click()
     await conflict.getByRole('button', { name: 'Switch anyway' }).click()
     await expect(page.getByRole('tab', { name: /^SPY/ })).toHaveAttribute('aria-selected', 'true')
-    await expect(page.getByRole('heading', { level: 2, name: 'SPY option chain' })).toBeVisible()
-    await expect(page.getByRole('status').filter({ hasText: /^History \d+\/\d+/ })).toBeVisible()
     await expect(buy(page)).toBeVisible()
   })
   test('the arrow keys switch the instrument, after the same question', async ({ page }) => {
@@ -539,8 +404,8 @@ test.describe('manual', () => {
     await page.getByRole('tab', { name: /^SPY/ }).click()
     await page.getByRole('dialog', { name: 'Switch to SPY?' }).getByRole('button', { name: 'Switch anyway' }).click()
     await expect(page.getByRole('tab', { name: /^SPY/ })).toHaveAttribute('aria-selected', 'true')
-    await page.getByRole('tab', { name: /^ES/ }).click()
-    await expect(page.getByRole('tab', { name: /^ES/ })).toHaveAttribute('aria-selected', 'true')
+    await page.getByRole('tab', { name: /^QQQ/ }).click()
+    await expect(page.getByRole('tab', { name: /^QQQ/ })).toHaveAttribute('aria-selected', 'true')
     await expect(page.getByRole('dialog', { name: /^Switch to/ })).toHaveCount(0)
   })
   test('links to Spreads in one line, and offers no spread ticket here', async ({ page }) => {
@@ -572,5 +437,161 @@ test.describe('manual', () => {
     await signIn(page)
     await open(page)
     await expect(page.getByText(/Positions and orders could not be loaded/)).toBeVisible({ timeout: 8000 })
+  })
+})
+
+/** Counts the orders that leave the page, from here on. */
+async function countOrders(page: Page): Promise<() => Promise<number>> {
+  await page.evaluate(() => {
+    const w = window as unknown as { sent: number; fetch: typeof window.fetch }
+    w.sent = 0
+    const inner = w.fetch
+    const value: typeof window.fetch = (input, init) => {
+      if (input === '/api/orders') w.sent += 1
+      return inner(input, init)
+    }
+    Object.defineProperty(w, 'fetch', { configurable: true, value })
+  })
+  return () => page.evaluate(() => (window as unknown as { sent: number }).sent)
+}
+
+const focusIsNowhere = (page: Page) => page.evaluate(() => document.activeElement === document.body)
+
+test.describe('Enter belongs to the control that has the focus', () => {
+  const armed = (page: Page) => page.getByText('ARMED', { exact: true })
+  const sendNow = (page: Page) => page.getByRole('button', { name: 'Send now' })
+  const accepted = (page: Page) => page.getByText(/Accepted by the engine/)
+  const chip = (page: Page) => ticket(page).getByRole('button', { name: '10%', exact: true })
+  const tab = (page: Page) => page.getByRole('tablist', { name: 'Instruments' }).getByRole('tab', { selected: true })
+  const arm = async (page: Page) => {
+    await page.keyboard.press('b')
+    await expect(armed(page)).toBeVisible()
+  }
+  const openArmable = async (page: Page) => {
+    await openFrozen(page)
+    return countOrders(page)
+  }
+
+  const CONTROLS: readonly (readonly [string, (page: Page) => Locator])[] = [
+    ['a page of the sidebar', (page) => page.getByRole('navigation', { name: 'Pages' }).getByRole('button', { name: 'Dashboard' })],
+    ['a button of the header', (page) => page.getByRole('button', { name: /keys|shortcuts|\?/i }).first()],
+    ['an instrument tab', tab],
+    ['a chip of the ticket', chip],
+    ['a button of the chart', (page) => page.getByTitle("Open this contract's chart, large")],
+    ['the list of checks (a summary)', (page) => ticket(page).locator('summary')],
+    ['the Disarm button', (page) => page.getByRole('button', { name: 'Disarm' })],
+    ['anything with a tabindex', (page) => page.locator('[data-test-tabindex]')],
+    ['anything with the role of a control', (page) => page.locator('[data-test-role]')],
+    ['a link', (page) => page.locator('[data-test-link]')],
+  ]
+  for (const [name, control] of CONTROLS) {
+    test(`Enter on ${name} sends no order`, async ({ page }) => {
+      const sent = await openArmable(page)
+      // Kinds that this page does not have today.
+      await page.evaluate(() => {
+        const put = (tag: string, attributes: Record<string, string>) => {
+          const one = document.body.appendChild(document.createElement(tag))
+          for (const [key, value] of Object.entries(attributes)) one.setAttribute(key, value)
+          one.textContent = key(attributes)
+        }
+        const key = (attributes: Record<string, string>) => Object.keys(attributes).join(' ')
+        put('div', { tabindex: '0', 'data-test-tabindex': '' })
+        put('div', { role: 'button', tabindex: '-1', 'data-test-role': '' })
+        put('a', { href: '#manual-orders', 'data-test-link': '' })
+      })
+      await arm(page)
+      await control(page).focus()
+      await expect(control(page)).toBeFocused()
+      await page.keyboard.press('Enter')
+      // Longer than the engine takes to answer, so an order would show.
+      await page.waitForTimeout(1500)
+      expect(await sent()).toBe(0)
+    })
+  }
+
+  const PLACES: readonly (readonly [string, (page: Page) => Promise<unknown>])[] = [
+    ['nowhere', (page) => page.evaluate(() => { (document.activeElement as HTMLElement).blur() })],
+    ['on a chip', (page) => chip(page).focus()],
+    ['on an instrument tab', (page) => tab(page).focus()],
+  ]
+  for (const [name, focus] of PLACES) {
+    test(`B then Enter sends one order, with the focus ${name}`, async ({ page }) => {
+      const sent = await openArmable(page)
+      await focus(page)
+      await arm(page)
+      await expect(sendNow(page)).toBeFocused()
+      await page.keyboard.press('Enter')
+      await expect(accepted(page)).toBeVisible()
+      expect(await sent()).toBe(1)
+      // Not back to where it was: one more Enter there, on BUY above all, would be a second order.
+      expect(await focusIsNowhere(page)).toBe(true)
+    })
+  }
+
+  test('a focus that the owner moves to another control, which disarms, stays there', async ({ page }) => {
+    await openArmable(page)
+    await tab(page).focus()
+    await arm(page)
+    await chip(page).click()
+    await expect(armed(page)).toHaveCount(0)
+    await expect(chip(page)).toBeFocused()
+  })
+
+  test('a held Enter sends one order, and opens nothing behind it', async ({ page }) => {
+    const sent = await openArmable(page)
+    await buy(page).focus() // Enter here would ask to buy again
+    await arm(page)
+    for (let i = 0; i < 8; i += 1) {
+      await page.keyboard.down('Enter') // each one after the first is the keyboard repeating
+      await page.waitForTimeout(250)
+    }
+    await page.keyboard.up('Enter')
+    expect(await sent()).toBe(1)
+    await expect(confirm(page)).toBeHidden()
+  })
+
+  test('a held Enter on BUY asks once and confirms nothing', async ({ page }) => {
+    const sent = await openArmable(page)
+    await buy(page).focus()
+    for (let i = 0; i < 6; i += 1) {
+      await page.keyboard.down('Enter')
+      await page.waitForTimeout(250)
+    }
+    await page.keyboard.up('Enter')
+    await expect(confirm(page)).toBeVisible()
+    expect(await sent()).toBe(0)
+  })
+
+  test('Space does not send from the button that B chose', async ({ page }) => {
+    const sent = await openArmable(page)
+    await arm(page)
+    await expect(sendNow(page)).toBeFocused()
+    await page.keyboard.press('Space')
+    await page.waitForTimeout(1500)
+    expect(await sent()).toBe(0)
+    await expect(armed(page)).toBeVisible()
+  })
+
+  test('the focus goes back where it was when the order is disarmed, and Enter with the focus nowhere still sends', async ({ page }) => {
+    const sent = await openArmable(page)
+    await chip(page).focus()
+    await arm(page)
+    await page.keyboard.press('Escape')
+    await expect(chip(page)).toBeFocused()
+    await arm(page)
+    await page.getByRole('button', { name: 'Disarm' }).click()
+    await expect(chip(page)).toBeFocused()
+    await arm(page)
+    await page.evaluate(() => { (document.activeElement as HTMLElement).blur() })
+    await page.keyboard.press('Enter')
+    await expect(accepted(page)).toBeVisible()
+    expect(await sent()).toBe(1)
+  })
+
+  test('the keys that exit work from a control too', async ({ page }) => {
+    await openArmable(page)
+    await page.getByRole('navigation', { name: 'Pages' }).getByRole('button', { name: 'Dashboard' }).focus()
+    await page.keyboard.press('Shift+X')
+    await expect(page.getByRole('dialog', { name: 'Cancel every working order?' })).toBeVisible()
   })
 })

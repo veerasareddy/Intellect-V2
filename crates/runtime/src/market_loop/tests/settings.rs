@@ -2,16 +2,167 @@
 //! runs, and then an answer of the engine is another one.
 
 use super::*;
+use crate::config_authority::tests::{body_with, foreign};
 use crate::engine::tests::clock;
 use intellect_core::config::{Activation, MANIFEST, Shipped, ValueType};
 use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
+use storage::journal::{CHECKPOINT_THRESHOLD, JournalWriter};
+use storage::read::Reader;
 
-/// M0 brought it for its page, and M2 deletes the backups that are too many.
-const NOT_YET: &str = "backups.keep";
+/// M0 brought the first one for its page, and M2 deletes the backups that are too many. The
+/// RiskAuthority reads the others, and M1-43 brings it into the engine. Until then `trading::risk`
+/// shows their effect.
+const NOT_YET: [&str; 13] = [
+    "backups.keep",
+    "risk.per_trade_risk_pct",
+    "risk.capital_cap",
+    "risk.size_on_full_premium",
+    "risk.max_position_cost_pct",
+    "risk.intent_ttl_ms",
+    "risk.max_daily_loss_owner",
+    "risk.max_daily_loss_account",
+    "risk.max_open_positions",
+    "risk.max_qty_per_contract",
+    "risk.max_orders_per_second",
+    "risk.fat_finger_pct",
+    "venue.{venue}.account_summary_max_age_s",
+];
 
 /// It is a value of a strategy and never one of a version of the settings. Until there are
 /// strategies the shipped one counts for all of them.
 const OF_A_STRATEGY: &str = "lane.{lane}.vog.min_bars";
+
+/// The stop ladder and the shields read them (M1-31, M1-32), and this engine has trades from M1-43
+/// on. Until then the tests of both in `trading` show what each of them does.
+const OF_A_TRADE: [&str; 19] = [
+    "shield.{shield}.hard_stop_pct",
+    "shield.{shield}.time_stop_minutes",
+    "shield.{shield}.time_stop_trail_pct",
+    "shield.{shield}.time_stop_negative_trail_pct",
+    "shield.{shield}.time_stop_extension_minutes",
+    "shield.{shield}.extension_loss_enabled",
+    "shield.{shield}.extension_loss_pct",
+    "shield.{shield}.soft_stop_enabled",
+    "shield.{shield}.soft_stop_pct",
+    "shield.{shield}.soft_stop_modify_pct",
+    "shield.{shield}.max_hold_minutes",
+    "shield.{shield}.max_hold_action",
+    "shield.{shield}.max_hold_custom_pct",
+    "shield.{shield}.stale_sell_enabled",
+    "shield.{shield}.stale_sell_gap_pct",
+    "shield.fresh_bid_max_age_s",
+    "ladder.ticks_below_bid",
+    "ladder.rung_interval_ms",
+    "ladder.reprices",
+];
+
+/// The settings of a scanner and of a strategy stand in its versions, and no version of the
+/// settings holds one. Each has the test that shows what it does to a signal, a size or an order.
+/// Whether that test begins at the setting is for the reader of a change: nothing here can tell.
+const OF_A_DEFINITION: [(&str, &str); 31] = [
+    (
+        "scanner.{scanner}.enabled",
+        "t_fsm_196_t_fsm_197_a_pause_ends_the_evaluation_and_a_resume_begins_it_again",
+    ),
+    (
+        "scanner.{scanner}.instrument",
+        "a_scanner_of_another_instrument_reads_and_names_that_one",
+    ),
+    (
+        "scanner.{scanner}.direction",
+        "t_sig_003_a_scanner_fires_on_its_own_side_only",
+    ),
+    (
+        "scanner.{scanner}.cooldown_seconds",
+        "t_sig_003_the_cooldown_is_kept_for_each_contract_and_is_read",
+    ),
+    (
+        "scanner.{scanner}.conditions",
+        "t_sig_010_a_scanner_says_what_it_judged_and_what_did_not_hold",
+    ),
+    ("oss.{scanner}.price_min", OF_A_BAND),
+    ("oss.{scanner}.price_max", OF_A_BAND),
+    ("oss.{scanner}.delta_min", OF_A_BAND),
+    ("oss.{scanner}.delta_max", OF_A_BAND),
+    (
+        "lane.{lane}.enabled",
+        "t_stu_015_a_proposal_that_waited_is_refused_after_an_archive_a_pause_or_an_edit",
+    ),
+    (
+        "lane.{lane}.scanner_ids",
+        "t_fsm_002_each_strategy_that_lists_the_scanner_hears_the_signal",
+    ),
+    (
+        "lane.{lane}.direction",
+        "t_fsm_002_each_strategy_that_lists_the_scanner_hears_the_signal",
+    ),
+    (
+        "lane.{lane}.only_if.{side}",
+        "t_sig_014_a_signal_is_judged_by_the_rules_of_its_own_side",
+    ),
+    (
+        "lane.{lane}.confirm",
+        "t_sig_009_a_refused_strike_names_every_condition_with_what_it_gave",
+    ),
+    (
+        "lane.{lane}.vog.bypass",
+        "t_sig_008_a_bypass_lets_missing_data_go_on_and_never_a_condition_that_fails",
+    ),
+    ("lane.{lane}.vog.min_bars", OF_THE_DATA_RULES),
+    ("lane.{lane}.vog.max_last_bar_age_min", OF_THE_DATA_RULES),
+    ("lane.{lane}.vog.fresh_bars", OF_THE_DATA_RULES),
+    (
+        "lane.{lane}.vog.no_go_cooldown_s",
+        "t_sig_009_after_a_no_go_the_strike_waits_for_the_pause",
+    ),
+    (
+        "lane.{lane}.target_delta",
+        "t_sig_005_the_strike_of_the_side_with_the_nearest_delta_is_taken",
+    ),
+    (
+        "lane.{lane}.strike_from_signal",
+        "t_sig_005_the_strike_of_the_signal_is_taken_as_it_is",
+    ),
+    ("lane.{lane}.entry_price_basis", OF_THE_PRICE),
+    ("lane.{lane}.entry_discount_pct", OF_THE_PRICE),
+    (
+        "lane.{lane}.order_timeout_s",
+        "an_entry_of_a_strategy_is_cancelled_when_its_time_is_over",
+    ),
+    ("lane.{lane}.target_pct", OF_THE_TARGET),
+    (
+        "lane.{lane}.target_pct_by_instrument.{instrument}",
+        OF_THE_TARGET,
+    ),
+    ("lane.{lane}.target_pct_by_vix.{bucket}", OF_THE_TARGET),
+    (
+        "lane.{lane}.shield",
+        "t_fsm_058_a_trade_has_the_shield_that_its_strategy_names",
+    ),
+    ("lane.{lane}.trade_windows", OF_THE_WINDOWS),
+    ("lane.{lane}.time_zone", OF_THE_WINDOWS),
+    (
+        "lane.{lane}.cooldown_minutes",
+        "t_sig_013_a_strategy_cools_for_its_minutes_after_a_trade",
+    ),
+];
+const OF_A_BAND: &str = "t_sig_003_both_ends_of_the_premium_band_and_of_the_delta_range_are_inside";
+const OF_THE_DATA_RULES: &str = "t_sig_007_each_data_rule_has_the_number_of_the_strategy";
+const OF_THE_PRICE: &str =
+    "the_entry_is_priced_from_the_quote_that_the_strategy_names_and_put_on_the_step_below";
+const OF_THE_TARGET: &str = "t_sig_017_the_first_place_with_a_value_gives_the_target";
+const OF_THE_WINDOWS: &str =
+    "t_areq_032_a_window_includes_its_start_and_excludes_its_end_in_its_own_zone";
+
+/// Nothing obeys these yet. Each has the task that will read it, and the line goes up there with it.
+const WAITS_FOR: [(&str, &str); 4] = [
+    ("lane.{lane}.max_concurrent", "M1-44"),
+    ("lane.{lane}.wealth_plan", "M1-44"),
+    ("lane.{lane}.per_trade_risk_pct", "M1-44"),
+    ("lane.{lane}.hold_to_cash_settlement", "M1-34"),
+];
 
 const HOUR: i64 = 3_600;
 
@@ -62,6 +213,11 @@ fn effects() -> Vec<Effect> {
         refused,
         json!(["NOT_LOGGED_IN", null]),
     );
+    // The draft holds two conditions, and one of them stands in a group of its own.
+    let (id, most) = ("studio.max_conditions_per_scanner", json!(1));
+    effect(id, most, 0, checked, json!(["VALIDATED", "REJECTED"]));
+    let (id, levels) = ("studio.max_group_depth", json!(1));
+    effect(id, levels, 0, checked, json!(["VALIDATED", "REJECTED"]));
     effects
 }
 
@@ -148,6 +304,24 @@ fn refused(engine: &Engine) -> Value {
     asked(engine, "config.schema", json!({}))["reason_code"].take()
 }
 
+/// What the check of a scanner with two levels of groups finds.
+fn checked(engine: &Engine) -> Value {
+    let create = json!({"template": "spy_move_put_5m"});
+    let id = send(engine, &command(10, "studio.create", create))["id"].take();
+    let mut body = asked(engine, "studio.definition", json!({"id": id}))["body"].take();
+    let members = body["condition"]["members"].as_array_mut().unwrap();
+    let inner = json!({"group": "ANY", "members": [members[0]]});
+    members.push(inner);
+    let draft = json!({"id": id, "base_version": null, "body": body});
+    let saved = send(engine, &command(11, "studio.save_draft", draft));
+    assert_eq!(saved["reason_code"], Value::Null, "{saved}");
+    let topic = engine.subscribe(Topic::Studio).unwrap();
+    let check = json!({"id": id, "draft_version": 2});
+    send(engine, &command(12, "studio.validate", check));
+    let last = topic.messages.try_iter().last().unwrap();
+    serde_json::from_str::<Value>(&last).unwrap()["data"]["state"].take()
+}
+
 /// As the owner does it: a draft, and then its use.
 fn change(engine: &Engine, values: &Value) {
     let draft = json!({"values": values});
@@ -162,8 +336,12 @@ fn t_cfg_002_every_setting_of_the_manifest_has_an_effect_in_the_running_engine()
     let day = a_day();
     let effects = effects();
     let shown = effects.iter().map(|effect| effect.id);
-    let known: BTreeSet<_> = shown.chain([NOT_YET, OF_A_STRATEGY]).collect();
-    let ids: BTreeSet<_> = MANIFEST.iter().map(|entry| entry.id).collect();
+    let known: BTreeSet<_> = shown.chain(NOT_YET).chain(OF_A_TRADE).collect();
+    // Those of a scanner and of a strategy have the next test.
+    let of_the_settings = MANIFEST
+        .iter()
+        .filter(|it| it.of_all_definitions().is_none());
+    let ids: BTreeSet<_> = of_the_settings.map(|entry| entry.id).collect();
     let why = "a setting enters with the task that reads it, and that task shows its effect here";
     assert_eq!(known, ids, "{why}");
     for (number, effect) in effects.into_iter().enumerate() {
@@ -193,6 +371,63 @@ fn t_cfg_002_every_setting_of_the_manifest_has_an_effect_in_the_running_engine()
     }
 }
 
+/// The tables of 18 name them all. The manifest has only those with a number of their own.
+#[test]
+fn t_cfg_002_every_setting_of_a_definition_has_a_test_of_its_effect_or_a_task_that_reads_it() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let tables = root.join("docs/spec/interface/18-config-manifest.md");
+    let tables = fs::read_to_string(tables).unwrap();
+    let rows = tables.lines().filter_map(|line| line.strip_prefix("| `"));
+    let ids = rows.filter_map(|row| Some(row.split_once('`')?.0));
+    let of_one = |id: &&str| {
+        let kinds = ["scanner.{", "oss.{", "lane.{"];
+        kinds.iter().any(|kind| id.starts_with(kind))
+    };
+    let mut asked: Vec<_> = ids.filter(of_one).collect();
+    asked.sort_unstable();
+    let lists = OF_A_DEFINITION.iter().chain(&WAITS_FOR);
+    let mut known: Vec<_> = lists.map(|(id, _)| *id).collect();
+    // One that stands in both lists is there twice.
+    known.sort_unstable();
+    let why = "a setting of a scanner or a strategy enters with the task that reads it";
+    assert_eq!(known, asked, "{why}");
+    let of_the_manifest = MANIFEST
+        .iter()
+        .filter(|it| it.of_all_definitions().is_some());
+    for entry in of_the_manifest {
+        assert!(asked.contains(&entry.id), "{} is not in 18", entry.id);
+    }
+
+    let mut sources = String::new();
+    for krate in ["trading", "runtime"] {
+        read_all(&root.join("crates").join(krate).join("src"), &mut sources);
+    }
+    for (id, test) in OF_A_DEFINITION {
+        let found = sources.split_once(&format!("#[test]\nfn {test}() {{"));
+        let body = found.and_then(|(_, rest)| rest.split_once("\n}\n"));
+        let asserts = body.is_some_and(|(body, _)| body.contains("assert"));
+        assert!(asserts, "{id}: no test {test} asserts anything");
+    }
+    let tasks = root.join("docs/proposals/2026-12-24-m1-task-list.md");
+    let tasks = fs::read_to_string(tasks).unwrap();
+    for (id, task) in WAITS_FOR {
+        let is_there = tasks.contains(&format!("\n| {task} |"));
+        assert!(is_there, "{id}: there is no task {task}");
+    }
+}
+
+/// Every source file under this folder, one after the other.
+fn read_all(folder: &Path, into: &mut String) {
+    for entry in fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            read_all(&path, into);
+        } else if path.extension().is_some_and(|it| it == "rs") {
+            *into += &fs::read_to_string(&path).unwrap();
+        }
+    }
+}
+
 /// No page asks for another number of bars than the manifest says.
 #[test]
 fn the_value_of_a_strategy_is_the_shipped_one_of_the_manifest() {
@@ -211,15 +446,25 @@ fn the_value_of_a_strategy_is_the_shipped_one_of_the_manifest() {
     assert_eq!(ready["vog_min_bars"], json!(bars));
 }
 
-/// The bounds of the two settings overlap, so the owner can set them the other way round. A feed is
-/// late before it is lost even then.
+/// No change makes a feed lost before it is late, and a version of an earlier build that says so
+/// stays as it is. The feed then counts as lost at the later of the two times (18).
 #[test]
 fn a_feed_is_not_lost_before_it_is_late() {
     let temp = Temp::new("late-and-lost");
     let clock = clock();
+    let mut stored: Value = serde_json::from_str(&body_with(14)).unwrap();
+    stored["market.feed_stale_s"] = json!(60);
+    stored["market.feed_down_s"] = json!(15);
+    let stored = stored.to_string();
+    let journal = JournalWriter::start(&temp.0, CHECKPOINT_THRESHOLD).unwrap();
+    let seq = journal.append(foreign(1, &stored, Vec::new())).unwrap();
+    journal.wait_durable(seq).unwrap();
+    journal.shutdown().unwrap();
+    drop(journal);
     let engine = opened(day(FIRST), &temp, clock.clone());
-    let the_other_way_round = json!({"market.feed_stale_s": 60, "market.feed_down_s": 15});
-    change(&engine, &the_other_way_round);
+    let read = Reader::open(&temp.0).unwrap().configuration().unwrap();
+    let read = read.map(|read| (read.version, read.body));
+    assert_eq!(read, Some((1, stored)));
     for (second, expected) in [(16, "LIVE"), (60, "LIVE"), (61, "DOWN")] {
         play_to(&clock, second);
         assert_eq!(quality(&engine), expected, "{second}");

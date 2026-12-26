@@ -1,5 +1,6 @@
 //! The records of the journal and the registry of their event types (10 §2).
 
+mod definition;
 mod money;
 mod order;
 mod owner;
@@ -7,12 +8,15 @@ mod owner;
 mod samples;
 mod system;
 mod trade;
+mod window;
 
+pub use definition::*;
 pub use money::*;
 pub use order::*;
 pub use owner::OwnerProfileChanged;
 pub use system::*;
 pub use trade::*;
+pub use window::{StudyBars, TradeWindowCaptured};
 
 use crate::id::{CommandId, ConfigVersion, DecisionId, EventId, IdError, IdempotencyKey, TradeId};
 use crate::market_types::FeedQualityChanged;
@@ -93,7 +97,7 @@ macro_rules! registry {
 
 // A number is permanent: it is never changed and never used again. 0 stays unused, so that an
 // empty row has no valid type. From the first build that writes a journal on, a changed payload
-// gets the next version. 37 is kept for `TradeWindowCaptured`.
+// gets the next version.
 registry! {
     ConfigVersionApplied = 1, version 1;
     OwnerProfileChanged = 2, version 1;
@@ -118,7 +122,7 @@ registry! {
     ExecutionCorrected = 21, version 1;
     LedgerEntryPosted = 22, version 1;
     ProtectionChanged = 23, version 2;
-    ShieldStateChanged = 24, version 1;
+    ShieldStateChanged = 24, version 2;
     TradeStateChanged = 25, version 1;
     AllocationChanged = 26, version 1;
     BrokerPositionObserved = 27, version 1;
@@ -131,11 +135,23 @@ registry! {
     ModeChanged = 34, version 1;
     VenueStateChanged = 35, version 1;
     FeedQualityChanged = 36, version 1;
+    TradeWindowCaptured = 37, version 1;
     AlertIntentCreated = 38, version 1;
     AlertClosed = 39, version 1;
     AlertAcknowledged = 40, version 1;
     UpdateStateChanged = 41, version 1;
     VenueOrdersCompared = 42, version 1;
+    DefinitionCreated = 43, version 1;
+    DefinitionDraftSaved = 44, version 1;
+    DefinitionRenamed = 45, version 1;
+    DefinitionApplied = 46, version 1;
+    DefinitionPaused = 47, version 1;
+    DefinitionResumed = 48, version 1;
+    DefinitionArchived = 49, version 1;
+    DefinitionRestored = 50, version 1;
+    PlanActivated = 51, version 1;
+    DefinitionDraftDiscarded = 52, version 1;
+    DefinitionRefused = 53, version 1;
 }
 
 impl EventType {
@@ -183,6 +199,9 @@ pub enum ConfigCause {
     OwnerEdit,
     /// The engine made it at a start, because the latest version did not fit its build (18).
     Update,
+    /// The owner went back to an earlier version.
+    Rollback,
+    Import,
 }
 
 impl fmt::Display for ConfigCause {
@@ -191,6 +210,8 @@ impl fmt::Display for ConfigCause {
             Self::Defaults => "DEFAULTS",
             Self::OwnerEdit => "OWNER_EDIT",
             Self::Update => "UPDATE",
+            Self::Rollback => "ROLLBACK",
+            Self::Import => "IMPORT",
         })
     }
 }
@@ -382,6 +403,8 @@ mod tests {
         all.extend(order::tests::samples());
         all.extend(money::tests::samples());
         all.extend(system::tests::samples());
+        all.extend(window::tests::samples());
+        all.extend(definition::tests::samples());
         all
     }
 
@@ -538,7 +561,7 @@ mod tests {
             ("ExecutionCorrected", 21, 1),
             ("LedgerEntryPosted", 22, 1),
             ("ProtectionChanged", 23, 2),
-            ("ShieldStateChanged", 24, 1),
+            ("ShieldStateChanged", 24, 2),
             ("TradeStateChanged", 25, 1),
             ("AllocationChanged", 26, 1),
             ("BrokerPositionObserved", 27, 1),
@@ -551,11 +574,23 @@ mod tests {
             ("ModeChanged", 34, 1),
             ("VenueStateChanged", 35, 1),
             ("FeedQualityChanged", 36, 1),
+            ("TradeWindowCaptured", 37, 1),
             ("AlertIntentCreated", 38, 1),
             ("AlertClosed", 39, 1),
             ("AlertAcknowledged", 40, 1),
             ("UpdateStateChanged", 41, 1),
             ("VenueOrdersCompared", 42, 1),
+            ("DefinitionCreated", 43, 1),
+            ("DefinitionDraftSaved", 44, 1),
+            ("DefinitionRenamed", 45, 1),
+            ("DefinitionApplied", 46, 1),
+            ("DefinitionPaused", 47, 1),
+            ("DefinitionResumed", 48, 1),
+            ("DefinitionArchived", 49, 1),
+            ("DefinitionRestored", 50, 1),
+            ("PlanActivated", 51, 1),
+            ("DefinitionDraftDiscarded", 52, 1),
+            ("DefinitionRefused", 53, 1),
         ]
         .map(|(name, number, version)| (name.to_owned(), number, version));
         assert_eq!(registered.collect::<Vec<_>>(), permanent);
@@ -651,6 +686,8 @@ mod tests {
             (ConfigCause::Defaults, 0, "DEFAULTS"),
             (ConfigCause::OwnerEdit, 1, "OWNER_EDIT"),
             (ConfigCause::Update, 2, "UPDATE"),
+            (ConfigCause::Rollback, 3, "ROLLBACK"),
+            (ConfigCause::Import, 4, "IMPORT"),
         ];
         for (cause, position, text) in causes {
             assert_eq!(cause as u32, position);

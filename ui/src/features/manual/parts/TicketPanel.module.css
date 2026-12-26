@@ -3,5 +3,6 @@
 .panel { flex: 1; min-height: 0; }
 .body { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
 .scroll { flex: 1; min-height: 0; overflow-y: auto; padding-right: 4px; }
+.old { margin: 0 0 6px; font: 11px/1.45 var(--font-ui); color: var(--amber); }
 .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; border-top: 1px solid rgba(30, 41, 59, 0.7); }
 .pair > * { border-top: 0 !important; min-width: 0; }

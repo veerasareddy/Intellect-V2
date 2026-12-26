@@ -592,20 +592,28 @@ test('the card of the plain browser keeps its grey', async ({ browser }) => {
   await context.close()
 })
 
-test('while the engine checks its records there is nothing to type', async ({ page, engine }) => {
-  await engine.play({ exchanges: [version, status({ data_state: 'CHECKING', owner: { state: 'PRESENT', earlier_install: false } })] })
-  await page.goto('/')
-  await expect(page.getByText('Intellect is checking its records. Wait, this page goes on by itself.')).toBeVisible()
-  await expect(page.getByRole('textbox')).toHaveCount(0)
-  await expect(password(page)).toHaveCount(0)
-})
+for (const [state, sentence] of [['CHECKING', 'Checking your data'], ['UPDATING', 'Updating your data. Do not close Intellect.']] as const) {
+  test(`while the data is ${state} the start screen says so and there is nothing to type`, async ({ page, engine }) => {
+    await engine.play({ exchanges: [version, status({ data_state: state })] })
+    await page.goto('/')
+    await expect(page.getByRole('status')).toHaveText(sentence)
+    await expect(page.getByRole('textbox')).toHaveCount(0)
+    await expect(password(page)).toHaveCount(0)
+  })
+}
 
 test('an engine that refuses to say its state is shown in its own words, and is asked again', async ({ page, engine }) => {
   await page.clock.install()
   const replay = await engine.play({ exchanges: [version, status({ reason_code: 'PLATFORM_NOT_READY', message: 'Intellect is not ready yet', evidence: {} })] })
   let asked = 0
   const call = replay.call.bind(replay)
-  replay.call = (command, request) => { if (command === 'system_status') asked += 1; return call(command, request) }
+  replay.call = (command, request) => {
+    const reply = call(command, request)
+    if (command !== 'system_status') return reply
+    asked += 1
+    // The first question is the start screen's, which lets the card show.
+    return asked === 1 ? { answer: { data_state: 'READY', owner: { state: 'PRESENT', earlier_install: false } }, events: [] } : reply
+  }
   await page.goto('/')
   await page.clock.runFor(500)
   await expect(page.getByRole('alert')).toContainText('Intellect is not ready yet')
@@ -613,4 +621,27 @@ test('an engine that refuses to say its state is shown in its own words, and is 
   const before = asked
   await page.clock.runFor(5000)
   await expect.poll(() => asked).toBeGreaterThan(before)
+})
+
+test('an engine that refuses the start’s own question stops at the start screen', async ({ page, engine }) => {
+  await engine.play({ exchanges: [version, status({ reason_code: 'PLATFORM_NOT_READY', message: 'Intellect is not ready yet', evidence: {} })] })
+  await page.goto('/')
+  await expect(page.getByRole('heading')).toHaveText('The app cannot start')
+  await expect(page.getByRole('alert')).toContainText('refused to say whether it has started (PLATFORM_NOT_READY)')
+  await expect(page.getByRole('alert')).toContainText('Quit Intellect with its icon')
+  await expect(password(page)).toHaveCount(0)
+})
+
+test('the reason of a failed start stands on the screen with its line breaks, word for word', async ({ page }) => {
+  const reason = 'Another Intellect process holds the data.\nEnd it, then open Intellect again.'
+  // The replay cannot reject a call, so this test stands in for the shell itself.
+  await page.addInitScript((why) => {
+    const rejectAs = (value: unknown): never => { throw value }
+    Object.assign(window, { isTauri: true, __TAURI_INTERNALS__: { invoke: () => new Promise(() => { rejectAs({ start_failed: why }) }) } })
+  }, reason)
+  await page.goto('/')
+  await expect(page.getByRole('heading')).toHaveText('The app cannot start')
+  // `innerText` is what is on screen: a line break that the style drops is a space here.
+  expect(await page.getByRole('alert').locator('p').innerText()).toBe(reason)
+  await expect(page.getByRole('alert')).not.toContainText('Quit Intellect with its icon')
 })

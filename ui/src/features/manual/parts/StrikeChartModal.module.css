@@ -9,4 +9,5 @@
 .head b { font-variant-numeric: tabular-nums; color: #e5edf7; }
 .head b[data-side='bid'] { color: var(--tone-good); }
 .head b[data-side='ask'] { color: var(--tone-bad); }
+.stale { margin: 0 0 8px; font: 11px var(--font-ui); color: var(--amber); }
 .empty { margin: 0; padding: 80px 12px; text-align: center; font: 12px var(--font-ui); color: #64748b; }

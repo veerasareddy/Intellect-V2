@@ -14,7 +14,7 @@ proptest.workspace = true
 serde_json.workspace = true
 
 [features]
-# For tests only, until the RiskAuthority is built (M1-27): an approved intent without an approval.
+# For tests only: an approved intent without an approval of the RiskAuthority.
 approve-for-tests = []
 
 [lints]

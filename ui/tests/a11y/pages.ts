@@ -15,6 +15,24 @@ const create = {
   events: [],
 }
 
+const status = (answer: unknown) => ({ line: { op: 'system.status', request: {} }, answer, events: [] })
+
+/** What the window shows before the app may show, each with a text that says it is there. */
+export const STARTS = [
+  { name: 'while the data is checked', shows: 'Checking your data', exchanges: [version, status({ data_state: 'CHECKING' })] },
+  { name: 'while the data is updated', shows: 'Updating your data. Do not close Intellect.', exchanges: [version, status({ data_state: 'UPDATING' })] },
+  {
+    name: 'of an app that cannot start',
+    shows: 'The app cannot start',
+    exchanges: [version, status({ reason_code: 'PLATFORM_NOT_READY', message: 'Intellect is not ready yet', evidence: {} })],
+  },
+  {
+    name: 'of two parts that do not match',
+    shows: 'To fix this, install the app again.',
+    exchanges: [{ ...version, answer: { ...version.answer, contract_version: 'another' } }],
+  },
+]
+
 interface Moved {
   readonly name: string
   /** Opens the app and brings the page into its state. */
@@ -53,6 +71,17 @@ export const PAGES: readonly Moved[] = [
       await page.getByLabel('Type it again').fill('a password of this test')
       await page.getByRole('button', { name: 'Create Password' }).click()
       await expect(page.getByRole('status', { name: 'Recovery code' })).toBeVisible()
+    },
+  },
+  {
+    name: 'options',
+    open: async (page, engine) => {
+      await engine.play('sample-day-afternoon')
+      await page.goto('/')
+      await page.getByLabel('Password', { exact: true }).fill('a password of this test')
+      await page.getByRole('button', { name: 'Sign In' }).click()
+      await page.getByRole('navigation', { name: 'Pages' }).getByRole('button', { name: 'Options' }).click()
+      await expect(page.getByRole('region', { name: "Today's signal" })).toBeVisible()
     },
   },
   {

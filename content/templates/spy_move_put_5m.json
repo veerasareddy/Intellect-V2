@@ -1,0 +1,18 @@
+{
+  "kind": "SCANNER",
+  "name": "SPY puts after a fast move down (5 minutes)",
+  "catalogue_version": 1,
+  "instrument": "SPY",
+  "direction": "PUT",
+  "cooldown_seconds": 60,
+  "price_min": null,
+  "price_max": null,
+  "delta_min": null,
+  "delta_max": null,
+  "condition": {
+    "group": "ALL",
+    "members": [
+      { "type": "price_move", "look_at": "SPY", "time_frame": "5m", "direction": "down", "points": "5", "bars": 1 }
+    ]
+  }
+}

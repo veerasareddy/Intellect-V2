@@ -26,12 +26,12 @@ const WAITING = contractSchema<ConfigWaitingItem>()(z.strictObject({ field: z.st
 const SECTION = contractSchema<ConfigSection>()(z.strictObject({ version: z.int(), values: z.record(z.string(), SETTING), waiting: z.array(WAITING) }))
 const SAVED = contractSchema<ConfigDraftSaved>()(z.strictObject({ draft_hash: z.string(), command_id: z.string() }))
 const IN_FORCE = contractSchema<ConfigInForceItem>()(z.strictObject({ field: z.string(), value: SETTING, version: z.int() }))
-const APPLIED = z.strictObject({ state: z.literal('APPLIED'), version: z.int(), applied_ts_ns: z.number(), waiting: z.array(WAITING) })
+const APPLIED = z.strictObject({ state: z.literal('APPLIED'), command_id: z.string().nullable(), version: z.int(), applied_ts_ns: z.number(), waiting: z.array(WAITING) })
 const CONFIG = {
   snapshot: contractSchema<ConfigSnapshot>()(z.strictObject({ version: z.int(), waiting: z.array(WAITING) })),
   delta: contractSchema<ConfigOutcome>()(z.discriminatedUnion('state', [
     APPLIED,
-    z.strictObject({ state: z.literal('REJECTED'), reason_code: z.string(), evidence: z.record(z.string(), z.unknown()) }),
+    z.strictObject({ state: z.literal('REJECTED'), command_id: z.string().nullable(), reason_code: z.string(), evidence: z.record(z.string(), z.unknown()) }),
     z.strictObject({ state: z.literal('IN_FORCE'), fields: z.array(IN_FORCE) }),
   ])),
 }
@@ -39,7 +39,7 @@ const CONFIG = {
 const version: SystemVersion = { build_version: '2.0.0', build_commit: 'abc', contract_version: 'def' }
 const refusal = { reason_code: 'INVALID_SHAPE', message: 'body does not match', evidence: { field: 'body' } }
 const draft: ConfigSaveDraft = { values: { 'backups.keep': 15 } }
-const apply: ConfigApply = { draft_hash: '9f1c' }
+const apply: ConfigApply = { draft_hash: '9f1c', reauth: null }
 const NOW = 0x019b76daa87b
 
 interface Call { command: string; args: Record<string, unknown> }
@@ -66,8 +66,10 @@ function fake(reply: (call: Call) => unknown = () => null, byte?: number) {
 const fail = (value: unknown) => (): never => { throw value }
 const flush = () => new Promise<void>((resolve) => { setTimeout(resolve) })
 
+/** `fromShell` is there for a call rejected with a text only; its own test holds it. */
 function errorOf<T>(answer: Answer<T>): string {
-  expect(answer).toEqual({ kind: 'bridge_error', message: expect.any(String) as string })
+  expect(Object.keys(answer).filter((key) => key !== 'fromShell')).toEqual(['kind', 'message'])
+  expect(answer.kind).toBe('bridge_error')
   return answer.kind === 'bridge_error' ? answer.message : ''
 }
 
@@ -110,6 +112,21 @@ describe('query', () => {
   ])('reports a transport failure with %s as a bridge error', async (_name, reply, text) => {
     const { bridge } = fake(reply)
     expect(errorOf(await bridge.query('system.version', {}, VERSION))).toContain(text)
+  })
+
+  it('tells a failed start of the host from a rejection with a text and from any other', async () => {
+    const reason = 'The folder cannot be written.\nFree "disk" space.'
+    const rejected = (value: unknown) => fake(fail(value)).bridge.query('system.version', {}, VERSION)
+    expect(await rejected({ start_failed: reason })).toMatchObject({ kind: 'bridge_error', startFailed: reason })
+    expect(await rejected({ start_failed: reason })).not.toHaveProperty('fromShell')
+    expect(await rejected(reason)).toMatchObject({ kind: 'bridge_error', fromShell: true })
+    expect(await rejected(reason)).not.toHaveProperty('startFailed')
+    for (const other of [new Error(reason), { start_failed: reason, extra: 1 }, { start_failed: 1 }]) {
+      expect(await rejected(other)).not.toHaveProperty('startFailed')
+      expect(await rejected(other)).not.toHaveProperty('fromShell')
+    }
+    // Only a rejection says so, never an answer.
+    expect(await fake(() => ({ start_failed: reason })).bridge.query('system.version', {}, VERSION)).not.toHaveProperty('startFailed')
   })
 })
 
@@ -196,7 +213,7 @@ describe('command', () => {
 })
 
 const message = (kind: string, seq: number, data: unknown) => ({ v: 1, topic: 'config', kind, seq, ts_ns: 1_762_960_000_123_000_000, data })
-const applied = (version: number, waiting: unknown[] = []) => ({ state: 'APPLIED', version, applied_ts_ns: 1_794_508_200_000_000_000, waiting })
+const applied = (version: number, waiting: unknown[] = []) => ({ state: 'APPLIED', command_id: 'any', version, applied_ts_ns: 1_794_508_200_000_000_000, waiting })
 const snapshot = (seq: number) => message('snapshot', seq, { version: seq, waiting: [] })
 const delta = (seq: number) => message('delta', seq, applied(seq))
 

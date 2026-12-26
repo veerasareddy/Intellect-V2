@@ -99,6 +99,12 @@ describe('the owner of the engine', () => {
     expect((await fake(() => ({ ...status, owner: { state: 'SOME', earlier_install: false } })).engine.status()).kind).toBe('bridge_error')
   })
 
+  it('takes a state without an owner, as the engine sends it before the data is ready, and no null', async () => {
+    const early = { data_state: 'CHECKING' }
+    expect(await fake(() => early).engine.status()).toEqual({ kind: 'answer', data: early })
+    expect((await fake(() => ({ ...early, owner: null })).engine.status()).kind).toBe('bridge_error')
+  })
+
   it('says after the limit, and not before, that a question about the state got no answer', async () => {
     vi.useFakeTimers()
     const { engine } = fake(() => new Promise(() => undefined))

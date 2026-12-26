@@ -3,6 +3,7 @@
 pub mod config;
 pub mod market;
 pub mod session;
+pub mod studio;
 pub mod system;
 pub mod transport;
 
@@ -58,6 +59,13 @@ pub const OPERATIONS: &[Operation] = &[
     },
     Operation {
         kind: Kind::Command,
+        name: "owner.finish_setup",
+        owner: "api (session)",
+        test_id: "T-API-178",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Command,
         name: "session.login",
         owner: "api (session)",
         test_id: "T-API-002",
@@ -93,9 +101,44 @@ pub const OPERATIONS: &[Operation] = &[
     },
     Operation {
         kind: Kind::Command,
+        name: "config.validate",
+        owner: "ConfigAuthority",
+        test_id: "T-API-067",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Command,
         name: "config.apply",
         owner: "ConfigAuthority",
         test_id: "T-API-068",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Command,
+        name: "config.rollback",
+        owner: "ConfigAuthority",
+        test_id: "T-API-069",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Query,
+        name: "config.versions",
+        owner: "ConfigAuthority",
+        test_id: "T-API-070",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Query,
+        name: "config.export",
+        owner: "ConfigAuthority",
+        test_id: "T-API-071",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Command,
+        name: "config.import",
+        owner: "ConfigAuthority",
+        test_id: "T-API-072",
         while_locked: false,
     },
     Operation {
@@ -103,6 +146,55 @@ pub const OPERATIONS: &[Operation] = &[
         name: "topic.config",
         owner: "ConfigAuthority",
         test_id: "T-API-165",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Query,
+        name: "mode.get",
+        owner: "ModeController",
+        test_id: "T-API-009",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Command,
+        name: "mode.set_dry_run",
+        owner: "ModeController",
+        test_id: "T-API-011",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Command,
+        name: "mode.set_kill_switch",
+        owner: "ModeController",
+        test_id: "T-API-012",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Event,
+        name: "topic.mode",
+        owner: "ModeController",
+        test_id: "T-API-144",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Query,
+        name: "safety.state",
+        owner: "ModeController",
+        test_id: "T-API-121",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Command,
+        name: "safety.resume",
+        owner: "ModeController",
+        test_id: "T-API-122",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Event,
+        name: "topic.safety",
+        owner: "ModeController",
+        test_id: "T-API-145",
         while_locked: false,
     },
     Operation {
@@ -194,6 +286,118 @@ pub const OPERATIONS: &[Operation] = &[
         name: "topic.bars",
         owner: "MarketHub",
         test_id: "T-API-149",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Query,
+        name: "studio.catalogue",
+        owner: "ConfigAuthority",
+        test_id: "T-API-098",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Query,
+        name: "studio.definitions",
+        owner: "ConfigAuthority",
+        test_id: "T-API-099",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Query,
+        name: "studio.templates",
+        owner: "ConfigAuthority",
+        test_id: "T-API-179",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Query,
+        name: "studio.definition",
+        owner: "ConfigAuthority",
+        test_id: "T-API-100",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Command,
+        name: "studio.create",
+        owner: "ConfigAuthority",
+        test_id: "T-API-101",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Command,
+        name: "studio.duplicate",
+        owner: "ConfigAuthority",
+        test_id: "T-API-102",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Command,
+        name: "studio.save_draft",
+        owner: "ConfigAuthority",
+        test_id: "T-API-103",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Command,
+        name: "studio.rename",
+        owner: "ConfigAuthority",
+        test_id: "T-API-104",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Command,
+        name: "studio.discard_draft",
+        owner: "ConfigAuthority",
+        test_id: "T-API-119",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Command,
+        name: "studio.validate",
+        owner: "ConfigAuthority",
+        test_id: "T-API-105",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Command,
+        name: "studio.pause",
+        owner: "ConfigAuthority",
+        test_id: "T-API-108",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Command,
+        name: "studio.resume",
+        owner: "ConfigAuthority",
+        test_id: "T-API-109",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Query,
+        name: "studio.archive_impact",
+        owner: "ConfigAuthority",
+        test_id: "T-API-110",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Command,
+        name: "studio.archive",
+        owner: "ConfigAuthority",
+        test_id: "T-API-111",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Command,
+        name: "studio.restore",
+        owner: "ConfigAuthority",
+        test_id: "T-API-112",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Event,
+        name: "topic.studio",
+        owner: "ConfigAuthority",
+        test_id: "T-API-160",
         while_locked: false,
     },
 ];
@@ -297,6 +501,36 @@ mod tests {
             owner: "engine",
             test_id,
             while_locked: false,
+        }
+    }
+
+    /// Live needs Go Live with the owner's password, which M3 builds (ADR-0015). Until then what
+    /// this build serves is written out here, so nobody adds a way to live without changing this.
+    #[test]
+    fn t_a_005_no_operation_of_this_build_switches_to_live() {
+        let of = |owner: &str| {
+            let served = OPERATIONS.iter().filter(|one| one.owner == owner);
+            served.map(|one| one.name).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            of("ModeController"),
+            [
+                "mode.get",
+                "mode.set_dry_run",
+                "mode.set_kill_switch",
+                "topic.mode",
+                "safety.state",
+                "safety.resume",
+                "topic.safety",
+            ]
+        );
+        for one in OPERATIONS {
+            let name = one.name;
+            let is_way = ["live", "environment"].iter().any(|it| name.contains(it));
+            assert!(!is_way, "{name}");
+            let is_of_modes = ["mode.", "safety.", "topic.mode", "topic.safety"];
+            let is_of_modes = is_of_modes.iter().any(|it| name.starts_with(it));
+            assert_eq!(is_of_modes, one.owner == "ModeController", "{name}");
         }
     }
 

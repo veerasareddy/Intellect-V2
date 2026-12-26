@@ -4,5 +4,6 @@
 pub mod confirm;
 pub mod decision;
 pub mod eval;
+pub mod plan;
 pub mod scan;
 pub mod select;

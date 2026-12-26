@@ -5,11 +5,13 @@
 #![cfg(test)]
 #![forbid(unsafe_code)]
 
+mod in_force;
 #[path = "../src/memory_store.rs"]
 mod memory_store;
 
 use api::envelope::read_request;
 use api::ops::transport::{OneTopic, Topic, TopicCall, TopicList};
+use in_force::put_in_force;
 use intellect_core::id::SeededIds;
 use intellect_core::time::{MonoNs, TsNs, VirtualClock};
 use memory_store::MemoryStore;
@@ -59,6 +61,11 @@ enum Before {
     NoOwner,
     /// The owner exists, their code is confirmed and nobody is signed in.
     SignedOut,
+    /// The same, and the scanners and the strategy of SPX are ACTIVE. This test wrote the records
+    /// that applied them, because no command of this build does (M1-20).
+    InForce,
+    /// The same, and another build wrote the version of a scanner that is ACTIVE.
+    NotReadable,
 }
 
 /// Sends the lines of one recording.
@@ -67,11 +74,12 @@ type Script = fn(&mut Recorder);
 const FEEDS: &str = r#"{"op":"market.feed_health","request":{}}"#;
 
 /// Every query of the market, for the sample day (33 §5) that the engine plays from its start on.
-const MARKET: [&str; 11] = [
+const MARKET: [&str; 12] = [
     r#"{"op":"market.quotes","request":{"symbols":["SPX","SPY","QQQ","VIX"]}}"#,
     r#"{"op":"market.expiries","request":{"symbol":"SPX"}}"#,
     r#"{"op":"market.chain","request":{"symbol":"SPX","expiry":"20270310"}}"#,
     r#"{"op":"market.bars","request":{"symbol":"SPX","tf":"5m","sessions":1}}"#,
+    r#"{"op":"market.bars","request":{"symbol":"SPX","tf":"1m","sessions":1}}"#,
     concat!(
         r#"{"op":"market.bars","request":{"contract_id":"SPXW:SPX:20270310:5990:C","#,
         r#""tf":"2m","sessions":1}}"#,
@@ -84,10 +92,40 @@ const MARKET: [&str; 11] = [
     r#"{"op":"tracking.market_context","request":{"symbol":"SPX"}}"#,
 ];
 
+/// What the Manual page asks when its tab of an instrument without options is chosen.
+const WITHOUT_OPTIONS: [&str; 2] = [
+    r#"{"op":"market.expiries","request":{"symbol":"SPY"}}"#,
+    r#"{"op":"market.bars","request":{"symbol":"SPY","tf":"1m","sessions":1}}"#,
+];
+
+/// The pages follow each price on its own topic, and let it go when they are left.
+const PRICE_TOPICS: [&str; 8] = [
+    r#"{"op":"subscribe","topics":["quotes:VIX"]}"#,
+    r#"{"op":"unsubscribe","topics":["quotes:VIX"]}"#,
+    r#"{"op":"subscribe","topics":["quotes:SPX"]}"#,
+    r#"{"op":"unsubscribe","topics":["quotes:SPX"]}"#,
+    r#"{"op":"subscribe","topics":["quotes:SPY"]}"#,
+    r#"{"op":"unsubscribe","topics":["quotes:SPY"]}"#,
+    r#"{"op":"subscribe","topics":["quotes:QQQ"]}"#,
+    r#"{"op":"unsubscribe","topics":["quotes:QQQ"]}"#,
+];
+
 const MARKET_TOPICS: &str = concat!(
     r#"{"op":"subscribe","topics":["quotes:SPX","quotes:SPY","quotes:VIX","#,
     r#""chain:SPX:20270310","bars:SPX:5m"]}"#,
 );
+
+const CALL: &str = "spx_oss_call_2m";
+const PUT: &str = "spx_oss_put_2m";
+const BOTH: &str = "spx_oss_2m";
+
+/// What the pages of the Studio ask when they are shown.
+const STUDIO: [&str; 4] = [
+    r#"{"op":"subscribe","topics":["studio"]}"#,
+    r#"{"op":"studio.definitions","request":{}}"#,
+    r#"{"op":"studio.templates","request":{}}"#,
+    r#"{"op":"studio.catalogue","request":{}}"#,
+];
 
 /// The day begins at 09:29:00 in New York.
 const fn at_ns(hour: i64, minute: i64, second: i64) -> i64 {
@@ -95,7 +133,89 @@ const fn at_ns(hour: i64, minute: i64, second: i64) -> i64 {
 }
 
 /// Every file, what came before it, and what is sent to a fresh engine for it.
-const RECORDINGS: [(&str, Before, Script); 10] = [
+const RECORDINGS: [(&str, Before, Script); 13] = [
+    // From nothing to a draft that is good and one that is not, and what is refused on the way.
+    ("studio-drafts.json", Before::SignedOut, |engine| {
+        engine.sign_in();
+        engine.send_all(&STUDIO);
+        engine.make(BOTH);
+        engine.make(CALL);
+        engine.make(PUT);
+        engine.make(BOTH);
+        engine.about("studio.definition", BOTH);
+        engine.command("studio.create", r#"{"kind":"SCANNER","name":"My scanner"}"#);
+        // Nobody has made this one.
+        engine.of_it("studio.duplicate", "spy_move_put_5m");
+        let copy = engine.of_it("studio.duplicate", CALL)["id"].clone();
+        let copy = copy.as_str().unwrap();
+        let rename = format!(r#"{{"id":"{copy}","name":"SPX calls, slower"}}"#);
+        engine.command("studio.rename", &rename);
+        engine.validate(copy, 1);
+        // Two values that cannot be used, named at once.
+        let mut body = engine.about("studio.definition", copy)["body"].clone();
+        body["cooldown_seconds"] = Value::from(0);
+        body["direction"] = Value::Null;
+        let draft = format!(r#"{{"id":"{copy}","base_version":null,"body":{body}}}"#);
+        engine.command("studio.save_draft", &draft);
+        engine.validate(copy, 2);
+        engine.validate(copy, 1);
+        engine.of_it("studio.discard_draft", copy);
+        engine.about("studio.archive_impact", copy);
+        engine.of_it("studio.archive", copy);
+        engine.about("studio.definition", copy);
+        engine.send_all(&STUDIO[1..3]);
+    }),
+    // What runs is edited, paused, resumed, archived and brought back.
+    (
+        "studio-in-force-first-records-by-the-test.json",
+        Before::InForce,
+        |engine| {
+            engine.sign_in();
+            engine.send_all(&STUDIO);
+            engine.about("studio.definition", CALL);
+            engine.about("studio.archive_impact", CALL);
+            engine.of_it("studio.archive", CALL);
+            let mut body = engine.about("studio.definition", BOTH)["body"].clone();
+            body["cooldown_minutes"] = Value::from(30);
+            let save =
+                |base: u32| format!(r#"{{"id":"{BOTH}","base_version":{base},"body":{body}}}"#);
+            engine.command("studio.save_draft", &save(1));
+            engine.command("studio.save_draft", &save(2));
+            engine.validate(BOTH, 3);
+            engine.of_it("studio.discard_draft", BOTH);
+            let shown = format!(r#"{{"id":"{BOTH}","version":2}}"#);
+            engine.command("studio.pause", &shown);
+            engine.command("studio.pause", &shown);
+            engine.command("studio.resume", &shown);
+            engine.about("studio.archive_impact", BOTH);
+            engine.of_it("studio.archive", BOTH);
+            engine.of_it("studio.archive", CALL);
+            engine.send(STUDIO[1]);
+            let restore = |reauth: &str| format!(r#"{{"id":"{CALL}","reauth":{reauth}}}"#);
+            engine.command("studio.restore", &restore("null"));
+            for password in [WRONG, PASSWORD] {
+                let reauth = format!(r#"{{"password":"{password}"}}"#);
+                engine.command("studio.restore", &restore(&reauth));
+            }
+            engine.about("studio.definition", CALL);
+            engine.send(r#"{"op":"resync","topic":"studio"}"#);
+        },
+    ),
+    // A version that another build wrote does not run. The pages say which one, and why.
+    (
+        "studio-not-readable-first-records-by-the-test.json",
+        Before::NotReadable,
+        |engine| {
+            engine.sign_in();
+            engine.send_all(&STUDIO);
+            engine.about("studio.definition", CALL);
+            engine.about("studio.definition", BOTH);
+            // The change has the code of the problem and no text.
+            let rename = format!(r#"{{"id":"{CALL}","name":"SPX calls"}}"#);
+            engine.command("studio.rename", &rename);
+            engine.send(STUDIO[1]);
+        },
+    ),
     // Nothing of today is there but the prices.
     (
         "sample-day-before-the-open.json",
@@ -104,6 +224,7 @@ const RECORDINGS: [(&str, Before, Script); 10] = [
             engine.sign_in();
             engine.later(at_ns(9, 29, 7));
             engine.send_all(&MARKET);
+            engine.send_all(&PRICE_TOPICS);
             engine.send(MARKET_TOPICS);
         },
     ),
@@ -113,6 +234,8 @@ const RECORDINGS: [(&str, Before, Script); 10] = [
         engine.sign_in();
         engine.later(at_ns(12, 59, 32));
         engine.send_all(&MARKET);
+        engine.send_all(&WITHOUT_OPTIONS);
+        engine.send_all(&PRICE_TOPICS);
         engine.send(MARKET_TOPICS);
         engine.later(at_ns(13, 0, 32));
         engine.send(r#"{"op":"market.quotes","request":{"symbols":["SPX"]}}"#);
@@ -122,6 +245,7 @@ const RECORDINGS: [(&str, Before, Script); 10] = [
         engine.sign_in();
         engine.later(at_ns(16, 2, 30));
         engine.send_all(&MARKET);
+        engine.send_all(&PRICE_TOPICS);
         engine.send(MARKET_TOPICS);
     }),
     ("sign-in-first.json", Before::NoOwner, |engine| {
@@ -277,8 +401,29 @@ impl Recorder {
     fn save_and_apply(&mut self, keep: u32) {
         let body = format!(r#"{{"values":{{"backups.keep":{keep}}}}}"#);
         let saved = self.command("config.save_draft", &body);
-        let body = format!(r#"{{"draft_hash":{}}}"#, saved["draft_hash"]);
+        let hash = &saved["draft_hash"];
+        let body = format!(r#"{{"draft_hash":{hash},"reauth":null}}"#);
         self.command("config.apply", &body);
+    }
+
+    /// A draft from this template.
+    fn make(&mut self, template: &str) {
+        self.command("studio.create", &format!(r#"{{"template":"{template}"}}"#));
+    }
+
+    /// A command that names one definition and nothing else.
+    fn of_it(&mut self, op: &str, id: &str) -> Value {
+        self.command(op, &format!(r#"{{"id":"{id}"}}"#))
+    }
+
+    /// A query about one definition.
+    fn about(&mut self, op: &str, id: &str) -> Value {
+        self.send(&format!(r#"{{"op":"{op}","request":{{"id":"{id}"}}}}"#))
+    }
+
+    fn validate(&mut self, id: &str, draft: u32) {
+        let body = format!(r#"{{"id":"{id}","draft_version":{draft}}}"#);
+        self.command("studio.validate", &body);
     }
 
     fn command(&mut self, op: &str, body: &str) -> Value {
@@ -325,6 +470,7 @@ impl Recorder {
             Ok(TopicCall::Resync(OneTopic { topic })) => {
                 self.engine.resync(Some(self.subscriber(&topic))).unwrap();
             }
+            Ok(TopicCall::Heartbeat(_)) => {}
             Err(_) => return self.engine.dispatch(line).unwrap(),
         }
         "null".to_owned()
@@ -346,17 +492,20 @@ fn recorded(test: &str) -> (BTreeMap<String, String>, Vec<String>) {
         let dir = Temp(path);
         let data = DataDir::open(Some(&dir.0)).unwrap();
         let clock = Arc::new(VirtualClock::new(NOW, MonoNs(0)));
-        let (ids, store) = (Box::new(SeededIds::new(1)), MemoryStore::default());
-        let engine = Engine::start(&data, clock.clone(), ids, Arc::new(store)).unwrap();
+        let store = Arc::new(MemoryStore::default());
+        let start = || {
+            let ids = Box::new(SeededIds::new(1));
+            Engine::start(&data, clock.clone(), ids, store.clone()).unwrap()
+        };
         let mut recorder = Recorder {
-            engine,
-            clock,
+            engine: start(),
+            clock: clock.clone(),
             subscriptions: BTreeMap::new(),
             commands: 0,
             exchanges: Vec::new(),
             codes: Vec::new(),
         };
-        if before == Before::SignedOut {
+        if before != Before::NoOwner {
             // Numbers that the recording never reaches, so that it counts from 1.
             recorder.commands = SETUP;
             let created = recorder.create(PASSWORD, PASSWORD);
@@ -364,6 +513,25 @@ fn recorded(test: &str) -> (BTreeMap<String, String>, Vec<String>) {
             assert!(code.is_string(), "{created}");
             let body = format!(r#"{{"recovery_code":{code}}}"#);
             recorder.command("owner.confirm_recovery_code", &body);
+            if before != Before::SignedOut {
+                for template in [CALL, PUT, BOTH] {
+                    recorder.make(template);
+                }
+                recorder.engine.shutdown().unwrap();
+                let mut ids = SeededIds::new(2);
+                let of_a_later_build = |body: &str| body.replacen('{', r#"{"later":true,"#, 1);
+                let is_later = before == Before::NotReadable;
+                put_in_force(&data, &mut ids, &[CALL], |body| {
+                    if is_later {
+                        of_a_later_build(body)
+                    } else {
+                        body.to_owned()
+                    }
+                });
+                put_in_force(&data, &mut ids, &[PUT, BOTH], str::to_owned);
+                recorder.engine = start();
+                recorder.login(PASSWORD);
+            }
             // The sample day begins once it is open. The clock must not move before.
             while recorder.send(FEEDS)["instruments"][0]["quality"] == "DOWN" {
                 thread::sleep(Duration::from_millis(5));

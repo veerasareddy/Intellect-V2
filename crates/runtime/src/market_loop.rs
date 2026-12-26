@@ -8,7 +8,9 @@
 mod books;
 mod chart;
 mod day;
+mod needed;
 mod options;
+mod snapshot;
 mod store;
 mod topics;
 
@@ -16,7 +18,7 @@ mod topics;
 mod tests;
 
 use crate::config_authority::InForce;
-use crate::engine::{Job, Subscription, ToThread};
+use crate::engine::{Job, Owned, Subscription, ToThread};
 use crate::owner::session::SharedSession;
 use adapters::feed::Next;
 use adapters::replay::Replay;
@@ -31,6 +33,7 @@ use api::types::text::{NoFields, Text, Word};
 use books::Books;
 use chart::Chart;
 use day::{DayError, Scratch};
+use intellect_core::config::LANE_VOG_MIN_BARS;
 use intellect_core::market_types::{FeedEvent, FeedMessage, SeriesKey};
 use intellect_core::num::Pct;
 use intellect_core::reason::Reason;
@@ -40,6 +43,7 @@ use market::bars::BarLimits;
 use market::quotes::FeedLimits;
 use market::registry::Registry;
 use options::Options;
+use snapshot::{NobodyReads, Snapshots};
 use std::any::Any;
 use std::convert::Infallible;
 use std::io;
@@ -52,6 +56,7 @@ use std::time::Duration;
 use storage::recording::RecordedDay;
 use store::Store;
 use topics::{ChainShown, QuoteShown, Topics};
+use trading::signal::eval::Catalogue;
 
 /// The settings that this thread reads, as they are in force.
 #[derive(Clone, Copy)]
@@ -101,6 +106,7 @@ pub(crate) struct Market {
     in_force: InForce,
     session: SharedSession,
     topics: Topics,
+    snapshots: Snapshots,
     /// `None` while the day is opened, when it cannot be, and after a fault. Then nothing is known
     /// and every feed is down.
     run: Option<Run>,
@@ -150,6 +156,7 @@ pub(crate) fn start(
         in_force: in_force.clone(),
         session,
         topics: Topics::default(),
+        snapshots: Snapshots::new(Box::new(NobodyReads::default())),
         run: None,
     };
     let (to_market, of_run) = (jobs.clone(), folder.clone());
@@ -216,8 +223,9 @@ fn keep(
     let Some((day, db)) = day::open(&folder, day, is_over)? else {
         return Ok(());
     };
+    let catalogue = Catalogue::shipped().map_err(DayError::Catalogue)?;
     let (store, writes) = Store::new();
-    let run = Run::new(day, store, registry, limits, clock);
+    let run = Run::new(day, store, registry, &catalogue, limits, clock);
     // It fails when the engine has ended already. The run is over then too.
     let _ = to_market.send(Some(Box::new(|market| market.run = Some(run))));
     // The market thread also ends when nobody is left who can ask it for anything.
@@ -232,6 +240,7 @@ impl Run {
         day: RecordedDay,
         store: Store,
         registry: Arc<Registry>,
+        catalogue: &Catalogue,
         limits: Limits,
         clock: &dyn Clock,
     ) -> Self {
@@ -243,7 +252,7 @@ impl Run {
         let began = time.ts_ns();
         tracing::info!("the sample day of {} is played; it is invented", day.date);
         let mut run = Self {
-            books: Books::new(Box::new(feed), registry, limits, began),
+            books: Books::new(Box::new(feed), registry, catalogue, limits, began),
             time,
             began: (began, MonoNs(0)),
             store,
@@ -273,6 +282,9 @@ impl Run {
         message
     }
 }
+
+/// The thread goes on after a panic, and `work` says what holds then.
+impl Owned for Market {}
 
 impl Market {
     /// The body of the thread `market`. A panic in it ends the run and not the answers: nothing is
@@ -309,9 +321,16 @@ impl Market {
             let (day, mono) = run.began;
             let gone = self.clock.mono_ns().0.saturating_sub(mono.0);
             let until = TsNs(day.0.saturating_add(gone));
+            run.books.go_by(&self.snapshots.reader.plan());
             loop {
                 run.books.limits = Limits::now(&self.in_force);
-                let Some(message) = run.step(until) else {
+                let message = run.step(until);
+                // What closed is judged on the market of its moment, before another message comes.
+                if !run.books.closed.is_empty() {
+                    let (now, mono) = (run.time.ts_ns(), self.clock.mono_ns());
+                    self.snapshots.publish(Some(&mut run.books), now, mono);
+                }
+                let Some(message) = message else {
                     break;
                 };
                 // Each quote is said, and of a chain the state at the end.
@@ -326,7 +345,11 @@ impl Market {
                 }
             }
         }
-        let now = self.now();
+        let (now, mono) = (self.now(), self.clock.mono_ns());
+        if self.snapshots.are_due(self.run.is_some(), mono) {
+            let books = self.run.as_mut().map(|run| &mut run.books);
+            self.snapshots.publish(books, now, mono);
+        }
         let books = self.run.as_ref().map(|run| &run.books);
         self.session.with(|open| {
             self.topics.belong_to(open);
@@ -410,7 +433,10 @@ impl Market {
 
     fn options(&self, underlying: UnderlyingId) -> Options<'_> {
         let limits = Limits::now(&self.in_force);
-        Options::of(&self.registry, self.books(), limits, underlying, self.now())
+        let (registry, now) = (&self.registry, self.now());
+        // The pages judge by the shipped value, and they name it.
+        let min_bars = LANE_VOG_MIN_BARS;
+        Options::of(registry, self.books(), limits, underlying, now, min_bars)
     }
 
     pub(crate) fn strikes(&self, request: InstrumentRequest) -> Result<Strikes, Refusal> {

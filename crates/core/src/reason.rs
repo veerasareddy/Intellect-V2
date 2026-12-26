@@ -596,6 +596,15 @@ registry! {
             field("configured", Kind::Price),
             field("applied", Kind::Price),
         ];
+    QtyRoundedDown: "QTY_ROUNDED_DOWN", Config,
+        "What this trade may lose is enough for {configured} contracts, and only whole contracts \
+         can be ordered. So its size was rounded down to {applied}. This is the rule working. \
+         Nothing to do",
+        &[
+            text("field"),
+            text("configured"),
+            field("applied", Kind::Integer),
+        ];
     OrderUnknown: "ORDER_UNKNOWN", Venue,
         "No new entry goes out on this contract. It is not certain what became of an earlier order \
          on it at {venue}, and that one can still fill. This is the rule working. Intellect goes \
@@ -653,6 +662,227 @@ registry! {
          sell of {contract}. It takes none from the settings of today. You can sell the position \
          on the Positions page",
         &[field("contract", Kind::Text("ContractId"))];
+    KillSwitch: "KILL_SWITCH", Mode,
+        "The kill switch is on, so no new entry is taken. Positions stay open, and their stops and \
+         exits go on. Release it at the top of the page when new entries may start again",
+        &[text("platform_mode")];
+    PlatformNotReady: "PLATFORM_NOT_READY", Mode,
+        "Intellect is still getting ready, so this is not possible yet. Nothing to do: it goes on \
+         by itself as soon as its start has finished",
+        &[text("platform_mode")];
+    DefinitionArchived: "DEFINITION_ARCHIVED", Config,
+        "Nothing was changed, because this step needs something that is archived. What it is \
+         stands beside this. An archived scanner or strategy never runs, and it can still be read. \
+         If you want to use it again, restore it: it comes back as a draft. If it is a scanner that \
+         your strategy names, you can also take it out of the list of that strategy",
+        &[field("archived", Kind::Items(&[text("id"), text("name")]))];
+    // Those in the state ACTIVE or PAUSED whose applied version names the scanner.
+    DefinitionReferenced: "DEFINITION_REFERENCED", Config,
+        "This scanner was not archived, because {count} of your strategies listen(s) to it. They \
+         are named beside this. Take the scanner out of each of them and apply the change, or \
+         archive them first. Then archive the scanner",
+        &[
+            field("scanner", Kind::Text("ScannerId")),
+            field(
+                "strategies",
+                Kind::Items(&[
+                    field("id", Kind::Text("StrategyId")),
+                    text("name"),
+                    text("state"),
+                    field("version", Kind::Integer),
+                ]),
+            ),
+        ];
+    NoDraft: "NO_DRAFT", Config,
+        "Nothing was discarded, because no draft waits here. What you applied last is unchanged. \
+         Nothing to do",
+        &[text("id")];
+    NeverApplied: "NEVER_APPLIED", Config,
+        "This draft was not discarded, because it has never been applied, so there is nothing that \
+         would take its place. If you do not need it, archive it",
+        &[text("id")];
+    // The versions that made the signal. Those that run now are others, or none.
+    StrategyNotActive: "STRATEGY_NOT_ACTIVE", Signal,
+        "This signal is not traded, because the strategy was paused, archived or edited after the \
+         signal came. This is the rule working. Nothing to do",
+        &[
+            field("strategy", Kind::Text("StrategyId")),
+            field("strategy_version", Kind::Integer),
+            field("scanner", Kind::Text("ScannerId")),
+            field("scanner_version", Kind::Integer),
+        ];
+    ScannerNotActive: "SCANNER_NOT_ACTIVE", Signal,
+        "This signal is not traded, because the scanner that gave it was paused, archived or \
+         edited after the signal came. This is the rule working. Nothing to do",
+        &[
+            field("strategy", Kind::Text("StrategyId")),
+            field("strategy_version", Kind::Integer),
+            field("scanner", Kind::Text("ScannerId")),
+            field("scanner_version", Kind::Integer),
+        ];
+    SlotCapacityExceeded: "SLOT_CAPACITY_EXCEEDED", Config,
+        "Your data provider cannot deliver all the prices that would be needed. It delivers up to \
+         {capacity} at the same time, {in_use} are in use, and this would add {added}. Pause or \
+         archive a scanner or a strategy that you do not need, and try again",
+        &[
+            field("capacity", Kind::Integer),
+            field("in_use", Kind::Integer),
+            field("added", Kind::Integer),
+        ];
+    PreviewRequired: "PREVIEW_REQUIRED", Config,
+        "This draft was not applied, because it was never previewed, or it has changed since its \
+         last preview. Preview it, and look at what it would have done. Then apply it",
+        &[text("id")];
+    // 05 §5 lists the pairs of `missing` and `cause`.
+    LadderSkipped: "LADDER_SKIPPED", Protection,
+        "The stop of {contract} sells at the market price at once and sets no limit, because \
+         {cause}. This is the rule working. Nothing to do",
+        &[
+            field("contract", Kind::Text("ContractId")),
+            text("missing"),
+            text("cause"),
+        ];
+    MarketSellRefusedLiveSell: "MARKET_SELL_REFUSED_LIVE_SELL", Protection,
+        "The exit of {contract} waits. It is not certain what became of an earlier sell of it, \
+         {order_id}, and that one can still fill. A second sell beside it could sell more than you \
+         hold. This is the rule working. The exit goes on by itself once that is certain. If it \
+         takes more than a few minutes, look for that sell in the app of your broker and tell \
+         Intellect what you found",
+        &[
+            field("contract", Kind::Text("ContractId")),
+            field("order_id", Kind::Text("OrderId")),
+            text("state"),
+        ];
+    NoDurableRecord: "NO_DURABLE_RECORD", Protection,
+        "The exit of {contract} waits, because Intellect cannot store what it is about to do, and \
+         it sends nothing that it has not stored. It goes on by itself once it can. Look whether \
+         the disk of this computer is full. If the position has to be closed now, close it in the \
+         app of your broker",
+        &[field("contract", Kind::Text("ContractId"))];
+    // An adjustment (REQ-CFG-010) has the same three values beside its code.
+    ShieldHardStopLevelInvalid: "SHIELD_HARD_STOP_LEVEL_INVALID", Protection,
+        "The stored loss at which this trade is sold is not a share between 0 and 1, so Intellect \
+         cannot use it. The stop of this trade goes by another one: the last usable value that was \
+         stored before it, or the one that Intellect ships. Both values stand beside this. Look at \
+         that setting on the Config page before the next trade",
+        &[
+            text("field"),
+            field("configured", Kind::Percent),
+            field("applied", Kind::Percent),
+        ];
+    ProfitLocked: "PROFIT_LOCKED", Protection,
+        "The sell price of this trade was not lowered, although its loss is now as large as the \
+         one at which that is done. The trade had no loss at its time stop, and from then on this \
+         rule does not lower the price. The price that it asked for and the price that stays stand \
+         beside this. This is the rule working. Nothing to do",
+        &[
+            text("field"),
+            field("configured", Kind::Price),
+            field("applied", Kind::Price),
+        ];
+    SizeBelowOneContract: "SIZE_BELOW_ONE_CONTRACT", Risk,
+        "No trade was made, because one contract can lose {loss_per_unit}, and one trade may lose \
+         {budget} at most. This is the rule working. Nothing to do",
+        &[
+            field("budget", Kind::Money),
+            field("loss_per_unit", Kind::Money),
+            field("qty_risk", Kind::Integer),
+            text("qty_plan"),
+            text("decided_by"),
+            Field { name: "smallest_capital", kind: Kind::Money, may_be_absent: true },
+        ];
+    RiskBudgetExceeded: "RISK_BUDGET_EXCEEDED", Risk,
+        "This entry can lose more than there is room for {scope}, or one of the two amounts is not \
+         known. What is known of both stands beside this. This is the rule working. If the order \
+         is your own, ask for fewer contracts. Otherwise there is nothing to do",
+        &[
+            text("scope"),
+            Field { name: "needed", kind: Kind::Money, may_be_absent: true },
+            Field { name: "room", kind: Kind::Money, may_be_absent: true },
+        ];
+    PositionCostExceeded: "POSITION_COST_EXCEEDED", Risk,
+        "This entry costs more than one trade may cost, or it has no limit that says what it costs \
+         at most, or one of the two amounts is not known. What is known of both amounts stands \
+         beside this. This is the rule working. If the order is your own, ask for fewer contracts \
+         or give it a limit. Otherwise there is nothing to do",
+        &[
+            Field { name: "cost", kind: Kind::Money, may_be_absent: true },
+            Field { name: "allowed", kind: Kind::Money, may_be_absent: true },
+        ];
+    InsufficientBuyingPower: "INSUFFICIENT_BUYING_POWER", Risk,
+        "The buying power that the broker reported, less what was lost since, does not cover this \
+         entry together with the orders that can still fill and what was bought since that \
+         report, or one of the two amounts is not known. In Dry Run all that the simulator holds \
+         counts too. What is known of both stands beside this. This is the rule working. If the \
+         order is your own, ask for fewer contracts. Otherwise there is nothing to do",
+        &[
+            Field { name: "needed", kind: Kind::Money, may_be_absent: true },
+            Field { name: "buying_power", kind: Kind::Money, may_be_absent: true },
+        ];
+    BrokerSummaryStale: "BROKER_SUMMARY_STALE", Risk,
+        "{account} has not reported its money {since}, so no new trade is made on it. Stops and \
+         exits go on. This is the rule working. Nothing to do: entries go on with the next report. \
+         If it lasts, look at the connection in Config, Brokers & Routing",
+        &[
+            field("account", Kind::Text("AccountRef")),
+            field("since", Kind::Text("text")),
+            field("age_s", Kind::Integer),
+            Field { name: "limit_s", kind: Kind::Integer, may_be_absent: true },
+        ];
+    RiskDailyLoss: "RISK_DAILY_LOSS", Risk,
+        "The loss counted today {scope} is at or above the limit of {limit}, or it cannot be \
+         worked out, so no new trade is taken now. What is known of it stands beside this. Open \
+         trades count with what they have lost so far. Stops and exits go on. This is the rule \
+         working. Nothing to do",
+        &[
+            text("scope"),
+            Field { name: "counted", kind: Kind::Money, may_be_absent: true },
+            field("limit", Kind::Money),
+        ];
+    RiskMaxPositions: "RISK_MAX_POSITIONS", Risk,
+        "As many trades in single options as you allow are open or wait for their entry to fill: \
+         {open}, and {limit} is the most. No new one is taken until one of them has ended. Stops \
+         and exits go on. This is the rule working. Nothing to do",
+        &[field("open", Kind::Integer), field("limit", Kind::Integer)];
+    RiskMaxQty: "RISK_MAX_QTY", Risk,
+        "This entry is for {asked} of {contract}, and you hold or have ordered {held} of it \
+         already. Together that is more than the {limit} that you allow for one contract. This is \
+         the rule working. If the order is your own, ask for fewer contracts. Otherwise there is \
+         nothing to do",
+        &[
+            field("contract", Kind::Text("ContractId")),
+            field("held", Kind::Integer),
+            field("asked", Kind::Integer),
+            field("limit", Kind::Integer),
+        ];
+    RiskOrderRate: "RISK_ORDER_RATE", Risk,
+        "Within the last second {orders} orders have been made already, and {limit} is the most \
+         that you allow, so this entry is not taken. Stops and exits do not wait for this. This is \
+         the rule working. If the order is your own, try again in a moment. Otherwise there is \
+         nothing to do",
+        &[field("orders", Kind::Integer), field("limit", Kind::Integer)];
+    RiskFatFinger: "RISK_FAT_FINGER", Risk,
+        "The limit of this entry in {contract} is further from the middle between the bid and the \
+         ask than you allow, or it has no limit, or the market shows no bid and ask. What is known \
+         of the prices stands beside this. This is the rule working. If the order is your own, \
+         look at its limit. Otherwise there is nothing to do",
+        &[
+            field("contract", Kind::Text("ContractId")),
+            Field { name: "limit_price", kind: Kind::Price, may_be_absent: true },
+            Field { name: "reference", kind: Kind::Price, may_be_absent: true },
+            field("allowed_pct", Kind::Percent),
+        ];
+    // `conditions` are invariant names of 20.
+    HaltConditionUnhealthy: "HALT_CONDITION_UNHEALTHY", Mode,
+        "Intellect stays halted, because what halted it is still wrong. The cause stands beside \
+         this. Put it right and press Resume again. If it stays, quit Intellect and open it again. \
+         Until then watch your open positions in the app of your broker",
+        &[field("conditions", Kind::Texts("text"))];
+    // Only for a command that needs its record first, so nothing has changed.
+    JournalBusy: "JOURNAL_BUSY", System,
+        "This was not saved, because too much waits to be written at this moment. Nothing was \
+         changed. Try it again in a moment",
+        &[text("operation")];
 }
 
 impl fmt::Display for ReasonCode {
@@ -1053,7 +1283,12 @@ mod tests {
             assert_eq!(code.to_string().parse(), Ok(*code));
         }
         // A reserved name, another case, a longer text.
-        for text in ["KILL_SWITCH", "invalid_shape", "INVALID_SHAPE ", ""] {
+        for text in [
+            "WEALTH_EXCLUDED_BOOK",
+            "invalid_shape",
+            "INVALID_SHAPE ",
+            "",
+        ] {
             assert_eq!(text.parse::<ReasonCode>(), Err(ReasonError::UnknownCode));
         }
     }

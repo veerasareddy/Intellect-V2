@@ -25,18 +25,27 @@ function shim(late: boolean) {
   const delivered = new Map<number, number>()
   let ids = 0
 
-  const deliver = (message: { topic: string }) => {
-    const id = channels.get(message.topic)
-    if (id === undefined) return
+  const send = (id: number, message: unknown) => {
     const index = delivered.get(id) ?? 0
     delivered.set(id, index + 1)
     callbacks.get(id)?.({ index, message })
   }
+  const deliver = (message: { topic: string }) => {
+    const id = channels.get(message.topic)
+    if (id !== undefined) send(id, message)
+  }
+  // The heartbeat of the host (19 §5) is no part of a recording: it comes every 2 s on the channel
+  // of the oldest subscription, and the call that answers it needs no exchange.
+  setInterval(() => {
+    const [oldest] = channels.values()
+    if (oldest !== undefined) send(oldest, { v: 1, kind: 'heartbeat', ts_ns: Date.now() * 1_000_000 })
+  }, 2000)
   page.isTauri = true
   page.__TAURI_INTERNALS__ = {
     transformCallback: (callback: (message: unknown) => void) => { callbacks.set(++ids, callback); return ids },
     unregisterCallback: (id: number) => { callbacks.delete(id) },
     invoke: async (command: string, { channel, request }: Call) => {
+      if (command === 'heartbeat') return null
       const reply = await page.replayCall(command, request)
       if (reply === null) throw new Error(`No recording for ${command} ${JSON.stringify(request)}`)
       for (const topic of request.topics ?? []) {

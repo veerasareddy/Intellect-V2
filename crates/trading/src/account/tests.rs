@@ -1,5 +1,6 @@
 //! The account as its callers see it: one input after the other, and what came out.
 
+mod at_risk;
 mod back;
 mod cancels;
 mod changes;
@@ -7,26 +8,34 @@ mod closing;
 mod cover;
 mod create;
 mod entries;
+mod exits;
 mod fills;
 mod flat;
+mod held;
 mod hold;
 mod ids;
+mod ladder;
 mod ledger;
 mod lost;
 mod others;
+mod outage;
 mod oversell;
 mod protection;
+mod raise;
 mod random;
 mod receipt;
 mod restart;
 mod restore;
 mod sell_bound;
 mod settlement;
+mod shield;
+mod timeout;
 mod trade;
 mod unknown;
 mod watch;
 
 use super::*;
+use crate::risk::intent::Change;
 use intellect_core::contract::{Deliverable, ExerciseStyle, SeriesTimes, Settlement};
 use intellect_core::contract::{ExposureKey, Holding, TickGrid, TickTier};
 use intellect_core::event::OrderResolvedOffPlatform;
@@ -36,7 +45,7 @@ use intellect_core::event::{OrderCancelRequested, OrderCreated, OrderOwnerAcknow
 use intellect_core::id::{ConfigVersion, DecisionId, SeededIds};
 use intellect_core::market_types::{OptionFigures, Quote};
 use intellect_core::num::{CurrencyCode, Money, Multiplier, Px, Qty};
-use intellect_core::reason::Evidence;
+use intellect_core::reason::{Evidence, EvidenceValue};
 use intellect_core::scope::{ExecKey, UnderlyingId};
 use intellect_core::signal_types::{EntryMarket, Ticket};
 use intellect_core::trading_types::{
@@ -53,6 +62,13 @@ pub(super) const MS: i64 = 1_000_000;
 const APPROVED_FOR: i64 = 2_000 * MS;
 const ACK_TIMEOUT: i64 = 3_000 * MS;
 const RUNG_INTERVAL: i64 = 1_000 * MS;
+/// The stop ladder as it is shipped (18).
+const SHIPPED: LadderSettings = LadderSettings {
+    fresh_bid_max_age: Duration::from_secs(15),
+    ticks_below_bid: 2,
+    rung_interval: Duration::from_nanos(RUNG_INTERVAL.unsigned_abs()),
+    reprices: 3,
+};
 /// The wait for the reports of the fees after a trade is flat.
 const FEE_REPORT: i64 = 30 * 60_000 * MS;
 /// The contracts of a test stop trading at this time after its start.
@@ -162,7 +178,7 @@ fn intent(qty: u32) -> Intent {
         book: Book::Paper,
         risk_capital: usd(5_000),
         bounds: Evidence::new(),
-        rails: Evidence::new(),
+        rails: Evidence::from([("open_positions".to_owned(), EvidenceValue::Integer(1))]),
         reservation: usd(240),
         expires_at: TsNs(START + APPROVED_FOR),
     }
@@ -216,9 +232,20 @@ struct Desk {
     sessions_asked: Cell<u32>,
     /// The version of the configuration that cancels what is left of an entry.
     cancels_remainder: Option<u64>,
+    /// The stop ladder in each version of the configuration.
+    ladder: fn(u64) -> LadderSettings,
+    /// Each shield in each version of the configuration.
+    shield: fn(u64, ShieldKind) -> ShieldSettings,
+    /// The market time between two moments. The session of a test is open all the time.
+    market_time: fn(TsNs, TsNs) -> Option<Duration>,
+    can_record: bool,
     /// After every step the records so far have to tell the same account. A test that starts in the
     /// middle has no such records, and the long random runs restart now and then.
     reads_back: bool,
+    /// The versions of the strategy that can be read, each with its `order_timeout_s`.
+    timeouts: Vec<(u32, u32)>,
+    /// By how much somebody has set the clock of the wall.
+    set_by: i64,
     /// The questions that no test has answered yet, the oldest first.
     open: Vec<VenueQuery>,
 }
@@ -304,7 +331,13 @@ impl Desk {
             next_session: None,
             sessions_asked: Cell::default(),
             cancels_remainder: None,
+            ladder: |_| SHIPPED,
+            shield: |_, kind| shield::shipped(kind),
+            market_time: |from, to| Some(ns(to.0 - from.0)),
+            can_record: true,
             reads_back: true,
+            timeouts: vec![(1, 300)],
+            set_by: 0,
             open: vec![],
         }
     }
@@ -320,6 +353,7 @@ impl Desk {
             fees: self.fees.clone(),
             closed: self.closed.clone(),
             sessions_asked: Cell::default(),
+            timeouts: self.timeouts.clone(),
             open: self.open.clone(),
             ..*self
         }
@@ -418,10 +452,13 @@ impl Desk {
             },
             capabilities: &self.capabilities,
             cancels_remainder: &|version| self.cancels_remainder == Some(version),
+            ladder: &self.ladder,
+            shield: &self.shield,
+            market_time: &|_, from, to| (self.market_time)(from, to),
+            can_record: self.can_record,
             waits: Waits {
                 ack_timeout: ns(ACK_TIMEOUT),
                 replace_gap: ns(self.replace_gap),
-                rung_interval: ns(RUNG_INTERVAL),
                 fee_report: ns(self.fee_report),
                 unknown_min_settle: ns(MIN_SETTLE),
                 settlement_report: ns(SETTLEMENT_REPORT),
@@ -435,7 +472,7 @@ impl Desk {
             self.answers(report);
         }
         let input = Input {
-            ts_ns: TsNs(START + self.now),
+            ts_ns: TsNs(START + self.now + self.set_by),
             mono_ns: MonoNs(self.now),
             command: self.command,
             what,
@@ -460,6 +497,12 @@ impl Desk {
     fn read_back(&self) -> Result<Restored, RestoreError> {
         let lent = Lent {
             series: &|contract, version| series_in(self.multiplier, contract, version),
+            entry_timeout: &|strategy| {
+                assert_eq!(strategy.id.to_string(), "spy_oss_2m");
+                let mut versions = self.timeouts.iter();
+                let own = versions.find(|(version, _)| *version == strategy.version.get());
+                own.map(|(_, seconds)| Duration::from_secs((*seconds).into()))
+            },
         };
         let account = self.account.account.clone();
         Account::restored(account, self.journal.iter().cloned(), &lent)
@@ -467,11 +510,38 @@ impl Desk {
 
     /// The account as its records tell it, which is what it is.
     fn read_back_alike(&self) -> Restored {
+        let restored = self.read_back_with_more();
+        assert_eq!(self.at_risk_in(&restored.account), self.at_risk());
+        restored
+    }
+
+    /// In the same way, but no record says that a change was withdrawn. So what it raised counts
+    /// again.
+    fn read_back_with_more(&self) -> Restored {
         let restored = self.read_back().unwrap();
         assert_eq!(restored.differences(), []);
         let trades = |account: &Account| account.trades.by_the_records();
         assert_eq!(trades(&restored.account), trades(&self.account));
+        let shields = |account: &Account| account.shields.by_the_records();
+        assert_eq!(shields(&restored.account), shields(&self.account));
+        let (read, runs) = (self.at_risk_in(&restored.account), self.at_risk());
+        assert_eq!((read.open, read.realized), (runs.open, runs.realized));
+        for entry in &runs.entries {
+            let mut again = read.entries.iter();
+            let again = again.find(|it| it.trade_id == entry.trade_id).unwrap();
+            assert!(again.qty >= entry.qty, "{again:?} for {entry:?}");
+            assert!(again.reserved.micros() >= entry.reserved.micros());
+        }
         restored
+    }
+
+    fn at_risk(&self) -> AtRisk {
+        self.at_risk_in(&self.account)
+    }
+
+    /// With the fee table of the desk.
+    fn at_risk_in(&self, account: &Account) -> AtRisk {
+        account.at_risk(&|_| self.fees.clone())
     }
 
     /// The engine stops and starts again, and the account comes back from its records.
@@ -481,7 +551,8 @@ impl Desk {
     }
 
     fn resume(&mut self, restored: Restored) -> Step {
-        let (ts_ns, mono_ns) = (TsNs(START + self.now), MonoNs(self.now));
+        let ts_ns = TsNs(START + self.now + self.set_by);
+        let mono_ns = MonoNs(self.now);
         let mut orders = restored.account.orders.clone();
         let mut step = self.with_wiring(|account, wiring| {
             let (next, step) = restored.resume(ts_ns, mono_ns, wiring).unwrap();
@@ -556,8 +627,7 @@ impl Desk {
         trade_id
     }
 
-    /// Asks for a sell at 1.60. Only the protection and the exits create one (M1-29, M1-31), so no
-    /// input does yet.
+    /// Asks for a sell at 1.60. Only the protection and the exits create one, so no input does.
     fn sell_of(&mut self, trade_id: TradeId, purpose: OrderPurpose, qty: u32) -> Step {
         let new = NewOrder {
             contract: self.order_contract(),
@@ -567,7 +637,10 @@ impl Desk {
             reservation: usd(0),
             expires_at: None,
         };
-        self.in_a_turn(|account, turn| account.orders.create(trade_id, None, new, turn))
+        self.in_a_turn(|account, turn| {
+            account.orders.create(trade_id, None, new, turn)?;
+            Ok(())
+        })
     }
 
     /// The command of this record leaves although no bound on the sells was asked: a mistake that
@@ -705,10 +778,14 @@ impl Desk {
 
     /// What has filled, what can still fill and what is held for it, in dollars.
     fn sums(&self, order_id: OrderId) -> (u32, u32, i128) {
+        let (filled, open, held) = self.exact_sums(order_id);
+        assert_eq!(held.micros() % 1_000_000, 0);
+        (filled, open, held.micros() / 1_000_000)
+    }
+
+    fn exact_sums(&self, order_id: OrderId) -> (u32, u32, Money) {
         let order = self.account.order(order_id).unwrap();
-        let held = order.reservation().micros();
-        assert_eq!(held % 1_000_000, 0);
-        (order.filled_qty(), order.open_qty(), held / 1_000_000)
+        (order.filled_qty(), order.open_qty(), order.reservation())
     }
 }
 
@@ -794,8 +871,37 @@ fn only_asks(queries: Vec<VenueQuery>) -> Step {
 /// An account whose only order is a created entry of `qty` contracts.
 pub(super) fn with_an_entry(qty: u32) -> Account {
     let mut desk = Desk::new();
-    desk.enter(intent(qty));
+    desk.enter(Intent {
+        reservation: usd(120 * i128::from(qty)),
+        ..intent(qty)
+    });
     desk.account
+}
+
+/// The approval of these terms at this time after the start, for all that they can cost.
+pub(super) fn raise(order_id: OrderId, qty: u32, cents: i64, now: i64) -> ApprovedChange {
+    ApprovedChange::for_tests(Change {
+        order_id,
+        qty: NonZeroU32::new(qty).unwrap(),
+        limit: px(cents),
+        reservation: usd(i128::from(qty) * i128::from(cents)),
+        expires_at: TsNs(START + now + APPROVED_FOR),
+    })
+}
+
+/// The same as the RiskAuthority approves it: each contract at the highest limit of the order.
+pub(super) fn raise_of(order: &Order, qty: u32, cents: i64, now: i64) -> ApprovedChange {
+    let OrderPrice::Limit(dearest) = order.dearest_limit() else {
+        panic!("{order:?}");
+    };
+    let cost = i128::from(qty) * i128::from(dearest.max(px(cents)).micros()) * 100;
+    ApprovedChange::for_tests(Change {
+        order_id: order.created().order_id,
+        qty: NonZeroU32::new(qty).unwrap(),
+        limit: px(cents),
+        reservation: Money::from_micros(cost, CurrencyCode::Usd),
+        expires_at: TsNs(START + now + APPROVED_FOR),
+    })
 }
 
 /// An account whose only order is a created sell of `qty` contracts.
@@ -825,6 +931,7 @@ pub(super) fn restarted_at(account: Account, now: i64, seed: u64) -> (Account, S
     let restored = Restored {
         account,
         differences: vec![],
+        without_a_timeout: vec![],
     };
     let mut desk = Desk {
         now,

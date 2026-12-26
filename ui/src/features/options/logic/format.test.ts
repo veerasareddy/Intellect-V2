@@ -1,46 +1,38 @@
 import { describe, expect, it } from 'vitest'
-import { along, cents, dollars, leanChip, level, percent, plusMinus, priceChip, regimeChip, signed, times } from './format'
-describe('how the Options page writes a number', () => {
-  it('writes a level from micro-dollars with grouping, and a missing one as a dash', () => {
-    expect(level(5_971_430_000)).toBe('5,971.43')
-    expect(level(7_349_000_000, 0)).toBe('7,349')
-    expect(level(null)).toBe('—')
-  })
-  it('writes dollars whole and cents with two places', () => {
-    expect(dollars(181_550_000_000)).toBe('$181,550')
-    expect(dollars(null)).toBe('—')
-    expect(cents(750_000)).toBe('$0.75')
-    expect(plusMinus(93_640_000)).toBe('\u00b1$93.64')
-  })
-  it('writes a fraction as a percentage and a ratio with its sign', () => {
-    expect(percent(0.269)).toBe('26.9%')
-    expect(percent(0.0127, 2)).toBe('1.27%')
-    expect(percent(null)).toBe('—')
-    expect(times(0.8857)).toBe('0.89\u00d7')
-    expect(times(null)).toBe('—')
-  })
-  it('writes a negative with a true minus sign and never as zero when missing', () => {
-    expect(signed(-32.1, 3)).toBe('\u221232.100')
-    expect(signed(1.366, 3)).toBe('1.366')
-    expect(signed(null, 3)).toBe('—')
-  })
-})
-describe('the chips', () => {
-  it('say what a card leans in V1\'s words, and keep price and gamma out of the direction words', () => {
+import { favoursChip, leanChip, placed, reasonsOf, regimeChip, valueOf } from './format'
+
+describe('the words of the Options page', () => {
+  it('says what a card leans, and keeps price and gamma out of the direction words', () => {
     expect(leanChip('BULL')).toEqual({ text: '\u2197 BULL', tone: 'good' })
     expect(leanChip('NEUTRAL').tone).toBe('muted')
-    expect(priceChip('BULL')?.text).toBe('\u2197 FAVORS BUYERS')
-    expect(priceChip('BEAR')?.text).toBe('\u2198 FAVORS SELLERS')
-    expect(priceChip('NEUTRAL')?.text).toBe('\u2192 FAIR PRICE')
-    expect(priceChip(null)).toBeNull()
+    expect(favoursChip('BUYERS').text).toBe('\u2197 FAVORS BUYERS')
+    expect(favoursChip('SELLERS').text).toBe('\u2198 FAVORS SELLERS')
+    expect(favoursChip('FAIR').text).toBe('\u2192 FAIR PRICE')
     expect(regimeChip('SHORT').text).toBe('\u26a1 TRENDING')
     expect(regimeChip('LONG').text).toBe('\u25ce PINNED')
   })
 })
-describe('positions on a bar', () => {
-  it('keeps the marker inside 0 to 100', () => {
-    expect(along(0.5)).toBe(50)
-    expect(along(-1)).toBe(0)
-    expect(along(1.7)).toBe(100)
+
+describe('a figure that is missing', () => {
+  it('has no value', () => {
+    expect(valueOf({ value: '0' })).toBe('0')
+    expect(valueOf({ unknown: 'no open interest' })).toBeNull()
+  })
+  it('gives each reason once, with every figure that it explains', () => {
+    const none = { unknown: 'nothing is watched' }
+    expect(reasonsOf([['Call IV', none], ['Spread', { value: '1' }], ['Put IV', none], ['IV rank', { unknown: 'it needs 252 sessions' }]])).toEqual([
+      { labels: 'Call IV, Put IV', reason: 'Nothing is watched.' },
+      { labels: 'IV rank', reason: 'It needs 252 sessions.' },
+    ])
+  })
+})
+
+describe('the marker on a range', () => {
+  it('stands where the value is between the ends, and nowhere when it is outside', () => {
+    expect(placed('100', '100', '200')).toBe(0)
+    expect(placed('150', '100', '200')).toBe(50)
+    expect(placed('200', '100', '200')).toBe(100)
+    expect(placed('99.99', '100', '200')).toBeNull()
+    expect(placed('200.01', '100', '200')).toBeNull()
   })
 })

@@ -1,0 +1,598 @@
+//! What can have changed between a decision and the moment in which its command could leave, and what a
+//! refusal must not take with it.
+
+use super::bench::*;
+use super::*;
+use adapters::sim::{Call, Fault as Broken};
+use intellect_core::config::SettingValue;
+use intellect_core::definition::DefinitionVersion;
+use intellect_core::event::DefinitionId;
+use intellect_core::signal_types::OrderPrice;
+use intellect_core::trading_types::{RejectClass, ReplaceMode, TradeSource};
+use trading::account::Order;
+
+fn fails(bench: &Bench, call: Call, how: Broken) {
+    bench.venue.lock().broker.fault(call, how);
+}
+
+/// The reason in the journal for an order that never left.
+fn why_not_sent(bench: &Bench, order_id: OrderId) -> ReasonCode {
+    assert_eq!(bench.state(order_id), Some(OrderState::NotSent));
+    let ends = events(bench).into_iter().filter_map(|event| match event {
+        Event::OrderNotSent(it) if it.order_id == order_id => Some(it.reason),
+        _ => None,
+    });
+    let reasons: Vec<_> = ends.collect();
+    let [reason] = &reasons[..] else {
+        panic!("{reasons:?}");
+    };
+    assert!(reason.fits_schema(), "{reason:?}");
+    reason.code
+}
+
+/// Everything that the journal has.
+fn events(bench: &Bench) -> Vec<Event> {
+    bench.written();
+    let reader = Reader::open(&bench.temp.0).unwrap();
+    let records = reader.records_after(0).unwrap().into_iter();
+    records.map(|(_, record)| record.event).collect()
+}
+
+// What a step holds beside its refusal.
+
+/// The broker refuses the cancel of this order once. When this returns the time for the next try
+/// has come, and the account has made no step since.
+fn has_a_cancel_that_is_due(bench: &mut Bench, working: OrderId) {
+    let refused = Broken::Refused {
+        class: RejectClass::Temporary,
+        code: "BUSY",
+    };
+    fails(bench, Call::Cancel, refused);
+    bench.cancel(1, working).unwrap();
+    bench.durable();
+    bench.lap();
+    assert_eq!(bench.state(working), Some(OrderState::Acked));
+    assert_eq!(bench.sent().last(), Some(&"cancel"));
+    bench.show(&MARKET);
+    bench.advance(Duration::from_millis(1_050));
+}
+
+/// The account refuses the entry in the same step in which it decides the cancel.
+#[test]
+fn what_an_account_decides_beside_a_refused_entry_leaves() {
+    let mut bench = Bench::new();
+    bench.is_modest();
+    let working = bench.working(OTHER);
+    fails(&bench, Call::Place, Broken::NeverArrives);
+    bench.approved(CALL);
+    bench.durable();
+    bench.advance(Duration::from_millis(3_100));
+    bench.lap();
+    has_a_cancel_that_is_due(&mut bench, working);
+
+    let decision = bench.propose(CALL);
+    assert_eq!(
+        ended_at(&decision),
+        (Gate::VenueReady, ReasonCode::OrderUnknown)
+    );
+    let [.., decided, cancelled] = &events(&bench)[..] else {
+        panic!("the journal has them");
+    };
+    assert_eq!(*decided, Event::DecisionRecorded(decision));
+    assert!(matches!(cancelled, Event::OrderCancelRequested(_)));
+    bench.goes_on(3);
+    assert_eq!(bench.sent(), ["place", "place", "cancel", "cancel"]);
+    assert_eq!(bench.state(working), Some(OrderState::Cancelled));
+}
+
+#[test]
+fn what_an_account_decides_beside_a_refused_cancel_leaves() {
+    let mut bench = Bench::new();
+    let working = bench.working(OTHER);
+    // This one never leaves, so there is nothing to cancel afterwards.
+    let gone = bench.approved(CALL);
+    bench.cancel(2, gone).unwrap();
+    has_a_cancel_that_is_due(&mut bench, working);
+    // Asked from its own thread it could come a lap late, and the timer would do the other one first.
+    let refused = bench
+        .core
+        .cancel(owner_command(3), gone, CancelCause::Owner);
+    refused.unwrap().unwrap_err();
+    bench.goes_on(3);
+    assert_eq!(bench.sent(), ["place", "cancel", "cancel"]);
+}
+
+// The venue is away.
+
+/// It is decided again after the reconnect, and not after the time for an order of unknown fate.
+#[test]
+fn t_fsm_233_an_exit_never_leaves_to_a_venue_that_is_away() {
+    for is_full in [false, true] {
+        let mut bench = Bench::new();
+        let sell = bench.filled(CALL);
+        assert_eq!(bench.state(sell), Some(OrderState::Created));
+        bench.loses_the_venue();
+        // To take a command back needs no room.
+        bench.venue.lock().is_full = is_full;
+        bench.durable();
+        assert_eq!(bench.sent(), ["place"]);
+        assert_eq!(why_not_sent(&bench, sell), ReasonCode::VenueNotReady);
+
+        let before = bench.written();
+        bench.goes_on(100);
+        assert_eq!(bench.written(), before, "nothing is decided meanwhile");
+        bench.venue.lock().is_full = false;
+        bench.finds_the_venue();
+        bench.goes_on(20);
+        assert_eq!(bench.sent(), ["place", "place"]);
+    }
+}
+
+#[test]
+fn t_fsm_252_a_cancel_never_leaves_to_a_venue_that_is_away() {
+    let mut bench = Bench::new();
+    let working = bench.working(CALL);
+    bench.cancel(1, working).unwrap();
+    bench.loses_the_venue();
+    bench.durable();
+    assert_eq!(bench.sent(), ["place"]);
+    assert_eq!(bench.state(working), Some(OrderState::Acked));
+    bench.finds_the_venue();
+    bench.goes_on(20);
+    assert_eq!(bench.sent(), ["place", "cancel"]);
+    assert_eq!(bench.state(working), Some(OrderState::Cancelled));
+}
+
+/// What happened there meanwhile nobody knows until it is compared.
+#[test]
+fn t_api_009_no_entry_leaves_after_a_reconnect_that_nobody_has_compared() {
+    for in_one_lap in [false, true] {
+        let mut bench = Bench::new();
+        let order_id = bench.approved(CALL);
+        bench.at_the_venue(Act::ConnectionLost);
+        if !in_one_lap {
+            bench.lap();
+        }
+        bench.finds_the_venue();
+        bench.durable();
+        assert_eq!(bench.sent(), [""; 0]);
+        assert_eq!(why_not_sent(&bench, order_id), ReasonCode::VenueNotReady);
+    }
+}
+
+/// The simulator can be in order while the account whose capital has judged the entry is not, and the
+/// other way round.
+#[test]
+fn t_api_009_no_dry_run_entry_leaves_while_one_of_its_two_accounts_is_in_doubt() {
+    for in_doubt in [None, Some(false), Some(true)] {
+        let (mut bench, run, dry) = in_dry_run();
+        let money = bench.money_of(&run, 50_000);
+        bench.core.heard(money).unwrap();
+        let mut offer = bench.offer(CALL);
+        offer.account = run.clone();
+        let decided = bench.hands_over(offer).unwrap();
+        bench.lap();
+        assert_eq!(decided.try_recv().unwrap().outcome, Outcome::Approved);
+        let order_id = bench.last_order();
+        if let Some(is_the_simulator) = in_doubt {
+            let account = if is_the_simulator { &dry } else { &run };
+            assert!(bench.core.world.agrees.remove(account));
+        }
+        bench.durable();
+        let sent: &[&str] = if in_doubt.is_some() { &[] } else { &["place"] };
+        assert_eq!(bench.sent(), sent);
+        if in_doubt.is_some() {
+            assert_eq!(why_not_sent(&bench, order_id), ReasonCode::VenueNotReady);
+        }
+    }
+}
+
+// Other orders, the plan and the session.
+
+#[test]
+fn t_fsm_233_an_entry_stays_when_another_on_its_contract_becomes_unknown() {
+    let mut bench = Bench::new();
+    bench.is_modest();
+    fails(&bench, Call::Place, Broken::NeverArrives);
+    let lost = bench.approved(CALL);
+    bench.durable();
+    bench.advance(Duration::from_millis(2_900));
+    bench.show(&MARKET);
+    let next = bench.approved(CALL);
+    bench.advance(Duration::from_millis(200));
+    bench.lap();
+    assert!(matches!(bench.state(lost), Some(OrderState::Unknown(_))));
+    bench.durable();
+    assert_eq!(bench.sent(), ["place"]);
+    assert_eq!(why_not_sent(&bench, next), ReasonCode::OrderUnknown);
+}
+
+/// 12 §9.5: it works under the version that it was made by. Only a pause and an archive end it,
+/// also when an edit has come with them.
+#[test]
+fn an_entry_of_a_strategy_that_was_only_edited_leaves() {
+    for (is_there, paused, leaves) in [
+        (true, false, true),
+        (true, true, false),
+        (false, false, false),
+    ] {
+        let mut bench = Bench::new();
+        let order_id = bench.approved(CALL);
+        let strategies: &[_] = if is_there { &[(OWN, paused)] } else { &[] };
+        let mut activated = plan(2, strategies).activated().unwrap().clone();
+        for member in &mut activated.members {
+            if matches!(member.id, DefinitionId::Strategy(_)) {
+                member.version = DefinitionVersion::new(2).unwrap();
+            }
+        }
+        let edited = Arc::new(Plan::new(Some(activated), Vec::new(), Vec::new()));
+        bench.answer(|core| core.activate(edited)).unwrap();
+        bench.durable();
+        let sent: &[&str] = if leaves { &["place"] } else { &[] };
+        assert_eq!(bench.sent(), sent, "{is_there} {paused}");
+        if !leaves {
+            let why = why_not_sent(&bench, order_id);
+            assert_eq!(why, ReasonCode::StrategyNotActive);
+        }
+        // A new proposal of the old version is refused in every case.
+        bench.show(&MARKET);
+        assert_eq!(code(&bench.propose(OTHER)), ReasonCode::StrategyNotActive);
+    }
+}
+
+/// The options of the day have their last second, and the quote is still good after it.
+#[test]
+fn t_fsm_233_an_entry_does_not_leave_after_the_close() {
+    let mut bench = Bench::new();
+    let session = bench
+        .core
+        .world
+        .registry
+        .session(InstrumentId::Spx, bench.clock.ts_ns());
+    let left = session.unwrap().regular.close.0 - bench.clock.ts_ns().0;
+    bench.advance(Duration::from_nanos(left.unsigned_abs()) - SECOND);
+    let money = bench.money_of(&simulated("RUN1"), 1_000_000);
+    bench.core.heard(money).unwrap();
+    bench.show(&MARKET);
+    let order_id = bench.approved(CALL);
+    bench.advance(SECOND);
+    bench.durable();
+    assert_eq!(bench.sent(), [""; 0]);
+    assert_eq!(why_not_sent(&bench, order_id), ReasonCode::SessionClosed);
+}
+
+// How long a proposal waits.
+
+/// What the core does with a proposal that has waited so long. `kept_by` had its turn before it.
+fn after_a_wait(kept_by: &str, ttl_ms: Option<i64>, waited: Duration) -> (Bench, Decision) {
+    let mut bench = Bench::new();
+    if let Some(ttl_ms) = ttl_ms {
+        let in_force = &bench.core.world.in_force;
+        in_force.set("risk.intent_ttl_ms", SettingValue::Int(ttl_ms));
+    }
+    let offer = bench.offer(CALL);
+    let decided = bench.hands_over(offer).unwrap();
+    match kept_by {
+        "the venue" => {
+            bench.venue.lock().is_endless = true;
+            bench.lap();
+            bench.venue.lock().is_endless = false;
+        }
+        "the journal" => {
+            bench.core.unwritten.push_back(Vec::new());
+            bench.lap();
+        }
+        _ => {}
+    }
+    assert!(decided.try_recv().is_err());
+    bench.advance(waited);
+    let market = Arc::new(snapshot(&*bench.clock, &MARKET));
+    bench.to_core.market(market);
+    bench.core.see_the_market();
+    bench.lap();
+    let decision = *decided.try_recv().unwrap();
+    (bench, decision)
+}
+
+/// 30 §3: an approval holds for `risk.intent_ttl_ms`. A proposal waits for no longer than that for
+/// its judgement, and the Decision names what it had waited for.
+#[test]
+fn a_proposal_that_has_waited_too_long_is_not_judged_any_more() {
+    let millis = Duration::from_millis;
+    for kept_by in ["the venue", "the journal", "its turn"] {
+        let (_, in_time) = after_a_wait(kept_by, None, millis(2_000));
+        assert_eq!(in_time.outcome, Outcome::Approved, "{kept_by}");
+
+        let (bench, late) = after_a_wait(kept_by, None, millis(2_001));
+        let ended = ended_at(&late);
+        assert_eq!(ended, (Gate::VenueReady, ReasonCode::VenueNotReady));
+        let Outcome::Suppressed(reason) = &late.outcome else {
+            panic!("{late:?}");
+        };
+        let state = format!("this trade had waited too long for {kept_by}");
+        assert_eq!(reason.evidence["state"], EvidenceValue::Text(state));
+        let waited = &late.gates.last().unwrap().values["waited_ms"];
+        assert_eq!(waited, &EvidenceValue::Integer(2_001));
+        let asked = |gate| late.gates.iter().any(|it| it.gate == gate);
+        assert!(!asked(Gate::PlanVersion) && !asked(Gate::RiskRails));
+        assert!(bench.core.waiting.is_empty());
+        let stored = bench.record(late.decision_id.as_bytes()).unwrap().1.event;
+        assert_eq!(stored, Event::DecisionRecorded(late));
+    }
+    let (_, longer) = after_a_wait("its turn", Some(3_000), millis(2_001));
+    assert_eq!(longer.outcome, Outcome::Approved);
+}
+
+const HOUR: i64 = 3_600_000;
+
+/// The clock of the day and the other one go on by so many milliseconds.
+fn clocks_go(bench: &Bench, day: i64, awake: i64) {
+    let (ts, mono) = (bench.clock.ts_ns(), bench.clock.mono_ns());
+    let ts = TsNs(ts.0 + day * 1_000_000);
+    bench.clock.set(ts, MonoNs(mono.0 + awake * 1_000_000));
+}
+
+/// The market thread makes a snapshot now, and the core takes it before anything else.
+fn new_market(bench: &mut Bench) {
+    let market = Arc::new(snapshot(&*bench.clock, &MARKET));
+    bench.to_core.market(market);
+    bench.core.see_the_market();
+}
+
+/// The state that a gate names, and how long the proposal had waited.
+fn too_late(decision: &Decision) -> (EvidenceValue, EvidenceValue) {
+    let ended = ended_at(decision);
+    assert_eq!(ended, (Gate::VenueReady, ReasonCode::VenueNotReady));
+    let Outcome::Suppressed(reason) = &decision.outcome else {
+        panic!("{decision:?}");
+    };
+    let waited = &decision.gates.last().unwrap().values["waited_ms"];
+    (reason.evidence["state"].clone(), waited.clone())
+}
+
+/// One clock may stand still while the computer sleeps, and the other one can be set back. Either
+/// one alone ends a proposal, and the quote is new in each case.
+#[test]
+fn a_proposal_is_as_old_as_the_clock_says_that_says_more() {
+    let long = "this trade had waited too long for its turn";
+    let set_back = "the clock of this computer was set back, so nobody knows how old this trade is";
+    for (day, awake, expected) in [
+        (2_000, 10, None),
+        (2_000, 2_000, None),
+        (0, 2_000, None),
+        (600_000, 10, Some((long, 600_000))),
+        (2_001, 10, Some((long, 2_001))),
+        (2_000, 3_000, Some((long, 3_000))),
+        (10 - HOUR, 10, Some((set_back, 10))),
+        (-1, 0, Some((set_back, 0))),
+    ] {
+        let mut bench = Bench::new();
+        let offer = bench.offer(CALL);
+        let decided = bench.hands_over(offer).unwrap();
+        clocks_go(&bench, day, awake);
+        new_market(&mut bench);
+        bench.lap();
+        let decision = *decided.try_recv().unwrap();
+        let Some((state, waited_ms)) = expected else {
+            assert_eq!(decision.outcome, Outcome::Approved, "{day} {awake}");
+            continue;
+        };
+        let state = EvidenceValue::Text(state.to_owned());
+        let named = (state, EvidenceValue::Integer(waited_ms));
+        assert_eq!(too_late(&decision), named, "{day} {awake}");
+    }
+}
+
+/// Its last call is new and its decision is a minute old, also when one of the clocks says less.
+#[test]
+fn a_proposal_that_was_sent_back_and_is_offered_again_goes_on_getting_older() {
+    for (day, awake) in [(60_000, 60_000), (60_000, 10), (1_000, 60_000)] {
+        let mut bench = Bench::new();
+        let offer = bench.offer(CALL);
+        for _ in 0..WAITING {
+            let other = bench.offer(CALL);
+            bench.hands_over(other).unwrap();
+        }
+        let Err(NotTaken::Full(offer)) = bench.hands_over(offer) else {
+            panic!("there was room");
+        };
+        clocks_go(&bench, day, awake);
+        for _ in 0..WAITING {
+            bench.lap();
+        }
+        new_market(&mut bench);
+        let decided = bench.hands_over(offer).unwrap();
+        bench.lap();
+        let (_, waited) = too_late(&decided.try_recv().unwrap());
+        assert_eq!(waited, EvidenceValue::Integer(60_000), "{day} {awake}");
+    }
+}
+
+/// The proposal is of now, and the market thread has made nothing since. After a new snapshot the same
+/// trade is approved.
+#[test]
+fn a_quote_is_as_old_as_the_clock_says_that_says_more() {
+    for (day, awake, is_good) in [
+        (2_000, 10, true),
+        (2_000, 2_000, true),
+        (600_000, 10, false),
+        (2_001, 10, false),
+        (2_000, 3_000, false),
+        // An hour would be before the trade window of the strategy.
+        (-HOUR / 2, 10, false),
+        (-1, 0, false),
+    ] {
+        let mut bench = Bench::new();
+        clocks_go(&bench, day, awake);
+        // The report of the money would be too old after the sleep.
+        let money = bench.money_of(&simulated("RUN1"), 1_000_000);
+        bench.core.heard(money).unwrap();
+        let decision = bench.propose(CALL);
+        if is_good {
+            assert_eq!(decision.outcome, Outcome::Approved, "{day} {awake}");
+            continue;
+        }
+        let ended = (Gate::QuoteQualified, ReasonCode::QuoteNotQualified);
+        assert_eq!(ended_at(&decision), ended, "{day} {awake}");
+        new_market(&mut bench);
+        let decision = bench.propose(CALL);
+        assert_eq!(decision.outcome, Outcome::Approved, "{day} {awake}");
+    }
+}
+
+/// The journal takes its time, and the clocks do what they want meanwhile. The quote is new.
+#[test]
+fn t_fsm_233_an_approval_ends_by_the_clock_that_says_more() {
+    for (day, awake, ends_by) in [
+        (1_999, 1_999, None),
+        (600_000, 10, Some(ReasonCode::IntentExpired)),
+        (1_000, 2_000, Some(ReasonCode::IntentExpired)),
+        (10 - HOUR, 10, Some(ReasonCode::VenueNotReady)),
+        (-1, 0, Some(ReasonCode::VenueNotReady)),
+    ] {
+        let mut bench = Bench::new();
+        let order_id = bench.approved(CALL);
+        clocks_go(&bench, day, awake);
+        new_market(&mut bench);
+        bench.durable();
+        match ends_by {
+            None => assert_eq!(bench.sent(), ["place"]),
+            Some(code) => {
+                assert_eq!(bench.sent(), [""; 0], "{day} {awake}");
+                assert_eq!(why_not_sent(&bench, order_id), code, "{day} {awake}");
+            }
+        }
+    }
+}
+
+// Which commands count as exposure.
+
+/// The kill switch stops the change of an entry and lets the one of a sell go. The record does not say
+/// which way the change of an entry goes, so a lower price waits too.
+#[test]
+fn t_api_009_only_a_change_of_what_reduces_risk_passes_the_kill_switch() {
+    let mut bench = Bench::new();
+    bench.core.world.capabilities.replace_mode = ReplaceMode::AtomicAmend;
+    let entry = bench.working(OTHER);
+    let sell = bench.filled(CALL);
+    bench.durable();
+    bench.lap();
+    assert_eq!(bench.state(sell), Some(OrderState::Acked));
+    bench.press(true);
+    let account = simulated("RUN1");
+    for (order_id, price, leaves) in [(entry, "3.60", false), (sell, "3.90", true)] {
+        let before = bench.sent().len();
+        let qty = bench.order(order_id).map(Order::open_qty).unwrap();
+        let what = What::Change {
+            order_id,
+            qty: qty.try_into().unwrap(),
+            price: OrderPrice::Limit(px(price)),
+        };
+        let step = bench.core.step(&account, what, None).unwrap();
+        assert_eq!(step.refused, None);
+        bench.core.keep(step, None);
+        bench.durable();
+        let sent: &[&str] = if leaves { &["replace"] } else { &[] };
+        assert_eq!(&bench.sent()[before..], sent);
+    }
+    assert_eq!(bench.state(entry), Some(OrderState::Acked));
+}
+
+// The room at the venue.
+
+/// The queue of the venue gets room while the core goes through what waits.
+#[test]
+fn nothing_overtakes_a_command_that_finds_no_room() {
+    let mut bench = Bench::new();
+    let orders = [CALL, OTHER].map(|contract| bench.approved(contract));
+    bench.venue.lock().no_room_for.set(1);
+    bench.durable();
+    let states = orders.map(|order_id| bench.state(order_id));
+    assert_eq!(states, [Some(OrderState::Created); 2]);
+    bench.lap();
+    assert_eq!(bench.sent(), ["place", "place"]);
+}
+
+// The journal has failed.
+
+/// 10 §2 takes back only what has no durable record, and every entry.
+#[test]
+fn t_a_013_a_durable_exit_leaves_after_the_journal_has_failed() {
+    for is_full in [false, true] {
+        let mut bench = Bench::new();
+        bench.is_modest();
+        let working = bench.working(OTHER);
+        let sell = bench.filled(CALL);
+        let entry = {
+            bench.show(&MARKET);
+            bench.approved(OTHER)
+        };
+        let last = bench.written();
+        // This one comes after the last durable record.
+        bench.cancel(1, working).unwrap();
+        bench.venue.lock().is_full = is_full;
+        // The word of the failure takes the place of the one that would have freed them.
+        bench.to_core.answered(Answer::Durable(last));
+        bench.to_core.answered(Answer::Failed {
+            durable_seq: last,
+            error: JournalError::Panicked,
+        });
+        bench.lap();
+        if is_full {
+            assert_eq!(bench.state(sell), Some(OrderState::Created));
+            bench.venue.lock().is_full = false;
+            bench.lap();
+        }
+        assert_eq!(bench.sent(), ["place", "place", "place"]);
+        assert_eq!(bench.venue.lock().sent[2].order, sell);
+        assert_eq!(bench.state(entry), Some(OrderState::NotSent));
+        assert_eq!(bench.state(working), Some(OrderState::Acked));
+        bench.lap();
+        assert_eq!(bench.state(sell), Some(OrderState::Acked));
+        assert!(bench.core.waiting.is_empty());
+    }
+}
+
+// What the core lends to a judgement.
+
+#[test]
+fn a_trade_names_the_plan_that_it_was_approved_under() {
+    let mut bench = Bench::new();
+    bench.plan(4, &[(OWN, false)]);
+    bench.approved(CALL);
+    let sources = events(&bench).into_iter().filter_map(|event| match event {
+        Event::TradePlanned(planned) => Some(planned.source),
+        _ => None,
+    });
+    let sources: Vec<_> = sources.collect();
+    assert!(
+        matches!(sources[..], [TradeSource::Strategy { plan_epoch: 4, .. }]),
+        "{sources:?}"
+    );
+}
+
+#[test]
+fn t_api_009_no_entry_is_approved_while_a_value_is_about_to_change() {
+    let mut bench = Bench::new();
+    bench.core.world.in_force.hold_everywhere();
+    let decision = bench.propose(CALL);
+    code(&decision);
+    assert!(bench.core.waiting.is_empty());
+}
+
+/// 13 §4: a position is worth what a buyer pays. The stock of an exercise is worth its last price.
+#[test]
+fn the_core_lends_the_prices_of_the_market() {
+    let bench = Bench::new();
+    let contract: ContractId = CALL.parse().unwrap();
+    let account = simulated("RUN1");
+    bench.core.world.lend(|sources| {
+        let nbbo = (sources.nbbo)(&contract);
+        assert_eq!(nbbo, Some((px("3.70"), px("3.80"))));
+        let price = |holding| (sources.price)(&account, &holding);
+        assert_eq!(price(Holding::Contract(contract.clone())), Some(px("3.70")));
+        let stock = |underlying| price(Holding::DeliveredStock(underlying));
+        assert_eq!(stock(UnderlyingId::Spx), Some(px("5900")));
+        assert_eq!(stock(UnderlyingId::Spy), None);
+    });
+}

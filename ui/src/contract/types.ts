@@ -10,19 +10,23 @@ export type ShownReason = { reason_code: string, message: string, };
 
 export type EventEnvelope<D> = { v: number, topic: string, kind: "snapshot" | "delta", seq: number, ts_ns: number, data: D, };
 
+export type Heartbeat = { v: number, kind: "heartbeat", ts_ns: number, };
+
 export type SystemVersionRequest = Record<symbol, never>;
 
 export type SystemVersion = { build_version: string, build_commit: string, contract_version: string, };
 
 export type SystemStatusRequest = Record<symbol, never>;
 
-export type SystemStatus = { data_state: DataState, owner: OwnerStatus, };
+export type SystemStatus = { data_state: DataState, owner?: OwnerStatus, };
 
 export type DataState = "CHECKING" | "UPDATING" | "READY";
 
 export type OwnerStatus = { state: OwnerState, earlier_install: boolean, };
 
 export type OwnerState = "NONE" | "PRESENT" | "SECRET_MISSING";
+
+export type StartFailure = { start_failed: string, };
 
 export type OwnerCreate = { password: string, password_again: string, };
 
@@ -33,6 +37,8 @@ export type SignedIn = { recovery_code?: string, command_id: string, };
 export type SessionLogout = Record<symbol, never>;
 
 export type OwnerConfirmRecoveryCode = { recovery_code: string, };
+
+export type OwnerFinishSetup = { show_again: boolean, };
 
 export type Reauth = { password: string, };
 
@@ -50,21 +56,21 @@ export type ConfigSaveDraft = { values: { [key in string]: SettingValue }, };
 
 export type ConfigDraftSaved = { draft_hash: string, command_id: string, };
 
-export type ConfigApply = { draft_hash: string, };
+export type ConfigApply = { draft_hash: string, reauth: Reauth | null, };
 
 export type ConfigSnapshot = { version: number, waiting: Array<ConfigWaitingItem>, };
 
 export type ConfigInForceItem = { field: string, value: SettingValue, version: number, };
 
-export type ConfigOutcome = { "state": "APPLIED", version: number, applied_ts_ns: number, waiting: Array<ConfigWaitingItem>, } | { "state": "REJECTED", reason_code: string, evidence: Record<string, unknown>, } | { "state": "IN_FORCE", fields: Array<ConfigInForceItem>, };
+export type ConfigOutcome = { "state": "APPLIED", command_id: string | null, version: number, applied_ts_ns: number, waiting: Array<ConfigWaitingItem>, } | { "state": "REJECTED", command_id: string | null, reason_code: string, evidence: Record<string, unknown>, } | { "state": "IN_FORCE", fields: Array<ConfigInForceItem>, };
 
-export type TopicCall = { "op": "subscribe" } & TopicList | { "op": "unsubscribe" } & TopicList | { "op": "resync" } & OneTopic;
+export type TopicCall = { "op": "subscribe" } & TopicList | { "op": "unsubscribe" } & TopicList | { "op": "resync" } & OneTopic | { "op": "heartbeat" } & NoFields;
 
 export type TopicList = { topics: Array<Topic>, };
 
 export type OneTopic = { topic: Topic, };
 
-export type Topic = "config" | `quotes:${string}` | `${"chain" | "bars"}:${string}:${string}`;
+export type Topic = "config" | "mode" | "safety" | "studio" | `quotes:${string}` | `${"chain" | "bars"}:${string}:${string}`;
 
 export type OptionSide = "CALL" | "PUT";
 
@@ -234,13 +240,15 @@ export type DefinitionsRequest = { kind: DefinitionKind | null, state: "DRAFT" |
 
 export type Definitions = { definitions: Array<DefinitionRow>, };
 
-export type DefinitionRow = { id: string, kind: DefinitionKind, name: string, state: "DRAFT" | "ACTIVE" | "PAUSED" | "ARCHIVED", version: number, draft_version: number | null, live_approved: boolean | null, open_trades: number | null, sentence: string, };
+export type DefinitionRow = { id: string, kind: DefinitionKind, name: string, state: "DRAFT" | "ACTIVE" | "PAUSED" | "ARCHIVED", version: number, draft_version: number | null, live_approved: boolean | null, open_trades: number | null, sentence: string, problem: DefinitionProblem | null, };
+
+export type DefinitionProblem = { reason_code: string, message: string, };
 
 export type DefinitionRequest = { id: string, };
 
-export type DefinitionDetail = { body: DefinitionBody, versions: Array<AppliedVersion>, history: Array<LifecycleStep>, id: string, kind: DefinitionKind, name: string, state: "DRAFT" | "ACTIVE" | "PAUSED" | "ARCHIVED", version: number, draft_version: number | null, live_approved: boolean | null, open_trades: number | null, sentence: string, };
+export type DefinitionDetail = { body: DefinitionBody | null, versions: Array<AppliedVersion>, history: Array<LifecycleStep>, id: string, kind: DefinitionKind, name: string, state: "DRAFT" | "ACTIVE" | "PAUSED" | "ARCHIVED", version: number, draft_version: number | null, live_approved: boolean | null, open_trades: number | null, sentence: string, problem: DefinitionProblem | null, };
 
-export type AppliedVersion = { version: number, cause: DefinitionCause, applied: string, live_approved: boolean | null, body: DefinitionBody, };
+export type AppliedVersion = { version: number, cause: DefinitionCause, applied: string, live_approved: boolean | null, body: DefinitionBody | null, problem: DefinitionProblem | null, };
 
 export type DefinitionCause = "OWNER_EDIT" | "ROLLBACK" | "RESTORE" | "IMPORT" | "TEMPLATE";
 
@@ -350,13 +358,13 @@ export type PreviewSkipped = { code: "INSUFFICIENT_BARS" | "STALE" | "NO_BARS" |
 
 export type ConditionTally = { gate: PreviewGateName, path: Array<number>, type: string, on: string, frame: "1m" | "2m" | "5m" | "10m" | "15m" | "30m" | "1h" | "1d", pass: number, fail: number, skip: number, not_evaluated: number, };
 
-export type StudioChange = { id: string, kind: DefinitionKind, name: string, version: number, } & ({ "state": "DRAFT" } & DefinitionStanding | { "state": "ACTIVE" } & DefinitionStanding | { "state": "PAUSED" } & DefinitionStanding | { "state": "ARCHIVED" } & DefinitionStanding | { "state": "RENAMED" } & DefinitionStanding | { "state": "APPLIED", config_version: number, live_approved: boolean | null, } | { "state": "VALIDATED", draft_version: number, warmup_bars: { [key in string]: number }, slot_use: SlotUse, draft_hash: string, } | { "state": "REJECTED", reason_code: string, evidence: Record<string, unknown>, });
+export type StudioChange = { id: string, kind: DefinitionKind, name: string, version: number, } & ({ "state": "DRAFT" } & DefinitionStanding | { "state": "ACTIVE" } & DefinitionStanding | { "state": "PAUSED" } & DefinitionStanding | { "state": "ARCHIVED" } & DefinitionStanding | { "state": "RENAMED" } & DefinitionStanding | { "state": "APPLIED", config_version: number, live_approved: boolean | null, } | { "state": "VALIDATED", draft_version: number, warmup_bars: { [key in string]: number }, slot_use: SlotUse | null, draft_hash: string, } | { "state": "REJECTED", reason_code: string, evidence: Record<string, unknown>, });
 
-export type StudioOutcome = { "state": "DRAFT" } & DefinitionStanding | { "state": "ACTIVE" } & DefinitionStanding | { "state": "PAUSED" } & DefinitionStanding | { "state": "ARCHIVED" } & DefinitionStanding | { "state": "RENAMED" } & DefinitionStanding | { "state": "APPLIED", config_version: number, live_approved: boolean | null, } | { "state": "VALIDATED", draft_version: number, warmup_bars: { [key in string]: number }, slot_use: SlotUse, draft_hash: string, } | { "state": "REJECTED", reason_code: string, evidence: Record<string, unknown>, };
+export type StudioOutcome = { "state": "DRAFT" } & DefinitionStanding | { "state": "ACTIVE" } & DefinitionStanding | { "state": "PAUSED" } & DefinitionStanding | { "state": "ARCHIVED" } & DefinitionStanding | { "state": "RENAMED" } & DefinitionStanding | { "state": "APPLIED", config_version: number, live_approved: boolean | null, } | { "state": "VALIDATED", draft_version: number, warmup_bars: { [key in string]: number }, slot_use: SlotUse | null, draft_hash: string, } | { "state": "REJECTED", reason_code: string, evidence: Record<string, unknown>, };
 
-export type DefinitionStanding = { draft_version: number | null, live_approved: boolean | null, open_trades: number | null, };
+export type DefinitionStanding = { draft_version: number | null, live_approved: boolean | null, open_trades: number | null, reason_code: string | null, };
 
-export type SlotUse = { current: number, adds: number, limit: number | null, };
+export type SlotUse = { current: number, adds: number, limit: number, };
 
 export type EvaluatedDefinition = { id: string, version: number, name: string, };
 
@@ -514,7 +522,7 @@ export type Receipt = { receipt_id: string, trade_id: string, revision: number, 
 
 export type ReceiptStatus = { "status": "PROVISIONAL" } | { "status": "FINAL" } | { "status": "VOID" } | { "status": "REVISED", "before": ReceiptFigures };
 
-export type ReceiptFigures = { lots: Array<ReceiptLot>, entry_vwap: string, exit_vwap: string, gross: Amount, fees: Amount, fees_estimated: Amount, net: Amount, premium: Amount, return_on_premium_pct: string | null, gross_return_on_premium_pct: string | null, first_entry: string, last_exit: string, hold_s: number, };
+export type ReceiptFigures = { lots: Array<ReceiptLot>, entry_vwap: string | null, exit_vwap: string | null, gross: Amount, fees: Amount, fees_estimated: Amount, net: Amount, premium: Amount, return_on_premium_pct: string | null, gross_return_on_premium_pct: string | null, first_entry: string, last_exit: string, hold_s: number, };
 
 export type ReceiptLot = { opened_by: string, closed_by: Array<string>, qty: string, cost: string, exit_vwap: string, realized: Amount, hold_s: number, };
 

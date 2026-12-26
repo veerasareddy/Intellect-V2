@@ -111,6 +111,16 @@ current; the UI does not poll for data that a topic carries (REQ-API-004).
 | `POST /api/studio/definitions/{id}/preview` | Config (Studio) | one-off | `COMMAND studio.preview` | Always the Rust replay engine |
 | `POST /api/studio/definitions/{id}/apply` | Config (Studio) | one-off | `COMMAND studio.apply` | |
 
+## Moved to the engine
+
+A page that has moved asks the engine inside the app and calls nothing on `/api`; in a plain
+browser it says that it needs the app. The rows above stay as the audit found them.
+
+| Page | Task | Asks | No longer calls |
+|---|---|---|---|
+| Options | M1-73 | `QUERY market.intelligence` every 5 s, `QUERY market.history_readiness` every 10 s, `EVENT quotes:<symbol>` of the chosen instrument | `GET /api/market/intelligence`, `GET /api/health/option-readiness` (the Dashboard still does) |
+| Manual, upper half | M1-79 | `EVENT quotes:<symbol>` for SPX, SPY, QQQ and VIX, `QUERY market.history_readiness` every 10 s, `QUERY market.expiries` every 30 s, `QUERY market.chain` and `QUERY market.bars` every 2 s, `QUERY market.context` every 5 s | Nothing on its own: `GET /api/manual` still feeds the ticket and the lower half (M1-80) |
+
 ## Totals
 
 | | Rows |

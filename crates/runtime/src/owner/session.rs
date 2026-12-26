@@ -88,15 +88,31 @@ impl SharedSession {
     /// The same for a call that a locked app refuses. It is no use of the session: that is for
     /// `renew` to say.
     pub fn while_open<T>(&self, call: &str, work: impl FnOnce(u64) -> T) -> Result<T, Reason> {
-        self.with(|open| open.map(work)).ok_or_else(|| {
-            let evidence = [("operation", EvidenceValue::Text(call.to_owned()))];
-            Reason::new(ReasonCode::NotLoggedIn, evidence)
-        })
+        let done = self.with(|open| open.map(work));
+        done.ok_or_else(|| not_logged_in(call))
+    }
+
+    /// The check in front of an operation that is done on the thread of its caller. It moves the
+    /// end of the session.
+    pub fn used_for(&self, operation: &str) -> Result<(), Reason> {
+        let mut session = self.locked();
+        // Under one lock, so a sign-out in between is not undone.
+        if !session.is_open(&*self.clock, self.hours()) {
+            session.end();
+            return Err(not_logged_in(operation));
+        }
+        session.renew(&*self.clock, self.hours());
+        Ok(())
     }
 
     fn locked(&self) -> MutexGuard<'_, Session> {
         self.session.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+fn not_logged_in(call: &str) -> Reason {
+    let evidence = [("operation", EvidenceValue::Text(call.to_owned()))];
+    Reason::new(ReasonCode::NotLoggedIn, evidence)
 }
 
 #[cfg(test)]
@@ -177,6 +193,27 @@ mod tests {
         assert_eq!(number(), None);
         session.renew();
         assert!(number().is_some() && number() != second);
+    }
+
+    #[test]
+    fn a_use_moves_the_end_of_an_open_session_and_opens_none() {
+        let clock = Arc::new(VirtualClock::new(TsNs(0), MonoNs(0)));
+        let session = SharedSession::new(clock.clone(), InForce::shipped());
+        let refused = session.used_for("mode.get").unwrap_err();
+        assert_eq!(refused.code, ReasonCode::NotLoggedIn);
+        assert!(refused.fits_schema());
+        assert_eq!(session.with(|open| open), None);
+
+        session.renew();
+        clock.set(TsNs(LIFETIME_NS - 1), MonoNs(0));
+        session.used_for("mode.get").unwrap();
+        clock.set(TsNs(2 * LIFETIME_NS - 2), MonoNs(0));
+        session.used_for("mode.get").unwrap();
+        clock.set(TsNs(3 * LIFETIME_NS), MonoNs(0));
+        assert!(session.used_for("mode.get").is_err());
+        // Once over, it stays over.
+        clock.set(TsNs(1), MonoNs(1));
+        assert!(session.used_for("mode.get").is_err());
     }
 
     #[test]

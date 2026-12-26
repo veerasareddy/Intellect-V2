@@ -53,8 +53,8 @@ type Event = TopicEvent<ConfigSnapshot, ConfigOutcome>
 const ok = <T,>(data: T): Answer<T> => ({ kind: 'answer', data })
 const holds = (value: number): Answer<ConfigSection> => ok({ version: 1, values: { 'backups.keep': value }, waiting: [] })
 const down: Answer<never> = { kind: 'bridge_error', message: 'ipc down' }
-const applied: Event = { kind: 'delta', data: { state: 'APPLIED', version: 2, applied_ts_ns: 1, waiting: [] } }
-const rejected: Event = { kind: 'delta', data: { state: 'REJECTED', reason_code: 'CONFIG_VALIDATION_FAILED', evidence: { problems: [{ field: 'backups.keep', problem: '2 is outside the bounds 3 to 90' }] } } }
+const applied: Event = { kind: 'delta', data: { state: 'APPLIED', command_id: 'b', version: 2, applied_ts_ns: 1, waiting: [] } }
+const rejected: Event = { kind: 'delta', data: { state: 'REJECTED', command_id: 'b', reason_code: 'CONFIG_VALIDATION_FAILED', evidence: { problems: [{ field: 'backups.keep', problem: '2 is outside the bounds 3 to 90' }] } } }
 const reason = '2 is outside the bounds 3 to 90 (CONFIG_VALIDATION_FAILED)'
 
 function fakeEngine() {
@@ -395,9 +395,8 @@ describe('inside the app: a save', () => {
     expect(text()).not.toContain('it is not known')
   })
 
-  it('keeps what was typed after a save that was not confirmed, when its outcome comes late', async () => {
+  it('keeps what was typed after a save, when its outcome comes late', async () => {
     const engine = await inside()
-    engine.apply.mockResolvedValue(down)
     await save('15')
     type(keep(), '30')
     await engine.push(applied)
@@ -409,7 +408,6 @@ describe('inside the app: a save', () => {
 
   it('marks the row with a late refusal only while the edit is what was sent', async () => {
     const engine = await inside()
-    engine.apply.mockResolvedValue(down)
     await save('2')
     type(keep(), '30')
     await engine.push(rejected)

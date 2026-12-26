@@ -3,9 +3,11 @@
 //! The values inside are the types of `core`. Their text on the wire is made and read here, because
 //! the serde form in `core` is that of the journal.
 
+pub use intellect_core::id::canonical_text;
+
 use intellect_core::id::{CommandId, IdError, IdempotencyKey};
 use intellect_core::num::{NumError, Px};
-use intellect_core::reason::{Reason, ReasonCode};
+use intellect_core::reason::{Evidence, Reason, ReasonCode};
 use intellect_core::time::TsNs;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -97,20 +99,6 @@ pub(crate) fn read_id<T>(text: &str, id: fn([u8; 16]) -> Result<T, IdError>) -> 
         .ok_or_else(|| "not the lower-case text of a version-7 UUID".to_owned())
 }
 
-/// The canonical text of a UUID: lower-case, in groups of 8, 4, 4, 4 and 12.
-pub fn canonical_text(uuid: &[u8; 16]) -> String {
-    let number = u128::from_be_bytes(*uuid);
-    let group = |shift: u32| (number >> shift) & 0xffff;
-    format!(
-        "{:08x}-{:04x}-{:04x}-{:04x}-{:012x}",
-        number >> 96,
-        group(80),
-        group(64),
-        group(48),
-        number & 0xffff_ffff_ffff
-    )
-}
-
 // `with` modules and not `serialize_with`: `ts-rs` knows only `with`.
 
 /// Reads a price of a command body, with `#[serde(with = "px_text")]`: a decimal string, never a
@@ -186,6 +174,14 @@ impl Refusal {
         Self::new(ReasonCode::InvalidShape, evidence.into_iter().collect())
     }
 
+    /// The same refusal for `operation`, which has made the refused one on behalf of its caller.
+    pub fn for_operation(mut self, operation: &str) -> Self {
+        if let Some(named) = self.evidence.get_mut("operation") {
+            *named = operation.into();
+        }
+        Self::new(self.reason_code, self.evidence)
+    }
+
     /// What the request names is not there. `kind` is a plain noun.
     pub fn unknown_id(kind: &str, id: String) -> Self {
         let evidence = [("kind", kind.to_owned()), ("id", id)];
@@ -222,12 +218,23 @@ impl fmt::Display for Refusal {
 
 impl From<Reason> for Refusal {
     fn from(reason: Reason) -> Self {
-        let evidence = reason.evidence.into_iter().map(|(name, value)| {
-            // Every kind of evidence has a form in JSON, so none becomes the default, `null`.
-            (name, to_value(value).unwrap_or_default())
-        });
-        Self::new(reason.code, evidence.collect())
+        Self::new(reason.code, in_json(reason.evidence))
     }
+}
+
+impl From<Reason> for ShownReason {
+    fn from(reason: Reason) -> Self {
+        Self::new(reason.code, &in_json(reason.evidence))
+    }
+}
+
+/// The evidence of a reason as a refusal has it.
+pub fn in_json(evidence: Evidence) -> Map<String, Value> {
+    let evidence = evidence.into_iter().map(|(name, value)| {
+        // Every kind of evidence has a form in JSON, so none becomes the default, `null`.
+        (name, to_value(value).unwrap_or_default())
+    });
+    evidence.collect()
 }
 
 /// The template with the values of the evidence in their places. `{count}`, which no schema has, is
@@ -309,6 +316,28 @@ impl<D> EventEnvelope<D> {
             seq,
             ts_ns,
             data,
+        }
+    }
+}
+
+/// Tells a page every 2 s that the engine is there. It belongs to no topic, so it has no `seq`, and
+/// it comes on the channel of the oldest subscription of the page.
+#[derive(Debug, Serialize, TS)]
+pub struct Heartbeat {
+    v: u8,
+    #[ts(type = r#""heartbeat""#)]
+    kind: &'static str,
+    #[serde(with = "ts_ns_integer")]
+    #[ts(as = "i64")]
+    ts_ns: TsNs,
+}
+
+impl Heartbeat {
+    pub fn at(ts_ns: TsNs) -> Self {
+        Self {
+            v: 1,
+            kind: "heartbeat",
+            ts_ns,
         }
     }
 }
@@ -650,6 +679,35 @@ mod tests {
             .replace('…', "");
         expected.retain(|symbol| !symbol.is_whitespace());
         assert_eq!(format!("{snapshot}{delta}"), expected);
+    }
+
+    #[test]
+    fn a_refusal_names_the_operation_that_its_caller_has_made() {
+        let written = |refusal: Refusal| serde_json::to_value(refusal).unwrap();
+        let locked = |operation: &str| {
+            let operation = EvidenceValue::Text(operation.to_owned());
+            Refusal::from(Reason::new(
+                ReasonCode::NotLoggedIn,
+                [("operation", operation)],
+            ))
+        };
+        let renamed = locked("subscribe").for_operation("heartbeat");
+        assert_eq!(written(renamed), written(locked("heartbeat")));
+        // One that names no operation stays as it is.
+        let shape = || Refusal::invalid_shape("op", "why");
+        let same = shape().for_operation("heartbeat");
+        assert_eq!(written(same), written(shape()));
+    }
+
+    #[test]
+    fn a_heartbeat_has_no_topic_and_no_seq() {
+        let heartbeat = serde_json::to_string(&Heartbeat::at(TsNs(1_762_960_000_123_000_000)));
+        let written = r#"{"v":1,"kind":"heartbeat","ts_ns":1762960000123000000}"#;
+        assert_eq!(heartbeat.unwrap(), written);
+        assert_eq!(
+            Heartbeat::decl(&typescript_config()),
+            "type Heartbeat = { v: number, kind: \"heartbeat\", ts_ns: number, };"
+        );
     }
 
     #[test]

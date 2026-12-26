@@ -11,6 +11,8 @@
 //! A quantity counts at once, also when its money cannot be booked. Then the execution has no
 //! entry, what it opened has no cost, and neither has a sell of that an entry (ADR-0052).
 
+pub(super) mod at_risk;
+
 use super::settlement::{Ending, Outcome, Part, Shares};
 use intellect_core::contract::{AllocationId, ExposureKey, Holding, OptionSeries};
 use intellect_core::enums::{Book, Side};
@@ -27,8 +29,8 @@ use intellect_core::trading_types::{
 use std::mem;
 use std::num::NonZeroU32;
 
-#[derive(Debug, Default)]
-#[cfg_attr(test, derive(Clone, PartialEq))]
+#[derive(Clone, Debug, Default)]
+#[cfg_attr(test, derive(PartialEq))]
 pub(super) struct Ledger {
     allocations: Vec<Allocation>,
     /// Executions that no order has taken, so they have moved nothing. A venue can report one
@@ -52,8 +54,8 @@ struct Unmatched {
 }
 
 /// The share of one trade in one contract.
-#[derive(Debug)]
-#[cfg_attr(test, derive(Clone, PartialEq))]
+#[derive(Clone, Debug)]
+#[cfg_attr(test, derive(PartialEq))]
 pub(super) struct Allocation {
     pub(super) id: AllocationId,
     pub(super) book: Book,
@@ -660,57 +662,14 @@ impl Ledger {
         chain: &[TradeId],
         schedule: &FeeSchedule,
     ) -> Option<Vec<Event>> {
-        let newest = *chain.last()?;
-        let mut estimates = Vec::new();
-        // The least and the most of an order count once for all that it filled.
-        let mut fills: Vec<(&Execution, Fill)> = Vec::new();
-        for allocation in self.of_chain(chain) {
-            let mut held: i64 = 0;
-            for execution in &allocation.executions {
-                let closes = held.signum() == -execution.qty.signum();
-                held += execution.qty;
-                let is_it = |(it, _): &(&Execution, Fill)| is_same(&it.key, &execution.key);
-                // A correction can have left a part of it to each trade. For its order it is one.
-                let qty = self.taken(chain, &execution.key);
-                if execution.qty == 0 || qty == 0 || fills.iter().any(is_it) {
-                    continue;
-                }
-                let is_open = allocation.id.trade_id == newest && !self.has_fees(&execution.key);
-                let order_id = match execution.source {
-                    Source::Order(order_id) => order_id,
-                    Source::Expiry(ending) => {
-                        // One amount for the whole outcome, whoever shares it.
-                        estimates.extend(is_open.then(|| FeeReport {
-                            key: execution.key.clone(),
-                            commission: ending.fee(schedule),
-                            exchange: Some(allocation.money(0)),
-                        }));
-                        continue;
-                    }
-                };
-                let fill = Fill {
-                    qty: Qty::new(qty.abs()),
-                    px: execution.px?,
-                };
-                if is_open {
-                    let is_of_order =
-                        |(it, _): &&(&Execution, Fill)| it.source == Source::Order(order_id);
-                    let of_order = fills.iter().filter(is_of_order);
-                    let earlier: Vec<Fill> = of_order.map(|(_, fill)| *fill).collect();
-                    let side = if qty > 0 { Side::Buy } else { Side::Sell };
-                    let multiplier = allocation.series.multiplier;
-                    let fees = schedule.of_execution((side, closes), multiplier, &earlier, fill);
-                    let fees = fees.ok()?;
-                    estimates.push(FeeReport {
-                        key: execution.key.clone(),
-                        commission: fees.commission,
-                        exchange: Some(fees.exchange),
-                    });
-                }
-                fills.push((execution, fill));
-            }
-        }
-        let allocation = self.get_mut(newest)?;
+        let of_chain: Vec<_> = self.of_chain(chain).collect();
+        let estimates = estimates(
+            &of_chain,
+            *chain.last()?,
+            &|key| self.has_fees(key),
+            schedule,
+        )?;
+        let allocation = self.get_mut(*chain.last()?)?;
         let all = estimates.iter().map(|it| volume(parts(it)));
         if !allocation.has_room(all.fold(0, u128::saturating_add), 0) {
             return None;
@@ -1208,6 +1167,67 @@ const fn signed(report: &ExecutionReport) -> i64 {
 
 pub(super) fn times(qty: i64, px: Px) -> Amount {
     i128::from(qty) * i128::from(px.micros())
+}
+
+/// What the fee table says for each execution of the newest trade of a chain whose fees nobody has
+/// named (09 §5). It books nothing.
+fn estimates(
+    chain: &[&Allocation],
+    newest: TradeId,
+    has_fees: &dyn Fn(&ExecKey) -> bool,
+    schedule: &FeeSchedule,
+) -> Option<Vec<FeeReport>> {
+    let mut estimates = Vec::new();
+    // The least and the most of an order count once for all that it filled.
+    let mut fills: Vec<(&Execution, Fill)> = Vec::new();
+    for allocation in chain {
+        let mut held: i64 = 0;
+        for execution in &allocation.executions {
+            let closes = held.signum() == -execution.qty.signum();
+            held += execution.qty;
+            let is_it = |(it, _): &(&Execution, Fill)| is_same(&it.key, &execution.key);
+            // A correction can have left a part of it to each trade. For its order it is one.
+            let all = chain.iter().filter_map(|it| it.part(&execution.key));
+            let qty: i64 = all.map(|part| part.qty).sum();
+            if execution.qty == 0 || qty == 0 || fills.iter().any(is_it) {
+                continue;
+            }
+            let is_open = allocation.id.trade_id == newest && !has_fees(&execution.key);
+            let order_id = match execution.source {
+                Source::Order(order_id) => order_id,
+                Source::Expiry(ending) => {
+                    // One amount for the whole outcome, whoever shares it.
+                    estimates.extend(is_open.then(|| FeeReport {
+                        key: execution.key.clone(),
+                        commission: ending.fee(schedule),
+                        exchange: Some(allocation.money(0)),
+                    }));
+                    continue;
+                }
+            };
+            let fill = Fill {
+                qty: Qty::new(qty.abs()),
+                px: execution.px?,
+            };
+            if is_open {
+                let is_of_order =
+                    |(it, _): &&(&Execution, Fill)| it.source == Source::Order(order_id);
+                let of_order = fills.iter().filter(is_of_order);
+                let earlier: Vec<Fill> = of_order.map(|(_, fill)| *fill).collect();
+                let side = if qty > 0 { Side::Buy } else { Side::Sell };
+                let multiplier = allocation.series.multiplier;
+                let fees = schedule.of_execution((side, closes), multiplier, &earlier, fill);
+                let fees = fees.ok()?;
+                estimates.push(FeeReport {
+                    key: execution.key.clone(),
+                    commission: fees.commission,
+                    exchange: Some(fees.exchange),
+                });
+            }
+            fills.push((execution, fill));
+        }
+    }
+    Some(estimates)
 }
 
 /// The commission and the exchange fees. A venue that names one sum names it as the commission.

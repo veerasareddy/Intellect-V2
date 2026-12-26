@@ -11,7 +11,7 @@
 .env { display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: 4px; vertical-align: middle; font-size: 8px; font-weight: 700; letter-spacing: 0.9px; color: #0f172a; background: #22c55e; box-shadow: 0 0 20px #22c55e22; }
 .env[data-live='true'] { background: #c9a84c; box-shadow: 0 0 20px #c9a84c22; }
 .subtitle { font-size: 10px; line-height: 1.25; color: #94a3b8; }
-.chips { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-top: 5px; }
+.chips { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 6px; margin-top: 5px; }
 .nav { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin-top: 5px; }
 .nav button { padding: 0; border: 0; background: transparent; font: inherit; font-size: 9px; font-weight: 600; letter-spacing: 0.5px; color: #64748b; cursor: pointer; }
 .nav button:hover { color: #cbd5e1; }

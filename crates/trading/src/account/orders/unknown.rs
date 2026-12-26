@@ -17,7 +17,7 @@ use intellect_core::event::{
     Event, LateFillWatchReleased, OrderNotAccepted, OrderOwnerAcknowledged,
     OrderResolvedOffPlatform, VenueOrdersCompared, WatchEvidence,
 };
-use intellect_core::id::{IdError, OrderId};
+use intellect_core::id::{EventId, IdError, OrderId};
 use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
 use intellect_core::scope::AccountRef;
 use intellect_core::time::{MonoNs, TsNs};
@@ -479,13 +479,51 @@ impl Orders {
         if names_in_the_answer(turn) && self.holds_back(contract, side, new.purpose) {
             return Some(submit_hold(turn));
         }
-        if new.purpose != OrderPurpose::Entry || !self.is_unsure_of(contract) {
+        if new.purpose != OrderPurpose::Entry {
             return None;
         }
+        self.unsure_of(contract, turn)
+    }
+
+    /// What speaks against more contracts or a higher limit for this entry, as it does against a
+    /// new entry.
+    pub(in crate::account) fn reason_against_raise(
+        &self,
+        order_id: OrderId,
+        turn: &Turn,
+    ) -> Option<Reason> {
+        self.unsure_of(&self.get(order_id)?.created().contract, turn)
+    }
+
+    /// What may have come since the command of this record was decided (T-FSM-233, T-FSM-252): the
+    /// session of a new order is over, or nobody knows any more what became of another order on the
+    /// contract that it adds to.
+    pub(in crate::account) fn reason_against_release(
+        &self,
+        record: EventId,
+        turn: &Turn,
+    ) -> Option<Reason> {
+        let mut orders = self.orders.iter();
+        let order = orders.find(|it| it.held.as_ref().is_some_and(|held| held.record == record))?;
+        let created = order.created();
+        let is_new = order.known.is_created();
+        if is_new {
+            let underlying = created.contract.contract_id.underlying();
+            if let Err(closed) = (turn.wiring.session)(underlying, turn.ts_ns) {
+                return Some(closed.reason(underlying, "Nothing to do: the order was not sent."));
+            }
+        }
+        let is_entry = is_new && created.purpose == OrderPurpose::Entry;
+        let adds = is_entry || self.end_of_raise(record).is_some();
+        adds.then(|| self.unsure_of(&created.contract, turn))?
+    }
+
+    fn unsure_of(&self, contract: &OrderContract, turn: &Turn) -> Option<Reason> {
         let venue = EvidenceValue::Text(turn.venue().to_owned());
-        let contract = EvidenceValue::Text(contract.contract_id.to_string());
-        let evidence = [("venue", venue), ("contract", contract)];
-        Some(Reason::new(ReasonCode::OrderUnknown, evidence))
+        let named = EvidenceValue::Text(contract.contract_id.to_string());
+        let evidence = [("venue", venue), ("contract", named)];
+        let is_unsure = self.is_unsure_of(contract);
+        is_unsure.then(|| Reason::new(ReasonCode::OrderUnknown, evidence))
     }
 
     /// Looks for the orders without a name among all that the venue has (05 §1a, rule 3). `answer`

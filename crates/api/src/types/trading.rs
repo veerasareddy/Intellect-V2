@@ -815,9 +815,9 @@ pub enum ReceiptStatus {
 #[derive(Debug, Serialize, TS)]
 pub struct ReceiptFigures {
     pub lots: Vec<ReceiptLot>,
-    // Both weighted by the quantity.
-    pub entry_vwap: Text<Px>,
-    pub exit_vwap: Text<Px>,
+    // Both weighted by the quantity. `None` when the venue took back every execution of the trade.
+    pub entry_vwap: Option<Text<Px>>,
+    pub exit_vwap: Option<Text<Px>>,
     pub gross: Amount,
     pub fees: Amount,
     // The part of `fees` that the broker has not reported yet.
@@ -2438,8 +2438,8 @@ mod tests {
                 realized: usd("1000"),
                 hold_s: 540,
             }],
-            entry_vwap: px("4.01"),
-            exit_vwap: px("5.02"),
+            entry_vwap: Some(px("4.01")),
+            exit_vwap: Some(px("5.02")),
             gross: usd("1010"),
             fees: usd("6.5"),
             fees_estimated: usd("1.3"),
@@ -2507,6 +2507,8 @@ mod tests {
         let by_hand = Receipt {
             strategy: None,
             figures: ReceiptFigures {
+                entry_vwap: None,
+                exit_vwap: None,
                 return_on_premium_pct: None,
                 gross_return_on_premium_pct: None,
                 ..figures("1003.5")
@@ -2515,6 +2517,8 @@ mod tests {
         };
         let mut expected = of("VOID");
         expected["strategy"] = Value::Null;
+        expected["figures"]["entry_vwap"] = Value::Null;
+        expected["figures"]["exit_vwap"] = Value::Null;
         expected["figures"]["return_on_premium_pct"] = Value::Null;
         expected["figures"]["gross_return_on_premium_pct"] = Value::Null;
         let receipts = vec![by_hand];

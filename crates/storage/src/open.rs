@@ -9,9 +9,16 @@ use std::path::Path;
 
 const MAIN_0001: &str = include_str!("../migrations/main/0001_journal_and_config.sql");
 const MAIN_0002: &str = include_str!("../migrations/main/0002_update_state.sql");
+const MAIN_0003: &str = include_str!("../migrations/main/0003_decisions_definitions_and_state.sql");
+const MAIN_0004: &str = include_str!("../migrations/main/0004_trades_orders_and_ledger.sql");
 
 /// In the order of their numbers. The file holds in `user_version` how many it has.
-pub(crate) const MAIN: &[M] = &[M::up(MAIN_0001), M::up(MAIN_0002)];
+pub(crate) const MAIN: &[M] = &[
+    M::up(MAIN_0001),
+    M::up(MAIN_0002),
+    M::up(MAIN_0003),
+    M::up(MAIN_0004),
+];
 
 /// The connection of the journal writer, on a file that has every migration of this build. The
 /// file is created if it is missing. One that lacks a migration is refused: only the update by hand
@@ -67,6 +74,8 @@ fn configured(db: Connection, system: &str) -> Result<Connection, OpenError> {
     // Only macOS has `F_FULLFSYNC`.
     set(&db, "fullfsync", i64::from(system == "macos"))?;
     set(&db, "foreign_keys", 1)?;
+    // With it the triggers of a table that only grows also stop an insert that replaces a row.
+    set(&db, "recursive_triggers", 1)?;
     set(&db, "wal_autocheckpoint", 0)?;
     Ok(db)
 }
@@ -171,12 +180,14 @@ mod tests {
         db.pragma_query_value(None, name, |row| row.get(0)).unwrap()
     }
 
-    /// `synchronous` (2 is FULL), `fullfsync`, `foreign_keys` and `wal_autocheckpoint`.
-    fn settings(db: &Connection) -> [i64; 4] {
+    /// `synchronous` (2 is FULL), `fullfsync`, `foreign_keys`, `recursive_triggers` and
+    /// `wal_autocheckpoint`.
+    fn settings(db: &Connection) -> [i64; 5] {
         let names = [
             "synchronous",
             "fullfsync",
             "foreign_keys",
+            "recursive_triggers",
             "wal_autocheckpoint",
         ];
         names.map(|name| pragma(db, name))
@@ -220,7 +231,7 @@ mod tests {
         let db = write_connection(&temp.file()).unwrap();
         assert_eq!(pragma::<String>(&db, "journal_mode"), "wal");
         let full_fsync = i64::from(cfg!(target_os = "macos"));
-        assert_eq!(settings(&db), [2, full_fsync, 1, 0]);
+        assert_eq!(settings(&db), [2, full_fsync, 1, 1, 0]);
     }
 
     #[test]
@@ -232,6 +243,7 @@ mod tests {
                 ("synchronous", 1),
                 ("fullfsync", 1 - full_fsync),
                 ("foreign_keys", 0),
+                ("recursive_triggers", 0),
                 ("wal_autocheckpoint", 1000),
             ];
             for (name, value) in opposite {
@@ -239,7 +251,7 @@ mod tests {
             }
             assert_eq!(settings(&db), opposite.map(|(_, value)| value));
             let db = configured(db, system).unwrap();
-            assert_eq!(settings(&db), [2, full_fsync, 1, 0], "{system}");
+            assert_eq!(settings(&db), [2, full_fsync, 1, 1, 0], "{system}");
         }
     }
 
@@ -251,6 +263,18 @@ mod tests {
         assert_eq!(error.to_string(), message);
     }
 
+    /// A statement of 10, with the comment above it and the one behind its end.
+    fn statement(start: &str) -> String {
+        let (before, after) = SPEC.split_once(&format!("\n{start}")).unwrap();
+        let (statement, after) = after.split_once(");").unwrap();
+        let behind = after.lines().next().unwrap();
+        let above = before.lines().rev();
+        let mut above: Vec<&str> = above.take_while(|line| line.starts_with("--")).collect();
+        above.reverse();
+        above.push(start);
+        format!("\n{}{statement});{behind}\n", above.join("\n"))
+    }
+
     #[test]
     fn the_schema_holds_the_statements_of_10_word_for_word_and_nothing_unnamed() {
         for start in ["CREATE TABLE journal (", "CREATE TABLE config_effective ("] {
@@ -258,18 +282,76 @@ mod tests {
             let (statements, _) = statements.split_once("```").unwrap();
             assert!(MAIN_0001.contains(&format!("\n{start}{statements}")));
         }
+        let of_0003 = "decisions trade_windows alert_inbox definitions definition_versions \
+                       definition_refs evaluation_plans plan_members";
+        let of_0004 = "trades orders order_contract_refs native_order_ids native_host_ids \
+                       executions lots broker_positions allocations exposure_reservations \
+                       ledger_entries ledger_lines receipts shield_state config_receipts";
+        for (migration, tables) in [(MAIN_0003, of_0003), (MAIN_0004, of_0004)] {
+            for table in tables.split(' ') {
+                let statement = statement(&format!("CREATE TABLE {table} ("));
+                assert!(migration.contains(&statement), "{statement}");
+            }
+        }
+        for index in ["native_host_ids_lookup", "journal_differences"] {
+            let statement = statement(&format!("CREATE INDEX {index} ON "));
+            assert!(MAIN_0004.contains(&statement), "{statement}");
+        }
         let temp = Temp::new("schema");
         let db = write_connection(&temp.file()).unwrap();
         let expected = [
+            "index definition_refs_target",
             "index journal_correlation",
+            "index journal_differences",
             "index journal_idempotency",
+            "index native_host_ids_lookup",
+            "table alert_inbox",
+            "table allocations",
+            "table broker_positions",
             "table config_audit",
             "table config_effective",
+            "table config_receipts",
             "table config_versions",
+            "table decisions",
+            "table definition_refs",
+            "table definition_versions",
+            "table definitions",
+            "table evaluation_plans",
+            "table executions",
+            "table exposure_reservations",
             "table journal",
+            "table ledger_entries",
+            "table ledger_lines",
+            "table lots",
+            "table mode_state",
+            "table native_host_ids",
+            "table native_order_ids",
+            "table order_contract_refs",
+            "table orders",
+            "table owner_profile",
+            "table plan_members",
+            "table receipts",
+            "table shield_state",
+            "table trade_windows",
+            "table trades",
             "table update_state",
+            "trigger definition_refs_no_delete",
+            "trigger definition_refs_no_update",
+            "trigger definition_versions_no_delete",
+            "trigger definition_versions_no_update",
+            "trigger definitions_no_delete",
+            "trigger evaluation_plans_no_delete",
+            "trigger evaluation_plans_no_update",
             "trigger journal_no_delete",
             "trigger journal_no_update",
+            "trigger ledger_entries_no_delete",
+            "trigger ledger_entries_no_update",
+            "trigger ledger_lines_no_delete",
+            "trigger ledger_lines_no_update",
+            "trigger plan_members_no_delete",
+            "trigger plan_members_no_update",
+            "trigger receipts_no_delete",
+            "trigger receipts_no_update",
         ];
         assert_eq!(objects(&db), expected);
     }
@@ -280,9 +362,88 @@ mod tests {
         let db = write_connection(&temp.file()).unwrap();
         add_journal_row(&db);
         let before = rows(&db, "journal");
-        for sql in ["UPDATE journal SET crc32c = 8", "DELETE FROM journal"] {
+        let replace = "INSERT OR REPLACE INTO journal SELECT seq, event_id, stream, stream_seq, \
+                       type, schema_version, ts_ns, mono_ns, NULL, NULL, idempotency_key, \
+                       payload, 8 FROM journal";
+        for sql in [
+            "UPDATE journal SET crc32c = 8",
+            "DELETE FROM journal",
+            replace,
+        ] {
             assert_eq!(refused(&db, sql, []), "journal is append-only", "{sql}");
             assert_eq!(rows(&db, "journal"), before, "{sql}");
+        }
+    }
+
+    /// Neither by an update nor by a delete, nor by an insert that replaces the row.
+    #[test]
+    fn t_stu_035_no_version_reference_or_plan_is_changed_and_no_definition_deleted() {
+        let temp = Temp::new("definitions");
+        let db = write_connection(&temp.file()).unwrap();
+        db.execute_batch(
+            "INSERT INTO definitions VALUES
+               ('abc', 'SCANNER', 'USER', 'n', 'DRAFT', NULL, 1, NULL, 5, 5, 1, NULL);
+             INSERT INTO definition_versions VALUES
+               ('abc', 1, '{}', 'h', 1, 'OWNER_EDIT', NULL, NULL, NULL, NULL, 'OWNER', 5);
+             INSERT INTO definition_refs VALUES ('abc', 1, 'INSTRUMENT', 'SPX');
+             INSERT INTO evaluation_plans VALUES (1, 1, 'h', NULL, 5);
+             INSERT INTO plan_members VALUES (1, 'abc', 1, 0);",
+        )
+        .unwrap();
+        for (table, column) in [
+            ("definition_versions", "body_json"),
+            ("definition_refs", "target_id"),
+            ("evaluation_plans", "plan_hash"),
+            ("plan_members", "paused"),
+        ] {
+            let before = rows(&db, table);
+            for sql in [
+                format!("UPDATE {table} SET {column} = 7"),
+                format!("DELETE FROM {table}"),
+                format!("INSERT OR REPLACE INTO {table} SELECT * FROM {table}"),
+            ] {
+                let message = refused(&db, &sql, []);
+                assert!(message.contains(" is never "), "{sql}: {message}");
+                assert_eq!(rows(&db, table), before, "{sql}");
+            }
+        }
+        let message = refused(&db, "DELETE FROM definitions", []);
+        assert_eq!(message, "a definition is never deleted");
+        db.execute("UPDATE definitions SET name = 'other'", [])
+            .unwrap();
+    }
+
+    /// REQ-ACC-002, REQ-ACC-005: also by the engine itself. A mistake is put right by a later row.
+    #[test]
+    fn t_acc_005_no_entry_line_or_receipt_is_changed_or_deleted() {
+        let temp = Temp::new("ledger");
+        let db = write_connection(&temp.file()).unwrap();
+        db.execute_batch(
+            "INSERT INTO ledger_entries VALUES
+               ('e', 'e', 'PAPER', 'ibkr', 'paper', 'A', 'USD', 5, 'DEPOSIT', NULL, NULL);
+             INSERT INTO ledger_lines VALUES ('e', 1, 'CASH', 5, 0);
+             INSERT INTO receipts VALUES ('r', 0, 't', 'PROVISIONAL', '1.00', '0.00', '0.00',
+               '1.00', 'USD', 'RETURN_ON_PREMIUM', NULL, '1.00', NULL, 5, x'00');",
+        )
+        .unwrap();
+        for (table, column, row) in [
+            ("ledger_entries", "trade_id", "a ledger entry"),
+            ("ledger_lines", "debit", "a ledger line"),
+            ("receipts", "net", "a revision of a receipt"),
+        ] {
+            let before = rows(&db, table);
+            for (sql, never) in [
+                (format!("UPDATE {table} SET {column} = 7"), "changed"),
+                (format!("DELETE FROM {table}"), "deleted"),
+                (
+                    format!("INSERT OR REPLACE INTO {table} SELECT * FROM {table}"),
+                    "deleted",
+                ),
+            ] {
+                let message = refused(&db, &sql, []);
+                assert_eq!(message, format!("{row} is never {never}"), "{sql}");
+                assert_eq!(rows(&db, table), before, "{sql}");
+            }
         }
     }
 

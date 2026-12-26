@@ -30,6 +30,7 @@ serde_json.workspace = true
 storage = { path = "../storage" }
 tracing.workspace = true
 tracing-subscriber.workspace = true
+trading = { path = "../trading" }
 # Only the name of the type that an id source gives. Ids are made in `core` alone.
 uuid.workspace = true
 

@@ -4,13 +4,18 @@
 use crate::journal::{RecordError, STORED_ROWS, checked_row};
 use crate::open::OpenError;
 use crate::paths::DataDir;
+use intellect_core::enums::Environment;
 use intellect_core::event::{
     ConfigVersionApplied, Event, EventType, OwnerProfileChanged, Record, Stream,
 };
-use intellect_core::id::{ConfigVersion, IdempotencyKey};
-use rusqlite::{Connection, OpenFlags, OptionalExtension, Params, Transaction, params};
+use intellect_core::id::{ConfigVersion, IdempotencyKey, InstallId, canonical_text};
+use intellect_core::time::TsNs;
+use intellect_core::trading_types::{HaltCause, ManualRoute};
+use rusqlite::types::Type;
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Params, Row, Transaction, params};
 use std::fmt;
 use std::path::Path;
+use std::str::FromStr;
 
 /// A connection that cannot change the file. A missing file is an error and is not created.
 pub(crate) fn read_connection(path: &Path) -> Result<Connection, OpenError> {
@@ -39,6 +44,18 @@ pub struct WaitingRow {
     pub waiting: String,
     pub version: u64,
     pub waits_for: String,
+}
+
+/// What of the row of `mode_state` (10 §3a) holds after a start: Dry Run and the route of live do not
+/// (16 §1). `None` is what no record has set yet.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct StoredModes {
+    pub environment: Option<Environment>,
+    pub paper_dry_run: Option<bool>,
+    pub paper_manual_route: Option<ManualRoute>,
+    pub kill_switch: Option<bool>,
+    /// Every cause since the last Resume with its time, the first one first.
+    pub halts: Vec<(HaltCause, TsNs)>,
 }
 
 impl Reader {
@@ -87,25 +104,92 @@ impl Reader {
         Ok(versions.collect())
     }
 
+    /// Every record of the stream `config` with its `seq`, the oldest first. It holds everything
+    /// that the journal says about the scanners, the strategies and the plan (10 §3b).
+    pub fn config_records(&self) -> Result<Vec<(u64, Record)>, ReadError> {
+        self.records(&whole_stream(), [Stream::Config.full_text()])
+    }
+
+    /// Every record after this one with its `seq`, the oldest first. The scenarios read by it what
+    /// the running core has written.
+    #[cfg(any(test, feature = "sql-for-tests"))]
+    pub fn records_after(&self, seq: u64) -> Result<Vec<(u64, Record)>, ReadError> {
+        let sql = format!("SELECT * FROM ({STORED_ROWS}) WHERE seq > ?1 ORDER BY seq");
+        self.records(&sql, [seq])
+    }
+
     /// The first record that carries this key, with its `seq`.
     pub fn record_by_key(&self, key: &IdempotencyKey) -> Result<Option<(u64, Record)>, ReadError> {
         self.record(&by_key(), [key.as_bytes()])
     }
 
-    /// Every change of the owner's sign-in in the journal, the oldest first. The first one of a
-    /// journal that has an owner says that they were created.
-    pub fn owner_changes(&self) -> Result<Vec<OwnerProfileChanged>, ReadError> {
+    /// The install id of the owner, `None` before they are created. A table that names another one
+    /// than the record that created them, or none, is an error: it is no first start, and no loss
+    /// of the sign-in that the keychain has under this id.
+    pub fn owner(&self) -> Result<Option<InstallId>, ReadError> {
+        let sql = "SELECT install_id FROM owner_profile";
+        let stored: rusqlite::Result<String> = self.0.query_row(sql, [], |row| row.get(0));
+        let stored = stored.optional();
+        let stored = stored.map_err(|error| ReadError(Cause::Owner(error)))?;
         let stream = Stream::System.full_text();
         let kind = EventType::OwnerProfileChanged.number();
-        let records = self.records(&all_of(), params![stream, kind])?;
-        let changes = records
-            .into_iter()
-            .filter_map(|(_, record)| match record.event {
-                Event::OwnerProfileChanged(change) => Some(change),
-                // The query asks for that type alone.
-                _ => None,
-            });
-        Ok(changes.collect())
+        let first = self.record(&first_of(), params![stream, kind])?;
+        let created = first.map(|(_, record)| record.event);
+        match (created, stored) {
+            (None, None) => Ok(None),
+            (
+                Some(Event::OwnerProfileChanged(OwnerProfileChanged::Created { install_id })),
+                Some(stored),
+            ) if stored == canonical_text(install_id.as_bytes()) => Ok(Some(install_id)),
+            _ => Err(ReadError(Cause::NotTheOwnerOfTheJournal)),
+        }
+    }
+
+    /// Whether the first run has ended (25 §2). `false` before there is an owner.
+    pub fn first_run_ended(&self) -> Result<bool, ReadError> {
+        let sql = "SELECT first_run_ended FROM owner_profile";
+        let ended = self.0.query_row(sql, [], |row| row.get(0)).optional();
+        let ended = ended.map_err(|error| ReadError(Cause::Owner(error)))?;
+        Ok(ended.unwrap_or(false))
+    }
+
+    /// What the ModeController held at its last record.
+    pub fn modes(&self) -> Result<StoredModes, ReadError> {
+        self.stored_modes()
+            .map_err(|error| ReadError(Cause::Modes(error)))
+    }
+
+    fn stored_modes(&self) -> rusqlite::Result<StoredModes> {
+        let sql = "SELECT environment, paper_dry_run, paper_manual_route, kill_switch \
+                   FROM mode_state";
+        let stored = self.0.query_row(sql, [], |row| {
+            Ok(StoredModes {
+                environment: word(row, 0)?,
+                paper_dry_run: row.get(1)?,
+                paper_manual_route: word(row, 2)?,
+                kill_switch: row.get(3)?,
+                halts: Vec::new(),
+            })
+        });
+        let mut stored = stored.optional()?.unwrap_or_default();
+        let mut causes = self.0.prepare(
+            "SELECT value ->> 'cause', value ->> 'ts_ns' \
+             FROM mode_state, json_each(halt_causes_json) ORDER BY key",
+        )?;
+        let causes = causes.query_map([], |row| {
+            let cause = word(row, 0)?;
+            let cause = cause.ok_or(rusqlite::Error::InvalidQuery)?;
+            Ok((cause, TsNs(row.get(1)?)))
+        })?;
+        stored.halts = causes.collect::<rusqlite::Result<_>>()?;
+        Ok(stored)
+    }
+
+    /// How many strategies are ACTIVE.
+    pub fn active_strategies(&self) -> Result<i64, ReadError> {
+        let sql = "SELECT count(*) FROM definitions WHERE kind = 'STRATEGY' AND state = 'ACTIVE'";
+        let count = self.0.query_row(sql, [], |row| row.get(0));
+        count.map_err(|error| ReadError(Cause::Definitions(error)))
     }
 
     /// The record that this query for one of `STORED_ROWS` finds, with its `seq`.
@@ -152,6 +236,18 @@ impl Reader {
     }
 }
 
+/// One of a closed list of words, as its table holds it.
+fn word<T>(row: &Row<'_>, column: usize) -> rusqlite::Result<Option<T>>
+where
+    T: FromStr<Err: std::error::Error + Send + Sync + 'static>,
+{
+    let text: Option<String> = row.get(column)?;
+    let word = text.map(|text| text.parse()).transpose();
+    word.map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(column, Type::Text, Box::new(error))
+    })
+}
+
 fn waiting_rows(tx: &Transaction) -> rusqlite::Result<Vec<WaitingRow>> {
     let mut query = tx.prepare(
         "SELECT field, in_force, waiting, version, waits_for FROM config_effective ORDER BY field",
@@ -176,10 +272,23 @@ fn newest_of() -> String {
     )
 }
 
+/// The first of `STORED_ROWS` with a stream and a type, found as the newest one is.
+fn first_of() -> String {
+    format!(
+        "SELECT * FROM ({STORED_ROWS}) WHERE stream = ?1 AND type = ?2 \
+         ORDER BY stream_seq LIMIT 1"
+    )
+}
+
 /// All of `STORED_ROWS` with a stream and a type, found in their order through the index of the
 /// streams.
 fn all_of() -> String {
     format!("SELECT * FROM ({STORED_ROWS}) WHERE stream = ?1 AND type = ?2 ORDER BY stream_seq")
+}
+
+/// All of `STORED_ROWS` with a stream, found as those with a type are.
+fn whole_stream() -> String {
+    format!("SELECT * FROM ({STORED_ROWS}) WHERE stream = ?1 ORDER BY stream_seq")
 }
 
 /// The first of `STORED_ROWS` with a key, found through the index of the keys.
@@ -195,7 +304,13 @@ pub struct ReadError(Cause);
 #[derive(Debug)]
 enum Cause {
     Configuration(rusqlite::Error),
+    Owner(rusqlite::Error),
+    /// Or only one of the two has an owner.
+    NotTheOwnerOfTheJournal,
+    Modes(rusqlite::Error),
+    Definitions(rusqlite::Error),
     Journal(rusqlite::Error),
+    Trading(rusqlite::Error),
     /// The fields of the row do not give the checksum that is stored with them.
     Checksum {
         seq: u64,
@@ -210,7 +325,16 @@ impl fmt::Display for ReadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.0 {
             Cause::Configuration(error) => write!(f, "cannot read the configuration: {error}"),
+            Cause::Owner(error) => write!(f, "cannot read the table of the owner: {error}"),
+            Cause::NotTheOwnerOfTheJournal => {
+                f.write_str("the table of the owner does not name the owner of the journal")
+            }
+            Cause::Modes(error) => write!(f, "cannot read the table of the modes: {error}"),
+            Cause::Definitions(error) => {
+                write!(f, "cannot read the table of the definitions: {error}")
+            }
             Cause::Journal(error) => write!(f, "cannot read the journal: {error}"),
+            Cause::Trading(error) => write!(f, "cannot read the decisions and trades: {error}"),
             Cause::Checksum { seq } => write!(f, "the checksum of journal row {seq} is wrong"),
             Cause::NotARecord { seq, error } => write!(
                 f,
@@ -222,13 +346,61 @@ impl fmt::Display for ReadError {
 
 impl std::error::Error for ReadError {}
 
+/// What names a scanner or a strategy, at any version.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NamedBy {
+    pub decisions: u64,
+    pub trades: u64,
+    pub open_trades: u32,
+    /// Those that can still fill (08), also one whose state is unknown.
+    pub working_orders: u32,
+}
+
+/// The trades of a strategy that are open. It reads the trades alone: the decisions grow with every
+/// signal, and the Studio asks this for every strategy at every change.
+const OPEN_TRADES: &str = "SELECT count(*) FROM trades WHERE strategy_id = ?1 \
+                           AND opened_ts IS NOT NULL AND closed_ts IS NULL";
+
+impl Reader {
+    pub fn open_trades(&self, strategy: &str) -> Result<u32, ReadError> {
+        let counted = self.0.query_row(OPEN_TRADES, [strategy], |row| row.get(0));
+        counted.map_err(|error| ReadError(Cause::Trading(error)))
+    }
+
+    /// For the question what an archive affects, which is asked once before each. It reads every
+    /// decision, because `history_kept` of 19 §4 has their number (12 §9.9). No scanner and strategy
+    /// share an id.
+    pub fn named_by(&self, definition: &str) -> Result<NamedBy, ReadError> {
+        let sql = "WITH own AS (SELECT trade_id, opened_ts IS NOT NULL AND closed_ts IS NULL AS open \
+                   FROM trades WHERE ?1 IN (strategy_id, scanner_id)) SELECT \
+                   (SELECT count(*) FROM decisions WHERE ?1 IN (strategy_id, scanner_id)), \
+                   (SELECT count(*) FROM own), (SELECT count(*) FROM own WHERE open), \
+                   (SELECT count(*) FROM orders JOIN own USING (trade_id) WHERE state NOT IN \
+                   ('NOT_SENT', 'FILLED', 'REJECTED', 'CANCELLED', 'EXPIRED', 'OFF_PLATFORM_RESOLVED', \
+                   'NOT_ACCEPTED'))";
+        let counted = self.0.query_row(sql, [definition], |row| {
+            Ok(NamedBy {
+                decisions: row.get(0)?,
+                trades: row.get(1)?,
+                open_trades: row.get(2)?,
+                working_orders: row.get(3)?,
+            })
+        });
+        counted.map_err(|error| ReadError(Cause::Trading(error)))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::journal::{CHECKPOINT_THRESHOLD, JournalWriter, Row};
     use crate::open::write_connection;
-    use intellect_core::event::{ConfigCause, ConfigVersionApplied, Event};
-    use intellect_core::id::{EventId, InstallId};
+    use intellect_core::event::{
+        ConfigCause, ConfigVersionApplied, DefinitionId, DefinitionRefused, LifecycleCommand,
+        UpdateStateChanged,
+    };
+    use intellect_core::id::EventId;
+    use intellect_core::reason::{Reason, ReasonCode};
     use intellect_core::time::{MonoNs, TsNs};
     use std::fs;
     use std::path::PathBuf;
@@ -503,39 +675,66 @@ mod tests {
     }
 
     #[test]
-    fn the_owner_changes_of_the_journal_come_in_their_order_and_without_any_other_record() {
+    fn the_owner_is_that_of_the_table_and_a_table_that_lost_them_is_no_first_start() {
         let temp = Temp::new("owner");
         let dir = DataDir::open(Some(&temp.0)).unwrap();
         let writer = JournalWriter::start(&dir, CHECKPOINT_THRESHOLD).unwrap();
         let reader = temp.reader().unwrap();
-        assert_eq!(reader.owner_changes().unwrap(), []);
+        writer.append(record(1, 7)).unwrap();
+        let last = writer.append(record(2, 7)).unwrap();
+        writer.wait_durable(last).unwrap();
+        assert_eq!(reader.owner().unwrap(), None);
         let install_id = 0x019b_76da_a87b_7f5a_875c_0000_0000_0099_u128.to_be_bytes();
         let install_id = InstallId::from_bytes(install_id).unwrap();
-        let changes = [
-            OwnerProfileChanged::Created { install_id },
-            OwnerProfileChanged::RecoveryCodeConfirmed,
-            OwnerProfileChanged::PasswordChanged,
-            OwnerProfileChanged::RecoveryCodeConfirmed,
-        ];
-        for (number, change) in (1..).zip(changes) {
-            writer.append(record(number, 7)).unwrap();
-            let owner = Record {
+        let created = OwnerProfileChanged::Created { install_id };
+        let confirmed = OwnerProfileChanged::RecoveryCodeConfirmed;
+        // The first start writes its build into the same stream before there is an owner.
+        let build = "7".to_owned();
+        for (number, event) in [
+            (
+                3,
+                Event::UpdateStateChanged(UpdateStateChanged::Installed { build }),
+            ),
+            (4, Event::OwnerProfileChanged(created)),
+            (5, Event::OwnerProfileChanged(confirmed)),
+        ] {
+            let system = Record {
                 stream: Stream::System,
-                event: Event::OwnerProfileChanged(change),
-                ..record(number + 100, 8)
+                event,
+                ..record(number, 8)
             };
-            writer.append(owner).unwrap();
+            writer.append(system).unwrap();
         }
         writer.shutdown().unwrap();
-        assert_eq!(reader.owner_changes().unwrap(), changes);
+        assert_eq!(reader.owner().unwrap(), Some(install_id));
 
         let index = "SEARCH journal USING INDEX sqlite_autoindex_journal_2 (stream=?)";
-        assert_eq!(plan(&reader, &all_of(), params!["system", 2]), [index]);
+        assert_eq!(plan(&reader, &first_of(), params!["system", 2]), [index]);
         let writer = write_connection(&temp.file()).unwrap();
-        let sql = "DROP TRIGGER journal_no_update; UPDATE journal SET mono_ns = 7 WHERE seq = 6";
-        writer.execute_batch(sql).unwrap();
-        let error = reader.owner_changes().unwrap_err().to_string();
-        assert_eq!(error, "the checksum of journal row 6 is wrong");
+        let other = "the table of the owner does not name the owner of the journal";
+        for (change, message) in [
+            ("UPDATE owner_profile SET install_id = 'x'", other),
+            // A whole id, but not theirs: the last digit is another one.
+            (
+                "UPDATE owner_profile SET install_id = '019b76da-a87b-7f5a-875c-000000000098'",
+                other,
+            ),
+            ("DELETE FROM owner_profile", other),
+            (
+                "DROP TRIGGER journal_no_delete; DELETE FROM journal WHERE type = 2; \
+                 INSERT INTO owner_profile \
+                 VALUES (1, '019b76da-a87b-7f5a-875c-000000000099', 1, 1, NULL, 0, 1)",
+                other,
+            ),
+            (
+                "DROP TABLE owner_profile",
+                "cannot read the table of the owner: ",
+            ),
+        ] {
+            writer.execute_batch(change).unwrap();
+            let error = reader.owner().unwrap_err().to_string();
+            assert!(error.starts_with(message), "{change}: {error}");
+        }
     }
 
     /// The record of configuration version `number`, with a key of this byte.
@@ -556,6 +755,49 @@ mod tests {
                 changes: Vec::new(),
             }),
         }
+    }
+
+    #[test]
+    fn the_stream_config_is_read_whole_in_its_order_and_no_other_one() {
+        let temp = Temp::new("config-stream");
+        let dir = DataDir::open(Some(&temp.0)).unwrap();
+        let writer = JournalWriter::start(&dir, CHECKPOINT_THRESHOLD).unwrap();
+        let reader = temp.reader().unwrap();
+        assert_eq!(reader.config_records().unwrap(), []);
+        let refused = Event::DefinitionRefused(DefinitionRefused {
+            id: DefinitionId::Scanner("sc_one".parse().unwrap()),
+            command: LifecycleCommand::Pause,
+            reason: Reason::new(ReasonCode::NoDraft, []),
+        });
+        let of_the_system = Record {
+            stream: Stream::System,
+            ..record(2, 7)
+        };
+        let of_a_definition = Record {
+            event: refused,
+            ..record(3, 7)
+        };
+        for record in [record(1, 7), of_the_system, of_a_definition.clone()] {
+            writer.append(record).unwrap();
+        }
+        writer.shutdown().unwrap();
+        let all = reader.records_after(0).unwrap();
+        let of = |(seq, it): &(u64, Record)| (*seq, it.stream.clone(), it.event.event_type());
+        let (config, system) = (Stream::Config, Stream::System);
+        let applied = record(1, 7).event.event_type();
+        let expected = [
+            (1, config.clone(), applied),
+            (2, system, applied),
+            (3, config, of_a_definition.event.event_type()),
+        ];
+        assert_eq!(all.iter().map(of).collect::<Vec<_>>(), expected);
+        assert_eq!(reader.records_after(1).unwrap(), all[1..]);
+        assert_eq!(reader.records_after(3).unwrap(), []);
+        let read = reader.config_records().unwrap();
+        assert_eq!(read, [(1, record(1, 7)), (3, of_a_definition)]);
+
+        let index = "SEARCH journal USING INDEX sqlite_autoindex_journal_2 (stream=?)";
+        assert_eq!(plan(&reader, &whole_stream(), ["config"]), [index]);
     }
 
     #[test]
@@ -623,6 +865,98 @@ mod tests {
     }
 
     #[test]
+    fn t_fsm_096_the_modes_are_read_as_the_last_record_left_them() {
+        let temp = Temp::new("modes");
+        let writer = write_connection(&temp.file()).unwrap();
+        let reader = temp.reader().unwrap();
+        // No record has set any of them.
+        assert_eq!(reader.modes().unwrap(), StoredModes::default());
+        let write = |values: &str| {
+            let sql = format!("INSERT OR REPLACE INTO mode_state VALUES (1, {values})");
+            writer.execute(&sql, []).unwrap();
+        };
+        write("NULL, NULL, NULL, NULL, NULL, 1, NULL");
+        let engaged = StoredModes {
+            kill_switch: Some(true),
+            ..StoredModes::default()
+        };
+        assert_eq!(reader.modes().unwrap(), engaged);
+
+        write(
+            "'live', 1, 0, 'SIM', 'ACCOUNT', 0, \
+             '[{\"cause\":\"engine_heartbeat_age\",\"ts_ns\":9}, \
+               {\"cause\":\"database_integrity\",\"ts_ns\":7}]'",
+        );
+        let all = StoredModes {
+            environment: Some(Environment::Live),
+            paper_dry_run: Some(true),
+            paper_manual_route: Some(ManualRoute::Sim),
+            kill_switch: Some(false),
+            // In the order of the list, not of the times.
+            halts: vec![
+                (HaltCause::EngineHeartbeatAge, TsNs(9)),
+                (HaltCause::DatabaseIntegrity, TsNs(7)),
+            ],
+        };
+        assert_eq!(reader.modes().unwrap(), all);
+
+        // A cause that this build does not know is never taken for no cause.
+        for causes in [
+            r#"[{"cause":"other","ts_ns":9}]"#,
+            r#"[{"ts_ns":9}]"#,
+            r#"[{"cause":"database_integrity"}]"#,
+        ] {
+            write(&format!("NULL, NULL, NULL, NULL, NULL, NULL, '{causes}'"));
+            let error = reader.modes().unwrap_err().to_string();
+            let start = "cannot read the table of the modes: ";
+            assert!(error.starts_with(start), "{causes}: {error}");
+        }
+    }
+
+    #[test]
+    fn t_api_012_only_the_strategies_that_are_active_are_counted() {
+        let temp = Temp::new("active");
+        let writer = write_connection(&temp.file()).unwrap();
+        let reader = temp.reader().unwrap();
+        assert_eq!(reader.active_strategies().unwrap(), 0);
+        for (id, kind, state) in [
+            ("a", "STRATEGY", "ACTIVE"),
+            ("b", "STRATEGY", "ACTIVE"),
+            ("c", "STRATEGY", "DRAFT"),
+            ("d", "STRATEGY", "PAUSED"),
+            ("e", "STRATEGY", "ARCHIVED"),
+            ("f", "SCANNER", "ACTIVE"),
+        ] {
+            let sql = "INSERT INTO definitions VALUES \
+                       (?1, ?2, 'USER', 'n', ?3, NULL, 1, NULL, 1, 1, 1, NULL)";
+            writer.execute(sql, [id, kind, state]).unwrap();
+        }
+        assert_eq!(reader.active_strategies().unwrap(), 2);
+        writer.execute("DROP TABLE definitions", []).unwrap();
+        let error = reader.active_strategies().unwrap_err().to_string();
+        let start = "cannot read the table of the definitions: ";
+        assert!(error.starts_with(start), "{error}");
+    }
+
+    #[test]
+    fn t_api_178_the_first_run_has_ended_only_when_its_row_says_so() {
+        let temp = Temp::new("first-run");
+        let writer = write_connection(&temp.file()).unwrap();
+        let reader = temp.reader().unwrap();
+        assert!(!reader.first_run_ended().unwrap());
+        let sql = "INSERT INTO owner_profile VALUES (1, 'x', 1, 1, NULL, 0, 1)";
+        writer.execute(sql, []).unwrap();
+        assert!(!reader.first_run_ended().unwrap());
+        let sql = "UPDATE owner_profile SET first_run_ended = 1";
+        writer.execute(sql, []).unwrap();
+        assert!(reader.first_run_ended().unwrap());
+        writer.execute("DROP TABLE owner_profile", []).unwrap();
+        let error = reader.first_run_ended().unwrap_err().to_string();
+        let start = "cannot read the table of the owner: ";
+        assert!(error.starts_with(start), "{error}");
+    }
+
+    #[test]
     fn a_row_that_cannot_be_read_is_an_error_with_its_cause() {
         let temp = Temp::new("not-read");
         let mut writer = write_connection(&temp.file()).unwrap();
@@ -646,5 +980,102 @@ mod tests {
             writer.execute(repair, []).unwrap();
             assert_eq!(reader.configuration().unwrap(), Some(committed(1)));
         }
+    }
+
+    #[test]
+    fn t_stu_025_what_names_a_definition_is_counted_for_it_alone() {
+        const ENDED: [&str; 7] = [
+            "NOT_SENT",
+            "FILLED",
+            "REJECTED",
+            "CANCELLED",
+            "EXPIRED",
+            "OFF_PLATFORM_RESOLVED",
+            "NOT_ACCEPTED",
+        ];
+        const CAN_FILL: [&str; 8] = [
+            "CREATED",
+            "SUBMITTING",
+            "ACKED",
+            "PARTIAL",
+            "CANCEL_PENDING",
+            "REPLACE_PENDING",
+            "UNKNOWN",
+            "UNKNOWN_OWNER_ACKNOWLEDGED",
+        ];
+        let temp = Temp::new("named-by");
+        let writer = write_connection(&temp.file()).unwrap();
+        let reader = temp.reader().unwrap();
+        let counts = |id: &str| reader.named_by(id).unwrap();
+        assert_eq!(counts("st_a"), NamedBy::default());
+
+        let decide = |id: &str, strategy: Option<&str>, scanner: Option<&str>| {
+            let sql = "INSERT INTO decisions (decision_id, ts_ns, source, strategy_id, scanner_id, \
+                       instrument, outcome, gates_json, trace_json, book) \
+                       VALUES (?1, 1, 's', ?2, ?3, 'SPX', 'o', '[]', '[]', 'DRY')";
+            writer.execute(sql, params![id, strategy, scanner]).unwrap();
+        };
+        decide("d1", Some("st_a"), Some("sc_a"));
+        decide("d2", Some("st_a"), Some("sc_b"));
+        decide("d3", None, Some("sc_a"));
+        decide("d4", None, None);
+        let trade = |id: &str, by: [Option<&str>; 2], opened: Option<i64>, closed: Option<i64>| {
+            let sql = "INSERT INTO trades (trade_id, book, venue, environment, account, origin, \
+                       policy, strategy_id, scanner_id, instrument, structure, state, \
+                       config_version, opened_ts, closed_ts, last_seq) VALUES (?1, 'DRY', 'v', \
+                       'paper', 'a', 'o', 'p', ?2, ?3, 'SPX', 's', 'x', 1, ?4, ?5, 1)";
+            let values = params![id, by[0], by[1], opened, closed];
+            writer.execute(sql, values).unwrap();
+        };
+        let both = [Some("st_a"), Some("sc_a")];
+        trade("waits", both, None, None);
+        trade("open", both, Some(1), None);
+        trade("open too", [Some("st_a"), Some("sc_b")], Some(1), None);
+        trade("closed", both, Some(1), Some(2));
+        trade("by hand", [None, None], Some(1), None);
+        let order = |id: &str, trade: &str, state: &str| {
+            let sql = "INSERT INTO orders (order_id, trade_id, role, side, type, qty, state, \
+                       created_ts, updated_ts) VALUES (?1, ?2, 'ENTRY', 'b', 'l', 1, ?3, 1, 1)";
+            writer.execute(sql, [id, trade, state]).unwrap();
+        };
+        for state in ENDED.iter().chain(&CAN_FILL) {
+            order(state, "waits", state);
+        }
+        order("second", "open too", "ACKED");
+        order("other", "by hand", "ACKED");
+
+        let named = |decisions, trades, open_trades, working_orders| NamedBy {
+            decisions,
+            trades,
+            open_trades,
+            working_orders,
+        };
+        assert_eq!(counts("st_a"), named(2, 4, 2, 9));
+        assert_eq!(counts("sc_a"), named(2, 3, 1, 8));
+        assert_eq!(counts("sc_b"), named(1, 1, 1, 1));
+        assert_eq!(counts("st_b"), NamedBy::default());
+
+        let open = |id: &str| reader.open_trades(id).unwrap();
+        // A scanner has no trades of its own.
+        assert_eq!(["st_a", "st_b", "sc_a"].map(open), [2, 0, 0]);
+        let mut plan = reader
+            .0
+            .prepare(&format!("EXPLAIN QUERY PLAN {OPEN_TRADES}"))
+            .unwrap();
+        let steps = plan.query_map(["st_a"], |row| row.get::<_, String>("detail"));
+        let steps: Vec<_> = steps.unwrap().map(Result::unwrap).collect();
+        assert_eq!(steps, ["SCAN trades"]);
+        drop(plan);
+
+        writer.execute_batch("DROP TABLE decisions").unwrap();
+        assert_eq!(open("st_a"), 2);
+        let start = "cannot read the decisions and trades: ";
+        let error = reader.named_by("st_a").unwrap_err().to_string();
+        assert!(error.starts_with(start) && error.len() > start.len());
+        writer
+            .execute_batch("DROP TABLE orders; DROP TABLE trades")
+            .unwrap();
+        let error = reader.open_trades("st_a").unwrap_err().to_string();
+        assert!(error.starts_with(start) && error.len() > start.len());
     }
 }

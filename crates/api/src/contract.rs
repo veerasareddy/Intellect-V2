@@ -2,18 +2,19 @@
 //! (REQ-API-008, 19 §1). `cargo xtask gen-contract` writes them, `cargo xtask check` compares them.
 
 use crate::envelope::{
-    Accepted, CommandEnvelope, EventEnvelope, Refusal, ShownReason, typescript_config,
+    Accepted, CommandEnvelope, EventEnvelope, Heartbeat, Refusal, ShownReason, typescript_config,
 };
 use crate::ops::config::{
     ConfigApply, ConfigDraftSaved, ConfigInForceItem, ConfigOutcome, ConfigSaveDraft,
     ConfigSection, ConfigSectionRequest, ConfigSnapshot, ConfigWaitingItem, SettingValue, WaitsFor,
 };
 use crate::ops::session::{
-    OwnerConfirmRecoveryCode, OwnerCreate, Reauth, SessionLogin, SessionLogout, SignedIn,
+    OwnerConfirmRecoveryCode, OwnerCreate, OwnerFinishSetup, Reauth, SessionLogin, SessionLogout,
+    SignedIn,
 };
 use crate::ops::system::{
-    DataState, OwnerState, OwnerStatus, SystemStatus, SystemStatusRequest, SystemVersion,
-    SystemVersionRequest,
+    DataState, OwnerState, OwnerStatus, StartFailure, SystemStatus, SystemStatusRequest,
+    SystemVersion, SystemVersionRequest,
 };
 use crate::ops::transport::{OneTopic, Topic, TopicCall, TopicList};
 use crate::types::{market, studio, system, text, trading};
@@ -40,6 +41,7 @@ fn declarations() -> Vec<String> {
         Refusal::decl(cfg),
         ShownReason::decl(cfg),
         EventEnvelope::<()>::decl(cfg),
+        Heartbeat::decl(cfg),
         SystemVersionRequest::decl(cfg),
         SystemVersion::decl(cfg),
         SystemStatusRequest::decl(cfg),
@@ -47,11 +49,13 @@ fn declarations() -> Vec<String> {
         DataState::decl(cfg),
         OwnerStatus::decl(cfg),
         OwnerState::decl(cfg),
+        StartFailure::decl(cfg),
         OwnerCreate::decl(cfg),
         SessionLogin::decl(cfg),
         SignedIn::decl(cfg),
         SessionLogout::decl(cfg),
         OwnerConfirmRecoveryCode::decl(cfg),
+        OwnerFinishSetup::decl(cfg),
         Reauth::decl(cfg),
         SettingValue::decl(cfg),
         ConfigWaitingItem::decl(cfg),
@@ -245,7 +249,9 @@ mod tests {
                 continue;
             }
             let mut lines = rest.lines().filter(|line| !line.is_empty());
-            let item = lines.find(|line| !line.starts_with("#[") && !line.starts_with("//"));
+            // A long attribute goes on in lines that are indented.
+            let before = ["#[", "//", " ", ")]"];
+            let item = lines.find(|line| !before.iter().any(|start| line.starts_with(start)));
             let item = item.unwrap();
             let public = item.strip_prefix("pub ");
             let (kind, name) = public.unwrap_or(item).split_once(' ').unwrap();

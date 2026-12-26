@@ -73,6 +73,7 @@ impl InProcess {
                 let current = self.subscriptions.get(&topic);
                 self.engine.resync(current.copied())
             }
+            TopicCall::Heartbeat(_) => Ok(()),
         }
     }
 }
@@ -159,13 +160,78 @@ fn t_api_066_config_save_draft_in_process() -> Result<(), Failure> {
 }
 
 #[test]
+fn t_api_067_config_validate_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_067_config_validate::<InProcess>()
+}
+
+#[test]
 fn t_api_068_config_apply_in_process() -> Result<(), Failure> {
     contract_suite::t_api_068_config_apply::<InProcess>()
 }
 
 #[test]
+fn t_api_069_config_rollback_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_069_config_rollback::<InProcess>()
+}
+
+#[test]
+fn t_api_070_config_versions_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_070_config_versions::<InProcess>()
+}
+
+#[test]
+fn t_api_071_config_export_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_071_config_export::<InProcess>()
+}
+
+#[test]
+fn t_api_072_config_import_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_072_config_import::<InProcess>()
+}
+
+#[test]
 fn t_api_165_topic_config_in_process() -> Result<(), Failure> {
     contract_suite::t_api_165_topic_config::<InProcess>()
+}
+
+#[test]
+fn t_api_178_owner_finish_setup_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_178_owner_finish_setup::<InProcess>()
+}
+
+#[test]
+fn t_api_009_mode_get_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_009_mode_get::<InProcess>()
+}
+
+#[test]
+fn t_api_011_mode_set_dry_run_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_011_mode_set_dry_run::<InProcess>()
+}
+
+#[test]
+fn t_api_012_mode_set_kill_switch_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_012_mode_set_kill_switch::<InProcess>()
+}
+
+#[test]
+fn t_api_144_topic_mode_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_144_topic_mode::<InProcess>()
+}
+
+#[test]
+fn t_api_121_safety_state_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_121_safety_state::<InProcess>()
+}
+
+#[test]
+fn t_api_122_safety_resume_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_122_safety_resume::<InProcess>()
+}
+
+#[test]
+fn t_api_145_topic_safety_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_145_topic_safety::<InProcess>()
 }
 
 #[test]
@@ -231,6 +297,86 @@ fn t_api_148_topic_chain_in_process() -> Result<(), Failure> {
 #[test]
 fn t_api_149_topic_bars_in_process() -> Result<(), Failure> {
     contract_suite::t_api_149_topic_bars::<InProcess>()
+}
+
+#[test]
+fn t_api_098_studio_catalogue_in_process() -> Result<(), Failure> {
+    contract_suite::studio::t_api_098_studio_catalogue::<InProcess>()
+}
+
+#[test]
+fn t_api_099_studio_definitions_in_process() -> Result<(), Failure> {
+    contract_suite::studio::t_api_099_studio_definitions::<InProcess>()
+}
+
+#[test]
+fn t_api_179_studio_templates_in_process() -> Result<(), Failure> {
+    contract_suite::studio::t_api_179_studio_templates::<InProcess>()
+}
+
+#[test]
+fn t_api_100_studio_definition_in_process() -> Result<(), Failure> {
+    contract_suite::studio::t_api_100_studio_definition::<InProcess>()
+}
+
+#[test]
+fn t_api_101_studio_create_in_process() -> Result<(), Failure> {
+    contract_suite::studio::t_api_101_studio_create::<InProcess>()
+}
+
+#[test]
+fn t_api_102_studio_duplicate_in_process() -> Result<(), Failure> {
+    contract_suite::studio::t_api_102_studio_duplicate::<InProcess>()
+}
+
+#[test]
+fn t_api_103_studio_save_draft_in_process() -> Result<(), Failure> {
+    contract_suite::studio::t_api_103_studio_save_draft::<InProcess>()
+}
+
+#[test]
+fn t_api_104_studio_rename_in_process() -> Result<(), Failure> {
+    contract_suite::studio::t_api_104_studio_rename::<InProcess>()
+}
+
+#[test]
+fn t_api_119_studio_discard_draft_in_process() -> Result<(), Failure> {
+    contract_suite::studio::t_api_119_studio_discard_draft::<InProcess>()
+}
+
+#[test]
+fn t_api_105_studio_validate_in_process() -> Result<(), Failure> {
+    contract_suite::studio::t_api_105_studio_validate::<InProcess>()
+}
+
+#[test]
+fn t_api_108_studio_pause_in_process() -> Result<(), Failure> {
+    contract_suite::studio::t_api_108_studio_pause::<InProcess>()
+}
+
+#[test]
+fn t_api_109_studio_resume_in_process() -> Result<(), Failure> {
+    contract_suite::studio::t_api_109_studio_resume::<InProcess>()
+}
+
+#[test]
+fn t_api_110_studio_archive_impact_in_process() -> Result<(), Failure> {
+    contract_suite::studio::t_api_110_studio_archive_impact::<InProcess>()
+}
+
+#[test]
+fn t_api_111_studio_archive_in_process() -> Result<(), Failure> {
+    contract_suite::studio::t_api_111_studio_archive::<InProcess>()
+}
+
+#[test]
+fn t_api_112_studio_restore_in_process() -> Result<(), Failure> {
+    contract_suite::studio::t_api_112_studio_restore::<InProcess>()
+}
+
+#[test]
+fn t_api_160_topic_studio_in_process() -> Result<(), Failure> {
+    contract_suite::studio::t_api_160_topic_studio::<InProcess>()
 }
 
 #[test]

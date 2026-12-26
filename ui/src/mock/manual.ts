@@ -8,7 +8,6 @@ import { parsePx, fmtPx, type Px } from '@engine/contract/money'
 import { roundToTick, tickFor } from '@engine/contract/tick'
 import { instrument, TRADEABLE } from '@engine/fixtures/instruments'
 import { engine, expiryToday, iso } from './adapter'
-import { trendWire, vixWire } from './manualRules'
 const mask = (account: string): string => `••••${account.slice(-4)}`
 const num = (dec: string): number => Number(dec)
 const px = (micro: Px): number => Number(fmtPx(micro, 6))
@@ -98,7 +97,7 @@ export function manualWire(requested: string | null, broker: string | null = nul
   return {
     generated_at: iso(), environment: mode.environment.toUpperCase(), kill_switch: mode.killSwitch, dry_run: mode.dryRun[mode.environment], route: routeWire(broker),
     defaults: { delta: cfg.num('manual.default_delta'), capital: cfg.num('manual.default_capital'), target_pct: cfg.num('manual.default_target_pct') * 100, quick_mode: cfg.bool('manual.quick_mode'), arm_window_s: cfg.num('manual.arm_window_s') },
-    instruments: instrumentsWire(symbol), symbol, currency: inst.currency, zone: inst.exchangeTz, multiplier: inst.multiplier, chain: chainWire(symbol), readiness: readinessWire(symbol), rules: { vix: vixWire(), trend: trendWire(symbol) }, venues: venuesWire(),
+    instruments: instrumentsWire(symbol), symbol, currency: inst.currency, zone: inst.exchangeTz, multiplier: inst.multiplier, chain: chainWire(symbol), readiness: readinessWire(symbol), venues: venuesWire(),
     spreads_open: engine.spreadsView().filter((s) => s.state === 'OPEN' || s.state === 'EXITING').length,
   }
 }

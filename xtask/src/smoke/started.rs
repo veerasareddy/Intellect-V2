@@ -124,7 +124,7 @@ impl Started {
             left = left.saturating_sub(LOOK);
             self.left.set(self.left.get().saturating_sub(LOOK));
         }
-        let _ = self.child.kill();
+        kill(&mut self.child);
         let gone = gone(&mut self.child, ENDING);
         let name = &self.name;
         let why = if self.stop.load(SeqCst) {
@@ -141,8 +141,46 @@ impl Started {
 impl Drop for Started {
     fn drop(&mut self) {
         // Neither does anything once it has ended.
-        let _ = self.child.kill();
+        kill(&mut self.child);
         gone(&mut self.child, ENDING);
+    }
+}
+
+/// Ends the program of `SMOKE_PROCESS` and all that it has started, but not this script, which that
+/// program can have started too. Windows knows a child only by the number of its parent, and gives
+/// such a number again. So one that is older than its parent is none, and could be a program of the
+/// user. Nor is one whose age nobody knows.
+pub(super) const KILL: &str = "$query = \
+    'SELECT ProcessId, ParentProcessId, CreationDate FROM Win32_Process'; \
+    $all = @(Get-CimInstance -Query $query); \
+    $found = @($all | Where-Object { $_.ProcessId -eq $env:SMOKE_PROCESS }); \
+    for ($n = 0; $n -lt $found.Count; $n++) { $one = $found[$n]; \
+    $found += @($all | Where-Object { $_.ParentProcessId -eq $one.ProcessId -and \
+    $_.ProcessId -ne $PID -and $one.CreationDate -and $_.CreationDate -and \
+    $_.CreationDate -ge $one.CreationDate }) }; \
+    $found | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }";
+/// How many looks that has: 30 seconds, since a busy machine is slow to start PowerShell.
+pub(super) const KILLING: u32 = 300;
+
+/// Kills a program that still runs, and on Windows all that it has started too: a web view or an
+/// installer would go on there and hold the output of the CI step.
+fn kill(child: &mut Child) {
+    if cfg!(windows) && matches!(child.try_wait(), Ok(None)) {
+        kill_tree(child.id());
+    }
+    let _ = child.kill();
+}
+
+/// On Windows only: `KILL` for the program with this id.
+pub(super) fn kill_tree(id: u32) {
+    let mut all = Command::new("powershell.exe");
+    all.args(["-NoProfile", "-NonInteractive", "-Command", KILL]);
+    all.env("SMOKE_PROCESS", id.to_string());
+    // PowerShell 7 leaves its own modules here, which this one cannot load.
+    all.env_remove("PSModulePath").stdin(Stdio::null());
+    if let Ok(mut all) = all.stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+        gone(&mut all, KILLING);
+        let _ = all.kill();
     }
 }
 
