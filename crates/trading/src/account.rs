@@ -24,6 +24,7 @@ pub use at_risk::{AtRisk, ManualEntry, OpenEntry, OpenLot, Realized};
 pub use flat::{NotFlat, Why};
 pub use ladder::{Exit, LadderSettings, NotClosed};
 pub use orders::Order;
+pub use sell_bound::BoundSource;
 pub use shield::{MaxHoldAction, Missing, Shield, ShieldSettings, SoftStop};
 pub use trade::{Difference, Lent};
 

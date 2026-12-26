@@ -619,6 +619,8 @@ fn a_proposal_without_room_goes_back_to_its_sender() {
         to_core.activate(Arc::new(plan(2, &[])))
     });
     told.recv_timeout(LIMIT).unwrap();
+    let waits = told.recv_timeout(QUIET);
+    assert_eq!(waits, Err(RecvTimeoutError::Timeout));
     bench.to_core.0.end();
     assert_eq!(asked.join().unwrap(), Err(Stopped));
     assert!(wait.iter().all(|it| it.recv().is_err()));

@@ -7,8 +7,8 @@
 //! each of them the venue is asked again, so a fill is booked before anything that depends on it.
 //! A venue without an end holds up only what adds exposure.
 //!
-//! Protection, the stop ladder and the shields will run inside the step of an account (M1-107): they
-//! follow in the same step from the fill, the quote of a held contract or the timer that causes them.
+//! Protection, the stop ladder and the shields run inside the step of an account: they follow in the
+//! same step from the fill, the quote of a held contract or the timer that causes them.
 //! The exits of the owner will be requests, and all their commands leave by the same release.
 //!
 //! No order goes to a real broker before M1-49 is in: until then an exit without a durable record
@@ -18,15 +18,19 @@
 //! The core ends before the journal does (M1-50, M1-51). A journal that was shut down says nothing
 //! more, not even that it has failed, and the core would wait for its word without an end.
 
+#[cfg(any(test, feature = "contract-suite"))]
+pub mod by_hand;
 mod entry;
 mod inbox;
 mod release;
 #[cfg(test)]
 mod tests;
+mod trace;
 mod values;
 
 pub use entry::Offer;
 pub use inbox::{NotTaken, Stopped, ToCore};
+pub use trace::OrderTrace;
 
 use crate::config_authority::{InForce, SeenVenue};
 use crate::mode_controller::{Action, ModeController};
@@ -35,14 +39,16 @@ use adapters::venue::ExecutionVenue;
 use entry::Terms;
 use inbox::{Inbox, Planned, Request, WAITING};
 use intellect_core::calendar::SessionDate;
+use intellect_core::config::Settings;
 use intellect_core::contract::{ContractId, Holding, OptionSeries};
-use intellect_core::event::Record;
+use intellect_core::event::{BrokerFact, Event, ExecutionCorrected, Record};
 use intellect_core::fees::FeeSchedule;
 use intellect_core::id::{IdError, IdSource, OrderId};
 use intellect_core::market_types::{MarketSnapshot, OptionState};
 use intellect_core::num::Px;
 use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
 use intellect_core::scope::{AccountRef, InstrumentId, UnderlyingId, VenueId};
+use intellect_core::signal_types::Stage;
 use intellect_core::time::{Clock, MonoNs, TsNs};
 use intellect_core::trading_types::{
     CancelCause, ConnectionChange, HaltCause, NativeId, VenueCapabilities, VenueEvent, VenueQuery,
@@ -52,12 +58,14 @@ use market::registry::{self, Registry};
 use release::Held;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io;
+use std::mem;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use storage::journal::{Answer, JournalError, JournalWriter};
-use trading::account::{Closed, Input, OwnerCommand, Refusal, Step, Waits, What, Wiring};
+use trace::{Made, Traces};
+use trading::account::{Closed, Input, OwnerCommand, Refusal, Restored, Step, Waits, What, Wiring};
 use trading::risk::Now;
 use trading::risk::approve::{RiskAuthority, Seat, Sources};
 use trading::signal::plan::Plan;
@@ -120,13 +128,27 @@ pub struct Parts {
     pub venue_id: VenueId,
     /// Whose fees the simulator charges.
     pub stands_for: VenueId,
+    /// The accounts that begin with nothing.
     pub seats: Vec<Seat>,
+    /// Those that the journal has.
+    pub returning: Vec<Returning>,
+    /// By its number, the settings of each version of the configuration under which a trade of these
+    /// was entered (13 §4).
+    pub settings: BTreeMap<u64, Settings>,
     /// The highest native order id that the journal has for this venue (05 §1a).
     pub last_recorded: Option<NativeId>,
     /// The accounts that are known to agree with their broker. Only a new simulator account is,
     /// until the reconciliation compares the others (M1-35).
     pub agrees: HashSet<AccountRef>,
     pub plan: Arc<Plan>,
+}
+
+/// An account as the journal has it.
+pub struct Returning {
+    pub restored: Restored,
+    /// The simulator that Dry Run uses in the place of this account (30 §3). `None`: it is judged by
+    /// its own capital.
+    pub capital: Option<AccountRef>,
 }
 
 /// Why the core cannot go on. It ends then and HALTED latches.
@@ -178,6 +200,9 @@ struct Core {
     /// The journal takes nothing more, so nothing that is decided from here on leaves.
     has_failed: bool,
     next_tick: MonoNs,
+    /// When the last step of an account began.
+    begun: MonoNs,
+    traces: Traces,
 }
 
 /// Starts the thread. It ends when `ToCore::stop` was called, or by a fault, which halts.
@@ -220,14 +245,47 @@ impl Drop for End {
 }
 
 impl Core {
-    fn new(inbox: Arc<Inbox>, parts: Parts) -> Result<Self, Fault> {
-        // No account comes back yet (M1-107), so there is no trade of an earlier version.
-        let values = Values::new(BTreeMap::new()).ok_or(Fault::NotKnown)?;
-        let mut venue = parts.venue;
-        venue.connect(parts.last_recorded.as_ref());
-        for seat in &parts.seats {
-            venue.ask(VenueQuery::AccountSummary(seat.account().named().clone()));
+    /// An account that comes back asks its first questions before the venue is connected, so none
+    /// of its orders counts by what it was before the restart.
+    fn new(inbox: Arc<Inbox>, mut parts: Parts) -> Result<Self, Fault> {
+        let returning = mem::take(&mut parts.returning);
+        let last_recorded = parts.last_recorded.take();
+        let mut core = Self::before_the_connection(inbox, parts)?;
+        for account in returning {
+            core.take_back(account)?;
         }
+        core.venue.connect(last_recorded.as_ref());
+        for seat in &core.seats {
+            let account = seat.account().named().clone();
+            core.venue.ask(VenueQuery::AccountSummary(account));
+        }
+        Ok(core)
+    }
+
+    fn take_back(&mut self, Returning { restored, capital }: Returning) -> Result<(), Fault> {
+        let Now { ts_ns, mono_ns } = self.now();
+        self.begun = mono_ns;
+        for entry in restored.without_a_timeout() {
+            tracing::error!(
+                "the entry {entry:?} is cancelled: the version of its strategy cannot be read, so \
+                 nobody knows how long it may wait"
+            );
+        }
+        let can_record = self.can_record();
+        let (ids, venue) = (&mut *self.ids, &mut *self.venue);
+        let resumed = wired(&self.world, ids, venue, can_record, |wiring| {
+            restored.resume(ts_ns, mono_ns, wiring)
+        });
+        let (account, step) = resumed?;
+        self.seats.push(match capital {
+            None => Seat::new(account, ts_ns),
+            Some(capital) => Seat::dry(account, capital, ts_ns),
+        });
+        self.keep(step, None);
+        Ok(())
+    }
+
+    fn before_the_connection(inbox: Arc<Inbox>, parts: Parts) -> Result<Self, Fault> {
         let nothing = MarketSnapshot {
             at: parts.clock.ts_ns(),
             instruments: Vec::new(),
@@ -235,6 +293,8 @@ impl Core {
         Ok(Self {
             inbox,
             next_tick: parts.clock.mono_ns(),
+            begun: parts.clock.mono_ns(),
+            traces: Traces::default(),
             clock: parts.clock,
             ids: parts.ids,
             durable_seq: parts.journal.durable_seq(),
@@ -242,9 +302,9 @@ impl Core {
             world: World {
                 modes: parts.modes,
                 in_force: parts.in_force,
-                values,
                 registry: parts.registry,
-                capabilities: venue.capabilities().clone(),
+                values: Values::new(parts.settings).ok_or(Fault::NotKnown)?,
+                capabilities: parts.venue.capabilities().clone(),
                 venue: parts.venue_id,
                 stands_for: parts.stands_for,
                 is_connected: false,
@@ -253,7 +313,7 @@ impl Core {
                 market: Arc::new(nothing),
                 shown: HashMap::new(),
             },
-            venue,
+            venue: parts.venue,
             seats: parts.seats,
             unwritten: VecDeque::new(),
             waiting: VecDeque::new(),
@@ -310,7 +370,7 @@ impl Core {
         }
 
         self.hear(&mut left)?;
-        has_worked |= self.see_the_market();
+        has_worked |= self.see_the_market()?;
 
         self.hear(&mut left)?;
         let now = self.clock.mono_ns();
@@ -373,8 +433,25 @@ impl Core {
         let accounts: Vec<_> = seats.map(|it| it.account().named().clone()).collect();
         for account in accounts {
             let step = self.step_at(at, &account, what(), None)?;
+            let mut filled: Vec<_> = step.records.iter().filter_map(filled_in).collect();
+            filled.dedup();
             self.keep(step, None);
+            for contract in filled {
+                self.show_again(&account, &contract)?;
+            }
         }
+        Ok(())
+    }
+
+    /// An account keeps no price of a contract that it does not hold. So after a fill it gets the
+    /// newest one once more, or it would judge nothing until the next one comes.
+    fn show_again(&mut self, account: &AccountRef, contract: &ContractId) -> Result<(), Fault> {
+        let Some((state, _)) = self.world.shown.get(contract) else {
+            return Ok(());
+        };
+        let quote = quote_of(state);
+        let step = self.step(account, quote, None)?;
+        self.keep(step, None);
         Ok(())
     }
 
@@ -382,6 +459,12 @@ impl Core {
         match answer {
             Answer::Durable(seq) => {
                 self.durable_seq = self.durable_seq.max(seq);
+                let now = self.clock.mono_ns();
+                for held in &self.waiting {
+                    if let Some(order_id) = held.creates.filter(|_| held.is_durable(seq)) {
+                        self.traces.passes(order_id, Stage::JournalCommitted, now);
+                    }
+                }
                 Ok(())
             }
             Answer::Failed { durable_seq, error } => {
@@ -496,7 +579,7 @@ impl Core {
         Ok(())
     }
 
-    fn see_the_market(&mut self) -> bool {
+    fn see_the_market(&mut self) -> Result<bool, Fault> {
         let (market, quotes) = self.inbox.news();
         let has_news = market.is_some() || !quotes.is_empty();
         let now = self.now();
@@ -508,24 +591,24 @@ impl Core {
                     self.venue.list(series, fees);
                 }
                 for state in &chain.contracts {
-                    self.show(state, now);
+                    self.show(state, now)?;
                 }
             }
             self.world.market = market;
         }
         for state in &quotes {
-            self.show(state, now);
+            self.show(state, now)?;
         }
-        has_news
+        Ok(has_news)
     }
 
-    /// The shields will get the quote and the mark of a held contract from here (M1-107). One that
-    /// came just before the first fill of an entry is not known to them, and without a new price
-    /// they would decide nothing. So after the first fill M1-107 hands in the newest ones once more.
-    fn show(&mut self, state: &Arc<OptionState>, now: Now) {
+    /// The simulator first, so that a fill is on its way before a rule judges the same price. No
+    /// market data have a mark of the broker yet, so the rules of an exit go by the bid.
+    fn show(&mut self, state: &Arc<OptionState>, now: Now) -> Result<(), Fault> {
         self.venue.show(state);
         let shown = (Arc::clone(state), now);
         self.world.shown.insert(state.contract.clone(), shown);
+        self.every(self.now(), || quote_of(state))
     }
 
     fn now(&self) -> Now {
@@ -562,6 +645,7 @@ impl Core {
         let at = seats.position(|seat| seat.account().named() == account);
         let at = at.ok_or(Fault::NotKnown)?;
         let seat = self.seats.remove(at);
+        self.begun = self.clock.mono_ns();
         let can_record = self.can_record();
         let (ids, venue) = (&mut *self.ids, &mut *self.venue);
         let stepped = wired(&self.world, ids, venue, can_record, |wiring| {
@@ -596,6 +680,16 @@ impl Core {
         // After the journal has failed there is nowhere to write them, and nothing of them may leave.
         if records.is_empty() || self.has_failed {
             return;
+        }
+        let made = Made {
+            records: &records,
+            begun: self.begun,
+            now: self.clock.mono_ns(),
+        };
+        let accounts = || self.seats.iter().map(Seat::account);
+        let bound = |order_id| accounts().find_map(|account| account.bound_source(order_id));
+        for trace in self.traces.follow(made, bound) {
+            self.inbox.traced(trace);
         }
         let held = records.iter().filter_map(|it| Held::of(it, &mut terms));
         self.waiting.extend(held);
@@ -736,6 +830,33 @@ fn wired<T>(
         can_record,
         waits: WAITS,
     })
+}
+
+/// Whether it is good enough for an entry is not asked here: a stop goes by the bid and its age (13
+/// §4).
+fn quote_of(state: &OptionState) -> What {
+    What::Quote {
+        contract: state.contract.clone(),
+        quote: state.quote,
+    }
+}
+
+/// The contract in which this record books something.
+fn filled_in(record: &Record) -> Option<ContractId> {
+    let (Event::ExecutionConfirmed(now)
+    | Event::ExecutionCorrected(ExecutionCorrected { now, .. })) = &record.event
+    else {
+        return None;
+    };
+    match &now.fact {
+        BrokerFact::Fill { execution, .. } | BrokerFact::Unmatched(execution) => {
+            match execution.contract.holding.as_ref()? {
+                Holding::Contract(contract) => Some(contract.clone()),
+                Holding::DeliveredStock(_) => None,
+            }
+        }
+        BrokerFact::Expiry { .. } => None,
+    }
 }
 
 fn halted() -> Reason {

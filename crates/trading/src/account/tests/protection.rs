@@ -1385,9 +1385,19 @@ fn the_word_of_the_broker_bounds_a_sell_only_when_it_is_newer_than_the_last_fill
         trade.works(3, 0);
         trade
     };
+    let bound = |trade: &Guarded, number: usize| {
+        let source = trade.desk.account.bound_source(trade.orders[number - 1]);
+        source.map(|it| (it.is_broker, it.is_snapshot_stale))
+    };
     let mut trade = differs();
+    assert_eq!(bound(&trade, 1), None, "a buy has none");
+    assert_eq!(bound(&trade, 3), Some((false, true)));
+    let mut agrees = trade.copy();
+    agrees.does(holds(4));
+    assert_eq!(bound(&agrees, 3), Some((false, false)));
     // The sell that works stays: an answer alone starts no cancel. The next one is smaller.
     assert_eq!(trade.does(holds(3)), NOTHING);
+    assert_eq!(bound(&trade, 3), Some((true, false)));
     // Nor is it given up for a smaller one at a better price.
     let mut dearer = trade.copy();
     let paid_more = is_correction(2, fill(1, "B", 4, 124, 1));
@@ -1404,6 +1414,7 @@ fn the_word_of_the_broker_bounds_a_sell_only_when_it_is_newer_than_the_last_fill
     trade.leaves();
     let placed = trade.is_cancelled(4, 0);
     assert_eq!(placed, ["sell 5 at 1.50", "OBLIGATED 5 0 5"]);
+    assert_eq!(bound(&trade, 5), Some((false, true)));
 
     // It holds none at all.
     let mut trade = differs();

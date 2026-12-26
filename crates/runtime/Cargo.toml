@@ -16,6 +16,11 @@ required-features = ["contract-suite"]
 name = "headless"
 required-features = ["contract-suite"]
 
+# These make the laps of the trading core themselves, which only this feature allows.
+[[test]]
+name = "scenarios"
+required-features = ["contract-suite"]
+
 [dependencies]
 adapters = { path = "../adapters" }
 api = { path = "../api" }

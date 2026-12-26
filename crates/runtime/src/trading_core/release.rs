@@ -5,9 +5,10 @@ use super::entry::Terms;
 use super::{Core, Fault, World};
 use crate::mode_controller::Action;
 use intellect_core::event::{Event, Record, Stream};
-use intellect_core::id::EventId;
+use intellect_core::id::{EventId, OrderId};
 use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
 use intellect_core::scope::AccountRef;
+use intellect_core::signal_types::Stage;
 use intellect_core::trading_types::{DurableCommand, OrderPurpose};
 use trading::account::{Refusal, Step, What, not_ready};
 use trading::risk::Now;
@@ -18,6 +19,8 @@ pub(super) struct Held {
     account: AccountRef,
     /// `None`: the journal had no room for it yet.
     pub seq: Option<u64>,
+    /// The order, when the command is to place a new one.
+    pub creates: Option<OrderId>,
     leaves: Leaves,
 }
 
@@ -49,17 +52,25 @@ impl Held {
             Event::OrderCancelRequested(asked) if !asked.is_wish => Leaves::Exit,
             _ => return None,
         };
+        let creates = match &record.event {
+            Event::OrderCreated(created) => Some(created.order_id),
+            _ => None,
+        };
         Some(Self {
             record: record.event_id,
             account: account.clone(),
             seq: None,
+            creates,
             leaves,
         })
     }
 
+    pub fn is_durable(&self, durable_seq: u64) -> bool {
+        self.seq.is_some_and(|seq| seq <= durable_seq)
+    }
+
     fn seen(&self, durable_seq: u64) -> Option<Durable> {
-        let is_durable = self.seq.is_some_and(|seq| seq <= durable_seq);
-        is_durable.then_some(Durable(self.record))
+        self.is_durable(durable_seq).then_some(Durable(self.record))
     }
 
     /// Whether it still leaves after the journal has failed behind this record.
@@ -163,11 +174,16 @@ impl Core {
             }
         };
         let mut step = self.step(&held.account, What::Release(record), None)?;
+        let has_left = !step.commands.is_empty();
         for command in step.commands.drain(..) {
             let command = DurableCommand::after_durable_record(command);
             self.venue.send(command);
         }
         drop(gate);
+        if let Some(order_id) = held.creates.filter(|_| has_left) {
+            let now = self.clock.mono_ns();
+            self.traces.passes(order_id, Stage::SocketWritten, now);
+        }
         Ok(Ok(step))
     }
 

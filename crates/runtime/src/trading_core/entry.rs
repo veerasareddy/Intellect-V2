@@ -1,5 +1,6 @@
 //! What a proposal has to pass, and what is asked once more before its order leaves (30 §2).
 
+use super::trace::{self, stamp};
 use super::{Core, Fault, World, wired};
 use crate::config_authority::EffectiveConfig;
 use crate::mode_controller::Action;
@@ -12,8 +13,8 @@ use intellect_core::num::{Pct, Px};
 use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
 use intellect_core::scope::AccountRef;
 use intellect_core::signal_types::{
-    Decision, EntryBasis, Gate, GateRecord, Outcome, ScannerRef, StrategyRef, TradeProposal,
-    Verdict,
+    Decision, EntryBasis, Gate, GateRecord, Outcome, PipelineTrace, ScannerRef, Stage, StrategyRef,
+    TradeProposal, Verdict,
 };
 use intellect_core::time::MonoNs;
 use market::quotes::mid;
@@ -95,16 +96,22 @@ impl Core {
         let now = self.now();
         // The signal was heard under the switch of its own moment. The order goes by this one.
         let book = self.world.modes.automated_book();
+        let mut passed = Vec::new();
         // An account that refuses the entry can have decided a cancel or an exit in the same step.
         // So the step is kept whatever becomes of the proposal.
         let mut step = Step::default();
-        let passed = self.pass_the_gates(offer, kept_by, book, now, &mut step);
-        let (mut decision, terms) = match passed {
+        let proposed = offer.decided;
+        let judged = self.pass_the_gates(offer, kept_by, book, now, &mut passed, &mut step);
+        let (mut decision, terms) = match judged {
             Err(Ended::Fault(fault)) => return Err(fault),
             Err(Ended::Decision(decision)) => (decision, None),
             Ok((decision, terms)) => (decision, Some(terms)),
         };
         decision.book = book;
+        if let Some(first) = passed.first_mut() {
+            first.queued_ns = trace::waited(proposed, now.mono_ns);
+        }
+        decision.trace.append(&mut passed);
         let decided = Record {
             event_id: EventId::draw(&mut *self.ids, now.ts_ns)?,
             stream: Stream::System,
@@ -126,6 +133,7 @@ impl Core {
         kept_by: Option<&'static str>,
         book: Book,
         now: Now,
+        passed: &mut PipelineTrace,
         step: &mut Step,
     ) -> Result<(Box<Decision>, Box<Terms>), Ended> {
         let market = Arc::clone(&self.world.market);
@@ -159,6 +167,13 @@ impl Core {
         let (world, seats) = (&self.world, &mut self.seats);
         let mut judged =
             world.lend(|sources| RiskAuthority.judge(asked, book, now, seats, sources));
+        let clock = &self.clock;
+        let mut passes = |stage| passed.push(stamp(stage, clock.mono_ns()));
+        passes(Stage::Sized);
+        if judged.approval.is_some() {
+            // The RiskAuthority sizes and approves in one piece.
+            passes(Stage::Approved);
+        }
         for gated in mem::take(&mut judged.gates) {
             proposed = proposed.pass(gated, &market)?;
         }
@@ -190,6 +205,7 @@ impl Core {
         for gated in taken_by_the_account(step, world) {
             proposed = proposed.pass(gated, &market)?;
         }
+        passes(Stage::OrderBuilt);
         let terms = terms.map_err(|_| Fault::NotKnown)?;
         Ok((proposed.approve(&market), Box::new(terms)))
     }

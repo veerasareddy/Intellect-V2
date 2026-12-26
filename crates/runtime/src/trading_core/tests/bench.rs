@@ -22,7 +22,8 @@ use intellect_core::num::{CurrencyCode, Money, Pct, Qty};
 use intellect_core::rule::TimeFrame;
 use intellect_core::scope::ExecKey;
 use intellect_core::signal_types::{
-    ConfigReceipt, Decision, EntryBasis, Outcome, ScannerRef, Signal, SignalOn, StrategyRef,
+    ConfigReceipt, Decision, EntryBasis, OrderPrice, Outcome, ScannerRef, Signal, SignalOn,
+    StrategyRef,
 };
 use intellect_core::time::VirtualClock;
 use intellect_core::trading_types::{
@@ -119,6 +120,7 @@ pub struct Sent {
     pub order: OrderId,
     pub account: AccountRef,
     pub qty: Option<u32>,
+    pub price: Option<OrderPrice>,
 }
 
 pub struct Inner {
@@ -128,6 +130,8 @@ pub struct Inner {
     pub at_send: Option<Box<dyn FnMut() + Send>>,
     /// The highest order number that the core gave at the connection.
     pub last_recorded: Option<NativeId>,
+    /// How many questions it had asked before that.
+    pub asked_before: usize,
     pub is_full: bool,
     /// How many times more it says that it has no room.
     pub no_room_for: Cell<u32>,
@@ -157,6 +161,7 @@ impl ExecutionVenue for Probe {
     fn connect(&mut self, last_recorded: Option<&NativeId>) {
         let mut inner = self.lock();
         inner.last_recorded = last_recorded.cloned();
+        inner.asked_before = inner.asked;
         inner.broker.connect(last_recorded);
     }
 
@@ -180,6 +185,7 @@ impl ExecutionVenue for Probe {
             order: order.order_id,
             account: order.account.clone(),
             qty: terms.map(|terms| terms.qty.get()),
+            price: terms.map(|terms| terms.price),
         });
         inner.broker.send(command);
     }
@@ -293,6 +299,8 @@ impl Setup {
             venue_id: VenueId::Sim,
             stands_for: VenueId::Ibkr,
             seats: vec![Seat::new(Account::new(run.clone()), TsNs(NOW))],
+            returning: Vec::new(),
+            settings: BTreeMap::new(),
             last_recorded: None,
             agrees: [run].into(),
             plan: Arc::new(plan(1, &[(OWN, false)])),
@@ -357,6 +365,7 @@ fn venue(clock: &Arc<VirtualClock>) -> Probe {
         sent: Vec::new(),
         at_send: None,
         last_recorded: None,
+        asked_before: 0,
         is_full: false,
         no_room_for: Cell::new(0),
         is_endless: false,
@@ -423,6 +432,14 @@ impl Bench {
             }
             asked.join().unwrap()
         })
+    }
+
+    /// Everything that the journal has.
+    pub fn records(&self) -> Vec<Record> {
+        self.written();
+        let reader = Reader::open(&self.temp.0).unwrap();
+        let records = reader.records_after(0).unwrap().into_iter();
+        records.map(|(_, record)| record).collect()
     }
 
     /// A snapshot with these contracts and no others, and a lap.
@@ -641,7 +658,7 @@ fn offer_under(
         decision_id: DecisionId::draw(ids, at).unwrap(),
         plan_epoch: Some(1),
         book: Book::Paper,
-        trace: Vec::new(),
+        trace: vec![trace::stamp(Stage::Proposed, clock.mono_ns())],
     };
     let market = snapshot(clock, &MARKET);
     let mut memory = Memory::since(TsNs(at.0 - 3_600_000_000_000), &[]).unwrap();

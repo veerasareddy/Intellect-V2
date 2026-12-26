@@ -1,53 +1,46 @@
-//! What a scenario of 26 §2 runs in: the account, the simulated broker, a clock that only the test
-//! moves, ids from a seed, and a journal in a file. It calls what the trading core will call, in
-//! the same order: the records of a step first, then what they allow to leave (04 §5).
+//! What a scenario of 26 §2 runs in: the trading core with laps that the test makes, the simulated
+//! broker, a clock that only the test moves, ids from a seed, and a journal in a file. The core
+//! hears of everything on the way it takes in the engine, and the test decides nothing for it.
 //!
-//! The account can end at any record and is then read back from the journal alone.
+//! The core can end at any record and then begins again from the journal alone.
 
-use crate::shield::day;
+use crate::line::{Ids, Line, handed};
+use crate::market::{SPY, offer, option, plan, spy_at};
 use adapters::sim::{Act, Call, Fault, SimBroker, SimSettings};
 use adapters::venue::ExecutionVenue;
-use intellect_core::calendar::SessionDate;
-use intellect_core::config::{Defined, MANIFEST, Settings, fields};
+use intellect_core::config::SettingValue;
 use intellect_core::contract::{ContractId, OptionSeries, VenueContractRef};
 use intellect_core::definition::DefinitionVersion;
 use intellect_core::enums::{Book, Environment, Shield, Side, WealthPlan};
 use intellect_core::event::{Event, OrderResolvedOffPlatform, ReceiptIssued, Record, Stream};
 use intellect_core::fees::Fill;
-use intellect_core::id::{
-    ConfigVersion, DecisionId, EventId, IdempotencyKey, OrderId, SeededIds, TradeId,
-};
-use intellect_core::market_types::{FeedEpoch, OptionFigures, Quote, QuoteSide, Timed};
+use intellect_core::id::{ConfigVersion, DecisionId, EventId, IdempotencyKey, OrderId, TradeId};
+use intellect_core::market_types::{OptionFigures, Quote};
 use intellect_core::num::{CurrencyCode, Money, Pct, Px, Qty};
 use intellect_core::reason::{Evidence, EvidenceValue, Reason};
-use intellect_core::scope::{AccountRef, InstrumentId, UnderlyingId, VenueId};
+use intellect_core::scope::{AccountRef, VenueId};
 use intellect_core::signal_types::{
     ConfigReceipt, Decision, EntryBasis, EntryMarket, EntryTerms, ExitTerms, GateRecord, Judged,
     OrderPrice, Outcome, ScannerRef, StrategyRef, Target, TargetSource, Ticket, TradeProposal,
 };
-use intellect_core::time::{MonoNs, TsNs, VirtualClock};
+use intellect_core::time::{Clock, MonoNs, SystemClock, TsNs, VirtualClock};
 use intellect_core::trading_types::{
-    AccountSummary, CancelCause, DurableCommand, LadderState, NativeId, OrderClass, OrderLookup,
-    OrderReport, OrderState, OrderTerms, QuestionNo, ReplaceMode, ReportedStatus, StopExit,
-    TimeInForce, VenueCapabilities, VenueQuery, VenueReport,
+    CancelCause, LadderState, NativeId, OrderClass, OrderLookup, OrderState, OrderTerms,
+    QuestionNo, ReplaceMode, ReportedStatus, StopExit, TimeInForce, VenueCapabilities, VenueQuery,
 };
 use market::registry::Registry;
+use runtime::trading_core::by_hand::{ByHand, Run};
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
-use std::{env, fs, mem, process};
-use storage::journal::{CHECKPOINT_THRESHOLD, JournalWriter};
+use std::{env, fs, process};
+use storage::journal::{Answer, CHECKPOINT_THRESHOLD, JournalWriter};
 use storage::paths::DataDir;
 use storage::read::Reader;
-use trading::account::{
-    Account, Closed, Exit, Input, LadderSettings, Lent, Refusal, ShieldSettings, Step, Waits, What,
-    Wiring,
-};
-use trading::risk::Now;
-use trading::risk::approve::{Asked, RiskAuthority, Seat, Sources, void};
+use trading::account::{Account, Exit, Lent, Restored, What};
 use trading::risk::intent::{ApprovedIntent, Entry, Intent, PlanStep};
 
 /// It trades until 15:00 in Chicago, and a scenario starts four hours before that.
@@ -60,6 +53,10 @@ const STANDS_FOR: VenueId = VenueId::Ibkr;
 const TICK: Duration = Duration::from_millis(100);
 
 pub fn px(text: &str) -> Px {
+    text.parse().unwrap()
+}
+
+pub fn pct(text: &str) -> Pct {
     text.parse().unwrap()
 }
 
@@ -120,106 +117,65 @@ impl Drop for Folder {
     }
 }
 
-/// What does not change while a scenario runs, and what the wiring lends of it.
-struct World {
-    registry: Registry,
-    capabilities: VenueCapabilities,
+/// The journal in a folder of its own, with one more reader of it.
+struct Store {
+    journal: Arc<JournalWriter>,
+    reader: Reader,
+    data: DataDir,
+    _folder: Folder,
 }
 
-impl World {
-    fn series(&self, id: &ContractId, version: NonZeroU32) -> Result<OptionSeries, Reason> {
-        let (class, expiry) = (id.class(), id.expiry());
-        let series = self
-            .registry
-            .series_version(id.underlying(), class, expiry, version);
-        series.map_err(|refusal| refusal.reason())
-    }
-
-    /// What a judgement borrows. The contract stands at this price, and nothing blocks an entry.
-    fn lend<T>(
-        &self,
-        settings: &Settings,
-        price: Option<Px>,
-        act: impl FnOnce(&Sources) -> T,
-    ) -> T {
-        act(&Sources {
-            in_force: &|_, _| Some(settings.clone()),
-            series: &|id, version| self.series(id, version),
-            fees: &|_, underlying| self.registry.fees(underlying, STANDS_FOR).cloned(),
-            price: &|_, _| price,
-            day: &|now| self.session(UnderlyingId::Spx, now).ok(),
-            nbbo: &|_| price.zip(price),
-            blocked: &|_, _| None,
-            is_reconciling: &|_| false,
-        })
-    }
-
-    /// The session of the options on this underlying, or between which ones they are. They trade in
-    /// its regular one.
-    fn session(&self, underlying: UnderlyingId, now: TsNs) -> Result<SessionDate, Closed> {
-        let id = InstrumentId::from(underlying);
-        let next = self.registry.session(id, now).ok();
-        if let Some(session) = next.filter(|session| session.regular.open.0 <= now.0) {
-            return Ok(session.date);
+impl Store {
+    /// It begins with these records.
+    fn with(records: &[Record]) -> Self {
+        let folder = Folder::new();
+        let data = DataDir::open(Some(&folder.0)).unwrap();
+        let journal = JournalWriter::start(&data, CHECKPOINT_THRESHOLD).unwrap();
+        let last = journal.hand_over(records.to_vec()).unwrap().end - 1;
+        journal.wait_durable(last).unwrap();
+        Self {
+            journal: Arc::new(journal),
+            reader: Reader::open(&data).unwrap(),
+            data,
+            _folder: folder,
         }
-        let mut sessions = self.registry.sessions(id);
-        let ended = sessions.rfind(|session| session.regular.close.0 <= now.0);
-        Err(Closed {
-            ended: ended.map(|session| session.date),
-            next_open: next.map(|session| format!("{} {}", session.date, session.zone)),
-        })
     }
 
-    /// How long those options could be traded between two moments. `None` before the calendar.
-    fn market_time(&self, underlying: UnderlyingId, from: TsNs, to: TsNs) -> Option<Duration> {
-        let id = InstrumentId::from(underlying);
-        self.registry.session(id, from).ok()?;
-        let hours = self.registry.sessions(id).map(|session| session.regular);
-        let open = hours.map(|it| (to.0.min(it.close.0) - from.0.max(it.open.0)).max(0));
-        u64::try_from(open.sum::<i64>())
-            .ok()
-            .map(Duration::from_nanos)
+    /// Those that are durable.
+    fn after(&self, seq: usize) -> Vec<Record> {
+        if self.journal.durable_seq() == seq as u64 {
+            return Vec::new();
+        }
+        let read = self.reader.records_after(seq as u64).unwrap();
+        read.into_iter().map(|(_, record)| record).collect()
     }
 }
 
 pub struct Harness {
-    world: World,
+    registry: Registry,
     clock: Arc<VirtualClock>,
     start: i64,
     /// Since the start, the same on both clocks.
     now: i64,
-    ids: SeededIds,
-    broker: SimBroker,
-    /// The last word of the broker on each of its orders.
-    at_broker: BTreeMap<String, OrderReport>,
-    /// Those that the owner has placed there.
+    ids: Ids,
+    line: Line,
+    /// The orders that the owner has placed at the broker.
     owners: BTreeSet<String>,
-    /// How many contracts it holds, by its last answer about all of its positions.
-    held_at_broker: Option<i64>,
     /// How long the sells there may be above what is held. The engine cannot keep an order from
     /// working or filling after its end, only answer it.
     pub forgives: Duration,
-    /// The Day Shield of a strategy watches over every trade from now on, with these values. The
-    /// owner does when there is none.
-    pub shield: Option<ShieldSettings>,
     /// Since when they are.
     above_since: Option<i64>,
-    /// The engine: its account with the one that judges entries, its journal, and the records whose
-    /// commands wait for their release.
-    seats: Vec<Seat>,
-    risk: RiskAuthority,
-    pub settings: Settings,
-    journal: JournalWriter,
-    waiting: Vec<EventId>,
-    /// Every record that was made, also one that a crash has lost.
-    made: Vec<Record>,
+    /// Whether a buy is one of a strategy with the Day Shield. If not, it is the owner's own.
+    has_a_shield: bool,
+    core: ByHand,
+    changes: BTreeMap<String, SettingValue>,
+    store: Store,
     /// Those that the journal has.
     pub records: Vec<Record>,
     /// The same by the steps that made them: the type of each, or the state that it says.
     items: Vec<Vec<String>>,
     crash: Option<Crash>,
-    data: DataDir,
-    _folder: Folder,
 }
 
 impl Harness {
@@ -228,17 +184,46 @@ impl Harness {
     }
 
     pub fn with_crash(seed: u64, crash: Option<Crash>) -> Self {
-        Self::of(CALL, 1_000_000, seed, crash, ReplaceMode::CancelThenPlace)
+        let mode = ReplaceMode::CancelThenPlace;
+        Self::of(CALL, 1_000_000, seed, crash, mode, BTreeMap::new())
     }
 
     /// At a broker that changes an order where it rests.
     pub fn replacing_in_place(seed: u64) -> Self {
-        Self::of(CALL, 1_000_000, seed, None, ReplaceMode::AtomicAmend)
+        let mode = ReplaceMode::AtomicAmend;
+        Self::of(CALL, 1_000_000, seed, None, mode, BTreeMap::new())
     }
 
-    /// Trades this contract, and the run begins with so many dollars.
-    pub fn with_capital(contract: &str, dollars: i128, seed: u64) -> Self {
-        Self::of(contract, dollars, seed, None, ReplaceMode::CancelThenPlace)
+    /// Trades the option on SPY. The run begins with so many dollars, and an entry is sized by what
+    /// its hard stop would lose.
+    pub fn sized_by_the_stop(dollars: i128, seed: u64) -> Self {
+        let id = "risk.size_on_full_premium".to_owned();
+        let changes = [(id, SettingValue::Flag(false))].into();
+        let mode = ReplaceMode::CancelThenPlace;
+        Self::of(SPY, dollars, seed, None, mode, changes)
+    }
+
+    /// Trades the option on SPY with limits that let many trades be open at once.
+    pub fn with_room_for_many(seed: u64) -> Self {
+        let changes = [
+            ("risk.max_open_positions", 100),
+            ("risk.max_qty_per_contract", 10_000),
+            ("risk.max_orders_per_second", 100),
+        ];
+        let changes = changes.map(|(id, most)| (id.to_owned(), SettingValue::Int(most)));
+        let mode = ReplaceMode::CancelThenPlace;
+        Self::of(SPY, 100_000_000, seed, None, mode, changes.into())
+    }
+
+    /// Every buy is one of a strategy with the Day Shield. The values are those that ship, but for
+    /// the rescue, which is off.
+    pub fn with_the_day_shield(seed: u64) -> Self {
+        let id = "shield.day.stale_sell_enabled".to_owned();
+        let changes = [(id, SettingValue::Flag(false))].into();
+        let mode = ReplaceMode::CancelThenPlace;
+        let mut harness = Self::of(CALL, 1_000_000, seed, None, mode, changes);
+        harness.has_a_shield = true;
+        harness
     }
 
     fn of(
@@ -247,23 +232,22 @@ impl Harness {
         seed: u64,
         crash: Option<Crash>,
         replace_mode: ReplaceMode,
+        changes: BTreeMap<String, SettingValue>,
     ) -> Self {
-        let world = World {
-            registry: Registry::shipped().unwrap(),
-            capabilities: VenueCapabilities {
-                replace_mode,
-                lookup: OrderLookup::ByNativeId,
-                knows_ended_orders: true,
-                day_orders: vec![
-                    OrderClass::Entry,
-                    OrderClass::Target,
-                    OrderClass::StopLadder,
-                    OrderClass::OwnerExit,
-                ],
-            },
+        let registry = Registry::shipped().unwrap();
+        let capabilities = VenueCapabilities {
+            replace_mode,
+            lookup: OrderLookup::ByNativeId,
+            knows_ended_orders: true,
+            day_orders: vec![
+                OrderClass::Entry,
+                OrderClass::Target,
+                OrderClass::StopLadder,
+                OrderClass::OwnerExit,
+            ],
         };
         let id: ContractId = contract.parse().unwrap();
-        let series = world.series(&id, NonZeroU32::MIN).unwrap();
+        let series = series(&registry, &id, NonZeroU32::MIN).unwrap();
         let start = series.times.last_trade().0 - ns(4 * 3_600 * SECOND);
         let clock = Arc::new(VirtualClock::new(TsNs(start), MonoNs(0)));
         let settings = SimSettings {
@@ -271,103 +255,85 @@ impl Harness {
             starting_capital: usd(dollars),
             slippage_ticks: 1,
             latency_ms: LATENCY.as_millis().try_into().unwrap(),
-            capabilities: world.capabilities.clone(),
+            capabilities: capabilities.clone(),
         };
-        let mut broker = SimBroker::new(settings, clock.clone()).unwrap();
-        let fees = world.registry.fees(id.underlying(), STANDS_FOR).unwrap();
-        broker.list(series, fees.clone());
-        broker.connect(None);
-        let folder = Folder::new();
-        let data = DataDir::open(Some(&folder.0)).unwrap();
-        let journal = JournalWriter::start(&data, CHECKPOINT_THRESHOLD).unwrap();
-        let decided = decided(TsNs(start));
-        // A crash is named by the `seq` of a record, and `keep` counts on from the durable ones.
-        let seq = journal.append(decided.clone()).unwrap();
-        journal.wait_durable(seq).unwrap();
+        let mut sim = SimBroker::new(settings, clock.clone()).unwrap();
+        let fees = registry.fees(id.underlying(), STANDS_FOR).unwrap();
+        sim.list(series, fees.clone());
+        let records = vec![decided(TsNs(start))];
+        let store = Store::with(&records);
+        let ids = Ids::new(seed, Arc::clone(&store.journal));
+        let line = Line::new(sim, capabilities, Arc::clone(&store.journal));
+        let core = begin(&registry, &clock, &ids, &line, &store, &changes, None);
         let mut harness = Self {
-            world,
+            registry,
             clock,
             start,
             now: 0,
-            ids: SeededIds::new(seed),
-            broker,
-            at_broker: BTreeMap::new(),
+            ids,
+            line,
             owners: BTreeSet::new(),
-            held_at_broker: None,
             forgives: Duration::ZERO,
-            shield: None,
             above_since: None,
-            seats: vec![Seat::new(Account::new(simulated()), TsNs(start))],
-            risk: RiskAuthority,
-            settings: shipped(),
-            journal,
-            waiting: Vec::new(),
-            made: vec![decided.clone()],
-            records: vec![decided],
+            has_a_shield: false,
+            core,
+            changes,
+            store,
+            records,
             items: Vec::new(),
             crash,
-            data,
-            _folder: folder,
         };
-        harness.broker.ask(VenueQuery::AccountSummary(simulated()));
-        harness.listen();
+        harness.goes_on();
         harness
     }
 
     // What a scenario does.
 
-    /// Proposes an entry to the RiskAuthority, which hands it over in the same step when it
-    /// approves it. Before the order may leave, the price of the contract is this one (30 §3).
-    pub fn propose(&mut self, asked: Asked, of: &str, limit: &str, price: &str) -> Proposed {
-        let now = self.moment();
-        let world = &self.world;
-        let (risk, seats) = (&self.risk, &mut self.seats);
-        let judged = world.lend(&self.settings, Some(px(price)), |sources| {
-            risk.judge(asked, Book::Paper, now, seats, sources)
-        });
-        let gates = judged.gates.into_iter();
-        let mut proposed = Proposed {
-            gates: gates.map(|gate| gate.record).collect(),
-            order_id: None,
-        };
-        let Some(approval) = judged.approval else {
-            return proposed;
-        };
-        let reference = VenueContractRef::new(VenueId::Sim, of, NonZeroU32::MIN).unwrap();
-        let step = wired(
-            world,
-            self.shield,
-            &mut self.ids,
-            &mut self.broker,
-            |wiring| approval.hand_over(reference, None, wiring).unwrap(),
-        );
-        let step = self.keep(step);
-        let record = self.waiting.pop().unwrap();
-        proposed.order_id = created_in(&step);
-        let series = self.world.series(&of.parse().unwrap(), NonZeroU32::MIN);
-        match void(px(limit), px(price), &series.unwrap().tick_grid) {
-            Some(reason) => self.takes(What::Withdraw { record, reason }),
-            None => self.takes(What::Release(record)),
-        };
-        proposed
+    /// The market shows this bid, and the strategy proposes an entry at it. Before the order may
+    /// leave, the bid is `then` (30 §3).
+    pub fn propose(&mut self, bid: &str, then: &str) -> Proposed {
+        let above = |bid: &str| Px::from_micros(px(bid).micros() + 20_000).to_string();
+        let market = Arc::new(spy_at(&self.registry, bid, &above(bid), self.at()));
+        self.core.to_core().market(Arc::clone(&market));
+        self.laps();
+        let now = MonoNs(self.now);
+        let offer = offer(&mut self.ids, &market, now, self.core.config());
+        let decided = self.core.to_core().propose(offer).unwrap();
+        self.core.lap().unwrap();
+        let decision = decided.try_recv().unwrap();
+        // The core sees the new price before it hears that the record is durable.
+        let shown = option(SPY, then, Some(&above(then)), self.at());
+        self.core.to_core().quote(Arc::new(shown));
+        self.core.lap().unwrap();
+        let known = self.records.len();
+        self.goes_on();
+        let created = self.records[known..].iter().find_map(created);
+        self.laps();
+        Proposed {
+            gates: decision.gates,
+            order_id: created,
+        }
     }
 
     /// Orders an approved buy, and waits until it works at the broker. One that a crash has kept
     /// from getting there is ordered again, as the owner would.
     pub fn buy(&mut self, buy: &Buy) -> OrderId {
         for _ in 0..2 {
-            let at = TsNs(self.start + self.now);
-            let step = self.takes(What::Entry {
-                approved: Box::new(ApprovedIntent::for_tests(match self.shield {
-                    Some(_) => of_a_strategy(intent(buy, at)),
-                    None => intent(buy, at),
-                })),
+            let intent = intent(buy, self.at());
+            let intent = match self.has_a_shield {
+                true => of_a_strategy(intent),
+                false => intent,
+            };
+            let entry = What::Entry {
+                approved: Box::new(ApprovedIntent::for_tests(intent)),
                 reference: VenueContractRef::new(VenueId::Sim, buy.of, NonZeroU32::MIN).unwrap(),
-            });
-            let created = created_in(&step);
-            let order_id = created.unwrap_or_else(|| panic!("{:?}", step.refused));
+            };
+            let (created, refused) = self.takes(entry);
+            assert_eq!(refused, None);
             self.settle();
-            if self.state(order_id) == Some(OrderState::Acked) {
+            // The step that has made it can be lost.
+            let works = |id: &OrderId| self.state(*id) == Some(OrderState::Acked);
+            if let Some(order_id) = created.filter(works) {
                 return order_id;
             }
         }
@@ -379,14 +345,11 @@ impl Harness {
     }
 
     pub fn account(&self) -> &Account {
-        self.seats[0].account()
+        self.core.account().unwrap()
     }
 
-    fn moment(&self) -> Now {
-        Now {
-            ts_ns: TsNs(self.start + self.now),
-            mono_ns: MonoNs(self.now),
-        }
+    fn at(&self) -> TsNs {
+        TsNs(self.start + self.now)
     }
 
     /// The broker fills so much of an order at this price, whatever the market shows.
@@ -398,10 +361,57 @@ impl Harness {
         self.happens(Act::OrderFilled { order, fill });
     }
 
+    /// One contract of this entry is bought, and the core protects it. Gives how long that took by a
+    /// real clock, each from the moment in which the core could see the fill: until the sell was
+    /// built, until its record was durable, and until it was handed over.
+    pub fn protects(&mut self, entry: OrderId, price: &str) -> [i64; 3] {
+        let fill = Fill {
+            qty: Qty::new(1),
+            px: px(price),
+        };
+        let act = Act::OrderFilled { order: entry, fill };
+        self.line.broker().sim.act(act).unwrap();
+        self.stopwatch()
+    }
+
+    /// A strategy proposes an entry, and it leaves. Gives the same three times, from the moment in
+    /// which the core had the proposal. The order is cancelled afterwards.
+    pub fn enters(&mut self) -> [i64; 3] {
+        let market = Arc::new(spy_at(&self.registry, "1.20", "1.22", self.at()));
+        self.core.to_core().market(Arc::clone(&market));
+        self.laps();
+        let now = MonoNs(self.now);
+        let offer = offer(&mut self.ids, &market, now, self.core.config());
+        let decided = self.core.to_core().propose(offer);
+        let took = self.stopwatch();
+        let decision = decided.unwrap().try_recv().unwrap();
+        assert_eq!(decision.outcome, Outcome::Approved);
+        self.cancel(self.newest(Side::Buy), CancelCause::Owner);
+        self.settle();
+        took
+    }
+
+    fn stopwatch(&mut self) -> [i64; 3] {
+        assert_eq!(self.line.broker().commands(), 0);
+        let watch = SystemClock::start();
+        self.core.lap().unwrap();
+        let built = watch.mono_ns().0;
+        let last = handed(&self.store.journal);
+        self.store.journal.wait_durable(last).unwrap();
+        let durable = watch.mono_ns().0;
+        self.core.to_core().answered(Answer::Durable(last));
+        self.core.lap().unwrap();
+        let sent = watch.mono_ns().0;
+        assert_eq!(self.line.broker().commands(), 1);
+        self.laps();
+        [built, durable, sent]
+    }
+
     /// The owner places a sell at the broker, past the engine.
     pub fn owner_sells(&mut self, qty: u32, limit: &str) -> OrderId {
-        let order = OrderId::draw(&mut self.ids, TsNs(self.start + self.now)).unwrap();
-        let before: BTreeSet<_> = self.at_broker.keys().cloned().collect();
+        let now = self.at();
+        let order = OrderId::draw(&mut self.ids, now).unwrap();
+        let before: BTreeSet<_> = self.line.broker().orders.keys().cloned().collect();
         self.happens(Act::OwnerPlaced {
             order,
             contract: CALL.parse().unwrap(),
@@ -412,20 +422,21 @@ impl Harness {
                 time_in_force: TimeInForce::Day,
             },
         });
-        let new = self.at_broker.keys().filter(|id| !before.contains(*id));
+        let broker = self.line.broker();
+        let new = broker.orders.keys().filter(|id| !before.contains(*id));
         self.owners.extend(new.cloned());
         order
     }
 
     /// Something happens at the broker, and the engine hears of it at once.
     pub fn happens(&mut self, act: Act) {
-        self.broker.act(act).unwrap();
-        self.listen();
+        self.line.broker().sim.act(act).unwrap();
+        self.laps();
     }
 
     /// What becomes of the next call of this kind.
     pub fn fault(&mut self, call: Call, fault: Fault) {
-        self.broker.fault(call, fault);
+        self.line.broker().sim.fault(call, fault);
     }
 
     pub fn cancel(&mut self, order_id: OrderId, cause: CancelCause) {
@@ -462,24 +473,9 @@ impl Harness {
     /// The market shows this bid to the engine. The broker fills an exit only when the test says
     /// so.
     pub fn bids(&mut self, price: &str) {
-        let now = TsNs(self.start + self.now);
-        let bid = Timed {
-            value: QuoteSide {
-                price: px(price),
-                size: None,
-            },
-            source_ts: Some(now),
-            recv_ts: now,
-            epoch: FeedEpoch(1),
-            seq: None,
-        };
-        self.takes(What::Quote {
-            contract: CALL.parse().unwrap(),
-            quote: Quote {
-                bid: Some(bid),
-                ask: None,
-            },
-        });
+        let shown = option(CALL, price, None, self.at());
+        self.core.to_core().quote(Arc::new(shown));
+        self.laps();
     }
 
     /// The owner has asked the broker, who has no such order that works.
@@ -491,18 +487,14 @@ impl Harness {
         }));
     }
 
-    /// Time passes, and the timer of the trading core with it.
+    /// Time passes, and the core makes its laps in it.
     pub fn wait(&mut self, time: Duration) {
         let end = self.now + ns(time);
         while self.now < end {
             let next = (self.now / ns(TICK) + 1) * ns(TICK);
             self.now = next.min(end);
-            let (ts, mono) = (TsNs(self.start + self.now), MonoNs(self.now));
-            self.clock.set(ts, mono);
-            self.listen();
-            if self.now == next {
-                self.takes(What::Tick);
-            }
+            self.clock.set(self.at(), MonoNs(self.now));
+            self.laps();
             self.watch();
         }
     }
@@ -511,7 +503,7 @@ impl Harness {
     /// is held there (REQ-PRT-015).
     fn watch(&mut self) {
         let (mut held, mut sells) = (0, 0);
-        for (id, order) in &self.at_broker {
+        for (id, order) in &self.line.broker().orders {
             let (terms, filled) = (order.terms.as_ref().unwrap(), order.filled.unwrap().get());
             held += if terms.side == Side::Buy {
                 filled
@@ -548,13 +540,10 @@ impl Harness {
     }
 
     fn is_calm(&self) -> bool {
-        let created = self.records.iter().filter_map(|it| match &it.event {
-            Event::OrderCreated(created) => Some(created.order_id),
-            _ => None,
-        });
         let account = self.account();
-        let mut states = created.filter_map(|id| Some(account.order(id)?.state()));
-        self.waiting.is_empty()
+        let orders = self.records.iter().filter_map(created);
+        let mut states = orders.filter_map(|id| Some(account.order(id)?.state()));
+        !self.core.is_waiting()
             && states.all(|state| {
                 !matches!(
                     state,
@@ -584,7 +573,8 @@ impl Harness {
     /// What still works at the broker, by its own last word: how much, and at which limit. An order
     /// at the market says MKT.
     pub fn resting(&self, side: Side) -> Vec<(i64, String)> {
-        let working = self.at_broker.values();
+        let broker = self.line.broker();
+        let working = broker.orders.values();
         let working = working.filter(|it| it.status == ReportedStatus::Working);
         let mut resting: Vec<_> = working
             .filter_map(|it| {
@@ -601,8 +591,8 @@ impl Harness {
     }
 
     /// How many contracts the broker holds, by its own last word.
-    pub const fn held_at_broker(&self) -> Option<i64> {
-        self.held_at_broker
+    pub fn held_at_broker(&self) -> Option<i64> {
+        self.line.broker().held
     }
 
     /// Every receipt that was issued, the oldest first.
@@ -636,228 +626,192 @@ impl Harness {
         items.cloned().collect()
     }
 
-    /// The journal as the file has it, after the engine has ended.
+    /// The journal as the file has it, after the engine has ended. While anybody reads, the last
+    /// records stay in the log beside the file.
     pub fn file(self) -> Vec<u8> {
-        self.journal.shutdown().unwrap();
-        fs::read(self.data.intellect_db()).unwrap()
+        let Self { core, store, .. } = self;
+        drop((core, store.reader));
+        store.journal.shutdown().unwrap();
+        let file = fs::read(store.data.intellect_db()).unwrap();
+        assert!(!store.data.intellect_db().with_extension("db-wal").exists());
+        file
     }
 
-    // What the trading core will do.
+    // The laps of the core, and its end.
 
-    /// Every report of the broker goes to the account.
-    fn listen(&mut self) {
-        while let Some(report) = self.next_report() {
-            if let VenueReport::AccountSummary(summary) = &report {
-                self.hears(summary.clone());
-            }
-            self.takes(What::Report(Box::new(report)));
-        }
+    /// One input that nobody can ask of the core yet, and the laps after it. Gives the order that it
+    /// has made, or why it did not.
+    fn takes(&mut self, what: What) -> (Option<OrderId>, Option<String>) {
+        let known = self.records.len();
+        let refused = self.core.takes(what).unwrap();
+        self.goes_on();
+        let made = self.records.get(known..).unwrap_or_default();
+        let created = made.iter().find_map(created);
+        self.laps();
+        (created, refused)
     }
 
-    fn hears(&mut self, summary: AccountSummary) {
-        let now = self.moment();
-        let (risk, seats) = (&self.risk, &mut self.seats);
-        self.world.lend(&self.settings, None, |sources| {
-            risk.hears(summary, now, seats, sources);
-        });
-    }
-
-    /// What the broker says next. The test keeps it too, also when no engine hears it.
-    fn next_report(&mut self) -> Option<VenueReport> {
-        let report = self.broker.next_event()?.report;
-        match &report {
-            VenueReport::Order(order) if order.terms.is_some() => {
-                if let Some(id) = order.ids.host_ids.last() {
-                    self.at_broker.insert(id.to_string(), order.clone());
-                }
-            }
-            VenueReport::Positions {
-                answer_to: Some(_),
-                positions,
-                ..
-            } => self.held_at_broker = Some(positions.iter().map(|it| it.qty.get()).sum()),
-            _ => {}
-        }
-        Some(report)
-    }
-
-    /// One input, and then every command whose record is in the journal.
-    fn takes(&mut self, what: What) -> Step {
-        let step = self.step(what);
+    /// Laps until nothing more comes of them at this time.
+    fn laps(&mut self) {
         loop {
-            let waiting = mem::take(&mut self.waiting);
             let known = self.records.len();
-            for record in waiting {
-                let released = self.step(What::Release(record));
-                if matches!(released.refused, Some(Refusal::NotNow(_))) {
-                    self.waiting.push(record);
-                }
-            }
-            if self.waiting.is_empty() || self.records.len() == known {
-                return step;
+            self.core.lap().unwrap();
+            self.goes_on();
+            if self.records.len() == known {
+                return;
             }
         }
     }
 
-    fn step(&mut self, what: What) -> Step {
-        let input = Input {
-            ts_ns: TsNs(self.start + self.now),
-            mono_ns: MonoNs(self.now),
-            command: None,
-            what,
+    /// Writes what the core has made since the last time, tells it, and lets go what it has sent.
+    /// Here the engine ends when it is to end in one of these records.
+    fn goes_on(&mut self) {
+        let last = handed(&self.store.journal);
+        self.store.journal.wait_durable(last).unwrap();
+        let known = self.records.len();
+        let new = self.store.after(known);
+        assert_eq!((known + new.len()) as u64, last);
+        self.records.extend(new);
+        let first = known as u64 + 1;
+        let crash = self.crash.take_if(|it| (first..=last).contains(&it.at));
+        if let Some(Crash { at, how }) = crash {
+            let item = self.item_of(at, last);
+            self.ends(item, how);
+        } else {
+            self.sort_into_items(known);
+            self.line.broker().deliver(|_| true);
+            self.core.to_core().answered(Answer::Durable(last));
+        }
+    }
+
+    /// The numbers of the first and the last record of the step that has made the record `at`.
+    fn item_of(&self, at: u64, last: u64) -> (u64, u64) {
+        let first = (1..=at).rev().find(|seq| self.is_first(*seq)).unwrap();
+        let next = (at + 1..=last).find(|seq| self.is_first(*seq));
+        (first, next.map_or(last, |next| next - 1))
+    }
+
+    fn is_first(&self, seq: u64) -> bool {
+        let record = &self.records[seq as usize - 1];
+        self.ids.is_first(seq, record.event_id)
+    }
+
+    fn sort_into_items(&mut self, known: usize) {
+        for at in known..self.records.len() {
+            if self.is_first(at as u64 + 1) {
+                self.items.push(Vec::new());
+            }
+            let short = in_short(&self.records[at].event);
+            self.items.last_mut().unwrap().push(short);
+        }
+    }
+
+    /// The engine ends in the step that has made these records, and another one takes over what the
+    /// journal has by then.
+    fn ends(&mut self, (first, last): (u64, u64), how: End) {
+        let known = self.items.iter().map(Vec::len).sum::<usize>() + 1;
+        let stays = match how {
+            End::Before | End::Sent => first - 1,
+            End::After => last,
         };
-        let seat = self.seats.remove(0);
-        let (seat, step) = wired(
-            &self.world,
-            self.shield,
-            &mut self.ids,
-            &mut self.broker,
-            |wiring| seat.step(input, wiring).unwrap(),
+        self.records.truncate(stays as usize);
+        self.sort_into_items(known);
+        // What a step sends goes before its records are handed over.
+        self.line.broker().deliver(|after| match how {
+            End::Before | End::After => after < first - 1,
+            End::Sent => after < first,
+        });
+        self.store.journal.shutdown().unwrap();
+        {
+            let mut broker = self.line.broker();
+            broker.sim.act(Act::ConnectionLost).unwrap();
+            while broker.says().is_some() {}
+        }
+        self.store = Store::with(&self.records);
+        assert_eq!(self.store.after(0), self.records);
+        self.ids.follows(Arc::clone(&self.store.journal));
+        self.line.follows(Arc::clone(&self.store.journal));
+        self.core = begin(
+            &self.registry,
+            &self.clock,
+            &self.ids,
+            &self.line,
+            &self.store,
+            &self.changes,
+            Some(&self.records),
         );
-        self.seats.insert(0, seat);
-        self.keep(step)
-    }
-
-    /// Writes the records of a step, and lets go only what they allow.
-    fn keep(&mut self, mut step: Step) -> Step {
-        self.made.extend(step.records.iter().cloned());
-        let first = self.journal.durable_seq() + 1;
-        let end = first + step.records.len() as u64;
-        let crash = self.crash.take_if(|it| (first..end).contains(&it.at));
-        let how = crash.map(|crash| crash.how);
-        if matches!(how, None | Some(End::After)) && !step.records.is_empty() {
-            let seqs = self.journal.hand_over(step.records.clone()).unwrap();
-            self.journal.wait_durable(seqs.end - 1).unwrap();
-            self.records.extend(step.records.iter().cloned());
-            let item = step.records.iter().map(|it| in_short(&it.event));
-            self.items.push(item.collect());
-            let held = step.records.iter().filter(|it| holds_a_command(&it.event));
-            self.waiting.extend(held.map(|it| it.event_id));
-        }
-        if matches!(how, None | Some(End::Sent)) {
-            for command in step.commands.drain(..) {
-                let durable = DurableCommand::after_durable_record(command);
-                self.broker.send(durable);
-            }
-            for query in step.queries.drain(..) {
-                self.broker.ask(query);
-            }
-        }
-        if how.is_some() {
-            self.restart();
-        }
-        step
-    }
-
-    /// The engine ends, and another one takes over what the journal has.
-    pub fn restart(&mut self) {
-        self.journal.shutdown().unwrap();
-        self.waiting.clear();
-        self.broker.act(Act::ConnectionLost).unwrap();
-        while self.next_report().is_some() {}
-        let records = self.read_back();
-        assert_eq!(records, self.records);
-        let world = &self.world;
-        let lent = Lent {
-            series: &|id, version| world.series(id, version),
-            // The one of every proposal here.
-            entry_timeout: &|_| Some(Duration::from_secs(300)),
-        };
-        let last = last_number(&records);
-        let restored = Account::restored(simulated(), records, &lent).unwrap();
-        assert_eq!(restored.differences(), []);
-        let (ts, mono) = (TsNs(self.start + self.now), MonoNs(self.now));
-        let (account, step) = wired(
-            world,
-            self.shield,
-            &mut self.ids,
-            &mut self.broker,
-            |wiring| restored.resume(ts, mono, wiring).unwrap(),
-        );
-        self.seats = vec![Seat::new(account, ts)];
-        self.keep(step);
-        self.broker.connect(last.as_ref());
-        self.broker.ask(VenueQuery::AccountSummary(simulated()));
+        self.goes_on();
         // The comparison after a reconnect asks this (T-FSM-079). It comes with M1-35.
-        self.broker.ask(VenueQuery::Executions {
+        self.line.broker().sim.ask(VenueQuery::Executions {
             no: QuestionNo::default(),
             account: simulated(),
             since: TsNs(self.start),
         });
-        self.listen();
-    }
-
-    /// Reads every record back by its own key: no function reads a whole stream yet.
-    fn read_back(&mut self) -> Vec<Record> {
-        // The old writer holds the lock of the folder until it is gone.
-        let elsewhere = Folder::new();
-        let other = DataDir::open(Some(&elsewhere.0)).unwrap();
-        self.journal = JournalWriter::start(&other, CHECKPOINT_THRESHOLD).unwrap();
-        self.journal = JournalWriter::start(&self.data, CHECKPOINT_THRESHOLD).unwrap();
-        let reader = Reader::open(&self.data).unwrap();
-        let by_key = |it: &Record| reader.record_by_key(&it.idempotency_key).unwrap();
-        let mut stored: Vec<_> = self.made.iter().filter_map(by_key).collect();
-        stored.sort_by_key(|(seq, _)| *seq);
-        stored.into_iter().map(|(_, record)| record).collect()
+        self.core.is_compared();
     }
 }
 
 /// What came of a proposal.
 pub struct Proposed {
-    /// What each gate of the RiskAuthority compared, in their order.
+    /// What each gate has compared, in their order.
     pub gates: Vec<GateRecord>,
     /// `None`: it was not approved.
     pub order_id: Option<OrderId>,
 }
 
-fn wired<T>(
-    world: &World,
-    shield: Option<ShieldSettings>,
-    ids: &mut SeededIds,
-    broker: &mut SimBroker,
-    act: impl FnOnce(&mut Wiring) -> T,
-) -> T {
-    act(&mut Wiring {
-        ids,
-        identify: &mut |order_id| broker.identify(order_id),
-        series: &|id, version| world.series(id, version),
-        fees: &|underlying| world.registry.fees(underlying, STANDS_FOR).cloned(),
-        official_close: &|_, _| None,
-        session: &|underlying, now| world.session(underlying, now),
-        capabilities: &world.capabilities,
-        cancels_remainder: &|_| false,
-        ladder: &|_| LadderSettings {
-            fresh_bid_max_age: 15 * SECOND,
-            ticks_below_bid: 2,
-            rung_interval: SECOND,
-            reprices: 3,
-        },
-        shield: &|_, _| shield.unwrap_or(day()),
-        market_time: &|underlying, from, to| world.market_time(underlying, from, to),
-        can_record: true,
-        waits: Waits {
-            ack_timeout: 3 * SECOND,
-            replace_gap: 2 * SECOND,
-            fee_report: 30 * 60 * SECOND,
-            unknown_min_settle: 60 * SECOND,
-            settlement_report: 24 * 3_600 * SECOND,
-        },
-    })
+/// The core on this journal. `before`: what an engine before it has written there.
+fn begin(
+    registry: &Registry,
+    clock: &Arc<VirtualClock>,
+    ids: &Ids,
+    line: &Line,
+    store: &Store,
+    changes: &BTreeMap<String, SettingValue>,
+    before: Option<&[Record]>,
+) -> ByHand {
+    let core = ByHand::start(Run {
+        clock: Arc::<VirtualClock>::clone(clock) as Arc<dyn Clock>,
+        ids: Box::new(ids.clone()),
+        ids_of_the_modes: Box::new(ids.clone()),
+        reader: Reader::open(&store.data).unwrap(),
+        journal: Arc::clone(&store.journal),
+        venue: Box::new(line.clone()),
+        account: simulated(),
+        stands_for: STANDS_FOR,
+        restored: before.map(|records| restored(registry, records)),
+        last_recorded: before.and_then(last_number),
+        changes: changes.clone(),
+        plan: Arc::new(plan()),
+    });
+    core.unwrap()
 }
 
-/// Every setting as it is shipped.
-fn shipped() -> Settings {
-    let all = fields(MANIFEST, &Defined::default()).into_iter();
-    let all = all.map(|field| (field.id, field.default)).collect();
-    Settings::of(&all).unwrap()
+fn restored(registry: &Registry, records: &[Record]) -> Restored {
+    let lent = Lent {
+        series: &|id, version| series(registry, id, version),
+        // The one of every proposal here.
+        entry_timeout: &|_| Some(Duration::from_secs(300)),
+    };
+    let restored = Account::restored(simulated(), records.to_vec(), &lent).unwrap();
+    assert_eq!(restored.differences(), []);
+    restored
 }
 
-/// The order that this step has created.
-fn created_in(step: &Step) -> Option<OrderId> {
-    step.records.iter().find_map(|record| match &record.event {
+fn series(
+    registry: &Registry,
+    id: &ContractId,
+    version: NonZeroU32,
+) -> Result<OptionSeries, Reason> {
+    let series = registry.series_version(id.underlying(), id.class(), id.expiry(), version);
+    series.map_err(|refusal| refusal.reason())
+}
+
+/// The order that this record has created.
+fn created(record: &Record) -> Option<OrderId> {
+    match &record.event {
         Event::OrderCreated(created) => Some(created.order_id),
         _ => None,
-    })
+    }
 }
 
 /// The highest number of an order that the journal has.
@@ -869,14 +823,6 @@ fn last_number(records: &[Record]) -> Option<NativeId> {
     numbers.max_by_key(|id| id.to_string().parse::<u64>().unwrap())
 }
 
-fn holds_a_command(event: &Event) -> bool {
-    match event {
-        Event::OrderCreated(_) | Event::OrderReplaceRequested(_) => true,
-        Event::OrderCancelRequested(requested) => !requested.is_wish,
-        _ => false,
-    }
-}
-
 fn in_short(event: &Event) -> String {
     match event {
         Event::TradeStateChanged(changed) => changed.state.to_string(),
@@ -885,14 +831,14 @@ fn in_short(event: &Event) -> String {
     }
 }
 
-/// Of the one decision that every trade here names.
-pub fn decision_id() -> DecisionId {
+/// Of the one decision that every ticket here names.
+fn decision_id() -> DecisionId {
     let bytes = 0x019b76da_a87b_7f5a_875c_a9ea93f1edc5_u128.to_be_bytes();
     DecisionId::from_bytes(bytes).unwrap()
 }
 
-/// The decision that a trade names is in the journal before the trade is. The trading core writes
-/// one for each order (M1-43); here one stands for all of them.
+/// The decision that a ticket names is in the journal before its trade is. The entries of the owner
+/// write one for each order (M1-43); here one stands for all of them.
 fn decided(now: TsNs) -> Record {
     let any = Buy {
         of: CALL,
@@ -953,6 +899,22 @@ fn ticket(buy: &Buy, now: TsNs) -> Ticket {
     }
 }
 
+fn intent(buy: &Buy, now: TsNs) -> Intent {
+    Intent {
+        entry: Entry::Manual {
+            decision_id: decision_id(),
+            config: ConfigVersion::of(1, b"{}"),
+            ticket: ticket(buy, now),
+        },
+        book: Book::Paper,
+        risk_capital: usd(1_000_000),
+        bounds: Evidence::new(),
+        rails: Evidence::from([("open_positions".to_owned(), EvidenceValue::Integer(1))]),
+        reservation: usd(500_000),
+        expires_at: TsNs(now.0 + ns(2 * SECOND)),
+    }
+}
+
 /// The same buy as a strategy with the Day Shield proposes it.
 fn of_a_strategy(intent: Intent) -> Intent {
     let Entry::Manual {
@@ -1000,20 +962,4 @@ fn of_a_strategy(intent: Intent) -> Intent {
         wealth_plan: WealthPlan::Wm235k,
     };
     Intent { entry, ..intent }
-}
-
-fn intent(buy: &Buy, now: TsNs) -> Intent {
-    Intent {
-        entry: Entry::Manual {
-            decision_id: decision_id(),
-            config: ConfigVersion::of(1, b"{}"),
-            ticket: ticket(buy, now),
-        },
-        book: Book::Paper,
-        risk_capital: usd(1_000_000),
-        bounds: Evidence::new(),
-        rails: Evidence::from([("open_positions".to_owned(), EvidenceValue::Integer(1))]),
-        reservation: usd(500_000),
-        expires_at: TsNs(now.0 + ns(2 * SECOND)),
-    }
 }

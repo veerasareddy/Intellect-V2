@@ -30,12 +30,9 @@ fn why_not_sent(bench: &Bench, order_id: OrderId) -> ReasonCode {
     reason.code
 }
 
-/// Everything that the journal has.
 fn events(bench: &Bench) -> Vec<Event> {
-    bench.written();
-    let reader = Reader::open(&bench.temp.0).unwrap();
-    let records = reader.records_after(0).unwrap().into_iter();
-    records.map(|(_, record)| record.event).collect()
+    let records = bench.records().into_iter();
+    records.map(|record| record.event).collect()
 }
 
 // What a step holds beside its refusal.
@@ -205,6 +202,10 @@ fn t_fsm_233_an_entry_stays_when_another_on_its_contract_becomes_unknown() {
     bench.durable();
     assert_eq!(bench.sent(), ["place"]);
     assert_eq!(why_not_sent(&bench, next), ReasonCode::OrderUnknown);
+    let (traces, _) = bench.to_core.traces();
+    let trace = traces.iter().find(|it| it.order_id == next).unwrap();
+    let last = trace.stamps.last().unwrap();
+    assert_eq!(last.stage, Stage::JournalCommitted, "it was never written");
 }
 
 /// 12 §9.5: it works under the version that it was made by. Only a pause and an archive end it,
@@ -288,7 +289,7 @@ fn after_a_wait(kept_by: &str, ttl_ms: Option<i64>, waited: Duration) -> (Bench,
     bench.advance(waited);
     let market = Arc::new(snapshot(&*bench.clock, &MARKET));
     bench.to_core.market(market);
-    bench.core.see_the_market();
+    bench.core.see_the_market().unwrap();
     bench.lap();
     let decision = *decided.try_recv().unwrap();
     (bench, decision)
@@ -336,7 +337,7 @@ fn clocks_go(bench: &Bench, day: i64, awake: i64) {
 fn new_market(bench: &mut Bench) {
     let market = Arc::new(snapshot(&*bench.clock, &MARKET));
     bench.to_core.market(market);
-    bench.core.see_the_market();
+    bench.core.see_the_market().unwrap();
 }
 
 /// The state that a gate names, and how long the proposal had waited.

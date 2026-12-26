@@ -2,6 +2,7 @@
 //! so none can push another one out, and the core takes them in its order (04 §4).
 
 use super::entry::Offer;
+use super::trace::OrderTrace;
 use crate::config_authority::SeenVenue;
 use intellect_core::id::OrderId;
 use intellect_core::market_types::{MarketSnapshot, OptionState};
@@ -20,6 +21,9 @@ use trading::signal::plan::Plan;
 
 /// How many commands of the owner can wait, and how many plans and proposals together.
 pub(super) const WAITING: usize = 64;
+
+/// How many traces can wait for whoever measures.
+const TRACES: usize = 1_024;
 
 /// The way to the trading core, for every other thread. Once the core has ended, everybody who asks
 /// or waits gets [`Stopped`].
@@ -85,6 +89,9 @@ struct Places {
     /// Somebody wants the core to end.
     is_to_end: bool,
     has_ended: bool,
+    /// What goes the other way: nobody has taken these yet.
+    traces: VecDeque<OrderTrace>,
+    lost_traces: u64,
 }
 
 impl ToCore {
@@ -164,6 +171,13 @@ impl ToCore {
                 None => places.quotes.push(state),
             }
         });
+    }
+
+    /// Every trace that is complete and that nobody has taken yet, also after the end, and how many
+    /// there were no room for since the start.
+    pub fn traces(&self) -> (Vec<OrderTrace>, u64) {
+        let mut places = self.0.lock();
+        (places.traces.drain(..).collect(), places.lost_traces)
     }
 
     /// Lets the core end after the lap that it is in.
@@ -259,12 +273,28 @@ impl Inbox {
         (places.market.take(), quotes)
     }
 
+    /// Keeps a trace for whoever measures. Without room it is lost, and counted: no order waits for
+    /// that.
+    pub fn traced(&self, trace: OrderTrace) {
+        let mut places = self.lock();
+        if places.traces.len() < TRACES {
+            places.traces.push_back(trace);
+        } else {
+            places.lost_traces += 1;
+        }
+    }
+
     /// Whoever waits for room or for an answer hears that there will be none.
     pub fn end(&self) {
-        *self.lock() = Places {
+        let mut places = self.lock();
+        let traces = mem::take(&mut places.traces);
+        *places = Places {
             has_ended: true,
+            traces,
+            lost_traces: places.lost_traces,
             ..Places::default()
         };
+        drop(places);
         self.went.notify_all();
     }
 

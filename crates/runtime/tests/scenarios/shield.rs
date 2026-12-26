@@ -6,9 +6,7 @@
 use crate::harness::{Buy, CALL, Harness, SECOND};
 use intellect_core::enums::Side;
 use intellect_core::id::OrderId;
-use intellect_core::num::Pct;
 use std::time::Duration;
-use trading::account::{MaxHoldAction, ShieldSettings, SoftStop};
 
 const MINUTE: Duration = Duration::from_secs(60);
 /// 10 contracts at 4.00. Their target is 25 % above that, at 5.00.
@@ -19,33 +17,9 @@ const ENTRY: Buy = Buy {
     target: Some(25),
 };
 
-const fn percent(percent: i64) -> Pct {
-    Pct::from_micros(percent * 10_000)
-}
-
-pub const fn day() -> ShieldSettings {
-    ShieldSettings {
-        hard_stop: percent(60),
-        last_valid_hard_stop: None,
-        time_stop: Duration::from_secs(15 * 60),
-        time_stop_trail: percent(5),
-        time_stop_negative_trail: percent(2),
-        extension: Duration::from_secs(5 * 60),
-        extension_loss: None,
-        soft_stop: Some(SoftStop {
-            loss: percent(30),
-            modify: percent(25),
-        }),
-        max_hold: Duration::from_secs(60 * 60),
-        max_hold_action: MaxHoldAction::MarketSell,
-        stale_sell_gap: None,
-    }
-}
-
 /// Holds all 10 with their target, a moment after the fill.
 fn covered(seed: u64) -> (Harness, OrderId) {
-    let mut run = Harness::new(seed);
-    run.shield = Some(day());
+    let mut run = Harness::with_the_day_shield(seed);
     let entry = run.buy(&ENTRY);
     run.fill(entry, 10, "4.00");
     run.settle();
