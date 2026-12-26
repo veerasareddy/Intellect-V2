@@ -33,6 +33,10 @@ case "$mode $step" in
 esac
 case "$mode $file" in
 "early "*/over.json) exit ;;
+"after "*/over.json)
+  echo 'intellect-v2: ready for a second start'; : > "$data/ready"
+  echo $$ > "$dir/hangs"; exec sleep 20 ;;
+"late "*/over-data.json) echo $$ > "$dir/hangs"; exec sleep 20 ;;
 "loses "*/over-data.json | "spare "*/over-data.json) result false; exit 1 ;;
 "spare "*/over-data-spare.json) echo $$ > "$dir/hangs"; exec sleep 20 ;;
 esac
@@ -66,6 +70,9 @@ instance)
   rm "$data/raise.request" ;;
 "")
   [ -e "$data/ready" ] || exit 6
+  if [ "$mode" = waits ] && [ -e "$dir"/smoke-*/over.txt ]; then
+    echo $$ > "$dir/hangs"; exec sleep 20
+  fi
   [ "$mode" = mute ] || said='the engine did not start: already running'
   echo "$said" > "$data/logs/intellect.log"
   : > "$data/raise.request"
@@ -109,7 +116,7 @@ case "$call" in
 "msiexec /i "*)
   mkdir "$dir/run/installed" && cp "$dir/app" "$dir/run/installed/intellect-v2.exe"
   echo 'Intellect V2' >> "$dir/packages" ;;
-"sudo -n apt-get install -y --reinstall "*) change over ;;
+"sudo -n apt-get install -y --reinstall "* | "msiexec /fa "*) change over ;;
 "sudo -n apt-get "*) change change || echo intellect-v2 >> "$dir/packages" ;;
 "sudo -n dpkg "* | "msiexec /x "*) echo other > "$dir/packages" ;;
 products | "dpkg-query "*) cat "$dir/packages" ;;
@@ -528,7 +535,8 @@ fn a_folder_that_cannot_be_removed_is_said() {
     let kept = temp.0.join("run/data/kept");
     fs::set_permissions(kept, Permissions::from_mode(0o700)).unwrap();
     let failed = result.unwrap_err();
-    let said = format!("\nxtask: {} is not removed\n", temp.0.join("run").display());
+    let run = temp.0.join("run");
+    let said = format!("\nxtask: remove: {} is not removed\n", run.display());
     assert!(failed.contains(&said), "{failed}");
 }
 
@@ -668,7 +676,7 @@ fn what_could_not_be_removed_is_said_and_a_broken_seal_fails() {
     fs::write(temp.0.join("fails"), "hdiutil detach").unwrap();
     let failed = test(&temp, "macos", "dmg").unwrap_err();
     let left = temp.0.join("run").display().to_string();
-    let said = format!("failed: the disk image and {left} are not removed: `remove`");
+    let said = format!("failed: remove: the disk image and {left} are not removed: `remove`");
     assert!(failed.contains(&said), "{failed}");
     assert!(failed.contains("exit status: 1: no luck\n"), "{failed}");
     assert!(temp.0.join("run").exists());
@@ -790,6 +798,74 @@ fn what_an_installer_does_over_the_running_app_is_measured() {
     assert!(said.starts_with(first), "{said}");
     let last = "\nthe data: an unpacked copy of the app has read it back\n";
     assert!(said.ends_with(last), "{said}");
+}
+
+/// A second start beside an app that is ending gets no answer and stays in its window.
+#[test]
+fn an_app_that_the_windows_installer_ends_has_time_for_its_end() {
+    let temp = setup("msi");
+    let ends = "(sleep 1; kill -9 \"$(cat \"$dir/pid\")\") &";
+    fs::write(temp.0.join("over"), ends).unwrap();
+    assert_eq!(test(&temp, "windows", "msi"), Ok(()));
+    let said = fs::read_to_string(logs(&temp, "msi").join("over.txt")).unwrap();
+    let first = "the installer: it ended well\nthe running app: ended with signal: 9 (SIGKILL): ";
+    assert!(said.starts_with(first), "{said}");
+    assert!(!said.contains("a second start"), "{said}");
+}
+
+/// The package has a second program that could read the data after a hang, and it does not count.
+fn hangs_over_the_running_app(mode: &str, over: &str, name: &str) {
+    let temp = setup("deb");
+    fs::write(temp.0.join("mode"), mode).unwrap();
+    fs::write(temp.0.join("over"), over).unwrap();
+    let (package, run, tool) = (temp.0.join("x.deb"), temp.0.join("run"), tool(&temp));
+    // Every other program is over sooner, also on a busy computer.
+    let limits = limits(Duration::from_secs(10), 10 * LONG);
+    let mut smoke = Smoke::new(&package, "linux", run, limits, &tool).unwrap();
+    let failed = smoke.test().unwrap_err();
+    let said = format!("over: `{name}` passed the limit of 10s and was ended as process ");
+    assert!(failed.starts_with(&said), "{failed}");
+    assert!(!runs(&temp, "hangs"));
+    assert_eq!(smoke.remove(), Ok(()));
+}
+
+#[test]
+fn an_installer_that_hangs_over_the_running_app_fails() {
+    let hangs = "echo $$ > \"$dir/hangs\"; exec sleep 20";
+    hangs_over_the_running_app("", hangs, "over-install");
+}
+
+#[test]
+fn a_second_start_that_hangs_after_the_installer_fails() {
+    hangs_over_the_running_app("waits", "", "over-second-start");
+}
+
+#[test]
+fn a_running_app_that_hangs_after_the_second_start_fails() {
+    hangs_over_the_running_app("after", "", "over");
+}
+
+#[test]
+fn an_app_that_hangs_when_it_reads_the_data_back_fails() {
+    hangs_over_the_running_app("late", "", "over-data");
+}
+
+/// Both can hang, so what came before is there already.
+#[test]
+fn a_failure_is_said_before_the_removal_and_the_removal_is_a_step() {
+    tests::PRINTED.take();
+    let (_temp, result) = image("silent");
+    let failed = "first: the app wrote no result: No such file or directory (os error 2)";
+    let result = result.unwrap_err();
+    assert!(result.contains(&format!("failed: {failed}\n")), "{result}");
+    let lines = tests::PRINTED.take();
+    let expected = [
+        "xtask: smoke: first".to_owned(),
+        format!("xtask: smoke: failed: {failed}"),
+        "xtask: smoke: remove".to_owned(),
+        "xtask: smoke: remove: ok".to_owned(),
+    ];
+    assert!(lines.ends_with(&expected), "{lines:?}");
 }
 
 #[test]
