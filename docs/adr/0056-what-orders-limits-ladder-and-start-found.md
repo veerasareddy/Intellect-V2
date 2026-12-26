@@ -143,20 +143,21 @@ Points 24 to 26 came later, so their numbers stand out of order.
     cannot read is set aside and shown, never guessed. *Built by* M1-18 and M1-19.
 22. **The page.** What the host and the page do around the heartbeat is written down as built (19 §5, M1-98). A question that a page asks by itself is no activity and does not keep the app unlocked (21 §5, built for the market; M1-70 for the rest). A Quit
     that waits for the check of the data is carried in one new field, `quit_waits` of `system.status`; the start page shows it (M1-108).
+27. **What the page of the sample day could not know.** A locked page could not tell that a session is loaded, so it could not show "Leave", as 33 §5 asks. `system.status` gets `session`, with the session and its kind. The topic `player` gets
+    `over`, true from the last message of the day on. Two things are written down as built: a start that fails rejects every call with `{"start_failed": reason}`, and `not_loaded` also ends with a LOAD that is refused. *Built by* M1-42; the page by M1-72.
 23. **Three reason codes.** Each task writes its entry into 05 §5 with its refusal path. `SESSION_NOT_LOADED` is the reason in `not_loaded` when no other code fits. Its text is true in all its cases: no data to copy or read, a data file that needs
-    this build's form first, and no folder for the run.
+    this build's form first, no folder for the run, or any other cause that keeps the run from beginning.
 
 | `code` | `category` | `text` (template) | `evidence_schema` | Task |
 |---|---|---|---|---|
 | `SETTING_TAKES_EFFECT` | `CONFIG` | "A changed setting is taking effect at this moment, so this entry was not judged and nothing was sent. Try again" | `{venue: text}` | M1-28 |
 | `INSTANCE_LOCK_LOST` | `SYSTEM` | "The file that keeps a second Intellect away from your data was removed. No new trade is taken, and exits go on. Close any other Intellect window, then quit this one and open it again" | `{file: text}` | M1-48 |
-| `SESSION_NOT_LOADED` | `MODE` | "The session was not loaded, because {problem}. The attempt changed nothing in your data, and Intellect is in its normal start. Load the session again when that is put right" | `{session: text, problem: text}` | M1-42 |
+| `SESSION_NOT_LOADED` | `MODE` | "The session was not loaded, because {problem}. The attempt changed none of your trades and settings, and Intellect is in its normal start. Load the session again. If the same reason comes back, it has to be put right first" | `{session: text, problem: text}` | M1-42 |
 
 **Places left open for work that still runs**
 
 - **P19 (M1-28):** its last readings about the budget and the limits go into the part "Limits", points 6 and 9.
 - **P22 (M1-31, M1-102):** points 24 and 25 come from it. What its last review brings goes there too.
-- **P13 (M1-42):** it may still propose other words for `SESSION_NOT_LOADED` in point 23.
 
 ## The changed words
 
@@ -178,7 +179,7 @@ Points 24 to 26 came later, so their numbers stand out of order.
 | 16 | §7; §8 | 3, 16, 17; 13 |
 | 17 | §3: `engine.instance_lock_lost`, `journal.log_set_aside`, `order.late_fill_after_resolution`, `position.exit_not_closed`, `protection.gap` | 16; 17; 1; 24, 25, 26; 26 |
 | 18 | The sentence below the settings of the ladder; the open figure `ladder.round_pause_ms`, its use | 14; 24 |
-| 19 | §3; §4; §5 | 23; 3, 13, 14, 22, 23; 22 |
+| 19 | §1; §3; §4; §5 | 27; 23; 3, 13, 14, 22, 23, 27; 22, 27 |
 | 20 | `database_integrity`, where it is evaluated from | 17 |
 | 21 | §3; §5 | 16; 22 |
 | 25 | §7 | 17, 18, 20 |
@@ -186,7 +187,7 @@ Points 24 to 26 came later, so their numbers stand out of order.
 | 28 | The page rules, a new row for Positions and Manual; F4 | 3; 12 |
 | 30 | §3; §4; §5; §6; T-RSK-003 | 5 to 8; 6, 9 to 11; 1, 2, 11; 12; 5 |
 | 31 | §5a | 4 |
-| 33 | §5, point 1 | 23 |
+| 33 | §5, point 1 | 23, 27 |
 | M1 list | M1-18, 19, 20, 27, 28, 31, 35, 42, 43, 45, 46, 48, 50, 55, 70, 77, 80, 90, 98, 102, 108; M1-112, new; the package P42; §9 | The task stands at each point |
 
 ## Considered and not taken

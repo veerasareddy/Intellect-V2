@@ -61,7 +61,9 @@ Refusal envelope:
                 "next_step": "This is the rule working. Nothing to do: the next signal is checked again" } }
 ```
 
-Every refusal uses this envelope; there is no second error channel. A refusal that is not a
+Every refusal uses this envelope; there is no second error channel. A start that ended without an engine (25 §7) gives no refusal: the shell
+rejects every call with `{"start_failed": reason}`, and the page shows the reason. Every other rejection of a call is a
+plain text (ADR-0056). A refusal that is not a
 business rule has its own code (§3): a body that does not match the contract type, no owner
 session, an unknown id, a missing or failed re-authentication, an owner component that is
 not ready.
@@ -82,7 +84,7 @@ unique in this file. A keyed topic (`quotes`, `chain`, `bars`) has one row; its 
 | `COMMAND owner.new_recovery_code` | api (session) | Offer a new recovery code after re-authentication (REQ-SEC-001) | T-API-177 |
 | `COMMAND owner.confirm_recovery_code` | api (session) | Put the offered recovery code in force (REQ-SEC-001) | T-API-180 |
 | `COMMAND owner.finish_setup` | api (session) | Record that the owner has left the set-up list (REQ-REL-005) | T-API-178 |
-| `QUERY system.status` | engine | Return the status summary of the engine, the owner state, the sessions of today and the number of alerts that wait (§4) | T-API-005 |
+| `QUERY system.status` | engine | Return the status summary of the engine, the owner state, the loaded session, the sessions of today and the number of alerts that wait (§4) | T-API-005 |
 | `QUERY system.version` | engine | Return build and contract version | T-API-006 |
 | `COMMAND system.restart` | ModeController | Run the planned stop, then start the whole app again (§4) | T-API-007 |
 | `COMMAND system.shutdown` | ModeController | Run the planned stop (§4) | T-API-008 |
@@ -277,7 +279,7 @@ owner reads are the entry's `text`, written by the rule of 05 §5; a page adds n
 | `NOT_SIMULATOR_MODE` | The session player is asked to play, pause, step or leave with no session loaded | REQ-UI-046 |
 | `SESSION_LOADED` | A command that changes what the owner keeps, or the LOAD of another session, is asked while a session is played (§4) | REQ-UI-046, 33 §5 |
 | `REPLAY_NOT_FLAT` | A session is loaded while a linked account is not flat (18 §Activation) | REQ-UI-046, 33 §5 |
-| `SESSION_NOT_LOADED` | Shown in `not_loaded` of the topic `player` (§4), never as a refusal: the owner's data could not be copied or read, needs a migration first, or the folder of the run could not be made (ADR-0056) | REQ-UI-046, 33 §5 |
+| `SESSION_NOT_LOADED` | Shown in `not_loaded` of the topic `player` (§4), never as a refusal: the owner's data could not be copied or read, needs a migration first, the folder of the run could not be made, or any other cause that keeps the run from beginning (ADR-0056) | REQ-UI-046, 33 §5 |
 | `ENGINE_STOPPED` | The engine ended before it answered; whether the command took effect is not known | REQ-A-018 |
 | `CONFIG_NOT_READABLE` | The stored configuration could not be read | REQ-CFG-003 |
 | `NO_EQUITY` | An entry is asked, automated or manual, and neither an account is linked in the environment in force nor a session played | REQ-RSK-002, 30 §3 |
@@ -358,7 +360,7 @@ offers another.
 | `owner.set_totp` | `{"enabled": true}`, then `{"enabled": true, "code"}`; or `{"enabled": false}`. Each re-authenticated | To the first: `{"secret"}`, held in memory only, and nothing is switched yet. Else `{}` |
 | `owner.finish_setup` | `{"show_again": true}` or `false` (25 §2) | `{}` |
 
-`QUERY system.status` adds these five fields to the engine status, platform mode and readiness. They are
+`QUERY system.status` adds these six fields to the engine status, platform mode and readiness. They are
 the only ones about the owner, the brokers and the market that a locked app is given:
 
 ```json
@@ -366,6 +368,7 @@ the only ones about the owner, the brokers and the market that a locked app is g
   "owner": { "state": "NONE" | "PRESENT" | "SECRET_MISSING", "totp": false, "earlier_install": false },
   "stops": { "running": true, "not_connected": ["ibkr"], "not_watched": false },
   "alerts_waiting": 2,
+  "session": { "session": "sample-day", "kind": "RECORDED" | "SYNTHETIC" },
   "sessions": { "now": "2026-11-27T13:05:00-05:00", "instruments": [
     { "id": "SPX", "state": "CLOSED", "reason": "EARLY_CLOSE",
       "open": "2026-11-27T09:30:00-05:00", "close": "2026-11-27T13:00:00-05:00",
@@ -373,12 +376,15 @@ the only ones about the owner, the brokers and the market that a locked app is g
 ```
 
 - `data_state` is answered from the moment the lock is taken. It is `READY` once step 1 of the start has
-  ended (04 §6), also when it ended in HALTED. Until then `owner`, `stops`, `alerts_waiting` and
-  `sessions` are absent, and every other operation is refused with `PLATFORM_NOT_READY`. Only `system.version` is
+  ended (04 §6), also when it ended in HALTED. Until then `owner`, `stops`, `alerts_waiting`,
+  `session` and `sessions` are absent, and every other operation is refused with `PLATFORM_NOT_READY`. Only `system.version` is
   answered too, because the page asks it first and the answer needs none of the data (ADR-0055). Nobody can be
   signed in yet, so no other command is lost. A Quit asked before then is kept: the window says that it
   follows when the check has ended, and it is then handled like any other. The answer carries `"quit_waits": true` from
   that Quit on, so that the window can say it. The field is absent otherwise, and always once `data_state` is `READY` (ADR-0056).
+- `session` is there only while a session is loaded, also in a locked app and before the first sign-in: the session and
+  its kind, as `player.sessions` names them. By it the locked page shows the banner and "Leave" (33 §5, point 4).
+  Otherwise it is absent (ADR-0056).
 - `state` of the owner is `NONE` on a first run and `SECRET_MISSING` when the code of the same meaning (§3)
   would be the answer to a sign-in. `earlier_install` is true when a first run finds the marker of 21 §2.
 - `stops` is what the locked page says about stops (21 §5). `running` is false until the start has
@@ -1046,11 +1052,15 @@ While a session is loaded, `orders.*`, `spreads.*`, `positions.*`, `market.set_f
 changes something is refused with `SESSION_LOADED`.
 
 The `player` topic carries the loaded session, its kind, its starting capital, what `runs`, its position in
-time, whether it is playing, and whether a linked broker is not watched meanwhile (33 §5). When the last LOAD
+time, whether it is playing, whether it is over, and whether a linked broker is not watched meanwhile (33 §5). `over` is
+true from the last message of the day on; the clock of the session can still go on then. It stays true when the day is paused, and a STEP then
+brings no further message. It is false after a fault, also one that comes after the last message; nothing plays then, PLAY and STEP do
+nothing, and only LEAVE helps. After LEAVE no session is loaded, and the field is absent (ADR-0056). When the last LOAD
 did not load its session (33 §5, point 1), the topic carries `not_loaded` instead: the reason with its evidence, in the form
-of a refusal. It stands until the next LOAD or the next start of the app, it is stored nowhere, and otherwise it is
+of a refusal. It stands until the next LOAD, also one that is refused and whose own answer says why, or the next start of the app, it is stored nowhere, and otherwise it is
 absent (ADR-0055). The reason is `REPLAY_NOT_FLAT` for an account that is not flat, `HALTED_RESUME_REQUIRED` for a halt, and
-`SESSION_NOT_LOADED` with `{session, problem}` for every other cause that 33 §5 names (ADR-0056). The events drawer reads the `events` topic.
+`SESSION_NOT_LOADED` with `{session, problem}` for every other cause; a session that this build does not play so gives the refusal of `player.control` (ADR-0056). A start that finds no fresh word of a LOAD is an ordinary start and says nothing here, only in
+the log: the word is older than five minutes, or another build or another folder for temporary files looks for it (ADR-0056). The events drawer reads the `events` topic.
 
 ## 5. Event topics (REQ-API-004)
 
@@ -1125,7 +1135,7 @@ Event envelope:
 | `latency` | — | histogram summaries | every 5 s |
 | `config` | — | the latest version, and every waiting field with its value in force and its value waiting | applied, rejected, a waiting value took effect |
 | `research` | — | runs in progress | progress, finished, failed |
-| `player` | — | loaded session, its kind, starting capital, what runs, position, playing or paused, a linked broker that is not watched; or why the last LOAD did not load its session (§4) | each change |
+| `player` | — | loaded session, its kind, starting capital, what runs, position, playing or paused, over or not, a linked broker that is not watched; or why the last LOAD did not load its session (§4) | each change |
 | `risk` | — | in the environment in force, for the real and the Dry Run book: the loss counted today over all accounts with the owner's limit, and the same for each account with its own limit, or no limit when it is off (30 §4) | a changed figure or limit, a new day |
 
 A connect attempt reports the stage it reached (reach, authenticate, entitlements, accounts
