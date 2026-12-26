@@ -7,6 +7,7 @@
 
 mod arch;
 mod golden;
+mod mutants;
 mod notices;
 mod release;
 mod settings;
@@ -28,6 +29,10 @@ subcommands:
                 is present
   gen-config    writes the manifest of the settings and their reference page
   gen-contract  writes the generated files of the UI contract
+  mutants [<part>/<parts>]
+                turns each comparison of the evaluator and of the exit rules
+                around, one at a time, and fails when no test sees it; needs
+                cargo-mutants; `0/8` runs the first of eight parts
   spec-check    the specification checker; needs Node
   rebuild-projections <data directory> <folder>
                 rebuilds the database from its journal and compares every table;
@@ -110,6 +115,9 @@ fn main() -> ExitCode {
         [name, installer] if name == "smoke" => {
             smoke::run(Path::new(installer)).map(|()| ExitCode::SUCCESS)
         }
+        [name, part] if name == "mutants" => {
+            mutants::run(&part.to_string_lossy()).map(|()| ExitCode::SUCCESS)
+        }
         _ => subcommand(&args)
             .and_then(|run| run())
             .map(|()| ExitCode::SUCCESS),
@@ -140,6 +148,7 @@ fn subcommand(args: &[OsString]) -> Result<fn() -> Result<(), String>, String> {
         [name] if name == "check" => Ok(check),
         [name] if name == "gen-config" => Ok(gen_config),
         [name] if name == "gen-contract" => Ok(gen_contract),
+        [name] if name == "mutants" => Ok(|| mutants::run("0/1")),
         [name] if name == "release" => Ok(release::run),
         [name] if name == "spec-check" => Ok(spec_check),
         _ => Err(USAGE.to_owned()),
