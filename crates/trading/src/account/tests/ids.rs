@@ -218,6 +218,20 @@ fn t_fsm_038_the_end_of_the_id_of_a_refused_change_is_not_the_end_of_the_order()
     }
 }
 
+/// The refusal did not name the id of the change. When the end of that one brings it, it is another
+/// one than the id under which the order works on.
+#[test]
+fn t_fsm_038_an_end_that_brings_the_id_of_the_refused_change_ends_nothing() {
+    for lookup in [OrderLookup::ByClientRef, OrderLookup::ByHostId] {
+        let (mut desk, order_id) = working_as(lookup, &["X"]);
+        desk.change(order_id, 5, 110);
+        desk.step(said(order_id, ReportedStatus::ChangeRefused, 0));
+        desk.step(ended(order_id, STREAM, &["Y"]));
+        assert_eq!(desk.state(order_id), OrderState::Acked);
+        assert_eq!(desk.sums(order_id), (0, 10, 240));
+    }
+}
+
 /// As long as a change is open, the answer has to show the newest id as ended. One that names none
 /// can be about an older one.
 #[test]

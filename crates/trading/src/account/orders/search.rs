@@ -58,9 +58,9 @@ impl Orders {
                 // As the comment at the field tells a reader to count. More can have filled than an
                 // order was for.
                 let known = &order.known;
-                let change = known.change.map(|terms| terms.qty.get());
-                let changed = change.filter(|qty| *qty > known.total).unwrap_or(0);
-                let open = it.counted_qty.max(changed);
+                let increase = known.change.filter(|_| known.is_increase);
+                let increase = increase.map_or(0, |terms| terms.qty.get());
+                let open = it.counted_qty.max(increase);
                 let open = open.saturating_sub(order.filled_qty());
                 assert_eq!(open, order.open_qty(), "{it:?}");
             }

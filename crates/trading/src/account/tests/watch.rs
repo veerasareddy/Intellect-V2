@@ -70,6 +70,53 @@ fn t_fsm_312_an_execution_after_the_end_of_a_watch_brings_the_order_back() {
     assert_eq!(events(&step).last(), Some(&expected));
 }
 
+/// The number that the engine gave is no id of the venue. The watch of an order that never got one
+/// stands until its contract has expired (T-FSM-168).
+#[test]
+fn t_fsm_162_an_answer_with_the_number_of_the_engine_alone_ends_no_watch() {
+    let (mut desk, order_id) = a_watch();
+    for _ in 0..3 {
+        desk.wait(ACK_TIMEOUT);
+        let answer = OrderReport {
+            answer_to: Some(NO),
+            ids: numbered("1"),
+            ..report(order_id, ReportedStatus::Cancelled, 0)
+        };
+        desk.step(told(answer));
+        assert_eq!(desk.state(order_id), OrderState::OffPlatformResolved);
+        assert_eq!(desk.sums(order_id), (0, 10, 240));
+    }
+}
+
+/// The end of a watch is no answer to an increase either, so that counts again when a correction
+/// takes the end back.
+#[test]
+fn t_fsm_362_an_increase_counts_again_after_the_end_of_a_watch_too() {
+    let mut desk = Desk::new();
+    let (order_id, record) = desk.protect(10);
+    desk.step(What::Release(record));
+    desk.step(said(order_id, ReportedStatus::Working, 0));
+    desk.change(order_id, 15, 150);
+    desk.step(sold("a", 6));
+    // Nobody knows after it what became of the change.
+    desk.restart();
+    resolves(&mut desk, order_id);
+    desk.wait(ACK_TIMEOUT);
+    desk.step(named_answer(order_id, ReportedStatus::Cancelled, 6));
+    assert_eq!(desk.state(order_id), OrderState::Cancelled);
+    assert_eq!(desk.sums(order_id), (6, 0, 0));
+    let mut restarted = desk.copy();
+    restarted.restart();
+    for mut desk in [desk, restarted] {
+        let less = ExecutionReport {
+            side: Side::Sell,
+            ..corrected(&execution("a", 6), 2, 5)
+        };
+        desk.step(heard(VenueReport::Execution(less)));
+        assert_eq!(desk.sums(order_id), (5, 10, 0));
+    }
+}
+
 /// A correction can be on its way that takes a part of the end back. Until the watch has ended, all
 /// that the venue has ever shown can fill.
 #[test]

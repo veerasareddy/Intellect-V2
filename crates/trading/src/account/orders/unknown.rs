@@ -881,7 +881,7 @@ impl Order {
 
     /// Whether the word can end the watch beside the order: the answer to a question for the order
     /// itself, with its count and an id of the venue, from a lookup that the venue is certified for
-    /// (T-FSM-162).
+    /// (T-FSM-162). Without such an id the watch stands until the contract has expired.
     pub(super) fn is_for_the_watch(
         &self,
         report: &OrderReport,

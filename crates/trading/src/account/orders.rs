@@ -1360,7 +1360,8 @@ impl Order {
         if self.is_in_doubt(report, answer) {
             // It can be from before what the venue has said against it. Then too much counts, and
             // the answer to a later question says what the order is.
-            let shown = self.shown_qty(report).max(self.known.total);
+            let known = self.known.total.max(self.known.total_before);
+            let shown = self.shown_qty(report).max(known);
             return self.become_unknown(self.known.lost_by, shown, turn);
         }
         let is_open = self.state() == OrderState::Submitting || self.known.is_unknown();
@@ -1559,8 +1560,8 @@ impl Order {
     }
 
     /// Why the order is filled with less than the engine counts, and with which terms: a change was
-    /// settled like this, corrections have taken the rest back, or the venue names this quantity as
-    /// the whole one.
+    /// settled like this, corrections have taken the rest back, or the venue names as the whole one
+    /// a quantity that has filled, with what corrections have taken back since.
     fn explains(&self, report: &OrderReport) -> Option<(AckOutcome, OrderTerms)> {
         let filled = self.filled_qty();
         let in_force = self.known.terms;
@@ -1574,8 +1575,9 @@ impl Order {
             return Some((AckOutcome::IncreaseNeverTookEffect, in_force));
         }
         let named = report.terms.as_ref()?;
-        let is_whole = named.qty.get() == i64::from(filled);
-        let qty = NonZeroU32::new(filled).filter(|_| is_whole)?;
+        let whole = u32::try_from(named.qty.get()).ok()?;
+        let has_filled = (filled..=worked).contains(&whole);
+        let qty = NonZeroU32::new(whole).filter(|_| has_filled)?;
         let price = named.price.unwrap_or(in_force.price);
         let terms = OrderTerms {
             qty,

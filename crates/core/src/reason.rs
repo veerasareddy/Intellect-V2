@@ -597,11 +597,12 @@ registry! {
             field("applied", Kind::Price),
         ];
     OrderUnknown: "ORDER_UNKNOWN", Venue,
-        "No new entry goes out on this contract. {venue} has not said what became of an earlier \
-         order on it, and that one can still fill. This is the rule working, and Intellect asks \
-         again until it knows. If that order was a sell, no second one is placed meanwhile: look in \
-         the app of your broker whether the position has a stop. If it takes long, tell Intellect \
-         what you found there",
+        "No new entry goes out on this contract. It is not certain what became of an earlier order \
+         on it at {venue}, and that one can still fill. This is the rule working. Intellect goes \
+         on by itself once it is certain. If that takes more than a few minutes, look for that \
+         order in the app of your broker and tell Intellect what you found. New entries on this \
+         contract can still wait until it expires. If that order was a sell, look there too \
+         whether the position has a stop",
         &[
             field("venue", Kind::Text("VenueId")),
             field("contract", Kind::Text("ContractId")),

@@ -49,6 +49,9 @@ pub(super) struct Facts {
     /// old terms are shown does not settle it (08 §Order, "An unsettled change"), nor does the end
     /// of the order: an increase can still take effect (ADR-0053, point 16).
     pub(super) change: Option<OrderTerms>,
+    /// Whether that change is to more contracts than were in force when it was asked for, or than
+    /// the order ended with. What the venue has shown since does not answer it.
+    pub(super) is_increase: bool,
     /// The terms that were in force before. What a venue says about a change does not name it, so a
     /// late word about these would be taken for the answer to a change back to them.
     pub(super) past_terms: Vec<OrderTerms>,
@@ -155,6 +158,7 @@ impl Known {
             state: OrderState::Created,
             not_sent: None,
             change: None,
+            is_increase: false,
             past_terms: Vec::new(),
             change_was_refused: false,
             rested_on: None,
@@ -224,7 +228,10 @@ impl Known {
                 it.learn(&cancelled.host_ids);
                 it.stand(OrderState::Cancelled);
             }
-            Event::OrderReplaceRequested(requested) => it.change = Some(requested.terms),
+            Event::OrderReplaceRequested(requested) => {
+                it.is_increase = requested.terms.qty > it.terms.qty;
+                it.change = Some(requested.terms);
+            }
             Event::OrderReplaced(replaced) => {
                 it.learn(&replaced.host_ids);
                 it.put_in_force(replaced.terms);
@@ -316,6 +323,7 @@ impl Facts {
             total,
             total_before,
             change,
+            is_increase,
             past_terms,
             change_was_refused,
             rested_on,
@@ -336,7 +344,10 @@ impl Facts {
         let mut past: Vec<_> = past_terms.iter().map(in_short).collect();
         past.sort_unstable();
         past.dedup();
-        let change = change.as_ref().map(in_short);
+        // Without a change it says nothing.
+        let change = change
+            .as_ref()
+            .map(|change| (in_short(change), is_increase));
         let terms = (in_short(terms), total, total_before, change, past);
         let wish = wish.map(|wish| wish.cause);
         let end = (rested_on, came_back, is_watched, was_shown, wish);
@@ -364,6 +375,7 @@ impl Facts {
             AckOutcome::ChangeUnsettled { .. } | AckOutcome::IncreaseNeverTookEffect => {}
             AckOutcome::SmallerTotalFilled => {
                 self.change = self.change.filter(|change| change.qty.get() > qty);
+                self.is_increase = true;
                 self.total_before = self.total_before.max(self.total);
                 self.total = qty;
             }
@@ -447,10 +459,10 @@ impl Facts {
         total.max(self.total_before).max(self.increase())
     }
 
-    /// The quantity of an open change to more contracts than can have filled without it.
+    /// The quantity of an open change to more contracts.
     fn increase(&self) -> u32 {
-        let change = self.change.map_or(0, |terms| terms.qty.get());
-        if change > self.total { change } else { 0 }
+        let increase = self.change.filter(|_| self.is_increase);
+        increase.map_or(0, |terms| terms.qty.get())
     }
 
     /// The sum of the executions, and nothing else (REQ-SAF-005).

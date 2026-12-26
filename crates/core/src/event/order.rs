@@ -86,8 +86,9 @@ pub struct OrderUnknown {
     /// the records counts the larger one of this and of the quantity in `OrderReplaceRequested`,
     /// until an `OrderReplaced`, or an `OrderAcked` with `Works` or `ChangeRefused`, settles it.
     /// `SmallerTotalFilled` settles a change to no more than its own terms. After an end that was
-    /// wrong, a change counts only when it is to more contracts than the order had. More can have
-    /// filled than this, and then nothing is open.
+    /// wrong, a change counts only when it is to more contracts than were in force when it was
+    /// asked for, or than such a smaller total. More can have filled than this, and then nothing is
+    /// open.
     pub counted_qty: u32,
     /// What the order holds of its reservation once this record has been read, the open change
     /// included. A larger quantity raises it (30 §5).

@@ -313,6 +313,109 @@ fn t_fsm_362_an_increase_that_was_open_at_the_end_counts_again() {
     }
 }
 
+/// The venue can have shown more before the end, by an old word or with the quantity of the increase
+/// at another price. That is no answer to the increase, so it counts again all the same.
+#[test]
+fn t_fsm_362_an_increase_counts_again_also_when_the_venue_had_shown_more() {
+    for (at_first, shows) in [(10, 15), (10, 20), (20, 20)] {
+        let (mut desk, order_id) = working_sell(at_first);
+        let word = |qty| {
+            let terms = terms(Side::Sell, qty, 160);
+            told(shown(order_id, ReportSource::Stream, terms, 0))
+        };
+        if at_first > 10 {
+            desk.change(order_id, 10, 160);
+            desk.step(word(10));
+        }
+        desk.change(order_id, 15, 150);
+        desk.step(word(shows));
+        desk.step(sold("a", 6));
+        desk.step(said(order_id, ReportedStatus::Cancelled, 6));
+        assert_eq!(desk.state(order_id), OrderState::Cancelled);
+        assert_eq!(desk.sums(order_id), (6, 0, 0));
+        let mut restarted = desk.copy();
+        restarted.restart();
+        for mut desk in [desk, restarted] {
+            let less = ExecutionReport {
+                side: Side::Sell,
+                ..corrected(&execution("a", 6), 2, 5)
+            };
+            desk.open.clear();
+            desk.step(heard(VenueReport::Execution(less)));
+            assert_eq!(desk.state(order_id), MISSING);
+            assert_eq!(desk.sums(order_id), (5, 10, 0), "{at_first} {shows}");
+            let mut again = desk.copy();
+            again.restart();
+            assert_eq!(again.sums(order_id), (5, 10, 0));
+            desk.step(answered(order_id, ReportedStatus::Cancelled, 5));
+            assert_eq!(desk.state(order_id), OrderState::Cancelled);
+            assert_eq!(desk.sums(order_id), (5, 0, 0));
+        }
+    }
+}
+
+/// Whether a change is to more is measured by the terms in force when it was asked for: not by an
+/// increase that was taken before it, nor by the most that the venue had ever shown.
+#[test]
+fn t_fsm_362_an_increase_is_more_than_was_in_force_when_it_was_asked_for() {
+    let (mut taken, first) = working_sell(10);
+    taken.change(first, 15, 160);
+    let fifteen = terms(Side::Sell, 15, 160);
+    taken.step(told(shown(first, ReportSource::Stream, fifteen, 0)));
+    taken.change(first, 8, 160);
+
+    let mut shown_more = Desk::new();
+    let (second, record) = shown_more.protect(10);
+    shown_more.step(What::Release(record));
+    shown_more.wait(ACK_TIMEOUT);
+    let twenty = shown(second, ReportSource::Stream, terms(Side::Sell, 20, 160), 0);
+    let status = ReportedStatus::Unlisted;
+    shown_more.step(told(OrderReport { status, ..twenty }));
+    shown_more.step(answered(second, ReportedStatus::Working, 0));
+    assert_eq!(shown_more.sums(second), (0, 20, 0));
+    shown_more.change(second, 15, 150);
+
+    for (mut desk, order_id, open) in [(taken, first, 1), (shown_more, second, 10)] {
+        desk.step(sold("a", 6));
+        desk.step(said(order_id, ReportedStatus::Cancelled, 6));
+        assert_eq!(desk.sums(order_id), (6, 0, 0));
+        let less = ExecutionReport {
+            side: Side::Sell,
+            ..corrected(&execution("a", 6), 2, 5)
+        };
+        desk.step(heard(VenueReport::Execution(less)));
+        assert_eq!(desk.sums(order_id), (5, open, 0));
+        desk.restart();
+        assert_eq!(desk.sums(order_id), (5, open, 0));
+    }
+}
+
+/// An entry of 10 ends with 5, which the venue names as the whole of it, while its change to 8 has
+/// no answer. That is more than it ended with, so it counts again (ADR-0053, point 16). An entry
+/// can ask for no more than its terms in force, so it has no other increase.
+#[test]
+fn t_fsm_362_a_change_to_more_than_an_entry_ended_with_counts_again() {
+    let (mut desk, order_id) = Desk::with_order(OrderState::Acked);
+    desk.change(order_id, 8, 110);
+    desk.step(filled("a", 5));
+    let five = shown(order_id, ReportSource::Query, terms(Side::Buy, 5, 120), 5);
+    desk.open.clear();
+    desk.asks_for(order_id);
+    let status = ReportedStatus::Filled;
+    desk.step(told(OrderReport { status, ..five }));
+    assert_eq!(desk.state(order_id), OrderState::Filled);
+    assert_eq!(desk.sums(order_id), (5, 0, 0));
+    let mut restarted = desk.copy();
+    restarted.restart();
+    for mut desk in [desk, restarted] {
+        let less = corrected(&execution("a", 5), 2, 4);
+        desk.step(heard(VenueReport::Execution(less)));
+        assert_eq!(desk.sums(order_id), (4, 4, 96));
+        desk.restart();
+        assert_eq!(desk.sums(order_id), (4, 4, 96));
+    }
+}
+
 /// A filled order can work again in two cases: when only a smaller total had filled, and when an
 /// increase had no answer. The first is an entry of 10 with 5 filled, the second a sell of 5.
 fn filled_too_early() -> [(Desk, OrderId, OrderTerms); 2] {
@@ -455,6 +558,147 @@ fn t_fsm_362_a_smaller_total_counts_as_the_larger_one_only_when_the_order_comes_
     assert_eq!(desk.state(order_id), OrderState::Filled);
     desk.step(told(shown(order_id, ReportSource::Stream, larger, 5)));
     assert_eq!(desk.sums(order_id), (5, 5, 120));
+}
+
+/// An entry of 10 that had ended with 5, of which a correction has taken one back. Then the venue
+/// says in the stream that it works.
+fn back_in_doubt() -> impl Iterator<Item = (Desk, OrderId)> {
+    let [(mut desk, order_id, larger), _] = filled_too_early();
+    let less = corrected(&execution("a", 5), 2, 4);
+    desk.open.clear();
+    desk.step(heard(VenueReport::Execution(less)));
+    let word = report(order_id, ReportedStatus::Working, 4);
+    let uncounted = OrderReport {
+        filled: None,
+        ..word.clone()
+    };
+    let named = shown(order_id, ReportSource::Stream, larger, 4);
+    [word, uncounted, named].into_iter().map(move |word| {
+        let mut desk = desk.copy();
+        desk.step(told(word));
+        (desk, order_id)
+    })
+}
+
+/// That word can be an old one. Too much counts then until the venue has answered: the total from
+/// before the smaller one, or what the word shows when that is more.
+#[test]
+fn t_fsm_362_a_word_in_doubt_brings_the_total_from_before_a_smaller_one() {
+    for (mut desk, order_id) in back_in_doubt() {
+        assert_eq!(desk.state(order_id), MISSING);
+        assert_eq!(desk.sums(order_id), (4, 6, 144));
+        desk.restart();
+        assert_eq!(desk.sums(order_id), (4, 6, 144));
+        let twelve = terms(Side::Buy, 12, 120);
+        desk.step(told(shown(order_id, ReportSource::Stream, twelve, 4)));
+        assert_eq!(desk.state(order_id), MISSING);
+        assert_eq!(desk.sums(order_id), (4, 8, 192));
+    }
+}
+
+/// What the correction took back is not missing, also when the venue still names it (08 §Order). So
+/// every quantity from the 4 that are left to the 5 that had filled is the whole order.
+#[test]
+fn t_fsm_362_a_filled_order_ends_with_the_total_that_the_venue_names_after_a_correction() {
+    for (counted, named, ends) in [
+        (4, 4, true),
+        (4, 5, true),
+        (5, 5, true),
+        (4, 3, false),
+        (5, 6, false),
+    ] {
+        for (mut desk, order_id) in back_in_doubt() {
+            for _ in 0..3 {
+                let terms = terms(Side::Buy, named, 110);
+                let whole = shown(order_id, ReportSource::Query, terms, counted);
+                let status = ReportedStatus::Filled;
+                desk.step(told(OrderReport { status, ..whole }));
+                desk.step(the_history(vec![]));
+                desk.wait(ACK_TIMEOUT);
+            }
+            let has_ended = desk.state(order_id) == OrderState::Filled;
+            assert_eq!(has_ended, ends, "{counted} {named}");
+            if !ends {
+                assert_eq!(desk.sums(order_id), (4, 6, 144));
+                continue;
+            }
+            assert_eq!(desk.sums(order_id), (4, 0, 0));
+            let total = desk.journal.iter().rev().find_map(|it| match &it.event {
+                Event::OrderAcked(acked) => Some(acked.terms.qty.get()),
+                _ => None,
+            });
+            assert_eq!(total, Some(named));
+            // Shown working after that, this end was wrong too.
+            desk.step(said(order_id, ReportedStatus::Working, 4));
+            assert_eq!(desk.sums(order_id), (4, 6, 144));
+        }
+    }
+}
+
+/// The venue names 5 of 5, and a correction has left 4. Either the correction took one back, or
+/// another execution is on its way. Only the history from after this end says which.
+#[test]
+fn t_fsm_362_a_total_above_what_is_left_needs_the_history_first() {
+    for brings in [vec![], vec![execution("late", 1)]] {
+        let (mut desk, order_id) = Desk::with_order(OrderState::ReplacePending);
+        desk.step(filled("a", 5));
+        desk.step(said(order_id, ReportedStatus::Filled, 5));
+        assert_eq!(desk.state(order_id), OrderState::Filled);
+        desk.open.clear();
+        let less = corrected(&execution("a", 5), 2, 4);
+        desk.step(heard(VenueReport::Execution(less)));
+        let five = || {
+            let status = ReportedStatus::Filled;
+            let word = shown(order_id, ReportSource::Query, terms(Side::Buy, 5, 120), 5);
+            told(OrderReport { status, ..word })
+        };
+        desk.open.clear();
+        desk.asks_for(order_id);
+        desk.step(five());
+        assert!(matches!(desk.state(order_id), OrderState::Unknown(_)));
+        assert_eq!(desk.sums(order_id).0, 4);
+        let late = u32::try_from(brings.len()).unwrap();
+        desk.step(the_history(brings));
+        desk.wait(ACK_TIMEOUT);
+        desk.asks_for(order_id);
+        for _ in 0..3 {
+            desk.step(five());
+        }
+        assert_eq!(desk.state(order_id), OrderState::Filled);
+        assert_eq!(desk.sums(order_id), (4 + late, 0, 0));
+    }
+}
+
+/// The total from before the smaller one is the one that was in force, and not that of the
+/// creation: a sell of 20 changed to 10, and one of 10 changed to 15.
+#[test]
+fn t_fsm_312_the_total_that_counts_again_is_the_one_that_was_in_force() {
+    for (at_first, in_force) in [(20, 10), (10, 15)] {
+        let (mut desk, order_id) = working_sell(at_first);
+        desk.change(order_id, in_force, 160);
+        let confirmed = terms(Side::Sell, in_force, 160);
+        desk.step(told(shown(order_id, ReportSource::Stream, confirmed, 0)));
+        desk.change(order_id, 5, 160);
+        desk.step(sold("a", 5));
+        desk.step(said(order_id, ReportedStatus::Filled, 5));
+        assert_eq!(desk.state(order_id), OrderState::Filled);
+        desk.step(said(order_id, ReportedStatus::Working, 5));
+        assert_eq!(desk.sums(order_id), (5, in_force - 5, 0));
+    }
+}
+
+/// The order has ended with a smaller total, and once more after a correction. When it works after
+/// that, the first end was wrong as well.
+#[test]
+fn t_fsm_312_a_second_end_keeps_the_total_from_before_the_smaller_one() {
+    let [(mut desk, order_id, _), _] = filled_too_early();
+    let less = corrected(&execution("a", 5), 2, 4);
+    desk.open.clear();
+    desk.step(heard(VenueReport::Execution(less)));
+    desk.step(answered(order_id, ReportedStatus::Cancelled, 4));
+    assert_eq!(desk.state(order_id), OrderState::Cancelled);
+    desk.step(said(order_id, ReportedStatus::Working, 4));
+    assert_eq!(desk.sums(order_id), (4, 6, 144));
 }
 
 /// A sell of 10 with an open change to 15 ends with 6, which the venue names as the whole of it.

@@ -2517,9 +2517,11 @@ mod tests {
                 let report = bench.look_up(&order);
                 assert_eq!(report.order_id, Some(order.order_id));
                 assert_eq!(report.answer_to, Some(NO));
+                // Also of an order that has ended.
+                let names_terms = report.terms.is_some();
                 match report.status {
-                    ReportedStatus::Rejected { .. } => "rejected",
-                    ReportedStatus::Working => "working",
+                    ReportedStatus::Rejected { .. } if names_terms => "rejected",
+                    ReportedStatus::Working if names_terms => "working",
                     ReportedStatus::NotAccepted => "never accepted",
                     ReportedStatus::NotFound => "not found",
                     other => panic!("{other:?}"),
