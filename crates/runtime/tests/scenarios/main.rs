@@ -6,4 +6,5 @@
 mod harness;
 mod ladder;
 mod protection;
+mod risk;
 mod sell_bound;

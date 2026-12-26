@@ -5,6 +5,7 @@
 //! the records of that input and the commands that may leave now. The time comes with the input and
 //! an id from the source that the wiring gives, so the same inputs make the same records.
 
+mod at_risk;
 mod flat;
 mod ladder;
 mod ledger;
@@ -18,12 +19,13 @@ mod settlement;
 mod tests;
 mod trade;
 
+pub use at_risk::{AtRisk, ManualEntry, OpenEntry, OpenLot, Realized};
 pub use flat::{NotFlat, Why};
 pub use ladder::{Exit, LadderSettings, NotClosed};
 pub use orders::Order;
 pub use trade::{Difference, Lent};
 
-use crate::risk::intent::{ApprovedIntent, Entry, Intent};
+use crate::risk::intent::{ApprovedChange, ApprovedIntent, Entry, Intent};
 use intellect_core::calendar::SessionDate;
 use intellect_core::contract::{
     ContractId, ExpiryDate, ExposureKey, Holding, OptionSeries, VenueContractRef,
@@ -135,7 +137,8 @@ pub enum What {
     /// The command of this record may leave now. The trading core promises that it has seen the
     /// record durable and that its re-check before dispatch has just passed (REQ-API-009); the
     /// account promises that a command leaves once, and never after it was withdrawn. The account
-    /// itself judges the bound on the sells once more. When it refuses, the command is withdrawn.
+    /// itself judges the bound on the sells and the end of an approval once more. When it refuses,
+    /// the command is withdrawn.
     Release(EventId),
     /// The command of this record may never leave: the record did not become durable in time, or
     /// the re-check failed.
@@ -156,6 +159,8 @@ pub enum What {
         qty: NonZeroU32,
         price: OrderPrice,
     },
+    /// The same for the owner's own entry when it adds exposure, which the RiskAuthority approved.
+    Raise(ApprovedChange),
     /// The owner knows the risk of an order of which nobody knows what became, and repeats it. That
     /// releases nothing. Whoever hands it in has asked for the password again (T-FSM-143).
     Acknowledge(OrderOwnerAcknowledged),
@@ -420,7 +425,7 @@ impl Account {
                 approved,
                 reference,
             } => self.enter(approved.intent(), reference, &mut turn)?,
-            What::Release(record) => match self.against_the_release(record) {
+            What::Release(record) => match self.against_the_release(record, &turn) {
                 Some(reason) => {
                     let trades = &self.trades;
                     (self.orders).withdraw(record, reason.clone(), trades, &mut turn)?;
@@ -439,8 +444,20 @@ impl Account {
                 price,
             } => match self.bound().against(order_id, qty) {
                 Some(reason) => turn.refuse(reason),
-                None => self.orders.change(order_id, qty, price, &mut turn)?,
+                None => (self.orders).change(order_id, (qty, price), None, &mut turn)?,
             },
+            What::Raise(approved) => {
+                let raise = approved.change();
+                let terms = (raise.qty, OrderPrice::Limit(raise.limit));
+                let over_the_bound = self.bound().against(raise.order_id, raise.qty);
+                let reason = over_the_bound
+                    .or_else(|| self.orders.reason_against_raise(raise.order_id, &turn))
+                    .or_else(|| turn.expired(raise.expires_at));
+                match reason {
+                    Some(reason) => turn.refuse(reason),
+                    None => (self.orders).change(raise.order_id, terms, Some(raise), &mut turn)?,
+                }
+            }
             What::Acknowledge(known) => self.orders.acknowledged(known, &mut turn)?,
             What::ResolvedOffPlatform(resolved) => {
                 self.orders.resolved_off_platform(resolved, &mut turn)?;
@@ -489,9 +506,10 @@ impl Account {
     }
 
     /// The part of the re-check before dispatch that only the account can do (T-FSM-233).
-    fn against_the_release(&self, record: EventId) -> Option<Reason> {
+    fn against_the_release(&self, record: EventId, turn: &Turn) -> Option<Reason> {
         let (order_id, qty) = self.orders.quantity_of(record)?;
-        self.bound().against(order_id, qty)
+        let over_the_bound = self.bound().against(order_id, qty);
+        over_the_bound.or_else(|| turn.expired(self.orders.end_of_raise(record)?))
     }
 
     fn enter(
@@ -569,6 +587,8 @@ impl Account {
             .all(|class| day_orders.contains(class));
         if !for_this_account {
             Some(turn.not_ready("this trade was approved for another account"))
+        } else if intent.rails.is_empty() {
+            Some(turn.not_ready("the limits for losses and orders were not asked about this trade"))
         } else if !takes_every_order {
             Some(turn.not_ready("it cannot take every order that a position may need"))
         } else {
@@ -747,16 +767,25 @@ impl Turn<'_, '_> {
 
     /// The name of the venue at the start of a sentence.
     const fn venue(&self) -> &'static str {
-        match self.account.venue() {
-            VenueId::Ibkr => "IBKR",
-            VenueId::Tastytrade => "tastytrade",
-            VenueId::Sim => "The simulator",
-        }
+        name_of(self.account.venue())
     }
 
     fn not_ready(&self, state: &str) -> Reason {
-        let text = |text: &str| EvidenceValue::Text(text.to_owned());
-        let evidence = [("venue", text(self.venue())), ("state", text(state))];
-        Reason::new(ReasonCode::VenueNotReady, evidence)
+        not_ready(self.account.venue(), state)
     }
+}
+
+const fn name_of(venue: VenueId) -> &'static str {
+    match venue {
+        VenueId::Ibkr => "IBKR",
+        VenueId::Tastytrade => "tastytrade",
+        VenueId::Sim => "The simulator",
+    }
+}
+
+/// `state` goes on with the sentence "{venue} is not ready: ".
+pub(crate) fn not_ready(venue: VenueId, state: &str) -> Reason {
+    let text = |text: &str| EvidenceValue::Text(text.to_owned());
+    let evidence = [("venue", text(name_of(venue))), ("state", text(state))];
+    Reason::new(ReasonCode::VenueNotReady, evidence)
 }

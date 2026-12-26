@@ -535,7 +535,10 @@ impl Exit {
             return Ok(false);
         };
         let price = OrderPrice::Limit(price);
-        let refused = ask(turn, |turn| orders.change(order_id, qty, price, turn))?;
+        // It only takes exposure away, so it needs no approval.
+        let refused = ask(turn, |turn| {
+            orders.change(order_id, (qty, price), None, turn)
+        })?;
         Ok(refused.is_none())
     }
 

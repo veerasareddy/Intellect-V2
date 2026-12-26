@@ -80,7 +80,7 @@ fn t_api_064_what_an_earlier_build_stored_is_read_and_one_version_tells_each_dif
 
     let (key, applied) = newest(&temp);
     // SHA-256 of `UPDATE 3 ` and the 32 bytes of SHA-256(body), computed outside this program.
-    let expected = "66b136a5b3f981fa04892668b8558d185a1a91ae3f40b5ea54f3b5e4886dcb7e";
+    let expected = "4ec6fbe9c6b20667e5db29acf9df6941edb3daf24009a711cfaa51038e744eb7";
     assert_eq!(key, expected.parse().unwrap());
     let added = |field, value| change(field, ["", value], "NEW_FIELD");
     let changes = vec![
@@ -94,9 +94,22 @@ fn t_api_064_what_an_earlier_build_stored_is_read_and_one_version_tells_each_dif
         added("md.exec_quote_max_age_ms", "2000"),
         added("md.history.entry_gate_coverage_pct", r#""100.00""#),
         added("owner.session_hours", "12"),
+        added("risk.capital_cap", "null"),
+        added("risk.fat_finger_pct", r#""0.20""#),
+        added("risk.intent_ttl_ms", "2000"),
+        added("risk.max_daily_loss_account", r#""0.00""#),
+        added("risk.max_daily_loss_owner", r#""1000.00""#),
+        added("risk.max_open_positions", "5"),
+        added("risk.max_orders_per_second", "5"),
+        added("risk.max_position_cost_pct", r#""20.00""#),
+        added("risk.max_qty_per_contract", "50"),
+        added("risk.per_trade_risk_pct", r#""1.00""#),
+        added("risk.size_on_full_premium", "true"),
         added("shield.fresh_bid_max_age_s", "15"),
         added("studio.max_conditions_per_scanner", "12"),
         added("studio.max_group_depth", "3"),
+        added("venue.ibkr.account_summary_max_age_s", "200"),
+        added("venue.tastytrade.account_summary_max_age_s", "30"),
     ];
     let expected = ConfigVersionApplied {
         number: 3,

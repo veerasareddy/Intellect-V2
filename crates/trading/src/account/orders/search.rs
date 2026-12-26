@@ -5,7 +5,9 @@
 //! on one can overtake what is on another. Whatever happens, no command may leave that must not,
 //! and the account may never count less than what the venue can still fill.
 
-use super::super::tests::{BOUGHT, report, restarted_at, shown, step_at, terms, with_an_entry};
+use super::super::tests::{
+    BOUGHT, raise_of, report, restarted_at, shown, step_at, terms, with_an_entry,
+};
 use super::super::tests::{MS, a_sell_of, corrected, execution, heard, reason};
 use super::super::{Account, Refusal, Step, What};
 use super::*;
@@ -53,7 +55,11 @@ impl Orders {
                 }
             };
             let order = self.get(order_id).unwrap();
-            assert_eq!(said, order.reservation(), "{:?}", record.event);
+            let mut without = order.known.clone();
+            without.change_never_left();
+            // No record says that a raise was withdrawn, so a reader of the records holds more.
+            let is_said = said == order.reservation() || said == without.reservation();
+            assert!(is_said, "{:?}", record.event);
             if let Event::OrderUnknown(it) = &record.event {
                 // As the comment at the field tells a reader to count. More can have filled than an
                 // order was for.
@@ -162,6 +168,8 @@ struct World {
 /// One contract that has filled.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Fill {
+    /// The limit at that moment.
+    cents: i64,
     /// The venue has taken it back.
     is_void: bool,
     heard: Heard,
@@ -392,6 +400,31 @@ impl World {
         }
     }
 
+    /// What an entry can still cost beside what the account was told of, in dollars.
+    fn can_cost(&self) -> i64 {
+        let untold = self
+            .fills
+            .iter()
+            .map(|fill| match (fill.is_void, fill.heard) {
+                (false, Heard::Nothing) => fill.cents,
+                // What the account takes for filled can fill again.
+                (true, Heard::ItFilled) => -fill.cents,
+                _ => 0,
+            });
+        let left = |Terms(qty, cents)| i64::from(qty.saturating_sub(self.done())) * cents;
+        let on_its_way = self.sent.iter().map(|sent| match sent {
+            Sent::Place(terms) | Sent::Replace(terms) => left(*terms),
+            Sent::Cancel => 0,
+        });
+        let on_its_way = on_its_way.max().unwrap_or(0);
+        let left = match self.order {
+            AtVenue::NeverSeen => on_its_way,
+            AtVenue::Working(terms) => left(terms).max(on_its_way),
+            AtVenue::Over(_) => 0,
+        };
+        untold.sum::<i64>() + left
+    }
+
     fn way(&mut self, source: ReportSource) -> &mut VecDeque<Said> {
         match source {
             ReportSource::Stream => &mut self.said,
@@ -486,8 +519,9 @@ impl World {
         let held = order.held.as_ref().map(|held| held.record);
         match action {
             Action::Release { late } => {
-                // Only the approval of an entry ends.
-                if late && (self.side == Side::Sell || !order.known.is_created()) {
+                // Only the approval of an entry or of its raise ends.
+                let is_new = self.side == Side::Buy && order.known.is_created();
+                if late && !is_new && !is_a_raise(order) {
                     return None;
                 }
                 let release = What::Release(held?);
@@ -512,6 +546,10 @@ impl World {
             Action::OtherTermsAreWanted(Terms(qty, cents)) => {
                 self.left.changes = self.left.changes.checked_sub(1)?;
                 let terms = terms(self.side, qty, cents);
+                if order.known.is_raised_by(terms) {
+                    let approved = raise_of(order, qty, cents, 0);
+                    return Some(Told::What(What::Raise(approved)));
+                }
                 return Some(Told::What(What::Change {
                     order_id: order.id(),
                     qty: terms.qty,
@@ -541,10 +579,11 @@ impl World {
                 self.sent.pop_front()?;
             }
             Action::OneContractFills => {
-                let AtVenue::Working(Terms(qty, _)) = self.order else {
+                let AtVenue::Working(Terms(qty, cents)) = self.order else {
                     return None;
                 };
                 self.fills.push(Fill {
+                    cents,
                     is_void: false,
                     heard: Heard::Nothing,
                 });
@@ -752,6 +791,12 @@ impl World {
     }
 }
 
+/// Whether the approval of a raise waits for its release.
+fn is_a_raise(order: &Order) -> bool {
+    let held = order.held.as_ref().map(|held| held.command);
+    matches!(held, Some(Waiting::Change { expires_at, .. }) if expires_at.is_some())
+}
+
 pub(super) fn in_short(terms: &OrderTerms) -> Terms {
     let OrderPrice::Limit(limit) = terms.price else {
         panic!("{terms:?}");
@@ -878,7 +923,9 @@ impl Node {
                 (all, 0)
             }
         };
-        if step.refused.is_some() {
+        let is_too_late = matches!(action, Action::Release { late: true }) && is_a_raise(before);
+        assert!(!is_too_late || step.refused.is_some() && step.commands.is_empty());
+        if step.refused.is_some() && !is_too_late {
             // Only other terms can be refused here, and then nothing happens at all.
             assert!(matches!(action, Action::OtherTermsAreWanted(_)));
             assert!(step.records.is_empty() && step.commands.is_empty());
@@ -953,7 +1000,12 @@ impl Node {
         }
         if known.change.is_none() {
             assert!(read.open_qty() >= known.open_qty());
-            read.change_never_left();
+            assert!(read.reservation().micros() >= known.reservation().micros());
+            if known.is_raised() {
+                read.change_is_gone();
+            } else {
+                read.change_never_left();
+            }
         }
         assert_eq!(read, known);
         let holds = step
@@ -1011,6 +1063,11 @@ impl Node {
         // venue works again.
         let can_be = world.filled() + world.can_fill();
         assert!(told + order.open_qty() >= can_be, "{can_be} can fill");
+        if world.side == Side::Buy {
+            let can_cost = i128::from(world.can_cost()) * 1_000_000;
+            let held = order.reservation().micros();
+            assert!(held >= can_cost, "{held} for {can_cost}");
+        }
         let state = order.state();
         let ended = order.known.has_ended();
         // What the venue took back can have filled again before it has said how the order stands.
@@ -1335,11 +1392,12 @@ const A_CHANGE: Often = Often {
     ..NEVER
 };
 
-/// Fewer contracts, and more contracts, which an entry never gets.
+/// Fewer contracts, and a raise that the RiskAuthority approved: more of them, or fewer that can
+/// cost more each.
 const A_CHANGED_ENTRY: Bound = Bound {
     unheard: 1,
     causes: &[CancelCause::Owner],
-    wishes: &[Terms(1, 110), Terms(3, 120)],
+    wishes: &[Terms(1, 110), Terms(3, 120), Terms(1, 130)],
     often: A_CHANGE,
     ..AN_ENTRY
 };
@@ -1462,6 +1520,23 @@ fn t_fsm_146_deep_a_changed_entry() {
         ..A_CHANGED_ENTRY
     };
     search_finds(bound, &[&OF_AN_ORDER, &OF_A_CANCEL, &OF_A_CHANGE]);
+}
+
+/// It is raised twice, and the engine starts anew at every step of the way.
+#[test]
+#[ignore = "deep"]
+fn t_fsm_146_deep_a_raised_entry_after_a_restart() {
+    let bound = Bound {
+        wishes: &[Terms(3, 120), Terms(2, 130)],
+        often: Often {
+            restarts: 1,
+            changes: 2,
+            ..NEVER
+        },
+        ..A_CHANGED_ENTRY
+    };
+    let expected: [&[&str]; 4] = [&OF_AN_ORDER, &OF_A_CANCEL, &OF_A_CHANGE, &OF_A_RESTART];
+    search_finds(bound, &expected);
 }
 
 #[test]

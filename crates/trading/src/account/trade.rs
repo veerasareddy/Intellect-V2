@@ -183,10 +183,24 @@ impl Trades {
         trades.find(|trade| trade.chain.contains(&trade_id))
     }
 
+    /// Whether the owner has opened it.
+    pub(super) fn is_manual(&self, trade_id: TradeId) -> bool {
+        let trade = self.newest(trade_id);
+        trade.is_some_and(|trade| matches!(trade.planned.source, TradeSource::Manual { .. }))
+    }
+
     /// The trades whose orders fill for this one, itself last.
     pub(super) fn chain(&self, trade_id: TradeId) -> &[TradeId] {
         let trade = self.newest(trade_id);
         trade.map_or(&[], |trade| trade.chain.as_slice())
+    }
+
+    /// The same of every trade.
+    pub(super) fn chains(&self) -> BTreeMap<TradeId, &[TradeId]> {
+        let trades = self.trades.iter();
+        let chains = trades.flat_map(|it| it.chain.iter().map(|id| (*id, it.chain.as_slice())));
+        // The newest one stays.
+        chains.collect()
     }
 
     /// The values that an exit of this trade goes by: those of the version that it was made under.

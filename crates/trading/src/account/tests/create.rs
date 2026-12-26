@@ -153,6 +153,22 @@ fn t_fsm_022_an_order_of_the_dry_book_is_taken_by_the_simulator_alone() {
     }
 }
 
+/// 30 §4: an intent without what the rails compared was not judged by them, whoever has made it.
+#[test]
+fn t_rsk_001_the_account_takes_no_intent_without_rails() {
+    let mut desk = Desk::new();
+    let unjudged = Intent {
+        rails: Evidence::new(),
+        ..intent(10)
+    };
+    let step = desk.step(entry(unjudged));
+    let Some(Refusal::Because(reason)) = &step.refused else {
+        panic!("{step:?}");
+    };
+    assert_eq!(reason.code, ReasonCode::VenueNotReady);
+    assert!(step.records.is_empty() && step.commands.is_empty());
+}
+
 #[test]
 fn a_refusal_names_the_venue_at_the_start_of_its_sentence() {
     for (own, name) in [

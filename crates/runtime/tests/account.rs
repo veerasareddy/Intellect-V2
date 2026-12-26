@@ -14,7 +14,7 @@ use intellect_core::market_types::{
     FeedEpoch, HistoryState, OptionFigures, OptionState, Quote, QuoteSide, Timed,
 };
 use intellect_core::num::{CurrencyCode, Money, Px, Qty};
-use intellect_core::reason::{Evidence, Reason};
+use intellect_core::reason::{Evidence, EvidenceValue, Reason};
 use intellect_core::scope::{AccountRef, VenueId};
 use intellect_core::signal_types::{EntryMarket, OrderPrice, Ticket};
 use intellect_core::time::{MonoNs, TsNs, VirtualClock};
@@ -349,7 +349,7 @@ fn intent(of: &str, qty: u32, now: i64) -> Intent {
         book: Book::Paper,
         risk_capital: usd(100_000),
         bounds: Evidence::new(),
-        rails: Evidence::new(),
+        rails: Evidence::from([("open_positions".to_owned(), EvidenceValue::Integer(1))]),
         reservation: usd(5_000),
         expires_at: TsNs(now + 2 * SECOND),
     }

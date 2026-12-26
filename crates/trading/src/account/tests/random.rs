@@ -12,7 +12,7 @@
 //! and an order that works again after its end.
 
 use super::hold::under;
-use super::unknown::{acknowledged, settled_with_the_broker};
+use super::unknown::settled_with_the_broker;
 use super::*;
 use std::collections::BTreeSet;
 
@@ -244,6 +244,8 @@ struct Venue {
     execs: Vec<(u32, u32)>,
     /// The id that each of them came under, and whether its contract is a known one.
     of: Vec<(Option<String>, bool)>,
+    /// The lowest and the highest limit of the run, in cents.
+    limits: (i64, i64),
     inbox: Vec<Cmd>,
     questions: Vec<QuestionNo>,
     history: Vec<QuestionNo>,
@@ -276,6 +278,26 @@ impl Venue {
             V::Works(qty, _) => qty.max(coming).max(self.gross()) - (self.gross() - self.filled()),
             V::Over(_) => self.filled(),
         }
+    }
+
+    /// What an entry can still cost at least beside so many contracts, in dollars. Nobody asks what
+    /// an execution cost that the account has not heard of, or has not lost yet: that is as
+    /// little as it can be.
+    fn can_cost(&self, known: u32) -> i64 {
+        let left = |qty: u32, cents: i64| i64::from(qty.saturating_sub(self.gross())) * cents;
+        let coming = self.inbox.iter().map(|cmd| match cmd {
+            Cmd::Place(qty, cents) | Cmd::Replace(qty, cents) => left(*qty, *cents),
+            Cmd::Cancel => 0,
+        });
+        let coming = coming.max().unwrap_or(0);
+        let left = match self.state {
+            V::Never => coming,
+            V::Works(qty, cents) => left(qty, cents).max(coming),
+            V::Over(_) => 0,
+        };
+        let unknown = i64::from(self.filled()) - i64::from(known);
+        let (lowest, highest) = self.limits;
+        left + unknown * if unknown > 0 { lowest } else { highest }
     }
 
     fn host_id(&self) -> Option<String> {
@@ -500,12 +522,15 @@ impl Run {
         let (id, record) = if sell {
             desk.protect(qty)
         } else {
-            desk.enter(intent(qty))
+            desk.enter(Intent {
+                reservation: usd(120 * i128::from(qty)),
+                ..intent(qty)
+            })
         };
-        let (side, cents) = if sell {
-            (Side::Sell, 160)
+        let (side, cents, limits) = if sell {
+            (Side::Sell, 160, (150, 160))
         } else {
-            (Side::Buy, 120)
+            (Side::Buy, 120, (110, 130))
         };
         let mut run = Self {
             rng,
@@ -521,6 +546,7 @@ impl Run {
                 missed: None,
                 execs: vec![],
                 of: vec![],
+                limits,
                 inbox: vec![],
                 questions: vec![],
                 history: vec![],
@@ -591,7 +617,7 @@ impl Run {
         let was_watched = self.desk.state(self.id) == OrderState::OffPlatformResolved;
         let step = self.desk.step(what);
         if was_watched && has_ended(self.desk.state(self.id)) {
-            self.watch_ended_with = Some(self.desk.sums(self.id).0);
+            self.watch_ended_with = Some(self.desk.exact_sums(self.id).0);
         }
         self.take(&step, released)
     }
@@ -607,7 +633,8 @@ impl Run {
         // One that was withdrawn counts as possibly sent.
         let is_change = |it: &Record| matches!(it.event, Event::OrderReplaceRequested(_));
         self.lost |= self.desk.journal.iter().any(is_change);
-        let step = self.desk.restart();
+        let restored = self.desk.read_back_with_more();
+        let step = self.desk.resume(restored);
         self.take(&step, None)
     }
 
@@ -666,7 +693,7 @@ impl Run {
         }
         let state = self.desk.state(self.id);
         self.states.insert(state.to_string());
-        let sums = self.desk.sums(self.id);
+        let sums = self.desk.exact_sums(self.id);
         let (commands, queries) = (step.commands.len(), step.queries.len());
         let refused = step.refused.is_some();
         self.note(|| {
@@ -681,7 +708,7 @@ impl Run {
 
     fn check(&mut self) -> Result<(), Broken> {
         let state = self.desk.state(self.id);
-        let (ledger, open, _) = self.desk.sums(self.id);
+        let (ledger, open, held) = self.desk.exact_sums(self.id);
         let (most, at_venue) = (self.venue.at_most(), self.venue.state);
         let ended = has_ended(state);
         self.revived.take_if(|(_, gross)| ledger > *gross);
@@ -698,6 +725,12 @@ impl Run {
         if ledger + open < most {
             return Err(format!(
                 "UNDERCOUNT {ledger} filled and {open} open, but {most} can fill: {at_venue:?}"
+            ));
+        }
+        let can_cost = usd(i128::from(self.venue.can_cost(ledger)));
+        if self.venue.side == Side::Buy && held.micros() < can_cost.micros() {
+            return Err(format!(
+                "UNDERHELD {held:?}, but {can_cost:?} can be spent: {at_venue:?}"
             ));
         }
         // The account cannot know of a correction that is on its way.
@@ -721,7 +754,7 @@ impl Run {
         let works = msg.status == ReportedStatus::Working;
         // For a filled order it is an old word when the ledger has more, for example because a
         // correction is on its way.
-        let looks_old = state == OrderState::Filled && msg.count < self.desk.sums(self.id).0;
+        let looks_old = state == OrderState::Filled && msg.count < self.desk.exact_sums(self.id).0;
         let is_news = works && !looks_old;
         self.revived.take_if(|(at, _)| is_news && msg.at > *at);
         let counted = !self.venue.rules.no_count || self.rng.chance(60);
@@ -947,7 +980,10 @@ impl Run {
     /// In any state: the account refuses what it has no use for.
     fn the_owner_says(&mut self) -> Result<(), Broken> {
         let what = if self.rng.chance(50) {
-            What::Acknowledge(acknowledged(self.id, self.desk.sums(self.id).2))
+            What::Acknowledge(OrderOwnerAcknowledged {
+                order_id: self.id,
+                worst_case: self.desk.exact_sums(self.id).2,
+            })
         } else {
             What::ResolvedOffPlatform(settled_with_the_broker(self.id, "ticket 7"))
         };
@@ -1013,16 +1049,27 @@ impl Run {
 
     fn want_other_terms(&mut self) -> Result<(), Broken> {
         let qty = self.rng.qty(4);
-        let limits = match self.venue.side {
-            Side::Sell => [150, 160],
-            Side::Buy => [110, 120],
+        let limits: &[i64] = match self.venue.side {
+            Side::Sell => &[150, 160],
+            Side::Buy => &[110, 120, 130],
         };
-        let cents = self.rng.one_of(&limits);
+        let cents = self.rng.one_of(limits);
         self.note(|| format!("wanted: {qty} at {cents}"));
-        let what = What::Change {
+        let entry = self.desk.account.manual_entry(self.id);
+        let asked = What::Change {
             order_id: self.id,
             qty: NonZeroU32::new(qty).unwrap(),
             price: OrderPrice::Limit(px(cents)),
+        };
+        let is_raise = entry.is_some_and(|it| {
+            let qty = NonZeroU32::new(qty).unwrap();
+            it.is_raised_by(qty, OrderPrice::Limit(px(cents)))
+        });
+        let what = if is_raise {
+            let order = self.desk.account.orders.get(self.id).unwrap();
+            What::Raise(raise_of(order, qty, cents, self.desk.now))
+        } else {
+            asked
         };
         self.give(what, None)
     }
@@ -1064,7 +1111,7 @@ impl Run {
 
     fn check_the_end(&self) -> Result<(), Broken> {
         let state = self.desk.state(self.id);
-        let (ledger, open, _) = self.desk.sums(self.id);
+        let (ledger, open, _) = self.desk.exact_sums(self.id);
         // It says that the order works or waits. An unknown one has said that it needs help.
         let is_silent = matches!(
             state,

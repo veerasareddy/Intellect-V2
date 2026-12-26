@@ -66,6 +66,18 @@ const BUILD: Build<'_> = Build {
         "ladder.ticks_below_bid",
         "ladder.rung_interval_ms",
         "ladder.reprices",
+        "risk.per_trade_risk_pct",
+        "risk.capital_cap",
+        "risk.size_on_full_premium",
+        "risk.max_position_cost_pct",
+        "risk.intent_ttl_ms",
+        "risk.max_daily_loss_owner",
+        "risk.max_daily_loss_account",
+        "risk.max_open_positions",
+        "risk.max_qty_per_contract",
+        "risk.max_orders_per_second",
+        "risk.fat_finger_pct",
+        "venue.{venue}.account_summary_max_age_s",
         "backups.keep",
         "owner.session_hours",
     ],
@@ -79,6 +91,29 @@ const BUILD: Build<'_> = Build {
         (
             "studio.max_conditions_per_scanner",
             "; applies to a scanner and to each gate",
+        ),
+        (
+            "risk.per_trade_risk_pct",
+            ", in percent of risk capital; owner decision D-41",
+        ),
+        (
+            "risk.capital_cap",
+            "; unset means the account's equity is the risk capital (30 §3)",
+        ),
+        (
+            "risk.size_on_full_premium",
+            "true sizes a long option on its full premium, false on the shield's hard stop (30 §3); \
+             owner decision D-41",
+        ),
+        (
+            "risk.max_position_cost_pct",
+            ", in percent of risk capital; owner decision D-41",
+        ),
+        ("risk.max_daily_loss_account", " (off)"),
+        (
+            "venue.{venue}.account_summary_max_age_s",
+            ". The shipped values are replaced by the refresh interval measured in M1b \
+             (T-CONF-031)",
         ),
         (
             "owner.session_hours",

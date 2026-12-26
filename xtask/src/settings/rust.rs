@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 const WIDTH: usize = 100;
 
 /// What the text of the manifest may name, by where it is.
-const NAMES: [(&str, &[&str]); 5] = [
+const NAMES: [(&str, &[&str]); 6] = [
     (
         "super::",
         &[
@@ -20,10 +20,14 @@ const NAMES: [(&str, &[&str]); 5] = [
             "Shipped",
             "ValueType",
             "Widget",
+            "amount",
+            "amount_or_unset",
             "count",
+            "flag",
             "millis",
             "percent",
             "seconds",
+            "seconds_by_venue",
         ],
     ),
     ("crate::calendar::", &["ClockTime"]),
@@ -31,6 +35,7 @@ const NAMES: [(&str, &[&str]); 5] = [
         "crate::num::",
         &["CurrencyCode", "Money", "Pct", "Px", "Reading"],
     ),
+    ("crate::scope::", &["VenueId"]),
     ("std::collections::", &["BTreeMap"]),
     ("std::time::", &["Duration"]),
 ];
@@ -115,6 +120,7 @@ fn values(settings: &[Setting<'_>]) -> Result<String, String> {
             || format!("`{id}`: the code has no form yet in which the engine reads such a setting");
         let (rust_type, reader, shipped) = form(setting).ok_or_else(no_form)?;
         if setting.row.is_of_a_definition() {
+            let shipped = shipped.ok_or_else(no_form)?;
             let _ = write!(
                 constants,
                 "\n/// The shipped value of `{id}`. The version of a definition holds the value.\n\
@@ -122,7 +128,7 @@ fn values(settings: &[Setting<'_>]) -> Result<String, String> {
             );
             continue;
         }
-        let reader = reader.filter(|_| !id.contains('{')).ok_or_else(no_form)?;
+        let reader = reader.ok_or_else(no_form)?;
         let _ = write!(fields, "    /// `{id}`\n    pub {name}: {rust_type},\n");
         let line = format!("            {name}: {reader}(values, \"{id}\")?,\n");
         read += &if line.len() <= WIDTH + 1 {
@@ -146,15 +152,23 @@ fn values(settings: &[Setting<'_>]) -> Result<String, String> {
 }
 
 /// How the engine gets the value of a setting: the Rust type, what reads it from a version, and the
-/// shipped value in the code. A form enters with the first setting that needs it, and without a
-/// reader while only definitions have such a setting.
-fn form(setting: &Setting<'_>) -> Option<(&'static str, Option<&'static str>, String)> {
-    let kind = &setting.meaning.kind;
-    let Shipped::One(value) = &setting.meaning.default else {
-        return None;
+/// shipped value in the code, which only the constant of a definition needs. A form enters with the
+/// first setting that needs it, and without a reader while only definitions have such a setting.
+fn form(setting: &Setting<'_>) -> Option<(&'static str, Option<&'static str>, Option<String>)> {
+    let (row, kind) = (&setting.row, &setting.meaning.kind);
+    let value = match (&setting.meaning.default, kind) {
+        (Shipped::PerItem(_), Kind::Seconds) if row.id.starts_with("venue.{venue}.") => {
+            return Some(("[(VenueId, Duration); 2]", Some("seconds_by_venue"), None));
+        }
+        _ if row.id.contains('{') && !row.is_of_a_definition() => return None,
+        (Shipped::Unset, Kind::Money) => {
+            return Some(("Option<Money>", Some("amount_or_unset"), None));
+        }
+        (Shipped::One(value), _) => value,
+        _ => return None,
     };
     let shipped = typed(kind, value);
-    Some(match kind {
+    let (rust_type, reader, shipped) = match kind {
         // `u32` has no place for a number below zero.
         Kind::Int if setting.meaning.bounds.is_some_and(|(min, _)| min >= 0) => {
             ("u32", Some("count"), shipped)
@@ -178,9 +192,11 @@ fn form(setting: &Setting<'_>) -> Option<(&'static str, Option<&'static str>, St
         }
         Kind::Pct => ("Pct", Some("percent"), shipped),
         Kind::Px => ("Px", None, shipped),
-        Kind::Bool => ("bool", None, shipped),
+        Kind::Bool => ("bool", Some("flag"), shipped),
+        Kind::Money => ("Money", Some("amount"), shipped),
         _ => return None,
-    })
+    };
+    Some((rust_type, reader, Some(shipped)))
 }
 
 /// The names that the text uses. A line takes as many as fit.

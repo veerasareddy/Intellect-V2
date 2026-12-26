@@ -248,6 +248,18 @@ pub fn t_api_064_config_schema<T: Transport>() -> Result<(), Failure> {
     let (lanes, lane) = ("Strategies (lanes)", ["1.00", "strategy", "HOT"]);
     let share = ["100.00", "strategy", "NEXT_TRADE"];
     let (shields, next_trade) = ("Shields", ["1.00", "global", "NEXT_TRADE"]);
+    let (rails, next) = ("Risk Rails", ["1.00", "global", "NEXT_TRADE"]);
+    // The name of the item stands in the id, and the words are those of the entry.
+    let of_venue = |venue: &str, default: i64| {
+        let entry = "venue.{venue}.account_summary_max_age_s";
+        let numbers = count(1, 600, default);
+        let mut field = field(entry, rails, "seconds", numbers, ["1.00", "venue", "HOT"]);
+        let id = json!(entry.replace("{venue}", venue));
+        if let Some(field) = field.as_object_mut() {
+            field.extend([("id".to_owned(), id), ("items".to_owned(), json!([venue]))]);
+        }
+        field
+    };
     // In the order of 18, with the limits and the defaults of its tables.
     let expected = json!([
         field(
@@ -419,6 +431,86 @@ pub fn t_api_064_config_schema<T: Transport>() -> Result<(), Failure> {
             count(0, 10, 3),
             next_trade,
         ),
+        field(
+            "risk.per_trade_risk_pct",
+            rails,
+            "pct",
+            texts(["0.10", "5.00", "1.00"]),
+            next
+        ),
+        // Without a value and without a greatest one.
+        field(
+            "risk.capital_cap",
+            rails,
+            "money",
+            [json!("0.01"), Value::Null, Value::Null],
+            next
+        ),
+        field(
+            "risk.size_on_full_premium",
+            rails,
+            "bool",
+            [Value::Null, Value::Null, json!(true)],
+            ["", "global", "NEXT_TRADE"],
+        ),
+        field(
+            "risk.max_position_cost_pct",
+            rails,
+            "pct",
+            texts(["1.00", "100.00", "20.00"]),
+            next
+        ),
+        field(
+            "risk.intent_ttl_ms",
+            rails,
+            "ms",
+            [json!(1), Value::Null, json!(2_000)],
+            ["0.001", "global", "HOT"],
+        ),
+        field(
+            "risk.max_daily_loss_owner",
+            rails,
+            "money",
+            texts(["0.00", "1000000.00", "1000.00"]),
+            hot
+        ),
+        field(
+            "risk.max_daily_loss_account",
+            rails,
+            "money",
+            texts(["0.00", "1000000.00", "0.00"]),
+            hot
+        ),
+        field(
+            "risk.max_open_positions",
+            rails,
+            "int",
+            count(1, 100, 5),
+            hot
+        ),
+        field(
+            "risk.max_qty_per_contract",
+            rails,
+            "int",
+            count(1, 10_000, 50),
+            hot
+        ),
+        field(
+            "risk.max_orders_per_second",
+            rails,
+            "int",
+            count(1, 100, 5),
+            hot
+        ),
+        field(
+            "risk.fat_finger_pct",
+            rails,
+            "pct",
+            texts(["0.01", "1.00", "0.20"]),
+            ["100.00", "global", "HOT"],
+        ),
+        of_venue("ibkr", 200),
+        of_venue("tastytrade", 30),
         field(
             "backups.keep",
             "Updates & Backups",
