@@ -4,30 +4,80 @@ mod own;
 
 use super::*;
 use crate::engine::tests::{
-    LIMIT, NOW, Temp, call, clock, command, end_session, id, in_the_market, load, loaded, modes_of,
-    open_session, panic_in_the_market, record_an_account, record_an_owner, refused, send, start,
-    stop_journal,
+    LIMIT, NOW, Temp, call, clock, command, end_session, hand_a_record_over, id, in_the_market,
+    load, loaded, modes_of, open_session, panic_in_the_market, record_an_account, record_an_owner,
+    refused, send, start, stop_journal,
 };
 use crate::engine::{Engine, Starting, Subscription};
 use crate::market_loop::tests::{FIRST, content, day, folders, logged, until};
 use crate::memory_store::MemoryStore;
+use crate::mode_controller::tests::next_seq;
 use api::ops::player::is_served_while_played;
 use api::ops::transport::Topic;
 use api::ops::{Kind, OPERATIONS};
 use intellect_core::event::{ConfigCause, EventType, Stream};
 use intellect_core::id::SeededIds;
-use intellect_core::time::Clock;
+use intellect_core::time::{Clock, VirtualClock};
 use serde_json::{Value, json};
-use std::time::UNIX_EPOCH;
+use std::thread;
+use std::time::{Duration, UNIX_EPOCH};
 use storage::sql_for_tests::hold;
 
-const HOUR: i64 = 3_600 * 1_000_000_000;
+const SECOND: i64 = 1_000_000_000;
+const HOUR: i64 = 3_600 * SECOND;
 const IBKR: &str = "ibkr:paper:DU1234567";
 const LEDGER: HaltCause = HaltCause::LedgerUnbalancedEntries;
 const PASSWORD: &str = "correct horse battery";
 
 fn control(engine: &Engine, n: u32, body: Value) -> Value {
     send(engine, &command(n, "player.control", body))
+}
+
+/// A LOAD or a LEAVE that the owner confirms (19 §4): the list is shown, and the second call has its
+/// token and the number `n`.
+fn confirmed(engine: &Engine, n: u32, body: Value) {
+    let asked = control(engine, 500 + n, body.clone());
+    assert_eq!(code(&asked), "STOP_NEEDS_CONFIRMATION", "{asked}");
+    let mut body = body;
+    body["token"] = asked["evidence"]["token"].clone();
+    assert_eq!(control(engine, n, body), accepted(n));
+}
+
+/// The same, up to the end of the planned stop.
+fn leaves(engine: &Engine, n: u32, body: Value) {
+    confirmed(engine, n, body);
+    assert!(engine.waits_for_stop());
+    assert!(engine.restart_asked());
+}
+
+/// The same when this happens between the owner's word and the mark: the journal is slow, so the
+/// stop still waits for a record.
+fn leaves_while(
+    engine: &Engine,
+    temp: &Temp,
+    (n, body): (u32, Value),
+    meanwhile: impl FnOnce() + Send,
+) {
+    let held = hold(&temp.0).unwrap();
+    hand_a_record_over(engine);
+    confirmed(engine, n, body);
+    let before = next_seq(modes_of(engine));
+    thread::scope(|scope| {
+        scope.spawn(meanwhile);
+        until(|| next_seq(modes_of(engine)) != before);
+        drop(held);
+    });
+}
+
+/// The owner answers the question of a stop that does not finish.
+fn quits_anyway(engine: &Engine, n: u32) {
+    assert!(!engine.waits_for_stop());
+    let system = next(&engine.subscribe(Topic::System).unwrap());
+    let token = &system["data"]["stop"]["asked"]["token"];
+    let body = json!({"answer": "QUIT_ANYWAY", "token": token});
+    let answer = send(engine, &command(n, "system.answer_stop", body));
+    assert_eq!(answer, accepted(n));
+    assert!(engine.waits_for_stop());
 }
 
 fn action(action: &str) -> Value {
@@ -172,12 +222,20 @@ fn t_api_140_without_a_session_there_is_nothing_to_play_or_to_leave() {
 fn t_api_140_a_load_is_accepted_once_and_asks_for_a_restart() {
     let temp = Temp::new("player-accepted");
     let engine = normal(&temp);
-    assert_eq!(control(&engine, 1, the_load()), accepted(1));
-    assert!(engine.restart_asked());
+    // A record is on its way, so the stop waits a little.
+    let held = hold(&temp.0).unwrap();
+    hand_a_record_over(&engine);
+    confirmed(&engine, 1, the_load());
     // The same key in another envelope.
     let again = json!({"command_id": id(2), "idempotency_key": format!("{:064x}", 1),
         "body": the_load()});
     assert_eq!(send(&engine, &call("player.control", again)), accepted(1));
+    // Another one would come too late: this process ends for the first.
+    let another = control(&engine, 3, the_load());
+    assert_eq!(code(&another), "PLATFORM_STOPPING");
+    assert!(!engine.restart_asked());
+    drop(held);
+    assert!(engine.waits_for_stop() && engine.restart_asked());
     assert_eq!(engine.shutdown_for_restart(), Restart::Load(load()));
 }
 
@@ -194,13 +252,20 @@ fn whether_a_session_is_loaded_is_decided_when_the_old_process_ends() {
         ("halted", Some(halted_by(LEDGER))),
     ] {
         let temp = Temp::new(&format!("player-second-{name}"));
-        let engine = normal(&temp);
-        assert_eq!(control(&engine, 1, the_load()), accepted(1), "{name}");
+        record_an_owner(&temp.0);
+        let clock = clock();
+        let engine = start(&temp, 7, clock.clone()).unwrap();
+        let load = (1, the_load());
         match name {
-            "linked" => record_an_account(&engine, IBKR),
-            "no-journal" => halt(&engine),
-            "halted" => modes_of(&engine).halt(LEDGER),
-            _ => {}
+            "linked" => leaves_while(&engine, &temp, load, || record_an_account(&engine, IBKR)),
+            "no-journal" => leaves_while(&engine, &temp, load, || stop_journal(&engine)),
+            "halted" => leaves_while(&engine, &temp, load, || modes_of(&engine).halt(LEDGER)),
+            _ => leaves(&engine, 1, the_load()),
+        }
+        if ["no-journal", "halted"].contains(&name) {
+            // A halt that is new does not let the stop finish by itself.
+            clock.set(TsNs(NOW + 30 * SECOND), MonoNs(5 + 30 * SECOND));
+            quits_anyway(&engine, 2);
         }
         let mut restart = None;
         let lines = logged(|| restart = Some(engine.shutdown_for_restart()));
@@ -211,7 +276,8 @@ fn whether_a_session_is_loaded_is_decided_when_the_old_process_ends() {
         assert_eq!(reader.first_run_ended().unwrap(), why.is_none(), "{name}");
         drop(reader);
         let Some(why) = why else {
-            assert_eq!((restart, warnings.len()), (Restart::Load(load()), 0));
+            let expected = Restart::Load(crate::engine::tests::load());
+            assert_eq!((restart, warnings.len()), (expected, 0));
             continue;
         };
         let why = Refusal::from(why);
@@ -229,6 +295,63 @@ fn whether_a_session_is_loaded_is_decided_when_the_old_process_ends() {
         open_session(&engine);
         assert_eq!(player_of(&engine), json!({"loaded": null}), "{name}");
     }
+}
+
+/// The word for the next process is there before the mark, and the mark does not become durable.
+#[test]
+fn t_fsm_322_a_load_that_the_owner_takes_back_leaves_no_word_for_the_next_start() {
+    let temp = Temp::new("player-stays");
+    let (engine, clock) = second(&temp);
+    let held = hold(&temp.0).unwrap();
+    asks_behind_the_mark(&engine, &temp, &clock);
+    let keep = json!({"answer": "KEEP_RUNNING"});
+    let kept = send(&engine, &command(3, "system.answer_stop", keep));
+    assert_eq!(kept, accepted(3));
+    assert!(folders(temp.0.path()).is_empty());
+    assert!(!engine.restart_asked());
+    drop(held);
+}
+
+/// The word is good for a short time only, and the owner can let the question wait.
+#[test]
+fn t_fsm_320_a_load_that_the_owner_ends_later_leaves_its_word_anew() {
+    let temp = Temp::new("player-late");
+    let (engine, clock) = second(&temp);
+    let held = hold(&temp.0).unwrap();
+    asks_behind_the_mark(&engine, &temp, &clock);
+    // The mark becomes durable while nobody answers, and the word gets old.
+    drop(held);
+    let modes = modes_of(&engine);
+    until(|| modes.waits_behind().is_none());
+    fs::remove_dir(&folders(temp.0.path())[0]).unwrap();
+    quits_anyway(&engine, 3);
+    assert_eq!(folders(temp.0.path()).len(), 1);
+    let restart = engine.shutdown_for_restart();
+    assert!(matches!(restart, Restart::Load(_)), "{restart:?}");
+}
+
+/// An engine whose first run has ended, so that a LOAD has no record to wait for.
+fn second(temp: &Temp) -> (Engine, Arc<VirtualClock>) {
+    record_an_owner(&temp.0);
+    let engine = start(temp, 7, clock()).unwrap();
+    leaves(&engine, 1, the_load());
+    engine.shutdown_for_restart();
+    drop(engine);
+    let clock = clock();
+    let engine = start(temp, 8, Arc::clone(&clock)).unwrap();
+    assert!(folders(temp.0.path()).is_empty());
+    (engine, clock)
+}
+
+/// A LOAD whose mark waits for the journal, until the owner is asked.
+fn asks_behind_the_mark(engine: &Engine, temp: &Temp, clock: &VirtualClock) {
+    confirmed(engine, 2, the_load());
+    until(|| folders(temp.0.path()).len() == 1);
+    for seconds in [6, 40] {
+        clock.set(TsNs(NOW + seconds * SECOND), MonoNs(5 + seconds * SECOND));
+        thread::sleep(Duration::from_millis(300));
+    }
+    assert!(!engine.waits_for_stop());
 }
 
 /// 19 §4: it stands until the next LOAD.
@@ -294,16 +417,19 @@ fn a_later_load_makes_no_other_record() {
     let temp = Temp::new("player-later");
     let mut engine = normal(&temp);
     for number in 1..=2 {
-        assert_eq!(control(&engine, number, the_load()), accepted(number));
+        leaves(&engine, number, the_load());
         assert!(matches!(engine.shutdown_for_restart(), Restart::Load(_)));
         engine = start(&temp, 7, clock()).unwrap();
     }
     let records = Reader::open(&temp.0).unwrap().records_after(0).unwrap();
     let kinds = records.iter().map(|(_, record)| record.event.event_type());
+    // The mark of each planned stop is its last record.
     let expected = [
         EventType::OwnerProfileChanged,
         EventType::ConfigVersionApplied,
         EventType::OwnerProfileChanged,
+        EventType::ModeChanged,
+        EventType::ModeChanged,
     ];
     assert_eq!(kinds.collect::<Vec<_>>(), expected);
     // It is found under the key of the first LOAD.
@@ -345,7 +471,8 @@ fn what_would_change_the_data_of_the_owner_is_refused_while_a_day_is_played() {
         }
     }
     // The settings, what makes an owner and ends their first run, Dry Run and Resume, what changes
-    // the sign-in of an owner, and what changes a scanner or a strategy in the Studio.
+    // the sign-in of an owner, and what changes a scanner or a strategy in the Studio. The app can
+    // be ended.
     assert_eq!(count, 10 + 3 + 10);
     // The accounts and the safety state are read only by a normal start, so the owner leaves first.
     let another = control(&engine, 1, the_load());
@@ -385,8 +512,7 @@ fn t_api_140_a_locked_app_can_leave_a_session_and_do_nothing_else_with_it() {
     }
     assert_eq!(code(&control(&engine, 4, the_load())), "NOT_LOGGED_IN");
     assert!(!engine.restart_asked());
-    assert_eq!(control(&engine, 5, action("LEAVE")), accepted(5));
-    assert!(engine.restart_asked());
+    leaves(&engine, 5, action("LEAVE"));
     assert_eq!(engine.shutdown_for_restart(), Restart::Normal);
 }
 
@@ -468,7 +594,7 @@ fn t_api_167_the_player_says_where_the_day_is_and_whether_it_goes_on() {
     nothing_more();
     assert_eq!(control(&engine, 8, action("PLAY")), accepted(8));
     says("09:29:05.000", true);
-    assert_eq!(control(&engine, 9, action("LEAVE")), accepted(9));
+    leaves(&engine, 9, action("LEAVE"));
     says("09:29:05.000", false);
     wait(60_000);
     nothing_more();
@@ -556,7 +682,7 @@ fn t_fsm_096_no_session_is_loaded_under_a_halt_from_before_the_restart() {
     let resume = json!({"reauth": {"password": PASSWORD}});
     let resumed = send(&engine, &command(3, "safety.resume", resume));
     assert_eq!(resumed, accepted(3));
-    assert_eq!(control(&engine, 4, the_load()), accepted(4));
+    leaves(&engine, 4, the_load());
     let engine = next_one(engine.shutdown_for_restart());
     assert!(player_of(&engine)["loaded"].is_object());
 }
@@ -607,7 +733,7 @@ fn t_api_140_a_run_is_on_paper_and_the_simulator_and_the_modes_of_the_owner_come
     // Paper goes to the account until the first run ends, which the LOAD does.
     assert_eq!(mode_of(&engine)["dry_run"]["paper"], false);
     kill_switch(&engine, 1, true);
-    assert_eq!(control(&engine, 2, the_load()), accepted(2));
+    leaves(&engine, 2, the_load());
     let restart = engine.shutdown_for_restart();
     // The first run ended there, so this is what the owner's journal says from now on.
     let mut of_the_owner = of_a_run.clone();
@@ -619,7 +745,7 @@ fn t_api_140_a_run_is_on_paper_and_the_simulator_and_the_modes_of_the_owner_come
     kill_switch(&engine, 3, true);
     kill_switch(&engine, 4, false);
     modes_of(&engine).halt(LEDGER);
-    assert_eq!(control(&engine, 5, action("LEAVE")), accepted(5));
+    leaves(&engine, 5, action("LEAVE"));
     let restart = engine.shutdown_for_restart();
     assert_eq!(restart, Restart::Normal);
 
@@ -636,7 +762,7 @@ fn a_process_that_did_not_end_well_loads_no_session() {
     let temp = Temp::new("player-not-ended");
     let engine = normal(&temp);
     panic_in_the_market(&engine);
-    assert_eq!(control(&engine, 1, the_load()), accepted(1));
+    leaves(&engine, 1, the_load());
     let Restart::NotLoaded(why) = engine.shutdown_for_restart() else {
         panic!("it is loaded");
     };
@@ -740,7 +866,7 @@ fn a_played_day_leaves_every_file_of_the_owner_as_it_was() {
     // Files that no engine of this milestone writes yet.
     fs::write(temp.0.market_db(), "the bars of the owner").unwrap();
     fs::write(temp.0.path().join("emergency.log"), "the last words").unwrap();
-    assert_eq!(control(&engine, 2, the_load()), accepted(2));
+    leaves(&engine, 2, the_load());
     let restart = engine.shutdown_for_restart();
     let before = content(temp.0.path());
 
@@ -773,6 +899,7 @@ fn a_played_day_leaves_every_file_of_the_owner_as_it_was() {
     while last["data"]["facts"][3]["value"]["value"] != "DOWN" {
         last = next(&events);
     }
+    // Nothing asks for a confirmation at that time of the run.
     assert_eq!(control(&engine, 8, action("LEAVE")), accepted(8));
     assert_eq!(engine.shutdown_for_restart(), Restart::Normal);
     assert_eq!(content(temp.0.path()), before);
@@ -875,7 +1002,7 @@ fn a_session_is_played_only_when_the_process_before_was_asked_for_it() {
     };
     for (given, expected) in [(another, false), (more, false), (load(), true)] {
         // The first command of this process.
-        assert_eq!(control(&engine, 1, the_load()), accepted(1));
+        leaves(&engine, 1, the_load());
         assert_eq!(engine.shutdown_for_restart(), Restart::Load(load()));
         let is_played;
         (engine, is_played) = begin(given.clone());

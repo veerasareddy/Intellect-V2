@@ -6,6 +6,7 @@ use super::trace::OrderTrace;
 use crate::config_authority::SeenVenue;
 use intellect_core::id::OrderId;
 use intellect_core::market_types::{MarketSnapshot, OptionState};
+use intellect_core::scope::VenueId;
 use intellect_core::signal_types::Decision;
 use intellect_core::trading_types::CancelCause;
 use std::collections::VecDeque;
@@ -16,7 +17,7 @@ use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use storage::journal::Answer;
-use trading::account::{OwnerCommand, Refusal};
+use trading::account::{AtStop, OwnerCommand, Refusal};
 use trading::signal::plan::Plan;
 
 /// How many commands of the owner can wait, and how many plans and proposals together.
@@ -57,6 +58,18 @@ pub(super) enum Request {
     Open(SyncSender<Vec<SeenVenue>>),
 }
 
+/// What a planned stop has to know of the core (08 §Platform mode).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct OpenAtStop {
+    pub open: AtStop,
+    /// Nobody knows what is open there.
+    pub venues_not_ready: Vec<VenueId>,
+    /// One of them is connected, and only its comparison shows whether an exit must run.
+    pub is_comparing: bool,
+    /// Something that was decided has no durable record yet, or has not left.
+    pub has_unwritten: bool,
+}
+
 /// In one queue, because a proposal is judged by the plan that is in force when its turn comes
 /// (12 §9.5).
 pub(super) enum Planned {
@@ -81,6 +94,8 @@ struct Places {
     answer: Option<Answer>,
     requests: VecDeque<Request>,
     planned: VecDeque<Planned>,
+    /// A planned stop asks what is open. Its own place, so that it finds room whatever the core does.
+    at_stop: Option<SyncSender<OpenAtStop>>,
     market: Option<Arc<MarketSnapshot>>,
     /// The newest of each contract since that snapshot. A list, because their order decides what
     /// fills first at the simulator, and it has to be the same in every run (REQ-A-012).
@@ -152,6 +167,14 @@ impl ToCore {
     /// venue, so nothing counts as flat.
     pub fn open(&self) -> Vec<SeenVenue> {
         self.ask(Request::Open).unwrap_or_default()
+    }
+
+    /// What is open now, for the planned stop. It never waits: a core that hangs does not answer,
+    /// and one that has ended closes the way back. A second question takes the place of the first.
+    pub(crate) fn at_stop(&self) -> Receiver<OpenAtStop> {
+        let (answer, answered) = sync_channel(1);
+        self.0.put(|places| places.at_stop = Some(answer));
+        answered
     }
 
     /// The newest snapshot. It is newer than every quote that came before it.
@@ -265,6 +288,10 @@ impl Inbox {
             let next = places.planned.iter().position(is_next)?;
             places.planned.remove(next)
         })
+    }
+
+    pub fn stop_asks(&self) -> Option<SyncSender<OpenAtStop>> {
+        self.lock().at_stop.take()
     }
 
     pub fn news(&self) -> (Option<Arc<MarketSnapshot>>, Vec<Arc<OptionState>>) {

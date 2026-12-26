@@ -3,6 +3,7 @@
 
 mod bench;
 mod exits;
+mod planned_stop;
 mod release;
 
 use super::*;

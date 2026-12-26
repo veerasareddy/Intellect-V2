@@ -78,7 +78,7 @@ export type TopicList = { topics: Array<Topic>, };
 
 export type OneTopic = { topic: Topic, };
 
-export type Topic = "config" | "mode" | "safety" | "studio" | "events" | "player" | `quotes:${string}` | `${"chain" | "bars"}:${string}:${string}`;
+export type Topic = "system" | "config" | "mode" | "safety" | "studio" | "events" | "player" | `quotes:${string}` | `${"chain" | "bars"}:${string}:${string}`;
 
 export type OptionSide = "CALL" | "PUT";
 

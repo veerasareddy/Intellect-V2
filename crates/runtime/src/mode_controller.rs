@@ -14,6 +14,7 @@
 mod gate;
 mod permits;
 mod state;
+mod stopping;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -36,6 +37,7 @@ use market::registry::Registry;
 pub(crate) use state::halted_by;
 use state::{Given, Modes, Start, State};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+pub(crate) use stopping::Mark;
 use storage::journal::JournalWriter;
 use storage::read::{ReadError, Reader};
 
@@ -439,7 +441,7 @@ impl ModeController {
 
     /// The command that a record of an earlier run with this key names, or `id` when the record
     /// names none.
-    fn recorded(
+    pub(crate) fn recorded(
         &self,
         key: IdempotencyKey,
         id: Option<CommandId>,
@@ -473,26 +475,33 @@ impl ModeController {
             .ok())
     }
 
-    pub(crate) fn subscribe(&self, topic: &Topic) -> Result<Subscription, Reason> {
+    pub(crate) fn subscribe(&self, topic: &Topic) -> Result<Subscription, EngineError> {
         let mut state = self.settled();
-        self.0.session.while_open("subscribe", |session| {
+        // Nobody would end it any more.
+        if state.start == Start::Ended {
+            return Err(EngineError::Stopped);
+        }
+        let subscription = self.0.session.while_open("subscribe", |session| {
             state.only_for(Some(session));
             let number = state.next_subscriber;
             state.next_subscriber += 1;
             let messages = match topic {
                 Topic::Safety => state.safety_topic.add(number),
+                Topic::System => state.system_topic.add(number),
                 _ => state.mode_topic.add(number),
             };
             self.send_snapshot(&mut state, number);
             let id = SubscriberId::of_modes(number);
             Subscription { id, messages }
-        })
+        });
+        Ok(subscription?)
     }
 
     pub(crate) fn unsubscribe(&self, number: u64) {
         let mut state = self.lock();
         state.mode_topic.remove(number);
         state.safety_topic.remove(number);
+        state.system_topic.remove(number);
     }
 
     pub(crate) fn resync(&self, number: u64) -> Result<bool, Reason> {
@@ -506,6 +515,10 @@ impl ModeController {
     fn send_snapshot(&self, state: &mut State, number: u64) -> bool {
         let (now, mode) = (self.0.clock.ts_ns(), state.mode());
         let safety = state.safety(&self.0.registry);
+        if state.system_topic.has(number) {
+            let system = self.system(state);
+            return state.system_topic.snapshot(number, now, system);
+        }
         state.mode_topic.snapshot(number, now, mode)
             || state.safety_topic.snapshot(number, now, safety)
     }
@@ -527,8 +540,9 @@ impl ModeController {
         loop {
             let (journal, next) = {
                 let mut state = self.lock();
+                // The planned stop has closed it.
                 let Some(journal) = state.journal.clone() else {
-                    return;
+                    break;
                 };
                 let next = journal.durable_seq() + 1;
                 self.settle(&mut state);
@@ -540,6 +554,8 @@ impl ModeController {
             };
             let _ = journal.wait_durable(next);
         }
+        // Whoever follows them hears that nothing more comes.
+        self.end_subscriptions();
         let reader = self.0.reader.lock();
         reader.unwrap_or_else(PoisonError::into_inner).take();
     }
@@ -558,13 +574,16 @@ impl ModeController {
     fn settle(&self, state: &mut State) {
         state.settle(&*self.0.clock);
         let shown = state.in_words(&self.0.registry);
-        if shown == state.shown {
+        let shown_system = (state.platform_mode(), state.system_changes);
+        let new_system = shown_system != state.shown_system;
+        if shown == state.shown && !new_system {
             return;
         }
         let [mode, safety] = &shown;
         let [old_mode, old_safety] = &state.shown;
         let (new_mode, new_safety) = (mode != old_mode, safety != old_safety);
         state.shown = shown;
+        state.shown_system = shown_system;
         self.0.session.with(|session| {
             state.only_for(session);
             let now = self.0.clock.ts_ns();
@@ -575,6 +594,10 @@ impl ModeController {
             if new_safety {
                 let safety = state.safety(&self.0.registry);
                 state.safety_topic.delta(now, safety);
+            }
+            if new_system {
+                let system = self.system(state);
+                state.system_topic.delta(now, system);
             }
         });
     }
@@ -614,6 +637,6 @@ fn text(text: &str) -> EvidenceValue {
     EvidenceValue::Text(text.to_owned())
 }
 
-fn topics() -> [Publisher; 2] {
-    [Topic::Mode, Topic::Safety].map(|topic| Publisher::new(topic.to_string()))
+fn topics() -> [Publisher; 3] {
+    [Topic::Mode, Topic::Safety, Topic::System].map(|topic| Publisher::new(topic.to_string()))
 }

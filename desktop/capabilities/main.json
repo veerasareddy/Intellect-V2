@@ -5,6 +5,9 @@
   "permissions": [
     "allow-system-version",
     "allow-system-status",
+    "allow-system-restart",
+    "allow-system-shutdown",
+    "allow-system-answer-stop",
     "allow-owner-create",
     "allow-owner-confirm-recovery-code",
     "allow-owner-set-password",

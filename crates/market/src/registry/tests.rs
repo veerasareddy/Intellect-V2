@@ -640,6 +640,30 @@ fn t_areq_032_a_moment_has_another_time_in_each_zone() {
 }
 
 #[test]
+fn a_weekend_begins_and_ends_at_midnight_of_its_zone() {
+    let shown = |zone: &str, at: &str| super::is_weekend(&zone.parse().unwrap(), utc(at));
+    for (at, new_york, chicago) in [
+        ("2027-01-16T04:59:59Z", false, false),
+        ("2027-01-16T05:00:00Z", true, false),
+        ("2027-01-16T06:00:00Z", true, true),
+        ("2027-01-18T04:59:59Z", true, true),
+        ("2027-01-18T05:00:00Z", false, true),
+        ("2027-01-18T06:00:00Z", false, false),
+    ] {
+        assert_eq!(shown("America/New_York", at), Some(new_york), "{at}");
+        assert_eq!(shown("America/Chicago", at), Some(chicago), "{at}");
+    }
+    assert_eq!(shown("America/Nowhere", "2027-01-16T12:00:00Z"), None);
+}
+
+#[test]
+fn the_registry_names_each_of_its_instruments_once() {
+    let registry = shipped();
+    let ids = Registry::INSTRUMENTS.map(|id| registry.instrument(id).id.to_string());
+    assert_eq!(ids, ["SPX", "SPY", "QQQ", "VIX"]);
+}
+
+#[test]
 fn a_moment_has_the_date_of_its_zone_at_night_too() {
     let shown = |zone: &str, at: &str| super::date(&zone.parse().unwrap(), utc(at));
     for (zone, at, expected) in [

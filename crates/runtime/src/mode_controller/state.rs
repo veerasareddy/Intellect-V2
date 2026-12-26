@@ -1,5 +1,6 @@
 //! What the ModeController holds: what the durable records say, and the changes that wait.
 
+use super::stopping::Stopping;
 use super::{text, topics};
 use crate::publisher::Publisher;
 use api::types::system::{
@@ -153,6 +154,8 @@ struct NoRecord {
 /// Whether the boot gate has passed. After the end nothing leads back to `Ready`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Start {
+    /// Every step of the start has still to run.
+    Booting,
     NotReady,
     Ready,
     Ended,
@@ -176,18 +179,29 @@ pub(super) struct State {
     pub halts: u64,
     pub start: Start,
     pub answers: HashMap<IdempotencyKey, Given>,
+    /// The planned stop that runs.
+    pub stop: Option<Stopping>,
+    /// The change that holds its mark, and the `seq` of the last mark that is durable.
+    pub mark: Option<u64>,
+    pub last_mark: Option<u64>,
     pub mode_topic: Publisher,
     pub safety_topic: Publisher,
+    pub system_topic: Publisher,
     pub next_subscriber: u64,
     /// The session of the subscribers.
     session: Option<u64>,
-    /// The last state of both topics.
+    /// The last state of the first two topics.
     pub shown: [String; 2],
+    /// What the topic `system` said last: the mode, and how often the rest had changed.
+    pub shown_system: (PlatformMode, u64),
+    pub system_changes: u64,
+    /// The sessions of today without the time.
+    pub sessions: String,
 }
 
 impl State {
     pub fn new(durable: Modes, journal: Arc<JournalWriter>, ids: Box<dyn IdSource>) -> Self {
-        let [mode_topic, safety_topic] = topics();
+        let [mode_topic, safety_topic, system_topic] = topics();
         Self {
             journal: Some(journal),
             ids,
@@ -202,11 +216,18 @@ impl State {
             halts: 0,
             start: Start::NotReady,
             answers: HashMap::new(),
+            stop: None,
+            mark: None,
+            last_mark: None,
             mode_topic,
             safety_topic,
+            system_topic,
             next_subscriber: 0,
             session: None,
             shown: Default::default(),
+            shown_system: (PlatformMode::Reconciling, 0),
+            system_changes: 0,
+            sessions: String::new(),
         }
     }
 
@@ -289,6 +310,9 @@ impl State {
             for (_, event) in &first.events {
                 if let Event::ModeChanged(change) = event {
                     self.durable.apply(change, first.at.0);
+                }
+                if let Event::ModeChanged(ModeChanged::PlannedStop { .. }) = event {
+                    self.last_mark = first.seq;
                 }
             }
         }
@@ -381,6 +405,7 @@ impl State {
         if session.is_none() || self.session != session {
             self.mode_topic.remove_all();
             self.safety_topic.remove_all();
+            self.system_topic.remove_all();
         }
         self.session = session;
     }
@@ -393,8 +418,12 @@ impl State {
 
     pub fn platform_mode(&self) -> PlatformMode {
         let modes = self.effective();
-        if !modes.halts.is_empty() {
+        if self.stop.is_some() {
+            PlatformMode::ShuttingDown
+        } else if !modes.halts.is_empty() {
             PlatformMode::Halted
+        } else if self.start == Start::Booting {
+            PlatformMode::Booting
         } else if self.start != Start::Ready {
             PlatformMode::Reconciling
         } else if modes.kill_switch {
@@ -423,7 +452,8 @@ impl State {
         ];
         let mode = self.platform_mode().to_string();
         let reason = |code| Reason::new(code, [("platform_mode", text(&mode))]);
-        codes.into_iter().flatten().map(reason).collect()
+        let others = codes.into_iter().flatten().map(reason);
+        self.stopping().into_iter().chain(others).collect()
     }
 
     pub fn mode(&self) -> Mode {
@@ -464,7 +494,7 @@ impl State {
         words.map(Result::unwrap_or_default)
     }
 
-    fn shown_halt(&self, registry: &Registry) -> Option<Halt> {
+    pub fn shown_halt(&self, registry: &Registry) -> Option<Halt> {
         let halts = self.effective().halts;
         let (cause, since) = *halts.first()?;
         let mut causes: Vec<HaltCause> = Vec::new();

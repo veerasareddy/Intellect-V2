@@ -29,6 +29,7 @@ mod trace;
 mod values;
 
 pub use entry::Offer;
+pub(crate) use inbox::OpenAtStop;
 pub use inbox::{NotTaken, Stopped, ToCore};
 pub use trace::OrderTrace;
 
@@ -65,7 +66,9 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use storage::journal::{Answer, JournalError, JournalWriter};
 use trace::{Made, Traces};
-use trading::account::{Closed, Input, OwnerCommand, Refusal, Restored, Step, Waits, What, Wiring};
+use trading::account::{
+    AtStop, Closed, Input, OwnerCommand, Refusal, Restored, Step, Waits, What, Wiring,
+};
 use trading::risk::Now;
 use trading::risk::approve::{RiskAuthority, Seat, Sources};
 use trading::signal::plan::Plan;
@@ -378,6 +381,7 @@ impl Core {
         has_worked |= self.see_the_market()?;
 
         self.hear(&mut left)?;
+        has_worked |= self.end_entries()?;
         let now = self.clock.mono_ns();
         if self.next_tick.0 <= now.0 {
             let step = i64::try_from(TICK.as_nanos()).unwrap_or(i64::MAX);
@@ -385,7 +389,52 @@ impl Core {
             self.every(self.now(), || What::Tick)?;
         }
         self.hand_over();
+        // Last, so that it hears of everything that this lap has decided.
+        if let Some(answer) = self.inbox.stop_asks() {
+            let _ = answer.send(self.at_stop());
+        }
         Ok(has_worked || left < EVENTS)
+    }
+
+    /// While the planned stop runs no entry stays at a venue (T-FSM-100). One that has not left is
+    /// withdrawn at its release, because the modes permit no entry. `false`: there was none.
+    fn end_entries(&mut self) -> Result<bool, Fault> {
+        // Without a journal no cancel could leave.
+        if self.has_failed || !self.world.modes.is_stopping() {
+            return Ok(false);
+        }
+        let mut entries = Vec::new();
+        for account in self.seats.iter().map(Seat::account) {
+            let of_account = account.entries_to_end().into_iter();
+            entries.extend(of_account.map(|order_id| (account.named().clone(), order_id)));
+        }
+        for (account, order_id) in &entries {
+            let cause = CancelCause::PlatformStopping;
+            let order_id = *order_id;
+            let step = self.step(account, What::Cancel { order_id, cause }, None)?;
+            self.keep(step, None);
+        }
+        Ok(!entries.is_empty())
+    }
+
+    fn at_stop(&self) -> OpenAtStop {
+        let mut open = AtStop::default();
+        let mut agrees = true;
+        for account in self.seats.iter().map(Seat::account) {
+            open.add(account.at_stop(self.clock.ts_ns()));
+            agrees &= self.world.agrees.contains(account.named());
+        }
+        let is_connected = self.world.is_connected;
+        let is_ready = is_connected && agrees;
+        OpenAtStop {
+            open,
+            venues_not_ready: (!is_ready)
+                .then_some(self.world.venue)
+                .into_iter()
+                .collect(),
+            is_comparing: is_connected && !agrees,
+            has_unwritten: !self.unwritten.is_empty() || !self.waiting.is_empty(),
+        }
     }
 
     /// Takes what the venue says, as long as this lap may. `true`: it has said everything.

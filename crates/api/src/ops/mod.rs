@@ -46,6 +46,35 @@ pub const OPERATIONS: &[Operation] = &[
     },
     Operation {
         kind: Kind::Command,
+        name: "system.restart",
+        owner: "ModeController",
+        test_id: "T-API-007",
+        while_locked: false,
+    },
+    // As long as there is no owner, the engine takes it without a session (19 §4).
+    Operation {
+        kind: Kind::Command,
+        name: "system.shutdown",
+        owner: "ModeController",
+        test_id: "T-API-008",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Command,
+        name: "system.answer_stop",
+        owner: "ModeController",
+        test_id: "T-API-169",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Event,
+        name: "topic.system",
+        owner: "engine",
+        test_id: "T-API-143",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Command,
         name: "owner.create",
         owner: "api (session)",
         test_id: "T-API-001",
@@ -569,6 +598,9 @@ mod tests {
         assert_eq!(
             of("ModeController"),
             [
+                "system.restart",
+                "system.shutdown",
+                "system.answer_stop",
                 "mode.get",
                 "mode.set_dry_run",
                 "mode.set_kill_switch",
@@ -584,6 +616,8 @@ mod tests {
             assert!(!is_way, "{name}");
             let is_of_modes = ["mode.", "safety.", "topic.mode", "topic.safety"];
             let is_of_modes = is_of_modes.iter().any(|it| name.starts_with(it));
+            let stops = ["system.restart", "system.shutdown", "system.answer_stop"];
+            let is_of_modes = is_of_modes || stops.contains(&name);
             assert_eq!(is_of_modes, one.owner == "ModeController", "{name}");
         }
     }

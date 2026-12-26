@@ -10,14 +10,18 @@ use crate::player::Restart;
 use std::sync::mpsc::channel;
 
 impl Install {
-    fn control(&mut self, body: Value) -> Value {
-        self.send("player.control", body)
+    /// The owner is asked first, because the calendar does not know this day, and confirms (19 §4).
+    fn confirm_end(&mut self, mut body: Value) {
+        let mut asked = self.send("player.control", body.clone());
+        body["token"] = asked["evidence"]["token"].take();
+        assert!(body["token"].is_string(), "{asked}");
+        assert_eq!(self.send("player.control", body), self.accepted());
     }
 
     /// Ends the engine for the LOAD or the LEAVE that it was asked for, and starts the next one as
     /// its host does.
     fn follow(&mut self) -> Restart {
-        assert!(self.engine.restart_asked());
+        assert!(self.engine.waits_for_stop() && self.engine.restart_asked());
         let restart = self.engine.shutdown_for_restart();
         let lock = InstanceLock::take(&self.temp.0).unwrap();
         let (starting, ids) = (Starting::of(None), Box::new(SeededIds::new(7)));
@@ -32,7 +36,7 @@ impl Install {
     fn play(&mut self) {
         let load = json!({"action": "LOAD", "session": "sample-day", "start_capital": "25000",
             "runs": "SHIPPED"});
-        assert_eq!(self.control(load), self.accepted());
+        self.confirm_end(load);
         assert!(matches!(self.follow(), Restart::Load(_)));
         assert_eq!(folders(self.temp.0.path()).len(), 1);
     }
@@ -40,8 +44,7 @@ impl Install {
     /// From the card of the sign-in, without a password.
     fn leave(&mut self) {
         assert!(!self.is_open());
-        let leave = json!({"action": "LEAVE"});
-        assert_eq!(self.control(leave), self.accepted());
+        self.confirm_end(json!({"action": "LEAVE"}));
         assert_eq!(self.follow(), Restart::Normal);
         assert_eq!(folders(self.temp.0.path()).len(), 0);
     }
@@ -70,9 +73,14 @@ fn t_api_140_a_locked_app_leaves_a_session_while_the_store_hangs() {
         thread::sleep(Duration::from_millis(100));
         let (done, left) = channel();
         scope.spawn(move || {
-            let leave = command(61, "player.control", json!({"action": "LEAVE"}));
-            let answer = send(engine, &leave);
-            let _ = done.send((answer, engine.shutdown_for_restart()));
+            let leave = |n, token: Value| {
+                let body = json!({"action": "LEAVE", "token": token});
+                send(engine, &command(n, "player.control", body))
+            };
+            let asked = leave(62, Value::Null);
+            let answer = leave(61, asked["evidence"]["token"].clone());
+            let is_over = engine.waits_for_stop();
+            let _ = done.send((answer, is_over, engine.shutdown_for_restart()));
         });
         let left = left.recv_timeout(Duration::from_secs(30));
         let waits = !entry.is_finished();
@@ -81,7 +89,8 @@ fn t_api_140_a_locked_app_leaves_a_session_while_the_store_hangs() {
         assert!(waits && entry.join().unwrap());
         left
     });
-    assert_eq!(left, Ok((json!({"command_id": id(61)}), Restart::Normal)));
+    let done = json!({"command_id": id(61)});
+    assert_eq!(left, Ok((done, true, Restart::Normal)));
     assert_eq!(folders(install.temp.0.path()).len(), 0);
     install.follow();
     offered(&install.login(PASSWORD));

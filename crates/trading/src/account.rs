@@ -6,6 +6,7 @@
 //! an id from the source that the wiring gives, so the same inputs make the same records.
 
 mod at_risk;
+mod at_stop;
 mod flat;
 mod ladder;
 mod ledger;
@@ -23,6 +24,7 @@ mod trade;
 mod window;
 
 pub use at_risk::{AtRisk, ManualEntry, OpenEntry, OpenLot, Realized};
+pub use at_stop::{AtEnd, AtStop, Waits as WaitsAtStop};
 pub use flat::{NotFlat, Why};
 pub use ladder::{Exit, LadderSettings, NotClosed};
 pub use orders::Order;

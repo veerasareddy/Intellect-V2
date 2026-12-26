@@ -321,11 +321,20 @@ fn t_a_005_every_command_of_this_build_works_while_the_platform_is_not_ready() {
                 send(json!({"engaged": false, "confirm": true}))
             }
             "player.control" => {
-                // Without a session there is only this one of its actions.
-                let done = send(json!({"action": "LOAD", "session": "sample-day",
+                // Without a session there is only this one of its actions. It would end this engine,
+                // as the three of the planned stop do.
+                let asks = send(json!({"action": "LOAD", "session": "sample-day",
                     "start_capital": "25000", "runs": "SHIPPED"}));
-                assert!(engine.restart_asked());
-                done
+                assert_eq!(code(&asks), "STOP_NEEDS_CONFIRMATION");
+                continue;
+            }
+            // There is no owner yet, so nobody would be asked.
+            "system.restart" | "system.shutdown" => continue,
+            // Only a stop has one.
+            "system.answer_stop" => {
+                let answer = json!({"answer": "KEEP_RUNNING"});
+                assert_eq!(code(&send(answer)), "UNKNOWN_ID");
+                continue;
             }
             // Only a halt has one.
             "safety.resume" => {

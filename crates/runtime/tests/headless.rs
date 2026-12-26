@@ -5,14 +5,16 @@
 #![forbid(unsafe_code)]
 
 use api::read::config::section;
+use intellect_core::event::{Event, ModeChanged};
 use serde_json::{Value, json};
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Lines, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::Mutex;
 use storage::paths::DataDir;
 use storage::read::Reader;
+use storage::sql_for_tests::hold;
 
 const BACKUPS: &str = "Updates & Backups";
 
@@ -445,24 +447,32 @@ fn a_process_that_is_killed_while_it_plays_a_day_leaves_the_data_of_the_owner_as
     };
     let mut child = temp.start();
     let mut input = child.stdin.take().unwrap();
-    let load = json!({
-        "action": "LOAD", "session": "sample-day", "start_capital": "25000.00", "runs": "SHIPPED",
-    });
+    let load = |token: &Value| {
+        json!({"action": "LOAD", "session": "sample-day", "start_capital": "25000.00",
+            "runs": "SHIPPED", "token": token})
+    };
     let control = |n, action: &str| command(n, "player.control", json!({"action": action}));
     let password = json!({"password": "correct horse battery"});
-    let lines = [
-        owner(),
-        command(1, "player.control", load),
-        command(2, "session.login", password),
-        json!({"op": "subscribe", "topics": ["player"]}).to_string(),
-    ];
+    let lines = [owner(), command(1, "player.control", load(&Value::Null))];
     writeln!(input, "{}", lines.join("\n")).unwrap();
     let output = BufReader::new(child.stdout.take().unwrap()).lines();
     let mut output = output.map(|line| serde_json::from_str::<Value>(&line.unwrap()).unwrap());
     let mut next = |field: &str| output.find(|line| line.get(field).is_some()).unwrap();
-    for n in 0..3 {
-        assert_eq!(next("answer")["answer"]["command_id"], id(n));
+    assert_eq!(next("answer")["answer"]["command_id"], id(0));
+    let mut loaded = next("answer");
+    // The program has the time of the computer, so it asks first while the market is open.
+    if loaded["answer"]["reason_code"] == "STOP_NEEDS_CONFIRMATION" {
+        let load = load(&loaded["answer"]["evidence"]["token"]);
+        writeln!(input, "{}", command(9, "player.control", load)).unwrap();
+        loaded = next("answer");
     }
+    assert!(loaded["answer"]["command_id"].is_string(), "{loaded}");
+    let lines = [
+        command(2, "session.login", password),
+        json!({"op": "subscribe", "topics": ["player"]}).to_string(),
+    ];
+    writeln!(input, "{}", lines.join("\n")).unwrap();
+    assert_eq!(next("answer")["answer"]["command_id"], id(2));
     // The engine of the owner has ended, and the one of the run has begun.
     let before = entries(&temp.data());
     let mut position = move || next("topic")["data"]["loaded"]["position"].clone();
@@ -497,6 +507,113 @@ fn a_process_that_is_killed_while_it_plays_a_day_leaves_the_data_of_the_owner_as
     let marked = |line: &String| line.starts_with("[plays sample-day] ");
     assert!(temp.log().iter().any(marked));
     assert!(!temp.log().last().is_some_and(marked));
+}
+
+/// A program that is told line by line what to do, while its input stays open.
+struct Talk {
+    child: Child,
+    input: ChildStdin,
+    lines: Lines<BufReader<ChildStdout>>,
+}
+
+impl Talk {
+    /// With an owner who is signed in.
+    fn start(temp: &Temp) -> Self {
+        let mut child = temp.start();
+        let input = child.stdin.take().unwrap();
+        let lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let mut talk = Self {
+            child,
+            input,
+            lines,
+        };
+        assert!(talk.ask(&owner())["recovery_code"].is_string());
+        talk
+    }
+
+    fn next(&mut self) -> Value {
+        serde_json::from_str(&self.lines.next().unwrap().unwrap()).unwrap()
+    }
+
+    fn ask(&mut self, line: &str) -> Value {
+        writeln!(self.input, "{line}").unwrap();
+        loop {
+            let mut next = self.next();
+            if let Some(answer) = next.get_mut("answer") {
+                return answer.take();
+            }
+        }
+    }
+
+    /// The program has the time of the computer, so it asks first while the market is open.
+    fn quits(&mut self, n: u32) {
+        let shutdown = |n, token| command(n, "system.shutdown", json!({"token": token}));
+        let mut answer = self.ask(&shutdown(n, Value::Null));
+        if answer["reason_code"] == "STOP_NEEDS_CONFIRMATION" {
+            answer = self.ask(&shutdown(n + 1, answer["evidence"]["token"].take()));
+        }
+        assert!(answer["command_id"].is_string(), "{answer}");
+    }
+
+    /// Nobody closes the input before the program has ended.
+    fn end(mut self) -> (Option<i32>, String) {
+        let code = self.child.wait().unwrap().code();
+        let mut errors = String::new();
+        let mut read = self.child.stderr.take().unwrap();
+        read.read_to_string(&mut errors).unwrap();
+        (code, errors)
+    }
+}
+
+/// Whether the last record is the mark of a planned stop.
+fn is_marked(temp: &Temp) -> bool {
+    let dir = DataDir::open(Some(&temp.data())).unwrap();
+    let records = Reader::open(&dir).unwrap().records_after(0).unwrap();
+    let last = &records.last().unwrap().1.event;
+    matches!(last, Event::ModeChanged(ModeChanged::PlannedStop { .. }))
+}
+
+#[test]
+fn t_fsm_318_the_program_ends_by_itself_once_the_mark_is_stored() {
+    let temp = Temp::new("quit");
+    let mut talk = Talk::start(&temp);
+    // The program ends with them, and waits for no other end of theirs.
+    let topics = ["config", "mode", "safety", "system"];
+    talk.ask(&json!({"op": "subscribe", "topics": topics}).to_string());
+    talk.quits(1);
+    assert_eq!(talk.end(), (Some(0), String::new()));
+    assert!(is_marked(&temp));
+
+    // An input that ends is no planned stop. The next start counts it as a crash.
+    let other = Temp::new("no-quit");
+    other.serve(&[]);
+    assert!(!is_marked(&other));
+}
+
+/// The test has the file of the journal, and the program waits for it. That is the time of the
+/// computer: 30 s pass before the owner is asked.
+#[test]
+fn t_fsm_320_quit_anyway_ends_the_program_while_the_journal_hangs() {
+    let temp = Temp::new("quit-anyway");
+    let mut talk = Talk::start(&temp);
+    talk.ask(&json!({"op": "subscribe", "topics": ["system"]}).to_string());
+    let held = hold(&DataDir::open(Some(&temp.data())).unwrap()).unwrap();
+    talk.quits(1);
+    let list = loop {
+        let mut event = talk.next();
+        let asked = event["data"]["stop"]["asked"].take();
+        if asked.is_object() {
+            break asked;
+        }
+    };
+    assert_eq!(list["halt"]["cause"], "journal_append_failures", "{list}");
+    let answer = json!({"answer": "QUIT_ANYWAY", "token": list["token"]});
+    let answer = talk.ask(&command(3, "system.answer_stop", answer));
+    assert_eq!(answer["command_id"], id(3));
+    let (code, errors) = talk.end();
+    assert_eq!(code, Some(1), "{errors}");
+    drop(held);
+    assert!(!is_marked(&temp));
 }
 
 #[test]

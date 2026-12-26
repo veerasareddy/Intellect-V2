@@ -8,6 +8,9 @@ use std::error::Error;
 const COMMANDS: &[&str] = &[
     "system_version",
     "system_status",
+    "system_restart",
+    "system_shutdown",
+    "system_answer_stop",
     "owner_create",
     "owner_confirm_recovery_code",
     "owner_set_password",

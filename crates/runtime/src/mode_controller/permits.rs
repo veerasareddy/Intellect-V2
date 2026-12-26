@@ -79,6 +79,10 @@ pub(super) fn judge(action: Action, state: &State) -> Result<(), Reason> {
         Refused::InHalted => false,
         Refused::InDegradedAndHalted => true,
     };
+    // No Resume leads out of a stop, so the stop is said before a halt.
+    if let Some(stopping) = state.stopping().filter(|_| blocks_too) {
+        return Err(stopping);
+    }
     if state.safety_state() == SafetyState::Halted {
         return Err(state.halted());
     }
@@ -89,6 +93,9 @@ pub(super) fn judge(action: Action, state: &State) -> Result<(), Reason> {
 
 /// Resume ends a halt whose every condition is healthy. The password comes after this.
 pub(super) fn resume(state: &State) -> Result<(), Reason> {
+    if let Some(stopping) = state.stopping() {
+        return Err(stopping);
+    }
     if state.safety_state() != SafetyState::Halted {
         let evidence = [("kind", text("halt")), ("id", text("HALTED"))];
         return Err(Reason::new(ReasonCode::UnknownId, evidence));

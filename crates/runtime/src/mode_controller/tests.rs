@@ -2,6 +2,7 @@
 
 mod faults;
 mod one_place;
+mod stopping;
 mod table;
 
 use super::*;
@@ -213,6 +214,18 @@ fn unhealthy(causes: &[&str]) -> Value {
 /// Nobody reads or changes the modes until the value is dropped.
 pub(crate) fn hold_the_modes(modes: &ModeController) -> impl Sized + '_ {
     modes.lock()
+}
+
+/// The controller reads another journal from now on.
+pub(crate) fn read_from(modes: &ModeController, reader: Reader) {
+    *modes.0.reader.lock().unwrap() = Some(reader);
+}
+
+/// The number that the next record gets, `None` once the journal takes none.
+pub(crate) fn next_seq(modes: &ModeController) -> Option<u64> {
+    let state = modes.lock();
+    let seqs = state.journal.as_ref()?.hand_over(Vec::new());
+    seqs.ok().map(|seqs| seqs.start)
 }
 
 /// Runs it on a thread of its own and gives what it returns.
@@ -929,12 +942,35 @@ fn t_api_144_145_a_locked_app_is_told_nothing() {
             n += 2;
         }
         run.session.end();
-        let refused = run.modes.subscribe(&topic).unwrap_err();
-        assert_eq!(refused.code, ReasonCode::NotLoggedIn);
+        let Err(EngineError::Refused(refused)) = run.modes.subscribe(&topic) else {
+            panic!("a locked app has no subscription");
+        };
+        assert_eq!(json!(refused)["reason_code"], "NOT_LOGGED_IN");
         assert_eq!(
             run.modes.resync(0).unwrap_err().code,
             ReasonCode::NotLoggedIn
         );
+    }
+}
+
+/// Whoever follows a topic waits for its end, and asks for a new one then.
+#[test]
+fn the_end_of_the_engine_ends_the_subscriptions_and_gives_no_new_one() {
+    let temp = Temp::new("topics-end");
+    let run = temp.start();
+    run.session.renew();
+    let topics = [Topic::Mode, Topic::Safety, Topic::System];
+    let open = topics.clone().map(|topic| run.modes.subscribe(&topic));
+    run.modes.close();
+    for one in open {
+        let messages = one.unwrap().messages;
+        messages.recv_timeout(LIMIT).unwrap();
+        let end = messages.recv_timeout(LIMIT);
+        assert_eq!(end, Err(RecvTimeoutError::Disconnected));
+    }
+    for topic in topics {
+        let again = run.modes.subscribe(&topic);
+        assert!(matches!(again, Err(EngineError::Stopped)));
     }
 }
 

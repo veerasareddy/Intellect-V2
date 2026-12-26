@@ -78,6 +78,13 @@ pub(crate) fn ask(data: &Path, load: &Load) -> io::Result<()> {
     make_own(&asked(data, load))
 }
 
+/// Takes the word back. The folder of a run stays, because one may be under way.
+pub(crate) fn takes_back(data: &Path) {
+    if let Err(error) = remove_all(&format!("{}-asked-", name(data))) {
+        tracing::warn!("the word of a LOAD stays: {error}");
+    }
+}
+
 /// Whether the process before this one has just left that word. It is good for one start, because
 /// this takes it away, and so does `clear`. A folder with something in it is none.
 pub(crate) fn was_asked(data: &Path, load: &Load, now: TsNs) -> bool {

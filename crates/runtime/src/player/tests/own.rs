@@ -90,7 +90,7 @@ fn t_api_140_the_owner_plays_a_day_with_what_they_have_active() {
     // Read before the stop: a reader leaves files of its own beside the database.
     let copied = Reader::open(&temp.0).unwrap().config_records().unwrap();
     let copied: Vec<_> = copied.into_iter().map(|(_, record)| record).collect();
-    does(&engine, 70, "player.control", own_load());
+    leaves(&engine, 70, own_load());
     let restart = engine.shutdown_for_restart();
     let before = content(temp.0.path());
 
@@ -134,7 +134,7 @@ fn t_api_140_the_owner_plays_a_day_with_what_they_have_active() {
     let pause = json!({"id": CALL, "version": 2});
     let refused = send(&engine, &command(71, "studio.pause", pause));
     assert_eq!(code(&refused), "SESSION_LOADED");
-    does(&engine, 72, "player.control", action("LEAVE"));
+    leaves(&engine, 72, action("LEAVE"));
     assert_eq!(engine.shutdown_for_restart(), Restart::Normal);
     assert_eq!(content(temp.0.path()), before);
 
@@ -175,8 +175,7 @@ fn t_api_140_without_a_strategy_that_is_active_only_the_shipped_ones_play() {
     does(&engine, 40, "studio.pause", version.clone());
     is_refused(3);
     does(&engine, 41, "studio.resume", version);
-    does(&engine, 4, "player.control", own_load());
-    assert!(engine.restart_asked());
+    leaves(&engine, 4, own_load());
 }
 
 /// It is decided once more when the old process ends, and by the new one on the owner's records.
@@ -193,8 +192,8 @@ fn a_strategy_that_ends_before_its_day_begins_keeps_the_session_out() {
     };
     let temp = Temp::new("own-ended");
     let engine = with_a_strategy(&temp);
-    does(&engine, 70, "player.control", own_load());
-    does(&engine, 71, "studio.archive", json!({"id": BOTH}));
+    let archive = || does(&engine, 71, "studio.archive", json!({"id": BOTH}));
+    leaves_while(&engine, &temp, (70, own_load()), archive);
     let restart = engine.shutdown_for_restart();
     assert!(matches!(restart, Restart::NotLoaded(_)), "{restart:?}");
     is_not_loaded(&temp, restart);
@@ -234,7 +233,7 @@ fn a_run_whose_plan_cannot_be_written_is_a_normal_start() {
     drop(journal);
 
     let engine = start(&temp, 7, clock()).unwrap();
-    does(&engine, 70, "player.control", own_load());
+    leaves(&engine, 70, own_load());
     let restart = engine.shutdown_for_restart();
     assert!(matches!(restart, Restart::Load(_)), "{restart:?}");
     let before = content(temp.0.path());
@@ -274,7 +273,7 @@ fn a_day_is_played_with_the_settings_and_strategies_that_a_rollback_brought_back
     let causes: Vec<_> = causes.map(|one| one["cause"].clone()).collect();
     assert_eq!(causes, ["ROLLBACK", "OWNER_EDIT", "OWNER_EDIT", "DEFAULTS"]);
 
-    does(&engine, 70, "player.control", own_load());
+    leaves(&engine, 70, own_load());
     let engine = begin(&temp, engine.shutdown_for_restart());
     open_session(&engine);
     assert_eq!(player_of(&engine)["loaded"]["runs"], "OWN");
@@ -302,7 +301,7 @@ fn two_days_with_the_same_strategies_begin_with_the_same_records() {
     let mut engine = with_a_strategy(&temp);
     let mut runs = Vec::new();
     for n in [70, 80] {
-        does(&engine, n, "player.control", own_load());
+        leaves(&engine, n, own_load());
         engine = begin(&temp, engine.shutdown_for_restart());
         open_session(&engine);
         let run = run_of(&temp);
@@ -311,7 +310,7 @@ fn two_days_with_the_same_strategies_begin_with_the_same_records() {
         let of_market = |it: &(u64, Record)| it.1.stream == Stream::Market;
         until(|| records().iter().filter(|it| of_market(it)).count() == 4);
         runs.push(records());
-        does(&engine, n + 1, "player.control", action("LEAVE"));
+        leaves(&engine, n + 1, action("LEAVE"));
         engine = begin(&temp, engine.shutdown_for_restart());
         open_session(&engine);
     }

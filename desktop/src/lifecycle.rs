@@ -220,7 +220,8 @@ fn build(
 }
 
 /// Answers second starts from now on, and does what has to wait for the end of the start, also the
-/// end of the app for a Restart. `raise` brings the window to the front, and `exit` ends the app.
+/// end of the app behind a planned stop. `raise` brings the window to the front, and `exit` ends
+/// the app.
 fn accompany<R: Runtime>(
     app: &AppHandle<R>,
     raise_request: &Path,
@@ -242,7 +243,8 @@ fn accompany<R: Runtime>(
             let _ = raise(&app);
         }
         (Some(engine), None) => {
-            while !engine.restart_asked() {
+            // The one way in which the app ends by itself is the planned stop (08 §Platform mode).
+            while !engine.stop_is_over() {
                 thread::sleep(LOOK);
             }
             // The page gets the answer of its command.
@@ -509,6 +511,8 @@ fn tray<R: Runtime>(app: &AppHandle<R>, title: &str, started: &Started) -> tauri
             SHOW => {
                 let _ = raise(app);
             }
+            // It asks nobody and writes no mark, so the next start counts it as a crash. M1-71 leads
+            // it through `system.shutdown`, once a page can show the question.
             QUIT if started.may_quit() => app.exit(0),
             _ => {}
         });
@@ -553,7 +557,7 @@ mod tests {
     use runtime::contract_suite::OWNER;
     use runtime::engine::{EngineError, MonoNs, TsNs};
     use runtime::memory_store::MemoryStore;
-    use serde_json::json;
+    use serde_json::{Value, json};
     use std::fs;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::channel;
@@ -659,18 +663,29 @@ mod tests {
     /// The owner loads the sample day.
     fn load(engine: &Engine) {
         engine.dispatch(OWNER).unwrap();
-        let body = json!({
-            "action": "LOAD", "session": "sample-day", "start_capital": "25000.00",
-            "runs": "SHIPPED", "token": null,
-        });
-        let command = json!({
-            "command_id": "019b76da-a87b-7f5a-875c-000000000001",
-            "idempotency_key": format!("{:064x}", 1),
-            "body": body,
-        });
-        let request = json!({"op": "player.control", "request": command});
-        let answer = engine.dispatch(&request.to_string()).unwrap();
-        assert!(engine.restart_asked(), "{answer}");
+        let load = |n: u32, token: &Value| {
+            let body = json!({
+                "action": "LOAD", "session": "sample-day", "start_capital": "25000.00",
+                "runs": "SHIPPED", "token": token,
+            });
+            let command = json!({
+                "command_id": format!("019b76da-a87b-7f5a-875c-{n:012x}"),
+                "idempotency_key": format!("{n:064x}"),
+                "body": body,
+            });
+            let request = json!({"op": "player.control", "request": command});
+            let answer = engine.dispatch(&request.to_string()).unwrap();
+            serde_json::from_str::<Value>(&answer).unwrap()
+        };
+        let mut answer = load(1, &Value::Null);
+        // The engine has the time of the computer, so it asks first while the market is open.
+        if answer["reason_code"] == "STOP_NEEDS_CONFIRMATION" {
+            answer = load(3, &answer["evidence"]["token"]);
+        }
+        assert!(
+            engine.waits_for_stop() && engine.restart_asked(),
+            "{answer}"
+        );
     }
 
     fn held(opened: Opened) -> Held {

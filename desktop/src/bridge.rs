@@ -10,6 +10,10 @@
 //! The calls that check a password or a code go on to a second thread, and those that change the
 //! sign-in to a third one. They can wait for the secret store of the computer. A kill switch, a halt
 //! or a sign-out must not wait behind them, and no sign-in behind a change (21 §2).
+//!
+//! The calls of the planned stop wait behind nothing, each on a thread of its own. A call before
+//! them can wait for a journal that hangs, and "Quit anyway" ends the app all the same (08 §Platform
+//! mode).
 
 mod pages;
 
@@ -125,7 +129,10 @@ const ENTRIES: [&str; 10] = [
     "studio.restore",
 ];
 
-/// Those of them that write to the secret store. The rest is judged by what is in memory.
+/// The operations of the planned stop.
+const STOPS: [&str; 3] = ["system.shutdown", "system.restart", "system.answer_stop"];
+
+/// Those of `ENTRIES` that write to the secret store. The rest is judged by what is in memory.
 const CHANGES: &str = "owner.";
 
 /// How many entries can wait behind the one that is being checked. The page sends one at a time, so
@@ -250,9 +257,16 @@ impl Bridge {
             reply.send(Worker::new(Ok(early), &self.pages).answer(command, &message));
             return true;
         }
+        let running = self.running.get().and_then(Weak::upgrade);
+        if let Some(engine) = running.clone().filter(|_| STOPS.contains(&command.name())) {
+            let mut one = Worker::new(Ok(engine), &self.pages);
+            // Nobody waits for its end. A call that gets no thread is rejected.
+            let answer = move || reply.send(one.answer(command, &message));
+            let _ = thread::Builder::new().spawn(answer);
+            return true;
+        }
         // Now, because a halt can come while this call waits for the calls before it.
-        let halts = self.running.get().and_then(Weak::upgrade);
-        let halts = halts.map(|engine| engine.halts());
+        let halts = running.map(|engine| engine.halts());
         self.queue(move |worker| match worker.entry(command, &message) {
             Some((engine, request)) => {
                 let halts = halts.unwrap_or_else(|| engine.halts());
