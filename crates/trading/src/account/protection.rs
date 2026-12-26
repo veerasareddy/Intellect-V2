@@ -639,24 +639,8 @@ impl<'a> View<'a, '_, '_> {
     }
 
     fn session_closed(&self, closed: &Closed) -> Reason {
-        let text = EvidenceValue::Text;
-        let not_known = |what: &str| format!("a {what} that is not known yet");
-        let ended = closed.ended.map(|date| date.to_string());
-        let next_open = closed.next_open.clone();
         let next_step = "Nothing to do: the protective sell is placed when it opens.";
-        let evidence = [
-            ("instrument", text(self.share.series.underlying.to_string())),
-            (
-                "session_date",
-                text(ended.unwrap_or_else(|| not_known("date"))),
-            ),
-            (
-                "next_open",
-                text(next_open.unwrap_or_else(|| not_known("time"))),
-            ),
-            ("next_step", text(next_step.to_owned())),
-        ];
-        Reason::new(ReasonCode::SessionClosed, evidence)
+        closed.reason(self.share.series.underlying, next_step)
     }
 
     /// The record of the state as it is after this step.

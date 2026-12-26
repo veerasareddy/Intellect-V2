@@ -29,3 +29,4 @@ pub mod mode_controller;
 pub mod owner;
 mod publisher;
 mod studio;
+pub mod trading_core;

@@ -110,6 +110,14 @@ impl Reader {
         self.records(&whole_stream(), [Stream::Config.full_text()])
     }
 
+    /// Every record after this one with its `seq`, the oldest first. The scenarios read by it what
+    /// the running core has written.
+    #[cfg(any(test, feature = "sql-for-tests"))]
+    pub fn records_after(&self, seq: u64) -> Result<Vec<(u64, Record)>, ReadError> {
+        let sql = format!("SELECT * FROM ({STORED_ROWS}) WHERE seq > ?1 ORDER BY seq");
+        self.records(&sql, [seq])
+    }
+
     /// The first record that carries this key, with its `seq`.
     pub fn record_by_key(&self, key: &IdempotencyKey) -> Result<Option<(u64, Record)>, ReadError> {
         self.record(&by_key(), [key.as_bytes()])
@@ -773,6 +781,18 @@ mod tests {
             writer.append(record).unwrap();
         }
         writer.shutdown().unwrap();
+        let all = reader.records_after(0).unwrap();
+        let of = |(seq, it): &(u64, Record)| (*seq, it.stream.clone(), it.event.event_type());
+        let (config, system) = (Stream::Config, Stream::System);
+        let applied = record(1, 7).event.event_type();
+        let expected = [
+            (1, config.clone(), applied),
+            (2, system, applied),
+            (3, config, of_a_definition.event.event_type()),
+        ];
+        assert_eq!(all.iter().map(of).collect::<Vec<_>>(), expected);
+        assert_eq!(reader.records_after(1).unwrap(), all[1..]);
+        assert_eq!(reader.records_after(3).unwrap(), []);
         let read = reader.config_records().unwrap();
         assert_eq!(read, [(1, record(1, 7)), (3, of_a_definition)]);
 
