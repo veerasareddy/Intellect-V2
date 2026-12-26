@@ -290,7 +290,7 @@ impl Shown {
     fn of(topic: &Topic, registry: &Arc<Registry>, books: Option<&Books>) -> Result<Self, Refusal> {
         match topic {
             // The engine asks others for these.
-            Topic::Config | Topic::Mode | Topic::Safety => {
+            Topic::Config | Topic::Mode | Topic::Safety | Topic::Studio => {
                 Err(Refusal::unknown_id("topic", topic.to_string()))
             }
             Topic::Quotes(symbol) => Ok(Self::Quote(QuoteShown::of(books, instrument(symbol)?))),

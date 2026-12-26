@@ -481,6 +481,86 @@ fn t_apireq_010_topic_bars_shell() -> Result<(), Failure> {
 }
 
 #[test]
+fn t_apireq_010_studio_catalogue_shell() -> Result<(), Failure> {
+    contract_suite::studio::t_api_098_studio_catalogue::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_studio_definitions_shell() -> Result<(), Failure> {
+    contract_suite::studio::t_api_099_studio_definitions::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_studio_templates_shell() -> Result<(), Failure> {
+    contract_suite::studio::t_api_179_studio_templates::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_studio_definition_shell() -> Result<(), Failure> {
+    contract_suite::studio::t_api_100_studio_definition::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_studio_create_shell() -> Result<(), Failure> {
+    contract_suite::studio::t_api_101_studio_create::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_studio_duplicate_shell() -> Result<(), Failure> {
+    contract_suite::studio::t_api_102_studio_duplicate::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_studio_save_draft_shell() -> Result<(), Failure> {
+    contract_suite::studio::t_api_103_studio_save_draft::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_studio_rename_shell() -> Result<(), Failure> {
+    contract_suite::studio::t_api_104_studio_rename::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_studio_discard_draft_shell() -> Result<(), Failure> {
+    contract_suite::studio::t_api_119_studio_discard_draft::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_studio_validate_shell() -> Result<(), Failure> {
+    contract_suite::studio::t_api_105_studio_validate::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_studio_pause_shell() -> Result<(), Failure> {
+    contract_suite::studio::t_api_108_studio_pause::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_studio_resume_shell() -> Result<(), Failure> {
+    contract_suite::studio::t_api_109_studio_resume::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_studio_archive_impact_shell() -> Result<(), Failure> {
+    contract_suite::studio::t_api_110_studio_archive_impact::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_studio_archive_shell() -> Result<(), Failure> {
+    contract_suite::studio::t_api_111_studio_archive::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_studio_restore_shell() -> Result<(), Failure> {
+    contract_suite::studio::t_api_112_studio_restore::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_topic_studio_shell() -> Result<(), Failure> {
+    contract_suite::studio::t_api_160_topic_studio::<Shell>()
+}
+
+#[test]
 fn t_apireq_010_every_operation_shell() -> Result<(), Failure> {
     contract_suite::t_apireq_010_every_operation::<Shell>()
 }

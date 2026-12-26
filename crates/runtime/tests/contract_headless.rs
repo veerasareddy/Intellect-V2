@@ -271,6 +271,86 @@ fn t_api_149_topic_bars_headless() -> Result<(), Failure> {
 }
 
 #[test]
+fn t_api_098_studio_catalogue_headless() -> Result<(), Failure> {
+    contract_suite::studio::t_api_098_studio_catalogue::<Headless>()
+}
+
+#[test]
+fn t_api_099_studio_definitions_headless() -> Result<(), Failure> {
+    contract_suite::studio::t_api_099_studio_definitions::<Headless>()
+}
+
+#[test]
+fn t_api_179_studio_templates_headless() -> Result<(), Failure> {
+    contract_suite::studio::t_api_179_studio_templates::<Headless>()
+}
+
+#[test]
+fn t_api_100_studio_definition_headless() -> Result<(), Failure> {
+    contract_suite::studio::t_api_100_studio_definition::<Headless>()
+}
+
+#[test]
+fn t_api_101_studio_create_headless() -> Result<(), Failure> {
+    contract_suite::studio::t_api_101_studio_create::<Headless>()
+}
+
+#[test]
+fn t_api_102_studio_duplicate_headless() -> Result<(), Failure> {
+    contract_suite::studio::t_api_102_studio_duplicate::<Headless>()
+}
+
+#[test]
+fn t_api_103_studio_save_draft_headless() -> Result<(), Failure> {
+    contract_suite::studio::t_api_103_studio_save_draft::<Headless>()
+}
+
+#[test]
+fn t_api_104_studio_rename_headless() -> Result<(), Failure> {
+    contract_suite::studio::t_api_104_studio_rename::<Headless>()
+}
+
+#[test]
+fn t_api_119_studio_discard_draft_headless() -> Result<(), Failure> {
+    contract_suite::studio::t_api_119_studio_discard_draft::<Headless>()
+}
+
+#[test]
+fn t_api_105_studio_validate_headless() -> Result<(), Failure> {
+    contract_suite::studio::t_api_105_studio_validate::<Headless>()
+}
+
+#[test]
+fn t_api_108_studio_pause_headless() -> Result<(), Failure> {
+    contract_suite::studio::t_api_108_studio_pause::<Headless>()
+}
+
+#[test]
+fn t_api_109_studio_resume_headless() -> Result<(), Failure> {
+    contract_suite::studio::t_api_109_studio_resume::<Headless>()
+}
+
+#[test]
+fn t_api_110_studio_archive_impact_headless() -> Result<(), Failure> {
+    contract_suite::studio::t_api_110_studio_archive_impact::<Headless>()
+}
+
+#[test]
+fn t_api_111_studio_archive_headless() -> Result<(), Failure> {
+    contract_suite::studio::t_api_111_studio_archive::<Headless>()
+}
+
+#[test]
+fn t_api_112_studio_restore_headless() -> Result<(), Failure> {
+    contract_suite::studio::t_api_112_studio_restore::<Headless>()
+}
+
+#[test]
+fn t_api_160_topic_studio_headless() -> Result<(), Failure> {
+    contract_suite::studio::t_api_160_topic_studio::<Headless>()
+}
+
+#[test]
 fn t_apireq_010_every_operation_headless() -> Result<(), Failure> {
     contract_suite::t_apireq_010_every_operation::<Headless>()
 }

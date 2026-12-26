@@ -3,6 +3,7 @@
 pub mod config;
 pub mod market;
 pub mod session;
+pub mod studio;
 pub mod system;
 pub mod transport;
 
@@ -250,6 +251,118 @@ pub const OPERATIONS: &[Operation] = &[
         name: "topic.bars",
         owner: "MarketHub",
         test_id: "T-API-149",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Query,
+        name: "studio.catalogue",
+        owner: "ConfigAuthority",
+        test_id: "T-API-098",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Query,
+        name: "studio.definitions",
+        owner: "ConfigAuthority",
+        test_id: "T-API-099",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Query,
+        name: "studio.templates",
+        owner: "ConfigAuthority",
+        test_id: "T-API-179",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Query,
+        name: "studio.definition",
+        owner: "ConfigAuthority",
+        test_id: "T-API-100",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Command,
+        name: "studio.create",
+        owner: "ConfigAuthority",
+        test_id: "T-API-101",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Command,
+        name: "studio.duplicate",
+        owner: "ConfigAuthority",
+        test_id: "T-API-102",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Command,
+        name: "studio.save_draft",
+        owner: "ConfigAuthority",
+        test_id: "T-API-103",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Command,
+        name: "studio.rename",
+        owner: "ConfigAuthority",
+        test_id: "T-API-104",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Command,
+        name: "studio.discard_draft",
+        owner: "ConfigAuthority",
+        test_id: "T-API-119",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Command,
+        name: "studio.validate",
+        owner: "ConfigAuthority",
+        test_id: "T-API-105",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Command,
+        name: "studio.pause",
+        owner: "ConfigAuthority",
+        test_id: "T-API-108",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Command,
+        name: "studio.resume",
+        owner: "ConfigAuthority",
+        test_id: "T-API-109",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Query,
+        name: "studio.archive_impact",
+        owner: "ConfigAuthority",
+        test_id: "T-API-110",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Command,
+        name: "studio.archive",
+        owner: "ConfigAuthority",
+        test_id: "T-API-111",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Command,
+        name: "studio.restore",
+        owner: "ConfigAuthority",
+        test_id: "T-API-112",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Event,
+        name: "topic.studio",
+        owner: "ConfigAuthority",
+        test_id: "T-API-160",
         while_locked: false,
     },
 ];
