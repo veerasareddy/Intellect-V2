@@ -148,7 +148,7 @@ does not fit, it journals one version with the cause `UPDATE`, after this build'
 | What differs | The new version holds | Reason |
 |---|---|---|
 | The body does not have the field | The value of the last earlier version that had it, which matters when an earlier build is installed again (10 §10 says when it may open the data). If a later `RENAMED` line names this field as the old id, the value stored under the new id. If none had it, the shipped default: it keeps the behaviour of the earlier build or is stricter, and the record that adds the field says so | `NEW_FIELD` |
-| The field has a new id | The stored value. The record that renames the field names the old id | `RENAMED` |
+| The field has a new id | The stored value. The record that renames the field names the old id | `RENAMED <old id>`: the old id stands in the reason, because a change line has no other place for it (ADR-0054) |
 | The build does not have the field | No such field; the earlier versions keep it | `FIELD_GONE` |
 | The stored value is outside the new bounds | The value that the record of the narrower bounds names for it, never one that raises exposure | `NEW_LIMITS` |
 | A field with the default "per seed" has another shipped value | The shipped value. It is a fact about the instrument and no setting of the owner: no page edits it (REQ-UI-040), so a wrong one would stay for ever. An open trade keeps the multiplier of its series version (05 §1) | `SHIPPED_FACT` |

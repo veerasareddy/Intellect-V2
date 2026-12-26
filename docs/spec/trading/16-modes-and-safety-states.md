@@ -156,7 +156,7 @@ the broker.
 | Feed STALE or DOWN for the instrument or its underlying (REQ-MD-002) | Instrument | `FEED_STALE` |
 | Option history below the readiness gate (REQ-MD-022) | Instrument | `HISTORY_NOT_READY` |
 | An order UNKNOWN, or a late-fill watch (REQ-A-026) | ExposureKey | `ORDER_UNKNOWN` |
-| Reconciliation mismatch (REQ-ACC-007), or an execution whose money cannot be booked (09 §3) | ExposureKey | `EXPOSURE_RECONCILING` |
+| Reconciliation mismatch (REQ-ACC-007), an execution whose money cannot be booked (09 §3), or a fill booked twice (20) | ExposureKey | `EXPOSURE_RECONCILING` |
 | Sell overlap detected (REQ-PRT-018) | ExposureKey | `SELL_OVERLAP` |
 | Spread leg exposure (REQ-SPR-007) | Account, spread entries | `LEG_EXPOSURE` |
 | Broker summary older than its venue's limit (`venue.{venue}.account_summary_max_age_s`, REQ-RSK-005) | Account | `BROKER_SUMMARY_STALE` |

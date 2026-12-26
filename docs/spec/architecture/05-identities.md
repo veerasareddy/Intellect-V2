@@ -255,7 +255,7 @@ One registry (`core::reason`) holds every reason code (REQ-A-018). Each entry ha
 | `code` | `VOG_INSUFFICIENT_DATA` |
 | `category` | `SIGNAL` · `RISK` · `PROTECTION` · `VENUE` · `CONFIG` · `MODE` · `ACCOUNTING` · `SYSTEM` |
 | `text` | "This strike has only 142 of the 200 price bars that the last check before an entry needs, so it is not traded. This is the rule working. Nothing to do: the next signal is checked again" (template) |
-| `evidence_schema` | `{bars: Qty, required: Qty, contract: ContractId}` |
+| `evidence_schema` | `{bars: integer, required: integer, contract: ContractId, cause: text, next_step: text}` |
 
 A CI test asserts every refusal path returns a registered code with evidence matching its
 schema (T-A-018).

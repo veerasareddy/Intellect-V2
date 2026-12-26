@@ -56,7 +56,9 @@ Refusal envelope:
 ```json
 { "reason_code": "VOG_INSUFFICIENT_DATA",
   "message": "This strike has only 142 of the 200 price bars that the last check before an entry needs, so it is not traded. This is the rule working. Nothing to do: the next signal is checked again",
-  "evidence": { "bars": 142, "required": 200, "contract": "SPXW:SPX:20261112:5900:C" } }
+  "evidence": { "bars": 142, "required": 200, "contract": "SPXW:SPX:20261112:5900:C",
+                "cause": "only 142 of the 200 price bars that the last check before an entry needs",
+                "next_step": "This is the rule working. Nothing to do: the next signal is checked again" } }
 ```
 
 Every refusal uses this envelope; there is no second error channel. A refusal that is not a

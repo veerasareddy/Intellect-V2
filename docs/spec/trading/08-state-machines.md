@@ -326,6 +326,9 @@ cause, also through a refusal, a withdrawal and UNKNOWN.
   `OrderCancelRequested`, marked as the wish alone. That record releases nothing and changes no state. A cancel
   that is decided at once needs no second record.
   Protection and the exit decide theirs anew (T-FSM-251).
+- **One cancel is no lasting wish (ADR-0054):** the engine's cancel of the owner's buy that is larger than the short
+  (13 §5c). After a refusal, a withdrawal and a restart it is judged anew, from the short and from what the buy
+  can still fill. The owner's own cancel of that buy lasts like every wish of the owner.
 - **When a second cause comes,** the one that stands longer is kept and recorded.
 
 **Two kinds of refusal while a change is pending.** A code can refuse the change or end the order. The
@@ -782,7 +785,7 @@ Events that change no platform mode (ADR-0041, ADR-0044):
 
 | State | Event | Why nothing changes |
 |---|---|---|
-| HALTED | A further HALT-tier invariant fires | The latch is set already; the cause is added to it |
+| HALTED | A further HALT-tier invariant fires | The latch is set already. The cause is added to it with its time, behind the earlier ones, also when it is there already. Where one cause is named, it is the first. The Resume empties the list (ADR-0054) |
 | BOOTING, REPLAYING, RECONCILING, HALTED or SHUTTING_DOWN | The kill switch is engaged; or, in any of these but HALTED, released | It is stored (16 §4), and the row that leaves for READY reads it. A release in HALTED is refused (16 §7) |
 | any but HALTED and SHUTTING_DOWN | Owner issues Resume | Nothing is latched; the command is refused |
 | SHUTTING_DOWN | Owner issues Resume | The command is refused with `PLATFORM_STOPPING`: "Keep running" comes first |
@@ -906,7 +909,7 @@ state and never the week. Nothing in this table happens on a date.
 | BACKUP | Backup verified | MIGRATE | T-FSM-121 |
 | MIGRATE | Migrations done | HEALTH_CHECK | T-FSM-122 |
 | HEALTH_CHECK | Pass | ACTIVE | T-FSM-123 |
-| HEALTH_CHECK or MIGRATE | Fail | ROLLED_BACK (previous binary + backup restored) | T-FSM-124 |
+| HEALTH_CHECK or MIGRATE | Fail | ROLLED_BACK (previous binary + backup restored, the backup never over newer records: 10 §10, ADR-0054) | T-FSM-124 |
 
 ### Update by hand (start of the engine, ADR-0045)
 

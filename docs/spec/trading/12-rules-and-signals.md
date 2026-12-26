@@ -378,6 +378,13 @@ FAIL the second time is NO_GO, also inside a group and whatever is missing besid
 from this second time, so it is complete. Where §10 says PASS or FAIL, both agree; the second time differs only where §10
 says SKIP.
 
+**What the record shows (ADR-0054).** The conditions and the groups in the Decision are those of the second time; the
+outcome of the gate follows from both. So a group can read PASS although the gate did not pass. In
+`NOT[ALL[SKIP, FAIL]]` the second time ends in PASS and the first one in SKIP: the outcome is INSUFFICIENT_DATA and not GO.
+
+**A condition whose type the engine does not know** is SKIP like any other without a value. Beside a PASS in an `ANY` it
+does not block a GO (§10). An error inside the gate is different: beside it nothing is GO (above).
+
 ## 7. Sizing
 
 This document sizes nothing. The RiskAuthority sizes every automated entry from the account's
