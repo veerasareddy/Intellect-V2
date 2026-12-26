@@ -220,7 +220,7 @@ impl World {
 
     /// The account ends an approval by the clock of the day alone. This is for the clock that was
     /// set back since.
-    fn has_ended(&self, approved: Now, now: Now) -> Option<Reason> {
+    fn end_of_approval(&self, approved: Now, now: Now) -> Option<Reason> {
         match age(approved, now) {
             Ok(age) => {
                 let late = age - self.approval_holds();
@@ -270,7 +270,7 @@ impl World {
 
     /// Why an entry that was approved by these terms must not leave any more.
     pub(super) fn has_changed(&self, terms: &Terms, now: Now) -> Option<Reason> {
-        if let Some(reason) = self.has_ended(terms.approved, now) {
+        if let Some(reason) = self.end_of_approval(terms.approved, now) {
             return Some(reason);
         }
         // The entry of a strategy that was only edited goes on under its own version. A pause or an
