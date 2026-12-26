@@ -131,7 +131,7 @@ impl Run {
 
     /// With the right password.
     fn resume(&self, n: u32) -> Done {
-        self.modes.resume(id(n), key(n), Ok(()))
+        self.modes.resume(id(n), key(n), Ok(()), self.modes.halts())
     }
 
     fn mode(&self) -> Value {
@@ -638,7 +638,7 @@ fn t_fsm_097_a_resume_without_the_right_password_changes_nothing() {
     assert!(run.modes.asks_password(key(1)).unwrap());
     let evidence = [("operation", text("safety.resume"))];
     let missing = Reason::new(ReasonCode::ReauthRequired, evidence);
-    let found = refused(run.modes.resume(id(1), key(1), Err(missing)));
+    let found = refused(run.modes.resume(id(1), key(1), Err(missing), 1));
     assert_eq!(found["reason_code"], "REAUTH_REQUIRED");
     assert_eq!(run.state(), "HALTED");
     // This key has its answer.
@@ -690,6 +690,33 @@ fn t_fsm_229_the_halt_outlives_its_cause() {
     run.modes.halt(HaltCause::DatabaseIntegrity);
     assert_eq!(run.conditions(), [("database_integrity".into(), false)]);
     assert_eq!(refused(run.release(1)), halted_by("database_integrity"));
+}
+
+/// The check of the password can take as long as the secret store does.
+#[test]
+fn t_fsm_229_a_halt_during_the_check_of_the_password_is_not_ended_by_that_resume() {
+    let temp = Temp::new("password-waits");
+    let run = temp.start();
+    run.modes.halt(HaltCause::EngineHeartbeatAge);
+    run.modes.healthy(HaltCause::EngineHeartbeatAge);
+    let seen = run.modes.halts();
+    run.modes.halt(HaltCause::LedgerUnbalancedEntries);
+    run.modes.healthy(HaltCause::LedgerUnbalancedEntries);
+    let done = run.modes.resume(id(1), key(1), Ok(()), seen);
+    assert_eq!(refused(done), halted_by("ledger_unbalanced_entries"));
+    assert_eq!(run.state(), "HALTED");
+    assert_eq!(run.conditions().len(), 2);
+    // Also when it is the same cause once more.
+    let seen = run.modes.halts();
+    run.modes.halt(HaltCause::LedgerUnbalancedEntries);
+    run.modes.healthy(HaltCause::LedgerUnbalancedEntries);
+    let done = run.modes.resume(id(2), key(2), Ok(()), seen);
+    assert_eq!(refused(done), halted_by("ledger_unbalanced_entries"));
+    // The kill switch is no halt, and a Resume leaves it as it is.
+    let seen = run.modes.halts();
+    accepted(run.engage(3), 3);
+    accepted(run.modes.resume(id(4), key(4), Ok(()), seen), 4);
+    assert_eq!(run.mode()["kill_switch"], true);
 }
 
 /// A halt that comes while a Resume is on its way is a new one.

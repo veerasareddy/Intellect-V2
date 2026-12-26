@@ -140,6 +140,21 @@ fn t_api_180_owner_confirm_recovery_code_in_process() -> Result<(), Failure> {
 }
 
 #[test]
+fn t_api_175_owner_set_password_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_175_owner_set_password::<InProcess>()
+}
+
+#[test]
+fn t_api_176_owner_recover_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_176_owner_recover::<InProcess>()
+}
+
+#[test]
+fn t_api_177_owner_new_recovery_code_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_177_owner_new_recovery_code::<InProcess>()
+}
+
+#[test]
 fn t_api_006_system_version_in_process() -> Result<(), Failure> {
     contract_suite::t_api_006_system_version::<InProcess>()
 }

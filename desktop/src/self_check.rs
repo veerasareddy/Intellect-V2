@@ -647,6 +647,14 @@ impl Backend for Watched {
         answer
     }
 
+    fn halts(&self) -> u64 {
+        self.engine.halts()
+    }
+
+    fn dispatch_since(&self, request: &str, halts: u64) -> Result<String, EngineError> {
+        self.engine.dispatch_since(request, halts)
+    }
+
     fn refuse(&self, call: &str, refusal: Refusal) -> EngineError {
         self.engine.refuse(call, refusal)
     }

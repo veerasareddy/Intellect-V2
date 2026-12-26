@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 use api::envelope::Refusal;
+use api::ops::session::Secret;
 use api::ops::transport::Topic;
 use desktop::bridge::{Backend, Bridge};
 use runtime::contract_suite::{self, Failure, OWNER, Transport};
@@ -14,10 +15,11 @@ use runtime::engine::{
     SystemClock, TsNs,
 };
 use runtime::memory_store::MemoryStore;
+use runtime::owner::store::{SecretStore, StoreError};
 use serde_json::{Value, json};
 use std::error::Error;
 use std::fs;
-use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, ThreadId};
@@ -34,11 +36,14 @@ const LIMIT: Duration = Duration::from_secs(60);
 const QUIET: Duration = Duration::from_millis(300);
 
 /// The commands of the operations, each with the name of its operation.
-const OPERATIONS: [(&str, &str); 26] = [
+const OPERATIONS: [(&str, &str); 29] = [
     ("system_version", "system.version"),
     ("system_status", "system.status"),
     ("owner_create", "owner.create"),
     ("owner_confirm_recovery_code", "owner.confirm_recovery_code"),
+    ("owner_set_password", "owner.set_password"),
+    ("owner_recover", "owner.recover"),
+    ("owner_new_recovery_code", "owner.new_recovery_code"),
     ("owner_finish_setup", "owner.finish_setup"),
     ("session_login", "session.login"),
     ("session_logout", "session.logout"),
@@ -341,6 +346,21 @@ fn t_apireq_010_owner_confirm_recovery_code_shell() -> Result<(), Failure> {
 }
 
 #[test]
+fn t_apireq_010_owner_set_password_shell() -> Result<(), Failure> {
+    contract_suite::t_api_175_owner_set_password::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_owner_recover_shell() -> Result<(), Failure> {
+    contract_suite::t_api_176_owner_recover::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_owner_new_recovery_code_shell() -> Result<(), Failure> {
+    contract_suite::t_api_177_owner_new_recovery_code::<Shell>()
+}
+
+#[test]
 fn t_apireq_010_owner_finish_setup_shell() -> Result<(), Failure> {
     contract_suite::t_api_178_owner_finish_setup::<Shell>()
 }
@@ -575,6 +595,9 @@ struct Spy {
     calls: Mutex<Vec<(String, ThreadId)>>,
     reached: Mutex<Sender<()>>,
     gate: Mutex<Receiver<()>>,
+    halts: AtomicU64,
+    /// How many halts there had been when each entry came.
+    since: Mutex<Vec<u64>>,
 }
 
 impl Spy {
@@ -587,6 +610,8 @@ impl Spy {
             calls: Mutex::new(Vec::new()),
             reached: Mutex::new(reached),
             gate: Mutex::new(gate),
+            halts: AtomicU64::new(0),
+            since: Mutex::new(Vec::new()),
         };
         (Arc::new(spy), arrivals, open)
     }
@@ -608,6 +633,15 @@ impl Backend for Spy {
         let _ = self.reached.lock().unwrap().send(());
         let _ = self.gate.lock().unwrap().recv_timeout(LIMIT);
         Ok("{}".to_owned())
+    }
+
+    fn halts(&self) -> u64 {
+        self.halts.load(Ordering::SeqCst)
+    }
+
+    fn dispatch_since(&self, request: &str, halts: u64) -> Result<String, EngineError> {
+        self.since.lock().unwrap().push(halts);
+        self.dispatch(request)
     }
 
     fn subscribe(&self, _: Topic) -> Result<Subscription, EngineError> {
@@ -690,6 +724,8 @@ fn wrong_requests(command: &str) -> Vec<(Value, &'static str)> {
         "market_bars" => (json!({"symbol": "SPX", "tf": "5m"}), "request"),
         "owner_create" => (envelope(1, json!({"password": "none"})), "body"),
         "owner_confirm_recovery_code" => (envelope(1, json!({"recovery_code": 1})), "body"),
+        "owner_set_password" | "owner_recover" => (envelope(1, json!({"password": "a"})), "body"),
+        "owner_new_recovery_code" => (envelope(1, json!({"more": 1})), "body"),
         "owner_finish_setup" => (envelope(1, json!({})), "body"),
         "session_login" => (envelope(1, json!({"password": 1})), "body"),
         "session_logout" => (envelope(1, json!({"more": 1})), "body"),
@@ -749,6 +785,12 @@ fn good(command: &str) -> Value {
         "market_bars" => json!({"symbol": "SPX", "tf": "5m", "sessions": 1}),
         "owner_create" => envelope(1, json!({"password": "a", "password_again": "b"})),
         "owner_confirm_recovery_code" => envelope(1, json!({"recovery_code": "none"})),
+        "owner_set_password" => envelope(1, json!({"password": "a", "password_again": "b"})),
+        "owner_recover" => {
+            let body = json!({"recovery_code": "a", "password": "b", "password_again": "c"});
+            envelope(1, body)
+        }
+        "owner_new_recovery_code" => envelope(1, json!({})),
         "owner_finish_setup" => envelope(1, json!({"show_again": true})),
         "session_login" => envelope(1, json!({"password": "none"})),
         "session_logout" => envelope(1, json!({})),
@@ -782,6 +824,7 @@ fn a_call_that_is_malformed_is_refused_after_the_check_of_the_session() {
         "system_version",
         "system_status",
         "owner_create",
+        "owner_recover",
         "session_login",
         "unsubscribe",
         "heartbeat",
@@ -971,6 +1014,119 @@ fn t_api_005_until_the_engine_runs_the_page_hears_what_happens_to_the_data_and_n
     }
 }
 
+/// A store in memory. While `turn` is held, a write waits, and it says that it does.
+#[derive(Default)]
+struct HeldStore {
+    items: MemoryStore,
+    turn: Mutex<()>,
+    writes: Mutex<Option<Sender<()>>>,
+}
+
+impl SecretStore for HeldStore {
+    fn read(&self, name: &str) -> Result<Option<Secret>, StoreError> {
+        self.items.read(name)
+    }
+
+    fn write(&self, name: &str, item: &Secret) -> Result<(), StoreError> {
+        if let Some(writes) = &*self.writes.lock().unwrap() {
+            let _ = writes.send(());
+        }
+        let _turn = self.turn.lock().unwrap();
+        self.items.write(name, item)
+    }
+}
+
+/// The password in `OWNER`, and the one that a test puts in its place.
+const OLD: &str = "correct horse battery";
+const NEW: &str = "staple the battery twice";
+
+fn login(page: &Page, n: u32, password: &str) -> Receiver<InvokeResponse> {
+    let request = envelope(n, json!({"password": password}));
+    page.send(
+        "session_login",
+        InvokeBody::Json(json!({"request": request})),
+    )
+}
+
+/// The answer names its command. A refusal has no such field.
+fn assert_done(answer: &Value, n: u32) {
+    assert_eq!(answer["command_id"], envelope(n, json!({}))["command_id"]);
+}
+
+/// The store holds one change of the password for as long as the test likes. The page gets every
+/// other answer at once, a few entries wait, the next one is refused, and the engine stops.
+#[test]
+fn t_sec_001_a_store_that_hangs_holds_neither_the_bridge_nor_the_kill_switch_nor_the_end() {
+    let dir = Temp::new("held-store");
+    let store = Arc::new(HeldStore::default());
+    let start = || {
+        let clock = Arc::new(SystemClock::start());
+        Arc::new(Engine::start(&dir.0, clock, Box::new(RandomIds), store.clone()).unwrap())
+    };
+    let change = |old: &str, new: &str, n: u32| {
+        let reauth = json!({"password": old});
+        let body = json!({"password": new, "password_again": new, "reauth": reauth});
+        InvokeBody::Json(json!({"request": envelope(n, body)}))
+    };
+    let engine = start();
+    engine.dispatch(OWNER).unwrap();
+    let page = Page::new(bridge(engine.clone()));
+    let (sent, writes) = channel();
+    *store.writes.lock().unwrap() = Some(sent);
+
+    let turn = store.turn.lock().unwrap();
+    let held = page.send("owner_set_password", change(OLD, NEW, 1));
+    writes.recv_timeout(LIMIT).unwrap();
+    let engage = envelope(2, json!({"engaged": true}));
+    assert_done(&page.ask("mode_set_kill_switch", engage), 2);
+    assert_eq!(page.ask("mode_get", json!({}))["kill_switch"], true);
+    assert_done(&page.ask("session_logout", envelope(3, json!({}))), 3);
+    let waiting: Vec<_> = (4..8).map(|n| (n, login(&page, n, NEW))).collect();
+    let evidence = ("SECRET_STORE_UNAVAILABLE", "next_step", "Unlock it");
+    assert_refused(&answer(&login(&page, 8, NEW)), evidence, "a fifth one");
+    assert!(held.try_recv().is_err(), "the store still holds it");
+    drop(turn);
+    for (n, answers) in [(1, held)].into_iter().chain(waiting) {
+        let answer = answer(&answers).unwrap();
+        assert_done(&serde_json::from_str(&answer).unwrap(), n);
+    }
+
+    let turn = store.turn.lock().unwrap();
+    let held = page.send("owner_set_password", change(NEW, OLD, 9));
+    writes.recv_timeout(LIMIT).unwrap();
+    let (stopped, end) = channel();
+    let stopping = engine.clone();
+    thread::spawn(move || stopped.send(stopping.shutdown().is_ok()));
+    assert_eq!(end.recv_timeout(Duration::from_secs(10)), Ok(true));
+    assert!(held.try_recv().is_err(), "the store still holds it");
+    drop(turn);
+    answer(&held).unwrap_err();
+}
+
+/// A resume that waited is judged by the halts there were when the owner asked for it.
+#[test]
+fn t_api_122_an_entry_that_waits_keeps_the_number_of_halts_of_its_arrival() {
+    let (spy, arrivals, open) = Spy::new();
+    let page = Page::new(bridge(spy.clone()));
+    let ask = |command| {
+        let request = json!({"request": good(command)});
+        page.send(command, InvokeBody::Json(request))
+    };
+    let first = ask("session_login");
+    arrivals.recv_timeout(LIMIT).unwrap();
+    let resume = ask("safety_resume");
+    // Its turn on the first thread has passed when this one is answered.
+    page.unsubscribe();
+    spy.halts.store(1, Ordering::SeqCst);
+    let later = ask("studio_restore");
+    page.unsubscribe();
+    drop(open);
+    for answers in [first, resume, later] {
+        assert_eq!(answer(&answers).as_deref(), Ok("{}"));
+    }
+    assert_eq!(*spy.since.lock().unwrap(), [0, 0, 1]);
+}
+
 /// Stands where the engine stands and panics when it is asked for its version.
 struct Panics;
 
@@ -978,6 +1134,14 @@ impl Backend for Panics {
     fn dispatch(&self, request: &str) -> Result<String, EngineError> {
         assert!(!request.contains("system.version"), "a job panics");
         Ok("{}".to_owned())
+    }
+
+    fn halts(&self) -> u64 {
+        0
+    }
+
+    fn dispatch_since(&self, request: &str, _: u64) -> Result<String, EngineError> {
+        self.dispatch(request)
     }
 
     fn subscribe(&self, _: Topic) -> Result<Subscription, EngineError> {

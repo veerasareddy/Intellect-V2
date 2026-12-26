@@ -1,10 +1,15 @@
 //! Where the owner's item is kept (21 §2).
 
-use api::envelope::canonical_text;
+use api::envelope::{Refusal, canonical_text};
 use api::ops::session::Secret;
 use intellect_core::id::InstallId;
 use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
+use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, sync_channel};
+use std::thread;
+use std::time::Duration;
 
 /// The one item without an install id. It says that an owner was once created on this computer.
 pub const MARKER: &str = "com.intellect.v2.marker";
@@ -17,6 +22,86 @@ pub trait SecretStore: Send + Sync {
 
     /// Puts the whole item in the place of the one before.
     fn write(&self, name: &str, item: &Secret) -> Result<(), StoreError>;
+
+    /// How long an entry waits for a read. A person who unlocks the store needs some of it.
+    fn patience(&self) -> Duration {
+        Duration::from_secs(20)
+    }
+
+    /// Whether this store, while it is locked, can say of an item that there is none.
+    fn hides_items(&self) -> bool {
+        false
+    }
+}
+
+type Read = Result<Option<Secret>, StoreError>;
+
+/// Reads the store on threads that nobody has to wait for: a store that hangs holds an entry up for
+/// a while, and neither the sign-in nor the end of the app for good.
+pub struct Reads {
+    store: Arc<dyn SecretStore>,
+    /// The reads without an answer yet, by the name of the item. The next one for the item waits
+    /// for the same answer, so the system does not ask the person twice.
+    under_way: BTreeMap<String, Receiver<Read>>,
+}
+
+impl Reads {
+    pub fn new(store: Arc<dyn SecretStore>) -> Self {
+        Self {
+            store,
+            under_way: BTreeMap::new(),
+        }
+    }
+
+    pub fn read(&mut self, name: &str) -> Read {
+        let answer = match self.under_way.remove(name) {
+            Some(answer) => answer,
+            None => self.begin(name)?,
+        };
+        match answer.recv_timeout(self.store.patience()) {
+            Ok(read) => read,
+            Err(RecvTimeoutError::Timeout) => {
+                self.under_way.insert(name.to_owned(), answer);
+                Err(StoreError::NoAnswer)
+            }
+            // The thread has ended without an answer, so the next read begins again.
+            Err(RecvTimeoutError::Disconnected) => Err(StoreError::Refused),
+        }
+    }
+
+    fn begin(&self, name: &str) -> Result<Receiver<Read>, StoreError> {
+        let (reply, answer) = sync_channel(1);
+        let (store, name) = (Arc::clone(&self.store), name.to_owned());
+        let thread = thread::Builder::new().name("secret-store".to_owned());
+        let begun = thread.spawn(move || {
+            // Nobody receives it once the engine has ended.
+            let _ = reply.send(find(&*store, &name));
+        });
+        match begun {
+            Ok(_) => Ok(answer),
+            Err(error) => {
+                tracing::error!("no thread for the secret store: {error}");
+                Err(StoreError::Refused)
+            }
+        }
+    }
+}
+
+/// An item that is missing beside its marker is missing. When the marker is missing too, the store
+/// can be a locked one that hides both. It must unlock to take the marker, and then it shows what
+/// it has.
+fn find(store: &dyn SecretStore, name: &str) -> Read {
+    let found = store.read(name)?;
+    if found.is_some() || name == MARKER || !store.hides_items() || store.read(MARKER)?.is_some() {
+        return Ok(found);
+    }
+    store.write(MARKER, &marker())?;
+    store.read(name)
+}
+
+/// The text of the marker. It holds no secret.
+pub fn marker() -> Secret {
+    Secret::new("An owner was created on this computer".to_owned())
 }
 
 /// The name of the item that holds the owner's hashes. A data folder never touches that of another
@@ -33,6 +118,8 @@ pub enum StoreError {
     /// The computer has no secret store.
     Missing,
     Refused,
+    /// It hangs, or it waits for the person.
+    NoAnswer,
 }
 
 impl fmt::Display for StoreError {
@@ -41,6 +128,7 @@ impl fmt::Display for StoreError {
             Self::Locked => "it is locked",
             Self::Missing => "there is none",
             Self::Refused => "it refused",
+            Self::NoAnswer => "it does not answer; it may be locked",
         })
     }
 }
@@ -49,27 +137,45 @@ impl std::error::Error for StoreError {}
 
 impl From<StoreError> for Reason {
     fn from(error: StoreError) -> Self {
-        let next_step = match error {
-            StoreError::Locked => "Unlock it",
-            StoreError::Missing => "Install or switch on the password store of your system",
-            StoreError::Refused => "Allow Intellect to use it",
+        // 05 §5 has three pairs and none for a store that does not answer. The first one names what
+        // a person can do about it.
+        let (problem, next_step) = match error {
+            StoreError::Locked | StoreError::NoAnswer => (StoreError::Locked, "Unlock it"),
+            StoreError::Missing => (
+                error,
+                "Install or switch on the password store of your system",
+            ),
+            StoreError::Refused => (error, "Allow Intellect to use it"),
         };
         let evidence = [
-            ("problem", EvidenceValue::Text(error.to_string())),
+            ("problem", EvidenceValue::Text(problem.to_string())),
             ("next_step", EvidenceValue::Text(next_step.to_owned())),
         ];
         Self::new(ReasonCode::SecretStoreUnavailable, evidence)
     }
 }
 
+impl From<StoreError> for Refusal {
+    fn from(error: StoreError) -> Self {
+        Reason::from(error).into()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     #[test]
     fn each_problem_of_the_store_has_the_two_texts_of_05() {
         let spec = include_str!("../../../../docs/spec/architecture/05-identities.md");
-        for error in [StoreError::Locked, StoreError::Missing, StoreError::Refused] {
+        for error in [
+            StoreError::Locked,
+            StoreError::Missing,
+            StoreError::Refused,
+            StoreError::NoAnswer,
+        ] {
             let reason = Reason::from(error);
             assert_eq!(reason.code, ReasonCode::SecretStoreUnavailable);
             assert!(reason.fits_schema());
@@ -80,6 +186,140 @@ mod tests {
             let pair = format!("\"{}\", \"{}\"", text("problem"), text("next_step"));
             assert!(spec.contains(&pair), "{pair}");
         }
+    }
+
+    /// A wallet that shows nothing while it is locked. A write unlocks it, when the person agrees.
+    struct Wallet {
+        items: Mutex<BTreeMap<String, String>>,
+        is_locked: AtomicBool,
+        agrees: bool,
+        hides: bool,
+        writes: AtomicUsize,
+    }
+
+    impl Wallet {
+        fn locked(items: &[&str], agrees: bool) -> Self {
+            let items = items
+                .iter()
+                .map(|name| (name.to_string(), name.to_string()));
+            Self {
+                items: Mutex::new(items.collect()),
+                is_locked: AtomicBool::new(true),
+                agrees,
+                hides: true,
+                writes: AtomicUsize::new(0),
+            }
+        }
+    }
+
+    impl SecretStore for Wallet {
+        fn read(&self, name: &str) -> Read {
+            if self.is_locked.load(Ordering::SeqCst) {
+                return Ok(None);
+            }
+            Ok(self
+                .items
+                .lock()
+                .unwrap()
+                .get(name)
+                .cloned()
+                .map(Secret::new))
+        }
+
+        fn write(&self, name: &str, item: &Secret) -> Result<(), StoreError> {
+            self.writes.fetch_add(1, Ordering::SeqCst);
+            if !self.agrees {
+                return Err(StoreError::Locked);
+            }
+            self.is_locked.store(false, Ordering::SeqCst);
+            let item = item.text().to_owned();
+            self.items.lock().unwrap().insert(name.to_owned(), item);
+            Ok(())
+        }
+
+        fn hides_items(&self) -> bool {
+            self.hides
+        }
+    }
+
+    /// Whether the item was found, or why not.
+    fn look(wallet: Wallet, name: &str) -> (Result<bool, StoreError>, usize) {
+        let wallet = Arc::new(wallet);
+        let read = Reads::new(wallet.clone()).read(name);
+        (
+            read.map(|item| item.is_some()),
+            wallet.writes.load(Ordering::SeqCst),
+        )
+    }
+
+    #[test]
+    fn a_locked_store_that_hides_its_items_is_not_taken_for_one_without_them() {
+        let both = &["item", MARKER][..];
+        assert_eq!(look(Wallet::locked(both, true), "item"), (Ok(true), 1));
+        let refused = look(Wallet::locked(both, false), "item");
+        assert_eq!(refused, (Err(StoreError::Locked), 1));
+        assert_eq!(look(Wallet::locked(&[], true), "item"), (Ok(false), 1));
+        // A question for the marker alone is that of a first run, which asks nobody anything.
+        assert_eq!(look(Wallet::locked(both, true), MARKER), (Ok(false), 0));
+
+        // An open store with the marker says itself that the item is missing.
+        let open = |items| {
+            let wallet = Wallet::locked(items, true);
+            wallet.is_locked.store(false, Ordering::SeqCst);
+            wallet
+        };
+        assert_eq!(look(open(&[MARKER]), "item"), (Ok(false), 0));
+        assert_eq!(look(open(&["item"]), "item"), (Ok(true), 0));
+        let other = Wallet {
+            hides: false,
+            ..Wallet::locked(both, true)
+        };
+        assert_eq!(look(other, "item"), (Ok(false), 0));
+    }
+
+    /// A store that answers each read only when the test says what.
+    struct Hanging {
+        answers: Mutex<Receiver<Read>>,
+        asked: AtomicUsize,
+    }
+
+    impl SecretStore for Hanging {
+        fn read(&self, _: &str) -> Read {
+            self.asked.fetch_add(1, Ordering::SeqCst);
+            // It panics when the test has dropped its end.
+            self.answers.lock().unwrap().recv().unwrap()
+        }
+
+        fn write(&self, _: &str, _: &Secret) -> Result<(), StoreError> {
+            Err(StoreError::Refused)
+        }
+
+        fn patience(&self) -> Duration {
+            Duration::from_millis(50)
+        }
+    }
+
+    #[test]
+    fn a_read_without_an_answer_ends_and_the_next_one_waits_for_the_same() {
+        let (answer, answers) = sync_channel(1);
+        let store = Arc::new(Hanging {
+            answers: Mutex::new(answers),
+            asked: AtomicUsize::new(0),
+        });
+        let mut reads = Reads::new(store.clone());
+        for _ in 0..3 {
+            assert_eq!(reads.read("item").err(), Some(StoreError::NoAnswer));
+        }
+        answer.send(Ok(Some(marker()))).unwrap();
+        // The answer may need a moment more than one read has.
+        let late = (0..200).find_map(|_| reads.read("item").ok());
+        assert_eq!(late.unwrap().unwrap().text(), marker().text());
+        assert_eq!(store.asked.load(Ordering::SeqCst), 1);
+        // A read that breaks off is no answer, and least of all "there is none".
+        drop(answer);
+        let broken = (0..200).map(|_| reads.read("item").err());
+        let mut broken = broken.filter(|error| *error != Some(StoreError::NoAnswer));
+        assert_eq!(broken.next(), Some(Some(StoreError::Refused)));
     }
 
     #[test]

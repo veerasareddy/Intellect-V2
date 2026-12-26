@@ -1,6 +1,6 @@
 //! The secret store of the computer: the Keychain of macOS, the Credential Manager of Windows and
-//! the Secret Service of Linux (21 §2). No test opens it before M1-65, which measures what each
-//! system really says.
+//! the Secret Service of Linux (21 §2). Only `tests/keychain.rs` opens it, on the machines of the
+//! workflow and never on the computer of a person.
 
 use super::store::{SecretStore, StoreError};
 use api::ops::session::Secret;
@@ -23,6 +23,11 @@ impl SecretStore for Keychain {
         let written = entry.and_then(|entry| entry.set_password(item.text()));
         written.map_err(|error| problem(&error, OS))
     }
+
+    /// Some wallets of Linux show no item while they are locked. The two other systems say so.
+    fn hides_items(&self) -> bool {
+        OS == "linux"
+    }
 }
 
 fn found(read: Result<String, Error>, system: &str) -> Result<Option<Secret>, StoreError> {
@@ -37,6 +42,12 @@ fn found(read: Result<String, Error>, system: &str) -> Result<Option<Secret>, St
 /// What the library tells apart on this system. The system's own words go into the log.
 fn problem(error: &Error, system: &str) -> StoreError {
     tracing::error!("the secret store of the computer: {error}");
+    // The library has no case of its own for these.
+    if let Error::PlatformFailure(why) = error
+        && let Some(named) = named(&format!("{why:?}"), system)
+    {
+        return named;
+    }
     match error {
         // On Linux: it is locked, or the question to unlock it was dismissed.
         Error::NoStorageAccess(_) if system == "linux" => StoreError::Locked,
@@ -46,6 +57,35 @@ fn problem(error: &Error, system: &str) -> StoreError {
         Error::NoStorageAccess(_) => StoreError::Missing,
         _ => StoreError::Refused,
     }
+}
+
+/// The words of the systems themselves, and what they say.
+const NAMED: [(&str, &str, StoreError); 5] = [
+    // errSecInteractionNotAllowed and errSecInteractionRequired: macOS would have to ask the
+    // person and must not. That is its answer for a locked keychain without a screen.
+    ("macos", "-25308", StoreError::Locked),
+    ("macos", "-25315", StoreError::Locked),
+    (
+        "linux",
+        "org.freedesktop.Secret.Error.IsLocked",
+        StoreError::Locked,
+    ),
+    (
+        "linux",
+        "org.freedesktop.DBus.Error.NoReply",
+        StoreError::NoAnswer,
+    ),
+    (
+        "linux",
+        "org.freedesktop.DBus.Error.Timeout",
+        StoreError::NoAnswer,
+    ),
+];
+
+fn named(why: &str, system: &str) -> Option<StoreError> {
+    let mut all = NAMED.into_iter();
+    let found = all.find(|(of, words, _)| *of == system && why.contains(words));
+    found.map(|(_, _, error)| error)
 }
 
 #[cfg(test)]
@@ -87,5 +127,32 @@ mod tests {
             let too_long = Error::TooLong("user".to_owned(), 1);
             assert_eq!(read(too_long), StoreError::Refused);
         }
+
+        let locked = "D-Bus error: Object is locked (org.freedesktop.Secret.Error.IsLocked)";
+        for (system, why, expected) in [
+            ("macos", "Error { code: -25308 }", StoreError::Locked),
+            ("macos", "Error { code: -25315 }", StoreError::Locked),
+            // The person said no, and a password was wrong.
+            ("macos", "Error { code: -128 }", StoreError::Refused),
+            ("macos", "Error { code: -25293 }", StoreError::Refused),
+            ("macos", locked, StoreError::Refused),
+            ("linux", locked, StoreError::Locked),
+            (
+                "linux",
+                "D-Bus error: late (org.freedesktop.DBus.Error.NoReply)",
+                StoreError::NoAnswer,
+            ),
+            (
+                "linux",
+                "D-Bus error: late (org.freedesktop.DBus.Error.Timeout)",
+                StoreError::NoAnswer,
+            ),
+            ("linux", "Error { code: -25308 }", StoreError::Missing),
+            ("windows", locked, StoreError::Refused),
+        ] {
+            let error = Error::PlatformFailure(Box::new(io::Error::other(why)));
+            assert_eq!(problem(&error, system), expected, "{system}: {why}");
+        }
+        assert_eq!(Keychain.hides_items(), OS == "linux");
     }
 }

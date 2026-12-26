@@ -38,6 +38,12 @@ export type SessionLogout = Record<symbol, never>;
 
 export type OwnerConfirmRecoveryCode = { recovery_code: string, };
 
+export type OwnerSetPassword = { password: string, password_again: string, reauth: Reauth | null, };
+
+export type OwnerRecover = { recovery_code: string, password: string, password_again: string, };
+
+export type OwnerNewRecoveryCode = { reauth: Reauth | null, };
+
 export type OwnerFinishSetup = { show_again: boolean, };
 
 export type Reauth = { password: string, };

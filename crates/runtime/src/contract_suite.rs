@@ -73,11 +73,15 @@ pub const OWNER: &str = r#"{"op":"owner.create","request":{
 /// The password in `OWNER`.
 const PASSWORD: &str = "correct horse battery";
 
+/// The one that a test puts in its place.
+const NEW: &str = "staple the battery twice";
+
 /// The operations that a locked app answers (19 §1).
-const WHILE_LOCKED: [&str; 4] = [
+const WHILE_LOCKED: [&str; 5] = [
     "system.version",
     "system.status",
     "owner.create",
+    "owner.recover",
     "session.login",
 ];
 
@@ -207,6 +211,69 @@ pub fn t_api_180_owner_confirm_recovery_code<T: Transport>() -> Result<(), Failu
         }
     }
     same(&page.login(5, PASSWORD)?, accepted(5))
+}
+
+pub fn t_api_175_owner_set_password<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::open("t-api-175")?;
+    let set = |n: u32, new: &str, reauth: Value| {
+        let body = json!({"password": new, "password_again": new, "reauth": reauth});
+        command(n, body)
+    };
+    let with = |password: &str| json!({"password": password});
+    let operation = "owner.set_password";
+    needs_password(
+        &page.request(operation, set(1, NEW, Value::Null))?,
+        operation,
+    )?;
+    let short = page.request(operation, set(2, "short", with(PASSWORD)))?;
+    is_text(part(&short, "/evidence/problem"))?;
+    same(part(&short, "/reason_code"), json!("PASSWORD_NOT_ACCEPTED"))?;
+    is_wrong_entry(&page.request(operation, set(3, NEW, with("wrong")))?, 1)?;
+    let found = page.request(operation, set(4, NEW, with(PASSWORD)))?;
+    same(&found, accepted(4))?;
+    page.section_is(1, 14)?;
+    page.logout(5)?;
+    is_wrong_entry(&page.login(6, PASSWORD)?, 1)?;
+    is_offered(&page.login(7, NEW)?, 7).map(drop)
+}
+
+pub fn t_api_176_owner_recover<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::start("t-api-176")?;
+    let code = page.create_owner()?;
+    let recover = |n: u32, code: &str| {
+        let body = json!({"recovery_code": code, "password": NEW, "password_again": NEW});
+        command(n, body)
+    };
+    let confirm = command(1, json!({"recovery_code": code}));
+    let confirmed = page.request("owner.confirm_recovery_code", confirm)?;
+    same(&confirmed, accepted(1))?;
+    page.logout(2)?;
+    is_wrong_entry(&page.request("owner.recover", recover(3, "wrong"))?, 1)?;
+    // From the Login page, and it stays there.
+    let found = page.request("owner.recover", recover(4, &code))?;
+    same(&found, accepted(4))?;
+    page.is_locked()?;
+    is_wrong_entry(&page.request("owner.recover", recover(5, &code))?, 1)?;
+    is_wrong_entry(&page.login(6, PASSWORD)?, 2)?;
+    let next = is_offered(&page.login(7, NEW)?, 7)?;
+    match next == code {
+        true => Err(different("a new code", &json!("the used one"))),
+        false => page.section_is(1, 14),
+    }
+}
+
+pub fn t_api_177_owner_new_recovery_code<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::open("t-api-177")?;
+    let operation = "owner.new_recovery_code";
+    let with = |password: &str| json!({"reauth": {"password": password}});
+    needs_password(&page.request(operation, command(1, json!({})))?, operation)?;
+    is_wrong_entry(&page.request(operation, command(2, with("wrong")))?, 1)?;
+    let code = is_offered(&page.request(operation, command(3, with(PASSWORD)))?, 3)?;
+    let again = page.request(operation, command(3, with(PASSWORD)))?;
+    same(&again, accepted(3))?;
+    let confirm = command(4, json!({"recovery_code": code}));
+    let confirmed = page.request("owner.confirm_recovery_code", confirm)?;
+    same(&confirmed, accepted(4))
 }
 
 pub fn t_api_006_system_version<T: Transport>() -> Result<(), Failure> {
@@ -1351,6 +1418,9 @@ pub fn t_apireq_010_every_operation<T: Transport>() -> Result<(), Failure> {
         "T-API-005",
         "T-API-001",
         "T-API-180",
+        "T-API-175",
+        "T-API-176",
+        "T-API-177",
         "T-API-178",
         "T-API-002",
         "T-API-003",
@@ -1491,6 +1561,25 @@ pub fn t_a_018_refusals<T: Transport>() -> Result<(), Failure> {
         (
             apply,
             command(1, json!({"section": section, "draft_hash": DRAFT_15})),
+            "body",
+        ),
+        // One entry of the new password is not enough, and a code is no part of a change by it.
+        (
+            "owner.set_password",
+            command(
+                1,
+                json!({"password": NEW, "reauth": {"password": PASSWORD}}),
+            ),
+            "body",
+        ),
+        (
+            "owner.recover",
+            command(1, json!({"password": NEW, "password_again": NEW})),
+            "body",
+        ),
+        (
+            "owner.new_recovery_code",
+            command(1, json!({"password": PASSWORD})),
             "body",
         ),
         ("owner.finish_setup", command(1, json!({})), "body"),
@@ -1708,11 +1797,7 @@ impl<T: Transport> Page<T> {
 
     /// Signs in with a wrong password.
     fn is_wrong(&mut self, n: u32, in_a_row: u32) -> Result<(), Failure> {
-        let found = self.login(n, "a wrong password")?;
-        let message = "That entry is not right. Check it and try again. If the password or the \
-                       authenticator is lost, use your recovery code";
-        let evidence = json!({"wrong_in_a_row": in_a_row});
-        is_refusal(&found, "SIGN_IN_REFUSED", message, evidence)
+        is_wrong_entry(&self.login(n, "a wrong password")?, in_a_row)
     }
 
     /// Also to calls that are right.
@@ -2096,6 +2181,21 @@ fn is_refusal(found: &Value, code: &str, message: &str, evidence: Value) -> Resu
     let expected = json!({"reason_code": code, "message": message, "evidence": evidence});
     same(found, expected)?;
     is_registered(found)
+}
+
+/// The same words for every entry, so nobody learns which one was nearly right.
+fn is_wrong_entry(found: &Value, in_a_row: u32) -> Result<(), Failure> {
+    let message = "That entry is not right. Check it and try again. If the password or the \
+                   authenticator is lost, use your recovery code";
+    let evidence = json!({"wrong_in_a_row": in_a_row});
+    is_refusal(found, "SIGN_IN_REFUSED", message, evidence)
+}
+
+fn needs_password(found: &Value, operation: &str) -> Result<(), Failure> {
+    let message = "This step asks for your password again, and for the code of your authenticator \
+                   app if you use one. Enter them to go on";
+    let evidence = json!({"operation": operation});
+    is_refusal(found, "REAUTH_REQUIRED", message, evidence)
 }
 
 fn is_not_logged_in(found: &Value, operation: &str) -> Result<(), Failure> {

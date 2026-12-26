@@ -253,8 +253,36 @@ fn t_a_005_every_command_of_this_build_works_while_the_platform_is_not_ready() {
                 let login = super::send(&engine, &command(100, "session.login", login));
                 send(json!({"recovery_code": login["recovery_code"]}))
             }
+            "owner.set_password" => send(json!({
+                "password": PASSWORD, "password_again": PASSWORD, "reauth": {"password": PASSWORD}
+            })),
+            "owner.recover" => {
+                // The code that counts is known to the one who asks for a new one.
+                let new = command(103, "owner.new_recovery_code", with(PASSWORD));
+                let code = super::send(&engine, &new)["recovery_code"].take();
+                let confirm = json!({"recovery_code": code});
+                super::send(
+                    &engine,
+                    &command(104, "owner.confirm_recovery_code", confirm),
+                );
+                let found = send(json!({
+                    "recovery_code": code, "password": PASSWORD, "password_again": PASSWORD
+                }));
+                engine.core.ask(Core::open_session).unwrap();
+                found
+            }
+            "owner.new_recovery_code" => {
+                let mut offered = send(with(PASSWORD));
+                assert!(offered["recovery_code"].is_string());
+                json!({"command_id": offered["command_id"].take()})
+            }
             "owner.finish_setup" => send(json!({"show_again": true})),
-            "session.login" => send(json!({"password": PASSWORD})),
+            "session.login" => {
+                // The recovery has used the code, so there is a new one.
+                let mut opened = send(json!({"password": PASSWORD}));
+                assert!(opened["recovery_code"].is_string());
+                json!({"command_id": opened["command_id"].take()})
+            }
             "session.logout" => {
                 let found = send(json!({}));
                 engine.core.ask(Core::open_session).unwrap();

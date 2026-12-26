@@ -5,6 +5,7 @@
 #[cfg(unix)]
 mod stand_ins;
 mod started;
+mod store;
 mod watch;
 
 use crate::release::{CHECKSUMS, INSTALLERS, NOTICES, Tool, sha256};
@@ -141,7 +142,9 @@ fn second(installer: &Path) -> Result<(), String> {
     });
     let work = move || {
         smoke(&installer, env::consts::OS, temp, LIMITS, stop, &|name| {
-            name.into()
+            // Only the workflow names this one, by the whole path.
+            let named = (name == store::HEADLESS).then(|| env::var_os(name));
+            named.flatten().unwrap_or_else(|| name.into()).into()
         })
     };
     // Its programs would go on without it, and on Windows nobody could find them any more.
@@ -278,7 +281,9 @@ impl<'a> Smoke<'a> {
         step("second", || self.self_check(&app, "second", "second"))?;
         step("instance", || self.instance(&app))?;
         print_line(&step("sockets", || watch.end(&self.apps.borrow()))?);
-        step("over", || self.over(&app, program(&files)))
+        step("store", || self.owner(&app))?;
+        step("over", || self.over(&app, program(&files)))?;
+        step("update", || self.owner_after_an_update(&app))
     }
 
     fn checksum(&self) -> Result<(), String> {
@@ -545,10 +550,15 @@ impl<'a> Smoke<'a> {
     /// Prints a line of the measurement and keeps it with the logs. After a stop there is nothing
     /// to say: what ended then did so because of it.
     fn say(&self, what: &str, found: &str) -> Result<(), String> {
+        self.note("over", what, found)
+    }
+
+    /// The same for the measurement of the step `step`.
+    fn note(&self, step: &str, what: &str, found: &str) -> Result<(), String> {
         self.goes_on()?;
         let line = format!("{what}: {found}");
-        print_line(&format!("xtask: smoke: over: {line}"));
-        let file = self.logs.join("over.txt");
+        print_line(&format!("xtask: smoke: {step}: {line}"));
+        let file = self.logs.join(format!("{step}.txt"));
         let opened = OpenOptions::new().create(true).append(true).open(&file);
         let written = opened.and_then(|mut file| writeln!(file, "{line}"));
         written.map_err(|error| failed("write", &file, &error))
@@ -557,10 +567,20 @@ impl<'a> Smoke<'a> {
     /// Starts the app on the data directory of this run, for one step of the self-check or as a
     /// user starts it.
     fn start_app(&self, app: &Path, name: &str, step: Option<&str>) -> Result<Started, String> {
+        self.start_app_on(&self.temp.join("data"), app, name, step)
+    }
+
+    fn start_app_on(
+        &self,
+        data: &Path,
+        app: &Path,
+        name: &str,
+        step: Option<&str>,
+    ) -> Result<Started, String> {
         let mut command = Command::new(app);
         // Not in the checkout, whose files no user has.
         command.current_dir(&self.temp);
-        command.arg("--data-dir").arg(self.temp.join("data"));
+        command.arg("--data-dir").arg(data);
         if let Some(step) = step {
             command.args(["--self-check", step]).arg(self.result(name));
         }
@@ -804,6 +824,10 @@ mod tests {
         assert!(check.contains(&format!("const READY: &str = \"{READY}\";")));
         let life = include_str!("../../desktop/src/lifecycle.rs");
         assert!(life.contains(ALREADY) && life.contains(".join(\"intellect.log\")"));
+        let owner = include_str!("../../crates/runtime/src/owner.rs");
+        for line in [store::READ, store::NOT_READ, store::NO_START] {
+            assert!(owner.contains(&format!("\"{line}")), "{line}");
+        }
     }
 
     /// The job that builds the installers.
@@ -818,7 +842,34 @@ mod tests {
         step.unwrap().1.split_once("\n      # ").unwrap().0
     }
 
-    /// The job of CI has to outlast its tests. Linux has two installers, and tests one of them twice.
+    /// The program that creates the owner is named by its whole path, and it is built in the same
+    /// job. The test of the store itself runs in the workflow and nowhere else.
+    #[test]
+    fn t_sec_001_the_workflow_measures_the_secret_store_of_each_system() {
+        let creates = step_of_job("the program that creates an owner");
+        let named = format!("echo \"{}=$headless\" >> \"$GITHUB_ENV\"", store::HEADLESS);
+        assert!(creates.contains("cargo build -p runtime --bin intellect-headless\n"));
+        assert!(creates.contains("headless=\"$PWD/target/debug/intellect-headless\"\n"));
+        assert!(creates.contains(&named) && !creates.contains("        if: "));
+        let linux = step_of_job("smoke test on a clean Ubuntu");
+        let headless = "/usr/local/bin/intellect-headless";
+        assert!(linux.contains(&format!("{}={headless} ", store::HEADLESS)));
+
+        let ci = include_str!("../../.github/workflows/ci.yml");
+        let (_, step) = ci.split_once("\n      - name: secret store\n").unwrap();
+        let step = step.split_once("\n      # ").unwrap().0;
+        let test = include_str!("../../crates/runtime/tests/keychain.rs");
+        let name = "t_sec_001_the_store_of_this_system_gives_each_state_an_answer_of_its_own";
+        assert!(step.contains(&format!(" {name}\n")));
+        assert!(test.contains(&format!("fn {name}()")));
+        assert!(step.contains("INTELLECT_STORE_TEST=$1 ") && !step.contains("        if: "));
+        assert!(test.contains("const STATE: &str = \"INTELLECT_STORE_TEST\";"));
+        for state in ["store open", "store locked", "store none"] {
+            assert!(step.contains(state), "{state}");
+        }
+    }
+
+    /// The job of CI has to outlast its tests. Linux has two installers, and tests each one twice.
     #[test]
     fn the_limits_fit_into_each_other_and_into_the_job() {
         let minutes = |text: &str| {
@@ -832,7 +883,7 @@ mod tests {
         // With the time that the end of all its programs takes on Windows.
         let ending = (KILLING + 2 * ENDING) * LOOK;
         assert!(LAST + ending < LOOKS * LOOK);
-        for (tests, step) in [(1, "smoke test"), (3, "smoke test on a clean Ubuntu")] {
+        for (tests, step) in [(1, "smoke test"), (4, "smoke test on a clean Ubuntu")] {
             let step = minutes(step_of_job(step));
             assert!(tests * (LOOKS * LOOK + ending) < step && step < minutes(job()));
         }
@@ -939,6 +990,9 @@ mod tests {
             "apt-get autoremove -y --purge",
             "apt-get install -y --no-install-recommends libegl1 libgles2 glycin-loaders",
             "smoke /installers/a.AppImage",
+            // With a wallet, whose packages would hide what the installers fail to name.
+            "apt-get install -y --no-install-recommends gnome-keyring",
+            "smoke /installers/a.AppImage",
         ];
         assert_eq!(of_root.collect::<Vec<_>>(), expected);
 
@@ -949,6 +1003,8 @@ mod tests {
             ("*glycin-loaders", PACKAGES, CUT, "1"),
             ("*smoke /installers/a.deb", PACKAGES, CUT, "1"),
             ("*smoke /installers/a.AppImage", PACKAGES, CUT, "1"),
+            ("*install*gnome-keyring", PACKAGES, CUT, "1"),
+            ("*HEADLESS=*smoke *", PACKAGES, CUT, "1"),
             ("", "", CUT, "1"),
             ("", "xvfb\nlibssl-dev", CUT, "1"),
             ("", "xvfb\nlibwebkit2gtk-4.1-0", CUT, "1"),

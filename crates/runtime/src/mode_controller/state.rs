@@ -166,6 +166,8 @@ pub(super) struct State {
     pub engaging: u32,
     /// The HALT conditions that are wrong now.
     pub unhealthy: Vec<HaltCause>,
+    /// How many halts this run has had.
+    pub halts: u64,
     pub start: Start,
     pub answers: HashMap<IdempotencyKey, Given>,
     pub mode_topic: Publisher,
@@ -191,6 +193,7 @@ impl State {
             // The causes end with the process that had them, and a start that finds the data
             // damaged does not get this far (`storage::boot::update`).
             unhealthy: Vec::new(),
+            halts: 0,
             start: Start::NotReady,
             answers: HashMap::new(),
             mode_topic,
@@ -250,6 +253,7 @@ impl State {
         }
         tracing::error!("the platform halts: {cause}");
         self.unhealthy.push(cause);
+        self.halts += 1;
         // In one run no two have the same ticket. A later run starts after every record of this one,
         // whatever its clock says.
         let journal = self.journal.as_ref();
