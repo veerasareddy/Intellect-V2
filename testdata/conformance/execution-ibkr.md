@@ -311,7 +311,7 @@ can stop the data (R13). In group 3 the reader also runs between any two order r
 
 | Group | Runs, in this order | Read-only: before, during, after | Length (estimate) | Gateway unusable |
 |---|---|---|---|---|
-| 1 | RUN-16A | As found → **on** → stays on for group 2, else as found | 8.5 hours: 09:00 to 17:30 | Once: its daily restart, set to 16:45 (§2). 2 to 20 minutes (estimate). Before it, ten minutes without its own link, if the owner agrees on the day (step 7a) |
+| 1 | RUN-16A | As found → **on** → stays on for group 2, else as found | About 8 hours: 09:00, and not after 09:20, to about 17:00; 17:35 at the latest | Once: its daily restart, set to 16:45 (§2). 2 to 20 minutes (estimate). Before it, ten minutes without its own link, if the owner agrees on the day (step 7a) |
 | 2 | The runs of `data-ibkr.md`; then RUN-16B, the reader's first run with the setting off | As found → **on**, then **off** for RUN-16B → as found | 7.75 hours: 09:15 to 17:00 | No |
 | 3, first day | Reader; RUN-17; **go or no-go**; RUN-18; RUN-19; RUN-20A; RUN-20B in the evening | As found → **off** → stays off overnight | 9 hours: 09:30 to 18:30 | Once: its daily restart, set to 17:15 (§2). 2 to 20 minutes (estimate) |
 | 3, next trading day | RUN-20B in the morning; RUN-20C; RUN-20D; RUN-20E; reader; then the reader once more with the setting on | **Off** → **on** for the last reader → as found | 4.5 hours: 08:00 to 12:30 | No |
@@ -413,7 +413,10 @@ step 7 included; the guard refuses any other.
 4. Contract details for SPX on the next third Friday, one strike and one right: without a trading class, then with
    class SPXW, then with class SPX. Ask all three for the Thursday before it too: a contract that is settled in the morning
    can have the day before as its last trading day. Record for each of the six questions how many contracts answer.
-5. Positions, until the end marker.
+5. Positions, until the end marker. While the gateway answers that they are not available yet (code 2151), or has no link,
+   the program tries again every two minutes, until 10:00; without the link it does not ask. After silence it does not ask
+   again, because the crate would let the new question wait behind the first. Without an answer the step stays open. After
+   silence, what step 7a writes about positions proves nothing either.
 6. Account summary (net liquidation value, buying power) and account updates, both open from 09:25 to 16:15. Record each
    row's arrival time, whether its value changed, and any time the venue gives.
 7. A second connection with another client id, through a byte stream of our own (C2, `connector`) that stops passing
@@ -424,7 +427,8 @@ step 7 included; the guard refuses any other.
 
    7a. **The gateway without its own link (CR-171): the owner's choice on the day,** and only if no other program on this
    Mac holds a position or a working order. Everything on this Mac is without a network for ten minutes (chosen), and the
-   owner is told before that Claude cannot answer during them. At 16:20, when steps 6 and 7 have ended, the program shows
+   owner is told before that Claude cannot answer during them. The owner says yes by typing NETWORK into the window of the
+   program before 16:20; NO takes it back. At 16:20, when steps 6 and 7 have ended, the program shows
    "network off now", and ten minutes later "on again now". At each of the two the owner switches by hand; until then the
    owner does nothing. If the second does not come within 15 minutes (chosen), the owner switches the network on all the
    same. If "network off now" has not appeared by 16:25, the step is skipped. If the owner does not want the step, or the
@@ -439,6 +443,8 @@ step 7 included; the guard refuses any other.
    refused attempt, codes 1100, 1101, 1102, 1104, 2110 and 10141, the first accepted connection, the next valid id before
    and after, and whether the account name comes again. Here and in RUN-20B, code 10141 does not stop the program: it
    tries to connect every 15 seconds for at most 30 minutes, because the code can pass by itself after a restart (W2).
+   A list of orders or of positions that does not come after the restart is asked for again every two minutes, until 17:30.
+   If no restart came by then, the step is open as "no restart was seen".
 
 It ends by cancelling the subscriptions and disconnecting. A run that died leaves nothing behind.
 

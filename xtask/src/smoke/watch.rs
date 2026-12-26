@@ -35,11 +35,13 @@ const WEB_VIEWS: [&str; 3] = [
     "msedgewebview2",
 ];
 
-/// The marks in the log: the sockets begin, the second list of processes begins, and the look is
-/// whole. With one list, another program that began and ended between two looks would leave a
-/// socket that nobody can name.
+/// The marks in the log: a list of sockets begins, the processes after it begin, that list of
+/// sockets had a gap and all is asked again, and the look is whole. Each list of sockets stands
+/// between two lists of processes. Otherwise another program that began and ended meanwhile would
+/// leave a socket that nobody can name.
 const SOCKETS: &str = "== sockets";
 const AGAIN: &str = "== again";
+const GAP: &str = "== gap";
 const LOOKED: &str = "== look";
 
 /// Each script ends with its parent, which is this program, also when that is killed.
@@ -83,14 +85,15 @@ flow=".$!,,
 udp4 "
 has() { for one in "$@"; do case $sockets in *"$one"*) ;; *) return 1 ;; esac; done; }
 while kill -0 "$PPID" 2>/dev/null; do
-processes
-echo '== sockets'; tries=0
-until sockets=$("$nettop" -L 1 -n -J state); printf '%s\n' "$sockets"; has "$flow" "$@"; do
-[ $((tries += 1)) -lt 50 ] || break; sleep 0.1
+tries=0
+until processes
+echo '== sockets'; sockets=$("$nettop" -L 1 -n -J state); printf '%s\n' "$sockets"
+echo '== again'; processes
+has "$flow" "$@"; do
+[ $((tries += 1)) -lt 50 ] || break; echo '== gap'; sleep 0.1
 done
 has "$flow" || { echo 'a list of sockets misses the flow to 192.0.2.1, so it proves nothing:' \
 'there is no network route, or nettop does not show every connection'; exit 1; }
-echo '== again'; processes
 echo '== look'; sleep 0.1
 done"#;
 const LINUX: &str = r#"while kill -0 "$PPID" 2>/dev/null; do
@@ -183,15 +186,14 @@ impl Watch {
 
 #[derive(Default)]
 struct Look {
-    processes: Vec<Process>,
+    /// The lists before and after each list of sockets.
+    processes: Vec<Vec<Process>>,
     sockets: Vec<Socket>,
-    /// The processes once more, as they were after the list of sockets.
-    again: Vec<Process>,
 }
 
 impl Look {
     fn known(&self) -> impl Iterator<Item = &Process> {
-        self.processes.iter().chain(&self.again)
+        self.processes.iter().flatten()
     }
 }
 
@@ -201,10 +203,10 @@ fn looks(text: &str, read: Read) -> Vec<Look> {
     // A mark is a line of its own: the name of a process can hold the same words.
     for line in text.lines() {
         match line {
-            SOCKETS => look.processes = from_ps(&mem::take(&mut part)),
-            AGAIN => look.sockets = read(&mem::take(&mut part)),
+            SOCKETS | GAP => look.processes.push(from_ps(&mem::take(&mut part))),
+            AGAIN => look.sockets.extend(read(&mem::take(&mut part))),
             LOOKED => {
-                look.again = from_ps(&mem::take(&mut part));
+                look.processes.push(from_ps(&mem::take(&mut part)));
                 looks.push(mem::take(&mut look));
             }
             _ => {
@@ -410,9 +412,9 @@ fn family(app: u32, new: &BTreeSet<&Process>) -> BTreeSet<u32> {
     }
 }
 
-/// Says which processes each start of the app had. A look proves something only if it has this
-/// program, before the sockets and after them, and the sockets that it has opened. The web view is
-/// the part of the app that uses the network, so a start with a window has to show one.
+/// Says which processes each start of the app had. A look proves something only if this program is
+/// in each of its lists of processes, and if it has the sockets that this program has opened. The
+/// web view is the part of the app that uses the network, so a start with a window has to show one.
 fn judge(looks: &[Look], own: &[Socket], apps: &[App]) -> Result<String, String> {
     for look in looks {
         if let Some(missed) = own.iter().find(|socket| !look.sockets.contains(socket)) {
@@ -420,22 +422,30 @@ fn judge(looks: &[Look], own: &[Socket], apps: &[App]) -> Result<String, String>
                 "a list of sockets misses {missed}, so it proves nothing"
             ));
         }
-        let has_this = |list: &[Process]| list.iter().any(|found| found.id == process::id());
-        if !has_this(&look.processes) || !has_this(&look.again) {
+        let has_this = |list: &Vec<Process>| list.iter().any(|found| found.id == process::id());
+        if !look.processes.iter().all(has_this) {
             return Err("a list of processes misses this test, so it proves nothing".to_owned());
         }
     }
-    let mut sockets: BTreeSet<&Socket> = looks.iter().flat_map(|look| &look.sockets).collect();
     let mut new: BTreeSet<&Process> = looks.iter().flat_map(Look::known).collect();
-    let named: BTreeSet<u32> = new.iter().map(|process| process.id).collect();
-    // What was there before the app does not belong to it, whatever its parent was. On macOS a
-    // connection can also outlive its process, which then is in no list.
-    if let Some(first) = looks.first() {
-        for old in first.known() {
-            new.remove(old);
-        }
-        for old in &first.sockets {
-            sockets.remove(old);
+    // What was there before the app does not belong to it, whatever its parent was.
+    for old in looks.first().into_iter().flat_map(Look::known) {
+        new.remove(old);
+    }
+    // On macOS a connection can outlive its process, which then is in no list. So a socket is asked
+    // for its owner when it appears, and the owner has to be in a list of that time: another process
+    // can have its id later.
+    let (mut sockets, mut nameless) = (BTreeSet::new(), None);
+    for (before, look) in looks.iter().zip(looks.iter().skip(1)) {
+        let near = before.known().chain(look.known());
+        let named: BTreeSet<u32> = near.map(|process| process.id).collect();
+        for socket in &look.sockets {
+            if !before.sockets.contains(socket) {
+                sockets.insert(socket);
+                if !named.contains(&socket.id) {
+                    nameless.get_or_insert(socket);
+                }
+            }
         }
     }
     let mut said = format!("no network socket of the app in {} looks", looks.len());
@@ -472,7 +482,7 @@ fn judge(looks: &[Look], own: &[Socket], apps: &[App]) -> Result<String, String>
         }
         said.push_str(&list);
     }
-    if let Some(socket) = sockets.iter().find(|socket| !named.contains(&socket.id)) {
+    if let Some(socket) = nameless {
         return Err(format!(
             "no list of processes has the owner of {socket}, so it may be the app"
         ));
@@ -647,9 +657,11 @@ tcp   TIME-WAIT 0   0              10.0.0.4:40023     192.0.2.1:443
         let found = looks(&text, from_nettop);
         assert_eq!(found.len(), 2);
         for (look, id) in found.iter().zip([5, 6]) {
-            assert_eq!(look.processes, [process(id, 1, name)]);
+            assert_eq!(
+                look.processes,
+                [[process(id, 1, name)], [process(id, 2, name)]]
+            );
             assert_eq!(look.sockets, [socket("tcp", 8, &format!("*:{id}"))]);
-            assert_eq!(look.again, [process(id, 2, name)]);
         }
     }
 
@@ -669,9 +681,54 @@ tcp   TIME-WAIT 0   0              10.0.0.4:40023     192.0.2.1:443
         let two = script.prints(|text| looks(text, from_ss).len() > 1);
         assert_eq!(two, Ok(true));
         for (look, id) in looks(&script.printed(), from_ss).iter().zip([1, 3]) {
-            assert_eq!(look.processes, [process(id, 1, "a")]);
+            assert_eq!(
+                look.processes,
+                [[process(id, 1, "a")], [process(id + 1, 1, "a")]]
+            );
             assert_eq!(look.sockets, [socket("udp", 7, "*:1")]);
-            assert_eq!(look.again, [process(id + 1, 1, "a")]);
+        }
+    }
+
+    /// The same for the script of macOS, also when a list of sockets has a gap, as here the first one
+    /// of the second look. Each list has what `launchctl` says too.
+    #[cfg(unix)]
+    #[test]
+    fn t_sec_002_macos_lists_the_processes_around_each_list_of_sockets() {
+        let temp = Temp::new("around");
+        let ps = "echo x >> \"$0.calls\"; echo \"$(grep -c x \"$0.calls\") 1 a\"";
+        let nettop = "echo x >> \"$0.calls\"; calls=$(grep -c x \"$0.calls\")
+            until [ -s \"${0%nettop}osascript.id\" ]; do sleep 0.05; done
+            echo \"osascript.$(cat \"${0%nettop}osascript.id\"),,\"
+            [ \"$calls\" = 2 ] || echo 'udp4 *:1<->*:*,,'
+            echo b.7,,; echo \"udp4 *:$calls<->*:*,,\"";
+        let mut sh = Command::new("sh");
+        sh.args(["-c", MACOS, "sh"]);
+        sh.args([temp.script("ps", ps), temp.script("nettop", nettop)]);
+        let launchctl = "printf 'pid/9 = {\\n\\tservices = {\\n\\t\\t42 - web\\n\\t}\\n}\\n'";
+        let launchctl = temp.script("launchctl", launchctl);
+        sh.args([
+            temp.script("pgrep", "[ \"$1\" != -P ] || echo 9"),
+            launchctl,
+        ]);
+        sh.arg(temp.script("osascript", "echo $$ > \"$0.id\""));
+        let limit = Duration::from_secs(60);
+        let left = Rc::new(Cell::new(limit));
+        let mut script = Started::new("watch", sh, &temp.0, limit, &left).unwrap();
+        let two = script.prints(|text| looks(text, from_nettop).len() > 1);
+        assert_eq!(two, Ok(true));
+        let looks = looks(&script.printed(), from_nettop);
+        for (look, lists, found) in [
+            (&looks[0], 1..=2, &[1][..]),
+            // What the list with the gap shows counts too.
+            (&looks[1], 3..=6, &[2, 3]),
+        ] {
+            let list = |id| [process(id, 1, "a"), process(42, 9, "web")];
+            let lists: Vec<_> = lists.map(list).collect();
+            assert_eq!(look.processes, lists);
+            let of_b = look.sockets.iter().filter(|socket| socket.id == 7);
+            let of_b: Vec<_> = of_b.map(|socket| socket.address.clone()).collect();
+            let found: Vec<_> = found.iter().map(|call| format!("*:{call}")).collect();
+            assert_eq!(of_b, found);
         }
     }
 
@@ -758,9 +815,8 @@ tcp   TIME-WAIT 0   0              10.0.0.4:40023     192.0.2.1:443
                 process(31, 100, WEB_VIEW),
             ];
             Look {
-                processes,
+                processes: vec![processes, again],
                 sockets,
-                again,
             }
         };
         let mut looks = vec![
@@ -777,7 +833,7 @@ tcp   TIME-WAIT 0   0              10.0.0.4:40023     192.0.2.1:443
 
     fn remove_web_view(looks: &mut [Look]) {
         for look in looks {
-            look.processes.retain(|process| process.id != 101);
+            look.processes[0].retain(|process| process.id != 101);
         }
     }
 
@@ -816,7 +872,7 @@ tcp   TIME-WAIT 0   0              10.0.0.4:40023     192.0.2.1:443
             for at in 1..4 {
                 let mut looks = seen();
                 let more = [process(102, 101, "child"), process(50, 102, "grandchild")];
-                looks[1].processes.extend(more);
+                looks[1].processes[0].extend(more);
                 let address = "10.0.0.4:7->192.0.2.1:443";
                 looks[at].sockets.push(socket("tcp", id, address));
                 let said = format!(
@@ -828,7 +884,7 @@ tcp   TIME-WAIT 0   0              10.0.0.4:40023     192.0.2.1:443
         // A second start is looked at as well.
         let mut looks = seen();
         let second = process(200, process::id(), "intellect-v2");
-        looks[1].processes.push(second);
+        looks[1].processes[0].push(second);
         looks[1].sockets.push(socket("udp", 200, "*:*"));
         let said = "`start-200` holds a network socket: udp *:* of process 200 (intellect-v2)";
         let judged = judged(&looks, &[(100, true), (200, false)]);
@@ -838,8 +894,8 @@ tcp   TIME-WAIT 0   0              10.0.0.4:40023     192.0.2.1:443
     #[test]
     fn t_sec_002_a_new_web_view_of_another_app_is_not_taken_for_ours() {
         let mut looks = seen();
-        looks[1].processes.push(process(40, 1, WEB_VIEW));
-        looks[1].processes.push(process(40, 39, WEB_VIEW));
+        looks[1].processes[0].push(process(40, 1, WEB_VIEW));
+        looks[1].processes[0].push(process(40, 39, WEB_VIEW));
         let address = "10.0.0.4:7->192.0.2.1:443";
         looks[1].sockets.push(socket("tcp", 40, address));
         assert!(judged(&looks, &[(100, true)]).is_ok());
@@ -864,7 +920,7 @@ tcp   TIME-WAIT 0   0              10.0.0.4:40023     192.0.2.1:443
         ] {
             let mut looks = seen();
             remove_web_view(&mut looks);
-            looks[1].processes.push(process(101, 100, name));
+            looks[1].processes[0].push(process(101, 100, name));
             assert_eq!(judged(&looks, &[(100, true)]).is_ok(), known, "{name}");
         }
     }
@@ -872,11 +928,9 @@ tcp   TIME-WAIT 0   0              10.0.0.4:40023     192.0.2.1:443
     #[test]
     fn t_sec_002_a_look_that_misses_what_is_there_proves_nothing() {
         for at in 0..4 {
-            let lists: [fn(&mut Look) -> &mut Vec<Process>; 2] =
-                [|look| &mut look.processes, |look| &mut look.again];
-            for list in lists {
+            for list in 0..2 {
                 let mut looks = seen();
-                list(&mut looks[at]).retain(|found| found.id != process::id());
+                looks[at].processes[list].retain(|found| found.id != process::id());
                 let refused = judged(&looks, &[(100, true)]).unwrap_err();
                 assert!(refused.contains("misses this test"), "{refused}");
             }
@@ -889,6 +943,20 @@ tcp   TIME-WAIT 0   0              10.0.0.4:40023     192.0.2.1:443
         }
     }
 
+    /// A look has more than two lists of processes when a list of sockets had a gap.
+    #[test]
+    fn t_sec_002_a_list_in_the_middle_of_a_look_has_to_be_whole_too() {
+        for (middle, whole) in [
+            (vec![process(process::id(), 1, "xtask")], true),
+            (vec![], false),
+        ] {
+            let mut looks = seen();
+            looks[1].processes.insert(1, middle);
+            let judged = judged(&looks, &[(100, true)]);
+            assert_eq!(judged.is_ok(), whole, "{judged:?}");
+        }
+    }
+
     #[test]
     fn t_sec_002_a_socket_whose_process_is_in_no_list_may_be_of_the_app() {
         let mut looks = seen();
@@ -898,10 +966,58 @@ tcp   TIME-WAIT 0   0              10.0.0.4:40023     192.0.2.1:443
         let said = format!("has the owner of tcp {address} of process 555,");
         assert!(refused.contains(&said), "{refused}");
         // A process that began between the two lists is known from the second one.
-        looks[1].again.push(process(555, 1, "another"));
+        looks[1].processes[1].push(process(555, 1, "another"));
         assert!(judged(&looks, &[(100, true)]).is_ok());
-        looks[1].again.push(process(555, 101, "ours"));
+        looks[1].processes[1].push(process(555, 101, "ours"));
         let refused = judged(&looks, &[(100, true)]).unwrap_err();
         assert!(refused.contains(" of process 555 ("), "{refused}");
+    }
+
+    /// The system gives the id of an ended process to a new one. So another program with that id
+    /// names the owner of a socket only near the time at which it was there.
+    #[test]
+    fn t_sec_002_a_process_of_another_time_does_not_name_the_owner_of_a_socket() {
+        for (seen_at, named) in [(0, false), (1, true), (2, true), (3, false)] {
+            let mut looks = seen();
+            looks[seen_at].processes[1].push(process(555, 1, "another"));
+            looks[2].sockets.push(socket("udp", 555, "*:*"));
+            let judged = judged(&looks, &[(100, true)]);
+            assert_eq!(judged.is_ok(), named, "{seen_at}: {judged:?}");
+        }
+        // Nor does a socket that looks the same and was gone in between.
+        for (gone, passes) in [(false, true), (true, false)] {
+            let mut looks = seen();
+            for (at, look) in looks.iter_mut().enumerate() {
+                if at != 1 || !gone {
+                    look.sockets.push(socket("udp", 555, "*:*"));
+                }
+            }
+            let judged = judged(&looks, &[(100, true)]);
+            assert_eq!(judged.is_ok(), passes, "{gone}: {judged:?}");
+        }
+    }
+
+    /// The same address can come back with another owner, or stand beside the first one.
+    #[test]
+    fn t_sec_002_a_socket_with_the_address_of_an_older_one_is_asked_for_its_own_owner() {
+        // Another program holds it before the app starts, and then the web view holds one too.
+        let mut looks = seen();
+        for look in &mut looks {
+            look.sockets.push(socket("udp", 30, "*:*"));
+        }
+        looks[2].sockets.push(socket("udp", 101, "*:*"));
+        let said = format!(
+            "`start-100` holds a network socket: udp *:* of process 101 ({WEB_VIEW} | intellect-v2)"
+        );
+        assert_eq!(judged(&looks, &[(100, true)]), Err(said));
+        // It was named once, went, and is there again when nobody has that id.
+        let mut looks = seen();
+        looks[1].processes[1].push(process(555, 1, "another"));
+        for at in [1, 3] {
+            looks[at].sockets.push(socket("udp", 555, "*:*"));
+        }
+        let refused = judged(&looks, &[(100, true)]).unwrap_err();
+        let said = "no list of processes has the owner of udp *:* of process 555,";
+        assert!(refused.contains(said), "{refused}");
     }
 }
