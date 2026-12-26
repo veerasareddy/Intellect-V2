@@ -1,0 +1,416 @@
+//! What a proposal has to pass, and what is asked once more before its order leaves (30 §2).
+
+use super::{Core, Fault, World, wired};
+use crate::config_authority::EffectiveConfig;
+use crate::mode_controller::Action;
+use intellect_core::contract::{ContractId, TickGrid, VenueContractRef};
+use intellect_core::enums::{Book, WealthPlan};
+use intellect_core::event::{DefinitionId, Event, Record, Stream};
+use intellect_core::id::{EventId, IdempotencyKey};
+use intellect_core::market_types::{Quote, Unqualified};
+use intellect_core::num::{Pct, Px};
+use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
+use intellect_core::scope::AccountRef;
+use intellect_core::signal_types::{
+    Decision, EntryBasis, Gate, GateRecord, Outcome, ScannerRef, StrategyRef, TradeProposal,
+    Verdict,
+};
+use intellect_core::time::MonoNs;
+use market::quotes::mid;
+use std::mem;
+use std::sync::Arc;
+use std::time::Duration;
+use trading::account::{Refusal, Step, not_ready};
+use trading::risk::Now;
+use trading::risk::approve::{Asked, Automated, RiskAuthority, void};
+use trading::risk::intent::PlanStep;
+use trading::signal::decision::Proposed;
+use trading::signal::scan::Gated;
+use trading::signal::select::not_qualified;
+
+/// What a strategy wants, with what the same configuration says about it.
+#[derive(Debug)]
+pub struct Offer {
+    pub proposed: Proposed,
+    /// When it was decided, by the clock that nobody sets back. Set once: a proposal that was sent
+    /// back does not get younger by it.
+    pub decided: MonoNs,
+    /// The configuration that the proposal names. A trade that comes of it exits by its values. Take
+    /// it from `InForce` once, for the proposal and for this: a second look can find a later one.
+    pub config: Arc<EffectiveConfig>,
+    /// The account of the environment in force. Its capital judges the entry, also in Dry Run.
+    pub account: AccountRef,
+    /// `lane.{lane}.per_trade_risk_pct`, in percent.
+    pub risk_pct: Option<Pct>,
+    /// The hard stop of its shield, as a share of the premium.
+    pub hard_stop: Pct,
+    pub plan_step: PlanStep,
+    pub wealth_plan: WealthPlan,
+}
+
+/// What an entry was approved by, as far as it is asked again at its release.
+pub(super) struct Terms {
+    approved: Now,
+    strategy: StrategyRef,
+    scanner: ScannerRef,
+    contract: ContractId,
+    basis: EntryBasis,
+    /// What its price was made from: the bid, the middle or the ask at the proposal.
+    quoted: Option<Px>,
+    ticks: TickGrid,
+    /// The account whose capital has judged it. In Dry Run it is not the one of the order.
+    pub capital: AccountRef,
+    pub book: Book,
+}
+
+/// Why a proposal goes no further.
+enum Ended {
+    Decision(Box<Decision>),
+    Fault(Fault),
+}
+
+impl From<Box<Decision>> for Ended {
+    fn from(decision: Box<Decision>) -> Self {
+        Self::Decision(decision)
+    }
+}
+
+impl From<Fault> for Ended {
+    fn from(fault: Fault) -> Self {
+        Self::Fault(fault)
+    }
+}
+
+impl Core {
+    /// Judges a proposal to its end, in one step: no other work of the core comes in between. The
+    /// Decision stands in the journal before the trade that it made, and in the same item.
+    /// `kept_by` names what it had to wait for.
+    pub(super) fn judge(
+        &mut self,
+        offer: Offer,
+        kept_by: Option<&'static str>,
+    ) -> Result<Box<Decision>, Fault> {
+        let now = self.now();
+        // The signal was heard under the switch of its own moment. The order goes by this one.
+        let book = self.world.modes.automated_book();
+        // An account that refuses the entry can have decided a cancel or an exit in the same step.
+        // So the step is kept whatever becomes of the proposal.
+        let mut step = Step::default();
+        let passed = self.pass_the_gates(offer, kept_by, book, now, &mut step);
+        let (mut decision, terms) = match passed {
+            Err(Ended::Fault(fault)) => return Err(fault),
+            Err(Ended::Decision(decision)) => (decision, None),
+            Ok((decision, terms)) => (decision, Some(terms)),
+        };
+        decision.book = book;
+        let decided = Record {
+            event_id: EventId::draw(&mut *self.ids, now.ts_ns)?,
+            stream: Stream::System,
+            ts_ns: now.ts_ns,
+            mono_ns: now.mono_ns,
+            causation_id: None,
+            correlation_id: None,
+            idempotency_key: IdempotencyKey::of(decision.decision_id.as_bytes()),
+            event: Event::DecisionRecorded((*decision).clone()),
+        };
+        step.records.insert(0, decided);
+        self.keep(step, terms);
+        Ok(decision)
+    }
+
+    fn pass_the_gates(
+        &mut self,
+        offer: Offer,
+        kept_by: Option<&'static str>,
+        book: Book,
+        now: Now,
+        step: &mut Step,
+    ) -> Result<(Box<Decision>, Box<Terms>), Ended> {
+        let market = Arc::clone(&self.world.market);
+        let proposal = offer.proposed.proposal().clone();
+        let mut proposed = offer.proposed;
+        let since = Now {
+            ts_ns: proposal.market.at,
+            mono_ns: offer.decided,
+        };
+        if let Some(late) = self.world.is_too_late(since, kept_by, now) {
+            proposed = proposed.pass(late, &market)?;
+        }
+        let plan = self.world.plan_version(&proposal);
+        let proposed = proposed.pass(plan, &market)?;
+        let mut proposed = proposed.pass(live_approval(book), &market)?;
+
+        let asked = Asked::Strategy(Automated {
+            proposal: proposal.clone(),
+            account: offer.account.clone(),
+            plan_epoch: self.world.plan_epoch(),
+            risk_pct: offer.risk_pct,
+            hard_stop: offer.hard_stop,
+            plan_step: offer.plan_step,
+            wealth_plan: offer.wealth_plan,
+        });
+        // The step in which the account takes the entry already asks for its ladder and its shield.
+        let version = proposal.config.number;
+        (self.world.values).keep(version, offer.config.settings());
+        let can_record = self.can_record();
+        let (world, seats) = (&self.world, &mut self.seats);
+        let mut judged =
+            world.lend(|sources| RiskAuthority.judge(asked, book, now, seats, sources));
+        for gated in mem::take(&mut judged.gates) {
+            proposed = proposed.pass(gated, &market)?;
+        }
+        proposed.receipt.resolved.append(&mut judged.resolved);
+
+        let terms = Terms::of(&proposal, offer.account, book, now, world);
+        for gated in world.operational(&proposal, &terms, now) {
+            proposed = proposed.pass(gated, &market)?;
+        }
+        let venue = world.venue;
+        let refused = |state| Step {
+            refused: Some(Refusal::Because(not_ready(venue, state))),
+            ..Step::default()
+        };
+        let name = proposal.contract.to_string();
+        let reference = VenueContractRef::new(venue, &name, proposal.series_version);
+        *step = match (judged.approval, reference) {
+            _ if !world.is_connected => refused("it is not connected"),
+            (Some(approval), Ok(reference)) => {
+                let (ids, venue) = (&mut *self.ids, &mut *self.venue);
+                let step = wired(world, ids, venue, can_record, |wiring| {
+                    approval.hand_over(reference, None, wiring)
+                });
+                step.map_err(Fault::from)?
+            }
+            _ => refused("it cannot take this entry"),
+        };
+        for gated in taken_by_the_account(step, world) {
+            proposed = proposed.pass(gated, &market)?;
+        }
+        let terms = terms.map_err(|_| Fault::NotKnown)?;
+        Ok((proposed.approve(&market), Box::new(terms)))
+    }
+}
+
+impl World {
+    /// The gate that ends a proposal whose market is older than an approval holds. That market is
+    /// gone, and nobody approves it. One that was sent back and is offered again is as old as its
+    /// market and its decision, and not as its last call.
+    fn is_too_late(&self, since: Now, kept_by: Option<&str>, now: Now) -> Option<Gated> {
+        let (age, state) = match age(since, now) {
+            Ok(age) if age <= self.approval_holds() => return None,
+            Ok(age) => {
+                let kept_by = kept_by.unwrap_or("its turn");
+                let state = format!("this trade had waited too long for {kept_by}");
+                (age, state)
+            }
+            Err(SetBack { awake }) => (awake, format!("{SET_BACK} old this trade is")),
+        };
+        let values = [
+            ("venue", EvidenceValue::Text(self.venue.to_string())),
+            ("waited_ms", EvidenceValue::Integer(age / 1_000_000)),
+        ];
+        let reason = not_ready(self.venue, &state);
+        Some(gated(Gate::VenueReady, values, Some(reason)))
+    }
+
+    fn approval_holds(&self) -> i64 {
+        let config = self.in_force.now();
+        ns(config.settings().risk_intent_ttl_ms)
+    }
+
+    /// The account ends an approval by the clock of the day alone. This is for the clock that was
+    /// set back since.
+    fn end_of_approval(&self, approved: Now, now: Now) -> Option<Reason> {
+        match age(approved, now) {
+            Ok(age) => {
+                let late = age - self.approval_holds();
+                let late_ms = [("late_ms", EvidenceValue::Integer(late / 1_000_000))];
+                (late >= 0).then(|| Reason::new(ReasonCode::IntentExpired, late_ms))
+            }
+            Err(SetBack { .. }) => {
+                let state = format!("{SET_BACK} long ago this trade was approved");
+                Some(not_ready(self.venue, &state))
+            }
+        }
+    }
+
+    fn plan_version(&self, proposal: &TradeProposal) -> Gated {
+        let refusal = self.plan.allows(&proposal.strategy, &proposal.scanner);
+        let epoch = i64::try_from(self.plan_epoch()).unwrap_or(i64::MAX);
+        let values = [("plan_epoch", EvidenceValue::Integer(epoch))];
+        gated(Gate::PlanVersion, values, refusal.err())
+    }
+
+    /// The gates of the account that need the modes and the market. Its other ones are its own.
+    fn operational(
+        &self,
+        proposal: &TradeProposal,
+        terms: &Result<Terms, Reason>,
+        now: Now,
+    ) -> [Gated; 3] {
+        let mode = self.modes.permits(Action::AutomatedEntry);
+        let quote = self.quote(&proposal.contract, now);
+        let quoted = quote.as_ref().ok();
+        let quoted = quoted.and_then(|quote| price(proposal.entry.basis, quote));
+        let moved = match terms {
+            Ok(terms) => terms.has_moved(quoted),
+            Err(reason) => Some(reason.clone()),
+        };
+        let at = |price: Option<Px>| price.map_or(EvidenceValue::Absent, EvidenceValue::Price);
+        let prices = [
+            ("price", at(quoted)),
+            ("limit", at(Some(proposal.entry.limit))),
+        ];
+        [
+            gated(Gate::Mode, [], mode.err()),
+            gated(Gate::QuoteQualified, [("price", at(quoted))], quote.err()),
+            gated(Gate::PriceBand, prices, moved),
+        ]
+    }
+
+    /// Why an entry that was approved by these terms must not leave any more.
+    pub(super) fn has_changed(&self, terms: &Terms, now: Now) -> Option<Reason> {
+        if let Some(reason) = self.end_of_approval(terms.approved, now) {
+            return Some(reason);
+        }
+        // The entry of a strategy that was only edited goes on under its own version. A pause or an
+        // archive ends it (12 §9.5).
+        let id = DefinitionId::Strategy(terms.strategy.id.clone());
+        let members = self.plan.activated().map(|plan| plan.members.iter());
+        let runs = members.is_some_and(|mut all| all.any(|own| own.id == id && !own.paused));
+        match self.plan.allows(&terms.strategy, &terms.scanner) {
+            Err(reason) if !runs => return Some(reason),
+            _ => {}
+        }
+        match self.quote(&terms.contract, now) {
+            Err(reason) => Some(reason),
+            Ok(quote) => terms.has_moved(price(terms.basis, &quote)),
+        }
+    }
+
+    /// The newest quote of a contract, when an order may be sent on it.
+    fn quote(&self, contract: &ContractId, now: Now) -> Result<Quote, Reason> {
+        let refused = |why| not_qualified(contract, why);
+        let shown = self.shown.get(contract).ok_or(Unqualified::Warming);
+        let (state, taken) = shown.map_err(refused)?;
+        state.qualified.map_err(refused)?;
+        // Its verdict is of the moment in which the market thread made it. When that thread has
+        // stood still since, or the computer has slept, no price is good until it makes a new one.
+        let config = self.in_force.now();
+        let most = ns(config.settings().md_exec_quote_max_age_ms);
+        match age(*taken, now) {
+            Ok(age) if age <= most => Ok(state.quote),
+            _ => Err(refused(Unqualified::Unconfirmed)),
+        }
+    }
+}
+
+/// The start of a sentence that goes on with "old" or "long ago".
+const SET_BACK: &str = "the clock of this computer was set back, so nobody knows how";
+
+/// The clock of the day is behind the moment that is asked about, so nobody knows how long ago that
+/// was.
+struct SetBack {
+    /// What the other clock says. It may stand still while the computer sleeps.
+    awake: i64,
+}
+
+/// How long ago that was, in nanoseconds: by the clock that says more. One of them may stand still
+/// during a sleep, and the other one can be set back.
+fn age(then: Now, now: Now) -> Result<i64, SetBack> {
+    let awake = now.mono_ns.0.saturating_sub(then.mono_ns.0);
+    let by_the_day = now.ts_ns.0.saturating_sub(then.ts_ns.0);
+    if by_the_day < 0 {
+        return Err(SetBack { awake });
+    }
+    Ok(by_the_day.max(awake))
+}
+
+fn ns(time: Duration) -> i64 {
+    i64::try_from(time.as_nanos()).unwrap_or(i64::MAX)
+}
+
+impl Terms {
+    fn of(
+        proposal: &TradeProposal,
+        capital: AccountRef,
+        book: Book,
+        approved: Now,
+        world: &World,
+    ) -> Result<Self, Reason> {
+        let series = world.series(&proposal.contract, proposal.series_version)?;
+        let basis = proposal.entry.basis;
+        Ok(Self {
+            approved,
+            strategy: proposal.strategy.clone(),
+            scanner: proposal.scanner.clone(),
+            contract: proposal.contract.clone(),
+            basis,
+            quoted: price(basis, &proposal.market.quote),
+            ticks: series.tick_grid,
+            capital,
+            book,
+        })
+    }
+
+    /// The reason when what the price was made from has moved by more than one tick (30 §3).
+    fn has_moved(&self, now: Option<Px>) -> Option<Reason> {
+        match self.quoted.zip(now) {
+            Some((then, now)) => void(then, now, &self.ticks),
+            None => Some(not_qualified(&self.contract, Unqualified::SideMissing)),
+        }
+    }
+}
+
+fn price(basis: EntryBasis, quote: &Quote) -> Option<Px> {
+    match basis {
+        EntryBasis::Bid => quote.bid.map(|side| side.value.price),
+        EntryBasis::Ask => quote.ask.map(|side| side.value.price),
+        EntryBasis::Mid => mid(quote),
+    }
+}
+
+/// A version without an approval goes to the simulator and is not refused (DRY-11).
+fn live_approval(book: Book) -> Gated {
+    let values = [
+        ("live_approved", EvidenceValue::Text("no".to_owned())),
+        ("book", EvidenceValue::Text(book.to_string())),
+    ];
+    gated(Gate::LiveApproval, values, None)
+}
+
+/// The venue and the intent, by the answer of the account.
+fn taken_by_the_account(step: &Step, world: &World) -> [Gated; 2] {
+    let refusal = step.refused.as_ref().map(|refused| match refused {
+        Refusal::Because(reason) => reason.clone(),
+        _ => not_ready(world.venue, "its account did not take the entry"),
+    });
+    let venue = [("venue", EvidenceValue::Text(world.venue.to_string()))];
+    [
+        gated(Gate::VenueReady, venue, refusal),
+        // It is handed over in the moment of its approval, so it has not run out. The release asks
+        // that again.
+        gated(Gate::IntentValid, [], None),
+    ]
+}
+
+fn gated<const N: usize>(
+    gate: Gate,
+    values: [(&str, EvidenceValue); N],
+    refusal: Option<Reason>,
+) -> Gated {
+    let verdict = match refusal {
+        None => Verdict::Pass,
+        Some(_) => Verdict::Fail,
+    };
+    let values = values.map(|(name, value)| (name.to_owned(), value));
+    Gated {
+        record: GateRecord {
+            gate,
+            verdict,
+            values: values.into(),
+            conditions: Vec::new(),
+        },
+        ended: refusal.map(Outcome::Suppressed),
+    }
+}

@@ -236,6 +236,28 @@ pub struct Closed {
     pub next_open: Option<String>,
 }
 
+impl Closed {
+    fn reason(&self, underlying: UnderlyingId, next_step: &str) -> Reason {
+        let text = EvidenceValue::Text;
+        let not_known = |what: &str| format!("a {what} that is not known yet");
+        let ended = self.ended.map(|date| date.to_string());
+        let next_open = self.next_open.clone();
+        let evidence = [
+            ("instrument", text(underlying.to_string())),
+            (
+                "session_date",
+                text(ended.unwrap_or_else(|| not_known("date"))),
+            ),
+            (
+                "next_open",
+                text(next_open.unwrap_or_else(|| not_known("time"))),
+            ),
+            ("next_step", text(next_step.to_owned())),
+        ];
+        Reason::new(ReasonCode::SessionClosed, evidence)
+    }
+}
+
 /// The settings that say how long the account waits.
 #[derive(Clone, Copy, Debug)]
 pub struct Waits {
@@ -543,7 +565,9 @@ impl Account {
     fn against_the_release(&self, record: EventId, turn: &Turn) -> Option<Reason> {
         let (order_id, qty) = self.orders.quantity_of(record)?;
         let over_the_bound = self.bound().against(order_id, qty);
-        over_the_bound.or_else(|| turn.expired(self.orders.end_of_raise(record)?))
+        over_the_bound
+            .or_else(|| self.orders.reason_against_release(record, turn))
+            .or_else(|| turn.expired(self.orders.end_of_raise(record)?))
     }
 
     fn enter(
@@ -818,7 +842,7 @@ const fn name_of(venue: VenueId) -> &'static str {
 }
 
 /// `state` goes on with the sentence "{venue} is not ready: ".
-pub(crate) fn not_ready(venue: VenueId, state: &str) -> Reason {
+pub fn not_ready(venue: VenueId, state: &str) -> Reason {
     let text = |text: &str| EvidenceValue::Text(text.to_owned());
     let evidence = [("venue", text(name_of(venue))), ("state", text(state))];
     Reason::new(ReasonCode::VenueNotReady, evidence)

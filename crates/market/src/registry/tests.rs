@@ -640,6 +640,27 @@ fn t_areq_032_a_moment_has_another_time_in_each_zone() {
 }
 
 #[test]
+fn a_moment_has_the_date_of_its_zone_at_night_too() {
+    let shown = |zone: &str, at: &str| super::date(&zone.parse().unwrap(), utc(at));
+    for (zone, at, expected) in [
+        (
+            "America/New_York",
+            "2027-01-15T04:59:59.999999999Z",
+            "20270114",
+        ),
+        ("America/New_York", "2027-01-15T05:00:00Z", "20270115"),
+        ("America/New_York", "2027-07-15T03:59:59Z", "20270714"),
+        ("America/New_York", "2027-07-15T04:00:00Z", "20270715"),
+        // A Sunday.
+        ("America/New_York", "2027-01-17T12:00:00Z", "20270117"),
+        ("Asia/Tokyo", "2027-01-15T15:00:00Z", "20270116"),
+    ] {
+        assert_eq!(shown(zone, at), Some(date(expected)), "{zone} {at}");
+    }
+    assert_eq!(shown("America/Nowhere", "2027-01-15T14:35:00Z"), None);
+}
+
+#[test]
 fn the_session_moves_on_when_the_regular_hours_end() {
     let registry = shipped();
     let next = |id, now: &str| registry.session(id, utc(now)).map(|session| session.date);

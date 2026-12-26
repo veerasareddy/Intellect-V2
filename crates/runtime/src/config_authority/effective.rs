@@ -141,7 +141,14 @@ impl InForce {
 #[cfg(test)]
 impl InForce {
     pub(crate) fn shipped() -> Self {
-        Self::new(EffectiveConfig::of(&Self::first_version()).unwrap())
+        Self::shipped_but(super::Values::new()).unwrap()
+    }
+
+    /// The shipped values with these in their place. `None` when that is no whole configuration.
+    pub(crate) fn shipped_but(changes: super::Values) -> Option<Self> {
+        let mut latest = Self::first_version();
+        latest.values.extend(changes);
+        EffectiveConfig::of(&latest).map(Self::new)
     }
 
     /// Puts the shipped values in force, with this one in its place.
@@ -150,6 +157,11 @@ impl InForce {
         let before = latest.values.insert(id.to_owned(), value);
         assert!(before.is_some(), "{id}");
         self.replace(EffectiveConfig::of(&latest).unwrap());
+    }
+
+    /// A value is about to take effect everywhere.
+    pub(crate) fn hold_everywhere(&self) {
+        self.hold(vec![Scope::Platform]);
     }
 
     fn first_version() -> Latest {
