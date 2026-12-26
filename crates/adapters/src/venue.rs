@@ -32,6 +32,10 @@ pub trait ExecutionVenue: Send {
     fn send(&mut self, command: DurableCommand);
 
     /// Asks the venue. A question changes nothing there, so it needs no record.
+    ///
+    /// The answer names the number of its question. An adapter whose venue has no numbers asks one
+    /// question of a kind at a time and names the oldest that is open. It never gives an answer a
+    /// higher number than that of its question: the engine would take it for newer than it is.
     fn ask(&mut self, query: VenueQuery);
 
     /// The next event, in the order in which they came. `None` when there is none now.
@@ -48,7 +52,7 @@ mod tests {
     use intellect_core::signal_types::OrderPrice;
     use intellect_core::time::{MonoNs, TsNs};
     use intellect_core::trading_types::{
-        OrderClass, OrderContract, OrderLookup, OrderReport, OrderTerms, ReplaceMode, ReportSource,
+        OrderClass, OrderContract, OrderLookup, OrderReport, OrderTerms, QuestionNo, ReplaceMode,
         ReportedContract, ReportedIds, ReportedStatus, ReportedTerms, TimeInForce, VenueCommand,
         VenueOrder, VenueReport,
     };
@@ -64,7 +68,12 @@ mod tests {
     }
 
     impl Accepting {
-        fn working(&mut self, order: &VenueOrder, terms: Option<ReportedTerms>) {
+        fn working(
+            &mut self,
+            order: &VenueOrder,
+            answer_to: Option<QuestionNo>,
+            terms: Option<ReportedTerms>,
+        ) {
             let report = OrderReport {
                 account: order.account.clone(),
                 order_id: Some(order.order_id),
@@ -72,7 +81,7 @@ mod tests {
                     native_order_id: order.identity.native_order_id.clone(),
                     ..ReportedIds::default()
                 },
-                source: ReportSource::Stream,
+                answer_to,
                 terms,
                 filled: None,
                 status: ReportedStatus::Working,
@@ -124,15 +133,15 @@ mod tests {
                         price: Some(terms.price),
                         placed_ts: None,
                     };
-                    self.working(order, Some(terms));
+                    self.working(order, None, Some(terms));
                 }
                 VenueCommand::Cancel { .. } | VenueCommand::Replace { .. } => {}
             }
         }
 
         fn ask(&mut self, query: VenueQuery) {
-            if let VenueQuery::Order(order) = query {
-                self.working(&order, None);
+            if let VenueQuery::Order { no, order } = query {
+                self.working(&order, Some(no), None);
             }
         }
 
@@ -208,14 +217,18 @@ mod tests {
             },
         };
         venue.send(DurableCommand::after_durable_record(place));
-        venue.ask(VenueQuery::Order(order));
+        let no = QuestionNo(7);
+        venue.ask(VenueQuery::Order { no, order });
 
-        for shows_terms in [true, false] {
+        for (shows_terms, answer_to) in [(true, None), (false, Some(no))] {
             let Some(VenueReport::Order(report)) = venue.next_event().map(|event| event.report)
             else {
                 panic!("no report of an order");
             };
-            assert_eq!(report.order_id, Some(order_id));
+            assert_eq!(
+                (report.order_id, report.answer_to),
+                (Some(order_id), answer_to)
+            );
             assert_eq!(report.ids.native_order_id, native("1"));
             assert_eq!(report.status, ReportedStatus::Working);
             let holding = report.terms.and_then(|terms| terms.contract.holding);

@@ -28,7 +28,7 @@ use intellect_core::time::{Clock, MonoNs, TsNs};
 use intellect_core::trading_types::{
     AccountSummary, ClientRef, ConnectionChange, DurableCommand, ExecutionReport, ExpiryOutcome,
     ExpiryReport, FeeReport, NativeId, NativeOrderIdentity, OrderContract, OrderLookup,
-    OrderReport, OrderTerms, PositionReport, ReplaceMode, ReportSource, ReportedContract,
+    OrderReport, OrderTerms, PositionReport, QuestionNo, ReplaceMode, ReportedContract,
     ReportedIds, ReportedStatus, VenueCapabilities, VenueCommand, VenueEvent, VenueOrder,
     VenueQuery, VenueReport, VenueText,
 };
@@ -641,48 +641,64 @@ impl SimBroker {
         let account = self.settings.account.clone();
         let known = self.settings.capabilities.knows_ended_orders;
         let stated = |order: &&Order| !names_nothing && (known || order.works());
-        let report = match query {
-            VenueQuery::Order(order) => VenueReport::Order(self.look_up(at, order, names_nothing)),
-            VenueQuery::Orders(asked) if *asked == account => VenueReport::Orders {
-                orders: self
-                    .orders
-                    .iter()
-                    .filter(|order| order.account == account)
-                    .filter(stated)
-                    // The question is about no order, and the ids say whose it is.
-                    .map(|order| self.report(order, ReportSource::Query, at))
-                    .collect(),
-                account,
-            },
-            VenueQuery::Positions(asked) if *asked == account => VenueReport::Positions {
-                account,
-                source: ReportSource::Query,
-                positions: self
-                    .account
-                    .ever_held()
-                    .iter()
-                    .filter(|_| !names_nothing)
-                    .map(|holding| self.position(holding))
-                    .collect(),
-            },
+        let (no, report) = match query {
+            VenueQuery::Order { no, order } => {
+                let report = OrderReport {
+                    answer_to: Some(*no),
+                    ..self.look_up(at, order, names_nothing)
+                };
+                (*no, VenueReport::Order(report))
+            }
+            VenueQuery::Orders { no, account: asked } if *asked == account => {
+                let report = VenueReport::Orders {
+                    answer_to: *no,
+                    orders: self
+                        .orders
+                        .iter()
+                        .filter(|order| order.account == account)
+                        .filter(stated)
+                        // The question is about no order, and the ids say whose it is.
+                        .map(|order| self.report(order, at))
+                        .collect(),
+                    account,
+                };
+                (*no, report)
+            }
+            VenueQuery::Positions { no, account: asked } if *asked == account => {
+                let report = VenueReport::Positions {
+                    answer_to: Some(*no),
+                    account,
+                    positions: self
+                        .account
+                        .ever_held()
+                        .iter()
+                        .filter(|_| !names_nothing)
+                        .map(|holding| self.position(holding))
+                        .collect(),
+                };
+                (*no, report)
+            }
             VenueQuery::AccountSummary(asked) if *asked == account && !names_nothing => {
-                self.summary(at)
+                let summary = self.summary(at);
+                self.tell(at, summary);
+                return;
             }
             VenueQuery::Executions {
+                no,
                 account: asked,
                 since,
             } if *asked == account => {
-                self.answer_executions(at, *since, names_nothing);
+                self.answer_executions(at, *no, *since, names_nothing);
                 return;
             }
             // Nothing is known of another account, and an empty answer would say that it is empty.
             _ => return,
         };
-        self.tell(at, report);
+        self.tell_answer(at, no, report);
     }
 
     /// The fees come with the executions, because a lost report can be one of a fee.
-    fn answer_executions(&mut self, at: Moment, since: TsNs, names_nothing: bool) {
+    fn answer_executions(&mut self, at: Moment, no: QuestionNo, since: TsNs, names_nothing: bool) {
         let since = TsNs(since.0.max(self.started));
         let executions = self.executions.iter();
         let executions: Vec<_> = executions
@@ -694,14 +710,13 @@ impl SimBroker {
             executions.any(|report| report.key.native_exec_id() == fees.key.native_exec_id())
         };
         let fees: Vec<_> = self.fees.iter().filter(of_these).cloned().collect();
-        self.tell(
-            at,
-            VenueReport::Executions {
-                account: self.settings.account.clone(),
-                since,
-                executions,
-            },
-        );
+        let report = VenueReport::Executions {
+            answer_to: no,
+            account: self.settings.account.clone(),
+            since,
+            executions,
+        };
+        self.tell_answer(at, no, report);
         if self.faults.late_fees.is_none() {
             for fees in fees {
                 self.tell(at, VenueReport::Fees(fees));
@@ -718,7 +733,7 @@ impl SimBroker {
         if let Some(order) = found.filter(|_| !names_nothing) {
             return OrderReport {
                 order_id: Some(asked.order_id),
-                ..self.report(order, ReportSource::Query, at)
+                ..self.report(order, at)
             };
         }
         // Only who would know the order can say that it never came: not without an id to go by, and
@@ -732,7 +747,7 @@ impl SimBroker {
             } else {
                 ReportedStatus::NotFound
             },
-            ..unknown(asked, ReportSource::Query, at)
+            ..unknown(asked, at)
         }
     }
 
@@ -761,8 +776,8 @@ impl SimBroker {
         ExecKey::new(self.settings.account.clone(), id, NonZeroU32::MIN).ok()
     }
 
-    fn report(&self, order: &Order, source: ReportSource, at: Moment) -> OrderReport {
-        let mut report = order.report(source, TsNs(at.ts));
+    fn report(&self, order: &Order, at: Moment) -> OrderReport {
+        let mut report = order.report(TsNs(at.ts));
         report.filled = report.filled.filter(|_| !self.faults.quantities_withheld);
         report
     }
@@ -809,6 +824,11 @@ impl SimBroker {
         }
     }
 
+    fn tell_answer(&mut self, at: Moment, no: QuestionNo, report: VenueReport) {
+        self.faults.remember_answer(no, &report);
+        self.tell(at, report);
+    }
+
     fn tell_connection(&mut self, at: Moment, change: ConnectionChange) {
         let venue = self.settings.account.venue();
         let report = VenueReport::Connection { venue, change };
@@ -828,7 +848,7 @@ impl SimBroker {
         let named = order.ours && (is_answer || self.sends_references());
         OrderReport {
             order_id: named.then_some(order.order_id),
-            ..self.report(order, ReportSource::Stream, at)
+            ..self.report(order, at)
         }
     }
 
@@ -855,8 +875,8 @@ impl SimBroker {
         }
         let known = self.find(sent).and_then(|index| self.orders.get(index));
         let report = match known {
-            Some(order) => self.report(order, ReportSource::Stream, at),
-            None => unknown(sent, ReportSource::Stream, at),
+            Some(order) => self.report(order, at),
+            None => unknown(sent, at),
         };
         let report = OrderReport {
             order_id: Some(sent.order_id),
@@ -885,8 +905,8 @@ impl SimBroker {
     /// Tells of the positions that changed, and of the account after it (30 §3).
     fn tell_account(&mut self, at: Moment, changed: &[Holding]) {
         let report = VenueReport::Positions {
+            answer_to: None,
             account: self.settings.account.clone(),
-            source: ReportSource::Stream,
             positions: changed.iter().map(|held| self.position(held)).collect(),
         };
         self.tell(at, report);
@@ -912,12 +932,12 @@ fn reported(holding: &Holding) -> ReportedContract {
 }
 
 /// What a venue says of an order that it does not have.
-fn unknown(asked: &VenueOrder, source: ReportSource, at: Moment) -> OrderReport {
+fn unknown(asked: &VenueOrder, at: Moment) -> OrderReport {
     OrderReport {
         account: asked.account.clone(),
         order_id: Some(asked.order_id),
         ids: ReportedIds::default(),
-        source,
+        answer_to: None,
         terms: None,
         filled: None,
         status: ReportedStatus::NotFound,
@@ -1068,8 +1088,8 @@ mod tests {
     use intellect_core::time::{MonoNs, TsNs, VirtualClock};
     use intellect_core::trading_types::{
         ConnectionChange, Delivery, ExpiryOutcome, OrderClass, OrderContract, OrderLookup,
-        OrderReport, OrderTerms, RejectClass, ReplaceMode, ReportSource, ReportedStatus,
-        TimeInForce, VenueCommand, VenueOrder, VenueReport,
+        OrderReport, OrderTerms, RejectClass, ReplaceMode, ReportedStatus, TimeInForce,
+        VenueCommand, VenueOrder, VenueReport,
     };
     use std::num::NonZeroU32;
 
@@ -1096,6 +1116,32 @@ mod tests {
 
     pub fn account(number: &str) -> AccountRef {
         AccountRef::new(VenueId::Sim, Environment::Paper, number).unwrap()
+    }
+
+    /// The number of a question that is the only one of its test.
+    const NO: QuestionNo = QuestionNo(1);
+
+    pub fn look_up(no: QuestionNo, order: &VenueOrder) -> VenueQuery {
+        let order = order.clone();
+        VenueQuery::Order { no, order }
+    }
+
+    pub fn all_orders(number: &str) -> VenueQuery {
+        let account = account(number);
+        VenueQuery::Orders { no: NO, account }
+    }
+
+    pub fn positions(no: QuestionNo, number: &str) -> VenueQuery {
+        let account = account(number);
+        VenueQuery::Positions { no, account }
+    }
+
+    pub fn executions(number: &str, since: i64) -> VenueQuery {
+        VenueQuery::Executions {
+            no: NO,
+            account: account(number),
+            since: TsNs(since),
+        }
     }
 
     pub fn settings() -> SimSettings {
@@ -1362,7 +1408,7 @@ mod tests {
 
         /// What a lookup says of an order.
         pub fn look_up(&mut self, order: &VenueOrder) -> OrderReport {
-            let mut answer = self.answer(VenueQuery::Order(order.clone()));
+            let mut answer = self.answer(look_up(NO, order));
             match (answer.pop().map(|event| event.report), answer.len()) {
                 (Some(VenueReport::Order(report)), 0) => report,
                 other => panic!("{other:?}"),
@@ -1460,8 +1506,11 @@ mod tests {
                 summary.cash.unwrap().amount_text()
             ),
             VenueReport::Positions {
-                source, positions, ..
+                answer_to,
+                positions,
+                ..
             } => {
+                let way = answer_to.map_or("STREAM", |_| "QUERY");
                 let all = positions.iter().map(|position| {
                     // Nothing that is held has no cost.
                     assert_eq!(position.avg_cost.is_none(), position.qty == Qty::new(0));
@@ -1469,7 +1518,7 @@ mod tests {
                     let cost = cost.unwrap_or_default();
                     format!(" {} {}{cost}", position.contract.native, position.qty)
                 });
-                format!("positions {source}{}", all.collect::<String>())
+                format!("positions {way}{}", all.collect::<String>())
             }
             VenueReport::Orders { orders, .. } => {
                 let all = orders
@@ -1976,7 +2025,7 @@ mod tests {
             bench.at(250).told(),
             ["250 order 1 Rejected Permanent 0/1 BUY @ 4.10 WRONG_ACCOUNT"]
         );
-        let all = bench.answer(VenueQuery::Orders(account("RUN1")));
+        let all = bench.answer(all_orders("RUN1"));
         assert_eq!(all.iter().map(line).collect::<Vec<_>>(), ["500 all orders"]);
     }
 
@@ -2086,7 +2135,7 @@ mod tests {
         assert_eq!(bench.broker.hold(put(), Qty::new(-3), px("1.00")), Ok(()));
         let again = bench.broker.hold(put(), Qty::new(-3), px("1.00"));
         assert_eq!(again, Err(SimError::AlreadyHeld));
-        let positions = bench.answer(VenueQuery::Positions(account("RUN1")));
+        let positions = bench.answer(positions(NO, "RUN1"));
         assert_eq!(
             positions.iter().map(line).collect::<Vec<_>>(),
             [format!(
@@ -2134,7 +2183,7 @@ mod tests {
     fn an_answer_names_what_was_held_before_with_a_zero() {
         let mut bench = Bench::new();
         let holds = |bench: &mut Bench| {
-            let answer = bench.answer(VenueQuery::Positions(account("RUN1")));
+            let answer = bench.answer(positions(NO, "RUN1"));
             let lines: Vec<_> = answer.iter().map(line).collect();
             let [line] = lines.as_slice() else {
                 panic!("{lines:?}");
@@ -2467,7 +2516,7 @@ mod tests {
             [works, ended, never].map(|order| {
                 let report = bench.look_up(&order);
                 assert_eq!(report.order_id, Some(order.order_id));
-                assert_eq!(report.source, ReportSource::Query);
+                assert_eq!(report.answer_to, Some(NO));
                 match report.status {
                     ReportedStatus::Rejected { .. } => "rejected",
                     ReportedStatus::Working => "working",
@@ -2660,7 +2709,7 @@ mod tests {
             let by_itself = id.filter(|_| lookup == ByClientRef);
             assert_eq!(named(bench.at(LAST_TRADE)).0, [by_itself], "{lookup}");
             // A question about all orders is about none of them.
-            let all = bench.answer(VenueQuery::Orders(account("RUN1")));
+            let all = bench.answer(all_orders("RUN1"));
             let VenueReport::Orders { orders, .. } = &all[0].report else {
                 panic!("{all:?}");
             };
@@ -2714,20 +2763,16 @@ mod tests {
         bench.at(1);
         bench.place(Buy, 2, "4.10");
         bench.at(300).told();
-        let run = || account("RUN1");
         let answer = |bench: &mut Bench, query| {
             let events = bench.answer(query);
             let lines: Vec<_> = events.iter().map(line).collect();
             lines
         };
         assert_eq!(
-            answer(&mut bench, VenueQuery::Orders(run())),
+            answer(&mut bench, all_orders("RUN1")),
             ["550 all orders [order 1 Filled 2/2 BUY @ 4.10] [order 2 Working 1/2 BUY @ 4.10]"]
         );
-        let since = |ms: i64| VenueQuery::Executions {
-            account: run(),
-            since: TsNs(START + ms * 1_000_000),
-        };
+        let since = |ms: i64| executions("RUN1", START + ms * 1_000_000);
         // The fees come with the executions, because a lost report can be one of a fee.
         assert_eq!(
             answer(&mut bench, since(250)),
@@ -2751,15 +2796,11 @@ mod tests {
             assert_eq!(since, TsNs(START + known * 1_000_000));
         }
         // Another account gets no answer, because an empty one would say that it holds nothing.
-        let other = || account("RUN2");
         for query in [
-            VenueQuery::Orders(other()),
-            VenueQuery::Positions(other()),
-            VenueQuery::AccountSummary(other()),
-            VenueQuery::Executions {
-                account: other(),
-                since: TsNs(START),
-            },
+            all_orders("RUN2"),
+            positions(NO, "RUN2"),
+            VenueQuery::AccountSummary(account("RUN2")),
+            executions("RUN2", START),
         ] {
             assert_eq!(bench.answer(query), []);
         }
@@ -2773,7 +2814,7 @@ mod tests {
         bench.place(Buy, 1, "4.15");
         bench.place(Buy, 1, "4.10");
         bench.at(250).told();
-        let events = bench.answer(VenueQuery::Orders(account("RUN1")));
+        let events = bench.answer(all_orders("RUN1"));
         assert_eq!(
             line(&events[0]),
             "500 all orders [order 2 Working 0/1 BUY @ 4.10]"
@@ -2792,7 +2833,7 @@ mod tests {
             bench.replace(&first, Buy, 9, "4.40");
             bench.at(700).quote(("4.00", 3), ("4.10", 4));
             bench.cancel(&first);
-            bench.broker.ask(VenueQuery::Orders(account("RUN1")));
+            bench.broker.ask(all_orders("RUN1"));
             bench.at(LAST_TRADE + 1);
             let settled = bench.broker.settle(
                 &"SPXW".parse().unwrap(),

@@ -1,6 +1,7 @@
 //! The ledger through the one entry of the account: what an execution and a fee book, once, and
 //! what books nothing (09 §1 to §3).
 
+use super::trade::{Cycle, fill, in_contract, unknown_contract};
 use super::*;
 use intellect_core::enums::Shield;
 use intellect_core::event::{ExecutionCorrected, LedgerEntryPosted};
@@ -536,6 +537,7 @@ fn t_acc_001_an_execution_counts_once() {
     };
     let own = || of(1, "E1", 4, 120, 1);
     let history = |execution| VenueReport::Executions {
+        answer_to: NO,
         account: ACCOUNT.parse().unwrap(),
         since: TsNs(START),
         executions: vec![execution],
@@ -760,6 +762,46 @@ fn t_acc_001_a_correction_that_contradicts_its_execution_moves_nothing() {
         desk.step(heard_of(of(1, "E1", 2, 100, 1)));
         assert_eq!(filled_of(&desk, orders), [2, 0, 0, 0, 0]);
         assert_eq!(waiting(&desk), [of_nobody]);
+    }
+}
+
+/// An execution in a contract that the mapping does not know can be one of any order of the
+/// account. So nobody proves that an order was never accepted, or that it has filled no more, until
+/// the venue takes the execution back or names its contract.
+#[test]
+fn t_fsm_140_an_execution_in_an_unknown_contract_can_be_one_of_any_order() {
+    let of_nobody = |contract| ExecutionReport {
+        ids: numbered("77"),
+        contract,
+        ..execution("a", 4)
+    };
+    let another = in_contract("SPY:SPY:20261112:591:C");
+    let taken_back = corrected(&of_nobody(unknown_contract()), 2, 0);
+    let named = corrected(&of_nobody(another), 2, 4);
+    for end_of_it in [taken_back, named] {
+        let (mut desk, order_id) = Desk::with_order(OrderState::Submitting);
+        desk.step(heard_of(of_nobody(unknown_contract())));
+        almost_never_accepted(&mut desk, order_id);
+        desk.broker_holds_nothing();
+        assert!(matches!(desk.state(order_id), OrderState::Unknown(_)));
+        desk.step(heard_of(end_of_it.clone()));
+        assert_eq!(desk.state(order_id), OrderState::NotAccepted);
+
+        let (mut desk, order_id) = Desk::with_order(OrderState::Acked);
+        desk.step(heard_of(of_nobody(unknown_contract())));
+        let ended = |desk: &mut Desk| {
+            for _ in 0..2 {
+                desk.step(told(OrderReport {
+                    filled: None,
+                    ..report(order_id, ReportedStatus::Cancelled, 0)
+                }));
+                desk.step(the_history(vec![]));
+            }
+            desk.state(order_id) == OrderState::Cancelled
+        };
+        assert!(!ended(&mut desk));
+        desk.step(heard_of(end_of_it));
+        assert!(ended(&mut desk));
     }
 }
 
@@ -1030,7 +1072,7 @@ fn t_saf_005_an_acknowledgement_moves_no_position_and_no_money() {
                     let told = OrderReport {
                         order_id: None,
                         ids: numbered(number),
-                        source,
+                        answer_to: answer_to(source),
                         ..report(some_order(&desk), status.clone(), filled)
                     };
                     let step = desk.step(told_of(told));
@@ -1257,6 +1299,39 @@ fn the_price_of_another_contract_or_side_does_not_count() {
     }
 }
 
+/// One order that two trades share, because a part of it came after the first one had ended. Its
+/// average price is over both, and the other order of the chain has its own. That a restart works
+/// out the same is part of every step.
+#[test]
+fn the_average_price_of_an_order_is_over_the_whole_chain() {
+    let mut cycle = Cycle::closed(10);
+    let mut hears = |report: ExecutionReport| {
+        let step = cycle.desk.step(heard_of(report));
+        cycle.reads(&step);
+        order_after(&step)
+    };
+    // Late fills of both orders go to a new trade.
+    assert_eq!(hears(fill(1, "B2", 5, 430, 3)), (15, Some(px(410))));
+    assert_eq!(hears(fill(2, "S2", -5, 450, 4)), (15, Some(px(430))));
+    // One without a price that can be booked counts with its quantity alone.
+    assert_eq!(hears(fill(1, "B3", 5, -1, 5)), (20, Some(px(410))));
+    let priced = is_correction(2, fill(1, "B3", 5, 470, 5));
+    assert_eq!(hears(priced), (20, Some(px(425))));
+    // A part of the corrected execution stays in the first trade, and the new one has the rest.
+    let more = is_correction(2, fill(1, "B1", 30, 410, 1));
+    assert_eq!(hears(more), (40, Some(px(420))));
+    let gone = is_correction(3, fill(1, "B1", 0, 410, 1));
+    assert_eq!(hears(gone), (10, Some(px(450))));
+    assert_eq!(cycle.trades.len(), 2);
+
+    // Of an order that has filled at no known price there is no average, and it is not zero.
+    let (mut desk, _) = one_trade();
+    let step = desk.step(heard_of(of(1, "E1", 2, -1, 1)));
+    assert_eq!(order_after(&step), (2, None));
+    let step = desk.step(heard_of(of(1, "E2", 0, 120, 2)));
+    assert_eq!(order_after(&step), (2, None));
+}
+
 /// 10 §4, ADR-0052: an entry that does not balance is not written. Its price is a valid one, so it
 /// counts in the average.
 #[test]
@@ -1265,6 +1340,7 @@ fn an_execution_whose_entry_does_not_balance_counts_with_its_quantity_and_its_pr
     desk.step(heard_of(of(1, "E1", 1, 100, 1)));
     let allocation = desk.account.trades.ledger.get_mut(trade_id).unwrap();
     allocation.mistaken = Some(key("E2", 1));
+    desk.reads_back = false;
     let step = desk.step(heard_of(of(1, "E2", 1, 200, 2)));
     let named = Refusal::Unbalanced(EntryKind::Fill(key("E2", 1)));
     assert_eq!(step.refused, Some(named));
@@ -1689,13 +1765,15 @@ fn mixed_up() -> impl Strategy<Value = (Vec<Facts>, Vec<Report>)> {
     })
 }
 
-/// The books after these reports.
+/// The books after these reports. The records tell the same account in the end.
 fn books_of(reports: Vec<Report>) -> Books {
     let (mut desk, _) = one_trade();
+    desk.reads_back = false;
     let mut books = Books::default();
     for report in reports {
         books.read(&desk.step(report.what()));
     }
+    desk.read_back_alike();
     // The key of a lot is that of the first report that came.
     for lot in books.lots.values_mut() {
         lot.opened_by = key(lot.opened_by.native_exec_id(), 1);
@@ -1751,6 +1829,7 @@ proptest! {
     #[test]
     fn t_acc_001_a_repeated_fact_changes_nothing((facts, reports) in mixed_up()) {
         let (mut desk, _) = one_trade();
+        desk.reads_back = false;
         for report in reports.clone() {
             desk.step(report.what());
         }

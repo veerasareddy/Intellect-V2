@@ -1,5 +1,6 @@
 //! The account as its callers see it: one input after the other, and what came out.
 
+mod back;
 mod cancels;
 mod changes;
 mod closing;
@@ -7,17 +8,27 @@ mod create;
 mod entries;
 mod fills;
 mod hold;
+mod ids;
 mod ledger;
+mod lost;
 mod random;
 mod receipt;
+mod restart;
+mod restore;
 mod settlement;
 mod trade;
+mod unknown;
+mod watch;
 
 use super::*;
 use intellect_core::contract::{Deliverable, ExerciseStyle, SeriesTimes, Settlement};
-use intellect_core::contract::{TickGrid, TickTier};
+use intellect_core::contract::{ExposureKey, Holding, TickGrid, TickTier};
+use intellect_core::event::OrderResolvedOffPlatform;
 use intellect_core::event::{BrokerFact, OrderFill, RiskReservationReleased};
 use intellect_core::event::{ExecutionConfirmed, OrderAcked, OrderSubmitted, OrderUnknown};
+use intellect_core::event::{
+    OrderCancelRequested, OrderCreated, OrderOwnerAcknowledged, TradePlanned,
+};
 use intellect_core::id::{ConfigVersion, DecisionId, SeededIds};
 use intellect_core::market_types::{OptionFigures, Quote};
 use intellect_core::num::{CurrencyCode, Money, Multiplier, Px, Qty};
@@ -26,7 +37,7 @@ use intellect_core::scope::{ExecKey, UnderlyingId};
 use intellect_core::signal_types::{EntryMarket, Ticket};
 use intellect_core::trading_types::{
     AckOutcome, ConnectionChange, ExecutionReport, NativeId, OrderLookup, OrderMark, OrderReport,
-    OrderState, RejectClass, ReplaceMode, ReportSource, ReportedContract, ReportedIds,
+    OrderState, QuestionNo, RejectClass, ReplaceMode, ReportSource, ReportedContract, ReportedIds,
     ReportedStatus, ReportedTerms, UnknownCause, VenueOrder, WorkingState,
 };
 
@@ -39,10 +50,12 @@ const ACK_TIMEOUT: i64 = 3_000 * MS;
 const RUNG_INTERVAL: i64 = 1_000 * MS;
 /// The wait for the reports of the fees after a trade is flat.
 const FEE_REPORT: i64 = 30 * 60_000 * MS;
-/// The wait for the outcome of an expiry after the close.
-const SETTLEMENT_REPORT: i64 = 24 * 3_600_000 * MS;
 /// The contracts of a test stop trading at this time after its start.
 const CLOSE: i64 = 4 * 3_600_000 * MS;
+/// The time in which a venue may not have a new order in its lookup yet.
+const MIN_SETTLE: i64 = 60_000 * MS;
+/// The time that the broker has for its reports after an expiry.
+const SETTLEMENT_REPORT: i64 = 24 * 3_600_000 * MS;
 
 const ACCOUNT: &str = "ibkr:paper:DU1234567";
 const CONTRACT: &str = "SPY:SPY:20261112:590:C";
@@ -94,6 +107,19 @@ fn series_of(contract: &ContractId) -> OptionSeries {
         tick_grid: TickGrid::new(vec![tier]).unwrap(),
         symbology: vec![],
     }
+}
+
+/// The record with this multiplier. There is only the first version of it.
+fn series_in(
+    multiplier: i64,
+    contract: &ContractId,
+    version: NonZeroU32,
+) -> Result<OptionSeries, Reason> {
+    let known = (version == NonZeroU32::MIN).then(|| OptionSeries {
+        multiplier: Multiplier::new(multiplier),
+        ..series_of(contract)
+    });
+    known.ok_or_else(reason)
 }
 
 fn market() -> EntryMarket {
@@ -154,6 +180,8 @@ fn identity(number: u32) -> NativeOrderIdentity {
 /// An account with what the wiring lends it.
 struct Desk {
     account: Account,
+    /// Every record so far, as the journal has them.
+    journal: Vec<Record>,
     /// What `sell_of` sells.
     contract: &'static str,
     /// Of every contract.
@@ -175,12 +203,67 @@ struct Desk {
     official_close: Option<Px>,
     /// The version of the configuration that cancels what is left of an entry.
     cancels_remainder: Option<u64>,
+    /// After every step the records so far have to tell the same account. A test that starts in the
+    /// middle has no such records, and the long random runs restart now and then.
+    reads_back: bool,
+    /// The questions that no test has answered yet, the oldest first.
+    open: Vec<VenueQuery>,
+}
+
+/// The number in every question that the desk gives and in every answer that a test writes. The
+/// desk keeps the real ones: such an answer is to the oldest open question of its kind.
+pub(super) const NO: QuestionNo = QuestionNo(0);
+
+/// What a report of this kind says of its question.
+pub(super) fn answer_to(source: ReportSource) -> Option<QuestionNo> {
+    (source == ReportSource::Query).then_some(NO)
+}
+
+/// What a question is about.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Order(Option<OrderId>),
+    Orders,
+    Executions,
+    Positions,
+}
+
+/// The number in a question, and its kind.
+fn number_in(query: &mut VenueQuery) -> (&mut QuestionNo, Kind) {
+    match query {
+        VenueQuery::Order { no, order } => (no, Kind::Order(Some(order.order_id))),
+        VenueQuery::Orders { no, .. } => (no, Kind::Orders),
+        VenueQuery::Executions { no, .. } => (no, Kind::Executions),
+        VenueQuery::Positions { no, .. } => (no, Kind::Positions),
+        VenueQuery::AccountSummary(_) => panic!("{query:?}"),
+    }
+}
+
+/// The number in an answer, the kind of its question, and the account that it is about.
+fn number_to(report: &mut VenueReport) -> Option<(&mut QuestionNo, Kind, &AccountRef)> {
+    match report {
+        VenueReport::Order(it) => {
+            let kind = Kind::Order(it.order_id);
+            Some((it.answer_to.as_mut()?, kind, &it.account))
+        }
+        VenueReport::Orders {
+            answer_to, account, ..
+        } => Some((answer_to, Kind::Orders, account)),
+        VenueReport::Executions {
+            answer_to, account, ..
+        } => Some((answer_to, Kind::Executions, account)),
+        VenueReport::Positions {
+            answer_to, account, ..
+        } => Some((answer_to.as_mut()?, Kind::Positions, account)),
+        _ => None,
+    }
 }
 
 impl Desk {
     fn new() -> Self {
         Self {
             account: Account::new(ACCOUNT.parse().unwrap()),
+            journal: vec![],
             contract: CONTRACT,
             multiplier: 100,
             ids: SeededIds::new(1),
@@ -205,6 +288,8 @@ impl Desk {
             fees: None,
             official_close: None,
             cancels_remainder: None,
+            reads_back: true,
+            open: vec![],
         }
     }
 
@@ -212,11 +297,44 @@ impl Desk {
     fn copy(&self) -> Self {
         Self {
             account: self.account.clone(),
+            journal: self.journal.clone(),
             ids: SeededIds::new(2),
             identity: self.identity.clone(),
             capabilities: self.capabilities.clone(),
             fees: self.fees.clone(),
+            open: self.open.clone(),
             ..*self
+        }
+    }
+
+    /// Gives an answer the number of its question. No question of an earlier connection has one.
+    fn answers(&mut self, report: &mut VenueReport) {
+        if let VenueReport::Connection { venue, change } = report
+            && *venue == self.account.account.venue()
+            && matches!(change, ConnectionChange::SignedIn | ConnectionChange::Lost)
+        {
+            self.open.clear();
+        }
+        let Some((no, kind, account)) = number_to(report) else {
+            return;
+        };
+        let mut open = self.open.iter_mut().map(number_in);
+        let is_it = |(known, of): (&mut QuestionNo, _)| of == kind && (*no == NO || known == no);
+        if let Some(at) = open.position(is_it) {
+            *no = *number_in(&mut self.open[at]).0;
+            // An answer about another account can have the same number, and answers nothing here.
+            if *account == self.account.account {
+                self.open.remove(at);
+            }
+        }
+    }
+
+    /// Keeps the records of a step, and its questions with their numbers.
+    fn keeps(&mut self, step: &mut Step) {
+        self.journal.extend(step.records.iter().cloned());
+        for query in &mut step.queries {
+            self.open.push(query.clone());
+            *number_in(query).0 = NO;
         }
     }
 
@@ -266,13 +384,7 @@ impl Desk {
         let mut wiring = Wiring {
             ids: &mut self.ids,
             identify: &mut identify,
-            series: &|contract, version| {
-                let known = (version == NonZeroU32::MIN).then(|| OptionSeries {
-                    multiplier: Multiplier::new(self.multiplier),
-                    ..series_of(contract)
-                });
-                known.ok_or_else(reason)
-            },
+            series: &|contract, version| series_in(self.multiplier, contract, version),
             fees: &|underlying| {
                 let contract: ContractId = self.contract.parse().unwrap();
                 let is_it = contract.underlying() == underlying;
@@ -286,26 +398,78 @@ impl Desk {
                 replace_gap: ns(self.replace_gap),
                 rung_interval: ns(RUNG_INTERVAL),
                 fee_report: ns(self.fee_report),
+                unknown_min_settle: ns(MIN_SETTLE),
                 settlement_report: ns(SETTLEMENT_REPORT),
             },
         };
         act(&mut self.account, &mut wiring)
     }
 
-    fn step(&mut self, what: What) -> Step {
+    fn step(&mut self, mut what: What) -> Step {
+        if let What::Report(report) = &mut what {
+            self.answers(report);
+        }
         let input = Input {
             ts_ns: TsNs(START + self.now),
             mono_ns: MonoNs(self.now),
             command: self.command,
             what,
         };
-        self.with_wiring(|account, wiring| {
+        let mut orders = self.account.orders.clone();
+        let mut step = self.with_wiring(|account, wiring| {
             let none = Account::new(account.account.clone());
             let taken = std::mem::replace(account, none);
             let (next, step) = taken.step(input, wiring).unwrap();
             *account = next;
             step
-        })
+        });
+        orders.hold_what_is_said(&step.records);
+        self.keeps(&mut step);
+        if self.reads_back {
+            self.read_back_alike();
+        }
+        step
+    }
+
+    /// The account as its records tell it.
+    fn read_back(&self) -> Result<Restored, RestoreError> {
+        let lent = Lent {
+            series: &|contract, version| series_in(self.multiplier, contract, version),
+        };
+        let account = self.account.account.clone();
+        Account::restored(account, self.journal.iter().cloned(), &lent)
+    }
+
+    /// The account as its records tell it, which is what it is.
+    fn read_back_alike(&self) -> Restored {
+        let restored = self.read_back().unwrap();
+        assert_eq!(restored.differences(), []);
+        let trades = |account: &Account| account.trades.by_the_records();
+        assert_eq!(trades(&restored.account), trades(&self.account));
+        restored
+    }
+
+    /// The engine stops and starts again, and the account comes back from its records.
+    fn restart(&mut self) -> Step {
+        let restored = self.read_back_alike();
+        self.resume(restored)
+    }
+
+    fn resume(&mut self, restored: Restored) -> Step {
+        let (ts_ns, mono_ns) = (TsNs(START + self.now), MonoNs(self.now));
+        let mut orders = restored.account.orders.clone();
+        let mut step = self.with_wiring(|account, wiring| {
+            let (next, step) = restored.resume(ts_ns, mono_ns, wiring).unwrap();
+            *account = next;
+            step
+        });
+        orders.hold_what_is_said(&step.records);
+        self.open.clear();
+        self.keeps(&mut step);
+        if self.reads_back {
+            self.read_back_alike();
+        }
+        step
     }
 
     /// A sell of `qty` contracts at 1.60 that rests as the target.
@@ -317,21 +481,13 @@ impl Desk {
     fn sell(&mut self, purpose: OrderPurpose, qty: u32) -> Step {
         let ts_ns = TsNs(START + self.now);
         let trade_id = TradeId::draw(&mut self.ids, ts_ns).unwrap();
-        let contract = CONTRACT.parse().unwrap();
-        let series = series_of(&contract);
-        let id = AllocationId {
-            exposure: ExposureKey {
-                account: self.account.account.clone(),
-                holding: Holding::Contract(contract),
-            },
-            trade_id,
-        };
-        let step = self.sell_of(trade_id, purpose, qty);
+        let account = self.account.account.clone();
+        let planned = super::trade::planned(trade_id, account, &intent(qty));
+        let step = self.create_sell(trade_id, Some(planned.clone()), purpose, qty);
         if step.refused.is_none() {
-            let account = self.account.account.clone();
-            let planned = super::trade::planned(trade_id, account, &intent(qty));
-            let allocation = Allocation::new(id, planned.book, planned.management, series);
-            self.account.trades.open(planned, allocation);
+            let contract = self.contract.parse().unwrap();
+            let series = series_of(&contract);
+            self.account.trades.enter(planned, contract, series);
         }
         step
     }
@@ -339,6 +495,16 @@ impl Desk {
     /// Asks for a sell at 1.60. Only the protection and the exits create one (M1-29, M1-31), so no
     /// input does yet.
     fn sell_of(&mut self, trade_id: TradeId, purpose: OrderPurpose, qty: u32) -> Step {
+        self.create_sell(trade_id, None, purpose, qty)
+    }
+
+    fn create_sell(
+        &mut self,
+        trade_id: TradeId,
+        opens: Option<TradePlanned>,
+        purpose: OrderPurpose,
+        qty: u32,
+    ) -> Step {
         let new = NewOrder {
             contract: OrderContract {
                 contract_id: self.contract.parse().unwrap(),
@@ -351,7 +517,7 @@ impl Desk {
             reservation: usd(0),
             expires_at: None,
         };
-        self.in_a_turn(|account, turn| account.orders.create(trade_id, None, new, turn))
+        self.in_a_turn(|account, turn| account.orders.create(trade_id, opens, new, turn))
     }
 
     /// A step of something that no input does.
@@ -360,24 +526,69 @@ impl Desk {
         act: impl FnOnce(&mut Account, &mut Turn) -> Result<(), IdError>,
     ) -> Step {
         let (ts_ns, mono_ns) = (TsNs(START + self.now), MonoNs(self.now));
-        self.with_wiring(|account, wiring| {
+        let mut orders = self.account.orders.clone();
+        let mut step = self.with_wiring(|account, wiring| {
             let mut turn = Turn {
                 account: account.account.clone(),
                 ts_ns,
                 mono_ns,
                 command: None,
                 wiring,
+                asked: account.asked,
                 step: Step::default(),
             };
             act(account, &mut turn).unwrap();
+            account.asked = turn.asked;
             turn.step
-        })
+        });
+        orders.hold_what_is_said(&step.records);
+        self.keeps(&mut step);
+        step
     }
 
     /// What comes of it when time passes.
     fn wait(&mut self, time: i64) -> Step {
         self.now += time;
         self.step(What::Tick)
+    }
+
+    /// The broker answers every question about what it holds, and names no contract. Gives the last
+    /// step.
+    fn broker_holds_nothing(&mut self) -> Step {
+        let mut step = self.step(holds_nothing());
+        while self.is_asking_for_positions() {
+            step = self.step(holds_nothing());
+        }
+        step
+    }
+
+    fn is_asking_for_positions(&self) -> bool {
+        let is_it = |query: &VenueQuery| matches!(query, VenueQuery::Positions { .. });
+        self.open.iter().any(is_it)
+    }
+
+    /// The order sync asks for every order of the venue. No input does yet (M1-35).
+    fn asks_for_all(&mut self) {
+        self.in_a_turn(|_, turn| {
+            turn.ask(|no, account| VenueQuery::Orders { no, account });
+            Ok(())
+        });
+    }
+
+    /// In the same way it asks for this order.
+    fn asks_for(&mut self, order_id: OrderId) {
+        let VenueQuery::Order { order, .. } = asked_for(order_id, 1, &[]) else {
+            panic!("a question for an order");
+        };
+        self.in_a_turn(|_, turn| {
+            turn.ask(|no, _| VenueQuery::Order { no, order });
+            Ok(())
+        });
+    }
+
+    /// The number of the oldest open question.
+    fn oldest(&self) -> QuestionNo {
+        *number_in(&mut self.open[0].clone()).0
     }
 
     fn wants_dead(&mut self, order_id: OrderId, cause: CancelCause) -> Step {
@@ -474,8 +685,11 @@ fn told(report: OrderReport) -> What {
 }
 
 fn listed(orders: Vec<OrderReport>) -> What {
-    let account = ACCOUNT.parse().unwrap();
-    heard(VenueReport::Orders { account, orders })
+    heard(VenueReport::Orders {
+        answer_to: NO,
+        account: ACCOUNT.parse().unwrap(),
+        orders,
+    })
 }
 
 fn sold(id: &str, qty: i64) -> What {
@@ -521,10 +735,32 @@ pub(super) fn step_at(account: Account, what: What, now: i64, seed: u64) -> (Acc
         account,
         now,
         ids: SeededIds::new(seed),
+        reads_back: false,
         ..Desk::new()
     };
-    let step = desk.step(what);
+    let mut step = desk.step(what);
+    step.queries = desk.open;
     (desk.account, step)
+}
+
+/// The first step after a restart, in the same way. The orders are as their records tell them.
+pub(super) fn restarted_at(account: Account, now: i64, seed: u64) -> (Account, Step) {
+    let mut orders = account.orders.clone();
+    let restored = Restored {
+        account,
+        differences: vec![],
+    };
+    let mut desk = Desk {
+        now,
+        ids: SeededIds::new(seed),
+        ..Desk::new()
+    };
+    let (ts_ns, mono_ns) = (TsNs(START + now), MonoNs(now));
+    let (account, step) = desk
+        .with_wiring(|_, wiring| restored.resume(ts_ns, mono_ns, wiring))
+        .unwrap();
+    orders.hold_what_is_said(&step.records);
+    (account, step)
 }
 
 /// What the venue says about an order that a command named, with its own count of what has filled.
@@ -533,7 +769,7 @@ pub(super) fn report(order_id: OrderId, status: ReportedStatus, filled: i64) -> 
         account: ACCOUNT.parse().unwrap(),
         order_id: Some(order_id),
         ids: ReportedIds::default(),
-        source: ReportSource::Stream,
+        answer_to: None,
         terms: None,
         filled: Some(Qty::new(filled)),
         status,
@@ -550,9 +786,18 @@ fn said(order_id: OrderId, status: ReportedStatus, filled: i64) -> What {
 /// The answer to a question about the order.
 fn answered(order_id: OrderId, status: ReportedStatus, filled: i64) -> What {
     heard(VenueReport::Order(OrderReport {
-        source: ReportSource::Query,
+        answer_to: Some(NO),
         ..report(order_id, status, filled)
     }))
+}
+
+/// The same with the id that the venue gave the order, without which no watch ends (T-FSM-162).
+fn named_answer(order_id: OrderId, status: ReportedStatus, filled: i64) -> What {
+    let answer = OrderReport {
+        answer_to: Some(NO),
+        ..report(order_id, status, filled)
+    };
+    with_host_ids(answer, &["H1"])
 }
 
 /// The venue shows the order working with these terms.
@@ -563,7 +808,7 @@ pub(super) fn shown(
     filled: i64,
 ) -> OrderReport {
     OrderReport {
-        source,
+        answer_to: answer_to(source),
         terms: Some(ReportedTerms {
             contract: execution("a", 1).contract,
             side: terms.side,
@@ -585,19 +830,84 @@ fn with_host_ids(report: OrderReport, host_ids: &[&str]) -> What {
 
 /// The question for the order that was identified as the `number`th.
 fn asked_for(order_id: OrderId, number: u32, host_ids: &[&str]) -> VenueQuery {
-    VenueQuery::Order(VenueOrder {
+    let order = VenueOrder {
         order_id,
         account: ACCOUNT.parse().unwrap(),
         identity: identity(number),
         host_ids: host_ids.iter().map(|id| native(id)).collect(),
-    })
+    };
+    VenueQuery::Order { no: NO, order }
 }
 
 fn history() -> VenueQuery {
     VenueQuery::Executions {
+        no: NO,
         account: ACCOUNT.parse().unwrap(),
         since: TsNs(START),
     }
+}
+
+/// The question for the positions.
+fn what_it_holds() -> VenueQuery {
+    let account = ACCOUNT.parse().unwrap();
+    VenueQuery::Positions { no: NO, account }
+}
+
+/// The answer to the question for the execution history.
+fn the_history(executions: Vec<ExecutionReport>) -> What {
+    heard(VenueReport::Executions {
+        answer_to: NO,
+        account: ACCOUNT.parse().unwrap(),
+        since: TsNs(START),
+        executions,
+    })
+}
+
+/// The answer to the question for the positions, which names none.
+fn holds_nothing() -> What {
+    heard(VenueReport::Positions {
+        answer_to: Some(NO),
+        account: ACCOUNT.parse().unwrap(),
+        positions: vec![],
+    })
+}
+
+/// Gives everything that proves that an order that has left was never accepted, but the word of the
+/// broker for what it holds.
+fn almost_never_accepted(desk: &mut Desk, order_id: OrderId) {
+    desk.wait(ACK_TIMEOUT);
+    desk.step(answered(order_id, ReportedStatus::NotFound, 0));
+    desk.wait(MIN_SETTLE);
+    desk.step(answered(order_id, ReportedStatus::NotAccepted, 0));
+    desk.step(the_history(vec![]));
+}
+
+/// Takes it to NOT_ACCEPTED (T-FSM-140).
+fn never_accepted(desk: &mut Desk, order_id: OrderId) -> Step {
+    almost_never_accepted(desk, order_id);
+    let step = desk.broker_holds_nothing();
+    assert_eq!(desk.state(order_id), OrderState::NotAccepted);
+    step
+}
+
+/// The execution as the venue corrects it, to this quantity.
+pub(super) fn corrected(execution: &ExecutionReport, number: u32, qty: i64) -> ExecutionReport {
+    let account = ACCOUNT.parse().unwrap();
+    let number = NonZeroU32::new(number).unwrap();
+    ExecutionReport {
+        key: ExecKey::new(account, execution.key.native_exec_id(), number).unwrap(),
+        qty: Qty::new(qty),
+        ..execution.clone()
+    }
+}
+
+/// The record that somebody wants the order dead: the cancel that is decided, or the wish alone.
+fn wanted(order_id: OrderId, cause: CancelCause, is_wish: bool) -> Event {
+    Event::OrderCancelRequested(OrderCancelRequested {
+        order_id,
+        cause,
+        is_wish,
+    })
 }
 
 /// The record of an outcome, with what the order holds now.
@@ -612,13 +922,23 @@ fn acked(desk: &Desk, order_id: OrderId, outcome: AckOutcome, terms: OrderTerms)
     })
 }
 
-fn unknown(order_id: OrderId, cause: UnknownCause) -> Event {
-    Event::OrderUnknown(OrderUnknown {
+/// The record of an unknown order without an open change, with what it counts and holds now.
+fn unknown(desk: &Desk, order_id: OrderId, cause: UnknownCause) -> Event {
+    let order = desk.account.order(order_id).unwrap();
+    let counted_qty = order.filled_qty() + order.open_qty();
+    Event::OrderUnknown(lost(desk, order_id, cause, counted_qty))
+}
+
+/// The same record when an open change can make it more than `counted_qty`.
+fn lost(desk: &Desk, order_id: OrderId, cause: UnknownCause, counted_qty: u32) -> OrderUnknown {
+    OrderUnknown {
         order_id,
         cause,
         owner_acknowledged: false,
         host_ids: vec![],
-    })
+        counted_qty,
+        reservation: desk.account.order(order_id).unwrap().reservation(),
+    }
 }
 
 /// The ids of an order that is named by its number, in the connection that gave it.

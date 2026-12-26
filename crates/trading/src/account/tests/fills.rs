@@ -122,6 +122,7 @@ fn the_history_repeats_what_the_stream_said_and_adds_what_it_lost() {
     let (mut desk, order_id) = Desk::with_order(OrderState::Partial);
     let history = |executions| {
         heard(VenueReport::Executions {
+            answer_to: NO,
             account: ACCOUNT.parse().unwrap(),
             since: TsNs(START),
             executions,
@@ -230,6 +231,8 @@ fn a_correction_that_completes_the_order_ends_it() {
 fn a_correction_after_the_end_is_recorded_and_the_order_stays_ended() {
     let (mut desk, order_id) = Desk::with_order(OrderState::Acked);
     desk.step(filled("a", 10));
+    // While the contract still trades, the order is unknown again (T-FSM-362).
+    desk.now = CLOSE;
     let now = corrected(2, 4, px(120));
     let step = desk.step(heard(VenueReport::Execution(now.clone())));
     let order = OrderFill {
@@ -545,7 +548,8 @@ fn an_order_goes_to_the_venue_with_every_id_and_is_found_by_each() {
         else {
             panic!("{step:?}");
         };
-        assert_eq!(VenueQuery::Order(order.clone()), every_id());
+        let order = order.clone();
+        assert_eq!(VenueQuery::Order { no: NO, order }, every_id());
     };
     let mut changed = desk.copy();
     let step = changed.wants_changed(order_id, 5, 110);
@@ -567,9 +571,12 @@ fn an_order_goes_to_the_venue_with_every_id_and_is_found_by_each() {
             ids: ids(None, &[host_id], None),
             ..report(order_id, ReportedStatus::Cancelled, 1)
         };
+        // The end of an older id finds the order, and is not the end of it (T-FSM-162).
         let mut ended = desk.copy();
-        ended.step(told(end));
-        assert_eq!(ended.state(order_id), OrderState::Cancelled);
+        let step = ended.step(told(end));
+        let is_newest = host_id == "H3";
+        assert_eq!(ended.state(order_id) == OrderState::Cancelled, is_newest);
+        assert_eq!(step.queries == [every_id()], !is_newest);
     }
 }
 

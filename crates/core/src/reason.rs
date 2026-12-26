@@ -596,6 +596,26 @@ registry! {
             field("configured", Kind::Price),
             field("applied", Kind::Price),
         ];
+    OrderUnknown: "ORDER_UNKNOWN", Venue,
+        "No new entry goes out on this contract. {venue} has not said what became of an earlier \
+         order on it, and that one can still fill. This is the rule working, and Intellect asks \
+         again until it knows. If that order was a sell, no second one is placed meanwhile: look in \
+         the app of your broker whether the position has a stop. If it takes long, tell Intellect \
+         what you found there",
+        &[
+            field("venue", Kind::Text("VenueId")),
+            field("contract", Kind::Text("ContractId")),
+        ];
+    ChangeRefused: "CHANGE_REFUSED", Venue,
+        "{venue} did not take the change of this order (code {venue_code}). The order still works \
+         as it was before the change. Read what the broker wrote beside this message. If you want \
+         other terms, cancel the order and place a new one",
+        &[field("venue", Kind::Text("VenueId")), text("venue_code")];
+    // `cause` is who wanted it dead, by the name of the cause.
+    CancelledBeforeSend: "CANCELLED_BEFORE_SEND", Risk,
+        "This order was cancelled before it was sent. Nothing went to the broker, and no part of \
+         it can fill. This is the rule working. Nothing to do",
+        &[text("cause")];
 }
 
 impl fmt::Display for ReasonCode {

@@ -2,8 +2,9 @@
 
 use super::ledger::{SECOND, charged, fees, heard_of, key};
 use super::receipt::fee_table;
-use super::trade::{Cycle, NOTHING, ends, fill, in_contract, positions};
+use super::trade::{ANOTHER_ACCOUNT, Cycle, NOTHING, ends, fill, in_contract, positions};
 use super::*;
+use intellect_core::contract::AllocationId;
 use intellect_core::enums::Structure;
 use intellect_core::event::{
     AllocationChanged, ExecutionCorrected, TradePlanned, TradeStateChanged,
@@ -16,12 +17,12 @@ use intellect_core::trading_types::{
 
 const SPX_CALL: &str = "SPXW:SPX:20261112:5900:C";
 const SPX_PUT: &str = "SPXW:SPX:20261112:5900:P";
-const SPY_CALL: &str = "SPY:SPY:20261112:500:C";
+pub(super) const SPY_CALL: &str = "SPY:SPY:20261112:500:C";
 const SPY_PUT: &str = "SPY:SPY:20261112:500:P";
 const PENDING: [&str; 1] = ["T1 EXPIRY_PENDING_SETTLEMENT"];
 
 /// With another contract than the others of this test.
-fn intent_in(contract: &str, qty: u32) -> Intent {
+pub(super) fn intent_in(contract: &str, qty: u32) -> Intent {
     let mut approved = intent(qty);
     if let Entry::Manual { ticket, .. } = &mut approved.entry {
         ticket.contract = contract.parse().unwrap();
@@ -382,8 +383,8 @@ fn t_fsm_166_delivered_shares_open_an_external_trade() {
     stock.qty = Qty::new(-100);
     positions.push(stock);
     let answer = heard(VenueReport::Positions {
+        answer_to: Some(NO),
         account: ACCOUNT.parse().unwrap(),
-        source: ReportSource::Query,
         positions,
     });
     let flat = [
@@ -463,7 +464,7 @@ fn t_fsm_242_a_sell_from_before_the_close_leaves_the_rest_pending() {
 }
 
 /// Two trades that hold 2 and 3 of a contract after its close.
-fn two_pending(contract: &'static str) -> Cycle {
+pub(super) fn two_pending(contract: &'static str) -> Cycle {
     let mut cycle = holding(contract, 2, 400);
     cycle.enters_with(intent_in(contract, 3));
     fills(&mut cycle, 2, "B2", 3, 500);
@@ -771,12 +772,20 @@ fn an_outcome_that_nobody_holds_is_recorded_and_books_nothing() {
     assert_eq!(cycle.pays("S1", 100), NOTHING);
     assert_eq!(cycle.issued.len(), 1);
 
-    // Another contract does not stop it.
-    let mut cycle = Cycle::flat(10);
-    cycle.pays("B1", 100);
-    let other = end(SPY_CALL, "X1", 3, ExpiryOutcome::Worthless);
-    assert_eq!(cycle.does(told_end(other)), ["X1.1 nobody"]);
-    assert_eq!(cycle.pays("S1", 100)[1], "T1 CLOSED_FINAL");
+    // Neither another contract stops it nor the same one in another account.
+    let another_account = ANOTHER_ACCOUNT.parse().unwrap();
+    for other in [
+        end(SPY_CALL, "X1", 3, ExpiryOutcome::Worthless),
+        ExpiryReport {
+            key: ExecKey::new(another_account, "X1", NonZeroU32::MIN).unwrap(),
+            ..end(CONTRACT, "X1", 3, ExpiryOutcome::Worthless)
+        },
+    ] {
+        let mut cycle = Cycle::flat(10);
+        cycle.pays("B1", 100);
+        assert_eq!(cycle.does(told_end(other)), ["X1.1 nobody"]);
+        assert_eq!(cycle.pays("S1", 100)[1], "T1 CLOSED_FINAL");
+    }
 }
 
 fn is_corrected(seq: u32, report: ExpiryReport) -> ExpiryReport {

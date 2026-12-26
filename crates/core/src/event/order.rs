@@ -78,6 +78,20 @@ pub struct OrderUnknown {
     pub owner_acknowledged: bool,
     /// As in `OrderAcked`. Empty when no report caused it.
     pub host_ids: Vec<NativeId>,
+    /// The most that can have filled in the end: what the venue has shown, when that is more than
+    /// the terms in force. After the end that a correction takes back, it is what that end rested
+    /// on (T-FSM-362).
+    ///
+    /// A change that is open is not in it, because the venue can still refuse that. Who has only
+    /// the records counts the larger one of this and of the quantity in `OrderReplaceRequested`,
+    /// until an `OrderReplaced`, or an `OrderAcked` with `Works` or `ChangeRefused`, settles it.
+    /// `SmallerTotalFilled` settles a change to no more than its own terms. After an end that was
+    /// wrong, a change counts only when it is to more contracts than the order had. More can have
+    /// filled than this, and then nothing is open.
+    pub counted_qty: u32,
+    /// What the order holds of its reservation once this record has been read, the open change
+    /// included. A larger quantity raises it (30 §5).
+    pub reservation: Money,
 }
 
 /// It is proven that the venue never accepted the order (T-FSM-140).
@@ -131,10 +145,24 @@ pub enum WatchEvidence {
     ContractExpired,
 }
 
+/// A comparison has looked for the orders whose reply was lost (05 §1a). The journal knows every
+/// order that it saw from here on, so the next one starts from a known set.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VenueOrdersCompared {
+    pub account: AccountRef,
+    /// The ids of the venue that no record had before.
+    pub host_ids: Vec<NativeId>,
+}
+
+/// Somebody wants the order dead.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OrderCancelRequested {
     pub order_id: OrderId,
     pub cause: CancelCause,
+    /// The wish alone: the order takes no cancel yet, and a restart must not forget it. Nothing is
+    /// released on this record. Without the mark the cancel is decided, and its command waits for
+    /// it.
+    pub is_wish: bool,
 }
 
 /// The venue ended the order, whether the engine had asked for it or not.
@@ -280,6 +308,8 @@ pub(super) mod tests {
                 cause,
                 owner_acknowledged,
                 host_ids,
+                counted_qty: 10,
+                reservation: usd(4_000),
             })
         };
         let not_found = UnknownCause::NotFound {
@@ -291,8 +321,13 @@ pub(super) mod tests {
             end: OrderEnd::Cancelled,
             host_ids: host_ids.clone(),
         };
-        let to_cancel =
-            |cause| Event::OrderCancelRequested(OrderCancelRequested { order_id, cause });
+        let to_cancel = |cause, is_wish| {
+            Event::OrderCancelRequested(OrderCancelRequested {
+                order_id,
+                cause,
+                is_wish,
+            })
+        };
         let takes_over = CancelCause::OwnerTakesOver {
             target_pct: Some(Pct::from_micros(30_000)),
         };
@@ -363,11 +398,11 @@ pub(super) mod tests {
             ),
             (
                 unknown(not_found, true, vec![]),
-                "019b76daa87b7f5a875ca9ea93f1ed0203010100",
+                "019b76daa87b7f5a875ca9ea93f1ed02030101000a80a0d9e61d00",
             ),
             (
                 unknown(UnknownCause::ExecutionsMissing, false, host_ids.clone()),
-                "019b76daa87b7f5a875ca9ea93f1ed020600010a31383430303233333931",
+                "019b76daa87b7f5a875ca9ea93f1ed020600010a313834303032333339310a80a0d9e61d00",
             ),
             (
                 Event::OrderNotSent(OrderNotSent {
@@ -405,16 +440,23 @@ pub(super) mod tests {
                 "019b76daa87b7f5a875ca9ea93f1ed0201",
             ),
             (
-                to_cancel(CancelCause::Owner),
-                "019b76daa87b7f5a875ca9ea93f1ed0200",
+                Event::VenueOrdersCompared(VenueOrdersCompared {
+                    account: account(),
+                    host_ids: host_ids.clone(),
+                }),
+                "0e73696d3a70617065723a53494d31010a31383430303233333931",
             ),
             (
-                to_cancel(takes_over),
-                "019b76daa87b7f5a875ca9ea93f1ed020101e0d403",
+                to_cancel(CancelCause::Owner, false),
+                "019b76daa87b7f5a875ca9ea93f1ed020000",
             ),
             (
-                to_cancel(CancelCause::StopLadder),
-                "019b76daa87b7f5a875ca9ea93f1ed0209",
+                to_cancel(takes_over, false),
+                "019b76daa87b7f5a875ca9ea93f1ed020101e0d40300",
+            ),
+            (
+                to_cancel(CancelCause::KillSwitch, true),
+                "019b76daa87b7f5a875ca9ea93f1ed020301",
             ),
             (
                 Event::OrderCancelled(OrderCancelled {

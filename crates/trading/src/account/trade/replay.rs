@@ -1,0 +1,415 @@
+//! Reads the trades and their ledger back from the records of the account.
+//!
+//! A fact goes through the function that the running engine gave it to, and what follows from it is
+//! worked out again. The records of what followed are compared with that, and never read as a
+//! second way to the state. Two things follow from no fact, because no record says that their time
+//! has come: the end of a position at its expiry, and an estimate of fees. Their own records do.
+
+use super::super::ledger::{Allocation, Charged, Ledger, key_of};
+use super::super::orders::Orders;
+use super::super::settlement::{self, Judged, Outcome};
+use super::super::{RestoreError, receipt};
+use super::{Trade, Trades, delivered, event_of};
+use intellect_core::contract::{AllocationId, ContractId, ExposureKey, OptionSeries};
+use intellect_core::event::{
+    AllocationChanged, BrokerFact, CommissionReported, Event, ExecutionConfirmed, OrderCreated,
+    OrderFill, ReceiptIssued, ReconcileMismatch, Record, TradePlanned,
+};
+use intellect_core::id::{EventId, TradeId};
+use intellect_core::num::{Px, Qty};
+use intellect_core::reason::Reason;
+use intellect_core::trading_types::{
+    EntryKind, ExpiryOutcome, ReceiptStatus, TradeSource, TradeState,
+};
+use std::mem;
+use std::num::NonZeroU32;
+
+/// What the wiring lends to a restart.
+pub struct Lent<'a> {
+    /// The record of a contract in the version that is named, or why there is none.
+    pub series: &'a dyn Fn(&ContractId, NonZeroU32) -> Result<OptionSeries, Reason>,
+}
+
+/// A record that this build would have written otherwise.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Difference {
+    /// The record itself. When it is missing, the one that it had to follow.
+    pub record: EventId,
+    pub recorded: Option<Event>,
+    pub worked_out: Option<Event>,
+}
+
+pub(in crate::account) struct Replay<'a> {
+    lent: &'a Lent<'a>,
+    trades: Trades,
+    /// The plan of a trade, until its order says in which contract it is.
+    planned: Option<TradePlanned>,
+    /// The trades that only hold delivered shares.
+    of_shares: Vec<TradeId>,
+    /// What has to follow the facts so far, with the record that it follows from.
+    expected: Vec<(EventId, Event)>,
+    /// What the journal says about ends at the expiry, until all of it is there.
+    ends: Vec<End>,
+    differences: Vec<Difference>,
+}
+
+/// A record that follows from an outcome.
+struct End {
+    outcome: EventId,
+    exposure: ExposureKey,
+    record: EventId,
+    event: Event,
+}
+
+impl<'a> Replay<'a> {
+    pub(in crate::account) fn new(lent: &'a Lent<'a>) -> Self {
+        Self {
+            lent,
+            trades: Trades::default(),
+            planned: None,
+            of_shares: Vec::new(),
+            expected: Vec::new(),
+            ends: Vec::new(),
+            differences: Vec::new(),
+        }
+    }
+
+    /// Takes the next record of the account, which the orders have read already.
+    pub(in crate::account) fn read(
+        &mut self,
+        record: &Record,
+        orders: &Orders,
+    ) -> Result<(), RestoreError> {
+        let id = record.event_id;
+        let positions = &mut self.trades.positions;
+        match &record.event {
+            // A deposit is of no trade.
+            Event::LedgerEntryPosted(entry) if entry.trade_id.is_none() => return Ok(()),
+            Event::LedgerEntryPosted(_) | Event::AllocationChanged(_) => {
+                self.followed(record);
+                return Ok(());
+            }
+            Event::TradePlanned(planned) if planned.source == TradeSource::External => {
+                self.of_shares.push(planned.trade_id);
+                return Ok(());
+            }
+            Event::TradeStateChanged(changed) if self.of_shares.contains(&changed.trade_id) => {
+                return Ok(());
+            }
+            Event::ReconcileMismatch(it) => positions.recorded(&it.exposure, Some(it.clone())),
+            Event::ReconcileResolved(it) => positions.recorded(&it.exposure, None),
+            _ => {}
+        }
+        self.nothing_follows();
+        match &record.event {
+            Event::TradePlanned(planned) if planned.continuation_of.is_some() => {
+                let is_known = self.trades.go_on(planned.clone()).is_some();
+                return is_known.then_some(()).ok_or(RestoreError::NoSuchTrade(id));
+            }
+            Event::TradePlanned(planned) => self.planned = Some(planned.clone()),
+            Event::OrderCreated(created) => return self.ordered(created, id),
+            Event::TradeStateChanged(changed) => {
+                let (trade, ledger) = self.trade(changed.trade_id, id)?;
+                trade.stand(changed.state.clone(), record.ts_ns, ledger);
+                // An exit of after that is still to be seen: it takes the trade to EXITING.
+                if trade.state == TradeState::Open {
+                    trade.seen.exits = orders.standing(&trade.chain, ledger).exits;
+                }
+            }
+            Event::ExecutionConfirmed(now) => return self.happened(now, record),
+            Event::ExecutionCorrected(corrected) => return self.happened(&corrected.now, record),
+            Event::CommissionReported(CommissionReported(fees)) => {
+                let charged = self.trades.ledger.charge(fees.clone());
+                let is_news = charged.is_some();
+                self.compare(
+                    id,
+                    Some(&record.event),
+                    is_news.then(|| record.event.clone()),
+                );
+                let entry = charged.and_then(|Charged { entry, .. }| entry);
+                self.expected.extend(entry.map(|entry| (id, entry)));
+            }
+            Event::ReceiptIssued(issued) => return self.issued(issued, id),
+            Event::ReconcileMismatch(mismatch) => {
+                let held = self.trades.ledger.held(&mismatch.exposure).map(Qty::new);
+                let worked_out = held.map(|held| {
+                    Event::ReconcileMismatch(ReconcileMismatch {
+                        ledger_qty: held,
+                        allocated_qty: held,
+                        ..mismatch.clone()
+                    })
+                });
+                self.compare(id, Some(&record.event), worked_out);
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// The trades after the last record, and where the records differ from them. What the broker
+    /// had said about the positions is in no record, so no trade closes before it says it again.
+    pub(in crate::account) fn done(mut self) -> (Trades, Vec<Difference>) {
+        self.nothing_follows();
+        let Trades { ledger, trades, .. } = &mut self.trades;
+        for trade in trades {
+            // Every step ends with all of it seen.
+            let allocation = ledger.get(trade.planned.trade_id);
+            trade.seen.counts = allocation.map(Allocation::counts).unwrap_or_default();
+        }
+        (self.trades, self.differences)
+    }
+
+    /// The first order of a trade says in which contract it is.
+    fn ordered(&mut self, created: &OrderCreated, record: EventId) -> Result<(), RestoreError> {
+        let is_its = |planned: &mut TradePlanned| planned.trade_id == created.trade_id;
+        if let Some(planned) = self.planned.take_if(is_its) {
+            let contract = &created.contract;
+            let series = (self.lent.series)(&contract.contract_id, contract.series_version);
+            let series = series.map_err(|_| RestoreError::NoSeries(record))?;
+            self.trades
+                .enter(planned, contract.contract_id.clone(), series);
+        }
+        Ok(())
+    }
+
+    fn happened(&mut self, now: &ExecutionConfirmed, record: &Record) -> Result<(), RestoreError> {
+        let id = record.event_id;
+        let ledger = &mut self.trades.ledger;
+        let worked_out = match &now.fact {
+            BrokerFact::Fill { execution, order } => {
+                let trade_id = now.trade_id.filter(|id| ledger.get(*id).is_some());
+                let trade_id = trade_id.ok_or(RestoreError::NoSuchTrade(id))?;
+                let heard = record.ts_ns;
+                let booked = self.trades.take(trade_id, order.order_id, execution, heard);
+                booked.map(|booked| {
+                    let follows = booked.follows.into_iter();
+                    self.expected.extend(follows.map(|(_, event)| (id, event)));
+                    let order = OrderFill {
+                        avg_px: booked.avg_px,
+                        ..*order
+                    };
+                    let fact = BrokerFact::Fill {
+                        execution: execution.clone(),
+                        order,
+                    };
+                    let trade_id = Some(booked.trade_id);
+                    event_of(ExecutionConfirmed { fact, trade_id }, booked.corrects)
+                })
+            }
+            BrokerFact::Unmatched(execution) => {
+                let is_new = ledger.keep_unmatched(execution, record.ts_ns);
+                is_new.then(|| record.event.clone())
+            }
+            BrokerFact::Expiry { report, .. } => {
+                let is_new = !ledger.has_outcome(&report.key);
+                let event = event_of(now.clone(), ledger.corrects(&report.key));
+                ledger.keep_outcome(Outcome::new(report.clone(), record.ts_ns, id));
+                is_new.then_some(event)
+            }
+        };
+        self.compare(id, Some(&record.event), worked_out);
+        Ok(())
+    }
+
+    fn issued(&mut self, issued: &ReceiptIssued, record: EventId) -> Result<(), RestoreError> {
+        let (trade, ledger) = self.trade(issued.trade_id, record)?;
+        let is_void = issued.status == ReceiptStatus::Void;
+        let last = mem::replace(&mut trade.receipt, (!is_void).then(|| issued.clone()));
+        let figures = if is_void {
+            last.map(|last| last.figures)
+        } else {
+            ledger.get(issued.trade_id).and_then(receipt::figures)
+        };
+        let worked_out = figures.map(|figures| {
+            let status = issued.status.clone();
+            Event::ReceiptIssued(trade.receipt_with(issued.receipt_id, status, figures))
+        });
+        let recorded = Event::ReceiptIssued(issued.clone());
+        self.compare(record, Some(&recorded), worked_out);
+        Ok(())
+    }
+
+    fn trade(
+        &mut self,
+        trade_id: TradeId,
+        record: EventId,
+    ) -> Result<(&mut Trade, &mut Ledger), RestoreError> {
+        let Trades { ledger, trades, .. } = &mut self.trades;
+        let mut trades = trades.iter_mut();
+        let trade = trades.find(|it| it.planned.trade_id == trade_id);
+        let trade = trade.ok_or(RestoreError::NoSuchTrade(record))?;
+        Ok((trade, ledger))
+    }
+
+    /// Takes a record of what followed from a fact.
+    fn followed(&mut self, record: &Record) {
+        let (id, event) = (record.event_id, record.event.clone());
+        let ledger = &mut self.trades.ledger;
+        let mut outcomes = ledger.outcomes().iter();
+        let outcome = outcomes.find(|it| record.causation_id == Some(it.record.into()));
+        let end = outcome.and_then(|it| Some((it.record, it.exposure()?)));
+        match (&record.event, end) {
+            (_, Some((outcome, exposure))) => self.ends.push(End {
+                outcome,
+                exposure,
+                record: id,
+                event,
+            }),
+            (Event::LedgerEntryPosted(entry), None)
+                if matches!(entry.kind, EntryKind::FeeEstimate(_)) =>
+            {
+                let worked_out = ledger.estimated(entry);
+                self.compare(id, Some(&event), worked_out);
+            }
+            _ => self.matched(id, event),
+        }
+    }
+
+    /// Everything that follows from the facts so far has been read.
+    fn nothing_follows(&mut self) {
+        let ends = mem::take(&mut self.ends);
+        // Again for each record of the same contract, but then nothing is left to book.
+        for End { exposure, .. } in &ends {
+            self.end_in(exposure, &ends);
+        }
+        for End { record, event, .. } in ends {
+            self.matched(record, event);
+        }
+        for (record, event) in mem::take(&mut self.expected) {
+            self.compare(record, None, Some(event));
+        }
+    }
+
+    /// Books the ends in this contract that the journal has as booked.
+    fn end_in(&mut self, exposure: &ExposureKey, ends: &[End]) {
+        let ledger = &self.trades.ledger;
+        let Some(series) = ledger.series_in(exposure) else {
+            return;
+        };
+        let own = ends.iter().filter(|end| end.exposure == *exposure);
+        // The close of then, and not the one that is known today. Only an end in shares needs it,
+        // and they have it as their cost, also when what was bought has no price and no entry.
+        let mut ended = own.clone();
+        let close = ended.find_map(|end| close_by_shares(end, ends, ledger));
+        let Judged { mut parts, .. } = settlement::judge(exposure, ledger, series, close);
+        // Of the others nothing was known then.
+        parts.retain(|part| own.clone().any(|end| end.outcome == part.outcome.record));
+        for part in &parts {
+            let ledger = &mut self.trades.ledger;
+            let mut follows = ledger.end(part);
+            let charged = ledger.charge_what_waited().into_iter();
+            follows.extend(charged.map(|(_, entry)| entry));
+            let cause = part.outcome.record;
+            let stock = self.trades.stock_of(part.trade_id);
+            if let Some((known, lot)) = self.trades.ledger.delivery(part)
+                && let Some(exposure) = stock
+            {
+                // Which trade has new shares, only the record says.
+                let mut ends = ends.iter().filter(|end| end.outcome == cause);
+                let new = ends.find_map(|end| holder_of(&exposure, &end.event));
+                let trade_id = known.or(new).unwrap_or(part.trade_id);
+                self.trades.positions.moved(&exposure);
+                let id = AllocationId { exposure, trade_id };
+                let changed = delivered(id, lot, part);
+                self.trades.ledger.keep_delivered(changed.clone());
+                follows.push(Event::AllocationChanged(changed));
+            }
+            self.expected
+                .extend(follows.into_iter().map(|event| (cause, event)));
+        }
+    }
+
+    /// Compares a record with what had to follow about the same thing.
+    fn matched(&mut self, record: EventId, event: Event) {
+        let mut expected = self.expected.iter();
+        let at = expected.position(|(_, worked_out)| is_about(worked_out, &event));
+        let worked_out = at.map(|at| self.expected.remove(at).1);
+        self.compare(record, Some(&event), worked_out);
+    }
+
+    /// Keeps a difference. The quantities are those of the executions, and the money is that of the
+    /// records.
+    fn compare(&mut self, record: EventId, recorded: Option<&Event>, worked_out: Option<Event>) {
+        if recorded == worked_out.as_ref() {
+            return;
+        }
+        let entries = [recorded, worked_out.as_ref()].map(|it| match it {
+            Some(Event::LedgerEntryPosted(entry)) => Some(entry),
+            _ => None,
+        });
+        let [is, was] = entries;
+        self.trades.ledger.stand(is, was);
+        self.differences.push(Difference {
+            record,
+            recorded: recorded.cloned(),
+            worked_out,
+        });
+    }
+}
+
+#[cfg(test)]
+impl Trades {
+    /// Only what the records say. The rest is lost with a restart, and it leads to new questions.
+    pub(in crate::account) fn by_the_records(&self) -> Self {
+        let mut trades = self.trades.clone();
+        for trade in &mut trades {
+            trade.quiet = None;
+            // It is read only while the trade is open.
+            if trade.state != TradeState::Open {
+                trade.seen.exits = 0;
+            }
+        }
+        Self {
+            ledger: self.ledger.clone(),
+            trades,
+            positions: self.positions.by_the_records(&self.ledger),
+        }
+    }
+}
+
+/// The official close, as the cost of the shares that came with this end. `None` when the broker
+/// named a price itself. A report that changed nothing about the shares has no record of them.
+fn close_by_shares(end: &End, ends: &[End], ledger: &Ledger) -> Option<Px> {
+    let mut outcomes = ledger.outcomes().iter();
+    let report = &outcomes.find(|it| it.record == end.outcome)?.report;
+    let (ExpiryOutcome::Exercised(delivery) | ExpiryOutcome::Assigned(delivery)) = report.outcome
+    else {
+        return None;
+    };
+    if delivery.settlement_px.is_some() {
+        return None;
+    }
+    let mut of_it = ends.iter().filter(|it| it.outcome == end.outcome);
+    let recorded = of_it.find_map(|it| match &it.event {
+        Event::AllocationChanged(changed) if changed.allocation.exposure != end.exposure => {
+            changed.avg_cost
+        }
+        _ => None,
+    });
+    recorded.or_else(|| ledger.shares_by(&report.key)?.1.cost)
+}
+
+/// The trade that has this stock by the record.
+fn holder_of(stock: &ExposureKey, event: &Event) -> Option<TradeId> {
+    match event {
+        Event::AllocationChanged(AllocationChanged { allocation, .. }) => {
+            (allocation.exposure == *stock).then_some(allocation.trade_id)
+        }
+        _ => None,
+    }
+}
+
+/// Whether two of the records that follow from a fact are about the same thing, whatever they say.
+fn is_about(one: &Event, other: &Event) -> bool {
+    match (one, other) {
+        (Event::LedgerEntryPosted(one), Event::LedgerEntryPosted(other)) => {
+            one.trade_id == other.trade_id
+                && mem::discriminant(&one.kind) == mem::discriminant(&other.kind)
+                && key_of(&one.kind) == key_of(&other.kind)
+        }
+        (Event::AllocationChanged(one), Event::AllocationChanged(other)) => {
+            one.execution == other.execution && one.allocation == other.allocation
+        }
+        _ => false,
+    }
+}

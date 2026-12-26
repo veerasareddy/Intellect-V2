@@ -18,17 +18,17 @@ use intellect_core::event::{AllocationChanged, Event, LedgerEntryPosted};
 use intellect_core::fees::{FeeSchedule, Fill};
 use intellect_core::id::{OrderId, TradeId};
 use intellect_core::num::{Money, Px, Qty};
-use intellect_core::scope::ExecKey;
+use intellect_core::scope::{AccountRef, ExecKey};
 use intellect_core::time::TsNs;
 use intellect_core::trading_types::{
     EntryKind, ExecutionReport, ExpiryReport, FeeReport, LedgerAccount, LedgerLine, Lot,
-    Management, Posting,
+    Management, Posting, ReportedIds,
 };
 use std::mem;
 use std::num::NonZeroU32;
 
 #[derive(Debug, Default)]
-#[cfg_attr(test, derive(Clone))]
+#[cfg_attr(test, derive(Clone, PartialEq))]
 pub(super) struct Ledger {
     allocations: Vec<Allocation>,
     /// Executions that no order has taken, so they have moved nothing. A venue can report one
@@ -45,6 +45,7 @@ pub(super) struct Ledger {
 }
 
 #[derive(Clone, Debug)]
+#[cfg_attr(test, derive(PartialEq))]
 struct Unmatched {
     report: ExecutionReport,
     heard: TsNs,
@@ -52,7 +53,7 @@ struct Unmatched {
 
 /// The share of one trade in one contract.
 #[derive(Debug)]
-#[cfg_attr(test, derive(Clone))]
+#[cfg_attr(test, derive(Clone, PartialEq))]
 pub(super) struct Allocation {
     pub(super) id: AllocationId,
     pub(super) book: Book,
@@ -82,6 +83,7 @@ pub(super) struct Counts {
 
 /// An execution, or what a trade has of it. The end of a position at its expiry is one (09 §5a).
 #[derive(Clone, Debug)]
+#[cfg_attr(test, derive(PartialEq))]
 struct Execution {
     source: Source,
     /// The key of the first report. It names the execution in the lots, whatever is corrected.
@@ -97,6 +99,9 @@ struct Execution {
     /// The last price that could be booked. The target and the stops count with it.
     counted_px: Option<Px>,
     ts: TsNs,
+    /// Its entry as the journal has it. What takes it back mirrors these lines, also when a later
+    /// build would work out others.
+    posted: Option<Vec<LedgerLine>>,
     /// Only one of the trades that share an execution has them.
     fees: Option<Fees>,
 }
@@ -108,8 +113,11 @@ enum Source {
 }
 
 #[derive(Clone, Debug)]
+#[cfg_attr(test, derive(PartialEq))]
 struct Fees {
     report: FeeReport,
+    /// The commission and the exchange fees that are in the books, by all entries together.
+    posted: (Amount, Amount),
     /// No venue has reported them: they come from the fee table (09 §5).
     are_estimated: bool,
 }
@@ -122,8 +130,9 @@ pub(super) struct Booked {
     pub(super) corrects: Option<NonZeroU32>,
     /// Whether what is held is other than before.
     pub(super) moves: bool,
-    /// The price that an average counts it with. `None` when it has none that could be booked.
-    pub(super) counted_px: Option<Px>,
+    /// Of all that its order has filled, the mean of the prices that count (09 §3). `None` when
+    /// none does.
+    pub(super) avg_px: Option<Px>,
     /// To be recorded after the execution itself, each for its trade.
     pub(super) follows: Vec<(TradeId, Event)>,
 }
@@ -292,6 +301,7 @@ impl Ledger {
             px,
             counted_px: px.or(waited_px),
             ts: first.venue_ts.unwrap_or(heard),
+            posted: None,
             fees: None,
         };
         // The rest of a correction has its place where the execution has it.
@@ -305,7 +315,7 @@ impl Ledger {
             trade_id: newest,
             corrects,
             moves: false,
-            counted_px: taken.counted_px,
+            avg_px: None,
             follows: Vec::new(),
         };
         for (trade_id, qty) in self.shares(chain, newest, &taken) {
@@ -328,7 +338,15 @@ impl Ledger {
         self.unmatched
             .retain(|it| !is_at_least(&report.key, &it.report.key));
         booked.follows.extend(self.charge_what_waited());
+        booked.avg_px = self.average_price_of(chain, order_id);
         Some(booked)
+    }
+
+    /// The price at which an order has filled, over the trades that share what it filled.
+    fn average_price_of(&self, chain: &[TradeId], order_id: OrderId) -> Option<Px> {
+        let executions = self.of_chain(chain).flat_map(|it| &it.executions);
+        let own = executions.filter(|it| it.source == Source::Order(order_id));
+        average_price(own.filter_map(|it| Some((it.qty, it.counted_px?))))
     }
 
     /// Books the fees that were reported before their execution was booked.
@@ -415,6 +433,7 @@ impl Ledger {
             px: Some(part.ending.value),
             counted_px: Some(part.ending.value),
             ts: part.outcome.ts,
+            posted: None,
             fees: None,
         });
         allocation.changed(before, key)
@@ -426,9 +445,7 @@ impl Ledger {
         let Outcome { report, ts, .. } = &part.outcome;
         let shares = part.ending.shares?;
         let multiplier = self.get(part.trade_id)?.series.multiplier.get();
-        let of_it = |it: &&Lot| is_same(&it.opened_by, &report.key);
-        let mut delivered = self.delivered.iter();
-        let known = delivered.find_map(|it| Some((it, it.lots.iter().find(of_it)?)));
+        let known = self.shares_by(&report.key);
         // The holder of a call takes the shares, and that of a put gives them.
         let each = multiplier.saturating_mul(shares.strike.micros().signum());
         let qty = Qty::new(report.qty.get().saturating_mul(each));
@@ -441,6 +458,13 @@ impl Ledger {
         };
         let is_new = known.is_none_or(|(_, known)| *known != lot);
         is_new.then(|| (known.map(|(it, _)| it.allocation.trade_id), lot))
+    }
+
+    /// The shares in the books that this outcome brought, by whichever of its reports.
+    pub(super) fn shares_by(&self, outcome: &ExecKey) -> Option<(&AllocationChanged, &Lot)> {
+        let of_it = |it: &&Lot| is_same(&it.opened_by, outcome);
+        let mut delivered = self.delivered.iter();
+        delivered.find_map(|it| Some((it, it.lots.iter().find(of_it)?)))
     }
 
     /// Keeps what the record of a stock position says, in the place of an earlier one.
@@ -515,23 +539,48 @@ impl Ledger {
         end.qty.get() == 0 && self.ended_by(&end.key).is_empty()
     }
 
-    /// Whether nobody has taken an execution in this contract, or an end of a position in it. Only
-    /// the last word on each counts, and one that was a mistake is nothing.
+    /// Whether nobody has taken an execution in this contract, or an end of a position in it.
     pub(super) fn has_unmatched_in(&self, exposure: &ExposureKey) -> bool {
+        let mut all = self.unmatched_holdings(&exposure.account);
+        all.any(|holding| holding == Some(&exposure.holding))
+    }
+
+    /// Whether there is one that can be in this contract: where the mapping does not know the
+    /// contract, it can be any.
+    pub(super) fn may_have_unmatched_in(&self, exposure: &ExposureKey) -> bool {
+        let mut all = self.unmatched_holdings(&exposure.account);
+        all.any(|holding| holding.is_none_or(|holding| *holding == exposure.holding))
+    }
+
+    /// What the executions and the ends of positions are in that nobody has taken.
+    fn unmatched_holdings(&self, account: &AccountRef) -> impl Iterator<Item = Option<&Holding>> {
+        let executions = self.open_unmatched(account).map(|it| &it.contract);
+        let outcomes = self.outcomes.iter().map(|it| &it.report);
+        let outcomes = outcomes.filter(|it| !self.is_nothing(it));
+        let outcomes = outcomes.filter(move |it| it.key.account() == account);
+        let all = executions.chain(outcomes.map(|it| &it.contract));
+        all.map(|contract| contract.holding.as_ref())
+    }
+
+    /// The ids of the executions that nobody has taken in a contract that the mapping does not
+    /// know. Nothing else says whose they are.
+    pub(super) fn ids_in_unknown_contracts(
+        &self,
+        account: &AccountRef,
+    ) -> impl Iterator<Item = &ReportedIds> {
+        let all = self.open_unmatched(account);
+        let unknown = all.filter(|it| it.contract.holding.is_none());
+        unknown.map(|it| &it.ids)
+    }
+
+    /// Only the last word on each execution counts, and one that was a mistake is nothing.
+    fn open_unmatched(&self, account: &AccountRef) -> impl Iterator<Item = &ExecutionReport> {
         let is_last = |it: &&ExecutionReport| {
             let mut all = self.unmatched();
             !all.any(|other| other.key != it.key && is_at_least(&other.key, &it.key))
         };
         let executions = self.unmatched().filter(is_last);
-        let executions = executions.filter(|it| it.qty.get() != 0);
-        let executions = executions.map(|it| (&it.key, &it.contract));
-        let outcomes = self.outcomes.iter().map(|it| &it.report);
-        let outcomes = outcomes.filter(|it| !self.is_nothing(it));
-        let mut all = executions.chain(outcomes.map(|it| (&it.key, &it.contract)));
-        all.any(|(key, contract)| {
-            *key.account() == exposure.account
-                && contract.holding.as_ref() == Some(&exposure.holding)
-        })
+        executions.filter(move |it| it.qty.get() != 0 && it.key.account() == account)
     }
 
     /// Takes the fees that the venue reports for an execution. `None` when that is what it said
@@ -654,6 +703,49 @@ impl Ledger {
         let booked = booked.filter_map(|report| allocation.charge(report, true));
         Some(booked.collect())
     }
+
+    /// Books the estimate that this entry tells of, after a restart: the fee table of then is not
+    /// known any more.
+    pub(super) fn estimated(&mut self, entry: &LedgerEntryPosted) -> Option<Event> {
+        let EntryKind::FeeEstimate(key) = &entry.kind else {
+            return None;
+        };
+        let allocation = self.get_mut(entry.trade_id?)?;
+        let (commission, exchange) = fees_in(entry);
+        let report = FeeReport {
+            key: key.clone(),
+            commission: allocation.money(commission),
+            exchange: Some(allocation.money(exchange)),
+        };
+        allocation.charge(report, true)
+    }
+
+    /// Goes on with the lines that the journal has for an entry, where others were worked out after
+    /// a restart. What is posted later starts from them. No quantity comes from here.
+    pub(super) fn stand(
+        &mut self,
+        recorded: Option<&LedgerEntryPosted>,
+        worked_out: Option<&LedgerEntryPosted>,
+    ) {
+        let entry = recorded.or(worked_out);
+        let part = entry.and_then(|entry| {
+            let key = key_of(&entry.kind)?;
+            Some((&entry.kind, self.get_mut(entry.trade_id?)?.part_mut(key)?))
+        });
+        match part {
+            Some((EntryKind::Fill(_) | EntryKind::Settlement { .. }, execution)) => {
+                execution.posted = recorded.map(|entry| entry.lines.clone());
+            }
+            Some((EntryKind::Reversal(_), _)) | None => {}
+            Some((_, execution)) => {
+                if let Some(fees) = &mut execution.fees {
+                    let [is, was] = [recorded, worked_out].map(|it| it.map_or((0, 0), fees_in));
+                    fees.posted.0 += is.0 - was.0;
+                    fees.posted.1 += is.1 - was.1;
+                }
+            }
+        }
+    }
 }
 
 impl Allocation {
@@ -694,8 +786,7 @@ impl Allocation {
     pub(super) fn fees(&self) -> (Amount, Amount) {
         let known = self.executions.iter().filter_map(|it| it.fees.as_ref());
         known.fold((0, 0), |(all, estimated), fees| {
-            let (commission, exchange) = parts(&fees.report);
-            let fee = commission + exchange;
+            let fee = fees.posted.0 + fees.posted.1;
             let estimate = if fees.are_estimated { fee } else { 0 };
             (all + fee, estimated + estimate)
         })
@@ -716,6 +807,10 @@ impl Allocation {
     /// What the trade has of an execution, whatever its correction is.
     fn part(&self, key: &ExecKey) -> Option<&Execution> {
         self.executions.iter().find(|it| is_same(&it.key, key))
+    }
+
+    fn part_mut(&mut self, key: &ExecKey) -> Option<&mut Execution> {
+        self.executions.iter_mut().find(|it| is_same(&it.key, key))
     }
 
     /// The money that an execution moves, or an end at the expiry, without its sign. Shares cost
@@ -743,10 +838,7 @@ impl Allocation {
     /// by then.
     fn has_room(&self, more: u128, replaced: u128) -> bool {
         let moved = self.executions.iter().map(|it| {
-            let fees = it
-                .fees
-                .as_ref()
-                .map_or(0, |fees| volume(parts(&fees.report)));
+            let fees = it.fees.as_ref().map_or(0, |fees| volume(fees.posted));
             self.moved_by(it).saturating_add(fees)
         });
         let moved = moved.fold(more, u128::saturating_add);
@@ -760,8 +852,7 @@ impl Allocation {
         self.counts.changes += 1;
         self.counts.moves += u64::from(known != execution.qty);
         self.counts.sells += u64::from(begins);
-        let is_it = |it: &&mut Execution| is_same(&it.key, &execution.key);
-        if let Some(known) = self.executions.iter_mut().find(is_it) {
+        if let Some(known) = self.part_mut(&execution.key) {
             known.source = execution.source;
             known.key = execution.key;
             known.qty = execution.qty;
@@ -829,7 +920,7 @@ impl Allocation {
     }
 
     /// The entries and the lots that are other than before the execution `cause`.
-    fn changed(&self, before: WorkedOut, cause: &ExecKey) -> Vec<Event> {
+    fn changed(&mut self, before: WorkedOut, cause: &ExecKey) -> Vec<Event> {
         let now = self.work_out();
         let mut follows = Vec::new();
         for (key, entry) in &now.entries {
@@ -837,15 +928,21 @@ impl Allocation {
             if known.is_some_and(|known| known.0 == *key && known.1 == *entry) {
                 continue;
             }
-            if let Some((was, Some(posted))) = known
-                && posted.is_balanced()
-            {
+            let lines = entry.map(|entry| self.lines(entry));
+            // One that does not balance is handed over to be refused, and is in no book.
+            let posted = lines.clone();
+            let posted = posted.filter(|_| entry.is_some_and(Entry::is_balanced));
+            let Some(execution) = self.part_mut(key) else {
+                continue;
+            };
+            let kind = execution.kind();
+            let was_posted = mem::replace(&mut execution.posted, posted);
+            if let (Some((was, _)), Some(lines)) = (known, was_posted) {
+                let lines = lines.into_iter().map(|line| self.mirrored(line));
                 let kind = EntryKind::Reversal(was.clone());
-                follows.push(self.post(kind, self.lines(posted.reversed())));
+                follows.push(self.post(kind, lines.collect()));
             }
-            if let (Some(entry), Some(execution)) = (entry, self.part(key)) {
-                follows.push(self.post(execution.kind(), self.lines(*entry)));
-            }
+            follows.extend(lines.map(|lines| self.post(kind, lines)));
         }
         let is_new = |lot: &&Lot| !before.lots.contains(lot);
         let mut lots: Vec<Lot> = now.lots.iter().filter(is_new).cloned().collect();
@@ -890,6 +987,11 @@ impl Allocation {
         lines
     }
 
+    fn mirrored(&self, line: LedgerLine) -> LedgerLine {
+        let amount = -signed_amount(&line);
+        self.line(line.account, amount)
+    }
+
     fn line(&self, account: LedgerAccount, amount: Amount) -> LedgerLine {
         let amount = if amount < 0 {
             Posting::Credit(self.money(-amount))
@@ -926,7 +1028,7 @@ impl Allocation {
     /// what is posted.
     fn can_charge(&self, report: &FeeReport) -> bool {
         let known = self.part(&report.key).and_then(|it| it.fees.as_ref());
-        let was = known.map_or((0, 0), |fees| parts(&fees.report));
+        let was = known.map_or((0, 0), |fees| fees.posted);
         let now = parts(report);
         self.has_room(volume(now), volume(was)) && fits(volume((now.0 - was.0, now.1 - was.1)))
     }
@@ -934,21 +1036,21 @@ impl Allocation {
     /// Books the fees of an execution, or the difference to those that it had. A fee is never
     /// netted into a fill.
     fn charge(&mut self, report: FeeReport, are_estimated: bool) -> Option<Event> {
+        let execution = self.part_mut(&report.key)?;
+        let (commission, exchange) = parts(&report);
         let fees = Fees {
             report: report.clone(),
+            posted: (commission, exchange),
             are_estimated,
         };
-        let mut executions = self.executions.iter_mut();
-        let execution = executions.find(|it| is_same(&it.key, &report.key))?;
         let known = execution.fees.replace(fees);
         self.counts.changes += 1;
         let kind = match &known {
-            _ if are_estimated => EntryKind::FeeEstimate(report.key.clone()),
-            None => EntryKind::Fee(report.key.clone()),
-            Some(_) => EntryKind::FeeCorrection(report.key.clone()),
+            _ if are_estimated => EntryKind::FeeEstimate(report.key),
+            None => EntryKind::Fee(report.key),
+            Some(_) => EntryKind::FeeCorrection(report.key),
         };
-        let (commission, exchange) = parts(&report);
-        let was = known.map_or((0, 0), |known| parts(&known.report));
+        let was = known.map_or((0, 0), |known| known.posted);
         let (commission, exchange) = (commission - was.0, exchange - was.1);
         let lines = [
             (LedgerAccount::Commission, commission),
@@ -1015,15 +1117,6 @@ impl Execution {
 }
 
 impl Entry {
-    const fn reversed(self) -> Self {
-        Self {
-            cash: -self.cash,
-            stock: -self.stock,
-            position: -self.position,
-            result: -self.result,
-        }
-    }
-
     const fn is_balanced(self) -> bool {
         self.cash + self.stock + self.position + self.result == 0
     }
@@ -1031,11 +1124,39 @@ impl Entry {
 
 /// Whether both sides of an entry are the same (REQ-ACC-002).
 pub(super) fn is_balanced(entry: &LedgerEntryPosted) -> bool {
-    let amounts = entry.lines.iter().map(|line| match line.amount {
+    entry.lines.iter().map(signed_amount).sum::<Amount>() == 0
+}
+
+const fn signed_amount(line: &LedgerLine) -> Amount {
+    match line.amount {
         Posting::Debit(amount) => amount.micros(),
         Posting::Credit(amount) => -amount.micros(),
-    });
-    amounts.sum::<Amount>() == 0
+    }
+}
+
+/// The execution that an entry is about.
+pub(super) const fn key_of(kind: &EntryKind) -> Option<&ExecKey> {
+    match kind {
+        EntryKind::Fill(key)
+        | EntryKind::Reversal(key)
+        | EntryKind::Fee(key)
+        | EntryKind::FeeEstimate(key)
+        | EntryKind::FeeCorrection(key)
+        | EntryKind::Settlement { key, .. } => Some(key),
+        EntryKind::Deposit | EntryKind::Withdrawal => None,
+    }
+}
+
+/// What the lines of an entry say about the commission and the exchange fees.
+fn fees_in(entry: &LedgerEntryPosted) -> (Amount, Amount) {
+    let of = |account: LedgerAccount| {
+        let lines = entry.lines.iter().filter(|it| it.account == account);
+        lines.map(signed_amount).sum()
+    };
+    (
+        of(LedgerAccount::Commission),
+        of(LedgerAccount::ExchangeFees),
+    )
 }
 
 /// Whether two keys name one execution, corrected or not. The account is a part of the name: an id

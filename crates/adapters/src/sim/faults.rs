@@ -4,7 +4,7 @@
 
 use super::Refusal;
 use intellect_core::id::OrderId;
-use intellect_core::trading_types::{OrderReport, ReportSource, VenueReport};
+use intellect_core::trading_types::{OrderReport, QuestionNo, VenueReport};
 
 /// What is on its way to the venue.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,6 +54,9 @@ pub(super) struct Faults {
     /// Every report of an order that was made, so that one can come again.
     #[cfg(any(test, feature = "faults-for-tests"))]
     order_reports: Vec<(OrderId, OrderReport)>,
+    /// Every answer with the number of its question, for the same.
+    #[cfg(any(test, feature = "faults-for-tests"))]
+    answers: Vec<(QuestionNo, VenueReport)>,
     pub executions_withheld: bool,
     pub quantities_withheld: bool,
     pub ids_withheld: bool,
@@ -68,9 +71,7 @@ impl Faults {
     /// Those that a report has to wait with, if it is held back.
     pub fn held_back(&mut self, report: &VenueReport) -> Option<&mut Vec<VenueReport>> {
         let late = match report {
-            VenueReport::Order(report) if report.source == ReportSource::Stream => {
-                self.late_orders.as_mut()
-            }
+            VenueReport::Order(report) if report.answer_to.is_none() => self.late_orders.as_mut(),
             VenueReport::Fees(_) => self.late_fees.as_mut(),
             _ => None,
         };
@@ -94,6 +95,14 @@ impl Faults {
 
     #[cfg(not(any(test, feature = "faults-for-tests")))]
     pub const fn remember(&self, _: OrderId, _: &OrderReport) {}
+
+    #[cfg(any(test, feature = "faults-for-tests"))]
+    pub fn remember_answer(&mut self, no: QuestionNo, report: &VenueReport) {
+        self.answers.push((no, report.clone()));
+    }
+
+    #[cfg(not(any(test, feature = "faults-for-tests")))]
+    pub const fn remember_answer(&self, _: QuestionNo, _: &VenueReport) {}
 }
 
 #[cfg(any(test, feature = "faults-for-tests"))]
@@ -111,7 +120,7 @@ mod ordered {
     use intellect_core::scope::ExecKey;
     use intellect_core::trading_types::{
         ConnectionChange, ExecutionReport, NativeOrderIdentity, OrderContract, OrderEnd,
-        OrderReport, OrderTerms, RejectClass, ReportedStatus, VenueOrder, VenueReport,
+        OrderReport, OrderTerms, QuestionNo, RejectClass, ReportedStatus, VenueOrder, VenueReport,
     };
     use std::error::Error;
     use std::fmt;
@@ -187,6 +196,8 @@ mod ordered {
             order: OrderId,
             before: usize,
         },
+        /// The answer to this question comes again, as it was then, also on a later connection.
+        AnswerRepeated(QuestionNo),
         /// The same report comes again, with its ids. It can be one that was corrected since.
         ExecutionRepeated(ExecKey),
         /// The execution was this, and not what any report of it said. A quantity of zero takes it
@@ -212,6 +223,8 @@ mod ordered {
         /// The broker has no such order, or it is not in a state for this.
         NoSuchOrder,
         NoSuchExecution,
+        /// It has answered no question of this number.
+        NoSuchAnswer,
         /// The contract does not trade, the fill is none, or no amount can hold it.
         NotTradeable,
     }
@@ -221,6 +234,7 @@ mod ordered {
             f.write_str(match self {
                 Self::NoSuchOrder => "the simulated broker has no such order in such a state",
                 Self::NoSuchExecution => "the simulated broker has no such execution",
+                Self::NoSuchAnswer => "the simulated broker has given no such answer",
                 Self::NotTradeable => "the simulated broker cannot book this trade",
             })
         }
@@ -295,6 +309,12 @@ mod ordered {
                         ..report.clone()
                     };
                     self.tell(at, VenueReport::Order(report));
+                }
+                Act::AnswerRepeated(no) => {
+                    let mut answers = self.faults.answers.iter();
+                    let answer = answers.find(|(known, _)| *known == no);
+                    let (_, report) = answer.ok_or(ActError::NoSuchAnswer)?;
+                    self.tell(at, report.clone());
                 }
                 Act::ExecutionRepeated(key) => {
                     let mut executions = self.executions.iter();
@@ -487,8 +507,8 @@ mod tests {
     use super::*;
     use crate::sim::SimSettings;
     use crate::sim::tests::{
-        Bench, CALL, LAST_TRADE, MADE_AT_START, PUT, account, fees, line, px, series, settings,
-        terms,
+        Bench, CALL, LAST_TRADE, MADE_AT_START, PUT, account, all_orders, executions, fees, line,
+        look_up, positions, px, series, settings, terms,
     };
     use crate::venue::ExecutionVenue;
     use intellect_core::contract::{Deliverable, Holding};
@@ -496,11 +516,11 @@ mod tests {
     use intellect_core::fees::{FeeSchedule, Fill};
     use intellect_core::id::{OrderId, SeededIds};
     use intellect_core::num::{Money, Qty};
-    use intellect_core::scope::{ExecKey, UnderlyingId};
+    use intellect_core::scope::{AccountRef, ExecKey, UnderlyingId};
     use intellect_core::time::TsNs;
     use intellect_core::trading_types::{
-        OrderEnd, OrderLookup, RejectClass, ReplaceMode, ReportedIds, ReportedStatus, VenueEvent,
-        VenueOrder, VenueQuery,
+        OrderEnd, OrderLookup, QuestionNo, RejectClass, ReplaceMode, ReportedIds, ReportedStatus,
+        VenueEvent, VenueOrder, VenueQuery,
     };
     use std::num::NonZeroU32;
     use std::time::Duration;
@@ -532,13 +552,6 @@ mod tests {
         let mut settings = settings();
         settings.capabilities.lookup = lookup;
         settings
-    }
-
-    fn executions() -> VenueQuery {
-        VenueQuery::Executions {
-            account: account("RUN1"),
-            since: TsNs(0),
-        }
     }
 
     fn lines(events: &[VenueEvent]) -> Vec<String> {
@@ -690,7 +703,7 @@ mod tests {
     #[test]
     fn a_question_can_go_without_an_answer_or_get_one_that_names_nothing() {
         let (mut bench, order) = working(3);
-        let ask = || VenueQuery::Order(order.clone());
+        let ask = || look_up(QuestionNo(1), &order);
         for fault in [Fault::NeverArrives, Fault::Unanswered] {
             bench.broker.fault(Call::Question, fault);
             assert_eq!(bench.answer(ask()), []);
@@ -705,12 +718,11 @@ mod tests {
         };
         bench.broker.fault(Call::Question, nothing);
         assert_eq!(bench.look_up(&order).status, ReportedStatus::NotFound);
-        let run = || account("RUN1");
         for (query, answer) in [
-            (VenueQuery::Orders(run()), Some("all orders")),
-            (VenueQuery::Positions(run()), Some("positions QUERY")),
-            (executions(), Some("all executions")),
-            (VenueQuery::AccountSummary(run()), None),
+            (all_orders("RUN1"), Some("all orders")),
+            (positions(QuestionNo(1), "RUN1"), Some("positions QUERY")),
+            (executions("RUN1", 0), Some("all executions")),
+            (VenueQuery::AccountSummary(account("RUN1")), None),
         ] {
             bench.broker.fault(Call::Question, nothing);
             let told = lines(&bench.answer(query.clone()));
@@ -739,18 +751,18 @@ mod tests {
         assert_eq!(bench.broker.identify(order.order_id), None);
         // What is sent now never comes there.
         bench.cancel(&order);
-        bench.broker.ask(executions());
+        bench.broker.ask(executions("RUN1", 0));
         bench.at(700).quote(("4.00", 50), ("4.10", 2));
         assert_eq!(bench.at(5_000).told(), NOTHING);
         bench.broker.connect(None);
         assert_eq!(bench.told(), ["5000 signed in"]);
         assert_eq!(
-            lines(&bench.answer(VenueQuery::Orders(account("RUN1")))),
+            lines(&bench.answer(all_orders("RUN1"))),
             ["5250 all orders [order 1 Working 5/7 BUY @ 4.10] \
                  [order 2 Cancelled 0/5 SELL @ 9.00]"]
         );
         assert_eq!(
-            lines(&bench.answer(executions())),
+            lines(&bench.answer(executions("RUN1", 0))),
             [
                 "5500 all executions 1.1 1.2",
                 "5500 fees 1.1 1.95 + 0.90",
@@ -765,9 +777,8 @@ mod tests {
     #[test]
     fn the_answer_to_a_question_ends_with_its_connection() {
         let (mut bench, order) = working(0);
-        let positions = || VenueQuery::Positions(account("RUN1"));
-        bench.broker.ask(VenueQuery::Order(order.clone()));
-        bench.broker.ask(positions());
+        bench.broker.ask(look_up(QuestionNo(1), &order));
+        bench.broker.ask(positions(QuestionNo(2), "RUN1"));
         bench.cancel(&order);
         bench.at(400).broker.act(Act::ConnectionLost).unwrap();
         bench.at(500).broker.connect(None);
@@ -780,8 +791,63 @@ mod tests {
                 "550 order 1 Cancelled 0/10 BUY @ 4.10",
             ]
         );
-        // An answer does not name its question, so there is one for each of this connection.
-        assert_eq!(lines(&bench.answer(positions())), ["1250 positions QUERY"]);
+        let answer = bench.answer(positions(QuestionNo(3), "RUN1"));
+        assert_eq!(lines(&answer), ["1250 positions QUERY"]);
+    }
+
+    /// The question that a report answers. `None` for one of the stream.
+    fn answer_to(report: &VenueReport) -> Option<QuestionNo> {
+        match report {
+            VenueReport::Order(report) => report.answer_to,
+            VenueReport::Positions { answer_to, .. } => *answer_to,
+            VenueReport::Orders { answer_to, .. } | VenueReport::Executions { answer_to, .. } => {
+                Some(*answer_to)
+            }
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn an_answer_names_its_question_when_another_one_is_late_lost_or_doubled() {
+        let account = || account("RUN1");
+        let kinds: [fn(QuestionNo, &VenueOrder, AccountRef) -> VenueQuery; 4] = [
+            |no, order, _| look_up(no, order),
+            |no, _, account| VenueQuery::Orders { no, account },
+            |no, _, account| VenueQuery::Positions { no, account },
+            |no, _, account| VenueQuery::Executions {
+                no,
+                account,
+                since: TsNs(0),
+            },
+        ];
+        for query in kinds {
+            let (mut bench, order) = working(0);
+            let late = Fault::Delayed(Duration::from_millis(100));
+            for (no, fault) in [(4, Some(late)), (5, Some(Fault::Unanswered)), (9, None)] {
+                if let Some(fault) = fault {
+                    bench.broker.fault(Call::Question, fault);
+                }
+                let query = query(QuestionNo(no), &order, account());
+                bench.broker.ask(query);
+            }
+            let events = bench.at(700).events();
+            let numbers: Vec<_> = events.iter().map(|it| answer_to(&it.report)).collect();
+            assert_eq!(numbers, [Some(QuestionNo(9)), Some(QuestionNo(4))]);
+            // It says again what it said, whatever has happened since, and on any connection.
+            let (order, fill) = (order.order_id, fill(1, "4.10"));
+            bench.broker.act(Act::OrderFilled { order, fill }).unwrap();
+            bench.broker.act(Act::ConnectionLost).unwrap();
+            bench.broker.connect(None);
+            bench.events();
+            bench
+                .broker
+                .act(Act::AnswerRepeated(QuestionNo(4)))
+                .unwrap();
+            let again: Vec<_> = bench.events().into_iter().map(|it| it.report).collect();
+            assert_eq!(again, [events[1].report.clone()]);
+            let lost = bench.broker.act(Act::AnswerRepeated(QuestionNo(5)));
+            assert_eq!(lost, Err(ActError::NoSuchAnswer));
+        }
     }
 
     #[test]
@@ -833,7 +899,7 @@ mod tests {
         // The engine can connect again without knowing that the old connection was lost.
         bench.broker.act(Act::HeartbeatLate).unwrap();
         bench.cancel(&order);
-        bench.at(600).broker.ask(VenueQuery::Order(order));
+        bench.at(600).broker.ask(look_up(QuestionNo(1), &order));
         bench.broker.connect(None);
         assert_eq!(bench.told(), ["300 HeartbeatLate", "600 signed in"]);
         bench.at(1_000).broker.act(Act::HeartbeatRestored).unwrap();
@@ -1209,7 +1275,7 @@ mod tests {
         assert_eq!(bench.told()[0], "550 exec 1.1#3 BUY 0 @ 4.20");
         // A question brings every report of it, and the fee that was charged once.
         assert_eq!(
-            lines(&bench.answer(executions())),
+            lines(&bench.answer(executions("RUN1", 0))),
             [
                 "800 all executions 1.1 1.1#2 1.1#3",
                 "800 fees 1.1 2.60 + 1.20",
@@ -1286,7 +1352,7 @@ mod tests {
             ["550 order 1 Cancelled 3/10 BUY @ 4.10"]
         );
         assert_eq!(
-            lines(&bench.answer(executions())),
+            lines(&bench.answer(executions("RUN1", 0))),
             ["800 all executions 1.1", "800 fees 1.1 1.95 + 0.90"]
         );
         bench.broker.act(Act::Release(withheld)).unwrap();
@@ -1306,7 +1372,7 @@ mod tests {
         assert!(!told.iter().any(|line| line.contains("fees")), "{told:?}");
         // A question does not bring them earlier.
         assert_eq!(
-            lines(&bench.answer(executions())),
+            lines(&bench.answer(executions("RUN1", 0))),
             ["650 all executions 1.1 1.2"]
         );
         bench.broker.act(Act::Release(Withheld::Fees)).unwrap();
@@ -1316,7 +1382,7 @@ mod tests {
         );
         bench.broker.act(Act::Release(Withheld::Fees)).unwrap();
         assert_eq!(bench.told(), NOTHING);
-        assert_eq!(lines(&bench.answer(executions())).len(), 3);
+        assert_eq!(lines(&bench.answer(executions("RUN1", 0))).len(), 3);
         // Also those of an execution that nobody was told of.
         for what in [Withheld::Fees, Withheld::Executions] {
             bench.broker.act(Act::Withhold(what)).unwrap();
@@ -1393,7 +1459,7 @@ mod tests {
         }
         assert_eq!(again(2), Err(ActError::NoSuchOrder));
         // It changed nothing.
-        let all = lines(&bench.answer(VenueQuery::Orders(account("RUN1"))));
+        let all = lines(&bench.answer(all_orders("RUN1")));
         assert_eq!(
             all,
             ["750 all orders [order 1 Filled 10/10 BUY @ MKT] \
@@ -1505,7 +1571,7 @@ mod tests {
         let fill = fill(1, "4.20");
         bench.broker.act(Act::OrderFilled { order, fill }).unwrap();
         assert_eq!(bench.trades().len(), 2);
-        let all = lines(&bench.answer(VenueQuery::Orders(account("RUN1"))));
+        let all = lines(&bench.answer(all_orders("RUN1")));
         assert_eq!(
             all,
             ["550 all orders [order 1 Working 3/10 BUY @ 4.10] \

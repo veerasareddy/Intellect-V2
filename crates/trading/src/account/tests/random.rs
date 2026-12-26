@@ -6,14 +6,24 @@
 //!
 //! Messages about the order, answers to questions and executions each have their own way to the
 //! account.
+//!
+//! The review of M1-23 asked for more of the venue: answers with the number of their question that
+//! get lost or come twice, a new id for every change, executions in a contract that nobody knows,
+//! and an order that works again after its end.
 
+use super::hold::under;
+use super::unknown::{acknowledged, settled_with_the_broker};
 use super::*;
 use std::collections::BTreeSet;
 
 /// The same numbers on every run.
-struct Rng(u64);
+pub(super) struct Rng(u64);
 
 impl Rng {
+    pub(super) const fn of(seed: u64) -> Self {
+        Self(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
+    }
+
     fn next(&mut self) -> u64 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
@@ -21,20 +31,20 @@ impl Rng {
         self.0.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 16
     }
 
-    fn below(&mut self, n: usize) -> usize {
+    pub(super) fn below(&mut self, n: usize) -> usize {
         (self.next() % n as u64) as usize
     }
 
-    fn one_of<T: Copy>(&mut self, all: &[T]) -> T {
+    pub(super) fn one_of<T: Copy>(&mut self, all: &[T]) -> T {
         all[self.below(all.len())]
     }
 
     /// From 1 to `most`.
-    fn qty(&mut self, most: u32) -> u32 {
+    pub(super) fn qty(&mut self, most: u32) -> u32 {
         1 + self.below(most as usize) as u32
     }
 
-    fn chance(&mut self, percent: u64) -> bool {
+    pub(super) fn chance(&mut self, percent: u64) -> bool {
         self.next() % 100 < percent
     }
 }
@@ -48,8 +58,21 @@ struct Rules {
     unordered: bool,
     repeats: bool,
     corrections: bool,
-    /// It does not always name what has filled.
+    /// It does not always name what has filled. Then it leaves its id out too, unless a change
+    /// gives a new one: nobody could tell whose end it is.
     no_count: bool,
+    /// The engine stops at any moment and starts again.
+    restarts: bool,
+    /// The owner takes note of an order or says that the broker has settled it, rightly or not.
+    owner: bool,
+    /// Every change gives the order a new id, and the old one ends.
+    renames: bool,
+    /// The contract of an execution can be one that the mapping does not know, and then only the id
+    /// of the venue says whose it is.
+    strange: bool,
+    /// An order can work again after its end. The words from before have come by then or are lost:
+    /// without a time nobody could tell an old end from a new one.
+    revives: bool,
 }
 
 const TAME: Rules = Rules {
@@ -58,10 +81,64 @@ const TAME: Rules = Rules {
     repeats: false,
     corrections: false,
     no_count: false,
+    restarts: false,
+    owner: false,
+    renames: false,
+    strange: false,
+    revives: false,
 };
 
-const EVERY_VENUE: [Rules; 8] = [
+const EVERY_VENUE: [Rules; 19] = [
     TAME,
+    Rules {
+        renames: true,
+        ..TAME
+    },
+    Rules {
+        renames: true,
+        strange: true,
+        corrections: true,
+        no_count: true,
+        restarts: true,
+        owner: true,
+        ..WILD
+    },
+    Rules {
+        strange: true,
+        no_count: true,
+        ..TAME
+    },
+    Rules {
+        revives: true,
+        corrections: true,
+        owner: true,
+        ..TAME
+    },
+    Rules {
+        revives: true,
+        corrections: true,
+        owner: true,
+        restarts: true,
+        renames: true,
+        ..TAME
+    },
+    Rules {
+        owner: true,
+        ..TAME
+    },
+    Rules {
+        owner: true,
+        restarts: true,
+        corrections: true,
+        ..TAME
+    },
+    Rules {
+        owner: true,
+        restarts: true,
+        corrections: true,
+        no_count: true,
+        ..WILD
+    },
     Rules {
         channels_race: true,
         ..TAME
@@ -84,6 +161,21 @@ const EVERY_VENUE: [Rules; 8] = [
         ..WILD
     },
     Rules {
+        no_count: true,
+        ..WILD
+    },
+    Rules {
+        restarts: true,
+        ..TAME
+    },
+    Rules {
+        restarts: true,
+        corrections: true,
+        ..TAME
+    },
+    Rules {
+        restarts: true,
+        corrections: true,
         no_count: true,
         ..WILD
     },
@@ -112,11 +204,21 @@ enum End {
     Expired,
 }
 
+/// What a message answers.
+#[derive(Clone, Copy, Debug)]
+enum To {
+    Nothing,
+    Question(QuestionNo),
+    /// The question for every order. The list is no answer to one for an order.
+    List(QuestionNo),
+}
+
 #[derive(Clone, Debug)]
 struct Msg {
     at: u64,
     status: ReportedStatus,
-    source: ReportSource,
+    to: To,
+    host_id: Option<String>,
     shown: Option<(u32, i64)>,
     count: u32,
 }
@@ -132,11 +234,19 @@ struct Venue {
     rules: Rules,
     side: Side,
     state: V,
+    /// The terms that it worked with last, and how many ids it has had.
+    last: (u32, i64),
+    ids: u32,
+    /// The terms before its last change, and those of a change that met the filled order.
+    before: (u32, i64),
+    missed: Option<(u32, i64)>,
     /// The sequence number of the last correction, and the quantity.
     execs: Vec<(u32, u32)>,
+    /// The id that each of them came under, and whether its contract is a known one.
+    of: Vec<(Option<String>, bool)>,
     inbox: Vec<Cmd>,
-    questions: u32,
-    history: u32,
+    questions: Vec<QuestionNo>,
+    history: Vec<QuestionNo>,
     stream: Vec<Msg>,
     answers: Vec<Msg>,
     exec_msgs: Vec<(usize, u32, u32)>,
@@ -168,7 +278,13 @@ impl Venue {
         }
     }
 
-    fn msg(&mut self, status: ReportedStatus, source: ReportSource) -> Msg {
+    fn host_id(&self) -> Option<String> {
+        // Without an id no answer ends a watch (T-FSM-162).
+        let has_ids = self.rules.renames || self.rules.strange || self.rules.owner;
+        (has_ids && self.state != V::Never).then(|| format!("H{}", self.ids))
+    }
+
+    fn msg(&mut self, status: ReportedStatus, to: To) -> Msg {
         self.clock += 1;
         let shown = match self.state {
             V::Works(qty, cents) => Some((qty, cents)),
@@ -177,10 +293,47 @@ impl Venue {
         Msg {
             at: self.clock,
             status,
-            source,
+            to,
+            host_id: self.host_id(),
             shown,
             count: self.filled(),
         }
+    }
+
+    fn works(&mut self, qty: u32, cents: i64) {
+        self.last = (qty, cents);
+        self.state = V::Works(qty, cents);
+    }
+
+    /// The change is in force. The old id ends, and the order works on under a new one.
+    fn changes(&mut self, qty: u32, cents: i64) {
+        if self.rules.renames {
+            let old = self.msg(ReportedStatus::Cancelled, To::Nothing);
+            self.stream.push(Msg { shown: None, ..old });
+            self.ids += 1;
+        }
+        self.before = self.last;
+        self.works(qty, cents);
+        self.say();
+    }
+
+    /// An order that has ended works again with the rest of its last terms, and nobody says so. A
+    /// filled one does it with the terms of `filled_with`, when there are some (T-FSM-312). A
+    /// change that met the ended order is void otherwise.
+    fn revive(&mut self, filled_with: Option<(u32, i64)>) -> bool {
+        let terms = match self.state {
+            V::Over(End::Filled) => filled_with,
+            V::Over(_) => Some(self.last),
+            _ => None,
+        };
+        let Some((qty, cents)) = terms.filter(|(qty, _)| *qty > self.gross()) else {
+            return false;
+        };
+        self.works(qty, cents);
+        self.stream.clear();
+        self.answers.clear();
+        self.inbox.retain(|cmd| matches!(cmd, Cmd::Cancel));
+        true
     }
 
     fn status(&self) -> ReportedStatus {
@@ -202,23 +355,21 @@ impl Venue {
     }
 
     fn say_that(&mut self, status: ReportedStatus) {
-        let msg = self.msg(status, ReportSource::Stream);
+        let msg = self.msg(status, To::Nothing);
         self.stream.push(msg);
     }
 
-    fn take(&mut self, rng: &mut Rng) {
+    fn take(&mut self, refuses: bool, rng: &mut Rng) {
         if self.inbox.is_empty() {
             return;
         }
-        let refuses = rng.chance(25);
         let works = matches!(self.state, V::Works(..));
         match self.inbox.remove(0) {
             Cmd::Place(qty, cents) => {
-                self.state = if refuses {
-                    V::Over(End::Rejected)
-                } else {
-                    V::Works(qty, cents)
-                };
+                self.works(qty, cents);
+                if refuses {
+                    self.state = V::Over(End::Rejected);
+                }
                 self.say();
             }
             Cmd::Cancel if works && !refuses => {
@@ -227,17 +378,20 @@ impl Venue {
             }
             Cmd::Cancel => self.say_that(ReportedStatus::CancelRefused),
             Cmd::Replace(qty, cents) if works && !refuses && qty > self.gross() => {
-                self.state = V::Works(qty, cents);
-                self.say();
+                self.changes(qty, cents);
             }
             // T-FSM-361: the smaller total is in force, and all of it has filled.
             Cmd::Replace(qty, cents) if works && !refuses && rng.chance(50) => {
-                self.state = V::Works(qty, cents);
-                self.say();
+                self.changes(qty, cents);
                 self.state = V::Over(End::Filled);
                 self.say();
             }
-            Cmd::Replace(..) => self.say_that(ReportedStatus::ChangeRefused),
+            Cmd::Replace(qty, cents) => {
+                if self.state == V::Over(End::Filled) {
+                    self.missed = Some((qty, cents));
+                }
+                self.say_that(ReportedStatus::ChangeRefused);
+            }
         }
     }
 
@@ -247,6 +401,8 @@ impl Venue {
         };
         let qty = rng.qty(whole - self.gross());
         self.execs.push((1, qty));
+        let is_known = !(self.rules.strange && rng.chance(40));
+        self.of.push((self.host_id(), is_known));
         self.exec_msgs.push((self.execs.len() - 1, 1, qty));
         if self.gross() == whole {
             self.state = V::Over(End::Filled);
@@ -269,8 +425,8 @@ impl Venue {
         }
     }
 
-    fn answer(&mut self, status: ReportedStatus) {
-        let msg = self.msg(status, ReportSource::Query);
+    fn answer(&mut self, status: ReportedStatus, to: To) {
+        let msg = self.msg(status, to);
         self.answers.push(msg);
     }
 
@@ -310,8 +466,17 @@ struct Run {
     done: Vec<EventId>,
     placed: u32,
     wanted: bool,
+    /// Also after a restart.
+    wanted_for_good: bool,
     /// A change or its refusal was lost, so the account can count more for ever.
     lost: bool,
+    /// The order works again since this time of the venue, and nothing has said so to the account.
+    /// More in the ledger than had ever filled by then says it too.
+    revived: Option<(u64, u32)>,
+    has_revived: bool,
+    /// What had filled when the venue ended a watch. More than that is news as well, although an
+    /// end before the watch had rested on more.
+    watch_ended_with: Option<u32>,
     states: BTreeSet<String>,
     /// What happened, when somebody wants to read it.
     trace: Option<Vec<String>>,
@@ -323,8 +488,13 @@ type Broken = String;
 impl Run {
     /// Most runs begin with an order that works.
     fn new(seed: u64, rules: Rules, traced: bool) -> Result<Self, Broken> {
-        let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        let mut rng = Rng::of(seed);
         let mut desk = Desk::new();
+        desk.reads_back = false;
+        if rules.renames {
+            // The number of the engine stays with an order, and a change ends no id there.
+            desk.capabilities.lookup = OrderLookup::ByClientRef;
+        }
         let sell = rng.chance(60);
         let qty = rng.qty(4);
         let (id, record) = if sell {
@@ -345,10 +515,15 @@ impl Run {
                 rules,
                 side,
                 state: V::Never,
+                last: (qty, cents),
+                ids: 1,
+                before: (qty, cents),
+                missed: None,
                 execs: vec![],
+                of: vec![],
                 inbox: vec![],
-                questions: 0,
-                history: 0,
+                questions: vec![],
+                history: vec![],
                 stream: vec![],
                 answers: vec![],
                 exec_msgs: vec![],
@@ -358,7 +533,11 @@ impl Run {
             done: vec![],
             placed: 0,
             wanted: false,
+            wanted_for_good: false,
             lost: false,
+            revived: None,
+            has_revived: false,
+            watch_ended_with: None,
             states: BTreeSet::new(),
             trace: traced.then(Vec::new),
         };
@@ -371,8 +550,35 @@ impl Run {
             run.venue.say();
             let ack = run.venue.stream.remove(0);
             run.hear(&ack)?;
+            if rules.revives && run.rng.chance(50) {
+                run.end_under_a_watch()?;
+            }
         }
         Ok(run)
+    }
+
+    /// A correction takes an end back, and the owner settles the order with the broker. What can
+    /// follow is too long a way for chance.
+    fn end_under_a_watch(&mut self) -> Result<(), Broken> {
+        self.venue.fill(&mut self.rng);
+        if matches!(self.venue.state, V::Works(..)) {
+            self.venue.state = V::Over(End::Cancelled);
+            self.venue.say();
+        }
+        self.note_the_venue();
+        while let Some(msg) = self.venue.exec_msgs.pop() {
+            self.exec(msg)?;
+        }
+        while let Some(msg) = self.venue.next_msg(&mut self.rng) {
+            self.hear(&msg)?;
+        }
+        self.venue.correct(&mut self.rng);
+        while let Some(msg) = self.venue.exec_msgs.pop() {
+            self.exec(msg)?;
+        }
+        let resolved = settled_with_the_broker(self.id, "ticket 7");
+        self.note(|| "the owner settles it".to_owned());
+        self.give(What::ResolvedOffPlatform(resolved), None)
     }
 
     fn note(&mut self, line: impl FnOnce() -> String) {
@@ -382,7 +588,43 @@ impl Run {
     }
 
     fn give(&mut self, what: What, released: Option<EventId>) -> Result<(), Broken> {
+        let was_watched = self.desk.state(self.id) == OrderState::OffPlatformResolved;
         let step = self.desk.step(what);
+        if was_watched && has_ended(self.desk.state(self.id)) {
+            self.watch_ended_with = Some(self.desk.sums(self.id).0);
+        }
+        self.take(&step, released)
+    }
+
+    /// Nothing that was said or asked before comes any more, and no command that waits ever leaves.
+    /// What has left can have arrived.
+    fn restart(&mut self) -> Result<(), Broken> {
+        self.note(|| "restart".to_owned());
+        self.done.append(&mut self.waiting.clone());
+        self.venue.stream.clear();
+        self.leave_unanswered();
+        self.wanted = self.wanted_for_good;
+        // One that was withdrawn counts as possibly sent.
+        let is_change = |it: &Record| matches!(it.event, Event::OrderReplaceRequested(_));
+        self.lost |= self.desk.journal.iter().any(is_change);
+        let step = self.desk.restart();
+        self.take(&step, None)
+    }
+
+    fn leave_unanswered(&mut self) {
+        self.venue.answers.clear();
+        self.venue.questions.clear();
+        self.venue.history.clear();
+    }
+
+    fn sign_in_again(&mut self) -> Result<(), Broken> {
+        self.note(|| "a new connection".to_owned());
+        self.leave_unanswered();
+        let (venue, change) = (VenueId::Ibkr, ConnectionChange::SignedIn);
+        self.give(heard(VenueReport::Connection { venue, change }), None)
+    }
+
+    fn take(&mut self, step: &Step, released: Option<EventId>) -> Result<(), Broken> {
         let may_leave = released.is_some_and(|record| !self.done.contains(&record));
         if step.commands.len() > usize::from(may_leave) {
             return Err(format!("LEFT without its release: {:?}", step.commands));
@@ -414,10 +656,11 @@ impl Run {
             };
             self.venue.inbox.push(cmd);
         }
-        for query in &step.queries {
+        // The desk keeps the questions with their numbers.
+        for query in std::mem::take(&mut self.desk.open) {
             match query {
-                VenueQuery::Order(_) => self.venue.questions += 1,
-                VenueQuery::Executions { .. } => self.venue.history += 1,
+                VenueQuery::Order { no, .. } => self.venue.questions.push(no),
+                VenueQuery::Executions { no, .. } => self.venue.history.push(no),
                 _ => {}
             }
         }
@@ -436,28 +679,30 @@ impl Run {
         self.check()
     }
 
-    fn check(&self) -> Result<(), Broken> {
+    fn check(&mut self) -> Result<(), Broken> {
         let state = self.desk.state(self.id);
         let (ledger, open, _) = self.desk.sums(self.id);
         let (most, at_venue) = (self.venue.at_most(), self.venue.state);
         let ended = has_ended(state);
+        self.revived.take_if(|(_, gross)| ledger > *gross);
+        // Nothing has said yet that it works again.
+        if self.revived.is_some() {
+            return Ok(());
+        }
         if ended && !matches!(at_venue, V::Over(_)) {
             return Err(format!("ENDED {state} while {at_venue:?}"));
         }
         if state == OrderState::NotSent && self.placed > 0 {
             return Err("NOT_SENT after it left".to_owned());
         }
-        // The end of an order is proven by a count, and with a correction on its way two counts can
-        // agree by chance. The order is over at the venue then, and what is missing still comes.
-        if ended && self.venue.rules.corrections && !self.venue.exec_msgs.is_empty() {
-            return Ok(());
-        }
         if ledger + open < most {
             return Err(format!(
                 "UNDERCOUNT {ledger} filled and {open} open, but {most} can fill: {at_venue:?}"
             ));
         }
-        if ended && ledger != self.venue.filled() {
+        // The account cannot know of a correction that is on its way.
+        let is_coming = self.venue.rules.corrections && !self.venue.exec_msgs.is_empty();
+        if ended && !is_coming && ledger != self.venue.filled() {
             return Err(format!("ENDED with {ledger} of {}", self.venue.filled()));
         }
         Ok(())
@@ -465,9 +710,35 @@ impl Run {
 
     fn hear(&mut self, msg: &Msg) -> Result<(), Broken> {
         self.note(|| format!("hears {msg:?}"));
+        // It says something about an order whose change has no answer, and nothing about one that
+        // the venue did not find.
+        let unanswered = OrderState::Unknown(UnknownCause::ChangeUnanswered);
+        let state = self.desk.state(self.id);
+        self.lost |= msg.status == ReportedStatus::ChangeRefused
+            && matches!(state, OrderState::Unknown(_))
+            && state != unanswered;
+        // After the end no other status says anything (08 §Order).
+        let works = msg.status == ReportedStatus::Working;
+        // For a filled order it is an old word when the ledger has more, for example because a
+        // correction is on its way.
+        let looks_old = state == OrderState::Filled && msg.count < self.desk.sums(self.id).0;
+        let is_news = works && !looks_old;
+        self.revived.take_if(|(at, _)| is_news && msg.at > *at);
         let counted = !self.venue.rules.no_count || self.rng.chance(60);
+        let (answer_to, list) = match msg.to {
+            To::Nothing => (None, None),
+            To::Question(no) => (Some(no), None),
+            To::List(no) => (None, Some(no)),
+        };
+        let host_id = msg.host_id.as_ref();
+        let named = host_id.filter(|_| counted || self.venue.rules.renames);
+        let host_ids = named.map(|id| native(id)).into_iter().collect();
         let report = OrderReport {
-            source: msg.source,
+            answer_to,
+            ids: ReportedIds {
+                host_ids,
+                ..ReportedIds::default()
+            },
             filled: counted.then(|| Qty::new(i64::from(msg.count))),
             terms: msg.shown.map(|(qty, cents)| ReportedTerms {
                 contract: execution("a", 1).contract,
@@ -478,34 +749,109 @@ impl Run {
             }),
             ..report(self.id, msg.status.clone(), 0)
         };
-        self.give(heard(VenueReport::Order(report)), None)
+        let has_it = msg.status != ReportedStatus::NotFound;
+        let what = match list {
+            Some(no) => heard(VenueReport::Orders {
+                answer_to: no,
+                account: ACCOUNT.parse().unwrap(),
+                orders: has_it.then_some(report).into_iter().collect(),
+            }),
+            None => told(report),
+        };
+        self.give(what, None)
     }
 
-    fn exec(&mut self, (n, seq, qty): (usize, u32, u32)) -> Result<(), Broken> {
-        self.note(|| format!("execution {n}, sequence {seq}, quantity {qty}"));
+    fn execution(&self, (n, seq, qty): (usize, u32, u32)) -> ExecutionReport {
         let seq = NonZeroU32::new(seq).unwrap();
-        let execution = ExecutionReport {
+        let mut report = ExecutionReport {
             key: ExecKey::new(ACCOUNT.parse().unwrap(), &format!("e{n}"), seq).unwrap(),
             side: self.venue.side,
             ..execution("a", i64::from(qty))
         };
+        let (host_id, is_known) = &self.venue.of[n];
+        if let Some(id) = host_id {
+            report.ids = under(id);
+        }
+        if !is_known {
+            report.contract.holding = None;
+        }
+        report
+    }
+
+    fn exec(&mut self, (n, seq, qty): (usize, u32, u32)) -> Result<(), Broken> {
+        self.note(|| format!("execution {n}, sequence {seq}, quantity {qty}"));
+        let execution = self.execution((n, seq, qty));
         self.give(heard(VenueReport::Execution(execution)), None)
     }
 
     fn tell_history(&mut self) -> Result<(), Broken> {
-        if self.venue.history == 0 {
+        if self.venue.history.is_empty() {
             return Ok(());
         }
-        self.venue.history -= 1;
-        for n in 0..self.venue.execs.len() {
-            let (seq, qty) = self.venue.execs[n];
-            self.exec((n, seq, qty))?;
+        let no = self.venue.history.remove(0);
+        self.note(|| "the execution history".to_owned());
+        let execs = self.venue.execs.iter().enumerate();
+        let all = execs.map(|(n, &(seq, qty))| self.execution((n, seq, qty)));
+        let history = VenueReport::Executions {
+            answer_to: no,
+            account: ACCOUNT.parse().unwrap(),
+            since: TsNs(START),
+            executions: all.collect(),
+        };
+        self.give(heard(history), None)
+    }
+
+    /// The order sync asks without a reason.
+    fn list(&mut self) {
+        self.desk.asks_for_all();
+        let mut asked = std::mem::take(&mut self.desk.open);
+        let no = *number_in(&mut asked[0]).0;
+        self.venue.answer(self.venue.status(), To::List(no));
+    }
+
+    /// The larger terms that a filled order can have after all, by what the account has recorded: a
+    /// smaller total had ended it, or an increase that the venue never settled was open.
+    fn larger(&self) -> Option<(u32, i64)> {
+        let (mut larger, mut is_open) = (None, false);
+        for record in &self.desk.journal {
+            match &record.event {
+                Event::OrderReplaceRequested(_) => is_open = true,
+                Event::OrderReplaced(_) => (larger, is_open) = (None, false),
+                Event::OrderAcked(acked) => match acked.outcome {
+                    AckOutcome::SmallerTotalFilled => larger = Some(self.venue.before),
+                    AckOutcome::IncreaseNeverTookEffect => {
+                        larger = self.venue.missed.filter(|_| is_open);
+                    }
+                    AckOutcome::ChangeUnsettled { .. } => larger = None,
+                    _ => (larger, is_open) = (None, false),
+                },
+                _ => {}
+            }
         }
-        Ok(())
+        larger
+    }
+
+    fn revive(&mut self) {
+        let larger = self.larger();
+        if self.has_revived || !self.venue.rules.revives || !self.venue.revive(larger) {
+            return;
+        }
+        self.has_revived = true;
+        let known = self.watch_ended_with.unwrap_or(self.venue.gross());
+        self.revived = Some((self.venue.clock, known));
+        // A refusal can be among what is lost.
+        self.lost = true;
+        // The account wants an order dead that it had taken for ended (T-FSM-312).
+        if has_ended(self.desk.state(self.id)) {
+            self.wanted = true;
+            self.wanted_for_good = true;
+        }
+        self.note(|| "it works again".to_owned());
+        self.note_the_venue();
     }
 
     fn act(&mut self) -> Result<(), Broken> {
-        match self.rng.below(20) {
+        match self.rng.below(22) {
             0..=2 => self.release(),
             3 => self.withdraw(),
             4 => self.want_it_dead(),
@@ -515,7 +861,8 @@ impl Run {
                 self.pass(time)
             }
             8..=10 => {
-                self.venue.take(&mut self.rng);
+                let refuses = self.rng.chance(25);
+                self.venue.take(refuses, &mut self.rng);
                 self.note_the_venue();
                 Ok(())
             }
@@ -561,29 +908,51 @@ impl Run {
                 self.exec(msg)
             }
             17 => {
-                if self.venue.questions > 0 {
-                    self.venue.questions -= 1;
+                if !self.venue.questions.is_empty() {
+                    let no = self.venue.questions.remove(0);
                     let status = if self.rng.chance(10) {
                         ReportedStatus::NotFound
                     } else {
                         self.venue.status()
                     };
-                    self.venue.answer(status);
+                    self.venue.answer(status, To::Question(no));
                 }
                 Ok(())
             }
+            18 if !self.venue.history.is_empty() && self.rng.chance(15) => {
+                self.note(|| "lost: the execution history".to_owned());
+                self.venue.history.remove(0);
+                Ok(())
+            }
             18 => self.tell_history(),
+            19 if self.rng.chance(10) => self.sign_in_again(),
+            19 => {
+                self.revive();
+                Ok(())
+            }
+            20 if self.venue.rules.restarts => self.restart(),
+            21 if self.venue.rules.owner => self.the_owner_says(),
             _ => {
                 if self.venue.rules.corrections && self.rng.chance(30) {
                     self.venue.correct(&mut self.rng);
                     self.note_the_venue();
                 } else if self.rng.chance(20) {
-                    // The order sync asks without a reason.
-                    self.venue.questions += 1;
+                    self.list();
                 }
                 Ok(())
             }
         }
+    }
+
+    /// In any state: the account refuses what it has no use for.
+    fn the_owner_says(&mut self) -> Result<(), Broken> {
+        let what = if self.rng.chance(50) {
+            What::Acknowledge(acknowledged(self.id, self.desk.sums(self.id).2))
+        } else {
+            What::ResolvedOffPlatform(settled_with_the_broker(self.id, "ticket 7"))
+        };
+        self.note(|| format!("the owner: {what:?}"));
+        self.give(what, None)
     }
 
     fn note_the_venue(&mut self) {
@@ -635,6 +1004,8 @@ impl Run {
             CancelCause::Replacement,
         ]);
         self.wanted = true;
+        let lasts = matches!(cause, CancelCause::Owner | CancelCause::KillSwitch);
+        self.wanted_for_good |= lasts || self.venue.side == Side::Buy;
         self.note(|| format!("wanted dead: {cause}"));
         let order_id = self.id;
         self.give(What::Cancel { order_id, cause }, None)
@@ -658,19 +1029,24 @@ impl Run {
 
     /// The venue behaves from here on, and everything arrives. What does the account say then?
     fn settle(&mut self) -> Result<(), Broken> {
-        // One order sync at the end, so that a lost message explains nothing that is left.
-        self.venue.questions += 1;
+        // One order sync at the end, so that a lost message explains nothing that is left. A lost
+        // answer costs nothing but time.
+        self.list();
         self.venue.rules.repeats = false;
-        for _ in 0..12 {
+        // A watch ends only with an answer that has a count, and that can take a while.
+        let rounds = if self.venue.rules.owner { 30 } else { 12 };
+        for round in 0..rounds {
             while let Some(record) = self.waiting.pop() {
                 self.give(What::Release(record), Some(record))?;
             }
             while !self.venue.inbox.is_empty() {
-                self.venue.take(&mut self.rng);
+                // It has to take the cancel in the end.
+                let refuses = round < 6 && self.rng.chance(25);
+                self.venue.take(refuses, &mut self.rng);
                 self.note_the_venue();
             }
-            for _ in 0..std::mem::take(&mut self.venue.questions) {
-                self.venue.answer(self.venue.status());
+            for no in std::mem::take(&mut self.venue.questions) {
+                self.venue.answer(self.venue.status(), To::Question(no));
             }
             while let Some(msg) = self.venue.next_msg(&mut self.rng) {
                 self.hear(&msg)?;
@@ -678,7 +1054,7 @@ impl Run {
             while let Some(msg) = self.venue.exec_msgs.pop() {
                 self.exec(msg)?;
             }
-            while self.venue.history > 0 {
+            while !self.venue.history.is_empty() {
                 self.tell_history()?;
             }
             self.pass(3_000 * MS)?;
@@ -698,10 +1074,17 @@ impl Run {
                 | OrderState::ReplacePending
                 | OrderState::Submitting
         );
+        let is_unknown = matches!(
+            state,
+            OrderState::Unknown(_)
+                | OrderState::UnknownOwnerAcknowledged
+                | OrderState::OffPlatformResolved
+        );
         let Rules {
             channels_race,
             unordered,
             no_count,
+            corrections,
             ..
         } = self.venue.rules;
         // What can be old raises the count and never lowers it. A smaller total without a count can
@@ -711,6 +1094,12 @@ impl Run {
             _ if has_ended(state) && ledger != self.venue.filled() => {
                 Err(format!("ENDED with {ledger} of {}", self.venue.filled()))
             }
+            // It is called filled with less than an old message has shown, or a contract was taken
+            // back before the account had heard of it, and nothing says so.
+            V::Over(End::Filled) if !is_silent && (can_be_more || corrections) => Ok(()),
+            // The venue has answered every question.
+            V::Works(..) | V::Over(_) if is_unknown => Err(format!("NEVER SETTLED but {state}")),
+            V::Over(_) if open > 0 && !is_silent => Err(format!("COUNTS {open} after {state}")),
             _ if !is_silent => Ok(()),
             V::Over(end) => Err(format!("HANGS in {state}, the venue has {end:?}")),
             V::Works(..) if self.wanted => Err(format!("NOT CANCELLED but {state}")),
@@ -784,6 +1173,12 @@ fn search(rules: Rules, runs: u64) {
         "SUBMITTING",
         "UNKNOWN",
     ];
+    let of_the_owner = ["OFF_PLATFORM_RESOLVED", "UNKNOWN_OWNER_ACKNOWLEDGED"];
+    let mut everywhere = everywhere.to_vec();
+    if rules.owner {
+        everywhere.extend(of_the_owner);
+        everywhere.sort_unstable();
+    }
     assert!(states.iter().eq(everywhere.iter()), "{states:?}");
 }
 

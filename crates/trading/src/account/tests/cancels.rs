@@ -1,10 +1,15 @@
 //! A cancel: what it meets on its way, and that it is not forgotten while the order can fill.
 
+use super::restart::CAUSES;
 use super::*;
 use intellect_core::event::{OrderCancelRequested, OrderCancelled, OrderNotSent};
 
 fn requested(order_id: OrderId, cause: CancelCause) -> Event {
-    Event::OrderCancelRequested(OrderCancelRequested { order_id, cause })
+    Event::OrderCancelRequested(OrderCancelRequested {
+        order_id,
+        cause,
+        is_wish: false,
+    })
 }
 
 fn works(desk: &Desk, order_id: OrderId, state: WorkingState) -> Event {
@@ -26,7 +31,7 @@ fn send_a_cancel(from: OrderState) {
     assert_eq!(desk.state(order_id), from);
 
     let step = desk.step(What::Release(record));
-    let VenueQuery::Order(order) = asked_for(order_id, 1, &[]) else {
+    let VenueQuery::Order { order, .. } = asked_for(order_id, 1, &[]) else {
         panic!("no order");
     };
     let sent = Step {
@@ -119,6 +124,20 @@ fn t_fsm_249_a_refused_cancel_is_settled_by_the_answer_to_a_question() {
     }
 }
 
+/// The answer to a question of before the refusal can be older than that.
+#[test]
+fn t_fsm_249_an_answer_to_an_earlier_question_does_not_settle_a_refused_cancel() {
+    let (mut desk, order_id) = Desk::with_order(OrderState::Acked);
+    desk.asks_for(order_id);
+    desk.cancel(order_id);
+    let step = desk.step(said(order_id, ReportedStatus::CancelRefused, 0));
+    assert_eq!(step, only_asks(vec![asked_for(order_id, 1, &[])]));
+    for state in [OrderState::CancelPending, OrderState::Acked] {
+        desk.step(answered(order_id, ReportedStatus::Working, 0));
+        assert_eq!(desk.state(order_id), state);
+    }
+}
+
 #[test]
 fn t_fsm_249_the_answer_can_be_that_the_order_has_ended() {
     let ends = [
@@ -133,16 +152,19 @@ fn t_fsm_249_the_answer_can_be_that_the_order_has_ended() {
     }
 }
 
-/// A list is an answer to a question, as the answer about one order is.
+/// The venue can have made the list before it refused the cancel. Only the answer about the order
+/// itself is known to be later.
 #[test]
-fn t_fsm_249_the_answer_can_come_with_the_list_of_all_orders() {
+fn t_fsm_249_the_list_of_all_orders_does_not_settle_a_refused_cancel() {
     let (mut desk, order_id) = Desk::with_order(OrderState::CancelPending);
     desk.step(said(order_id, ReportedStatus::CancelRefused, 0));
     let found = OrderReport {
-        source: ReportSource::Query,
+        answer_to: Some(NO),
         ..report(order_id, ReportedStatus::Working, 0)
     };
-    let step = desk.step(listed(vec![found]));
+    assert_eq!(desk.step(listed(vec![found])), Step::default());
+    assert_eq!(desk.state(order_id), OrderState::CancelPending);
+    let step = desk.step(answered(order_id, ReportedStatus::Working, 0));
     let expected = works(&desk, order_id, WorkingState::Acked);
     assert_eq!(only_records(&step), [expected]);
     assert_eq!(desk.state(order_id), OrderState::Acked);
@@ -173,12 +195,13 @@ fn t_fsm_248_a_cancel_without_an_answer_leaves_the_order_unknown_and_is_not_repe
     };
     assert_eq!(step, expected);
     let cause = UnknownCause::CancelUnanswered;
-    assert_eq!(events(&step), [unknown(order_id, cause)]);
+    assert_eq!(events(&step), [unknown(&desk, order_id, cause)]);
     assert_eq!(desk.state(order_id), OrderState::Unknown(cause));
     assert_eq!(desk.sums(order_id), (0, 10, 240));
 
-    // It can still fill, and no second cancel leaves.
-    assert_eq!(desk.wait(100 * ACK_TIMEOUT), Step::default());
+    // It can still fill, and no second cancel leaves. Time only leads to the next question.
+    let asks = only_asks(vec![asked_for(order_id, 1, &[])]);
+    assert_eq!(desk.wait(100 * ACK_TIMEOUT), asks);
     let again = desk.wants_dead(order_id, CancelCause::KillSwitch);
     assert_eq!(again, Step::default());
     desk.step(filled("a", 4));
@@ -269,6 +292,7 @@ fn t_fsm_252_the_answer_is_journaled_also_when_a_part_fills_before_it() {
 fn t_fsm_250_an_order_that_the_sync_does_not_find_is_unknown_and_keeps_counting() {
     let elsewhere = || {
         heard(VenueReport::Orders {
+            answer_to: NO,
             account: "ibkr:paper:DU7654321".parse().unwrap(),
             orders: vec![],
         })
@@ -277,17 +301,26 @@ fn t_fsm_250_an_order_that_the_sync_does_not_find_is_unknown_and_keeps_counting(
     for state in [OrderState::Acked, OrderState::Partial] {
         let (desk, order_id) = Desk::with_order(state);
         let sums = desk.sums(order_id);
-        for what in [
-            answered(order_id, ReportedStatus::NotFound, 0),
-            answered(order_id, ReportedStatus::NotAccepted, 0),
-            nothing(),
-        ] {
+        let words = || {
+            [
+                answered(order_id, ReportedStatus::NotFound, 0),
+                answered(order_id, ReportedStatus::NotAccepted, 0),
+                nothing(),
+            ]
+        };
+        for (early, what) in words().into_iter().zip(words()) {
             let mut desk = desk.copy();
+            // Nobody has asked, so the word can be an old one.
+            assert_eq!(desk.step(early), Step::default());
+            desk.asks_for(order_id);
+            desk.asks_for_all();
             assert_eq!(desk.step(elsewhere()), Step::default());
             let step = desk.step(what);
             let attempt = NonZeroU32::MIN;
             let cause = UnknownCause::NotFound { attempt };
-            assert_eq!(only_records(&step), [unknown(order_id, cause)]);
+            assert_eq!(events(&step), [unknown(&desk, order_id, cause)]);
+            assert_eq!(step.queries, [asked_for(order_id, 1, &[])]);
+            assert_eq!(step.commands, []);
             assert_eq!(desk.state(order_id), OrderState::Unknown(cause));
             assert_eq!(desk.sums(order_id), sums);
         }
@@ -299,8 +332,31 @@ fn t_fsm_250_an_order_that_the_sync_does_not_find_is_unknown_and_keeps_counting(
         OrderState::ReplacePending,
     ] {
         let (mut desk, _) = Desk::with_order(state);
+        desk.asks_for_all();
         assert_eq!(desk.step(nothing()), Step::default());
     }
+}
+
+/// The number belongs to a question for the first order, and the answer does not say so. What it
+/// says of the second one is no answer about that.
+#[test]
+fn t_fsm_250_an_answer_to_a_question_for_another_order_proves_nothing() {
+    let mut desk = Desk::new();
+    let [first, second] = [(); 2].map(|()| {
+        let (order_id, record) = desk.enter(intent(10));
+        desk.step(What::Release(record));
+        desk.step(said(order_id, ReportedStatus::Working, 0));
+        order_id
+    });
+    desk.asks_for(first);
+    let of_the_second = OrderReport {
+        order_id: None,
+        ids: numbered("2"),
+        answer_to: Some(desk.oldest()),
+        ..report(second, ReportedStatus::NotFound, 0)
+    };
+    assert_eq!(desk.step(told(of_the_second)), Step::default());
+    assert_eq!(desk.state(second), OrderState::Acked);
 }
 
 /// A list names an order by the ids of the venue, and an order that ended is no matter of it.
@@ -319,11 +375,39 @@ fn t_fsm_250_an_order_is_found_by_any_of_its_ids_and_only_the_missing_one_is_unk
         ids: numbered("1"),
         ..report(orders[0], ReportedStatus::Working, 0)
     };
+    desk.asks_for_all();
     let step = desk.step(listed(vec![by_number]));
     let attempt = NonZeroU32::MIN;
     let cause = UnknownCause::NotFound { attempt };
-    assert_eq!(only_records(&step), [unknown(orders[1], cause)]);
+    let expected = [unknown(&desk, orders[1], cause)];
+    assert_eq!(events(&step), expected);
+    assert_eq!(step.queries, [asked_for(orders[1], 2, &[])]);
     assert_eq!(desk.state(orders[0]), OrderState::Acked);
+}
+
+/// A venue that replaces an order for a change can go on showing the old id as cancelled.
+#[test]
+fn t_fsm_250_an_order_under_two_ids_is_what_the_working_one_says() {
+    let (desk, order_id) = Desk::with_order(OrderState::Acked);
+    let under = |id: &str, status| OrderReport {
+        order_id: None,
+        answer_to: Some(NO),
+        ids: ReportedIds {
+            host_ids: vec![native(id)],
+            ..ReportedIds::default()
+        },
+        ..report(order_id, status, 0)
+    };
+    let old = || under("H1", ReportedStatus::Cancelled);
+    let new = || under("H2", ReportedStatus::Working);
+    for reports in [vec![old(), new()], vec![new(), old()]] {
+        let mut desk = desk.copy();
+        let works = report(order_id, ReportedStatus::Working, 0);
+        desk.step(with_host_ids(works, &["H1", "H2"]));
+        desk.asks_for_all();
+        assert_eq!(desk.step(listed(reports)), Step::default());
+        assert_eq!(desk.state(order_id), OrderState::Acked);
+    }
 }
 
 /// 08 T-FSM-233: nothing asks for the order any more. An order that somebody wants dead already
@@ -339,10 +423,10 @@ fn t_fsm_233_a_cancel_that_comes_before_the_record_is_durable_stops_the_order() 
         let mut desk = Desk::new();
         let (order_id, record) = desk.enter(intent(10));
         let step = desk.wants_dead(order_id, cause);
-        let not_wanted = EvidenceValue::Text("NOT_WANTED".to_owned());
+        let named = EvidenceValue::Text(cause.to_string());
         let not_sent = Event::OrderNotSent(OrderNotSent {
             order_id,
-            reason: Reason::new(ReasonCode::IntentVoid, [("cause", not_wanted)]),
+            reason: Reason::new(ReasonCode::CancelledBeforeSend, [("cause", named)]),
         });
         assert_eq!(only_records(&step), [not_sent, released(order_id)]);
         assert_eq!(desk.state(order_id), OrderState::NotSent);
@@ -364,13 +448,15 @@ fn a_cancel_waits_for_a_state_that_takes_one_and_is_not_lost() {
         CancelCause::PlatformStopping,
     ] {
         let (mut desk, order_id) = Desk::with_order(OrderState::Submitting);
-        assert_eq!(desk.wants_dead(order_id, cause), Step::default());
+        let wish = [wanted(order_id, cause, true)];
+        assert_eq!(only_records(&desk.wants_dead(order_id, cause)), wish);
         let step = desk.step(said(order_id, ReportedStatus::Working, 0));
         let ack = works(&desk, order_id, WorkingState::Acked);
         assert_eq!(only_records(&step), [ack, requested(order_id, cause)]);
 
         let (mut desk, order_id) = Desk::with_order(OrderState::ReplacePending);
-        assert_eq!(desk.wants_dead(order_id, cause), Step::default());
+        let wish = [wanted(order_id, cause, true)];
+        assert_eq!(only_records(&desk.wants_dead(order_id, cause)), wish);
         let smaller = terms(Side::Buy, 5, 110);
         let confirmed = shown(order_id, ReportSource::Stream, smaller, 0);
         let step = desk.step(heard(VenueReport::Order(confirmed)));
@@ -458,14 +544,23 @@ fn a_refused_cancel_comes_again_for_as_long_as_the_order_works() {
 
 #[test]
 fn the_cause_that_stands_longest_is_the_one_that_is_kept() {
+    // On an entry only the wish of the liquidation window can end before the order (08 §Order).
     let by_strength = [
-        CancelCause::EntryTimeout,
-        CancelCause::PlatformStopping,
-        CancelCause::KillSwitch,
-        CancelCause::Owner,
+        (CancelCause::TradeWindowClosed, 0),
+        (CancelCause::EntryTimeout, 1),
+        (CancelCause::StrategyNotActive, 1),
+        (CancelCause::EntryRemainder, 1),
+        (CancelCause::Replacement, 1),
+        (CancelCause::StopLadder, 1),
+        (CancelCause::PlatformStopping, 2),
+        (CancelCause::KillSwitch, 3),
+        (CancelCause::Owner, 4),
+        (CancelCause::OwnerTakesOver { target_pct: None }, 4),
+        (CancelCause::ExcessRule, 4),
+        (CancelCause::CameBack, 4),
     ];
-    for (place, first) in by_strength.into_iter().enumerate() {
-        for (other, second) in by_strength.into_iter().enumerate() {
+    for (first, place) in by_strength {
+        for (second, other) in by_strength {
             let (mut desk, order_id) = Desk::with_order(OrderState::Acked);
             let record = record_of(&desk.wants_dead(order_id, first));
             let step = desk.wants_dead(order_id, second);
@@ -482,11 +577,6 @@ fn the_cause_that_stands_longest_is_the_one_that_is_kept() {
             assert_eq!(step.commands.len(), 1);
         }
     }
-    let takes_over = CancelCause::OwnerTakesOver { target_pct: None };
-    let (mut desk, order_id) = Desk::with_order(OrderState::Acked);
-    desk.wants_dead(order_id, CancelCause::KillSwitch);
-    let step = desk.wants_dead(order_id, takes_over);
-    assert_eq!(events(&step), [requested(order_id, takes_over)]);
 }
 
 #[test]
@@ -496,10 +586,68 @@ fn a_stronger_cause_does_not_shorten_the_wait_after_a_refusal() {
     desk.step(What::Release(record_of(&step)));
     refuse(&mut desk, order_id);
     let step = desk.wants_dead(order_id, CancelCause::Owner);
-    assert_eq!(step, Step::default());
+    let wish = wanted(order_id, CancelCause::Owner, true);
+    assert_eq!(only_records(&step), [wish]);
     assert_eq!(desk.wait(RUNG_INTERVAL - 1), Step::default());
     let step = desk.wait(1);
     assert_eq!(events(&step), [requested(order_id, CancelCause::Owner)]);
+}
+
+/// The reason of a cancel has ended.
+fn no_longer_wanted(desk: &mut Desk, order_id: OrderId, cause: CancelCause) -> Step {
+    desk.in_a_turn(|account, turn| {
+        account.orders.no_longer_wanted(order_id, cause, turn);
+        Ok(())
+    })
+}
+
+/// 08 §Order, "A wanted cancel": on an entry only the liquidation window ends before the order.
+#[test]
+fn a_wish_ends_with_its_reason_when_it_is_one_that_does() {
+    for (cause, lasts) in CAUSES {
+        for is_entry in [true, false] {
+            let mut desk = Desk::new();
+            let (order_id, record) = if is_entry {
+                desk.enter(intent(10))
+            } else {
+                desk.protect(5)
+            };
+            desk.step(What::Release(record));
+            desk.wants_dead(order_id, cause);
+            let ends = cause == CancelCause::TradeWindowClosed || !is_entry && !lasts;
+            for (named, is_it) in [(CancelCause::Owner, false), (cause, true)] {
+                let mut desk = desk.copy();
+                let step = no_longer_wanted(&mut desk, order_id, named);
+                assert_eq!(step, Step::default());
+                let step = desk.step(said(order_id, ReportedStatus::Working, 0));
+                let is_decided = events(&step).contains(&requested(order_id, cause));
+                assert_eq!(is_decided, !(ends && is_it), "{cause} {is_entry}");
+            }
+        }
+    }
+}
+
+/// One that waits for its record never leaves, and its order is looked up (T-FSM-252). One that has
+/// left runs on, and does not come again after a refusal.
+#[test]
+fn t_fsm_252_a_cancel_is_taken_back_only_before_it_has_left() {
+    let cause = CancelCause::TradeWindowClosed;
+    let (mut desk, order_id) = Desk::with_order(OrderState::Acked);
+    let record = record_of(&desk.wants_dead(order_id, cause));
+    let mut sent = desk.copy();
+
+    let step = no_longer_wanted(&mut desk, order_id, cause);
+    assert_eq!(step, only_asks(vec![asked_for(order_id, 1, &[])]));
+    assert_eq!(desk.step(What::Release(record)).commands, []);
+    let step = desk.step(answered(order_id, ReportedStatus::Working, 0));
+    assert_eq!(events(&step), [works(&desk, order_id, WorkingState::Acked)]);
+    assert_eq!(desk.wait(RUNG_INTERVAL), Step::default());
+
+    assert_eq!(sent.step(What::Release(record)).commands.len(), 1);
+    let step = no_longer_wanted(&mut sent, order_id, cause);
+    assert_eq!(step, Step::default());
+    refuse(&mut sent, order_id);
+    assert_eq!(sent.wait(RUNG_INTERVAL), Step::default());
 }
 
 /// Three orders work, and the first two are wanted dead.

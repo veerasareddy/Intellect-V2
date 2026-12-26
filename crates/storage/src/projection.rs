@@ -30,6 +30,7 @@ pub(crate) fn project(tx: &Transaction, record: &Record) -> rusqlite::Result<()>
         | Event::OrderOwnerAcknowledged(_)
         | Event::OrderResolvedOffPlatform(_)
         | Event::LateFillWatchReleased(_)
+        | Event::VenueOrdersCompared(_)
         | Event::OrderCancelRequested(_)
         | Event::OrderCancelled(_)
         | Event::OrderReplaceRequested(_)

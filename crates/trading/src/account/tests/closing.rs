@@ -3,7 +3,7 @@
 use super::ledger::{SECOND, charged, fees, heard_of, is_correction, of};
 use super::receipt::fee_table;
 use super::settlement::end;
-use super::trade::{Cycle, ends, holds, leaves_out, positions};
+use super::trade::{Cycle, answer, ends, exposure, positions};
 use super::*;
 use intellect_core::event::ReceiptIssued;
 use intellect_core::trading_types::{
@@ -11,7 +11,7 @@ use intellect_core::trading_types::{
 };
 use proptest::prelude::*;
 use proptest::sample::Index;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 
 /// The strike of the contract, in dollars.
 const STRIKE: i64 = 590;
@@ -59,7 +59,18 @@ impl Fact {
 enum Word {
     Right,
     Wrong(i64),
+    /// What was right when the question left.
+    Old,
     LeftOut,
+}
+
+/// A question for what the broker holds.
+#[derive(Clone, Copy, Debug)]
+struct Question {
+    no: QuestionNo,
+    /// The step that asked it, and what was held then.
+    step: u32,
+    held: i64,
 }
 
 #[derive(Clone, Debug)]
@@ -70,7 +81,14 @@ enum Act {
     Corrects(Index, i64, i64),
     Pays(Index, i128),
     Ends(u32),
-    Answers(Word),
+    /// The answer to any question that is open, or to none when no one is.
+    Answers(Word, Index),
+    /// An answer does not come, or only much later.
+    Loses(Index),
+    /// One comes that has come before, or that seemed lost.
+    Repeats(Index),
+    /// Somebody else needs to know what the broker holds.
+    Compares,
     /// It says so without being asked.
     Streams,
     /// The connection is lost, or it is made.
@@ -79,8 +97,10 @@ enum Act {
     /// The contract expires, and the broker says what became of what is held: nothing, or shares at
     /// so many cents above the strike.
     Expires(Option<i64>),
-    /// Everything that is needed to end the trade.
-    Closes(i64),
+    /// Everything that is needed to end the trade, and whether the answer to its question is lost.
+    Closes(i64, bool),
+    /// The engine stops and starts again, and the account comes back from its records.
+    Restarts,
 }
 
 /// A price in cents. The one below zero cannot be booked.
@@ -92,7 +112,8 @@ fn act() -> impl Strategy<Value = Act> {
     let word = prop_oneof![
         4 => Just(Word::Right),
         1 => prop_oneof![-3..=-1_i64, 1..=3_i64].prop_map(Word::Wrong),
-        1 => Just(Word::LeftOut),
+        1 => Just(Word::Old),
+        2 => Just(Word::LeftOut),
     ];
     prop_oneof![
         4 => (1..=2_u32, 1..=4_i64, price(), 0..=20_i64)
@@ -101,13 +122,17 @@ fn act() -> impl Strategy<Value = Act> {
             .prop_map(|(which, qty, cents)| Act::Corrects(which, qty, cents)),
         3 => (any::<Index>(), 0..=99_i128).prop_map(|(which, fee)| Act::Pays(which, fee)),
         2 => (1..=2_u32).prop_map(Act::Ends),
-        6 => word.prop_map(Act::Answers),
+        7 => (word, any::<Index>()).prop_map(|(word, which)| Act::Answers(word, which)),
+        1 => any::<Index>().prop_map(Act::Loses),
+        2 => any::<Index>().prop_map(Act::Repeats),
+        2 => Just(Act::Compares),
         1 => Just(Act::Streams),
         1 => Just(Act::Connects(ConnectionChange::Lost)),
         2 => Just(Act::Connects(ConnectionChange::SignedIn)),
         1 => (0..=3_600_i64).prop_map(Act::Waits),
         1 => proptest::option::of(0..=300_i64).prop_map(Act::Expires),
-        2 => (0..=300_i64).prop_map(Act::Closes),
+        2 => (0..=300_i64, any::<bool>()).prop_map(|(cents, loses)| Act::Closes(cents, loses)),
+        2 => Just(Act::Restarts),
     ]
 }
 
@@ -130,8 +155,9 @@ struct Walk {
     step: u32,
     /// The last step in which a quantity changed, an order ended or the connection did.
     changed: u32,
-    /// The last step in which a quantity changed.
+    /// The last step in which a quantity changed, and the last one in which the connection did.
     moved: u32,
+    connected: u32,
     is_lost: bool,
     /// Whether the broker has said that nothing is held, since the last change of a quantity and of
     /// the connection.
@@ -140,8 +166,13 @@ struct Walk {
     left_out: Option<u32>,
     /// What each trade that has ended keeps of each execution.
     kept: BTreeMap<TradeId, Vec<i64>>,
-    /// The steps whose question has no answer yet.
-    asked: VecDeque<u32>,
+    /// The number of the last question, and those that have no answer yet.
+    last: QuestionNo,
+    asked: Vec<Question>,
+    /// The answers that can come once more, or late.
+    told: Vec<(Question, Option<i64>)>,
+    /// The step that asked for the newest answer that says how much is held.
+    known: Option<u32>,
     states: BTreeMap<TradeId, String>,
     cash: BTreeMap<TradeId, i128>,
     /// What each trade booked for shares that its contracts became.
@@ -153,6 +184,7 @@ impl Walk {
     fn new(has_table: bool) -> Self {
         let mut cycle = Cycle::working(1_000);
         cycle.desk.fees = has_table.then(fee_table);
+        cycle.desk.reads_back = false;
         cycle.exits(1_000);
         let mut walk = Self {
             states: BTreeMap::from([(cycle.trades[0], "ENTRY_WORKING".to_owned())]),
@@ -164,11 +196,15 @@ impl Walk {
             step: 0,
             changed: 0,
             moved: 0,
+            connected: 0,
             is_lost: false,
             is_known_flat: false,
             left_out: None,
             kept: BTreeMap::new(),
-            asked: VecDeque::new(),
+            last: QuestionNo::default(),
+            asked: Vec::new(),
+            told: Vec::new(),
+            known: None,
             cash: BTreeMap::new(),
             shares: BTreeMap::new(),
             receipts: BTreeMap::new(),
@@ -207,7 +243,22 @@ impl Walk {
             }
             Act::Pays(which, fee) => self.pays(which.index(self.facts.len()), fee),
             Act::Ends(number) => self.ends(number),
-            Act::Answers(word) => self.answers(&word),
+            Act::Answers(word, which) => {
+                let question = self.takes_question(which);
+                self.answers(question, &word);
+            }
+            Act::Loses(which) => {
+                if let Some(question) = self.takes_question(which) {
+                    self.told.push((question, Some(question.held)));
+                }
+            }
+            Act::Repeats(which) => {
+                if !self.told.is_empty() {
+                    let (question, qty) = self.told[which.index(self.told.len())];
+                    self.tells(question, qty);
+                }
+            }
+            Act::Compares => self.compares(),
             Act::Streams => {
                 let held = self.held();
                 self.hears(positions(ReportSource::Stream, &[(CONTRACT, held)]));
@@ -218,14 +269,35 @@ impl Walk {
                 self.hears(What::Tick);
             }
             Act::Expires(above) => self.expires(above),
-            Act::Closes(cents) => self.closes(cents),
+            Act::Closes(cents, loses) => self.closes(cents, loses),
+            Act::Restarts => self.restarts(),
         }
     }
 
-    /// Nobody answers a question that left before.
-    fn connects(&mut self, change: ConnectionChange) {
+    fn takes_question(&mut self, which: Index) -> Option<Question> {
+        let open = self.asked.len();
+        (open > 0).then(|| self.asked.remove(which.index(open)))
+    }
+
+    /// What the broker has said is lost, and so are the questions. The venue is signed in again,
+    /// and the numbers begin anew.
+    fn restarts(&mut self) {
         self.asked.clear();
+        self.told.clear();
+        self.last = QuestionNo::default();
+        self.is_lost = false;
+        self.forgets();
+        self.step += 1;
+        let step = self.cycle.desk.restart();
+        self.takes(&step, false);
+    }
+
+    /// No answer to a question that left before counts any more, should one still come.
+    fn connects(&mut self, change: ConnectionChange) {
+        let open = self.asked.drain(..);
+        self.told.extend(open.map(|it| (it, Some(it.held))));
         self.is_lost = change == ConnectionChange::Lost;
+        self.connected = self.step + 1;
         self.forgets();
         let venue = VenueId::Ibkr;
         self.hears(heard(VenueReport::Connection { venue, change }));
@@ -272,29 +344,59 @@ impl Walk {
         self.hears(ends(number, own.map(|it| it.qty).sum()));
     }
 
-    fn answers(&mut self, word: &Word) {
+    fn compares(&mut self) {
+        let exposure = exposure();
+        self.step += 1;
+        let step = self.cycle.desk.in_a_turn(|account, turn| {
+            account.trades.ask_positions(&exposure);
+            account.follow(turn)
+        });
+        self.takes(&step, false);
+    }
+
+    fn answers(&mut self, question: Option<Question>, word: &Word) {
         let held = self.held();
-        let what = match word {
-            Word::Right => holds(held),
-            Word::Wrong(by) => holds(held + by),
-            Word::LeftOut => leaves_out(),
+        let qty = match word {
+            Word::Right => Some(held),
+            Word::Wrong(by) => Some(held + by),
+            Word::Old => Some(question.map_or(held, |it| it.held)),
+            Word::LeftOut => None,
         };
-        let asked = self.asked.pop_front();
-        let mut is_zero = matches!(word, Word::Right);
-        if let Some(asked) = asked.filter(|asked| *asked >= self.moved) {
+        match question {
+            Some(question) => {
+                self.told.push((question, qty));
+                self.tells(question, qty);
+            }
+            // The number of a question that nobody has asked.
+            None => self.hears(answer(QuestionNo(u64::MAX), qty)),
+        }
+    }
+
+    /// The answer to a question comes, in time, late or once more. It says something when the
+    /// question left after the last execution and over this connection, and when none has said how
+    /// much is held whose question was the same or a later one.
+    fn tells(&mut self, question: Question, qty: Option<i64>) {
+        let Question { no, step, .. } = question;
+        let held = self.held();
+        let mut is_zero = false;
+        let is_fresh = step >= self.moved.max(self.connected);
+        if is_fresh && self.known.is_none_or(|known| step > known) {
             // Left out twice in a row it is a zero too, when the second was asked for after the
             // first had come.
-            self.left_out = match word {
-                Word::LeftOut => self.left_out.or(Some(self.step + 1)),
-                Word::Right | Word::Wrong(_) => None,
+            self.left_out = match qty {
+                None => self.left_out.or(Some(self.step + 1)),
+                Some(_) => None,
             };
-            is_zero |= self.left_out.is_some_and(|came| asked >= came);
-            let is_wrong = matches!(word, Word::Wrong(_));
-            self.is_known_flat = held == 0 && (is_zero || self.is_known_flat && !is_wrong);
+            let is_second = self.left_out.is_some_and(|came| step >= came);
+            is_zero = qty == Some(0) || is_second;
+            if qty.is_some() || is_second {
+                self.known = Some(step);
+            }
+            let is_other = qty.is_some_and(|qty| qty != 0);
+            self.is_known_flat = held == 0 && (is_zero || self.is_known_flat && !is_other);
         }
-        let is_new = asked.is_some_and(|asked| asked >= self.changed);
-        let is_flat = held == 0 && is_zero;
-        self.reads(what, is_new && is_flat && self.ended == [true; 2]);
+        let is_flat = held == 0 && is_zero && step >= self.changed;
+        self.reads(answer(no, qty), is_flat && self.ended == [true; 2]);
     }
 
     fn expires(&mut self, above: Option<i64>) {
@@ -336,8 +438,9 @@ impl Walk {
     }
 
     /// Lets the venue correct every price that cannot be booked, buys one more, sells all, and lets
-    /// the venue say what is missing. After the close nobody can sell.
-    fn closes(&mut self, cents: i64) {
+    /// the venue say what is missing. After the close nobody can sell. When its answer is lost,
+    /// the next question does.
+    fn closes(&mut self, cents: i64, loses: bool) {
         if self.is_lost {
             self.connects(ConnectionChange::SignedIn);
         }
@@ -362,8 +465,12 @@ impl Walk {
                 self.pays(at, 65);
             }
         }
-        while !self.asked.is_empty() {
-            self.answers(&Word::Right);
+        if loses {
+            self.asked.clear();
+            self.compares();
+        }
+        while let Some(question) = self.asked.pop() {
+            self.answers(Some(question), &Word::Right);
         }
         let mut newest = self.cycle.trades.iter().rev();
         let newest = newest.find(|it| !self.stock.contains(it)).unwrap();
@@ -374,16 +481,27 @@ impl Walk {
         self.reads(what, false);
     }
 
-    /// Takes one input and holds what the records say against 08 §Trade cycle and §Receipt.
-    /// `is_barrier` when it is the word that a flat trade waits for.
     fn reads(&mut self, what: What, is_barrier: bool) {
         self.step += 1;
         let step = self.cycle.desk.step(what);
-        self.cycle.reads(&step);
+        self.takes(&step, is_barrier);
+    }
+
+    /// Holds what the records of a step say against 08 §Trade cycle and §Receipt. `is_barrier` when
+    /// its input is the word that a flat trade waits for.
+    fn takes(&mut self, step: &Step, is_barrier: bool) {
+        self.cycle.reads(step);
         assert_eq!(step.refused, None);
-        let asks = |query: &&VenueQuery| matches!(query, VenueQuery::Positions(_));
-        let asks = step.queries.iter().filter(asks).map(|_| self.step);
-        self.asked.extend(asks);
+        let held = self.held();
+        for query in &self.cycle.desk.open {
+            if let VenueQuery::Positions { no, .. } = *query
+                && no > self.last
+            {
+                self.last = no;
+                let step = self.step;
+                self.asked.push(Question { no, step, held });
+            }
+        }
         // Nobody can answer while there is no connection.
         assert!(!self.is_lost || self.asked.is_empty());
         let (mut last_receipts, mut over) = (Vec::new(), Vec::new());
@@ -446,6 +564,38 @@ impl Walk {
         }
         // The final receipt and the end of the trade are one step (L-07).
         assert_eq!(last_receipts, over);
+        self.answers_for_orders(step);
+    }
+
+    /// The venue answers every question about an order. One that has ended is over all the same
+    /// after a late execution (T-FSM-312) or a correction (T-FSM-362).
+    fn answers_for_orders(&mut self, step: &Step) {
+        let asked = step.queries.iter().filter_map(|query| match query {
+            VenueQuery::Order { order, .. } => Some(order.order_id),
+            _ => None,
+        });
+        let back = step
+            .records
+            .iter()
+            .filter_map(|record| match &record.event {
+                Event::OrderCancelRequested(it) if it.cause == CancelCause::CameBack => {
+                    Some(it.order_id)
+                }
+                _ => None,
+            });
+        for order_id in asked.chain(back) {
+            let mut orders = self.cycle.orders.iter();
+            let at = orders.position(|it| *it == order_id).unwrap();
+            let own = self.facts.iter().filter(|it| it.number as usize == at + 1);
+            let filled = own.map(|it| it.qty).sum();
+            let status = if self.ended[at] {
+                self.changed = self.step + 1;
+                ReportedStatus::Cancelled
+            } else {
+                ReportedStatus::Working
+            };
+            self.hears(answered(order_id, status, filled));
+        }
     }
 
     /// The fees by the last word on each execution, in millionths of a dollar.
@@ -574,7 +724,7 @@ proptest! {
                 prop_assert_eq!(walk.cash.values().sum::<i128>(), walk.paid());
             }
         }
-        walk.acts(Act::Closes(cents));
+        walk.acts(Act::Closes(cents, false));
         prop_assert_eq!(&walk.cycle.books.balances, &walk.balances());
         // Each receipt has the cash of its trade, and a trade without one has moved nothing.
         let of_shares = |trade_id: &TradeId| walk.stock.contains(trade_id);
@@ -582,6 +732,20 @@ proptest! {
             let last = walk.receipts.get(trade_id).and_then(|it| it.last());
             prop_assert_eq!(state.as_str(), "CLOSED_FINAL");
             prop_assert_eq!(last.unwrap().figures.net.micros(), walk.result(trade_id));
+        }
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(1_000))]
+
+    /// 08 §Boot recovery: wherever the engine stops, the records tell the account that wrote them.
+    #[test]
+    fn the_records_tell_the_trades_after_every_step(has_table: bool, acts in acts()) {
+        let mut walk = Walk::new(has_table);
+        walk.cycle.desk.reads_back = true;
+        for act in acts {
+            walk.acts(act);
         }
     }
 }

@@ -16,6 +16,7 @@ use intellect_core::trading_types::{
 
 /// What the broker has said about a position that ended.
 #[derive(Clone, Debug)]
+#[cfg_attr(test, derive(PartialEq))]
 pub(super) struct Outcome {
     pub(super) report: ExpiryReport,
     pub(super) ts: TsNs,
@@ -51,6 +52,14 @@ pub(super) struct Part {
 }
 
 impl Outcome {
+    pub(super) fn new(report: ExpiryReport, heard: TsNs, record: EventId) -> Self {
+        Self {
+            ts: report.venue_ts.unwrap_or(heard),
+            report,
+            record,
+        }
+    }
+
     /// `None` when the venue's name of the contract belongs to none that the engine knows.
     pub(super) fn exposure(&self) -> Option<ExposureKey> {
         exposure_of(&self.report)

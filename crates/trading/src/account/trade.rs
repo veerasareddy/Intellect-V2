@@ -6,13 +6,17 @@
 //! end opens a trade that continues it, and every later one goes to the newest of that chain.
 
 mod position;
+mod replay;
+
+pub(super) use replay::Replay;
+pub use replay::{Difference, Lent};
 
 use super::ledger::{Allocation, Booked, Counts, Ledger};
 use super::orders::{Orders, Standing};
 use super::settlement::{self, Ending, Judged, Outcome, Part};
 use super::{Turn, management_of, receipt};
 use crate::risk::intent::{Entry, Intent};
-use intellect_core::contract::{AllocationId, ExposureKey, Holding, OptionSeries};
+use intellect_core::contract::{AllocationId, ContractId, ExposureKey, Holding, OptionSeries};
 use intellect_core::enums::Structure;
 use intellect_core::event::{
     AllocationChanged, BrokerFact, Event, ExecutionConfirmed, ExecutionCorrected, ReceiptIssued,
@@ -23,15 +27,15 @@ use intellect_core::num::Px;
 use intellect_core::scope::AccountRef;
 use intellect_core::time::TsNs;
 use intellect_core::trading_types::{
-    ExecutionReport, ExpiryReport, Management, PositionReport, ReceiptStatus, TradeSource,
-    TradeState,
+    ExecutionReport, ExpiryReport, Lot, Management, PositionReport, QuestionNo, ReceiptFigures,
+    ReceiptStatus, TradeSource, TradeState,
 };
-use position::{Moment, Positions, Unsettled};
+use position::{Positions, Unsettled};
 use std::mem;
 use std::num::NonZeroU32;
 
 #[derive(Debug, Default)]
-#[cfg_attr(test, derive(Clone))]
+#[cfg_attr(test, derive(Clone, PartialEq))]
 pub(super) struct Trades {
     pub(super) ledger: Ledger,
     trades: Vec<Trade>,
@@ -39,7 +43,7 @@ pub(super) struct Trades {
 }
 
 #[derive(Debug)]
-#[cfg_attr(test, derive(Clone))]
+#[cfg_attr(test, derive(Clone, PartialEq))]
 struct Trade {
     planned: TradePlanned,
     /// The trades that this one continues, and itself. What the orders of all of them still fill
@@ -48,9 +52,9 @@ struct Trade {
     exposure: ExposureKey,
     state: TradeState,
     seen: Seen,
-    /// Since when none of its orders can fill any more. Those of a trade that it continues have
-    /// ended before that one did.
-    quiet: Option<Moment>,
+    /// Since when none of its orders can fill any more, and none of those of the trades that it
+    /// continues.
+    quiet: Option<QuestionNo>,
     /// The time of the record that said that the trade is flat. The wait for the fees runs from it.
     flat_at: TsNs,
     /// The newest revision.
@@ -59,6 +63,7 @@ struct Trade {
 
 /// What the last step has left, so that this one knows what is new.
 #[derive(Clone, Copy, Debug, Default)]
+#[cfg_attr(test, derive(PartialEq))]
 struct Seen {
     counts: Counts,
     exits: usize,
@@ -114,21 +119,49 @@ pub(super) fn planned(trade_id: TradeId, account: AccountRef, intent: &Intent) -
 }
 
 impl Trades {
-    pub(super) fn open(&mut self, planned: TradePlanned, allocation: Allocation) {
+    /// Opens the trade of a new entry.
+    pub(super) fn enter(
+        &mut self,
+        planned: TradePlanned,
+        contract: ContractId,
+        series: OptionSeries,
+    ) {
+        let exposure = ExposureKey {
+            account: planned.account.clone(),
+            holding: Holding::Contract(contract),
+        };
+        self.open(planned, exposure, series);
+    }
+
+    /// Opens a trade that continues one that has ended, in the same contract. `None` when there is
+    /// no such trade.
+    fn go_on(&mut self, planned: TradePlanned) -> Option<()> {
+        let ended = self.ledger.get(planned.continuation_of?)?;
+        let (exposure, series) = (ended.id.exposure.clone(), ended.series.clone());
+        self.open(planned, exposure, series);
+        Some(())
+    }
+
+    fn open(&mut self, planned: TradePlanned, exposure: ExposureKey, series: OptionSeries) {
         let before = planned.continuation_of.and_then(|id| self.newest(id));
         let mut chain = before.map_or_else(Vec::new, |trade| trade.chain.clone());
         chain.push(planned.trade_id);
+        let id = AllocationId {
+            exposure: exposure.clone(),
+            trade_id: planned.trade_id,
+        };
+        let allocation = Allocation::new(id, planned.book, planned.management, series);
+        self.ledger.open(allocation);
         self.trades.push(Trade {
             planned,
             chain,
-            exposure: allocation.id.exposure.clone(),
+            exposure,
             state: TradeState::Planned,
             seen: Seen::default(),
             quiet: None,
             flat_at: TsNs(0),
             receipt: None,
         });
-        self.ledger.open(allocation);
     }
 
     /// The newest trade that takes what an order of this trade fills.
@@ -137,7 +170,8 @@ impl Trades {
         trades.find(|trade| trade.chain.contains(&trade_id))
     }
 
-    /// Takes an execution of an order of this trade. `None` when the ledger has it already.
+    /// Takes an execution of an order of this trade. When all that share it have ended, another one
+    /// goes on after them. `None` when the ledger has it already.
     pub(super) fn book(
         &mut self,
         trade_id: TradeId,
@@ -145,29 +179,41 @@ impl Trades {
         report: &ExecutionReport,
         turn: &mut Turn,
     ) -> Result<Option<Booked>, IdError> {
+        let newest = self.newest(trade_id);
+        if !self.ledger.has(&report.key)
+            && let Some(newest) = newest
+            && self.ledger.needs_another(&newest.chain, report)
+        {
+            self.go_on_after(newest.planned.trade_id, turn)?;
+        }
+        Ok(self.take(trade_id, order_id, report, turn.ts_ns))
+    }
+
+    /// The part of `book` that a restart does again.
+    fn take(
+        &mut self,
+        trade_id: TradeId,
+        order_id: OrderId,
+        report: &ExecutionReport,
+        now: TsNs,
+    ) -> Option<Booked> {
         if self.ledger.has(&report.key) {
-            return Ok(None);
+            return None;
         }
-        let Some(newest) = self.newest(trade_id) else {
-            return Ok(None);
-        };
-        let mut chain = newest.chain.clone();
-        let exposure = newest.exposure.clone();
-        if self.ledger.needs_another(&chain, report) {
-            chain.extend(self.go_on_after(newest.planned.trade_id, turn)?);
-        }
-        let booked = self.ledger.book(&chain, order_id, report, turn.ts_ns);
-        if booked.as_ref().is_some_and(|booked| booked.moves) {
+        let newest = self.newest(trade_id)?;
+        let (chain, exposure) = (newest.chain.clone(), newest.exposure.clone());
+        let booked = self.ledger.book(&chain, order_id, report, now)?;
+        if booked.moves {
             self.positions.moved(&exposure);
         }
-        Ok(booked)
+        Some(booked)
     }
 
     /// Opens a trade that continues one that has ended, with the same source and the same policy
     /// (T-FSM-139, T-FSM-313).
-    fn go_on_after(&mut self, ended: TradeId, turn: &mut Turn) -> Result<Option<TradeId>, IdError> {
+    fn go_on_after(&mut self, ended: TradeId, turn: &mut Turn) -> Result<(), IdError> {
         let (Some(trade), Some(allocation)) = (self.newest(ended), self.ledger.get(ended)) else {
-            return Ok(None);
+            return Ok(());
         };
         let trade_id = TradeId::draw(turn.wiring.ids, turn.ts_ns)?;
         let planned = TradePlanned {
@@ -177,14 +223,27 @@ impl Trades {
             ..trade.planned.clone()
         };
         turn.record(Some(trade_id), Event::TradePlanned(planned.clone()))?;
-        let id = AllocationId {
-            exposure: trade.exposure.clone(),
-            trade_id,
-        };
-        let series = allocation.series.clone();
-        let allocation = Allocation::new(id, allocation.book, allocation.management, series);
-        self.open(planned, allocation);
-        Ok(Some(trade_id))
+        self.go_on(planned);
+        Ok(())
+    }
+
+    /// Asks the broker what it holds, at the end of this step, and once more when its answer does
+    /// not name the contract. Gives the last question before that: for the two functions below only
+    /// an answer to a later one counts.
+    pub(super) fn ask_positions(&mut self, exposure: &ExposureKey) -> QuestionNo {
+        self.positions.want(exposure)
+    }
+
+    /// Whether the broker has said since then that it holds what the trades hold. One that has left
+    /// the contract out twice in a row holds nothing (09 §5).
+    pub(super) fn agrees(&self, exposure: &ExposureKey, since: QuestionNo) -> bool {
+        self.positions.agrees(exposure, since, &self.ledger)
+    }
+
+    /// Whether the broker has named the contract since then, with what the trades hold. A watch for
+    /// late fills ends only on that: a contract that no answer names is not zero there (T-FSM-168).
+    pub(super) fn shows_what_is_held(&self, exposure: &ExposureKey, since: QuestionNo) -> bool {
+        self.positions.names_it(exposure, since) && self.agrees(exposure, since)
     }
 
     /// Takes what the broker says about the end of a position at its expiry. The report is recorded
@@ -207,16 +266,10 @@ impl Trades {
             closed_at: ending.map(|it| it.closed_at()),
         };
         let now = ExecutionConfirmed { fact, trade_id };
-        let event = match self.ledger.corrects(&report.key) {
-            Some(corrects) => Event::ExecutionCorrected(ExecutionCorrected { now, corrects }),
-            None => Event::ExecutionConfirmed(now),
-        };
+        let event = event_of(now, self.ledger.corrects(&report.key));
         let record = turn.record(trade_id, event)?;
-        self.ledger.keep_outcome(Outcome {
-            ts: report.venue_ts.unwrap_or(turn.ts_ns),
-            report,
-            record,
-        });
+        let outcome = Outcome::new(report, turn.ts_ns, record);
+        self.ledger.keep_outcome(outcome);
         Ok(())
     }
 
@@ -228,10 +281,11 @@ impl Trades {
     /// The broker has answered what it holds.
     pub(super) fn answered(
         &mut self,
+        to: QuestionNo,
         positions: &[PositionReport],
         turn: &mut Turn,
     ) -> Result<(), IdError> {
-        self.positions.answered(positions, &self.ledger, turn)
+        self.positions.answered(to, positions, &self.ledger, turn)
     }
 
     /// Lets every trade go where its orders and the ledger stand now, and asks the broker what it
@@ -249,7 +303,7 @@ impl Trades {
         &mut self,
         orders: &mut Orders,
         turn: &mut Turn,
-    ) -> Result<Vec<Moment>, IdError> {
+    ) -> Result<Vec<QuestionNo>, IdError> {
         let Self {
             ledger,
             trades,
@@ -312,20 +366,27 @@ impl Trades {
         Ok(!parts.is_empty())
     }
 
+    /// The stock that an end of this trade delivers.
+    fn stock_of(&self, trade_id: TradeId) -> Option<ExposureKey> {
+        let trade = self.newest(trade_id)?;
+        Some(ExposureKey {
+            account: trade.exposure.account.clone(),
+            holding: Holding::DeliveredStock(trade.planned.instrument),
+        })
+    }
+
     /// The shares that come with an outcome are a position of their own. Nobody planned it and no
     /// order ever touches it (09 §5a, REQ-A-023).
     fn deliver(&mut self, part: &Part, turn: &mut Turn) -> Result<(), IdError> {
         let Some((known, lot)) = self.ledger.delivery(part) else {
             return Ok(());
         };
-        let Some(trade) = self.newest(part.trade_id) else {
+        let (Some(trade), Some(exposure)) =
+            (self.newest(part.trade_id), self.stock_of(part.trade_id))
+        else {
             return Ok(());
         };
         let cause = part.outcome.record;
-        let exposure = ExposureKey {
-            account: trade.exposure.account.clone(),
-            holding: Holding::DeliveredStock(trade.planned.instrument),
-        };
         let trade_id = match known {
             Some(trade_id) => trade_id,
             None => {
@@ -349,16 +410,30 @@ impl Trades {
                 trade_id
             }
         };
-        let changed = AllocationChanged {
-            allocation: AllocationId { exposure, trade_id },
-            management: Management::Unresolved,
-            open_qty: lot.qty_open,
-            avg_cost: lot.cost,
-            lots: vec![lot],
-            execution: Some(part.outcome.report.key.clone()),
-        };
+        let id = AllocationId { exposure, trade_id };
+        let changed = delivered(id, lot, part);
         self.ledger.keep_delivered(changed.clone());
         turn.record_after(cause, Some(trade_id), [Event::AllocationChanged(changed)])
+    }
+}
+
+/// The event of a fact, which can correct an earlier one.
+const fn event_of(now: ExecutionConfirmed, corrects: Option<NonZeroU32>) -> Event {
+    match corrects {
+        Some(corrects) => Event::ExecutionCorrected(ExecutionCorrected { now, corrects }),
+        None => Event::ExecutionConfirmed(now),
+    }
+}
+
+/// The position of the shares that came with an outcome.
+fn delivered(allocation: AllocationId, lot: Lot, part: &Part) -> AllocationChanged {
+    AllocationChanged {
+        allocation,
+        management: Management::Unresolved,
+        open_qty: lot.qty_open,
+        avg_cost: lot.cost,
+        lots: vec![lot],
+        execution: Some(part.outcome.report.key.clone()),
     }
 }
 
@@ -383,7 +458,7 @@ impl Trade {
         ledger: &mut Ledger,
         positions: &mut Positions,
         turn: &mut Turn,
-    ) -> Result<Option<Moment>, IdError> {
+    ) -> Result<Option<QuestionNo>, IdError> {
         let trade_id = self.planned.trade_id;
         let Some(allocation) = ledger.get(trade_id) else {
             return Ok(None);
@@ -396,13 +471,13 @@ impl Trade {
             }
             return Ok(None);
         }
-        let standing = orders.standing(trade_id);
+        let standing = orders.standing(&self.chain, ledger);
         self.quiet = match self.quiet {
             _ if standing.can_fill => None,
-            None => Some(positions.begin()),
+            None => Some(positions.now()),
             quiet => quiet,
         };
-        self.estimate(ledger, positions, turn)?;
+        self.estimate(&standing, ledger, positions, turn)?;
         let mut has_moved = counts.moves > self.seen.counts.moves;
         // The money of an execution was missing when the trade went flat.
         if self.state == TradeState::FlatPendingFinal && self.receipt.is_none() && !has_moved {
@@ -433,7 +508,7 @@ impl Trade {
         let allocation = ledger.get(self.planned.trade_id)?;
         let is_expired = now.0 >= allocation.series.times.last_trade().0;
         let counts = allocation.counts();
-        let is_flat = || self.is_flat(Moment::default(), ledger, positions);
+        let is_flat = || self.is_flat(QuestionNo::default(), ledger, positions);
         let can_be_final = || self.can_be_final(ledger, positions);
         let is_sold = counts.sells > self.seen.counts.sells;
         let is_exiting = is_sold || standing.exits > self.seen.exits;
@@ -468,7 +543,7 @@ impl Trade {
             }
             TradeState::Open if is_exiting && allocation.held() > 0 => Some(TradeState::Exiting),
             TradeState::FlatPendingFinal
-                if ledger.is_charged(allocation) && self.can_end(ledger, positions) =>
+                if ledger.is_charged(allocation) && self.can_end(standing, ledger, positions) =>
             {
                 Some(TradeState::ClosedFinal)
             }
@@ -476,9 +551,9 @@ impl Trade {
         }
     }
 
-    /// Whether everything is sold again, and the broker, asked at `since` or later and after the
-    /// last execution, holds what the trades hold.
-    fn is_flat(&self, since: Moment, ledger: &Ledger, positions: &Positions) -> bool {
+    /// Whether everything is sold again, and the broker, asked after `since` and after the last
+    /// execution, holds what the trades hold.
+    fn is_flat(&self, since: QuestionNo, ledger: &Ledger, positions: &Positions) -> bool {
         let allocation = ledger.get(self.planned.trade_id);
         allocation.is_some_and(Allocation::is_closed)
             && positions.agrees(&self.exposure, since, ledger)
@@ -492,17 +567,22 @@ impl Trade {
     }
 
     /// Whether the trade ends as soon as its fees are known: all its other money is in the books,
-    /// and nobody has taken an execution in its contract, which can turn out to be its own.
-    fn can_end(&self, ledger: &Ledger, positions: &Positions) -> bool {
+    /// and nobody has taken an execution in its contract, which can turn out to be its own. One in
+    /// a contract that the mapping does not know counts only when it names one of its orders: the
+    /// owner can hold anything in the same account, and what the broker holds of this contract is
+    /// asked for anyway.
+    fn can_end(&self, standing: &Standing, ledger: &Ledger, positions: &Positions) -> bool {
         let allocation = ledger.get(self.planned.trade_id);
         self.can_be_final(ledger, positions)
             && allocation.is_some_and(|it| it.work_out().is_booked)
+            && !standing.is_named
             && !ledger.has_unmatched_in(&self.exposure)
     }
 
     /// Books an estimate for the fees that no report has named in time (09 §5).
     fn estimate(
         &self,
+        standing: &Standing,
         ledger: &mut Ledger,
         positions: &Positions,
         turn: &mut Turn,
@@ -510,7 +590,7 @@ impl Trade {
         let wait = i64::try_from(turn.wiring.waits.fee_report.as_nanos()).unwrap_or(i64::MAX);
         let is_time = turn.ts_ns.0 >= self.flat_at.0.saturating_add(wait);
         let is_waiting = self.state == TradeState::FlatPendingFinal;
-        if !is_waiting || !is_time || !self.can_end(ledger, positions) {
+        if !is_waiting || !is_time || !self.can_end(standing, ledger, positions) {
             return Ok(());
         }
         let schedule = (turn.wiring.fees)(self.planned.instrument);
@@ -533,12 +613,11 @@ impl Trade {
         if state == TradeState::ClosedFinal {
             self.issue(ReceiptStatus::Final, ledger, turn)?;
         }
-        let was = mem::replace(&mut self.state, state.clone());
+        let was = self.stand(state.clone(), turn.ts_ns, ledger);
         let changed = TradeStateChanged { trade_id, state };
         turn.record(Some(trade_id), Event::TradeStateChanged(changed))?;
         match &self.state {
             TradeState::FlatPendingFinal => {
-                self.flat_at = turn.ts_ns;
                 self.issue(ReceiptStatus::Provisional, ledger, turn)?;
             }
             TradeState::Open if was == TradeState::FlatPendingFinal => {
@@ -551,21 +630,37 @@ impl Trade {
             {
                 orders.cancel_remainder(trade_id, turn)?;
             }
-            TradeState::ClosedFinal | TradeState::Abandoned(_) => ledger.close(trade_id),
             _ => {}
         }
         Ok(())
     }
 
+    /// Stands in this state, by a record of this time. Gives the state before it.
+    fn stand(&mut self, state: TradeState, at: TsNs, ledger: &mut Ledger) -> TradeState {
+        if state == TradeState::FlatPendingFinal {
+            self.flat_at = at;
+        }
+        let was = mem::replace(&mut self.state, state);
+        if self.is_over() {
+            ledger.close(self.planned.trade_id);
+        }
+        was
+    }
+
     /// Since when an answer of the broker is needed that is not there.
-    fn lacks(&self, standing: &Standing, ledger: &Ledger, positions: &Positions) -> Option<Moment> {
+    fn lacks(
+        &self,
+        standing: &Standing,
+        ledger: &Ledger,
+        positions: &Positions,
+    ) -> Option<QuestionNo> {
         let allocation = ledger.get(self.planned.trade_id)?;
         let since = match self.quiet {
             _ if self.is_over() || !allocation.is_closed() => return None,
             Some(quiet) => quiet,
             // A sell that still works has to end first.
             None if !standing.entry_can_fill => return None,
-            None => Moment::default(),
+            None => QuestionNo::default(),
         };
         positions.lacks(&self.exposure, since)
     }
@@ -614,23 +709,31 @@ impl Trade {
             Some(last) => last.receipt_id,
             None => ReceiptId::draw(turn.wiring.ids, turn.ts_ns)?,
         };
-        let trade_id = self.planned.trade_id;
+        let issued = self.receipt_with(receipt_id, status, figures);
+        self.receipt = Some(issued.clone());
+        turn.record(Some(issued.trade_id), Event::ReceiptIssued(issued))?;
+        Ok(())
+    }
+
+    fn receipt_with(
+        &self,
+        receipt_id: ReceiptId,
+        status: ReceiptStatus,
+        figures: ReceiptFigures,
+    ) -> ReceiptIssued {
         let strategy = match &self.planned.source {
             TradeSource::Strategy { strategy, .. } => Some(strategy.clone()),
             TradeSource::Manual { .. } | TradeSource::External => None,
         };
-        let issued = ReceiptIssued {
+        ReceiptIssued {
             receipt_id,
-            trade_id,
+            trade_id: self.planned.trade_id,
             status,
             figures,
             account: self.planned.account.clone(),
             book: self.planned.book,
             strategy,
             config_version: self.planned.config_version,
-        };
-        self.receipt = Some(issued.clone());
-        turn.record(Some(trade_id), Event::ReceiptIssued(issued))?;
-        Ok(())
+        }
     }
 }
