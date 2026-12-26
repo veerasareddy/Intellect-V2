@@ -10,8 +10,8 @@
 - **You decide: a damaged file can lose the newest records.** The app then keeps the file if it can, starts, warns you as critical, and takes new trades only after you press Resume. Stops and exits go on (point 17).
 - **When you make a sell of the app larger at the broker,** and it had already filled, the app cancels the rest. It places no second sell beside it.
 - **When somebody deletes the lock file of the running app,** it takes no new trade until you open it again. Exits go on.
-- **Two settings of a strategy now do what their page says.** With "Open trades at once" on 1, a strategy opens no second trade while it has one open (point 28). "Cancel a buy order after" cancels what a strategy could not buy in that time; what it did buy stays and is protected (point 29).
-- **You should know:** three of your limits count all accounts together. With 5 open positions allowed and two accounts, it is 5 together, not 5 each (point 9).
+- **Two settings of a strategy now do what their page says.** With "Open trades at once" on 1, a strategy opens no second trade while it has one open (point 28). "Cancel if not filled in" cancels what a strategy could not buy in that time; what it did buy stays and is protected (point 29). Unless you change them, that is one trade at a time and five minutes.
+- **You should know:** four of your limits count all accounts together; live, paper and Dry Run are counted each by itself. With 5 open positions allowed and two live accounts, it is 5 together, not 5 each (points 9 and 28).
 - **You should know: a sell order of the app that got lost can hold an exit until the broker says what became of it,** at worst until the contract expires. Your word that it never arrived does not free the exit, and Flatten does not either. You can sell at the broker yourself; if the lost order fills after that, you end up short (point 25). No rule changes here.
 - **You should know: when the broker names fewer contracts than the app counts, the last ones wait.** The app counts 11, the broker names 10, and 10 are sold. The last one may not exist. It waits for the broker's next report, with a critical alert. Look at the broker first: sell there only if it still shows the contract, because otherwise you open a short position (point 26).
 
@@ -20,12 +20,12 @@ No limit and no default has another value, and there is no new page.
 **Changes the wording of six requirements:** REQ-SAF-004 and REQ-PRT-014 (point 3), REQ-PRT-017 (point 26), REQ-PRT-011 (point 14), REQ-UI-017 (point 12) and REQ-RSH-006 (point 13). None is added or retired.
 **Changes what an order means:** points 1, 2, 3, 24, 26 and 29. Point 3 delays an exit, against the rule that risk reduction always goes. **Changes who decides:** point 13, because an approval can end without a command of the owner that names it. **Changes durability:** points 17 and 18.
 **No identity changes.**
-**Amends:** 01 (those six), 09 §6, 04 §6, 05 §1a and the reserved names of §5, 08 §Order (T-FSM-367, 369 and 371, new; T-FSM-039; "What counts as more" and "The time of an entry", new), §Protection (T-FSM-045, 159), §Stop ladder (T-FSM-068, 069, 277, 280, 281, 301, 308; T-FSM-370, "A rung has a number" and "The one try", new), §Venue
+**Amends:** 01 (those six), 09 §6, 04 §6, 05 §1a, §3 (`mono_ns`) and the reserved names of §5, 08 §Order (T-FSM-367, 369 and 371, new; T-FSM-039; "What counts as more" and "The time of an entry", new), §Protection (T-FSM-045, 159), §Stop ladder (T-FSM-068, 069, 277, 280, 281, 301, 308; T-FSM-370, "A rung has a number" and "The one try", new), §Venue
 connection (T-FSM-079, 084; T-FSM-368, new; "The first list after a start or a reconnect", new), §Platform mode (T-FSM-230, 326) and §Update by hand (T-FSM-330, 364; three paragraphs), 10 §2, §3, §3b and §4, 12 §4, §9.1, §9.5 and §9.10,
-13 §1, §2, §5, §5a and §5c, 16 §7 and §8, 17 §3, 18 (`ladder.reprices` and `ladder.round_pause_ms`, one sentence each), 19 §3, §4 and §5, 20 (`database_integrity`), 21 §3 and §5, 25 §7, 26 (T-CONF-008; scenario 90; scenarios 115, 116 and 117, new), 28 (one row of the page rules, F4), 30 §3 to §6 and T-RSK-003, 31 §5a, 33 §5, and
-in the M1 list twenty-four tasks, two of them new, the packages P42 and P51 with rule 3 of §4, and the proof of §9.
-**Keeps unchanged:** every setting with its default and its bounds, every table with its columns, and every state of 08. Five transitions are new. Four reason codes, two alerts, one cause of a record and four fields are new:
-`quit_waits`, `position_unconfirmed` in an exit and in the flatten, and `scanners` in the record of a live approval. No crate is added.
+13 §1, §2, §5, §5a and §5c, 16 §7 and §8, 17 §3, 18 (`ladder.reprices` and `ladder.round_pause_ms`, one sentence each), 19 §1 to §5, 20 (`database_integrity`), 21 §3 and §5, 25 §7, 26 (T-CONF-008; scenario 90; scenarios 115, 116 and 117, new), 28 (one row of the page rules, F4), 30 §3 to §6 and T-RSK-003, 31 §5a, 33 §5, and
+in the M1 list twenty-five tasks, two of them new, the packages P42 and P51 with rule 3 of §4, and the proof of §9.
+**Keeps unchanged:** every setting with its default and its bounds, every table with its columns, and every state of 08. Five transitions are new. Four reason codes, two alerts, one cause of a record and six fields are new:
+`quit_waits` and `session` of `system.status`, `over` of the topic `player`, `position_unconfirmed` in an exit and in the flatten, and `scanners` in the record of a live approval. No crate is added.
 **Changes a rule of the owner's own, and is part of what the owner freezes:** rule 4 in §5 of `CLAUDE.md`. In place of "risk reduction stays allowed." it then reads: "risk reduction stays allowed. A sell can still wait for the causes
 that 13 §5 names, and after a start or a lost link for the broker's answer (08 §Venue connection)." The file itself is not changed yet. The words go in with the owner's yes.
 
@@ -97,10 +97,11 @@ All readings about limits stand here together. Points 5 to 11 are built in M1-27
     *Today* the setting (12 §4, `max_concurrent`) is saved and shown. *Silent:* no text says who judges it, and nothing does. *New:* the RiskAuthority judges it as a limit beside the others, because there every entry is counted in the same step in which it
     is approved. It counts for the strategy over all its versions, in the same environment and book as the other limits (point 9). A trade counts while it holds something or has an entry that can still fill; one that waits only for its fees does not. Manual
     trades do not count. A lower value closes nothing. The refusal has a code of its own, `STRATEGY_TRADES_FULL` (point 23). *Built by* M1-113, a new task, before the first automated trade.
-29. **"Cancel a buy order after" of a strategy is obeyed.**
+29. **"Cancel if not filled in" of a strategy is obeyed.**
     *Today* 13 §5a says it in one sentence (12 §4, `order_timeout_s`). *Wrong:* no transition of 08 does it, so an entry would work until the end of the day and could fill long after its signal. *New:* when the time has passed, what is still open of an
     automated entry is cancelled (T-FSM-371). What has filled stays and is protected. The time runs from the record `OrderSubmitted`, and for an order that was only created when the engine stopped, from its creation. So a restart neither forgets it nor
-    starts it anew. The value is that of the strategy version with which the trade began; when it cannot be read, the time counts as over. After a start the cancel waits until the account may send, and an order whose fate is unknown is asked for first. A manual entry
+    starts it anew. A clock of the computer that is set back does not make it longer while the app runs, because a second clock that is never set back counts too (05 §3). *Known limit:* one that is set back while the app is closed, but not before the record,
+    makes it longer by that much. The value is that of the strategy version with which the trade began; when it cannot be read, the time counts as over. After a start the cancel waits until the account may send, and an order whose fate is unknown is asked for first. A manual entry
     has no such time. No event gets a new field. *Built by* M1-113 (scenario 117).
 
 **The stop ladder**
@@ -180,7 +181,7 @@ Points 24 to 29 came later, so their numbers stand out of order.
 | 01 | REQ-SAF-004, REQ-PRT-014; REQ-PRT-017; REQ-PRT-011; REQ-UI-017; REQ-RSH-006 | 3; 26; 14; 12; 13 |
 | 09 | §6, "Protection while RECONCILING" | 26 |
 | 04 | §6, steps 1, 2 and 4, "Halted before step 3 is done" | 3, 17 |
-| 05 | §1a, a new paragraph; §5, the reserved names; one sentence in the text of `SELL_WOULD_EXCEED_LONG`, whose entry comes with P22 | 4; 23, 28; 24 |
+| 05 | §1a, a new paragraph; §3, `mono_ns`; §5, the reserved names; one sentence in the text of `SELL_WOULD_EXCEED_LONG`, whose entry comes with P22 | 4; 29; 23, 28; 24 |
 | 08 | §Order: T-FSM-039, 367, 369, the table of events, "What counts as more"; T-FSM-371, "The time of an entry" | 1, 2; 29 |
 | 08 | §Protection, T-FSM-045 and 159; §Venue connection, T-FSM-079, 084, 368, "The first list after a start or a reconnect" | 3, 24; 3 |
 | 08 | §Stop ladder: T-FSM-068, 069, 277, 280, 281, 301, 308, 370; "A rung has a number"; "The one try" | 3, 14, 15, 24, 26 |
@@ -191,7 +192,7 @@ Points 24 to 29 came later, so their numbers stand out of order.
 | 16 | §7; §8 | 3, 16, 17; 13 |
 | 17 | §3: `engine.instance_lock_lost`, `journal.log_set_aside`, `order.late_fill_after_resolution`, `position.exit_not_closed`, `protection.gap` | 16; 17; 1; 24, 25, 26; 26 |
 | 18 | The sentence below the settings of the ladder; the open figure `ladder.round_pause_ms`, its use | 14; 24 |
-| 19 | §1; §3; §4; §5 | 27; 23, 28; 3, 13, 14, 22, 23, 27; 22, 27 |
+| 19 | §1; §2, `system.status`; §3; §4; §5 | 27; 27; 23, 28; 3, 13, 14, 22, 23, 27; 22, 27 |
 | 20 | `database_integrity`, where it is evaluated from | 17 |
 | 21 | §3; §5 | 16; 22 |
 | 25 | §7 | 17, 18, 20 |
@@ -200,7 +201,7 @@ Points 24 to 29 came later, so their numbers stand out of order.
 | 30 | §3; §4; §5; §6; T-RSK-003 | 5 to 8; 6, 9 to 11, 28; 1, 2, 11; 12, 28; 5 |
 | 31 | §5a | 4 |
 | 33 | §5, point 1 | 23, 27 |
-| M1 list | M1-18, 19, 20, 27, 28, 31, 35, 42, 43, 45, 46, 48, 50, 55, 70, 77, 80, 90, 98, 102, 108; M1-112 and 113, new; the packages P42 and P51; rule 3 of §4; §9 | The task stands at each point |
+| M1 list | M1-18, 19, 20, 27, 28, 31, 35, 42, 43, 45, 46, 48, 50, 55, 70, 72, 77, 80, 90, 98, 102, 108; M1-112 and 113, new; the packages P42 and P51; rule 3 of §4; §9 | The task stands at each point |
 | M1 list | M1-34 names the setting that it reads, `lane.{lane}.hold_to_cash_settlement` | No rule changes (13 §5d) |
 
 ## Considered and not taken

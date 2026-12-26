@@ -244,7 +244,7 @@ The diagram shows the usual paths. The table is complete.
 | ACKED, PARTIAL, CANCEL_PENDING or REPLACE_PENDING | Engine restart | UNKNOWN(`RESTARTED`) until the order sync answers. A cancel or a change that was pending is not sent again; it is decided again when its reason still stands | T-FSM-251 |
 | REPLACE_PENDING | Fill on the original before the venue confirms the change | REPLACE_PENDING with filled qty; one native order under certified ATOMIC_AMEND counts max(old, new) remaining once | T-FSM-146 |
 | SUBMITTING, ACKED, PARTIAL, CANCEL_PENDING or REPLACE_PENDING | Venue expiry (end of day, 0DTE) | EXPIRED (terminal) | T-FSM-042 |
-| SUBMITTING, ACKED, PARTIAL, CANCEL_PENDING, REPLACE_PENDING, UNKNOWN or UNKNOWN_OWNER_ACKNOWLEDGED | The order is an automated entry, and the `order_timeout_s` of its strategy version has passed since `OrderSubmitted` ("The time of an entry", below; ADR-0056) | The same state: from now on its cancel is wanted, with the cause EntryTimeout, until the order has ended ("A wanted cancel", below). It is sent as soon as the state takes a cancel and the account may send. What has filled stays and is protected | T-FSM-371 |
+| SUBMITTING, ACKED, PARTIAL, CANCEL_PENDING, REPLACE_PENDING, UNKNOWN or UNKNOWN_OWNER_ACKNOWLEDGED | The order is an automated entry, and its time is over: the `order_timeout_s` of its strategy version has passed since `OrderSubmitted`, counted as "The time of an entry" says (below, ADR-0056) | The same state: from now on its cancel is wanted, with the cause EntryTimeout, until the order has ended ("A wanted cancel", below). It is sent as soon as the state takes a cancel and the account may send. What has filled stays and is protected | T-FSM-371 |
 
 Events that change no order state (ADR-0041):
 
@@ -353,6 +353,9 @@ cannot be read, the time counts as over.
 - **From when.** From the record `OrderSubmitted`. An order that was still CREATED when the engine stopped was possibly sent,
   so its time runs from its creation. So a restart neither forgets the time nor starts it anew, and a fill does not start
   it anew either.
+- **Which clock.** The time is over as soon as one of two says so: the wall clock, counted from the record, or, in the run
+  that sent the order, the clock that is never set back (05 §3). After a start, a wall clock that stands before the record
+  counts as over. A clock that jumps forward ends the time early, and that only cancels.
 - **After a start** the cancel waits until the order sync has answered for the order and the account may send. Then it
   goes at once when the time has passed.
 - **An order whose fate is unknown** is asked for first, like every other. The end of its time proves nothing about it and

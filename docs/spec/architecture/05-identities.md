@@ -218,7 +218,7 @@ Rules:
 | Field | Meaning |
 |---|---|
 | `ts_ns` | UTC wall clock, i64 nanoseconds since epoch |
-| `mono_ns` | Monotonic clock, for latency only |
+| `mono_ns` | Monotonic clock, for latency and for waits inside one run (ADR-0056) |
 | `venue_ts_ns` | Venue-reported time when available |
 | `session_date` | Trading date in the instrument's exchange time zone |
 | Market time | Elapsed time counted only while the instrument's session is open (REQ-PRT-012) |
