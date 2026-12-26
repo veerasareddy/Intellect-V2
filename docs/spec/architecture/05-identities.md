@@ -387,6 +387,7 @@ The entries whose names were reserved, each written by the task that built its r
 | `SELL_WOULD_EXCEED_LONG` | `PROTECTION` | "A sell of {asked_qty} on {contract} was not sent, because together with the sells that can still fill it could sell more than you hold. There is room for {room_qty} now. This is the rule working. What Intellect sells by itself goes out as soon as there is room. If one of the other sells is your own at the broker, cancel it there to make room" | `{contract: ContractId, asked_qty: integer, room_qty: integer, sells: list of {order: text, qty: integer}}`. `sells` holds every sell that takes room and can still fill (13 §1), with what it can still fill. `order` is its OrderId, or the broker's own id when Intellect did not send it |
 | `SELL_OVERLAP` | `PROTECTION` | "Nothing new goes out on {contract}. The sells that can still fill there are for more than you hold, or an order there has the mark of Intellect and Intellect has no record of it. Intellect cancels those of its own sells that are too many, and goes on when they are gone. Look at the orders on this contract in the app of your broker. If one of them is your own and you do not want it, cancel it there" | `{contract: ContractId, long_qty: integer, sells: list of {order: text, qty: integer}}`. `long_qty` is what is held by the executions, less the sales that are of no trade yet (13 §1). `sells` is as for `SELL_WOULD_EXCEED_LONG` |
 | `TARGET_PROVENANCE_BROKEN` | `PROTECTION` | "This trade does not say at which profit it is sold, so Intellect has placed no target sell of {contract}. It takes none from the settings of today. You can sell the position on the Positions page" | `{contract: ContractId}` |
+| `KILL_SWITCH` | `MODE` | "The kill switch is on, so no new entry is taken. Positions stay open, and their stops and exits go on. Release it at the top of the page when new entries may start again" | `{platform_mode: text}`, as in 08 §Platform mode |
 | `PLATFORM_NOT_READY` | `MODE` | "Intellect is still getting ready, so this is not possible yet. Nothing to do: it goes on by itself as soon as its start has finished" | `{platform_mode: text}`, as in 08 §Platform mode |
 | `DEFINITION_ARCHIVED` | `CONFIG` | "Nothing was changed, because this step needs something that is archived. What it is stands beside this. An archived scanner or strategy never runs, and it can still be read. If you want to use it again, restore it: it comes back as a draft. If it is a scanner that your strategy names, you can also take it out of the list of that strategy" | `{archived: list of {id: text, name: text}}` |
 | `DEFINITION_REFERENCED` | `CONFIG` | "This scanner was not archived, because {count} of your strategies listen(s) to it. They are named beside this. Take the scanner out of each of them and apply the change, or archive them first. Then archive the scanner" | `{scanner: ScannerId, strategies: list of {id: StrategyId, name: text, state: text, version: integer}}`. `strategies` are those in the state ACTIVE or PAUSED whose applied version, `version`, names the scanner |
@@ -409,6 +410,8 @@ The entries whose names were reserved, each written by the task that built its r
 | `RISK_MAX_QTY` | `RISK` | "This entry is for {asked} of {contract}, and you hold or have ordered {held} of it already. Together that is more than the {limit} that you allow for one contract. This is the rule working. If the order is your own, ask for fewer contracts. Otherwise there is nothing to do" | `{contract: ContractId, held: integer, asked: integer, limit: integer}` |
 | `RISK_ORDER_RATE` | `RISK` | "Within the last second {orders} orders have been made already, and {limit} is the most that you allow, so this entry is not taken. Stops and exits do not wait for this. This is the rule working. If the order is your own, try again in a moment. Otherwise there is nothing to do" | `{orders: integer, limit: integer}` |
 | `RISK_FAT_FINGER` | `RISK` | "The limit of this entry in {contract} is further from the middle between the bid and the ask than you allow, or it has no limit, or the market shows no bid and ask. What is known of the prices stands beside this. This is the rule working. If the order is your own, look at its limit. Otherwise there is nothing to do" | `{contract: ContractId, limit_price: price or none, reference: price or none, allowed_pct: percent}` |
+| `HALT_CONDITION_UNHEALTHY` | `MODE` | "Intellect stays halted, because what halted it is still wrong. The cause stands beside this. Put it right and press Resume again. If it stays, quit Intellect and open it again. Until then watch your open positions in the app of your broker" | `{conditions: list of text}`, the invariant name of 20 of each cause that is still wrong |
+| `JOURNAL_BUSY` | `SYSTEM` | "This was not saved, because too much waits to be written at this moment. Nothing was changed. Try it again in a moment" | `{operation: text}` |
 
 Every other code named in this specification is a reserved name: it keeps the meaning of the
 section that uses it and gets its entry here in the milestone that builds its refusal path. A
@@ -419,17 +422,17 @@ names used by more than one section, and 19 §3 lists the ones a UI operation ca
 `NO_STRIKE_IN_TOLERANCE`, `VOG_NO_GO`, `VOG_INSUFFICIENT_DATA`, `SIZE_BELOW_ONE_CONTRACT`,
 `RISK_BUDGET_EXCEEDED`, `POSITION_COST_EXCEEDED`, `INSUFFICIENT_BUYING_POWER`, `INTENT_TERMS_CHANGED`,
 `INTENT_VOID`, `INTENT_EXPIRED`,
-`RISK_DAILY_LOSS`, `RISK_MAX_POSITIONS`, `RISK_ORDER_RATE`, `RISK_FAT_FINGER`, `KILL_SWITCH`,
+`RISK_DAILY_LOSS`, `RISK_MAX_POSITIONS`, `RISK_ORDER_RATE`, `RISK_FAT_FINGER`,
 `ENTRIES_DISABLED`, `VENUE_ADAPTER_UNAVAILABLE`, `EXPOSURE_RECONCILING`,
 `ORDER_UNKNOWN`, `PROTECTION_STATE_UNKNOWN`, `TARGET_PROVENANCE_BROKEN`, `COMBO_UNSUPPORTED`,
 `INVALID_SPREAD_CLOSE_PRICE`, `FEED_STALE`, `PREFLIGHT_TOKEN_INVALID`,
 `DUPLICATE_COMMAND`, `CRASH_BEFORE_SEND`,
 `STRATEGY_NOT_LIVE_APPROVED`, `RISK_MAX_QTY`, `QUOTE_NOT_QUALIFIED`,
-`HISTORY_NOT_READY`, `SELL_OVERLAP`, `LEG_EXPOSURE`, `BROKER_SUMMARY_STALE`, `PLATFORM_NOT_READY`,
-`MANUAL_ROUTE_UNCONFIRMED`, `WEALTH_EXCLUDED_BOOK`, `HALT_CONDITION_UNHEALTHY`,
+`HISTORY_NOT_READY`, `SELL_OVERLAP`, `LEG_EXPOSURE`, `BROKER_SUMMARY_STALE`,
+`MANUAL_ROUTE_UNCONFIRMED`, `WEALTH_EXCLUDED_BOOK`,
 `LIVE_EVIDENCE_INSUFFICIENT`,
 `MARKET_SELL_REFUSED_LIVE_SELL`, `NO_DURABLE_RECORD`, `ACCOUNT_SUBMIT_HOLD`,
-`ORDER_OF_RUNNING_EXIT`, `CHANGE_REFUSED`, `CANCELLED_BEFORE_SEND`, `JOURNAL_BUSY`.
+`ORDER_OF_RUNNING_EXIT`, `CHANGE_REFUSED`, `CANCELLED_BEFORE_SEND`.
 The reasons of an adjustment (REQ-CFG-010): `ADJUSTED_TO_TICK`, a price was put onto a price step that the contract or
 the venue takes; `QTY_ROUNDED_DOWN`, a quantity was rounded down to whole contracts.
 Studio codes (the STU requirements of 01): `STRATEGY_NOT_ACTIVE`, `SCANNER_NOT_ACTIVE`,

@@ -34,17 +34,23 @@ const LIMIT: Duration = Duration::from_secs(60);
 const QUIET: Duration = Duration::from_millis(300);
 
 /// The commands of the operations, each with the name of its operation.
-const OPERATIONS: [(&str, &str); 20] = [
+const OPERATIONS: [(&str, &str); 26] = [
     ("system_version", "system.version"),
     ("system_status", "system.status"),
     ("owner_create", "owner.create"),
     ("owner_confirm_recovery_code", "owner.confirm_recovery_code"),
+    ("owner_finish_setup", "owner.finish_setup"),
     ("session_login", "session.login"),
     ("session_logout", "session.logout"),
     ("config_schema", "config.schema"),
     ("config_section", "config.section"),
     ("config_save_draft", "config.save_draft"),
     ("config_apply", "config.apply"),
+    ("mode_get", "mode.get"),
+    ("mode_set_dry_run", "mode.set_dry_run"),
+    ("mode_set_kill_switch", "mode.set_kill_switch"),
+    ("safety_state", "safety.state"),
+    ("safety_resume", "safety.resume"),
     ("market_quotes", "market.quotes"),
     ("market_expiries", "market.expiries"),
     ("market_chain", "market.chain"),
@@ -335,6 +341,11 @@ fn t_apireq_010_owner_confirm_recovery_code_shell() -> Result<(), Failure> {
 }
 
 #[test]
+fn t_apireq_010_owner_finish_setup_shell() -> Result<(), Failure> {
+    contract_suite::t_api_178_owner_finish_setup::<Shell>()
+}
+
+#[test]
 fn t_apireq_010_session_login_shell() -> Result<(), Failure> {
     contract_suite::t_api_002_session_login::<Shell>()
 }
@@ -367,6 +378,41 @@ fn t_apireq_010_config_apply_shell() -> Result<(), Failure> {
 #[test]
 fn t_apireq_010_topic_config_shell() -> Result<(), Failure> {
     contract_suite::t_api_165_topic_config::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_mode_get_shell() -> Result<(), Failure> {
+    contract_suite::t_api_009_mode_get::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_mode_set_dry_run_shell() -> Result<(), Failure> {
+    contract_suite::t_api_011_mode_set_dry_run::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_mode_set_kill_switch_shell() -> Result<(), Failure> {
+    contract_suite::t_api_012_mode_set_kill_switch::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_topic_mode_shell() -> Result<(), Failure> {
+    contract_suite::t_api_144_topic_mode::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_safety_state_shell() -> Result<(), Failure> {
+    contract_suite::t_api_121_safety_state::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_safety_resume_shell() -> Result<(), Failure> {
+    contract_suite::t_api_122_safety_resume::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_topic_safety_shell() -> Result<(), Failure> {
+    contract_suite::t_api_145_topic_safety::<Shell>()
 }
 
 #[test]
@@ -550,6 +596,8 @@ fn wrong_requests(command: &str) -> Vec<(Value, &'static str)> {
         "system_version"
         | "system_status"
         | "config_schema"
+        | "mode_get"
+        | "safety_state"
         | "market_feed_health"
         | "market_history_readiness" => (json!({"more": 1}), "request"),
         "market_quotes" => (json!({"symbols": "SPX"}), "request"),
@@ -562,6 +610,7 @@ fn wrong_requests(command: &str) -> Vec<(Value, &'static str)> {
         "market_bars" => (json!({"symbol": "SPX", "tf": "5m"}), "request"),
         "owner_create" => (envelope(1, json!({"password": "none"})), "body"),
         "owner_confirm_recovery_code" => (envelope(1, json!({"recovery_code": 1})), "body"),
+        "owner_finish_setup" => (envelope(1, json!({})), "body"),
         "session_login" => (envelope(1, json!({"password": 1})), "body"),
         "session_logout" => (envelope(1, json!({"more": 1})), "body"),
         "config_section" => (json!({"section": 1}), "request"),
@@ -570,6 +619,9 @@ fn wrong_requests(command: &str) -> Vec<(Value, &'static str)> {
             "body",
         ),
         "config_apply" => (envelope(1, json!({"draft_hash": 1})), "body"),
+        "mode_set_dry_run" => (envelope(1, json!({"environment": "live"})), "body"),
+        "mode_set_kill_switch" => (envelope(1, json!({"engaged": 1})), "body"),
+        "safety_resume" => (envelope(1, json!({"reauth": {}})), "body"),
         "subscribe" => (json!({"op": "subscribe", "topics": "config"}), "request"),
         "unsubscribe" => (
             json!({"op": "unsubscribe", "topics": ["orders"]}),
@@ -603,6 +655,8 @@ fn good(command: &str) -> Value {
         "system_version"
         | "system_status"
         | "config_schema"
+        | "mode_get"
+        | "safety_state"
         | "market_feed_health"
         | "market_history_readiness" => json!({}),
         "market_quotes" => json!({"symbols": ["SPX"]}),
@@ -615,11 +669,15 @@ fn good(command: &str) -> Value {
         "market_bars" => json!({"symbol": "SPX", "tf": "5m", "sessions": 1}),
         "owner_create" => envelope(1, json!({"password": "a", "password_again": "b"})),
         "owner_confirm_recovery_code" => envelope(1, json!({"recovery_code": "none"})),
+        "owner_finish_setup" => envelope(1, json!({"show_again": true})),
         "session_login" => envelope(1, json!({"password": "none"})),
         "session_logout" => envelope(1, json!({})),
         "config_section" => json!({"section": "Updates & Backups"}),
         "config_save_draft" => envelope(1, json!({"values": {}})),
         "config_apply" => envelope(1, json!({"draft_hash": "none"})),
+        "mode_set_dry_run" => envelope(1, json!({"environment": "paper", "enabled": true})),
+        "mode_set_kill_switch" => envelope(1, json!({"engaged": true})),
+        "safety_resume" => envelope(1, json!({})),
         "resync" => json!({"op": "resync", "topic": "config"}),
         "heartbeat" => json!({"op": "heartbeat"}),
         op => json!({"op": op, "topics": ["config"]}),

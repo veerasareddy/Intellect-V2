@@ -1,0 +1,102 @@
+//! The table of 16 §7: what each safety state permits. It is here once, for every caller.
+
+use super::state::State;
+use super::text;
+use intellect_core::enums::SafetyState;
+use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
+
+/// A row of the table. What a row asks for besides the state, such as a confirmation or a flat
+/// account, its own rule checks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    AutomatedEntry,
+    ManualEntry,
+    /// A change of a working entry that adds exposure.
+    AddToEntry,
+    /// A change of a working entry that reduces exposure.
+    ReduceEntry,
+    CancelEntry,
+    RiskReducingExit,
+    Protection,
+    ProtectiveExit,
+    CancelEngineSell,
+    CancelSellAboveLong,
+    Flatten,
+    CancelClosingBuy,
+    ConfigApply,
+    /// The exception in the row of `ConfigApply`.
+    TurnDryRunOn,
+    EngageKillSwitch,
+    ReleaseKillSwitch,
+    PlannedStop,
+    SignIn,
+    AcknowledgeAlert,
+    LoadSession,
+    ApproveStrategy,
+    WealthCommand,
+    GoLive,
+    InstallUpdate,
+    Resume,
+}
+
+/// In which states a row says "Refused".
+enum Refused {
+    Never,
+    InHalted,
+    InDegradedAndHalted,
+}
+
+pub(super) fn judge(action: Action, state: &State) -> Result<(), Reason> {
+    let refused = match action {
+        Action::AutomatedEntry
+        | Action::ManualEntry
+        | Action::AddToEntry
+        | Action::GoLive
+        | Action::InstallUpdate => Refused::InDegradedAndHalted,
+        Action::ConfigApply
+        | Action::ReleaseKillSwitch
+        | Action::LoadSession
+        | Action::ApproveStrategy
+        | Action::WealthCommand => Refused::InHalted,
+        Action::ReduceEntry
+        | Action::CancelEntry
+        | Action::RiskReducingExit
+        | Action::Protection
+        | Action::ProtectiveExit
+        | Action::CancelEngineSell
+        | Action::CancelSellAboveLong
+        | Action::Flatten
+        | Action::CancelClosingBuy
+        | Action::TurnDryRunOn
+        | Action::EngageKillSwitch
+        | Action::PlannedStop
+        | Action::SignIn
+        | Action::AcknowledgeAlert => Refused::Never,
+        Action::Resume => return resume(state),
+    };
+    let blocks_too = match refused {
+        Refused::Never => return Ok(()),
+        Refused::InHalted => false,
+        Refused::InDegradedAndHalted => true,
+    };
+    if state.safety_state() == SafetyState::Halted {
+        return Err(state.halted());
+    }
+    // A block is what makes the platform DEGRADED.
+    let mut blocks = state.blocks().into_iter();
+    blocks.next().filter(|_| blocks_too).map_or(Ok(()), Err)
+}
+
+/// Resume ends a halt whose every condition is healthy. The password comes after this.
+pub(super) fn resume(state: &State) -> Result<(), Reason> {
+    if state.safety_state() != SafetyState::Halted {
+        let evidence = [("kind", text("halt")), ("id", text("HALTED"))];
+        return Err(Reason::new(ReasonCode::UnknownId, evidence));
+    }
+    if state.unhealthy.is_empty() {
+        return Ok(());
+    }
+    let conditions = state.unhealthy.iter().map(ToString::to_string).collect();
+    let evidence = [("conditions", EvidenceValue::Texts(conditions))];
+    Err(Reason::new(ReasonCode::HaltConditionUnhealthy, evidence))
+}

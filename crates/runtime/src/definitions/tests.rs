@@ -7,6 +7,7 @@ mod lifecycle;
 mod start;
 
 use super::*;
+use crate::owner::session::SharedSession;
 use api::ops::session::{Reauth, Secret};
 use api::types::studio::{CreateBlank, CreateFromTemplate, DefinitionKind};
 use intellect_core::id::{RandomIds, SeededIds};
@@ -48,6 +49,7 @@ impl Drop for Folder {
 /// The definitions of one install with their journal. Each command gets an id and a key of its own.
 struct Desk {
     own: Definitions,
+    modes: ModeController,
     journal: Arc<JournalWriter>,
     clock: Arc<VirtualClock>,
     folder: Folder,
@@ -157,16 +159,27 @@ impl Desk {
         let clock = Arc::new(VirtualClock::new(NOW, MonoNs(5)));
         // The same ids in every run, and other ones after a restart.
         let ids = SeededIds::new(journal.durable_seq());
+        let modes = ModeController::start(
+            Reader::open(&folder.dir()).unwrap(),
+            Arc::clone(&journal),
+            Arc::clone(&clock) as _,
+            Box::new(RandomIds),
+            SharedSession::new(Arc::clone(&clock) as _, InForce::shipped()),
+            market::registry::Registry::shipped().unwrap(),
+        );
+        let modes = modes.unwrap();
         let own = Definitions::start(
             &folder.dir(),
             Arc::clone(&journal),
             Arc::clone(&clock) as _,
             Box::new(RunsOut(10_000, ids)),
             InForce::shipped(),
+            modes.clone(),
             Arc::new(market::registry::Registry::shipped().unwrap()),
         );
         Self {
             own: own.unwrap(),
+            modes,
             journal,
             clock,
             folder,
@@ -176,16 +189,23 @@ impl Desk {
 
     /// The same install after a restart of the engine.
     fn restarted(self) -> Self {
-        let Self {
-            own,
-            journal,
-            folder,
-            sent,
-            ..
-        } = self;
-        drop((own, journal));
+        let (folder, sent) = self.stopped();
         let journal = JournalWriter::start(&folder.dir(), CHECKPOINT_THRESHOLD);
         Self::on(folder, journal.unwrap(), sent)
+    }
+
+    /// Its folder, which nothing holds any more, and how many commands it got.
+    fn stopped(self) -> (Folder, u32) {
+        self.modes.close();
+        (self.folder, self.sent)
+    }
+
+    /// What the platform is halted by, as a page shows it.
+    fn halted_by(&self) -> Vec<String> {
+        let halt = self.modes.safety().halt;
+        let conditions = halt.map(|halt| halt.conditions).unwrap_or_default();
+        let conditions = conditions.into_iter();
+        conditions.map(|one| one.invariant.0.to_string()).collect()
     }
 
     fn send<B>(&mut self, body: B) -> CommandEnvelope<B> {

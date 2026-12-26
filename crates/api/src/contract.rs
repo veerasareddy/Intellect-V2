@@ -9,7 +9,8 @@ use crate::ops::config::{
     ConfigSection, ConfigSectionRequest, ConfigSnapshot, ConfigWaitingItem, SettingValue, WaitsFor,
 };
 use crate::ops::session::{
-    OwnerConfirmRecoveryCode, OwnerCreate, Reauth, SessionLogin, SessionLogout, SignedIn,
+    OwnerConfirmRecoveryCode, OwnerCreate, OwnerFinishSetup, Reauth, SessionLogin, SessionLogout,
+    SignedIn,
 };
 use crate::ops::system::{
     DataState, OwnerState, OwnerStatus, StartFailure, SystemStatus, SystemStatusRequest,
@@ -54,6 +55,7 @@ fn declarations() -> Vec<String> {
         SignedIn::decl(cfg),
         SessionLogout::decl(cfg),
         OwnerConfirmRecoveryCode::decl(cfg),
+        OwnerFinishSetup::decl(cfg),
         Reauth::decl(cfg),
         SettingValue::decl(cfg),
         ConfigWaitingItem::decl(cfg),
@@ -247,7 +249,9 @@ mod tests {
                 continue;
             }
             let mut lines = rest.lines().filter(|line| !line.is_empty());
-            let item = lines.find(|line| !line.starts_with("#[") && !line.starts_with("//"));
+            // A long attribute goes on in lines that are indented.
+            let before = ["#[", "//", " ", ")]"];
+            let item = lines.find(|line| !before.iter().any(|start| line.starts_with(start)));
             let item = item.unwrap();
             let public = item.strip_prefix("pub ");
             let (kind, name) = public.unwrap_or(item).split_once(' ').unwrap();

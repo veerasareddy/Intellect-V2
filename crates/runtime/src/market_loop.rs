@@ -16,7 +16,7 @@ mod topics;
 mod tests;
 
 use crate::config_authority::InForce;
-use crate::engine::{Job, Subscription, ToThread};
+use crate::engine::{Job, Owned, Subscription, ToThread};
 use crate::owner::session::SharedSession;
 use adapters::feed::Next;
 use adapters::replay::Replay;
@@ -273,6 +273,9 @@ impl Run {
         message
     }
 }
+
+/// The thread goes on after a panic, and `work` says what holds then.
+impl Owned for Market {}
 
 impl Market {
     /// The body of the thread `market`. A panic in it ends the run and not the answers: nothing is

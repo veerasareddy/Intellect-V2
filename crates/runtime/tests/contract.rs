@@ -170,6 +170,46 @@ fn t_api_165_topic_config_in_process() -> Result<(), Failure> {
 }
 
 #[test]
+fn t_api_178_owner_finish_setup_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_178_owner_finish_setup::<InProcess>()
+}
+
+#[test]
+fn t_api_009_mode_get_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_009_mode_get::<InProcess>()
+}
+
+#[test]
+fn t_api_011_mode_set_dry_run_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_011_mode_set_dry_run::<InProcess>()
+}
+
+#[test]
+fn t_api_012_mode_set_kill_switch_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_012_mode_set_kill_switch::<InProcess>()
+}
+
+#[test]
+fn t_api_144_topic_mode_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_144_topic_mode::<InProcess>()
+}
+
+#[test]
+fn t_api_121_safety_state_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_121_safety_state::<InProcess>()
+}
+
+#[test]
+fn t_api_122_safety_resume_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_122_safety_resume::<InProcess>()
+}
+
+#[test]
+fn t_api_145_topic_safety_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_145_topic_safety::<InProcess>()
+}
+
+#[test]
 fn t_api_020_market_quotes_in_process() -> Result<(), Failure> {
     contract_suite::t_api_020_market_quotes::<InProcess>()
 }

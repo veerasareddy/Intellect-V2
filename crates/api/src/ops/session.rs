@@ -1,5 +1,5 @@
 //! The owner and their session (19 §4, 21 §5): `COMMAND owner.create`, `COMMAND session.login`,
-//! `COMMAND session.logout` and `COMMAND owner.confirm_recovery_code`.
+//! `COMMAND session.logout`, `COMMAND owner.confirm_recovery_code` and `COMMAND owner.finish_setup`.
 
 use crate::envelope::Accepted;
 use serde::de::Error;
@@ -109,6 +109,14 @@ pub struct SessionLogout {}
 pub struct OwnerConfirmRecoveryCode {
     #[ts(type = "string")]
     pub recovery_code: Secret,
+}
+
+/// The body of `owner.finish_setup`: whether the set-up list comes back at the next start. Its
+/// accepted answer is `Accepted`.
+#[derive(Debug, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerFinishSetup {
+    pub show_again: bool,
 }
 
 /// The password asked again, in the body of a re-authenticated command (19 §1). It is checked
@@ -277,6 +285,25 @@ mod tests {
             OwnerConfirmRecoveryCode::decl(cfg),
             "type OwnerConfirmRecoveryCode = { recovery_code: string, };"
         );
+        assert_eq!(
+            OwnerFinishSetup::decl(cfg),
+            "type OwnerFinishSetup = { show_again: boolean, };"
+        );
+    }
+
+    #[test]
+    fn t_api_178_the_end_of_the_set_up_says_whether_the_list_comes_back() {
+        for show_again in [true, false] {
+            let finish = read::<OwnerFinishSetup>(json!({"show_again": show_again}));
+            assert_eq!(finish.unwrap().body.show_again, show_again);
+        }
+        for body in [
+            json!({}),
+            json!({"show_again": null}),
+            json!({"show_again": true, "more": 1}),
+        ] {
+            assert!(read::<OwnerFinishSetup>(body).is_err());
+        }
     }
 
     #[test]

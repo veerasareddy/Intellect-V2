@@ -10,13 +10,14 @@ mod starting;
 
 use crate::config_authority::{self, Answer, ConfigAuthority, Fault};
 use crate::market_loop::{self, Market, Threads};
+use crate::mode_controller::{Action, ModeController};
 use crate::owner::session::SharedSession;
 use crate::owner::store::SecretStore;
 use crate::owner::{Owner, SecretError};
 use crate::publisher::Publisher;
 use adapters::replay::text::SAMPLE_DAY;
 use api::contract_version::CONTRACT_VERSION;
-use api::envelope::{CommandEnvelope, Refusal, read_request};
+use api::envelope::{Accepted, CommandEnvelope, Refusal, read_request};
 use api::ops::config::{ConfigApply, ConfigOutcome, ConfigSaveDraft, ConfigSectionRequest};
 use api::ops::system::{
     DataState, OwnerState, OwnerStatus, SystemStatus, SystemStatusRequest, SystemVersion,
@@ -25,6 +26,7 @@ use api::ops::system::{
 use api::ops::transport::Topic;
 use api::ops::{Kind, OPERATIONS, Operation};
 use api::read::config::{ConfigReadError, schema, section};
+use api::types::system::SafetyResume;
 use api::types::text::NoFields;
 use intellect_core::event::{
     Event, LinkedId, OwnerProfileChanged, Record, Stream, UpdateStateChanged,
@@ -71,6 +73,9 @@ type End =
 pub struct Engine {
     core: ToCore,
     market: ToThread<Market>,
+    /// It is asked here and never through the core, which can wait for the journal.
+    modes: ModeController,
+    session: SharedSession,
     end: End,
     owner: Arc<Owner>,
 }
@@ -161,7 +166,17 @@ impl Engine {
             None => OwnerState::None,
         };
         let session = SharedSession::new(Arc::clone(&clock), in_force.clone());
+        let modes = {
+            let reader = Reader::open(dir).map_err(config_authority::StartError::NotOpened);
+            let reader = reader.map_err(StartError::Config)?;
+            let (journal, time) = (Arc::clone(&journal), Arc::clone(&clock));
+            let registry = Registry::shipped().map_err(StartError::Registry)?;
+            let ids = Box::new(ids.clone());
+            ModeController::start(reader, journal, time, ids, session.clone(), registry)
+                .map_err(StartError::Modes)?
+        };
         let core = Core {
+            modes: modes.clone(),
             authority,
             reader,
             journal,
@@ -179,7 +194,7 @@ impl Engine {
         // so everything is closed when the core does not start.
         let (data, time) = (dir.path().to_owned(), Arc::clone(&clock));
         let registry = Registry::shipped().map_err(StartError::Registry)?;
-        let market = market_loop::start(data, day, registry, time, in_force, session);
+        let market = market_loop::start(data, day, registry, time, in_force, session.clone());
         let (market, market_threads) = market.map_err(StartError::Thread)?;
         let (jobs, queue) = sync_channel(REQUESTS);
         let thread = thread::Builder::new()
@@ -193,6 +208,8 @@ impl Engine {
             owner: Arc::new(Owner::new(to_core.clone(), clock, store, dir, install_id)),
             core: to_core,
             market,
+            modes,
+            session,
             end: LazyLock::new(Box::new(move || end(ended, core))),
         };
         let owner = Arc::clone(&engine.owner);
@@ -226,10 +243,14 @@ impl Engine {
             let name = one.name;
             // An open page asks for prices and option figures again and again by itself.
             let is_no_use = one.kind != Kind::Command && one.owner == "MarketHub";
-            self.core.ask(move |core| match is_no_use {
-                true => core.check_session(name),
-                false => core.use_session(name),
-            })??;
+            if one.owner == "ModeController" {
+                self.session.used_for(name)?;
+            } else {
+                self.core.ask(move |core| match is_no_use {
+                    true => core.check_session(name),
+                    false => core.use_session(name),
+                })??;
+            }
         }
         let Request { op, request } = read_request(request)?;
         let answer = match operation.map(|one| one.name) {
@@ -254,6 +275,9 @@ impl Engine {
                 let command = CommandEnvelope::read(request)?;
                 return written(&self.owner.confirm_recovery_code(command)?);
             }
+            Some("owner.finish_setup") => {
+                return written(&self.modes.finish_setup(CommandEnvelope::read(request)?)?);
+            }
             Some("config.schema") => {
                 let NoFields {} = read_request(request)?;
                 return written(&schema());
@@ -277,11 +301,30 @@ impl Engine {
             }
             Some("config.save_draft") => {
                 let command = CommandEnvelope::<ConfigSaveDraft>::read(request)?;
-                self.core.ask(|core| core.authority.save_draft(command))?
+                self.core.ask(|core| core.save_draft(command))?
             }
             Some("config.apply") => {
                 let command = CommandEnvelope::<ConfigApply>::read(request)?;
                 self.core.ask(|core| core.apply(command))?
+            }
+            Some("mode.get") => {
+                let NoFields {} = read_request(request)?;
+                return written(&self.modes.mode());
+            }
+            Some("mode.set_dry_run") => {
+                return written(&self.modes.set_dry_run(CommandEnvelope::read(request)?)?);
+            }
+            Some("mode.set_kill_switch") => {
+                let command = CommandEnvelope::read(request)?;
+                return written(&self.modes.set_kill_switch(command)?);
+            }
+            Some("safety.state") => {
+                let NoFields {} = read_request(request)?;
+                return written(&self.modes.safety());
+            }
+            Some("safety.resume") => {
+                let command = CommandEnvelope::<SafetyResume>::read(request)?;
+                return written(&self.resume(command)?);
             }
             Some("market.quotes") => return self.of_market(request, Market::quotes),
             Some("market.expiries") => return self.of_market(request, Market::expiries),
@@ -308,6 +351,18 @@ impl Engine {
                 Err(Refusal::new(refused.reason_code, refused.evidence.clone()).into())
             }
         }
+    }
+
+    fn resume(&self, command: CommandEnvelope<SafetyResume>) -> Result<Accepted, EngineError> {
+        let CommandEnvelope {
+            command_id,
+            idempotency_key: key,
+            body: SafetyResume { reauth },
+        } = command;
+        let is_asked = || self.modes.asks_password(key);
+        let resume = |password| self.modes.resume(command_id, key, password);
+        self.owner
+            .confirmed("safety.resume", reauth, is_asked, resume)
     }
 
     fn of_market<Q, A>(
@@ -355,6 +410,7 @@ impl Engine {
     pub fn subscribe(&self, topic: Topic) -> Result<Subscription, EngineError> {
         Ok(match topic {
             Topic::Config => self.core.ask(Core::subscribe)??,
+            Topic::Mode | Topic::Safety => self.modes.subscribe(&topic)?,
             topic => self.ask_market(|market| market.subscribe(topic))??,
         })
     }
@@ -365,6 +421,10 @@ impl Engine {
         match at {
             Place::Core => self.core.ask(move |core| core.config.remove(number)),
             Place::Market => self.ask_market(move |market| market.unsubscribe(number)),
+            Place::Modes => {
+                self.modes.unsubscribe(number);
+                Ok(())
+            }
         }
     }
 
@@ -376,6 +436,10 @@ impl Engine {
                 at: Place::Market,
                 number,
             }) => self.ask_market(move |market| market.resync(number))??,
+            Some(SubscriberId {
+                at: Place::Modes,
+                number,
+            }) => self.modes.resync(number)?,
             other => self.core.ask(move |core| core.resync(other))??,
         };
         if sent {
@@ -411,7 +475,24 @@ impl<T> Clone for ToThread<T> {
     }
 }
 
-impl<T> ToThread<T> {
+/// What a thread owns and runs its jobs on.
+pub(crate) trait Owned {
+    /// A job panicked, and its caller does not know it yet.
+    fn breaks_off(&mut self) {}
+}
+
+/// Around a job. The unwinding drops it before the reply, so no caller knows of the panic first.
+struct Around<'a, T: Owned>(&'a mut T);
+
+impl<T: Owned> Drop for Around<'_, T> {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            self.0.breaks_off();
+        }
+    }
+}
+
+impl<T: Owned> ToThread<T> {
     pub(crate) fn new(jobs: SyncSender<Option<Job<T>>>) -> Self {
         Self(jobs)
     }
@@ -424,8 +505,9 @@ impl<T> ToThread<T> {
     ) -> Result<A, EngineError> {
         let (reply, result) = sync_channel(1);
         let job: Job<T> = Box::new(move |owned| {
+            let around = Around(owned);
             // The caller waits below, so it is there.
-            let _ = reply.send(work(owned));
+            let _ = reply.send(work(&mut *around.0));
         });
         let sent = self.0.send(Some(job));
         sent.map_err(|_| EngineError::Stopped)?;
@@ -527,11 +609,17 @@ pub struct SubscriberId {
 enum Place {
     Core,
     Market,
+    Modes,
 }
 
 impl SubscriberId {
     pub(crate) fn of_market(number: u64) -> Self {
         let at = Place::Market;
+        Self { at, number }
+    }
+
+    pub(crate) fn of_modes(number: u64) -> Self {
+        let at = Place::Modes;
         Self { at, number }
     }
 }
@@ -615,6 +703,7 @@ impl Subscription {
 
 /// What the core thread owns.
 pub(crate) struct Core {
+    modes: ModeController,
     authority: ConfigAuthority,
     /// For the queries.
     reader: Reader,
@@ -672,10 +761,12 @@ impl Core {
     pub(crate) fn end_session(&mut self) {
         self.session.end();
         self.config.remove_all();
+        self.modes.end_subscriptions();
     }
 
     pub(crate) fn draw_install_id(&mut self) -> Result<InstallId, Fault> {
-        InstallId::draw(&mut self.ids, self.clock.ts_ns()).map_err(Fault::Id)
+        let drawn = InstallId::draw(&mut self.ids, self.clock.ts_ns()).map_err(Fault::Id);
+        drawn.inspect_err(|fault| self.modes.report(fault))
     }
 
     /// The command whose record carries this key, or `command_id` when the engine made that record
@@ -685,7 +776,8 @@ impl Core {
         key: &IdempotencyKey,
         command_id: CommandId,
     ) -> Result<Option<CommandId>, Fault> {
-        let found = self.reader.record_by_key(key).map_err(Fault::NotRead)?;
+        let found = self.reader.record_by_key(key).map_err(Fault::NotRead);
+        let found = found.inspect_err(|fault| self.modes.report(fault))?;
         Ok(found.map(|(_, record)| {
             let caused_by = record.causation_id;
             let caused_by = caused_by.and_then(|id| CommandId::from_bytes(*id.as_bytes()).ok());
@@ -720,13 +812,37 @@ impl Core {
         let (cause, event) = (command_id.into(), Event::OwnerProfileChanged(change));
         let (journal, clock) = (&self.journal, &*self.clock);
         let ids = &mut self.ids;
-        record_system(journal, clock, ids, Some(cause), idempotency_key, event)
+        let recorded = record_system(journal, clock, ids, Some(cause), idempotency_key, event);
+        recorded.inspect_err(|fault| self.modes.report(fault))?;
+        if change == OwnerProfileChanged::FirstRunEnded {
+            self.modes.first_run_has_ended();
+        }
+        Ok(())
+    }
+
+    fn save_draft(&mut self, command: CommandEnvelope<ConfigSaveDraft>) -> Arc<Answer> {
+        self.of_authority(|authority| authority.save_draft(command))
+    }
+
+    /// Runs `work` and halts when the authority stopped in it.
+    fn of_authority<A>(&mut self, work: impl FnOnce(&mut ConfigAuthority) -> A) -> A {
+        let had_stopped = self.authority.halt().is_some();
+        let done = work(&mut self.authority);
+        if let Some(fault) = self.authority.halt().filter(|_| !had_stopped) {
+            self.modes.report(fault);
+        }
+        done
     }
 
     /// Publishes the outcome once `apply` has returned it, so an applied version is durable.
     fn apply(&mut self, command: CommandEnvelope<ConfigApply>) -> Arc<Answer> {
+        if let Err(why) = self.modes.permits(Action::ConfigApply) {
+            let (id, key) = (command.command_id, command.idempotency_key);
+            return self.of_authority(|authority| authority.refuse(id, key, why));
+        }
         // This engine has no account yet, so it sees no venue, and what it cannot see is not flat.
-        let (answer, outcome) = self.authority.apply(command, &mut Vec::new);
+        let applied = self.of_authority(|authority| authority.apply(command, &mut Vec::new));
+        let (answer, outcome) = applied;
         if let Some(outcome) = outcome {
             self.publish(outcome);
         }
@@ -761,6 +877,20 @@ impl Core {
     fn send_snapshot(&mut self, number: u64) -> bool {
         let state = self.authority.snapshot();
         self.config.snapshot(number, self.clock.ts_ns(), state)
+    }
+}
+
+impl Owned for Core {
+    fn breaks_off(&mut self) {
+        self.modes.ends();
+    }
+}
+
+impl Drop for Core {
+    /// Also after a panic the ModeController lets go of the data directory. The engine handle holds
+    /// it longer than this.
+    fn drop(&mut self) {
+        self.modes.close();
     }
 }
 
@@ -858,6 +988,8 @@ pub enum StartError {
     Owner(ReadError),
     /// `NotThatOfTheJournal` is one of these; only a rebuild of the projections mends the tables.
     Config(config_authority::StartError),
+    /// Which modes were in force cannot be read, so nothing starts with freer ones.
+    Modes(ReadError),
     /// A file of `content/` that ships inside the app cannot be read.
     Registry(RegistryError),
     /// The system did not start a thread of the engine.
@@ -897,6 +1029,7 @@ impl fmt::Display for StartError {
                 Some(reason) => write!(f, "{}: {error}", reason.code),
                 None => error.fmt(f),
             },
+            Self::Modes(error) => write!(f, "the modes cannot be read: {error}"),
             Self::Registry(error) => write!(f, "the registry cannot be read: {error}"),
             Self::Thread(error) => write!(f, "cannot start a thread of the engine: {error}"),
         }
@@ -908,6 +1041,8 @@ impl std::error::Error for StartError {}
 /// The tests of the owner use the public parts too.
 #[cfg(test)]
 pub(crate) mod tests {
+    mod modes;
+
     use super::*;
     use crate::config_authority::tests::body_with;
     use crate::memory_store::MemoryStore;

@@ -262,11 +262,33 @@ mod tests {
         logged(&format!("{time}{started}"));
         change(&failing, 1, 15).unwrap();
         let cause = "the journal commit failed: UNIQUE constraint failed: journal.event_id";
+        let lost = |change: &str| {
+            format!(
+                "{time} ERROR runtime::mode_controller::state: a change has no record, and \
+                 without one a restart loses it: {change}: {cause}\n"
+            )
+        };
         logged(&format!(
             "{time} ERROR runtime::config_authority: the command is not confirmed, and no more \
-             changes are taken until a restart: {cause}\n"
+             changes are taken until a restart: {cause}\n\
+             {time} ERROR runtime::mode_controller::state: the platform halts: \
+             journal_append_failures\n{}",
+            lost("the platform is halted by journal_append_failures")
         ));
         change(&failing, 3, 16).unwrap();
+        logged("");
+        // What counts without a record is said once each, and a refused command is not.
+        let send = |n, op: &str, body| try_send(&failing, op, command(n, body)).unwrap();
+        for n in [5, 5] {
+            let engaged = send(n, "mode.set_kill_switch", json!({"engaged": true}));
+            assert!(engaged["command_id"].is_string(), "{engaged}");
+        }
+        logged(&lost("the kill switch is on"));
+        let on = json!({"environment": "paper", "enabled": true});
+        send(6, "mode.set_dry_run", on);
+        logged(&lost("paper Dry Run is on"));
+        let finished = send(7, "owner.finish_setup", json!({"show_again": true}));
+        assert_eq!(finished["reason_code"], "HALTED_RESUME_REQUIRED");
         logged("");
         let error = failing.shutdown().unwrap_err();
         assert!(matches!(error, ShutdownError::Journal(_)), "{error:?}");
@@ -668,13 +690,17 @@ mod tests {
         assert!(confirmed["command_id"].is_string(), "{confirmed}");
         let code = "runtime::owner: a recovery code is in force without its record: an identifier \
                     cannot hold a time before 1970";
-        expected.push(line("ERROR", code));
+        let halts = "runtime::mode_controller::state: the platform halts: journal_append_failures";
+        let lost = "runtime::mode_controller::state: a change has no record, and without one a \
+                    restart loses it: the platform is halted by journal_append_failures: an \
+                    identifier cannot hold a time before 1970";
+        expected.extend([halts, lost, code].map(|text| line("ERROR", text)));
         assert_eq!(faults(), expected);
         let refused = try_send(&second, "owner.create", command(1, new)).unwrap();
         assert_eq!(refused["reason_code"], "HALTED_RESUME_REQUIRED");
         let owner = "runtime::owner: no owner was created: an identifier cannot hold a time before \
                      1970";
-        expected.push(line("ERROR", owner));
+        expected.extend([halts, lost, owner].map(|text| line("ERROR", text)));
         assert_eq!(faults(), expected);
 
         first.shutdown().unwrap();
