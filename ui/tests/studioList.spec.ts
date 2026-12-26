@@ -1,6 +1,6 @@
 // M1-82: the list of the Studio inside the app, on the engine's recordings. T-STU-031: nothing a
 // page does by itself makes a paused strategy trade.
-import { expect, type Page } from '@playwright/test'
+import { expect, type Locator, type Page } from '@playwright/test'
 import type { DefinitionRow } from '../src/contract/types'
 import { test as replayed } from './replay/engine'
 import {
@@ -232,7 +232,16 @@ test.describe('switching', () => {
     const real = at(NOT_READABLE, 'studio.definition', SCANNER)
     const resync: Exchange = { line: { op: 'resync', topic: 'studio' } as Exchange['line'], answer: null, events: [] }
     // The first of the two messages is lost on the way, so the second shows the gap.
-    await engine.play({ exchanges: [...start(rows), real, rename, list(after(rows, rename)), real, resync] }, { loseChange: 1 })
+    const calls: string[] = []
+    const other = detail(rowNamed(rows, 'spx_oss_put_2m'))
+    await engine.play({ exchanges: [...start(rows), real, rename, list(after(rows, rename)), real, other, resync] }, { loseChange: 1, before: (command) => { calls.push(command); return undefined } })
+    /** Every way of pressing a control that says it takes none: it still has the focus and the mouse. */
+    const press = async (control: Locator) => {
+      await control.click({ force: true })
+      await control.focus()
+      await page.keyboard.press('Enter')
+      await page.keyboard.press('Space')
+    }
     await signInToStudio(page)
     await open(page, CALLS)
     await article(page).getByText('More', { exact: true }).click()
@@ -243,6 +252,29 @@ test.describe('switching', () => {
     await studio(page).getByRole('button', { name: /All scanners/ }).click()
     await expect(studio(page).getByRole('switch').first()).toBeDisabled()
     await expect(studio(page).getByRole('button', { name: '+ New scanner' })).toBeDisabled()
+    // Nothing of the other scanner waits, so only the control itself holds its press back.
+    const toggleOther = studio(page).getByRole('switch', { name: `Pause ${PUTS}` })
+    await expect(toggleOther).toBeDisabled()
+    await press(toggleOther)
+    await open(page, PUTS)
+    const pause = article(page).getByRole('button', { name: 'Pause' })
+    await expect(pause).toBeDisabled()
+    await press(pause)
+    expect(calls.filter((c) => c === 'studio_pause' || c === 'studio_resume')).toEqual([])
+  })
+
+  test('brings a refusal under the last row of a long list into view', async ({ page, engine }) => {
+    const one = rowNamed(RUNNING, 'spx_oss_call_2m')
+    // TEST MESSAGE: sixteen scanners, and the refusal of a pause of the last.
+    const rows = Array.from({ length: 16 }, (_, i) => ({ ...one, id: `sc_${String(i)}`, name: `Scanner number ${String(i + 10)}` }))
+    const pause: Exchange = { line: { op: 'studio.pause', request: { ...(PAUSE.line.request as object), body: { id: 'sc_15', version: one.version } } }, answer: loaded, events: [] }
+    await engine.play({ exchanges: [...start(rows), pause, list(rows)] })
+    await signInToStudio(page)
+    const last = studio(page).getByRole('switch', { name: 'Pause Scanner number 25' })
+    // The row stands at the very bottom of the window when it is pressed.
+    await last.evaluate((button) => { button.closest('li')?.scrollIntoView({ block: 'end' }) })
+    await last.click()
+    await expect(item(page, 'Scanner number 25').getByRole('alert')).toBeInViewport({ ratio: 1 })
   })
 })
 
@@ -521,6 +553,8 @@ test.describe('archive and restore', () => {
     await dialog.getByRole('button', { name: 'Restore' }).click()
     await expect(dialog).toHaveCount(0)
     await expect(article(page).getByText('Draft', { exact: true })).toBeVisible()
+    // The button that opened the dialog is gone with the archive: the focus goes to the name.
+    await expect(article(page).getByRole('heading', { level: 3 })).toBeFocused()
   })
 })
 
