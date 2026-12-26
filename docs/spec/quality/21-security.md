@@ -40,8 +40,8 @@ The support bundle runs the same redaction filter and adds a manifest of what wa
 
 - The app's own reads and writes are the check. A call that fails is refused with
   `SECRET_STORE_UNAVAILABLE`, which says what to do, and can be tried again.
-- **A write without an answer can have been done all the same (ADR-0056).** So after a write of the owner's item the engine
-  reads the item back. When it shows the new state, the change is made and answered like any other. Otherwise the command is
+- **A write without an answer can have been done all the same (ADR-0056).** So after such a write of the owner's item
+  the engine reads the item back. When it shows the new state, the change is made and answered like any other. Otherwise the command is
   refused with `SECRET_STORE_UNAVAILABLE`, which says that nobody knows yet whether the change was stored, and §5 says what
   counts until then. An `owner.create` that ends so leaves a first run, and is told only that the store does not answer (§5).
 - **A read without an answer changes nothing (ADR-0056).** The computer may be asking the owner on the screen whether
@@ -189,11 +189,14 @@ Intellect could hold the new one already.
   both count, for signing in, for re-authentication and for a recovery.
   - **Each counts as a whole:** its password, its recovery code and its TOTP. An entry is correct when it fits one of them. A
     password of the one with the TOTP of the other, or without the TOTP that its own state asks for, is wrong.
-  - **It ends** when the item shows the new state, when a later change is stored, or when the app starts again. Then the item alone
-    counts. An item that still shows the old state ends nothing, because the write can still arrive. The item is read again at
-    every such entry until then.
-  - **A later change** starts from the state that its entry fits, from the newest when it fits several. When it gets no answer
-    either, its state counts beside the others.
+    `totp` of `system.status` is true when one of them has TOTP on, and the page then lets the code be left empty.
+  - **It ends** when the item shows the newest state, when a later change is stored, or when the app starts again. Then the item
+    alone counts. An item that shows a state in between ends only those before it, and one that shows the oldest ends nothing,
+    because a write can still arrive. The item is asked for again at every such entry, but no entry waits for the store:
+    without an answer it is judged by the states that count.
+  - **A later change** is made to the newest state, whichever state its entry fits, so nothing that the owner has changed comes
+    back. When it gets no answer either, its state counts beside the others. At most three states count: a further change is
+    then refused before anything is written, and is told only that the store does not answer.
   - **The record** of the change is made when the new state is seen.
   - **A recovery** whose outcome is not known ends an open session and returns the live environment to its start-safe state
     (16 §4a) at once.
