@@ -674,8 +674,12 @@ fn a_changed_setting_counts_at_once_and_the_plan_names_its_version() {
         let config_authority::Answer::DraftSaved(draft) = &*answer else {
             panic!("{answer:?}");
         };
-        let draft_hash = draft.draft_hash.clone();
-        settings.apply(command(sent + 1, ConfigApply { draft_hash }), &mut Vec::new);
+        let apply = ConfigApply {
+            draft_hash: draft.draft_hash.clone(),
+            reauth: None,
+        };
+        let (apply, back) = (command(sent + 1, apply), Back::default());
+        settings.apply(apply, &back, Ok(()), &mut Vec::new);
         sent += 2;
     };
     // This one waits for a restart, and every receipt says so until then.

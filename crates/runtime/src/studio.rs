@@ -102,7 +102,9 @@ impl Studio {
     ) -> Result<ArchiveImpact, ReadError> {
         let named_by = reader.named_by(&one.id.to_string())?;
         let referenced_by = match &one.id {
-            DefinitionId::Scanner(scanner) => self.definitions.heard_by(scanner).collect(),
+            DefinitionId::Scanner(scanner) => {
+                self.definitions.registry().heard_by(scanner).collect()
+            }
             DefinitionId::Strategy(_) => Vec::new(),
         };
         let strategies = referenced_by.into_iter().filter_map(|(strategy, applied)| {
@@ -143,27 +145,31 @@ impl Studio {
     }
 
     /// Does this work, and says what the topic has to tell of it once its records are durable: what
-    /// became of the definition that a command named, and then every other one that runs from now
-    /// on, or no longer.
+    /// became of the definition that a command named, and then every other one that came back with
+    /// the settings, or that runs from now on, or no longer.
     pub(crate) fn watch<A>(
         &mut self,
         reader: &Reader,
         work: impl FnOnce(&mut Definitions) -> A,
     ) -> (A, Vec<StudioChange>) {
-        let before = self.definitions.set_aside().to_vec();
+        let before = self.definitions.registry().clone();
+        let aside_before = self.definitions.set_aside().to_vec();
         let answer = work(&mut self.definitions);
         let outcome = self.definitions.take_outcome();
         let named = outcome.as_ref().map(|(id, _)| id.clone());
-        let after = self.definitions.set_aside();
+        let aside = self.definitions.set_aside();
         let of = |list: &[SetAside], id: &DefinitionId| {
             let found = list.iter().find(|it| it.id == *id);
             found.map(|it| it.reason.clone())
         };
-        let mut others: Vec<_> = before.iter().chain(after).map(|it| it.id.clone()).collect();
-        others.sort_by_key(ToString::to_string);
-        others.dedup();
-        others.retain(|id| Some(id) != named.as_ref() && of(&before, id) != of(after, id));
-        let others = others.into_iter().map(|id| (id, Outcome::Changed));
+        let others = self.definitions.registry().all().filter(|one| {
+            let is_as_before = before
+                .get(&one.id.to_string())
+                .is_some_and(|was| **was == **one)
+                && of(&aside_before, &one.id) == of(aside, &one.id);
+            Some(&one.id) != named.as_ref() && !is_as_before
+        });
+        let others = others.map(|one| (one.id.clone(), Outcome::Changed));
         let changes = outcome.into_iter().chain(others);
         let changes = changes.filter_map(|(id, outcome)| self.change(reader, &id, outcome));
         let changes = changes.collect();

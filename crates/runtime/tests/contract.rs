@@ -160,8 +160,33 @@ fn t_api_066_config_save_draft_in_process() -> Result<(), Failure> {
 }
 
 #[test]
+fn t_api_067_config_validate_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_067_config_validate::<InProcess>()
+}
+
+#[test]
 fn t_api_068_config_apply_in_process() -> Result<(), Failure> {
     contract_suite::t_api_068_config_apply::<InProcess>()
+}
+
+#[test]
+fn t_api_069_config_rollback_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_069_config_rollback::<InProcess>()
+}
+
+#[test]
+fn t_api_070_config_versions_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_070_config_versions::<InProcess>()
+}
+
+#[test]
+fn t_api_071_config_export_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_071_config_export::<InProcess>()
+}
+
+#[test]
+fn t_api_072_config_import_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_072_config_import::<InProcess>()
 }
 
 #[test]

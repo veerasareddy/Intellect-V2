@@ -4,11 +4,13 @@
 //! A command takes effect once its records are durable. All records of one command are one item for
 //! the journal, so either all of them are stored or none.
 
+mod back;
 mod check;
 mod compile;
 mod registry;
 mod templates;
 
+pub use back::{Back, Carried, StrategyBack};
 pub use check::{Ready, body_of};
 pub use compile::SetAside;
 pub use registry::{Definition, OutOfPlace, Registry};
@@ -29,7 +31,7 @@ use check::{
 };
 use compile::Next;
 use intellect_core::contract::ContractId;
-use intellect_core::definition::{DefinitionError, DefinitionVersion, ScannerId};
+use intellect_core::definition::{DefinitionError, DefinitionVersion};
 use intellect_core::enums::DefinitionState::{self, Active, Archived, Paused};
 use intellect_core::event::{
     DefinitionApplied, DefinitionArchived, DefinitionAuthor, DefinitionCause, DefinitionCreated,
@@ -366,9 +368,9 @@ impl Definitions {
         capacity: Capacity,
         held: &[ContractId],
     ) -> Result<Checked, Reason> {
-        let ready = self.judge(one, draft)?;
+        let ready = self.judge(&self.registry, one, draft)?;
         let applied = self.applied(one, draft)?;
-        let (_, slot_use) = self.carried(command, applied, capacity, held)?;
+        let (_, slot_use) = self.in_the_plan(command, applied, capacity, held)?;
         Ok(Checked {
             draft_version: draft.version,
             draft_hash: hex(&draft.body_hash()),
@@ -415,10 +417,16 @@ impl Definitions {
     }
 
     /// Reads a draft by the limits of today, and asks whether it can take the place of what is in
-    /// force.
-    fn judge(&self, one: &Definition, draft: &SavedDefinition) -> Result<Ready, Reason> {
-        let read = self.read(draft, limits_of(&self.in_force.now()));
-        let moved = self.moved(one, draft);
+    /// force. `definitions` are those that it runs with.
+    fn judge(
+        &self,
+        definitions: &Registry,
+        one: &Definition,
+        draft: &SavedDefinition,
+    ) -> Result<Ready, Reason> {
+        let limits = limits_of(&self.in_force.now());
+        let read = self.read_among(definitions, draft, limits);
+        let moved = moved(definitions, one, draft);
         let mut problems = match &read {
             _ if moved.is_empty() => return read,
             Ok(_) => Vec::new(),
@@ -433,57 +441,22 @@ impl Definitions {
     }
 
     fn read(&self, saved: &SavedDefinition, limits: Limits) -> Result<Ready, Reason> {
+        self.read_among(&self.registry, saved, limits)
+    }
+
+    fn read_among(
+        &self,
+        definitions: &Registry,
+        saved: &SavedDefinition,
+        limits: Limits,
+    ) -> Result<Ready, Reason> {
         let check = Check {
             rules: &self.rules,
-            definitions: &self.registry,
+            definitions,
             config: &self.in_force.now(),
             limits: Some(limits),
         };
         check.read(saved)
-    }
-
-    /// A strategy trades what its scanners find. So no change of a scanner moves a strategy that is
-    /// in force to another instrument, with another settlement perhaps, or to the other side: the
-    /// owner looked at that strategy, and allowed it, where it is now. Each of them is a problem.
-    fn moved(&self, one: &Definition, draft: &SavedDefinition) -> Vec<Evidence> {
-        let (DefinitionId::Scanner(id), Some(applied)) = (&one.id, one.in_force()) else {
-            return Vec::new();
-        };
-        // As they are stored: also of a version that this build cannot read whole.
-        let [old, new] = [applied, draft]
-            .map(|saved| -> Value { serde_json::from_str(&saved.body).unwrap_or_default() });
-        let is_another = |field: &str| {
-            let new = new.get(field).filter(|new| !new.is_null());
-            new.is_some_and(|new| old.get(field) != Some(new))
-        };
-        let (field, other) = if is_another("instrument") {
-            ("instrument", "another instrument")
-        } else if is_another("direction") {
-            ("direction", "the other side")
-        } else {
-            return Vec::new();
-        };
-        let problems = self.heard_by(id).map(|(strategy, _)| {
-            let problem = format!(
-                "The strategy {} ({}) listens to this scanner, so the scanner cannot move to \
-                 {other}. Change that strategy first, or make a new scanner for {other}",
-                strategy.name, strategy.id
-            );
-            problem_with(field, &problem)
-        });
-        problems.collect()
-    }
-
-    /// The strategies that are ACTIVE or PAUSED and name this scanner, each with its version in
-    /// force.
-    pub fn heard_by(
-        &self,
-        scanner: &ScannerId,
-    ) -> impl Iterator<Item = (&Definition, &SavedDefinition)> {
-        let named = DefinitionTarget::Scanner(scanner.clone());
-        let in_force = self.registry.all();
-        let in_force = in_force.filter_map(|one| Some((one, one.in_force()?)));
-        in_force.filter(move |(_, applied)| applied.targets.contains(&named))
     }
 
     /// Makes a DRAFT from a template, or a blank one. A strategy template names its scanners by
@@ -697,7 +670,7 @@ impl Definitions {
                 is_the_base(one, asked.base_version)?;
                 let draft = one.draft();
                 let draft = draft.ok_or_else(|| unknown("draft", &asked.draft_hash))?;
-                own.judge(one, draft)?;
+                own.judge(&own.registry, one, draft)?;
                 let hash = draft.body_hash();
                 let previewed = own.previewed.get(&one.id) == Some(&hash);
                 if !previewed || hex(&hash) != asked.draft_hash {
@@ -705,7 +678,7 @@ impl Definitions {
                     return Err(Reason::new(ReasonCode::PreviewRequired, [("id", id)]));
                 }
                 let applied = own.applied(one, draft)?;
-                let (next, _) = own.carried(command, applied, capacity, held)?;
+                let (next, _) = own.in_the_plan(command, applied, capacity, held)?;
                 own.confirm(command, &one.id, None, next)
             },
         )
@@ -742,7 +715,7 @@ impl Definitions {
             own.read(paused, NO_LIMITS)?;
             let id = one.id.clone();
             let resumed = Event::DefinitionResumed(DefinitionResumed { id });
-            let (next, _) = own.carried(command, resumed, capacity, held)?;
+            let (next, _) = own.in_the_plan(command, resumed, capacity, held)?;
             own.confirm(command, &one.id, None, next)
         })
     }
@@ -761,7 +734,7 @@ impl Definitions {
                     return Err(archived([one]));
                 }
                 if let DefinitionId::Scanner(scanner) = &one.id {
-                    let strategies = own.heard_by(scanner).map(|(strategy, applied)| {
+                    let strategies = own.registry.heard_by(scanner).map(|(strategy, applied)| {
                         let text = EvidenceValue::Text;
                         let version = applied.version.get().into();
                         let it = [
@@ -931,13 +904,15 @@ impl Definitions {
 
     fn next(&self, at: TsNs, events: Vec<Event>) -> Result<Next, Fault> {
         let config = self.in_force.now();
-        let next = Next::of(&self.rules, &config, self.registry.clone(), at, events);
+        let version = config.version().number;
+        let registry = self.registry.clone();
+        let next = Next::of(&self.rules, (&config, version), registry, at, events);
         next.map_err(Fault::OutOfPlace)
     }
 
-    /// What follows from an apply or a resume, when the provider carries it (REQ-STU-014), and how
-    /// many subscriptions that takes. This is the one place that asks the capacity.
-    fn carried(
+    /// What follows from an apply or a resume, when the provider carries it, and how many
+    /// subscriptions that takes.
+    fn in_the_plan(
         &mut self,
         command: &Command,
         event: Event,
@@ -946,12 +921,24 @@ impl Definitions {
     ) -> Result<(Next, Option<SlotUse>), Reason> {
         let next = self.next(command.ts_ns, vec![event]);
         let next = next.map_err(|fault| self.stop(fault))?;
+        let slot_use = self.slot_use(&next, capacity, held)?;
+        Ok((next, slot_use))
+    }
+
+    /// How many subscriptions this plan takes, when the provider carries it (REQ-STU-014). This is
+    /// the one place that asks the capacity.
+    fn slot_use(
+        &self,
+        next: &Next,
+        capacity: Capacity,
+        held: &[ContractId],
+    ) -> Result<Option<SlotUse>, Reason> {
         let [needed, in_use] = [&next.plan, &self.plan].map(|plan| plan.derived(held));
         // An edit of what is paused starts nothing, unless a strategy waited for it.
         if needed != in_use {
             capacity.carries(&needed, &in_use)?;
         }
-        let slot_use = match capacity {
+        Ok(match capacity {
             Capacity::NoLimit => None,
             Capacity::Certified {
                 subscriptions,
@@ -964,8 +951,7 @@ impl Definitions {
                     limit: subscriptions,
                 })
             }
-        };
-        Ok((next, slot_use))
+        })
     }
 
     /// The record that puts this draft in force as the next version, with the body that it has.
@@ -1079,6 +1065,38 @@ fn answered(asked: CommandId, record: &Record) -> Answer {
         command_id: caused_by.unwrap_or(asked),
         id: id.clone(),
     })
+}
+
+/// A strategy trades what its scanners find. So no change of a scanner moves a strategy that is in
+/// force to another instrument, with another settlement perhaps, or to the other side: the owner
+/// looked at that strategy, and allowed it, where it is now. Each of them is a problem.
+fn moved(definitions: &Registry, one: &Definition, draft: &SavedDefinition) -> Vec<Evidence> {
+    let (DefinitionId::Scanner(id), Some(applied)) = (&one.id, one.in_force()) else {
+        return Vec::new();
+    };
+    // As they are stored: also of a version that this build cannot read whole.
+    let [old, new] = [applied, draft]
+        .map(|saved| -> Value { serde_json::from_str(&saved.body).unwrap_or_default() });
+    let is_another = |field: &str| {
+        let new = new.get(field).filter(|new| !new.is_null());
+        new.is_some_and(|new| old.get(field) != Some(new))
+    };
+    let (field, other) = if is_another("instrument") {
+        ("instrument", "another instrument")
+    } else if is_another("direction") {
+        ("direction", "the other side")
+    } else {
+        return Vec::new();
+    };
+    let problems = definitions.heard_by(id).map(|(strategy, _)| {
+        let problem = format!(
+            "The strategy {} ({}) listens to this scanner, so the scanner cannot move to {other}. \
+             Change that strategy first, or make a new scanner for {other}",
+            strategy.name, strategy.id
+        );
+        problem_with(field, &problem)
+    });
+    problems.collect()
 }
 
 /// Whether the page has seen the version that is in force. In the state DRAFT there is none.

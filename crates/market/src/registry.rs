@@ -422,6 +422,14 @@ pub fn clock_time(zone: &ZoneName, at: TsNs) -> Option<ClockTime> {
     u16::try_from(minutes).ok().map(ClockTime::from_minutes)
 }
 
+/// The date that the clocks of a zone show at a moment, whether anything trades then or not. `None`
+/// when no such zone exists.
+pub fn date(zone: &ZoneName, at: TsNs) -> Option<SessionDate> {
+    let at = Timestamp::from_nanosecond(at.0.into()).ok()?;
+    let shown = clocks(zone)?.to_datetime(at);
+    shown.strftime("%Y%m%d").to_string().parse().ok()
+}
+
 fn moment(clocks: &TimeZone, date: SessionDate, time: ClockTime) -> Option<TsNs> {
     let part = |minutes: u16| i8::try_from(minutes).ok();
     let (hour, minute) = (part(time.minutes() / 60)?, part(time.minutes() % 60)?);

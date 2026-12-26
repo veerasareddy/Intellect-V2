@@ -1,0 +1,744 @@
+//! The trading core (04 §4): one thread that has every account, judges every proposal and releases
+//! every command. It does one piece of work after the other, in a fixed order, and it waits for
+//! nothing: not for the journal, not for the venue and not for whoever has asked it something.
+//!
+//! One lap takes, in this order: what the venue says, the word of the journal with the commands
+//! that it frees, the owner, one plan or proposal, the market, and the timer when it is due. Before
+//! each of them the venue is asked again, so a fill is booked before anything that depends on it.
+//! A venue without an end holds up only what adds exposure.
+//!
+//! Protection, the stop ladder and the shields will run inside the step of an account (M1-107): they
+//! follow in the same step from the fill, the quote of a held contract or the timer that causes them.
+//! The exits of the owner will be requests, and all their commands leave by the same release.
+//!
+//! No order goes to a real broker before M1-49 is in: until then an exit without a durable record
+//! does not leave after the journal has failed. M1-49 puts the emergency log into
+//! `Core::journal_failed`.
+//!
+//! The core ends before the journal does (M1-50, M1-51). A journal that was shut down says nothing
+//! more, not even that it has failed, and the core would wait for its word without an end.
+
+mod entry;
+mod inbox;
+mod release;
+#[cfg(test)]
+mod tests;
+mod values;
+
+pub use entry::Offer;
+pub use inbox::{NotTaken, Stopped, ToCore};
+
+use crate::config_authority::{InForce, SeenVenue};
+use crate::mode_controller::{Action, ModeController};
+use adapters::sim::SimBroker;
+use adapters::venue::ExecutionVenue;
+use entry::Terms;
+use inbox::{Inbox, Planned, Request, WAITING};
+use intellect_core::calendar::SessionDate;
+use intellect_core::contract::{ContractId, Holding, OptionSeries};
+use intellect_core::event::Record;
+use intellect_core::fees::FeeSchedule;
+use intellect_core::id::{IdError, IdSource, OrderId};
+use intellect_core::market_types::{MarketSnapshot, OptionState};
+use intellect_core::num::Px;
+use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
+use intellect_core::scope::{AccountRef, InstrumentId, UnderlyingId, VenueId};
+use intellect_core::time::{Clock, MonoNs, TsNs};
+use intellect_core::trading_types::{
+    CancelCause, ConnectionChange, HaltCause, NativeId, VenueCapabilities, VenueEvent, VenueQuery,
+    VenueReport,
+};
+use market::registry::{self, Registry};
+use release::Held;
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::io;
+use std::num::NonZeroU32;
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+use storage::journal::{Answer, JournalError, JournalWriter};
+use trading::account::{Closed, Input, OwnerCommand, Refusal, Step, Waits, What, Wiring};
+use trading::risk::Now;
+use trading::risk::approve::{RiskAuthority, Seat, Sources};
+use trading::signal::plan::Plan;
+use values::Values;
+
+/// How many events of the venue one lap takes. After so many the others have their turn, whatever
+/// the venue still has to say.
+const EVENTS: usize = 256;
+
+/// The timer (04 §4).
+const TICK: Duration = Duration::from_millis(100);
+
+/// How long an account waits. These settings are not in the manifest yet, so these are their shipped
+/// values of 18, in the order of the fields.
+const WAITS: Waits = Waits {
+    ack_timeout: Duration::from_secs(3),
+    replace_gap: Duration::from_secs(2),
+    fee_report: Duration::from_secs(30 * 60),
+    unknown_min_settle: Duration::from_secs(60),
+    settlement_report: Duration::from_secs(24 * 3_600),
+};
+
+/// A venue as the core uses it.
+pub trait Venue: ExecutionVenue {
+    /// Whether one more command goes into its queue. `send` never waits, so without room nothing is
+    /// released: an order that is marked as sent was sent.
+    fn has_room(&self) -> bool;
+
+    /// What the market shows. The simulator fills by nothing else.
+    fn list(&mut self, series: &OptionSeries, fees: &FeeSchedule);
+    fn show(&mut self, state: &OptionState);
+}
+
+impl Venue for SimBroker {
+    /// It has no queue to anywhere.
+    fn has_room(&self) -> bool {
+        true
+    }
+
+    fn list(&mut self, series: &OptionSeries, fees: &FeeSchedule) {
+        Self::list(self, series.clone(), fees.clone());
+    }
+
+    fn show(&mut self, state: &OptionState) {
+        self.quote(state);
+    }
+}
+
+/// What the core is made of.
+pub struct Parts {
+    pub clock: Arc<dyn Clock>,
+    /// Its own source: nobody else ever waits for it.
+    pub ids: Box<dyn IdSource>,
+    /// Its answers go to `ToCore::answered`.
+    pub journal: Arc<JournalWriter>,
+    pub modes: ModeController,
+    pub in_force: InForce,
+    pub registry: Registry,
+    pub venue: Box<dyn Venue>,
+    pub venue_id: VenueId,
+    /// Whose fees the simulator charges.
+    pub stands_for: VenueId,
+    pub seats: Vec<Seat>,
+    /// The highest native order id that the journal has for this venue (05 §1a).
+    pub last_recorded: Option<NativeId>,
+    /// The accounts that are known to agree with their broker. Only a new simulator account is,
+    /// until the reconciliation compares the others (M1-35).
+    pub agrees: HashSet<AccountRef>,
+    pub plan: Arc<Plan>,
+}
+
+/// Why the core cannot go on. It ends then and HALTED latches.
+#[derive(Debug, PartialEq, Eq)]
+enum Fault {
+    /// No id could be drawn. The account of the step is gone.
+    NoId(IdError),
+    /// The accounts and the rest of the core do not agree about what there is.
+    NotKnown,
+}
+
+impl From<IdError> for Fault {
+    fn from(error: IdError) -> Self {
+        Self::NoId(error)
+    }
+}
+
+/// Everything that a step reads and no step changes.
+struct World {
+    modes: ModeController,
+    in_force: InForce,
+    values: Values,
+    registry: Registry,
+    capabilities: VenueCapabilities,
+    venue: VenueId,
+    stands_for: VenueId,
+    is_connected: bool,
+    agrees: HashSet<AccountRef>,
+    plan: Arc<Plan>,
+    market: Arc<MarketSnapshot>,
+    /// The newest state of each contract, and when the core has taken it.
+    shown: HashMap<ContractId, (Arc<OptionState>, Now)>,
+}
+
+struct Core {
+    inbox: Arc<Inbox>,
+    clock: Arc<dyn Clock>,
+    ids: Box<dyn IdSource>,
+    journal: Arc<JournalWriter>,
+    world: World,
+    venue: Box<dyn Venue>,
+    seats: Vec<Seat>,
+    /// Items that found no room in the journal. Every later one goes behind them.
+    unwritten: VecDeque<Vec<Record>>,
+    /// What has a record and has not left, in the order of the records.
+    waiting: VecDeque<Held>,
+    /// The last word of the journal.
+    durable_seq: u64,
+    /// The journal takes nothing more, so nothing that is decided from here on leaves.
+    has_failed: bool,
+    next_tick: MonoNs,
+}
+
+/// Starts the thread. It ends when `ToCore::stop` was called, or by a fault, which halts.
+pub fn start(to_core: &ToCore, parts: Parts) -> io::Result<JoinHandle<()>> {
+    thread::Builder::new()
+        .name("trading-core".to_owned())
+        .spawn(life(to_core, parts))
+}
+
+/// What the thread does. When the system cannot create one, it is dropped, and that is an end like
+/// every other: it halts, and nobody waits for ever.
+fn life(to_core: &ToCore, parts: Parts) -> impl FnOnce() + Send + use<> {
+    let inbox = Arc::clone(&to_core.0);
+    let end = End {
+        inbox: Arc::clone(&inbox),
+        modes: parts.modes.clone(),
+        is_wanted: false,
+    };
+    move || match Core::new(inbox, parts) {
+        Ok(core) => core.work(end),
+        Err(fault) => tracing::error!("the trading core does not start: {fault:?}"),
+    }
+}
+
+/// What holds at the end of the thread, also after a panic.
+struct End {
+    inbox: Arc<Inbox>,
+    modes: ModeController,
+    is_wanted: bool,
+}
+
+impl Drop for End {
+    fn drop(&mut self) {
+        // First, so that whoever waits in the inbox finds the platform halted when it hears of it.
+        if !self.is_wanted {
+            self.modes.halt(HaltCause::EngineHeartbeatAge);
+        }
+        self.inbox.end();
+    }
+}
+
+impl Core {
+    fn new(inbox: Arc<Inbox>, parts: Parts) -> Result<Self, Fault> {
+        // No account comes back yet (M1-107), so there is no trade of an earlier version.
+        let values = Values::new(BTreeMap::new()).ok_or(Fault::NotKnown)?;
+        let mut venue = parts.venue;
+        venue.connect(parts.last_recorded.as_ref());
+        for seat in &parts.seats {
+            venue.ask(VenueQuery::AccountSummary(seat.account().named().clone()));
+        }
+        let nothing = MarketSnapshot {
+            at: parts.clock.ts_ns(),
+            instruments: Vec::new(),
+        };
+        Ok(Self {
+            inbox,
+            next_tick: parts.clock.mono_ns(),
+            clock: parts.clock,
+            ids: parts.ids,
+            durable_seq: parts.journal.durable_seq(),
+            journal: parts.journal,
+            world: World {
+                modes: parts.modes,
+                in_force: parts.in_force,
+                values,
+                registry: parts.registry,
+                capabilities: venue.capabilities().clone(),
+                venue: parts.venue_id,
+                stands_for: parts.stands_for,
+                is_connected: false,
+                agrees: parts.agrees,
+                plan: parts.plan,
+                market: Arc::new(nothing),
+                shown: HashMap::new(),
+            },
+            venue,
+            seats: parts.seats,
+            unwritten: VecDeque::new(),
+            waiting: VecDeque::new(),
+            has_failed: false,
+        })
+    }
+
+    fn work(mut self, mut end: End) {
+        while !self.inbox.is_to_end() {
+            match self.lap() {
+                Ok(true) => {}
+                // The time only wakes it. What is due is read from the clock.
+                Ok(false) => self.inbox.wait(TICK),
+                Err(fault) => {
+                    tracing::error!("the trading core ends: {fault:?}");
+                    return;
+                }
+            }
+        }
+        end.is_wanted = true;
+    }
+
+    /// Every kind of work once. `false`: there was none.
+    fn lap(&mut self) -> Result<bool, Fault> {
+        let mut left = EVENTS;
+        let mut is_read = self.hear(&mut left)?;
+        let mut has_worked = left < EVENTS;
+
+        if let Some(answer) = self.inbox.answer() {
+            self.answered(answer)?;
+            has_worked = true;
+        }
+        has_worked |= self.release(is_read)?;
+
+        for _ in 0..WAITING {
+            is_read = self.hear(&mut left)?;
+            let Some(request) = self.inbox.request() else {
+                break;
+            };
+            self.do_request(request)?;
+            has_worked = true;
+        }
+
+        is_read = is_read && self.hear(&mut left)?;
+        // While an item waits for room, the Decision could not be written in its place.
+        let kept_by = match (is_read, self.unwritten.is_empty()) {
+            (false, _) => Some("the venue"),
+            (true, false) => Some("the journal"),
+            (true, true) => None,
+        };
+        if let Some(planned) = self.inbox.planned(kept_by) {
+            self.do_planned(planned)?;
+            has_worked = true;
+        }
+
+        self.hear(&mut left)?;
+        has_worked |= self.see_the_market();
+
+        self.hear(&mut left)?;
+        let now = self.clock.mono_ns();
+        if self.next_tick.0 <= now.0 {
+            let step = i64::try_from(TICK.as_nanos()).unwrap_or(i64::MAX);
+            self.next_tick = MonoNs(now.0.saturating_add(step));
+            self.every(self.now(), || What::Tick)?;
+        }
+        self.hand_over();
+        Ok(has_worked || left < EVENTS)
+    }
+
+    /// Takes what the venue says, as long as this lap may. `true`: it has said everything.
+    fn hear(&mut self, left: &mut usize) -> Result<bool, Fault> {
+        while *left > 0 {
+            let Some(event) = self.venue.next_event() else {
+                return Ok(true);
+            };
+            *left -= 1;
+            self.heard(event)?;
+        }
+        Ok(false)
+    }
+
+    /// By the time of its receipt, also when the core comes to it later: a report of its money that
+    /// came in after a correction has to count as later than that.
+    fn heard(&mut self, event: VenueEvent) -> Result<(), Fault> {
+        let VenueEvent {
+            ts_ns,
+            mono_ns,
+            report,
+        } = event;
+        let received = Now { ts_ns, mono_ns };
+        match &report {
+            VenueReport::Connection { venue, change } if *venue == self.world.venue => {
+                match change {
+                    ConnectionChange::SignedIn => self.world.is_connected = true,
+                    ConnectionChange::Lost => {
+                        self.world.is_connected = false;
+                        // What happened there meanwhile nobody knows until it is compared.
+                        self.world.agrees.clear();
+                    }
+                    _ => {}
+                }
+            }
+            VenueReport::AccountSummary(summary) => {
+                let (world, seats) = (&self.world, &mut self.seats);
+                world.lend(|sources| {
+                    RiskAuthority.hears(summary.clone(), received, seats, sources);
+                });
+            }
+            _ => {}
+        }
+        self.every(received, || What::Report(Box::new(report.clone())))
+    }
+
+    /// Gives the same to every account. Each knows what is about it.
+    fn every(&mut self, at: Now, what: impl Fn() -> What) -> Result<(), Fault> {
+        let seats = self.seats.iter();
+        let accounts: Vec<_> = seats.map(|it| it.account().named().clone()).collect();
+        for account in accounts {
+            let step = self.step_at(at, &account, what(), None)?;
+            self.keep(step, None);
+        }
+        Ok(())
+    }
+
+    fn answered(&mut self, answer: Answer) -> Result<(), Fault> {
+        match answer {
+            Answer::Durable(seq) => {
+                self.durable_seq = self.durable_seq.max(seq);
+                Ok(())
+            }
+            Answer::Failed { durable_seq, error } => {
+                self.durable_seq = self.durable_seq.max(durable_seq);
+                self.journal_failed(&error)
+            }
+        }
+    }
+
+    /// 10 §2: every command whose record is not durable is withdrawn, the platform halts, and
+    /// nothing more goes to the journal. No entry leaves in HALTED, so each is withdrawn too. An
+    /// exit whose record is in the journal goes on waiting for the release, which comes next in
+    /// this lap. What the venue says is still booked, in memory.
+    fn journal_failed(&mut self, error: &JournalError) -> Result<(), Fault> {
+        if self.has_failed {
+            return Ok(());
+        }
+        tracing::error!(
+            "the journal has failed: {error}. An exit whose record it has still leaves. Every other \
+             one, protection included, has no record in this build and is not sent. What rests at \
+             the broker stays there"
+        );
+        self.has_failed = true;
+        self.world.modes.halt(HaltCause::JournalAppendFailures);
+        self.unwritten.clear();
+        let waiting = std::mem::take(&mut self.waiting);
+        for held in waiting {
+            if held.is_a_durable_exit(self.durable_seq) {
+                self.waiting.push_back(held);
+            } else {
+                self.withdraw(&held, halted())?;
+            }
+        }
+        Ok(())
+    }
+
+    fn do_request(&mut self, request: Request) -> Result<(), Fault> {
+        match request {
+            Request::Cancel {
+                command,
+                order_id,
+                cause,
+                answer,
+            } => {
+                let done = self.cancel(command, order_id, cause)?;
+                // Whoever has asked can have gone.
+                let _ = answer.send(done);
+            }
+            Request::Open(answer) => {
+                let _ = answer.send(self.open());
+            }
+        }
+        Ok(())
+    }
+
+    fn cancel(
+        &mut self,
+        command: OwnerCommand,
+        order_id: OrderId,
+        cause: CancelCause,
+    ) -> Result<Result<(), Refusal>, Fault> {
+        if self.has_failed {
+            // The cancel could not leave, and the owner has to know that.
+            return Ok(Err(Refusal::Because(halted())));
+        }
+        let mut seats = self.seats.iter();
+        let seat = seats.find(|seat| seat.account().order(order_id).is_some());
+        let Some(account) = seat.map(|seat| seat.account().named().clone()) else {
+            return Ok(Err(Refusal::NoOpenOrder(order_id)));
+        };
+        let what = What::Cancel { order_id, cause };
+        let mut step = self.step(&account, what, Some(command))?;
+        let refused = step.refused.take();
+        self.keep(step, None);
+        Ok(refused.map_or(Ok(()), Err))
+    }
+
+    /// Everything is listed that is open or can become so, from the first record of an order on.
+    fn open(&self) -> Vec<SeenVenue> {
+        let venues = [VenueId::Ibkr, VenueId::Tastytrade, VenueId::Sim];
+        let venues = venues.map(|venue| {
+            let seats = self.seats.iter().map(Seat::account);
+            let own: Vec<_> = seats.filter(|it| it.named().venue() == venue).collect();
+            let agrees = own.iter().all(|it| self.world.agrees.contains(it.named()));
+            let open = own.iter().map(|account| {
+                let open = account.not_flat().into_iter();
+                Some(open.map(|it| it.underlying).collect())
+            });
+            SeenVenue {
+                venue,
+                is_used: venue == self.world.venue,
+                agrees: self.world.is_connected && agrees,
+                accounts: open.collect(),
+            }
+        });
+        venues.into()
+    }
+
+    fn do_planned(&mut self, planned: Planned) -> Result<(), Fault> {
+        match planned {
+            Planned::Plan(plan, taken) => {
+                self.world.plan = plan;
+                let _ = taken.send(());
+            }
+            // Its Decision could not be written. The sender hears that there is none.
+            Planned::Offer(..) if self.has_failed => {}
+            Planned::Offer(offer, kept_by, answer) => {
+                let decision = self.judge(*offer, kept_by)?;
+                let _ = answer.send(decision);
+            }
+        }
+        Ok(())
+    }
+
+    fn see_the_market(&mut self) -> bool {
+        let (market, quotes) = self.inbox.news();
+        let has_news = market.is_some() || !quotes.is_empty();
+        let now = self.now();
+        if let Some(market) = market {
+            let states = market.instruments.iter();
+            for chain in states.filter_map(|state| state.chain.as_ref().ok()) {
+                let (series, venue) = (&chain.series, self.world.stands_for);
+                if let Some(fees) = self.world.registry.fees(series.underlying, venue) {
+                    self.venue.list(series, fees);
+                }
+                for state in &chain.contracts {
+                    self.show(state, now);
+                }
+            }
+            self.world.market = market;
+        }
+        for state in &quotes {
+            self.show(state, now);
+        }
+        has_news
+    }
+
+    /// The shields will get the quote and the mark of a held contract from here (M1-107). One that
+    /// came just before the first fill of an entry is not known to them, and without a new price
+    /// they would decide nothing. So after the first fill M1-107 hands in the newest ones once more.
+    fn show(&mut self, state: &Arc<OptionState>, now: Now) {
+        self.venue.show(state);
+        let shown = (Arc::clone(state), now);
+        self.world.shown.insert(state.contract.clone(), shown);
+    }
+
+    fn now(&self) -> Now {
+        Now {
+            ts_ns: self.clock.ts_ns(),
+            mono_ns: self.clock.mono_ns(),
+        }
+    }
+
+    fn step(
+        &mut self,
+        account: &AccountRef,
+        what: What,
+        command: Option<OwnerCommand>,
+    ) -> Result<Step, Fault> {
+        self.step_at(self.now(), account, what, command)
+    }
+
+    /// The one way to an account of the core.
+    fn step_at(
+        &mut self,
+        Now { ts_ns, mono_ns }: Now,
+        account: &AccountRef,
+        what: What,
+        command: Option<OwnerCommand>,
+    ) -> Result<Step, Fault> {
+        let input = Input {
+            ts_ns,
+            mono_ns,
+            command,
+            what,
+        };
+        let mut seats = self.seats.iter();
+        let at = seats.position(|seat| seat.account().named() == account);
+        let at = at.ok_or(Fault::NotKnown)?;
+        let seat = self.seats.remove(at);
+        let can_record = self.can_record();
+        let (ids, venue) = (&mut *self.ids, &mut *self.venue);
+        let stepped = wired(&self.world, ids, venue, can_record, |wiring| {
+            seat.step(input, wiring)
+        });
+        let (seat, step) = stepped?;
+        self.seats.insert(at, seat);
+        Ok(step)
+    }
+
+    /// Whether a record that is made now goes into the journal at once.
+    fn can_record(&self) -> bool {
+        self.unwritten.is_empty() && !self.has_failed
+    }
+
+    /// Takes over what a step has made. Its records are one item of the journal, and what they hold
+    /// waits for them.
+    fn keep(&mut self, step: Step, mut terms: Option<Box<Terms>>) {
+        let Step {
+            records,
+            queries,
+            refused,
+            ..
+        } = step;
+        // A question changes nothing at the venue, so it needs no record.
+        for query in queries {
+            self.venue.ask(query);
+        }
+        if matches!(refused, Some(Refusal::Unbalanced(_))) {
+            self.world.modes.halt(HaltCause::LedgerUnbalancedEntries);
+        }
+        // After the journal has failed there is nowhere to write them, and nothing of them may leave.
+        if records.is_empty() || self.has_failed {
+            return;
+        }
+        let held = records.iter().filter_map(|it| Held::of(it, &mut terms));
+        self.waiting.extend(held);
+        self.unwritten.push_back(records);
+        self.hand_over();
+    }
+
+    /// Hands the items over in the order in which they were made. When there is no room the rest
+    /// waits here, and it has no `seq` yet, so nothing of it can leave.
+    fn hand_over(&mut self) {
+        while let Some(item) = self.unwritten.front() {
+            // A failure comes as an answer of the journal too, and is dealt with there. After a
+            // shutdown none comes. So the journal is shut down only when the core has ended.
+            let Ok(seqs) = self.journal.hand_over(item.clone()) else {
+                return;
+            };
+            for (seq, record) in seqs.zip(item) {
+                let mut waiting = self.waiting.iter_mut();
+                if let Some(held) = waiting.find(|held| held.record == record.event_id) {
+                    held.seq = Some(seq);
+                }
+            }
+            self.unwritten.pop_front();
+        }
+    }
+}
+
+impl World {
+    fn plan_epoch(&self) -> u64 {
+        self.plan.activated().map_or(0, |plan| plan.plan_epoch)
+    }
+
+    fn series(&self, id: &ContractId, version: NonZeroU32) -> Result<OptionSeries, Reason> {
+        let (class, expiry) = (id.class(), id.expiry());
+        let series = self
+            .registry
+            .series_version(id.underlying(), class, expiry, version);
+        series.map_err(|refusal| refusal.reason())
+    }
+
+    fn fees(&self, venue: VenueId, underlying: UnderlyingId) -> Option<FeeSchedule> {
+        let venue = match venue {
+            VenueId::Sim => self.stands_for,
+            own => own,
+        };
+        self.registry.fees(underlying, venue).cloned()
+    }
+
+    /// What one of these would bring now (13 §4). No broker names a price of its own yet.
+    fn price(&self, holding: &Holding) -> Option<Px> {
+        match holding {
+            Holding::Contract(contract) => {
+                let (state, _) = self.shown.get(contract)?;
+                state.quote.bid.map(|side| side.value.price)
+            }
+            Holding::DeliveredStock(underlying) => {
+                let mut states = self.market.instruments.iter();
+                let state = states.find(|it| it.instrument == (*underlying).into())?;
+                state.last.map(|last| last.value.price)
+            }
+        }
+    }
+
+    /// The session of the options on this underlying, or between which ones they are. They trade in
+    /// its regular one.
+    fn session(&self, underlying: UnderlyingId, now: TsNs) -> Result<SessionDate, Closed> {
+        let id = InstrumentId::from(underlying);
+        let next = self.registry.session(id, now).ok();
+        if let Some(session) = next.filter(|session| session.regular.open.0 <= now.0) {
+            return Ok(session.date);
+        }
+        let mut sessions = self.registry.sessions(id);
+        let ended = sessions.rfind(|session| session.regular.close.0 <= now.0);
+        Err(Closed {
+            ended: ended.map(|session| session.date),
+            next_open: next.map(|session| format!("{} {}", session.date, session.zone)),
+        })
+    }
+
+    /// For how long those options could be traded between two moments. `None` when the calendar does
+    /// not have all of it.
+    fn market_time(&self, underlying: UnderlyingId, from: TsNs, to: TsNs) -> Option<Duration> {
+        let id = InstrumentId::from(underlying);
+        for moment in [from, to] {
+            self.registry.session(id, moment).ok()?;
+        }
+        let hours = self.registry.sessions(id).map(|session| session.regular);
+        let open = hours.map(|it| (to.0.min(it.close.0) - from.0.max(it.open.0)).max(0));
+        let open = u64::try_from(open.sum::<i64>()).ok()?;
+        Some(Duration::from_nanos(open))
+    }
+
+    /// What a judgement borrows.
+    fn lend<T>(&self, act: impl FnOnce(&Sources) -> T) -> T {
+        let blocked = self.modes.permits(Action::AutomatedEntry).err();
+        act(&Sources {
+            in_force: &|venue, underlying| {
+                let config = self.in_force.for_entry(venue, underlying)?;
+                Some(config.settings().clone())
+            },
+            series: &|id, version| self.series(id, version),
+            fees: &|account, underlying| self.fees(account.venue(), underlying),
+            price: &|_, holding| self.price(holding),
+            // The market zone of SPY is New York, and it has a date at night too.
+            day: &|at| registry::date(self.registry.zone(InstrumentId::Spy), at),
+            nbbo: &|contract| {
+                let (state, _) = self.shown.get(contract)?;
+                let (bid, ask) = state.quote.bid.zip(state.quote.ask)?;
+                Some((bid.value.price, ask.value.price))
+            },
+            blocked: &|_, _| blocked.clone(),
+            is_reconciling: &|account| !self.agrees.contains(account),
+        })
+    }
+}
+
+fn wired<T>(
+    world: &World,
+    ids: &mut dyn IdSource,
+    venue: &mut dyn Venue,
+    can_record: bool,
+    act: impl FnOnce(&mut Wiring) -> T,
+) -> T {
+    act(&mut Wiring {
+        ids,
+        identify: &mut |order_id| venue.identify(order_id),
+        series: &|id, version| world.series(id, version),
+        fees: &|underlying| world.fees(world.venue, underlying),
+        // The market data have no official close yet.
+        official_close: &|_, _| None,
+        session: &|underlying, now| world.session(underlying, now),
+        capabilities: &world.capabilities,
+        // `trade.cancel_entry_remainder_on_flat` is not in the manifest yet.
+        cancels_remainder: &|_| false,
+        ladder: &|version| world.values.ladder(version),
+        shield: &|version, shield| world.values.shield(version, shield),
+        market_time: &|underlying, from, to| world.market_time(underlying, from, to),
+        can_record,
+        waits: WAITS,
+    })
+}
+
+fn halted() -> Reason {
+    let cause = EvidenceValue::Text(HaltCause::JournalAppendFailures.to_string());
+    Reason::new(ReasonCode::HaltedResumeRequired, [("halt_reason", cause)])
+}

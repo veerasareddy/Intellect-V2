@@ -269,6 +269,21 @@ fn t_a_005_every_command_of_this_build_works_while_the_platform_is_not_ready() {
                 let hash = &save(&engine, 101, 15)["draft_hash"];
                 send(json!({"draft_hash": hash}))
             }
+            "config.validate" => {
+                let hash = &save(&engine, 103, 16)["draft_hash"];
+                let found = send(json!({"draft_hash": hash}));
+                assert_eq!(found["valid"], true);
+                json!({"command_id": found["command_id"]})
+            }
+            // It goes back to 14, and the import takes 15 again.
+            "config.rollback" => send(json!({"version": 1, "values": {}, "base": 2})),
+            "config.import" => {
+                let exported = super::send(&engine, &call("config.export", json!({})));
+                let bundle = json!({"bundle": exported["bundle"], "values": {KEEP: 15}});
+                let found = send(bundle);
+                assert_eq!(apply(&engine, 104, &found["draft_hash"]), done(104));
+                json!({"command_id": found["command_id"]})
+            }
             "mode.set_dry_run" => send(json!({"environment": "paper", "enabled": true})),
             "mode.set_kill_switch" => {
                 assert_eq!(
@@ -290,7 +305,7 @@ fn t_a_005_every_command_of_this_build_works_while_the_platform_is_not_ready() {
         };
         assert_eq!(found, done(n), "{}", operation.name);
     }
-    assert_eq!(section(&engine), section_with(2, 15));
+    assert_eq!(section(&engine), section_with(4, 15));
 }
 
 #[test]

@@ -24,12 +24,14 @@ const broken: Answer<never> = { kind: 'bridge_error', message: 'ipc down' }
 const no: Answer<never> = { kind: 'refused', refusal: { reason_code: 'UNKNOWN_ID', message: 'no such draft', evidence: {} } }
 const holds = (value: ConfigSection['values'][string], version = 1): Answer<ConfigSection> => ok({ version, values: { 'backups.keep': value }, waiting: [] })
 const snapshot: Event = { kind: 'snapshot', data: { version: 1, waiting: [] } }
-const applied = (version: number): Event => ({ kind: 'delta', data: { state: 'APPLIED', version, applied_ts_ns: 1, waiting: [] } })
-const rejected = (evidence: Record<string, unknown>): Event => ({ kind: 'delta', data: { state: 'REJECTED', reason_code: 'CONFIG_VALIDATION_FAILED', evidence } })
+// The apply of these tests is command `b`.
+const applied = (version: number, command_id: string | null = 'b'): Event => ({ kind: 'delta', data: { state: 'APPLIED', command_id, version, applied_ts_ns: 1, waiting: [] } })
+const rejected = (evidence: Record<string, unknown>, command_id: string | null = 'b'): Event => ({ kind: 'delta', data: { state: 'REJECTED', command_id, reason_code: 'CONFIG_VALIDATION_FAILED', evidence } })
 const inForce = (...fields: string[]): Event => ({ kind: 'delta', data: { state: 'IN_FORCE', fields: fields.map((field) => ({ field, value: 30, version: 2 })) } })
 const outOfBounds = rejected({ target: 'config', problems: [{ field: 'backups.keep', problem: '2 is outside the bounds 3 to 90' }] })
+const busy: Event = { kind: 'delta', data: { state: 'REJECTED', command_id: 'b', reason_code: 'JOURNAL_BUSY', evidence: { operation: 'config.apply' } } }
 const halted = { reason_code: 'HALTED_RESUME_REQUIRED', message: 'halted', evidence: {} }
-const haltedOutcome: Event = { kind: 'delta', data: { state: 'REJECTED', ...halted } }
+const haltedOutcome: Event = { kind: 'delta', data: { state: 'REJECTED', command_id: 'b', reason_code: halted.reason_code, evidence: {} } }
 const haltedReason = 'The engine has stopped taking changes. Quit the app and start it again; the value it shows then is the one that was saved. (HALTED_RESUME_REQUIRED)'
 
 function engine() {
@@ -73,6 +75,13 @@ async function sent() {
   const e = await open()
   void e.keep.save('15')
   await e.saveDraft.answer(ok({ draft_hash: '9f1c', command_id: 'a' }))
+  return e
+}
+
+/** The engine has accepted it, and its outcome is still to come. */
+async function accepted() {
+  const e = await sent()
+  await e.apply.answer(ok({ command_id: 'b' }))
   return e
 }
 
@@ -287,24 +296,56 @@ describe('a save', () => {
   })
 
   it('shows what the engine says it holds, not what was typed', async () => {
-    const e = await sent()
+    const e = await accepted()
     await e.push(applied(2))
     await e.read.answer(holds(16, 2))
     expect(e.state().value).toBe(16)
   })
 
-  it('takes an outcome that comes before the accepted answer, which changes nothing after it', async () => {
+  it.each([
+    ['applied', applied(2), { kind: 'applied', version: 2, sent: '15' }],
+    ['rejected', outOfBounds, { kind: 'refused', reason: '2 is outside the bounds 3 to 90 (CONFIG_VALIDATION_FAILED)', sent: '15' }],
+    ['halted', haltedOutcome, { kind: 'unconfirmed', reason: haltedReason, sent: '15' }],
+  ])('takes its outcome %s that comes before the accepted answer once that answer names the command', async (_name, event, end) => {
     const e = await sent()
-    await e.push(applied(2))
+    await e.push(rejected({}, 'other'))
+    await e.push(event)
+    expect(e.state().save).toEqual({ kind: 'sending', sent: '15' })
     await e.apply.answer(ok({ command_id: 'b' }))
-    expect(e.state().save?.kind).toBe('applied')
+    expect(e.state().save).toEqual(end)
+    await vi.advanceTimersByTimeAsync(WAIT_MS)
+    expect(e.state().save).toEqual(end)
+  })
+
+  // Another window or an update can change the settings while this save is on its way.
+  it.each([['of another command', 'other'], ['that names no command', null]])('is not ended by an outcome %s, before or after the accepted answer', async (_name, id) => {
+    const e = await sent()
+    await e.push(applied(2, id))
+    await e.push(rejected({}, id))
+    expect(e.state().save).toEqual({ kind: 'sending', sent: '15' })
+    await e.apply.answer(ok({ command_id: 'b' }))
+    expect(e.state().save).toEqual({ kind: 'waiting', sent: '15' })
+    e.log.length = 0
+    await e.push(rejected({}, id))
+    expect(e.log).toEqual([])
+    // It has changed the value all the same.
+    await e.push(applied(3, id))
+    expect(e.log).toEqual(['read'])
+    expect(e.state()).toMatchObject({ value: null, save: { kind: 'waiting', sent: '15' } })
+    await vi.advanceTimersByTimeAsync(WAIT_MS)
+    await e.push(applied(4, id))
+    expect(e.state().save?.kind).toBe('unconfirmed')
+    await e.push(applied(5))
+    expect(e.state().save).toEqual({ kind: 'applied', version: 5, sent: '15' })
   })
 
   it.each([
     ['its problems', outOfBounds, '2 is outside the bounds 3 to 90 (CONFIG_VALIDATION_FAILED)'],
-    ['no problems it can read', rejected({ problems: 'x' }), 'The engine gave no reason. (CONFIG_VALIDATION_FAILED)'],
-    ['an empty list', rejected({ problems: [] }), 'The engine gave no reason. (CONFIG_VALIDATION_FAILED)'],
+    ['no problems it can read', rejected({ problems: 'x' }), 'Nothing was changed; try it again, and if it is refused again, quit the app and start it again. (CONFIG_VALIDATION_FAILED)'],
+    ['an empty list', rejected({ problems: [] }), 'Nothing was changed; try it again, and if it is refused again, quit the app and start it again. (CONFIG_VALIDATION_FAILED)'],
     ['two problems', rejected({ problems: [{ problem: 'a' }, { problem: 'b' }] }), 'a; b (CONFIG_VALIDATION_FAILED)'],
+    ['a full journal', busy,
+      'This was not saved, because too much waits to be written at this moment. Nothing was changed. Try it again in a moment. (JOURNAL_BUSY)'],
   ])('shows a rejection with %s and keeps the engine’s value', async (_name, event, reason) => {
     const e = await sent()
     await e.apply.answer(ok({ command_id: 'b' }))
@@ -348,7 +389,7 @@ describe('a save', () => {
   })
 
   it('still says after a second click that the value after the start is the one that was saved', async () => {
-    const e = await sent()
+    const e = await accepted()
     await e.push(haltedOutcome)
     void e.keep.save('16')
     await e.saveDraft.answer({ kind: 'refused', refusal: halted })
@@ -362,15 +403,31 @@ describe('a save', () => {
   })
 
   it('does not take HALTED on the topic for a refusal: the record may be stored', async () => {
-    const e = await sent()
+    const e = await accepted()
     await e.push(haltedOutcome)
     expect(e.state().save).toEqual({ kind: 'unconfirmed', sent: '15', reason: haltedReason })
     expect(e.log).toEqual(['save 15', 'apply 9f1c', 'read'])
-    await e.apply.answer(no) // that outcome was final: what the apply still answers says no more
     await vi.advanceTimersByTimeAsync(WAIT_MS)
     expect(e.state().save).toEqual({ kind: 'unconfirmed', sent: '15', reason: haltedReason })
+    await e.push(applied(2, 'other'))
+    expect(e.state().save).toEqual({ kind: 'unconfirmed', sent: '15', reason: haltedReason })
+  })
+
+  it('says saved when the engine finds after HALTED that the record was stored (10 §2)', async () => {
+    const e = await accepted()
+    await e.push(haltedOutcome)
     await e.push(applied(2))
-    expect(e.state().save).toBeNull() // and a later outcome is somebody else's
+    expect(e.state().save).toEqual({ kind: 'applied', sent: '15', version: 2 })
+    await e.push(applied(3, 'other'))
+    expect(e.state().save).toBeNull() // it has ended, so a later change is somebody else's
+  })
+
+  it('takes the last of its outcomes when they come before the answer', async () => {
+    const e = await sent()
+    await e.push(haltedOutcome)
+    await e.push(applied(2))
+    await e.apply.answer(ok({ command_id: 'b' }))
+    expect(e.state().save).toEqual({ kind: 'applied', sent: '15', version: 2 })
   })
 
   it('leaves HALTED of an apply that is not its own alone', async () => {
@@ -406,8 +463,10 @@ describe('a save', () => {
     await vi.advanceTimersByTimeAsync(WAIT_MS)
     expect(e.state().save).toEqual({ kind: 'unconfirmed', sent: '15', reason: 'ipc down' })
     expect(e.log).toEqual([])
+    // Nobody knows the id of the apply, so this is somebody's change: the value is read again.
     await e.push(applied(2))
-    expect(e.state().save?.kind).toBe('applied')
+    expect(e.state()).toMatchObject({ value: null, save: null })
+    expect(e.log).toEqual(['read'])
   })
 
   it('is over once the apply is refused: no wait runs on, and a later outcome is not its own', async () => {
@@ -426,11 +485,11 @@ describe('a save', () => {
     expect(e.state().save).toEqual({ kind: 'refused', sent: '15', reason: 'no such draft (UNKNOWN_ID)' })
   })
 
-  it('keeps an outcome that came before the apply broke', async () => {
+  it('is not confirmed by an outcome that came before the apply broke: nobody knows whose it is', async () => {
     const e = await sent()
     await e.push(applied(2))
     await e.apply.answer(broken)
-    expect(e.state().save?.kind).toBe('applied')
+    expect(e.state().save).toEqual({ kind: 'unconfirmed', sent: '15', reason: 'ipc down' })
   })
 
   it('is not confirmed when no outcome comes in time, and reads the value', async () => {
@@ -458,7 +517,11 @@ describe('a save', () => {
     await vi.advanceTimersByTimeAsync(WAIT_MS)
     await e.saveDraft.answer(ok({ draft_hash: '9f1c', command_id: 'a' }))
     expect(e.log).toEqual(['save 15'])
-    expect(e.state().save).toEqual({ kind: 'unsent', sent: '15', reason: 'Nothing was applied: the engine did not answer in time.' })
+    const notice = { kind: 'unsent', sent: '15', reason: 'Nothing was applied: the engine did not answer in time.' }
+    expect(e.state().save).toEqual(notice)
+    // Another command that is rejected changes nothing here, and one that is applied ends the notice.
+    await e.push(outOfBounds)
+    expect(e.state().save).toEqual(notice)
     await e.push(applied(2))
     expect(e.state().save).toBeNull()
   })
@@ -493,12 +556,13 @@ describe('a save', () => {
     await e.push(applied(2))
     expect(e.state().save).toEqual({ kind: 'sending', sent: '16' })
     await e.saveDraft.answer(ok({ draft_hash: 'h2', command_id: 'c' }))
-    await e.push(applied(3))
+    await e.apply.answer(ok({ command_id: 'd' }))
+    await e.push(applied(3, 'd'))
     expect(e.state().save).toEqual({ kind: 'applied', version: 3, sent: '16' })
   })
 
   it('gives each save its own full wait', async () => {
-    const e = await sent()
+    const e = await accepted()
     await e.push(applied(2))
     await vi.advanceTimersByTimeAsync(WAIT_MS - 1)
     void e.keep.save('16')

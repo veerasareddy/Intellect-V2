@@ -18,6 +18,7 @@ mod tests {
     use intellect_core::id::{EventId, IdSource, IdempotencyKey, PayloadHash, SeededIds};
     use intellect_core::time::{Clock, MonoNs, TsNs, VirtualClock};
     use runtime::config_authority::ConfigAuthority;
+    use runtime::definitions::Back;
     use runtime::engine::{Engine, EngineError, ShutdownError, StartError};
     use runtime::log::{self, LogError};
     use runtime::owner::store::{SecretStore, StoreError, owner_item};
@@ -377,7 +378,8 @@ mod tests {
                 _ => String::new(),
             };
             let apply = command(n + 1, json!({"draft_hash": hash}));
-            authority.apply(CommandEnvelope::read(apply).unwrap(), &mut Vec::new);
+            let apply = CommandEnvelope::read(apply).unwrap();
+            authority.apply(apply, &Back::default(), Ok(()), &mut Vec::new);
         };
         let clock = clock();
         let mut authority = start(&clock);
