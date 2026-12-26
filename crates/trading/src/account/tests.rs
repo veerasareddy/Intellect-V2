@@ -18,6 +18,7 @@ mod ladder;
 mod ledger;
 mod lost;
 mod others;
+mod outage;
 mod oversell;
 mod protection;
 mod raise;
@@ -28,6 +29,7 @@ mod restore;
 mod sell_bound;
 mod settlement;
 mod shield;
+mod timeout;
 mod trade;
 mod unknown;
 mod watch;
@@ -240,6 +242,10 @@ struct Desk {
     /// After every step the records so far have to tell the same account. A test that starts in the
     /// middle has no such records, and the long random runs restart now and then.
     reads_back: bool,
+    /// The versions of the strategy that can be read, each with its `order_timeout_s`.
+    timeouts: Vec<(u32, u32)>,
+    /// By how much somebody has set the clock of the wall.
+    set_by: i64,
     /// The questions that no test has answered yet, the oldest first.
     open: Vec<VenueQuery>,
 }
@@ -330,6 +336,8 @@ impl Desk {
             market_time: |from, to| Some(ns(to.0 - from.0)),
             can_record: true,
             reads_back: true,
+            timeouts: vec![(1, 300)],
+            set_by: 0,
             open: vec![],
         }
     }
@@ -345,6 +353,7 @@ impl Desk {
             fees: self.fees.clone(),
             closed: self.closed.clone(),
             sessions_asked: Cell::default(),
+            timeouts: self.timeouts.clone(),
             open: self.open.clone(),
             ..*self
         }
@@ -463,7 +472,7 @@ impl Desk {
             self.answers(report);
         }
         let input = Input {
-            ts_ns: TsNs(START + self.now),
+            ts_ns: TsNs(START + self.now + self.set_by),
             mono_ns: MonoNs(self.now),
             command: self.command,
             what,
@@ -488,6 +497,12 @@ impl Desk {
     fn read_back(&self) -> Result<Restored, RestoreError> {
         let lent = Lent {
             series: &|contract, version| series_in(self.multiplier, contract, version),
+            entry_timeout: &|strategy| {
+                assert_eq!(strategy.id.to_string(), "spy_oss_2m");
+                let mut versions = self.timeouts.iter();
+                let own = versions.find(|(version, _)| *version == strategy.version.get());
+                own.map(|(_, seconds)| Duration::from_secs((*seconds).into()))
+            },
         };
         let account = self.account.account.clone();
         Account::restored(account, self.journal.iter().cloned(), &lent)
@@ -536,7 +551,8 @@ impl Desk {
     }
 
     fn resume(&mut self, restored: Restored) -> Step {
-        let (ts_ns, mono_ns) = (TsNs(START + self.now), MonoNs(self.now));
+        let ts_ns = TsNs(START + self.now + self.set_by);
+        let mono_ns = MonoNs(self.now);
         let mut orders = restored.account.orders.clone();
         let mut step = self.with_wiring(|account, wiring| {
             let (next, step) = restored.resume(ts_ns, mono_ns, wiring).unwrap();
@@ -915,6 +931,7 @@ pub(super) fn restarted_at(account: Account, now: i64, seed: u64) -> (Account, S
     let restored = Restored {
         account,
         differences: vec![],
+        without_a_timeout: vec![],
     };
     let mut desk = Desk {
         now,

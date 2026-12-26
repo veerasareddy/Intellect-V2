@@ -596,6 +596,15 @@ registry! {
             field("configured", Kind::Price),
             field("applied", Kind::Price),
         ];
+    QtyRoundedDown: "QTY_ROUNDED_DOWN", Config,
+        "What this trade may lose is enough for {configured} contracts, and only whole contracts \
+         can be ordered. So its size was rounded down to {applied}. This is the rule working. \
+         Nothing to do",
+        &[
+            text("field"),
+            text("configured"),
+            field("applied", Kind::Integer),
+        ];
     OrderUnknown: "ORDER_UNKNOWN", Venue,
         "No new entry goes out on this contract. It is not certain what became of an earlier order \
          on it at {venue}, and that one can still fill. This is the rule working. Intellect goes \

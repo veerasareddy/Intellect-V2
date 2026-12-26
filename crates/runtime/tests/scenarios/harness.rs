@@ -760,6 +760,8 @@ impl Harness {
         let world = &self.world;
         let lent = Lent {
             series: &|id, version| world.series(id, version),
+            // The one of every proposal here.
+            entry_timeout: &|_| Some(Duration::from_secs(300)),
         };
         let last = last_number(&records);
         let restored = Account::restored(simulated(), records, &lent).unwrap();
