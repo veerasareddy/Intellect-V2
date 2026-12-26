@@ -151,18 +151,26 @@ fn no_other_entry_begins_while_a_confirmed_command_runs() {
         let password = Secret::new("wrong".to_owned());
         Some(Reauth { password })
     };
+    // The thread that watches the store has the lock for a moment after an entry, so one look says
+    // nothing.
+    let is_held = || {
+        (0..100).all(|_| {
+            thread::sleep(Duration::from_millis(1));
+            engine.owner.is_busy()
+        })
+    };
     for (given, is_confirmed, is_entry) in [
         (password(), true, true),
         (wrong(), false, true),
         (None, false, false),
     ] {
-        let then = |confirmed: Result<(), Reason>| Ok((confirmed.is_ok(), engine.owner.is_busy()));
+        let then = |confirmed: Result<(), Reason>| Ok((confirmed.is_ok(), is_held()));
         let seen = engine
             .owner
             .confirmed("studio.restore", given, || Ok(true), then);
         assert_eq!(seen.unwrap(), (is_confirmed, is_entry));
     }
-    assert!(!engine.owner.is_busy());
+    assert!(!is_held());
 }
 
 /// A store that takes so long that the session ends meanwhile. It is asked once at the start, and
