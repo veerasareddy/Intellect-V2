@@ -37,7 +37,7 @@ use trading::signal::select::{EntryRules, ExitRules, StrikeRules, Targets};
 
 const NOT_GIVEN: &str = "It has no value yet. Give it one";
 /// The bounds of 18 for the risk of one trade of a strategy, in percent of the risk capital. The
-/// upper one is the shipped value of `risk.per_trade_risk_pct`, which no build has yet.
+/// upper one is the shipped value of `risk.per_trade_risk_pct`. The lower of the two limits counts.
 const PER_TRADE_RISK: [Pct; 2] = [Pct::from_micros(100_000), Pct::from_micros(1_000_000)];
 
 /// Of a draft. They count when it is checked, and never for what was applied before (12 §9.10).

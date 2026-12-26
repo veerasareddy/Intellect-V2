@@ -33,10 +33,11 @@ pub struct Next {
 
 impl Next {
     /// What follows from these records. They are tried here before they are handed over: a record
-    /// that the tables refuse ends the journal.
+    /// that the tables refuse ends the journal. Beside the settings stands the number of the version
+    /// that the record of a plan names.
     pub fn of(
         rules: &Rules,
-        config: &EffectiveConfig,
+        (config, config_version): (&EffectiveConfig, u64),
         mut registry: Registry,
         at: TsNs,
         mut events: Vec<Event>,
@@ -66,7 +67,6 @@ impl Next {
                 }),
             }
         }
-        let config_version = config.version().number;
         if let Some(plan) = registry.following_plan(config_version, &set_aside) {
             let plan = Event::PlanActivated(plan);
             registry.learn(at, &plan)?;

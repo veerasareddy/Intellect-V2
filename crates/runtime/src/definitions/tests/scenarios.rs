@@ -214,7 +214,7 @@ fn scenario_57_studio_rename_duplicate() {
     let DefinitionId::Scanner(scanner) = studio.one(CALL).id.clone() else {
         panic!("not a scanner");
     };
-    let heard_by = studio.own().heard_by(&scanner);
+    let heard_by = studio.own().registry().heard_by(&scanner);
     let heard_by: Vec<_> = heard_by.map(|(one, _)| one.id.to_string()).collect();
     assert_eq!(heard_by, [BOTH]);
     // The copy is a draft with a history of its own, and nothing of it runs or waits.

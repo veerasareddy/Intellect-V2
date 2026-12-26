@@ -17,7 +17,7 @@ const SPY: UnderlyingId = UnderlyingId::Spy;
 
 /// No setting of this build waits until it is flat yet. In this one `market.feed_stale_s` does, for
 /// the whole platform, and the strike window of 18, for its instrument. All are in one section.
-fn build() -> Build {
+pub(super) fn build() -> Build {
     let window = Range {
         min: 5,
         max: Some(60),
@@ -46,7 +46,7 @@ fn start(temp: &Temp) -> ConfigAuthority {
 }
 
 /// Every venue is there and agrees, and the simulator has this open.
-fn seen(open: &[UnderlyingId]) -> Vec<SeenVenue> {
+pub(super) fn seen(open: &[UnderlyingId]) -> Vec<SeenVenue> {
     let venue = |venue, open: &[UnderlyingId]| SeenVenue {
         venue,
         is_used: true,
@@ -76,10 +76,12 @@ fn change_seeing<const N: usize>(
     edits: [(&str, i64); N],
     see: See<'_>,
 ) -> Value {
-    let draft_hash = saved(authority, n, edits);
-    let (answer, outcome) = authority.apply(command(n + 1, ConfigApply { draft_hash }), see);
-    assert_eq!(shown(&answer), accepted(n + 1));
-    to_value(outcome).unwrap()
+    let hash = saved(authority, n, edits);
+    let (apply, back) = (command(n + 1, apply_of(&hash)), Back::default());
+    let applied = authority.apply(apply, &back, no_password(), see);
+    let (answer, outcome) = told(n + 1, applied);
+    assert_eq!(answer, accepted(n + 1));
+    outcome
 }
 
 const NOTHING_DUE: &str = "nothing is due";
@@ -161,13 +163,27 @@ fn lines_of(temp: &Temp, version: u64) -> Vec<ConfigChange> {
 }
 
 /// A journal whose thread stands still after every commit until it gets a word.
-fn gated(temp: &Temp) -> (Arc<JournalWriter>, SyncSender<()>) {
+pub(super) fn gated(temp: &Temp) -> (Arc<JournalWriter>, SyncSender<()>) {
     let (go, word) = sync_channel(8);
     let tell = move |_| {
         let _ = word.recv();
     };
     let journal = JournalWriter::start_telling(&temp.0, CHECKPOINT_THRESHOLD, tell).unwrap();
     (Arc::new(journal), go)
+}
+
+/// Hands records over until the journal takes no more, and returns the `seq` of the last one.
+pub(super) fn fill(journal: &JournalWriter) -> u64 {
+    let append = |number: u32| {
+        let build = number.to_string();
+        let mut record = foreign(1, "", vec![]);
+        record.stream = Stream::System;
+        record.idempotency_key = UpdateStateChanged::installed_key(&build);
+        record.event = Event::UpdateStateChanged(UpdateStateChanged::Installed { build });
+        journal.append(record)
+    };
+    let taken = (0..).map_while(|number| append(number).ok());
+    taken.last().unwrap()
 }
 
 #[test]
@@ -184,11 +200,14 @@ fn t_cfg_004_a_value_waits_by_its_class_and_never_when_it_is_in_force_already() 
         }];
         let fields = fields(&manifest, &Defined::default());
         let first = Latest::first(values([("a", 5)]));
-        let edits = check(&fields, &first, &sent([("a", 6)])).unwrap();
+        let none = Back::default();
+        let edits = check(&fields, &first, &sent([("a", 6)]), &none);
+        let edits = edits.edits().unwrap();
         assert_eq!(edits[0].0.waits_for, waits_for);
         let (second, _) = after(&first, edits);
         assert_eq!(second.in_force(), values([("a", in_force)]));
-        let back = check(&fields, &second, &sent([("a", 5)])).unwrap();
+        let back = check(&fields, &second, &sent([("a", 5)]), &none);
+        let back = back.edits().unwrap();
         assert_eq!(back[0].0.waits_for, WaitsFor::Nothing);
     }
 }
@@ -451,21 +470,15 @@ fn a_full_journal_refuses_one_change_and_the_authority_goes_on() {
     let in_force = authority.in_force();
     go.send(()).unwrap();
     change_while(&mut authority, 1, [(STALE, 20)], &[SPX]);
-    let fill = |number: u32| {
-        let build = number.to_string();
-        let mut record = foreign(1, "", vec![]);
-        record.stream = Stream::System;
-        record.idempotency_key = UpdateStateChanged::installed_key(&build);
-        record.event = Event::UpdateStateChanged(UpdateStateChanged::Installed { build });
-        journal.append(record)
-    };
-    let last = (0..).map_while(|number| fill(number).ok()).last().unwrap();
+    let last = fill(&journal);
 
     let outcome = change_while(&mut authority, 3, [(KEEP, 15), (STALE, 25)], &[]);
-    let problem = "it was not saved, because too much waits to be written at this moment: save it \
-                   again";
-    let problems = [KEEP, STALE].map(|field| json!({"field": field, "problem": problem}));
-    assert_eq!(outcome, rejected(json!(problems)));
+    let busy = json!({
+        "state": "REJECTED",
+        "reason_code": "JOURNAL_BUSY",
+        "evidence": {"operation": "config.apply"},
+    });
+    assert_eq!(outcome, busy);
     assert_eq!(activate_while(&mut authority, &[]), ASK_AGAIN);
     // Nothing is halted or held, and what waited waits on.
     assert!(authority.halt().is_none());

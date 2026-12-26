@@ -2,9 +2,12 @@
 //! runs, and then an answer of the engine is another one.
 
 use super::*;
+use crate::config_authority::tests::{body_with, foreign};
 use crate::engine::tests::clock;
 use intellect_core::config::{Activation, MANIFEST, Shipped, ValueType};
 use std::collections::BTreeSet;
+use storage::journal::{CHECKPOINT_THRESHOLD, JournalWriter};
+use storage::read::Reader;
 
 /// M0 brought the first one for its page, and M2 deletes the backups that are too many. The
 /// RiskAuthority reads the others, and M1-43 brings it into the engine. Until then `trading::risk`
@@ -279,15 +282,25 @@ fn the_value_of_a_strategy_is_the_shipped_one_of_the_manifest() {
     assert_eq!(ready["vog_min_bars"], json!(bars));
 }
 
-/// The bounds of the two settings overlap, so the owner can set them the other way round. A feed is
-/// late before it is lost even then.
+/// No change makes a feed lost before it is late, and a version of an earlier build that says so
+/// stays as it is. The feed then counts as lost at the later of the two times (18).
 #[test]
 fn a_feed_is_not_lost_before_it_is_late() {
     let temp = Temp::new("late-and-lost");
     let clock = clock();
+    let mut stored: Value = serde_json::from_str(&body_with(14)).unwrap();
+    stored["market.feed_stale_s"] = json!(60);
+    stored["market.feed_down_s"] = json!(15);
+    let stored = stored.to_string();
+    let journal = JournalWriter::start(&temp.0, CHECKPOINT_THRESHOLD).unwrap();
+    let seq = journal.append(foreign(1, &stored, Vec::new())).unwrap();
+    journal.wait_durable(seq).unwrap();
+    journal.shutdown().unwrap();
+    drop(journal);
     let engine = opened(day(FIRST), &temp, clock.clone());
-    let the_other_way_round = json!({"market.feed_stale_s": 60, "market.feed_down_s": 15});
-    change(&engine, &the_other_way_round);
+    let read = Reader::open(&temp.0).unwrap().configuration().unwrap();
+    let read = read.map(|read| (read.version, read.body));
+    assert_eq!(read, Some((1, stored)));
     for (second, expected) in [(16, "LIVE"), (60, "LIVE"), (61, "DOWN")] {
         play_to(&clock, second);
         assert_eq!(quality(&engine), expected, "{second}");

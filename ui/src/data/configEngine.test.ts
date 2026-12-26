@@ -56,7 +56,7 @@ describe('configEngine', () => {
     expect(await port.saveDraft(15)).toEqual({ kind: 'answer', data: { command_id: 'a', draft_hash: '9f1c' } })
     expect(await port.apply('9f1c')).toEqual({ kind: 'answer', data: { command_id: 'b' } })
     expect(bodies('config_save_draft')).toEqual([{ values: { 'backups.keep': 15 } }])
-    expect(bodies('config_apply')).toEqual([{ draft_hash: '9f1c' }])
+    expect(bodies('config_apply')).toEqual([{ draft_hash: '9f1c', reauth: null }])
   })
 
   it.each([
@@ -75,8 +75,8 @@ describe('configEngine', () => {
     const { port, push, calls } = fake()
     const seen: unknown[] = []
     const stop = port.watch((event) => { seen.push(event) })
-    const applied = { state: 'APPLIED', version: 4, applied_ts_ns: 5, waiting: [item] }
-    const rejected = { state: 'REJECTED', reason_code: 'CONFIG_VALIDATION_FAILED', evidence: { target: 'config' } }
+    const applied = { state: 'APPLIED', command_id: 'b', version: 4, applied_ts_ns: 5, waiting: [item] }
+    const rejected = { state: 'REJECTED', command_id: null, reason_code: 'CONFIG_VALIDATION_FAILED', evidence: { target: 'config' } }
     push(envelope('snapshot', 0, { version: 3, waiting: [item] }))
     push(envelope('delta', 1, applied))
     push(envelope('delta', 2, rejected))
@@ -87,6 +87,18 @@ describe('configEngine', () => {
     ])
     await stop()
     expect(calls.map((c) => c.command)).toEqual(['subscribe', 'unsubscribe'])
+  })
+
+  it.each([
+    ['applied', { state: 'APPLIED', version: 4, applied_ts_ns: 5, waiting: [] }],
+    ['rejected', { state: 'REJECTED', reason_code: 'CONFIG_VALIDATION_FAILED', evidence: {} }],
+  ])('reports an outcome %s that names no command as a bridge error', (_name, outcome) => {
+    const { port, push } = fake()
+    const seen: { kind: string }[] = []
+    port.watch((event) => { seen.push(event) })
+    push(envelope('snapshot', 0, { version: 3, waiting: [] }))
+    push(envelope('delta', 1, outcome))
+    expect(seen.map((event) => event.kind)).toEqual(['snapshot', 'bridge_error'])
   })
 })
 

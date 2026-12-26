@@ -18,7 +18,7 @@ const SIGN_IN = [
 ]
 const SAVE = [
   { line: { op: 'config.save_draft', request: envelope({ values: { 'backups.keep': 15 } }) }, answer: { draft_hash: 'h', command_id: 'x' }, events: [] },
-  { line: { op: 'config.apply', request: envelope({ draft_hash: 'h' }) }, answer: { command_id: 'x' }, events: [event('delta', 1, { state: 'APPLIED', version: 2, applied_ts_ns: 1, waiting: [] })] },
+  { line: { op: 'config.apply', request: envelope({ draft_hash: 'h', reauth: null }) }, answer: { command_id: 'x' }, events: [event('delta', 1, { state: 'APPLIED', command_id: 'x', version: 2, applied_ts_ns: 1, waiting: [] })] },
 ]
 
 const openSystem = async (page: Page) => {
