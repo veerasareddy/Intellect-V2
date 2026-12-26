@@ -277,6 +277,7 @@ owner reads are the entry's `text`, written by the rule of 05 §5; a page adds n
 | `NOT_SIMULATOR_MODE` | The session player is asked to play, pause, step or leave with no session loaded | REQ-UI-046 |
 | `SESSION_LOADED` | A command that changes what the owner keeps, or the LOAD of another session, is asked while a session is played (§4) | REQ-UI-046, 33 §5 |
 | `REPLAY_NOT_FLAT` | A session is loaded while a linked account is not flat (18 §Activation) | REQ-UI-046, 33 §5 |
+| `SESSION_NOT_LOADED` | Shown in `not_loaded` of the topic `player` (§4), never as a refusal: the owner's data could not be copied or read, needs a migration first, or the folder of the run could not be made (ADR-0056) | REQ-UI-046, 33 §5 |
 | `ENGINE_STOPPED` | The engine ended before it answered; whether the command took effect is not known | REQ-A-018 |
 | `CONFIG_NOT_READABLE` | The stored configuration could not be read | REQ-CFG-003 |
 | `NO_EQUITY` | An entry is asked, automated or manual, and neither an account is linked in the environment in force nor a session played | REQ-RSK-002, 30 §3 |
@@ -287,6 +288,8 @@ owner reads are the entry's `text`, written by the rule of 05 §5; a page adds n
 | `STOP_NEEDS_CONFIRMATION` | A quit or a restart that needs a confirmation comes without a token that still holds; `evidence` carries the list and its token | REQ-API-007, REQ-REL-004 |
 | `PLATFORM_STOPPING` | An entry, a Resume, a Go Live or an early answer to the stop's question is asked while the planned stop runs | 16 §7, 08 §Platform mode |
 | `DISK_SPACE_LOW` | An entry is asked while the free disk space is at or below the critical limit of `disk_free_mb` | 16 §7, 20 |
+| `INSTANCE_LOCK_LOST` | An entry is asked after the lock file was deleted or replaced while the app runs (ADR-0056) | REQ-REL-016, 16 §7, 21 §3 |
+| `SETTING_TAKES_EFFECT` | An entry is judged in the moment in which a changed setting takes effect (ADR-0056) | REQ-CFG-005, 30 §4 |
 | `OUT_OF_SCOPE` | A venue, instrument or option class outside the closed sets is named | REQ-G-010 |
 | `HALTED_RESUME_REQUIRED` | An entry, Go Live, a config apply, a wealth command, an approval, the release of the kill switch or the LOAD of a session is asked while the safety state is HALTED, `owner.create` is asked while the journal cannot commit (21 §5), or the record of an accepted command of the list in 10 §2 could not be confirmed as stored (§4): a config apply, rollback or import, a Studio apply or resume, a strategy approval, a Go Live, Dry Run off, a change of environment or manual route, a kill-switch release, a wealth command | REQ-SAF-002, 16 §7 |
 | `KILL_SWITCH` | An entry is asked while the kill switch is engaged | 16 §4 |
@@ -374,7 +377,8 @@ the only ones about the owner, the brokers and the market that a locked app is g
   `sessions` are absent, and every other operation is refused with `PLATFORM_NOT_READY`. Only `system.version` is
   answered too, because the page asks it first and the answer needs none of the data (ADR-0055). Nobody can be
   signed in yet, so no other command is lost. A Quit asked before then is kept: the window says that it
-  follows when the check has ended, and it is then handled like any other.
+  follows when the check has ended, and it is then handled like any other. The answer carries `"quit_waits": true` from
+  that Quit on, so that the window can say it. The field is absent otherwise, and always once `data_state` is `READY` (ADR-0056).
 - `state` of the owner is `NONE` on a first run and `SECRET_MISSING` when the code of the same meaning (§3)
   would be the answer to a sign-in. `earlier_install` is true when a first run finds the marker of 21 §2.
 - `stops` is what the locked page says about stops (21 §5). `running` is false until the start has
@@ -631,10 +635,10 @@ fills every field; the UI words them and decides nothing.
 
 | Field | Meaning |
 |---|---|
-| `step` | The state of the stop ladder (08): `CLEARING`, `RUNG0` … `RUNG3`, `MKT`, `ROUND_PAUSE`, `HELD`, `OWNER_ORDER` or `ENDED` |
+| `step` | The state of the stop ladder (08): `CLEARING`, `RUNG0` … `RUNG3`, `MKT`, `ROUND_PAUSE`, `HELD`, `OWNER_ORDER` or `ENDED`. `RUNG3` stands for the third reprice and every later one (ADR-0056) |
 | `reason` | Why the exit was decided: a reason of 13 §2 |
 | `round` | The number of the round, from 1 |
-| `waits_for` | Null, or what the exit waits for: the reason code of the cause of 13 §5, the order it names, and whether only the owner can end that order at the broker |
+| `waits_for` | Null, or what the exit waits for: the reason code of the cause of 13 §5, the order it names, and whether only the owner can end that order at the broker. `position_unconfirmed` is true while the exit waits because the broker has not named the position since a start or a reconnect (ADR-0056) |
 | `next_try_ts_ns` | Null, or the time of the next round |
 | `stop_stands` | True when the owner's own order rests over a stop exit that stood before it (13 §5c) |
 
@@ -650,7 +654,10 @@ hard stop still protects the position.
   stop exit that is decided after it replaces it (13 §5c), and the confirmation says so. For the short
   that a late sell left (13 §5c) it is a buy, with the rules and the refusals that stand there.
 - `COMMAND positions.flatten` on a ladder that runs is accepted and changes nothing. On an ended ladder
-  it starts a new round.
+  it starts a new round. While `position_unconfirmed` is true, the page asks with the words of 13 §5c, and the command then carries
+  `"position_unconfirmed": true`. Only with it does the flatten end that wait. Without it, and at any other time, the rule
+  above holds (ADR-0056). `positions.flatten_all` carries `position_unconfirmed` in the same way, for the positions that the
+  confirmation named and for no other. So there it is the list of their trade ids: `"position_unconfirmed": ["01JD…"]`.
 - `COMMAND orders.cancel` and `COMMAND orders.cancel_all` on a sell the engine placed for itself, a target
   or an order of the ladder, are also the command USER_MANAGED with TRG off for that position (13 §5c).
   The confirmation says that nothing will protect the position and, when an exit runs, that this exit
@@ -988,7 +995,8 @@ everything else is restored. The owner changes the scanner list or restores the 
 `COMMAND studio.approve_live`
 `{ "strategy_id": "st_m2x9d1ab", "version": 3, "study": "…", "oos_report": "…", "forward_report": "…", "reauth": {…} }`
 names the registered study (32), its out-of-sample report (33) and the forward report. The
-ConfigAuthority journals `StrategyLiveApproved{strategy_id, version, study, reports}` and the
+ConfigAuthority journals `StrategyLiveApproved{strategy_id, version, scanners, study, reports}`, where `scanners` names the version of each scanner that
+the strategy listens to (16 §8, ADR-0056), and the
 `studio` topic publishes `live_approved: true` for that version. It is refused with `LIVE_EVIDENCE_INSUFFICIENT` when the forward
 report is below `research.forward_min_sessions` or `research.forward_min_trades` or the study
 is not registered, and with `HALTED_RESUME_REQUIRED` while the safety state is HALTED. Only this owner command grants the
@@ -1041,7 +1049,8 @@ The `player` topic carries the loaded session, its kind, its starting capital, w
 time, whether it is playing, and whether a linked broker is not watched meanwhile (33 §5). When the last LOAD
 did not load its session (33 §5, point 1), the topic carries `not_loaded` instead: the reason with its evidence, in the form
 of a refusal. It stands until the next LOAD or the next start of the app, it is stored nowhere, and otherwise it is
-absent (ADR-0055). The events drawer reads the `events` topic.
+absent (ADR-0055). The reason is `REPLAY_NOT_FLAT` for an account that is not flat, `HALTED_RESUME_REQUIRED` for a halt, and
+`SESSION_NOT_LOADED` with `{session, problem}` for every other cause that 33 §5 names (ADR-0056). The events drawer reads the `events` topic.
 
 ## 5. Event topics (REQ-API-004)
 
@@ -1078,6 +1087,17 @@ Event envelope:
   the banner and never old figures as new ones. At the next call the host begins every topic of
   the page again with a snapshot. No other call counts as this answer. What a silent page asks is still answered, because
   only what the host sends by itself stops. A locked page may send the call too (ADR-0055).
+- **Around the heartbeat, at the host (ADR-0056).** The call counts at the moment it arrives, and it is answered past the queue
+  of the other calls. A page that had fallen silent and was locked meanwhile has lost its subscriptions: its call is refused
+  with `NOT_LOGGED_IN`, evidence `operation: "heartbeat"`. A subscription that ends by itself makes its page silent for the
+  host, and the next call is answered in the same way with the cause. The headless host sends no heartbeat and answers the
+  call with `null`.
+- **Around the heartbeat, at the page (ADR-0056).** The link stops being stale at the first heartbeat. A topic stops being
+  stale only with a snapshot. At that first heartbeat each topic that has had no snapshot since asks for one `resync`, and for
+  no second one in the same stale time. A snapshot that comes while the link is still stale counts for one repeat of
+  the call; after that it is old. A heartbeat on the channel of a topic that the page has just left counts too. After
+  `NOT_LOGGED_IN` every topic is stale and none is followed. A subscription that was refused is not followed; one whose
+  outcome is not known is.
 
 | Topic | Key | Snapshot | Delta |
 |---|---|---|---|

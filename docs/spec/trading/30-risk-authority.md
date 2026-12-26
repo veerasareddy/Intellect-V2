@@ -58,10 +58,15 @@ qty_risk      = floor(risk_budget ÷ loss_per_unit)
 | `stop_fraction` | The shield's hard-stop fraction resolved for the trade (13 §4), or 1.0 when `risk.size_on_full_premium` is on. A long option can gap through its stop; sizing on the full premium is the conservative choice and the shipped default |
 | `max_loss_per_unit` | Credit spread: (width − credit) × multiplier. Debit spread: debit × multiplier (REQ-SPR-002, 14 §10) |
 | Rounding | Down, always. There is no rounding mode |
-| Below one contract | The Decision ends NO_TRADE with `SIZE_BELOW_ONE_CONTRACT` and its evidence (budget, loss per unit). This is a correct outcome. In a played session (33 §5) the evidence also names the smallest risk capital with which this section and the cost bound of §4 would have given one contract at the settings in force. The RiskAuthority works it out; it is "—" when `risk.capital_cap` lies below it. It informs after the fact and fills no field (ADR-0045) |
+| Below one contract | The Decision ends NO_TRADE with `SIZE_BELOW_ONE_CONTRACT` and its evidence (budget, loss per unit). This is a correct outcome. In a played session (33 §5) the evidence also names the smallest risk capital with which this section and the cost bound of §4 would have given one contract at the settings in force. The RiskAuthority works it out; it is "—" when `risk.capital_cap` lies below it, and when no capital gives a contract that may also be paid for (ADR-0056). It informs after the fact and fills no field (ADR-0045) |
 | Price moved | If the order price moves more than one tick after sizing, the intent is void and the proposal is sized again |
 
-All arithmetic is integer micro-dollars (REQ-A-016).
+All arithmetic is integer micro-dollars (REQ-A-016). A loss per unit that does not come out even is rounded up (ADR-0056).
+
+**The capital of a Dry Run trade (ADR-0056).** The simulator holds one account for each linked broker account of the
+environment in force. A Dry Run entry goes to the one that stands for the account the trade would have used. So the
+trade's own account says whose capital it is sized with, and no field is added. Its capital is the equity of that broker account,
+under the same cap, and never the sum of several. In a simulated run the simulator has one account with the capital of the run.
 
 **Between two summaries (REQ-RSK-005).** A broker refreshes its account summary at its own pace.
 IBKR is documented to refresh about every three minutes; this is to be verified in M1b
@@ -70,12 +75,16 @@ defined, not guessed:
 
 | Case | Rule |
 |---|---|
-| A loss is realized after the last summary | The RiskAuthority subtracts it from the summary's value at once, fees included. "After" is judged by the summary's own time when the venue reports one, otherwise by the time it was received |
+| A loss is realized after the last summary | The RiskAuthority subtracts it from the summary's value at once, fees included. "After" is judged by the summary's own time when the venue reports one, otherwise by the time it was received. A loss of the same moment counts as after (ADR-0056) |
+| A result after the last summary that nobody knows yet | There is no equity, and no entry is approved (ADR-0056) |
 | A gain is realized after the last summary | Nothing is added. Equity rises only when a newer summary says so |
 | Open positions and working entries | Not subtracted here: they are already counted by the committed-risk check (§5) |
 | The summary is older than its venue's limit | New entries on that account are blocked with `BROKER_SUMMARY_STALE` (16 §7). Exits and protection are never blocked |
 
-Between two summaries the equity used for sizing can only be at or below the broker's figure.
+Between two summaries the equity used for sizing can only be at or below the broker's figure. The lowest value since the last
+summary counts, also when a loss is corrected afterwards; only a summary with a later time raises it, judged as in the first row, so an old one that arrives late raises nothing. The buying power (§4) follows the same
+figure. This value is kept beside the summary and has no record. After a restart there is neither, so there is no equity and no new
+entry until the broker reports again (ADR-0056).
 
 **Worked example.** Account equity $5,000, `risk.per_trade_risk_pct` 1.0, full-premium sizing on.
 Budget $50. SPX option at 4.00: loss per unit $400 → quantity 0 → NO_TRADE,
@@ -175,7 +184,7 @@ quantity is `qty_risk` or less, so it satisfies every row too.
 |---|---|---|
 | Risk budget | `qty × loss_per_unit ≤ risk_budget` | `RISK_BUDGET_EXCEEDED` |
 | Position cost | `qty × entry_limit × multiplier ≤ risk.max_position_cost_pct × risk_capital` | `POSITION_COST_EXCEEDED` |
-| Buying power | Cost plus committed reservations ≤ the broker's buying power | `INSUFFICIENT_BUYING_POWER` |
+| Buying power | Cost plus committed reservations, plus what was bought since the last summary (ADR-0056), ≤ the broker's buying power | `INSUFFICIENT_BUYING_POWER` |
 | Committed risk | `risk_capital − Σ committed risk − this reservation ≥ 0`, for the account and book of the entry (§5) | `RISK_BUDGET_EXCEEDED` |
 | Max daily loss | The loss counted today is below the limit (below this table) | `RISK_DAILY_LOSS` |
 | Max open positions | Single-leg positions only; spreads have their own count (REQ-SPR-008) | `RISK_MAX_POSITIONS` |
@@ -186,6 +195,19 @@ quantity is `qty_risk` or less, so it satisfies every row too.
 
 For an automated entry the sizing of §3 already satisfies the first row; the rest can still
 refuse it.
+
+**How the limits are read (ADR-0056).**
+- **Whose trades count.** For open positions, quantity per contract and orders per second: those of all accounts of one
+  environment together. Live, paper and Dry Run are counted each by itself, as with the owner's daily loss.
+- **What counts.** Open positions: each trade that holds something or has an entry that can still fill, and this entry.
+  Quantity per contract: what is held, what can still fill, and this entry. Orders per second: every new order of the last
+  second, an exit too, and this entry; but an exit never waits for this row (REQ-SIG-012).
+- **At the limit.** An entry that brings the figure exactly to the limit is allowed, as the "≤" and the "max" of the table say. The daily loss is the one
+  exception: there the limit itself refuses (below).
+- **The fat-finger band** is measured from the middle of bid and ask. When one of the two is missing, the entry is
+  refused.
+- **A setting that takes effect at that moment.** While a changed setting is being put into force, no entry is judged with
+  the old value or the new one. It is refused with `SETTING_TAKES_EFFECT` and can be asked again at once.
 
 **The loss counted today (ADR-0046).** The RiskAuthority computes it from the state of the trading core,
 at every entry it judges. "Today" is the calendar date in `America/New_York`.
@@ -226,7 +248,7 @@ counted_today = max(0, Σ open_loss − Σ realized result of today's closing fi
 | Reserve | Inside `OrderCreated`: `reservation{amount}`, beside the trade's wealth plan | For the approved quantity. Amount = worst-case loss of the order: premium × qty × multiplier for a long option (the full premium, whatever the stop), `max_loss` for a spread |
 | Release | `RiskReservationReleased` | Only when the order is terminal with evidence. Never on a timeout; an UNKNOWN order keeps its reservation (L17) |
 | Refused before send | `RiskReservationReleased` | An order that was created and then refused locally before anything was written to the venue (a rail, a safety state, a void or expired intent), or withdrawn by the trading core because its record did not become durable in time (10 §2), ends NOT_SENT (08 §Order, T-FSM-233). Only a create ends so: a withdrawn cancel or change releases nothing. The refusal record is the evidence, and the reservation is released in full |
-| An order that comes back after its end (ADR-0041) | `OrderAcked` or `ExecutionConfirmed` | Its end was wrong (08 T-FSM-312). It holds its reservation again at once, for what can still fill, also when that takes committed risk above the capital: the invariant below then blocks entries. The engine cancels the order |
+| An order that comes back after its end (ADR-0041) | `OrderAcked` or `ExecutionConfirmed` | Its end was wrong (08 T-FSM-312, T-FSM-367). It holds its reservation again at once, for what can still fill, also when that takes committed risk above the capital: the invariant below then blocks entries. The engine cancels the order |
 | The venue shows more contracts than the order counts, or a correction takes its end back (ADR-0051) | `OrderAcked` or `OrderUnknown` | The reservation rises for those contracts, at the approved amount for each, also when that takes committed risk above the capital: the invariant below then blocks entries (08 §Order, T-FSM-362) |
 | Fill | — | The filled part of a reservation becomes the committed risk of the open allocation |
 | Boot | — | Committed risk is rebuilt from allocations, reservations and watches in the journal. No approval until every venue is past SYNCING and its summary is fresh |
@@ -271,6 +293,9 @@ the new total counts them. A change that breaks a row is refused with that row's
 the order stays as it is. The raised reservation is journaled in `OrderReplaceRequested`. It falls back
 only when the venue refused the change (T-FSM-038) or it was withdrawn before its release (T-FSM-252);
 while it is unanswered or unsettled the higher amount stays.
+"More" and "higher" are measured against the smallest terms that may be in force at that moment (08 "What counts as more",
+ADR-0056). The approval of such a change names the order and its new terms. It holds for this change alone and expires
+like an ApprovedIntent.
 
 ## 6. Manual orders (REQ-RSK-007)
 
@@ -278,6 +303,11 @@ The owner chooses the quantity. The RiskAuthority checks it against every row of
 first (the per-trade risk budget is a sizing rule for automated entries and is shown in the
 ticket as information). A broken rail refuses the order with its reason; the quantity is never
 changed. Preflight (19) runs the same checks and shows each one before the owner confirms.
+
+**A manual entry has a limit price (ADR-0056; the owner decides).** A market buy names no price, so nobody can say what it
+costs at most, and the rows on cost, buying power and committed risk cannot be judged. So the ticket offers no market
+order for an entry. One that comes all the same is refused with `POSITION_COST_EXCEEDED`, whose text says to give it a limit.
+An exit can still be a market order.
 
 The ticket names the wealth plan the trade counts toward: by default the active plan, or none. The
 choice is stored with the order (§5). It changes no quantity and refuses no order, also when the
@@ -303,7 +333,7 @@ the plan's book is not opened in that environment, it says that the result will 
 |---|---|
 | T-RSK-001 | An intent whose terms differ from its proposal is refused; the account cannot be called without an `ApprovedIntent` (compile-fail test) |
 | T-RSK-002 | Property: for every capital, fraction, price, multiplier and stop, `qty × loss_per_unit ≤ risk_budget`; for every stage capital and every amount in use, `qty = min(qty_risk, qty_plan)`; an entry that §4 refuses on `qty_risk` is refused with every plan |
-| T-RSK-003 | Property: rounding is down; a result below one contract is NO_TRADE, and its evidence names both quantities and which one decided; a one-tick move voids the intent |
+| T-RSK-003 | Property: rounding is down; a result below one contract is NO_TRADE, and its evidence names both quantities and which one decided; a move of more than one tick voids the intent (ADR-0056) |
 | T-RSK-004 | Property: cost never exceeds the cost bound or buying power; each refusal carries its evidence; a change that adds exposure to a manual entry or a spread is judged for the new total before it is sent, on an automated entry more quantity or a higher limit, each by itself, is refused with `INTENT_TERMS_CHANGED`, and a refused change leaves the order and its reservation as they were (§5) |
 | T-RSK-005 | Replay of a losing streak: committed risk never exceeds risk capital, in each account and each book by itself; reservations survive a restart; nothing is released on a timeout. Two accounts trade on one plan: neither uses the capital of the other, and what the plan has in use is the sum of both. The daily loss of §4 counts a closing fill at once, refuses at the limit, and never holds an exit back |
 | T-RSK-006 | An expired intent is refused; the account cannot alter a term |

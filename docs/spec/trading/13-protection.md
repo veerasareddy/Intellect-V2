@@ -30,8 +30,8 @@ executable_sell_qty = Σ remaining_qty over every DISTINCT native sell order of 
 was sent yet, because the core may release it at any moment. A withdrawn cancel changes nothing: its
 order counts as before. An order that the owner resolved off-platform counts until its watch ends,
 because it can still fill. An order leaves the sum only when it is NOT_SENT, or terminal with every
-execution in the ledger (08 §Order). An order that comes back after that counts again at once, and the
-engine cancels it (08 T-FSM-312).
+execution in the ledger (08 §Order). An order that comes back after that, or that the owner has made larger at the
+broker after it had filled, counts again at once, and the engine cancels it (08 T-FSM-312, T-FSM-367; ADR-0056).
 
 - `uncovered > 0` → GAP: place or resize now (REQ-PRT-001), as far as there is room (below).
 - `uncovered < 0` → the excess rule below (REQ-PRT-003).
@@ -49,11 +49,29 @@ engine cancels it (08 T-FSM-312).
   long. The usual cause is a sale by the owner at the broker. The rule takes the ledger's long, which
   moves on executions; a position snapshot alone starts no cancel.
 - **Sell bound (R09, REQ-PRT-017).** `sell_bound = ledger_long` (execution-confirmed), further
-  limited by `broker_long` **only when** that broker position was observed after the last
-  execution on the ExposureKey. A snapshot older than the newest fill never blocks protection:
+  limited by `broker_long` **only when** that broker position was asked for, or was sent by the venue unasked and came,
+  after the report of the last execution on the ExposureKey (ADR-0056). A snapshot that came before that report never blocks protection:
   BUY 200 confirmed with the last snapshot still showing 0 → protective SELL 200 goes out at
   once, and the trace records `bound_source=ledger, snapshot_stale`. A fresh snapshot below the
   ledger caps new sells at the broker quantity and starts RECONCILING.
+- **A position below the ledger goes on limiting (ADR-0056),** for every sell. Example: the ledger says 11, the venue names 10, and
+  10 are sold → nothing more is sold until a newer position is here. In doubt a sale counts as not contained in the position, and a
+  buy as contained.
+  - **It begins** with a position below the ledger's long that was asked for after the report of the last execution on the key had
+    come, or that the venue sent unasked and that came after that report. **It ends** only with a later answer that was asked for
+    after the report of the last execution had come. An answer asked for earlier, or a position sent unasked, can lower the bound,
+    but never raises it or ends the limit. Neither does one that does not name the contract (09 §5), a lost link or a new sign-in.
+  - **The bound** is the smaller of two, and never below zero: the ledger's long; and that position, less every sale whose report
+    came after the answer, plus every buy whose report came after it and which the venue's own time puts later than the second in
+    which the answer came. A buy without such a time is not added. A correction that lowers the long counts as a sale, and one that
+    raises it is not added; but when it takes back something that was counted here, that count goes.
+  - **The position is asked for** at once when the limit begins and after each execution while it lasts, and then every
+    `venue.reconcile_interval_s`.
+  - **When the limit alone takes the room,** CRITICAL `position.exit_not_closed` names no sell, but both figures, what the ledger
+    holds and what the broker named, and since when no newer answer has come. For protection `protection.gap` says the same.
+  - **Known limits.** A sale and a buy that are missing at once can cancel each other out; then the position is not below the ledger
+    and no limit begins. After a restart the limit is gone, because no record holds the position; there every new sell waits for
+    the position first (08 §Venue connection).
 - A partially filled protective order is live coverage for its remaining quantity
   (REQ-PRT-002). V1 once recorded such an order as terminal, which let a second sell stack.
 - Exits are not subtracted twice: `open_qty` already reflects confirmed exit fills.
@@ -70,8 +88,13 @@ allocation's `open_qty` less every sell that counts against it, and the sell bou
 less every sell on it. The order that the new one replaces, or that is changed in place, is left out of
 both sums. For the creation of the new order, the old one counts until it is dead. An order of an exit and a protective sell are written for the quantity that is
 needed or for the room, whichever is smaller. When there is no room, the exit is HELD and protection
-waits, each with CRITICAL that names the sells that take the room (§5, 08 T-FSM-045). A quantity that
+waits, each with CRITICAL that names the sells that take the room, or the position of the venue that limits it (§5, 08 T-FSM-045). A quantity that
 a protective sell leaves uncovered for want of room stays a GAP, with the same alert.
+
+**After a start or a reconnect (ADR-0056)** nobody knows the owner's own sells before the first list of orders and the position asked for since then
+are here. So there is no room for a new protective sell until then; an exit waits for the position, and for the list a stated time only (08 §Venue connection).
+The engine's own working sells stay and still count as cover. A position without a working sell has no target at the broker in
+that time. Its stop is watched, and its sale can wait.
 
 **A sell that cannot be attributed (ADR-0041)** is one that no order record names. It counts in full
 against **every** open allocation of its ExposureKey.
@@ -141,7 +164,7 @@ Rules for every venue:
 
 Unknown state places nothing and names the missing evidence (REQ-PRT-005):
 `PROTECTION_STATE_UNKNOWN:{no_target | no_contract_mapping | venue_not_syncing | order_unknown |
-late_fill_watch}`.
+late_fill_watch | no_order_list}`. `no_order_list` is the missing list or position after a start or a reconnect (§1, ADR-0056).
 
 **Session guard (ADR-0041).** No protective sell, no quick or slow try and no ladder starts outside the
 session of the contract (11 §1). Before the session opens the obligation stands, named
@@ -260,7 +283,8 @@ lock.
 | MKT | Market order | after RUNG3, or immediately when evidence is missing |
 
 Missing evidence → MKT now, named: `LADDER_SKIPPED:NO_FRESH_BID`,
-`LADDER_SKIPPED:NO_VALID_RUNG_PRICE`, `LADDER_TO_MKT:POSITION_NOT_SEEN`. A rung the venue does
+`LADDER_SKIPPED:NO_VALID_RUNG_PRICE`. What is held is what the ledger says (ADR-0056). The table shows three reprices, the
+default of `ladder.reprices`; with another value the market order follows the last one (08 §Stop ladder). A rung the venue does
 not accept goes to MKT immediately. Before a MKT flatten, every other working sell of the
 allocation is cancelled and confirmed dead; if one cannot be confirmed dead, the market sell
 is refused with `MARKET_SELL_REFUSED_LIVE_SELL` (prevents the V1 oversell S868B3C1E). Ladder
@@ -290,17 +314,23 @@ at the step it held:
 | Cause | It goes on when |
 |---|---|
 | A sell of the engine is UNKNOWN, or resolved off-platform under its late-fill watch | It is terminal with evidence, found working (then it is cancelled), or its watch has ended |
-| There is no room under the sell bounds, because a sell the engine did not send or one of another trade can still fill (§1) | There is room |
+| There is no room under the sell bounds, because a sell the engine did not send or one of another trade can still fill, or because the venue named a position below the ledger (§1, ADR-0056) | There is room |
+| The contract is set apart (`SELL_OVERLAP`, the excess rule of §1, ADR-0056). The usual cause is a sell of the owner's at the broker, and only the owner can end it | It is no longer set apart |
 | The venue is DOWN | It is at least SYNCING |
+| After a start or a reconnect the venue's position or its first list of orders is not here (`VENUE_NOT_READY`, 08 §Venue connection, ADR-0056) | The venue has named the position in answer to a question asked since the return, and the list is here or its time has passed; or the owner orders a flatten and confirms it (§5c) |
 | The account's submit hold: an earlier submit on the account has no reply (05 §1a) | The comparison of 05 §1a has run |
 | No durable record can be written (`NO_DURABLE_RECORD`) | A writer answers again, or `ladder.round_pause_ms` has passed |
-| The re-check before dispatch refused the order for another reason than its record, the venue or the hold, for example the sell bound of a position snapshot that came in between | `ladder.round_pause_ms` has passed |
+| The re-check before dispatch refused the order for another reason than its record, the venue or the hold, for example a second time in a row for the sell bound of a position snapshot that came in between, or for `SELL_OVERLAP`. The first refusal for one of these two gives one try without a pause (08 §Stop ladder "The one try", ADR-0056) | `ladder.round_pause_ms` has passed |
 
 - A cancel without an answer becomes UNKNOWN after `venue.{venue}.ack_timeout_ms` (08 §Order).
 - A cancel that the venue refuses while the order still works is decided again every
   `ladder.rung_interval_ms`, with the same alert.
 - An order the owner resolved off-platform can still fill. It never lets a step start before its watch
-  has ended.
+  has ended. Only the venue's word or the end of the contract ends that watch (08 T-FSM-162, 168, 169), so the exit can stay
+  HELD until then: a second sell could sell twice. The same holds while a sale of the owner at the broker is assigned to no trade
+  and keeps a lost sell of the engine unknown. A confirmed flatten does not end this wait either. The page and the alert say what
+  frees the exit: the venue's word or, for such a sale, assigning it. For a lost sell they say: "Intellect cannot sell while this
+  order may still fill. To close the position now, sell at the broker. If the lost order fills after that, you are short." (ADR-0056)
 
 ## 5b. Rounds (ADR-0041)
 
@@ -396,6 +426,15 @@ is later. An exit decision that the journal does not show as older than the owne
    position is flat and no sell can still fill, when an accepted limit exit ordered after it replaced it, when the owner set
    USER_MANAGED after it or cancelled an order of its ladder, or when the session closed. While nothing is open the flatten
    waits; the next entry fill goes to it, not to protection.
+   - **A flatten while the broker has not said what is held (ADR-0056).** After a start or a reconnect an exit can be HELD
+     because the venue has not named the position (08 §Venue connection). A flatten that the owner orders then
+     goes at once, after this confirmation: "The broker has not confirmed what you hold. If you already sold there, this
+     sale opens a short position." Without the confirmation it waits like every exit.
+     Flatten all asks once, with the same words and with each position that waits for this reason by name. Without the confirmation
+     these wait, and the others are sold.
+     When a position begins to wait for this reason after the command was given, the page asks then, by itself, once for all that wait.
+     The confirmation holds until the engine stops, also over a further return of the link. After a restart the flatten is taken up
+     again without it.
 10. **A limit exit that still waited when the engine stopped** is not taken up again. No order of it
     exists, and its price may be old. CRITICAL `position.exit_not_closed` says so.
 

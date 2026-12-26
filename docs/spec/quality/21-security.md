@@ -73,6 +73,13 @@ first instance always answers, also while it updates its data. If the request fi
 ends the other process. The new process of a Restart is not a second start: it waits up to 30 s for the
 lock and leaves no request (08 T-FSM-325, T-FSM-326).
 
+**When the lock file is taken away while the app runs (ADR-0056).** Somebody can delete or replace `instance.lock` by hand.
+A second Intellect could then start on the same data. So the watch for the request file, which looks into this folder
+anyway, also compares the file under that name with the one that this process holds. When there is none, or another one,
+no new exposure is taken until the app is started again (`INSTANCE_LOCK_LOST`, 16 §7), and CRITICAL
+`engine.instance_lock_lost` says so. Exits, protection and cancels go on. The app does not make the file again: a second
+Intellect could hold the new one already.
+
 ## 4. The app bridge (REQ-SEC-002)
 
 - **No network surface.** The engine binds no port and accepts no connection. There is no
@@ -99,6 +106,9 @@ lock and leaves no request (08 T-FSM-325, T-FSM-326).
 - Session lifetime 12 h (configurable 1–24 h), sliding on activity. When it ends the app locks
   and asks for the password again. Locking, like closing the window, never stops the engine:
   protection and exits keep running (REQ-REL-004).
+- **What activity is (ADR-0056).** A command of the owner, or a question that a page asks because the owner did something. What
+  a page asks by itself is none: every question about the market, a question that a page repeats or asks again after a
+  silence of the link, the heartbeat, and any message of a topic. Otherwise a page that is left open would never lock.
 - Sign out ends the session in the engine.
 - Commands are accepted only through the bridge of §4 and only while a session is open, except the
   ones 19 §1 names for the locked app. Quit from the tray on a locked app therefore asks for the password

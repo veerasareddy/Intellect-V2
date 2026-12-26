@@ -73,6 +73,7 @@ What ADR-0042 changed on a page:
 | Wealth | The owner opens a plan's book here. Opening, adjusting, resetting and repairing ask for re-authentication (21 §5). An opening and a reset are refused while a trade on the plan is unfinished (15 §6), and the page names the trades. The reset dialog shows the book capital of that moment and says that the held money of the weeks before is traded again. The withdrawal dialog shows the plan's figure as the planned amount | REQ-WM-013, REQ-WM-014 |
 | Trade Story | A sized Decision shows the plan step: plan, week, milestone, stage capital, what was in use, both quantities and which one decided; or "plan not connected"; or the cause of an unknown stage | REQ-SIG-006, REQ-UI-052 |
 | Manual, Spreads | The ticket names the wealth plan the trade counts toward, by default the active plan, or none, and shows the plan's free capital as information. It changes no quantity. While the plan's book is not opened, the ticket says that the result will not count | REQ-SPR-010, REQ-RSK-007 |
+| Positions, Manual | While the broker has not said what is held, Flatten asks: "The broker has not confirmed what you hold. If you already sold there, this sale opens a short position." Flatten all, also by its key, asks once with the same words and names each position that waits for this reason. Without the yes these wait, and the others are sold. When a position begins to wait for this reason after the command was given, the page asks then, by itself, once for all that wait (ADR-0056; the owner decides) | 13 §5c |
 | Positions, Manual | Modify of an automated entry shows a larger quantity and a higher limit as disabled, with the reason: "The engine sized this entry. To buy more, place your own order beside it. To pay more, cancel it and place your own order." | REQ-UI-025, REQ-RSK-001 |
 | Config | The setting for the weekly roll day is gone; a week completes with a posting | REQ-WM-013 |
 
@@ -198,7 +199,8 @@ Wealth (tracker).
 or 🧪 SIM, red `REAL ORDER` for a live account) → strip shows the order with its destination,
 then the position → exit with `X` or the strip button. Manual orders follow the manual route,
 not Auto Dry Run (16 DRY-9). Manual positions are USER_MANAGED unless TRG or PROTECTION_ONLY
-was chosen. With TRG off the ticket says that nothing will protect the position.
+was chosen. With TRG off the ticket says that nothing will protect the position. An entry is always a limit order
+(30 §6, ADR-0056; the owner decides).
 
 **F5 Spread trade.** Spreads (Quick spread, REQ-UI-028) or Manual (MULTI ticket) → structure,
 side, delta, width → quantity entered by the owner and checked by the RiskAuthority

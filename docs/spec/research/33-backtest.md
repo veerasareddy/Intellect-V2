@@ -150,7 +150,8 @@ whether it is played or stepped through (§1).
    not HALTED. Both are judged again when the old process is about to end. If a linked account is not flat
    then, for example after "Quit anyway", or the platform is HALTED, the new process starts normally instead
    and says why the session was not loaded (`not_loaded` of the topic `player`, 19 §4). It does the same when the owner's data cannot be
-   copied or read (point 2), or would first have to be brought to the schema of this build. While a session is loaded no other one can be:
+   copied or read (point 2), or would first have to be brought to the schema of this build, or when the folder of the run
+   cannot be made (`SESSION_NOT_LOADED`, ADR-0056). While a session is loaded no other one can be:
    the owner leaves first, because the accounts and the safety state are read only by a normal start (ADR-0055). LOAD is a Restart (08 §Platform mode): the shell gives the new
    process the session, the starting capital and the choice of point 3, which are stored nowhere. The new process holds the lock on
    the data folder, connects no broker, and asks for the sign-in like every start. While a broker is linked,

@@ -421,14 +421,20 @@ Scanners and strategies share one record shape and one lifecycle (08, definition
 |---|---|---|
 | `id` | ScannerId or StrategyId (05 §1) | Immutable. Assigned at creation, unique for the life of the install, never reused. Config keys, journal records, trades, decisions and alert routes use the id and never the name |
 | `kind` | `SCANNER` or `STRATEGY` | Fixed at creation. A scanner has no sub-kind (§1) |
-| `name` | Display name | Changes with Rename only. Two definitions may share a name; the UI shows the id suffix |
+| `name` | Display name | Changes with Rename only. Two definitions may share a name; the UI shows the id suffix. It has at least one letter or digit and at most 80 characters (ADR-0056) |
 | `version` | DefinitionVersion | A new version for every applied change. **A version is never edited or deleted** (REQ-STU-001, REQ-STU-011) |
 | `cause` | Why the version exists | `OWNER_EDIT`, `ROLLBACK`, `RESTORE`, `IMPORT` or `TEMPLATE` |
 | `state` | DRAFT, ACTIVE, PAUSED or ARCHIVED | Held in the journaled lifecycle record, separate from config values (§9.7) |
 | `origin` | `USER`, `TEMPLATE` or `IMPORT` | A TEMPLATE is an ordinary definition (REQ-STU-017) |
 | `body` | The validated definition (§1 for scanners, §4 for strategies) | Validated against the catalogue version it names |
 | `catalogue_version` | Rule catalogue version used to validate it | A definition naming a primitive removed from a later catalogue is refused at the next apply with `RULE_UNSUPPORTED`; it never silently changes meaning |
-| Live approval | For each strategy version: approved for live entries, or not | A version without approval runs in Dry Run only and is labelled `DRY RUN ONLY`. Every edit is a new version, which starts unapproved (16 §8, REQ-RSH-006, REQ-UI-059) |
+| Live approval | For each strategy version: approved for live entries, or not | A version without approval runs in Dry Run only and is labelled `DRY RUN ONLY`. Every edit is a new version, which starts unapproved (16 §8, REQ-RSH-006, REQ-UI-059). A new version of a scanner that the strategy listens to ends the approval (16 §8, ADR-0056; **the owner decides**) |
+
+**A stored body that a build cannot read (ADR-0056).** Every build reads the bodies that earlier builds have stored; a test
+keeps one of each form. A body that it cannot read all the same, for example one of a newer build, is never guessed.
+The definition keeps its state and is set aside: the plan names it as paused, nothing of it runs, and the Studio shows its id,
+its version and the reason. A strategy that listens to such a scanner waits with it. Open trades go on by their receipt.
+
 Starter scanners and strategies ship as TEMPLATE definitions. Archiving one is permanent for that
 install: an app update never re-adds, overwrites or re-enables it (REQ-STU-017).
 
@@ -518,7 +524,12 @@ and no tag filter: the list is explicit.
 1. **Draft.** The owner edits a DRAFT. Nothing runs.
 2. **Validate.** ConfigAuthority checks schema, bounds, catalogue version, references, limits and
    capacity (§9.10) and venue capability. Failure gives `CONFIG_VALIDATION_FAILED` with the named
-   reason and evidence; nothing changes.
+   reason and evidence; nothing changes. Too little capacity has its own code, `SLOT_CAPACITY_EXCEEDED`: Validate says in
+   advance what the activation would say, and the activation decides (ADR-0056).
+   - All problems of a draft are named together. Three come alone with their own code: a condition that the catalogue
+     does not know, a wrong value in a condition, and an instrument out of scope (ADR-0056).
+   - A scanner draft is refused here too when it would move an ACTIVE or PAUSED strategy that listens to it to another
+     instrument or side (ADR-0056).
 3. **Preview.** The engine replays the draft over recorded sessions, read-only: no order, no
    message, no subscription change. It returns what would have fired and each condition's value.
    Apply is refused without a preview of that exact draft hash (`PREVIEW_REQUIRED`). Preview always
@@ -630,7 +641,8 @@ reason, and the UI shows it.
 There is no count limit on definitions. The limits are:
 - **Catalogue bounds, at Validate.** A scanner or a gate beyond
   `studio.max_conditions_per_scanner`, or a group nested beyond `studio.max_group_depth`, is
-  refused with `CONFIG_VALIDATION_FAILED` and the numbers.
+  refused with `CONFIG_VALIDATION_FAILED` and the numbers. They count for a draft at Validate and at Apply. A lower limit
+  stops nothing that runs, and a paused definition can be resumed (ADR-0056).
 - **Provider capacity, at activation.** Activating a definition is refused when the active plan
   would then need more market-data subscriptions than the provider's certified capacity (31),
   after the subscription priority rules (11 §3) are applied (`SLOT_CAPACITY_EXCEEDED`), naming
