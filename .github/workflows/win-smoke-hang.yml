@@ -1,0 +1,162 @@
+# TEMPORARY. For the branch `win-smoke-hang`, which is never merged. It opens the app's window, on the
+# runners only. Each installer is built once from its own commit. Then new machines run the smoke test
+# on it, up to five times each, and the job's own log says every 5 seconds what runs on the machine.
+# `main` is the control: the same, without M1-98.
+#
+# A lost machine uploads nothing, so nothing is kept in a file. The guard ends a run that takes longer
+# than four minutes, or that leaves less than 700 MB of memory, before the machine is lost.
+name: win-smoke-hang
+on:
+  push: { branches: [win-smoke-hang] }
+permissions: { contents: read }
+jobs:
+  build:
+    name: build (${{ matrix.variant }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { variant: m1-98, commit: 0888d01a2a77600113f1e82238b702acc3dd33f7 }
+          - { variant: main, commit: 224ad70c72a6c463c9806b686fb61293d92749e2 }
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env: { CARGO_TAURI_VERSION: 2.13.1 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: "${{ matrix.commit }}" }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 22 }
+      - run: npm ci
+        working-directory: ui
+      - run: rustup toolchain install
+      - id: tauri-cli
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-tauri*
+          key: tauri-cli-${{ env.CARGO_TAURI_VERSION }}-windows-2025
+      - if: steps.tauri-cli.outputs.cache-hit != 'true'
+        run: cargo install --locked tauri-cli@${{ env.CARGO_TAURI_VERSION }}
+      - run: cargo xtask release
+      - shell: bash
+        run: |
+          mkdir out
+          cp target/installers/*_OWNER-BUILD.msi target/installers/SHA256SUMS target/debug/xtask.exe out/
+          ls -l out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: "app-${{ matrix.variant }}", path: out, retention-days: 1 }
+  smoke:
+    needs: build
+    name: smoke (${{ matrix.variant }} ${{ matrix.machine }})
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [m1-98]
+        machine: [1, 2, 3, 4, 5]
+        include:
+          - { variant: main, machine: 1 }
+          - { variant: main, machine: 2 }
+    runs-on: windows-2025
+    timeout-minutes: 35
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 22 }
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with: { name: "app-${{ matrix.variant }}", path: app }
+      - name: up to five runs, watched
+        shell: pwsh
+        timeout-minutes: 30
+        run: |
+          $ErrorActionPreference = 'Continue'
+          # The watch has to run on when the machine has no time for anything else.
+          (Get-Process -Id $PID).PriorityClass = 'High'
+          $ours = 'intellect-v2', 'msedgewebview2', 'msiexec', 'xtask', 'powershell', 'WerFault'
+          $cores = [Environment]::ProcessorCount
+          function Say($text) { [Console]::Out.WriteLine($text); [Console]::Out.Flush() }
+          # Neither WMI nor a performance counter: both can be what hangs.
+          function FreeMB {
+            [GC]::Collect()
+            $memory = [GC]::GetGCMemoryInfo()
+            [int](($memory.TotalAvailableMemoryBytes - $memory.MemoryLoadBytes) / 1MB)
+          }
+          $script:before = @{}
+          function Look($after, [switch]$all) {
+            $list = foreach ($p in [Diagnostics.Process]::GetProcesses()) {
+              $cpu = 0.0; try { $cpu = $p.TotalProcessorTime.TotalSeconds } catch {}
+              $began = ''; try { $began = $p.StartTime.ToString('HH:mm:ss') } catch {}
+              $last = $script:before["$($p.Id) $began"]
+              [pscustomobject]@{
+                key = "$($p.Id) $began"; id = $p.Id; name = $p.ProcessName; began = $began; cpu = $cpu
+                used = $cpu - $(if ($null -eq $last) { 0 } else { $last }); new = $null -eq $last
+                mb = [int]($p.PrivateMemorySize64 / 1MB); handles = $p.HandleCount; threads = $p.Threads.Count
+              }
+            }
+            $script:before = @{}; foreach ($one in $list) { $script:before[$one.key] = $one.cpu }
+            $handles = ($list | Measure-Object handles -Sum).Sum
+            Say ("-- {0} after {1} s: {2} MB free, {3} processes, {4} handles, {5} cores" -f `
+              (Get-Date -Format HH:mm:ss), $after, (FreeMB), $list.Count, $handles, $cores)
+            $most = @($list | Sort-Object used -Descending | Select-Object -First 6) +
+              @($list | Sort-Object mb -Descending | Select-Object -First 4) +
+              @($list | Sort-Object handles -Descending | Select-Object -First 2) +
+              @($list | Where-Object { $ours -contains $_.name })
+            if ($all) { $most = $list }
+            foreach ($one in $most | Sort-Object id -Unique) {
+              Say ("   {0,6} {1,-22} since {2} cpu {3,7:n1} s (+{4:n1}) {5,6} MB {6,6} handles {7,4} threads{8}" -f `
+                $one.id, $one.name, $one.began, $one.cpu, $one.used, $one.mb, $one.handles, $one.threads, `
+                $(if ($one.new) { ' NEW' } else { '' }))
+            }
+          }
+          # What the test and the app have written so far. A file that is locked is left out.
+          function Records {
+            foreach ($file in Get-ChildItem app/smoke-msi-*/* -Include *.txt, *.json, *.log -Exclude watch.log, msiexec-* -ErrorAction SilentlyContinue) {
+              Say "== $($file.Name), written $($file.LastWriteTime.ToString('HH:mm:ss'))"
+              Get-Content $file -Tail 15 -ErrorAction SilentlyContinue | ForEach-Object { Say "   $_" }
+            }
+            foreach ($file in Get-ChildItem "$env:TEMP/intellect-smoke-*/data/logs/*" -ErrorAction SilentlyContinue) {
+              Say "== $file"
+              Get-Content $file -Tail 40 -ErrorAction SilentlyContinue | ForEach-Object { Say "   $_" }
+            }
+            Get-ChildItem "$env:TEMP/intellect-smoke-*/data" -ErrorAction SilentlyContinue |
+              ForEach-Object { Say "   data: $($_.Name) $($_.Length) $($_.LastWriteTime.ToString('HH:mm:ss'))" }
+          }
+          function Parents {
+            foreach ($p in Get-Process -Name $ours -ErrorAction SilentlyContinue) {
+              $parent = $null; try { $parent = $p.Parent.Id } catch {}
+              Say "   $($p.Id) $($p.ProcessName) child of $parent"
+            }
+          }
+          $msi = (Get-ChildItem app/*_OWNER-BUILD.msi).FullName
+          $failed = $false
+          foreach ($run in 1..5) {
+            Say "######## run $run of ${{ matrix.variant }} ${{ matrix.machine }}"
+            $test = Start-Process app/xtask.exe -ArgumentList 'smoke', "`"$msi`"" -NoNewWindow -PassThru
+            $null = $test.Handle
+            $time = [Diagnostics.Stopwatch]::StartNew()
+            $why = $null
+            while (-not $test.WaitForExit(5000)) {
+              $after = [int]$time.Elapsed.TotalSeconds
+              Look $after
+              if ($after -gt 60 -and $after % 30 -lt 6) { Records }
+              if ($after -gt 240) { $why = 'it takes longer than 240 s' }
+              if ((FreeMB) -lt 700) { $why = 'less than 700 MB are free' }
+              if ($why) { break }
+            }
+            $after = [int]$time.Elapsed.TotalSeconds
+            if ($why) {
+              Say "######## GUARD in run ${run}: $why"
+              Look $after -all
+              Records
+              Parents
+              # A runner has nothing else of these names.
+              Stop-Process -Name xtask, intellect-v2, msedgewebview2, msiexec -Force -ErrorAction SilentlyContinue
+              Start-Sleep 5
+              Look $after
+              $failed = $true
+              break
+            }
+            Say "######## run $run ended with $($test.ExitCode) after $after s"
+            $left = Get-Process -Name intellect-v2, msedgewebview2 -ErrorAction SilentlyContinue
+            foreach ($p in $left) { Say "   still there: $($p.Id) $($p.ProcessName)" }
+            if ($test.ExitCode -ne 0) { Records; $failed = $true; break }
+          }
+          if ($failed) { exit 1 }
+          exit 0
