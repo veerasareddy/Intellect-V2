@@ -5,6 +5,7 @@ import type { PlayedSession } from '@/contract/types'
 import type { OwnerEngine } from '@/data/owner'
 import type { PlayerEngine } from '@/data/player'
 import { CommandNotes, keepKeys } from './Notes'
+import { StopQuestion } from './StopQuestion'
 import { useCommands } from './useCommands'
 import { kindText, sessionName } from './words'
 import styles from './Player.module.css'
@@ -39,17 +40,21 @@ interface LockedBannerProps {
 
 export function LockedBanner({ owner, player }: LockedBannerProps) {
   const session = useLoadedSession(owner)
-  const { busy, restarting, stuck, refused, send } = useCommands()
+  const commands = useCommands()
+  const { busy, restarting, stuck, refused, send } = commands
   if (session === null) return null
   return (
-    <div className={`${styles.banner} ${styles.locked}`} role="region" aria-label="Loaded day" onKeyDown={keepKeys}>
-      <p className={styles.line}>
-        <strong className={styles.kind}>{kindText(session.kind)}</strong> {sessionName(session.session)} is loaded. Leave ends it and needs no password. Then sign in as always.
-      </p>
-      <div className={styles.buttons}>
-        <button type="button" className={styles.leave} disabled={busy} onClick={() => { void send(() => player.leave(), true) }}>Leave</button>
+    <>
+      <div className={`${styles.banner} ${styles.locked}`} role="region" aria-label="Loaded day" onKeyDown={keepKeys}>
+        <p className={styles.line}>
+          <strong className={styles.kind}>{kindText(session.kind)}</strong> {sessionName(session.session)} is loaded. Leave ends it and needs no password. Then sign in as always.
+        </p>
+        <div className={styles.buttons}>
+          <button type="button" className={styles.leave} disabled={busy} onClick={() => { void send((token) => player.leave(token), 'LEAVE') }}>Leave</button>
+        </div>
+        <CommandNotes restarting={restarting} stuck={stuck} refused={refused} />
       </div>
-      <CommandNotes restarting={restarting} stuck={stuck} refused={refused} />
-    </div>
+      <StopQuestion {...commands} />
+    </>
   )
 }

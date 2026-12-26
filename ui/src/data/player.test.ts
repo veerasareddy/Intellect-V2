@@ -70,6 +70,25 @@ describe('playerEngine', () => {
     expect(bodies()).toEqual([{ action: 'LEAVE', token: null }])
   })
 
+  it('sends the same command again with the token of the list, under a new id and a new key', async () => {
+    let drawn = 0
+    const envelopes: { command_id: string; idempotency_key: string; body: unknown }[] = []
+    const port = playerEngine(() => true, {
+      invoke: (_command, args) => { envelopes.push(args.request as (typeof envelopes)[number]); return Promise.resolve({ command_id: 'c' }) },
+      channel: () => 0, now: () => 0, randomBytes: (length) => new Uint8Array(length).fill(++drawn), after: () => () => undefined,
+    })
+    await port?.load('sample-day', '25000', 'SHIPPED')
+    await port?.load('sample-day', '25000', 'SHIPPED', 'st_1')
+    await port?.leave('st_2')
+    expect(envelopes.map((one) => one.body)).toEqual([
+      { action: 'LOAD', session: 'sample-day', start_capital: '25000', runs: 'SHIPPED', token: null },
+      { action: 'LOAD', session: 'sample-day', start_capital: '25000', runs: 'SHIPPED', token: 'st_1' },
+      { action: 'LEAVE', token: 'st_2' },
+    ])
+    expect(new Set(envelopes.map((one) => one.command_id)).size).toBe(3)
+    expect(new Set(envelopes.map((one) => one.idempotency_key)).size).toBe(3)
+  })
+
   it('keeps the topic player: snapshot, then each change in its place', () => {
     const { port, push } = fake()
     const stop = port.player.subscribe(() => undefined)

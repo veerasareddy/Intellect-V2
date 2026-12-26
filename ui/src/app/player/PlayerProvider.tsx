@@ -2,6 +2,7 @@
 import { useState, useSyncExternalStore, type ReactNode } from 'react'
 import type { PlayerEngine } from '@/data/player'
 import { PlayerContext, type Player } from './context'
+import { StopQuestion } from './StopQuestion'
 import { useCommands } from './useCommands'
 
 const never = () => () => undefined
@@ -38,7 +39,7 @@ export function PlayerProvider({ engine, children }: { engine: PlayerEngine; chi
     stepFrom,
     drawer: drawer && loaded !== null,
     openDrawer,
-    load: (session, startCapital, runs) => { void commands.send(() => engine.load(session, startCapital, runs), true) },
+    load: (session, startCapital, runs) => { void commands.send((token) => engine.load(session, startCapital, runs, token), 'LOAD') },
     play: () => { if (!commands.busy) setStepFrom(null); void commands.send(() => engine.drive('PLAY')) },
     pause: () => { void commands.send(() => engine.drive('PAUSE')) },
     step: () => {
@@ -46,7 +47,12 @@ export function PlayerProvider({ engine, children }: { engine: PlayerEngine; chi
       setStepFrom(loaded.position)
       void commands.send(() => engine.drive('STEP')).then((accepted) => { if (!accepted) setStepFrom(null) })
     },
-    leave: () => { void commands.send(() => engine.leave(), true) },
+    leave: () => { void commands.send((token) => engine.leave(token), 'LEAVE') },
   }
-  return <PlayerContext.Provider value={value}>{children}</PlayerContext.Provider>
+  return (
+    <PlayerContext.Provider value={value}>
+      {children}
+      <StopQuestion {...commands} />
+    </PlayerContext.Provider>
+  )
 }

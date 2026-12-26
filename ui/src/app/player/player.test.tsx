@@ -61,7 +61,7 @@ describe('with no day loaded', () => {
     await type(view, 'start-capital', ' 25000 ')
     await press(view, 'Load the day')
     await press(view, 'Load the day')
-    expect(engine.load.mock.calls).toEqual([['sample-day', '25000', 'SHIPPED']])
+    expect(engine.load.mock.calls).toEqual([['sample-day', '25000', 'SHIPPED', null]])
     expect(view.textContent).toContain(RESTART)
     expect(button(view, 'Load the day').disabled).toBe(true)
     expect(banner(view)).toBeNull()
@@ -101,7 +101,7 @@ describe('with no day loaded', () => {
     expect(view.textContent).not.toContain('This day is invented.')
     await type(view, 'start-capital', '5')
     await press(view, 'Load the day')
-    expect(engine.load.mock.calls).toEqual([['r1', '5', 'OWN']])
+    expect(engine.load.mock.calls).toEqual([['r1', '5', 'OWN', null]])
   })
 
   it('says why the days cannot be listed and asks again on request', async () => {
@@ -256,7 +256,7 @@ describe('with a day loaded', () => {
 
   it('keeps Leave pressable after a refusal and shows the engine’s words', async () => {
     const engine = fake()
-    engine.leave.mockResolvedValue({ kind: 'refused', refusal: { reason_code: 'STOP_NEEDS_CONFIRMATION', message: 'confirm first', evidence: {} } })
+    engine.leave.mockResolvedValue({ kind: 'refused', refusal: { reason_code: 'BUSY', message: 'confirm first', evidence: {} } })
     const view = await mount(engine)
     await say(engine, { loaded: LOADED })
     await press(view, 'Leave')

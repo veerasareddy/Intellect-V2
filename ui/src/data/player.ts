@@ -60,11 +60,11 @@ export function playerEngine(inside: () => boolean = insideApp, transport?: Tran
     player,
     events,
     sessions: () => bridge.query('player.sessions', {}, sessions),
-    // No confirmation of a restart is asked for before M1-51, so no token is carried.
-    load: (name: string, startCapital: string, runs: PlayedWith) =>
-      control({ action: 'LOAD', session: name, start_capital: startCapital, runs, token: null }),
+    // `token`: of the list of what is open that the owner has confirmed (19 §4).
+    load: (name: string, startCapital: string, runs: PlayedWith, token: string | null = null) =>
+      control({ action: 'LOAD', session: name, start_capital: startCapital, runs, token }),
     drive: (action: 'PLAY' | 'PAUSE' | 'STEP') => control({ action }),
-    leave: () => control({ action: 'LEAVE', token: null }),
+    leave: (token: string | null = null) => control({ action: 'LEAVE', token }),
   }
 }
 

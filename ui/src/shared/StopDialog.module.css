@@ -1,0 +1,22 @@
+/* The list scrolls; the title and the two ways stay in view. */
+.dialog { width: min(640px, calc(100vw - 32px)); max-height: calc(100vh - 32px); padding: 20px 22px; color: var(--text); background: var(--bg-panel-flat); border: 1px solid var(--border-strong); border-radius: 12px; box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6); }
+.dialog[open] { display: flex; flex-direction: column; gap: var(--space-2); }
+.dialog::backdrop { background: rgba(2, 6, 14, 0.7); backdrop-filter: blur(3px); }
+.title { margin: 0; font-size: 14px; }
+.list { overflow: auto; min-height: 0; }
+.heading { margin: var(--space-3) 0 var(--space-2); font-size: 12px; }
+.note, .bad { margin: 0 0 var(--space-2); font-size: 12px; line-height: 1.5; }
+.note { color: var(--text); }
+.bad { color: var(--red); font-weight: 700; }
+.rows { margin: 0; padding: 0; list-style: none; }
+.row { display: flex; flex-direction: column; gap: 2px; padding: var(--space-2); border-bottom: 1px solid var(--border-strong); font-size: 12px; }
+.row[data-unprotected] { border: 2px solid var(--red); border-radius: 6px; margin-bottom: var(--space-2); }
+.what { font-family: var(--font-mono); font-weight: 700; }
+.id { font-family: var(--font-mono); font-size: 10px; color: var(--text-muted); overflow-wrap: anywhere; }
+.played { margin: 0; font-size: 13px; font-weight: 700; line-height: 1.5; }
+.mark { color: var(--red); letter-spacing: 1px; }
+.actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); }
+.stay, .go { padding: 7px 14px; border-radius: 8px; font-size: 12px; font-weight: 700; cursor: pointer; background: transparent; }
+.stay { color: var(--bg-panel-flat); background: var(--gold); border: 1px solid var(--gold); }
+.go { color: var(--text); border: 1px solid var(--red); }
+.stay:disabled, .go:disabled, .go[aria-disabled] { opacity: 0.5; cursor: default; }

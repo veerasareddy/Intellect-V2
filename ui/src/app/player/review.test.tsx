@@ -284,7 +284,7 @@ describe('the amount that is typed', () => {
     await type(view, 'start-capital', '2500')
     expect(view.textContent).not.toContain(UNCLEAR)
     await press(view, 'Load the day')
-    expect(engine.load).toHaveBeenLastCalledWith('sample-day', '2500', 'SHIPPED')
+    expect(engine.load).toHaveBeenLastCalledWith('sample-day', '2500', 'SHIPPED', null)
   })
 
   it('cannot be changed while a command is on its way, and its hint is tied to it', async () => {
