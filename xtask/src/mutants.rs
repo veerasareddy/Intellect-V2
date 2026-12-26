@@ -1,9 +1,12 @@
 //! The mutation run of T-TEST-013 (26 §1 layer 5, ADR-0026). `cargo-mutants` turns each comparison of
 //! the evaluator and of the exit rules around, one at a time, and the tests of the crate have to
-//! fail each time. It sees no comparison inside a macro, `matches!` too.
+//! fail each time. It does not look everywhere: into no macro, `matches!` too, and into no function
+//! named `new`. So its list is held against what is written.
 
 use crate::NOT_FROM_CARGO;
+use crate::arch::durable_command::{outside_tests, sources};
 use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::ffi::OsStr;
 use std::fs;
@@ -20,7 +23,7 @@ struct Group {
     /// Only tests with this in their name run. Fewer tests can miss a mutant and never catch one
     /// that all of them would miss.
     tests: &'static str,
-    /// A run that finds fewer comparisons than this has lost some.
+    /// A run that finds fewer changes than this has lost some.
     least: usize,
     equivalents: &'static [Equivalent],
 }
@@ -44,6 +47,7 @@ const GROUPS: [Group; 2] = [
     },
 ];
 
+/// Beside them the tool also leaves out fields that a `..` would fill, and no pattern stops that.
 const COMPARISONS: &str = "replace (<|<=|>|>=|==|!=) with ";
 
 const OUT: &str = "target/mutants";
@@ -85,6 +89,7 @@ fn run_group(
         let said = String::from_utf8_lossy(&list.stderr);
         return Err(format!("xtask: `cargo mutants --list` failed: {said}"));
     }
+    nothing_is_hidden(&list.stdout, root, group)?;
     let of_part = expected(&list.stdout, root, group, part)?;
 
     let out = root.join(OUT).join(group.name);
@@ -116,7 +121,7 @@ fn run_group(
         .map_err(|error| format!("xtask: `cargo mutants` ended with {status}: {error}"))?;
     judge(&outcomes, root, group.equivalents, of_part)?;
     let name = group.name;
-    println!("xtask: {name}: each of {of_part} comparisons that were turned around fails a test");
+    println!("xtask: {name}: each of {of_part} changes fails a test");
     Ok(())
 }
 
@@ -139,6 +144,128 @@ fn modules_are_there(root: &Path, group: &Group) -> Result<(), String> {
         )),
         None => Ok(()),
     }
+}
+
+/// How many comparisons stand in a line of a file.
+type Places = BTreeMap<(String, usize), usize>;
+
+/// The tool says nothing about what it does not see or is told to skip. So each line has to have as
+/// many comparisons in its list as are written there, and no more.
+fn nothing_is_hidden(list: &[u8], root: &Path, group: &Group) -> Result<(), String> {
+    let (written, seen) = (written(root, group)?, seen(list)?);
+    let places: BTreeSet<_> = written.keys().chain(seen.keys()).collect();
+    let times = |of: &Places, place| of.get(place).copied().unwrap_or_default();
+    let bad: Vec<String> = places
+        .into_iter()
+        .map(|place| (place, times(&written, place), times(&seen, place)))
+        .filter(|(_, written, seen)| written != seen)
+        .map(|((file, line), written, seen)| {
+            format!("{file}:{line}: {written} written, and the tool turns {seen} around")
+        })
+        .collect();
+    if bad.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "xtask: {}: a comparison has to stand where the tool sees it, so in no macro and in no \
+         function named `new` (T-TEST-013):\n  {}",
+        group.name,
+        bad.join("\n  ")
+    ))
+}
+
+/// The comparisons in the list. One has a mutant for each way to turn it around.
+fn seen(list: &[u8]) -> Result<Places, String> {
+    let list = json(list)?;
+    let place = |mutant: &Value| {
+        let file = mutant.get("file")?.as_str()?.to_owned();
+        let at = |what| usize::try_from(mutant.pointer(what)?.as_u64()?).ok();
+        Some((file, at("/span/start/line")?, at("/span/start/column")?))
+    };
+    let mut places = BTreeSet::new();
+    for mutant in list.as_array().ok_or("xtask: no list of mutants")? {
+        if mutant.get("genre").and_then(Value::as_str) == Some("BinaryOperator") {
+            places.insert(place(mutant).ok_or_else(|| format!("xtask: no mutant: {mutant}"))?);
+        }
+    }
+    let mut seen = Places::new();
+    for (file, line, _) in places {
+        *seen.entry((file, line)).or_default() += 1;
+    }
+    Ok(seen)
+}
+
+/// The comparisons in the files, without those of tests.
+fn written(root: &Path, group: &Group) -> Result<Places, String> {
+    let mut written = Places::new();
+    for module in group.modules {
+        let folder = root.join(CRATE).join(module);
+        let mut files = vec![folder.with_extension("rs")];
+        if folder.is_dir() {
+            files.extend(sources(&folder).map_err(|error| format!("{module}: {error}"))?);
+        }
+        for path in files {
+            let file = path.strip_prefix(root).unwrap_or(&path);
+            let is_test = |part: &OsStr| part == "tests" || part == "tests.rs";
+            if !path.is_file() || file.iter().any(is_test) {
+                continue;
+            }
+            // The tool writes a path with `/` on every system.
+            let file = file.display().to_string().replace('\\', "/");
+            let text = fs::read_to_string(&path).map_err(|error| format!("{file}: {error}"))?;
+            let code = without_text(&outside_tests(&text).join("\n"));
+            for (line, code) in (1..).zip(code.lines()) {
+                let times = comparisons(code);
+                if times > 0 {
+                    written.insert((file.clone(), line), times);
+                }
+            }
+        }
+    }
+    Ok(written)
+}
+
+/// `cargo fmt` puts a space on both sides of a comparison, and not of a `<` or `>` of a type.
+fn comparisons(line: &str) -> usize {
+    ["==", "!=", " <= ", " >= ", " < ", " > "]
+        .iter()
+        .map(|sign| line.matches(sign).count())
+        .sum()
+}
+
+/// The code without comments and without what stands in quotation marks, in the same lines.
+fn without_text(text: &str) -> String {
+    let mut code = String::new();
+    let mut rest = text;
+    while let Some(letter) = rest.chars().next() {
+        let length = if rest.starts_with("//") {
+            rest.find('\n')
+        } else if letter == '"' {
+            end_of_string(rest)
+        } else if letter == '\'' && rest.chars().nth(2) == Some('\'') {
+            rest.char_indices().nth(3).map(|(at, _)| at)
+        } else {
+            code.push(letter);
+            Some(letter.len_utf8())
+        };
+        let (read, after) = rest.split_at(length.unwrap_or(rest.len()));
+        if letter == '"' {
+            code.extend(read.chars().filter(|letter| *letter == '\n'));
+        }
+        rest = after;
+    }
+    code
+}
+
+fn end_of_string(text: &str) -> Option<usize> {
+    let mut is_escaped = false;
+    let mut letters = text.char_indices().skip(1);
+    let end = letters.find(|(_, letter)| {
+        let ends = *letter == '"' && !is_escaped;
+        is_escaped = *letter == '\\' && !is_escaped;
+        ends
+    });
+    end.map(|(at, _)| at + 1)
 }
 
 fn tool(cargo: &OsStr, root: &Path, group: &Group) -> Command {
@@ -164,7 +291,7 @@ fn expected(
     let mutants = list.as_array().ok_or("xtask: no list of mutants")?;
     if mutants.len() < group.least {
         return Err(format!(
-            "xtask: {}: only {} comparisons were found, and there are at least {}",
+            "xtask: {}: only {} changes were found, and there are at least {}",
             group.name,
             mutants.len(),
             group.least
@@ -410,6 +537,77 @@ mod tests {
         assert!(message.contains("account/ladder is gone"), "{message}");
         fs::write(modules.join("account/ladder.rs"), "").unwrap();
         assert_eq!(modules_are_there(&root.0, &GROUP), Ok(()));
+    }
+
+    #[test]
+    fn a_comparison_is_told_from_a_type_and_from_a_text() {
+        for (line, times) in [
+            ("let it = matches!(own, Some(own) if own.a != b);", 1),
+            ("0 < min && min < max", 2),
+            ("a == b || a <= c || a >= d || a > e", 4),
+            ("        < b", 1),
+            (
+                "let to = |a: Vec<Vec<u8>>| -> u8 { match a { _ => 1 } };",
+                0,
+            ),
+            ("impl<T: Into<u8>> From<T> for A<T> {", 0),
+            ("a << 1; a >> 1; a..=b", 0),
+            ("f(\"a < b \\\" == c\", '\"', '<') // a > b", 0),
+            ("f('\"') && a > b", 1),
+        ] {
+            assert_eq!(comparisons(&without_text(line)), times, "{line}");
+        }
+        let lines = "let a = \"1\n2 < 3\n\"; // 4\na < b\n";
+        let code = without_text(lines);
+        let of_lines: Vec<usize> = code.lines().map(comparisons).collect();
+        assert_eq!(of_lines, [0, 0, 0, 1]);
+    }
+
+    #[test]
+    fn t_test_013_a_comparison_that_the_tool_does_not_see_fails_the_run() {
+        const TWO: &str = "fn new() {\n    a < b && c < d\n}\n";
+        let root = Temp::new("hidden");
+        let modules = root.0.join(CRATE);
+        fs::create_dir_all(modules.join("signal/scan/tests")).unwrap();
+        fs::create_dir(modules.join("account")).unwrap();
+        let of_tests = format!("#[cfg(test)]\nmod tests {{\n{TWO}}}\n");
+        fs::write(modules.join("signal/plan.rs"), of_tests).unwrap();
+        fs::write(modules.join("signal/scan/tests/some.rs"), TWO).unwrap();
+        fs::write(modules.join("signal/scan/tests.rs"), TWO).unwrap();
+        let judge = |list: &[Value]| {
+            let list = Value::from(list.to_vec()).to_string();
+            nothing_is_hidden(list.as_bytes(), &root.0, &GROUP)
+        };
+        assert_eq!(judge(&[]), Ok(()));
+        for file in ["signal.rs", "signal/scan/gates.rs", "account/ladder.rs"] {
+            fs::write(modules.join(file), TWO).unwrap();
+            let file = format!("{CRATE}/{file}");
+            let at = |column: usize, genre: &str| {
+                json!({
+                    "file": file,
+                    "genre": genre,
+                    "span": {"start": {"line": 2, "column": column}},
+                })
+            };
+            let first = [at(7, "BinaryOperator"), at(7, "BinaryOperator")];
+            let field = [at(16, "StructField")];
+            let second = [at(16, "BinaryOperator")];
+            for (list, seen) in [
+                (vec![], 0),
+                (first.to_vec(), 1),
+                ([&first[..], &field].concat(), 1),
+                (
+                    [&first[..], &second, &[at(20, "BinaryOperator")]].concat(),
+                    3,
+                ),
+            ] {
+                let message = judge(&list).unwrap_err();
+                let line = format!("{file}:2: 2 written, and the tool turns {seen} around");
+                assert!(message.ends_with(&line), "{message}");
+            }
+            assert_eq!(judge(&[&first[..], &second].concat()), Ok(()));
+            fs::write(root.0.join(&file), "").unwrap();
+        }
     }
 
     #[test]

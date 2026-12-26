@@ -83,7 +83,8 @@ impl Held {
             refuses,
         };
         let registry = Arc::new(Registry::shipped().unwrap());
-        let books = Books::new(Box::new(feed), registry, shipped(), now);
+        let catalogue = Catalogue::shipped().unwrap();
+        let books = Books::new(Box::new(feed), registry, &catalogue, shipped(), now);
         Self { books, calls }
     }
 
@@ -352,11 +353,15 @@ fn kept(writes: &[Write]) -> Vec<(Kept, TsNs)> {
 #[test]
 fn old_bars_go_once_for_each_session() {
     let registry = Registry::shipped().unwrap();
-    let retention = Retention::new(&[], 10);
+    let catalogue = Catalogue::shipped().unwrap();
+    let retention = Retention::new(catalogue.rules(), 10);
     let mut held = Held::on_a_feed(at(9, 29, 0), false);
     let first = kept(&held.waits(at(9, 29, 0)));
-    // The contracts of SPX, and each time frame of the two instruments.
-    assert_eq!(first.len(), 1 + 2 * TIME_FRAMES.len());
+    // The contracts of SPX, and each time frame of the two instruments but that of a day: the
+    // longest condition reads more days than the calendar knows, so none of them goes.
+    assert_eq!(first.len(), 1 + 2 * (TIME_FRAMES.len() - 1));
+    let daily = |(kept, _): &(Kept, TsNs)| matches!(kept, Kept::BarsOf(_, TimeFrame::Day1));
+    assert!(!first.iter().any(daily));
     let options = |now| {
         let oldest = retention.options(&registry, UnderlyingId::Spx, now);
         (Kept::OptionsOf(UnderlyingId::Spx), oldest.unwrap())

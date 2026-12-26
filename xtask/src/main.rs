@@ -32,7 +32,7 @@ subcommands:
   mutants [<part>/<parts>]
                 turns each comparison of the evaluator and of the exit rules
                 around, one at a time, and fails when no test sees it; needs
-                cargo-mutants; `0/8` runs the first of eight parts
+                cargo-mutants; `0/12` runs the first of twelve parts
   spec-check    the specification checker; needs Node
   rebuild-projections <data directory> <folder>
                 rebuilds the database from its journal and compares every table;

@@ -1334,6 +1334,35 @@ fn t_fsm_272_a_restart_asks_for_the_sell_before_it_places_another() {
     assert_eq!(trade.restarts(), NOTHING);
 }
 
+/// 13 §3a: only what the venue has ended by itself is a refusal of these terms. Whose cancel it was
+/// stands in the journal, so a restart between the cancel and its answer does not matter.
+#[test]
+fn t_fsm_272_a_cancel_of_the_engine_is_its_own_after_a_restart_too() {
+    let placed = ["sell 4 at 1.50", "OBLIGATED 4 0 4"];
+    // An exit has cleared the target, and after the restart nothing asks for the exit any more.
+    let mut trade = Guarded::covered();
+    let (order_id, cause) = (trade.orders[1], CancelCause::StopLadder);
+    trade.does(What::Cancel { order_id, cause });
+    trade.leaves();
+    trade.restarts();
+    assert_eq!(trade.is_cancelled(2, 0), placed);
+    // This one nobody but the venue has ended.
+    trade.leaves();
+    trade.works(3, 0);
+    trade.restarts();
+    let refused = "OBLIGATED 4 0 0: VENUE_REJECTED none";
+    assert_eq!(trade.is_cancelled(3, 0), [refused]);
+    assert_eq!(trade.waits(SECOND), NOTHING);
+
+    // A larger sell was to take its place, and is not needed any more.
+    let mut trade = Guarded::covered();
+    trade.fills(1, "B", 2);
+    trade.leaves();
+    trade.restarts();
+    trade.takes_back("B", 2);
+    assert_eq!(trade.is_cancelled(2, 0), placed);
+}
+
 /// The state says what is true now, so an engine that starts anew says the same. That nothing is
 /// too much any more it says only with the list of the venue.
 #[test]

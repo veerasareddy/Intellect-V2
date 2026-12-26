@@ -513,6 +513,10 @@ mod tests {
             "INFO: the sample day of 20270310 is played; it is invented",
             "INFO::books: SPX went to Warming",
             "INFO::books: VIX went to Warming",
+            "INFO::books: not all old bars of SPX go: SPX has no session for this in its calendar, \
+             which goes from 20260102 to 20271231",
+            "INFO::books: not all old bars of VIX go: VIX has no session for this in its calendar, \
+             which goes from 20260102 to 20271231",
             "INFO::books: SPX went from Warming to Live",
             "INFO::books: VIX went from Warming to Live",
         ]);

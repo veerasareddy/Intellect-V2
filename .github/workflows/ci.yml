@@ -13,6 +13,8 @@ on:
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
+# No job writes to the repository.
+permissions: { contents: read }
 jobs:
   spec:
     runs-on: ubuntu-26.04
@@ -66,8 +68,8 @@ jobs:
           asked=true
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             changed=$(git diff --name-only --no-renames HEAD^1 HEAD -- crates/trading crates/core \
-              crates/market content/rules testdata/golden Cargo.toml Cargo.lock \
-              rust-toolchain.toml xtask/src/mutants.rs .github/workflows/ci.yml)
+              crates/market content testdata/golden xtask .cargo Cargo.toml Cargo.lock \
+              rust-toolchain.toml .github/workflows/ci.yml)
             echo "$changed"
             if [ -z "$changed" ]; then asked=false; fi
           fi
