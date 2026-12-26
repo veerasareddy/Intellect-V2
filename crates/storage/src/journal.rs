@@ -482,7 +482,7 @@ pub(crate) fn next_stream_seq(tx: &Transaction, stream: &str) -> rusqlite::Resul
     tx.query_row(next, [stream], |row| row.get(0))
 }
 
-fn insert(tx: &Transaction, seq: u64, record: &Record) -> rusqlite::Result<()> {
+pub(crate) fn insert(tx: &Transaction, seq: u64, record: &Record) -> rusqlite::Result<()> {
     let stream = record.stream.full_text();
     let stream_seq = next_stream_seq(tx, &stream)?;
     let event_type = record.event.event_type();
@@ -608,7 +608,7 @@ pub(crate) fn checked_row<T>(
 }
 
 /// Reads a whole payload. Bytes that are left over are an error.
-fn decoded(kind: EventType, payload: &[u8]) -> Result<Event, RecordError> {
+pub(crate) fn decoded(kind: EventType, payload: &[u8]) -> Result<Event, RecordError> {
     let mut from = postcard::Deserializer::from_bytes(payload);
     let event = Event::read(kind, &mut from)?;
     match from.finalize()? {
@@ -1351,7 +1351,7 @@ mod tests {
         });
         let error = run(&mut writer, &[1, 2, 3, 4]).unwrap_err();
         assert!(matches!(error, rusqlite::Error::InvalidQuery), "{error}");
-        assert_eq!(committed(&temp), [vec![], vec![]]);
+        assert_eq!(committed(&temp), [const { Vec::<i64>::new() }; 2]);
         assert_eq!(durable(&writer), 0);
 
         run(&mut writer, &[1, 2, 3, 4]).unwrap();
@@ -1998,7 +1998,7 @@ mod tests {
         assert_error(writer.wait_durable(1), panicked);
         assert_error(writer.append(record(2)), panicked);
         assert_error(writer.shutdown(), panicked);
-        assert_eq!(committed(&temp), [vec![], vec![]]);
+        assert_eq!(committed(&temp), [const { Vec::<i64>::new() }; 2]);
     }
 
     #[test]

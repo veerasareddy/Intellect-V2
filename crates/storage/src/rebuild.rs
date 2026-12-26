@@ -261,15 +261,24 @@ impl std::error::Error for RebuildError {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::journal::{CHECKPOINT_THRESHOLD, JournalWriter, Row};
+    use crate::journal::{CHECKPOINT_THRESHOLD, JournalError, JournalWriter, Row};
     use crate::open::MAIN;
-    use intellect_core::event::{
-        ConfigCause, ConfigChange, ConfigVersionApplied, Event, Stream, UpdateStateChanged,
-        WaitsFor,
+    use crate::projection::testing::trading::{
+        acked, bought, created, exec, exposure, external, filled, order_fill, order_id, planned,
+        position, px, terms, usd,
     };
-    use intellect_core::id::{EventId, IdempotencyKey};
+    use crate::projection::testing::{examples, id, record};
+    use intellect_core::event::{
+        BrokerFact, ConfigCause, ConfigChange, ConfigVersionApplied, Event, ExecutionConfirmed,
+        ExecutionCorrected, OrderCancelled, OrderReplaceRequested, OrderUnknown, ReconcileMismatch,
+        ReconcileResolved, RiskReservationReleased, Stream, UpdateStateChanged, WaitsFor,
+    };
+    use intellect_core::id::{EventId, IdempotencyKey, TradeId};
+    use intellect_core::num::Qty;
     use intellect_core::time::{MonoNs, TsNs};
+    use intellect_core::trading_types::{AckOutcome, OrderState, UnknownCause, WorkingState};
     use rusqlite::config::DbConfig;
+    use std::num::NonZeroU32;
     use std::time::Duration;
 
     /// A fresh data directory under the system's temporary folder, removed at the end of the test.
@@ -303,6 +312,15 @@ mod tests {
 
         fn writer(&self) -> JournalWriter {
             JournalWriter::start(&self.0, CHECKPOINT_THRESHOLD).unwrap()
+        }
+
+        /// Appends the events from this record on and ends the writer.
+        fn write(&self, first: u64, events: Vec<Event>) -> Result<(), JournalError> {
+            let writer = self.writer();
+            for (seq, event) in (first..).zip(events) {
+                writer.append(record(seq, event)).unwrap();
+            }
+            writer.shutdown()
         }
 
         fn new_file(&self) -> PathBuf {
@@ -340,11 +358,36 @@ mod tests {
         }
     }
 
-    const TABLES: [&str; 5] = [
+    const TABLES: [&str; 30] = [
+        "alert_inbox",
+        "allocations",
+        "broker_positions",
         "config_audit",
         "config_effective",
+        "config_receipts",
         "config_versions",
+        "decisions",
+        "definition_refs",
+        "definition_versions",
+        "definitions",
+        "evaluation_plans",
+        "executions",
+        "exposure_reservations",
         "journal",
+        "ledger_entries",
+        "ledger_lines",
+        "lots",
+        "mode_state",
+        "native_host_ids",
+        "native_order_ids",
+        "order_contract_refs",
+        "orders",
+        "owner_profile",
+        "plan_members",
+        "receipts",
+        "shield_state",
+        "trade_windows",
+        "trades",
         "update_state",
     ];
     const NONE: [&str; 0] = [];
@@ -479,6 +522,227 @@ mod tests {
         assert_eq!(temp.compare()[1], NONE);
         temp.tamper("DROP TRIGGER journal_no_update; UPDATE journal SET ts_ns = 1 WHERE seq = 500");
         assert_eq!(temp.error(), "the checksum of journal row 500 is wrong");
+    }
+
+    #[test]
+    fn t_a_007_every_table_has_a_row_that_comes_back_and_a_change_in_each_is_found() {
+        let temp = Temp::with_versions("all-tables", 5);
+        let writer = temp.writer();
+        writer.append(installed("7")).unwrap();
+        for (seq, event) in (7..).zip(examples()) {
+            writer.append(record(seq, event)).unwrap();
+        }
+        writer.shutdown().unwrap();
+        assert_eq!(temp.compare(), [TABLES.to_vec(), NONE.to_vec()]);
+
+        let whole = fs::read(temp.0.intellect_db()).unwrap();
+        for table in TABLES {
+            let db = Connection::open(temp.0.intellect_db()).unwrap();
+            let mut changes = texts(
+                &db,
+                "SELECT format('DROP TRIGGER %s', name) FROM sqlite_schema WHERE type = 'trigger'",
+            );
+            changes.push("PRAGMA ignore_check_constraints = 1".to_owned());
+            db.execute_batch(&changes.join(";")).unwrap();
+            let last_column = format!(
+                "SELECT format('UPDATE {table} SET %s = 99', name) \
+                 FROM pragma_table_info('{table}') ORDER BY cid DESC LIMIT 1"
+            );
+            let changed = db.execute(&texts(&db, &last_column)[0], []).unwrap();
+            assert!(changed > 0, "{table} is empty");
+            drop(db);
+            if table == "journal" {
+                assert_eq!(temp.error(), "the checksum of journal row 1 is wrong");
+            } else {
+                assert_eq!(temp.compare()[1], [table]);
+            }
+            fs::write(temp.0.intellect_db(), &whole).unwrap();
+        }
+    }
+
+    /// The venue can report an execution before the engine knows its order. No commit fails for
+    /// that, and the journal gives the same row again.
+    #[test]
+    fn t_fsm_243_an_execution_that_waited_for_its_order_is_one_row_live_and_rebuilt() {
+        let waits = |correction| {
+            Event::ExecutionConfirmed(ExecutionConfirmed {
+                fact: BrokerFact::Unmatched(bought(exec("E1", correction), 4, 400)),
+                trade_id: None,
+            })
+        };
+        let taken = |correction, qty: u32| {
+            let order = order_fill(OrderState::Partial, qty, Some(px(400)), 0);
+            filled(bought(exec("E1", correction), qty.into(), 400), order)
+        };
+        let known = Event::ExecutionConfirmed(taken(1, 4));
+        let corrected = Event::ExecutionCorrected(ExecutionCorrected {
+            now: taken(2, 3),
+            corrects: NonZeroU32::MIN,
+        });
+        let outside = TradeId::from_bytes(id(0x12)).unwrap();
+        let outside = Event::TradePlanned(external(outside));
+        let is_decision = |event: &Event| matches!(event, Event::DecisionRecorded(_));
+        let decision = examples().into_iter().find(is_decision).unwrap();
+        let first = "1 4 21 11 40";
+        let second = "2 3 21 11 50 corrects 1";
+        for (test, events, rows) in [
+            ("one", vec![waits(1), known.clone()], vec![first]),
+            (
+                "corrected",
+                vec![waits(1), waits(2), known.clone(), corrected.clone()],
+                vec![first, second],
+            ),
+            (
+                "external",
+                vec![waits(1), outside, known.clone()],
+                vec![first],
+            ),
+            // Only the correction waited, because it came with another id of the order.
+            (
+                "only-corrected",
+                vec![known.clone(), waits(2), corrected],
+                vec![first, second],
+            ),
+        ] {
+            let temp = Temp::new(&format!("waited-{test}"));
+            let order = vec![
+                decision.clone(),
+                Event::TradePlanned(planned()),
+                Event::OrderCreated(created()),
+            ];
+            temp.write(1, [order, events].concat()).unwrap();
+            let found = || {
+                let db = Connection::open(temp.0.intellect_db()).unwrap();
+                let sql = "SELECT concat_ws(' ', correction_seq, qty, substr(order_id, -2), \
+                           substr(trade_id, -2), ts_ns, 'corrects ' || corrects_seq) \
+                           FROM executions ORDER BY correction_seq";
+                texts(&db, sql)
+            };
+            assert_eq!(found(), rows, "{test}");
+            assert_eq!(temp.compare(), [TABLES.to_vec(), NONE.to_vec()], "{test}");
+
+            // A second order for it is a mistake of the engine.
+            let error = temp.write(20, vec![known.clone()]).unwrap_err().to_string();
+            let expected = "the journal commit failed: the order of execution E1, correction 1, \
+                            is known already";
+            assert_eq!(error, expected);
+            assert_eq!(found(), rows, "{test}");
+            assert_eq!(temp.compare()[1], NONE, "{test}");
+        }
+    }
+
+    /// What an order holds comes from its earlier records too. They count after every restart, and
+    /// the rebuild finds the same: an open change, an end that a correction takes back, and a fill
+    /// that proves it wrong.
+    #[test]
+    fn t_a_007_what_an_order_in_doubt_holds_is_the_same_after_a_restart_and_rebuilt() {
+        let in_doubt = |counted_qty, left: i128| {
+            Event::OrderUnknown(OrderUnknown {
+                order_id: order_id(),
+                cause: UnknownCause::Restarted,
+                owner_acknowledged: false,
+                host_ids: vec![],
+                counted_qty,
+                reservation: usd(left * 400),
+            })
+        };
+        let fills = |state, native, qty: u32, all, left| {
+            let order = order_fill(state, all, Some(px(400)), left);
+            Event::ExecutionConfirmed(filled(bought(exec(native, 1), qty.into(), 400), order))
+        };
+        let unknown = OrderState::Unknown(UnknownCause::Restarted);
+        let is_decision = |event: &Event| matches!(event, Event::DecisionRecorded(_));
+        let decision = examples().into_iter().find(is_decision).unwrap();
+        let begin = vec![
+            decision,
+            Event::TradePlanned(planned()),
+            Event::OrderCreated(created()),
+            acked(
+                AckOutcome::Works(WorkingState::Acked),
+                terms(10, 400),
+                "",
+                4_000,
+            ),
+        ];
+        let change = Event::OrderReplaceRequested(OrderReplaceRequested {
+            order_id: order_id(),
+            terms: terms(12, 400),
+            mark: None,
+            reservation: usd(4_800),
+        });
+        let corrected = Event::ExecutionCorrected(ExecutionCorrected {
+            now: filled(
+                bought(exec("E1", 2), 2, 400),
+                order_fill(OrderState::Cancelled, 2, Some(px(400)), 0),
+            ),
+            corrects: NonZeroU32::MIN,
+        });
+        let cancelled = Event::OrderCancelled(OrderCancelled {
+            order_id: order_id(),
+            venue_code: None,
+            venue_text: None,
+            host_ids: vec![],
+        });
+        let released = RiskReservationReleased {
+            order_id: order_id(),
+        };
+        let temp = Temp::new("in-doubt");
+        let mut next = 1;
+        // Each line is a start of the engine of its own.
+        for (events, expected) in [
+            (begin, "10 HELD"),
+            (vec![change], "12 HELD"),
+            (vec![in_doubt(10, 12)], "12 HELD"),
+            (vec![fills(unknown, "E1", 4, 4, 8)], "8 HELD"),
+            (
+                vec![cancelled, Event::RiskReservationReleased(released)],
+                "8 RELEASED",
+            ),
+            (vec![corrected], "10 RELEASED"),
+            (vec![in_doubt(4, 10)], "10 HELD"),
+            (vec![fills(unknown, "E2", 3, 5, 7)], "7 HELD"),
+        ] {
+            let count = u64::try_from(events.len()).unwrap();
+            temp.write(next, events).unwrap();
+            next += count;
+            let db = Connection::open(temp.0.intellect_db()).unwrap();
+            let sql = "SELECT concat_ws(' ', qty, state) FROM exposure_reservations";
+            assert_eq!(texts(&db, sql), [expected]);
+            drop(db);
+            assert_eq!(
+                temp.compare(),
+                [TABLES.to_vec(), NONE.to_vec()],
+                "{expected}"
+            );
+        }
+    }
+
+    /// The row of a position can begin with what the journal says of it, so the rebuild has to find
+    /// the same.
+    #[test]
+    fn a_mismatch_before_the_first_position_is_marked_live_and_rebuilt() {
+        let differs = Event::ReconcileMismatch(ReconcileMismatch {
+            exposure: exposure(),
+            broker_qty: None,
+            ledger_qty: Qty::new(4),
+            allocated_qty: Qty::new(4),
+        });
+        let agrees = Event::ReconcileResolved(ReconcileResolved {
+            exposure: exposure(),
+        });
+        let holding = Some(exposure().holding);
+        let named = Event::BrokerPositionObserved(position(holding, "735184421", 4));
+        for (test, events, reconciling) in [
+            ("differs", vec![differs.clone(), named.clone()], "1"),
+            ("agrees", vec![differs, agrees, named], "0"),
+        ] {
+            let temp = Temp::new(&format!("mismatch-{test}"));
+            temp.write(1, events).unwrap();
+            let db = Connection::open(temp.0.intellect_db()).unwrap();
+            let sql = "SELECT CAST(reconciling AS TEXT) FROM broker_positions";
+            assert_eq!(texts(&db, sql), [reconciling]);
+            assert_eq!(temp.compare(), [TABLES.to_vec(), NONE.to_vec()], "{test}");
+        }
     }
 
     /// The rows and the tables are the literal ones of the first released build, so this fails when

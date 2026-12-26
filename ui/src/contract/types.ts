@@ -514,7 +514,7 @@ export type Receipt = { receipt_id: string, trade_id: string, revision: number, 
 
 export type ReceiptStatus = { "status": "PROVISIONAL" } | { "status": "FINAL" } | { "status": "VOID" } | { "status": "REVISED", "before": ReceiptFigures };
 
-export type ReceiptFigures = { lots: Array<ReceiptLot>, entry_vwap: string, exit_vwap: string, gross: Amount, fees: Amount, fees_estimated: Amount, net: Amount, premium: Amount, return_on_premium_pct: string | null, gross_return_on_premium_pct: string | null, first_entry: string, last_exit: string, hold_s: number, };
+export type ReceiptFigures = { lots: Array<ReceiptLot>, entry_vwap: string | null, exit_vwap: string | null, gross: Amount, fees: Amount, fees_estimated: Amount, net: Amount, premium: Amount, return_on_premium_pct: string | null, gross_return_on_premium_pct: string | null, first_entry: string, last_exit: string, hold_s: number, };
 
 export type ReceiptLot = { opened_by: string, closed_by: Array<string>, qty: string, cost: string, exit_vwap: string, realized: Amount, hold_s: number, };
 

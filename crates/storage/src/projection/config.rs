@@ -1,8 +1,9 @@
 //! The configuration tables: `config_versions`, `config_audit` and `config_effective` (10 §3a).
 
+use super::{change_row, contradiction};
 use intellect_core::event::{ConfigChange, ConfigFieldsActivated, ConfigVersionApplied, WaitsFor};
 use intellect_core::time::TsNs;
-use rusqlite::{Error, Transaction, ffi, params};
+use rusqlite::{Transaction, params};
 
 /// `ts_ns` is the time of the version's record.
 pub(super) fn apply_version(
@@ -79,6 +80,19 @@ fn apply_change(tx: &Transaction, number: u64, change: &ConfigChange) -> rusqlit
     Ok(())
 }
 
+/// Rule 2 of 10 §3a: what waited is in force, so its row goes.
+pub(super) fn activate(
+    tx: &Transaction,
+    activated: &ConfigFieldsActivated,
+) -> rusqlite::Result<()> {
+    for (field, version) in &activated.fields {
+        let missing = format!("{field} has no value of configuration version {version} that waits");
+        let sql = "DELETE FROM config_effective WHERE field = ?1 AND version = ?2";
+        change_row(tx, &missing, sql, params![field, version])?;
+    }
+    Ok(())
+}
+
 /// The text of the tables, `None` when nothing waits.
 fn condition(waits_for: WaitsFor) -> Option<&'static str> {
     match waits_for {
@@ -88,38 +102,16 @@ fn condition(waits_for: WaitsFor) -> Option<&'static str> {
     }
 }
 
-/// Rule 2 of 10 §3a: what waited is in force, so its row goes.
-pub(super) fn activate(
-    tx: &Transaction,
-    activated: &ConfigFieldsActivated,
-) -> rusqlite::Result<()> {
-    for (field, version) in &activated.fields {
-        let sql = "DELETE FROM config_effective WHERE field = ?1 AND version = ?2";
-        if tx.execute(sql, params![field, version])? == 0 {
-            return Err(contradiction(format!(
-                "{field} has no value of configuration version {version} that waits"
-            )));
-        }
-    }
-    Ok(())
-}
-
-/// The record contradicts the tables, so the engine built it wrongly. It fails the commit like a
-/// constraint of a table (10 §3).
-fn contradiction(message: String) -> Error {
-    Error::SqliteFailure(ffi::Error::new(ffi::SQLITE_CONSTRAINT), Some(message))
-}
-
 #[cfg(test)]
 mod tests {
     use crate::projection::project;
+    use crate::projection::testing::rows;
     use intellect_core::event::{
         ConfigCause, ConfigChange, ConfigFieldsActivated, ConfigVersionApplied, Event, Record,
         Stream, WaitsFor,
     };
     use intellect_core::id::{EventId, IdempotencyKey};
     use intellect_core::time::{MonoNs, TsNs};
-    use rusqlite::types::Value;
     use rusqlite::{Connection, ErrorCode};
 
     fn database() -> Connection {
@@ -182,26 +174,6 @@ mod tests {
         }
         tx.commit().unwrap();
         Ok(())
-    }
-
-    /// Every row in the order of its key, a text in quotes.
-    fn rows(db: &Connection, table: &str) -> Vec<String> {
-        let sql = format!("SELECT * FROM {table} ORDER BY 1, 2");
-        let mut query = db.prepare(&sql).unwrap();
-        let columns = query.column_count();
-        let rows = query.query_map([], |row| {
-            let text = |column| {
-                Ok(match row.get(column)? {
-                    Value::Null => "NULL".to_owned(),
-                    Value::Integer(value) => value.to_string(),
-                    Value::Text(value) => format!("'{value}'"),
-                    other => format!("{other:?}"),
-                })
-            };
-            let fields: rusqlite::Result<Vec<String>> = (0..columns).map(text).collect();
-            Ok(fields?.join(" "))
-        });
-        rows.unwrap().map(Result::unwrap).collect()
     }
 
     fn tables(db: &Connection) -> [Vec<String>; 3] {

@@ -105,6 +105,11 @@ fn since_epoch(at: TsNs) -> Result<Duration, IdError> {
     Ok(Duration::from_nanos(ns))
 }
 
+/// The canonical text of a UUID: lower-case, in groups of 8, 4, 4, 4 and 12.
+pub fn canonical_text(uuid: &[u8; 16]) -> String {
+    Uuid::from_bytes(*uuid).hyphenated().to_string()
+}
+
 /// The one definition of the types that are a version-7 UUID.
 macro_rules! uuid_v7 {
     ($($(#[$doc:meta])* $name:ident;)+) => {$(

@@ -477,8 +477,13 @@ fn a_closed_output_ends_the_process_with_an_error_and_without_a_panic() {
 fn a_rebuild_removes_an_equal_file_and_keeps_and_names_one_that_differs() {
     let temp = Temp::new("rebuild");
     temp.serve(&[save(1, 15), apply(2)]);
-    let equal = "config_audit: equal\nconfig_effective: equal\n\
-                 config_versions: equal\njournal: equal\nupdate_state: equal\n";
+    let tables = "alert_inbox allocations broker_positions config_audit config_effective \
+                  config_receipts config_versions decisions definition_refs definition_versions \
+                  definitions evaluation_plans executions exposure_reservations journal \
+                  ledger_entries ledger_lines lots mode_state native_host_ids native_order_ids \
+                  order_contract_refs orders owner_profile plan_members receipts shield_state \
+                  trade_windows trades update_state";
+    let equal = format!("{}: equal\n", tables.replace(' ', ": equal\n"));
     let logs = temp.data().join("logs");
     fs::remove_dir_all(&logs).unwrap();
     for _ in 0..2 {

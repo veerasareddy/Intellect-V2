@@ -1,10 +1,11 @@
 //! The rows of 08 §Update by hand, on files of the first schema that the journal writer wrote.
 
+mod positions;
 mod undo;
 
 use super::*;
 use crate::journal::{CAPACITY, CHECKPOINT_THRESHOLD, JournalWriter};
-use crate::projection::project;
+use crate::projection::{project, testing::rows};
 use crate::read::{Configuration, ReadError};
 use crate::sql_for_tests;
 use intellect_core::event::{
@@ -202,6 +203,15 @@ fn one_more() -> Vec<M<'static>> {
     let mut migrations = MAIN.to_vec();
     migrations.push(M::up("CREATE INDEX more ON config_versions (hash)"));
     migrations
+}
+
+/// Those of the build of a changed tree, which has the name and the number of migrations of this
+/// one. The file lacks its last one.
+fn changed_tree(temp: &Temp) -> Vec<M<'static>> {
+    let (_, earlier) = MAIN.split_last().unwrap();
+    temp.edit(&format!("PRAGMA user_version = {}", earlier.len()));
+    let own = M::up("CREATE INDEX more ON config_versions (hash)");
+    [earlier, &[own]].concat()
 }
 
 /// What a test does before a step, or the error that it gives there.
@@ -458,12 +468,7 @@ fn t_fsm_331_a_known_build_that_got_a_migration_goes_the_same_way() {
     assert_not_updated(&temp, opened, &before);
 
     // One that passes the check. The journal holds the version already and takes it only once.
-    temp.edit("DROP TABLE update_state; PRAGMA user_version = 1");
-    let table = format!(
-        "CREATE TABLE update_state (id INTEGER PRIMARY KEY, installed_build TEXT NOT NULL);
-         INSERT INTO update_state VALUES (1, '{BUILD}')"
-    );
-    let migrations = [MAIN[0].clone(), M::up(&table)];
+    let migrations = changed_tree(&temp);
     let start = Start {
         migrations: &migrations,
         ..Start::of(BUILD)
@@ -1211,15 +1216,13 @@ fn t_rel_012_the_newest_two_copies_stay_and_none_goes_before_its_build_is_journa
     assert_eq!(temp.copies(), left);
 }
 
-#[test]
-fn t_rel_012_the_data_of_m0_keeps_every_row_and_its_copy_is_as_m0_left_it() {
-    let temp = Temp::new("m0");
-    let m0 = include_str!("../../../../../testdata/databases/m0.sql");
-    sql_for_tests::build(&temp.0, m0).unwrap();
+/// The data that this build left has these rows in the tables that `contents` reads, and schema
+/// version `schema`. An update keeps them all, and its copy is as that build left the file.
+fn assert_data_is_kept(temp: &Temp, sql: &str, schema: usize, rows: [usize; 4]) {
+    sql_for_tests::build(&temp.0, sql).unwrap();
     let before = contents(&temp.0.intellect_db());
-    // Of the journal and of the versions, of their changes and of what waits.
-    let rows: Vec<_> = before.1.iter().map(Vec::len).collect();
-    assert_eq!(rows, [4, 4, 3, 0]);
+    let found: Vec<_> = before.1.iter().map(Vec::len).collect();
+    assert_eq!(found, rows);
 
     let lock = InstanceLock::take(&temp.0).unwrap();
     let mut stored = None;
@@ -1229,15 +1232,37 @@ fn t_rel_012_the_data_of_m0_keeps_every_row_and_its_copy_is_as_m0_left_it() {
     });
     assert!(opened.unwrap());
     let kept = Configuration {
-        version: 4,
+        version: rows[1].try_into().unwrap(),
         body: r#"{"backups.keep":30}"#.to_owned(),
         waiting: Vec::new(),
     };
     assert_eq!(stored, Some(kept));
     let after = contents(&temp.0.intellect_db());
-    assert_eq!((before.0, after.0), (1, MAIN.len()));
+    assert_eq!((before.0, after.0), (schema, MAIN.len()));
     assert!(after.1 == before.1);
     assert!(contents(&temp.copy()) == before);
+}
+
+#[test]
+fn t_rel_012_the_data_of_m0_keeps_every_row_and_its_copy_is_as_m0_left_it() {
+    let temp = Temp::new("m0");
+    let m0 = include_str!("../../../../../testdata/databases/m0.sql");
+    assert_data_is_kept(&temp, m0, 1, [4, 4, 3, 0]);
+    // No build of M0 had an owner.
+    let reader = Reader::open(&temp.0).unwrap();
+    assert_eq!(reader.owner().unwrap(), None);
+}
+
+#[test]
+fn t_rel_012_the_data_of_schema_2_gets_the_table_of_its_owner() {
+    let temp = Temp::new("schema-2");
+    let sql = include_str!("../../../../../testdata/databases/m1-schema-2.sql");
+    assert_data_is_kept(&temp, sql, 2, [3, 3, 2, 0]);
+    let db = Connection::open(temp.0.intellect_db()).unwrap();
+    // Created at 15:01, and the code confirmed at 15:06. The set-up list is still shown.
+    let expected = "1 '01a2adb8-33e0-7b27-8246-d25e750a80c3' 1798210860000000000 \
+                    1798210860000000000 1798211160000000000 0 1";
+    assert_eq!(rows(&db, "owner_profile"), [expected]);
 }
 
 #[test]
@@ -1267,6 +1292,7 @@ fn the_messages_say_what_25_says() {
             UpdateError::NotUpdated {
                 cause: cause(),
                 earlier: None,
+                positions: Some(vec![]),
             },
             format!(
                 "the update did not work: {}. Your data is as it was before, and nothing was \
@@ -1283,10 +1309,12 @@ fn the_messages_say_what_25_says() {
                     Path::new("/x"),
                     ErrorKind::StorageFull.into(),
                 ))),
+                positions: Some(vec!["4 of X at ibkr (live)".to_owned()]),
             },
             format!(
                 "the update did not work: {}. Your data from before the update could not be put \
-                 back: cannot write the copy \"/x\": no storage space. No stop runs now. That \
+                 back: cannot write the copy \"/x\": no storage space. No stop runs now. Open \
+                 positions: 4 of X at ibkr (live). Watch them in the broker's own app. That \
                  data is in \"/backups/copy.db\". Keep it, free disk space and open this same \
                  build again. The earlier build does not help yet.",
                 cause()
@@ -1301,11 +1329,13 @@ fn the_messages_say_what_25_says() {
                     last: 171,
                     copied: 120,
                 }),
+                positions: None,
             },
             format!(
                 "the update did not work: {}. Your data from before the update was not put back: \
                  your data ends at record 171 and the copy at record 120, so your data holds \
-                 records that the copy lacks. No stop runs now. Both files stay: \
+                 records that the copy lacks. No stop runs now. Your data does not say which \
+                 positions are open. Look in the broker's own app. Both files stay: \
                  \"/intellect.db\" and the copy \"/backups/copy.db\". Keep both. The earlier \
                  build does not help; a corrected build is needed.",
                 cause()
