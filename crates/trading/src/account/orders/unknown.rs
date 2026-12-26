@@ -910,16 +910,23 @@ impl Order {
         // The number that the engine gave stays with the order through a change.
         let is_renamed = turn.wiring.capabilities.lookup != OrderLookup::ByNativeId;
         let is_open = is_renamed && self.sent_change().is_some();
-        let has_others = self.known.change_was_refused && self.host_ids().nth(1).is_some();
+        let has_others =
+            self.known.ids_before_refusal.is_some() && self.host_ids().nth(1).is_some();
         if !is_open && !(is_renamed && has_others) {
             return named.is_empty() || names_the_last;
         }
-        if answer.is_some() {
-            // The newest id decides (ADR-0053, point 14). To the letter that is so after a refused
-            // change too, although the order can then work under the id from before it.
-            return names_the_last || self.host_ids().next().is_none();
+        let names_all = self.host_ids().all(|id| named.contains(id));
+        if answer.is_none() {
+            return !is_open && names_all;
         }
-        !is_open && self.host_ids().all(|id| named.contains(id))
+        // The newest id decides (ADR-0053, point 14). One that came with a refusal or after it can
+        // be that of the refused change, and then the order can still work under an older one.
+        let before = self.known.ids_before_refusal;
+        let can_be_refused = before.is_some_and(|ids| self.host_ids().nth(ids).is_some());
+        if is_renamed && has_others && can_be_refused {
+            return names_all;
+        }
+        names_the_last || self.host_ids().next().is_none()
     }
 
     pub(super) fn release_watch(&mut self, end: OrderEnd, turn: &mut Turn) -> Result<(), IdError> {

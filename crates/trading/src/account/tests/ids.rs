@@ -232,6 +232,52 @@ fn t_fsm_038_an_end_that_brings_the_id_of_the_refused_change_ends_nothing() {
     }
 }
 
+/// The answer to a question ends the order by its newest id, but not by one that can be that of the
+/// refused change. It came with the refusal, after it, or with the end itself.
+#[test]
+fn t_fsm_038_an_answer_with_the_id_of_the_refused_change_alone_does_not_end_the_order() {
+    for lookup in [OrderLookup::ByClientRef, OrderLookup::ByHostId] {
+        for came in ["with the refusal", "after it", "with the end"] {
+            for restarts in [false, true] {
+                let (mut desk, order_id) = working_as(lookup, &["X"]);
+                desk.change(order_id, 5, 110);
+                let refusal = report(order_id, ReportedStatus::ChangeRefused, 0);
+                let of_refusal = if came == "with the refusal" {
+                    &["Y"][..]
+                } else {
+                    &[]
+                };
+                desk.step(with_host_ids(refusal, of_refusal));
+                if came == "after it" {
+                    let works = report(order_id, ReportedStatus::Working, 0);
+                    desk.step(with_host_ids(works, &["Y"]));
+                }
+                if restarts {
+                    desk.restart();
+                }
+                // Only after a question is there an answer.
+                desk.step(ended(order_id, STREAM, &["Y"]));
+                desk.step(ended(order_id, ANSWER, &["Y"]));
+                let state = desk.state(order_id);
+                let case = format!("{lookup:?}, the id came {came}, restart {restarts}");
+                assert_ne!(state, OrderState::Cancelled, "{case}");
+                assert_eq!(desk.sums(order_id), (0, 10, 240));
+                desk.wait(ACK_TIMEOUT);
+                desk.step(ended(order_id, ANSWER, &["X", "Y"]));
+                assert_eq!(desk.state(order_id), OrderState::Cancelled);
+            }
+        }
+        // Both ids are from before the refusal, so the newest is the one that the order has.
+        let (mut desk, order_id) = working_as(lookup, &["X", "Y"]);
+        desk.change(order_id, 5, 110);
+        desk.step(said(order_id, ReportedStatus::ChangeRefused, 0));
+        desk.step(ended(order_id, STREAM, &["Y"]));
+        assert_eq!(desk.state(order_id), OrderState::Acked);
+        desk.step(ended(order_id, ANSWER, &["Y"]));
+        assert_eq!(desk.state(order_id), OrderState::Cancelled);
+    }
+}
+
 /// As long as a change is open, the answer has to show the newest id as ended. One that names none
 /// can be about an older one.
 #[test]

@@ -778,7 +778,7 @@ impl Order {
 
     /// Whether only the answer to a change to these terms could be taken for it.
     fn would_know_the_answer(&self, terms: &OrderTerms) -> bool {
-        let is_first = self.sent_change().is_none() && !self.known.change_was_refused;
+        let is_first = self.sent_change().is_none() && self.known.ids_before_refusal.is_none();
         is_first && !self.known.past_terms.contains(terms)
     }
 
