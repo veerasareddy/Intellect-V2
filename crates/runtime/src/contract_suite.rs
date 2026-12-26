@@ -80,6 +80,9 @@ const WHILE_LOCKED: [&str; 4] = [
 /// The file that the page compares the answer of `system.version` with.
 const VERSION_OF_THE_PAGE: &str = include_str!("../../../ui/src/contract/version.ts");
 
+/// The one home of the words of the settings.
+const WORDS: &str = include_str!("../../../content/config/words.json");
+
 /// SHA-256 of `1 {"backups.keep":15}`, computed outside this program.
 const DRAFT_15: &str = "b6bc3bfc36ef8eccf95294926e77af8e8c7215be84ddc8b7da83964b0fd0a635";
 /// SHA-256 of `1 {"backups.keep":16}`, computed outside this program.
@@ -221,6 +224,91 @@ pub fn t_api_065_config_section<T: Transport>() -> Result<(), Failure> {
     page.section_is(2, 15)
 }
 
+pub fn t_api_064_config_schema<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::open("t-api-064")?;
+    let words = read(Ok(WORDS.to_owned()))?;
+    let field = |id: &str, section: &str, kind: &str, numbers: [Value; 3], more: [&str; 3]| {
+        let ([min, max, default], [factor, scope, activation]) = (numbers, more);
+        let word = |key: &str| part(&words, &format!("/fields/{id}/{key}"));
+        json!({
+            "id": id, "entry": id, "items": [], "section": section, "type": kind,
+            "label": word("label"), "help": word("help"), "level": word("level"),
+            "unit": word("unit"), "ui_widget": word("ui_widget"), "factor": factor,
+            "min": min, "max": max, "default": default, "choices": [], "zone": null,
+            "scope": scope, "activation": activation,
+        })
+    };
+    let hot = ["1.00", "global", "HOT"];
+    let count = |min: i64, max: i64, default: i64| [min, max, default].map(Value::from);
+    let feed = "Instruments";
+    // In the order of 18, with the limits and the defaults of its tables.
+    let expected = json!([
+        field(
+            "md.exec_quote_max_age_ms",
+            feed,
+            "ms",
+            count(250, 15_000, 2_000),
+            ["0.001", "global", "HOT"],
+        ),
+        field(
+            "md.history.entry_gate_coverage_pct",
+            feed,
+            "pct",
+            ["90.00", "100.00", "100.00"].map(Value::from),
+            hot,
+        ),
+        field(
+            "market.feed_stale_s",
+            feed,
+            "seconds",
+            count(5, 60, 15),
+            hot
+        ),
+        field(
+            "market.feed_down_s",
+            feed,
+            "seconds",
+            count(15, 300, 60),
+            hot
+        ),
+        field(
+            "market.option_bar_sessions",
+            feed,
+            "int",
+            count(1, 10, 10),
+            ["1.00", "global", "RESTART"],
+        ),
+        // One for all strategies: each keeps its own value in its versions.
+        field(
+            "lane.{lane}.vog.min_bars",
+            "Strategies (lanes)",
+            "int",
+            count(50, 2_500, 200),
+            ["1.00", "strategy", "HOT"],
+        ),
+        field(
+            "backups.keep",
+            "Updates & Backups",
+            "int",
+            count(3, 90, 14),
+            hot
+        ),
+        field(
+            "owner.session_hours",
+            "Owner Profile",
+            "int",
+            count(1, 24, 12),
+            hot
+        ),
+    ]);
+    let found = page.request("config.schema", json!({}))?;
+    let labels = part(&words, "/labels");
+    same(&found, json!({"fields": expected, "labels": labels}))?;
+    page.logout(1)?;
+    let found = page.request("config.schema", json!({}))?;
+    is_not_logged_in(&found, "config.schema")
+}
+
 pub fn t_api_066_config_save_draft<T: Transport>() -> Result<(), Failure> {
     let mut page = Page::<T>::open("t-api-066")?;
     let saved = |n: u32, hash: &str| json!({"command_id": id(n), "draft_hash": hash});
@@ -281,12 +369,15 @@ pub fn t_api_165_topic_config<T: Transport>() -> Result<(), Failure> {
     is_event(&first, "snapshot", seq, snapshot(1))?;
 
     page.change(1, 15)?;
-    let event = page.next_event()?;
-    let applied_ts_ns = is_time(part(&event, "/data/applied_ts_ns"))?;
-    let applied = json!({
-        "state": "APPLIED", "version": 2, "applied_ts_ns": applied_ts_ns, "waiting": [],
-    });
-    is_event(&event, "delta", seq + 1, applied)?;
+    let is_applied = |event: &Value, seq: u64, version: u64, waiting: &Value| {
+        let applied_ts_ns = is_time(part(event, "/data/applied_ts_ns"))?;
+        let applied = json!({
+            "state": "APPLIED", "version": version, "applied_ts_ns": applied_ts_ns,
+            "waiting": waiting,
+        });
+        is_event(event, "delta", seq, applied)
+    };
+    is_applied(&page.next_event()?, seq + 1, 2, &json!([]))?;
 
     // The same apply again and an apply that is refused have no outcome: the next number is that of
     // the next outcome.
@@ -312,7 +403,22 @@ pub fn t_api_165_topic_config<T: Transport>() -> Result<(), Failure> {
         is_event(&page.next_event()?, "delta", seq, other_type)?;
         page.section_is(3, 16)?;
     }
-    Ok(())
+
+    // A value that takes effect at the next start waits beside the one in force.
+    let id = "market.option_bar_sessions";
+    let saved = page.save(12, json!({id: 5}))?;
+    let found = page.apply(13, is_text(part(&saved, "/draft_hash"))?)?;
+    same(&found, accepted(13))?;
+    let waiting = json!([{
+        "field": id, "in_force": 10, "value": 5, "version": 4, "waits_for": "RESTART",
+    }]);
+    is_applied(&page.next_event()?, seq + 6, 4, &waiting)?;
+    page.done(json!({"op": "resync", "topic": "config"}))?;
+    let state = json!({"version": 4, "waiting": waiting});
+    is_event(&page.next_event()?, "snapshot", seq + 6, state)?;
+    let found = page.request("config.section", json!({"section": "Instruments"}))?;
+    same(part(&found, "/waiting"), waiting)?;
+    same(part(&found, &format!("/values/{id}")), 10.into())
 }
 
 /// The sample day is the market of this build. It has nothing of SPY and QQQ (33 §5).
@@ -730,6 +836,7 @@ pub fn t_apireq_010_every_operation<T: Transport>() -> Result<(), Failure> {
         "T-API-180",
         "T-API-002",
         "T-API-003",
+        "T-API-064",
         "T-API-065",
         "T-API-066",
         "T-API-068",

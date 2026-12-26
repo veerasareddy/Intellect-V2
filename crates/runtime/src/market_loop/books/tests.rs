@@ -1,7 +1,7 @@
 use super::*;
-use crate::market_loop::tests::{FIRST, SECOND, at, messages};
+use crate::market_loop::tests::{FIRST, SECOND, at, messages, shipped};
 use adapters::feed::Next;
-use intellect_core::market_types::{FeedCapabilities, HistoryRequest, Provider};
+use intellect_core::market_types::{FeedCapabilities, HistoryRequest, Provider, SideChange};
 use intellect_core::num::Px;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -83,7 +83,7 @@ impl Held {
             refuses,
         };
         let registry = Arc::new(Registry::shipped().unwrap());
-        let books = Books::new(Box::new(feed), registry, now);
+        let books = Books::new(Box::new(feed), registry, shipped(), now);
         Self { books, calls }
     }
 
@@ -240,6 +240,53 @@ fn a_message_counts_at_its_receipt_and_no_older_one_sets_the_time_back() {
     assert_eq!(held.asked().len(), 4);
     held.waits(at(9, 32, 1));
     assert!(held.asked().is_empty());
+}
+
+/// `md.exec_quote_max_age_ms`. The bid came alone, four seconds after the ask that stands beside it.
+#[test]
+fn the_age_that_a_quote_may_have_decides_which_prices_a_bar_has() {
+    let price = |text: &str| text.parse::<Px>().unwrap();
+    for (max_age, high) in [(3, "4.10"), (4, "4.15")] {
+        let mut held = Held::new();
+        held.books.limits.bars.quote_max_age = Duration::from_secs(max_age);
+        held.takes(&alive(29..=29));
+        held.takes("@09:30\n01 5990C 4.00x1 4.20x1");
+        let mut bid = messages("@09:30\n05 5990C 4.10x1 4.20x1").remove(0);
+        if let FeedEvent::Quote { ask, .. } = &mut bid.event {
+            *ask = SideChange::Unchanged;
+        }
+        held.books.take(Some(&bid), bid.recv_ts);
+        held.takes("@09:30\n06 5990C 3.90x1 4.10x1\n10 alive\n20 alive\n30 alive\n40 alive");
+        held.takes("@09:30\n50 alive");
+        held.takes(&alive(31..=31));
+        held.takes("@09:32\n00 alive");
+        let expected = ["4.10", high, "4.00", "4.00"].map(price);
+        assert_eq!(held.bars(), [expected], "{max_age}");
+    }
+}
+
+/// `market.feed_stale_s`, for a bar that time closes. The feed falls silent 30 seconds before its end.
+#[test]
+fn the_time_after_which_a_feed_is_late_decides_which_bars_time_closes() {
+    for (stale_after, closed) in [(15, 0), (60, 1)] {
+        let mut held = Held::new();
+        held.books.limits.bars.feed.stale_after = Duration::from_secs(stale_after);
+        held.takes(&alive(29..=30));
+        held.takes("@09:31\n00 alive\n10 alive\n20 5990C 5.00x1 5.20x1\n30 alive");
+        held.waits(at(9, 32, 0));
+        assert_eq!(held.bars().len(), closed, "{stale_after}");
+    }
+}
+
+/// The same setting for an instrument that is quiet while messages of another one come.
+#[test]
+fn a_message_judges_every_feed_by_the_time_after_which_it_is_late() {
+    for (stale_after, quality) in [(15, FeedQuality::Stale), (60, FeedQuality::Live)] {
+        let mut held = Held::new();
+        held.books.limits.bars.feed.stale_after = Duration::from_secs(stale_after);
+        held.takes("@09:29\n01 VIX 16\n10 SPX 5990\n20 SPX 5990\n30 SPX 5990");
+        assert_eq!(held.quality(InstrumentId::Vix), quality, "{stale_after}");
+    }
 }
 
 /// The row LIVE → STALE of 08, whose second half is done here, and the rows after it. The record of

@@ -116,6 +116,7 @@ pub enum FieldType {
     Money,
     Minutes,
     Seconds,
+    Ms,
     Enum,
     Time,
     Text,

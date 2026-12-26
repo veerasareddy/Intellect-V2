@@ -1,6 +1,6 @@
 # ADR-0055 — What the session player, the link to the page and the ids of an order found
 
-**Status:** PROPOSED. **Nothing of it holds before the owner freezes it.**
+**Status:** Accepted. **The owner renewed the freeze with this record on 2026-12-25** (decision D-76).
 
 **What changes for you:**
 

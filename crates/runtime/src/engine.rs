@@ -21,8 +21,9 @@ use api::ops::system::{
     SystemVersionRequest,
 };
 use api::ops::transport::Topic;
-use api::ops::{OPERATIONS, Operation};
-use api::read::config::{ConfigReadError, section};
+use api::ops::{Kind, OPERATIONS, Operation};
+use api::read::config::{ConfigReadError, schema, section};
+use api::types::text::NoFields;
 use intellect_core::event::{
     Event, LinkedId, OwnerProfileChanged, Record, Stream, UpdateStateChanged,
 };
@@ -97,7 +98,6 @@ impl Engine {
     ) -> Result<Self, StartError> {
         let lock = InstanceLock::take(dir).map_err(JournalError::Instance);
         let lock = lock.map_err(StartError::of)?;
-        // M1-52 reads the settings of an earlier build, and M1-111 replaces this trial.
         let trial = config_authority::try_stored;
         let is_new = update::open(dir, &lock, build.as_deref(), trial);
         let is_new = is_new.map_err(StartError::of_update)?;
@@ -121,13 +121,15 @@ impl Engine {
         }
         let (writer, time) = (Arc::clone(&journal), Arc::clone(&clock));
         let authority = ConfigAuthority::start(dir, writer, time, Box::new(ids.clone()));
+        let authority = authority.map_err(StartError::Config)?;
+        let in_force = authority.in_force();
         let state = match install_id {
             Some(_) => OwnerState::Present,
             None => OwnerState::None,
         };
-        let session = SharedSession::new(Arc::clone(&clock));
+        let session = SharedSession::new(Arc::clone(&clock), in_force.clone());
         let core = Core {
-            authority: authority.map_err(StartError::Config)?,
+            authority,
             reader,
             journal,
             clock: Arc::clone(&clock),
@@ -144,7 +146,7 @@ impl Engine {
         // so everything is closed when the core does not start.
         let (data, time) = (dir.path().to_owned(), Arc::clone(&clock));
         let registry = Registry::shipped().map_err(StartError::Registry)?;
-        let market = market_loop::start(data, day, registry, time, session);
+        let market = market_loop::start(data, day, registry, time, in_force, session);
         let (market, market_threads) = market.map_err(StartError::Thread)?;
         let (jobs, queue) = sync_channel(REQUESTS);
         let thread = thread::Builder::new()
@@ -187,9 +189,14 @@ impl Engine {
             .map_err(|error| Refusal::invalid_shape("request", &error.to_string()))?;
         let named = request.get("op").and_then(Value::as_str);
         let operation = operations.iter().find(|one| Some(one.name) == named);
-        if let Some(Operation { name, .. }) = operation.filter(|one| !one.while_locked) {
-            let name = *name;
-            self.core.ask(move |core| core.use_session(name))??;
+        if let Some(one) = operation.filter(|one| !one.while_locked) {
+            let name = one.name;
+            // An open page asks for prices and option figures again and again by itself.
+            let is_no_use = one.kind != Kind::Command && one.owner == "MarketHub";
+            self.core.ask(move |core| match is_no_use {
+                true => core.check_session(name),
+                false => core.use_session(name),
+            })??;
         }
         let Request { op, request } = read_request(request)?;
         let answer = match operation.map(|one| one.name) {
@@ -213,6 +220,10 @@ impl Engine {
             Some("owner.confirm_recovery_code") => {
                 let command = CommandEnvelope::read(request)?;
                 return written(&self.owner.confirm_recovery_code(command)?);
+            }
+            Some("config.schema") => {
+                let NoFields {} = read_request(request)?;
+                return written(&schema());
             }
             Some("config.section") => {
                 let ConfigSectionRequest { section: name } = read_request(request)?;
@@ -610,8 +621,8 @@ impl Core {
         Ok(())
     }
 
-    /// The check in front of a call of the transport. That is no use of the session: a window
-    /// where nobody sits makes such calls too.
+    /// The check in front of a call that is no use of the session: a window where nobody sits
+    /// makes such calls too. They are those of the transport and the questions about the market.
     fn check_session(&mut self, call: &str) -> Result<(), Reason> {
         let open = self.session.while_open(call, |_| ());
         open.inspect_err(|_| self.end_session())
@@ -678,7 +689,8 @@ impl Core {
 
     /// Publishes the outcome once `apply` has returned it, so an applied version is durable.
     fn apply(&mut self, command: CommandEnvelope<ConfigApply>) -> Arc<Answer> {
-        let (answer, outcome) = self.authority.apply(command);
+        // This engine has no account yet, so it sees no venue, and what it cannot see is not flat.
+        let (answer, outcome) = self.authority.apply(command, &mut Vec::new);
         if let Some(outcome) = outcome {
             self.publish(outcome);
         }
@@ -844,7 +856,10 @@ impl fmt::Display for StartError {
             Self::Build(error) => write!(f, "cannot record that this build is installed: {error}"),
             Self::Journal(error) => error.fmt(f),
             Self::Owner(error) => write!(f, "the owner cannot be read: {error}"),
-            Self::Config(error) => error.fmt(f),
+            Self::Config(error) => match error.reason() {
+                Some(reason) => write!(f, "{}: {error}", reason.code),
+                None => error.fmt(f),
+            },
             Self::Registry(error) => write!(f, "the registry cannot be read: {error}"),
             Self::Thread(error) => write!(f, "cannot start a thread of the engine: {error}"),
         }
@@ -857,6 +872,7 @@ impl std::error::Error for StartError {}
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::config_authority::tests::body_with;
     use crate::memory_store::MemoryStore;
     use crate::publisher::MESSAGES;
     use intellect_core::event::{ConfigCause, ConfigVersionApplied, Event, Record, Stream};
@@ -1122,7 +1138,7 @@ pub(crate) mod tests {
             idempotency_key: IdempotencyKey::from_bytes([250; 32]),
             event: Event::ConfigVersionApplied(ConfigVersionApplied {
                 number: 2,
-                body: r#"{"backups.keep":20}"#.to_owned(),
+                body: body_with(20),
                 cause: ConfigCause::OwnerEdit,
                 changes: Vec::new(),
             }),
@@ -1188,7 +1204,7 @@ pub(crate) mod tests {
         assert_eq!(found["quotes"][0]["quality"], "DOWN");
         let error = engine.shutdown().unwrap_err();
         assert!(matches!(error, ShutdownError::Panicked), "{error:?}");
-        assert_eq!(temp.stored(), (2, r#"{"backups.keep":15}"#.to_owned()));
+        assert_eq!(temp.stored(), (2, body_with(15)));
     }
 
     #[test]
@@ -1226,7 +1242,7 @@ pub(crate) mod tests {
             for _ in 0..2 {
                 scope.spawn(|| {
                     engine.shutdown().unwrap();
-                    assert_eq!(temp.stored(), (21, r#"{"backups.keep":40}"#.to_owned()));
+                    assert_eq!(temp.stored(), (21, body_with(40)));
                 });
             }
         });
@@ -1316,7 +1332,7 @@ pub(crate) mod tests {
             }
         }
         engine.shutdown().unwrap();
-        assert_eq!(temp.stored(), (3, r#"{"backups.keep":16}"#.to_owned()));
+        assert_eq!(temp.stored(), (3, body_with(16)));
         // The fourth record has the fifth id of the source: the install has one too.
         let mut ids = SeededIds::new(seed);
         ids.continue_at(4);
@@ -1802,8 +1818,8 @@ pub(crate) mod tests {
         let emptied = error(&|content| {
             const PAGE: usize = 4096;
             assert_eq!(content[16..18], [16, 0]);
-            // SHA-256 of `{"backups.keep":14}`, computed outside this program.
-            let hash = b"e54282c7a313e017ee84b6fe4bc702f0fac6fc8775a8ea26a37bf06d9718924c";
+            // SHA-256 of the body with the defaults, computed outside this program.
+            let hash = b"bfb05ee4c73e252af89b2dc48144555fa39b17ec1070a1c228670c7dcc7426cc";
             let page = find(content, hash) / PAGE * PAGE;
             assert_eq!(content[page], 0x0d);
             content[page + 1..page + 8].copy_from_slice(&[0, 0, 0, 0, 16, 0, 0]);
@@ -1814,8 +1830,8 @@ pub(crate) mod tests {
         };
         let expected = StartError::Config(config);
         assert_eq!(format!("{emptied:?}"), format!("{expected:?}"));
-        let text = "the newest configuration version of the tables, none, is not that of the \
-                    journal, 2, by its number or its body";
+        let text = "CONFIG_NOT_READABLE: the newest configuration version of the tables, none, is \
+                    not that of the journal, 2, by its number or its body";
         assert_eq!(emptied.to_string(), text);
 
         assert_eq!(section(&start().unwrap()), section_with(2, 15));
@@ -1953,22 +1969,63 @@ pub(crate) mod tests {
             start_as(Some(THIS_BUILD), NO_DAY, &temp, 7, clock()).unwrap_or_else(|error| {
                 panic!(
                     "This build does not start on the data that the app of M0 leaves, and the \
-                     owner's data is of that kind: {error}\nA build that adds or changes a setting \
-                     brings the stored ones over. M1-52 holds the rule how the settings of an \
-                     earlier build are read, M1-111 how they become a version with the cause \
-                     UPDATE."
+                     owner's data is of that kind: {error}\nA build that renames a setting says so \
+                     in `BUILD` of xtask/src/settings.rs, and one that narrows the bounds of one \
+                     names the new value in `THIS_BUILD` of config_authority/stored.rs (18, A new \
+                     build and the stored values)."
                 )
             })
         };
         let engine = start();
-        assert_eq!(section(&engine), section_with(4, 30));
+        // M0 had this setting only. The others came later, so one version adds them.
+        assert_eq!(section(&engine), section_with(5, 30));
+        assert_eq!(temp.stored(), (5, body_with(30)));
+        assert_eq!(installed(&temp, THIS_BUILD).unwrap().0, 5);
+        // SHA-256 of `UPDATE 5 ` and the 32 bytes of SHA-256(body), computed outside this program.
+        let key = "503dcb406265f17232446b19f8f6dd6bf4b695ce933389af03ddaab040246d00";
+        let found = Reader::open(&temp.0).unwrap();
+        let found = found.record_by_key(&key.parse().unwrap()).unwrap().unwrap();
+        assert_eq!(found.0, 6);
         // The commands 1 to 6 are in that journal.
         change(&engine, 7, 45);
         engine.shutdown().unwrap();
-        assert_eq!(installed(&temp, THIS_BUILD).unwrap().0, 5);
-        // The second start is one of a build that is known.
-        assert_eq!(section(&start()), section_with(5, 45));
-        assert_eq!(records(&temp), 6);
+        // The second start is one of a build that is known, and its settings fit.
+        assert_eq!(section(&start()), section_with(6, 45));
+        assert_eq!(records(&temp), 7);
+    }
+
+    #[test]
+    fn t_fsm_237_a_value_that_waits_for_a_start_is_in_force_after_it() {
+        const SESSIONS: &str = "market.option_bar_sessions";
+        let temp = Temp::new("next-start");
+        let start = || start_as(Some(THIS_BUILD), NO_DAY, &temp, 7, clock()).unwrap();
+        let of_the_engine = |engine: &Engine| {
+            let in_force = engine.core.ask(|core| core.authority.in_force().now());
+            in_force.unwrap().settings().market_option_bar_sessions
+        };
+        let engine = start();
+        let body = json!({"values": {SESSIONS: 5}});
+        let saved = send(&engine, &command(1, "config.save_draft", body));
+        apply(&engine, 2, &saved["draft_hash"]);
+        assert_eq!(of_the_engine(&engine), 10);
+        let section = json!({"section": "Instruments"});
+        let read = |engine: &Engine| send(engine, &call("config.section", section.clone()));
+        let waits = &read(&engine)["waiting"][0];
+        let values = json!([waits["in_force"], waits["value"]]);
+        assert_eq!(values, json!([10, 5]));
+        engine.shutdown().unwrap();
+
+        for _ in 0..2 {
+            let engine = start();
+            assert_eq!(of_the_engine(&engine), 5);
+            let read = read(&engine);
+            let found = json!([read["version"], read["values"][SESSIONS], read["waiting"]]);
+            assert_eq!(found, json!([2, 5, []]));
+            assert_eq!(next(&subscribe(&engine)), snapshot(0, 2));
+            engine.shutdown().unwrap();
+        }
+        // The build, two versions and what the second start put in force.
+        assert_eq!(records(&temp), 4);
     }
 
     #[test]
@@ -2023,11 +2080,11 @@ pub(crate) mod tests {
     fn t_fsm_337_settings_that_do_not_fit_a_new_build_stop_its_start() {
         let temp = Temp::new("settings-do-not-fit");
         let engine = start_as(Some(THIS_BUILD), NO_DAY, &temp, 7, clock()).unwrap();
-        // A version of a build whose manifest has a field more.
-        let body = r#"{"backups.keep":15,"later.field":1}"#;
+        // A version of a build with wider bounds, and no record names a value for it.
+        let body = body_with(91);
         let applied = ConfigVersionApplied {
             number: 2,
-            body: body.to_owned(),
+            body: body.clone(),
             cause: ConfigCause::OwnerEdit,
             changes: vec![],
         };
@@ -2045,8 +2102,17 @@ pub(crate) mod tests {
         assert_not_updated(&error, "your settings do not fit this build: ");
         let end = " or install the earlier build again: 2.1.0 0123abc.";
         assert!(error.to_string().ends_with(end), "{error}");
-        assert_eq!(temp.stored(), (2, body.to_owned()));
+        assert_eq!(temp.stored(), (2, body.clone()));
         assert_eq!(installed(&temp, NEXT_BUILD), None);
+
+        // A start without an update meets it too, and it changes nothing either.
+        let error = start_as(Some(THIS_BUILD), NO_DAY, &temp, 7, clock())
+            .err()
+            .unwrap();
+        let text = "CONFIG_NOT_READABLE: the stored value of `backups.keep`: 91 is outside the \
+                    bounds 3 to 90";
+        assert_eq!(error.to_string(), text);
+        assert_eq!((temp.stored(), records(&temp)), ((2, body), 3));
     }
 
     #[test]

@@ -144,6 +144,11 @@ fn t_api_006_system_version_in_process() -> Result<(), Failure> {
 }
 
 #[test]
+fn t_api_064_config_schema_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_064_config_schema::<InProcess>()
+}
+
+#[test]
 fn t_api_065_config_section_in_process() -> Result<(), Failure> {
     contract_suite::t_api_065_config_section::<InProcess>()
 }

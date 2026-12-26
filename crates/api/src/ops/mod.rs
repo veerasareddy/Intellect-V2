@@ -72,6 +72,13 @@ pub const OPERATIONS: &[Operation] = &[
     },
     Operation {
         kind: Kind::Query,
+        name: "config.schema",
+        owner: "ConfigAuthority",
+        test_id: "T-API-064",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Query,
         name: "config.section",
         owner: "ConfigAuthority",
         test_id: "T-API-065",

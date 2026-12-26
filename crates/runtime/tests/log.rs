@@ -172,7 +172,13 @@ mod tests {
             idempotency_key: IdempotencyKey::from_bytes([250; 32]),
             event: Event::ConfigVersionApplied(ConfigVersionApplied {
                 number: 2,
-                body: r#"{"backups.keep":20}"#.to_owned(),
+                // Every setting of the build, so that the next start writes no version.
+                body: concat!(
+                    r#"{"backups.keep":20,"market.feed_down_s":60,"market.feed_stale_s":15,"#,
+                    r#""market.option_bar_sessions":10,"md.exec_quote_max_age_ms":2000,"#,
+                    r#""md.history.entry_gate_coverage_pct":"100.00","owner.session_hours":12}"#,
+                )
+                .to_owned(),
                 cause: ConfigCause::OwnerEdit,
                 changes: Vec::new(),
             }),
@@ -319,7 +325,7 @@ mod tests {
                 _ => String::new(),
             };
             let apply = command(n + 1, json!({"draft_hash": hash}));
-            authority.apply(CommandEnvelope::read(apply).unwrap());
+            authority.apply(CommandEnvelope::read(apply).unwrap(), &mut Vec::new);
         };
         let clock = clock();
         let mut authority = start(&clock);
@@ -378,7 +384,7 @@ mod tests {
         // connection of the queries has not read it yet.
         let content = fs::read(dir.intellect_db()).unwrap();
         let row =
-            br#"e54282c7a313e017ee84b6fe4bc702f0fac6fc8775a8ea26a37bf06d9718924c{"backups.keep":1"#;
+            br#"bfb05ee4c73e252af89b2dc48144555fa39b17ec1070a1c228670c7dcc7426cc{"backups.keep":1"#;
         let mut windows = content.windows(row.len());
         let at = windows.position(|bytes| bytes == row).unwrap() + row.len() - 1;
         let mut file = fs::File::options()

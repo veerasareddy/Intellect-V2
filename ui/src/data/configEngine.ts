@@ -2,7 +2,7 @@
 // `backups.keep`, saving and applying a draft, and the topic `config`. Answers are passed on as the
 // engine sent them; nothing is decided here.
 import { z } from 'zod'
-import type { Accepted, ConfigDraftSaved, ConfigOutcome, ConfigSection, ConfigSnapshot, ConfigWaitingItem } from '@/contract/types'
+import type { Accepted, ConfigDraftSaved, ConfigInForceItem, ConfigOutcome, ConfigSection, ConfigSnapshot, ConfigWaitingItem } from '@/contract/types'
 import { ACCEPTED, contractSchema, createBridge, insideApp, type Answer, type TopicEvent, type Transport } from './bridge'
 
 /** The one setting the engine holds in M0, and the heading of its section in 18. */
@@ -12,6 +12,7 @@ const SECTION_NAME = 'Updates & Backups'
 /** What the value stands for, only the type of its setting says. */
 const settingValue = z.union([z.boolean(), z.number(), z.string(), z.array(z.string()), z.null()])
 const waiting = contractSchema<ConfigWaitingItem>()(z.strictObject({ field: z.string(), in_force: settingValue, value: settingValue, version: z.number(), waits_for: z.enum(['NEXT_FLAT', 'RESTART']) }))
+const inForce = contractSchema<ConfigInForceItem>()(z.strictObject({ field: z.string(), value: settingValue, version: z.number() }))
 const section = contractSchema<ConfigSection>()(z.strictObject({ version: z.number(), values: z.record(z.string(), settingValue), waiting: z.array(waiting) }))
 const saved = contractSchema<ConfigDraftSaved>()(z.strictObject({ draft_hash: z.string(), command_id: z.string() }))
 const snapshot = contractSchema<ConfigSnapshot>()(z.strictObject({ version: z.number(), waiting: z.array(waiting) }))
@@ -19,6 +20,7 @@ const outcome = contractSchema<ConfigOutcome>()(z.discriminatedUnion('state', [
   // `applied_ts_ns` is larger than a safe integer, so it is not checked as one (19 §1).
   z.strictObject({ state: z.literal('APPLIED'), version: z.number(), applied_ts_ns: z.number(), waiting: z.array(waiting) }),
   z.strictObject({ state: z.literal('REJECTED'), reason_code: z.string(), evidence: z.record(z.string(), z.unknown()) }),
+  z.strictObject({ state: z.literal('IN_FORCE'), fields: z.array(inForce) }),
 ]))
 
 export interface ConfigEngine {

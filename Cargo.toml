@@ -50,14 +50,6 @@ rusqlite_migration = { version = "2.9.0", default-features = false }
 serde = { version = "1.0.230", default-features = false, features = ["alloc", "derive"] }
 serde_json = "1.0.157"
 sha2 = { version = "0.11.3", default-features = false }
-# The defaults without two. `dynamic-acl` would add permissions while the app runs, and
-# `compression` of the bundled files is not needed and brings three crates under BSD-3-Clause.
-tauri = { version = "2.13.1", default-features = false, features = [
-    "common-controls-v6",
-    "dbus",
-    "wry",
-    "x11",
-] }
 tauri-build = "2.8.1"
 # It only reads: the files of `content/` are written by people.
 toml = { version = "1.2.3", default-features = false, features = ["parse", "serde", "std"] }

@@ -1,16 +1,24 @@
-//! The manifest: every setting is declared once (18, REQ-CFG-001).
+//! The manifest: every setting is declared once (18, REQ-CFG-001). What a setting is comes from the
+//! tables of 18 and its words from `content/config/words.json`; `cargo xtask gen-config` makes the
+//! module `manifest` from both.
+
+mod manifest;
+
+pub use manifest::{LABELS, LANE_VOG_MIN_BARS, MANIFEST, MODE_FIELDS, RENAMED, Settings};
 
 use crate::calendar::ClockTime;
 use crate::contract::Right;
 use crate::definition::{ScannerId, StrategyId};
 use crate::enums::{Shield, closed_enum};
-use crate::num::{Money, Pct, Px};
+use crate::num::{Money, Pct, Px, Reading};
 use crate::scope::{InstrumentId, VenueId};
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
 use std::str::FromStr;
+use std::time::Duration;
 
 /// A value of a setting. The journal stores the position in this list, so a new kind goes at its
 /// end. In JSON it is the value itself, which only the type of its setting can read back.
@@ -75,7 +83,7 @@ impl<'de> Deserialize<'de> for SettingValue {
 }
 
 /// A row of the manifest: the declaration of one setting, or of one for each item its id names.
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct Entry {
     /// The dotted path. A part in braces stands for an item: `shield.{shield}.hard_stop_pct` is one
     /// setting for each shield.
@@ -84,18 +92,26 @@ pub struct Entry {
     pub section: &'static str,
     pub label: &'static str,
     pub help: &'static str,
+    pub level: Level,
     pub value_type: ValueType,
+    /// Of a number, as the page shows it.
     pub unit: Option<&'static str>,
+    /// Turns the stored number into the shown one.
+    pub factor: Option<Reading>,
     pub scope: Scope,
     pub activation: Activation,
     pub ui_widget: Widget,
 }
 
 /// The type of a setting's value, with the bounds and the default of that type.
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub enum ValueType {
     Flag(Shipped<bool>),
     Int(Range<i64>),
+    /// Whole milliseconds, seconds and minutes.
+    Ms(Range<i64>),
+    Seconds(Range<i64>),
+    Minutes(Range<i64>),
     Pct(Range<Pct>),
     Px(Range<Px>),
     Money(Range<Money>),
@@ -104,9 +120,10 @@ pub enum ValueType {
         zone: &'static str,
         default: Shipped<ClockTime>,
     },
-    /// One of the texts `of`.
+    /// One of the texts `of`. The page shows its `words`, which stand in the same order.
     Choice {
         of: &'static [&'static str],
+        words: &'static [&'static str],
         default: Shipped<&'static str>,
     },
     /// Any number of texts. `item` refuses one that cannot stand in the list.
@@ -117,7 +134,7 @@ pub enum ValueType {
 }
 
 /// The bounds of a number, which are allowed values, and its default.
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct Range<T: 'static> {
     pub min: T,
     /// `None`: there is no greatest value.
@@ -126,7 +143,7 @@ pub struct Range<T: 'static> {
 }
 
 /// The value that Intellect ships.
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub enum Shipped<T: 'static> {
     One(T),
     /// One for each item, under its text in the id. An item without one has no such setting: the
@@ -153,6 +170,8 @@ macro_rules! closed_lists {
 }
 
 closed_lists! {
+    /// The page shows the basic settings first (REQ-CFG-008).
+    Level { Basic, Advanced }
     /// What one value of the setting holds for.
     Scope { Global, Instrument, Strategy, Scanner, Venue }
     /// When an applied change takes effect (REQ-CFG-004).
@@ -303,6 +322,19 @@ impl Entry {
         });
         fields.collect()
     }
+
+    /// The setting of a scanner or a strategy, once for all of them: its id has the braces and it
+    /// has no items. `None` for a setting of the configuration.
+    pub fn of_all_definitions(&self) -> Option<Field<'_>> {
+        let of_a_definition = matches!(self.scope, Scope::Strategy | Scope::Scanner);
+        let default = self.value_type.default(&[]).filter(|_| of_a_definition)?;
+        Some(Field {
+            id: self.id.to_owned(),
+            items: Vec::new(),
+            entry: self,
+            default,
+        })
+    }
 }
 
 impl<T: Copy> Shipped<T> {
@@ -345,7 +377,9 @@ impl ValueType {
         let list = |texts: &[&str]| texts.iter().map(|text| (*text).to_owned()).collect();
         match self {
             Self::Flag(default) => default.value(items, SettingValue::Flag),
-            Self::Int(range) => range.default.value(items, SettingValue::Int),
+            Self::Int(range) | Self::Ms(range) | Self::Seconds(range) | Self::Minutes(range) => {
+                range.default.value(items, SettingValue::Int)
+            }
             Self::Pct(range) => range.default.value(items, SettingValue::Pct),
             Self::Px(range) => range.default.value(items, SettingValue::Px),
             Self::Money(range) => range.default.value(items, SettingValue::Money),
@@ -369,7 +403,12 @@ impl ValueType {
                 .map_err(|error| ConfigError::unreadable(text, &error)),
             Self::Time { .. } => read(text).map(SettingValue::Time),
             Self::Choice { .. } => Ok(SettingValue::Text(text.to_owned())),
-            Self::Flag(_) | Self::Int(_) | Self::List { .. } => Err(ConfigError::WrongType),
+            Self::Flag(_)
+            | Self::Int(_)
+            | Self::Ms(_)
+            | Self::Seconds(_)
+            | Self::Minutes(_)
+            | Self::List { .. } => Err(ConfigError::WrongType),
         }
     }
 }
@@ -387,9 +426,13 @@ impl Field<'_> {
             (_, SettingValue::Unset) if self.default == SettingValue::Unset => Ok(()),
             (ValueType::Flag(_), SettingValue::Flag(_))
             | (ValueType::Time { .. }, SettingValue::Time(_)) => Ok(()),
-            (ValueType::Int(range), SettingValue::Int(number)) => {
-                range.check(*number, |number| number, SettingValue::Int)
-            }
+            (
+                ValueType::Int(range)
+                | ValueType::Ms(range)
+                | ValueType::Seconds(range)
+                | ValueType::Minutes(range),
+                SettingValue::Int(number),
+            ) => range.check(*number, |number| number, SettingValue::Int),
             (ValueType::Pct(range), SettingValue::Pct(percent)) => {
                 range.check(*percent, Pct::micros, SettingValue::Pct)
             }
@@ -464,22 +507,33 @@ impl fmt::Display for ConfigError {
 
 impl Error for ConfigError {}
 
-/// Every setting of this build.
-pub const MANIFEST: &[Entry] = &[Entry {
-    id: "backups.keep",
-    section: "Updates & Backups",
-    label: "Backups kept",
-    help: "Older backups are removed.",
-    value_type: ValueType::Int(Range {
-        min: 3,
-        max: Some(90),
-        default: Shipped::One(14),
-    }),
-    unit: Some("backups"),
-    scope: Scope::Global,
-    activation: Activation::Hot,
-    ui_widget: Widget::Number,
-}];
+// How `Settings::of` reads a value of a version, by the type of its setting.
+
+fn whole(values: &BTreeMap<String, SettingValue>, id: &str) -> Option<u64> {
+    match values.get(id)? {
+        SettingValue::Int(number) => u64::try_from(*number).ok(),
+        _ => None,
+    }
+}
+
+fn count(values: &BTreeMap<String, SettingValue>, id: &str) -> Option<u32> {
+    whole(values, id).and_then(|number| u32::try_from(number).ok())
+}
+
+fn millis(values: &BTreeMap<String, SettingValue>, id: &str) -> Option<Duration> {
+    whole(values, id).map(Duration::from_millis)
+}
+
+fn seconds(values: &BTreeMap<String, SettingValue>, id: &str) -> Option<Duration> {
+    whole(values, id).map(Duration::from_secs)
+}
+
+fn percent(values: &BTreeMap<String, SettingValue>, id: &str) -> Option<Pct> {
+    match values.get(id)? {
+        SettingValue::Pct(percent) => Some(*percent),
+        _ => None,
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -502,36 +556,93 @@ mod tests {
         (heading.trim_start_matches("## "), cells)
     }
 
+    /// Reads the cells by itself: the generator, which wrote the manifest from them, is not asked.
     #[test]
-    fn the_manifest_of_m0_is_the_row_backups_keep_of_18() {
-        let [entry] = MANIFEST else {
-            panic!("not one entry");
+    fn t_cfg_001_every_setting_of_the_manifest_is_its_row_of_18() {
+        fn numbers<T: Copy + PartialEq + fmt::Debug + FromStr>(range: Range<T>, cells: &[&str]) {
+            let number = |text: &str| text.replace(',', "").parse::<T>().ok().unwrap();
+            let bounds = cells[3].split(';').next().unwrap();
+            let (min, max) = bounds.split_once('–').unwrap();
+            let Shipped::One(default) = range.default else {
+                panic!("not one default");
+            };
+            let written = [cells[2], min, max].map(number);
+            assert_eq!([default, range.min, range.max.unwrap()], written);
+        }
+        for entry in MANIFEST {
+            let (section, cells) = row(entry.id);
+            assert_eq!(entry.section, section);
+            let written_type = match entry.value_type {
+                ValueType::Int(range) => {
+                    numbers(range, &cells);
+                    "int"
+                }
+                ValueType::Ms(range) => {
+                    numbers(range, &cells);
+                    "ms"
+                }
+                ValueType::Seconds(range) => {
+                    numbers(range, &cells);
+                    "seconds"
+                }
+                ValueType::Pct(range) => {
+                    numbers(range, &cells);
+                    "pct"
+                }
+                _ => panic!(
+                    "{}: the first setting of its type is compared here",
+                    entry.id
+                ),
+            };
+            assert_eq!(written_type, cells[1], "{}", entry.id);
+            let activation = cells[4].replace('_', "");
+            assert!(activation.eq_ignore_ascii_case(&format!("{:?}", entry.activation)));
+            let of_a_strategy = entry.id.contains("{lane}");
+            assert_eq!(entry.scope == Scope::Strategy, of_a_strategy);
+            assert!(of_a_strategy || entry.scope == Scope::Global);
+        }
+        let mut ids: Vec<_> = MANIFEST.iter().map(|entry| entry.id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), MANIFEST.len());
+    }
+
+    #[test]
+    fn the_values_of_a_version_are_read_as_their_types() {
+        use SettingValue::{Flag, Int, Pct as Percent};
+        let shipped: BTreeMap<_, _> = fields(MANIFEST, &Defined::default())
+            .into_iter()
+            .map(|field| (field.id, field.default))
+            .collect();
+        let settings = Settings {
+            md_exec_quote_max_age_ms: Duration::from_secs(2),
+            md_history_entry_gate_coverage_pct: pct(10_000),
+            market_feed_stale_s: Duration::from_secs(15),
+            market_feed_down_s: Duration::from_secs(60),
+            market_option_bar_sessions: 10,
+            backups_keep: 14,
+            owner_session_hours: 12,
         };
-        let ValueType::Int(Range {
-            min,
-            max: Some(max),
-            default: Shipped::One(default),
-        }) = entry.value_type
-        else {
-            panic!("not a number with both bounds and one default");
-        };
-        let (section, cells) = row("backups.keep");
-        assert_eq!(entry.section, section);
-        let written = [
-            format!("`{}`", entry.id),
-            "int".to_owned(),
-            default.to_string(),
-            format!("{min}–{max}"),
-            format!("{:?}", entry.activation).to_uppercase(),
-            "REQ-REL-008".to_owned(),
-        ];
-        assert_eq!(written[..], cells);
-        // 18 gives these no column. The words are those of the approved Config screen.
-        assert_eq!(entry.label, "Backups kept");
-        assert_eq!(entry.help, "Older backups are removed.");
-        assert_eq!(entry.unit, Some("backups"));
-        assert_eq!(entry.scope, Scope::Global);
-        assert_eq!(entry.ui_widget, Widget::Number);
+        assert_eq!(Settings::of(&shipped), Some(settings));
+        assert_eq!(LANE_VOG_MIN_BARS, 200);
+        // The value of a strategy is in the version of its definition.
+        assert_eq!(shipped.len(), MANIFEST.len() - 1);
+        for (id, shipped_value) in &shipped {
+            let mut values = shipped.clone();
+            values.remove(id);
+            assert_eq!(Settings::of(&values), None, "{id}");
+            let other = match shipped_value {
+                Int(_) => vec![Flag(true), Int(-1), Percent(pct(100))],
+                _ => vec![Int(100)],
+            };
+            for value in other {
+                values.insert(id.clone(), value);
+                assert_eq!(Settings::of(&values), None, "{id}");
+            }
+        }
+        let mut values = shipped;
+        values.insert("backups.keep".to_owned(), Int(1 << 32));
+        assert_eq!(Settings::of(&values), None);
     }
 
     #[test]
@@ -554,6 +665,30 @@ mod tests {
             Activation::ALL.iter().map(|v| name(v)).collect(),
         );
         check("ui_widget", Widget::ALL.iter().map(|v| name(v)).collect());
+        // Its row has the keys of the words file together.
+        let levels: Vec<_> = Level::ALL.iter().map(|v| name(v).to_lowercase()).collect();
+        assert!(SPEC.contains(&format!("the explanation, `{}` (", levels.join("` or `"))));
+    }
+
+    #[test]
+    fn a_duration_is_a_whole_number_inside_its_bounds() {
+        let range = Range {
+            min: 5,
+            max: Some(60),
+            default: Shipped::One(15),
+        };
+        let manifest = [ValueType::Ms, ValueType::Seconds, ValueType::Minutes]
+            .map(|value_type| entry("wait", value_type(range)));
+        for field in fields(&manifest, &Defined::default()) {
+            assert_eq!(field.default, SettingValue::Int(15));
+            assert_eq!(field.check(&SettingValue::Int(60)), Ok(()));
+            let refused = field.check(&SettingValue::Int(61)).unwrap_err();
+            assert_eq!(refused.to_string(), "61 is outside the bounds 5 to 60");
+            let text = SettingValue::Text("15".to_owned());
+            assert_eq!(field.check(&text), Err(ConfigError::WrongType));
+            let read = field.entry.value_type.read("15");
+            assert_eq!(read, Err(ConfigError::WrongType));
+        }
     }
 
     #[test]
@@ -580,10 +715,8 @@ mod tests {
     #[test]
     fn a_value_is_accepted_from_the_least_to_the_greatest_and_not_outside() {
         let fields = fields(MANIFEST, &Defined::default());
-        let [keep] = &fields[..] else {
-            panic!("not one setting");
-        };
-        assert_eq!(keep.id, "backups.keep");
+        let keep = fields.iter().find(|field| field.id == "backups.keep");
+        let keep = keep.unwrap();
         assert_eq!(keep.default, SettingValue::Int(14));
         for inside in [3, 14, 90] {
             assert_eq!(keep.check(&SettingValue::Int(inside)), Ok(()));
@@ -606,8 +739,10 @@ mod tests {
             section: "",
             label: "",
             help: "",
+            level: Level::Basic,
             value_type,
             unit: None,
+            factor: None,
             scope: Scope::Global,
             activation: Activation::Hot,
             ui_widget: Widget::Number,
@@ -679,6 +814,7 @@ mod tests {
             "lane.{lane}.only_if.{side}",
             ValueType::Choice {
                 of: &["OFF", "STRICT"],
+                words: &["Off", "Strict"],
                 default: Shipped::One("OFF"),
             },
         ),
@@ -820,6 +956,26 @@ mod tests {
         assert_eq!(found.collect::<Vec<_>>(), expected);
         for field in &fields {
             assert_eq!(field.check(&field.default), Ok(()), "{}", field.id);
+        }
+    }
+
+    /// The generator knows no crate of the engine, so it has a list of its own.
+    #[test]
+    fn the_items_of_a_part_in_braces_are_those_of_the_generator() {
+        let generator = include_str!("../../../xtask/src/settings/table.rs");
+        for part in [
+            "{instrument}",
+            "{venue}",
+            "{shield}",
+            "{side}",
+            "{bucket}",
+            "{lane}",
+            "{scanner}",
+        ] {
+            let items = Defined::default().items(part).unwrap();
+            let items: Vec<_> = items.iter().map(ToString::to_string).collect();
+            let line = format!("\n    ({part:?}, &{items:?}),\n");
+            assert!(generator.contains(&line), "{line}");
         }
     }
 

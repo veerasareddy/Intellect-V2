@@ -12,7 +12,7 @@ engine (REQ-CFG-002).
 | `id` | Dotted path, e.g. `shield.rapid.hard_stop_pct` |
 | `section` | Config page section: the heading under which the field stands below |
 | `label`, `help`, `level`, `unit`, `factor` | What the page shows: the name, the explanation, `basic` or `advanced` (REQ-CFG-008), and the unit with the factor of a number; in the words file |
-| `type` | `bool`, `int`, `pct`, `px`, `money`, `minutes`, `seconds`, `enum`, `time`, `text`, `list` |
+| `type` | `bool`, `int`, `pct`, `px`, `money`, `minutes`, `seconds`, `ms`, `enum`, `time`, `text`, `list` |
 | `min`, `max`, `default` | Validation and default |
 | `scope` | `global`, `instrument`, `strategy`, `scanner`, `venue` |
 | `activation` | `HOT` (next event), `NEXT_TRADE` (new trades only), `NEXT_FLAT` (when flat, §Activation), `RESTART` (REQ-CFG-004) |

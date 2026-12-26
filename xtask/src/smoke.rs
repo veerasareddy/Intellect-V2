@@ -9,14 +9,16 @@ mod watch;
 
 use crate::release::{CHECKSUMS, INSTALLERS, NOTICES, Tool, sha256};
 use serde_json::Value;
-use started::{LOOK, Started};
+use started::{ENDING, LOOK, Started, Stop, broken_off, comes_true, gone};
 use std::cell::{Cell, RefCell};
 use std::env;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{self, Path, PathBuf};
-use std::process::{self, Command};
+use std::process::{self, Child, Command, Stdio};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::Ordering::SeqCst;
 use std::sync::mpsc::channel;
 use std::thread;
 use std::time::Duration;
@@ -43,28 +45,122 @@ const LIMITS: Limits = Limits {
     program: Duration::from_secs(3 * 60),
     together: Duration::from_secs(8 * 60),
 };
-/// For what is no program and still hangs, such as a disk image that does not answer. The CI job
-/// has time for two of these.
-const LAST: Duration = Duration::from_secs(15 * 60);
+/// For what is no program and still hangs, such as a disk image that does not answer.
+const LAST: Duration = Duration::from_secs(14 * 60);
+/// How many looks the second process has to be gone: 15 minutes. By then it has passed `LAST`, and
+/// it hangs in its own end. The CI job has time for the three of these that Linux needs.
+const LOOKS: u32 = 15 * 60 * 10;
 
 /// `Start-Process` passes the arguments on as they are. Any other start quotes them in a way that
-/// msiexec does not read.
+/// msiexec does not read. With the code 3010 its work is done, but files that were in use change
+/// only at the next start of Windows.
 const MSIEXEC: &str = "$ErrorActionPreference = 'Stop'; \
     $run = Start-Process msiexec.exe -ArgumentList $env:SMOKE_ARGUMENTS -Wait -PassThru; \
+    if ($run.ExitCode -eq 3010) { 'a restart is needed'; exit 0 }; \
     exit $run.ExitCode";
+/// What it prints then.
+const RESTART: &str = "a restart is needed";
 const PRODUCTS: &str = "$list = 'Microsoft\\Windows\\CurrentVersion\\Uninstall\\*'; \
     Get-ItemProperty \"HKLM:\\SOFTWARE\\$list\", \"HKLM:\\SOFTWARE\\WOW6432Node\\$list\", \
     \"HKCU:\\SOFTWARE\\$list\" -ErrorAction SilentlyContinue | \
     ForEach-Object { $_.DisplayName }; exit 0";
 
+/// Set in the second process.
+const SECOND: &str = "INTELLECT_SMOKE_SECOND";
+/// Where to read what stays of a run that could not clean up.
+const CLEANING: &str = "README.md on a smoke test that was killed";
+
+/// Leaves the work to a second process, which cleans up when this one ends early.
+///
+/// A terminal sends Ctrl-C to the whole group of processes that it runs, and no safe Rust can catch
+/// it. So this process and what started it end at once. The second has a group of its own. It sees
+/// the end of this one at its standard input, stops the test and removes what it has made.
+///
+/// Nothing cleans up after a second process that is killed. `README.md` says what stays then, and
+/// how to remove it.
 pub fn run(installer: &Path) -> Result<(), String> {
+    if env::var_os(SECOND).is_some() {
+        return second(installer);
+    }
+    let program = env::current_exe().map_err(|error| format!("xtask: {error}"))?;
+    let mut second = Command::new(program);
+    second.arg("smoke").arg(installer).env(SECOND, "");
+    first(second, LOOKS)
+}
+
+/// Waits for the second process, but not without end. One that has done its work can still hang:
+/// Windows ends no process while one of its threads waits for a device. As long as this one waits,
+/// so do cargo and the CI step.
+fn first(mut second: Command, looks: u32) -> Result<(), String> {
+    // It stays open until this process ends, because nothing here takes or closes it.
+    second.stdin(Stdio::piped());
+    group_of_its_own(&mut second);
+    let second = second.spawn();
+    let mut second =
+        second.map_err(|error| format!("xtask: could not start the smoke test: {error}"))?;
+    gone(&mut second, looks);
+    let why = match second.try_wait() {
+        Ok(Some(ended)) if ended.success() => return Ok(()),
+        Ok(Some(ended)) => format!("the smoke test ended with {ended}"),
+        Ok(None) => {
+            kill_all(&mut second);
+            let why = format!("the smoke test passed the limit of {:?} and", looks * LOOK);
+            broken_off(&why, second.id(), gone(&mut second, ENDING))
+        }
+        Err(error) => format!("the smoke test was lost: {error}"),
+    };
+    // A killed process cannot say it, and on Windows its exit code looks like any other.
+    Err(format!(
+        "xtask: {why}. If no line above says more, it has removed nothing: see {CLEANING}"
+    ))
+}
+
+/// Kills the second process, and on macOS and Linux its group: all that it has started but for the
+/// watch, which ends by itself. Windows knows a child only by the number of its parent, and gives
+/// such a number again, so one could be a program of the user. There they live on and hold the
+/// output of the CI step. The runner of GitHub waits for that only for a few seconds.
+fn kill_all(second: &mut Child) {
+    if cfg!(windows) {
+        let _ = second.kill();
+        return;
+    }
+    let mut kill = Command::new("kill");
+    kill.args(["-s", "KILL", "--", &format!("-{}", second.id())]);
+    if let Ok(mut kill) = kill.stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+        gone(&mut kill, ENDING);
+    }
+}
+
+fn second(installer: &Path) -> Result<(), String> {
     let installer = path::absolute(installer).map_err(|error| format!("xtask: {error}"))?;
     let temp = env::temp_dir().join(format!("intellect-smoke-{}", process::id()));
+    let stop = Stop::default();
+    let first_ended = Arc::clone(&stop);
+    thread::spawn(move || {
+        let _ = io::copy(&mut io::stdin(), &mut io::sink());
+        first_ended.store(true, SeqCst);
+    });
     within(LAST, move || {
-        smoke(&installer, env::consts::OS, temp, LIMITS, &|name| {
+        smoke(&installer, env::consts::OS, temp, LIMITS, stop, &|name| {
             name.into()
         })
     })
+}
+
+#[cfg(unix)]
+fn group_of_its_own(command: &mut Command) {
+    std::os::unix::process::CommandExt::process_group(command, 0);
+}
+
+/// With `CREATE_NEW_PROCESS_GROUP`, which turns Ctrl-C off for the program and all that it starts.
+#[cfg(windows)]
+fn group_of_its_own(command: &mut Command) {
+    std::os::windows::process::CommandExt::creation_flags(command, 0x200);
+}
+
+/// Prints a line. After Ctrl-C there may be no terminal left, and `println!` would break off then.
+fn print_line(line: &str) {
+    let _ = writeln!(io::stdout(), "{line}");
 }
 
 /// Does `work` on a thread of its own and leaves it behind when it does not end. The process then
@@ -77,27 +173,30 @@ fn within(
     thread::spawn(move || tell.send(work()));
     ended.recv_timeout(limit).unwrap_or_else(|error| {
         Err(format!(
-            "xtask: the smoke test gave no result within {limit:?} ({error}). What it installed \
-             may still be there"
+            "xtask: the smoke test gave no result within {limit:?} ({error}), and may have removed \
+             nothing: see {CLEANING}"
         ))
     })
 }
 
-/// Tests `installer`, which has to be one of `os`. `temp` is made and removed again.
+/// Tests `installer`, which has to be one of `os`. `temp` is made and removed again. `stop` breaks
+/// the test off, but not the removal.
 fn smoke(
     installer: &Path,
     os: &str,
     temp: PathBuf,
     limits: Limits,
+    stop: Stop,
     tool: Tool,
 ) -> Result<(), String> {
     let name = installer.file_name().unwrap_or_default().to_string_lossy();
     let mut smoke = Smoke::new(installer, os, temp, limits, tool)?;
+    smoke.stop = stop;
     let tested = smoke.test().err();
     let left = smoke.remove().err();
     let failures: Vec<String> = tested.into_iter().chain(left).collect();
     if failures.is_empty() {
-        println!("xtask: the smoke test of {name} passed");
+        print_line(&format!("xtask: the smoke test of {name} passed"));
         return Ok(());
     }
     Err(format!(
@@ -117,6 +216,7 @@ struct Smoke<'a> {
     limits: Limits,
     /// What is left of the time for all programs together.
     left: Rc<Cell<Duration>>,
+    stop: Stop,
     tool: Tool<'a>,
     /// What this run has attached or installed, and what undoes that.
     undo: Option<(&'static str, Command)>,
@@ -150,6 +250,7 @@ impl<'a> Smoke<'a> {
             temp,
             limits,
             left: Rc::new(Cell::new(limits.together)),
+            stop: Stop::default(),
             tool,
             undo: None,
             apps: RefCell::default(),
@@ -165,7 +266,7 @@ impl<'a> Smoke<'a> {
         step("first", self.self_check(&app, "first", "first"))?;
         step("second", self.self_check(&app, "second", "second"))?;
         step("instance", self.instance(&app))?;
-        println!("{}", step("sockets", watch.end(&self.apps.borrow()))?);
+        print_line(&step("sockets", watch.end(&self.apps.borrow()))?);
         step("over", self.over(&app, program(&files)))
     }
 
@@ -250,7 +351,9 @@ impl<'a> Smoke<'a> {
         // A package has one place on a machine, so this run would replace the owner's app and then
         // remove it. The other two run from the temporary folder and touch no installed app.
         if self.installed()? {
-            return Err(format!("{PRODUCT} is already installed here"));
+            return Err(format!(
+                "{PRODUCT} is already installed here. If you did not install it, see {CLEANING}"
+            ));
         }
         let folder = self.installed_folder();
         match self.ending {
@@ -378,7 +481,11 @@ impl<'a> Smoke<'a> {
             "deb" => self.apt_install(&["--reinstall"]),
             _ => self.copy(),
         };
-        let result = |ended: Result<String, String>| ended.err().unwrap_or("it ended well".into());
+        let result = |ended: Result<String, String>| match ended {
+            Ok(text) if text.contains(RESTART) => format!("it ended well, but {RESTART}"),
+            Ok(_) => "it ended well".to_owned(),
+            Err(why) => why,
+        };
         self.say("the installer", &result(self.run("over-install", again)))?;
         let ended = running.ended();
         let now = ended.map_or("still runs".to_owned(), |status| {
@@ -401,15 +508,18 @@ impl<'a> Smoke<'a> {
             &format!("does not open the data: {why}"),
         )?;
         let spare = spare.ok_or("there is no other program to read the data with")?;
-        self.self_check(spare, "over-data-spare", "second")
-            .map_err(|again| format!("the data is lost: {again}"))?;
+        let read = self.self_check(spare, "over-data-spare", "second");
+        self.goes_on()?;
+        read.map_err(|again| format!("the data is lost: {again}"))?;
         self.say("the data", "an unpacked copy of the app has read it back")
     }
 
-    /// Prints a line of the measurement and keeps it with the logs.
+    /// Prints a line of the measurement and keeps it with the logs. After a stop there is nothing
+    /// to say: what ended then did so because of it.
     fn say(&self, what: &str, found: &str) -> Result<(), String> {
+        self.goes_on()?;
         let line = format!("{what}: {found}");
-        println!("xtask: smoke: over: {line}");
+        print_line(&format!("xtask: smoke: over: {line}"));
         let file = self.logs.join("over.txt");
         let opened = OpenOptions::new().create(true).append(true).open(&file);
         let written = opened.and_then(|mut file| writeln!(file, "{line}"));
@@ -426,7 +536,7 @@ impl<'a> Smoke<'a> {
         if let Some(step) = step {
             command.args(["--self-check", step]).arg(self.result(name));
         }
-        let started = self.start(name, command)?;
+        let started = self.start(name, command)?.ends_with(&self.stop);
         self.apps.borrow_mut().push(App {
             name: name.to_owned(),
             id: started.id(),
@@ -453,19 +563,17 @@ impl<'a> Smoke<'a> {
 
     /// Undoes the install and removes the temporary folder.
     fn remove(&mut self) -> Result<(), String> {
-        // Also after the test has used up its time.
+        // Also after the test has used up its time or was stopped.
         self.left.set(self.limits.program);
+        self.stop = Stop::default();
         let temp = self.temp.display().to_string();
         if let Some((what, undo)) = self.undo.take() {
             let undone = self.run("remove", undo);
             undone.map_err(|error| format!("{what} and {temp} are not removed: {error}"))?;
         }
         // Windows keeps the files of a program for a moment after its end.
-        for _ in 0..50 {
-            if fs::remove_dir_all(&self.temp).is_ok() {
-                return Ok(());
-            }
-            thread::sleep(LOOK);
+        if comes_true(ENDING, || fs::remove_dir_all(&self.temp).is_ok()) {
+            return Ok(());
         }
         Err(format!("{temp} is not removed"))
     }
@@ -500,7 +608,15 @@ impl<'a> Smoke<'a> {
         self.start(name, command)?.end()
     }
 
+    fn goes_on(&self) -> Result<(), String> {
+        if self.stop.load(SeqCst) {
+            return Err("the test was stopped".to_owned());
+        }
+        Ok(())
+    }
+
     fn start(&self, name: &str, command: Command) -> Result<Started, String> {
+        self.goes_on()?;
         Started::new(name, command, &self.logs, self.limits.program, &self.left)
     }
 }
@@ -530,7 +646,7 @@ pub fn without_database(folder: &Path) -> Result<Vec<PathBuf>, String> {
     let mut databases = Vec::new();
     for file in &files {
         let name = file.strip_prefix(folder).unwrap_or(file).display();
-        println!("  {name}");
+        print_line(&format!("  {name}"));
         if is_database(file).map_err(|error| failed("read", file, &error))? {
             databases.push(name.to_string());
         }
@@ -594,7 +710,7 @@ fn held(step: &str, result: &str) -> Result<(), String> {
 
 fn step<T>(name: &str, result: Result<T, String>) -> Result<T, String> {
     if result.is_ok() {
-        println!("xtask: smoke: {name}: ok");
+        print_line(&format!("xtask: smoke: {name}: ok"));
     }
     result.map_err(|error| format!("{name}: {error}"))
 }
@@ -624,25 +740,228 @@ mod tests {
         assert!(life.contains(ALREADY) && life.contains(".join(\"intellect.log\")"));
     }
 
-    /// The job of CI has to outlast the test of both installers of Linux.
+    /// The job that builds the installers.
+    fn job() -> &'static str {
+        let ci = include_str!("../../.github/workflows/ci.yml");
+        ci.split_once("\n  installer:\n").unwrap().1
+    }
+
+    /// One of its steps, up to the comment of the next.
+    fn step_of_job(name: &str) -> &'static str {
+        let step = job().split_once(&format!("\n      - name: {name}\n"));
+        step.unwrap().1.split_once("\n      # ").unwrap().0
+    }
+
+    /// The job of CI has to outlast its tests. Linux has two installers, and tests one of them twice.
     #[test]
     fn the_limits_fit_into_each_other_and_into_the_job() {
-        let ci = include_str!("../../.github/workflows/ci.yml");
-        let minutes = |before: &str| {
-            let (_, rest) = ci.split_once(before).unwrap();
-            let (_, rest) = rest.split_once("timeout-minutes: ").unwrap();
+        let minutes = |text: &str| {
+            let (_, rest) = text.split_once("timeout-minutes: ").unwrap();
             let number = rest.split_whitespace().next().unwrap();
             Duration::from_secs(60 * number.parse::<u64>().unwrap())
         };
         assert!(LIMITS.program < LIMITS.together);
         assert!(LIMITS.together + LIMITS.program < LAST);
-        assert!(2 * LAST < minutes("\n      - name: smoke test\n"));
-        assert!(minutes("\n      - name: smoke test\n") < minutes("\n  installer:\n"));
-        // The limit is around the whole test, and the job fails with it.
-        assert!(include_str!("smoke.rs").contains("\n    within(LAST, move || {\n"));
-        let fails =
-            "smoke \"$installer\" || status=1\n          done\n          exit \"$status\"\n";
-        assert!(ci.contains(fails));
+        // The second process ends by itself first, and says why.
+        assert!(LAST < LOOKS * LOOK);
+        for (tests, step) in [(1, "smoke test"), (3, "smoke test on a clean Ubuntu")] {
+            let step = minutes(step_of_job(step));
+            assert!(tests * LOOKS * LOOK < step && step < minutes(job()));
+        }
+        // The limits are around the whole test.
+        let code = include_str!("smoke.rs");
+        assert!(code.contains("\n    within(LAST, move || {\n"));
+        assert!(code.contains("\n    first(second, LOOKS)\n}\n"));
+    }
+
+    /// Each system tests its installers, and a failure makes the job red.
+    #[test]
+    fn t_rel_015_the_job_tests_the_installers_of_the_three_systems() {
+        for system in ["linux-x64", "macos-arm64", "windows-x64"] {
+            assert!(job().contains(&format!("\n          - {{ system: {system}, image: ")));
+        }
+        assert!(!job().contains("continue-on-error"));
+        assert!(!job().lines().any(|line| line.starts_with("    if:")));
+        for (step, system, run) in [
+            (
+                "smoke test",
+                "!=",
+                "run: cargo xtask smoke target/installers/*_OWNER-BUILD.*",
+            ),
+            ("smoke test on a clean Ubuntu", "==", "run: |"),
+        ] {
+            let lines = step_of_job(step).lines().map(str::trim);
+            let lines = lines.filter(|line| !line.starts_with("timeout-minutes: "));
+            let expected = [
+                &*format!("if: runner.os {system} 'Linux'"),
+                "shell: bash",
+                run,
+            ];
+            assert_eq!(lines.take(3).collect::<Vec<_>>(), expected);
+        }
+        // `cargo tauri` may rewrite a manifest, and the installer is then not that of the commit.
+        // A `#` comes next, so the step has no condition.
+        let (_, built) = job()
+            .split_once("\n      - run: cargo xtask release\n")
+            .unwrap();
+        assert!(built.contains("\n      - run: git diff --exit-code\n      # "));
+    }
+
+    /// A dependency that an installer does not name shows only on a machine without the packages
+    /// that build the app. So a look that none of them is there comes before each installer of
+    /// Linux, and the first one is a `.deb` that has to fail, because it names one too few.
+    ///
+    /// The step runs here as it is, but for `sudo`, which starts all that it does to the machine. A
+    /// function stands in for it, so nothing is started.
+    #[cfg(unix)]
+    #[test]
+    fn t_rel_015_linux_tests_its_installers_on_a_machine_that_cannot_build_them() {
+        const SUDO: &str = r#"sudo() {
+  printf '%s\n' "$*" >> calls
+  case "$*" in
+    $FAILS) return 1 ;;
+    *dpkg-query*) echo "$PACKAGES" ;;
+    *cut/cut.deb) echo "$CUT"; return "$CODE" ;;
+    'tee '*) cat > /dev/null ;;
+  esac
+}
+"#;
+        const CUT: &str = "xtask: the smoke test of cut.deb failed: first: `first` ended with \
+            exit status: 127: x: libwebkit2gtk-4.1.so.0: cannot open shared object file";
+        const PACKAGES: &str = "bash\nxvfb";
+        let step = step_of_job("smoke test on a clean Ubuntu");
+        let (_, script) = step.split_once("run: |\n").unwrap();
+        let system = "\n          . /etc/os-release\n";
+        assert!(script.contains(system));
+        let script = format!("{SUDO}{}", script.replace(system, "\nVERSION_CODENAME=x\n"));
+        let run = |fails: &str, packages: &str, cut: &str, code: &str| {
+            let temp = Temp::new("ubuntu");
+            let installers = temp.0.join("target/installers");
+            fs::create_dir_all(&installers).unwrap();
+            for ending in ["deb", "AppImage"] {
+                fs::write(installers.join("a").with_extension(ending), "").unwrap();
+            }
+            let mut bash = Command::new("bash");
+            bash.args(["--noprofile", "--norc", "-eo", "pipefail", "-c", &script]);
+            bash.env("FAILS", fails).env("PACKAGES", packages);
+            bash.env("CUT", cut).env("CODE", code).current_dir(&temp.0);
+            let ended = bash.output().unwrap();
+            let calls = fs::read_to_string(temp.0.join("calls")).unwrap();
+            (ended.status.success(), calls)
+        };
+        let (passed, calls) = run("", PACKAGES, CUT, "1");
+        assert!(passed, "{calls}");
+        assert!(calls.starts_with("debootstrap --variant=minbase --force-check-gpg "));
+        // As a user of a desktop, with nothing from the environment of this machine.
+        let as_user = "chroot /clean runuser -u tester -- env -i USER=tester ";
+        let mut smokes = calls.lines().filter(|call| call.contains(" smoke "));
+        assert!(smokes.all(|call| call.starts_with(as_user)), "{calls}");
+        let of_root = calls.lines().filter_map(|call| {
+            let call = call.strip_prefix("chroot /clean ")?;
+            let smoke = call.split_once(" xtask ").map(|(_, smoke)| smoke);
+            smoke.or(call.starts_with("apt-get ").then_some(call))
+        });
+        let expected = [
+            "apt-get install -y --no-install-recommends sudo procps iproute2 xvfb xauth \
+             dbus-daemon at-spi2-core fuse3",
+            "apt-get autoremove -y --purge",
+            "smoke /home/tester/cut/cut.deb",
+            "apt-get autoremove -y --purge",
+            "smoke /installers/a.deb",
+            "apt-get autoremove -y --purge",
+            "apt-get install -y --no-install-recommends libegl1 libgles2 glycin-loaders",
+            "smoke /installers/a.AppImage",
+        ];
+        assert_eq!(of_root.collect::<Vec<_>>(), expected);
+
+        for (fails, packages, cut, code) in [
+            ("debootstrap *", PACKAGES, CUT, "1"),
+            ("*autoremove*", PACKAGES, CUT, "1"),
+            ("*dpkg-query*", PACKAGES, CUT, "1"),
+            ("*glycin-loaders", PACKAGES, CUT, "1"),
+            ("*smoke /installers/a.deb", PACKAGES, CUT, "1"),
+            ("*smoke /installers/a.AppImage", PACKAGES, CUT, "1"),
+            ("", "", CUT, "1"),
+            ("", "xvfb\nlibssl-dev", CUT, "1"),
+            ("", "xvfb\nlibwebkit2gtk-4.1-0", CUT, "1"),
+            ("", "xvfb\nlibgtk-3-0t64", CUT, "1"),
+            ("", "xvfb\nlibayatana-appindicator3-1", CUT, "1"),
+            ("", PACKAGES, CUT, "0"),
+            ("", PACKAGES, "xtask: no luck", "1"),
+        ] {
+            let (passed, calls) = run(fails, packages, cut, code);
+            let wrong = format!("{fails}, {packages}, {cut}, {code}");
+            assert!(!passed, "{wrong}: {calls}");
+            // The other installer is tested all the same.
+            let image = calls.ends_with("smoke /installers/a.AppImage\n");
+            assert_eq!(image, fails.contains("smoke "), "{wrong}: {calls}");
+        }
+    }
+
+    /// `script` in the shell of this system.
+    fn shell(script: &str) -> Command {
+        let (shell, run) = if cfg!(windows) {
+            ("cmd", "/c")
+        } else {
+            ("sh", "-c")
+        };
+        let mut command = Command::new(shell);
+        command.args([run, script]);
+        command
+    }
+
+    /// It has started a program that hangs too, and both hold the output. Whoever reads that, as
+    /// the CI step does, waits for the end of both. `cat` would end if its input were closed.
+    #[test]
+    fn a_second_process_that_hangs_is_ended_with_all_that_holds_the_output() {
+        let script = if cfg!(windows) {
+            "ping -n 10 127.0.0.1"
+        } else {
+            "(echo begun; sleep 60; echo over) & cat; echo over"
+        };
+        let (mut output, held) = io::pipe().unwrap();
+        let mut second = shell(script);
+        second.stdout(held);
+        let failed = first(second, 20).unwrap_err();
+        let said = "xtask: the smoke test passed the limit of 2s and was ended as process ";
+        assert!(failed.starts_with(said), "{failed}");
+        // On Windows the program that it has started lives on, see `kill_all`.
+        if cfg!(unix) {
+            let mut text = String::new();
+            output.read_to_string(&mut text).unwrap();
+            assert_eq!(text, "begun\n");
+        }
+    }
+
+    #[test]
+    fn only_a_second_process_that_ended_well_passes() {
+        assert_eq!(first(shell("exit 0"), LOOKS), Ok(()));
+        let mut others = vec![shell("exit 1"), shell("exit 3")];
+        if cfg!(unix) {
+            others.push(shell("kill -s KILL $$"));
+        }
+        for other in others {
+            let failed = first(other, LOOKS).unwrap_err();
+            let said = "xtask: the smoke test ended with ";
+            assert!(failed.starts_with(said), "{failed}");
+            assert!(failed.ends_with(CLEANING), "{failed}");
+        }
+        let missing = first(Command::new("no-such-program"), LOOKS).unwrap_err();
+        assert!(missing.starts_with("xtask: could not start "), "{missing}");
+    }
+
+    #[test]
+    fn the_readme_names_what_a_killed_test_leaves() {
+        let readme = include_str!("../../README.md");
+        for left in [
+            "One that was killed",
+            "`hdiutil detach <folder>/unpacked`",
+            &format!("`sudo dpkg --purge {PROGRAM}`"),
+            &format!("\"{PRODUCT}\" in the list of installed apps"),
+            "`intellect-smoke-<number>`",
+        ] {
+            assert!(readme.contains(left), "{left}");
+        }
     }
 
     #[test]
@@ -653,7 +972,8 @@ mod tests {
             Ok(())
         });
         let said = "xtask: the smoke test gave no result within 50ms";
-        assert!(hung.unwrap_err().starts_with(said));
+        let hung = hung.unwrap_err();
+        assert!(hung.starts_with(said) && hung.ends_with(CLEANING), "{hung}");
         let long = Duration::from_secs(60);
         assert_eq!(within(long, || Ok(())), Ok(()));
         assert_eq!(
@@ -663,6 +983,24 @@ mod tests {
         // So does one that breaks off without a result.
         let broken = within(long, || panic!("on purpose"));
         assert!(broken.unwrap_err().contains("gave no result"));
+    }
+
+    /// `cmd.exe` stands in for the Windows Installer and ends with the code that it is told.
+    #[cfg(windows)]
+    #[test]
+    fn the_windows_installer_may_ask_for_a_restart_and_every_other_code_stays() {
+        let script = MSIEXEC.replace("msiexec.exe", "cmd.exe");
+        for code in [0, 3010, 1, 1603, 1618, 1641, 3011] {
+            let mut powershell = Command::new("powershell.exe");
+            powershell.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
+            powershell.env_remove("PSModulePath");
+            powershell.env("SMOKE_ARGUMENTS", format!("/c exit {code}"));
+            let ended = powershell.output().unwrap();
+            let (restart, said) = (code == 3010, String::from_utf8_lossy(&ended.stdout));
+            let expected = if restart { 0 } else { code };
+            assert_eq!(ended.status.code(), Some(expected), "{code}: {said}");
+            assert_eq!(said.contains(RESTART), restart, "{code}: {said}");
+        }
     }
 
     #[test]

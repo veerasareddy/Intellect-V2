@@ -10,7 +10,8 @@ const SPX: SeriesKey = SeriesKey::Instrument(InstrumentId::Spx);
 
 fn of(held: &Held, underlying: UnderlyingId) -> Options<'_> {
     let books = &held.books;
-    Options::of(&books.registry, Some(books), underlying, books.now)
+    let (registry, limits) = (&books.registry, books.limits);
+    Options::of(registry, Some(books), limits, underlying, books.now)
 }
 
 fn known(value: impl Into<Value>) -> Value {
@@ -94,9 +95,9 @@ fn t_api_116_each_figure_stands_at_its_place() {
     });
     held.answers(SPX, TimeFrame::Day1, before(5, 9, 30), days.into());
     let warming = json!({"unknown":
-        "warming: 0 of 4 strikes have a delta and a complete history, and at least 4 are needed"});
+        "not enough data yet: 0 of 4 strikes have a delta and a complete history, and at least 4 are needed"});
     let no_history =
-        "it ranks the ATM IV among those of 252 sessions, and none of them is kept yet";
+        "this needs the implied volatility of 252 earlier sessions, and none is stored yet";
     let exposure = |strike: &str, gex: &str| json!({"strike": strike, "gex": gex});
     let gamma = |strike: &str, gamma: &str| json!({"strike": strike, "gamma": gamma});
     let expected = json!({
@@ -514,7 +515,7 @@ fn t_api_123_an_instrument_without_a_feed_has_nothing_and_no_source() {
 fn a_figure_that_does_not_fit_its_number_is_logged() {
     let shown = |unknown: Unknown| logged(|| drop(super::known(Err::<(), _>(unknown), |()| ())));
     let line = "ERROR a figure of the options is missing: \
-                a number is too large to compute with, which is a defect";
+                this figure could not be worked out, which should never happen";
     assert_eq!(shown(Unknown::OutOfRange), [line]);
     let nothing: [&str; 0] = [];
     assert_eq!(shown(Unknown::NoneInTheBand), nothing);
