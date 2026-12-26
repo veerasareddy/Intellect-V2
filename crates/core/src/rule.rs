@@ -54,9 +54,26 @@ pub enum ParamType {
         default: Decimal,
     },
     Choice {
-        options: Vec<String>,
+        options: Vec<ChoiceOption>,
+        /// The key of one of them.
         default: String,
     },
+}
+
+/// One of the values that a choice can have.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChoiceOption {
+    /// What a definition stores.
+    pub key: String,
+    /// What people read in its place: in the sentence of the rule and in a refusal.
+    pub text: String,
+}
+
+/// The texts of all options, one after the other.
+pub fn shown(options: &[ChoiceOption]) -> String {
+    let texts: Vec<_> = options.iter().map(|option| &*option.text).collect();
+    texts.join(", ")
 }
 
 impl ParamType {
@@ -67,7 +84,9 @@ impl ParamType {
             (Self::Decimal { min, max, .. }, ParamValue::Decimal(value)) => {
                 (min..=max).contains(&value)
             }
-            (Self::Choice { options, .. }, ParamValue::Choice(value)) => options.contains(value),
+            (Self::Choice { options, .. }, ParamValue::Choice(value)) => {
+                options.iter().any(|option| option.key == *value)
+            }
             _ => return Err(RuleError::WrongType),
         };
         if inside {
@@ -320,7 +339,7 @@ impl fmt::Display for RuleError {
                     write!(f, "{value} is outside the bounds {min} to {max}")
                 }
                 ParamType::Choice { options, .. } => {
-                    write!(f, "{value} is not one of: {}", options.join(", "))
+                    write!(f, "{value} is not one of: {}", shown(options))
                 }
             },
             Self::WrongType => f.write_str("the value is not of the parameter's type"),
@@ -383,8 +402,13 @@ mod tests {
     }
 
     fn choice() -> ParamType {
+        let options = [("either", "either direction"), ("plus", "up")];
+        let options = options.map(|(key, text)| ChoiceOption {
+            key: key.to_owned(),
+            text: text.to_owned(),
+        });
         ParamType::Choice {
-            options: vec!["either".to_owned(), "plus".to_owned()],
+            options: options.into(),
             default: "either".to_owned(),
         }
     }
@@ -435,7 +459,8 @@ mod tests {
             r#"{"name":"change","label":"Change","#,
             r#""value_type":{"decimal":{"min":"-0.50","max":"5.00","default":"1.50"}}},"#,
             r#"{"name":"side","label":"Side","#,
-            r#""value_type":{"choice":{"options":["either","plus"],"default":"either"}}}],"#,
+            r#""value_type":{"choice":{"options":[{"key":"either","text":"either direction"},"#,
+            r#"{"key":"plus","text":"up"}],"default":"either"}}}],"#,
             r#""inputs":[{"look_at":"VIX","time_frames":["1m","1d"]},"#,
             r#"{"look_at":"OPTION_STRIKE","time_frames":["2m"]}],"#,
             r#""relations":[{"relation":"at_least","at_equality":"PASS"},"#,
@@ -478,8 +503,8 @@ mod tests {
         assert_eq!(read(json.clone()), Ok(entry()));
         let mut found = Vec::new();
         objects(&json, String::new(), &mut found);
-        // The entry, three for each of the 3 parameters, 2 inputs and 2 relations.
-        assert_eq!(found.len(), 14);
+        // The entry, three for each of the 3 parameters, 2 options, 2 inputs and 2 relations.
+        assert_eq!(found.len(), 16);
         for at in found {
             let fields = json.pointer(&at).unwrap().as_object().unwrap();
             let changed = |change: &dyn Fn(&mut serde_json::Map<String, Value>)| {
@@ -644,8 +669,9 @@ mod tests {
             (
                 choice(),
                 vec![option("either"), option("plus")],
-                vec![option(""), option("minus"), option("Plus")],
-                "minus is not one of: either, plus",
+                // The text is no value.
+                vec![option(""), option("minus"), option("Plus"), option("up")],
+                "minus is not one of: either direction, up",
             ),
         ];
         for (allowed, inside, outside, shown) in &samples {

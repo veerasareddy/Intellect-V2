@@ -40,11 +40,11 @@ fn t_fsm_192_a_new_one_is_a_draft_with_an_id_of_its_own() {
         let one = desk.one(id);
         let first = one.current().unwrap();
         assert_eq!(first.author, DefinitionAuthor::Engine);
-        assert_eq!((first.catalogue_version, first.derived_from), (1, None));
+        assert_eq!((first.catalogue_version, first.derived_from), (2, None));
         // The body says the same name and the same catalogue as the records beside it.
         let body = read(first);
         assert_eq!(body["name"], one.name);
-        assert_eq!(body["catalogue_version"], 1);
+        assert_eq!(body["catalogue_version"], 2);
         let made = (one.origin, one.template.as_deref(), first.cause);
         (&id[..3], one.name.clone(), made)
     });
@@ -241,11 +241,11 @@ fn t_fsm_193_a_saved_edit_is_the_next_version_and_leaves_the_state_and_the_plan(
         assert_eq!(new.author, DefinitionAuthor::Owner);
         assert_eq!(new.cause, DefinitionCause::OwnerEdit);
         assert_eq!(new.derived_from, before.current().map(|it| it.version));
-        assert_eq!(new.catalogue_version, 1);
+        assert_eq!(new.catalogue_version, 2);
         assert_eq!(one.draft(), Some(new));
         let new = read(new);
         let shown = ["cooldown_seconds", "name", "catalogue_version"].map(|field| &new[field]);
-        assert_eq!(shown, [&json!(seconds), &json!(name), &json!(1)]);
+        assert_eq!(shown, [&json!(seconds), &json!(name), &json!(2)]);
     }
 
     let presets = &desk.own.rules.presets;

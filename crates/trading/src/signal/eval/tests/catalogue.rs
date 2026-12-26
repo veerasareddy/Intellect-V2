@@ -1,7 +1,7 @@
 //! The file that ships, and what Validate refuses (12 §9.2, §9.10).
 
 use super::*;
-use intellect_core::rule::{Input, ParamType, Primitive};
+use intellect_core::rule::{ChoiceOption, Input, ParamType, Primitive, shown};
 use std::collections::BTreeSet;
 
 const SPEC: &str = include_str!("../../../../../../docs/spec/trading/12-rules-and-signals.md");
@@ -124,8 +124,12 @@ fn t_stu_003_every_entry_is_whole() {
         for param in &entry.params {
             assert!(!param.label.is_empty(), "{name} {}", param.name);
             if let ParamType::Choice { options, .. } = &param.value_type {
-                let distinct: BTreeSet<_> = options.iter().collect();
-                assert_eq!(distinct.len(), options.len(), "{name}");
+                let keys: BTreeSet<_> = options.iter().map(|it| &it.key).collect();
+                assert_eq!(keys.len(), options.len(), "{name}");
+                // No text has the look of a key, and each stands as it is inside the sentence.
+                for ChoiceOption { text, .. } in options {
+                    assert!(!text.contains('_') && text.trim() == text, "{name}: {text}");
+                }
             }
         }
         for input in &entry.inputs {
@@ -141,7 +145,8 @@ fn t_stu_003_every_entry_is_whole() {
 }
 
 /// What the builder shows of each entry, written by hand: its name, its sentence, and for each
-/// parameter the name, the label, the bounds or the options, and the default.
+/// parameter the name, the label, the bounds or the options, and the default. An option whose text
+/// is not its key stands as `key = text`.
 const SHOWN: &str = "\
 ema_cross: EMA crosses EMA
   EMA {fast} crosses {direction} EMA {slow}
@@ -207,8 +212,9 @@ macd_relation: MACD state
   fast, Fast: 2–100 (12)
   slow, Slow: 3–300 (26)
   signal, Signal: 2–100 (9)
-  relation, State: above_signal, below_signal, hist_positive, hist_negative, above_zero, \
-below_zero (above_signal)
+  relation, State: above_signal = is above its signal, below_signal = is below its signal, \
+hist_positive = histogram is positive, hist_negative = histogram is negative, \
+above_zero = is above zero, below_zero = is below zero (above_signal)
 rsi_threshold: RSI level
   RSI {length} is {relation} {level}
   length, RSI length: 2–100 (14)
@@ -228,12 +234,14 @@ stoch_relation: Stochastic state
   Stochastic ({k}, {d}): {relation}
   k, %K length: 2–100 (14)
   d, %D length: 1–50 (3)
-  relation, State: k_above_d, k_below_d, oversold, overbought (k_above_d)
+  relation, State: k_above_d = %K is above %D, k_below_d = %K is below %D, \
+oversold = is oversold (below 20), overbought = is overbought (above 80) (k_above_d)
 adx_threshold: ADX strength
   ADX {length} is at least {min}, with {di}
   length, ADX length: 2–100 (14)
   min, At least: 5.00–60.00 (20.00)
-  di, Direction: any, plus_above, minus_above (any)
+  di, Direction: any = either direction, plus_above = +DI above −DI, \
+minus_above = −DI above +DI (any)
 ha_candles: Heikin-Ashi candles
   At least {n} of the last {m} Heikin-Ashi candles are {colour}
   n, At least: 1–10 (2)
@@ -250,10 +258,10 @@ price_level: Close against a level
 price_vs_orb: Opening range
   Close is {relation} the first {minutes} minutes of the day
   minutes, Opening range: 5–60 (15)
-  relation, Relation: above_high, below_low (above_high)
+  relation, Relation: above_high = above the high of, below_low = below the low of (above_high)
 atr_expansion: Bar size against ATR
   The bar is {relation} {multiple} × ATR {length}
-  relation, Relation: at_least, at_most (at_least)
+  relation, Relation: at_least = at least, at_most = at most (at_least)
   length, ATR length: 2–100 (14)
   multiple, Times the ATR: 0.50–5.00 (1.50)
 price_move: Price move in points
@@ -282,6 +290,11 @@ fn t_stu_003_the_builder_shows_what_is_written_here() {
                 ParamType::Int { min, max, default } => format!("{min}–{max} ({default})"),
                 ParamType::Decimal { min, max, default } => format!("{min}–{max} ({default})"),
                 ParamType::Choice { options, default } => {
+                    let options = options.iter().map(|ChoiceOption { key, text }| match key {
+                        key if key == text => key.clone(),
+                        key => format!("{key} = {text}"),
+                    });
+                    let options: Vec<_> = options.collect();
                     format!("{} ({default})", options.join(", "))
                 }
             };
@@ -326,7 +339,9 @@ fn t_stu_003_every_value_that_the_file_offers_can_be_judged() {
             let offered = match &param.value_type {
                 ParamType::Int { min, max, .. } => vec![json!(min), json!(max)],
                 ParamType::Decimal { min, max, .. } => vec![json!(min), json!(max)],
-                ParamType::Choice { options, .. } => options.iter().map(|it| json!(it)).collect(),
+                ParamType::Choice { options, .. } => {
+                    options.iter().map(|it| json!(it.key)).collect()
+                }
             };
             for value in offered {
                 // The partner of the pair that has to rise with it.
@@ -449,8 +464,15 @@ fn t_stu_003_a_value_outside_its_bounds_is_refused_with_its_place() {
                     (bounds, wrong.into())
                 }
                 ParamType::Choice { options, .. } => (
-                    options.join(", "),
-                    vec![json!("Above"), json!(""), json!(1), json!(true)],
+                    shown(options),
+                    // The text of an option is no value.
+                    vec![
+                        json!("either direction"),
+                        json!("Above"),
+                        json!(""),
+                        json!(1),
+                        json!(true),
+                    ],
                 ),
             };
             for wrong in wrong {
@@ -757,7 +779,11 @@ fn a_file_that_does_not_fit_the_engine_is_refused() {
     // The entry says something else than its function does, or it contradicts itself.
     let relation = "name = \"relation\"";
     let level = "name = \"level\"";
-    let options = "options = [\"above\", \"below\"]";
+    let option = "{ key = \"below\", text = \"below\" }";
+    let bare = message(&[(option, "{ key = \"below\" }")]);
+    assert!(bare.contains("missing field `text`"), "{bare}");
+    let bare = message(&[(option, "\"below\"")]);
+    assert!(bare.contains("TOML parse error"), "{bare}");
     let spx = "look_at = \"SPX\"";
     let above = "relation = \"above\", at_equality = \"FAIL\"";
     let below = "relation = \"below\", at_equality = \"FAIL\"";
@@ -780,20 +806,47 @@ fn a_file_that_does_not_fit_the_engine_is_refused() {
             "min = \"200000\"",
             "level is 20.00, and allowed is 200000.00–100000.00",
         ),
+        // A text for a key that does not exist, and a key that has no text.
         (
-            options,
-            "options = [\"above\", \"below\", \"near\"]",
+            option,
+            &format!("{option}, {{ key = \"near\", text = \"near\" }}"),
             "relation is above, below, near, and allowed is above, below",
         ),
         (
-            options,
-            "options = [\"above\"]",
+            option,
+            "{ key = \"under\", text = \"below\" }",
+            "relation is above, under, and allowed is above, below",
+        ),
+        (
+            &format!(", {option}"),
+            "",
             "relation is above, and allowed is above, below",
         ),
         (
-            options,
-            "options = [\"above\", \"below\", \"below\"]",
+            option,
+            &format!("{option}, {{ key = \"below\", text = \"under\" }}"),
             "relation is above, below, below, and allowed is above, below",
+        ),
+        // An empty text, and one that stands for two.
+        (
+            option,
+            "{ key = \"below\", text = \"\" }",
+            "relation is above, , and allowed is a text of its own for each option",
+        ),
+        (
+            option,
+            "{ key = \"below\", text = \" \" }",
+            "relation is above,  , and allowed is a text of its own for each option",
+        ),
+        (
+            option,
+            "{ key = \"below\", text = \"above\" }",
+            "relation is above, above, and allowed is a text of its own for each option",
+        ),
+        (
+            option,
+            "{ key = \"below\", text = \"above \" }",
+            "relation is above, above , and allowed is a text of its own for each option",
         ),
         (
             level,

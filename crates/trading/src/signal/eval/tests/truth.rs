@@ -313,7 +313,7 @@ fn t_test_013_the_table_has_true_false_and_equal_for_every_choice_of_every_condi
                 continue;
             };
             for option in options {
-                let place = format!("{} {} \"{option}\"", entry.rule_type, param.name);
+                let place = format!("{} {} \"{}\"", entry.rule_type, param.name, option.key);
                 for what in ["Pass", "Fail", "equal"] {
                     let wanted = (place.clone(), what.to_owned());
                     assert!(seen.contains(&wanted), "{wanted:?}");

@@ -622,9 +622,17 @@ pub enum CatalogueParamType {
         default: Text<Pct>,
     },
     Choice {
-        options: Vec<String>,
+        options: Vec<CatalogueOption>,
+        // The key of one of them.
         default: String,
     },
+}
+
+/// A definition stores the key, and people read the text.
+#[derive(Debug, Serialize, TS)]
+pub struct CatalogueOption {
+    pub key: String,
+    pub text: String,
 }
 
 #[derive(Debug, Serialize, TS)]
@@ -1269,6 +1277,7 @@ pub(crate) fn declarations(cfg: &Config) -> Vec<String> {
         CatalogueRule::decl(cfg),
         CatalogueParam::decl(cfg),
         CatalogueParamType::decl(cfg),
+        CatalogueOption::decl(cfg),
         CatalogueInput::decl(cfg),
         CatalogueRelation::decl(cfg),
         GatePresets::decl(cfg),
@@ -1844,8 +1853,11 @@ mod tests {
                 param(
                     "direction",
                     CatalogueParamType::Choice {
-                        options: vec!["above".to_owned()],
-                        default: "above".to_owned(),
+                        options: vec![CatalogueOption {
+                            key: "any".to_owned(),
+                            text: "either direction".to_owned(),
+                        }],
+                        default: "any".to_owned(),
                     },
                 ),
             ],

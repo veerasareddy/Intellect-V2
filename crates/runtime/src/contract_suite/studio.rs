@@ -15,10 +15,10 @@ const SPY_NAME: &str = "SPY puts after a fast move down (5 minutes)";
 const SPY_SENTENCE: &str = "puts on SPY · 1 condition";
 const ANY: &str = "scanner or strategy";
 
-/// The body of the template of `SPY_PUT`.
+/// The body of the template of `SPY_PUT`, made under the catalogue of today.
 fn spy_put(cooldown_seconds: u32) -> Value {
     json!({
-        "kind": "SCANNER", "name": SPY_NAME, "catalogue_version": 1, "instrument": "SPY",
+        "kind": "SCANNER", "name": SPY_NAME, "catalogue_version": 2, "instrument": "SPY",
         "direction": "PUT", "cooldown_seconds": cooldown_seconds,
         "price_min": null, "price_max": null, "delta_min": null, "delta_max": null,
         "condition": {"group": "ALL", "members": [{
@@ -112,7 +112,9 @@ pub fn t_api_098_studio_catalogue<T: Transport>() -> Result<(), Failure> {
         let int = json!({"min": min, "max": max, "default": default});
         json!({"name": name, "label": label, "value_type": {"int": int}})
     };
-    let sides = json!({"options": ["above", "below"], "default": "above"});
+    let side = |key: &str, text: &str| json!({"key": key, "text": text});
+    let sides = [side("above", "above"), side("below", "below")];
+    let sides = json!({"options": sides, "default": "above"});
     let first = json!({
         "type": "ema_cross",
         "label": "EMA crosses EMA",
@@ -165,7 +167,7 @@ pub fn t_api_098_studio_catalogue<T: Transport>() -> Result<(), Failure> {
     });
     same(
         &found,
-        json!({"version": 1, "rules": rules, "presets": presets}),
+        json!({"version": 2, "rules": rules, "presets": presets}),
     )
 }
 
