@@ -115,10 +115,10 @@ fn first(mut second: Command, looks: u32) -> Result<(), String> {
     ))
 }
 
-/// Kills the second process, and on macOS and Linux all that it has started: each of these holds
-/// the output of the CI step. Windows knows them only by the number of their parent. It gives such
-/// a number again, so one could be a program of the user. There they live on, and the runner of
-/// GitHub ends the step without them.
+/// Kills the second process, and on macOS and Linux its group: all that it has started but for the
+/// watch, which ends by itself. Windows knows a child only by the number of its parent, and gives
+/// such a number again, so one could be a program of the user. There they live on and hold the
+/// output of the CI step. The runner of GitHub waits for that only for a few seconds.
 fn kill_all(second: &mut Child) {
     if cfg!(windows) {
         let _ = second.kill();
@@ -781,7 +781,7 @@ mod tests {
             assert!(job().contains(&format!("\n          - {{ system: {system}, image: ")));
         }
         assert!(!job().contains("continue-on-error"));
-        assert!(!job().contains("\n    if: "));
+        assert!(!job().lines().any(|line| line.starts_with("    if:")));
         for (step, system, run) in [
             (
                 "smoke test",
