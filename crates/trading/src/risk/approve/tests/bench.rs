@@ -1,7 +1,7 @@
 //! Accounts with their RiskAuthority, and what the wiring lends to both.
 
 use super::*;
-use crate::account::{Closed, LadderSettings, Lent, Refusal, Waits};
+use crate::account::{Closed, LadderSettings, Lent, MaxHoldAction, Refusal, ShieldSettings, Waits};
 use intellect_core::config::{Defined, MANIFEST, fields};
 use intellect_core::contract::{
     Deliverable, ExerciseStyle, Holding, SeriesTimes, Settlement, TickTier,
@@ -903,6 +903,21 @@ fn with_wiring<T>(
             rung_interval: Duration::from_secs(1),
             reprices: 3,
         },
+        shield: &|_, _| ShieldSettings {
+            hard_stop: Pct::from_micros(600_000),
+            last_valid_hard_stop: None,
+            time_stop: hour,
+            time_stop_trail: Pct::from_micros(50_000),
+            time_stop_negative_trail: Pct::from_micros(20_000),
+            extension: hour,
+            extension_loss: None,
+            soft_stop: None,
+            max_hold: hour,
+            max_hold_action: MaxHoldAction::MarketSell,
+            stale_sell_gap: None,
+        },
+        // So only the hard stop is ever judged here.
+        market_time: &|_, _, _| None,
         can_record: true,
         waits: Waits {
             ack_timeout: world.ack_timeout,

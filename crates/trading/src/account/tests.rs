@@ -27,6 +27,7 @@ mod restart;
 mod restore;
 mod sell_bound;
 mod settlement;
+mod shield;
 mod trade;
 mod unknown;
 mod watch;
@@ -231,6 +232,10 @@ struct Desk {
     cancels_remainder: Option<u64>,
     /// The stop ladder in each version of the configuration.
     ladder: fn(u64) -> LadderSettings,
+    /// Each shield in each version of the configuration.
+    shield: fn(u64, ShieldKind) -> ShieldSettings,
+    /// The market time between two moments. The session of a test is open all the time.
+    market_time: fn(TsNs, TsNs) -> Option<Duration>,
     can_record: bool,
     /// After every step the records so far have to tell the same account. A test that starts in the
     /// middle has no such records, and the long random runs restart now and then.
@@ -321,6 +326,8 @@ impl Desk {
             sessions_asked: Cell::default(),
             cancels_remainder: None,
             ladder: |_| SHIPPED,
+            shield: |_, kind| shield::shipped(kind),
+            market_time: |from, to| Some(ns(to.0 - from.0)),
             can_record: true,
             reads_back: true,
             open: vec![],
@@ -437,6 +444,8 @@ impl Desk {
             capabilities: &self.capabilities,
             cancels_remainder: &|version| self.cancels_remainder == Some(version),
             ladder: &self.ladder,
+            shield: &self.shield,
+            market_time: &|_, from, to| (self.market_time)(from, to),
             can_record: self.can_record,
             waits: Waits {
                 ack_timeout: ns(ACK_TIMEOUT),
@@ -498,6 +507,8 @@ impl Desk {
         assert_eq!(restored.differences(), []);
         let trades = |account: &Account| account.trades.by_the_records();
         assert_eq!(trades(&restored.account), trades(&self.account));
+        let shields = |account: &Account| account.shields.by_the_records();
+        assert_eq!(shields(&restored.account), shields(&self.account));
         let (read, runs) = (self.at_risk_in(&restored.account), self.at_risk());
         assert_eq!((read.open, read.realized), (runs.open, runs.realized));
         for entry in &runs.entries {

@@ -1246,7 +1246,7 @@ pub(crate) mod tests {
     mod studio;
 
     use super::*;
-    use crate::config_authority::tests::body_with;
+    use crate::config_authority::tests::{body_with, remove_newest};
     use crate::memory_store::MemoryStore;
     use crate::publisher::MESSAGES;
     use intellect_core::event::{ConfigCause, ConfigVersionApplied, Event, Record, Stream};
@@ -2230,15 +2230,14 @@ pub(crate) mod tests {
         let checksum = StartError::Integrity(IntegrityError::Checksum { seq: 3 });
         assert_eq!(format!("{row:?}"), format!("{checksum:?}"));
         assert_eq!(row.to_string(), "the checksum of journal row 3 is wrong");
-        // The leaf of `config_versions`, found by a hash that only this table holds, gets no cell.
+        // `config_versions`, found by a hash that only this table holds, loses its two rows.
         let emptied = error(&|content| {
-            const PAGE: usize = 4096;
-            assert_eq!(content[16..18], [16, 0]);
             // SHA-256 of the body with the defaults, computed outside this program.
-            let hash = b"ae20664f11e3f3ee9a7778065d383f8d52980a29d58070937fda3607648ba238";
-            let page = find(content, hash) / PAGE * PAGE;
-            assert_eq!(content[page], 0x0d);
-            content[page + 1..page + 8].copy_from_slice(&[0, 0, 0, 0, 16, 0, 0]);
+            let hash = b"8d9182811eeddd1a4863bd3bf75b4e4033d4f19378fa937811d9ea536a07d6f3";
+            let root = find(content, hash) / 4096 + 1;
+            for _ in 0..2 {
+                remove_newest(content, root);
+            }
         });
         let config = config_authority::StartError::NotThatOfTheJournal {
             tables: None,
@@ -2398,7 +2397,7 @@ pub(crate) mod tests {
         assert_eq!(temp.stored(), (5, body_with(30)));
         assert_eq!(installed(&temp, THIS_BUILD).unwrap().0, 5);
         // SHA-256 of `UPDATE 5 ` and the 32 bytes of SHA-256(body), computed outside this program.
-        let key = "6e530b3a8d6b93f46937f1b3c97b8650398f5d1c2260c664547ac6aac8994a1b";
+        let key = "9840d452209a6f5fbd7e479e83844b6ead9f1851cb0cd4d7a1c9f82bcdb09704";
         let found = Reader::open(&temp.0).unwrap();
         let found = found.record_by_key(&key.parse().unwrap()).unwrap().unwrap();
         assert_eq!(found.0, 6);

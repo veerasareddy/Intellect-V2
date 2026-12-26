@@ -14,6 +14,7 @@ const NAMES: [(&str, &[&str]); 6] = [
             "Activation",
             "Entry",
             "Level",
+            "PerShield",
             "Range",
             "Scope",
             "SettingValue",
@@ -22,9 +23,12 @@ const NAMES: [(&str, &[&str]); 6] = [
             "Widget",
             "amount",
             "amount_or_unset",
+            "choice",
             "count",
             "flag",
             "millis",
+            "minutes",
+            "per_shield",
             "percent",
             "seconds",
             "seconds_by_venue",
@@ -118,6 +122,23 @@ fn values(settings: &[Setting<'_>]) -> Result<String, String> {
         }
         let no_form =
             || format!("`{id}`: the code has no form yet in which the engine reads such a setting");
+        if id.starts_with("shield.{shield}.") {
+            let (rust_type, reader) = form_per_shield(&setting.meaning.kind).ok_or_else(no_form)?;
+            let _ = write!(
+                fields,
+                "    /// `{id}`\n    pub {name}: PerShield<{rust_type}>,\n"
+            );
+            let line = format!("            {name}: per_shield(values, \"{id}\", {reader})?,\n");
+            read += &if line.len() <= WIDTH + 1 {
+                line
+            } else {
+                format!(
+                    "            {name}: per_shield(\n                values,\n                \
+                     \"{id}\",\n                {reader},\n            )?,\n"
+                )
+            };
+            continue;
+        }
         let (rust_type, reader, shipped) = form(setting).ok_or_else(no_form)?;
         if setting.row.is_of_a_definition() {
             let shipped = shipped.ok_or_else(no_form)?;
@@ -197,6 +218,17 @@ fn form(setting: &Setting<'_>) -> Option<(&'static str, Option<&'static str>, Op
         _ => return None,
     };
     Some((rust_type, reader, Some(shipped)))
+}
+
+/// The same for a setting that each shield has a value of. The code holds no shipped value of it.
+const fn form_per_shield(kind: &Kind) -> Option<(&'static str, &'static str)> {
+    match kind {
+        Kind::Bool => Some(("bool", "flag")),
+        Kind::Enum(_) => Some(("String", "choice")),
+        Kind::Minutes => Some(("Duration", "minutes")),
+        Kind::Pct => Some(("Pct", "percent")),
+        _ => None,
+    }
 }
 
 /// The names that the text uses. A line takes as many as fit.

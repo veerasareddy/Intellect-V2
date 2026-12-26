@@ -18,7 +18,7 @@ use intellect_core::signal_types::{Adjustment, Target, TargetSource};
 use intellect_core::trading_types::ProtectionState;
 
 const SECOND: i64 = 1_000 * MS;
-pub(super) const EXIT: OrderPurpose = OrderPurpose::Exit(OrderMark::OwnerFlatten);
+pub(super) const EXIT: OrderPurpose = OrderPurpose::Exit(OrderMark::OwnerLimitExit);
 
 /// An account, and what its records say in short about the sells and the protection.
 pub(super) struct Guarded {

@@ -162,6 +162,8 @@ impl Station {
                 rung_interval: Duration::from_secs(1),
                 reprices: 3,
             },
+            shield: &|_, _| panic!("the owner watches over these trades"),
+            market_time: &|_, _, _| None,
             can_record: true,
             waits: Waits {
                 ack_timeout: Duration::from_secs(3),

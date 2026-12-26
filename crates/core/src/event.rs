@@ -122,7 +122,7 @@ registry! {
     ExecutionCorrected = 21, version 1;
     LedgerEntryPosted = 22, version 1;
     ProtectionChanged = 23, version 2;
-    ShieldStateChanged = 24, version 1;
+    ShieldStateChanged = 24, version 2;
     TradeStateChanged = 25, version 1;
     AllocationChanged = 26, version 1;
     BrokerPositionObserved = 27, version 1;
@@ -556,7 +556,7 @@ mod tests {
             ("ExecutionCorrected", 21, 1),
             ("LedgerEntryPosted", 22, 1),
             ("ProtectionChanged", 23, 2),
-            ("ShieldStateChanged", 24, 1),
+            ("ShieldStateChanged", 24, 2),
             ("TradeStateChanged", 25, 1),
             ("AllocationChanged", 26, 1),
             ("BrokerPositionObserved", 27, 1),

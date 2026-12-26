@@ -284,6 +284,123 @@
       "ui_widget": "number",
       "unit": "seconds"
     },
+    "shield.{shield}.extension_loss_enabled": {
+      "help": "After the time stop has raised the sell price of a trade with a gain, the trade gets some extra minutes. When this is on and the trade falls into a loss in these minutes, Intellect lowers its sell price once, so that it gets out sooner and with a loss.",
+      "label": "Lower the sell price after a turn into a loss",
+      "level": "advanced",
+      "ui_widget": "toggle"
+    },
+    "shield.{shield}.extension_loss_pct": {
+      "factor": "100",
+      "help": "How far below your entry price Intellect puts the sell price when a trade falls into a loss in its extra minutes. A larger share sells more surely and gives up more money. At 0 the sell price is your entry price.",
+      "label": "Sell price after a turn into a loss",
+      "level": "advanced",
+      "ui_widget": "percent",
+      "unit": "%"
+    },
+    "shield.{shield}.hard_stop_pct": {
+      "factor": "100",
+      "help": "When a trade has lost this share of its entry price, Intellect sells it, however short it has been open. The sale can come at a lower price than this while the market falls. With a larger share a trade can lose more before it is sold.",
+      "label": "Loss at which a trade is sold",
+      "level": "basic",
+      "ui_widget": "percent",
+      "unit": "%"
+    },
+    "shield.{shield}.max_hold_action": {
+      "choices": {
+        "breakeven_plus": "Move the sell price to 1 % above the entry",
+        "custom_pct": "Move the sell price to your own distance from the entry",
+        "market_sell": "Sell now"
+      },
+      "help": "What Intellect does when a trade has been open for the longest time. When it only moves the sell price, the trade can stay open for longer, and the stop at a loss goes on.",
+      "label": "What happens after the longest time",
+      "level": "advanced",
+      "ui_widget": "select"
+    },
+    "shield.{shield}.max_hold_custom_pct": {
+      "factor": "100",
+      "help": "How far from your entry price Intellect puts the sell price after the longest time, when you have chosen your own distance. Below 0 it is under your entry price, and the sale is a loss. At 0 it is your entry price.",
+      "label": "Your own distance after the longest time",
+      "level": "advanced",
+      "ui_widget": "percent",
+      "unit": "%"
+    },
+    "shield.{shield}.max_hold_minutes": {
+      "factor": "1",
+      "help": "When a trade has been open for this many minutes of the trading session, Intellect ends it in the way you have chosen. After the time stop has locked a gain, the trade keeps its extra minutes even when they end later than this.",
+      "label": "Longest time a trade stays open",
+      "level": "basic",
+      "ui_widget": "number",
+      "unit": "minutes"
+    },
+    "shield.{shield}.soft_stop_enabled": {
+      "help": "When this is on, Intellect lowers the sell price of a trade that has a larger loss at the time stop or after it, so that it sells on a small recovery. When it is off, only the stop at a loss and the longest time end such a trade.",
+      "label": "Sell a losing trade on a small recovery",
+      "level": "advanced",
+      "ui_widget": "toggle"
+    },
+    "shield.{shield}.soft_stop_modify_pct": {
+      "factor": "100",
+      "help": "How far below your entry price Intellect puts the sell price of such a losing trade. A larger share sells sooner and gives up more money. At 0 the sell price is your entry price.",
+      "label": "Sell price of a losing trade",
+      "level": "advanced",
+      "ui_widget": "percent",
+      "unit": "%"
+    },
+    "shield.{shield}.soft_stop_pct": {
+      "factor": "100",
+      "help": "From the time stop on, a trade that has lost this share of its entry price counts as a losing trade, and Intellect lowers its sell price. At 0 every trade without a gain counts as one.",
+      "label": "Loss at which the sell price is lowered",
+      "level": "advanced",
+      "ui_widget": "percent",
+      "unit": "%"
+    },
+    "shield.{shield}.stale_sell_enabled": {
+      "help": "When this is on, Intellect sells a trade from the time stop on if its sell order waits too far above the market. When it is off, such an order goes on waiting, and the other stops decide.",
+      "label": "Sell when the sell order is far from the market",
+      "level": "advanced",
+      "ui_widget": "toggle"
+    },
+    "shield.{shield}.stale_sell_gap_pct": {
+      "factor": "100",
+      "help": "A sell order waits too far away when its price is more than this share above the price of the option. A smaller share sells sooner, often at a loss. At 0 any sell order above the market counts.",
+      "label": "Distance that is too far",
+      "level": "advanced",
+      "ui_widget": "percent",
+      "unit": "%"
+    },
+    "shield.{shield}.time_stop_extension_minutes": {
+      "factor": "1",
+      "help": "How many more minutes a trade gets after the time stop has locked its gain. The longest time does not end the trade within these minutes. At 0 it gets none.",
+      "label": "Extra minutes for a trade with a gain",
+      "level": "advanced",
+      "ui_widget": "number",
+      "unit": "minutes"
+    },
+    "shield.{shield}.time_stop_minutes": {
+      "factor": "1",
+      "help": "When a trade has been open for this many minutes of the trading session, Intellect moves its sell price nearer to your entry price. Before that only the first sell price, the stop at a loss and the longest time can end it.",
+      "label": "Time stop after",
+      "level": "basic",
+      "ui_widget": "number",
+      "unit": "minutes"
+    },
+    "shield.{shield}.time_stop_negative_trail_pct": {
+      "factor": "100",
+      "help": "How far above your entry price Intellect puts the sell price when a trade has a loss at the time stop. A larger share asks for more, and the order can fail to fill. At 0 the sell price is your entry price.",
+      "label": "Sell price at the time stop with a loss",
+      "level": "advanced",
+      "ui_widget": "percent",
+      "unit": "%"
+    },
+    "shield.{shield}.time_stop_trail_pct": {
+      "factor": "100",
+      "help": "How far above your entry price Intellect puts the sell price when a trade has no loss at the time stop. A larger share asks for more, and the order can fail to fill. At 0 the sell price is your entry price.",
+      "label": "Sell price at the time stop with a gain",
+      "level": "advanced",
+      "ui_widget": "percent",
+      "unit": "%"
+    },
     "studio.max_conditions_per_scanner": {
       "factor": "1",
       "help": "A scanner, and each check of a strategy, can hold at most this many conditions. Intellect does not take a longer list. The more conditions there are, the harder it is to see why a signal came or did not come.",

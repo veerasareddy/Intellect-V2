@@ -265,7 +265,7 @@ pub fn t_api_064_config_schema<T: Transport>() -> Result<(), Failure> {
         field
     };
     // In the order of 18, with the limits and the defaults of its tables.
-    let expected = json!([
+    let mut expected = vec![
         field(
             "md.exec_quote_max_age_ms",
             feed,
@@ -285,14 +285,14 @@ pub fn t_api_064_config_schema<T: Transport>() -> Result<(), Failure> {
             feed,
             "seconds",
             count(5, 60, 15),
-            hot
+            hot,
         ),
         field(
             "market.feed_down_s",
             feed,
             "seconds",
             count(15, 300, 60),
-            hot
+            hot,
         ),
         field(
             "market.option_bar_sessions",
@@ -334,42 +334,42 @@ pub fn t_api_064_config_schema<T: Transport>() -> Result<(), Failure> {
             lanes,
             "int",
             count(50, 2_500, 200),
-            lane
+            lane,
         ),
         field(
             "lane.{lane}.vog.max_last_bar_age_min",
             lanes,
             "minutes",
             count(1, 60, 10),
-            lane
+            lane,
         ),
         field(
             "lane.{lane}.vog.fresh_bars",
             lanes,
             "int",
             count(0, 50, 8),
-            lane
+            lane,
         ),
         field(
             "lane.{lane}.vog.no_go_cooldown_s",
             lanes,
             "seconds",
             count(30, 3_600, 300),
-            lane
+            lane,
         ),
         field(
             "lane.{lane}.target_delta",
             lanes,
             "pct",
             texts(["0.05", "0.70", "0.30"]),
-            share
+            share,
         ),
         field(
             "lane.{lane}.entry_discount_pct",
             lanes,
             "pct",
             texts(["0.00", "0.30", "0.00"]),
-            share
+            share,
         ),
         field(
             "lane.{lane}.order_timeout_s",
@@ -383,30 +383,139 @@ pub fn t_api_064_config_schema<T: Transport>() -> Result<(), Failure> {
             lanes,
             "pct",
             texts(["0.01", "5.00", "0.25"]),
-            share
+            share,
         ),
         field(
             "lane.{lane}.cooldown_minutes",
             lanes,
             "minutes",
             count(0, 240, 15),
-            lane
+            lane,
         ),
         field(
             "lane.{lane}.max_concurrent",
             lanes,
             "int",
             count(1, 10, 1),
-            lane
+            lane,
         ),
         field(
             "studio.max_conditions_per_scanner",
             lanes,
             "int",
             count(1, 40, 12),
-            hot
+            hot,
         ),
         field("studio.max_group_depth", lanes, "int", count(1, 5, 3), hot),
+    ];
+    // Each shield has its own value of these: the bounds, then the default of rapid and of day.
+    let up_to = |max: &'static str| ["0.00", max].map(Value::from);
+    let time = |min: i64, max: i64| [min, max].map(Value::from);
+    let none = || [Value::Null, Value::Null];
+    let of_a_shield = [
+        (
+            "hard_stop_pct",
+            "pct",
+            ["0.01", "0.99"].map(Value::from),
+            json!(["0.20", "0.60"]),
+        ),
+        ("time_stop_minutes", "minutes", time(1, 240), json!([6, 15])),
+        (
+            "time_stop_trail_pct",
+            "pct",
+            up_to("1.00"),
+            json!(["0.03", "0.05"]),
+        ),
+        (
+            "time_stop_negative_trail_pct",
+            "pct",
+            up_to("1.00"),
+            json!(["0.01", "0.02"]),
+        ),
+        (
+            "time_stop_extension_minutes",
+            "minutes",
+            time(0, 120),
+            json!([2, 5]),
+        ),
+        (
+            "extension_loss_enabled",
+            "bool",
+            none(),
+            json!([false, false]),
+        ),
+        (
+            "extension_loss_pct",
+            "pct",
+            up_to("1.00"),
+            json!(["0.06", "0.08"]),
+        ),
+        ("soft_stop_enabled", "bool", none(), json!([true, true])),
+        (
+            "soft_stop_pct",
+            "pct",
+            up_to("1.00"),
+            json!(["0.25", "0.30"]),
+        ),
+        (
+            "soft_stop_modify_pct",
+            "pct",
+            up_to("1.00"),
+            json!(["0.20", "0.25"]),
+        ),
+        ("max_hold_minutes", "minutes", time(1, 390), json!([10, 60])),
+        (
+            "max_hold_action",
+            "enum",
+            none(),
+            json!(["market_sell", "market_sell"]),
+        ),
+        (
+            "max_hold_custom_pct",
+            "pct",
+            ["-1.00", "1.00"].map(Value::from),
+            json!(["0.00", "0.00"]),
+        ),
+        ("stale_sell_enabled", "bool", none(), json!([false, true])),
+        (
+            "stale_sell_gap_pct",
+            "pct",
+            up_to("1.00"),
+            json!(["0.20", "0.20"]),
+        ),
+    ];
+    for (name, kind, [min, max], defaults) in of_a_shield {
+        let entry = format!("shield.{{shield}}.{name}");
+        for (number, item) in ["rapid", "day"].into_iter().enumerate() {
+            let default = part(&defaults, &format!("/{number}")).clone();
+            let numbers = [min.clone(), max.clone(), default];
+            let mut found = field(&entry, shields, kind, numbers, next_trade);
+            let factor = match kind {
+                "pct" => json!("100.00"),
+                "minutes" => json!("1.00"),
+                _ => Value::Null,
+            };
+            let choice = |value: &str| {
+                let label = part(&words, &format!("/fields/{entry}/choices/{value}"));
+                json!({"value": value, "label": label})
+            };
+            let choices = match kind {
+                "enum" => json!(["market_sell", "breakeven_plus", "custom_pct"].map(choice)),
+                _ => json!([]),
+            };
+            if let Some(found) = found.as_object_mut() {
+                let id = format!("shield.{item}.{name}");
+                found.extend([
+                    ("id".to_owned(), json!(id)),
+                    ("items".to_owned(), json!([item])),
+                    ("factor".to_owned(), factor),
+                    ("choices".to_owned(), choices),
+                ]);
+            }
+            expected.push(found);
+        }
+    }
+    expected.extend([
         field(
             "shield.fresh_bid_max_age_s",
             shields,
@@ -440,7 +549,7 @@ pub fn t_api_064_config_schema<T: Transport>() -> Result<(), Failure> {
             rails,
             "pct",
             texts(["0.10", "5.00", "1.00"]),
-            next
+            next,
         ),
         // Without a value and without a greatest one.
         field(
@@ -448,7 +557,7 @@ pub fn t_api_064_config_schema<T: Transport>() -> Result<(), Failure> {
             rails,
             "money",
             [json!("0.01"), Value::Null, Value::Null],
-            next
+            next,
         ),
         field(
             "risk.size_on_full_premium",
@@ -462,7 +571,7 @@ pub fn t_api_064_config_schema<T: Transport>() -> Result<(), Failure> {
             rails,
             "pct",
             texts(["1.00", "100.00", "20.00"]),
-            next
+            next,
         ),
         field(
             "risk.intent_ttl_ms",
@@ -476,35 +585,35 @@ pub fn t_api_064_config_schema<T: Transport>() -> Result<(), Failure> {
             rails,
             "money",
             texts(["0.00", "1000000.00", "1000.00"]),
-            hot
+            hot,
         ),
         field(
             "risk.max_daily_loss_account",
             rails,
             "money",
             texts(["0.00", "1000000.00", "0.00"]),
-            hot
+            hot,
         ),
         field(
             "risk.max_open_positions",
             rails,
             "int",
             count(1, 100, 5),
-            hot
+            hot,
         ),
         field(
             "risk.max_qty_per_contract",
             rails,
             "int",
             count(1, 10_000, 50),
-            hot
+            hot,
         ),
         field(
             "risk.max_orders_per_second",
             rails,
             "int",
             count(1, 100, 5),
-            hot
+            hot,
         ),
         field(
             "risk.fat_finger_pct",
@@ -520,14 +629,14 @@ pub fn t_api_064_config_schema<T: Transport>() -> Result<(), Failure> {
             "Updates & Backups",
             "int",
             count(3, 90, 14),
-            hot
+            hot,
         ),
         field(
             "owner.session_hours",
             "Owner Profile",
             "int",
             count(1, 24, 12),
-            hot
+            hot,
         ),
     ]);
     let found = page.request("config.schema", json!({}))?;

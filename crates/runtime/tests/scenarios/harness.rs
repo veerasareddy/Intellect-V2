@@ -4,12 +4,14 @@
 //!
 //! The account can end at any record and is then read back from the journal alone.
 
+use crate::shield::day;
 use adapters::sim::{Act, Call, Fault, SimBroker, SimSettings};
 use adapters::venue::ExecutionVenue;
 use intellect_core::calendar::SessionDate;
 use intellect_core::config::{Defined, MANIFEST, Settings, fields};
 use intellect_core::contract::{ContractId, OptionSeries, VenueContractRef};
-use intellect_core::enums::{Book, Environment, Side};
+use intellect_core::definition::DefinitionVersion;
+use intellect_core::enums::{Book, Environment, Shield, Side, WealthPlan};
 use intellect_core::event::{Event, OrderResolvedOffPlatform, ReceiptIssued, Record, Stream};
 use intellect_core::fees::Fill;
 use intellect_core::id::{
@@ -20,8 +22,8 @@ use intellect_core::num::{CurrencyCode, Money, Pct, Px, Qty};
 use intellect_core::reason::{Evidence, EvidenceValue, Reason};
 use intellect_core::scope::{AccountRef, InstrumentId, UnderlyingId, VenueId};
 use intellect_core::signal_types::{
-    ConfigReceipt, Decision, EntryMarket, GateRecord, Judged, OrderPrice, Outcome, Target,
-    TargetSource, Ticket,
+    ConfigReceipt, Decision, EntryBasis, EntryMarket, EntryTerms, ExitTerms, GateRecord, Judged,
+    OrderPrice, Outcome, ScannerRef, StrategyRef, Target, TargetSource, Ticket, TradeProposal,
 };
 use intellect_core::time::{MonoNs, TsNs, VirtualClock};
 use intellect_core::trading_types::{
@@ -41,11 +43,12 @@ use storage::journal::{CHECKPOINT_THRESHOLD, JournalWriter};
 use storage::paths::DataDir;
 use storage::read::Reader;
 use trading::account::{
-    Account, Closed, Exit, Input, LadderSettings, Lent, Refusal, Step, Waits, What, Wiring,
+    Account, Closed, Exit, Input, LadderSettings, Lent, Refusal, ShieldSettings, Step, Waits, What,
+    Wiring,
 };
 use trading::risk::Now;
 use trading::risk::approve::{Asked, RiskAuthority, Seat, Sources, void};
-use trading::risk::intent::{ApprovedIntent, Entry, Intent};
+use trading::risk::intent::{ApprovedIntent, Entry, Intent, PlanStep};
 
 /// It trades until 15:00 in Chicago, and a scenario starts four hours before that.
 pub const CALL: &str = "SPXW:SPX:20261228:5900:C";
@@ -166,6 +169,17 @@ impl World {
             next_open: next.map(|session| format!("{} {}", session.date, session.zone)),
         })
     }
+
+    /// How long those options could be traded between two moments. `None` before the calendar.
+    fn market_time(&self, underlying: UnderlyingId, from: TsNs, to: TsNs) -> Option<Duration> {
+        let id = InstrumentId::from(underlying);
+        self.registry.session(id, from).ok()?;
+        let hours = self.registry.sessions(id).map(|session| session.regular);
+        let open = hours.map(|it| (to.0.min(it.close.0) - from.0.max(it.open.0)).max(0));
+        u64::try_from(open.sum::<i64>())
+            .ok()
+            .map(Duration::from_nanos)
+    }
 }
 
 pub struct Harness {
@@ -185,6 +199,9 @@ pub struct Harness {
     /// How long the sells there may be above what is held. The engine cannot keep an order from
     /// working or filling after its end, only answer it.
     pub forgives: Duration,
+    /// The Day Shield of a strategy watches over every trade from now on, with these values. The
+    /// owner does when there is none.
+    pub shield: Option<ShieldSettings>,
     /// Since when they are.
     above_since: Option<i64>,
     /// The engine: its account with the one that judges entries, its journal, and the records whose
@@ -278,6 +295,7 @@ impl Harness {
             owners: BTreeSet::new(),
             held_at_broker: None,
             forgives: Duration::ZERO,
+            shield: None,
             above_since: None,
             seats: vec![Seat::new(Account::new(simulated()), TsNs(start))],
             risk: RiskAuthority,
@@ -316,9 +334,13 @@ impl Harness {
             return proposed;
         };
         let reference = VenueContractRef::new(VenueId::Sim, of, NonZeroU32::MIN).unwrap();
-        let step = wired(world, &mut self.ids, &mut self.broker, |wiring| {
-            approval.hand_over(reference, None, wiring).unwrap()
-        });
+        let step = wired(
+            world,
+            self.shield,
+            &mut self.ids,
+            &mut self.broker,
+            |wiring| approval.hand_over(reference, None, wiring).unwrap(),
+        );
         let step = self.keep(step);
         let record = self.waiting.pop().unwrap();
         proposed.order_id = created_in(&step);
@@ -336,7 +358,10 @@ impl Harness {
         for _ in 0..2 {
             let at = TsNs(self.start + self.now);
             let step = self.takes(What::Entry {
-                approved: Box::new(ApprovedIntent::for_tests(intent(buy, at))),
+                approved: Box::new(ApprovedIntent::for_tests(match self.shield {
+                    Some(_) => of_a_strategy(intent(buy, at)),
+                    None => intent(buy, at),
+                })),
                 reference: VenueContractRef::new(VenueId::Sim, buy.of, NonZeroU32::MIN).unwrap(),
             });
             let created = created_in(&step);
@@ -682,9 +707,13 @@ impl Harness {
             what,
         };
         let seat = self.seats.remove(0);
-        let (seat, step) = wired(&self.world, &mut self.ids, &mut self.broker, |wiring| {
-            seat.step(input, wiring).unwrap()
-        });
+        let (seat, step) = wired(
+            &self.world,
+            self.shield,
+            &mut self.ids,
+            &mut self.broker,
+            |wiring| seat.step(input, wiring).unwrap(),
+        );
         self.seats.insert(0, seat);
         self.keep(step)
     }
@@ -736,9 +765,13 @@ impl Harness {
         let restored = Account::restored(simulated(), records, &lent).unwrap();
         assert_eq!(restored.differences(), []);
         let (ts, mono) = (TsNs(self.start + self.now), MonoNs(self.now));
-        let (account, step) = wired(world, &mut self.ids, &mut self.broker, |wiring| {
-            restored.resume(ts, mono, wiring).unwrap()
-        });
+        let (account, step) = wired(
+            world,
+            self.shield,
+            &mut self.ids,
+            &mut self.broker,
+            |wiring| restored.resume(ts, mono, wiring).unwrap(),
+        );
         self.seats = vec![Seat::new(account, ts)];
         self.keep(step);
         self.broker.connect(last.as_ref());
@@ -777,6 +810,7 @@ pub struct Proposed {
 
 fn wired<T>(
     world: &World,
+    shield: Option<ShieldSettings>,
     ids: &mut SeededIds,
     broker: &mut SimBroker,
     act: impl FnOnce(&mut Wiring) -> T,
@@ -796,6 +830,8 @@ fn wired<T>(
             rung_interval: SECOND,
             reprices: 3,
         },
+        shield: &|_, _| shield.unwrap_or(day()),
+        market_time: &|underlying, from, to| world.market_time(underlying, from, to),
         can_record: true,
         waits: Waits {
             ack_timeout: 3 * SECOND,
@@ -913,6 +949,55 @@ fn ticket(buy: &Buy, now: TsNs) -> Ticket {
             figures: OptionFigures::default(),
         },
     }
+}
+
+/// The same buy as a strategy with the Day Shield proposes it.
+fn of_a_strategy(intent: Intent) -> Intent {
+    let Entry::Manual {
+        decision_id,
+        config,
+        ticket,
+    } = intent.entry
+    else {
+        panic!("the ticket of the owner");
+    };
+    let OrderPrice::Limit(limit) = ticket.price else {
+        panic!("an entry has a limit");
+    };
+    let entry = Entry::Strategy {
+        proposal: TradeProposal {
+            decision_id,
+            strategy: StrategyRef {
+                id: "spx_oss_2m".parse().unwrap(),
+                version: DefinitionVersion::FIRST,
+            },
+            scanner: ScannerRef {
+                id: "spx_oss_call_2m".parse().unwrap(),
+                version: DefinitionVersion::FIRST,
+            },
+            config,
+            contract: ticket.contract,
+            series_version: ticket.series_version,
+            entry: EntryTerms {
+                basis: EntryBasis::Bid,
+                limit,
+                timeout_s: 300,
+            },
+            exit: ExitTerms {
+                shield: Shield::Day,
+                target: ticket.target.unwrap(),
+            },
+            market: ticket.market,
+        },
+        account: ticket.account,
+        plan_epoch: 1,
+        qty: ticket.qty,
+        risk_fraction: Pct::from_micros(10_000),
+        loss_per_unit: usd(1),
+        plan_step: PlanStep::NotConnected,
+        wealth_plan: WealthPlan::Wm235k,
+    };
+    Intent { entry, ..intent }
 }
 
 fn intent(buy: &Buy, now: TsNs) -> Intent {

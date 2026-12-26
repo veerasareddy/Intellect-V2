@@ -540,11 +540,56 @@ fn seconds_by_venue(
     Some([of(VenueId::Ibkr)?, of(VenueId::Tastytrade)?])
 }
 
+fn minutes(values: &BTreeMap<String, SettingValue>, id: &str) -> Option<Duration> {
+    let seconds = whole(values, id)?.checked_mul(60)?;
+    Some(Duration::from_secs(seconds))
+}
+
 fn percent(values: &BTreeMap<String, SettingValue>, id: &str) -> Option<Pct> {
     match values.get(id)? {
         SettingValue::Pct(percent) => Some(*percent),
         _ => None,
     }
+}
+
+fn choice(values: &BTreeMap<String, SettingValue>, id: &str) -> Option<String> {
+    match values.get(id)? {
+        SettingValue::Text(text) => Some(text.clone()),
+        _ => None,
+    }
+}
+
+/// The value of each shield in a setting that names one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PerShield<T> {
+    pub rapid: T,
+    pub day: T,
+}
+
+impl<T> PerShield<T> {
+    pub const fn of(&self, shield: Shield) -> &T {
+        match shield {
+            Shield::Rapid => &self.rapid,
+            Shield::Day => &self.day,
+        }
+    }
+}
+
+fn per_shield<T>(
+    values: &BTreeMap<String, SettingValue>,
+    id: &str,
+    read: fn(&BTreeMap<String, SettingValue>, &str) -> Option<T>,
+) -> Option<PerShield<T>> {
+    let of = |shield| {
+        read(
+            values,
+            &id.replace("{shield}", &Item::Shield(shield).to_string()),
+        )
+    };
+    Some(PerShield {
+        rapid: of(Shield::Rapid)?,
+        day: of(Shield::Day)?,
+    })
 }
 
 fn flag(values: &BTreeMap<String, SettingValue>, id: &str) -> Option<bool> {
@@ -626,7 +671,8 @@ mod tests {
         where
             T: Copy + PartialEq + fmt::Debug,
         {
-            let number = |text: &str| read(&text.replace(',', "")).unwrap();
+            // 18 writes a minus as people do.
+            let number = |text: &str| read(&text.replace(',', "").replace('−', "-")).unwrap();
             let (min, max) = match first(cells[3]).split_once('–') {
                 Some((min, max)) => (number(min), Some(number(max))),
                 None => {
@@ -640,6 +686,11 @@ mod tests {
             match range.default {
                 Shipped::One(default) => assert_eq!(default, number(first(cells[2]))),
                 Shipped::Unset => assert_eq!(cells[2], "unset"),
+                Shipped::PerItem(values) if cells[2].contains(" / ") => {
+                    let written = cells[2].split(" / ").map(number);
+                    let written = ["rapid", "day"].into_iter().zip(written);
+                    assert!(values.iter().copied().eq(written));
+                }
                 Shipped::PerItem(values) => {
                     let written = cells[2].split(", ").map(|one| {
                         let (value, name) = one.split_once(" (").unwrap();
@@ -675,6 +726,11 @@ mod tests {
                     numbers(range, &cells, plain);
                     "pct"
                 }
+                ValueType::Choice { of, default, .. } => {
+                    assert!(matches!(default, Shipped::One(it) if it == cells[2]));
+                    assert_eq!(of.join("/"), cells[3]);
+                    "enum"
+                }
                 ValueType::Money(range) => {
                     numbers(range, &cells, |text| Money::parse(text, "USD").ok());
                     match range.default {
@@ -684,6 +740,10 @@ mod tests {
                 }
                 ValueType::Flag(Shipped::One(default)) => {
                     assert_eq!(default.to_string(), cells[2]);
+                    "bool"
+                }
+                ValueType::Flag(Shipped::PerItem([("rapid", rapid), ("day", day)])) => {
+                    assert_eq!(format!("{rapid} / {day}"), cells[2]);
                     "bool"
                 }
                 ValueType::Minutes(range) => {
@@ -718,7 +778,11 @@ mod tests {
 
     #[test]
     fn the_values_of_a_version_are_read_as_their_types() {
-        use SettingValue::{Flag, Int, Pct as Percent, Unset};
+        use SettingValue::{Flag, Int, Pct as Percent, Text, Unset};
+        const fn each<T>(rapid: T, day: T) -> PerShield<T> {
+            PerShield { rapid, day }
+        }
+        let minutes = |minutes: u64| Duration::from_secs(minutes * 60);
         let shipped: BTreeMap<_, _> = fields(MANIFEST, &Defined::default())
             .into_iter()
             .map(|field| (field.id, field.default))
@@ -731,6 +795,21 @@ mod tests {
             market_option_bar_sessions: 10,
             studio_max_conditions_per_scanner: 12,
             studio_max_group_depth: 3,
+            shield_hard_stop_pct: each(pct(20), pct(60)),
+            shield_time_stop_minutes: each(minutes(6), minutes(15)),
+            shield_time_stop_trail_pct: each(pct(3), pct(5)),
+            shield_time_stop_negative_trail_pct: each(pct(1), pct(2)),
+            shield_time_stop_extension_minutes: each(minutes(2), minutes(5)),
+            shield_extension_loss_enabled: each(false, false),
+            shield_extension_loss_pct: each(pct(6), pct(8)),
+            shield_soft_stop_enabled: each(true, true),
+            shield_soft_stop_pct: each(pct(25), pct(30)),
+            shield_soft_stop_modify_pct: each(pct(20), pct(25)),
+            shield_max_hold_minutes: each(minutes(10), minutes(60)),
+            shield_max_hold_action: each("market_sell".to_owned(), "market_sell".to_owned()),
+            shield_max_hold_custom_pct: each(pct(0), pct(0)),
+            shield_stale_sell_enabled: each(false, true),
+            shield_stale_sell_gap_pct: each(pct(20), pct(20)),
             shield_fresh_bid_max_age_s: Duration::from_secs(15),
             ladder_ticks_below_bid: 2,
             ladder_rung_interval_ms: 1_000,
@@ -757,12 +836,12 @@ mod tests {
         assert_eq!(LANE_VOG_MIN_BARS, 200);
         assert_eq!(LANE_COOLDOWN_MINUTES, Duration::from_secs(15 * 60));
         assert_eq!(OSS_PRICE_MIN, px(250));
-        // The value of a scanner or a strategy is in the version of its definition, and one setting
-        // has a value for each of the two brokers.
+        // The value of a scanner or a strategy is in the version of its definition. One setting has
+        // a value for each of the two brokers, and 15 have one for each of the two shields.
         let of_a_definition = |entry: &&Entry| entry.of_all_definitions().is_some();
         let of_definitions = MANIFEST.iter().filter(of_a_definition).count();
         assert_eq!(of_definitions, 14);
-        assert_eq!(shipped.len(), MANIFEST.len() - of_definitions + 1);
+        assert_eq!(shipped.len(), MANIFEST.len() - of_definitions + 1 + 15);
         for (id, shipped_value) in &shipped {
             let mut values = shipped.clone();
             values.remove(id);
@@ -770,6 +849,8 @@ mod tests {
             let other = match shipped_value {
                 Int(_) => vec![Flag(true), Int(-1), Percent(pct(100)), Unset],
                 SettingValue::Money(_) => vec![Int(100), Unset],
+                Flag(_) => vec![Int(1), Text("true".to_owned())],
+                Text(_) => vec![Int(1), Flag(true)],
                 _ => vec![Int(100)],
             };
             for value in other {
