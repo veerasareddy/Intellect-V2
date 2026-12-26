@@ -1236,11 +1236,14 @@ fn each_topic_that_a_page_follows_again_after_a_new_sign_in_begins_at_once() {
             call["request"]["topics"] = json!([topic]);
             assert_eq!(page.invoke("subscribe", call).as_deref(), Ok("null"));
         }
-        let begun = waiting(&page).into_iter().map(|(topic, kind, _)| {
-            assert_eq!(kind, "snapshot");
-            topic
-        });
-        assert_eq!(begun.collect::<Vec<_>>(), topics);
+        // Each topic has a thread of its own, so which one is first is open.
+        let mut begun = waiting(&page);
+        begun.sort();
+        let begun: Vec<_> = begun
+            .iter()
+            .map(|(topic, kind, _)| (topic.as_str(), kind.as_str()))
+            .collect();
+        assert_eq!(begun, topics.map(|topic| (topic, "snapshot")));
     };
     follow();
     for (n, away) in [(901, 0), (903, 60)] {
