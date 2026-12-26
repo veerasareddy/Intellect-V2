@@ -129,7 +129,7 @@ const OF_A_DEFINITION: [(&str, &str); 31] = [
     ("lane.{lane}.entry_discount_pct", OF_THE_PRICE),
     (
         "lane.{lane}.order_timeout_s",
-        "an_entry_of_a_strategy_is_cancelled_when_its_time_is_over",
+        "t_fsm_371_an_entry_of_a_strategy_is_cancelled_when_its_time_is_over",
     ),
     ("lane.{lane}.target_pct", OF_THE_TARGET),
     (

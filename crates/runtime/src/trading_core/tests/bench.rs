@@ -652,6 +652,7 @@ fn offer_under(
         config,
         account: simulated("RUN1"),
         risk_pct: None,
+        max_concurrent: u32::MAX,
         hard_stop: pct("0.20"),
         plan_step: PlanStep::NotConnected,
         wealth_plan: WealthPlan::Wm235k,

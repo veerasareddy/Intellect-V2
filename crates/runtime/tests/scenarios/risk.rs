@@ -62,6 +62,8 @@ fn proposal(limit: &str) -> Asked {
         account: simulated(),
         plan_epoch: 1,
         risk_pct: None,
+        // One of these scenarios has three entries at once.
+        max_concurrent: 3,
         hard_stop: "0.20".parse().unwrap(),
         plan_step: PlanStep::NotConnected,
         wealth_plan: WealthPlan::Wm235k,

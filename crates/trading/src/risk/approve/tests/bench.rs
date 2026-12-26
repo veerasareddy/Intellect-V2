@@ -197,6 +197,8 @@ pub(super) fn of_a_strategy(contract: &str, price: &str) -> Automated {
         account: PAPER.parse().unwrap(),
         plan_epoch: 7,
         risk_pct: None,
+        // The limit has tests of its own.
+        max_concurrent: u32::MAX,
         hard_stop: pct("0.20"),
         plan_step: PlanStep::NotConnected,
         wealth_plan: WealthPlan::Wm235k,
@@ -503,7 +505,10 @@ impl Bench {
         };
         let reference = VenueContractRef::new(venue, "756733", NonZeroU32::MIN).unwrap();
         let (now, orders) = (self.now(), self.orders.len());
-        self.world.limit = asked.subject(book).1;
+        let (subject, limit) = asked.subject(book);
+        self.world.limit = limit;
+        let is_its = |seat: &Seat| seat.capital == subject.account && seat.book == book;
+        let at = self.seats.iter().position(is_its);
         let command = self.command.take();
         let (world, seats) = (&self.world, &mut self.seats);
         let judged = world.lend(|sources| self.risk.judge(asked, book, now, seats, sources));
@@ -513,12 +518,12 @@ impl Bench {
         let step = with_wiring((world, &mut self.ids, orders), |wiring| {
             approval.hand_over(reference, command, wiring).unwrap()
         });
+        // Also what the account does in a step that refuses the entry.
+        self.keeps(at.unwrap(), &step);
         // The account has reasons of its own, for example a sell that can still fill.
         if let Some(Refusal::Because(reason)) = step.refused {
             return Err(reason);
         }
-        let (order_id, _) = created_in(&step).unwrap();
-        self.keeps(self.seat_of(order_id), &step);
         Ok(step)
     }
 

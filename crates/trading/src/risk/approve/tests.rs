@@ -10,6 +10,7 @@ mod growth;
 mod rails;
 mod records;
 mod streak;
+mod trades;
 
 use super::*;
 use bench::*;
@@ -69,7 +70,7 @@ fn t_a_010_the_gates_say_what_they_compared() {
              daily_loss_account_limit 0, daily_loss_owner 0, daily_loss_owner_limit 1000, \
              entries allowed, entry_limit 0.45, entry_limit_distance 0.20, nbbo_middle 0.45, \
              open_positions 1, open_positions_limit 5, orders_per_second 1, \
-             orders_per_second_limit 5",
+             orders_per_second_limit 5, strategy_trades 1, strategy_trades_limit 4294967295",
             "plan_step: plan WM235K, stage plan not connected",
             "reservation: reservation 45",
         ]
@@ -84,6 +85,7 @@ fn t_a_010_the_gates_say_what_they_compared() {
         "daily_loss_owner",
         "daily_loss_account",
         "open_positions",
+        "strategy_trades",
         "contract_qty",
         "orders_per_second",
         "entry_limit",
@@ -99,7 +101,10 @@ fn t_a_010_the_gates_say_what_they_compared() {
     let gates: Vec<_> = judged.gates.iter().map(|it| it.record.gate).collect();
     assert_eq!(gates, [Gate::Bounds, Gate::RiskRails, Gate::Reservation]);
     let names: Vec<_> = judged.checks.iter().map(|check| check.name).collect();
-    assert_eq!((names[0], &names[1..]), ("risk_capital", &rows[1..]));
+    let mut own = rows.to_vec();
+    own[0] = "risk_capital";
+    own.retain(|name| *name != "strategy_trades");
+    assert_eq!(names, own);
 }
 
 /// Scenario 75 up to the order, and the examples of 30 §3.

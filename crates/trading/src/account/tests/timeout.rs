@@ -63,7 +63,7 @@ fn is_cancelled_after(desk: &mut Desk, order_id: OrderId, time: i64) {
 }
 
 #[test]
-fn an_entry_of_a_strategy_is_cancelled_when_its_time_is_over() {
+fn t_fsm_371_an_entry_of_a_strategy_is_cancelled_when_its_time_is_over() {
     let (mut desk, order_id) = working();
     desk.command = Some(of_the_owner());
     is_cancelled_after(&mut desk, order_id, TIMEOUT);

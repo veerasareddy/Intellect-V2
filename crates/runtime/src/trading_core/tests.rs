@@ -178,6 +178,22 @@ fn what_was_cut_off_from_the_size_stands_in_the_receipt() {
     assert_eq!(adjusted.applied, SettingValue::Int(bought.into()));
 }
 
+/// The number of an offer is the one that its entry is judged by.
+#[test]
+fn an_offer_is_judged_by_its_own_number_of_trades() {
+    for (limit, expected) in [(1, Some(ReasonCode::StrategyTradesFull)), (2, None)] {
+        let mut bench = Bench::new();
+        bench.working(CALL);
+        let mut offer = bench.offer(OTHER);
+        offer.max_concurrent = limit;
+        let decided = bench.hands_over(offer).unwrap();
+        bench.lap();
+        let decision = decided.try_recv().unwrap();
+        let ended = (decision.outcome != Outcome::Approved).then(|| code(&decision));
+        assert_eq!(ended, expected, "{limit}");
+    }
+}
+
 // Nothing leaves that the owner or the plan has stopped.
 
 /// What can stop an entry, each by its name.

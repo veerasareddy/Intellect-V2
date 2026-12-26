@@ -227,6 +227,10 @@ fn t_areq_032_an_offset_is_counted_from_the_session_and_follows_an_early_close()
     ] {
         assert_eq!(open_at(&windows, time), expected, "{time}");
     }
+    let too_early = TsNs(at("2027-03-10T09:35").0 - 1);
+    let last = TsNs(at("2027-03-10T15:30").0 - 1);
+    assert_eq!(windows.open_at(too_early, &today()), None);
+    assert_eq!(windows.open_at(last, &today()), open);
     let early = Session {
         regular: Span {
             open: at("2027-03-10T09:30"),

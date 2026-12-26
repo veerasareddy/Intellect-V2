@@ -965,6 +965,25 @@ impl Run {
         ledger.held(exposure).unwrap() == 0 && self.long() == 0
     }
 
+    /// How many orders of the exit were too much for a sell bound since the last one that left. One
+    /// that the excess rule has withdrawn counts too (08 "The one try").
+    fn refusals_in_a_row(&self) -> usize {
+        let orders = self.desk.account.orders.all();
+        let its = orders.filter(|it| it.created().trade_id == self.trade && is_exit(it));
+        let its = Vec::from_iter(its);
+        let excess = EvidenceValue::Text(CancelCause::ExcessRule.to_string());
+        let was_too_much = |reason: &&Reason| match reason.code {
+            ReasonCode::SellWouldExceedLong | ReasonCode::SellOverlap => true,
+            ReasonCode::CancelledBeforeSend => reason.evidence.get("cause") == Some(&excess),
+            _ => false,
+        };
+        let last = its.iter().rev();
+        let last = last.take_while(|it| it.state() == OrderState::NotSent);
+        last.filter_map(|it| it.why_not_sent())
+            .filter(was_too_much)
+            .count()
+    }
+
     fn rests(&mut self) {
         let share = self.desk.account.trades.ledger.get(self.trade).unwrap();
         let bound = self.desk.account.bound();
@@ -974,11 +993,8 @@ impl Run {
             let order_id = Some(order.created().order_id);
             !self.at_broker.iter().any(|it| it.order_id == order_id)
         };
-        // The re-check has refused the last order of the exit for this. Only the pause of M1-90
-        // ends that, also when there is room again (13 §5, "Held").
-        let orders = self.desk.account.orders.all();
-        let its = orders.filter(|it| it.created().trade_id == self.trade && is_exit(it));
-        let refused = its.last().and_then(Order::why_not_sent);
+        // The one try is used up. Only the pause of M1-90 ends that, also when there is room again.
+        let has_tried = self.refusals_in_a_row() > 1;
         let mut waits_for_an_answer = false;
         let mut is_all_sold = false;
         let is_right = match self.state() {
@@ -989,14 +1005,12 @@ impl Run {
                 ReasonCode::MarketSellRefusedLiveSell => bound.sells_of(share).any(is_unsure),
                 ReasonCode::SellWouldExceedLong => {
                     let has_no_room = bound.room(share, EXIT, None) <= 0;
-                    let is_known = refused == Some(&cause) || self.owner_sells() && has_no_room;
+                    let is_known = has_tried || self.owner_sells() && has_no_room;
                     waits_for_an_answer = !is_known && has_no_room && self.is_told_too_few();
                     is_all_sold = !is_known && has_no_room && self.has_nothing_to_sell();
                     is_known || waits_for_an_answer || is_all_sold
                 }
-                ReasonCode::SellOverlap => {
-                    bound.overlap(&share.id.exposure).is_some() || refused == Some(&cause)
-                }
+                ReasonCode::SellOverlap => bound.overlap(&share.id.exposure).is_some() || has_tried,
                 // The re-check has refused it, and the time after which it is tried again is M1-90.
                 code => code == REFUSED,
             },

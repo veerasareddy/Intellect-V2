@@ -52,15 +52,19 @@ pub(super) fn unknown(missing: &Reason) -> Vec<Check> {
 
 impl<'a> Rails<'a> {
     pub(super) fn judge(&self) -> Vec<Check> {
-        vec![
+        let mut rows = vec![
             self.daily_loss_of_all(),
             self.daily_loss_of_one(),
             self.open_positions(),
+        ];
+        rows.extend(self.strategy_trades());
+        rows.extend([
             self.contract_qty(),
             self.orders_per_second(),
             self.entry_limit(),
             self.entries(),
-        ]
+        ]);
+        rows
     }
 
     /// Real and simulated trades never count together, and neither do paper and live.
@@ -189,6 +193,31 @@ impl<'a> Rails<'a> {
                 [("open", open), ("limit", limit)],
             )
         })
+    }
+
+    /// `None` for an order of the owner. The trades of a strategy count over all its versions, each
+    /// while it holds something or has an entry that can still fill.
+    fn strategy_trades(&self) -> Option<Check> {
+        let (strategy, limit) = self.entry.strategy.as_ref()?;
+        let mut trades: BTreeSet<TradeId> = BTreeSet::new();
+        for it in self.scope() {
+            let open = it.at_risk.open.iter().map(|lot| lot.trade_id);
+            let entries = it.at_risk.entries.iter().map(|entry| entry.trade_id);
+            let opened = open
+                .chain(entries)
+                .filter_map(|trade_id| it.seat.account.opened_by(trade_id));
+            trades.extend(opened.filter(|(by, _)| *by == strategy).map(|(_, id)| id));
+        }
+        let names = ("strategy_trades", "strategy_trades_limit");
+        let refuse = |open, limit| {
+            let evidence = [
+                ("strategy", EvidenceValue::Text(strategy.to_string())),
+                ("open", open),
+                ("limit", limit),
+            ];
+            Reason::new(ReasonCode::StrategyTradesFull, evidence)
+        };
+        Some(up_to(names, trades.len(), 1, *limit, refuse))
     }
 
     fn contract_qty(&self) -> Check {

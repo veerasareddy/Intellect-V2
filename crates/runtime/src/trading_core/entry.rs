@@ -42,6 +42,8 @@ pub struct Offer {
     pub account: AccountRef,
     /// `lane.{lane}.per_trade_risk_pct`, in percent.
     pub risk_pct: Option<Pct>,
+    /// `lane.{lane}.max_concurrent` in the version that is in force now.
+    pub max_concurrent: u32,
     /// The hard stop of its shield, as a share of the premium.
     pub hard_stop: Pct,
     pub plan_step: PlanStep,
@@ -145,6 +147,7 @@ impl Core {
             account: offer.account.clone(),
             plan_epoch: self.world.plan_epoch(),
             risk_pct: offer.risk_pct,
+            max_concurrent: offer.max_concurrent,
             hard_stop: offer.hard_stop,
             plan_step: offer.plan_step,
             wealth_plan: offer.wealth_plan,

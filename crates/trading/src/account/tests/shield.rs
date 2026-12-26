@@ -473,6 +473,13 @@ fn t_l_012_a_hard_stop_level_that_is_not_valid_gives_way_and_is_named() {
             ..day(0, kind)
         }
     }
+    fn narrowest(_: u64, kind: Kind) -> ShieldSettings {
+        ShieldSettings {
+            hard_stop: Pct::from_micros(1),
+            last_valid_hard_stop: Some(percent(50)),
+            ..day(0, kind)
+        }
+    }
     let mut trade = guarded(none_valid);
     let replaced = |which: &str, configured, applied| Adjustment {
         field: format!("shield.rapid.hard_stop_pct ({which})"),
@@ -499,6 +506,12 @@ fn t_l_012_a_hard_stop_level_that_is_not_valid_gives_way_and_is_named() {
     assert_eq!(last(&trade).adjustments, []);
     assert_eq!(trade.bids(1), NOTHING);
     assert_eq!(exit(&trade), None);
+
+    let mut trade = guarded(narrowest);
+    assert_eq!(last(&trade).adjustments, []);
+    assert_eq!(trade.bids(120), NOTHING);
+    trade.bids(119);
+    assert_eq!(exit(&trade), Some((StopExit::HardStop, true)));
 }
 
 /// T-FSM-059: the longest hold sells at its age, also without any price.

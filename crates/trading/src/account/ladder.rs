@@ -90,6 +90,8 @@ pub struct Exit {
     lowest: Option<Px>,
     /// An order of it was rejected for good.
     is_last_round: bool,
+    /// An order was refused for a sell bound, and none has left since (08 "The one try").
+    was_too_much: bool,
     skipped: Option<Reason>,
 }
 
@@ -132,6 +134,8 @@ enum Way {
     Clears(Step),
     /// The same, and nothing new is decided before the next input.
     ClearsLater(Step),
+    /// The same step once more, because its order was too much when it should leave.
+    TriesOnce,
     Stops(Stage),
 }
 
@@ -200,6 +204,7 @@ impl Ladder {
             order: None,
             lowest: None,
             is_last_round: false,
+            was_too_much: false,
             skipped: None,
         };
         exit.tells(trade_id, trades);
@@ -335,6 +340,9 @@ impl Exit {
         let order = self.order.and_then(|order_id| orders.get(order_id));
         let was_rejected = |it: &Order| it.state() == OrderState::Rejected(RejectClass::Permanent);
         self.is_last_round |= order.is_some_and(was_rejected);
+        let has_left =
+            |it: &Order| !matches!(it.state(), OrderState::Created | OrderState::NotSent);
+        self.was_too_much &= !order.is_some_and(has_left);
         let goes_on = match self.stage {
             Stage::Clearing(_) | Stage::Held(_) => true,
             Stage::At if self.step != Step::Pause => {
@@ -431,7 +439,7 @@ impl Exit {
             return Some(Way::Clears(if has_room { self.step } else { after }));
         }
         if order.has_ended() {
-            return Some(self.after_the_end(order, view.turn));
+            return Some(self.after_the_end(order, view));
         }
         if !is_rung {
             return None;
@@ -444,10 +452,18 @@ impl Exit {
     }
 
     /// The same when the order of the step has ended with quantity left.
-    fn after_the_end(&self, order: &Order, turn: &Turn) -> Way {
+    fn after_the_end(&self, order: &Order, view: &View) -> Way {
         if let Some(reason) = order.why_not_sent() {
+            if let Some(reason) = view.too_much(reason) {
+                // Without room it is held like any other order, and that is still the one try.
+                return if self.was_too_much {
+                    Way::Stops(Stage::Refused(reason))
+                } else {
+                    Way::TriesOnce
+                };
+            }
             return match reason.code {
-                ReasonCode::NoDurableRecord if turn.wiring.can_record => {
+                ReasonCode::NoDurableRecord if view.turn.wiring.can_record => {
                     Way::ClearsLater(self.step)
                 }
                 ReasonCode::NoDurableRecord | ReasonCode::CancelledBeforeSend => {
@@ -514,6 +530,10 @@ impl Exit {
             Way::Stops(stage) => {
                 self.stage = stage;
                 return Ok(false);
+            }
+            Way::TriesOnce => {
+                self.was_too_much = true;
+                (self.step, true)
             }
             Way::Clears(next) => (next, true),
             Way::ClearsLater(next) => (next, false),
@@ -717,6 +737,19 @@ impl<'a> View<'a, '_, '_> {
     fn no_room(&self, purpose: OrderPurpose) -> Reason {
         let asked = u32::try_from(self.share.held()).unwrap_or(u32::MAX);
         self.bound().no_room(self.share, purpose, asked, None)
+    }
+
+    /// The reason of an order that did not leave because it was too much for a sell bound. The
+    /// excess rule withdraws one for a contract that is set apart.
+    fn too_much(&self, reason: &Reason) -> Option<Reason> {
+        let excess = text(&CancelCause::ExcessRule.to_string());
+        match reason.code {
+            ReasonCode::SellWouldExceedLong | ReasonCode::SellOverlap => Some(reason.clone()),
+            ReasonCode::CancelledBeforeSend if reason.evidence.get("cause") == Some(&excess) => {
+                Some(self.bound().sell_overlap(&self.share.id.exposure))
+            }
+            _ => None,
+        }
     }
 
     /// The reason when nobody knows what became of this sell, or when it can still bring a late

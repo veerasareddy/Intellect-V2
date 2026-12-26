@@ -16,6 +16,7 @@ use crate::signal::scan::Gated;
 use intellect_core::calendar::SessionDate;
 use intellect_core::config::{SettingValue, Settings};
 use intellect_core::contract::{ContractId, Holding, OptionSeries, TickGrid, VenueContractRef};
+use intellect_core::definition::StrategyId;
 use intellect_core::enums::{Book, Environment, WealthPlan};
 use intellect_core::event::{BrokerFact, Event, ExecutionCorrected, Record};
 use intellect_core::fees::FeeSchedule;
@@ -149,6 +150,8 @@ pub struct Automated {
     pub plan_epoch: u64,
     /// `lane.{lane}.per_trade_risk_pct`, in percent.
     pub risk_pct: Option<Pct>,
+    /// `lane.{lane}.max_concurrent` in the version that is in force now.
+    pub max_concurrent: u32,
     /// The hard stop of its shield for this trade (13 §4), as a share of the premium.
     pub hard_stop: Pct,
     pub plan_step: PlanStep,
@@ -314,6 +317,8 @@ pub(super) struct Subject {
     series_version: NonZeroU32,
     /// The trade of the order that is changed.
     pub(super) of: Option<TradeId>,
+    /// The strategy that wants it, and how many trades that may have open at once.
+    pub(super) strategy: Option<(StrategyId, u32)>,
 }
 
 impl RiskAuthority {
@@ -429,6 +434,7 @@ impl RiskAuthority {
             contract: entry.contract,
             series_version: entry.series_version,
             of: Some(entry.trade_id),
+            strategy: None,
         };
         let (dearest, asked) = (limit_of(dearest), limit_of(price));
         let held = held(seats, sources);
@@ -865,12 +871,17 @@ impl Asked {
                 limit_of(ticket.price),
             ),
         };
+        let strategy = match self {
+            Self::Strategy(own) => Some((own.proposal.strategy.id.clone(), own.max_concurrent)),
+            Self::Manual { .. } => None,
+        };
         let subject = Subject {
             account: account.clone(),
             book,
             contract: contract.clone(),
             series_version,
             of: None,
+            strategy,
         };
         (subject, limit)
     }
