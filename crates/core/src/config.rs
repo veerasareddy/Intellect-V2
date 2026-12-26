@@ -4,7 +4,7 @@
 
 mod manifest;
 
-pub use manifest::{LABELS, LANE_VOG_MIN_BARS, MANIFEST, MODE_FIELDS, RENAMED, Settings};
+pub use manifest::*;
 
 use crate::calendar::ClockTime;
 use crate::contract::Right;
@@ -589,6 +589,18 @@ mod tests {
                     numbers(range, &cells);
                     "pct"
                 }
+                ValueType::Minutes(range) => {
+                    numbers(range, &cells);
+                    "minutes"
+                }
+                ValueType::Px(range) => {
+                    numbers(range, &cells);
+                    "px"
+                }
+                ValueType::Flag(Shipped::One(default)) => {
+                    assert_eq!(default.to_string(), cells[2]);
+                    "bool"
+                }
                 _ => panic!(
                     "{}: the first setting of its type is compared here",
                     entry.id
@@ -597,9 +609,12 @@ mod tests {
             assert_eq!(written_type, cells[1], "{}", entry.id);
             let activation = cells[4].replace('_', "");
             assert!(activation.eq_ignore_ascii_case(&format!("{:?}", entry.activation)));
-            let of_a_strategy = entry.id.contains("{lane}");
-            assert_eq!(entry.scope == Scope::Strategy, of_a_strategy);
-            assert!(of_a_strategy || entry.scope == Scope::Global);
+            let scope = match entry.id.split('.').nth(1) {
+                Some("{lane}") => Scope::Strategy,
+                Some("{scanner}") => Scope::Scanner,
+                _ => Scope::Global,
+            };
+            assert_eq!(entry.scope, scope, "{}", entry.id);
         }
         let mut ids: Vec<_> = MANIFEST.iter().map(|entry| entry.id).collect();
         ids.sort_unstable();
@@ -620,13 +635,20 @@ mod tests {
             market_feed_stale_s: Duration::from_secs(15),
             market_feed_down_s: Duration::from_secs(60),
             market_option_bar_sessions: 10,
+            studio_max_conditions_per_scanner: 12,
+            studio_max_group_depth: 3,
             backups_keep: 14,
             owner_session_hours: 12,
         };
         assert_eq!(Settings::of(&shipped), Some(settings));
         assert_eq!(LANE_VOG_MIN_BARS, 200);
-        // The value of a strategy is in the version of its definition.
-        assert_eq!(shipped.len(), MANIFEST.len() - 1);
+        assert_eq!(LANE_COOLDOWN_MINUTES, Duration::from_secs(15 * 60));
+        assert_eq!(OSS_PRICE_MIN, px(250));
+        // The value of a scanner or a strategy is in the version of its definition.
+        let of_a_definition = |entry: &&Entry| entry.of_all_definitions().is_some();
+        let of_definitions = MANIFEST.iter().filter(of_a_definition).count();
+        assert_eq!(of_definitions, 14);
+        assert_eq!(shipped.len(), MANIFEST.len() - of_definitions);
         for (id, shipped_value) in &shipped {
             let mut values = shipped.clone();
             values.remove(id);

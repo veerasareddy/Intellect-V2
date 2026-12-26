@@ -6,8 +6,14 @@ use crate::engine::tests::clock;
 use intellect_core::config::{Activation, MANIFEST, Shipped, ValueType};
 use std::collections::BTreeSet;
 
-/// M0 brought it for its page, and M2 deletes the backups that are too many.
-const NOT_YET: &str = "backups.keep";
+/// M0 brought the first one for its page, and M2 deletes the backups that are too many. The check of
+/// a scanner or a strategy asks for the others, and M1-19 brings its command (19 §4). Until then
+/// `definitions` shows their effect.
+const NOT_YET: [&str; 3] = [
+    "backups.keep",
+    "studio.max_conditions_per_scanner",
+    "studio.max_group_depth",
+];
 
 /// It is a value of a strategy and never one of a version of the settings. Until there are
 /// strategies the shipped one counts for all of them.
@@ -162,8 +168,13 @@ fn t_cfg_002_every_setting_of_the_manifest_has_an_effect_in_the_running_engine()
     let day = a_day();
     let effects = effects();
     let shown = effects.iter().map(|effect| effect.id);
-    let known: BTreeSet<_> = shown.chain([NOT_YET, OF_A_STRATEGY]).collect();
-    let ids: BTreeSet<_> = MANIFEST.iter().map(|entry| entry.id).collect();
+    let known: BTreeSet<_> = shown.chain(NOT_YET).collect();
+    // The value of a scanner or a strategy stands in its versions, and `definitions` shows that each
+    // of them is used.
+    let of_the_settings = MANIFEST
+        .iter()
+        .filter(|it| it.of_all_definitions().is_none());
+    let ids: BTreeSet<_> = of_the_settings.map(|entry| entry.id).collect();
     let why = "a setting enters with the task that reads it, and that task shows its effect here";
     assert_eq!(known, ids, "{why}");
     for (number, effect) in effects.into_iter().enumerate() {

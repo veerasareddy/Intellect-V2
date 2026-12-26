@@ -1,0 +1,18 @@
+{
+  "kind": "SCANNER",
+  "name": "SPX calls when the option's price turns up (2 minutes)",
+  "catalogue_version": 1,
+  "instrument": "SPX",
+  "direction": "CALL",
+  "cooldown_seconds": 60,
+  "price_min": "2.50",
+  "price_max": "5.00",
+  "delta_min": "0.10",
+  "delta_max": "0.70",
+  "condition": {
+    "group": "ALL",
+    "members": [
+      { "type": "ema_cross", "look_at": "OPTION_STRIKE", "time_frame": "2m", "fast": 8, "slow": 21, "direction": "above" }
+    ]
+  }
+}

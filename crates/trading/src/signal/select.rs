@@ -419,6 +419,11 @@ impl Targets {
         Ok(Self { by_vix, otherwise })
     }
 
+    /// Whether the value of the VIX can choose the target.
+    pub(super) fn read_the_vix(&self) -> bool {
+        self.by_vix.iter().any(Option::is_some)
+    }
+
     /// Without a value of the VIX no bucket is guessed.
     fn at(&self, vix: Option<Px>) -> Target {
         let own = vix.and_then(|vix| self.by_vix.get(bucket(vix) as usize));

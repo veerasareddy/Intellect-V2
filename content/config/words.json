@@ -8,6 +8,76 @@
       "ui_widget": "number",
       "unit": "backups"
     },
+    "lane.{lane}.cooldown_minutes": {
+      "factor": "1",
+      "help": "After a trade on a signal, the strategy takes the same signal again only when this many minutes have passed. With 0 it can enter again at once.",
+      "label": "Rest between entries",
+      "level": "basic",
+      "ui_widget": "number",
+      "unit": "minutes"
+    },
+    "lane.{lane}.entry_discount_pct": {
+      "factor": "100",
+      "help": "The strategy puts its buy order this far below the quote that it starts from. With a larger share an option costs less, and fewer orders are filled.",
+      "label": "Buy below the quote by",
+      "level": "advanced",
+      "ui_widget": "percent",
+      "unit": "%"
+    },
+    "lane.{lane}.max_concurrent": {
+      "factor": "1",
+      "help": "The strategy opens no trade while it has this many open ones. With more of them, more of your money is at risk at the same time.",
+      "label": "Open trades at once",
+      "level": "basic",
+      "ui_widget": "number",
+      "unit": "trades"
+    },
+    "lane.{lane}.order_timeout_s": {
+      "factor": "1",
+      "help": "When a buy order of the strategy is not filled in this time, Intellect cancels what is left of it. With a longer time it can still be filled when the reason for the trade has passed.",
+      "label": "Cancel a buy order after",
+      "level": "advanced",
+      "ui_widget": "number",
+      "unit": "seconds"
+    },
+    "lane.{lane}.target_delta": {
+      "factor": "100",
+      "help": "The strategy buys the option whose delta is nearest to this one. An option with a higher delta costs more and moves more with the price of the instrument.",
+      "label": "Delta of the option to buy",
+      "level": "basic",
+      "ui_widget": "percent",
+      "unit": "%"
+    },
+    "lane.{lane}.target_pct": {
+      "factor": "100",
+      "help": "Intellect offers the position for sale at this much more than you paid. The strategy uses this target where you have set no other one for the instrument or for the level of the VIX. Whether the price gets there is never certain.",
+      "label": "Profit target",
+      "level": "basic",
+      "ui_widget": "percent",
+      "unit": "%"
+    },
+    "lane.{lane}.vog.bypass": {
+      "help": "Before an entry, the strategy checks the price history of the option that it would buy. When this is on, it enters also when that history is missing, too short or too old, and the trade is marked. Such a trade opens without the check.",
+      "label": "Enter without the check when price history is missing",
+      "level": "advanced",
+      "ui_widget": "toggle"
+    },
+    "lane.{lane}.vog.fresh_bars": {
+      "factor": "1",
+      "help": "The check of an option before an entry needs at least this many price bars of today. With fewer it has no result. With 0 it can rest on the prices of earlier days alone.",
+      "label": "Price bars of today an option needs before an entry",
+      "level": "advanced",
+      "ui_widget": "number",
+      "unit": "bars"
+    },
+    "lane.{lane}.vog.max_last_bar_age_min": {
+      "factor": "1",
+      "help": "The check of an option before an entry has no result when its newest price bar is older than this. With a longer time the check can rest on a price that has moved since.",
+      "label": "Greatest age of the newest price bar",
+      "level": "advanced",
+      "ui_widget": "number",
+      "unit": "minutes"
+    },
     "lane.{lane}.vog.min_bars": {
       "factor": "1",
       "help": "Before an entry, the strategy checks the price history of the option that it would buy. With fewer bars than this the check has no result, and the strategy enters only when you have allowed it to go on without one.",
@@ -15,6 +85,14 @@
       "level": "advanced",
       "ui_widget": "number",
       "unit": "bars"
+    },
+    "lane.{lane}.vog.no_go_cooldown_s": {
+      "factor": "1",
+      "help": "When an option does not pass the last check before an entry, the strategy leaves it alone for this long. With a shorter time it checks the same option again sooner.",
+      "label": "Wait after a check that did not pass",
+      "level": "advanced",
+      "ui_widget": "number",
+      "unit": "seconds"
     },
     "market.feed_down_s": {
       "factor": "1",
@@ -56,6 +134,22 @@
       "ui_widget": "percent",
       "unit": "%"
     },
+    "oss.{scanner}.delta_min": {
+      "factor": "100",
+      "help": "The scanner looks only at options whose delta is at least this. With a lower one it also looks at options whose price hardly moves with that of the instrument.",
+      "label": "Lowest delta",
+      "level": "advanced",
+      "ui_widget": "percent",
+      "unit": "%"
+    },
+    "oss.{scanner}.price_min": {
+      "factor": "1",
+      "help": "The scanner looks only at options that cost at least this much. With a lower price it also looks at options that are farther from the price of the instrument.",
+      "label": "Lowest option price",
+      "level": "basic",
+      "ui_widget": "number",
+      "unit": "USD"
+    },
     "owner.session_hours": {
       "factor": "1",
       "help": "When you have not used Intellect for this many hours, it locks and asks for your password again. Only looking at prices and option figures does not count as use. An open trade goes on as before while it is locked.",
@@ -63,6 +157,30 @@
       "level": "basic",
       "ui_widget": "number",
       "unit": "hours"
+    },
+    "scanner.{scanner}.cooldown_seconds": {
+      "factor": "1",
+      "help": "After a signal, the scanner gives no other one for this long. When its signals name an option, each option has its own rest. With a shorter time one move of the price can give several signals.",
+      "label": "Rest between signals",
+      "level": "basic",
+      "ui_widget": "number",
+      "unit": "seconds"
+    },
+    "studio.max_conditions_per_scanner": {
+      "factor": "1",
+      "help": "A scanner, and each check of a strategy, can hold at most this many conditions. Intellect does not take a longer list. The more conditions there are, the harder it is to see why a signal came or did not come.",
+      "label": "Most conditions in one list",
+      "level": "advanced",
+      "ui_widget": "number",
+      "unit": "conditions"
+    },
+    "studio.max_group_depth": {
+      "factor": "1",
+      "help": "Conditions stand in groups, and a group can hold other groups, down to this many levels. Intellect does not take a deeper one. The more levels there are, the harder it is to see why a signal came or did not come.",
+      "label": "Most levels of groups",
+      "level": "advanced",
+      "ui_widget": "number",
+      "unit": "levels"
     }
   },
   "labels": {

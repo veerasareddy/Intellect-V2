@@ -1,12 +1,14 @@
 //! The integrity checks of a start (10 §4, "Boot integrity"). No backup exists yet, so the
 //! checksum of every journal row is checked.
 
+pub mod definitions;
 pub mod update;
 
 use crate::copy::log_of;
 use crate::journal::{STORED_ROWS, checked_row};
 use crate::open::{OpenError, with_settings};
 use crate::paths::DataDir;
+use crate::read::ReadError;
 use rusqlite::config::DbConfig;
 use rusqlite::{Connection, OpenFlags};
 use std::fmt;
@@ -117,6 +119,19 @@ pub enum IntegrityError {
         seq: u64,
         error: rusqlite::Error,
     },
+    /// The records of the scanners and the strategies cannot be read.
+    NotAJournal(ReadError),
+    /// The rows of this scanner or strategy are not those that the journal makes.
+    Definition {
+        id: String,
+    },
+}
+
+/// A check that did not finish. The one of the journal names its row instead.
+impl From<rusqlite::Error> for IntegrityError {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::NotChecked(error)
+    }
 }
 
 impl fmt::Display for IntegrityError {
@@ -138,6 +153,11 @@ impl fmt::Display for IntegrityError {
             Self::NotRead { seq, error } => {
                 write!(f, "journal row {seq} cannot be read: {error}")
             }
+            Self::NotAJournal(error) => error.fmt(f),
+            Self::Definition { id } => write!(
+                f,
+                "the tables of the scanners and strategies are not those of the journal, at {id}"
+            ),
         }
     }
 }

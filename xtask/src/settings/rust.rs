@@ -111,12 +111,10 @@ fn values(settings: &[Setting<'_>]) -> Result<String, String> {
         if MODE_FIELDS.contains(&id) {
             continue;
         }
-        let of_a_definition = setting.row.is_of_a_definition();
-        let form = form(setting).filter(|_| of_a_definition || !id.contains('{'));
-        let (rust_type, reader, shipped) = form.ok_or_else(|| {
-            format!("`{id}`: the code has no form yet in which the engine reads such a setting")
-        })?;
-        if of_a_definition {
+        let no_form =
+            || format!("`{id}`: the code has no form yet in which the engine reads such a setting");
+        let (rust_type, reader, shipped) = form(setting).ok_or_else(no_form)?;
+        if setting.row.is_of_a_definition() {
             let _ = write!(
                 constants,
                 "\n/// The shipped value of `{id}`. The version of a definition holds the value.\n\
@@ -124,6 +122,7 @@ fn values(settings: &[Setting<'_>]) -> Result<String, String> {
             );
             continue;
         }
+        let reader = reader.filter(|_| !id.contains('{')).ok_or_else(no_form)?;
         let _ = write!(fields, "    /// `{id}`\n    pub {name}: {rust_type},\n");
         let line = format!("            {name}: {reader}(values, \"{id}\")?,\n");
         read += &if line.len() <= WIDTH + 1 {
@@ -147,28 +146,39 @@ fn values(settings: &[Setting<'_>]) -> Result<String, String> {
 }
 
 /// How the engine gets the value of a setting: the Rust type, what reads it from a version, and the
-/// shipped value in the code. A form enters with the first setting that needs it.
-fn form(setting: &Setting<'_>) -> Option<(&'static str, &'static str, String)> {
-    let Shipped::One(Value::Number(shipped)) = setting.meaning.default else {
+/// shipped value in the code. A form enters with the first setting that needs it, and without a
+/// reader while only definitions have such a setting.
+fn form(setting: &Setting<'_>) -> Option<(&'static str, Option<&'static str>, String)> {
+    let kind = &setting.meaning.kind;
+    let Shipped::One(value) = &setting.meaning.default else {
         return None;
     };
-    let whole = grouped(shipped / MILLION);
-    Some(match setting.meaning.kind {
+    let shipped = typed(kind, value);
+    Some(match kind {
         // `u32` has no place for a number below zero.
         Kind::Int if setting.meaning.bounds.is_some_and(|(min, _)| min >= 0) => {
-            ("u32", "count", whole)
+            ("u32", Some("count"), shipped)
         }
         Kind::Ms => (
             "Duration",
-            "millis",
-            format!("Duration::from_millis({whole})"),
+            Some("millis"),
+            format!("Duration::from_millis({shipped})"),
         ),
         Kind::Seconds => (
             "Duration",
-            "seconds",
-            format!("Duration::from_secs({whole})"),
+            Some("seconds"),
+            format!("Duration::from_secs({shipped})"),
         ),
-        Kind::Pct => ("Pct", "percent", typed(&Kind::Pct, &Value::Number(shipped))),
+        Kind::Minutes => {
+            let Value::Number(minutes) = value else {
+                return None;
+            };
+            let seconds = grouped(minutes / MILLION * 60);
+            ("Duration", None, format!("Duration::from_secs({seconds})"))
+        }
+        Kind::Pct => ("Pct", Some("percent"), shipped),
+        Kind::Px => ("Px", None, shipped),
+        Kind::Bool => ("bool", None, shipped),
         _ => return None,
     })
 }

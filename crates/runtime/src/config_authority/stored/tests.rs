@@ -80,7 +80,7 @@ fn t_api_064_what_an_earlier_build_stored_is_read_and_one_version_tells_each_dif
 
     let (key, applied) = newest(&temp);
     // SHA-256 of `UPDATE 3 ` and the 32 bytes of SHA-256(body), computed outside this program.
-    let expected = "db486619c9e4f9408f1b3ecedc32c54ec0f92fc3b1705161315fcb5b258cde84";
+    let expected = "e14c39e47ac10673e83adf8c98100dfd351e6dd8fe833a5e3a4fdc410b7cf5d6";
     assert_eq!(key, expected.parse().unwrap());
     let added = |field, value| change(field, ["", value], "NEW_FIELD");
     let changes = vec![
@@ -91,6 +91,8 @@ fn t_api_064_what_an_earlier_build_stored_is_read_and_one_version_tells_each_dif
         added("md.exec_quote_max_age_ms", "2000"),
         added("md.history.entry_gate_coverage_pct", r#""100.00""#),
         added("owner.session_hours", "12"),
+        added("studio.max_conditions_per_scanner", "12"),
+        added("studio.max_group_depth", "3"),
     ];
     let expected = ConfigVersionApplied {
         number: 3,

@@ -1,0 +1,48 @@
+{
+  "kind": "STRATEGY",
+  "name": "SPX calls and puts from the two option price scanners",
+  "catalogue_version": 1,
+  "scanner_ids": ["spx_oss_call_2m", "spx_oss_put_2m"],
+  "direction": "BOTH",
+  "instrument": "SPX",
+  "target_delta": "0.30",
+  "strike_from_signal": true,
+  "shield": "DAY",
+  "target_pct": "0.25",
+  "target_pct_by_instrument": {},
+  "target_pct_by_vix": {},
+  "wealth_plan": "WM235K",
+  "per_trade_risk_pct": null,
+  "time_zone": "America/New_York",
+  "trade_windows": ["09:35-15:30"],
+  "cooldown_minutes": 15,
+  "max_concurrent": 1,
+  "only_if": {
+    "call": { "preset": "OFF", "condition": null },
+    "put": { "preset": "OFF", "condition": null }
+  },
+  "confirm": {
+    "preset": "STANDARD",
+    "condition": {
+      "group": "ALL",
+      "members": [
+        { "type": "moxy_momentum", "look_at": "OPTION_STRIKE", "time_frame": "2m", "state": "bullish" },
+        { "type": "moxy_accel", "look_at": "OPTION_STRIKE", "time_frame": "2m", "state": "up" },
+        { "type": "ema_relation", "look_at": "OPTION_STRIKE", "time_frame": "2m", "fast": 8, "slow": 21, "relation": "above" },
+        { "type": "ema_relation", "look_at": "OPTION_STRIKE", "time_frame": "2m", "fast": 21, "slow": 50, "relation": "above" },
+        { "type": "ha_candles", "look_at": "OPTION_STRIKE", "time_frame": "2m", "n": 2, "m": 2, "colour": "green" }
+      ]
+    }
+  },
+  "vog": {
+    "bypass": false,
+    "min_bars": 200,
+    "max_last_bar_age_min": 10,
+    "fresh_bars": 8,
+    "no_go_cooldown_s": 300
+  },
+  "entry_price_basis": "BID",
+  "entry_discount_pct": "0.00",
+  "order_timeout_s": 300,
+  "hold_to_cash_settlement": false
+}

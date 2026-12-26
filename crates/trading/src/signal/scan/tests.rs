@@ -245,7 +245,7 @@ pub(in crate::signal) fn above(look_at: &str, time_frame: &str, level: &str) -> 
         "relation": "above", "level": level })
 }
 
-fn all_of(members: &[Value]) -> Conditions {
+pub(in crate::signal) fn all_of(members: &[Value]) -> Conditions {
     SHIPPED.compile(&group(json!({ "group": "ALL", "members": members })))
 }
 
@@ -257,7 +257,7 @@ fn scanner_ref(id: &str) -> ScannerRef {
 }
 
 /// The defaults of 18: a premium from 2.50 to 5.00 and a delta from 0.10 to 0.70.
-fn filter() -> StrikeFilter {
+pub(in crate::signal) fn filter() -> StrikeFilter {
     let delta = ["0.10", "0.70"].map(|delta| delta.parse().unwrap());
     StrikeFilter::new([px("2.50"), px("5.00")], delta).unwrap()
 }

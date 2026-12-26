@@ -13,11 +13,36 @@ What a setting is stands in `docs/spec/interface/18-config-manifest.md`, and its
 | Price feed is lost after | When no price of an instrument has come for this long, Intellect treats its feed as lost and raises an alert. A longer time means that you hear of it later. | 60 seconds | 15 to 300 seconds | At once | `market.feed_down_s` | REQ-MD-002 |
 | Option price history kept | Intellect keeps the price bars of each option for this many trading days and deletes the older ones, and an indicator on the price of an option sees no further back. With 1 day no trade opens while a strategy needs more bars than one day has. | 10 trading days | 1 to 10 trading days | At the next start | `market.option_bar_sessions` | REQ-MD-007 |
 
+## Scanners
+
+| Setting | What it does | Shipped | Allowed | A new value is in force | Id | Requirement |
+|---|---|---|---|---|---|---|
+| Rest between signals | After a signal, the scanner gives no other one for this long. When its signals name an option, each option has its own rest. With a shorter time one move of the price can give several signals. | 60 seconds | 10 to 3600 seconds | At once | `scanner.{scanner}.cooldown_seconds` | REQ-SIG-003 |
+
+## Option Strike Scanners
+
+| Setting | What it does | Shipped | Allowed | A new value is in force | Id | Requirement |
+|---|---|---|---|---|---|---|
+| Lowest option price | The scanner looks only at options that cost at least this much. With a lower price it also looks at options that are farther from the price of the instrument. | 2.5 USD | 0.05 to 100 USD | At once | `oss.{scanner}.price_min` | REQ-SIG-003 |
+| Lowest delta | The scanner looks only at options whose delta is at least this. With a lower one it also looks at options whose price hardly moves with that of the instrument. | 10 % | 5 to 95 % | At once | `oss.{scanner}.delta_min` | REQ-SIG-002 |
+
 ## Strategies (lanes)
 
 | Setting | What it does | Shipped | Allowed | A new value is in force | Id | Requirement |
 |---|---|---|---|---|---|---|
+| Enter without the check when price history is missing | Before an entry, the strategy checks the price history of the option that it would buy. When this is on, it enters also when that history is missing, too short or too old, and the trade is marked. Such a trade opens without the check. | off | on or off | At once | `lane.{lane}.vog.bypass` | REQ-SIG-008 |
 | Price bars an option needs before an entry | Before an entry, the strategy checks the price history of the option that it would buy. With fewer bars than this the check has no result, and the strategy enters only when you have allowed it to go on without one. | 200 bars | 50 to 2500 bars | At once | `lane.{lane}.vog.min_bars` | REQ-SIG-007 |
+| Greatest age of the newest price bar | The check of an option before an entry has no result when its newest price bar is older than this. With a longer time the check can rest on a price that has moved since. | 10 minutes | 1 to 60 minutes | At once | `lane.{lane}.vog.max_last_bar_age_min` | REQ-SIG-007 |
+| Price bars of today an option needs before an entry | The check of an option before an entry needs at least this many price bars of today. With fewer it has no result. With 0 it can rest on the prices of earlier days alone. | 8 bars | 0 to 50 bars | At once | `lane.{lane}.vog.fresh_bars` | REQ-SIG-007 |
+| Wait after a check that did not pass | When an option does not pass the last check before an entry, the strategy leaves it alone for this long. With a shorter time it checks the same option again sooner. | 300 seconds | 30 to 3600 seconds | At once | `lane.{lane}.vog.no_go_cooldown_s` | REQ-SIG-009 |
+| Delta of the option to buy | The strategy buys the option whose delta is nearest to this one. An option with a higher delta costs more and moves more with the price of the instrument. | 30 % | 5 to 70 % | For new trades | `lane.{lane}.target_delta` | REQ-SIG-005 |
+| Buy below the quote by | The strategy puts its buy order this far below the quote that it starts from. With a larger share an option costs less, and fewer orders are filled. | 0 % | 0 to 30 % | For new trades | `lane.{lane}.entry_discount_pct` | REQ-SIG-004 |
+| Cancel a buy order after | When a buy order of the strategy is not filled in this time, Intellect cancels what is left of it. With a longer time it can still be filled when the reason for the trade has passed. | 300 seconds | 30 to 1800 seconds | For new trades | `lane.{lane}.order_timeout_s` | REQ-SIG-004 |
+| Profit target | Intellect offers the position for sale at this much more than you paid. The strategy uses this target where you have set no other one for the instrument or for the level of the VIX. Whether the price gets there is never certain. | 25 % | 1 to 500 % | For new trades | `lane.{lane}.target_pct` | REQ-SIG-017 |
+| Rest between entries | After a trade on a signal, the strategy takes the same signal again only when this many minutes have passed. With 0 it can enter again at once. | 15 minutes | 0 to 240 minutes | At once | `lane.{lane}.cooldown_minutes` | REQ-SIG-013 |
+| Open trades at once | The strategy opens no trade while it has this many open ones. With more of them, more of your money is at risk at the same time. | 1 trades | 1 to 10 trades | At once | `lane.{lane}.max_concurrent` | REQ-SIG-004 |
+| Most conditions in one list | A scanner, and each check of a strategy, can hold at most this many conditions. Intellect does not take a longer list. The more conditions there are, the harder it is to see why a signal came or did not come. | 12 conditions | 1 to 40 conditions | At once | `studio.max_conditions_per_scanner` | REQ-STU-014 |
+| Most levels of groups | Conditions stand in groups, and a group can hold other groups, down to this many levels. Intellect does not take a deeper one. The more levels there are, the harder it is to see why a signal came or did not come. | 3 levels | 1 to 5 levels | At once | `studio.max_group_depth` | REQ-STU-003 |
 
 ## Updates & Backups
 

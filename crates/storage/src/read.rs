@@ -87,6 +87,12 @@ impl Reader {
         Ok(versions.collect())
     }
 
+    /// Every record of the stream `config` with its `seq`, the oldest first. It holds everything
+    /// that the journal says about the scanners, the strategies and the plan (10 §3b).
+    pub fn config_records(&self) -> Result<Vec<(u64, Record)>, ReadError> {
+        self.records(&whole_stream(), [Stream::Config.full_text()])
+    }
+
     /// The first record that carries this key, with its `seq`.
     pub fn record_by_key(&self, key: &IdempotencyKey) -> Result<Option<(u64, Record)>, ReadError> {
         self.record(&by_key(), [key.as_bytes()])
@@ -196,6 +202,11 @@ fn all_of() -> String {
     format!("SELECT * FROM ({STORED_ROWS}) WHERE stream = ?1 AND type = ?2 ORDER BY stream_seq")
 }
 
+/// All of `STORED_ROWS` with a stream, found as those with a type are.
+fn whole_stream() -> String {
+    format!("SELECT * FROM ({STORED_ROWS}) WHERE stream = ?1 ORDER BY stream_seq")
+}
+
 /// The first of `STORED_ROWS` with a key, found through the index of the keys.
 fn by_key() -> String {
     format!("SELECT * FROM ({STORED_ROWS}) WHERE idempotency_key = ?1 ORDER BY seq LIMIT 1")
@@ -248,8 +259,12 @@ mod tests {
     use super::*;
     use crate::journal::{CHECKPOINT_THRESHOLD, JournalWriter, Row};
     use crate::open::write_connection;
-    use intellect_core::event::{ConfigCause, ConfigVersionApplied, UpdateStateChanged};
+    use intellect_core::event::{
+        ConfigCause, ConfigVersionApplied, DefinitionId, DefinitionRefused, LifecycleCommand,
+        UpdateStateChanged,
+    };
     use intellect_core::id::EventId;
+    use intellect_core::reason::{Reason, ReasonCode};
     use intellect_core::time::{MonoNs, TsNs};
     use std::fs;
     use std::path::PathBuf;
@@ -604,6 +619,37 @@ mod tests {
                 changes: Vec::new(),
             }),
         }
+    }
+
+    #[test]
+    fn the_stream_config_is_read_whole_in_its_order_and_no_other_one() {
+        let temp = Temp::new("config-stream");
+        let dir = DataDir::open(Some(&temp.0)).unwrap();
+        let writer = JournalWriter::start(&dir, CHECKPOINT_THRESHOLD).unwrap();
+        let reader = temp.reader().unwrap();
+        assert_eq!(reader.config_records().unwrap(), []);
+        let refused = Event::DefinitionRefused(DefinitionRefused {
+            id: DefinitionId::Scanner("sc_one".parse().unwrap()),
+            command: LifecycleCommand::Pause,
+            reason: Reason::new(ReasonCode::NoDraft, []),
+        });
+        let of_the_system = Record {
+            stream: Stream::System,
+            ..record(2, 7)
+        };
+        let of_a_definition = Record {
+            event: refused,
+            ..record(3, 7)
+        };
+        for record in [record(1, 7), of_the_system, of_a_definition.clone()] {
+            writer.append(record).unwrap();
+        }
+        writer.shutdown().unwrap();
+        let read = reader.config_records().unwrap();
+        assert_eq!(read, [(1, record(1, 7)), (3, of_a_definition)]);
+
+        let index = "SEARCH journal USING INDEX sqlite_autoindex_journal_2 (stream=?)";
+        assert_eq!(plan(&reader, &whole_stream(), ["config"]), [index]);
     }
 
     #[test]
