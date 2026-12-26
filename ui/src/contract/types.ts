@@ -286,7 +286,9 @@ export type CatalogueRule = { type: string, label: string, family: string, sente
 
 export type CatalogueParam = { name: string, label: string, value_type: CatalogueParamType, };
 
-export type CatalogueParamType = { "int": { min: number, max: number, default: number, } } | { "decimal": { min: string, max: string, default: string, } } | { "choice": { options: Array<string>, default: string, } };
+export type CatalogueParamType = { "int": { min: number, max: number, default: number, } } | { "decimal": { min: string, max: string, default: string, } } | { "choice": { options: Array<CatalogueOption>, default: string, } };
+
+export type CatalogueOption = { key: string, text: string, };
 
 export type CatalogueInput = { look_at: string, time_frames: Array<"1m" | "2m" | "5m" | "10m" | "15m" | "30m" | "1h" | "1d">, };
 

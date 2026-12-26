@@ -4,14 +4,14 @@
 # A new condition is an entry here and its one function in `trading/signal/eval/rules.rs`. A changed meaning is
 # a new `type` and never another text under the old one. Every change of this file raises `version`.
 #
-# A number with decimals is a text, because it may never pass through a float. A choice is a key that
-# stored definitions keep, so it is never renamed.
+# A number with decimals is a text, because it may never pass through a float. An option of a choice has a
+# key that stored definitions keep, so it is never renamed, and the text that people read in its place.
 #
 # `warmup_bars` are the completed bars that the condition needs with the longest lengths it allows. With
 # shorter ones it needs fewer. The bars that are stored of an instrument follow from it (11 §4): a longer
 # number here keeps more of them.
 
-version = 1
+version = 2
 
 [[rules]]
 type = "ema_cross"
@@ -21,7 +21,7 @@ sentence = "EMA {fast} crosses {direction} EMA {slow}"
 params = [
     { name = "fast", label = "Fast EMA", value_type = { int = { min = 2, max = 100, default = 8 } } },
     { name = "slow", label = "Slow EMA", value_type = { int = { min = 3, max = 300, default = 21 } } },
-    { name = "direction", label = "Direction", value_type = { choice = { options = ["above", "below"], default = "above" } } },
+    { name = "direction", label = "Direction", value_type = { choice = { options = [{ key = "above", text = "above" }, { key = "below", text = "below" }], default = "above" } } },
 ]
 inputs = [
     { look_at = "SPX", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
@@ -46,7 +46,7 @@ sentence = "EMA {fast} has stayed {direction} EMA {slow} for {bars} bars after c
 params = [
     { name = "fast", label = "Fast EMA", value_type = { int = { min = 2, max = 100, default = 8 } } },
     { name = "slow", label = "Slow EMA", value_type = { int = { min = 3, max = 300, default = 21 } } },
-    { name = "direction", label = "Direction", value_type = { choice = { options = ["above", "below"], default = "above" } } },
+    { name = "direction", label = "Direction", value_type = { choice = { options = [{ key = "above", text = "above" }, { key = "below", text = "below" }], default = "above" } } },
     { name = "bars", label = "Bars it must hold", value_type = { int = { min = 1, max = 10, default = 3 } } },
 ]
 inputs = [
@@ -74,7 +74,7 @@ sentence = "EMA {fast} is {relation} EMA {slow}"
 params = [
     { name = "fast", label = "Fast EMA", value_type = { int = { min = 2, max = 100, default = 8 } } },
     { name = "slow", label = "Slow EMA", value_type = { int = { min = 3, max = 300, default = 21 } } },
-    { name = "relation", label = "Relation", value_type = { choice = { options = ["above", "below"], default = "above" } } },
+    { name = "relation", label = "Relation", value_type = { choice = { options = [{ key = "above", text = "above" }, { key = "below", text = "below" }], default = "above" } } },
 ]
 inputs = [
     { look_at = "SPX", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
@@ -98,7 +98,7 @@ family = "EMA, SMA, Hull, VWAP"
 sentence = "EMA {length} has been {direction} for {bars} bars"
 params = [
     { name = "length", label = "EMA length", value_type = { int = { min = 2, max = 300, default = 8 } } },
-    { name = "direction", label = "Direction", value_type = { choice = { options = ["rising", "falling"], default = "rising" } } },
+    { name = "direction", label = "Direction", value_type = { choice = { options = [{ key = "rising", text = "rising" }, { key = "falling", text = "falling" }], default = "rising" } } },
     { name = "bars", label = "Bars", value_type = { int = { min = 1, max = 10, default = 2 } } },
 ]
 inputs = [
@@ -123,7 +123,7 @@ family = "EMA, SMA, Hull, VWAP"
 sentence = "Close is {relation} EMA {length}"
 params = [
     { name = "length", label = "EMA length", value_type = { int = { min = 2, max = 300, default = 21 } } },
-    { name = "relation", label = "Relation", value_type = { choice = { options = ["above", "below"], default = "above" } } },
+    { name = "relation", label = "Relation", value_type = { choice = { options = [{ key = "above", text = "above" }, { key = "below", text = "below" }], default = "above" } } },
 ]
 inputs = [
     { look_at = "SPX", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
@@ -147,7 +147,7 @@ family = "EMA, SMA, Hull, VWAP"
 sentence = "Close is {relation} SMA {length}"
 params = [
     { name = "length", label = "SMA length", value_type = { int = { min = 2, max = 300, default = 18 } } },
-    { name = "relation", label = "Relation", value_type = { choice = { options = ["above", "below"], default = "above" } } },
+    { name = "relation", label = "Relation", value_type = { choice = { options = [{ key = "above", text = "above" }, { key = "below", text = "below" }], default = "above" } } },
 ]
 inputs = [
     { look_at = "SPX", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
@@ -171,7 +171,7 @@ family = "EMA, SMA, Hull, VWAP"
 sentence = "Hull MA {length} is {direction}"
 params = [
     { name = "length", label = "Hull length", value_type = { int = { min = 4, max = 200, default = 21 } } },
-    { name = "direction", label = "Direction", value_type = { choice = { options = ["rising", "falling"], default = "rising" } } },
+    { name = "direction", label = "Direction", value_type = { choice = { options = [{ key = "rising", text = "rising" }, { key = "falling", text = "falling" }], default = "rising" } } },
 ]
 inputs = [
     { look_at = "SPX", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
@@ -194,7 +194,7 @@ label = "Close against VWAP"
 family = "EMA, SMA, Hull, VWAP"
 sentence = "Close is {relation} VWAP"
 params = [
-    { name = "relation", label = "Relation", value_type = { choice = { options = ["above", "below"], default = "above" } } },
+    { name = "relation", label = "Relation", value_type = { choice = { options = [{ key = "above", text = "above" }, { key = "below", text = "below" }], default = "above" } } },
 ]
 # It needs volume, and an index has none.
 inputs = [
@@ -215,7 +215,7 @@ label = "Moxy momentum"
 family = "Veera Moxy"
 sentence = "Moxy momentum is {state}"
 params = [
-    { name = "state", label = "State", value_type = { choice = { options = ["bullish", "bearish"], default = "bullish" } } },
+    { name = "state", label = "State", value_type = { choice = { options = [{ key = "bullish", text = "bullish" }, { key = "bearish", text = "bearish" }], default = "bullish" } } },
 ]
 inputs = [
     { look_at = "SPX", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
@@ -238,7 +238,7 @@ label = "Moxy acceleration"
 family = "Veera Moxy"
 sentence = "Moxy acceleration is {state}"
 params = [
-    { name = "state", label = "State", value_type = { choice = { options = ["up", "down"], default = "up" } } },
+    { name = "state", label = "State", value_type = { choice = { options = [{ key = "up", text = "up" }, { key = "down", text = "down" }], default = "up" } } },
 ]
 inputs = [
     { look_at = "SPX", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
@@ -261,7 +261,7 @@ label = "Moxy against the zero line"
 family = "Veera Moxy"
 sentence = "Moxy is {relation} the zero line"
 params = [
-    { name = "relation", label = "Relation", value_type = { choice = { options = ["above", "below"], default = "above" } } },
+    { name = "relation", label = "Relation", value_type = { choice = { options = [{ key = "above", text = "above" }, { key = "below", text = "below" }], default = "above" } } },
 ]
 inputs = [
     { look_at = "SPX", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
@@ -284,7 +284,7 @@ label = "Moxy crosses the zero line"
 family = "Veera Moxy"
 sentence = "Moxy momentum crosses {direction} the zero line within the last {bars} bars"
 params = [
-    { name = "direction", label = "Direction", value_type = { choice = { options = ["above", "below"], default = "above" } } },
+    { name = "direction", label = "Direction", value_type = { choice = { options = [{ key = "above", text = "above" }, { key = "below", text = "below" }], default = "above" } } },
     { name = "bars", label = "Within bars", value_type = { int = { min = 1, max = 10, default = 1 } } },
 ]
 inputs = [
@@ -308,7 +308,7 @@ label = "Moxy crosses its signal"
 family = "Veera Moxy"
 sentence = "Moxy momentum crosses {direction} its signal line within the last {bars} bars"
 params = [
-    { name = "direction", label = "Direction", value_type = { choice = { options = ["above", "below"], default = "above" } } },
+    { name = "direction", label = "Direction", value_type = { choice = { options = [{ key = "above", text = "above" }, { key = "below", text = "below" }], default = "above" } } },
     { name = "bars", label = "Within bars", value_type = { int = { min = 1, max = 10, default = 1 } } },
 ]
 inputs = [
@@ -335,7 +335,7 @@ params = [
     { name = "fast", label = "Fast", value_type = { int = { min = 2, max = 100, default = 12 } } },
     { name = "slow", label = "Slow", value_type = { int = { min = 3, max = 300, default = 26 } } },
     { name = "signal", label = "Signal", value_type = { int = { min = 2, max = 100, default = 9 } } },
-    { name = "direction", label = "Direction", value_type = { choice = { options = ["above", "below"], default = "above" } } },
+    { name = "direction", label = "Direction", value_type = { choice = { options = [{ key = "above", text = "above" }, { key = "below", text = "below" }], default = "above" } } },
 ]
 inputs = [
     { look_at = "SPX", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
@@ -361,7 +361,14 @@ params = [
     { name = "fast", label = "Fast", value_type = { int = { min = 2, max = 100, default = 12 } } },
     { name = "slow", label = "Slow", value_type = { int = { min = 3, max = 300, default = 26 } } },
     { name = "signal", label = "Signal", value_type = { int = { min = 2, max = 100, default = 9 } } },
-    { name = "relation", label = "State", value_type = { choice = { options = ["above_signal", "below_signal", "hist_positive", "hist_negative", "above_zero", "below_zero"], default = "above_signal" } } },
+    { name = "relation", label = "State", value_type = { choice = { options = [
+        { key = "above_signal", text = "is above its signal" },
+        { key = "below_signal", text = "is below its signal" },
+        { key = "hist_positive", text = "histogram is positive" },
+        { key = "hist_negative", text = "histogram is negative" },
+        { key = "above_zero", text = "is above zero" },
+        { key = "below_zero", text = "is below zero" },
+    ], default = "above_signal" } } },
 ]
 inputs = [
     { look_at = "SPX", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
@@ -385,7 +392,7 @@ family = "RSI"
 sentence = "RSI {length} is {relation} {level}"
 params = [
     { name = "length", label = "RSI length", value_type = { int = { min = 2, max = 100, default = 14 } } },
-    { name = "relation", label = "Relation", value_type = { choice = { options = ["above", "below"], default = "above" } } },
+    { name = "relation", label = "Relation", value_type = { choice = { options = [{ key = "above", text = "above" }, { key = "below", text = "below" }], default = "above" } } },
     { name = "level", label = "Level", value_type = { decimal = { min = "0", max = "100", default = "50" } } },
 ]
 inputs = [
@@ -410,7 +417,7 @@ family = "RSI"
 sentence = "RSI {length} crosses {direction} {level}"
 params = [
     { name = "length", label = "RSI length", value_type = { int = { min = 2, max = 100, default = 14 } } },
-    { name = "direction", label = "Direction", value_type = { choice = { options = ["above", "below"], default = "above" } } },
+    { name = "direction", label = "Direction", value_type = { choice = { options = [{ key = "above", text = "above" }, { key = "below", text = "below" }], default = "above" } } },
     { name = "level", label = "Level", value_type = { decimal = { min = "0", max = "100", default = "50" } } },
 ]
 inputs = [
@@ -436,7 +443,7 @@ sentence = "Stochastic %K ({k}, {d}) crosses {direction} %D"
 params = [
     { name = "k", label = "%K length", value_type = { int = { min = 2, max = 100, default = 14 } } },
     { name = "d", label = "%D length", value_type = { int = { min = 1, max = 50, default = 3 } } },
-    { name = "direction", label = "Direction", value_type = { choice = { options = ["above", "below"], default = "above" } } },
+    { name = "direction", label = "Direction", value_type = { choice = { options = [{ key = "above", text = "above" }, { key = "below", text = "below" }], default = "above" } } },
 ]
 inputs = [
     { look_at = "SPX", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
@@ -460,7 +467,12 @@ sentence = "Stochastic ({k}, {d}): {relation}"
 params = [
     { name = "k", label = "%K length", value_type = { int = { min = 2, max = 100, default = 14 } } },
     { name = "d", label = "%D length", value_type = { int = { min = 1, max = 50, default = 3 } } },
-    { name = "relation", label = "State", value_type = { choice = { options = ["k_above_d", "k_below_d", "oversold", "overbought"], default = "k_above_d" } } },
+    { name = "relation", label = "State", value_type = { choice = { options = [
+        { key = "k_above_d", text = "%K is above %D" },
+        { key = "k_below_d", text = "%K is below %D" },
+        { key = "oversold", text = "is oversold (below 20)" },
+        { key = "overbought", text = "is overbought (above 80)" },
+    ], default = "k_above_d" } } },
 ]
 inputs = [
     { look_at = "SPX", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
@@ -484,7 +496,11 @@ sentence = "ADX {length} is at least {min}, with {di}"
 params = [
     { name = "length", label = "ADX length", value_type = { int = { min = 2, max = 100, default = 14 } } },
     { name = "min", label = "At least", value_type = { decimal = { min = "5", max = "60", default = "20" } } },
-    { name = "di", label = "Direction", value_type = { choice = { options = ["any", "plus_above", "minus_above"], default = "any" } } },
+    { name = "di", label = "Direction", value_type = { choice = { options = [
+        { key = "any", text = "either direction" },
+        { key = "plus_above", text = "+DI above −DI" },
+        { key = "minus_above", text = "−DI above +DI" },
+    ], default = "any" } } },
 ]
 inputs = [
     { look_at = "SPX", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
@@ -508,7 +524,7 @@ sentence = "At least {n} of the last {m} Heikin-Ashi candles are {colour}"
 params = [
     { name = "n", label = "At least", value_type = { int = { min = 1, max = 10, default = 2 } } },
     { name = "m", label = "Of the last", value_type = { int = { min = 1, max = 10, default = 2 } } },
-    { name = "colour", label = "Colour", value_type = { choice = { options = ["green", "red"], default = "green" } } },
+    { name = "colour", label = "Colour", value_type = { choice = { options = [{ key = "green", text = "green" }, { key = "red", text = "red" }], default = "green" } } },
 ]
 inputs = [
     { look_at = "SPX", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
@@ -532,7 +548,7 @@ family = "Heikin-Ashi and candles"
 sentence = "{count} {colour} candles in a row"
 params = [
     { name = "count", label = "Candles", value_type = { int = { min = 1, max = 10, default = 3 } } },
-    { name = "colour", label = "Colour", value_type = { choice = { options = ["green", "red"], default = "green" } } },
+    { name = "colour", label = "Colour", value_type = { choice = { options = [{ key = "green", text = "green" }, { key = "red", text = "red" }], default = "green" } } },
 ]
 inputs = [
     { look_at = "SPX", time_frames = ["1m", "2m", "5m", "10m", "15m", "30m", "1h", "1d"] },
@@ -555,7 +571,7 @@ label = "Close against a level"
 family = "Price and range"
 sentence = "Close is {relation} {level}"
 params = [
-    { name = "relation", label = "Relation", value_type = { choice = { options = ["above", "below"], default = "above" } } },
+    { name = "relation", label = "Relation", value_type = { choice = { options = [{ key = "above", text = "above" }, { key = "below", text = "below" }], default = "above" } } },
     { name = "level", label = "Level", value_type = { decimal = { min = "0", max = "100000", default = "20" } } },
 ]
 inputs = [
@@ -580,7 +596,7 @@ family = "Price and range"
 sentence = "Close is {relation} the first {minutes} minutes of the day"
 params = [
     { name = "minutes", label = "Opening range", value_type = { int = { min = 5, max = 60, default = 15 } } },
-    { name = "relation", label = "Relation", value_type = { choice = { options = ["above_high", "below_low"], default = "above_high" } } },
+    { name = "relation", label = "Relation", value_type = { choice = { options = [{ key = "above_high", text = "above the high of" }, { key = "below_low", text = "below the low of" }], default = "above_high" } } },
 ]
 # A bar of a day holds no opening range.
 inputs = [
@@ -602,7 +618,7 @@ label = "Bar size against ATR"
 family = "Price and range"
 sentence = "The bar is {relation} {multiple} × ATR {length}"
 params = [
-    { name = "relation", label = "Relation", value_type = { choice = { options = ["at_least", "at_most"], default = "at_least" } } },
+    { name = "relation", label = "Relation", value_type = { choice = { options = [{ key = "at_least", text = "at least" }, { key = "at_most", text = "at most" }], default = "at_least" } } },
     { name = "length", label = "ATR length", value_type = { int = { min = 2, max = 100, default = 14 } } },
     { name = "multiple", label = "Times the ATR", value_type = { decimal = { min = "0.5", max = "5", default = "1.5" } } },
 ]
@@ -627,7 +643,7 @@ label = "Price move in points"
 family = "Price and range"
 sentence = "Price has moved {direction} by at least {points} points within the last {bars} bars"
 params = [
-    { name = "direction", label = "Direction", value_type = { choice = { options = ["up", "down"], default = "up" } } },
+    { name = "direction", label = "Direction", value_type = { choice = { options = [{ key = "up", text = "up" }, { key = "down", text = "down" }], default = "up" } } },
     { name = "points", label = "Points", value_type = { decimal = { min = "0.05", max = "1000", default = "5" } } },
     { name = "bars", label = "Within bars", value_type = { int = { min = 1, max = 60, default = 1 } } },
 ]

@@ -4,7 +4,7 @@
 use super::rules::{self, Rule};
 use super::{Condition, Given, Why};
 use intellect_core::num::Reading;
-use intellect_core::rule::{Decimal, ParamType, ParamValue, Primitive, Relation, TimeFrame};
+use intellect_core::rule::{Decimal, ParamType, ParamValue, Primitive, Relation, TimeFrame, shown};
 use serde::Deserialize;
 use std::error::Error;
 use std::fmt;
@@ -199,6 +199,14 @@ fn fits(entry: &Primitive) -> Result<(), Why> {
     let mut variants = Vec::new();
     for param in &entry.params {
         let (name, default) = (&*param.name, default_of(&param.value_type));
+        if let ParamType::Choice { options, .. } = &param.value_type {
+            let empty = options.iter().any(|option| option.text.trim().is_empty());
+            let texts = options.iter().map(|option| option.text.trim());
+            if empty || twice(texts).is_some() {
+                let expected = "a text of its own for each option";
+                return Err(refuse(name, expected, &shown(options)));
+            }
+        }
         if param.value_type.check(&default).is_err() {
             let allowed = allowed(&param.value_type);
             return Err(refuse(name, &allowed, &default.to_string()));
@@ -210,7 +218,7 @@ fn fits(entry: &Primitive) -> Result<(), Why> {
         }
         if let ParamType::Choice { options, .. } = &param.value_type {
             for option in options {
-                let option = (name, ParamValue::Choice(option.clone()));
+                let option = (name, ParamValue::Choice(option.key.clone()));
                 variants.push([others.clone(), vec![option]].concat());
             }
         }
@@ -272,7 +280,7 @@ fn allowed(value_type: &ParamType) -> String {
     match value_type {
         ParamType::Int { min, max, .. } => format!("{min}–{max}"),
         ParamType::Decimal { min, max, .. } => format!("{min}–{max}"),
-        ParamType::Choice { options, .. } => options.join(", "),
+        ParamType::Choice { options, .. } => shown(options),
     }
 }
 
@@ -313,10 +321,11 @@ impl Params<'_> {
         let keys: Vec<_> = of.iter().map(|(key, _)| *key).collect();
         let mut params = self.entry.params.iter();
         let own = params.find(|param| param.name == name);
-        if let Some(ParamType::Choice { options, .. }) = own.map(|param| &param.value_type)
-            && *options != keys
-        {
-            return Err(not_allowed(name, keys.join(", "), &options.join(", ")));
+        if let Some(ParamType::Choice { options, .. }) = own.map(|param| &param.value_type) {
+            let offered: Vec<_> = options.iter().map(|option| &*option.key).collect();
+            if offered != keys {
+                return Err(not_allowed(name, keys.join(", "), &offered.join(", ")));
+            }
         }
         let chosen = match self.get(name) {
             Some(ParamValue::Choice(chosen)) => of.iter().find(|(key, _)| key == chosen),

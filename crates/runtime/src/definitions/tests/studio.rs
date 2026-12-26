@@ -2,11 +2,13 @@
 
 use super::start::rewritten;
 use super::*;
+use crate::config_authority::ConfigAuthority;
 use crate::definitions::check::tests::logged;
 use crate::studio::Studio;
 use api::types::studio::DefinitionsRequest;
 use api::types::text::Word;
 use intellect_core::enums::DefinitionState::Draft;
+use intellect_core::rule::{ParamType, Primitive};
 use serde_json::to_value;
 
 const SPY_PUT: &str = "spy_move_put_5m";
@@ -697,6 +699,116 @@ fn t_api_098_the_catalogue_is_the_shipped_one_with_its_presets() {
         assert_eq!(own.standard, as_sent(&shipped.standard));
         assert_eq!(own.strict, as_sent(&shipped.strict));
         assert_ne!(own.standard, own.strict);
+    }
+}
+
+/// What the page writes for a condition: the sentence of its rule with the gaps filled (12 §9.2).
+fn read_out(rules: &[Primitive], condition: &Value) -> String {
+    let rule = rules.iter().find(|it| condition["type"] == *it.rule_type);
+    let rule = rule.unwrap();
+    rule.params.iter().fold(rule.sentence.clone(), |text, own| {
+        let value = match &condition[&own.name] {
+            Value::String(value) => value.clone(),
+            value => value.to_string(),
+        };
+        let shown = match &own.value_type {
+            ParamType::Choice { options, .. } => {
+                let chosen = options.iter().find(|option| option.key == value);
+                chosen.unwrap().text.clone()
+            }
+            _ => value,
+        };
+        text.replace(&format!("{{{}}}", own.name), &shown)
+    })
+}
+
+/// A change of the catalogue raises its number. What was stored under the one before runs on as it
+/// is: no new version, no other hash and no refusal, also when an export brings it (12 §9.1, §9.7).
+#[test]
+fn what_was_stored_under_the_catalogue_before_runs_on_as_it_is() {
+    let mut now = with_a_strategy("catalogue-now");
+    let trend = json!({"type": "adx_threshold", "look_at": "OPTION_STRIKE", "time_frame": "5m",
+        "length": 14, "min": "20", "di": "any"});
+    now.change(CALL, |body| {
+        let members = body["condition"]["members"].as_array_mut();
+        members.unwrap().push(trend);
+    });
+    now.put_in_force(CALL);
+    let mut stored = now.records();
+    let mut hashes = Vec::new();
+    for record in &mut stored {
+        let saved = match &mut record.event {
+            Event::DefinitionDraftSaved(DefinitionDraftSaved(saved)) => saved,
+            Event::DefinitionApplied(applied) => &mut applied.saved,
+            _ => continue,
+        };
+        let body = &mut saved.body;
+        let older = body.replace(r#""catalogue_version":2"#, r#""catalogue_version":1"#);
+        assert_ne!(*body, older);
+        (*body, saved.catalogue_version) = (older, 1);
+        hashes.push(saved.body_hash());
+    }
+    let mut desk = Desk::with("catalogue-before", &stored);
+    // The start writes nothing and sets nothing aside.
+    assert_eq!(desk.records(), stored);
+    assert_eq!(desk.own.set_aside(), []);
+    let mut found = Vec::new();
+    for (id, versions) in [
+        (CALL, vec![1, 2, 3, 4]),
+        (PUT, vec![1, 2]),
+        (BOTH, vec![1, 2]),
+    ] {
+        let newest = versions.last().copied();
+        assert_eq!(desk.stands(id), (Active, versions, newest));
+        let versions = desk.one(id).versions().iter();
+        found.extend(versions.map(|saved| (saved.catalogue_version, saved.body_hash())));
+    }
+    assert_eq!(found.len(), hashes.len());
+    assert!(
+        found
+            .iter()
+            .all(|(number, hash)| *number == 1 && hashes.contains(hash))
+    );
+    let jobs = |desk: &Desk| desk.own.plan().derived([]).jobs;
+    assert_eq!((jobs(&desk), jobs(&desk).len()), (jobs(&now), 4));
+
+    let catalogue = desk.own.catalogue();
+    let body = serde_json::to_value(desk.body(CALL)).unwrap();
+    let shown = read_out(&catalogue.rules, &body["condition"]["members"][1]);
+    assert_eq!(catalogue.version, 2);
+    assert_eq!(shown, "ADX 14 is at least 20, with either direction");
+
+    // An export of then: here, where the same runs under the new number, and where nothing is.
+    let carried = desk.own.carried();
+    let bodies = carried.iter().map(|one| to_value(&one.body).unwrap());
+    let numbers: Vec<_> = bodies
+        .map(|body| body["catalogue_version"].clone())
+        .collect();
+    assert_eq!(numbers, [1, 1, 1]);
+    for desk in [&mut desk, &mut now] {
+        let back = desk
+            .own
+            .of_bundle(carried.clone(), 2, Capacity::NoLimit, &[]);
+        assert_eq!((back.refused, back.events), (None, vec![]));
+    }
+    let mut new = Desk::new("catalogue-new");
+    let back = new.own.of_bundle(carried, 2, Capacity::NoLimit, &[]);
+    assert_eq!((back.refused, back.events.len()), (None, 6));
+    // A pause and a resume judge it again, and it passes.
+    desk.pause(BOTH).unwrap();
+    desk.resume(BOTH).unwrap();
+    assert_eq!(desk.stands(BOTH), (Active, vec![1, 2], Some(2)));
+
+    // The start of an update also brings the settings up to date, on the same records (T-CFG-010).
+    let (journal, clock) = (Arc::clone(&desk.journal), Arc::clone(&desk.clock) as _);
+    let settings = ConfigAuthority::start(&desk.folder.dir(), journal, clock, Box::new(RandomIds));
+    settings.unwrap();
+    let desk = desk.restarted();
+    assert_eq!(desk.own.set_aside(), []);
+    for (id, newest) in [(CALL, 4), (PUT, 2), (BOTH, 2)] {
+        let stands = (Active, (1..=newest).collect(), Some(newest));
+        assert_eq!(desk.stands(id), stands);
+        assert_eq!(desk.one(id).current().unwrap().catalogue_version, 1);
     }
 }
 
