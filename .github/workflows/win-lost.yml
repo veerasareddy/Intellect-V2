@@ -1,0 +1,65 @@
+# TEMPORARY. For the branch `win-lost`, which is never merged. A machine that is lost uploads no log, but
+# GitHub knows which step it was in. So each part of the smoke test is a step of its own here.
+# `main` runs the app of `main`. `none` runs the same parts for about the same time without our app and
+# without our installer, with a window of Edge. If `none` loses a machine too, it is not our app.
+name: win-lost
+on:
+  push: { branches: [win-lost] }
+permissions: { contents: read }
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env: { CARGO_TAURI_VERSION: 2.13.1 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: 224ad70c72a6c463c9806b686fb61293d92749e2 }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 22 }
+      - run: npm ci
+        working-directory: ui
+      - run: rustup toolchain install
+      - id: tauri-cli
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-tauri*
+          key: tauri-cli-${{ env.CARGO_TAURI_VERSION }}-windows-2025
+      - if: steps.tauri-cli.outputs.cache-hit != 'true'
+        run: cargo install --locked tauri-cli@${{ env.CARGO_TAURI_VERSION }}
+      - run: cargo xtask release
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: app, path: target/installers/*.msi, retention-days: 1 }
+  parts:
+    needs: build
+    name: parts (${{ matrix.variant }} ${{ matrix.machine }})
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [main, none]
+        machine: [1, 2, 3, 4]
+    runs-on: windows-2025
+    timeout-minutes: 40
+    env: { VARIANT: "${{ matrix.variant }}" }
+    defaults: { run: { shell: pwsh } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Both variants load it, so that they differ in the app alone.
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with: { name: app, path: app }
+      - { name: "1 nothing for 20 s", timeout-minutes: 3, run: Start-Sleep 20 }
+      - { name: "1 install", timeout-minutes: 5, run: .github/win-lost.ps1 install }
+      - { name: "1 watch alone", timeout-minutes: 5, run: .github/win-lost.ps1 watch }
+      - { name: "1 first", timeout-minutes: 5, run: .github/win-lost.ps1 first }
+      - { name: "1 second", timeout-minutes: 5, run: .github/win-lost.ps1 second }
+      - { name: "1 instance", timeout-minutes: 5, run: .github/win-lost.ps1 instance }
+      - { name: "1 over", timeout-minutes: 5, run: .github/win-lost.ps1 over }
+      - { name: "1 data", timeout-minutes: 5, run: .github/win-lost.ps1 data }
+      - { name: "1 remove", timeout-minutes: 5, run: .github/win-lost.ps1 remove }
+      - { name: "2 install", timeout-minutes: 5, run: .github/win-lost.ps1 install }
+      - { name: "2 watch alone", timeout-minutes: 5, run: .github/win-lost.ps1 watch }
+      - { name: "2 first", timeout-minutes: 5, run: .github/win-lost.ps1 first }
+      - { name: "2 second", timeout-minutes: 5, run: .github/win-lost.ps1 second }
+      - { name: "2 instance", timeout-minutes: 5, run: .github/win-lost.ps1 instance }
+      - { name: "2 over", timeout-minutes: 5, run: .github/win-lost.ps1 over }
+      - { name: "2 data", timeout-minutes: 5, run: .github/win-lost.ps1 data }
+      - { name: "2 remove", timeout-minutes: 5, run: .github/win-lost.ps1 remove }
