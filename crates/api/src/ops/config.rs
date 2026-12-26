@@ -27,74 +27,65 @@ pub enum SettingValue {
 impl SettingValue {
     /// Reads it by the type of the setting and refuses a value outside the bounds.
     pub fn read(&self, field: &Field<'_>) -> Result<config::SettingValue, ConfigError> {
-        let value = match self {
+        let value = self.typed(field)?;
+        field.check(&value)?;
+        Ok(value)
+    }
+
+    /// The same of a value that this build may have no more: one outside its bounds is read too.
+    pub(crate) fn read_earlier(
+        &self,
+        field: &Field<'_>,
+    ) -> Result<config::SettingValue, ConfigError> {
+        let value = self.typed(field)?;
+        match field.check(&value) {
+            Ok(()) | Err(ConfigError::OutOfBounds { .. } | ConfigError::NotAChoice { .. }) => {
+                Ok(value)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn typed(&self, field: &Field<'_>) -> Result<config::SettingValue, ConfigError> {
+        Ok(match self {
             Self::Flag(flag) => config::SettingValue::Flag(*flag),
             Self::Int(number) => config::SettingValue::Int(*number),
             Self::Text(text) => field.entry.value_type.read(text)?,
             Self::List(items) => config::SettingValue::List(items.clone()),
             Self::Unset => config::SettingValue::Unset,
-        };
-        field.check(&value)?;
-        Ok(value)
+        })
     }
 }
 
-/// A field with an applied value that is not yet in force (18 §Activation).
-#[derive(Debug, Serialize, TS)]
+/// A field with an applied value that is not yet in force (18 §Activation). The engine uses
+/// `in_force`, and `value` waits: the version `version` has set it, and the latest one still holds
+/// it.
+#[derive(Clone, Debug, Serialize, TS)]
 pub struct ConfigWaitingItem {
-    field: String,
+    pub field: String,
     #[ts(as = "SettingValue")]
-    in_force: config::SettingValue,
+    pub in_force: config::SettingValue,
     #[ts(as = "SettingValue")]
-    value: config::SettingValue,
-    version: u64,
-    #[ts(inline)]
-    waits_for: WaitsFor,
+    pub value: config::SettingValue,
+    pub version: u64,
+    pub waits_for: WaitsFor,
 }
 
-#[derive(Debug, Serialize, TS)]
+/// The moment at which a waiting value takes effect: once its scope is flat, or at the next start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-enum WaitsFor {
+pub enum WaitsFor {
     NextFlat,
     Restart,
 }
 
-impl ConfigWaitingItem {
-    /// The engine uses `in_force`. `value`, which `version` holds, waits for `NEXT_FLAT`.
-    pub fn next_flat(
-        field: &str,
-        in_force: config::SettingValue,
-        value: config::SettingValue,
-        version: u64,
-    ) -> Self {
-        Self::new(field, in_force, value, version, WaitsFor::NextFlat)
-    }
-
-    /// The engine uses `in_force`. `value`, which `version` holds, waits for `RESTART`.
-    pub fn restart(
-        field: &str,
-        in_force: config::SettingValue,
-        value: config::SettingValue,
-        version: u64,
-    ) -> Self {
-        Self::new(field, in_force, value, version, WaitsFor::Restart)
-    }
-
-    fn new(
-        field: &str,
-        in_force: config::SettingValue,
-        value: config::SettingValue,
-        version: u64,
-        waits_for: WaitsFor,
-    ) -> Self {
-        Self {
-            field: field.to_owned(),
-            in_force,
-            value,
-            version,
-            waits_for,
-        }
-    }
+/// A field whose waiting value took effect. The version `version` holds the value.
+#[derive(Debug, Serialize, TS)]
+pub struct ConfigInForceItem {
+    pub field: String,
+    #[ts(as = "SettingValue")]
+    pub value: config::SettingValue,
+    pub version: u64,
 }
 
 #[derive(Debug, Deserialize, TS)]
@@ -142,7 +133,7 @@ pub struct ConfigSnapshot {
     pub waiting: Vec<ConfigWaitingItem>,
 }
 
-/// A delta of the topic: how an apply ended.
+/// A delta of the topic: how an apply ended, or that waiting values took effect.
 #[derive(Debug, Serialize, TS)]
 #[serde(tag = "state", rename_all = "UPPERCASE")]
 pub enum ConfigOutcome {
@@ -160,6 +151,9 @@ pub enum ConfigOutcome {
         #[ts(type = "Record<string, unknown>")]
         evidence: Map<String, Value>,
     },
+    /// The listed fields wait no more.
+    #[serde(rename = "IN_FORCE")]
+    InForce { fields: Vec<ConfigInForceItem> },
 }
 
 #[cfg(test)]
@@ -296,8 +290,14 @@ mod tests {
 
         let version: u64 = 44;
         let waits = || {
-            let [five, seven] = [5, 7].map(config::SettingValue::Int);
-            ConfigWaitingItem::restart(sessions, five, seven, version)
+            let [in_force, value] = [5, 7].map(config::SettingValue::Int);
+            ConfigWaitingItem {
+                field: sessions.to_owned(),
+                in_force,
+                value,
+                version,
+                waits_for: WaitsFor::Restart,
+            }
         };
         assert_eq!(&to_string(&waits()).unwrap(), item);
         let written = to_string(&ConfigSnapshot {
@@ -326,9 +326,14 @@ mod tests {
         });
         assert_eq!(written.unwrap(), rejected);
 
-        // M0 does not serve this delta: none of its fields can wait. M1 adds it.
-        let not_served = r#"{"state":"IN_FORCE","fields":["#;
-        assert!(in_force.starts_with(not_served), "{in_force}");
+        let written = to_string(&ConfigOutcome::InForce {
+            fields: vec![ConfigInForceItem {
+                field: sessions.to_owned(),
+                value: config::SettingValue::Int(7),
+                version,
+            }],
+        });
+        assert_eq!(&written.unwrap(), in_force);
     }
 
     #[test]
@@ -381,12 +386,21 @@ mod tests {
 
     #[test]
     fn the_snapshot_has_the_latest_version_and_every_waiting_item() {
-        let [five, seven] = [5, 7].map(config::SettingValue::Int);
+        let item = |field: &str, [in_force, value]: [i64; 2], version, waits_for| {
+            let [in_force, value] = [in_force, value].map(config::SettingValue::Int);
+            ConfigWaitingItem {
+                field: field.to_owned(),
+                in_force,
+                value,
+                version,
+                waits_for,
+            }
+        };
         let snapshot = ConfigSnapshot {
             version: 4,
             waiting: vec![
-                ConfigWaitingItem::restart("a", five.clone(), seven.clone(), 3),
-                ConfigWaitingItem::next_flat("b", seven, five, 2),
+                item("a", [5, 7], 3, WaitsFor::Restart),
+                item("b", [7, 5], 2, WaitsFor::NextFlat),
             ],
         };
         let expected = json!({"version": 4, "waiting": [
@@ -432,7 +446,11 @@ mod tests {
             (
                 ConfigWaitingItem::decl(cfg),
                 "type ConfigWaitingItem = { field: string, in_force: SettingValue, \
-                 value: SettingValue, version: number, waits_for: \"NEXT_FLAT\" | \"RESTART\", };",
+                 value: SettingValue, version: number, waits_for: WaitsFor, };",
+            ),
+            (
+                WaitsFor::decl(cfg),
+                "type WaitsFor = \"NEXT_FLAT\" | \"RESTART\";",
             ),
             (
                 ConfigSectionRequest::decl(cfg),
@@ -464,7 +482,12 @@ mod tests {
                 "type ConfigOutcome = { \"state\": \"APPLIED\", version: number, \
                  applied_ts_ns: number, waiting: Array<ConfigWaitingItem>, } | \
                  { \"state\": \"REJECTED\", reason_code: string, \
-                 evidence: Record<string, unknown>, };",
+                 evidence: Record<string, unknown>, } | \
+                 { \"state\": \"IN_FORCE\", fields: Array<ConfigInForceItem>, };",
+            ),
+            (
+                ConfigInForceItem::decl(cfg),
+                "type ConfigInForceItem = { field: string, value: SettingValue, version: number, };",
             ),
         ] {
             assert_eq!(written, expected);

@@ -12,6 +12,7 @@ const COMMANDS: &[&str] = &[
     "owner_confirm_recovery_code",
     "session_login",
     "session_logout",
+    "config_schema",
     "config_section",
     "config_save_draft",
     "config_apply",

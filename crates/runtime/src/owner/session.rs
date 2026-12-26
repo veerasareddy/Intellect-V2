@@ -1,13 +1,12 @@
 //! The owner's session (21 §5). The core thread opens and ends it. Every thread that gives
 //! something out asks for it.
 
+use crate::config_authority::InForce;
 use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
 use intellect_core::time::{Clock, MonoNs, TsNs};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-/// How long a session stays open after its last use. M1-52 takes it into the manifest, as
-/// `owner.session_hours`.
-const LIFETIME_NS: i64 = 12 * 3_600 * 1_000_000_000;
+const HOUR_NS: i64 = 3_600 * 1_000_000_000;
 
 #[derive(Default)]
 pub struct Session {
@@ -18,9 +17,10 @@ pub struct Session {
 }
 
 impl Session {
-    /// Opens it, or moves the end of an open one.
-    pub fn renew(&mut self, clock: &dyn Clock) {
-        if !self.is_open(clock) {
+    /// Opens it, or moves the end of an open one. `hours` is how long it stays open after its last
+    /// use.
+    pub fn renew(&mut self, clock: &dyn Clock, hours: u32) {
+        if !self.is_open(clock, hours) {
             self.number += 1;
         }
         self.used = Some((clock.ts_ns(), clock.mono_ns()));
@@ -32,13 +32,14 @@ impl Session {
 
     /// The monotonic clock can stand still while the computer sleeps, and the other one can be set
     /// back. So the session has ended as soon as one of the two says so.
-    pub fn is_open(&self, clock: &dyn Clock) -> bool {
+    pub fn is_open(&self, clock: &dyn Clock, hours: u32) -> bool {
+        let lifetime = i64::from(hours).saturating_mul(HOUR_NS);
         self.used.is_some_and(|(ts, mono)| {
             let unused = [
                 clock.ts_ns().0.saturating_sub(ts.0),
                 clock.mono_ns().0.saturating_sub(mono.0),
             ];
-            unused.iter().all(|ns| *ns < LIFETIME_NS)
+            unused.iter().all(|ns| *ns < lifetime)
         })
     }
 }
@@ -47,17 +48,25 @@ impl Session {
 #[derive(Clone)]
 pub struct SharedSession {
     clock: Arc<dyn Clock>,
+    in_force: InForce,
     session: Arc<Mutex<Session>>,
 }
 
 impl SharedSession {
-    pub fn new(clock: Arc<dyn Clock>) -> Self {
-        let session = Arc::default();
-        Self { clock, session }
+    pub fn new(clock: Arc<dyn Clock>, in_force: InForce) -> Self {
+        Self {
+            clock,
+            in_force,
+            session: Arc::default(),
+        }
     }
 
     pub fn renew(&self) {
-        self.locked().renew(&*self.clock);
+        self.locked().renew(&*self.clock, self.hours());
+    }
+
+    fn hours(&self) -> u32 {
+        self.in_force.now().settings().owner_session_hours
     }
 
     pub fn end(&self) {
@@ -68,7 +77,7 @@ impl SharedSession {
     /// Nobody ends the session meanwhile, so nothing that `work` sends comes after a sign-out.
     pub fn with<T>(&self, work: impl FnOnce(Option<u64>) -> T) -> T {
         let mut session = self.locked();
-        let is_open = session.is_open(&*self.clock);
+        let is_open = session.is_open(&*self.clock, self.hours());
         if !is_open {
             // Once over, it stays over: a clock that is set back opens nothing again.
             session.end();
@@ -93,37 +102,63 @@ impl SharedSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use intellect_core::config::SettingValue;
     use intellect_core::time::VirtualClock;
 
+    /// The shipped `owner.session_hours`.
+    const LIFETIME_NS: i64 = 12 * HOUR_NS;
+
     #[test]
-    fn a_session_is_open_until_one_of_the_two_clocks_says_that_12_hours_are_over() {
-        let clock = VirtualClock::new(TsNs(1_000), MonoNs(5));
-        let mut session = Session::default();
-        assert!(!session.is_open(&clock));
-        session.renew(&clock);
-        assert!(session.is_open(&clock));
-        for (ts, mono, is_open) in [
-            (LIFETIME_NS - 1, LIFETIME_NS - 1, true),
-            (LIFETIME_NS, LIFETIME_NS, false),
-            // The computer slept.
-            (LIFETIME_NS, 7, false),
-            // Somebody set the clock back.
-            (-LIFETIME_NS, LIFETIME_NS - 1, true),
-            (-LIFETIME_NS, LIFETIME_NS, false),
-        ] {
-            clock.set(TsNs(1_000 + ts), MonoNs(5 + mono));
-            assert_eq!(session.is_open(&clock), is_open, "{ts} {mono}");
+    fn a_session_is_open_until_one_of_the_two_clocks_says_that_its_hours_are_over() {
+        for hours in [1, 12, 24] {
+            let lifetime = i64::from(hours) * HOUR_NS;
+            let clock = VirtualClock::new(TsNs(1_000), MonoNs(5));
+            let mut session = Session::default();
+            assert!(!session.is_open(&clock, hours));
+            session.renew(&clock, hours);
+            assert!(session.is_open(&clock, hours));
+            for (ts, mono, is_open) in [
+                (lifetime - 1, lifetime - 1, true),
+                (lifetime, lifetime, false),
+                // The computer slept.
+                (lifetime, 7, false),
+                // Somebody set the clock back.
+                (-lifetime, lifetime - 1, true),
+                (-lifetime, lifetime, false),
+            ] {
+                clock.set(TsNs(1_000 + ts), MonoNs(5 + mono));
+                let found = session.is_open(&clock, hours);
+                assert_eq!(found, is_open, "{hours}: {ts} {mono}");
+            }
+            session.renew(&clock, hours);
+            assert!(session.is_open(&clock, hours));
+            session.end();
+            assert!(!session.is_open(&clock, hours));
         }
-        session.renew(&clock);
-        assert!(session.is_open(&clock));
-        session.end();
-        assert!(!session.is_open(&clock));
+    }
+
+    #[test]
+    fn a_change_of_the_hours_counts_for_the_session_that_is_open() {
+        let clock = Arc::new(VirtualClock::new(TsNs(0), MonoNs(0)));
+        let in_force = InForce::shipped();
+        let session = SharedSession::new(clock.clone(), in_force.clone());
+        session.renew();
+        let is_open = || session.with(|open| open.is_some());
+        clock.set(TsNs(2 * HOUR_NS), MonoNs(2 * HOUR_NS));
+        assert!(is_open());
+        in_force.set("owner.session_hours", SettingValue::Int(3));
+        assert!(is_open());
+        in_force.set("owner.session_hours", SettingValue::Int(2));
+        assert!(!is_open());
+        // It was over, so a longer time opens nothing again.
+        in_force.set("owner.session_hours", SettingValue::Int(24));
+        assert!(!is_open());
     }
 
     #[test]
     fn each_session_has_a_number_of_its_own_whatever_ended_the_one_before() {
         let clock = Arc::new(VirtualClock::new(TsNs(0), MonoNs(0)));
-        let session = SharedSession::new(clock.clone());
+        let session = SharedSession::new(clock.clone(), InForce::shipped());
         let number = || session.with(|open| open);
         assert_eq!(number(), None);
         session.renew();
@@ -147,7 +182,7 @@ mod tests {
     #[test]
     fn a_clock_that_is_set_back_opens_no_session_that_was_over() {
         let clock = Arc::new(VirtualClock::new(TsNs(0), MonoNs(0)));
-        let session = SharedSession::new(clock.clone());
+        let session = SharedSession::new(clock.clone(), InForce::shipped());
         session.renew();
         // The computer slept, so only this clock has gone on.
         clock.set(TsNs(LIFETIME_NS), MonoNs(0));

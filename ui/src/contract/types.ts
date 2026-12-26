@@ -38,7 +38,9 @@ export type Reauth = { password: string, };
 
 export type SettingValue = boolean | number | string | Array<string> | null;
 
-export type ConfigWaitingItem = { field: string, in_force: SettingValue, value: SettingValue, version: number, waits_for: "NEXT_FLAT" | "RESTART", };
+export type ConfigWaitingItem = { field: string, in_force: SettingValue, value: SettingValue, version: number, waits_for: WaitsFor, };
+
+export type WaitsFor = "NEXT_FLAT" | "RESTART";
 
 export type ConfigSectionRequest = { section: string, };
 
@@ -52,7 +54,9 @@ export type ConfigApply = { draft_hash: string, };
 
 export type ConfigSnapshot = { version: number, waiting: Array<ConfigWaitingItem>, };
 
-export type ConfigOutcome = { "state": "APPLIED", version: number, applied_ts_ns: number, waiting: Array<ConfigWaitingItem>, } | { "state": "REJECTED", reason_code: string, evidence: Record<string, unknown>, };
+export type ConfigInForceItem = { field: string, value: SettingValue, version: number, };
+
+export type ConfigOutcome = { "state": "APPLIED", version: number, applied_ts_ns: number, waiting: Array<ConfigWaitingItem>, } | { "state": "REJECTED", reason_code: string, evidence: Record<string, unknown>, } | { "state": "IN_FORCE", fields: Array<ConfigInForceItem>, };
 
 export type TopicCall = { "op": "subscribe" } & TopicList | { "op": "unsubscribe" } & TopicList | { "op": "resync" } & OneTopic;
 
@@ -184,7 +188,7 @@ export type ConfigField = { id: string, entry: string, items: Array<string>, sec
 
 export type FieldLevel = "basic" | "advanced";
 
-export type FieldType = "bool" | "int" | "pct" | "px" | "money" | "minutes" | "seconds" | "enum" | "time" | "text" | "list";
+export type FieldType = "bool" | "int" | "pct" | "px" | "money" | "minutes" | "seconds" | "ms" | "enum" | "time" | "text" | "list";
 
 export type FieldChoice = { value: string, label: string, };
 

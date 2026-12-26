@@ -1,0 +1,81 @@
+{
+  "fields": {
+    "backups.keep": {
+      "factor": "1",
+      "help": "Intellect keeps this many backups of its data and deletes the oldest when a new one is made.",
+      "label": "Backups kept",
+      "level": "basic",
+      "ui_widget": "number",
+      "unit": "backups"
+    },
+    "lane.{lane}.vog.min_bars": {
+      "factor": "1",
+      "help": "Before an entry, the strategy checks the price history of the option that it would buy. With fewer bars than this the check has no result, and the strategy enters only when you have allowed it to go on without one.",
+      "label": "Price bars an option needs before an entry",
+      "level": "advanced",
+      "ui_widget": "number",
+      "unit": "bars"
+    },
+    "market.feed_down_s": {
+      "factor": "1",
+      "help": "When no price of an instrument has come for this long, Intellect treats its feed as lost and raises an alert. A longer time means that you hear of it later.",
+      "label": "Price feed is lost after",
+      "level": "advanced",
+      "ui_widget": "number",
+      "unit": "seconds"
+    },
+    "market.feed_stale_s": {
+      "factor": "1",
+      "help": "When no price of an instrument has come for this long, Intellect asks for its prices again and opens no trade on it until they are back. With a longer time a trade can open on a price that has already moved.",
+      "label": "Price feed is late after",
+      "level": "advanced",
+      "ui_widget": "number",
+      "unit": "seconds"
+    },
+    "market.option_bar_sessions": {
+      "factor": "1",
+      "help": "Intellect keeps the price bars of each option for this many trading days and deletes the older ones, and an indicator on the price of an option sees no further back. With 1 day no trade opens while a strategy needs more bars than one day has.",
+      "label": "Option price history kept",
+      "level": "advanced",
+      "ui_widget": "number",
+      "unit": "trading days"
+    },
+    "md.exec_quote_max_age_ms": {
+      "factor": "0.001",
+      "help": "When the bid or the ask of an option is older than this and the feed has not confirmed it since, Intellect opens no trade on it, and a stop sells at the market price instead of at a limit. With a longer time an order can go out on a price that is no longer there.",
+      "label": "Oldest price an order may use",
+      "level": "basic",
+      "ui_widget": "number",
+      "unit": "seconds"
+    },
+    "md.history.entry_gate_coverage_pct": {
+      "factor": "1",
+      "help": "Intellect opens a trade on an instrument only when at least this share of the options it watches there has its full price history; options that were listed late, or for which the data provider has no history, do not count. With a smaller share a signal can rest on bars that are missing.",
+      "label": "Price history needed before a trade",
+      "level": "advanced",
+      "ui_widget": "percent",
+      "unit": "%"
+    },
+    "owner.session_hours": {
+      "factor": "1",
+      "help": "When you have not used Intellect for this many hours, it locks and asks for your password again. An open trade goes on as before while it is locked.",
+      "label": "Stay signed in for",
+      "level": "basic",
+      "ui_widget": "number",
+      "unit": "hours"
+    }
+  },
+  "labels": {
+    "AUTO: DRY RUN": "The trades that your strategies open are only simulated; the exits of positions at your broker go on, and an order of your own goes where the label beside BUY and SELL says.",
+    "AUTO: PAPER ORDERS": "Your strategies send their orders to the paper account of your broker, where no real money moves.",
+    "AUTO: REAL ORDERS": "Strategies that you have approved for live trading send their orders to your live broker account and use real money; all others are only simulated.",
+    "DEGRADED": "Something blocks some or all new trades until its cause is gone; the exit of an open trade is never blocked.",
+    "DRY RUN ONLY": "You have not approved this version of the strategy for live trading, so it opens no trade with real money.",
+    "HALTED": "Intellect has found a serious fault and opens no trade until you resume it with your password; it goes on watching open trades unless an alert tells you to close them at your broker.",
+    "LIVE": "This is the environment of your real broker accounts, where every order that is not marked as simulated uses real money.",
+    "LIVE ACCOUNT": "An order with this label goes to your live broker account and uses real money, also while the trades of your strategies are simulated.",
+    "PAPER": "This is the environment for practice: a new trade goes to a paper account of your broker or is simulated, and uses no real money.",
+    "PAPER ACCOUNT": "An order with this label goes to the paper account of your broker and uses no real money.",
+    "SIM": "An order with this label is simulated: it never reaches a broker and uses no real money."
+  }
+}

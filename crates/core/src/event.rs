@@ -180,6 +180,8 @@ impl ConfigVersionApplied {
 pub enum ConfigCause {
     Defaults,
     OwnerEdit,
+    /// The engine made it at a start, because the latest version did not fit its build (18).
+    Update,
 }
 
 impl fmt::Display for ConfigCause {
@@ -187,6 +189,7 @@ impl fmt::Display for ConfigCause {
         f.write_str(match self {
             Self::Defaults => "DEFAULTS",
             Self::OwnerEdit => "OWNER_EDIT",
+            Self::Update => "UPDATE",
         })
     }
 }
@@ -218,6 +221,15 @@ pub enum WaitsFor {
 /// the text `DEFAULTS` followed by the 32 bytes of the body hash.
 pub fn baseline_key(version: &ConfigVersion) -> IdempotencyKey {
     let mut content = ConfigCause::Defaults.to_string().into_bytes();
+    content.extend(version.hash);
+    IdempotencyKey::of(&content)
+}
+
+/// The key of a version that the engine makes for its build (18, A new build and the stored
+/// values): the SHA-256 of the text `UPDATE`, one space, the number of the version in decimal, one
+/// space and the 32 bytes of the body hash.
+pub fn update_key(version: &ConfigVersion) -> IdempotencyKey {
+    let mut content = format!("{} {} ", ConfigCause::Update, version.number).into_bytes();
     content.extend(version.hash);
     IdempotencyKey::of(&content)
 }
@@ -636,6 +648,7 @@ mod tests {
         let causes = [
             (ConfigCause::Defaults, 0, "DEFAULTS"),
             (ConfigCause::OwnerEdit, 1, "OWNER_EDIT"),
+            (ConfigCause::Update, 2, "UPDATE"),
         ];
         for (cause, position, text) in causes {
             assert_eq!(cause as u32, position);
@@ -655,6 +668,14 @@ mod tests {
         let key = "81281c46f0d5ea0b1926bef69bec1fb7300eba954a93b99abbff79444df245dc";
         let version = ConfigVersion::of(1, BODY.as_bytes());
         assert_eq!(baseline_key(&version).to_string(), key);
+    }
+
+    #[test]
+    fn the_key_of_an_update_is_the_hash_of_the_cause_the_number_and_the_body_hash() {
+        // Computed outside this program: SHA-256 of `UPDATE 5 ` and the 32 bytes of SHA-256(BODY).
+        let key = "a2726472d16a328d0a10f706bc4d4c18524d55427d573c6c57f1b350048a82b0";
+        let version = ConfigVersion::of(5, BODY.as_bytes());
+        assert_eq!(update_key(&version).to_string(), key);
     }
 
     #[test]

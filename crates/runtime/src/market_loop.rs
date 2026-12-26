@@ -15,6 +15,7 @@ mod topics;
 #[cfg(test)]
 mod tests;
 
+use crate::config_authority::InForce;
 use crate::engine::{Job, Subscription, ToThread};
 use crate::owner::session::SharedSession;
 use adapters::feed::Next;
@@ -52,23 +53,36 @@ use storage::recording::RecordedDay;
 use store::Store;
 use topics::{ChainShown, QuoteShown, Topics};
 
-// The settings of the market thread, with their defaults of 18. M1-52 takes them from the manifest.
-const LIMITS: BarLimits = BarLimits {
-    feed: FeedLimits {
-        // `market.feed_stale_s`
-        stale_after: Duration::from_secs(15),
-        // `market.feed_down_s`
-        down_after: Duration::from_secs(60),
-    },
-    // `md.exec_quote_max_age_ms`
-    quote_max_age: Duration::from_millis(2_000),
-};
-// `market.option_bar_sessions`
-const OPTION_BAR_SESSIONS: u32 = 10;
-// `md.history.entry_gate_coverage_pct`
-const ENTRY_GATE: Pct = Pct::from_micros(1_000_000);
-// `lane.{lane}.vog.min_bars`
-const VOG_MIN_BARS: u32 = 200;
+/// The settings that this thread reads, as they are in force.
+#[derive(Clone, Copy)]
+struct Limits {
+    bars: BarLimits,
+    /// The share of the contracts that must have their whole history: 1 is all of them.
+    entry_gate: Pct,
+    option_bar_sessions: u32,
+}
+
+impl Limits {
+    fn now(in_force: &InForce) -> Self {
+        let config = in_force.now();
+        let settings = config.settings();
+        // The setting is in percent. A share that has no six decimals is rounded up: the gate never
+        // asks for less than the owner did.
+        let percent = settings.md_history_entry_gate_coverage_pct.micros();
+        let share = percent / 100 + i64::from(percent % 100 > 0);
+        Self {
+            bars: BarLimits {
+                feed: FeedLimits {
+                    stale_after: settings.market_feed_stale_s,
+                    down_after: settings.market_feed_down_s,
+                },
+                quote_max_age: settings.md_exec_quote_max_age_ms,
+            },
+            entry_gate: Pct::from_micros(share),
+            option_bar_sessions: settings.market_option_bar_sessions,
+        }
+    }
+}
 
 /// How many requests can wait for the thread. A caller waits for room when there is none.
 const REQUESTS: usize = 64;
@@ -84,6 +98,7 @@ const STOP: Duration = Duration::from_secs(2);
 pub(crate) struct Market {
     registry: Arc<Registry>,
     clock: Arc<dyn Clock>,
+    in_force: InForce,
     session: SharedSession,
     topics: Topics,
     /// `None` while the day is opened, when it cannot be, and after a fault. Then nothing is known
@@ -121,6 +136,7 @@ pub(crate) fn start(
     day: &'static str,
     registry: Registry,
     clock: Arc<dyn Clock>,
+    in_force: InForce,
     session: SharedSession,
 ) -> io::Result<(ToThread<Market>, Threads)> {
     let (jobs, queue) = sync_channel(REQUESTS);
@@ -131,6 +147,7 @@ pub(crate) fn start(
     let market = Market {
         registry: Arc::clone(&registry),
         clock: Arc::clone(&clock),
+        in_force: in_force.clone(),
         session,
         topics: Topics::default(),
         run: None,
@@ -147,7 +164,8 @@ pub(crate) fn start(
             .name("market-store".to_owned())
             .spawn(move || {
                 let _alive = alive_too;
-                let kept = keep(&data, of_run, day, registry, &*clock, to_market);
+                let limits = Limits::now(&in_force);
+                let kept = keep(&data, of_run, day, registry, limits, &*clock, to_market);
                 if let Err(error) = kept {
                     tracing::error!("there is no market data: {error}");
                 }
@@ -184,6 +202,7 @@ fn keep(
     folder: PathBuf,
     day: &str,
     registry: Arc<Registry>,
+    limits: Limits,
     clock: &dyn Clock,
     to_market: SyncSender<Option<Job<Market>>>,
 ) -> Result<(), DayError> {
@@ -198,7 +217,7 @@ fn keep(
         return Ok(());
     };
     let (store, writes) = Store::new();
-    let run = Run::new(day, store, registry, clock);
+    let run = Run::new(day, store, registry, limits, clock);
     // It fails when the engine has ended already. The run is over then too.
     let _ = to_market.send(Some(Box::new(|market| market.run = Some(run))));
     // The market thread also ends when nobody is left who can ask it for anything.
@@ -209,15 +228,22 @@ fn keep(
 
 impl Run {
     /// Plays the first moment, with the bars of the days before.
-    fn new(day: RecordedDay, store: Store, registry: Arc<Registry>, clock: &dyn Clock) -> Self {
+    fn new(
+        day: RecordedDay,
+        store: Store,
+        registry: Arc<Registry>,
+        limits: Limits,
+        clock: &dyn Clock,
+    ) -> Self {
         // The replay sets it to the first moment of the day.
         let time = Arc::new(VirtualClock::new(TsNs(0), MonoNs(0)));
-        let stale_after = LIMITS.feed.stale_after;
+        // The recording says what a provider gave, so its gaps do not follow a later change.
+        let stale_after = limits.bars.feed.stale_after;
         let feed = Replay::new(day.declared, day.messages, Arc::clone(&time), stale_after);
         let began = time.ts_ns();
         tracing::info!("the sample day of {} is played; it is invented", day.date);
         let mut run = Self {
-            books: Books::new(Box::new(feed), registry, began),
+            books: Books::new(Box::new(feed), registry, limits, began),
             time,
             began: (began, MonoNs(0)),
             store,
@@ -283,7 +309,11 @@ impl Market {
             let (day, mono) = run.began;
             let gone = self.clock.mono_ns().0.saturating_sub(mono.0);
             let until = TsNs(day.0.saturating_add(gone));
-            while let Some(message) = run.step(until) {
+            loop {
+                run.books.limits = Limits::now(&self.in_force);
+                let Some(message) = run.step(until) else {
+                    break;
+                };
                 // Each quote is said, and of a chain the state at the end.
                 if let FeedEvent::Last { key, .. } = message.event
                     && let SeriesKey::Instrument(instrument) = key
@@ -379,7 +409,8 @@ impl Market {
     }
 
     fn options(&self, underlying: UnderlyingId) -> Options<'_> {
-        Options::of(&self.registry, self.books(), underlying, self.now())
+        let limits = Limits::now(&self.in_force);
+        Options::of(&self.registry, self.books(), limits, underlying, self.now())
     }
 
     pub(crate) fn strikes(&self, request: InstrumentRequest) -> Result<Strikes, Refusal> {
