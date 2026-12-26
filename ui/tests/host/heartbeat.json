@@ -1,0 +1,24 @@
+[
+  {
+    "page": { "command": "subscribe", "args": { "request": { "op": "subscribe", "topics": ["config"] } } },
+    "answer": null
+  },
+  { "host": { "v": 1, "topic": "config", "kind": "snapshot", "seq": 0, "ts_ns": 0, "data": { "version": 1, "waiting": [] } } },
+  { "host": { "v": 1, "kind": "heartbeat", "ts_ns": 0 } },
+  { "page": { "command": "heartbeat", "args": { "request": { "op": "heartbeat" } } }, "answer": null },
+  { "silent_seconds": 5 },
+  { "page": { "command": "heartbeat", "args": { "request": { "op": "heartbeat" } } }, "answer": null },
+  { "host": { "v": 1, "topic": "config", "kind": "snapshot", "seq": 0, "ts_ns": 0, "data": { "version": 1, "waiting": [] } } },
+  { "host": { "v": 1, "kind": "heartbeat", "ts_ns": 0 } },
+  { "page": { "command": "heartbeat", "args": { "request": { "op": "heartbeat" } } }, "answer": null },
+  { "signed_out": true },
+  { "no_heartbeat_seconds": 5 },
+  {
+    "page": { "command": "heartbeat", "args": { "request": { "op": "heartbeat" } } },
+    "answer": {
+      "reason_code": "NOT_LOGGED_IN",
+      "message": "The app is locked. Sign in to go on",
+      "evidence": { "operation": "heartbeat" }
+    }
+  }
+]

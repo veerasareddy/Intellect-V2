@@ -1,12 +1,19 @@
-import type { EngineCheck } from '@/data/system'
+import type { EngineCheck, StartStep } from '@/data/system'
 import styles from './StartScreen.module.css'
 
-type Failed = Exclude<EngineCheck, { kind: 'match' }>
+/** The versions could not be compared, or differ. */
+type Failed = Extract<EngineCheck, { kind: 'mismatch' | 'unanswered' }>
+type Shown = Failed | Exclude<StartStep, { kind: 'ready' }>
+
+const WAITING = { CHECKING: 'Checking your data', UPDATING: 'Updating your data. Do not close Intellect.' } as const
+
+/** Closing the window only hides Intellect, so the advice names the way to quit it. */
+const ADVICE = 'Quit Intellect with its icon in the menu bar or system tray, then open it again. If you see this again, install the app again.'
 
 const known = (value: string | undefined) => (value === undefined || value === '' ? '—' : value)
 
 function StartError({ check }: { check: Failed }) {
-  const engine = check.kind === 'mismatch' ? check.engine : undefined
+  const { engine } = check
   const rows = [
     ['Contract version of the screens', check.ui],
     ['Contract version of the engine', engine?.contract_version],
@@ -26,13 +33,25 @@ function StartError({ check }: { check: Failed }) {
           </div>
         ))}
       </dl>
-      {check.kind === 'mismatch' ? <p>To fix this, install the app again.</p> : null}
+      <p>{check.kind === 'mismatch' ? 'To fix this, install the app again.' : ADVICE}</p>
     </div>
   )
 }
 
-/** Everything the window shows before the app may show: the wait (null) or why it cannot start. */
-export function StartScreen({ check }: { check: Failed | null }) {
-  if (check === null) return <p className={styles.starting} role="status">The app is starting…</p>
+/** Everything the window shows before the app may show: the wait or why it cannot start. */
+export function StartScreen({ check }: { check: Shown | null }) {
+  // One element for every wait, so that a screen reader hears each change and no repetition.
+  if (check === null || check.kind === 'waiting') {
+    return <p className={styles.starting} role="status">{check === null ? 'The app is starting…' : WAITING[check.step]}</p>
+  }
+  if (check.kind === 'failed') {
+    return (
+      <div className={styles.screen} role="alert">
+        <h1 className={styles.heading}>The app cannot start</h1>
+        <p className={styles.reason}>{check.reason}</p>
+        {check.advise ? <p>{ADVICE}</p> : null}
+      </div>
+    )
+  }
   return <StartError check={check} />
 }

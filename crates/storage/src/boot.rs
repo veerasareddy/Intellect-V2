@@ -3,11 +3,15 @@
 
 pub mod update;
 
+use crate::copy::log_of;
 use crate::journal::{STORED_ROWS, checked_row};
 use crate::open::{OpenError, with_settings};
 use crate::paths::DataDir;
+use rusqlite::config::DbConfig;
 use rusqlite::{Connection, OpenFlags};
 use std::fmt;
+use std::fs;
+use std::io;
 use std::path::Path;
 
 /// Checks `intellect.db` and changes nothing in it. Any error is a failure of `database_integrity`
@@ -37,22 +41,40 @@ pub(crate) fn sound(path: &Path, check: &str) -> Result<Connection, IntegrityErr
     if result == "ok" {
         Ok(db)
     } else {
+        tracing::error!("\"{}\" is damaged: {result}", path.display());
         Err(IntegrityError::Damaged(result))
     }
 }
 
 /// Not `read_connection`: on a file opened read-only SQLite leaves the `CHECK` constraints out of
 /// the schema it loads, so `integrity_check` would not test them. `query_only` refuses every change
-/// of a table, and while the writer is open the close makes no checkpoint. A missing file is not
-/// created.
+/// of a table. A missing file is not created.
 fn connection(path: &Path) -> Result<Connection, OpenError> {
     let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    // When the last connection is closed, SQLite would move the log into the file and delete it,
+    // also that of a file which it cannot read. The settings read the file already. Without a log
+    // it would leave an empty one.
+    let has_log = !is_surely_empty(&log_of(path, "-wal"));
+    db.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, has_log)?;
     let db = with_settings(db)?;
     db.pragma_update(None, "query_only", true)?;
     if !db.pragma_query_value(None, "query_only", |row| row.get(0))? {
         return Err(OpenError::SettingNotTaken("query_only"));
     }
     Ok(db)
+}
+
+/// Whether nothing has this name, or a file in which there is nothing. SQLite takes a file of one
+/// byte for an empty one. A link that leads nowhere and a folder that nobody may look into do not
+/// say so.
+fn is_surely_empty(path: &Path) -> bool {
+    match fs::metadata(path) {
+        Ok(file) => file.len() <= 1,
+        Err(_) => {
+            let named = fs::symlink_metadata(path);
+            named.is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+        }
+    }
 }
 
 /// Reads the journal row by row and never holds more than one. `seq` is the row that must come
@@ -79,7 +101,7 @@ pub enum IntegrityError {
     Open(OpenError),
     /// SQLite's `integrity_check` did not finish. Damage can be the cause.
     NotChecked(rusqlite::Error),
-    /// The first message of `integrity_check`.
+    /// What `integrity_check` found. It is for the log, and the text leaves it out.
     Damaged(String),
     /// The row that follows `expected - 1` has another `seq`.
     Gap {
@@ -107,9 +129,7 @@ impl fmt::Display for IntegrityError {
                     "the integrity check of the database did not finish: {error}"
                 )
             }
-            Self::Damaged(message) => {
-                write!(f, "the integrity check of the database failed: {message}")
-            }
+            Self::Damaged(_) => f.write_str("the integrity check of the database failed"),
             Self::Gap { expected, found } => write!(
                 f,
                 "the journal has a gap: row {expected} is missing, and row {found} is in its place"
@@ -132,7 +152,6 @@ mod tests {
     use intellect_core::id::{CommandId, EventId, IdempotencyKey};
     use intellect_core::time::{MonoNs, TsNs};
     use rusqlite::params;
-    use std::fs;
 
     /// A fresh data directory under the system's temporary folder, removed at the end of the test.
     struct Temp(DataDir);
@@ -169,6 +188,17 @@ mod tests {
 
         fn error(&self) -> String {
             check(&self.0).unwrap_err().to_string()
+        }
+
+        /// What `integrity_check` found, which the text leaves to the log.
+        fn found(&self) -> String {
+            let error = check(&self.0).unwrap_err();
+            let text = "the integrity check of the database failed";
+            assert_eq!(error.to_string(), text);
+            let IntegrityError::Damaged(found) = error else {
+                panic!("{error:?}");
+            };
+            found
         }
     }
 
@@ -360,11 +390,10 @@ mod tests {
         assert_eq!(quick, "ok");
         drop(db);
 
-        let message = "the integrity check of the database failed: \
-                       row 1 missing from index journal_idempotency";
-        assert_eq!(temp.error(), message);
+        let missing = "row 1 missing from index journal_idempotency";
+        assert_eq!(temp.found(), missing);
         temp.tamper("UPDATE journal SET crc32c = 0 WHERE seq = 1");
-        assert_eq!(temp.error(), message);
+        assert_eq!(temp.found(), missing);
     }
 
     #[test]
@@ -374,9 +403,8 @@ mod tests {
             "PRAGMA ignore_check_constraints = ON; \
              INSERT INTO config_effective VALUES ('a', '1', '2', 2, 'HOT')",
         );
-        let message = "the integrity check of the database failed: \
-                       CHECK constraint failed in config_effective";
-        assert_eq!(temp.error(), message);
+        let forbidden = "CHECK constraint failed in config_effective";
+        assert_eq!(temp.found(), forbidden);
     }
 
     #[test]

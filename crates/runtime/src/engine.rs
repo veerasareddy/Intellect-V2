@@ -6,6 +6,8 @@
 //! journal writer is the second thread. Two more have the market data (`market_loop`). What the
 //! sign-in has to wait for is done by the threads of the callers (`owner`).
 
+mod starting;
+
 use crate::config_authority::{self, Answer, ConfigAuthority, Fault};
 use crate::market_loop::{self, Market, Threads};
 use crate::owner::session::SharedSession;
@@ -29,7 +31,6 @@ use intellect_core::event::{
 };
 use intellect_core::id::{CommandId, EventId, IdError, IdSource, IdempotencyKey, InstallId};
 use intellect_core::reason::Reason;
-use intellect_core::time::{Clock, TsNs};
 use market::registry::{Registry, RegistryError};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -42,7 +43,6 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use storage::boot::IntegrityError;
 use storage::boot::update::{self, UpdateError};
-use storage::instance::{InstanceError, InstanceLock};
 use storage::journal::{CHECKPOINT_THRESHOLD, JournalError, JournalWriter};
 use storage::open::OpenError;
 use storage::paths::{BUILD, COMMIT, build_name};
@@ -51,7 +51,9 @@ use uuid::Uuid;
 
 // What a caller of `start` needs. The shell depends on no crate that defines them (04 §3).
 pub use intellect_core::id::RandomIds;
-pub use intellect_core::time::SystemClock;
+pub use intellect_core::time::{Clock, MonoNs, SystemClock, TsNs};
+pub use starting::Starting;
+pub use storage::instance::{InstanceError, InstanceLock, RaiseAnswer, wait_for_answer};
 pub use storage::paths::DataDir;
 
 /// How many requests can wait for the core. A caller waits for room when there is none.
@@ -86,6 +88,19 @@ impl Engine {
         Self::start_as(build, SAMPLE_DAY, dir, clock, ids, store)
     }
 
+    /// The same for the shell, which has the lock already: its window opens before the data is
+    /// checked (04 §6), and `starting` answers it until this has ended.
+    pub fn start_locked(
+        lock: InstanceLock,
+        starting: &Starting,
+        dir: &DataDir,
+        clock: Arc<dyn Clock>,
+        ids: Box<dyn IdSource>,
+        store: Arc<dyn SecretStore>,
+    ) -> Result<Self, StartError> {
+        Self::start_with(lock, starting, SAMPLE_DAY, dir, clock, ids, store)
+    }
+
     /// The same as the build of this name and on the text of any session file. One that cannot be
     /// played ends nothing: the engine answers, and every feed is down.
     pub(crate) fn start_as(
@@ -93,13 +108,26 @@ impl Engine {
         day: &'static str,
         dir: &DataDir,
         clock: Arc<dyn Clock>,
-        mut ids: Box<dyn IdSource>,
+        ids: Box<dyn IdSource>,
         store: Arc<dyn SecretStore>,
     ) -> Result<Self, StartError> {
         let lock = InstanceLock::take(dir).map_err(JournalError::Instance);
         let lock = lock.map_err(StartError::of)?;
-        let trial = config_authority::try_stored;
-        let is_new = update::open(dir, &lock, build.as_deref(), trial);
+        Self::start_with(lock, &Starting::of(build), day, dir, clock, ids, store)
+    }
+
+    fn start_with(
+        lock: InstanceLock,
+        starting: &Starting,
+        day: &'static str,
+        dir: &DataDir,
+        clock: Arc<dyn Clock>,
+        mut ids: Box<dyn IdSource>,
+        store: Arc<dyn SecretStore>,
+    ) -> Result<Self, StartError> {
+        let (build, trial) = (starting.build.clone(), config_authority::try_stored);
+        let updates = || starting.updates();
+        let is_new = update::open(dir, &lock, build.as_deref(), trial, &updates);
         let is_new = is_new.map_err(StartError::of_update)?;
         let journal = JournalWriter::start_locked(lock, dir, CHECKPOINT_THRESHOLD);
         let journal = Arc::new(journal.map_err(StartError::of)?);
@@ -299,11 +327,11 @@ impl Engine {
     }
 
     /// Why a host does not make a call whose shape it found wrong. Here too the session comes
-    /// first. Only `unsubscribe` needs none: it gives nothing out.
+    /// first. Only `unsubscribe` and `heartbeat` need none: they give nothing out.
     pub fn refuse(&self, call: &str, refusal: Refusal) -> EngineError {
         let mut operations = OPERATIONS.iter();
         let is_free = operations.any(|one| one.name == call && one.while_locked);
-        if !is_free && call != "unsubscribe" {
+        if !is_free && !["unsubscribe", "heartbeat"].contains(&call) {
             let call = call.to_owned();
             match self.core.ask(move |core| core.check_session(&call)) {
                 Ok(Ok(())) => {}
@@ -538,13 +566,16 @@ impl Subscription {
     /// Hands over the messages until `take` refuses one, the caller takes the id out of `current`
     /// and ends it, or the engine stops. After one that fell behind a new one follows: the jump of
     /// its `seq` shows that deltas are missing, and only a stop of the engine hides that.
+    ///
+    /// `true` says that it has ended by itself: the app is locked or the engine has stopped, and
+    /// the reader does not know it.
     pub fn follow(
         mut self,
         current: &Mutex<Option<SubscriberId>>,
         mut take: impl FnMut(String) -> bool,
         subscribe: impl Fn() -> Result<Self, EngineError>,
         unsubscribe: impl Fn(SubscriberId) -> Result<(), EngineError>,
-    ) {
+    ) -> bool {
         loop {
             let taken = self.messages.into_iter().all(&mut take);
             // Held until the new id is in place, or the caller would end the old one and wait for
@@ -554,7 +585,7 @@ impl Subscription {
                 let _ = current.take().map(&unsubscribe);
             }
             if current.is_none() {
-                return;
+                return false;
             }
             match subscribe() {
                 Ok(next) => {
@@ -562,11 +593,11 @@ impl Subscription {
                     self = next;
                 }
                 // The engine has stopped, and it says so to the next question about this one.
-                Err(EngineError::Stopped) => return,
+                Err(EngineError::Stopped) => return true,
                 // A locked app gets no new one. The old one is over then, and a resync has to say so.
                 Err(_) => {
                     *current = None;
-                    return;
+                    return true;
                 }
             }
         }
@@ -605,7 +636,7 @@ impl Core {
     fn status(&self) -> SystemStatus {
         SystemStatus {
             data_state: DataState::Ready,
-            owner: self.owner,
+            owner: Some(self.owner),
         }
     }
 
@@ -807,6 +838,9 @@ pub enum StartError {
     Integrity(IntegrityError),
     /// The data is that of another build, and this one cannot use it (08 §Update by hand).
     Update(UpdateError),
+    /// The records cannot be read, or they are missing beside a copy of them (25 §7). No update
+    /// has failed.
+    Records(UpdateError),
     /// The version of this build was not journaled, so the next start checks the data again.
     Build(Fault),
     /// The journal writer did not start for another reason.
@@ -834,9 +868,7 @@ impl StartError {
 
     fn of_update(error: UpdateError) -> Self {
         match error {
-            UpdateError::NotOpened { error, copy: None } => {
-                Self::Integrity(IntegrityError::Open(error))
-            }
+            UpdateError::NotOpened { .. } | UpdateError::Missing { .. } => Self::Records(error),
             UpdateError::Integrity(error) => Self::Integrity(error),
             other => Self::Update(other),
         }
@@ -848,7 +880,7 @@ impl fmt::Display for StartError {
         match self {
             Self::AlreadyRunning => InstanceError::AlreadyRunning.fmt(f),
             Self::Integrity(error) => error.fmt(f),
-            Self::Update(error) => error.fmt(f),
+            Self::Update(error) | Self::Records(error) => error.fmt(f),
             Self::Build(error) => write!(f, "cannot record that this build is installed: {error}"),
             Self::Journal(error) => error.fmt(f),
             Self::Owner(error) => write!(f, "the owner cannot be read: {error}"),
@@ -1520,7 +1552,9 @@ pub(crate) mod tests {
         for call in ["subscribe", "resync", "orders.place"] {
             assert_eq!(refuse(call), not_logged_in(call));
         }
-        assert_eq!(refuse("unsubscribe"), json!(wrong()));
+        for call in ["unsubscribe", "heartbeat"] {
+            assert_eq!(refuse(call), json!(wrong()));
+        }
 
         // An open one names what is wrong. Without an engine there is no refusal to give.
         engine.core.ask(Core::open_session).unwrap();
@@ -1711,7 +1745,8 @@ pub(crate) mod tests {
             );
             engine.subscribe(Topic::Config)
         };
-        first.follow(&current, take, renew, |id| engine.unsubscribe(id));
+        let ends_itself = first.follow(&current, take, renew, |id| engine.unsubscribe(id));
+        assert!(!ends_itself);
         assert_eq!(snapshots, 2);
         assert_eq!(*current.lock().unwrap(), None);
         assert!(has_no_subscriber(&engine));
@@ -1719,12 +1754,37 @@ pub(crate) mod tests {
         // After the end by the caller, who has taken the id, it asks the engine for nothing.
         let ended = subscribe(&engine);
         engine.unsubscribe(ended.id).unwrap();
-        ended.follow(
+        let ends_itself = ended.follow(
             &current,
             |_| true,
             || panic!("renewed"),
             |_| panic!("ended"),
         );
+        assert!(!ends_itself);
+    }
+
+    #[test]
+    fn a_followed_subscription_says_that_it_has_ended_by_itself() {
+        let temp = Temp::new("follow-ended");
+        let engine = temp.start();
+        for is_locked in [true, false] {
+            let one = subscribe(&engine);
+            let id = one.id;
+            let current = Mutex::new(Some(id));
+            if is_locked {
+                engine.core.ask(Core::end_session).unwrap();
+            } else {
+                engine.shutdown().unwrap();
+            }
+            let again = || engine.subscribe(Topic::Config);
+            assert!(one.follow(&current, |_| true, again, |_| panic!("ended")));
+            // The engine that has stopped says so itself to a question about this one.
+            let expected = (!is_locked).then_some(id);
+            assert_eq!(*current.lock().unwrap(), expected);
+            if is_locked {
+                engine.core.ask(Core::open_session).unwrap();
+            }
+        }
     }
 
     #[test]
@@ -1793,8 +1853,9 @@ pub(crate) mod tests {
         };
 
         let damaged = error(&|content| content[..16].fill(b'x'));
-        let opened = matches!(damaged, StartError::Integrity(IntegrityError::Open(_)));
-        assert!(opened, "{damaged:?}");
+        assert!(matches!(damaged, StartError::Records(_)), "{damaged:?}");
+        let text = "your records cannot be read: cannot open the database: ";
+        assert!(damaged.to_string().starts_with(text), "{damaged}");
         // Another schema version is no damage.
         let newer = error(&|content| content[63] = 9);
         let refused = matches!(newer, StartError::Update(UpdateError::Refused { .. }));
@@ -1885,7 +1946,8 @@ pub(crate) mod tests {
         // The count of the free pages, which is 0.
         temp.edit(|content| content[39] = 1);
         let error = temp.try_start().err().unwrap();
-        assert_not_updated(&error, "Freelist: size is 0 but should be 1");
+        assert_not_updated(&error, "the integrity check of the database failed. ");
+        assert!(format!("{error:?}").contains("Freelist: size is 0 but should be 1"));
         let stored = Reader::open(&temp.0).unwrap().configuration();
         assert_eq!(stored.unwrap(), None);
     }

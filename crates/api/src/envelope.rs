@@ -174,6 +174,14 @@ impl Refusal {
         Self::new(ReasonCode::InvalidShape, evidence.into_iter().collect())
     }
 
+    /// The same refusal for `operation`, which has made the refused one on behalf of its caller.
+    pub fn for_operation(mut self, operation: &str) -> Self {
+        if let Some(named) = self.evidence.get_mut("operation") {
+            *named = operation.into();
+        }
+        Self::new(self.reason_code, self.evidence)
+    }
+
     /// What the request names is not there. `kind` is a plain noun.
     pub fn unknown_id(kind: &str, id: String) -> Self {
         let evidence = [("kind", kind.to_owned()), ("id", id)];
@@ -297,6 +305,28 @@ impl<D> EventEnvelope<D> {
             seq,
             ts_ns,
             data,
+        }
+    }
+}
+
+/// Tells a page every 2 s that the engine is there. It belongs to no topic, so it has no `seq`, and
+/// it comes on the channel of the oldest subscription of the page.
+#[derive(Debug, Serialize, TS)]
+pub struct Heartbeat {
+    v: u8,
+    #[ts(type = r#""heartbeat""#)]
+    kind: &'static str,
+    #[serde(with = "ts_ns_integer")]
+    #[ts(as = "i64")]
+    ts_ns: TsNs,
+}
+
+impl Heartbeat {
+    pub fn at(ts_ns: TsNs) -> Self {
+        Self {
+            v: 1,
+            kind: "heartbeat",
+            ts_ns,
         }
     }
 }
@@ -638,6 +668,35 @@ mod tests {
             .replace('…', "");
         expected.retain(|symbol| !symbol.is_whitespace());
         assert_eq!(format!("{snapshot}{delta}"), expected);
+    }
+
+    #[test]
+    fn a_refusal_names_the_operation_that_its_caller_has_made() {
+        let written = |refusal: Refusal| serde_json::to_value(refusal).unwrap();
+        let locked = |operation: &str| {
+            let operation = EvidenceValue::Text(operation.to_owned());
+            Refusal::from(Reason::new(
+                ReasonCode::NotLoggedIn,
+                [("operation", operation)],
+            ))
+        };
+        let renamed = locked("subscribe").for_operation("heartbeat");
+        assert_eq!(written(renamed), written(locked("heartbeat")));
+        // One that names no operation stays as it is.
+        let shape = || Refusal::invalid_shape("op", "why");
+        let same = shape().for_operation("heartbeat");
+        assert_eq!(written(same), written(shape()));
+    }
+
+    #[test]
+    fn a_heartbeat_has_no_topic_and_no_seq() {
+        let heartbeat = serde_json::to_string(&Heartbeat::at(TsNs(1_762_960_000_123_000_000)));
+        let written = r#"{"v":1,"kind":"heartbeat","ts_ns":1762960000123000000}"#;
+        assert_eq!(heartbeat.unwrap(), written);
+        assert_eq!(
+            Heartbeat::decl(&typescript_config()),
+            "type Heartbeat = { v: number, kind: \"heartbeat\", ts_ns: number, };"
+        );
     }
 
     #[test]

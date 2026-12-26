@@ -2,7 +2,7 @@
 
 use std::error::Error;
 
-/// Every command of the app: the operations of this build and the three transport calls of 19 §5.
+/// Every command of the app: the operations of this build and the transport calls of 19 §5.
 /// Declared here, each has a permission of its own, and the capability file decides which the
 /// window may call.
 const COMMANDS: &[&str] = &[
@@ -29,6 +29,7 @@ const COMMANDS: &[&str] = &[
     "subscribe",
     "unsubscribe",
     "resync",
+    "heartbeat",
 ];
 
 fn main() -> Result<(), Box<dyn Error>> {

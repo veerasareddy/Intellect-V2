@@ -314,7 +314,7 @@ impl<W: Write + Send + 'static> Session<W> {
         // The engine refuses what is not JSON.
         let call: Value = serde_json::from_str(line).unwrap_or_default();
         match call.get("op").and_then(Value::as_str) {
-            Some(name @ ("subscribe" | "unsubscribe" | "resync")) => {
+            Some(name @ ("subscribe" | "unsubscribe" | "resync" | "heartbeat")) => {
                 let read = read_request(call.clone());
                 let read = read.map_err(|refusal| self.engine.refuse(name, refusal));
                 match read.and_then(|call| self.transport(call, events)) {
@@ -357,6 +357,9 @@ impl<W: Write + Send + 'static> Session<W> {
                     result => result,
                 }
             }
+            // On purpose this engine sends no heartbeat and silences nobody: its caller is a program
+            // on a pipe and no page (19 §5).
+            TopicCall::Heartbeat(_) => Ok(()),
         }
     }
 

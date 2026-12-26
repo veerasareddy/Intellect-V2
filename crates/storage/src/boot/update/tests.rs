@@ -1,9 +1,11 @@
 //! The rows of 08 §Update by hand, on files of the first schema that the journal writer wrote.
 
+mod missing;
 mod positions;
 mod undo;
 
 use super::*;
+use crate::copy::beside;
 use crate::journal::{CAPACITY, CHECKPOINT_THRESHOLD, JournalWriter};
 use crate::projection::{project, testing::rows};
 use crate::read::{Configuration, ReadError};
@@ -14,9 +16,10 @@ use intellect_core::event::{
 use intellect_core::id::{EventId, IdempotencyKey};
 use intellect_core::time::{MonoNs, TsNs};
 use rusqlite::Connection;
+use rusqlite::config::DbConfig;
 use rusqlite::types::Value;
 use rusqlite_migration::Migrations;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::process::{Command, exit};
@@ -910,7 +913,9 @@ fn t_fsm_337_a_new_build_does_not_start_on_a_damaged_file_of_its_schema() {
     assert_eq!(steps, []);
     let error = opened.unwrap_err();
     assert!(matches!(error, UpdateError::NotUpdated { .. }), "{error:?}");
-    assert!(error.to_string().contains("Freelist: size is "), "{error}");
+    assert!(format!("{error:?}").contains("Freelist: size is "));
+    // That is for the log, and tells the owner nothing.
+    assert!(!error.to_string().contains("Freelist"), "{error}");
     assert!(files(&temp) == before);
 }
 
@@ -1226,11 +1231,22 @@ fn assert_data_is_kept(temp: &Temp, sql: &str, schema: usize, rows: [usize; 4]) 
 
     let lock = InstanceLock::take(&temp.0).unwrap();
     let mut stored = None;
-    let opened = open(&temp.0, &lock, Some(BUILD), |reader| {
+    // Told once, while the file is still as it was.
+    let told = Cell::new(0);
+    let updates = || {
+        told.set(told.get() + 1);
+        assert!(contents(&temp.0.intellect_db()) == before && temp.copies().is_empty());
+    };
+    let settings = |reader: &mut Reader| {
         stored = reader.configuration()?;
         Ok::<_, ReadError>(())
-    });
-    assert!(opened.unwrap());
+    };
+    assert!(open(&temp.0, &lock, Some(BUILD), settings, &updates).unwrap());
+    assert_eq!(told.get(), 1);
+    // A check of this schema is no update.
+    let settings = |_: &mut Reader| Ok::<_, ReadError>(());
+    assert!(open(&temp.0, &lock, Some(BUILD), settings, &updates).unwrap());
+    assert_eq!(told.get(), 1);
     let kept = Configuration {
         version: rows[1].try_into().unwrap(),
         body: r#"{"backups.keep":30}"#.to_owned(),
@@ -1281,6 +1297,10 @@ fn the_messages_say_what_25_says() {
         let error = CopyError::Sqlite(rusqlite::Error::InvalidQuery);
         Box::new(Cause::Copy(error))
     };
+    let ends_at = |seq| LastRecord {
+        seq,
+        event_id: None,
+    };
     let texts = [
         (
             UpdateError::Refused { needed: None },
@@ -1320,14 +1340,33 @@ fn the_messages_say_what_25_says() {
                 cause()
             ),
         ),
+        // Free space does not repair a copy.
+        (
+            UpdateError::NotPutBack {
+                cause: cause(),
+                copy: "/backups/copy.db".into(),
+                why: Box::new(NotBack::Failed(Cause::CopyDamaged(
+                    IntegrityError::Damaged("Tree 7 page 611 cell 0".to_owned()),
+                ))),
+                positions: Some(vec![]),
+            },
+            format!(
+                "the update did not work: {}. Your data from before the update could not be put \
+                 back: the copy of your data is damaged: the integrity check of the database \
+                 failed. No stop runs now. That copy is \"/backups/copy.db\". Keep it and the \
+                 rest of the data folder as they are. The earlier build does not help; a \
+                 corrected build is needed.",
+                cause()
+            ),
+        ),
         (
             UpdateError::NotPutBack {
                 cause: cause(),
                 copy: "/backups/copy.db".into(),
                 why: Box::new(NotBack::OtherRecords {
                     live: "/intellect.db".into(),
-                    last: 171,
-                    copied: 120,
+                    last: ends_at(171),
+                    copied: ends_at(120),
                 }),
                 positions: None,
             },

@@ -24,7 +24,10 @@ pub struct SystemStatusRequest {}
 #[derive(Debug, Serialize, TS)]
 pub struct SystemStatus {
     pub data_state: DataState,
-    pub owner: OwnerStatus,
+    // Left out until the data is `READY`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub owner: Option<OwnerStatus>,
 }
 
 /// `Ready` once the check of the data at the start has ended.
@@ -52,6 +55,14 @@ pub enum OwnerState {
     None,
     Present,
     SecretMissing,
+}
+
+/// How the shell rejects each call once the start has failed: with the reason, which the page shows
+/// whole. Every other rejection is a text, also one that Tauri makes, so the page can tell them
+/// apart.
+#[derive(Debug, Serialize, TS)]
+pub struct StartFailure {
+    pub start_failed: String,
 }
 
 #[cfg(test)]
@@ -100,17 +111,33 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_start_is_an_object_with_its_reason() {
+        let failure = StartFailure {
+            start_failed: "why\nso".to_owned(),
+        };
+        assert_eq!(
+            to_string(&failure).unwrap(),
+            r#"{"start_failed":"why\nso"}"#
+        );
+        assert_eq!(
+            StartFailure::decl(&typescript_config()),
+            "type StartFailure = { start_failed: string, };"
+        );
+    }
+
+    #[test]
     fn the_status_has_the_words_of_19() {
         const SPEC: &str = include_str!("../../../../docs/spec/interface/19-ui-contract.md");
         let (_, after) = SPEC.split_once("`QUERY system.status` adds these").unwrap();
         let (_, block) = after.split_once("```json\n").unwrap();
         let block = block.split_once("```").unwrap().0;
-        let status = |data_state, state| SystemStatus {
-            data_state,
-            owner: OwnerStatus {
+        let status = |data_state, state| {
+            let owner = OwnerStatus {
                 state,
                 earlier_install: false,
-            },
+            };
+            let owner = Some(owner);
+            to_value(SystemStatus { data_state, owner }).unwrap()
         };
         // The three words of each state, in the order of 19.
         let states = [
@@ -118,7 +145,6 @@ mod tests {
             status(DataState::Updating, OwnerState::Present),
             status(DataState::Ready, OwnerState::SecretMissing),
         ];
-        let states = states.map(|status| to_value(status).unwrap());
         let words = |pointer: &str| -> Vec<Value> {
             let word = |status: &Value| status.pointer(pointer).unwrap().clone();
             states.iter().map(word).collect()
@@ -134,12 +160,21 @@ mod tests {
             assert!(block.contains(&line), "{line}");
         }
         assert!(block.contains(r#""earlier_install": false"#));
-        let owner = json!({"state": "NONE", "earlier_install": false});
-        assert_eq!(states[0], json!({"data_state": "CHECKING", "owner": owner}));
+        let owner = json!({"state": "SECRET_MISSING", "earlier_install": false});
+        assert_eq!(states[2], json!({"data_state": "READY", "owner": owner}));
+        // Absent, and never `null`, while the data is checked.
+        let checking = SystemStatus {
+            data_state: DataState::Checking,
+            owner: None,
+        };
+        assert_eq!(
+            to_string(&checking).unwrap(),
+            r#"{"data_state":"CHECKING"}"#
+        );
         let cfg = &typescript_config();
         assert_eq!(
             SystemStatus::decl(cfg),
-            "type SystemStatus = { data_state: DataState, owner: OwnerStatus, };"
+            "type SystemStatus = { data_state: DataState, owner?: OwnerStatus, };"
         );
         assert_eq!(
             DataState::decl(cfg),

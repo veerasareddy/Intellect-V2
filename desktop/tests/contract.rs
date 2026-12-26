@@ -10,13 +10,14 @@ use api::ops::transport::Topic;
 use desktop::bridge::{Backend, Bridge};
 use runtime::contract_suite::{self, Failure, OWNER, Transport};
 use runtime::engine::{
-    DataDir, Engine, EngineError, RandomIds, SubscriberId, Subscription, SystemClock,
+    Clock, DataDir, Engine, EngineError, MonoNs, RandomIds, Starting, SubscriberId, Subscription,
+    SystemClock, TsNs,
 };
 use runtime::memory_store::MemoryStore;
 use serde_json::{Value, json};
 use std::error::Error;
 use std::fs;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, ThreadId};
@@ -56,7 +57,7 @@ const OPERATIONS: [(&str, &str); 20] = [
     ("tracking_market_context", "tracking.market_context"),
 ];
 
-const TRANSPORT: [&str; 3] = ["subscribe", "unsubscribe", "resync"];
+const TRANSPORT: [&str; 4] = ["subscribe", "unsubscribe", "resync", "heartbeat"];
 
 /// Every command, with the name that the engine knows it by.
 fn commands() -> impl Iterator<Item = (&'static str, &'static str)> {
@@ -99,12 +100,33 @@ impl Drop for Temp {
     }
 }
 
+/// The clock of the bridge. It stands until the test sets it, in seconds, so no page of a slow test
+/// falls silent.
+#[derive(Default)]
+struct ByHand(AtomicI64);
+
+impl Clock for ByHand {
+    fn ts_ns(&self) -> TsNs {
+        TsNs(self.mono_ns().0)
+    }
+
+    fn mono_ns(&self) -> MonoNs {
+        MonoNs(self.0.load(Ordering::SeqCst) * 1_000_000_000)
+    }
+}
+
+fn bridge(engine: Arc<dyn Backend>) -> Bridge {
+    Bridge::new(engine, Arc::new(ByHand::default()))
+}
+
 /// The app without its screens: the bridge, the capability and the window `main`.
 struct Page {
     window: WebviewWindow<MockRuntime>,
     _app: App<MockRuntime>,
     bridge: Bridge,
+    /// The messages of the topics.
     events: Receiver<String>,
+    heartbeats: Receiver<String>,
 }
 
 impl Page {
@@ -114,12 +136,15 @@ impl Page {
 
     /// `before` runs on the thread that sends a message, before the message is taken.
     fn with(bridge: Bridge, before: impl Fn() + Send + Sync + 'static) -> Self {
-        let (sent, events) = channel();
-        let sent = Mutex::new(sent);
+        let ((sent, events), (beat, heartbeats)) = (channel(), channel());
+        let sent = Mutex::new((sent, beat));
         let builder = mock_builder().channel_interceptor(move |_, _, _, body| {
             before();
             if let InvokeResponseBody::Json(message) = body {
-                let _ = sent.lock().unwrap().send(message.clone());
+                let (event, heartbeat) = &*sent.lock().unwrap();
+                let is_heartbeat = message.contains(r#""kind":"heartbeat""#);
+                let to = if is_heartbeat { heartbeat } else { event };
+                let _ = to.send(message.clone());
             }
             true
         });
@@ -130,6 +155,7 @@ impl Page {
             _app: app,
             bridge,
             events,
+            heartbeats,
         }
     }
 
@@ -173,6 +199,12 @@ impl Page {
 
     fn nothing_more(&self) {
         self.events.recv_timeout(QUIET).unwrap_err();
+    }
+
+    /// One comes every 2 s.
+    fn no_heartbeat(&self, seconds: u64) {
+        let came = self.heartbeats.recv_timeout(Duration::from_secs(seconds));
+        assert!(came.is_err(), "{came:?}");
     }
 
     /// An apply of a value outside the bounds: one delta and no commit.
@@ -255,7 +287,7 @@ impl Transport for Shell {
         let dir = Temp::new(test);
         let engine = dir.start();
         Ok(Self {
-            page: Page::new(Bridge::new(engine.clone())),
+            page: Page::new(bridge(engine.clone())),
             engine,
             _dir: dir,
         })
@@ -543,6 +575,7 @@ fn wrong_requests(command: &str) -> Vec<(Value, &'static str)> {
             json!({"op": "unsubscribe", "topics": ["orders"]}),
             "request",
         ),
+        "heartbeat" => (json!({"op": "heartbeat", "more": 1}), "request"),
         _ => (json!({"op": "resync", "topics": ["config"]}), "request"),
     };
     let is_command = field == "body";
@@ -588,6 +621,7 @@ fn good(command: &str) -> Value {
         "config_save_draft" => envelope(1, json!({"values": {}})),
         "config_apply" => envelope(1, json!({"draft_hash": "none"})),
         "resync" => json!({"op": "resync", "topic": "config"}),
+        "heartbeat" => json!({"op": "heartbeat"}),
         op => json!({"op": op, "topics": ["config"]}),
     }
 }
@@ -605,13 +639,14 @@ fn assert_refused(answer: &Result<String, String>, refusal: (&str, &str, &str), 
 fn a_call_that_is_malformed_is_refused_after_the_check_of_the_session() {
     let dir = Temp::new("malformed");
     let engine = dir.start();
-    let page = Page::new(Bridge::new(engine.clone()));
+    let page = Page::new(bridge(engine.clone()));
     let free = [
         "system_version",
         "system_status",
         "owner_create",
         "session_login",
         "unsubscribe",
+        "heartbeat",
     ];
     for is_locked in [true, false] {
         if !is_locked {
@@ -640,7 +675,7 @@ fn a_call_that_is_malformed_is_refused_after_the_check_of_the_session() {
 fn a_command_reaches_the_engine_as_its_own_operation_with_the_request_as_it_came() {
     let (spy, _, open) = Spy::new();
     drop(open);
-    let page = Page::new(Bridge::new(spy.clone()));
+    let page = Page::new(bridge(spy.clone()));
     for (command, operation) in OPERATIONS {
         // The last one names another operation: it stays inside `request`, where `api` refuses it.
         for request in [good(command), json!(null), json!({"op": "config.apply"})] {
@@ -657,7 +692,7 @@ fn a_command_reaches_the_engine_as_its_own_operation_with_the_request_as_it_came
 fn a_call_with_wrong_arguments_or_the_command_of_another_one_is_not_made() {
     let (spy, _, open) = Spy::new();
     drop(open);
-    let page = Page::new(Bridge::new(spy.clone()));
+    let page = Page::new(bridge(spy.clone()));
     let mut asked = Vec::new();
     for (command, name) in commands() {
         for (body, field) in wrong_arguments(command) {
@@ -681,7 +716,7 @@ fn a_call_with_wrong_arguments_or_the_command_of_another_one_is_not_made() {
 #[test]
 fn a_slow_answer_holds_neither_the_window_nor_the_order_of_the_requests() {
     let (spy, arrivals, open) = Spy::new();
-    let page = Page::new(Bridge::new(spy.clone()));
+    let page = Page::new(bridge(spy.clone()));
     let (returned, calls) = channel();
     // The thread on which Tauri calls the handlers: the one of the window.
     let window = &page.window;
@@ -721,17 +756,80 @@ fn a_slow_answer_holds_neither_the_window_nor_the_order_of_the_requests() {
 fn a_call_without_an_answer_is_rejected_with_its_reason() {
     let dir = Temp::new("stopped");
     let engine = dir.engine();
-    let page = Page::new(Bridge::new(engine.clone()));
+    let page = Page::new(bridge(engine.clone()));
     engine.shutdown().unwrap();
     let stopped = json!("the engine has stopped, and the request is not confirmed").to_string();
     let version = page.invoke("system_version", json!({"request": {}}));
     assert_eq!(version, Err(stopped.clone()));
     assert_eq!(page.invoke("subscribe", subscribe_body()), Err(stopped));
 
-    let page = Page::new(Bridge::unavailable("why".to_owned()));
+    let clock = Arc::new(ByHand::default());
+    let page = Page::new(Bridge::unavailable("why".to_owned(), clock));
     for (command, _) in commands() {
         let body = json!({"request": good(command)});
-        assert_eq!(page.invoke(command, body), Err("\"why\"".to_owned()));
+        assert_eq!(page.invoke(command, body), Err(START_FAILED.to_owned()));
+    }
+}
+
+/// What tells a failed start from every other rejection, which is a text.
+const START_FAILED: &str = r#"{"start_failed":"why"}"#;
+
+/// The window opens before the data is checked, which can take minutes (04 §6, 19 §4).
+#[test]
+fn t_api_005_until_the_engine_runs_the_page_hears_what_happens_to_the_data_and_no_more() {
+    for has_failed in [false, true] {
+        let dir = Temp::new("starting");
+        let (end, ends) = channel::<Result<Arc<dyn Backend>, String>>();
+        let (clock, early) = (Arc::new(ByHand::default()), Arc::new(Starting::default()));
+        let start = move || ends.recv().unwrap();
+        let page = Page::new(Bridge::starting(clock, early, start));
+        let version = page.ask("system_version", json!({}));
+        let checking = json!({"data_state": "CHECKING"});
+        assert_eq!(page.ask("system_status", json!({})), checking);
+        for (command, _) in commands() {
+            let good = page.invoke(command, arguments(command, good(command)));
+            let wrong = answer(&page.send(command, InvokeBody::Json(json!({}))));
+            let not_ready = ("PLATFORM_NOT_READY", "platform_mode", "BOOTING");
+            match command {
+                "system_version" | "system_status" => {
+                    let shape = ("INVALID_SHAPE", "field", "request");
+                    assert_refused(&wrong, shape, command);
+                }
+                // The page follows nothing yet, so there is nothing to refuse.
+                "unsubscribe" | "heartbeat" => assert_eq!(good.as_deref(), Ok("null")),
+                _ => {
+                    assert_refused(&good, not_ready, command);
+                    assert_refused(&wrong, not_ready, command);
+                }
+            }
+        }
+        page.nothing_more();
+
+        let engine = (!has_failed).then(|| dir.engine());
+        let started = engine.clone().map(|engine| engine as Arc<dyn Backend>);
+        end.send(started.ok_or("why".to_owned())).unwrap();
+        let status = || page.invoke("system_status", json!({"request": {}}));
+        let still = Ok(checking.to_string());
+        let ended = (0..1_000).map(|_| status()).find(|status| {
+            thread::sleep(Duration::from_millis(1));
+            *status != still
+        });
+        let ended = ended.unwrap();
+        let Some(engine) = engine else {
+            // Only this says why, because the version was answered before.
+            assert_eq!(ended, Err(START_FAILED.to_owned()));
+            continue;
+        };
+        let owner = json!({"state": "PRESENT", "earlier_install": false});
+        let ready = json!({"data_state": "READY", "owner": owner});
+        assert_eq!(
+            serde_json::from_str::<Value>(&ended.unwrap()).unwrap(),
+            ready
+        );
+        assert_eq!(page.ask("system_version", json!({})), version);
+        page.subscribe();
+        assert_eq!(page.next_step(), ("snapshot".to_owned(), 0));
+        engine.shutdown().unwrap();
     }
 }
 
@@ -764,7 +862,7 @@ impl Backend for Panics {
 /// The call that panicked, one that may have waited behind it and one that came later.
 #[test]
 fn after_a_panic_every_call_is_rejected() {
-    let page = Page::new(Bridge::new(Arc::new(Panics)));
+    let page = Page::new(bridge(Arc::new(Panics)));
     let section = || InvokeBody::Json(json!({"request": good("config_section")}));
     let version = InvokeBody::Json(json!({"request": {}}));
     let waiting = [
@@ -783,7 +881,7 @@ fn after_a_panic_every_call_is_rejected() {
 fn a_subscription_is_followed_until_it_ends_and_leaves_no_thread_behind() {
     let dir = Temp::new("follows");
     let engine = dir.engine();
-    let page = Page::new(Bridge::new(engine.clone()));
+    let page = Page::new(bridge(engine.clone()));
     // This test and the bridge. A thread that forwards a topic holds one more.
     let without = 2;
     let not_subscribed = Err(json!("the subscription has ended").to_string());
@@ -823,7 +921,7 @@ fn a_subscription_is_followed_until_it_ends_and_leaves_no_thread_behind() {
 fn every_topic_of_a_page_begins_and_ends_by_itself() {
     let dir = Temp::new("topics");
     let engine = dir.engine();
-    let page = Page::new(Bridge::new(engine.clone()));
+    let page = Page::new(bridge(engine.clone()));
     let (config, spx, vix) = ("config", "quotes:SPX", "quotes:VIX");
     let call = |op: &str, topics: &[&str]| {
         let request = json!({"op": op, "topics": topics});
@@ -865,7 +963,7 @@ fn the_answer_to_unsubscribe_comes_after_the_last_message() {
     let engine = dir.engine();
     let (open, gate) = channel::<()>();
     let gate = Mutex::new(gate);
-    let page = Page::with(Bridge::new(engine.clone()), move || {
+    let page = Page::with(bridge(engine.clone()), move || {
         let _ = gate.lock().unwrap().recv_timeout(LIMIT);
     });
     page.subscribe();
@@ -883,7 +981,7 @@ fn the_answer_to_unsubscribe_comes_after_the_last_message() {
 fn the_end_of_a_page_ends_its_subscription() {
     let dir = Temp::new("page-end");
     let engine = dir.engine();
-    let page = Page::new(Bridge::new(engine.clone()));
+    let page = Page::new(bridge(engine.clone()));
     page.subscribe();
     assert_eq!(page.next_step(), ("snapshot".to_owned(), 0));
     page.bridge.end("other");
@@ -904,7 +1002,7 @@ fn a_subscription_that_fell_behind_goes_on_with_a_new_snapshot() {
     let (open, gate) = channel::<()>();
     let gate = Mutex::new(gate);
     // The page takes nothing until the gate opens.
-    let page = Page::with(Bridge::new(engine.clone()), move || {
+    let page = Page::with(bridge(engine.clone()), move || {
         let _ = gate.lock().unwrap().recv_timeout(LIMIT);
     });
     page.subscribe();
@@ -936,12 +1034,237 @@ fn a_subscription_that_fell_behind_goes_on_with_a_new_snapshot() {
     engine.shutdown().unwrap();
 }
 
+/// The answer of the page to a heartbeat.
+fn heartbeat(page: &Page) -> Receiver<InvokeResponse> {
+    let call = json!({"request": good("heartbeat")});
+    page.send("heartbeat", InvokeBody::Json(call))
+}
+
+/// The topic, the kind and the `seq` of each message that waits. The deltas of the market are left
+/// out, because they come when its data does; those of `config` are made by the test.
+fn waiting(page: &Page) -> Vec<(String, String, u64)> {
+    let read = |event: String| {
+        let event: Value = serde_json::from_str(&event).unwrap();
+        let text = |field: &str| event[field].as_str().unwrap().to_owned();
+        (text("topic"), text("kind"), event["seq"].as_u64().unwrap())
+    };
+    let events = std::iter::from_fn(|| page.events.recv_timeout(QUIET).ok()).map(read);
+    events
+        .filter(|(topic, kind, _)| topic == "config" || kind != "delta")
+        .collect()
+}
+
+/// 19 §5, ADR-0053. A page can fall silent and still run: its window sleeps, or a script holds it.
+#[test]
+fn a_silent_page_gets_nothing_and_its_next_call_begins_each_topic_with_a_snapshot() {
+    let dir = Temp::new("silent");
+    let engine = dir.engine();
+    let clock = Arc::new(ByHand::default());
+    let page = Page::new(Bridge::new(engine.clone(), clock.clone()));
+    let set = |seconds| clock.0.store(seconds, Ordering::SeqCst);
+    let step = |topic: &str, kind: &str, seq| (topic.to_owned(), kind.to_owned(), seq);
+    let answered = |answers| assert_eq!(answer(&answers).as_deref(), Ok("null"));
+    // Without a subscription there is nothing to begin.
+    answered(heartbeat(&page));
+    let topics = ["quotes:SPX", "config"];
+    let mut call = subscribe_body();
+    call["request"]["topics"] = json!(topics);
+    assert_eq!(page.invoke("subscribe", call).as_deref(), Ok("null"));
+    let mut begun = waiting(&page);
+    begun.sort();
+    assert_eq!(
+        begun,
+        [
+            step("config", "snapshot", 0),
+            step("quotes:SPX", "snapshot", 0)
+        ]
+    );
+    let heartbeat_came = page.heartbeats.recv_timeout(LIMIT).unwrap();
+    assert_eq!(heartbeat_came, r#"{"v":1,"kind":"heartbeat","ts_ns":0}"#);
+
+    // As long as it answers, nothing begins again.
+    for seconds in [4, 8] {
+        set(seconds);
+        answered(heartbeat(&page));
+    }
+    page.reject(1);
+    assert_eq!(waiting(&page), [step("config", "delta", 1)]);
+
+    // Any other call is answered, and is no answer to a heartbeat.
+    set(12);
+    assert_eq!(page.resync().as_deref(), Ok("null"));
+    assert_eq!(waiting(&page), [step("config", "snapshot", 1)]);
+    for (request, field) in wrong_requests("heartbeat") {
+        let wrong = page.invoke("heartbeat", json!({"request": request}));
+        assert_refused(&wrong, ("INVALID_SHAPE", "field", field), "malformed");
+    }
+    set(13);
+    page.reject(2);
+    assert_eq!(page.resync().as_deref(), Ok("null"));
+    assert_eq!(waiting(&page), []);
+    answered(heartbeat(&page));
+    let mut again = waiting(&page);
+    again.sort();
+    let config = step("config", "snapshot", 2);
+    assert_eq!(again[0], config);
+    assert_eq!(
+        (again[1].0.as_str(), again[1].1.as_str()),
+        (topics[0], "snapshot")
+    );
+    assert_eq!(again.len(), 2);
+    page.reject(3);
+    assert_eq!(waiting(&page), [step("config", "delta", 3)]);
+
+    // A locked app begins nothing, and says why.
+    page.ask("session_logout", envelope(901, json!({})));
+    set(18);
+    let refusal = ("NOT_LOGGED_IN", "operation", "heartbeat");
+    assert_refused(&answer(&heartbeat(&page)), refusal, "locked");
+    answered(heartbeat(&page));
+    assert_eq!(waiting(&page), []);
+    engine.shutdown().unwrap();
+}
+
+/// The host and the page are judged by the same exchange. Here the host gives these answers and
+/// messages to these calls, and in `ui/src/data/host.test.ts` the page makes these calls.
+#[test]
+fn the_host_keeps_its_part_of_the_exchange_that_the_page_is_tested_with() {
+    let steps = include_str!("../../ui/tests/host/heartbeat.json");
+    let steps: Vec<Value> = serde_json::from_str(steps).unwrap();
+    let dir = Temp::new("exchange");
+    let engine = dir.engine();
+    let clock = Arc::new(ByHand::default());
+    let page = Page::new(Bridge::new(engine.clone(), clock.clone()));
+    for step in &steps {
+        if let Some(call) = step.get("page") {
+            let command = call["command"].as_str().unwrap();
+            let body = arguments(command, call["args"]["request"].clone());
+            let answer = page.invoke(command, body).unwrap();
+            let answer: Value = serde_json::from_str(&answer).unwrap();
+            assert_eq!(answer, step["answer"], "{step}");
+        } else if let Some(message) = step.get("host") {
+            let is_heartbeat = message["kind"] == "heartbeat";
+            let from = if is_heartbeat {
+                &page.heartbeats
+            } else {
+                &page.events
+            };
+            let came = from.recv_timeout(LIMIT).unwrap();
+            let mut came: Value = serde_json::from_str(&came).unwrap();
+            // The time of the engine is that of the computer.
+            assert!(came["ts_ns"].is_i64());
+            came["ts_ns"] = 0.into();
+            assert_eq!(came, *message);
+        } else if let Some(seconds) = step["silent_seconds"].as_i64() {
+            clock.0.fetch_add(seconds, Ordering::SeqCst);
+            // One can have come before the silence, and none comes in it.
+            page.heartbeats.try_iter().for_each(drop);
+            page.no_heartbeat(3);
+        } else if let Some(seconds) = step["no_heartbeat_seconds"].as_u64() {
+            // The clock of the bridge stands, so by the time alone the page is not silent.
+            page.no_heartbeat(seconds);
+        } else {
+            assert_eq!(*step, json!({"signed_out": true}));
+            page.ask("session_logout", envelope(901, json!({})));
+            // As long as the topic lives, a heartbeat can come.
+            no_topic_is_followed(&engine);
+            page.heartbeats.try_iter().for_each(drop);
+        }
+    }
+    page.nothing_more();
+    engine.shutdown().unwrap();
+}
+
+/// The threads of the topics have ended: only the test and the bridge hold the engine.
+fn no_topic_is_followed(engine: &Arc<Engine>) {
+    let is_so = (0..6_000).any(|_| {
+        thread::sleep(Duration::from_millis(10));
+        Arc::strong_count(engine) == 2
+    });
+    assert!(is_so, "a topic is still followed");
+}
+
+/// Nobody clicks, so only the end of the heartbeats and the answer to its call tell the page that
+/// its figures are old: the hours of the session are over, or the engine has ended.
+#[test]
+fn a_page_whose_topics_have_ended_gets_no_heartbeat_and_its_call_says_why() {
+    for is_stopped in [false, true] {
+        let dir = Temp::new("topics-ended");
+        let time = Arc::new(ByHand::default());
+        let store = Arc::new(MemoryStore::default());
+        let engine = Engine::start(&dir.0, time.clone(), Box::new(RandomIds), store);
+        let engine = Arc::new(engine.unwrap());
+        engine.dispatch(OWNER).unwrap();
+        let page = Page::new(bridge(engine.clone()));
+        let mut call = subscribe_body();
+        call["request"]["topics"] = json!(["config", "quotes:SPX"]);
+        assert_eq!(page.invoke("subscribe", call).as_deref(), Ok("null"));
+        page.heartbeats.recv_timeout(LIMIT).unwrap();
+        assert_eq!(waiting(&page).len(), 2);
+        if is_stopped {
+            engine.shutdown().unwrap();
+            no_topic_is_followed(&engine);
+        } else {
+            // It is the market that sees it, and `config` has no reason to end.
+            time.0.store(13 * 3_600, Ordering::SeqCst);
+            while Arc::strong_count(&engine) == 4 {
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+        // What came before the end.
+        page.heartbeats
+            .try_iter()
+            .chain(page.events.try_iter())
+            .for_each(drop);
+        page.no_heartbeat(5);
+        let said = answer(&heartbeat(&page));
+        if is_stopped {
+            assert!(said.unwrap_err().contains("stopped"));
+        } else {
+            assert_refused(&said, ("NOT_LOGGED_IN", "operation", "heartbeat"), "over");
+            engine.shutdown().unwrap();
+        }
+        page.nothing_more();
+    }
+}
+
+/// The page makes no second call while the first one waits for its answer. So the time that the
+/// bridge needs for something else must not hold the answer back: it would count as silence.
+#[test]
+fn a_page_that_answers_does_not_fall_silent_while_the_bridge_is_busy() {
+    let dir = Temp::new("heartbeat-busy");
+    let engine = dir.engine();
+    let clock = Arc::new(ByHand::default());
+    let (open, gate) = channel::<()>();
+    let gate = Mutex::new(gate);
+    let page = Page::with(Bridge::new(engine.clone(), clock.clone()), move || {
+        let _ = gate.lock().unwrap().recv_timeout(LIMIT);
+    });
+    let mut call = subscribe_body();
+    call["request"]["topics"] = json!(["config", "quotes:SPX"]);
+    assert_eq!(page.invoke("subscribe", call).as_deref(), Ok("null"));
+    // It waits for the message that the page has not taken.
+    let body = json!({"request": good("unsubscribe")});
+    let ended = page.send("unsubscribe", InvokeBody::Json(body));
+    for seconds in [4, 8, 12] {
+        clock.0.store(seconds, Ordering::SeqCst);
+        let answered = heartbeat(&page).recv_timeout(Duration::from_secs(10));
+        assert!(matches!(answered, Ok(InvokeResponse::Ok(_))), "{seconds}");
+    }
+    assert!(ended.recv_timeout(QUIET).is_err());
+    drop(open);
+    assert_eq!(answer(&ended).as_deref(), Ok("null"));
+    // Nothing began again: of `quotes:SPX` only the first one.
+    assert_eq!(waiting(&page).len(), 2);
+    engine.shutdown().unwrap();
+}
+
 /// The page signs out and in again without a reload.
 #[test]
 fn a_sign_out_ends_the_subscription_and_a_resync_says_so() {
     let dir = Temp::new("sign-out");
     let engine = dir.engine();
-    let page = Page::new(Bridge::new(engine.clone()));
+    let page = Page::new(bridge(engine.clone()));
     page.subscribe();
     assert_eq!(page.next_step(), ("snapshot".to_owned(), 0));
     page.ask("session_logout", envelope(901, json!({})));
@@ -957,5 +1280,46 @@ fn a_sign_out_ends_the_subscription_and_a_resync_says_so() {
     page.subscribe();
     assert_eq!(page.next_step(), ("snapshot".to_owned(), 0));
     page.unsubscribe();
+    engine.shutdown().unwrap();
+}
+
+/// The page follows its topics again one after the other. The first one begins while the bridge
+/// still knows that the second one has ended.
+#[test]
+fn each_topic_that_a_page_follows_again_after_a_new_sign_in_begins_at_once() {
+    let dir = Temp::new("sign-in-topics");
+    let engine = dir.engine();
+    let clock = Arc::new(ByHand::default());
+    let page = Page::new(Bridge::new(engine.clone(), clock.clone()));
+    let topics = ["config", "quotes:SPX"];
+    let follow = || {
+        for topic in topics {
+            let mut call = subscribe_body();
+            call["request"]["topics"] = json!([topic]);
+            assert_eq!(page.invoke("subscribe", call).as_deref(), Ok("null"));
+        }
+        // Each topic has a thread of its own, so which one is first is open.
+        let mut begun = waiting(&page);
+        begun.sort();
+        let begun: Vec<_> = begun
+            .iter()
+            .map(|(topic, kind, _)| (topic.as_str(), kind.as_str()))
+            .collect();
+        assert_eq!(begun, topics.map(|topic| (topic, "snapshot")));
+    };
+    follow();
+    for (n, away) in [(901, 0), (903, 60)] {
+        page.ask("session_logout", envelope(n, json!({})));
+        no_topic_is_followed(&engine);
+        clock.0.fetch_add(away, Ordering::SeqCst);
+        let password = json!({"password": "correct horse battery"});
+        page.ask("session_login", envelope(n + 1, password));
+        follow();
+    }
+    page.heartbeats.try_iter().for_each(drop);
+    page.heartbeats.recv_timeout(LIMIT).unwrap();
+    assert_eq!(answer(&heartbeat(&page)).as_deref(), Ok("null"));
+    // Nothing begins a second time.
+    assert_eq!(waiting(&page), []);
     engine.shutdown().unwrap();
 }

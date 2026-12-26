@@ -919,16 +919,20 @@ mod tests {
         };
         change("(idempotency_key)", "(event_id)", "journal_idempotency");
         check(&temp.0, "quick_check").unwrap();
-        let start = "the integrity check of the database failed: ";
-        let error = check(&temp.0, "integrity_check").unwrap_err().to_string();
-        assert!(error.starts_with(start), "{error}");
+        let error = check(&temp.0, "integrity_check").unwrap_err();
+        assert!(matches!(error, IntegrityError::Damaged(_)), "{error:?}");
 
         temp.db()
             .execute_batch("CREATE TABLE odd (value); INSERT INTO odd VALUES (NULL)")
             .unwrap();
         change("(value)", "(value NOT NULL)", "odd");
-        let error = check(&temp.0, "quick_check").unwrap_err().to_string();
-        assert_eq!(error, format!("{start}NULL value in odd.value"));
+        assert_damaged(&temp, "quick_check", "NULL value in odd.value");
+    }
+
+    fn assert_damaged(temp: &Temp, name: &str, expected: &str) {
+        let error = check(&temp.0, name).unwrap_err();
+        let is_so = matches!(&error, IntegrityError::Damaged(found) if found == expected);
+        assert!(is_so, "{name}: {error:?}");
     }
 
     #[test]
@@ -939,10 +943,7 @@ mod tests {
                    INSERT INTO config_effective VALUES ('a', '1', '2', 2, 'HOT')";
         temp.db().execute_batch(sql).unwrap();
         for name in CHECKS {
-            let error = check(&temp.0, name).unwrap_err().to_string();
-            let message = "the integrity check of the database failed: \
-                           CHECK constraint failed in config_effective";
-            assert_eq!(error, message, "{name}");
+            assert_damaged(&temp, name, "CHECK constraint failed in config_effective");
         }
     }
 }

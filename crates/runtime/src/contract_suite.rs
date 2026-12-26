@@ -875,14 +875,21 @@ pub fn t_apireq_010_every_operation<T: Transport>() -> Result<(), Failure> {
                 is_invalid_shape(&found, field)?;
             }
         }
-        for call in ["subscribe", "resync", "unsubscribe"] {
+        for call in ["subscribe", "resync"] {
             let found = page.call(json!({"op": call}))?;
-            if is_locked && call != "unsubscribe" {
+            if is_locked {
                 is_not_logged_in(&found, call)?;
             } else {
                 is_invalid_shape(&found, "request")?;
             }
         }
+        for call in [
+            json!({"op": "unsubscribe"}),
+            json!({"op": "heartbeat", "more": 1}),
+        ] {
+            is_invalid_shape(&page.call(call)?, "request")?;
+        }
+        page.done(json!({"op": "heartbeat"}))?;
     }
     Ok(())
 }

@@ -10,9 +10,10 @@ import { ACCEPTED, contractSchema, createBridge, insideApp, type Answer, type Tr
  */
 export const STATUS_LIMIT_MS = 10_000
 
-const status = contractSchema<SystemStatus>()(z.strictObject({
+/** The owner is left out until the data is `READY` (19 §4). */
+export const STATUS = contractSchema<SystemStatus>()(z.strictObject({
   data_state: z.enum(['CHECKING', 'UPDATING', 'READY']),
-  owner: z.strictObject({ state: z.enum(['NONE', 'PRESENT', 'SECRET_MISSING']), earlier_install: z.boolean() }),
+  owner: z.exactOptional(z.strictObject({ state: z.enum(['NONE', 'PRESENT', 'SECRET_MISSING']), earlier_install: z.boolean() })),
 }))
 const signedIn = contractSchema<SignedIn>()(z.strictObject({ command_id: z.string(), recovery_code: z.exactOptional(z.string()) }))
 const version = contractSchema<SystemVersion>()(z.strictObject({ build_version: z.string(), build_commit: z.string(), contract_version: z.string() }))
@@ -52,7 +53,7 @@ export function ownerEngine(inside: () => boolean = insideApp, transport?: Trans
   if (!inside()) return null
   const bridge = createBridge(transport)
   return {
-    status: () => limited(bridge.query('system.status', {}, status)),
+    status: () => limited(bridge.query('system.status', {}, STATUS)),
     version: () => bridge.query('system.version', {}, version),
     create: (password, again) => bridge.command('owner.create', { password, password_again: again }, signedIn).send(),
     login: (password) => bridge.command('session.login', { password }, signedIn).send(),

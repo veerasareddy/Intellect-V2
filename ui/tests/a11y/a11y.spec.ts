@@ -5,7 +5,7 @@
 import { fileURLToPath } from 'node:url'
 import { expect, type Page } from '@playwright/test'
 import { test } from '../replay/engine'
-import { PAGES } from './pages'
+import { PAGES, STARTS } from './pages'
 import { controls, cutTexts, seriousViolations } from './rules'
 
 const AXE = fileURLToPath(new URL('../../node_modules/axe-core/axe.min.js', import.meta.url))
@@ -80,6 +80,18 @@ for (const moved of PAGES) {
       await page.addStyleTag({ path: fileURLToPath(new URL('still.css', import.meta.url)) })
       await expect(page).toHaveScreenshot(name, still)
     })
+  })
+}
+
+// The start screens hold nothing to press and have no reference picture: what there is to check is
+// what a person reads there.
+for (const start of STARTS) {
+  test(`the start screen ${start.name} has no serious finding of axe`, async ({ page, engine }) => {
+    await engine.play({ exchanges: start.exchanges })
+    await page.goto('/')
+    await expect(page.getByText(start.shows)).toBeVisible()
+    await page.evaluate(() => document.fonts.ready)
+    expect(await seriousViolations(page, AXE)).toEqual([])
   })
 }
 
