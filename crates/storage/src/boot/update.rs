@@ -128,6 +128,7 @@ impl Update<'_> {
             self.remove_old_copies(&found);
             return Ok(false);
         }
+        let positions = self.open_positions();
         let sound = sound.map_err(Cause::Integrity);
         let (checked, is_migrated) = if found.version < latest {
             self.bring_over(&found, sound, settings)
@@ -147,9 +148,47 @@ impl Update<'_> {
             Ok(()) => UpdateError::NotUpdated {
                 cause,
                 earlier: found.installed,
+                positions,
             },
-            Err((copy, why)) => UpdateError::NotPutBack { cause, copy, why },
+            Err((copy, why)) => UpdateError::NotPutBack {
+                cause,
+                copy,
+                why,
+                positions,
+            },
         })
+    }
+
+    /// What the trades hold of each contract and what the broker reported last. Both numbers when
+    /// they differ, because nothing here says which is right. `None` when the file does not tell.
+    fn open_positions(&self) -> Option<Vec<String>> {
+        let db = connection(&self.dir.intellect_db()).ok()?;
+        // No build before the one that made this table could trade.
+        let sql = "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'allocations')";
+        if !db.query_row(sql, [], |row| row.get(0)).ok()? {
+            return Some(Vec::new());
+        }
+        let sql = "WITH shares AS (SELECT exposure_key, sum(open_qty) AS held FROM allocations \
+                                   GROUP BY exposure_key) \
+                   SELECT exposure_key, held, broker_qty \
+                   FROM shares FULL JOIN broker_positions USING (exposure_key) \
+                   WHERE held <> 0 OR broker_qty <> 0 ORDER BY exposure_key";
+        let mut query = db.prepare(sql).ok()?;
+        let rows = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)));
+        let positions = rows.ok()?.map(|row| {
+            let (exposure, held, reported): (String, Option<i64>, Option<i64>) = row.ok()?;
+            // The third part is the number of the account, which is not for a message.
+            let mut parts = exposure.splitn(4, ':');
+            let (venue, environment) = (parts.next()?, parts.next()?);
+            let contract = format!("{} at {venue} ({environment})", parts.nth(1)?);
+            Some(match (held, reported) {
+                (Some(held), Some(reported)) if held != reported => format!(
+                    "{contract}: {held} in your trades, {reported} in the broker's last report"
+                ),
+                (held, reported) => format!("{} of {contract}", held.or(reported)?),
+            })
+        });
+        positions.collect()
     }
 
     /// A file of an older schema: COPYING, MIGRATING and CHECKING. With the result comes whether
@@ -537,6 +576,7 @@ pub enum UpdateError {
     NotUpdated {
         cause: Box<Cause>,
         earlier: Option<String>,
+        positions: Option<Vec<String>>,
     },
     /// NOT_PUT_BACK: `copy` holds the data from before the update. It is the folder of the copies
     /// when that cannot be read.
@@ -544,6 +584,7 @@ pub enum UpdateError {
         cause: Box<Cause>,
         copy: PathBuf,
         why: Box<NotBack>,
+        positions: Option<Vec<String>>,
     },
 }
 
@@ -580,13 +621,27 @@ pub enum Cause {
     Settings(Box<dyn Error + Send + Sync>),
 }
 
+/// Each open position with the advice of 25 §5. It ends with a space, and says nothing when none is
+/// open.
+fn advice(positions: Option<&[String]>) -> String {
+    match positions {
+        Some([]) => String::new(),
+        Some(open) => format!(
+            "Open positions: {}. Watch them in the broker's own app. ",
+            open.join("; ")
+        ),
+        None => "Your data does not say which positions are open. Look in the broker's own app. "
+            .to_owned(),
+    }
+}
+
 /// The one way on without the records, until a restore has its text (25 §8).
 fn start_again(live: &Path) -> String {
     let folder = live.parent().unwrap_or(live).display();
     format!("move the whole folder \"{folder}\" away and start again with a new one.")
 }
 
-/// The sentences of 25 §5 and §7. The open positions come with M1-38.
+/// The sentences of 25 §5 and §7.
 impl fmt::Display for UpdateError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         const POSITIONS: &str = "Nothing was changed, and no stop runs now. Check your open \
@@ -648,19 +703,31 @@ impl fmt::Display for UpdateError {
                     None => f.write_str("Install a newer build."),
                 }
             }
-            Self::NotUpdated { cause, earlier } => {
+            Self::NotUpdated {
+                cause,
+                earlier,
+                positions,
+            } => {
                 let earlier = earlier.as_deref().unwrap_or("the one you used before");
+                let advice = advice(positions.as_deref());
                 write!(
                     f,
                     "the update did not work: {cause}. Your data is as it was before, and nothing \
-                     was sent. No stop runs now. Free disk space and open the app again, or \
-                     install the earlier build again: {earlier}."
+                     was sent. No stop runs now. {advice}Free disk space and open the app again, \
+                     or install the earlier build again: {earlier}."
                 )
             }
-            Self::NotPutBack { cause, copy, why } => {
+            Self::NotPutBack {
+                cause,
+                copy,
+                why,
+                positions,
+            } => {
+                let advice = advice(positions.as_deref());
                 write!(
                     f,
-                    "the update did not work: {cause}. Your data from before the update {why} "
+                    "the update did not work: {cause}. Your data from before the update {why} \
+                     {advice}"
                 )?;
                 let copy = copy.display();
                 match &**why {

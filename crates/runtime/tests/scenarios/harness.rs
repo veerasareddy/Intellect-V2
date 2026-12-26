@@ -209,7 +209,9 @@ impl Harness {
         let data = DataDir::open(Some(&folder.0)).unwrap();
         let journal = JournalWriter::start(&data, CHECKPOINT_THRESHOLD).unwrap();
         let decided = decided(TsNs(start));
-        journal.append(decided.clone()).unwrap();
+        // A crash is named by the `seq` of a record, and `keep` counts on from the durable ones.
+        let seq = journal.append(decided.clone()).unwrap();
+        journal.wait_durable(seq).unwrap();
         let mut harness = Self {
             world,
             clock,

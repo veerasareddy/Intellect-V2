@@ -7,7 +7,7 @@ use crate::paths::DataDir;
 use intellect_core::event::{
     ConfigVersionApplied, Event, EventType, OwnerProfileChanged, Record, Stream,
 };
-use intellect_core::id::{ConfigVersion, IdempotencyKey};
+use intellect_core::id::{ConfigVersion, IdempotencyKey, InstallId, canonical_text};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Params, Transaction, params};
 use std::fmt;
 use std::path::Path;
@@ -92,20 +92,26 @@ impl Reader {
         self.record(&by_key(), [key.as_bytes()])
     }
 
-    /// Every change of the owner's sign-in in the journal, the oldest first. The first one of a
-    /// journal that has an owner says that they were created.
-    pub fn owner_changes(&self) -> Result<Vec<OwnerProfileChanged>, ReadError> {
+    /// The install id of the owner, `None` before they are created. A table that names another one
+    /// than the record that created them, or none, is an error: it is no first start, and no loss
+    /// of the sign-in that the keychain has under this id.
+    pub fn owner(&self) -> Result<Option<InstallId>, ReadError> {
+        let sql = "SELECT install_id FROM owner_profile";
+        let stored: rusqlite::Result<String> = self.0.query_row(sql, [], |row| row.get(0));
+        let stored = stored.optional();
+        let stored = stored.map_err(|error| ReadError(Cause::Owner(error)))?;
         let stream = Stream::System.full_text();
         let kind = EventType::OwnerProfileChanged.number();
-        let records = self.records(&all_of(), params![stream, kind])?;
-        let changes = records
-            .into_iter()
-            .filter_map(|(_, record)| match record.event {
-                Event::OwnerProfileChanged(change) => Some(change),
-                // The query asks for that type alone.
-                _ => None,
-            });
-        Ok(changes.collect())
+        let first = self.record(&first_of(), params![stream, kind])?;
+        let created = first.map(|(_, record)| record.event);
+        match (created, stored) {
+            (None, None) => Ok(None),
+            (
+                Some(Event::OwnerProfileChanged(OwnerProfileChanged::Created { install_id })),
+                Some(stored),
+            ) if stored == canonical_text(install_id.as_bytes()) => Ok(Some(install_id)),
+            _ => Err(ReadError(Cause::NotTheOwnerOfTheJournal)),
+        }
     }
 
     /// The record that this query for one of `STORED_ROWS` finds, with its `seq`.
@@ -176,6 +182,14 @@ fn newest_of() -> String {
     )
 }
 
+/// The first of `STORED_ROWS` with a stream and a type, found as the newest one is.
+fn first_of() -> String {
+    format!(
+        "SELECT * FROM ({STORED_ROWS}) WHERE stream = ?1 AND type = ?2 \
+         ORDER BY stream_seq LIMIT 1"
+    )
+}
+
 /// All of `STORED_ROWS` with a stream and a type, found in their order through the index of the
 /// streams.
 fn all_of() -> String {
@@ -195,6 +209,9 @@ pub struct ReadError(Cause);
 #[derive(Debug)]
 enum Cause {
     Configuration(rusqlite::Error),
+    Owner(rusqlite::Error),
+    /// Or only one of the two has an owner.
+    NotTheOwnerOfTheJournal,
     Journal(rusqlite::Error),
     /// The fields of the row do not give the checksum that is stored with them.
     Checksum {
@@ -210,6 +227,10 @@ impl fmt::Display for ReadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.0 {
             Cause::Configuration(error) => write!(f, "cannot read the configuration: {error}"),
+            Cause::Owner(error) => write!(f, "cannot read the table of the owner: {error}"),
+            Cause::NotTheOwnerOfTheJournal => {
+                f.write_str("the table of the owner does not name the owner of the journal")
+            }
             Cause::Journal(error) => write!(f, "cannot read the journal: {error}"),
             Cause::Checksum { seq } => write!(f, "the checksum of journal row {seq} is wrong"),
             Cause::NotARecord { seq, error } => write!(
@@ -227,8 +248,8 @@ mod tests {
     use super::*;
     use crate::journal::{CHECKPOINT_THRESHOLD, JournalWriter, Row};
     use crate::open::write_connection;
-    use intellect_core::event::{ConfigCause, ConfigVersionApplied, Event};
-    use intellect_core::id::{EventId, InstallId};
+    use intellect_core::event::{ConfigCause, ConfigVersionApplied, UpdateStateChanged};
+    use intellect_core::id::EventId;
     use intellect_core::time::{MonoNs, TsNs};
     use std::fs;
     use std::path::PathBuf;
@@ -503,39 +524,66 @@ mod tests {
     }
 
     #[test]
-    fn the_owner_changes_of_the_journal_come_in_their_order_and_without_any_other_record() {
+    fn the_owner_is_that_of_the_table_and_a_table_that_lost_them_is_no_first_start() {
         let temp = Temp::new("owner");
         let dir = DataDir::open(Some(&temp.0)).unwrap();
         let writer = JournalWriter::start(&dir, CHECKPOINT_THRESHOLD).unwrap();
         let reader = temp.reader().unwrap();
-        assert_eq!(reader.owner_changes().unwrap(), []);
+        writer.append(record(1, 7)).unwrap();
+        let last = writer.append(record(2, 7)).unwrap();
+        writer.wait_durable(last).unwrap();
+        assert_eq!(reader.owner().unwrap(), None);
         let install_id = 0x019b_76da_a87b_7f5a_875c_0000_0000_0099_u128.to_be_bytes();
         let install_id = InstallId::from_bytes(install_id).unwrap();
-        let changes = [
-            OwnerProfileChanged::Created { install_id },
-            OwnerProfileChanged::RecoveryCodeConfirmed,
-            OwnerProfileChanged::PasswordChanged,
-            OwnerProfileChanged::RecoveryCodeConfirmed,
-        ];
-        for (number, change) in (1..).zip(changes) {
-            writer.append(record(number, 7)).unwrap();
-            let owner = Record {
+        let created = OwnerProfileChanged::Created { install_id };
+        let confirmed = OwnerProfileChanged::RecoveryCodeConfirmed;
+        // The first start writes its build into the same stream before there is an owner.
+        let build = "7".to_owned();
+        for (number, event) in [
+            (
+                3,
+                Event::UpdateStateChanged(UpdateStateChanged::Installed { build }),
+            ),
+            (4, Event::OwnerProfileChanged(created)),
+            (5, Event::OwnerProfileChanged(confirmed)),
+        ] {
+            let system = Record {
                 stream: Stream::System,
-                event: Event::OwnerProfileChanged(change),
-                ..record(number + 100, 8)
+                event,
+                ..record(number, 8)
             };
-            writer.append(owner).unwrap();
+            writer.append(system).unwrap();
         }
         writer.shutdown().unwrap();
-        assert_eq!(reader.owner_changes().unwrap(), changes);
+        assert_eq!(reader.owner().unwrap(), Some(install_id));
 
         let index = "SEARCH journal USING INDEX sqlite_autoindex_journal_2 (stream=?)";
-        assert_eq!(plan(&reader, &all_of(), params!["system", 2]), [index]);
+        assert_eq!(plan(&reader, &first_of(), params!["system", 2]), [index]);
         let writer = write_connection(&temp.file()).unwrap();
-        let sql = "DROP TRIGGER journal_no_update; UPDATE journal SET mono_ns = 7 WHERE seq = 6";
-        writer.execute_batch(sql).unwrap();
-        let error = reader.owner_changes().unwrap_err().to_string();
-        assert_eq!(error, "the checksum of journal row 6 is wrong");
+        let other = "the table of the owner does not name the owner of the journal";
+        for (change, message) in [
+            ("UPDATE owner_profile SET install_id = 'x'", other),
+            // A whole id, but not theirs: the last digit is another one.
+            (
+                "UPDATE owner_profile SET install_id = '019b76da-a87b-7f5a-875c-000000000098'",
+                other,
+            ),
+            ("DELETE FROM owner_profile", other),
+            (
+                "DROP TRIGGER journal_no_delete; DELETE FROM journal WHERE type = 2; \
+                 INSERT INTO owner_profile \
+                 VALUES (1, '019b76da-a87b-7f5a-875c-000000000099', 1, 1, NULL, 0, 1)",
+                other,
+            ),
+            (
+                "DROP TABLE owner_profile",
+                "cannot read the table of the owner: ",
+            ),
+        ] {
+            writer.execute_batch(change).unwrap();
+            let error = reader.owner().unwrap_err().to_string();
+            assert!(error.starts_with(message), "{change}: {error}");
+        }
     }
 
     /// The record of configuration version `number`, with a key of this byte.

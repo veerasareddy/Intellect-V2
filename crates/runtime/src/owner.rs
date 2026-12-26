@@ -60,7 +60,7 @@ struct SignIn {
 }
 
 impl Owner {
-    /// `install_id` is that of the owner in the journal, which alone says whether there is one.
+    /// `install_id` is that of `Reader::owner`, which alone says whether there is an owner.
     pub fn new(
         core: ToCore,
         clock: Arc<dyn Clock>,
@@ -527,17 +527,22 @@ mod tests {
             self.clock.set(TsNs(ts + ns), MonoNs(mono + ns));
         }
 
+        /// Those that the commands have journaled. No test sends a hundred.
         fn changes(&self) -> Vec<OwnerProfileChanged> {
             let reader = Reader::open(&self.temp.0).unwrap();
-            reader.owner_changes().unwrap()
+            let change = |command| {
+                let key = format!("{command:064x}").parse().unwrap();
+                match reader.record_by_key(&key).unwrap()?.1.event {
+                    Event::OwnerProfileChanged(change) => Some(change),
+                    _ => None,
+                }
+            };
+            (1..100).filter_map(change).collect()
         }
 
-        /// That of the one owner in the journal.
         fn install_id(&self) -> InstallId {
-            match self.changes()[..] {
-                [OwnerProfileChanged::Created { install_id }, ..] => install_id,
-                ref other => panic!("{other:?}"),
-            }
+            let reader = Reader::open(&self.temp.0).unwrap();
+            reader.owner().unwrap().unwrap()
         }
 
         fn item(&self) -> Value {

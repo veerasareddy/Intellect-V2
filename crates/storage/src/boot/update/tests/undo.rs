@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::boot::{first_fault, sound};
-use intellect_core::event::OwnerProfileChanged;
+use intellect_core::event::ModeChanged;
 
 /// A start whose check fails, because the stored settings do not fit.
 fn failing(build: Option<&str>) -> Start<'_> {
@@ -36,7 +36,7 @@ fn journal_more(temp: &Temp, count: u64) {
         let mut key = [7; 32];
         key[..8].copy_from_slice(&number.to_be_bytes());
         let key = IdempotencyKey::from_bytes(key);
-        let event = Event::OwnerProfileChanged(OwnerProfileChanged::PasswordChanged);
+        let event = Event::ModeChanged(ModeChanged::Resume);
         let more = record(50_000 + number, Stream::System, key, event);
         writer.append(more).unwrap();
     }
@@ -109,7 +109,7 @@ fn t_fsm_337_what_goes_back_is_what_this_start_found() {
     // The later build fails on the schema of this one, and then this build fails too.
     let schema = |temp: &Temp| temp.live().0;
     later.open(&temp).0.unwrap_err();
-    assert_eq!((schema(&temp), temp.copies().len()), (2, 2));
+    assert_eq!((schema(&temp), temp.copies().len()), (MAIN.len(), 2));
     failing(Some(BUILD)).open(&temp).0.unwrap_err();
     assert_eq!((schema(&temp), temp.copies().len()), (1, 2));
 
@@ -123,12 +123,7 @@ fn t_fsm_360_a_copy_never_takes_the_place_of_newer_records() {
     let modified: Use = &|temp| {
         // The build of a changed tree has the name of a known one and brings a migration.
         Start::of(BUILD).run(temp).unwrap();
-        temp.edit("DROP TABLE update_state; PRAGMA user_version = 1");
-        let table = format!(
-            "CREATE TABLE update_state (id INTEGER PRIMARY KEY, installed_build TEXT NOT NULL);
-             INSERT INTO update_state VALUES (1, '{BUILD}')"
-        );
-        let migrations = [MAIN[0].clone(), M::up(&table)];
+        let migrations = changed_tree(temp);
         let start = Start {
             migrations: &migrations,
             ..Start::of(BUILD)
@@ -558,7 +553,7 @@ fn t_fsm_337_a_copy_two_schemas_older_goes_back() {
         ..later
     };
     not_put_back.open(&temp).0.unwrap_err();
-    assert_eq!(temp.live().0, 3);
+    assert_eq!(temp.live().0, migrations.len());
     assert_not_updated(&temp, later.open(&temp).0, &before);
 }
 
@@ -567,7 +562,7 @@ fn t_fsm_337_a_copy_two_schemas_older_goes_back() {
 fn t_fsm_337_of_two_copies_with_the_same_records_the_newest_schema_goes_back() {
     let (temp, _) = migrated("newest-schema");
     let before = temp.live();
-    assert_eq!(before.0, 2);
+    assert_eq!(before.0, MAIN.len());
     let migrations = one_more();
     let later = Start {
         migrations: &migrations,
@@ -580,11 +575,12 @@ fn t_fsm_337_of_two_copies_with_the_same_records_the_newest_schema_goes_back() {
 #[test]
 fn t_fsm_337_the_copy_with_the_records_of_the_file_goes_back_and_not_the_newest_schema() {
     let (temp, before) = migrated("newest-records");
-    // Another build left schema 3, and a copy of schema 2 is there with fewer records.
-    temp.edit("PRAGMA user_version = 3");
+    // Another build left a newer schema, and a copy of this one is there with fewer records.
+    let schema = MAIN.len();
+    temp.edit(&format!("PRAGMA user_version = {}", schema + 1));
     let old = Temp::new("newest-records-old");
-    old.write(&MAIN[..2], 1..=60, false);
-    let name = format!("before-update_schema-2_seq-60_by-{EARLIER}.db");
+    old.write(MAIN, 1..=60, false);
+    let name = format!("before-update_schema-{schema}_seq-60_by-{EARLIER}.db");
     fs::copy(old.0.intellect_db(), temp.0.backups().join(name)).unwrap();
     let migrations = one_more();
     let later = Start {

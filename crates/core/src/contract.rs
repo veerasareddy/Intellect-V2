@@ -1,6 +1,6 @@
 //! The identity of an option, and what is keyed on it (05 §1, §ContractId, §1b).
 
-use crate::id::TradeId;
+use crate::id::{TradeId, canonical_text};
 use crate::num::{CurrencyCode, Multiplier, Px};
 use crate::scope::{AccountRef, OptionClass, ScopeError, UnderlyingId, VenueId};
 use crate::stored::{native_id, stored_as_text};
@@ -269,6 +269,13 @@ pub struct ExposureKey {
     pub holding: Holding,
 }
 
+impl ExposureKey {
+    /// The canonical form `venue:environment:account_number:holding`, not masked.
+    pub fn full_text(&self) -> String {
+        format!("{}:{}", self.account.full_text(), self.holding)
+    }
+}
+
 /// The canonical form with the account number masked, so it is no key.
 impl fmt::Display for ExposureKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -281,6 +288,14 @@ impl fmt::Display for ExposureKey {
 pub struct AllocationId {
     pub exposure: ExposureKey,
     pub trade_id: TradeId,
+}
+
+impl AllocationId {
+    /// The canonical form `exposure#trade`, with the whole account number and the whole id.
+    pub fn full_text(&self) -> String {
+        let trade_id = canonical_text(self.trade_id.as_bytes());
+        format!("{}#{trade_id}", self.exposure.full_text())
+    }
 }
 
 /// For people only: the account is masked and the trade is its six characters.
@@ -786,11 +801,15 @@ mod tests {
             ),
         ] {
             assert_eq!(exposure.to_string(), shown);
+            let full = shown.replace("••••4567", "DU1234567");
+            assert_eq!(exposure.full_text(), full);
             for (last, characters) in [(1, "T-000001"), (2, "T-000002")] {
                 let exposure = exposure.clone();
                 let trade_id = trade(last);
                 let id = AllocationId { exposure, trade_id };
                 assert_eq!(id.to_string(), format!("{shown}#{characters}"));
+                let uuid = format!("00000000-0000-7000-8000-00000000000{last}");
+                assert_eq!(id.full_text(), format!("{full}#{uuid}"));
                 assert!(!format!("{id:?}").contains("1234567"));
                 allocations.insert(id);
             }
