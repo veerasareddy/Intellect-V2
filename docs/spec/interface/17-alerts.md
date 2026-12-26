@@ -116,7 +116,7 @@ query: nothing is deleted, here or in the journal.
 | `position.exit_not_closed` | CRITICAL | critical | in-app, Telegram, email | that the position is closed or protected; the message names what still rests and what the owner can do |
 | `position.owner_managed_at_expiry` | CRITICAL | critical | in-app, Telegram, email | that Intellect will sell the position |
 | `protection.over` | CRITICAL | critical | in-app, Telegram, email | — |
-| `order.unknown` | CRITICAL | critical | in-app, Telegram, email | rejection, or that the order is dead |
+| `order.unknown` | CRITICAL | critical | in-app, Telegram, email | rejection, or that the order is dead; for a sell the message says that no second sell is placed beside it until its fate is known, that the position can be without a stop for that time or, when nothing is held, that the sell can still fill and leave the account short, and to look at the orders in the broker's own app (ADR-0055) |
 | `order.late_fill_after_resolution` | CRITICAL | critical | in-app, Telegram, email | that the earlier resolution was right |
 | `mode.started_safe` | INFO | info | in-app, Telegram | that automated entries are running |
 | `order.marketable_not_filled` | CRITICAL | critical | in-app, Telegram | that the order was rejected or will fill |

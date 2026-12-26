@@ -80,7 +80,8 @@ lock and leaves no request (08 T-FSM-325, T-FSM-326).
 - **One bridge.** The UI talks to the engine only through the Tauri commands and events that
   `desktop` maps from the `api` crate (19). `desktop` holds no business logic (REQ-API-010).
 - **Allowlist.** The bridge is granted to the app's own window only, and only for the operations
-  of 19 that the build serves and the three transport calls of 19 §5. No capability beyond those operations is granted to the web view. The allowlist is
+  of 19 that the build serves and the four transport calls of 19 §5: `subscribe`, `unsubscribe`, `resync` and
+  `heartbeat` (ADR-0055). No capability beyond those operations is granted to the web view. The allowlist is
   enforced by the shell, not only written down: a call that it does not name, from any window,
   is refused before it reaches a handler, and a test proves it (T-SEC-002). A topic is
   carried so that the window needs no general event permission (the "events" of REQ-API-010 are
@@ -216,7 +217,7 @@ resting orders there. A resting sell that fills later would sell what is already
 | Test | Proves |
 |---|---|
 | T-SEC-001 | The stored password and the stored recovery code are Argon2id hashes with the stated parameters; the delay applies from the fifth failure in a row, counts every kind of entry, never grows and is cleared by a correct entry or a restart; TOTP is checked when enabled, is stored only after a first valid code, and a code is accepted once; every rule of §2 and §5 for the first run, the store and the recovery code (scenario 104 of 26); the app ends, another data folder gets its own owner, broker, alert chat and backup key and removes them again, and the first folder comes back → no item of it was read, replaced or deleted, and only its own password opens it |
-| T-SEC-002 | The running app has no listening socket; the allowlist equals the operations of 19 that the build serves plus the three transport calls of 19 §5; a call the allowlist does not name is refused before any handler; a page from another origin cannot load in the window or call the bridge |
+| T-SEC-002 | The running app has no listening socket; the allowlist equals the operations of 19 that the build serves plus the four transport calls of 19 §5; a call the allowlist does not name is refused before any handler; a page from another origin cannot load in the window or call the bridge |
 | T-SEC-003 | No secret appears in any file, journal record, database, log, support bundle or config bundle (scan after a full scenario run with known secret values) |
 | T-SEC-004 | A release artefact contains no database file; every shipped data file is plain and versioned |
 | T-SEC-005 | An installer or update whose signature or manifest does not verify is refused; an OWNER BUILD is marked as such and is absent from the update manifest |

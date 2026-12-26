@@ -147,6 +147,7 @@ the documented behaviour and fails safe if the venue behaves otherwise.
 | Both | An order that ended reports its final filled quantity (ADR-0041) | T-CONF-005, T-CONF-007 | Terminal evidence needs every execution up to that quantity in the ledger (T-FSM-256). A venue that reports none is asked for its execution history before the order counts as dead |
 | IBKR | The quantity of a modify is the order's total, fills included | T-CONF-003 | An amend sends filled + desired remaining, never the remaining alone. The executable quantity of the order is counted from the venue's total (T-FSM-146, REQ-PRT-015) |
 | tastytrade | Fees arrive later, as transactions, not on the fill | T-CONF-013 | A fill carries no final fee. The receipt stays PROVISIONAL until the fee transactions arrive or the fee timeout passes (T-FSM-017); a later fee revises it (T-FSM-018) |
+| tastytrade | Not known: what the broker sends when the owner replaces an order of the engine in the broker's own app (ADR-0055) | T-CONF-008 | How the engine reads the end of the old id. The engine has sent no change then, so it would take that end for the end of the order while the new order works (08 §Order, "Which end is the end of the order"). The run records whether the old id ends as replaced or as cancelled, whether the new id names the old one or carries our reference, and which of the two messages comes first. The rule is written with the tastytrade adapter (27, M5), after that run |
 
 ## 6. Data licences and entitlements (REQ-MD-024, REQ-MD-016)
 

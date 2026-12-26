@@ -211,18 +211,19 @@ The diagram shows the usual paths. The table is complete.
 | CANCEL_PENDING | Nothing settles the cancel within the venue ack timeout (`venue.{venue}.ack_timeout_ms`), counted from its release; for the old order of a replacement also at `protection.replace_gap_max_ms`, when that comes first (§Protection, REPLACING) | UNKNOWN(`CANCEL_UNANSWERED`), with CRITICAL `order.unknown` at once. The order is queried. It can still fill, it counts everywhere, and no second cancel is sent while it is UNKNOWN | T-FSM-248 |
 | ACKED | Amend sent | REPLACE_PENDING | T-FSM-036 |
 | PARTIAL | Amend sent | REPLACE_PENDING, with its filled qty | T-FSM-245 |
-| REPLACE_PENDING | Venue confirms amend | ACKED, or PARTIAL when a part has filled (new price/qty). A new host id issued by the venue is appended to the order's list; the order stays one Intellect order (05 §1a) | T-FSM-037 |
-| REPLACE_PENDING | Neither a confirmation nor a rejection of the change within the venue ack timeout (`venue.{venue}.ack_timeout_ms`) | REPLACE_PENDING, and the order is queried by the strongest certified lookup. New terms working → ACKED or PARTIAL (new price/qty). Old terms working → ACKED or PARTIAL (old price/qty) + reason, and the change is **unsettled**: it can still take effect (below). Filled or terminal → FILLED, CANCELLED, REJECTED or EXPIRED. No answer, or an answer that does not name the order → UNKNOWN(`CHANGE_UNANSWERED`): no second change is sent, the order counts as executable at max(old, new) remaining and keeps its reservation | T-FSM-232 |
-| REPLACE_PENDING | Venue rejects the amend with a code of the certified amend list (31 §5a; for example IBKR Error 201) | ACKED, or PARTIAL when a part has filled (old price/qty) + `CHANGE_REFUSED`: the order goes on as it was | T-FSM-038 |
+| REPLACE_PENDING | Venue confirms amend | ACKED, or PARTIAL when a part has filled (new price/qty). A new host id issued by the venue is appended to the order's list; the order stays one Intellect order (05 §1a). After an end that can be the end of the order, when still no id counts: REPLACE_PENDING, and the order is asked for ("Which end is the end of the order", below; ADR-0055) | T-FSM-037 |
+| REPLACE_PENDING | Neither a confirmation nor a rejection of the change within the venue ack timeout (`venue.{venue}.ack_timeout_ms`), or only one that left the order in REPLACE_PENDING | REPLACE_PENDING, and the order is queried by the strongest certified lookup. New terms working → ACKED or PARTIAL (new price/qty). Old terms working → ACKED or PARTIAL (old price/qty) + reason, and the change is **unsettled**: it can still take effect (below). Filled or terminal → FILLED, CANCELLED, REJECTED or EXPIRED. No answer, or an answer that does not name the order → UNKNOWN(`CHANGE_UNANSWERED`): no second change is sent, the order counts as executable at max(old, new) remaining and keeps its reservation | T-FSM-232 |
+| REPLACE_PENDING | Venue rejects the amend with a code of the certified amend list (31 §5a; for example IBKR Error 201) | ACKED, or PARTIAL when a part has filled (old price/qty) + `CHANGE_REFUSED`: the order goes on as it was. After an end that can be the end of the order, when still no id counts: REPLACE_PENDING without that reason, and the order is asked for ("Which end is the end of the order", below; ADR-0055) | T-FSM-038 |
 | REPLACE_PENDING | The order fills completely before the venue answers the change | FILLED (terminal) | T-FSM-246 |
 | ACKED or PARTIAL | A cancel or a change that was decided is withdrawn by the trading core before its release, because its record did not become durable in time (10 §2), the venue cannot be reached, or nothing asks for it any more (a new price, and an exit is decided) | ACKED or PARTIAL, as it was: the order still counts everywhere and keeps its reservation. The cancel or change is decided again, with a new identifier, while its reason stands. The order is looked up once, and the answer is journaled as its state (10 §2) | T-FSM-252 |
 | SUBMITTING, ACKED, PARTIAL or REPLACE_PENDING | The venue cancels the order and the engine had not asked for it | CANCELLED (terminal) + the venue's reason | T-FSM-247 |
+| ACKED or PARTIAL | The venue has reported an end that can be the end of the order, or a late answer to a change makes one of an earlier end ("Which end is the end of the order", below). From then on, for the venue ack timeout (`venue.{venue}.ack_timeout_ms`), no answer to a question that was asked after it says whether the order works or has ended (ADR-0055) | UNKNOWN(`CHANGE_UNANSWERED`), with CRITICAL `order.unknown` at once. The order is queried. It can still fill and counts everywhere, but it is no cover | T-FSM-366 |
 | ACKED or PARTIAL | The order sync of a venue in SYNCING, or a reconciliation, does not find the order | UNKNOWN(NOT_FOUND) | T-FSM-250 |
 | SUBMITTING, ACKED, PARTIAL, CANCEL_PENDING, REPLACE_PENDING, UNKNOWN or UNKNOWN_OWNER_ACKNOWLEDGED | The venue reports the order ended, and its final filled quantity is above the executions in the ledger. Or it reports FILLED with fewer contracts than the order has, while it does not name that number as the whole quantity and no change explains it (ADR-0053) | UNKNOWN(`EXECUTIONS_MISSING`), or UNKNOWN_OWNER_ACKNOWLEDGED when it was that: still counted. The execution history is asked at once | T-FSM-256 |
 | SUBMITTING, ACKED, PARTIAL, CANCEL_PENDING, REPLACE_PENDING, UNKNOWN or UNKNOWN_OWNER_ACKNOWLEDGED | A code or a message for the order that is on none of the venue's certified lists | The same state. It is logged with the venue's text. It rejects nothing and starts no retry, and every timer runs on | T-FSM-253 |
 | ACKED, PARTIAL, CANCEL_PENDING or REPLACE_PENDING | The venue reports the order filled completely, every execution up to its final filled quantity is in the ledger, and the engine still counted more, because an increase was pending or unsettled. The answer to a query that a refused cancel or an unanswered change has started is settled by the row of that query | FILLED (terminal): the increase never took effect | T-FSM-306 |
 | ACKED, PARTIAL, CANCEL_PENDING or REPLACE_PENDING | The venue confirms the pending or unsettled change to a smaller total quantity, or a query or a status shows it in force (fills included); the executions in the ledger are that total or more, and the venue counts none that the ledger lacks | FILLED (terminal). This row goes before the rows of a confirmed and of an unanswered change, and before "A late answer to a change" below | T-FSM-361 |
-| UNKNOWN or UNKNOWN_OWNER_ACKNOWLEDGED | A query or a late report of the venue shows the order working | ACKED, or PARTIAL when a part has filled. A change that was sent before and that the shown terms do not carry is unsettled (below) | T-FSM-039 |
+| UNKNOWN or UNKNOWN_OWNER_ACKNOWLEDGED | A query or a late report of the venue shows the order working | ACKED, or PARTIAL when a part has filled. A change that was sent before and that the shown terms do not carry is unsettled (below). After an end that can be the end of the order, a report that answers no question changes nothing while no id counts ("Which end is the end of the order", below; ADR-0055) | T-FSM-039 |
 | UNKNOWN or UNKNOWN_OWNER_ACKNOWLEDGED | A query or late reports show the order filled completely | FILLED (executions recovered from history) | T-FSM-040 |
 | UNKNOWN or UNKNOWN_OWNER_ACKNOWLEDGED | An execution for the order arrives and does not complete it | The same state for the remaining quantity; the execution is applied | T-FSM-254 |
 | UNKNOWN or UNKNOWN_OWNER_ACKNOWLEDGED | Query finds nothing (NOT_FOUND) | The same state (NOT_FOUND, attempt n): reservations, quarantine and executable-quantity counting kept; alert `order.unknown`, CRITICAL after `order.unknown_escalate_s` | T-FSM-041 |
@@ -276,7 +277,12 @@ has the list.
 **What the venue shows (ADR-0051).** An order counts the largest of three quantities, less what has filled: the
 one in force, the one asked for and the one that the venue shows for it. A report with more contracts raises
 the count and the reservation at once, in every state in which the order can still fill, UNKNOWN included. A
-report with fewer frees nothing by itself. As cover (13 §1, §6) the order counts no more than the venue last showed.
+report with fewer frees nothing by itself.
+
+As cover (13 §1, §6) the order counts the smallest of three quantities, less what has filled: the one in force, the
+one of a change that has left and is not settled, and the one that the venue last showed (ADR-0055). Only what the venue
+showed for an id that can still work is meant there ("Which end is the end of the order", below). When it has shown two
+such ids working, the smaller quantity is the cover.
 
 **Terminal with evidence (ADR-0041).** REJECTED, CANCELLED and EXPIRED need two things: the venue's own
 status for the order, and in the ledger every execution up to the final filled quantity which that
@@ -302,7 +308,8 @@ increase can still take effect (ADR-0053).
 **An unsettled change (ADR-0041).** A query that shows the old terms proves that a change has not taken
 effect yet. It does not prove that it never will. Until the venue confirms or refuses the change, or
 the order is terminal:
-- the order counts max(old, new) remaining, in every sum;
+- the order counts max(old, new) remaining, in every sum of what can still fill. As cover it counts the smaller one
+  ("What the venue shows", above; ADR-0055);
 - it is complete only when the venue says so, not when the old quantity has filled. When the executions
   reach the old quantity, the order is queried at once, and a cancel or a change that is refused then
   asks the same question (T-FSM-306);
@@ -344,10 +351,43 @@ and the restart treats it as UNKNOWN(`POSSIBLY_SENT`) (T-FSM-145).
 
 **Native identities.** An order may hold several host ids (05 §1a). A status or an execution that
 carries any of them is applied to the order. Where a row says "native identity" it means the whole
-list. The end of one host id ends the order only when no other id of the list can still work and no change
-that can bring a new id is pending or unsettled. Otherwise the order is asked for (ADR-0053): a replaced id ends
-while the order works on, and its end can arrive before the new id is known. The answer to that question ends the
-order when it shows the newest id that the engine knows as ended (T-FSM-232). The end of an older id ends nothing.
+list.
+
+**Which end is the end of the order (ADR-0053, ADR-0055).** Where a change gives the order a new id, the old id ends
+while the order works on, and its end can arrive before the new id is known. So the engine keeps for each id whether
+it can still work. An id can no longer work in three cases: the venue has reported its end; the venue has confirmed a
+change and named the new id that takes its place; or the venue has refused a change, and it is the new id that this
+change would have had. Every other id can still work, also when a restart cannot tell it from the records. Which id the
+engine learnt last says nothing.
+- **The end of an id ends the order** only when none of its ids can still work and none can be missing. One can be
+  missing while a change that can bring a new id is pending or unsettled, and after a change that was confirmed
+  without its new id, until the confirmation, or the answer to a question that was asked after it, names it. Where an order keeps its id through a change, none is ever missing,
+  and the end of that id ends the order. That is so where `lookup` is `BY_NATIVE_ID` (05 §1a).
+- **An end that names no id** ends the order only while the list has no more than one id and none can be missing.
+- **Once a change of the order has left,** an end ends it only when it names the id that the venue last confirmed or
+  showed working. An execution does not show that. An end without an id, or with an id that the engine hears of for the
+  first time in it, ends nothing. This is one condition more; the others stay. Where the order keeps its id, nothing
+  changes.
+- **Every other end ends nothing,** and the order is asked for at once. The answer speaks of the whole order (05 §1a). It
+  ends the order (T-FSM-232) when the id that it shows as ended was neither replaced by a new id that the venue has
+  named nor that of a refused change.
+- **An end that can be the end of the order** is one that ends nothing and after which no other id counts. Another id
+  counts here only when it can still work and the venue has confirmed it or shown it working since the last start. Once a
+  change was confirmed without its new id, no earlier id counts. After an end that names no id, none counts. After such an
+  end a sell must not go on as cover for ever:
+  - In ACKED and PARTIAL the order becomes UNKNOWN when no answer comes in time (T-FSM-366). In REPLACE_PENDING and
+    CANCEL_PENDING the state's own time runs.
+  - When a change is confirmed or refused, or a report that answers no question shows an id working, it is judged again
+    whether an id counts; the one that a confirmation names is judged too. If none counts, the confirmation, the refusal
+    or the report does not show that the order works, also not in UNKNOWN, and it does not end the order. Only the answer to a question that was asked after the end settles it.
+- **What the owner reads.** While nobody knows it, never that the order still works as it was. So the texts of
+  `CHANGE_REFUSED` and `CHANGE_UNANSWERED` (05 §5) are not shown after such an end, and one that stands beside the order
+  goes; until the answer the order shows no reason. In UNKNOWN, also after T-FSM-232, `CHANGE_UNANSWERED` is only the name
+  of the cause, and its text is not shown. The owner reads the alert `order.unknown` (17 §3) instead, and at what waits
+  or is refused because of the order its own reason: `PROTECTION_STATE_UNKNOWN` for the protection,
+  `MARKET_SELL_REFUSED_LIVE_SELL` for an exit, `ORDER_UNKNOWN` for an entry.
+- **The terms that an end names raise no quantity:** nothing more fills under an id that has ended. A filled quantity
+  above the ledger counts as always, and the execution history is asked for it.
 
 **No timeout-based abandonment (REQ-A-026, review B04).** Absence from an open-order query
 never proves an order was not accepted. NOT_FOUND and PROVEN_NOT_ACCEPTED are different
@@ -803,7 +843,7 @@ configuration (19 §4). No section has a machine or a version number of its own.
 | From | Event | To | Test |
 |---|---|---|---|
 | — | Draft saved | DRAFT | T-FSM-101 |
-| DRAFT | Validation of the whole draft passes (schema, bounds, cross-field, venue capability) | VALIDATED | T-FSM-102 |
+| DRAFT | Validation of the whole draft passes (schema, bounds, the settings that depend on each other (18 §Manifest entry format), venue capability) | VALIDATED | T-FSM-102 |
 | DRAFT | Validation fails for any value of the draft, or the draft changes nothing. A draft that carries `mode.environment`, `mode.dry_run.paper` or `mode.dry_run.live` fails it: only the mode commands write these fields (REQ-A-005) | REJECTED(reason): no version is made and no value of the draft is applied | T-FSM-103 |
 | VALIDATED | Apply: one `ConfigVersionApplied` record for the whole draft, journaled at once whatever the classes of its fields | APPLIED: a new version, the latest. Each field it changes takes effect by its class (the table below). When the commit returns an error the outcome is REJECTED(`HALTED_RESUME_REQUIRED`), not confirmed: the version is not in force until a Resume or the next start finds its record stored (10 §2) | T-FSM-104 |
 | APPLIED | Newer version applied | SUPERSEDED | T-FSM-105 |

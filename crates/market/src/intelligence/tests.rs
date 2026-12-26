@@ -1829,16 +1829,16 @@ fn a_reason_is_said_in_words() {
                 have: 3,
                 of: 22,
             },
-            "the open interest is known for 3 of 22 options, and the figure needs them all",
+            "the open interest is missing for 19 of 22 options",
         ),
         (
             Unknown::Warming { ready: 2, of: 7 },
-            "warming: 2 of 7 strikes have a delta and a complete history, \
+            "not enough data yet: 2 of 7 strikes have a delta and a complete history, \
              and at least 4 are needed",
         ),
         (
             Unknown::FewBars { have: 12 },
-            "warming: the strikes have 12 two-minute bars of today in common, and 35 are needed",
+            "not enough data yet today: 12 of the 35 two-minute bars needed",
         ),
         (
             Unknown::FewDays { have: 1 },

@@ -1,7 +1,7 @@
 # 25 — Release
 
 One desktop app, one installer per target, one release channel. The engine is inside the app
-(ADR-0025), so there is nothing else to install, start or keep in step.
+(ADR-0025), so there is nothing else to install, start or keep in step. §1 names what a Linux system must have for it.
 
 ## 1. Installers (REQ-G-001, ADR-0025)
 
@@ -13,6 +13,11 @@ One desktop app, one installer per target, one release channel. The engine is in
 
 - Each installer is the Tauri app and nothing else. It registers no service, no launch agent
   and no system unit, and opens no port.
+- **What a Linux system must have (ADR-0055).** On Linux the app uses libraries of the system. The `.deb` names the
+  packages that it needs, and the system installs them with it. The `.AppImage` carries its own, except for three
+  that the system must have: `libegl1`, `libgles2` and `glycin-loaders`, the programs that read images (names of Ubuntu
+  26.04). It runs only on systems about as new as Ubuntu 26.04, because it needs glibc 2.43 or newer. No other
+  distribution has been tried.
 - The engine runs inside the app (REQ-REL-004). Closing the window hides it; the engine keeps
   running. Quit, Shutdown and Restart run the planned stop (08 §Platform mode), after the
   confirmation of 19 §4 where one is needed.
@@ -199,13 +204,14 @@ the OS keychain (REQ-SEC-003). A build without a version and a commit does not o
 says so and asks for a folder of its own with `--data-dir` (ADR-0053).
 
 **When no engine can start (ADR-0045).** A fault of the database or the disk keeps the app open and
-HALTED (04 §6). In five cases there is no engine at all, and the app opens its start screen with the
+HALTED (04 §6). In six cases there is no engine at all, and the app opens its start screen with the
 cause and the next step:
 
 | Case | The screen says |
 |---|---|
 | The folder or its lock file cannot be made or opened | Which folder, what the system answered, and to give Intellect access to it or free disk space and then open the app again |
 | Another Intellect process holds the folder and has not answered for 10 seconds (21 §3) | That it does not answer; that stops may not be running; to check open positions in the broker's own app now, and to cancel the resting orders of a position there before closing it; and that ending that process, or restarting the computer, frees the folder |
+| After a Restart, an Intellect process still holds the folder when the new one has waited 30 seconds (08 T-FSM-326, ADR-0055) | That Intellect did not start again, because the old Intellect still runs; that stops may not be running; what the case above says about open positions; how to end that process by the system's own means; and to open the app again then. The new process has touched nothing, and it ends when the screen is closed |
 | The database is damaged so far that not even the install id can be read (21 §5) | That the records cannot be read and no stop runs; to check open positions in the broker's own app now, and to cancel the resting orders of a position there before closing it; to keep the data folder as it is; which file in `backups/` is the newest, when there is one; and, until a restore has its text (§8), to move the folder away and start again with a new one |
 | `intellect.db` is not there, but `backups/` holds a copy or a backup of it (08 T-FSM-364, ADR-0053) | That the records are missing and no stop runs; to check and close open positions in the broker's own app, as in the case above; which file in `backups/` is the newest, from when it is, and that it can lack the newest records; to put `intellect.db` back if it was moved; and, until a restore has its text (§8), to move the whole folder away and start again with a new one |
 | The database is of a newer build, or a new build could not take the data over (§5) | What §5 says for the case |
