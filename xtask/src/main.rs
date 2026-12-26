@@ -36,7 +36,8 @@ subcommands:
                 needs Node, git and tauri-cli
   smoke <installer>
                 installs it as a user would, runs the self-check of the app and
-                removes it again; the app opens its window";
+                removes it again; the app opens its window; `README.md` says
+                what stays when it is killed";
 
 const NOT_FROM_CARGO: &str = "xtask: start it with `cargo xtask`";
 
