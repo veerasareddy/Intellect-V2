@@ -10,7 +10,7 @@ differs is only the two adapters at the edge: where quotes come from, and who fi
 | Live | Provider feed (11) | Broker | Real |
 | Paper | Provider feed | IBKR paper account | Real |
 | Dry Run | Provider feed; before M2 there is none, and `adapters::replay` takes its place (§4) | SimBroker | Real; with the replay feed its virtual clock |
-| Replay (session player, Preview) | `adapters::replay` | SimBroker | Virtual, at chosen speed |
+| Replay (session player, Preview) | `adapters::replay` | SimBroker | Virtual; the pace of the session player is in §5 |
 | Backtest | `adapters::replay` | SimBroker | Virtual, as fast as possible |
 
 There is no second implementation of a rule, in any language (REQ-UI-056).
@@ -121,7 +121,7 @@ paths of T-TEST-014 in M1 read the same session file with the same seed:
 | Path | How the engine is wired |
 |---|---|
 | Backtest | The wiring above: headless, one thread, as fast as possible |
-| Replay | The session player (§5), at a chosen speed |
+| Replay | The session player (§5) |
 | Dry Run | The app as the owner starts it, with its own threads and channels and Dry Run ON, fed by `adapters::replay` on its virtual clock instead of a provider, with a starting capital (§5) |
 
 From M2 on, a Dry Run on a provider feed is compared too, by replaying the session it recorded.
@@ -139,12 +139,19 @@ run and shown with every result of it. There is no default, and no screen propos
 is empty each time, also after a Decision that named a capital. The equity of the run follows from it
 (30 §3). Preview sizes nothing (19 §4) and needs none.
 
+**The pace of the session player (ADR-0055).** PLAY runs the virtual clock at the pace of a real one. PAUSE lets it stand.
+STEP gives every message of the next recorded moment, that is, every message with the next time in the file, and then the
+clock stands again; what a timer owes up to that moment happens too. There is no other speed. The same stretch gives the same journal,
+whether it is played or stepped through (§1).
+
 **Playing a session in the app (ADR-0045).**
 
 1. **Entering.** Loading a session needs every linked account flat (18 §Activation) and a platform that is
    not HALTED. Both are judged again when the old process is about to end. If a linked account is not flat
    then, for example after "Quit anyway", or the platform is HALTED, the new process starts normally instead
-   and says why the session was not loaded. LOAD is a Restart (08 §Platform mode): the shell gives the new
+   and says why the session was not loaded (`not_loaded` of the topic `player`, 19 §4). It does the same when the owner's data cannot be
+   copied or read (point 2), or would first have to be brought to the schema of this build. While a session is loaded no other one can be:
+   the owner leaves first, because the accounts and the safety state are read only by a normal start (ADR-0055). LOAD is a Restart (08 §Platform mode): the shell gives the new
    process the session, the starting capital and the choice of point 3, which are stored nowhere. The new process holds the lock on
    the data folder, connects no broker, and asks for the sign-in like every start. While a broker is linked,
    the banner of REQ-UI-005 adds on every page: "Your broker is not watched."
@@ -154,6 +161,14 @@ is empty each time, also after a Decision that named a capital. The equity of th
    owner's `intellect.db` is only read, once and before the run begins, and the owner's `emergency.log` is not touched. Nothing of
    the run enters either of them or a backup. The folder is removed on leaving, and at the next start of
    the app when it was left behind.
+   - **How it is read (ADR-0055).** The new process holds the lock on the data folder. It copies `intellect.db`, with its `-wal`
+     and `-shm` when they are there, into the folder of the run and opens only the copy as a database, never one of the owner's own files.
+     It does none of the steps of a normal start that write into them. The folder of the run is for its owner alone,
+     and the copy is removed as soon as the settings, the definitions and the install id are read, before the run begins.
+   - **What the run is (ADR-0055).** `run.json` beside the scratch database holds the session with its checksum, the starting
+     capital, what runs, the seed and the build. It goes with the folder.
+   - **The log (ADR-0055).** A run writes into the owner's `logs/`, and each of its lines carries the mark of the played session, so that none
+     reads like the owner's own trading.
 3. **What runs.** Every run is in the paper environment with Dry Run ON and the manual route SIM, whatever
    the copied settings say, so each order goes to the SimBroker. A recorded session runs with a copy of the owner's settings and ACTIVE definitions, in the
    scratch database. For the sample day the owner chooses when loading it: the shipped settings and

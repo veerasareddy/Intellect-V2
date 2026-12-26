@@ -15,6 +15,7 @@
 **Freeze renewed on 2026-12-25 (decision D-73):** with ADR-0051: thirteen places that the first engine parts found, on orders, expiry, bars and the replay, are exact.
 **Freeze renewed on 2026-12-25 (decision D-74):** with ADR-0052: twenty-two places that the ledger, the option figures, the journal and the lost answer of a broker brought up are exact.
 **Freeze renewed on 2026-12-25 (decision D-75):** with ADR-0053: twenty-nine places that the signals, the settlement, the orders with an unknown fate, the market thread and the update brought up are exact, and the owner has a way out of a short; and with ADR-0054: fifteen places that the protection, the tables and the settings brought up are exact, and target and stops count from one entry price.
+**Proposed, and not frozen:** ADR-0055, places that the session player, the link to the page, the ids of an order, the tables and the settings brought up. Its words stand in the text already, marked (ADR-0055). None of them holds before the owner freezes the record; until then the frozen words that the record names hold.
 
 A change to this specification needs a decision record, the owner's approval and a new freeze
 (`../adr/README.md`). Writing a result into a cell or a licence row of 31 is not such a change:

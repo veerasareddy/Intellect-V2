@@ -275,7 +275,7 @@ owner reads are the entry's `text`, written by the rule of 05 §5; a page adds n
 | `SECRET_STORE_UNAVAILABLE` | The computer's secret store is locked, missing or refuses | REQ-SEC-003, 21 §2 |
 | `OWNER_SECRET_MISSING` | The journal holds an owner and the store answers that it has no item for this install | REQ-SEC-001, 21 §5 |
 | `NOT_SIMULATOR_MODE` | The session player is asked to play, pause, step or leave with no session loaded | REQ-UI-046 |
-| `SESSION_LOADED` | A command that changes what the owner keeps is asked while a session is played (§4) | REQ-UI-046, 33 §5 |
+| `SESSION_LOADED` | A command that changes what the owner keeps, or the LOAD of another session, is asked while a session is played (§4) | REQ-UI-046, 33 §5 |
 | `REPLAY_NOT_FLAT` | A session is loaded while a linked account is not flat (18 §Activation) | REQ-UI-046, 33 §5 |
 | `ENGINE_STOPPED` | The engine ended before it answered; whether the command took effect is not known | REQ-A-018 |
 | `CONFIG_NOT_READABLE` | The stored configuration could not be read | REQ-CFG-003 |
@@ -325,6 +325,7 @@ owner reads are the entry's `text`, written by the rule of 05 §5; a page adds n
 | `INVALID_SPREAD_CLOSE_PRICE` | A spread close price is outside 0 … width plus tolerance | REQ-SPR-005 |
 | `LEG_EXPOSURE` | Spread entries are blocked on the account after a leg divergence | REQ-SPR-007 |
 | `CONFIG_VALIDATION_FAILED` | A config or Studio draft fails validation. A settings draft that carries `mode.environment` or a `mode.dry_run.*` field fails it (§4) | REQ-CFG-003, REQ-A-005 |
+| `JOURNAL_BUSY` | An apply, a rollback or an import of settings is not saved, because the journal writer took no more records at that moment. Nothing was changed, and the owner can save again (ADR-0055) | REQ-CFG-003, REQ-A-013 |
 | `RULE_UNSUPPORTED`, `RULE_PARAMETER_INVALID` | A definition uses a primitive or a value the catalogue does not allow | REQ-STU-003, REQ-STU-006 |
 | `PREVIEW_REQUIRED` | Apply names a draft that changed since its preview, or that no Preview has replayed | REQ-STU-006 |
 | `NO_SESSION_TO_REPLAY` | Preview of a draft while no stored session holds every instrument it reads | REQ-STU-006, 12 §9.5 |
@@ -369,8 +370,9 @@ the only ones about the owner, the brokers and the market that a locked app is g
 ```
 
 - `data_state` is answered from the moment the lock is taken. It is `READY` once step 1 of the start has
-  ended (04 §6), also when it ended in HALTED. Until then every other operation is refused with
-  `PLATFORM_NOT_READY`, and `owner`, `stops`, `alerts_waiting` and `sessions` are absent. Nobody can be
+  ended (04 §6), also when it ended in HALTED. Until then `owner`, `stops`, `alerts_waiting` and
+  `sessions` are absent, and every other operation is refused with `PLATFORM_NOT_READY`. Only `system.version` is
+  answered too, because the page asks it first and the answer needs none of the data (ADR-0055). Nobody can be
   signed in yet, so no other command is lost. A Quit asked before then is kept: the window says that it
   follows when the check has ended, and it is then handled like any other.
 - `state` of the owner is `NONE` on a first run and `SECRET_MISSING` when the code of the same meaning (§3)
@@ -748,7 +750,7 @@ Deltas, one per outcome. There are three:
   The journal records the replacement in the change line of this version (10 §3a).
 - **Rejected.**
   `{ "state": "REJECTED", "reason_code": "CONFIG_VALIDATION_FAILED", "evidence": { "target": "config", "problems": [ { "field": "backups.keep", "problem": "2 is outside the bounds 3 to 90" } ] } }`
-  With `CONFIG_VALIDATION_FAILED` no version was made. An apply that was accepted can also end
+  With `CONFIG_VALIDATION_FAILED`, and with `JOURNAL_BUSY` (§3), no version was made. An apply that was accepted can also end
   REJECTED with `HALTED_RESUME_REQUIRED`, when its record could not be confirmed as stored. The
   version is then not in force until the owner's Resume or the next start shows that it was stored
   (10 §2). When a Resume shows it, an outcome APPLIED that names the command follows. Until then
@@ -1025,26 +1027,29 @@ shipped ones, or a copy of the owner's. `SHIPPED` for a recorded session, and `O
 while no strategy of the owner is ACTIVE, are refused with `INVALID_SHAPE`. The first LOAD ends the
 first run (25 §2). A LOAD is refused with `REPLAY_NOT_FLAT` unless every linked account is flat
 (18 §Activation), and with `HALTED_RESUME_REQUIRED` while the platform is HALTED. The other actions
-without a loaded session are refused with `NOT_SIMULATOR_MODE` (REQ-UI-005, REQ-UI-046). LOAD and LEAVE
+without a loaded session are refused with `NOT_SIMULATOR_MODE` (REQ-UI-005, REQ-UI-046). A LOAD while a session is
+loaded is refused with `SESSION_LOADED`: the owner leaves first (33 §5, ADR-0055). LOAD and LEAVE
 restart the app, so they ask for the confirmation of a restart where it is needed and then carry its `token` (Stop, restart
 and kill switch).
 
 While a session is loaded, `orders.*`, `spreads.*`, `positions.*`, `market.set_focus` and
-`mode.set_kill_switch` act on the played session only, and `player.control`, `session.*`, `system.*`,
+`mode.set_kill_switch` act on the played session only, and `player.control` but for LOAD, `session.*`, `system.*`,
 `alerts.ack` (for the alerts of the run, 17 §1a) and `doctor.run` work as always. Every other command that
 changes something is refused with `SESSION_LOADED`.
 
 The `player` topic carries the loaded session, its kind, its starting capital, what `runs`, its position in
-time, whether it is playing, and whether a linked broker is not watched meanwhile (33 §5). The events drawer
-reads the `events` topic.
+time, whether it is playing, and whether a linked broker is not watched meanwhile (33 §5). When the last LOAD
+did not load its session (33 §5, point 1), the topic carries `not_loaded` instead: the reason with its evidence, in the form
+of a refusal. It stands until the next LOAD or the next start of the app, it is stored nowhere, and otherwise it is
+absent (ADR-0055). The events drawer reads the `events` topic.
 
 ## 5. Event topics (REQ-API-004)
 
 The operation `EVENT topic.name` publishes the topic `name`: the UI subscribes with the bare
 topic name, which every message carries.
 
-The bridge has three transport calls for topics. They carry no business meaning and belong to
-the bridge, not to an owner component:
+The bridge has three transport calls for topics, and the heartbeat of a page as a fourth (below). They carry no
+business meaning and belong to the bridge, not to an owner component:
 
 ```json
 { "op": "subscribe", "topics": ["mode", "safety", "positions", "orders", "quotes:SPX", "chain:SPX:20261112"] }
@@ -1063,12 +1068,16 @@ Event envelope:
 - Each topic has its own gap-free `seq`. A gap makes the UI send `resync` for that topic.
 - P&L-bearing topics are coalesced to at most 10 deltas per second (REQ-API-005).
 - A `heartbeat` message is sent every 2 s; the UI marks the engine link stale after 5 s and
-  shows the banner of REQ-UI-007.
+  shows the banner of REQ-UI-007. The message is `{ "v": 1, "kind": "heartbeat", "ts_ns": … }`, without `topic`, `seq`
+  and `data`. A page gets one for all its topics together, on the channel of its oldest subscription, and none while it has no
+  subscription. It is no message of that topic: it moves no `seq` and asks for no `resync` (ADR-0055).
 - **A page that no longer reads (ADR-0053).** The page answers each heartbeat with the transport call
   `{ "op": "heartbeat" }`, and it repeats this call every 2 s while it counts the link as stale. When no such call has come
-  for 5 s, the host sends the page nothing more, not even a heartbeat, so a page that still runs shows
+  for 5 s, counted from the page's first subscription at the earliest, the host sends the page nothing more, not even a
+  heartbeat, so a page that still runs shows
   the banner and never old figures as new ones. At the next call the host begins every topic of
-  the page again with a snapshot.
+  the page again with a snapshot. No other call counts as this answer. What a silent page asks is still answered, because
+  only what the host sends by itself stops. A locked page may send the call too (ADR-0055).
 
 | Topic | Key | Snapshot | Delta |
 |---|---|---|---|
@@ -1096,7 +1105,7 @@ Event envelope:
 | `latency` | — | histogram summaries | every 5 s |
 | `config` | — | the latest version, and every waiting field with its value in force and its value waiting | applied, rejected, a waiting value took effect |
 | `research` | — | runs in progress | progress, finished, failed |
-| `player` | — | loaded session, its kind, starting capital, what runs, position, playing or paused, a linked broker that is not watched | each change |
+| `player` | — | loaded session, its kind, starting capital, what runs, position, playing or paused, a linked broker that is not watched; or why the last LOAD did not load its session (§4) | each change |
 | `risk` | — | in the environment in force, for the real and the Dry Run book: the loss counted today over all accounts with the owner's limit, and the same for each account with its own limit, or no limit when it is off (30 §4) | a changed figure or limit, a new day |
 
 A connect attempt reports the stage it reached (reach, authenticate, entitlements, accounts

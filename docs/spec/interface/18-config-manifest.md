@@ -23,6 +23,14 @@ engine (REQ-CFG-002).
 `{venue}` is `ibkr` or `tastytrade`. `{instrument}` is an instrument of the registry
 (REQ-G-004). `{side}` is `call` or `put`.
 
+**Settings that depend on each other (ADR-0055).** Some values are right only together. The check of a draft, a
+rollback and an import judges them as they would stand after the change, whichever of them it changes. There is one
+such pair: `market.feed_down_s` is not below `market.feed_stale_s`, because a feed is late before it is lost. The two
+can be equal. A change that would leave it below is refused with `CONFIG_VALIDATION_FAILED`. `problems` names
+`market.feed_down_s`, and its sentence names both settings and both values, because the owner may have changed the
+other one. A version that already holds such a pair stays as it is, and a feed then counts as lost at the later of the
+two times. Until the pair is put right no other setting can be saved either, and the message then names the pair.
+
 ## The words of a setting (REQ-CFG-001, REQ-CFG-008, ADR-0047)
 
 The tables below say what a setting is. What the page says about it stands in one file beside them,

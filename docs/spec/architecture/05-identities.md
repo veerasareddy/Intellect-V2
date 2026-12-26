@@ -60,7 +60,7 @@ Each venue's rules are recorded as certified capabilities (31), never assumed.
 |---|---|---|
 | `order_id` | Intellect UUIDv7 | Canonical; every journal record and API object uses it |
 | `native_order_id` | The ID the venue requires on submit (IBKR: int from `nextValidId`; tastytrade needs none and assigns its own on acceptance) | When the venue needs it before submit, the adapter allocates it from a journaled pool and it is written in `OrderCreated`, so a crash can never reuse it. IBKR: after every reconnect the pool restarts at `max(nextValidId, highest journaled id + 1)` |
-| `native_host_ids` | The venue's stable IDs for the order, oldest first (IBKR: one `permId`; tastytrade: the order ID, plus each new ID a replace issues) | A list, never one value. Each ID is recorded when the venue reports it. Every ID of the list resolves to the order, and an execution that carries any of them belongs to it. The newest is the primary lookup key |
+| `native_host_ids` | The venue's stable IDs for the order, oldest first (IBKR: one `permId`; tastytrade: the order ID, plus each new ID a replace issues) | A list, never one value. Each ID is recorded when the venue reports it. Every ID of the list resolves to the order, and an execution that carries any of them belongs to it. The newest that can still work (08 §Order, "Which end is the end of the order") is the primary lookup key |
 | `client_ref` | Short correlation token in the venue's free-text field when it has one (IBKR `orderRef`) | `I2` + 10 base32 characters derived from `order_id`; uniqueness is checked against the journal at allocation, and a collision draws the next token. It is a correlation hint, not an identity |
 | `connection` | Venue session identity (IBKR `clientId`; tastytrade: the API session) | IBKR orders are owned by the `clientId` that placed them; the adapter records it so recovery queries the right session (`reqAllOpenOrders`, `reqCompletedOrders`, `reqExecutions`) |
 | `lookup` | Certified capability: `BY_HOST_ID`, `BY_CLIENT_REF`, `BY_NATIVE_ID`, `HISTORY_ONLY`, `NONE` | The UNKNOWN protocol uses the strongest certified lookup. `HISTORY_ONLY` works only under the one-submit rule below. With `NONE` an order can leave UNKNOWN only through venue status, execution evidence or the owner path in 08 §Order |
@@ -101,6 +101,17 @@ an answer does not come in time, the engine asks again, and the next answer stil
 got none. So a lost answer makes later ones count for less, never for more. Each question takes one answer; an
 answer that comes while no question is open has no number. A new sign-in ends every open question, and the
 answer to a question of an earlier connection is never handed on.
+
+**The answer to a question for one order speaks of the whole order (ADR-0055).** At a venue whose changes give new
+ids, one order can have several there. The adapter then answers for all of them together:
+- It shows the order working when one of its ids works, and names that id. It shows the order ended only when none
+  works any more, and names the one that worked last. The id of a change that the venue refused is never named as the
+  id of the order.
+- Both quantities in the answer are those of the whole order: the filled one with what filled under earlier ids, and the
+  total one with these fills included, not what is left. An adapter that knows a quantity only for one of several ids
+  does not name it.
+- When the venue does not let the adapter tell this, it gives no answer, and the engine asks again. That is so, for
+  example, when an id ended through a change and the venue does not show the next one yet.
 
 Outside rule 3, attribute matching (same contract, side, quantity and limit near the same time) is
 shown to the owner as a candidate, never used as evidence by the engine. Rule 3 is evidence only
@@ -389,7 +400,7 @@ names used by more than one section, and 19 §3 lists the ones a UI operation ca
 `MANUAL_ROUTE_UNCONFIRMED`, `WEALTH_EXCLUDED_BOOK`, `HALT_CONDITION_UNHEALTHY`,
 `LIVE_EVIDENCE_INSUFFICIENT`,
 `MARKET_SELL_REFUSED_LIVE_SELL`, `NO_DURABLE_RECORD`, `ACCOUNT_SUBMIT_HOLD`,
-`ORDER_OF_RUNNING_EXIT`, `CHANGE_REFUSED`, `CANCELLED_BEFORE_SEND`.
+`ORDER_OF_RUNNING_EXIT`, `CHANGE_REFUSED`, `CANCELLED_BEFORE_SEND`, `JOURNAL_BUSY`.
 The reasons of an adjustment (REQ-CFG-010): `ADJUSTED_TO_TICK`, a price was put onto a price step that the contract or
 the venue takes; `QTY_ROUNDED_DOWN`, a quantity was rounded down to whole contracts.
 Studio codes (the STU requirements of 01): `STRATEGY_NOT_ACTIVE`, `SCANNER_NOT_ACTIVE`,
