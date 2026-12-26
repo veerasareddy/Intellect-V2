@@ -199,6 +199,9 @@ pub enum ConfigCause {
     OwnerEdit,
     /// The engine made it at a start, because the latest version did not fit its build (18).
     Update,
+    /// The owner went back to an earlier version.
+    Rollback,
+    Import,
 }
 
 impl fmt::Display for ConfigCause {
@@ -207,6 +210,8 @@ impl fmt::Display for ConfigCause {
             Self::Defaults => "DEFAULTS",
             Self::OwnerEdit => "OWNER_EDIT",
             Self::Update => "UPDATE",
+            Self::Rollback => "ROLLBACK",
+            Self::Import => "IMPORT",
         })
     }
 }
@@ -681,6 +686,8 @@ mod tests {
             (ConfigCause::Defaults, 0, "DEFAULTS"),
             (ConfigCause::OwnerEdit, 1, "OWNER_EDIT"),
             (ConfigCause::Update, 2, "UPDATE"),
+            (ConfigCause::Rollback, 3, "ROLLBACK"),
+            (ConfigCause::Import, 4, "IMPORT"),
         ];
         for (cause, position, text) in causes {
             assert_eq!(cause as u32, position);

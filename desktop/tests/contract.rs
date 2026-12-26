@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 use api::envelope::Refusal;
+use api::ops::Kind;
 use api::ops::session::Secret;
 use api::ops::transport::Topic;
 use desktop::bridge::{Backend, Bridge};
@@ -36,7 +37,7 @@ const LIMIT: Duration = Duration::from_secs(60);
 const QUIET: Duration = Duration::from_millis(300);
 
 /// The commands of the operations, each with the name of its operation.
-const OPERATIONS: [(&str, &str); 29] = [
+const OPERATIONS: [(&str, &str); 34] = [
     ("system_version", "system.version"),
     ("system_status", "system.status"),
     ("owner_create", "owner.create"),
@@ -50,7 +51,12 @@ const OPERATIONS: [(&str, &str); 29] = [
     ("config_schema", "config.schema"),
     ("config_section", "config.section"),
     ("config_save_draft", "config.save_draft"),
+    ("config_validate", "config.validate"),
     ("config_apply", "config.apply"),
+    ("config_rollback", "config.rollback"),
+    ("config_versions", "config.versions"),
+    ("config_export", "config.export"),
+    ("config_import", "config.import"),
     ("mode_get", "mode.get"),
     ("mode_set_dry_run", "mode.set_dry_run"),
     ("mode_set_kill_switch", "mode.set_kill_switch"),
@@ -391,8 +397,33 @@ fn t_apireq_010_config_save_draft_shell() -> Result<(), Failure> {
 }
 
 #[test]
+fn t_apireq_010_config_validate_shell() -> Result<(), Failure> {
+    contract_suite::t_api_067_config_validate::<Shell>()
+}
+
+#[test]
 fn t_apireq_010_config_apply_shell() -> Result<(), Failure> {
     contract_suite::t_api_068_config_apply::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_config_rollback_shell() -> Result<(), Failure> {
+    contract_suite::t_api_069_config_rollback::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_config_versions_shell() -> Result<(), Failure> {
+    contract_suite::t_api_070_config_versions::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_config_export_shell() -> Result<(), Failure> {
+    contract_suite::t_api_071_config_export::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_config_import_shell() -> Result<(), Failure> {
+    contract_suite::t_api_072_config_import::<Shell>()
 }
 
 #[test]
@@ -710,6 +741,8 @@ fn wrong_requests(command: &str) -> Vec<(Value, &'static str)> {
         "system_version"
         | "system_status"
         | "config_schema"
+        | "config_versions"
+        | "config_export"
         | "mode_get"
         | "safety_state"
         | "market_feed_health"
@@ -734,7 +767,9 @@ fn wrong_requests(command: &str) -> Vec<(Value, &'static str)> {
             envelope(1, json!({"values": {"backups.keep": 15.5}})),
             "body",
         ),
-        "config_apply" => (envelope(1, json!({"draft_hash": 1})), "body"),
+        "config_validate" | "config_apply" => (envelope(1, json!({"draft_hash": 1})), "body"),
+        "config_rollback" => (envelope(1, json!({"version": 1, "values": {}})), "body"),
+        "config_import" => (envelope(1, json!({"values": {}})), "body"),
         "mode_set_dry_run" => (envelope(1, json!({"environment": "live"})), "body"),
         "mode_set_kill_switch" => (envelope(1, json!({"engaged": 1})), "body"),
         "safety_resume" => (envelope(1, json!({"reauth": {}})), "body"),
@@ -771,6 +806,8 @@ fn good(command: &str) -> Value {
         "system_version"
         | "system_status"
         | "config_schema"
+        | "config_versions"
+        | "config_export"
         | "mode_get"
         | "safety_state"
         | "market_feed_health"
@@ -796,7 +833,9 @@ fn good(command: &str) -> Value {
         "session_logout" => envelope(1, json!({})),
         "config_section" => json!({"section": "Updates & Backups"}),
         "config_save_draft" => envelope(1, json!({"values": {}})),
-        "config_apply" => envelope(1, json!({"draft_hash": "none"})),
+        "config_validate" | "config_apply" => envelope(1, json!({"draft_hash": "none"})),
+        "config_rollback" => envelope(1, json!({"version": 9, "values": {}, "base": 9})),
+        "config_import" => envelope(1, json!({"bundle": "", "values": {}})),
         "mode_set_dry_run" => envelope(1, json!({"environment": "paper", "enabled": true})),
         "mode_set_kill_switch" => envelope(1, json!({"engaged": true})),
         "safety_resume" => envelope(1, json!({})),
@@ -1054,7 +1093,8 @@ fn assert_done(answer: &Value, n: u32) {
 }
 
 /// The store holds one change of the password for as long as the test likes. The page gets every
-/// other answer at once, a few entries wait, the next one is refused, and the engine stops.
+/// other answer at once, that of a sign-in too. A few changes wait, the next one is refused, and
+/// the engine stops.
 #[test]
 fn t_sec_001_a_store_that_hangs_holds_neither_the_bridge_nor_the_kill_switch_nor_the_end() {
     let dir = Temp::new("held-store");
@@ -1081,9 +1121,12 @@ fn t_sec_001_a_store_that_hangs_holds_neither_the_bridge_nor_the_kill_switch_nor
     assert_done(&page.ask("mode_set_kill_switch", engage), 2);
     assert_eq!(page.ask("mode_get", json!({}))["kill_switch"], true);
     assert_done(&page.ask("session_logout", envelope(3, json!({}))), 3);
-    let waiting: Vec<_> = (4..8).map(|n| (n, login(&page, n, NEW))).collect();
+    let entry = answer(&login(&page, 10, OLD)).unwrap();
+    assert_done(&serde_json::from_str(&entry).unwrap(), 10);
+    let again = |n| page.send("owner_set_password", change(NEW, NEW, n));
+    let waiting: Vec<_> = (4..8).map(|n| (n, again(n))).collect();
     let evidence = ("SECRET_STORE_UNAVAILABLE", "next_step", "Unlock it");
-    assert_refused(&answer(&login(&page, 8, NEW)), evidence, "a fifth one");
+    assert_refused(&answer(&again(8)), evidence, "a fifth one");
     assert!(held.try_recv().is_err(), "the store still holds it");
     drop(turn);
     for (n, answers) in [(1, held)].into_iter().chain(waiting) {
@@ -1091,6 +1134,8 @@ fn t_sec_001_a_store_that_hangs_holds_neither_the_bridge_nor_the_kill_switch_nor
         assert_done(&serde_json::from_str(&answer).unwrap(), n);
     }
 
+    // Those of the changes that waited.
+    while writes.try_recv().is_ok() {}
     let turn = store.turn.lock().unwrap();
     let held = page.send("owner_set_password", change(NEW, OLD, 9));
     writes.recv_timeout(LIMIT).unwrap();
@@ -1101,6 +1146,117 @@ fn t_sec_001_a_store_that_hangs_holds_neither_the_bridge_nor_the_kill_switch_nor
     assert!(held.try_recv().is_err(), "the store still holds it");
     drop(turn);
     answer(&held).unwrap_err();
+}
+
+/// A change of the settings can need the password. While the store holds a new one, the old one
+/// counts, and neither the settings nor the kill switch waits.
+#[test]
+fn t_sec_001_settings_with_a_password_and_the_kill_switch_wait_for_no_store() {
+    let raises = json!({"risk.size_on_full_premium": false});
+    for command in ["config_apply", "config_rollback", "config_import"] {
+        let dir = Temp::new("held-settings");
+        let store = Arc::new(HeldStore::default());
+        let clock = Arc::new(SystemClock::start());
+        let engine = Engine::start(&dir.0, clock, Box::new(RandomIds), store.clone());
+        let engine = Arc::new(engine.unwrap());
+        engine.dispatch(OWNER).unwrap();
+        let page = Page::new(bridge(engine.clone()));
+        let reauth = json!({"password": OLD});
+        let body = match command {
+            "config_apply" => {
+                let draft = envelope(1, json!({"values": raises}));
+                let hash = page.ask("config_save_draft", draft)["draft_hash"].take();
+                json!({"draft_hash": hash, "reauth": reauth})
+            }
+            "config_rollback" => {
+                json!({"version": 1, "values": raises, "base": 1, "reauth": reauth})
+            }
+            _ => {
+                let bundle = page.ask("config_export", json!({}))["bundle"].take();
+                json!({"bundle": bundle, "values": raises})
+            }
+        };
+        let send = |command: &str, n: u32, body: Value| {
+            let request = json!({"request": envelope(n, body)});
+            page.send(command, InvokeBody::Json(request))
+        };
+        let (sent, writes) = channel();
+        *store.writes.lock().unwrap() = Some(sent);
+        let turn = store.turn.lock().unwrap();
+        let change = json!({"password": NEW, "password_again": NEW, "reauth": {"password": OLD}});
+        let held = send("owner_set_password", 2, change);
+        writes.recv_timeout(LIMIT).unwrap();
+        let settings = send(command, 3, body);
+        let engage = envelope(4, json!({"engaged": true}));
+        assert_done(&page.ask("mode_set_kill_switch", engage), 4);
+        assert_eq!(page.ask("mode_get", json!({}))["kill_switch"], true);
+        let read = |answers| serde_json::from_str::<Value>(&answer(answers).unwrap()).unwrap();
+        assert_done(&read(&settings), 3);
+        assert!(held.try_recv().is_err(), "the store still holds it");
+        drop(turn);
+        assert_done(&read(&held), 2);
+        engine.shutdown().unwrap();
+    }
+}
+
+/// What a body calls a password or a code. A command with one of these is an entry.
+const SECRETS: [&str; 3] = ["`password`", "`recovery_code`", "`reauth`"];
+
+/// The engine names the fields that a request can have when it refuses one that it does not know.
+/// A body of two forms names what tells them apart, and then the fields of each are asked for.
+fn fields(refuse: impl Fn(Value) -> Value) -> String {
+    let problem = |request| {
+        let refused = refuse(request);
+        let problem = refused["evidence"]["problem"].as_str();
+        problem.unwrap_or_else(|| panic!("{refused}")).to_owned()
+    };
+    // It comes before every name, so it is refused before the value beside it is read.
+    let first = problem(json!({"!": 1}));
+    let found: Vec<_> = match first.starts_with("missing field") {
+        true => {
+            let names = first.split('`').skip(1).step_by(2);
+            names
+                .map(|name| problem(json!({"!": 1, name: 1})))
+                .collect()
+        }
+        false => vec![first],
+    };
+    for problem in &found {
+        assert!(problem.starts_with("unknown field `!`"), "{problem}");
+    }
+    found.concat()
+}
+
+/// So an operation that takes a password one day cannot be left on the first thread.
+#[test]
+fn t_sec_001_every_operation_that_can_ask_for_a_password_never_goes_to_the_first_thread() {
+    let dir = Temp::new("entries");
+    let engine = dir.engine();
+    let (spy, _arrivals, open) = Spy::new();
+    drop(open);
+    let page = Page::new(bridge(spy.clone()));
+    let mut entries = Vec::new();
+    for operation in api::ops::OPERATIONS {
+        let name = operation.name;
+        let request = |body| match operation.kind {
+            Kind::Command => envelope(1, body),
+            _ => body,
+        };
+        if operation.kind == Kind::Event {
+            continue;
+        }
+        page.ask(&name.replace('.', "_"), request(json!({})));
+        let is_entry = !std::mem::take(&mut *spy.since.lock().unwrap()).is_empty();
+        let fields = fields(|body| {
+            let call = json!({"op": name, "request": request(body)}).to_string();
+            serde_json::from_str(&engine.dispatch(&call).unwrap()).unwrap()
+        });
+        let takes_one = SECRETS.iter().any(|field| fields.contains(field));
+        assert_eq!(is_entry, takes_one, "{name}: {fields}");
+        entries.extend(takes_one.then_some(name));
+    }
+    assert!(entries.contains(&"config.apply") && entries.contains(&"session.login"));
+    engine.shutdown().unwrap();
 }
 
 /// A resume that waited is judged by the halts there were when the owner asked for it.
@@ -1120,11 +1276,16 @@ fn t_api_122_an_entry_that_waits_keeps_the_number_of_halts_of_its_arrival() {
     spy.halts.store(1, Ordering::SeqCst);
     let later = ask("studio_restore");
     page.unsubscribe();
+    // A halt that comes while the first thread is busy is newer than the call behind that.
+    let busy = ask("config_schema");
+    arrivals.recv_timeout(LIMIT).unwrap();
+    let behind = ask("safety_resume");
+    spy.halts.store(2, Ordering::SeqCst);
     drop(open);
-    for answers in [first, resume, later] {
+    for answers in [first, resume, later, busy, behind] {
         assert_eq!(answer(&answers).as_deref(), Ok("{}"));
     }
-    assert_eq!(*spy.since.lock().unwrap(), [0, 0, 1]);
+    assert_eq!(*spy.since.lock().unwrap(), [0, 0, 1, 1]);
 }
 
 /// Stands where the engine stands and panics when it is asked for its version.

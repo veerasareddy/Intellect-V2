@@ -27,6 +27,7 @@ use intellect_core::event::{
 use intellect_core::id::{IdError, OrderId, ReceiptId, TradeId};
 use intellect_core::num::{Pct, Px};
 use intellect_core::scope::AccountRef;
+use intellect_core::signal_types::StrategyRef;
 use intellect_core::time::TsNs;
 use intellect_core::trading_types::{
     ExecutionReport, ExpiryReport, Lot, Management, OrderMark, PositionReport, QuestionNo,
@@ -202,6 +203,14 @@ impl Trades {
     pub(super) fn is_manual(&self, trade_id: TradeId) -> bool {
         let trade = self.newest(trade_id);
         trade.is_some_and(|trade| matches!(trade.planned.source, TradeSource::Manual { .. }))
+    }
+
+    /// The version of the strategy that has opened it.
+    pub(super) fn strategy_of(&self, trade_id: TradeId) -> Option<&StrategyRef> {
+        match &self.newest(trade_id)?.planned.source {
+            TradeSource::Strategy { strategy, .. } => Some(strategy),
+            TradeSource::Manual { .. } | TradeSource::External => None,
+        }
     }
 
     /// The trades whose orders fill for this one, itself last.

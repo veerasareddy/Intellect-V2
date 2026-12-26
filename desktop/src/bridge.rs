@@ -7,8 +7,9 @@
 //! it answers. So a handler only queues the call, and one thread of the bridge makes the calls in
 //! the order in which they came. Until the engine runs, `Starting` answers in its place and at once.
 //!
-//! The calls that check a password or a code go on to a second thread. They can wait for the secret
-//! store of the computer, and a kill switch, a halt or a sign-out must not wait behind them.
+//! The calls that check a password or a code go on to a second thread, and those that change the
+//! sign-in to a third one. They can wait for the secret store of the computer. A kill switch, a halt
+//! or a sign-out must not wait behind them, and no sign-in behind a change (21 §2).
 
 mod pages;
 
@@ -23,7 +24,7 @@ use runtime::owner::store::StoreError;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::mpsc::{Sender, SyncSender, TrySendError, channel, sync_channel};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::thread::{self, JoinHandle};
 use tauri::ipc::{
     Invoke, InvokeBody, InvokeMessage, InvokeResolver, InvokeResponseBody, JavaScriptChannelId,
@@ -109,24 +110,29 @@ impl Backend for Starting {
 /// Work for the thread of the bridge.
 type Job = Box<dyn FnOnce(&mut Worker) + Send>;
 
-/// The operations that check a password or a code, or write to the secret store. Signing out does
-/// neither.
-const ENTRIES: [&str; 8] = [
+/// The operations that can check a password or a code, or write to the secret store: those whose
+/// body has a field for one, which a test compares. Signing out does neither.
+const ENTRIES: [&str; 10] = [
     "owner.create",
     "owner.confirm_recovery_code",
     "owner.set_password",
     "owner.recover",
     "owner.new_recovery_code",
     "session.login",
+    "config.apply",
+    "config.rollback",
     "safety.resume",
     "studio.restore",
 ];
+
+/// Those of them that write to the secret store. The rest is judged by what is in memory.
+const CHANGES: &str = "owner.";
 
 /// How many entries can wait behind the one that is being checked. The page sends one at a time, so
 /// more of them say that the store does not answer.
 const WAITING: usize = 4;
 
-/// A call for the second thread.
+/// A call for the second or the third thread.
 struct Entry {
     engine: Arc<dyn Backend>,
     request: String,
@@ -142,6 +148,8 @@ pub struct Bridge {
     pages: Arc<Pages>,
     /// What answers while the engine starts. It is gone from the end of the start on.
     early: Weak<dyn Backend>,
+    /// What answers from then on, to ask it for the halts when a call comes.
+    running: Arc<OnceLock<Weak<dyn Backend>>>,
 }
 
 impl Bridge {
@@ -177,13 +185,24 @@ impl Bridge {
         let (jobs, queue) = channel::<Job>();
         let pages = Pages::start(clock);
         let reading = Arc::clone(&pages);
+        let running = Arc::new(OnceLock::new());
+        let runs = Arc::clone(&running);
         thread::spawn(move || {
-            let mut worker = Worker::new(start(), &reading);
+            let engine = start();
+            if let Ok(engine) = &engine {
+                let _ = runs.set(Arc::downgrade(engine));
+            }
+            let mut worker = Worker::new(engine, &reading);
             for job in queue {
                 job(&mut worker);
             }
         });
-        Self { jobs, pages, early }
+        Self {
+            jobs,
+            pages,
+            early,
+            running,
+        }
     }
 
     /// Registers the handlers, and ends the subscriptions of a page that is loaded again.
@@ -231,8 +250,14 @@ impl Bridge {
             reply.send(Worker::new(Ok(early), &self.pages).answer(command, &message));
             return true;
         }
+        // Now, because a halt can come while this call waits for the calls before it.
+        let halts = self.running.get().and_then(Weak::upgrade);
+        let halts = halts.map(|engine| engine.halts());
         self.queue(move |worker| match worker.entry(command, &message) {
-            Some((engine, request)) => worker.hand_on(engine, command, request, reply),
+            Some((engine, request)) => {
+                let halts = halts.unwrap_or_else(|| engine.halts());
+                worker.hand_on(engine, command, request, halts, reply);
+            }
             None => reply.send(worker.answer(command, &message)),
         });
         true
@@ -331,9 +356,10 @@ struct Worker {
     /// The one subscription to each topic, by the label of the window and the topic.
     topics: BTreeMap<(String, Topic), Forwarder>,
     pages: Arc<Pages>,
-    /// The way to the second thread, `None` until the first entry. Nobody waits for the end of that
-    /// thread: the store can hold it for as long as it likes.
+    /// The ways to the second and the third thread, `None` until the first entry for it. Nobody waits
+    /// for the end of these threads: the store can hold them for as long as it likes.
     entries: Option<SyncSender<Entry>>,
+    changes: Option<SyncSender<Entry>>,
 }
 
 /// The thread that hands the messages of one subscription to its page.
@@ -350,10 +376,11 @@ impl Worker {
             topics: BTreeMap::new(),
             pages: Arc::clone(pages),
             entries: None,
+            changes: None,
         }
     }
 
-    /// The engine and the request, when this call belongs on the second thread. One with wrong
+    /// The engine and the request, when this call belongs on one of the other threads. One with wrong
     /// arguments is refused here and at once.
     fn entry<R: Runtime>(
         &self,
@@ -371,15 +398,20 @@ impl Worker {
         engine: Arc<dyn Backend>,
         command: Command,
         request: Value,
+        halts: u64,
         mut reply: Reply<R>,
     ) {
         let entry = Entry {
             request: json!({"op": command.name(), "request": request}).to_string(),
-            halts: engine.halts(),
+            halts,
             engine,
             reply: Box::new(move |answer| reply.send(answer)),
         };
-        let entries = self.entries.get_or_insert_with(|| {
+        let way = match command.name().starts_with(CHANGES) {
+            true => &mut self.changes,
+            false => &mut self.entries,
+        };
+        let entries = way.get_or_insert_with(|| {
             let (entries, queue) = sync_channel::<Entry>(WAITING);
             thread::spawn(move || {
                 for entry in queue {

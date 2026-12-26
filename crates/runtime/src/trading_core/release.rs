@@ -1,0 +1,182 @@
+//! The one place where a command leaves (04 §5, 06 L15). A record that holds a command waits here until
+//! the core has seen it durable. Then the command is released or withdrawn, once.
+
+use super::entry::Terms;
+use super::{Core, Fault, World};
+use crate::mode_controller::Action;
+use intellect_core::event::{Event, Record, Stream};
+use intellect_core::id::EventId;
+use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
+use intellect_core::scope::AccountRef;
+use intellect_core::trading_types::{DurableCommand, OrderPurpose};
+use trading::account::{Refusal, Step, What, not_ready};
+use trading::risk::Now;
+
+/// A record whose command has not left.
+pub(super) struct Held {
+    pub record: EventId,
+    account: AccountRef,
+    /// `None`: the journal had no room for it yet.
+    pub seq: Option<u64>,
+    leaves: Leaves,
+}
+
+enum Leaves {
+    /// It reduces risk, so no state of the platform keeps it. Only a venue that is away does.
+    Exit,
+    /// It adds exposure. `None`: the account has made it by itself.
+    Entry(Option<Box<Terms>>),
+}
+
+/// The record of a command is durable. Only the comparison with the word of the journal makes one,
+/// and without one nothing here reaches the venue.
+struct Durable(EventId);
+
+impl Held {
+    /// `None`: this record holds no command. The first entry gets the terms.
+    pub fn of(record: &Record, terms: &mut Option<Box<Terms>>) -> Option<Self> {
+        let Stream::Account(account) = &record.stream else {
+            return None;
+        };
+        let leaves = match &record.event {
+            Event::OrderCreated(created) if created.purpose == OrderPurpose::Entry => {
+                Leaves::Entry(terms.take())
+            }
+            // An entry has no mark. The record does not say whether its change adds exposure, so it
+            // counts as one that does.
+            Event::OrderReplaceRequested(asked) if asked.mark.is_none() => Leaves::Entry(None),
+            Event::OrderCreated(_) | Event::OrderReplaceRequested(_) => Leaves::Exit,
+            Event::OrderCancelRequested(asked) if !asked.is_wish => Leaves::Exit,
+            _ => return None,
+        };
+        Some(Self {
+            record: record.event_id,
+            account: account.clone(),
+            seq: None,
+            leaves,
+        })
+    }
+
+    fn seen(&self, durable_seq: u64) -> Option<Durable> {
+        let is_durable = self.seq.is_some_and(|seq| seq <= durable_seq);
+        is_durable.then_some(Durable(self.record))
+    }
+
+    /// Whether it still leaves after the journal has failed behind this record.
+    pub fn is_a_durable_exit(&self, durable_seq: u64) -> bool {
+        matches!(self.leaves, Leaves::Exit) && self.seen(durable_seq).is_some()
+    }
+}
+
+impl World {
+    /// What has changed since the command was decided and speaks against it now. The account asks
+    /// what it knows itself, and the modes are asked last, in the moment of the hand-over
+    /// (REQ-API-009).
+    fn reason_against(&self, held: &Held, now: Now) -> Option<Reason> {
+        // It would wait at the venue for the reconnect, and go to a market that nobody has judged.
+        // Taken back, it is decided again as soon as the venue is there (T-FSM-233, T-FSM-252).
+        if !self.is_connected {
+            return Some(not_ready(self.venue, "it is not connected"));
+        }
+        let Leaves::Entry(terms) = &held.leaves else {
+            return None;
+        };
+        let capital = terms.as_ref().map(|terms| &terms.capital);
+        let mut accounts = [Some(&held.account), capital].into_iter().flatten();
+        if let Some(account) = accounts.find(|account| !self.agrees.contains(*account)) {
+            let state = "what the account holds does not agree with the broker yet";
+            return Some(not_ready(account.venue(), state));
+        }
+        self.has_changed(terms.as_ref()?, now)
+    }
+}
+
+impl Core {
+    /// Judges every command whose record is durable, the oldest first. `is_read`: the venue has
+    /// nothing more to say. While it has, a fill can be among it, and no entry leaves before that
+    /// is booked.
+    pub(super) fn release(&mut self, is_read: bool) -> Result<bool, Fault> {
+        let mut has_worked = false;
+        let mut at = 0;
+        while let Some(held) = self.waiting.get(at) {
+            let Some(durable) = held.seen(self.durable_seq) else {
+                break;
+            };
+            // Without room it stays as it is: created, and not sent. Nothing behind it is asked, or
+            // it would overtake when there is room a moment later. What is taken back needs none.
+            if self.world.is_connected && !self.venue.has_room() {
+                break;
+            }
+            let may_leave = is_read || matches!(held.leaves, Leaves::Exit);
+            if may_leave && self.decide(durable, at)? {
+                has_worked = true;
+            } else {
+                at += 1;
+            }
+        }
+        Ok(has_worked)
+    }
+
+    /// Lets the command go or takes it back. `false`: it goes on waiting.
+    fn decide(&mut self, durable: Durable, at: usize) -> Result<bool, Fault> {
+        let Some(held) = self.waiting.remove(at) else {
+            return Ok(false);
+        };
+        let let_go = match self.world.reason_against(&held, self.now()) {
+            Some(reason) => Err(reason),
+            None => self.let_go(durable, &held)?,
+        };
+        match let_go {
+            Ok(step) if matches!(step.refused, Some(Refusal::NotNow(_))) => {
+                self.waiting.insert(at, held);
+                return Ok(false);
+            }
+            Ok(step) => self.keep(step, None),
+            Err(reason) => self.withdraw(&held, reason)?,
+        }
+        Ok(true)
+    }
+
+    /// The step of the account and the hand-over to the venue. For an entry the modes stand still
+    /// from the check to the end of it. So a press of the kill switch comes before, and the entry
+    /// stays here, or after, and then it had left before the press was answered.
+    fn let_go(
+        &mut self,
+        Durable(record): Durable,
+        held: &Held,
+    ) -> Result<Result<Step, Reason>, Fault> {
+        let modes = self.world.modes.clone();
+        let gate = match &held.leaves {
+            Leaves::Exit => None,
+            Leaves::Entry(terms) => {
+                let gate = match modes.gate(Action::AutomatedEntry) {
+                    Ok(gate) => gate,
+                    Err(reason) => return Ok(Err(reason)),
+                };
+                let book = terms.as_ref().map(|terms| terms.book);
+                if book.is_some_and(|book| book != gate.automated_book()) {
+                    let cause = EvidenceValue::Text("DRY_RUN".to_owned());
+                    let code = ReasonCode::CancelledBeforeSend;
+                    return Ok(Err(Reason::new(code, [("cause", cause)])));
+                }
+                Some(gate)
+            }
+        };
+        let mut step = self.step(&held.account, What::Release(record), None)?;
+        for command in step.commands.drain(..) {
+            let command = DurableCommand::after_durable_record(command);
+            self.venue.send(command);
+        }
+        drop(gate);
+        Ok(Ok(step))
+    }
+
+    /// After it the command can never leave, also when its record becomes durable later.
+    pub(super) fn withdraw(&mut self, held: &Held, reason: Reason) -> Result<(), Fault> {
+        let record = held.record;
+        let what = What::Withdraw { record, reason };
+        let step = self.step(&held.account, what, None)?;
+        self.keep(step, None);
+        Ok(())
+    }
+}

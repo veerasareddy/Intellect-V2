@@ -122,9 +122,44 @@ pub const OPERATIONS: &[Operation] = &[
     },
     Operation {
         kind: Kind::Command,
+        name: "config.validate",
+        owner: "ConfigAuthority",
+        test_id: "T-API-067",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Command,
         name: "config.apply",
         owner: "ConfigAuthority",
         test_id: "T-API-068",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Command,
+        name: "config.rollback",
+        owner: "ConfigAuthority",
+        test_id: "T-API-069",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Query,
+        name: "config.versions",
+        owner: "ConfigAuthority",
+        test_id: "T-API-070",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Query,
+        name: "config.export",
+        owner: "ConfigAuthority",
+        test_id: "T-API-071",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Command,
+        name: "config.import",
+        owner: "ConfigAuthority",
+        test_id: "T-API-072",
         while_locked: false,
     },
     Operation {
@@ -492,6 +527,8 @@ mod tests {
 
     /// Live needs Go Live with the owner's password, which M3 builds (ADR-0015). Until then what
     /// this build serves is written out here, so nobody adds a way to live without changing this.
+    /// Whoever adds one also has `owner.recover` end the live environment (21 §5), which has nothing
+    /// to end until then: `Core::record_recovery`.
     #[test]
     fn t_a_005_no_operation_of_this_build_switches_to_live() {
         let of = |owner: &str| {

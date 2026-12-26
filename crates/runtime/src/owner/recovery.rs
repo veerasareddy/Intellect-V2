@@ -14,6 +14,8 @@ const ALERT: &str = "security.owner_password.recovered.v1";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum When {
     Now(CommandId),
+    /// Nobody knew at first whether this command had been stored, and now the item shows it.
+    Seen(CommandId),
     /// The command had no record, and this is the moment that found it: the item of the owner has
     /// no code any more, and the journal still names one, in force since this time.
     Earlier(TsNs),
@@ -47,7 +49,7 @@ pub(crate) fn records(
         event,
     };
     let caused_by = match when {
-        When::Now(command_id) => Some(command_id.into()),
+        When::Now(command_id) | When::Seen(command_id) => Some(command_id.into()),
         When::Earlier(_) => None,
     };
     let recovered = Event::OwnerProfileChanged(OwnerProfileChanged::Recovered);
@@ -80,7 +82,7 @@ fn text(when: When, local: &str) -> String {
     let at = format!("on {date} at {minute}, New York time");
     let what = match when {
         When::Now(_) => format!("The password was set again with the recovery code {at}."),
-        When::Earlier(_) => format!(
+        When::Seen(_) | When::Earlier(_) => format!(
             "Intellect found {at} that the password had been set again with the recovery code. \
              When that was is not recorded."
         ),
@@ -126,6 +128,7 @@ mod tests {
         assert_ne!(alert.idempotency_key, key);
         assert_eq!(raised.alert_id, alert.event_id);
         assert_eq!(raised.last_event_id, fact.event_id);
+        assert_eq!(raised.cause, canonical_text(fact.event_id.as_bytes()));
         assert_eq!(raised.scope, AlertScope::Platform);
         assert_eq!(raised.severity, AlertSeverity::Critical);
         assert_eq!(

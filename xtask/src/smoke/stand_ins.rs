@@ -420,9 +420,13 @@ fn t_sec_001_an_item_that_the_installed_app_cannot_read_is_said_and_only_macos_m
     let (_, result, said) = with_an_owner("macos", "dmg", SILENT);
     assert_eq!(result, Ok(()));
     assert_eq!(said.matches(silent).count(), 3, "{said}");
-    let (_, result, said) = with_an_owner("linux", "AppImage", SILENT);
-    assert!(result.unwrap_err().contains(&format!("store: {silent}")));
-    assert_eq!(said.matches(silent).count(), 1, "{said}");
+    assert_eq!(said.matches(store::TOLERATED).count(), 3, "{said}");
+    for (os, ending) in [("linux", "AppImage"), ("windows", "msi")] {
+        let (_, result, said) = with_an_owner(os, ending, SILENT);
+        assert!(result.unwrap_err().contains(&format!("store: {silent}")));
+        assert_eq!(said.matches(silent).count(), 1, "{said}");
+        assert!(!said.contains(store::TOLERATED), "{said}");
+    }
     let (_, result, _) = with_an_owner("macos", "dmg", LOST);
     assert!(result.unwrap_err().contains("there is no item"));
 }

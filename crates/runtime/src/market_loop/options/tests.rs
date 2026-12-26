@@ -11,7 +11,15 @@ const SPX: SeriesKey = SeriesKey::Instrument(InstrumentId::Spx);
 fn of(held: &Held, underlying: UnderlyingId) -> Options<'_> {
     let books = &held.books;
     let (registry, limits) = (&books.registry, books.limits);
-    Options::of(registry, Some(books), limits, underlying, books.now)
+    let min_bars = LANE_VOG_MIN_BARS;
+    Options::of(
+        registry,
+        Some(books),
+        limits,
+        underlying,
+        books.now,
+        min_bars,
+    )
 }
 
 fn known(value: impl Into<Value>) -> Value {
@@ -54,9 +62,8 @@ fn at_minute(minute: &str, lines: &str) -> String {
     format!("@{minute}\n{}", lines.join("\n"))
 }
 
-/// Every number is worked out from the lines above and 11 §6 outside of this program.
-#[test]
-fn t_api_116_each_figure_stands_at_its_place() {
+/// Each option as it stands above, and one trade of it with the volume of the day.
+pub(in crate::market_loop) fn quoted_and_traded() -> Held {
     let mut held = Held::of(
         vec![InstrumentId::Spx, InstrumentId::Vix],
         at(9, 31, 0),
@@ -85,6 +92,13 @@ fn t_api_116_each_figure_stands_at_its_place() {
         };
         held.takes_event(trade, at(9, 31, 1));
     }
+    held
+}
+
+/// Every number is worked out from the lines above and 11 §6 outside of this program.
+#[test]
+fn t_api_116_each_figure_stands_at_its_place() {
+    let mut held = quoted_and_traded();
     // One per cent up, and one per cent down.
     let closes = [(5, "5900.00"), (2, "5959.00"), (1, "5899.41")];
     let days = closes.map(|(days, close)| {

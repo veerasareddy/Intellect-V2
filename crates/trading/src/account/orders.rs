@@ -34,6 +34,7 @@ use known::{Approved, Known, Wish};
 use std::collections::HashSet;
 use std::mem;
 use std::num::NonZeroU32;
+use std::time::Duration;
 use unknown::{Answered, Inquiry};
 
 #[derive(Debug, Default)]
@@ -93,6 +94,10 @@ pub struct Order {
     /// nothing (08, "What the venue shows"), but the order covers no more than that.
     shown_last: Option<u32>,
     inquiry: Inquiry,
+    /// How long a strategy lets it wait for its fills. `None` for every other order.
+    time_to_fill: Option<Duration>,
+    /// When it left, on the clock that nobody can set. A restart works it out from the record.
+    left_at: Option<MonoNs>,
 }
 
 /// A command that waits until its record is durable.
@@ -202,6 +207,7 @@ impl Orders {
     pub(super) fn restarted(&mut self, turn: &mut Turn) -> Result<(), IdError> {
         for order in &mut self.orders {
             order.inquiry.begin(turn);
+            order.left_before_the_start(turn);
             order.restarted(turn)?;
         }
         Ok(())
@@ -272,6 +278,7 @@ impl Orders {
                     order_id: order.id(),
                 };
                 order.tell(Event::OrderSubmitted(submitted), turn)?;
+                order.left_at = Some(turn.mono_ns);
                 order.inquiry.begin(turn);
                 VenueCommand::Place {
                     order: at_venue,
@@ -519,6 +526,19 @@ impl Orders {
         }
     }
 
+    /// The owner wants other terms, and no change can leave now. An earlier one that has not left
+    /// gives way all the same, because nobody wants it any more.
+    pub(super) fn cannot_change_now(&mut self, order_id: OrderId, turn: &mut Turn) {
+        let Some(order) = self.open(order_id, turn) else {
+            return;
+        };
+        let waiting = order.held.as_ref().map(|held| held.command);
+        if let Some(Waiting::Change { .. }) = waiting {
+            order.take_back(turn);
+        }
+        turn.step.refused = Some(Refusal::NotNow(order_id));
+    }
+
     /// Asks for the terms that the owner wants. An earlier change that has not left gives way.
     /// `raise` is the approval of these terms, when they add exposure.
     pub(super) fn change(
@@ -588,10 +608,15 @@ impl Orders {
     }
 
     /// Decides the cancels whose time has come: the last thing in every step, so that whatever has
-    /// made an order ready for its cancel is followed by it.
-    pub(super) fn cancel_what_is_wanted_dead(&mut self, turn: &mut Turn) -> Result<(), IdError> {
+    /// made an order ready for its cancel is followed by it. `is_cut_off`: the venue is away, so
+    /// each waits for its return.
+    pub(super) fn cancel_what_is_wanted_dead(
+        &mut self,
+        is_cut_off: bool,
+        turn: &mut Turn,
+    ) -> Result<(), IdError> {
         let mut orders = self.orders.iter_mut();
-        orders.try_for_each(|order| order.decide_cancel(turn))
+        orders.try_for_each(|order| order.decide_cancel(is_cut_off, turn))
     }
 
     /// Counts an execution, once, for the order that it belongs to.
@@ -762,6 +787,8 @@ impl Order {
             ended_at: None,
             shown_last: None,
             inquiry: Inquiry::new(),
+            time_to_fill: None,
+            left_at: None,
         }
     }
 
@@ -1169,13 +1196,14 @@ impl Order {
 
     /// Decides the cancel when the order takes one now. A wish that has to wait gets a record when
     /// it lasts and the last one does not say it yet, so that a restart does not forget it.
-    fn decide_cancel(&mut self, turn: &mut Turn) -> Result<(), IdError> {
+    fn decide_cancel(&mut self, is_cut_off: bool, turn: &mut Turn) -> Result<(), IdError> {
         let Some(wanted) = self.wanted_dead.filter(|_| !self.known.has_ended()) else {
             return Ok(());
         };
         let wish = wanted.wish;
         let is_time = wanted.not_before.0 <= turn.mono_ns.0;
-        let is_ready = self.known.is_settled() && self.held.is_none() && is_time;
+        let can_take_one = self.known.is_settled() && self.held.is_none();
+        let is_ready = can_take_one && is_time && !is_cut_off;
         let is_recorded = self.known.wish == Some(wish);
         if !is_ready && (is_recorded || !self.lasts(&wish)) {
             return Ok(());
@@ -1892,6 +1920,70 @@ impl Order {
         } else {
             Some(Why::Working(id))
         }
+    }
+}
+
+// The time that a strategy gives its entries (12 §4).
+
+impl Orders {
+    pub(super) fn gives_time_to_fill(&mut self, order_id: OrderId, time: Duration) {
+        let mut orders = self.orders.iter_mut();
+        if let Some(order) = orders.find(|order| order.id() == order_id) {
+            order.time_to_fill = Some(time);
+        }
+    }
+
+    /// Gives every entry of a strategy its time again after a restart, also one that has ended: a
+    /// correction can take that end back. `of` says which time the strategy of a trade gives, and
+    /// `None` within it that nobody knows. Then the time is over. Those that can still fill are
+    /// named, because the owner has to learn why they end.
+    pub(super) fn give_time_again(
+        &mut self,
+        of: impl Fn(TradeId) -> Option<Option<Duration>>,
+    ) -> Vec<OrderId> {
+        let mut without = Vec::new();
+        for order in self.orders.iter_mut().filter(|it| it.known.is_entry()) {
+            let Some(time) = of(order.known.created.trade_id) else {
+                continue;
+            };
+            if time.is_none() && !order.known.has_ended() {
+                without.push(order.id());
+            }
+            order.time_to_fill = Some(time.unwrap_or_default());
+        }
+        without
+    }
+
+    /// Wants every entry dead whose time to fill is over.
+    pub(super) fn end_late_entries(&mut self, turn: &mut Turn) {
+        for order in &mut self.orders {
+            let (cause, command) = (CancelCause::EntryTimeout, None);
+            if order.is_late(turn) && order.want_dead(Wish { cause, command }, turn) {
+                order.take_back(turn);
+            }
+        }
+    }
+}
+
+impl Order {
+    /// Whether its time to fill is over. That runs from the record of its release, and by either
+    /// clock: one of them stands still while the computer sleeps, and the other one can be set.
+    fn is_late(&self, turn: &Turn) -> bool {
+        let Some((time, left_at)) = self.time_to_fill.zip(self.left_at) else {
+            return false;
+        };
+        let time = i64::try_from(time.as_nanos()).unwrap_or(i64::MAX);
+        let since_the_record = turn.ts_ns.0.saturating_sub(self.known.written_at.0);
+        let since_it_left = turn.mono_ns.0.saturating_sub(left_at.0);
+        !self.known.has_ended() && since_the_record.max(since_it_left) >= time
+    }
+
+    /// After a restart. When the record is of a time that has not come yet, the clock was set back
+    /// and nobody knows how long ago it was. Then all of the time is over.
+    fn left_before_the_start(&mut self, turn: &Turn) {
+        let ago = turn.ts_ns.0.saturating_sub(self.known.written_at.0);
+        let ago = if ago < 0 { i64::MAX } else { ago };
+        self.left_at = Some(MonoNs(turn.mono_ns.0.saturating_sub(ago)));
     }
 }
 

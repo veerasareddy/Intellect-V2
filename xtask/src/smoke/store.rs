@@ -26,6 +26,8 @@ const LOOKS: u32 = 600;
 /// What the app logs at its start.
 pub(super) const READ: &str = "the owner's sign-in was read from the secret store";
 pub(super) const NOT_READ: &str = "the owner's item was not read from the secret store: ";
+/// So that nobody takes a green run for a store that was read.
+pub(super) const TOLERATED: &str = "macOS may ask a person, so this does not fail the test";
 /// When the store works and has no such item, among other reasons.
 pub(super) const NO_START: &str = "the start could not read the owner's sign-in: ";
 
@@ -126,11 +128,13 @@ impl Smoke<'_> {
         drop(running);
         self.goes_on()?;
         let found = found.ok_or("the app did not say what it found in the secret store")?;
-        self.note("store", name, &found.clone().unwrap_or_else(|why| why))?;
-        match found {
-            Err(why) if self.ending != "dmg" || why.starts_with(NO_START) => Err(why),
-            _ => Ok(()),
-        }
+        let (said, fails) = match found {
+            Ok(said) => (said, false),
+            Err(why) if self.ending != "dmg" || why.starts_with(NO_START) => (why, true),
+            Err(why) => (format!("{why} ({TOLERATED})"), false),
+        };
+        self.note("store", name, &said)?;
+        if fails { Err(said) } else { Ok(()) }
     }
 }
 

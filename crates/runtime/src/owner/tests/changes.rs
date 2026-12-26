@@ -7,45 +7,45 @@ use crate::owner::recovery::When;
 use intellect_core::event::{AlertIntentCreated, Record};
 use intellect_core::id::IdempotencyKey;
 
-const NEW: &str = "staple the battery twice";
-const OTHER: &str = "a third password of theirs";
+pub(super) const NEW: &str = "staple the battery twice";
+pub(super) const OTHER: &str = "a third password of theirs";
 
 impl Install {
     /// One whose owner has confirmed the code that is given.
-    fn with_code(test: &str) -> (Self, String) {
+    pub(super) fn with_code(test: &str) -> (Self, String) {
         let (mut install, code) = Self::with_owner(test);
         assert_eq!(install.confirm(&code), install.accepted());
         (install, code)
     }
 
-    fn set_password(&mut self, old: &str, new: &str) -> Value {
+    pub(super) fn set_password(&mut self, old: &str, new: &str) -> Value {
         self.send("owner.set_password", new_password(old, new))
     }
 
-    fn recover(&mut self, code: &str, new: &str) -> Value {
+    pub(super) fn recover(&mut self, code: &str, new: &str) -> Value {
         self.send("owner.recover", recovery(code, new))
     }
 
-    fn new_code(&mut self, password: &str) -> Value {
+    pub(super) fn new_code(&mut self, password: &str) -> Value {
         let body = json!({"reauth": {"password": password}});
         self.send("owner.new_recovery_code", body)
     }
 
     /// Whether this password opens a session. A wrong one counts, so a test tries few of them.
-    fn opens(&mut self, password: &str) -> bool {
+    pub(super) fn opens(&mut self, password: &str) -> bool {
         let answer = self.login(password);
         let code = &answer["reason_code"];
         assert!(code.is_null() || code == "SIGN_IN_REFUSED", "{answer}");
         code.is_null()
     }
 
-    fn record(&self, key: &IdempotencyKey) -> Option<Record> {
+    pub(super) fn record(&self, key: &IdempotencyKey) -> Option<Record> {
         let reader = Reader::open(&self.temp.0).unwrap();
         reader.record_by_key(key).unwrap().map(|(_, record)| record)
     }
 
     /// The alert that belongs to the record of a recovery with this key.
-    fn alert(&self, key: &IdempotencyKey) -> Option<AlertIntentCreated> {
+    pub(super) fn alert(&self, key: &IdempotencyKey) -> Option<AlertIntentCreated> {
         let recovered = Event::OwnerProfileChanged(OwnerProfileChanged::Recovered);
         assert_eq!(self.record(key)?.event, recovered);
         let of_alert = format!("security.owner_password.recovered.v1 {key}");
@@ -56,16 +56,22 @@ impl Install {
         }
     }
 
-    fn last_key(&self) -> IdempotencyKey {
+    /// The state of the platform, as an open app sees it.
+    pub(super) fn safety(&self) -> Value {
+        open_session(&self.engine);
+        send(&self.engine, &call("safety.state", json!({})))["state"].take()
+    }
+
+    pub(super) fn last_key(&self) -> IdempotencyKey {
         format!("{:064x}", self.last).parse().unwrap()
     }
 }
 
-fn new_password(old: &str, new: &str) -> Value {
+pub(super) fn new_password(old: &str, new: &str) -> Value {
     json!({"password": new, "password_again": new, "reauth": {"password": old}})
 }
 
-fn recovery(code: &str, new: &str) -> Value {
+pub(super) fn recovery(code: &str, new: &str) -> Value {
     json!({"recovery_code": code, "password": new, "password_again": new})
 }
 
@@ -98,7 +104,7 @@ const CUTS: [Cut; 4] = [
 impl Cut {
     fn prepare(self, install: &Install) {
         match self {
-            Self::BeforeTheItem => install.store.fail(Some((".owner", StoreError::Refused))),
+            Self::BeforeTheItem => install.store.writes_end(Ends::Fails(StoreError::Refused)),
             Self::BeforeTheRecord => stop_journal(&install.engine),
             Self::AtTheCommit => {
                 fail_the_next_commit(&install.engine, install.clock.ts_ns());
@@ -109,7 +115,7 @@ impl Cut {
 
     /// The stop, and the start after it.
     fn restart(self, install: &mut Install) {
-        install.store.fail(None);
+        install.store.writes_end(Ends::Well);
         install.restart();
     }
 
@@ -294,6 +300,47 @@ fn t_api_176_a_recovery_ends_a_session_that_is_open_and_an_offer_from_before() {
     open_session(&install.engine);
     assert_eq!(install.confirm(&new)["reason_code"], "INVALID_SHAPE");
     assert_eq!(install.item()["recovery_code"], Value::Null);
+}
+
+/// Also when the journal takes no record: whoever is signed in may be somebody else.
+#[test]
+fn t_api_176_a_recovery_without_its_record_ends_the_session_and_halts() {
+    for cut in [Cut::BeforeTheRecord, Cut::AtTheCommit] {
+        let (mut install, code) = Install::with_code("recover-halts");
+        assert_ne!(install.safety(), "HALTED");
+        cut.prepare(&install);
+        assert_eq!(install.recover(&code, NEW), install.accepted());
+        // At once, and before a question could find it: the answer came after the journal had said
+        // that the record is lost.
+        assert_eq!(install.engine.halts(), 1, "{cut:?}");
+        assert!(!install.is_open(), "{cut:?}");
+        assert_eq!(install.safety(), "HALTED", "{cut:?}");
+    }
+}
+
+/// Then nobody knows whether a recovery is missing from the history.
+#[test]
+fn t_api_176_a_journal_that_cannot_be_read_when_a_code_is_gone_halts() {
+    let (mut install, _) = Install::with_owner("recover-unread");
+    // The start reads the item ahead, so the fault comes before it.
+    install.store.fail(Some((".owner", StoreError::Locked)));
+    install.restart();
+    let locked = install.login(PASSWORD);
+    assert_eq!(locked["reason_code"], "SECRET_STORE_UNAVAILABLE");
+    install.store.fail(None);
+    let _other = break_reader(&install.engine, "recover-unread-other");
+    assert_ne!(install.safety(), "HALTED");
+    install.login(PASSWORD);
+    assert_eq!(install.safety(), "HALTED");
+}
+
+#[test]
+fn t_api_177_a_sign_in_drops_a_new_code_that_was_not_confirmed() {
+    let (mut install, code) = Install::with_code("offer-dropped");
+    let new = offered(&install.new_code(PASSWORD));
+    assert_eq!(install.login(PASSWORD), install.accepted());
+    assert_eq!(install.confirm(&new)["reason_code"], "INVALID_SHAPE");
+    assert_eq!(install.recover(&code, NEW), install.accepted());
 }
 
 #[test]

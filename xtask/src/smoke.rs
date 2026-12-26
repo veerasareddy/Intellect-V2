@@ -857,12 +857,15 @@ mod tests {
 
         let ci = include_str!("../../.github/workflows/ci.yml");
         let (_, step) = ci.split_once("\n      - name: secret store\n").unwrap();
-        let step = step.split_once("\n      # ").unwrap().0;
+        let step = step.split_once("\n  # ").unwrap().0;
         let test = include_str!("../../crates/runtime/tests/keychain.rs");
         let name = "t_sec_001_the_store_of_this_system_gives_each_state_an_answer_of_its_own";
         assert!(step.contains(&format!(" {name}\n")));
         assert!(test.contains(&format!("fn {name}()")));
-        assert!(step.contains("INTELLECT_STORE_TEST=$1 ") && !step.contains("        if: "));
+        // Also after a test that failed, or a red run would say nothing about the store.
+        assert_eq!(step.matches("        if: ").count(), 1);
+        assert!(step.contains("        if: ${{ !cancelled() }}\n"));
+        assert!(step.contains("INTELLECT_STORE_TEST=$1 "));
         assert!(test.contains("const STATE: &str = \"INTELLECT_STORE_TEST\";"));
         for state in ["store open", "store locked", "store none"] {
             assert!(step.contains(state), "{state}");

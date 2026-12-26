@@ -18,8 +18,8 @@ const saved = contractSchema<ConfigDraftSaved>()(z.strictObject({ draft_hash: z.
 const snapshot = contractSchema<ConfigSnapshot>()(z.strictObject({ version: z.number(), waiting: z.array(waiting) }))
 const outcome = contractSchema<ConfigOutcome>()(z.discriminatedUnion('state', [
   // `applied_ts_ns` is larger than a safe integer, so it is not checked as one (19 §1).
-  z.strictObject({ state: z.literal('APPLIED'), version: z.number(), applied_ts_ns: z.number(), waiting: z.array(waiting) }),
-  z.strictObject({ state: z.literal('REJECTED'), reason_code: z.string(), evidence: z.record(z.string(), z.unknown()) }),
+  z.strictObject({ state: z.literal('APPLIED'), command_id: z.string().nullable(), version: z.number(), applied_ts_ns: z.number(), waiting: z.array(waiting) }),
+  z.strictObject({ state: z.literal('REJECTED'), command_id: z.string().nullable(), reason_code: z.string(), evidence: z.record(z.string(), z.unknown()) }),
   z.strictObject({ state: z.literal('IN_FORCE'), fields: z.array(inForce) }),
 ]))
 
@@ -38,7 +38,8 @@ export function configEngine(inside: () => boolean = insideApp, transport?: Tran
   return {
     read: () => bridge.query('config.section', { section: SECTION_NAME }, section),
     saveDraft: (keep) => bridge.command('config.save_draft', { values: { [KEEP_ID]: keep } }, saved).send(),
-    apply: (draftHash) => bridge.command('config.apply', { draft_hash: draftHash }, ACCEPTED).send(),
+    // `backups.keep` raises no risk limit, so no password goes with it (19 §4).
+    apply: (draftHash) => bridge.command('config.apply', { draft_hash: draftHash, reauth: null }, ACCEPTED).send(),
     watch: (listener) => bridge.subscribe('config', { snapshot, delta: outcome }, listener),
   }
 }

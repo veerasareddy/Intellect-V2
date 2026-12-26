@@ -5,7 +5,9 @@
 #[cfg(test)]
 mod tests;
 
+use super::check::is_fact;
 use super::latest::{Latest, condition};
+use super::raises::reauth_for;
 use super::{StartError, Values, hex};
 use api::ops::config::{self, ConfigWaitingItem};
 use api::read::config::{ConfigReadError, body, earlier_setting_of_text, setting, setting_of_text};
@@ -52,6 +54,7 @@ enum Difference<'a> {
     Renamed { old_id: &'a str },
     FieldGone,
     NewLimits,
+    ShippedFact,
 }
 
 /// Stands before the old id. No other place of the code looks into the text of a reason.
@@ -64,6 +67,7 @@ impl fmt::Display for Difference<'_> {
             Self::Renamed { old_id } => write!(f, "{RENAMED_FROM}{old_id}"),
             Self::FieldGone => f.write_str("FIELD_GONE"),
             Self::NewLimits => f.write_str("NEW_LIMITS"),
+            Self::ShippedFact => f.write_str("SHIPPED_FACT"),
         }
     }
 }
@@ -144,6 +148,7 @@ fn bring_over(
         },
         changes: Vec::new(),
     };
+    let mut named = Vec::new();
     for field in fields {
         let id = field.id.as_str();
         let ids = ids_of(build, id);
@@ -157,13 +162,34 @@ fn bring_over(
             (None, Some(Difference::NewField), None)
         };
         let last = || last_of(&history, &ids);
-        let (value, is_outside) = match stored.as_ref().or_else(last) {
-            Some(stored) => fitting(build, field, stored)?,
-            None => (field.default.clone(), false),
+        let (value, other) = if is_fact(id) {
+            // It is right in this build alone, whatever an earlier one has stored.
+            let shipped = json!(field.default);
+            let is_other = stored.as_ref().is_some_and(|stored| *stored != shipped);
+            let other = is_other.then_some(Difference::ShippedFact);
+            (field.default.clone(), other)
+        } else {
+            match stored.as_ref().or_else(last) {
+                Some(stored) => {
+                    let (value, outside) = fitting(build, field, stored)?;
+                    let limits = outside.as_ref().map(|_| Difference::NewLimits);
+                    named.extend(outside.map(|outside| (field, stored.to_string(), outside)));
+                    (value, limits)
+                }
+                None => (field.default.clone(), None),
+            }
         };
-        let limits = is_outside.then_some(Difference::NewLimits);
         let stands = Stands { field, stored, row };
-        brought.add(stands, value, difference.or(limits))?;
+        brought.add(stands, value, difference.or(other))?;
+    }
+    // A record that names a value which raises a risk limit has named none (18).
+    for (field, stored, outside) in named {
+        let after = &brought.latest.values;
+        let old = earlier_setting_of_text(field, &stored)?;
+        let new = after.get(&field.id).unwrap_or(&field.default);
+        if reauth_for(field.entry, [&old, new], [after, after]).is_some() {
+            return Err(outside);
+        }
     }
     for (id, stored) in body {
         let was_waiting = rows.contains_key(&id);
@@ -312,19 +338,20 @@ fn last_of<'h>(
 }
 
 /// The stored value, or the one that a record names when it is outside the bounds of this build:
-/// then with `true`. Any other one that does not fit is an error.
+/// then with the error of the stored one. Any other one that does not fit is an error.
 fn fitting(
     build: &Build,
     field: &Field<'_>,
     stored: &Value,
-) -> Result<(SettingValue, bool), ConfigReadError> {
+) -> Result<(SettingValue, Option<ConfigReadError>), ConfigReadError> {
     match setting(field, stored) {
         Err(outside @ ConfigReadError::OutOfBounds { .. }) => {
-            let named = build.narrowed.iter().find(|(id, _)| *id == field.id);
-            let (_, named) = named.ok_or(outside)?;
-            Ok((setting_of_text(field, named)?, true))
+            match build.narrowed.iter().find(|(id, _)| *id == field.id) {
+                Some((_, named)) => Ok((setting_of_text(field, named)?, Some(outside))),
+                None => Err(outside),
+            }
         }
-        fits => Ok((fits?, false)),
+        fits => Ok((fits?, None)),
     }
 }
 

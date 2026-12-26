@@ -1006,12 +1006,11 @@ fn t_fsm_045_an_older_sell_that_works_is_dead_before_the_next_one_comes() {
     let cut_off =
         |quantities: &str| format!("GAP {quantities}: PROTECTION_STATE_UNKNOWN:venue_not_syncing");
     assert_eq!(trade.is_cancelled(2, 0), [cut_off("4 0 0")]);
-    assert_eq!(
-        trade.works(2, 0),
-        [cut_off("4 0 4"), "cancel 2 CAME_BACK".to_owned()]
-    );
+    // The cancel cannot leave now, so it waits for the return of the venue.
+    assert_eq!(trade.works(2, 0), [cut_off("4 0 4")]);
     let signed_in = trade.connection(ConnectionChange::SignedIn);
-    assert_eq!(signed_in, ["GAP 4 0 4: SELL_WOULD_EXCEED_LONG"]);
+    let back = ["GAP 4 0 4: SELL_WOULD_EXCEED_LONG", "cancel 2 CAME_BACK"];
+    assert_eq!(signed_in, back);
     let more = trade.fills(1, "B", 4);
     assert_eq!(more, ["GAP 8 0 4: SELL_WOULD_EXCEED_LONG"]);
     let ProtectionState::Gap {

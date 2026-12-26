@@ -740,7 +740,7 @@ every value of the latest version is in force.
 Deltas, one per outcome. There are three:
 
 - **Applied.**
-  `{ "state": "APPLIED", "version": 44, "applied_ts_ns": …, "waiting": [ { "field": "market.option_bar_sessions", "in_force": 5, "value": 7, "version": 44, "waits_for": "RESTART" } ] }`
+  `{ "state": "APPLIED", "command_id": "01JD…", "version": 44, "applied_ts_ns": …, "waiting": [ { "field": "market.option_bar_sessions", "in_force": 5, "value": 7, "version": 44, "waits_for": "RESTART" } ] }`
   `version` is the new latest version and `applied_ts_ns` the time of its journal record.
   `waiting` is the whole list, as a snapshot taken after this version would give it. A field
   the version changed that is not in the list is in force from that record on. The list also
@@ -749,7 +749,7 @@ Deltas, one per outcome. There are three:
   from the list was changed by this version to a value that is in force from this record on.
   The journal records the replacement in the change line of this version (10 §3a).
 - **Rejected.**
-  `{ "state": "REJECTED", "reason_code": "CONFIG_VALIDATION_FAILED", "evidence": { "target": "config", "problems": [ { "field": "backups.keep", "problem": "2 is outside the bounds 3 to 90" } ] } }`
+  `{ "state": "REJECTED", "command_id": "01JD…", "reason_code": "CONFIG_VALIDATION_FAILED", "evidence": { "target": "config", "problems": [ { "field": "backups.keep", "problem": "2 is outside the bounds 3 to 90" } ] } }`
   With `CONFIG_VALIDATION_FAILED`, and with `JOURNAL_BUSY` (§3), no version was made. An apply that was accepted can also end
   REJECTED with `HALTED_RESUME_REQUIRED`, when its record could not be confirmed as stored. The
   version is then not in force until the owner's Resume or the next start shows that it was stored
@@ -765,9 +765,7 @@ Deltas, one per outcome. There are three:
 `command_id`, the id of the command it answers, or null when the engine made the version itself. A
 screen takes an outcome for its own only when the id is that of its own command; any other outcome is
 another change. Without it a late outcome of an earlier save can be shown as the outcome of the newer
-one. The shapes above are those built in M0, without the field. The task that adds it to the code
-puts it directly after `state` in both examples; ADR-0040 covers that change. It is done before the
-first field that limits risk is saved through `config.apply` or `config.rollback`.
+one.
 
 `QUERY config.section` `{ "section": "Instruments" }` →
 `{ "version": 44, "values": { "instrument.SPX.strike_window": 20, "market.option_bar_sessions": 5 }, "waiting": [ { "field": "market.option_bar_sessions", "in_force": 5, "value": 7, "version": 44, "waits_for": "RESTART" } ] }`.

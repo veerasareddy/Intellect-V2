@@ -87,7 +87,8 @@ pub struct SessionLogin {
 /// session is open.
 ///
 /// At a sign-in the code is there while none is confirmed. The answer to a resend has none, so a
-/// page that did not see it asks for another one, or gets it at the next sign-in.
+/// page that did not see it asks for another one. While none is confirmed, the next sign-in offers
+/// one too.
 #[derive(Debug, Serialize, TS)]
 pub struct SignedIn {
     #[serde(flatten)]

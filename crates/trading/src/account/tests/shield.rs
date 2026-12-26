@@ -8,6 +8,7 @@ use super::create::of_a_strategy;
 use super::hold::OTHER_CONTRACT;
 use super::ladder::{Leaving, MINUTE, bid_of};
 use super::ledger::{SECOND, heard_of};
+use super::timeout::that_waits;
 use super::trade::{NOTHING, fill};
 use super::*;
 use intellect_core::config::{Defined, Item, MANIFEST, SettingValue, fields};
@@ -287,6 +288,36 @@ fn t_fsm_058_the_hard_stop_exits_at_its_level_and_not_before() {
         // It is decided once.
         trade.bids(exits - 1);
         assert_eq!(said(&trade).len(), 2);
+    }
+}
+
+/// The strategy names one of the two, and its hard stop is the one that sells: 20 % below 1.20 for
+/// the Rapid Shield, and 60 % for the Day Shield.
+#[test]
+fn t_fsm_058_a_trade_has_the_shield_that_its_strategy_names() {
+    for (kind, holds, exits) in [(Kind::Rapid, 97, 96), (Kind::Day, 49, 48)] {
+        let mut trade = Leaving::new();
+        // Without the rescue, which would come first.
+        trade.desk.shield = |_, kind| ShieldSettings {
+            stale_sell_gap: None,
+            ..shipped(kind)
+        };
+        let mut of_the_engine = of_a_strategy();
+        if let Entry::Strategy { proposal, .. } = &mut of_the_engine {
+            proposal.exit.shield = kind;
+        }
+        trade.does(entry(Intent {
+            entry: of_the_engine,
+            ..intent(10)
+        }));
+        trade.arrives(1);
+        trade.fills(1, "A", 10);
+        trade.arrives(2);
+        trade.bids(holds);
+        assert_eq!(exit(&trade), None, "{kind:?}");
+        trade.bids(exits);
+        let stopped = Some((StopExit::HardStop, true));
+        assert_eq!(exit(&trade), stopped, "{kind:?}");
     }
 }
 
@@ -874,10 +905,9 @@ fn t_fsm_066_a_refusal_names_the_price_that_was_asked_for() {
 fn t_fsm_066_a_refusal_is_said_once_for_a_trade() {
     let mut trade = Leaving::new();
     trade.desk.shield = day;
-    trade.does(entry(Intent {
-        entry: of_a_strategy(),
-        ..intent(10)
-    }));
+    // What is left of the entry still waits when the time stop comes.
+    trade.desk.timeouts = vec![(1, 3_600)];
+    trade.does(entry(that_waits(10, 3_600)));
     trade.arrives(1);
     trade.fills(1, "A", 4);
     trade.arrives(2);

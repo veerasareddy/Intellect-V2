@@ -42,6 +42,13 @@ const PLACES: &[(&str, Option<(&str, &str)>)] = &[
             "recorded.inspect_err(|fault| self.modes.report(fault))",
         )),
     ),
+    (
+        "crates/runtime/src/trading_core.rs",
+        Some((
+            "crates/runtime/src/trading_core.rs",
+            "self.world.modes.halt(HaltCause::JournalAppendFailures)",
+        )),
+    ),
     // The table that keeps it.
     ("crates/storage/src/projection/mode.rs", None),
 ];

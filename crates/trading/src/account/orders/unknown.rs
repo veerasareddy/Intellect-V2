@@ -17,7 +17,7 @@ use intellect_core::event::{
     Event, LateFillWatchReleased, OrderNotAccepted, OrderOwnerAcknowledged,
     OrderResolvedOffPlatform, VenueOrdersCompared, WatchEvidence,
 };
-use intellect_core::id::{IdError, OrderId};
+use intellect_core::id::{EventId, IdError, OrderId};
 use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
 use intellect_core::scope::AccountRef;
 use intellect_core::time::{MonoNs, TsNs};
@@ -493,6 +493,29 @@ impl Orders {
         turn: &Turn,
     ) -> Option<Reason> {
         self.unsure_of(&self.get(order_id)?.created().contract, turn)
+    }
+
+    /// What may have come since the command of this record was decided (T-FSM-233, T-FSM-252): the
+    /// session of a new order is over, or nobody knows any more what became of another order on the
+    /// contract that it adds to.
+    pub(in crate::account) fn reason_against_release(
+        &self,
+        record: EventId,
+        turn: &Turn,
+    ) -> Option<Reason> {
+        let mut orders = self.orders.iter();
+        let order = orders.find(|it| it.held.as_ref().is_some_and(|held| held.record == record))?;
+        let created = order.created();
+        let is_new = order.known.is_created();
+        if is_new {
+            let underlying = created.contract.contract_id.underlying();
+            if let Err(closed) = (turn.wiring.session)(underlying, turn.ts_ns) {
+                return Some(closed.reason(underlying, "Nothing to do: the order was not sent."));
+            }
+        }
+        let is_entry = is_new && created.purpose == OrderPurpose::Entry;
+        let adds = is_entry || self.end_of_raise(record).is_some();
+        adds.then(|| self.unsure_of(&created.contract, turn))?
     }
 
     fn unsure_of(&self, contract: &OrderContract, turn: &Turn) -> Option<Reason> {

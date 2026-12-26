@@ -87,43 +87,6 @@ jobs:
         run: xvfb-run -a cargo xtask check
       - if: runner.os != 'Linux'
         run: cargo xtask check
-      # What the secret store of each system answers (21 §2; M1-65). The test writes to it, so it runs
-      # only here. The passwords of the stores are drawn anew and go in through the input.
-      - name: secret store
-        shell: bash
-        timeout-minutes: 20
-        run: |
-          store() {
-            INTELLECT_STORE_TEST=$1 cargo test -p runtime --test keychain -- \
-              --ignored --exact --nocapture \
-              t_sec_001_the_store_of_this_system_gives_each_state_an_answer_of_its_own
-          }
-          # First, because macOS locks a new keychain by itself after five minutes.
-          cargo test -p runtime --test keychain --no-run
-          case "$RUNNER_OS" in
-          Windows) store open ;;
-          macOS)
-            keychain="$RUNNER_TEMP/store-test.keychain-db"
-            security -i <<< "create-keychain -p $(openssl rand -hex 16) $keychain"
-            before=$(security default-keychain | tr -d ' "')
-            trap 'security default-keychain -s "$before"' EXIT
-            security default-keychain -s "$keychain"
-            store open
-            security lock-keychain "$keychain"
-            store locked ;;
-          Linux)
-            export -f store
-            dbus-run-session -- bash -ec 'store none'
-            sudo apt-get install -y gnome-keyring libglib2.0-bin
-            dbus-run-session -- bash -ec '
-              openssl rand -hex 16 | gnome-keyring-daemon --unlock --components=secrets
-              store open
-              gdbus call --session --dest org.freedesktop.secrets \
-                --object-path /org/freedesktop/secrets \
-                --method org.freedesktop.Secret.Service.Lock \
-                "[objectpath \"/org/freedesktop/secrets/collection/login\"]"
-              store locked' ;;
-          esac
       # The smoke test of the built app is its own self-check, on a fresh data directory (25 §4,
       # ADR-0036). The feature compiles the built UI in; without it the window wants the dev server.
       - run: npm run build
@@ -158,6 +121,46 @@ jobs:
           status=0; "$app" --data-dir "$data" --self-check first "$results/refused.json" || status=$?
           test "$status" = 1
           grep -q '"held":false' "$results/refused.json"
+      # What the secret store of each system answers (21 §2; M1-65). The test writes to it, so it runs
+      # only here. The passwords of the stores are drawn anew and go in through the input. It is the
+      # last step, so a store that is not as expected keeps nothing else from its test, and it needs
+      # nothing of the steps before it.
+      - name: secret store
+        if: ${{ !cancelled() }}
+        shell: bash
+        timeout-minutes: 20
+        run: |
+          store() {
+            INTELLECT_STORE_TEST=$1 cargo test -p runtime --test keychain -- \
+              --ignored --exact --nocapture \
+              t_sec_001_the_store_of_this_system_gives_each_state_an_answer_of_its_own
+          }
+          # First, because macOS locks a new keychain by itself after five minutes.
+          cargo test -p runtime --test keychain --no-run
+          case "$RUNNER_OS" in
+          Windows) store open ;;
+          macOS)
+            keychain="$RUNNER_TEMP/store-test.keychain-db"
+            security -i <<< "create-keychain -p $(openssl rand -hex 16) $keychain"
+            before=$(security default-keychain | tr -d ' "')
+            trap 'security default-keychain -s "$before"' EXIT
+            security default-keychain -s "$keychain"
+            store open
+            security lock-keychain "$keychain"
+            store locked ;;
+          Linux)
+            export -f store
+            dbus-run-session -- bash -ec 'store none'
+            sudo apt-get install -y gnome-keyring libglib2.0-bin
+            dbus-run-session -- bash -ec '
+              openssl rand -hex 16 | gnome-keyring-daemon --unlock --components=secrets
+              store open
+              gdbus call --session --dest org.freedesktop.secrets \
+                --object-path /org/freedesktop/secrets \
+                --method org.freedesktop.Secret.Service.Lock \
+                "[objectpath \"/org/freedesktop/secrets/collection/login\"]"
+              store locked' ;;
+          esac
   # Builds the installers of each system, then installs, checks and removes each one (25 §4).
   installer:
     name: installer (${{ matrix.system }})

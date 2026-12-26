@@ -356,8 +356,13 @@ fn a_session_leaves_its_start_the_applied_version_and_its_end_in_the_log() {
     let temp = Temp::new("log");
     temp.serve(&[save(1, 15), apply(2)]);
     let mut log = temp.log();
-    // The market data log in their own time, and this session can end before their day is open.
-    log.retain(|line| !line.contains(" runtime::market_loop"));
+    // Two threads log in their own time, and the session can end before them: the market data, and
+    // the one that reads the owner's item at the start.
+    let own_time = [
+        " runtime::market_loop",
+        " runtime::owner: the owner's sign-in was read",
+    ];
+    log.retain(|line| !own_time.iter().any(|own| line.contains(own)));
     let start = "INFO runtime::engine: the engine started: ";
     assert!(log[0].starts_with(start), "{log:?}");
     let more = [

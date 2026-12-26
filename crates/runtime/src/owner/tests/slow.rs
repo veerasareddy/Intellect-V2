@@ -71,6 +71,86 @@ fn t_api_175_a_write_that_hangs_holds_up_only_its_own_command() {
     });
 }
 
+/// A change of the settings that asks for no password is no entry. It does not wait for the one
+/// that the store holds, and neither does one that comes without the password that it needs.
+#[test]
+fn t_sec_001_settings_without_a_password_wait_for_no_store() {
+    let (install, _) = Install::with_owner("slow-settings");
+    let engine = &install.engine;
+    let settings = |keep: i64, full: bool| {
+        let values = json!({"backups.keep": keep, "risk.size_on_full_premium": full});
+        json!({"values": values})
+    };
+    let bundle = send(engine, &call("config.export", json!({})))["bundle"].take();
+    let before = install.store.writes.load(Ordering::SeqCst);
+    let turn = install.store.turn.lock().unwrap();
+    thread::scope(|scope| {
+        let new = "staple the battery twice";
+        let reauth = json!({"password": PASSWORD});
+        let body = json!({"password": new, "password_again": new, "reauth": reauth});
+        let change = command(100, "owner.set_password", body);
+        let change = scope.spawn(move || send(engine, &change));
+        while install.store.writes.load(Ordering::SeqCst) == before {
+            thread::sleep(Duration::from_millis(1));
+        }
+        let (done, answers) = channel();
+        scope.spawn(move || {
+            let ask = |n, op, body| send(engine, &command(n, op, body));
+            // The first draft raises a limit, and the second one does not.
+            for (n, draft) in [(101, settings(16, false)), (103, settings(15, true))] {
+                let mut draft = ask(n, "config.save_draft", draft);
+                let apply = json!({"draft_hash": draft["draft_hash"].take()});
+                let _ = done.send(ask(n + 1, "config.apply", apply));
+            }
+            let back = json!({"version": 1, "values": {}, "base": 2});
+            let _ = done.send(ask(105, "config.rollback", back));
+            let import = json!({"bundle": bundle, "values": {}});
+            let _ = done.send(ask(106, "config.import", import));
+        });
+        let next = || answers.recv_timeout(Duration::from_secs(30)).ok();
+        let found: Vec<_> = (0..4).map_while(|_| next()).collect();
+        let still_holds = !change.is_finished();
+        // Before the checks: a thread that waits for the store would keep a failed test open.
+        drop(turn);
+        assert_eq!(
+            found.len(),
+            4,
+            "one of them waited for the store: {found:?}"
+        );
+        let operation = json!({"operation": "config.apply"});
+        assert_refused(&found[0], "REAUTH_REQUIRED", operation);
+        assert_eq!(found[1], json!({"command_id": id(104)}));
+        assert_eq!(found[2], json!({"command_id": id(105)}));
+        assert_eq!(found[3]["command_id"], id(106));
+        assert!(still_holds);
+    });
+}
+
+/// Both came before the first had its answer. The second is no second try (REQ-A-017).
+#[test]
+fn t_sec_001_a_key_that_comes_twice_during_a_slow_check_is_one_try() {
+    let (mut install, _) = Install::with_owner("slow-twice");
+    let store = Arc::clone(&install.store);
+    let turn = store.turn.lock().unwrap();
+    install.restart();
+    let engine = &install.engine;
+    open_session(engine);
+    let values = json!({"values": {"risk.size_on_full_premium": false}});
+    let saved = send(engine, &command(99, "config.save_draft", values));
+    let body = json!({"draft_hash": saved["draft_hash"], "reauth": {"password": "wrong"}});
+    let apply = command(100, "config.apply", body);
+    let answers = thread::scope(|scope| {
+        let both = [(); 2].map(|()| scope.spawn(|| send(engine, &apply)));
+        thread::sleep(MOMENT);
+        drop(turn);
+        both.map(|one| one.join().unwrap())
+    });
+    for answer in &answers {
+        assert_wrong(answer, 1);
+    }
+    assert_wrong(&install.login("wrong"), 2);
+}
+
 #[test]
 fn t_sec_001_a_store_without_an_answer_is_said_to_be_locked_and_never_a_first_run() {
     let (mut install, _) = Install::with_owner("no-answer");
@@ -90,6 +170,28 @@ fn t_sec_001_a_store_without_an_answer_is_said_to_be_locked_and_never_a_first_ru
     // Nothing was compared, so nothing was counted.
     assert_wrong(&install.login("wrong"), 1);
     offered(&install.login(PASSWORD));
+}
+
+/// After an update macOS asks the owner first. The start gives up, and the sign-in that they sent
+/// waits for them: once they have answered it goes on by itself.
+#[test]
+fn t_sec_001_a_sign_in_waits_for_a_person_longer_than_the_start_does() {
+    let (mut install, _) = Install::with_owner("a-person");
+    let store = Arc::clone(&install.store);
+    store.is_impatient.store(true, Ordering::SeqCst);
+    store.has_a_person.store(true, Ordering::SeqCst);
+    let turn = store.turn.lock().unwrap();
+    install.restart();
+    let engine = &install.engine;
+    thread::scope(|scope| {
+        let login = command(100, "session.login", json!({"password": PASSWORD}));
+        let entry = scope.spawn(move || send(engine, &login));
+        thread::sleep(Duration::from_secs(1));
+        let waits = !entry.is_finished();
+        drop(turn);
+        offered(&entry.join().unwrap());
+        assert!(waits);
+    });
 }
 
 /// The three problems of a store are three answers, and none of them is that of a missing item.

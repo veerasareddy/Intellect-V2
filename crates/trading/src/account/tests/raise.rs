@@ -7,7 +7,7 @@ use intellect_core::event::OrderReplaceRequested;
 use intellect_core::signal_types::{Target, TargetSource};
 
 /// An entry of 3 at 1.20 that works, for what that can cost.
-fn an_entry() -> (Desk, OrderId) {
+pub(super) fn an_entry() -> (Desk, OrderId) {
     let mut desk = Desk::new();
     let (order_id, record) = desk.enter(Intent {
         reservation: usd(360),
@@ -19,7 +19,7 @@ fn an_entry() -> (Desk, OrderId) {
 }
 
 impl Desk {
-    fn wants_raised(&mut self, order_id: OrderId, qty: u32, cents: i64) -> Step {
+    pub(super) fn wants_raised(&mut self, order_id: OrderId, qty: u32, cents: i64) -> Step {
         self.step(What::Raise(raise(order_id, qty, cents, self.now)))
     }
 
@@ -200,6 +200,32 @@ fn t_rsk_004_the_approval_of_a_raise_ends() {
     desk.now += APPROVED_FOR - 1;
     let step = desk.step(What::Release(record_of(&step)));
     assert_eq!(step.commands.len(), 1);
+}
+
+/// It can have become unknown after the approval of the raise. A change that adds nothing leaves.
+#[test]
+fn t_fsm_252_no_raise_leaves_on_a_contract_with_an_order_of_unknown_fate() {
+    for (qty, cents, leaves) in [(5, 130, false), (2, 110, true)] {
+        let (mut desk, order_id) = an_entry();
+        let lost = created(&super::unknown::enters(&mut desk, CONTRACT)).1;
+        desk.step(What::Release(lost));
+        desk.wait(ACK_TIMEOUT - MS);
+        let step = match leaves {
+            true => desk.wants_changed(order_id, qty, cents),
+            false => desk.wants_raised(order_id, qty, cents),
+        };
+        desk.wait(MS);
+        desk.reads_back = false;
+        let step = desk.step(What::Release(record_of(&step)));
+        assert_eq!(step.commands.len(), usize::from(leaves), "{step:?}");
+        if !leaves {
+            let Some(Refusal::Because(reason)) = &step.refused else {
+                panic!("{step:?}");
+            };
+            assert_eq!(reason.code, ReasonCode::OrderUnknown);
+            assert_eq!(desk.state(order_id), OrderState::Acked);
+        }
+    }
 }
 
 /// REQ-PRT-018: nothing new goes out on a contract whose sells are too many. The raise is refused

@@ -238,6 +238,12 @@ impl BarBook {
         self.series(series).is_some_and(|it| it.current)
     }
 
+    /// When the bar of a series ends that opened then. `None` when nobody follows the series.
+    pub fn ends(&self, series: &BarSeries, open: TsNs) -> Option<TsNs> {
+        let bucket = self.series(series)?.grid.next(open);
+        bucket.map(|it| it.end)
+    }
+
     /// What is known of the history of a contract with the provider in use: UNFILLED, GAPPED,
     /// LISTED_LATE or COMPLETE, computed from the bars.
     ///

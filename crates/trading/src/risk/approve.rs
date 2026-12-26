@@ -24,7 +24,7 @@ use intellect_core::num::{CurrencyCode, Money, Multiplier, Pct, Px};
 use intellect_core::reason::{Evidence, EvidenceValue, Reason, ReasonCode};
 use intellect_core::scope::{AccountRef, UnderlyingId, VenueId};
 use intellect_core::signal_types::{
-    Gate, GateRecord, OrderPrice, Outcome, Resolved, Ticket, TradeProposal, Verdict,
+    Adjustment, Gate, GateRecord, OrderPrice, Outcome, Resolved, Ticket, TradeProposal, Verdict,
 };
 use intellect_core::time::TsNs;
 use intellect_core::trading_types::AccountSummary;
@@ -174,6 +174,8 @@ pub struct Judgement<'a, T> {
     pub gates: Vec<Gated>,
     /// What an automated entry was sized by, for its receipt (REQ-CFG-009).
     pub resolved: BTreeMap<String, Resolved>,
+    /// What of its size was not a whole contract, for the same receipt (REQ-CFG-010).
+    pub adjustments: Vec<Adjustment>,
     pub approval: Option<Approval<'a, T>>,
 }
 
@@ -613,6 +615,13 @@ impl Ground {
         }
         let size = size?;
         judgement.resolved = self.resolved(own, size, full == Some(true));
+        let rounded = size.before_rounding().map(|before| Adjustment {
+            field: "qty".to_owned(),
+            configured: SettingValue::Text(before),
+            applied: SettingValue::Int(size.qty.into()),
+            reason_code: ReasonCode::QtyRoundedDown,
+        });
+        judgement.adjustments.extend(rounded);
         Some((size, NonZeroU32::new(size.qty)?))
     }
 
@@ -797,6 +806,7 @@ impl<T> Judgement<'_, T> {
             checks: Vec::new(),
             gates: Vec::new(),
             resolved: BTreeMap::new(),
+            adjustments: Vec::new(),
             approval: None,
         }
     }
