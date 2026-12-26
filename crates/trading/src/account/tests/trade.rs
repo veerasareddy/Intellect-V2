@@ -147,7 +147,7 @@ impl Cycle {
     }
 
     pub(super) fn exits(&mut self, qty: u32) -> Vec<String> {
-        self.sells(OrderPurpose::Exit(OrderMark::OwnerFlatten), qty)
+        self.sells(OrderPurpose::Exit(OrderMark::OwnerLimitExit), qty)
     }
 
     pub(super) fn protects(&mut self, qty: u32) -> Vec<String> {

@@ -245,6 +245,14 @@ fn an_entry_of_a_strategy_that_was_only_edited_leaves() {
 #[test]
 fn t_fsm_233_an_entry_does_not_leave_after_the_close() {
     let mut bench = Bench::new();
+    // No setting allows this. It leaves the close itself as the only thing that is in the way.
+    let none = (
+        "expiry.liquidation_offset_min".to_owned(),
+        SettingValue::Int(0),
+    );
+    let config = InForce::shipped_but([none].into()).unwrap().now();
+    let values = Values::new([(1, config.settings().clone())].into());
+    bench.core.world.values = values.unwrap();
     let session = bench
         .core
         .world

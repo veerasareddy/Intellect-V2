@@ -676,10 +676,15 @@ impl Bench {
     }
 
     /// The venue says this of the order, with its own count of what has filled.
-    pub(super) fn is_said(&mut self, order_id: OrderId, status: ReportedStatus, filled: i64) {
+    pub(super) fn is_said(
+        &mut self,
+        order_id: OrderId,
+        status: ReportedStatus,
+        filled: i64,
+    ) -> Step {
         let report = self.report(order_id, status, filled);
         let what = What::Report(Box::new(VenueReport::Order(report)));
-        self.step(self.seat_of(order_id), what);
+        self.step(self.seat_of(order_id), what)
     }
 
     pub(super) fn order(&self, order_id: OrderId) -> OrderCreated {
@@ -924,6 +929,8 @@ fn with_wiring<T>(
         },
         // So only the hard stop is ever judged here.
         market_time: &|_, _, _| None,
+        liquidation_offset: &|_| Duration::ZERO,
+        holds_to_settlement: &|_| false,
         can_record: true,
         waits: Waits {
             ack_timeout: world.ack_timeout,

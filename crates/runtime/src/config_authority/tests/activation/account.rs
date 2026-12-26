@@ -90,6 +90,8 @@ impl Desk {
             },
             shield: &|_, _| panic!("the owner watches over these trades"),
             market_time: &|_, _, _| None,
+            liquidation_offset: &|_| Duration::ZERO,
+            holds_to_settlement: &|_| false,
             can_record: true,
             waits: Waits {
                 ack_timeout: wait,

@@ -572,6 +572,20 @@ fn a_remark_in_a_cell_is_refused_until_the_task_that_brings_the_setting_names_it
     let others = [("feed.down_s", ", 0 = off"), ("feed.late_s", ", 0 = on")];
     assert_eq!(found(&others), [why]);
     assert_eq!(found(&[]), [why]);
+
+    // Behind a type a remark says what the number counts from.
+    let row = ONE.replace("| seconds", "| seconds before the close");
+    let found = |remarks| {
+        let build = Build {
+            remarks,
+            ..with(&["feed.late_s"])
+        };
+        refused_by(&tables(&[&row]), "", &words, &build)
+    };
+    assert_eq!(found(&[("feed.late_s", " before the close")]), [""; 0]);
+    let why = "`feed.late_s`: docs/spec/interface/18-config-manifest.md:7, Type: \
+               `seconds before the close` cannot be read";
+    assert_eq!(found(&[]), [why]);
 }
 
 /// Without this a row would vanish, and its setting would be the one of another row.

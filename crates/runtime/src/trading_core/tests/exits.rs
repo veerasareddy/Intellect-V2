@@ -2,6 +2,7 @@
 
 use super::*;
 use intellect_core::config::{Activation, Entry, MANIFEST, SettingValue};
+use intellect_core::definition::DefinitionVersion;
 use intellect_core::enums::Shield;
 use intellect_core::id::TradeId;
 use intellect_core::num::Pct;
@@ -281,7 +282,11 @@ fn a_proposal_with_another_configuration_than_its_own_goes_back_to_its_sender() 
 /// So the first values under the number of a version are its values for good.
 #[test]
 fn no_value_that_a_trade_exits_by_waits_after_its_version_is_in_force() {
-    let exits = |entry: &&Entry| entry.id.starts_with("shield.") || entry.id.starts_with("ladder.");
+    let exits = |entry: &&Entry| {
+        entry.id.starts_with("shield.")
+            || entry.id.starts_with("ladder.")
+            || entry.id == "expiry.liquidation_offset_min"
+    };
     let all: Vec<_> = MANIFEST.iter().filter(exits).collect();
     assert!(!all.is_empty());
     for entry in all {
@@ -500,6 +505,57 @@ fn market_time_is_only_the_time_in_which_the_options_trade() {
     assert_eq!(time(first.close.0, second.open.0), Some(Duration::ZERO));
     assert_eq!(time(last.open.0, last.close.0), None);
     assert_eq!(time(first.open.0 - 100 * 24 * hour, first.close.0), None);
+}
+
+/// Ten minutes before the close the window is open, and no entry comes that it would sell at once
+/// (13 §5d). The proposal says whether its strategy holds, and after a restart the start does.
+#[test]
+fn the_window_leaves_what_a_strategy_holds_to_settlement() {
+    let own = StrategyRef {
+        id: OWN.parse().unwrap(),
+        version: DefinitionVersion::FIRST,
+    };
+    let later = StrategyRef {
+        id: OWN.parse().unwrap(),
+        version: DefinitionVersion::new(2).unwrap(),
+    };
+    for (by_the_start, by_the_proposal, holds) in [
+        (vec![], false, false),
+        (vec![], true, true),
+        (vec![own], false, true),
+        (vec![later], false, false),
+    ] {
+        let mut setup = Setup::new();
+        setup.parts.holding = by_the_start;
+        let mut bench = setup.begin();
+        let registry = &bench.core.world.registry;
+        let session = registry.session(InstrumentId::Spx, bench.clock.ts_ns());
+        let left = session.unwrap().regular.close.0 - bench.clock.ts_ns().0;
+        let left = Duration::from_nanos(left.unsigned_abs());
+        bench.advance(left - Duration::from_secs(10 * 60));
+        let money = bench.money_of(&simulated("RUN1"), 1_000_000);
+        bench.core.heard(money).unwrap();
+        bench.show(&MARKET);
+        let mut offer = bench.offer(CALL);
+        offer.holds_to_settlement = by_the_proposal;
+        let decided = bench.hands_over(offer).unwrap();
+        bench.lap();
+        match decided.try_recv().unwrap().outcome {
+            Outcome::Approved => assert!(holds),
+            Outcome::Suppressed(reason) => {
+                assert!(!holds);
+                assert_eq!(reason.code, ReasonCode::TradeWindowClosed);
+                continue;
+            }
+            other => panic!("{other:?}"),
+        }
+        let order_id = bench.last_order();
+        bench.durable();
+        bench.lap();
+        fills(&bench, order_id);
+        bench.goes_on(20);
+        assert_eq!(sells(&bench).len(), 1, "only the target");
+    }
 }
 
 /// Protection never stops for that.

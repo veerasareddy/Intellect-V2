@@ -3,6 +3,7 @@
 
 use intellect_core::config::{Defined, MANIFEST, PerShield, Settings, fields};
 use intellect_core::enums::Shield;
+use intellect_core::signal_types::StrategyRef;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -16,6 +17,8 @@ pub(super) struct Values {
     shipped: Settings,
     /// The versions whose absence was said.
     missed: RefCell<BTreeSet<u64>>,
+    /// The strategies that hold to settlement what ends in cash. What a version says stays so.
+    holding: Vec<StrategyRef>,
 }
 
 impl Values {
@@ -27,12 +30,25 @@ impl Values {
             of,
             shipped: Settings::of(&shipped)?,
             missed: RefCell::default(),
+            holding: Vec::new(),
         })
+    }
+
+    pub fn hold(&mut self, strategy: StrategyRef) {
+        if !self.holds(&strategy) {
+            self.holding.push(strategy);
+        }
+    }
+
+    /// `lane.{lane}.hold_to_cash_settlement`. A strategy that nobody has named does not hold, so
+    /// the window sells its position (13 §5d).
+    pub fn holds(&self, strategy: &StrategyRef) -> bool {
+        self.holding.contains(strategy)
     }
 
     /// The first ones under a number stay the right ones. A value that waits comes into force later
     /// under the same number, but none that is read here waits: each `shield.*` and `ladder.*` is
-    /// `NEXT_TRADE` (18 §Activation).
+    /// `NEXT_TRADE`, and so is `expiry.liquidation_offset_min` (18 §Activation).
     pub fn keep(&mut self, version: u64, settings: &Settings) {
         let kept = self.of.entry(version);
         kept.or_insert_with(|| settings.clone());
@@ -65,6 +81,11 @@ impl Values {
             rung_interval: Duration::from_millis(settings.ladder_rung_interval_ms.into()),
             reprices: settings.ladder_reprices,
         }
+    }
+
+    /// How long before the last close of a contract the window opens in which it is sold.
+    pub fn liquidation_offset(&self, version: u64) -> Duration {
+        self.at(version).expiry_liquidation_offset_min
     }
 
     pub fn shield(&self, version: u64, shield: Shield) -> ShieldSettings {

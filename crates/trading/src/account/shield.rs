@@ -4,7 +4,7 @@
 //! says so, and a moved target to the protection. No order is made here (06 L11).
 
 use super::Turn;
-use super::ladder::{Ladder, age, is_closed};
+use super::ladder::{Exit, Ladder, age, is_closed};
 use super::ledger::Allocation;
 use super::orders::{Order, Orders};
 use super::protection::{own_target, target_at};
@@ -131,8 +131,13 @@ struct View<'a> {
     /// The lowest limit of a protective sell that the venue has. An old one that came back does not
     /// put the target out of reach.
     resting: Option<Px>,
-    /// No rule is judged while an exit runs, and none while the contract does not trade.
+    /// No rule is judged while the rounds of an exit run, and none while the contract does not
+    /// trade. Under an order of the owner's own the rules go on.
     is_judged: bool,
+    /// The stops that were decided before the owner gave that order. They decide nothing again.
+    known: Vec<StopExit>,
+    /// One of them stands.
+    stands: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -194,7 +199,8 @@ impl Shields {
         turn: &mut Turn,
     ) -> Result<bool, IdError> {
         let live = || trades.ledger.all().filter(|share| !share.is_over());
-        let guarded = live().filter_map(|share| Some((share.id.trade_id, kind_of(share)?)));
+        let guarded =
+            live().filter_map(|share| Some((share.id.trade_id, kind_in(&share.management)?)));
         let guarded: Vec<_> = guarded.collect();
         // Nobody knows yet which rules a trade without a policy has.
         let unresolved = live().filter(|share| share.management == Management::Unresolved);
@@ -220,10 +226,15 @@ impl Shields {
                 // An exit ends with its session, also when nobody was there to see it (T-FSM-297).
                 stood.stop = None;
             }
-            let view = View {
+            let mut view = View {
                 resting: view.resting.or_else(|| shield.rescued_from(&view)),
                 ..view
             };
+            if let Some(exit) = ladder.running(trade_id).filter(|_| view.is_judged) {
+                shield.judges_again(&view, exit);
+                view.known = exit.known().to_vec();
+                view.stands = exit.stop().is_some();
+            }
             let exit = shield.follow(&view, turn)?;
             if let Some(moved) = shield.target(&view.settings) {
                 trades.moved.insert(trade_id, moved);
@@ -296,6 +307,19 @@ impl Shield {
         self.adjusted.extend(said.adjustments.iter().cloned());
     }
 
+    /// Tells an exit whose step is the owner's order whether its own stops are still breached.
+    fn judges_again(&self, view: &View, exit: &mut Exit) {
+        let moved = self.has_moved(&view.settings);
+        let (level, _) = level(view.kind, &view.settings);
+        for stop in exit.known().to_vec() {
+            let record = self.stood.map(|stood| stood.record);
+            let is_breached = view.is_breached(stop, self.rules, moved, level);
+            if is_breached || view.can_tell(stop) {
+                exit.stands_on(stop, is_breached, record);
+            }
+        }
+    }
+
     /// Gives the exit that is decided now, with the record that says so.
     fn follow(
         &mut self,
@@ -333,6 +357,13 @@ impl Shield {
             }
             verdict => verdict,
         };
+        if view.stands && !matches!(verdict, Verdict::Exits(_)) {
+            // The trade is exiting by the rule that stands, and its last record says so. The stop
+            // from before a restart has been judged by now, so a new breach has a new record.
+            let is_judged = |it: &Stood| it.stop.is_some_and(|stop| view.can_tell(stop));
+            self.stood = self.stood.filter(|it| !is_judged(it));
+            return Ok(None);
+        }
         let judged_at = match verdict {
             Verdict::Exits(StopExit::MaxHold) | Verdict::TimesOut => None,
             _ => view.price,
@@ -507,45 +538,58 @@ impl<'a> View<'a> {
             price: price.or_else(|| price_of(StopPriceSource::StaleBid)),
             age: since.and_then(is_open),
             resting: bound.sells_of(share).filter_map(resting_limit).min(),
-            is_judged: !trades.exits.contains_key(&trade_id) && !is_closed(share, turn),
+            is_judged: !ladder.has_rounds(trade_id) && !is_closed(share, turn),
+            known: Vec::new(),
+            stands: false,
         })
     }
 
     /// Whether each rule has what it reads, and a price of now. Only then it is certain that none
     /// of them asks for an exit: a stale bid can show a breach and never rule one out.
     fn is_all_known(&self) -> bool {
+        self.age.is_some() && self.has_a_price_of_now()
+    }
+
+    /// Whether what this stop reads is known, so that it is breached or is not.
+    fn can_tell(&self, stop: StopExit) -> bool {
+        match stop {
+            StopExit::HardStop => self.has_a_price_of_now(),
+            StopExit::MaxHold | StopExit::StaleSellRescue => self.is_all_known(),
+            // It is no rule of a shield.
+            StopExit::LiquidationWindow => false,
+        }
+    }
+
+    fn has_a_price_of_now(&self) -> bool {
         let is_of_now = |price: &StopPrice| price.source != StopPriceSource::StaleBid;
-        self.entry.is_some() && self.age.is_some() && self.price.as_ref().is_some_and(is_of_now)
+        self.entry.is_some() && self.price.as_ref().is_some_and(is_of_now)
     }
 
     /// The rules in the order of 13 §4. One of them decides in a step, and the next one is judged
     /// in the step after it. `moved`: the end of the longest hold has moved the target.
     fn judge(&self, rules: ShieldState, moved: bool, level: Pct) -> Verdict {
-        if self.has_lost(level) {
-            return Verdict::Exits(StopExit::HardStop);
+        let mut stops = [
+            StopExit::HardStop,
+            StopExit::MaxHold,
+            StopExit::StaleSellRescue,
+        ]
+        .into_iter()
+        .filter(|stop| !self.known.contains(stop));
+        if let Some(stop) = stops.find(|stop| self.is_breached(*stop, rules, moved, level)) {
+            return Verdict::Exits(stop);
         }
         let Some(age) = self.age else {
             return Verdict::Stands;
         };
         let settings = &self.settings;
-        let extended = settings.time_stop.saturating_add(settings.extension);
-        let longest = if is_locked(rules) {
-            settings.max_hold.max(extended)
-        } else {
-            settings.max_hold
-        };
-        if age >= longest && !moved {
-            return match settings.max_hold_action {
-                MaxHoldAction::MarketSell => Verdict::Exits(StopExit::MaxHold),
-                MaxHoldAction::BreakevenPlus | MaxHoldAction::CustomPct(_) => Verdict::TimesOut,
-            };
+        let moves = !matches!(settings.max_hold_action, MaxHoldAction::MarketSell);
+        if moves && !moved && self.has_timed_out(rules) {
+            return Verdict::TimesOut;
         }
         if !self.is_after_the_time_stop() {
             return Verdict::Stands;
         }
-        if self.is_out_of_reach() {
-            return Verdict::Exits(StopExit::StaleSellRescue);
-        }
+        let extended = self.extended();
         match rules {
             ShieldState::Armed | ShieldState::TimeStopRed if self.is_soft_stopped() => {
                 Verdict::Goes(ShieldState::SoftStopDone)
@@ -565,6 +609,33 @@ impl<'a> View<'a> {
             }
             _ => Verdict::Stands,
         }
+    }
+
+    /// Whether this rule asks for an exit now, whatever the rules before it say.
+    fn is_breached(&self, stop: StopExit, rules: ShieldState, moved: bool, level: Pct) -> bool {
+        let sells = matches!(self.settings.max_hold_action, MaxHoldAction::MarketSell);
+        match stop {
+            StopExit::HardStop => self.has_lost(level),
+            StopExit::MaxHold => sells && !moved && self.has_timed_out(rules),
+            StopExit::StaleSellRescue => self.is_after_the_time_stop() && self.is_out_of_reach(),
+            StopExit::LiquidationWindow => false,
+        }
+    }
+
+    fn has_timed_out(&self, rules: ShieldState) -> bool {
+        let max_hold = self.settings.max_hold;
+        let longest = if is_locked(rules) {
+            max_hold.max(self.extended())
+        } else {
+            max_hold
+        };
+        self.age.is_some_and(|age| age >= longest)
+    }
+
+    /// When the extension of the time stop ends.
+    fn extended(&self) -> Duration {
+        let settings = &self.settings;
+        settings.time_stop.saturating_add(settings.extension)
     }
 
     fn is_after_the_time_stop(&self) -> bool {
@@ -647,10 +718,10 @@ const fn minus(pct: Pct) -> Pct {
     Pct::from_micros(-pct.micros())
 }
 
-const fn kind_of(share: &Allocation) -> Option<Kind> {
-    match share.management {
+pub(super) const fn kind_in(management: &Management) -> Option<Kind> {
+    match management {
         Management::SystemManaged { shield, .. } | Management::ProtectionOnly { shield, .. } => {
-            Some(shield)
+            Some(*shield)
         }
         Management::UserManaged { .. } | Management::Unresolved => None,
     }
@@ -669,7 +740,7 @@ fn counts(mark: &Timed<Px>, since: Option<TsNs>, share: &Allocation, turn: &Turn
         && since.is_some_and(|since| mark.recv_ts.0 >= since.0)
 }
 
-fn is_of_this_session(at: TsNs, share: &Allocation, turn: &Turn) -> bool {
+pub(super) fn is_of_this_session(at: TsNs, share: &Allocation, turn: &Turn) -> bool {
     let session = |at| (turn.wiring.session)(share.series.underlying, at).ok();
     session(turn.ts_ns).is_some_and(|now| session(at) == Some(now))
 }

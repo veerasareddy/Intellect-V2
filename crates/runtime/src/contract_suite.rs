@@ -614,6 +614,13 @@ pub fn t_api_064_config_schema<T: Transport>() -> Result<(), Failure> {
             next_trade,
         ),
         field(
+            "expiry.liquidation_offset_min",
+            "Spreads",
+            "minutes",
+            count(1, 120, 15),
+            next_trade,
+        ),
+        field(
             "risk.per_trade_risk_pct",
             rails,
             "pct",

@@ -606,6 +606,9 @@ fn no_longer_wanted(desk: &mut Desk, order_id: OrderId, cause: CancelCause) -> S
 fn a_wish_ends_with_its_reason_when_it_is_one_that_does() {
     for (cause, lasts) in CAUSES {
         for is_entry in [true, false] {
+            if !is_entry && cause == CancelCause::Owner {
+                continue;
+            }
             let mut desk = Desk::new();
             let (order_id, record) = if is_entry {
                 desk.enter(intent(10))

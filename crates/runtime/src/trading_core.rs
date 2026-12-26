@@ -48,7 +48,7 @@ use intellect_core::market_types::{MarketSnapshot, OptionState};
 use intellect_core::num::Px;
 use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
 use intellect_core::scope::{AccountRef, InstrumentId, UnderlyingId, VenueId};
-use intellect_core::signal_types::Stage;
+use intellect_core::signal_types::{Stage, StrategyRef};
 use intellect_core::time::{Clock, MonoNs, TsNs};
 use intellect_core::trading_types::{
     CancelCause, ConnectionChange, HaltCause, NativeId, VenueCapabilities, VenueEvent, VenueQuery,
@@ -135,6 +135,9 @@ pub struct Parts {
     /// By its number, the settings of each version of the configuration under which a trade of these
     /// was entered (13 §4).
     pub settings: BTreeMap<u64, Settings>,
+    /// The strategies of these trades that hold to settlement what ends in cash. The position of one
+    /// that is missing here is sold by the window (13 §5d).
+    pub holding: Vec<StrategyRef>,
     /// The highest native order id that the journal has for this venue (05 §1a).
     pub last_recorded: Option<NativeId>,
     /// The accounts that are known to agree with their broker. Only a new simulator account is,
@@ -290,6 +293,8 @@ impl Core {
             at: parts.clock.ts_ns(),
             instruments: Vec::new(),
         };
+        let mut values = Values::new(parts.settings).ok_or(Fault::NotKnown)?;
+        parts.holding.into_iter().for_each(|it| values.hold(it));
         Ok(Self {
             inbox,
             next_tick: parts.clock.mono_ns(),
@@ -303,7 +308,7 @@ impl Core {
                 modes: parts.modes,
                 in_force: parts.in_force,
                 registry: parts.registry,
-                values: Values::new(parts.settings).ok_or(Fault::NotKnown)?,
+                values,
                 capabilities: parts.venue.capabilities().clone(),
                 venue: parts.venue_id,
                 stands_for: parts.stands_for,
@@ -827,6 +832,8 @@ fn wired<T>(
         ladder: &|version| world.values.ladder(version),
         shield: &|version, shield| world.values.shield(version, shield),
         market_time: &|underlying, from, to| world.market_time(underlying, from, to),
+        liquidation_offset: &|version| world.values.liquidation_offset(version),
+        holds_to_settlement: &|strategy| world.values.holds(strategy),
         can_record,
         waits: WAITS,
     })

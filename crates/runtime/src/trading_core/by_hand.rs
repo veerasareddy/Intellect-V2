@@ -90,6 +90,7 @@ impl ByHand {
             seats,
             returning,
             settings: [(config.version().number, config.settings().clone())].into(),
+            holding: Vec::new(),
             last_recorded: run.last_recorded,
             agrees,
             plan: run.plan,

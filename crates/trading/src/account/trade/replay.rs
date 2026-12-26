@@ -6,22 +6,24 @@
 //! has come: the end of a position at its expiry, and an estimate of fees. Their own records do.
 
 use super::super::ledger::{Allocation, Charged, Ledger, key_of};
-use super::super::orders::Orders;
+use super::super::orders::{Order, Orders};
 use super::super::settlement::{self, Judged, Outcome};
 use super::super::{RestoreError, receipt};
 use super::{Trade, Trades, delivered, event_of};
 use intellect_core::contract::{AllocationId, ContractId, ExposureKey, OptionSeries};
 use intellect_core::event::{
-    AllocationChanged, BrokerFact, CommissionReported, Event, ExecutionConfirmed, OrderCreated,
-    OrderFill, ReceiptIssued, ReconcileMismatch, Record, TradePlanned,
+    AllocationChanged, BrokerFact, CommissionReported, Event, ExecutionConfirmed,
+    OrderCancelRequested, OrderCreated, OrderFill, ReceiptIssued, ReconcileMismatch, Record,
+    TradePlanned,
 };
-use intellect_core::id::{EventId, TradeId};
-use intellect_core::num::{Px, Qty};
+use intellect_core::id::{EventId, OrderId, TradeId};
+use intellect_core::num::{Pct, Px, Qty};
 use intellect_core::reason::Reason;
 use intellect_core::signal_types::StrategyRef;
 use intellect_core::trading_types::{
-    EntryKind, ExpiryOutcome, ReceiptStatus, TradeSource, TradeState,
+    CancelCause, EntryKind, ExpiryOutcome, Management, ReceiptStatus, TradeSource, TradeState,
 };
+use std::collections::HashSet;
 use std::mem;
 use std::num::NonZeroU32;
 use std::time::Duration;
@@ -51,6 +53,8 @@ pub(in crate::account) struct Replay<'a> {
     planned: Option<TradePlanned>,
     /// The trades that only hold delivered shares.
     of_shares: Vec<TradeId>,
+    /// The sells with whose cancel the owner has taken a position over.
+    taken_over: HashSet<OrderId>,
     /// What has to follow the facts so far, with the record that it follows from.
     expected: Vec<(EventId, Event)>,
     /// What the journal says about ends at the expiry, until all of it is there.
@@ -73,6 +77,7 @@ impl<'a> Replay<'a> {
             trades: Trades::default(),
             planned: None,
             of_shares: Vec::new(),
+            taken_over: HashSet::new(),
             expected: Vec::new(),
             ends: Vec::new(),
             differences: Vec::new(),
@@ -90,6 +95,12 @@ impl<'a> Replay<'a> {
         match &record.event {
             // A deposit is of no trade.
             Event::LedgerEntryPosted(entry) if entry.trade_id.is_none() => return Ok(()),
+            // No fact did it: somebody else manages the position from here on.
+            Event::AllocationChanged(changed) if changed.execution.is_none() => {
+                let worked_out = self.managed(changed.allocation.trade_id, changed.management);
+                self.compare(id, Some(&record.event), worked_out);
+                return Ok(());
+            }
             Event::LedgerEntryPosted(_) | Event::AllocationChanged(_) => {
                 self.followed(record);
                 return Ok(());
@@ -121,6 +132,11 @@ impl<'a> Replay<'a> {
                     trade.seen.exits = orders.standing(&trade.chain, ledger).exits;
                 }
             }
+            Event::OrderCancelRequested(OrderCancelRequested {
+                order_id,
+                cause: CancelCause::OwnerTakesOver { target_pct },
+                ..
+            }) => self.taken_over(*order_id, *target_pct, orders),
             Event::ExecutionConfirmed(now) => return self.happened(now, record),
             Event::ExecutionCorrected(corrected) => return self.happened(&corrected.now, record),
             Event::CommissionReported(CommissionReported(fees)) => {
@@ -175,6 +191,26 @@ impl<'a> Replay<'a> {
                 .enter(planned, contract.contract_id.clone(), series);
         }
         Ok(())
+    }
+
+    fn managed(&mut self, trade_id: TradeId, management: Management) -> Option<Event> {
+        self.nothing_follows();
+        let share = self.trades.ledger.get_mut(trade_id)?;
+        Some(Event::AllocationChanged(share.is_managed_by(management)))
+    }
+
+    /// The cancel with which the owner has taken a position over says the policy too: it is the
+    /// only record of that while the journal takes none (10 §2). A cancel that was refused is
+    /// decided again, also after the owner has given the position back, so only the first counts.
+    fn taken_over(&mut self, order_id: OrderId, target_pct: Option<Pct>, orders: &Orders) {
+        let order = orders.get(order_id).map(Order::created);
+        let trade = order.and_then(|created| self.trades.newest(created.trade_id));
+        let trade_id = trade.map(|trade| trade.planned.trade_id);
+        if self.taken_over.insert(order_id)
+            && let Some(share) = trade_id.and_then(|id| self.trades.ledger.get_mut(id))
+        {
+            share.management = Management::UserManaged { target_pct };
+        }
     }
 
     fn happened(&mut self, now: &ExecutionConfirmed, record: &Record) -> Result<(), RestoreError> {
