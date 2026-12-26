@@ -415,13 +415,18 @@ fn a_start_that_fails_is_reported_and_is_an_error_in_the_log() {
     assert_eq!(temp.log().join("\n") + "\n", line);
 }
 
-/// Every entry of the folder with its content, `None` for a folder.
+/// Every entry of the folder with its content, `None` for a folder. The lock file has `None` too:
+/// Windows lets nobody read a file that another process has locked.
 fn entries(folder: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
     let paths = fs::read_dir(folder)
         .unwrap()
         .map(|entry| entry.unwrap().path());
     let mut entries: Vec<_> = paths
-        .map(|path| (path.clone(), fs::read(path).ok()))
+        .map(|path| {
+            let is_lock = path.ends_with("instance.lock");
+            let content = fs::read(&path).ok().filter(|_| !is_lock);
+            (path, content)
+        })
         .collect();
     entries.sort();
     entries
