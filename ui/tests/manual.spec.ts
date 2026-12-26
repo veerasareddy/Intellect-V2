@@ -36,7 +36,10 @@ const raised = (wire: Wire, ticks: number): Wire => {
   }
   return { ...wire, chain: { ...wire.chain, rows: wire.chain.rows.map((r) => ({ ...r, call: up(r.call), put: up(r.put) })) } }
 }
-/** Opens the page on a frozen snapshot, with a way to move its prices and wait until the ticket shows the new ask. */
+/**
+ * Opens the page on a frozen snapshot, with a way to move its prices and wait until the ticket shows the new ask. A test that
+ * sends an order starts here: at a price that moves by itself the page can rightly refuse, and the owner would press again.
+ */
 async function openFrozen(page: Page) {
   await stubApi(page, { '/api/manual': 'passthrough' })
   await signIn(page)
@@ -365,9 +368,7 @@ test.describe('manual', () => {
     await expect(buy(page)).toHaveText('Blocked: Price too far from the market', { timeout: 8000 })
   })
   test('sends one order after one confirmation that shows the whole order, then follows it to a fill', async ({ page }) => {
-    await signIn(page)
-    await open(page)
-    await ready(page)
+    await openFrozen(page)
     await buy(page).click()
     const dialog = confirm(page)
     await expect(dialog).toBeVisible()
@@ -390,9 +391,7 @@ test.describe('manual', () => {
     await expect(page.getByText(/Accepted by the engine/)).toHaveCount(0)
   })
   test('B arms the order, Enter sends it, and Esc takes the arm back', async ({ page }) => {
-    await signIn(page)
-    await open(page)
-    await ready(page)
+    await openFrozen(page)
     await page.keyboard.press('b')
     await expect(page.getByText('ARMED', { exact: true })).toBeVisible()
     await page.keyboard.press('Escape')
@@ -414,9 +413,7 @@ test.describe('manual', () => {
     await expect(page.getByText(/Accepted by the engine/)).toHaveCount(0)
   })
   test('quick mode skips the confirmation', async ({ page }) => {
-    await signIn(page)
-    await open(page)
-    await ready(page)
+    await openFrozen(page)
     await ticket(page).getByLabel('Quick mode').check()
     await buy(page).click()
     await expect(confirm(page)).toBeHidden()
