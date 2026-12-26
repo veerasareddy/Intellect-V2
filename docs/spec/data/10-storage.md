@@ -189,7 +189,7 @@ own, writes it, so a hung journal writer does not block it.
    | A protective or exit sell within the attributable long quantity | The same |
    | A buy that closes an attributable short spread leg, or the short that a late sell left (13 §5c, ADR-0053) | The same |
    | The cancel or the change of a sell the engine sent, when it serves an exit already decided | Without it no exit can start while the target rests: the ladder clears first (13 §5) |
-   | The cancel of a sell the engine sent that is above the long, in an exit or outside one, and of one that came back after its end (08 T-FSM-312) | The excess rule (13 §1): such a sell can only make the owner short |
+   | The cancel of a sell the engine sent that is above the long, in an exit or outside one, and of one that came back after its end (08 T-FSM-312, T-FSM-367) | The excess rule (13 §1): such a sell can only make the owner short |
    | The cancel or the change of a protective sell whose quantity no longer fits the open quantity | Without it a part of the position stays uncovered, or the sell is above the long |
    | A lower price of a protective sell, decided by `SOFT_STOP`, `TIME_STOP_PROFIT_LOCK`, `EXTENSION_LOSS` or `MAX_HOLD` | The order fills more easily. A higher price, and every other new target price, waits for the journal |
    | The owner's cancel of a sell the engine sent (13 §5c) | The owner's word on an order that rests. For a sell the engine placed for itself the record also carries the policy USER_MANAGED |
@@ -245,6 +245,7 @@ The start that replays such a mark therefore raises the alert from it when the m
 Each process looks once, as soon as it has replayed `emergency.log`, whether the last record of the journal
 is the mark. If it is not, the run before did not end by a planned stop. This finding is the first record of
 its own that the start journals: `ModeChanged(UNPLANNED_STOP_FOUND)`, with the time of that last record.
+`ModeChanged(LOG_SET_ASIDE)` comes right after it when a log could not be read whole (§4, ADR-0056).
 The version of this build, the configuration version with the cause `UPDATE` when one is needed, and then
 `ConfigFieldsActivated` follow it (04 §6 step 1).
 `engine.unplanned_stop` is raised when the protection sweep has ended or as soon as a venue cannot be
@@ -273,7 +274,7 @@ raised reservation of a change that adds exposure, 30 §5), `OrderReplaced`, `Or
 environment and account, 15 §2), `DecisionRecorded`,
 `ReconcileMismatch`, `ReconcileResolved`, `ConfigVersionApplied`, `ConfigFieldsActivated` (a
 waiting value of the configuration took effect, §3a), the definition lifecycle
-events of §3b, `StrategyLiveApproved` and its withdrawal (16 §8), `ModeChanged` (includes the
+events of §3b, `StrategyLiveApproved`, its withdrawal and its end (16 §8, ADR-0056), `ModeChanged` (includes the
 HALTED latch, the owner's Resume, REQ-SAF-002, and the mark of the planned stop), `VenueStateChanged`, `FeedQualityChanged`,
 `TradeWindowCaptured` (§3c), `AlertIntentCreated`, `AlertDelivery`, and the install events of §3a.
 The in-app alerts (17 §1a, ADR-0047) add `AlertClosed` (the cause is gone) and `AlertAcknowledged`; their
@@ -615,8 +616,9 @@ stands until then, also when an `OrderAcked` or a fill after it names less. An `
 does an `OrderAcked` that says that a smaller total has filled. A change counts from its `OrderReplaceRequested` on, when it
 is the larger one, until it is confirmed or an `OrderAcked` says that it was refused or that none is open. An order that has
 ended counts nothing, an open change included. When its end was wrong, it counts again as 08 says (T-FSM-255, T-FSM-312,
-T-FSM-362), whatever a record had settled at that end: an order of 10 that ended with a total of 8 counts 10 again when it
-comes back. Only a page reads this table; the engine rebuilds its risk from the journal (30 §5).
+T-FSM-362, T-FSM-367), whatever a record had settled at that end: an order of 10 that ended with a total of 8 counts 10 again when it
+comes back. For an order that was made larger at the broker after it had filled, that is the quantity in the
+terms of its new `OrderAcked`: the one that the venue shows (ADR-0056). Only a page reads this table; the engine rebuilds its risk from the journal (30 §5).
 
 There is no checkpoint table: a record and its rows commit together.
 
@@ -633,7 +635,7 @@ the content.
 | `config_effective` | One row per field whose applied value is not yet in force: the value in force, the value waiting, the version that holds it and what it waits for. Empty when nothing waits (defined below) | `ConfigVersionApplied`, `ConfigFieldsActivated` | 18 §Activation |
 | `config_audit` | Per change of a version: field, old value, new value, time, reason, what the new value waits for (nothing, `NEXT_FLAT` or `RESTART`), and whether the old value was itself still waiting | `ConfigVersionApplied` | 18 |
 | `mode_state` | One row: the environment, Dry Run and the manual route of each environment, the kill switch, and the HALTED latch with every cause since the last Resume, each with its time, in their order (08 §Platform mode, ADR-0054). `QUERY mode.get` reads it (REQ-API-003) | `ModeChanged` | 16 §1 |
-| `strategy_live_approvals` | Per strategy version: approval or withdrawal, the study and reports it names, time. Append-only (REQ-RSH-006) | `StrategyLiveApproved` and its withdrawal | 16 §8 |
+| `strategy_live_approvals` | Per strategy version: approval, withdrawal, or its end by another scanner version (ADR-0056), the study and reports it names, time. Append-only (REQ-RSH-006) | `StrategyLiveApproved`, its withdrawal and its end | 16 §8 |
 | `owner_profile` | One row, or none before the owner is created (21 §5): the install id, when the owner was created, when the password, the recovery code and TOTP were last changed (for TOTP empty until it is switched on for the first time, ADR-0053), whether the first run has ended, and whether the set-up list is still shown. No hash and no secret, and not whether TOTP is on: that is in the owner's item of the OS keychain alone (21 §5, REQ-SEC-001) | `OwnerProfileChanged`. It records what changed and whether the recovery code was used for it, never a hash or a secret, so no old hash stays in the journal or in a backup | 21, 25 §2 |
 | `linked_venues` | Per linked account: venue, environment, account, label, link state. No secret | `VenueLinked`, `VenueUnlinked` | 21, 31 |
 | `update_state` | Installed version, a staged update and its verification result | `UpdateStateChanged` | 25 |
@@ -751,7 +753,8 @@ CREATE TABLE plan_members (
   can be left behind (REQ-STU-008).
 - **Boot check.** Every `definitions.state` is compared with the last lifecycle event of its id
   in the journal. The journal wins: the row is corrected and the difference raises
-  `studio_resurrected_definition` (REQ-STU-010, T-STU-027). Every `body_hash` is recomputed.
+  `studio_resurrected_definition` (REQ-STU-010, T-STU-027). Every `body_hash` is recomputed. In an update this comes before
+  the tables are compared (08 §Update by hand, ADR-0056). A body that this build cannot read is set aside (12 §9.1, ADR-0056).
 
 ## 3c. Trade study windows (REQ-UI-054)
 
@@ -790,6 +793,7 @@ itself built wrongly stops a commit, and that is a HALT.
 | One wealth posting per event | `UNIQUE(event_id)` on `wealth_postings` | REQ-WM-006 |
 | Exactly-once projection | A journal row and its projection rows commit in one transaction; `UNIQUE (event_id)` on `journal` rejects a second copy | REQ-A-007 |
 | Boot integrity | `PRAGMA integrity_check` on `intellect.db`, the `seq` gap check and a CRC check of the journal rows written since the newest backup. A failure is HALT `database_integrity`. A `market.db` that fails its check is set aside and refilled from the provider | T-FSM-092 |
+| The log is read whole (ADR-0056) | At a start the log of `intellect.db` is compared with what SQLite reads of it ("A damaged log", below). A log that holds more is put aside before anything is written, and CRITICAL `journal.log_set_aside` says so | 26 scenario 116 |
 | A key cannot be looked up (ADR-0040) | When the journal row of a command's key cannot be read (REQ-A-017), HALT `database_integrity` follows in every case and the command is not run. One exception: when the lookup itself fails, so that nobody knows whether the key was processed, a risk-reducing command (REQ-SAF-004) is judged as new, and its own bound, the attributable quantity, keeps a second run from closing more than is held. When a row with the key is found and is damaged, the command was processed before and is not run again; the answer says "not confirmed", and a new exit with a new key is judged as usual | T-A-017 |
 | Integrity while running | `PRAGMA quick_check` on `intellect.db` every hour, and the full `PRAGMA integrity_check` before every backup (§5). Both run on a connection of their own that refuses every change of a table or a row (`query_only`), so the journal writer keeps committing. It is not a connection that opened the file read-only: there SQLite does not test the `CHECK` constraints. A failure is HALT `database_integrity`. The full check is not run hourly because its cost grows with the file; both costs are measured in M0 (§2a) | T-FSM-092 |
 | Definition lifecycle matches the journal | The boot check of §3b; no id appears twice | REQ-STU-010, T-STU-027 |
@@ -800,6 +804,28 @@ itself built wrongly stops a commit, and that is a HALT.
 | Environment isolation | Every financial key (AccountRef, ExposureKey, ExecKey, native identities, reservations) contains venue, environment and account; a row of one environment can never join, match or deduplicate a row of the other | REQ-A-029 |
 | No opposing allocations | Opposite-sign allocations on one ExposureKey are refused before the order exists (`OPPOSING_ALLOCATION_ON_CONTRACT`) | REQ-A-025 |
 | No oversell | `executable_sell_qty` ≤ `open_qty` per allocation, and Σ over an ExposureKey ≤ broker long qty | REQ-PRT-015 |
+
+**A damaged log (ADR-0056).** The newest records lie in `intellect.db-wal` until SQLite moves them into the database. When a
+part of this file is damaged, SQLite reads it up to that part and drops the rest without an error, and the next write
+overwrites it. So at a start, before SQLite opens the database:
+- **What is compared.** The part of the log that SQLite accepts, with the whole file. The log holds more when a piece of the
+  same log follows behind the place where SQLite stops, or when its head cannot be read. What an earlier log has left at
+  the end of the file is no piece of it. The piece at which SQLite stops counts too when it carries the mark of this log. Damage to
+  that mark in the last commit cannot be told from the end of the log; the comparison with the broker is then the only net.
+- **What follows.** The log is copied to a file of its own beside the database, `intellect-log_set-aside_` with the time, and
+  synced. It is written under a name of its own and gets this name only when it is whole and synced. A part that is found at a
+  start is deleted. Then the start goes on. It is not refused, because a power cut in the middle of a commit can leave the same
+  picture with no confirmed record lost, and a stop needs a running engine. When the copy cannot be written, the start goes
+  on as well, and the alert says that the rest of the log is lost. When the process is then killed before the record below, nothing
+  is left that tells of it.
+- **What is said.** `ModeChanged(LOG_SET_ASIDE)` with the name of the file is journaled in step 1 of the start (04 §6), once
+  for each such file that no record names yet, and once at this start when the file could not be put aside; the record then says so in
+  place of the name. A file that was not written whole is deleted. CRITICAL `journal.log_set_aside` follows from it (17 §3).
+- **What comes before an entry (the owner decides).** The same record sets the HALTED latch with the cause `database_integrity`
+  (16 §7). The start goes on, stops and exits run, and no entry is taken before the owner presses Resume. The comparison with the
+  broker, as at every start (04 §6), finds the orders and positions whose records are gone. A kill switch, a halt or a lowered
+  limit it cannot find. So the alert names them, and only the owner can judge it.
+- The app never reads a file that was put aside whole again, and never deletes it.
 
 ## 5. Backups
 

@@ -309,6 +309,8 @@ The strike filter of a scanner that has a condition looking at the option strike
 | `ladder.market_order_wait_ms` | ms | open (§Open figures) | > 0 | NEXT_TRADE | REQ-PRT-011 |
 | `ladder.round_pause_ms` | ms | open (§Open figures) | > 0 | NEXT_TRADE | REQ-PRT-011 |
 
+`ladder.reprices` is the number of rungs after the first one; at 0 the market order follows RUNG0 (08 §Stop ladder, ADR-0056).
+
 **An open trade exits by the values of its ConfigReceipt (ADR-0046, REQ-CFG-005).** Every `shield.*` and
 `ladder.*` value steers how a trade ends, so all of them are NEXT_TRADE. A ladder that runs while one of
 them is changed goes on with the values it started with, also after a restart. A continuation trade uses
@@ -488,4 +490,4 @@ code, test or draft carries a guess in its place.
 | `journal.hang_limit_ms` | The owner, from the commit histograms of M0 (10 §2a). Below the slowest healthy commit it halts without a fault; every moment above it is time in which no stop can leave |
 | `protection.slow_retry_s` | The owner, from the order limits of the venues (T-CONF-020). It also paces a protective sell that the engine's own re-check refused (13 §3a) |
 | `ladder.market_order_wait_ms` | The owner, from the time a market sell needs to fill at each venue (T-CONF-002) |
-| `ladder.round_pause_ms` | The owner, from the same run and the order limits of the venues (T-CONF-002, T-CONF-020). It also paces the next try of an exit that was refused or has no durable record (13 §5). V1 sent the exit again every 30 s; that is information, not a proposal |
+| `ladder.round_pause_ms` | The owner, from the same run and the order limits of the venues (T-CONF-002, T-CONF-020). It also paces the next try of an exit that was refused or has no durable record (13 §5), but for the one try at once of 08 T-FSM-370 (ADR-0056). V1 sent the exit again every 30 s; that is information, not a proposal |

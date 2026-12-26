@@ -17,6 +17,10 @@
 **Freeze renewed on 2026-12-25 (decision D-75):** with ADR-0053: twenty-nine places that the signals, the settlement, the orders with an unknown fate, the market thread and the update brought up are exact, and the owner has a way out of a short; and with ADR-0054: fifteen places that the protection, the tables and the settings brought up are exact, and target and stops count from one entry price.
 **Freeze renewed on 2026-12-25 (decision D-76):** with ADR-0055: eighteen places that the session player, the link to the page, the ids of an order, the tables and the settings brought up are exact, and no second sell is placed beside one that may still fill.
 
+**Proposed, and not frozen:** ADR-0056, what the orders, the limits, the stop ladder and the start found. Its words stand in the
+text already, marked (ADR-0056). None of them holds before the owner freezes the record. Until then the frozen words hold; the
+record names every place that it changes.
+
 A change to this specification needs a decision record, the owner's approval and a new freeze
 (`../adr/README.md`). Writing a result into a cell or a licence row of 31 is not such a change:
 it needs the strict review and the owner's merge (31 §2, §6). Neither is the entry of a reason code

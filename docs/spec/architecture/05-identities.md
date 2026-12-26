@@ -113,6 +113,16 @@ ids, one order can have several there. The adapter then answers for all of them 
 - When the venue does not let the adapter tell this, it gives no answer, and the engine asks again. That is so, for
   example, when an id ended through a change and the venue does not show the next one yet.
 
+**Every word about an order names its terms (ADR-0056).** This holds at every venue, for an answer, a list and a report that
+comes by itself:
+- The quantity is always the whole one that the order has at the venue, never what is left of it. Taken for the whole
+  one, what is left would make the engine send a new sell at every report.
+- An answer to a question about one order names its quantity and its price also when the order has ended. Without them the
+  engine cannot tell whether a change took effect, and the order can stay UNKNOWN until its contract expires.
+- What the venue does not tell, the adapter does not invent: it leaves the term out.
+
+Each adapter has a test for both promises, and the certification run looks at them (31 §5a, T-CONF-008).
+
 Outside rule 3, attribute matching (same contract, side, quantity and limit near the same time) is
 shown to the owner as a candidate, never used as evidence by the engine. Rule 3 is evidence only
 because rule 2 guarantees that no second request was outstanding that could be taken for the lost one.
@@ -208,7 +218,7 @@ Rules:
 | Field | Meaning |
 |---|---|
 | `ts_ns` | UTC wall clock, i64 nanoseconds since epoch |
-| `mono_ns` | Monotonic clock, for latency only |
+| `mono_ns` | Monotonic clock, for latency and for waits inside one run (ADR-0056) |
 | `venue_ts_ns` | Venue-reported time when available |
 | `session_date` | Trading date in the instrument's exchange time zone |
 | Market time | Elapsed time counted only while the instrument's session is open (REQ-PRT-012) |
@@ -419,7 +429,7 @@ names used by more than one section, and 19 §3 lists the ones a UI operation ca
 `NO_STRIKE_IN_TOLERANCE`, `VOG_NO_GO`, `VOG_INSUFFICIENT_DATA`, `SIZE_BELOW_ONE_CONTRACT`,
 `RISK_BUDGET_EXCEEDED`, `POSITION_COST_EXCEEDED`, `INSUFFICIENT_BUYING_POWER`, `INTENT_TERMS_CHANGED`,
 `INTENT_VOID`, `INTENT_EXPIRED`,
-`RISK_DAILY_LOSS`, `RISK_MAX_POSITIONS`, `RISK_ORDER_RATE`, `RISK_FAT_FINGER`, `KILL_SWITCH`,
+`RISK_DAILY_LOSS`, `RISK_MAX_POSITIONS`, `STRATEGY_TRADES_FULL`, `RISK_ORDER_RATE`, `RISK_FAT_FINGER`, `KILL_SWITCH`,
 `ENTRIES_DISABLED`, `VENUE_ADAPTER_UNAVAILABLE`, `EXPOSURE_RECONCILING`,
 `ORDER_UNKNOWN`, `PROTECTION_STATE_UNKNOWN`, `TARGET_PROVENANCE_BROKEN`, `COMBO_UNSUPPORTED`,
 `INVALID_SPREAD_CLOSE_PRICE`, `FEED_STALE`, `PREFLIGHT_TOKEN_INVALID`,
@@ -429,7 +439,8 @@ names used by more than one section, and 19 §3 lists the ones a UI operation ca
 `MANUAL_ROUTE_UNCONFIRMED`, `WEALTH_EXCLUDED_BOOK`, `HALT_CONDITION_UNHEALTHY`,
 `LIVE_EVIDENCE_INSUFFICIENT`,
 `MARKET_SELL_REFUSED_LIVE_SELL`, `NO_DURABLE_RECORD`, `ACCOUNT_SUBMIT_HOLD`,
-`ORDER_OF_RUNNING_EXIT`, `CHANGE_REFUSED`, `CANCELLED_BEFORE_SEND`, `JOURNAL_BUSY`.
+`ORDER_OF_RUNNING_EXIT`, `CHANGE_REFUSED`, `CANCELLED_BEFORE_SEND`, `JOURNAL_BUSY`,
+`SETTING_TAKES_EFFECT`, `INSTANCE_LOCK_LOST`, `SESSION_NOT_LOADED`.
 The reasons of an adjustment (REQ-CFG-010): `ADJUSTED_TO_TICK`, a price was put onto a price step that the contract or
 the venue takes; `QTY_ROUNDED_DOWN`, a quantity was rounded down to whole contracts.
 Studio codes (the STU requirements of 01): `STRATEGY_NOT_ACTIVE`, `SCANNER_NOT_ACTIVE`,
