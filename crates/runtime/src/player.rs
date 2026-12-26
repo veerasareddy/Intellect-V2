@@ -264,7 +264,7 @@ fn own_records(
         PlayedWith::Own => what_runs(reader.config_records().map_err(NotLoaded::NotRead)?)?,
     };
     drop(reader);
-    fs::remove_dir_all(copy.path()).map_err(NotLoaded::Folder)?;
+    day::remove(copy.path()).map_err(NotLoaded::Folder)?;
     Ok(OwnRecords {
         install_id: install_id.ok_or(NotLoaded::NoOwner)?,
         copied,

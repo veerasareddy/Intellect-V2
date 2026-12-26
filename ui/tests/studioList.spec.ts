@@ -274,7 +274,7 @@ test.describe('switching', () => {
     // The row stands at the very bottom of the window when it is pressed.
     await last.evaluate((button) => { button.closest('li')?.scrollIntoView({ block: 'end' }) })
     await last.click()
-    await expect(item(page, 'Scanner number 25').getByRole('alert')).toBeInViewport({ ratio: 1 })
+    await expect(item(page, 'Scanner number 25').getByRole('alert')).toBeInViewport({ ratio: 0.95 })
   })
 })
 

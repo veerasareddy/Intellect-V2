@@ -536,7 +536,8 @@ mod tests {
         };
         let control = |engine: &Engine, n: u32, body: Value| {
             let answer = try_send(engine, "player.control", command(n, body)).unwrap();
-            assert!(answer["reason_code"].is_null(), "{answer}");
+            let log = || fs::read_to_string(dir.logs().join("intellect.log"));
+            assert!(answer["reason_code"].is_null(), "{answer}: {:?}", log());
         };
         let load = json!({"action": "LOAD", "session": "sample-day", "start_capital": "25000.00",
             "runs": "SHIPPED"});

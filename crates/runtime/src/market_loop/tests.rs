@@ -582,6 +582,28 @@ fn the_folders_that_earlier_runs_left_behind_are_removed() {
     assert!(beside.path().is_dir());
 }
 
+/// As when another program on Windows holds a file that was just closed.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_is_held_for_a_moment_is_removed_all_the_same() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new(&data("held")).unwrap();
+    let copy = scratch.path().join("copy");
+    let may = |mode| fs::set_permissions(&copy, fs::Permissions::from_mode(mode)).unwrap();
+    fs::create_dir(&copy).unwrap();
+    fs::write(copy.join("intellect.db"), "old").unwrap();
+    may(0o500);
+    assert!(fs::remove_dir_all(&copy).is_err());
+    std::thread::scope(|scope| {
+        let removed = scope.spawn(|| day::remove(&copy));
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(copy.join("intellect.db").is_file());
+        may(0o700);
+        removed.join().unwrap().unwrap();
+    });
+    assert!(!copy.exists());
+}
+
 /// They lie in any order, and one that can be removed comes after one that cannot.
 #[cfg(unix)]
 #[test]
