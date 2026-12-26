@@ -4,7 +4,9 @@
 use crate::journal::{RecordError, STORED_ROWS, checked_row};
 use crate::open::OpenError;
 use crate::paths::DataDir;
-use intellect_core::event::{Event, EventType, OwnerProfileChanged, Record, Stream};
+use intellect_core::event::{
+    ConfigVersionApplied, Event, EventType, OwnerProfileChanged, Record, Stream,
+};
 use intellect_core::id::{ConfigVersion, IdempotencyKey};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Params, Transaction, params};
 use std::fmt;
@@ -68,6 +70,21 @@ impl Reader {
             // The query asks for that type alone.
             _ => None,
         }))
+    }
+
+    /// Every configuration version of the journal, the oldest first.
+    pub fn journaled_versions(&self) -> Result<Vec<ConfigVersionApplied>, ReadError> {
+        let stream = Stream::Config.full_text();
+        let kind = EventType::ConfigVersionApplied.number();
+        let records = self.records(&all_of(), params![stream, kind])?;
+        let versions = records
+            .into_iter()
+            .filter_map(|(_, record)| match record.event {
+                Event::ConfigVersionApplied(applied) => Some(applied),
+                // The query asks for that type alone.
+                _ => None,
+            });
+        Ok(versions.collect())
     }
 
     /// The first record that carries this key, with its `seq`.
@@ -439,6 +456,14 @@ mod tests {
         journal.shutdown().unwrap();
         let last = Some(ConfigVersion::of(10, b"{}"));
         assert_eq!(newest(), last);
+        let every: Vec<Event> = (1..=10).map(|number| record(number, 7).event).collect();
+        let versions = || {
+            let versions = reader.journaled_versions().unwrap().into_iter();
+            versions
+                .map(Event::ConfigVersionApplied)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(versions(), every);
 
         let mut writer = write_connection(&temp.file()).unwrap();
         for (seq, stream, stream_seq, event_type) in [
@@ -464,6 +489,7 @@ mod tests {
             row.insert(&tx).unwrap();
             tx.commit().unwrap();
             assert_eq!(newest(), last, "{stream}");
+            assert_eq!(versions(), every, "{stream}");
         }
 
         // The index of `UNIQUE (stream, stream_seq)`, which also gives the order.

@@ -1,6 +1,8 @@
 //! The market thread as a whole: the day that it plays, the time of the run, and what the owner's
 //! data directory holds of it.
 
+mod settings;
+
 use super::*;
 use crate::engine::Engine;
 use crate::engine::tests::{
@@ -8,6 +10,7 @@ use crate::engine::tests::{
 };
 use crate::publisher::MESSAGES;
 use adapters::replay::text::{SAMPLE_DAY, read};
+use intellect_core::config::SettingValue;
 use intellect_core::contract::ContractId;
 use intellect_core::enums::FeedQuality;
 use intellect_core::id::PayloadHash;
@@ -60,13 +63,19 @@ pub(super) fn messages(lines: &str) -> Vec<FeedMessage> {
     read(day(lines)).unwrap().messages
 }
 
+pub(super) fn shipped() -> Limits {
+    Limits::now(&InForce::shipped())
+}
+
 /// What the market thread owns before the day is open, with an open session.
 fn market(clock: &Arc<VirtualClock>) -> Market {
-    let session = SharedSession::new(clock.clone());
+    let in_force = InForce::shipped();
+    let session = SharedSession::new(clock.clone(), in_force.clone());
     session.renew();
     Market {
         registry: Arc::new(Registry::shipped().unwrap()),
         clock: clock.clone(),
+        in_force,
         session,
         topics: Topics::default(),
         run: None,
@@ -94,7 +103,8 @@ impl Driven {
             let _folder = folder;
             store::work(db, &writes);
         });
-        market.run = Some(Run::new(day, store, market.registry.clone(), &*clock));
+        let registry = market.registry.clone();
+        market.run = Some(Run::new(day, store, registry, shipped(), &*clock));
         Self {
             market,
             clock,
@@ -292,28 +302,67 @@ fn content(folder: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 }
 
 #[test]
-fn the_settings_have_the_defaults_of_18() {
-    const SPEC: &str = include_str!("../../../../docs/spec/interface/18-config-manifest.md");
-    let feed = LIMITS.feed;
-    for (id, value) in [
+fn each_limit_is_its_setting_in_the_unit_of_the_place_that_uses_it() {
+    let in_force = InForce::shipped();
+    let limits = || {
+        let Limits {
+            bars,
+            entry_gate,
+            option_bar_sessions,
+        } = Limits::now(&in_force);
+        let seconds = [bars.feed.stale_after, bars.feed.down_after].map(|it| it.as_secs());
+        let age = bars.quote_max_age.as_millis();
+        (seconds, age, entry_gate.micros(), option_bar_sessions)
+    };
+    assert_eq!(limits(), ([15, 60], 2_000, 1_000_000, 10));
+    for (id, value, expected) in [
+        ("market.feed_stale_s", 20, ([20, 60], 2_000, 1_000_000, 10)),
+        ("market.feed_down_s", 70, ([15, 70], 2_000, 1_000_000, 10)),
         (
-            "market.feed_stale_s",
-            u128::from(feed.stale_after.as_secs()),
+            "md.exec_quote_max_age_ms",
+            250,
+            ([15, 60], 250, 1_000_000, 10),
         ),
-        ("market.feed_down_s", u128::from(feed.down_after.as_secs())),
-        ("md.exec_quote_max_age_ms", LIMITS.quote_max_age.as_millis()),
-        ("market.option_bar_sessions", OPTION_BAR_SESSIONS.into()),
-        ("lane.{lane}.vog.min_bars", VOG_MIN_BARS.into()),
-        // A share of 1 has six decimals, and 18 has it in percent.
-        ("md.history.entry_gate_coverage_pct", {
-            assert_eq!(ENTRY_GATE.micros() % 10_000, 0);
-            u128::try_from(ENTRY_GATE.micros() / 10_000).unwrap()
-        }),
+        (
+            "market.option_bar_sessions",
+            3,
+            ([15, 60], 2_000, 1_000_000, 3),
+        ),
     ] {
-        let row = SPEC.split_once(&format!("\n| `{id}` |")).unwrap().1;
-        let default = row.split('|').nth(1).unwrap().trim();
-        assert_eq!(default, value.to_string(), "{id}");
+        in_force.set(id, SettingValue::Int(value));
+        assert_eq!(limits(), expected, "{id}");
     }
+    // In percent, with six decimals. What a share cannot hold is rounded up.
+    for (percent, share) in [
+        (90_000_000, 900_000),
+        (99_990_000, 999_900),
+        (90_000_001, 900_001),
+        (90_000_100, 900_001),
+    ] {
+        let percent = SettingValue::Pct(Pct::from_micros(percent));
+        in_force.set("md.history.entry_gate_coverage_pct", percent);
+        assert_eq!(limits(), ([15, 60], 2_000, share, 10));
+    }
+}
+
+/// A change of the owner needs no restart (18, HOT).
+#[test]
+fn a_changed_limit_counts_for_the_day_that_is_played() {
+    let mut driven = Driven::new("changed", day(FIRST), NOW);
+    let seen = |driven: &Driven| {
+        let answers = driven.answers();
+        let gate = answers[8]["instruments"][0]["gate_pct"].clone();
+        (answers[3]["instruments"][0]["quality"].clone(), gate)
+    };
+    driven.play_to(10);
+    assert_eq!(seen(&driven), (json!("LIVE"), json!("1.00")));
+    let in_force = driven.market.in_force.clone();
+    in_force.set("market.feed_stale_s", SettingValue::Int(5));
+    driven.play_to(11);
+    assert_eq!(seen(&driven), (json!("STALE"), json!("1.00")));
+    let percent = SettingValue::Pct(Pct::from_micros(95_000_000));
+    in_force.set("md.history.entry_gate_coverage_pct", percent);
+    assert_eq!(seen(&driven).1, "0.95");
 }
 
 /// What `market.history_readiness` calls invented is what the sample day has.
@@ -376,13 +425,14 @@ fn both_session_files_give_every_value_that_a_page_shows() {
 fn is_good(books: &Books, contract: &ContractId, now: TsNs, case: &str) {
     let key = SeriesKey::Contract(contract.clone());
     let values = books.quotes.values(&key);
-    let verdict = qualified(values, books.quotes.connection(), now, LIMITS.quote_max_age);
+    let limits = &books.limits.bars;
+    let verdict = qualified(values, books.quotes.connection(), now, limits.quote_max_age);
     let has_bid = values.quote.unwrap().bid.is_some();
     let expected = has_bid.then_some(()).ok_or(Unqualified::SideMissing);
     assert_eq!(verdict, expected, "{case}");
     let history = books
         .bars
-        .history(contract, now, 200, &books.quotes, &LIMITS);
+        .history(contract, now, 200, &books.quotes, limits);
     // A contract whose last buyer has left has no mid any more, and so no bar.
     let is_late = now.0 > at(15, 50, 0).0;
     assert!(history == HistoryState::Complete || is_late, "{case}");
@@ -569,7 +619,7 @@ fn a_day_that_cannot_be_played_leaves_an_engine_that_answers() {
         let (to_market, queue) = sync_channel(1);
         let clock = Arc::new(VirtualClock::new(TsNs(NOW), MonoNs(5)));
         let registry = Arc::new(Registry::shipped().unwrap());
-        let kept = keep(data, folder, day, registry, &*clock, to_market);
+        let kept = keep(data, folder, day, registry, shipped(), &*clock, to_market);
         let error = kept.unwrap_err().to_string();
         assert!(error.starts_with(why), "{error}");
         assert!(queue.recv().is_err());
@@ -605,8 +655,10 @@ fn a_day_that_nobody_needs_any_more_is_not_opened_to_its_end() {
     drop(queue);
     let clock = VirtualClock::new(TsNs(NOW), MonoNs(5));
     let (folder, registry) = (day::place(&data), Arc::new(Registry::shipped().unwrap()));
-    let kept = || keep(&data, folder, day(FIRST), registry, &clock, to_market).unwrap();
-    let lines = logged(kept);
+    let lines = logged(|| {
+        let day = day(FIRST);
+        keep(&data, folder, day, registry, shipped(), &clock, to_market).unwrap();
+    });
     // Else it says that a day is played.
     assert!(lines.is_empty() && folders(&data).is_empty(), "{lines:?}");
 }
@@ -621,7 +673,10 @@ fn a_market_thread_without_room_for_a_job_still_gets_its_day() {
     let (folder, registry) = (day::place(&data), market.registry.clone());
     let bars = folder.join("market.db");
     thread::scope(|scope| {
-        let kept = scope.spawn(|| keep(&data, folder, day(FIRST), registry, &*clock, to_market));
+        let kept = scope.spawn(|| {
+            let day = day(FIRST);
+            keep(&data, folder, day, registry, shipped(), &*clock, to_market)
+        });
         until(|| bars.exists() || kept.is_finished());
         for job in queue.iter().flatten() {
             job(&mut market);
@@ -800,9 +855,10 @@ fn the_end_waits_for_both_threads_but_not_for_ever() {
 #[test]
 fn both_threads_end_when_nobody_can_ask_them_any_more() {
     let clock = Arc::new(VirtualClock::new(TsNs(NOW), MonoNs(5)));
-    let session = SharedSession::new(clock.clone());
+    let in_force = InForce::shipped();
+    let session = SharedSession::new(clock.clone(), in_force.clone());
     let (data, registry) = (data("nobody"), Registry::shipped().unwrap());
-    let started = start(data.clone(), day(FIRST), registry, clock, session);
+    let started = start(data.clone(), day(FIRST), registry, clock, in_force, session);
     let (to_market, threads) = started.unwrap();
     until(|| to_market.ask(|market| market.run.is_some()).unwrap());
     assert_eq!(folders(&data).len(), 1);

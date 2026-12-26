@@ -23,13 +23,14 @@ use tauri::webview::InvokeRequest;
 use tauri::{App, Context, Url, WebviewWindow, WebviewWindowBuilder};
 
 /// The operations and the three transport calls of 19 §5, as the commands of the shell.
-const COMMANDS: [&str; 22] = [
+const COMMANDS: [&str; 23] = [
     "system_version",
     "system_status",
     "owner_create",
     "owner_confirm_recovery_code",
     "session_login",
     "session_logout",
+    "config_schema",
     "config_section",
     "config_save_draft",
     "config_apply",

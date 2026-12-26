@@ -5,8 +5,8 @@ use crate::envelope::{
     Accepted, CommandEnvelope, EventEnvelope, Refusal, ShownReason, typescript_config,
 };
 use crate::ops::config::{
-    ConfigApply, ConfigDraftSaved, ConfigOutcome, ConfigSaveDraft, ConfigSection,
-    ConfigSectionRequest, ConfigSnapshot, ConfigWaitingItem, SettingValue,
+    ConfigApply, ConfigDraftSaved, ConfigInForceItem, ConfigOutcome, ConfigSaveDraft,
+    ConfigSection, ConfigSectionRequest, ConfigSnapshot, ConfigWaitingItem, SettingValue, WaitsFor,
 };
 use crate::ops::session::{
     OwnerConfirmRecoveryCode, OwnerCreate, Reauth, SessionLogin, SessionLogout, SignedIn,
@@ -55,12 +55,14 @@ fn declarations() -> Vec<String> {
         Reauth::decl(cfg),
         SettingValue::decl(cfg),
         ConfigWaitingItem::decl(cfg),
+        WaitsFor::decl(cfg),
         ConfigSectionRequest::decl(cfg),
         ConfigSection::decl(cfg),
         ConfigSaveDraft::decl(cfg),
         ConfigDraftSaved::decl(cfg),
         ConfigApply::decl(cfg),
         ConfigSnapshot::decl(cfg),
+        ConfigInForceItem::decl(cfg),
         ConfigOutcome::decl(cfg),
         TopicCall::decl(cfg),
         TopicList::decl(cfg),

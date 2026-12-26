@@ -26,6 +26,7 @@ const holds = (value: ConfigSection['values'][string], version = 1): Answer<Conf
 const snapshot: Event = { kind: 'snapshot', data: { version: 1, waiting: [] } }
 const applied = (version: number): Event => ({ kind: 'delta', data: { state: 'APPLIED', version, applied_ts_ns: 1, waiting: [] } })
 const rejected = (evidence: Record<string, unknown>): Event => ({ kind: 'delta', data: { state: 'REJECTED', reason_code: 'CONFIG_VALIDATION_FAILED', evidence } })
+const inForce = (...fields: string[]): Event => ({ kind: 'delta', data: { state: 'IN_FORCE', fields: fields.map((field) => ({ field, value: 30, version: 2 })) } })
 const outOfBounds = rejected({ target: 'config', problems: [{ field: 'backups.keep', problem: '2 is outside the bounds 3 to 90' }] })
 const halted = { reason_code: 'HALTED_RESUME_REQUIRED', message: 'halted', evidence: {} }
 const haltedOutcome: Event = { kind: 'delta', data: { state: 'REJECTED', ...halted } }
@@ -142,6 +143,22 @@ describe('the value', () => {
     await e.push(outOfBounds)
     expect(e.log).toEqual([])
     expect(e.state()).toMatchObject({ value: 14, save: null })
+  })
+
+  it('is left alone when a waiting value of another setting takes effect', async () => {
+    const e = await open()
+    await e.push(inForce('market.option_bar_sessions'))
+    expect(e.log).toEqual([])
+    expect(e.state()).toEqual({ value: 14, unread: null, lost: null, save: null })
+  })
+
+  it('is read again when its own waiting value takes effect, among others', async () => {
+    const e = await open()
+    await e.push(inForce('market.option_bar_sessions', 'backups.keep'))
+    expect(e.state().value).toBeNull()
+    expect(e.log).toEqual(['read'])
+    await e.read.answer(holds(30))
+    expect(e.state()).toMatchObject({ value: 30, save: null })
   })
 
   it.each([
@@ -294,6 +311,25 @@ describe('a save', () => {
     await e.push(event)
     expect(e.state()).toMatchObject({ value: 14, save: { kind: 'refused', reason } })
     expect(e.log).toEqual(['save 15', 'apply 9f1c'])
+  })
+
+  // A value that takes effect answers no command, so it ends no save, whichever setting it is of.
+  it.each([
+    ['another setting', 'market.option_bar_sessions', applied(3), { kind: 'applied', version: 3, sent: '15' }],
+    ['another setting', 'market.option_bar_sessions', outOfBounds, { kind: 'refused', reason: '2 is outside the bounds 3 to 90 (CONFIG_VALIDATION_FAILED)', sent: '15' }],
+    ['the same setting', 'backups.keep', applied(3), { kind: 'applied', version: 3, sent: '15' }],
+    ['the same setting', 'backups.keep', outOfBounds, { kind: 'refused', reason: '2 is outside the bounds 3 to 90 (CONFIG_VALIDATION_FAILED)', sent: '15' }],
+  ])('waits on when a waiting value of %s (%s) takes effect, and its own outcome ends it', async (_name, field, own, end) => {
+    const e = await sent()
+    await e.push(inForce(field))
+    expect(e.state().save).toEqual({ kind: 'sending', sent: '15' })
+    await e.apply.answer(ok({ command_id: 'b' }))
+    await e.push(inForce(field))
+    expect(e.state().save).toEqual({ kind: 'waiting', sent: '15' })
+    await e.push(own)
+    expect(e.state().save).toEqual(end)
+    await e.push(inForce(field))
+    expect(e.state().save).toEqual(end)
   })
 
   it('shows a refused draft and applies nothing', async () => {

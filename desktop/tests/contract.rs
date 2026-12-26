@@ -33,13 +33,14 @@ const LIMIT: Duration = Duration::from_secs(60);
 const QUIET: Duration = Duration::from_millis(300);
 
 /// The commands of the operations, each with the name of its operation.
-const OPERATIONS: [(&str, &str); 19] = [
+const OPERATIONS: [(&str, &str); 20] = [
     ("system_version", "system.version"),
     ("system_status", "system.status"),
     ("owner_create", "owner.create"),
     ("owner_confirm_recovery_code", "owner.confirm_recovery_code"),
     ("session_login", "session.login"),
     ("session_logout", "session.logout"),
+    ("config_schema", "config.schema"),
     ("config_section", "config.section"),
     ("config_save_draft", "config.save_draft"),
     ("config_apply", "config.apply"),
@@ -312,6 +313,11 @@ fn t_apireq_010_session_logout_shell() -> Result<(), Failure> {
 }
 
 #[test]
+fn t_apireq_010_config_schema_shell() -> Result<(), Failure> {
+    contract_suite::t_api_064_config_schema::<Shell>()
+}
+
+#[test]
 fn t_apireq_010_config_section_shell() -> Result<(), Failure> {
     contract_suite::t_api_065_config_section::<Shell>()
 }
@@ -509,9 +515,11 @@ fn wrong_arguments(command: &str) -> Vec<(InvokeBody, &'static str)> {
 /// Requests that are none of this command, with the field that the refusal names.
 fn wrong_requests(command: &str) -> Vec<(Value, &'static str)> {
     let (wrong, field) = match command {
-        "system_version" | "system_status" | "market_feed_health" | "market_history_readiness" => {
-            (json!({"more": 1}), "request")
-        }
+        "system_version"
+        | "system_status"
+        | "config_schema"
+        | "market_feed_health"
+        | "market_history_readiness" => (json!({"more": 1}), "request"),
         "market_quotes" => (json!({"symbols": "SPX"}), "request"),
         "market_expiries"
         | "market_intelligence"
@@ -559,9 +567,11 @@ fn wrong_requests(command: &str) -> Vec<(Value, &'static str)> {
 /// A request that has the shape of this command.
 fn good(command: &str) -> Value {
     match command {
-        "system_version" | "system_status" | "market_feed_health" | "market_history_readiness" => {
-            json!({})
-        }
+        "system_version"
+        | "system_status"
+        | "config_schema"
+        | "market_feed_health"
+        | "market_history_readiness" => json!({}),
         "market_quotes" => json!({"symbols": ["SPX"]}),
         "market_expiries"
         | "market_intelligence"
