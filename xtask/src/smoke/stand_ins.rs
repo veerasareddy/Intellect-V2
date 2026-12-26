@@ -29,7 +29,8 @@ case "$mode $step" in
 "silent first") exit 0 ;;
 "stuck first") mkdir -p "$data/kept/file"; chmod 500 "$data/kept"; exit 1 ;;
 "killed first") result true; kill -9 $$ ;;
-"hangs first") echo $$ > "$dir/hangs"; exec sleep 600 ;;
+# Shorter than the limit: only the stop can end it with the right message.
+"hangs first") echo $$ > "$dir/hangs"; exec sleep 200 ;;
 esac
 case "$mode $file" in
 "early "*/over.json) exit ;;
@@ -58,7 +59,9 @@ fi
 looks() { cat "$dir"/smoke-*/watch.log | grep -c '^== look'; }
 case "$file $mode" in
 */over* | " "*[!@] | " ") ;;
-*) seen=$(looks); until [ "$(looks)" -gt $((seen + 1)) ]; do sleep 0.05; done ;;
+*)
+  seen=$(looks) tries=0
+  until [ "$(looks)" -gt $((seen + 1)) ] || [ $((tries += 1)) -gt 6000 ]; do sleep 0.05; done ;;
 esac
 [ -z "$node" ] || { kill "$node"; wait "$node"; } 2>/dev/null
 case "$step" in
@@ -445,7 +448,8 @@ fn a_test_that_is_stopped_ends_the_app_and_removes_everything() {
 #[test]
 fn a_change_goes_on_when_the_test_is_stopped_and_is_then_undone() {
     // After the stop it still needs a second.
-    let slow = ": > \"$dir/changing\"; until [ -e \"$dir/stopped\" ]; do sleep 0.05; done
+    let slow = ": > \"$dir/changing\"; tries=0
+        until [ -e \"$dir/stopped\" ] || [ $((tries += 1)) -gt 6000 ]; do sleep 0.05; done
         sleep 1; echo intellect-v2 >> \"$dir/packages\"; echo changed >> \"$dir/calls\"";
     let temp = setup("deb");
     fs::write(temp.0.join("change"), slow).unwrap();
@@ -490,8 +494,9 @@ fn a_watch_that_hangs_ends_with_an_error() {
     assert!(failed.starts_with(said), "{failed}");
 
     let temp = setup("AppImage");
-    // It says that it hangs.
-    let hangs = "[ ! -e \"$0.hang\" ] || { echo $$ > \"$0.hangs\"; exec sleep 600; }";
+    // It says that it hangs, once, and for less than the limit: only the stop can end it.
+    let hangs =
+        "[ ! -e \"$0.hang\" ] || { rm \"$0.hang\"; echo $$ > \"$0.hangs\"; exec sleep 200; }";
     temp.script("ps", &format!("{hangs}\n{PS}"));
     let (app, run, tool) = (
         temp.0.join("x.AppImage"),
@@ -506,7 +511,7 @@ fn a_watch_that_hangs_ends_with_an_error() {
     let failed = watch.end(&[]).unwrap_err();
     let said = "the test was stopped, and `watch` was ended";
     assert!(failed.starts_with(said), "{failed}");
-    let ended = comes_true(LONG_LOOKS, || !runs(&temp, "ps.hangs"));
+    let ended = comes_true(1000, || !runs(&temp, "ps.hangs"));
     assert!(ended, "the tool of the watch still runs");
 
     let temp = setup("AppImage");
