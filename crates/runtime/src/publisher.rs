@@ -31,6 +31,10 @@ impl Publisher {
         self.subscribers.is_empty()
     }
 
+    pub(crate) fn has(&self, number: u64) -> bool {
+        self.subscribers.contains_key(&number)
+    }
+
     /// The number is the caller's, one for each subscriber of all its topics.
     pub(crate) fn add(&mut self, number: u64) -> Receiver<String> {
         let (subscriber, messages) = sync_channel(MESSAGES);

@@ -86,13 +86,16 @@ impl JournalWriter {
         Self::start_with(dir, checkpoint_threshold, CAPACITY, project)
     }
 
-    /// The same for a caller that already holds the lock, because it looked at the file first.
+    /// The same as `start_telling` for a caller that already holds the lock, because it looked at the
+    /// file first.
     pub fn start_locked(
         instance: InstanceLock,
         dir: &DataDir,
         checkpoint_threshold: u32,
+        tell: impl Fn(Answer) + Send + 'static,
     ) -> Result<Self, JournalError> {
         let db = write_connection(&dir.intellect_db()).map_err(JournalError::Open)?;
+        let project = Telling(tell);
         Self::start_on(instance, db, checkpoint_threshold, CAPACITY, project)
     }
 
@@ -2182,7 +2185,7 @@ mod tests {
         JournalWriter::start,
         |dir, threshold| {
             let instance = InstanceLock::take(dir).unwrap();
-            JournalWriter::start_locked(instance, dir, threshold)
+            JournalWriter::start_locked(instance, dir, threshold, |_| ())
         },
         |dir, threshold| JournalWriter::start_telling(dir, threshold, |_| ()),
     ];

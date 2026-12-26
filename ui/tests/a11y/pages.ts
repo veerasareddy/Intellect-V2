@@ -44,7 +44,20 @@ interface Moved {
   readonly faint?: readonly (readonly [text: string, ground: string])[]
 }
 
+/** Signs in on a recording of the player and opens its page. */
+async function player(page: Page, engine: Engine, recording: string, shows: string) {
+  await engine.play(recording)
+  await page.goto('/')
+  await page.getByLabel('Password', { exact: true }).fill('a password of this test')
+  await page.getByRole('button', { name: 'Sign In' }).click()
+  await expect(page.getByRole('navigation', { name: 'Pages' })).toBeVisible()
+  await page.goto('/#player')
+  await expect(page.getByText(shows).first()).toBeVisible()
+}
+
 export const PAGES: readonly Moved[] = [
+  { name: 'sample-day', open: (page, engine) => player(page, engine, 'player-load', 'Starting capital in US dollars') },
+  { name: 'sample-day-loaded', open: (page, engine) => player(page, engine, 'player-day', '$25,000.00') },
   {
     name: 'sign-in',
     open: async (page, engine) => {

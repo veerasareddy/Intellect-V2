@@ -182,11 +182,8 @@ impl Definitions {
         instruments: Arc<market::registry::Registry>,
     ) -> Result<Self, StartError> {
         let reader = Reader::open(dir).map_err(StartError::NotOpened)?;
-        let mut registry = Registry::default();
-        for (_, record) in reader.config_records().map_err(StartError::NotRead)? {
-            let learned = registry.learn(record.ts_ns, &record.event);
-            learned.map_err(StartError::OutOfPlace)?;
-        }
+        let records = reader.config_records().map_err(StartError::NotRead)?;
+        let registry = Registry::of(&records).map_err(StartError::OutOfPlace)?;
         let catalogue = Catalogue::shipped().map_err(StartError::Catalogue)?;
         let presets = Presets::shipped(&catalogue).map_err(StartError::Presets)?;
         let mut own = Self {

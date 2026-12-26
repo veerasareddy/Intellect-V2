@@ -10,10 +10,11 @@ import { ACCEPTED, contractSchema, createBridge, insideApp, type Answer, type Tr
  */
 export const STATUS_LIMIT_MS = 10_000
 
-/** The owner is left out until the data is `READY` (19 §4). */
+/** The owner is left out until the data is `READY`, and the session unless one is loaded (19 §4). */
 export const STATUS = contractSchema<SystemStatus>()(z.strictObject({
   data_state: z.enum(['CHECKING', 'UPDATING', 'READY']),
   owner: z.exactOptional(z.strictObject({ state: z.enum(['NONE', 'PRESENT', 'SECRET_MISSING']), earlier_install: z.boolean() })),
+  session: z.exactOptional(z.strictObject({ session: z.string(), kind: z.enum(['RECORDED', 'SYNTHETIC']) })),
 }))
 const signedIn = contractSchema<SignedIn>()(z.strictObject({ command_id: z.string(), recovery_code: z.exactOptional(z.string()) }))
 const version = contractSchema<SystemVersion>()(z.strictObject({ build_version: z.string(), build_commit: z.string(), contract_version: z.string() }))

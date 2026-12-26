@@ -3,6 +3,7 @@
 import { expect, type Page } from '@playwright/test'
 import { CONTRACT_VERSION } from '../src/contract/version'
 import { test } from './replay/engine'
+import { withPages } from './replay/withPages'
 
 const PASSWORD = 'a password of this test'
 const password = (page: Page) => page.getByLabel('Password', { exact: true })
@@ -96,9 +97,10 @@ test('after a sign-out the next sign-in subscribes anew, and a change of a setti
   let ended = 0
   const call = replay.call.bind(replay)
   replay.call = (command, request) => {
-    const { op } = request as { op?: string }
-    if (op === 'subscribe') subscriptions += 1
-    if (op === 'unsubscribe') ended += 1
+    const { op, topics } = request as { op?: string; topics?: string[] }
+    // The banner's own topic is followed all the time the pages are open; Config's is counted here.
+    if (op === 'subscribe' && topics?.includes('config') === true) subscriptions += 1
+    if (op === 'unsubscribe' && topics?.includes('config') === true) ended += 1
     return call(command, request)
   }
   await page.goto('/')
@@ -190,7 +192,7 @@ const listen = (replay: { call: (command: string, request: unknown) => unknown }
 }
 
 test('Later closes the code and confirms nothing', async ({ page, engine }) => {
-  const sent = listen(await engine.play({ exchanges: [version, ready('NONE'), create, ready('PRESENT')] }))
+  const sent = listen(await engine.play({ exchanges: withPages([version, ready('NONE'), create, ready('PRESENT')]) }))
   await page.goto('/')
   await firstStart(page)
   await page.getByRole('button', { name: 'Later (you get a new code at the next sign-in)' }).click()
@@ -200,7 +202,7 @@ test('Later closes the code and confirms nothing', async ({ page, engine }) => {
 
 test('the code that was offered is sent back once, however often the button is pressed, and a refusal keeps it on the screen', async ({ page, engine }) => {
   const words = 'Intellect could not read a part of this request'
-  const sent = listen(await engine.play({ exchanges: [version, ready('NONE'), create, ready('PRESENT'), confirm({ reason_code: 'INVALID_SHAPE', message: words, evidence: {} }), ready('PRESENT'), confirm({ command_id: 'x' }), ready('PRESENT')] }))
+  const sent = listen(await engine.play({ exchanges: withPages([version, ready('NONE'), create, ready('PRESENT'), confirm({ reason_code: 'INVALID_SHAPE', message: words, evidence: {} }), ready('PRESENT'), confirm({ command_id: 'x' }), ready('PRESENT')]) }))
   await page.goto('/')
   await firstStart(page)
   await page.evaluate(() => {
@@ -250,7 +252,7 @@ test('at the press of Sign out the pages go, before the engine has answered, and
   await page.clock.install()
   const answered = gate()
   await engine.play(
-    { exchanges: [version, ready('PRESENT'), login({ command_id: 'x' }), logout({ command_id: 'x' }), version, ready('PRESENT')] },
+    { exchanges: withPages([version, ready('PRESENT'), login({ command_id: 'x' }), logout({ command_id: 'x' }), version, ready('PRESENT')]) },
     { before: (command) => (command === 'session_logout' ? answered.closed : undefined) },
   )
   await page.goto('/')
@@ -271,7 +273,7 @@ test('at the press of Sign out the pages go, before the engine has answered, and
 test('a sign-out keeps asking until the engine says itself that it is locked, whatever else it refuses', async ({ page, engine }) => {
   await page.clock.install()
   const other = { reason_code: 'PLATFORM_NOT_READY', message: 'Intellect is not ready yet', evidence: {} }
-  const sent = listen(await engine.play({ exchanges: [version, ready('PRESENT'), login({ command_id: 'x' }), logout({ unexpected: true }), version, ready('PRESENT'), logout(other), ready('PRESENT'), logout(LOCKED), version, ready('PRESENT')] }))
+  const sent = listen(await engine.play({ exchanges: withPages([version, ready('PRESENT'), login({ command_id: 'x' }), logout({ unexpected: true }), version, ready('PRESENT'), logout(other), ready('PRESENT'), logout(LOCKED), version, ready('PRESENT')]) }))
   const logouts = () => sent.filter((one) => one.command === 'session_logout').length
   await page.goto('/')
   await page.clock.runFor(500)
@@ -303,7 +305,7 @@ const unansweredConfirmation = async (page: Page, play: Play, answers: readonly 
   const first = gate()
   let confirmations = 0
   const sent = listen(await play(
-    { exchanges: [version, ready('NONE'), create, ready('PRESENT'), confirm(answers[0]), ready('PRESENT'), confirm(answers[1]), ready('PRESENT')] },
+    { exchanges: withPages([version, ready('NONE'), create, ready('PRESENT'), confirm(answers[0]), ready('PRESENT'), confirm(answers[1]), ready('PRESENT')]) },
     { before: (command) => (command !== 'owner_confirm_recovery_code' ? undefined : ++confirmations === 1 ? first.closed : second) },
   ))
   await page.goto('/')
@@ -445,7 +447,7 @@ test('a slow sign-in is waited for: no word of a silent engine, one line after t
   const answered = gate()
   let slow = false
   await engine.play(
-    { exchanges: [version, ready('PRESENT'), login({ command_id: 'x' }), ready('PRESENT')] },
+    { exchanges: withPages([version, ready('PRESENT'), login({ command_id: 'x' }), ready('PRESENT')]) },
     { before: (command) => {
       if (command === 'session_login') { slow = true; return answered.closed }
       return slow && command === 'system_status' ? new Promise(() => undefined) : undefined
@@ -482,7 +484,7 @@ for (const press of ['Later (you get a new code at the next sign-in)', 'I have w
     // Time stands still, so that the engine is not asked again and the welcome does not pass.
     await page.clock.install({ time: new Date('2031-05-05T12:00:00Z') })
     await page.clock.pauseAt(new Date('2031-05-05T12:00:01Z'))
-    await engine.play({ exchanges: [version, ready('NONE'), create, ready('PRESENT'), confirm({ command_id: 'x' }), ready('PRESENT')] })
+    await engine.play({ exchanges: withPages([version, ready('NONE'), create, ready('PRESENT'), confirm({ command_id: 'x' }), ready('PRESENT')]) })
     await page.goto('/')
     await page.clock.runFor(500)
     await firstStart(page)

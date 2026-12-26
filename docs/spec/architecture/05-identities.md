@@ -426,6 +426,7 @@ The entries whose names were reserved, each written by the task that built its r
 | `RISK_FAT_FINGER` | `RISK` | "The limit of this entry in {contract} is further from the middle between the bid and the ask than you allow, or it has no limit, or the market shows no bid and ask. What is known of the prices stands beside this. This is the rule working. If the order is your own, look at its limit. Otherwise there is nothing to do" | `{contract: ContractId, limit_price: price or none, reference: price or none, allowed_pct: percent}` |
 | `HALT_CONDITION_UNHEALTHY` | `MODE` | "Intellect stays halted, because what halted it is still wrong. The cause stands beside this. Put it right and press Resume again. If it stays, quit Intellect and open it again. Until then watch your open positions in the app of your broker" | `{conditions: list of text}`, the invariant name of 20 of each cause that is still wrong |
 | `JOURNAL_BUSY` | `SYSTEM` | "This was not saved, because too much waits to be written at this moment. Nothing was changed. Try it again in a moment" | `{operation: text}` |
+| `SESSION_NOT_LOADED` | `MODE` | "The session was not loaded, because {problem}. The attempt changed none of your trades, and Intellect is in its normal start. Load the session again. If the same reason comes back, it has to be put right first" | `{session: text, problem: text}` |
 
 Every other code named in this specification is a reserved name: it keeps the meaning of the
 section that uses it and gets its entry here in the milestone that builds its refusal path. A

@@ -243,7 +243,7 @@ fn t_stu_027_the_engine_corrects_a_stored_state_before_it_reads_anything() {
         let clock = Arc::new(VirtualClock::new(NOW, MonoNs(5)));
         let store = Arc::new(crate::memory_store::MemoryStore::default());
         let build = Some("1".to_owned());
-        let engine = crate::engine::Engine::start_as(build, "", &folder.dir(), clock, ids, store);
+        let engine = crate::engine::Engine::start_as(build, &folder.dir(), clock, ids, store);
         engine.unwrap().shutdown().unwrap();
     };
     // The first start of a build compares every row with the journal, so it comes before the damage.

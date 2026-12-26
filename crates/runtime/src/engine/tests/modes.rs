@@ -79,7 +79,7 @@ fn t_fsm_097_the_right_password_ends_it_once_and_a_restart_agrees() {
     let start = || {
         let ids = Box::new(SeededIds::new(7));
         let store = Arc::clone(&store);
-        let engine = Engine::start_as(None, NO_DAY, &temp.0, clock(), ids, store).unwrap();
+        let engine = Engine::start_as(None, &temp.0, clock(), ids, store).unwrap();
         engine.core.ask(Core::open_session).unwrap();
         engine
     };
@@ -292,6 +292,13 @@ fn t_a_005_every_command_of_this_build_works_while_the_platform_is_not_ready() {
                 );
                 send(json!({"engaged": false, "confirm": true}))
             }
+            "player.control" => {
+                // Without a session there is only this one of its actions.
+                let done = send(json!({"action": "LOAD", "session": "sample-day",
+                    "start_capital": "25000", "runs": "SHIPPED"}));
+                assert!(engine.restart_asked());
+                done
+            }
             // Only a halt has one.
             "safety.resume" => {
                 assert_eq!(code(&send(with(PASSWORD))), "UNKNOWN_ID");
@@ -376,7 +383,7 @@ fn t_fsm_097_the_owner_can_end_a_halt_for_the_data_after_a_restart() {
     let start = || {
         let ids = Box::new(SeededIds::new(7));
         let store = Arc::clone(&store);
-        let engine = Engine::start_as(None, NO_DAY, &temp.0, clock(), ids, store).unwrap();
+        let engine = Engine::start_as(None, &temp.0, clock(), ids, store).unwrap();
         engine.core.ask(Core::open_session).unwrap();
         engine
     };
@@ -500,7 +507,7 @@ fn a_sign_out_ends_both_topics_at_once() {
 fn modes_that_cannot_be_read_stop_the_start() {
     let temp = Temp::new("modes-not-read");
     // A start of the same build does not compare the tables with the journal first.
-    let start = || start_as(Some(THIS_BUILD), NO_DAY, &temp, 7, clock());
+    let start = || start_as(Some(THIS_BUILD), &temp, 7, clock());
     start().unwrap().shutdown().unwrap();
     let causes = r#"[{"cause":"other","ts_ns":9}]"#;
     let row = format!("INSERT INTO mode_state (id, halt_causes_json) VALUES (1, '{causes}')");

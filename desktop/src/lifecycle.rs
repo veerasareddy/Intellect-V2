@@ -7,7 +7,7 @@
 
 use crate::bridge::{Backend, Bridge};
 use crate::self_check::{self, Check};
-use crate::{context, dev_server, download, may_follow};
+use crate::{context, dev_server, download, may_follow, restart};
 use runtime::engine::{
     Clock, DataDir, Engine, InstanceError, InstanceLock, RaiseAnswer, RandomIds, Starting,
     SystemClock, wait_for_answer,
@@ -15,6 +15,7 @@ use runtime::engine::{
 use runtime::log;
 use runtime::owner::keychain::Keychain;
 use runtime::owner::store::SecretStore;
+use runtime::player::Restart;
 use std::env;
 use std::fmt::Display;
 use std::fs;
@@ -84,9 +85,10 @@ pub fn run() -> ExitCode {
             };
             let (starting, checks) = (Starting::default(), check.clone());
             let early = seen(Arc::new(starting.clone()));
+            let restart = options.restart.unwrap_or(Restart::Normal);
             let bridge = Bridge::starting(Arc::clone(&clock), early, move || {
                 let engine = starts.run(|| {
-                    start_engine(held, &starting, clock).inspect_err(|why| {
+                    start_engine(held, &starting, clock, restart).inspect_err(|why| {
                         if let Some(check) = &checks {
                             check.fail("the engine started", why.clone());
                         }
@@ -110,9 +112,11 @@ pub fn run() -> ExitCode {
     let has_run = match build(&bridge, starting, private, check.clone()) {
         Ok(app) => {
             let (kept, seen) = (started.clone(), check.clone());
+            let data_dir = options.data_dir;
             app.run_return(move |app, event| {
                 let failed = self_check::quits_a_failed_check(&event, seen.as_deref());
-                on_event(app, event, kept.as_ref());
+                let again = |restart| begin_again(app, &restart, data_dir.as_deref());
+                on_event(app, event, kept.as_ref(), again);
                 if failed {
                     process::exit(1);
                 }
@@ -136,6 +140,16 @@ pub fn run() -> ExitCode {
         (None, Some(Ok(()))) if has_run => ExitCode::SUCCESS,
         _ => ExitCode::FAILURE,
     }
+}
+
+/// Ends this process, whose engine has ended, and starts the app again.
+fn begin_again(app: &AppHandle, restart: &Restart, data_dir: Option<&Path>) -> ! {
+    let mut env = app.env();
+    env.args_os.truncate(1);
+    env.args_os.extend(restart::arguments(restart, data_dir));
+    tracing::info!("the app starts again");
+    app.cleanup_before_exit();
+    tauri::process::restart(&env)
 }
 
 /// The app with its window. With an engine that is `starting` it also has the tray entry, answers
@@ -205,8 +219,8 @@ fn build(
         .build(context())
 }
 
-/// Answers second starts from now on, and does what has to wait for the end of the start. `raise`
-/// brings the window to the front, and `exit` ends the app.
+/// Answers second starts from now on, and does what has to wait for the end of the start, also the
+/// end of the app for a Restart. `raise` brings the window to the front, and `exit` ends the app.
 fn accompany<R: Runtime>(
     app: &AppHandle<R>,
     raise_request: &Path,
@@ -227,7 +241,14 @@ fn accompany<R: Runtime>(
         (None, None) => {
             let _ = raise(&app);
         }
-        (Some(_), None) => {}
+        (Some(engine), None) => {
+            while !engine.restart_asked() {
+                thread::sleep(LOOK);
+            }
+            // The page gets the answer of its command.
+            thread::sleep(LOOK);
+            exit(&app);
+        }
     });
 }
 
@@ -329,14 +350,16 @@ fn hold(
     }
 }
 
+/// The engine does what `restart` says, if it still may.
 fn start_engine(
     held: Held,
     starting: &Starting,
     clock: Arc<dyn Clock>,
+    restart: Restart,
 ) -> Result<Arc<Engine>, String> {
     let Held { lock, dir, store } = held;
     let ids = Box::new(RandomIds);
-    let engine = Engine::start_locked(lock, starting, &dir, clock, ids, store);
+    let engine = Engine::start_locked(lock, starting, &dir, clock, ids, store, restart);
     engine.map(Arc::new).map_err(|error| {
         let why = format!("the engine did not start: {error}");
         complain(&why);
@@ -354,7 +377,8 @@ struct Started(Arc<(Mutex<State>, Condvar)>);
 struct State {
     /// Without an engine when it did not start.
     ended: Option<Option<Arc<Engine>>>,
-    /// The owner has asked for the end before that.
+    /// The owner has asked for the end. Before the start has ended it waits, and no Restart
+    /// follows it.
     quit: bool,
     /// The app has begun to end.
     ending: bool,
@@ -426,7 +450,13 @@ fn title(version: impl Display) -> String {
     format!("Intellect V2 {version} OWNER BUILD")
 }
 
-fn on_event<R: Runtime>(app: &AppHandle<R>, event: RunEvent, started: Option<&Started>) {
+/// `begin_again` starts the next process of the app and ends this one.
+fn on_event<R: Runtime>(
+    app: &AppHandle<R>,
+    event: RunEvent,
+    started: Option<&Started>,
+    begin_again: impl FnOnce(Restart),
+) {
     // Without an engine there is nothing to keep running: the window closes and the app ends.
     let Some(started) = started.filter(|started| !started.has_failed()) else {
         return;
@@ -452,8 +482,14 @@ fn on_event<R: Runtime>(app: &AppHandle<R>, event: RunEvent, started: Option<&St
         // its error.
         RunEvent::Exit => {
             started.state().ending = true;
-            let engine = started.wait();
-            if engine.is_some_and(|engine| engine.shutdown().is_err()) {
+            let Some(engine) = started.wait() else {
+                return;
+            };
+            // A Quit of the owner has the last word.
+            if engine.restart_asked() && !started.has_kept_quit() {
+                begin_again(engine.shutdown_for_restart());
+            }
+            if engine.shutdown().is_err() {
                 process::exit(1);
             }
         }
@@ -514,8 +550,10 @@ fn watch(raise_request: &Path, started: &Started, raise: impl Fn() -> tauri::Res
 #[cfg(test)]
 mod tests {
     use super::*;
+    use runtime::contract_suite::OWNER;
     use runtime::engine::{EngineError, MonoNs, TsNs};
     use runtime::memory_store::MemoryStore;
+    use serde_json::json;
     use std::fs;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::channel;
@@ -589,23 +627,50 @@ mod tests {
     }
 
     /// Runs the loop of the mock with `on_event`, and `steps` on a second thread once it runs: a
-    /// `close` that comes before the loop is handled by the mock itself, without an event.
+    /// `close` that comes before the loop is handled by the mock itself, without an event. The
+    /// Restart is the one with which the app begins again.
     fn run_loop(
         app: App<MockRuntime>,
         started: Option<Started>,
         steps: impl FnOnce() + Send + 'static,
-    ) {
+    ) -> Option<Restart> {
         let (ready, running) = channel();
         thread::spawn(move || {
             running.recv().unwrap();
             steps();
         });
+        let (begins, again) = channel();
         app.run_return(move |app, event| {
             if matches!(event, RunEvent::Ready) {
                 ready.send(()).unwrap();
             }
-            on_event(app, event, started.as_ref());
+            let begin_again = |restart| begins.send(restart).unwrap();
+            on_event(app, event, started.as_ref(), begin_again);
         });
+        again.try_recv().ok()
+    }
+
+    const LOGIN: &str = r#"{"op":"session.login","request":{
+        "command_id":"019b76da-a87b-7f5a-875c-000000000002",
+        "idempotency_key":"0000000000000000000000000000000000000000000000000000000000000002",
+        "body":{"password":"correct horse battery"}
+    }}"#;
+
+    /// The owner loads the sample day.
+    fn load(engine: &Engine) {
+        engine.dispatch(OWNER).unwrap();
+        let body = json!({
+            "action": "LOAD", "session": "sample-day", "start_capital": "25000.00",
+            "runs": "SHIPPED", "token": null,
+        });
+        let command = json!({
+            "command_id": "019b76da-a87b-7f5a-875c-000000000001",
+            "idempotency_key": format!("{:064x}", 1),
+            "body": body,
+        });
+        let request = json!({"op": "player.control", "request": command});
+        let answer = engine.dispatch(&request.to_string()).unwrap();
+        assert!(engine.restart_asked(), "{answer}");
     }
 
     fn held(opened: Opened) -> Held {
@@ -657,7 +722,10 @@ mod tests {
         assert!(why.starts_with(is_healthy), "{why}");
         assert!(!request.exists());
 
-        let start = |held| start_engine(held, &Starting::default(), now.clone());
+        let start = |held| {
+            let starting = Starting::default();
+            start_engine(held, &starting, now.clone(), Restart::Normal)
+        };
         let engine = start(first).unwrap();
         assert!(log().contains("the engine started"), "{}", log());
         // The starts without an answer have written nothing, not even into the log.
@@ -766,23 +834,30 @@ mod tests {
         assert!(source.contains(store), "{source}");
         assert_eq!(source.matches("Engine::start_locked(").count(), 1);
         assert_eq!(source.matches("Engine::start(").count(), 0);
-        // The page asks for the version before the engine runs, and a self-check sees that too.
-        let early = "letearly=seen(Arc::new(starting.clone()));\
-                     letbridge=Bridge::starting(Arc::clone(&clock),early,move||{\
-                     letengine=starts.run(||{start_engine(held,&starting,clock)";
-        assert!(source.contains(early), "{source}");
-        // The engine reports to the same state that the bridge reads.
-        let engine = "letHeld{lock,dir,store}=held;letids=Box::new(RandomIds);\
-                      letengine=Engine::start_locked(lock,starting,&dir,clock,ids,store);";
-        assert!(source.contains(engine), "{source}");
         // The tray and the watch wait for nothing of the engine.
         let begins = "tray(app.handle(),&title,&started)?;letexit=|app:&AppHandle|app.exit(0);\
                       accompany(app.handle(),&raise_request,&started,checked.clone(),raise,exit,);";
         assert!(source.contains(begins), "{source}");
         assert!(source.contains("QUITifstarted.may_quit()=>app.exit(0),"));
         let quit = "letfailed=self_check::quits_a_failed_check(&event,seen.as_deref());\
-                    on_event(app,event,kept.as_ref());iffailed{process::exit(1);}";
+                    letagain=|restart|begin_again(app,&restart,data_dir.as_deref());\
+                    on_event(app,event,kept.as_ref(),again);iffailed{process::exit(1);}";
         assert!(source.contains(quit), "{source}");
+        // The next process gets the program's name of this one and no other argument of it.
+        let again = "letmutenv=app.env();env.args_os.truncate(1);\
+                     env.args_os.extend(restart::arguments(restart,data_dir));";
+        assert!(source.contains(again), "{source}");
+        assert!(source.contains("app.cleanup_before_exit();tauri::process::restart(&env)}"));
+        // The page asks for the version before the engine runs, and a self-check sees that too.
+        let early = "letearly=seen(Arc::new(starting.clone()));\
+                     letrestart=options.restart.unwrap_or(Restart::Normal);\
+                     letbridge=Bridge::starting(Arc::clone(&clock),early,move||{\
+                     letengine=starts.run(||{start_engine(held,&starting,clock,restart)";
+        assert!(source.contains(early), "{source}");
+        // The engine reports to the same state that the bridge reads.
+        let engine = "letHeld{lock,dir,store}=held;letids=Box::new(RandomIds);letengine=\
+                      Engine::start_locked(lock,starting,&dir,clock,ids,store,restart);";
+        assert!(source.contains(engine), "{source}");
     }
 
     #[test]
@@ -964,8 +1039,12 @@ mod tests {
             }
             assert!(exits.recv_timeout(LOOK * 2).is_err());
             started.end(engine);
-            // Without a Quit the other end of the channel is dropped, and nothing was sent.
-            assert_eq!(exits.recv_timeout(Duration::from_secs(60)).is_ok(), quits);
+            let limit = if quits {
+                Duration::from_secs(60)
+            } else {
+                LOOK * 5
+            };
+            assert_eq!(exits.recv_timeout(limit).is_ok(), quits);
             assert!(started.may_quit());
         }
     }
@@ -1015,6 +1094,67 @@ mod tests {
         assert!(has_started.load(Ordering::SeqCst), "it did not wait");
         let asked = engine.dispatch(r#"{"op":"system.version","request":{}}"#);
         assert!(matches!(asked, Err(EngineError::Stopped)), "{asked:?}");
+    }
+
+    #[test]
+    fn a_load_ends_the_app_once_the_page_has_its_answer() {
+        let temp = Temp::new("load");
+        let engine = engine(&temp);
+        let (app, _window) = app();
+        let (started, request) = (ended(Some(engine.clone())), temp.0.join("raise.request"));
+        let (send, exits) = channel();
+        // They look one after the other, so one of them does right after the LOAD.
+        for _ in 0..4 {
+            let send = send.clone();
+            accompany(app.handle(), &request, &started, None, raise, move |_| {
+                send.send(()).unwrap();
+            });
+            thread::sleep(LOOK / 4);
+        }
+        assert!(exits.recv_timeout(LOOK * 5).is_err());
+        load(&engine);
+        assert!(exits.recv_timeout(LOOK / 2).is_err());
+        for _ in 0..4 {
+            exits.recv_timeout(Duration::from_secs(60)).unwrap();
+        }
+        engine.shutdown().unwrap();
+    }
+
+    /// The next process plays what the last one was asked for. The owner's Quit has the last word.
+    #[test]
+    fn an_app_that_ends_after_a_load_begins_again_with_the_session() {
+        for (loads, quits) in [(true, false), (true, true), (false, false)] {
+            let temp = Temp::new(&format!("again-{loads}-{quits}"));
+            let store = Arc::new(MemoryStore::default());
+            let start = |restart| {
+                let dir = DataDir::open(Some(&temp.0)).unwrap();
+                let lock = InstanceLock::take(&dir).unwrap();
+                let (store, starting) = (store.clone(), Starting::default());
+                start_engine(Held { lock, dir, store }, &starting, after(0), restart).unwrap()
+            };
+            let (engine, (app, window)) = (start(Restart::Normal), app());
+            if loads {
+                load(&engine);
+            }
+            let started = ended(Some(engine.clone()));
+            if quits {
+                assert!(started.may_quit());
+            }
+            let again = run_loop(app, Some(started), move || window.destroy().unwrap());
+            let asked = engine.dispatch(r#"{"op":"system.version","request":{}}"#);
+            assert!(matches!(asked, Err(EngineError::Stopped)), "{asked:?}");
+            assert_eq!(again.is_some(), loads && !quits);
+            let Some(restart) = again else {
+                continue;
+            };
+            let next = start(restart);
+            next.dispatch(LOGIN).unwrap();
+            let feeds = next.dispatch(r#"{"op":"market.feed_health","request":{}}"#);
+            next.shutdown().unwrap();
+            let feeds = feeds.unwrap();
+            let is_played = feeds.contains(r#"{"symbol":"SPX","quality":"LIVE"}"#);
+            assert!(is_played, "{feeds}");
+        }
     }
 
     /// Or a Quit would wait for ever, and the page would hear for ever that the data is checked.

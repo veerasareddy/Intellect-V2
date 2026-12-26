@@ -1,9 +1,13 @@
 //! Every setting of the manifest changes what the engine does. The owner changes it while the engine
 //! runs, and then an answer of the engine is another one.
+//!
+//! Until a broker is connected the owner's own engine has no market data, and a day is played with
+//! the shipped settings (33 §5). So here the market of a played day gets the settings of the
+//! owner's engine.
 
 use super::*;
 use crate::config_authority::tests::{body_with, foreign};
-use crate::engine::tests::clock;
+use crate::engine::tests::{clock, command, in_force_of};
 use intellect_core::config::{Activation, MANIFEST, Shipped, ValueType};
 use std::collections::BTreeSet;
 use std::fs;
@@ -164,7 +168,62 @@ const WAITS_FOR: [(&str, &str); 4] = [
     ("lane.{lane}.hold_to_cash_settlement", "M1-34"),
 ];
 
+/// Those that have nothing to do with the market.
+const NOT_OF_THE_MARKET: [&str; 3] = [
+    "owner.session_hours",
+    "studio.max_conditions_per_scanner",
+    "studio.max_group_depth",
+];
+
 const HOUR: i64 = 3_600;
+
+/// The engine of the owner, and a day that is played with the settings that it has in force.
+struct Both {
+    owner: Engine,
+    day: Engine,
+    clock: Arc<VirtualClock>,
+    /// The data directories, which go after the engines.
+    _temps: [Temp; 2],
+}
+
+impl Both {
+    /// `earlier` is what the owner changed before the last start.
+    fn new(test: &str, day: &'static str, earlier: Option<&Value>) -> Self {
+        let temp = Temp::new(test);
+        if let Some(values) = earlier {
+            change(&normal(&temp, 7, clock()).unwrap(), values);
+        }
+        Self::on(temp, test, day)
+    }
+
+    /// The same on the data directory of an owner.
+    fn on(temp: Temp, test: &str, day: &'static str) -> Self {
+        let clock = clock();
+        let owner = normal(&temp, 7, clock.clone()).unwrap();
+        // A run takes some of the settings when it begins, so it begins once more with these.
+        let (run, _, journal) = prepared(test, day);
+        let of_day = Temp::new(&format!("{test}-day"));
+        let played = loaded(day, &of_day, clock.clone());
+        let in_force = in_force_of(&owner);
+        in_the_market(&played, move |market| {
+            market.in_force = in_force;
+            market.load(run, Store::new().0, journal);
+            market.drive(Drive::Play);
+        });
+        Self {
+            owner,
+            day: played,
+            clock,
+            _temps: [temp, of_day],
+        }
+    }
+
+    /// The day is played up to so many seconds after its first moment.
+    fn play_to(&self, second: i64) {
+        let gone = second * SECOND;
+        self.clock.set(TsNs(NOW + gone), MonoNs(5 + gone));
+    }
+}
 
 /// What one place that reads a setting makes of it.
 struct Effect {
@@ -206,13 +265,8 @@ fn effects() -> Vec<Effect> {
     effect(id, sessions.clone(), 12, bars_kept, json!([2, 1]));
     effect(id, sessions, 12, sessions_shown, json!([10, 1]));
     let (id, hours) = ("owner.session_hours", json!(24));
-    effect(
-        id,
-        hours,
-        13 * HOUR,
-        refused,
-        json!(["NOT_LOGGED_IN", null]),
-    );
+    let is = json!(["NOT_LOGGED_IN", null]);
+    effect(id, hours, 13 * HOUR, refused, is);
     // The draft holds two conditions, and one of them stands in a group of its own.
     let (id, most) = ("studio.max_conditions_per_scanner", json!(1));
     effect(id, most, 0, checked, json!(["VALIDATED", "REJECTED"]));
@@ -245,12 +299,6 @@ fn a_day() -> &'static str {
         lines += &format!("\n08 {option} 1.00x1 1.10x1");
     }
     day(&lines)
-}
-
-/// The day is played up to so many seconds after its first moment.
-fn play_to(clock: &VirtualClock, second: i64) {
-    let gone = second * SECOND;
-    clock.set(TsNs(NOW + gone), MonoNs(5 + gone));
 }
 
 fn asked(engine: &Engine, op: &str, request: Value) -> Value {
@@ -348,20 +396,21 @@ fn t_cfg_002_every_setting_of_the_manifest_has_an_effect_in_the_running_engine()
         let id = effect.id;
         let entry = MANIFEST.iter().find(|entry| entry.id == id);
         let waits = entry.unwrap().activation == Activation::Restart;
+        let values = json!({id: effect.value});
         // What is seen without a change, after it, and after the start that follows it.
         let seen = |is_changed: bool, is_started_again: bool| {
-            let temp = Temp::new(&format!("effect-{number}"));
-            let clock = clock();
-            let mut engine = opened(day, &temp, clock.clone());
-            if is_changed {
-                change(&engine, &json!({id: effect.value}));
+            let earlier = is_started_again.then_some(&values);
+            let both = Both::new(&format!("effect-{number}"), day, earlier);
+            if is_changed && !is_started_again {
+                change(&both.owner, &values);
             }
-            if is_started_again {
-                drop(engine);
-                engine = opened(day, &temp, clock.clone());
-            }
-            play_to(&clock, effect.second);
-            (effect.seen)(&engine)
+            both.play_to(effect.second);
+            let engine = if NOT_OF_THE_MARKET.contains(&id) {
+                &both.owner
+            } else {
+                &both.day
+            };
+            (effect.seen)(engine)
         };
         let [shipped, changed] = [&effect.is[0], &effect.is[1]];
         assert_eq!(seen(false, false), *shipped, "{id}");
@@ -451,7 +500,6 @@ fn the_value_of_a_strategy_is_the_shipped_one_of_the_manifest() {
 #[test]
 fn a_feed_is_not_lost_before_it_is_late() {
     let temp = Temp::new("late-and-lost");
-    let clock = clock();
     let mut stored: Value = serde_json::from_str(&body_with(14)).unwrap();
     stored["market.feed_stale_s"] = json!(60);
     stored["market.feed_down_s"] = json!(15);
@@ -461,12 +509,13 @@ fn a_feed_is_not_lost_before_it_is_late() {
     journal.wait_durable(seq).unwrap();
     journal.shutdown().unwrap();
     drop(journal);
-    let engine = opened(day(FIRST), &temp, clock.clone());
-    let read = Reader::open(&temp.0).unwrap().configuration().unwrap();
+    let of_owner = DataDir::open(Some(temp.0.path())).unwrap();
+    let both = Both::on(temp, "late-and-lost", day(FIRST));
+    let read = Reader::open(&of_owner).unwrap().configuration().unwrap();
     let read = read.map(|read| (read.version, read.body));
     assert_eq!(read, Some((1, stored)));
     for (second, expected) in [(16, "LIVE"), (60, "LIVE"), (61, "DOWN")] {
-        play_to(&clock, second);
-        assert_eq!(quality(&engine), expected, "{second}");
+        both.play_to(second);
+        assert_eq!(quality(&both.day), expected, "{second}");
     }
 }

@@ -6,10 +6,12 @@
 use api::envelope::{Refusal, read_request};
 use api::ops::transport::{OneTopic, Topic, TopicCall, TopicList};
 use runtime::engine::{
-    DataDir, Engine, EngineError, RandomIds, StartError, SubscriberId, Subscription, SystemClock,
+    DataDir, Engine, EngineError, RandomIds, StartError, Starting, SubscriberId, Subscription,
+    SystemClock,
 };
 use runtime::log;
 use runtime::owner::store::SecretStore;
+use runtime::player::Restart;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::env;
@@ -39,6 +41,7 @@ intellect-headless serve <data directory>
     {\"op\": \"subscribe\", \"topics\": [\"config\"]}
   Each request gets one line {\"answer\": ...}, or {\"error\": <text>} when there is no answer, in
   the order of the requests. Every other line of the output is an event and has a \"topic\".
+  After a LOAD or a LEAVE of player.control the engine starts again and is locked.
 
 intellect-headless rebuild-projections <data directory> <folder>
   Rebuilds the database from its journal into a new file in the folder and compares every table.
@@ -95,8 +98,14 @@ fn run(args: &[PathBuf]) -> Result<(), Failure> {
     match args {
         [.., last] if is(last, "--help") => print(&mut io::stdout(), &[HELP, MORE.1].concat()),
         [command, dir] if is(command, "serve") => {
-            let engine = start_engine(absolute(dir)?)?;
-            serve(engine, BufReader::new(io::stdin()), io::stdout())
+            let host = Host::open(absolute(dir)?)?;
+            let again = |restart| host.restart(restart);
+            serve(
+                host.start()?,
+                again,
+                BufReader::new(io::stdin()),
+                io::stdout(),
+            )
         }
         [command, dir, folder] if is(command, "rebuild-projections") => {
             rebuild_projections(absolute(dir)?, absolute(folder)?, &mut io::stdout())
@@ -112,22 +121,49 @@ fn run(args: &[PathBuf]) -> Result<(), Failure> {
     }
 }
 
-/// With its log. The engine starts without one too.
-fn start_engine(dir: &Path) -> Result<Engine, Failure> {
-    let dir = DataDir::open(Some(dir)).map_err(failed)?;
-    let clock = Arc::new(SystemClock::start());
-    if let Err(error) = log::start(&dir, clock.clone()) {
-        complain(error);
-    }
-    Engine::start(&dir, clock, Box::new(RandomIds), secret_store()).map_err(|error| {
-        let message = format!("the engine did not start: {error}");
-        match error {
-            // The line is in the log of the engine that runs, and that one has no fault.
-            StartError::AlreadyRunning => tracing::info!("{message}"),
-            _ => tracing::error!("{message}"),
+/// What every engine of this program gets.
+struct Host {
+    dir: DataDir,
+    clock: Arc<SystemClock>,
+    store: Arc<dyn SecretStore>,
+}
+
+impl Host {
+    /// With its log. The engine starts without one too.
+    fn open(dir: &Path) -> Result<Self, Failure> {
+        let dir = DataDir::open(Some(dir)).map_err(failed)?;
+        let clock = Arc::new(SystemClock::start());
+        if let Err(error) = log::start(&dir, clock.clone()) {
+            complain(error);
         }
-        failed(error)
-    })
+        let store = secret_store();
+        Ok(Self { dir, clock, store })
+    }
+
+    fn start(&self) -> Result<Engine, Failure> {
+        let (ids, store) = (Box::new(RandomIds), Arc::clone(&self.store));
+        Engine::start(&self.dir, self.clock.clone(), ids, store).map_err(not_started)
+    }
+
+    /// After a LOAD or a LEAVE. The app begins a new process for it. This program has no shell and
+    /// only one pair of pipes, so its next engine begins in the same process.
+    fn restart(&self, restart: Restart) -> Result<Engine, Failure> {
+        let lock = InstanceLock::take(&self.dir).map_err(failed)?;
+        let (ids, store) = (Box::new(RandomIds), Arc::clone(&self.store));
+        let (starting, clock) = (Starting::default(), self.clock.clone());
+        let next = Engine::start_locked(lock, &starting, &self.dir, clock, ids, store, restart);
+        next.map_err(not_started)
+    }
+}
+
+fn not_started(error: StartError) -> Failure {
+    let message = format!("the engine did not start: {error}");
+    match error {
+        // The line is in the log of the engine that runs, and that one has no fault.
+        StartError::AlreadyRunning => tracing::info!("{message}"),
+        _ => tracing::error!("{message}"),
+    }
+    failed(error)
 }
 
 /// That of the computer.
@@ -214,9 +250,11 @@ fn report(rebuilt: Rebuilt, output: &mut impl Write) -> Result<(), Failure> {
 type Signal = Result<Option<Vec<u8>>, Failure>;
 
 /// Answers every line of the input in its order. At the end of the input, or when the output
-/// takes no more, the engine is shut down.
+/// takes no more, the engine is shut down. After a LOAD or a LEAVE `again` gives the engine that
+/// answers the lines which follow. It is locked, and nobody has a subscription there.
 fn serve(
-    engine: Engine,
+    mut engine: Engine,
+    again: impl Fn(Restart) -> Result<Engine, Failure>,
     input: impl BufRead + Send + 'static,
     output: impl Write + Send + 'static,
 ) -> Result<(), Failure> {
@@ -224,17 +262,26 @@ fn serve(
     let lines = signals.clone();
     // Nobody waits for this thread: a read of the input can last for ever.
     thread::spawn(move || read_lines(input, &lines));
-    let session = Arc::new(Session {
-        engine,
-        output: Mutex::new(Ok(output)),
-        signals,
-    });
-    let mut events = Events::new();
-    let ended = answer_all(&session, &queue, &mut events);
-    let stopped = session.engine.shutdown();
-    // Only now is the last event written, or not.
-    let written = join(&mut events);
-    stopped.map_err(failed).and(ended).and(written)
+    let output = Arc::new(Mutex::new(Ok(output)));
+    loop {
+        let session = Arc::new(Session {
+            engine,
+            output: Arc::clone(&output),
+            signals: signals.clone(),
+        });
+        let mut events = Events::new();
+        let ended = answer_all(&session, &queue, &mut events);
+        let restart = session.engine.shutdown_for_restart();
+        // It has ended already, and this says how.
+        let stopped = session.engine.shutdown();
+        // Only now is the last event written, or not.
+        let written = join(&mut events);
+        stopped.map_err(failed).and(ended).and(written)?;
+        if !session.engine.restart_asked() {
+            return Ok(());
+        }
+        engine = again(restart)?;
+    }
 }
 
 fn read_lines(input: impl BufRead, signals: &SyncSender<Signal>) {
@@ -283,6 +330,9 @@ fn answer_all<W: Write + Send + 'static>(
             Err(error) => json!({"error": error.to_string()}).to_string(),
         };
         session.write(answer)?;
+        if session.engine.restart_asked() {
+            break;
+        }
     }
     Ok(())
 }
@@ -290,7 +340,7 @@ fn answer_all<W: Write + Send + 'static>(
 struct Session<W> {
     engine: Engine,
     /// The first write that fails puts its error here, and nothing is written after it.
-    output: Mutex<Result<W, Failure>>,
+    output: Arc<Mutex<Result<W, Failure>>>,
     signals: SyncSender<Signal>,
 }
 
@@ -464,10 +514,19 @@ mod tests {
         fn session<B>(&self, output: Output<B>, signals: SyncSender<Signal>) -> Shared<B> {
             Arc::new(Session {
                 engine: self.engine(),
-                output: Mutex::new(Ok(output)),
+                output: Arc::new(Mutex::new(Ok(output))),
                 signals,
             })
         }
+    }
+
+    /// Without a LOAD.
+    fn serve(
+        engine: Engine,
+        input: impl BufRead + Send + 'static,
+        output: impl Write + Send + 'static,
+    ) -> Result<(), Failure> {
+        super::serve(engine, |_| panic!("nobody has asked for it"), input, output)
     }
 
     type Shared<B> = Arc<Session<Output<B>>>;
@@ -742,6 +801,44 @@ mod tests {
             matches!(answer, Err(EngineError::NotSubscribed)),
             "{answer:?}"
         );
+    }
+
+    /// The lines that follow a LOAD are for the next engine. One that does not start answers none.
+    #[test]
+    fn a_load_ends_the_engine_and_the_next_one_goes_on() {
+        let temp = Temp::new("load");
+        let load = json!({"action": "LOAD", "session": "sample-day", "start_capital": "1.00",
+            "runs": "SHIPPED"});
+        let lines = [
+            topics("subscribe"),
+            command(1, "player.control", load),
+            topics("unsubscribe"),
+        ];
+        for starts in [true, false] {
+            let (engine, input) = (temp.engine(), Cursor::new(lines.join("\n")));
+            let (output, written) = output(|_| Ok(()));
+            let again = |restart: Restart| {
+                let Restart::Load(load) = restart else {
+                    panic!("{restart:?}");
+                };
+                assert_eq!(load.session, "sample-day");
+                // The one before has let go of the data directory.
+                starts.then(|| temp.start().unwrap()).ok_or(failed("why"))
+            };
+            let ended = super::serve(engine, again, input, output);
+            let mut answers = written.try_iter().filter(|line| !is_event(line));
+            assert_eq!(answers.next().unwrap(), "{\"answer\":null}\n");
+            assert!(answers.next().unwrap().contains("command_id"));
+            let more = if starts {
+                vec!["{\"answer\":null}\n"]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(answers.collect::<Vec<_>>(), more);
+            assert_eq!(ended, starts.then_some(()).ok_or(failed("why")));
+        }
+        // It takes away what the last LOAD has left for it.
+        temp.start().unwrap().shutdown().unwrap();
     }
 
     #[test]

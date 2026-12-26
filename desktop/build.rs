@@ -52,6 +52,8 @@ const COMMANDS: &[&str] = &[
     "studio_archive_impact",
     "studio_archive",
     "studio_restore",
+    "player_sessions",
+    "player_control",
     "subscribe",
     "unsubscribe",
     "resync",

@@ -104,7 +104,7 @@ fn start_with(args: &[&Path], output: fn() -> Stdio, errors: fn() -> Stdio) -> C
     let mut program = Command::new(env!("CARGO_BIN_EXE_intellect-headless"));
     program.args(args).stdin(Stdio::piped());
     program.stdout(output()).stderr(errors());
-    // A session can end before its day is written. What it leaves then goes with the test's folder.
+    // A process that is killed leaves the folder of its run. It goes with the test's folder.
     let test = args.get(1).and_then(|data| data.parent());
     if let Some(folder) = test.filter(|folder| folder.is_absolute()) {
         for name in ["TMPDIR", "TMP", "TEMP"] {
@@ -345,7 +345,7 @@ fn only_one_process_uses_a_data_directory() {
     assert!(!temp.new_file().exists());
     // The rebuild writes no log, and a second start is no error of the engine.
     let second = "INFO intellect_headless: the engine did not start: already running";
-    assert_eq!(temp.log()[1..], [second]);
+    assert_eq!(temp.log()[2..], [second]);
     drop(input);
     assert_eq!(End::of(first).code, Some(0));
     assert_eq!(temp.rebuild().code, Some(0));
@@ -355,16 +355,16 @@ fn only_one_process_uses_a_data_directory() {
 fn a_session_leaves_its_start_the_applied_version_and_its_end_in_the_log() {
     let temp = Temp::new("log");
     temp.serve(&[save(1, 15), apply(2)]);
-    let mut log = temp.log();
-    // The market data log in their own time, and this session can end before their day is open.
-    log.retain(|line| !line.contains(" runtime::market_loop"));
+    let log = temp.log();
+    let feeds = "INFO runtime::market_loop: every feed is down, because no broker is connected";
+    assert_eq!(log[0], feeds);
     let start = "INFO runtime::engine: the engine started: ";
-    assert!(log[0].starts_with(start), "{log:?}");
+    assert!(log[1].starts_with(start), "{log:?}");
     let more = [
         "INFO runtime::config_authority: configuration version 2 is applied",
         "INFO runtime::engine: the engine ended",
     ];
-    assert_eq!(log[1..], more);
+    assert_eq!(log[2..], more);
 }
 
 #[test]
@@ -422,6 +422,73 @@ fn entries(folder: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
         .collect();
     entries.sort();
     entries
+}
+
+/// 33 §5, point 2: also a process that nobody could ask to end has changed nothing of the owner's,
+/// and the next start takes away what it left.
+#[test]
+fn a_process_that_is_killed_while_it_plays_a_day_leaves_the_data_of_the_owner_as_it_was() {
+    let temp = Temp::new("killed");
+    let runs = || {
+        let names = fs::read_dir(&temp.0).unwrap();
+        let names = names.map(|entry| entry.unwrap().path());
+        let is_run = |path: &PathBuf| path.to_string_lossy().contains("intellect-run-");
+        names.filter(is_run).collect::<Vec<_>>()
+    };
+    let mut child = temp.start();
+    let mut input = child.stdin.take().unwrap();
+    let load = json!({
+        "action": "LOAD", "session": "sample-day", "start_capital": "25000.00", "runs": "SHIPPED",
+    });
+    let control = |n, action: &str| command(n, "player.control", json!({"action": action}));
+    let password = json!({"password": "correct horse battery"});
+    let lines = [
+        owner(),
+        command(1, "player.control", load),
+        command(2, "session.login", password),
+        json!({"op": "subscribe", "topics": ["player"]}).to_string(),
+    ];
+    writeln!(input, "{}", lines.join("\n")).unwrap();
+    let output = BufReader::new(child.stdout.take().unwrap()).lines();
+    let mut output = output.map(|line| serde_json::from_str::<Value>(&line.unwrap()).unwrap());
+    let mut next = |field: &str| output.find(|line| line.get(field).is_some()).unwrap();
+    for n in 0..3 {
+        assert_eq!(next("answer")["answer"]["command_id"], id(n));
+    }
+    // The engine of the owner has ended, and the one of the run has begun.
+    let before = entries(&temp.data());
+    let mut position = move || next("topic")["data"]["loaded"]["position"].clone();
+    let mut positions = vec![position()];
+    // The data of the owner stays locked, so no second start takes the run away.
+    let run = runs();
+    let second = End::of(temp.start());
+    assert_eq!((second.code, second.output.as_str()), (Some(1), ""));
+    assert_eq!(second.errors, "intellect-headless: already running\n");
+    assert_eq!((run.len(), runs()), (1, run));
+    // Its request to the running app, which is all that it writes beside the log.
+    fs::remove_file(temp.data().join("raise.request")).unwrap();
+    for (n, action) in (3..).zip(["STEP", "STEP", "PLAY"]) {
+        writeln!(input, "{}", control(n, action)).unwrap();
+        positions.push(position());
+    }
+    // The day goes on by itself.
+    positions.push(position());
+    let at = |second: u32| json!(format!("2027-03-10T09:29:0{second}.000-05:00"));
+    assert_eq!(positions, [0, 1, 2, 2, 3].map(at));
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert_eq!(entries(&temp.data()), before);
+    let [run] = &runs()[..] else {
+        panic!("not one run");
+    };
+    assert!(run.join("intellect.db").exists());
+
+    let next = End::of(temp.start());
+    assert_eq!((next.code, next.errors.as_str()), (Some(0), ""));
+    assert!(runs().is_empty());
+    let marked = |line: &String| line.starts_with("[plays sample-day] ");
+    assert!(temp.log().iter().any(marked));
+    assert!(!temp.log().last().is_some_and(marked));
 }
 
 #[test]

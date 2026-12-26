@@ -2,6 +2,7 @@
 
 pub mod config;
 pub mod market;
+pub mod player;
 pub mod session;
 pub mod studio;
 pub mod system;
@@ -398,6 +399,36 @@ pub const OPERATIONS: &[Operation] = &[
         name: "topic.studio",
         owner: "ConfigAuthority",
         test_id: "T-API-160",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Query,
+        name: "player.sessions",
+        owner: "replay adapter",
+        test_id: "T-API-139",
+        while_locked: false,
+    },
+    // Only LEAVE is served while the app is locked, and only while a session is played. The engine
+    // judges that.
+    Operation {
+        kind: Kind::Command,
+        name: "player.control",
+        owner: "replay adapter",
+        test_id: "T-API-140",
+        while_locked: true,
+    },
+    Operation {
+        kind: Kind::Event,
+        name: "topic.player",
+        owner: "replay adapter",
+        test_id: "T-API-167",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Event,
+        name: "topic.events",
+        owner: "Journal writer",
+        test_id: "T-API-157",
         while_locked: false,
     },
 ];

@@ -10,8 +10,8 @@ use api::ops::transport::Topic;
 use desktop::bridge::{Backend, Bridge};
 use runtime::contract_suite::{self, Failure, OWNER, Transport};
 use runtime::engine::{
-    Clock, DataDir, Engine, EngineError, MonoNs, RandomIds, Starting, SubscriberId, Subscription,
-    SystemClock, TsNs,
+    Clock, DataDir, Engine, EngineError, InstanceLock, MonoNs, RandomIds, Starting, SubscriberId,
+    Subscription, SystemClock, TsNs,
 };
 use runtime::memory_store::MemoryStore;
 use serde_json::{Value, json};
@@ -34,7 +34,7 @@ const LIMIT: Duration = Duration::from_secs(60);
 const QUIET: Duration = Duration::from_millis(300);
 
 /// The commands of the operations, each with the name of its operation.
-const OPERATIONS: [(&str, &str); 31] = [
+const OPERATIONS: [(&str, &str); 33] = [
     ("system_version", "system.version"),
     ("system_status", "system.status"),
     ("owner_create", "owner.create"),
@@ -66,6 +66,8 @@ const OPERATIONS: [(&str, &str); 31] = [
     ("market_strikes", "market.strikes"),
     ("market_context", "market.context"),
     ("tracking_market_context", "tracking.market_context"),
+    ("player_sessions", "player.sessions"),
+    ("player_control", "player.control"),
 ];
 
 const TRANSPORT: [&str; 4] = ["subscribe", "unsubscribe", "resync", "heartbeat"];
@@ -91,15 +93,15 @@ impl Temp {
 
     /// On a first run, so the app is locked. Each test ends its engine itself: the mock app is
     /// never dropped, and it would keep the engine and the folder of its run.
-    fn start(&self) -> Arc<Engine> {
-        let (clock, store) = (Arc::new(SystemClock::start()), MemoryStore::default());
-        let engine = Engine::start(&self.0, clock, Box::new(RandomIds), Arc::new(store));
+    fn start(&self, store: Arc<MemoryStore>) -> Arc<Engine> {
+        let clock = Arc::new(SystemClock::start());
+        let engine = Engine::start(&self.0, clock, Box::new(RandomIds), store);
         Arc::new(engine.unwrap())
     }
 
     /// With an owner whose session is open.
     fn engine(&self) -> Arc<Engine> {
-        let engine = self.start();
+        let engine = self.start(Arc::default());
         assert!(engine.dispatch(OWNER).unwrap().contains("recovery_code"));
         engine
     }
@@ -283,8 +285,23 @@ fn envelope(n: u32, body: Value) -> Value {
 struct Shell {
     page: Page,
     engine: Arc<Engine>,
+    store: Arc<MemoryStore>,
     /// After the engine, so that its files are closed when they are removed.
-    _dir: Temp,
+    dir: Temp,
+}
+
+impl Shell {
+    /// After a LOAD and a LEAVE the next process answers, with a page of its own.
+    fn restart(&mut self) -> Result<(), Box<dyn Error>> {
+        let restart = self.engine.shutdown_for_restart();
+        let (lock, clock) = (InstanceLock::take(&self.dir.0)?, SystemClock::start());
+        let (clock, ids, store) = (Arc::new(clock), Box::new(RandomIds), self.store.clone());
+        let (starting, dir) = (Starting::default(), &self.dir.0);
+        let next = Engine::start_locked(lock, &starting, dir, clock, ids, store, restart)?;
+        self.engine = Arc::new(next);
+        self.page = Page::new(bridge(self.engine.clone()));
+        Ok(())
+    }
 }
 
 impl Drop for Shell {
@@ -295,19 +312,24 @@ impl Drop for Shell {
 
 impl Transport for Shell {
     fn start(test: &str) -> Result<Self, Box<dyn Error>> {
-        let dir = Temp::new(test);
-        let engine = dir.start();
+        let (dir, store) = (Temp::new(test), Arc::new(MemoryStore::default()));
+        let engine = dir.start(store.clone());
         Ok(Self {
             page: Page::new(bridge(engine.clone())),
             engine,
-            _dir: dir,
+            store,
+            dir,
         })
     }
 
     fn request(&mut self, operation: &str, request: &str) -> Result<String, Box<dyn Error>> {
         let request: Value = serde_json::from_str(request)?;
         let command = operation.replace('.', "_");
-        Ok(self.page.invoke(&command, json!({"request": request}))?)
+        let answer = self.page.invoke(&command, json!({"request": request}))?;
+        if self.engine.restart_asked() {
+            self.restart()?;
+        }
+        Ok(answer)
     }
 
     fn call(&mut self, call: &str) -> Result<String, Box<dyn Error>> {
@@ -591,6 +613,26 @@ fn t_apireq_010_topic_studio_shell() -> Result<(), Failure> {
 }
 
 #[test]
+fn t_apireq_010_player_sessions_shell() -> Result<(), Failure> {
+    contract_suite::t_api_139_player_sessions::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_player_control_shell() -> Result<(), Failure> {
+    contract_suite::t_api_140_player_control::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_topic_player_shell() -> Result<(), Failure> {
+    contract_suite::t_api_167_topic_player::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_topic_events_shell() -> Result<(), Failure> {
+    contract_suite::t_api_157_topic_events::<Shell>()
+}
+
+#[test]
 fn t_apireq_010_every_operation_shell() -> Result<(), Failure> {
     contract_suite::t_apireq_010_every_operation::<Shell>()
 }
@@ -711,7 +753,8 @@ fn wrong_requests(command: &str) -> Vec<(Value, &'static str)> {
         | "mode_get"
         | "safety_state"
         | "market_feed_health"
-        | "market_history_readiness" => (json!({"more": 1}), "request"),
+        | "market_history_readiness"
+        | "player_sessions" => (json!({"more": 1}), "request"),
         "market_quotes" => (json!({"symbols": "SPX"}), "request"),
         "market_expiries"
         | "market_intelligence"
@@ -733,6 +776,7 @@ fn wrong_requests(command: &str) -> Vec<(Value, &'static str)> {
         "config_validate" | "config_apply" => (envelope(1, json!({"draft_hash": 1})), "body"),
         "config_rollback" => (envelope(1, json!({"version": 1, "values": {}})), "body"),
         "config_import" => (envelope(1, json!({"values": {}})), "body"),
+        "player_control" => (envelope(1, json!({"action": "LOAD"})), "body"),
         "mode_set_dry_run" => (envelope(1, json!({"environment": "live"})), "body"),
         "mode_set_kill_switch" => (envelope(1, json!({"engaged": 1})), "body"),
         "safety_resume" => (envelope(1, json!({"reauth": {}})), "body"),
@@ -774,7 +818,8 @@ fn good(command: &str) -> Value {
         | "mode_get"
         | "safety_state"
         | "market_feed_health"
-        | "market_history_readiness" => json!({}),
+        | "market_history_readiness"
+        | "player_sessions" => json!({}),
         "market_quotes" => json!({"symbols": ["SPX"]}),
         "market_expiries"
         | "market_intelligence"
@@ -793,6 +838,7 @@ fn good(command: &str) -> Value {
         "config_validate" | "config_apply" => envelope(1, json!({"draft_hash": "none"})),
         "config_rollback" => envelope(1, json!({"version": 9, "values": {}, "base": 9})),
         "config_import" => envelope(1, json!({"bundle": "", "values": {}})),
+        "player_control" => envelope(1, json!({"action": "PLAY"})),
         "mode_set_dry_run" => envelope(1, json!({"environment": "paper", "enabled": true})),
         "mode_set_kill_switch" => envelope(1, json!({"engaged": true})),
         "safety_resume" => envelope(1, json!({})),
@@ -814,7 +860,7 @@ fn assert_refused(answer: &Result<String, String>, refusal: (&str, &str, &str), 
 #[test]
 fn a_call_that_is_malformed_is_refused_after_the_check_of_the_session() {
     let dir = Temp::new("malformed");
-    let engine = dir.start();
+    let engine = dir.start(Arc::default());
     let page = Page::new(bridge(engine.clone()));
     let free = [
         "system_version",

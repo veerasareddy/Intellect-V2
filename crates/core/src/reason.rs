@@ -893,6 +893,11 @@ registry! {
         "This was not saved, because too much waits to be written at this moment. Nothing was \
          changed. Try it again in a moment",
         &[text("operation")];
+    SessionNotLoaded: "SESSION_NOT_LOADED", Mode,
+        "The session was not loaded, because {problem}. The attempt changed none of your \
+         trades, and Intellect is in its normal start. Load the session again. If the same reason \
+         comes back, it has to be put right first",
+        &[text("session"), text("problem")];
 }
 
 impl fmt::Display for ReasonCode {

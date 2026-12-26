@@ -277,6 +277,7 @@ impl Setup {
             Box::new(SeededIds::new(7)),
             session,
             Registry::shipped().unwrap(),
+            false,
         );
         let modes = modes.unwrap();
         let venue = venue(&clock);

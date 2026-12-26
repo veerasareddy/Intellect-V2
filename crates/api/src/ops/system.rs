@@ -1,5 +1,6 @@
 //! `QUERY system.version` and `QUERY system.status`.
 
+use crate::types::market::SessionKind;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -28,6 +29,18 @@ pub struct SystemStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub owner: Option<OwnerStatus>,
+    // The one that is loaded. It is left out otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub session: Option<PlayedSession>,
+}
+
+/// What a locked page has to know of a session, to show its banner and "Leave" (33 §5, point 4).
+#[derive(Debug, Serialize, TS)]
+pub struct PlayedSession {
+    // As in `player.sessions`.
+    pub session: String,
+    pub kind: SessionKind,
 }
 
 /// `Ready` once the check of the data at the start has ended.
@@ -136,8 +149,12 @@ mod tests {
                 state,
                 earlier_install: false,
             };
-            let owner = Some(owner);
-            to_value(SystemStatus { data_state, owner }).unwrap()
+            let status = SystemStatus {
+                data_state,
+                owner: Some(owner),
+                session: None,
+            };
+            to_value(status).unwrap()
         };
         // The three words of each state, in the order of 19.
         let states = [
@@ -166,15 +183,29 @@ mod tests {
         let checking = SystemStatus {
             data_state: DataState::Checking,
             owner: None,
+            session: None,
         };
         assert_eq!(
             to_string(&checking).unwrap(),
             r#"{"data_state":"CHECKING"}"#
         );
+        let played = PlayedSession {
+            session: "sample-day".to_owned(),
+            kind: SessionKind::Synthetic,
+        };
+        assert_eq!(
+            to_string(&played).unwrap(),
+            r#"{"session":"sample-day","kind":"SYNTHETIC"}"#
+        );
         let cfg = &typescript_config();
         assert_eq!(
             SystemStatus::decl(cfg),
-            "type SystemStatus = { data_state: DataState, owner?: OwnerStatus, };"
+            "type SystemStatus = \
+             { data_state: DataState, owner?: OwnerStatus, session?: PlayedSession, };"
+        );
+        assert_eq!(
+            PlayedSession::decl(cfg),
+            "type PlayedSession = { session: string, kind: SessionKind, };"
         );
         assert_eq!(
             DataState::decl(cfg),

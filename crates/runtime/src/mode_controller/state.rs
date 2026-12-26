@@ -70,6 +70,12 @@ impl Modes {
         }
     }
 
+    /// What a session is played with, whatever its records and the copied settings say (33 §5,
+    /// point 3): paper with Dry Run on and the simulator, as after a first run.
+    pub fn of_a_played_session() -> Self {
+        Self::of(StoredModes::default(), true)
+    }
+
     /// The same as the projection does with the record.
     fn apply(&mut self, change: &ModeChanged, at: TsNs) {
         match change {
@@ -478,7 +484,7 @@ impl State {
 }
 
 /// The refusal that names this cause.
-pub(super) fn halted_by(cause: HaltCause) -> Reason {
+pub(crate) fn halted_by(cause: HaltCause) -> Reason {
     let evidence = [("halt_reason", text(&cause.to_string()))];
     Reason::new(ReasonCode::HaltedResumeRequired, evidence)
 }

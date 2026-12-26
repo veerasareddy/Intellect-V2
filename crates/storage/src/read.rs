@@ -6,9 +6,10 @@ use crate::open::OpenError;
 use crate::paths::DataDir;
 use intellect_core::enums::Environment;
 use intellect_core::event::{
-    ConfigVersionApplied, Event, EventType, OwnerProfileChanged, Record, Stream,
+    ConfigVersionApplied, Event, EventError, EventType, OwnerProfileChanged, Record, Stream,
 };
 use intellect_core::id::{ConfigVersion, IdempotencyKey, InstallId, canonical_text};
+use intellect_core::scope::{AccountRef, VenueId};
 use intellect_core::time::TsNs;
 use intellect_core::trading_types::{HaltCause, ManualRoute};
 use rusqlite::types::Type;
@@ -110,17 +111,38 @@ impl Reader {
         self.records(&whole_stream(), [Stream::Config.full_text()])
     }
 
-    /// Every record after this one with its `seq`, the oldest first. The scenarios read by it what
-    /// the running core has written.
-    #[cfg(any(test, feature = "sql-for-tests"))]
-    pub fn records_after(&self, seq: u64) -> Result<Vec<(u64, Record)>, ReadError> {
-        let sql = format!("SELECT * FROM ({STORED_ROWS}) WHERE seq > ?1 ORDER BY seq");
-        self.records(&sql, [seq])
-    }
-
     /// The first record that carries this key, with its `seq`.
     pub fn record_by_key(&self, key: &IdempotencyKey) -> Result<Option<(u64, Record)>, ReadError> {
         self.record(&by_key(), [key.as_bytes()])
+    }
+
+    /// So many of the newest records up to this `seq`, the newest first.
+    pub fn newest_records(&self, up_to: u64, count: u32) -> Result<Vec<Record>, ReadError> {
+        let records = self.records(&newest(), params![up_to, count])?;
+        Ok(records.into_iter().map(|(_, record)| record).collect())
+    }
+
+    /// Every record after this `seq`, the oldest first, each with its own.
+    pub fn records_after(&self, seq: u64) -> Result<Vec<(u64, Record)>, ReadError> {
+        self.records(&after(), [seq])
+    }
+
+    /// The accounts at a broker of which the journal has a record. The simulator is no broker.
+    pub fn broker_accounts(&self) -> Result<Vec<AccountRef>, ReadError> {
+        let not_read = |error| ReadError(Cause::Journal(error));
+        let mut query = self.0.prepare(ACCOUNT_STREAMS).map_err(not_read)?;
+        let streams = query.query_map([], |row| row.get::<_, String>(0));
+        let mut accounts = Vec::new();
+        for stream in streams.map_err(not_read)? {
+            let stream = stream.map_err(not_read)?.parse();
+            let stream = stream.map_err(|error| ReadError(Cause::NotAStream(error)))?;
+            if let Stream::Account(account) = stream
+                && account.venue() != VenueId::Sim
+            {
+                accounts.push(account);
+            }
+        }
+        Ok(accounts)
     }
 
     /// The install id of the owner, `None` before they are created. A table that names another one
@@ -264,6 +286,20 @@ fn waiting_rows(tx: &Transaction) -> rusqlite::Result<Vec<WaitingRow>> {
     rows.collect()
 }
 
+/// Every stream that begins with `acct:`, once each: the `;` is the character after the colon.
+const ACCOUNT_STREAMS: &str =
+    "SELECT DISTINCT stream FROM journal WHERE stream >= 'acct:' AND stream < 'acct;'";
+
+/// The last of `STORED_ROWS` up to a `seq`.
+fn newest() -> String {
+    format!("SELECT * FROM ({STORED_ROWS}) WHERE seq <= ?1 ORDER BY seq DESC LIMIT ?2")
+}
+
+/// All of `STORED_ROWS` after a `seq`.
+fn after() -> String {
+    format!("SELECT * FROM ({STORED_ROWS}) WHERE seq > ?1 ORDER BY seq")
+}
+
 /// The newest of `STORED_ROWS` with a stream and a type, found through the index of the streams.
 fn newest_of() -> String {
     format!(
@@ -319,6 +355,7 @@ enum Cause {
         seq: u64,
         error: RecordError,
     },
+    NotAStream(EventError),
 }
 
 impl fmt::Display for ReadError {
@@ -340,6 +377,7 @@ impl fmt::Display for ReadError {
                 f,
                 "journal row {seq} is not a record of this build: {error}"
             ),
+            Cause::NotAStream(error) => write!(f, "cannot read a stream of the journal: {error}"),
         }
     }
 }
@@ -821,6 +859,61 @@ mod tests {
         // Every command asks, and the journal only grows.
         let index = "SEARCH journal USING INDEX journal_idempotency (idempotency_key=?)";
         assert_eq!(plan(&reader, &by_key(), [[8; 32]]), [index]);
+    }
+
+    #[test]
+    fn the_newest_records_end_at_a_seq_and_the_later_ones_follow_it() {
+        let temp = Temp::new("newest-records");
+        let dir = DataDir::open(Some(&temp.0)).unwrap();
+        let writer = JournalWriter::start(&dir, CHECKPOINT_THRESHOLD).unwrap();
+        let reader = temp.reader().unwrap();
+        assert_eq!(reader.newest_records(9, 5).unwrap(), []);
+        for number in 1..=9 {
+            writer.append(record(number, 7)).unwrap();
+        }
+        writer.shutdown().unwrap();
+        let last = |up_to, count| reader.newest_records(up_to, count).unwrap();
+        assert_eq!(last(7, 3), [7, 6, 5].map(|number| record(number, 7)));
+        assert_eq!(last(2, 3), [2, 1].map(|number| record(number, 7)));
+        let later = |seq| reader.records_after(seq).unwrap();
+        assert_eq!(later(7), [8, 9].map(|number| (number, record(number, 7))));
+        assert_eq!(later(9), []);
+        // Both are asked after each record, and the journal only grows.
+        let index = "SEARCH journal USING INTEGER PRIMARY KEY";
+        let plans = [
+            plan(&reader, &newest(), params![7, 3]),
+            plan(&reader, &after(), [7]),
+        ];
+        assert_eq!(plans[0], [format!("{index} (rowid<?)")]);
+        assert_eq!(plans[1], [format!("{index} (rowid>?)")]);
+    }
+
+    #[test]
+    fn an_account_at_a_broker_is_known_from_its_first_record_on() {
+        let temp = Temp::new("accounts");
+        let dir = DataDir::open(Some(&temp.0)).unwrap();
+        let writer = JournalWriter::start(&dir, CHECKPOINT_THRESHOLD).unwrap();
+        let reader = temp.reader().unwrap();
+        let accounts = [
+            "ibkr:paper:DU1234567",
+            "sim:paper:SIM1",
+            "tastytrade:live:5WX00001",
+        ];
+        let accounts = accounts.map(|account| account.parse::<AccountRef>().unwrap());
+        writer.append(record(1, 7)).unwrap();
+        for (number, account) in (2..).zip(accounts.iter().chain(&accounts)) {
+            let of_account = Record {
+                stream: Stream::Account(account.clone()),
+                ..record(number, 7)
+            };
+            writer.append(of_account).unwrap();
+        }
+        writer.shutdown().unwrap();
+        let [ibkr, _, tastytrade] = accounts;
+        assert_eq!(reader.broker_accounts().unwrap(), [ibkr, tastytrade]);
+        let index = "SEARCH journal USING COVERING INDEX sqlite_autoindex_journal_2";
+        let steps = plan(&reader, ACCOUNT_STREAMS, []);
+        assert_eq!(steps, [format!("{index} (stream>? AND stream<?)")]);
     }
 
     #[test]

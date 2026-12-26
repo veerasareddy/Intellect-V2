@@ -7,7 +7,7 @@ use intellect_core::definition::{DefinitionVersion, ScannerId};
 use intellect_core::enums::DefinitionState::{self, Active, Archived, Draft, Paused};
 use intellect_core::event::{
     DefinitionId, DefinitionOrigin, DefinitionTarget, Event, EventType, PlanActivated, PlanMember,
-    SavedDefinition,
+    Record, SavedDefinition,
 };
 use intellect_core::id::PayloadHash;
 use intellect_core::time::TsNs;
@@ -111,6 +111,52 @@ impl fmt::Display for OutOfPlace {
 impl std::error::Error for OutOfPlace {}
 
 impl Registry {
+    /// As the records of the stream `config` leave it, each with its `seq`.
+    pub fn of(records: &[(u64, Record)]) -> Result<Self, OutOfPlace> {
+        let mut registry = Self::default();
+        for (_, record) in records {
+            registry.learn(record.ts_ns, &record.event)?;
+        }
+        Ok(registry)
+    }
+
+    pub fn runs_a_strategy(&self) -> bool {
+        let is_strategy = |one: &Definition| matches!(one.id, DefinitionId::Strategy(_));
+        self.all()
+            .any(|one| one.state == Active && is_strategy(one))
+    }
+
+    /// What a played session takes over from the records that this registry was made of (33 §5,
+    /// point 3): every version of the settings, and what is ACTIVE with all of its own records. A
+    /// scanner that is paused comes along, and stays so, when a strategy that is ACTIVE listens to
+    /// it, because that strategy cannot be read without it. The run makes a plan of its own.
+    pub fn copy_of_what_runs(&self, records: Vec<(u64, Record)>) -> Vec<Record> {
+        let mut runs = Vec::new();
+        for one in self.all().filter(|one| one.state == Active) {
+            runs.push(one.id.clone());
+            let targets = one.in_force().into_iter().flat_map(|saved| &saved.targets);
+            runs.extend(targets.filter_map(|target| match target {
+                DefinitionTarget::Scanner(id) => Some(DefinitionId::Scanner(id.clone())),
+                DefinitionTarget::Instrument(_) | DefinitionTarget::AlertRoute(_) => None,
+            }));
+        }
+        let is_copied = |event: &Event| match event {
+            Event::DefinitionCreated(it) => runs.contains(&it.id),
+            Event::DefinitionDraftSaved(it) => runs.contains(&it.0.id),
+            Event::DefinitionDraftDiscarded(it) => runs.contains(&it.id),
+            Event::DefinitionRenamed(it) => runs.contains(&it.id),
+            Event::DefinitionApplied(it) => runs.contains(&it.saved.id),
+            Event::DefinitionPaused(it) => runs.contains(&it.id),
+            Event::DefinitionResumed(it) => runs.contains(&it.id),
+            Event::DefinitionArchived(it) => runs.contains(&it.id),
+            Event::DefinitionRestored(it) => runs.contains(&it.id),
+            Event::ConfigVersionApplied(_) | Event::ConfigFieldsActivated(_) => true,
+            _ => false,
+        };
+        let records = records.into_iter().map(|(_, record)| record);
+        records.filter(|it| is_copied(&it.event)).collect()
+    }
+
     pub fn get(&self, id: &str) -> Option<&Arc<Definition>> {
         self.definitions.get(id)
     }

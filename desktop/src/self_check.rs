@@ -22,11 +22,12 @@ use api::envelope::Refusal;
 use api::ops::transport::Topic;
 use runtime::engine::{DataDir, Engine, EngineError, SubscriberId, Subscription};
 use runtime::owner::store::SecretStore;
+use runtime::player::Restart;
 use serde_json::{Value, json};
 use tauri::{AppHandle, Manager, RunEvent, Runtime, Url, WebviewWindow};
 
 use crate::bridge::Backend;
-use crate::restart::{Load, Restart};
+use crate::restart;
 use store::FileStore;
 
 /// What the web view of a self-check runs before the page's own scripts: it hears each error from
@@ -113,8 +114,9 @@ pub(crate) enum BadArguments {
     NoValue(&'static str),
     NoStep(PathBuf),
     NoDataDir,
-    /// Only the shell itself loads a session, in the new process of a Restart.
+    /// Only the shell itself loads a session or says why not, to the new process of a Restart.
     NoRestart,
+    NoLoad(String),
 }
 
 impl fmt::Display for BadArguments {
@@ -124,12 +126,14 @@ impl fmt::Display for BadArguments {
             Self::NoValue(option) => write!(f, "{option} lacks a value"),
             Self::NoStep(step) => write!(f, "no self-check step {step:?}"),
             Self::NoDataDir => f.write_str("--self-check needs --data-dir"),
-            Self::NoRestart => f.write_str("--load needs --after-restart"),
+            Self::NoRestart => f.write_str("--load and --not-loaded need --after-restart"),
+            Self::NoLoad(value) => write!(f, "--load cannot have {value:?}"),
         }?;
         f.write_str(
             "; usage: intellect-v2 [--data-dir <path>] \
              [--self-check <first|second|instance> <result file>] \
-             [--after-restart [--load <session> <starting capital> <SHIPPED|OWN>]]",
+             [--after-restart [--load <session> <starting capital> <SHIPPED|OWN> <command> | \
+             --not-loaded <refusal>]]",
         )
     }
 }
@@ -144,7 +148,7 @@ pub(crate) fn options(args: impl IntoIterator<Item = OsString>) -> Result<Option
         check: None,
         restart: None,
     };
-    let mut load = None;
+    let mut told = None;
     while let Some(argument) = args.next() {
         if argument == "--data-dir" && options.data_dir.is_none() {
             options.data_dir = Some(value(&mut args, "--data-dir")?);
@@ -155,25 +159,28 @@ pub(crate) fn options(args: impl IntoIterator<Item = OsString>) -> Result<Option
             let step = step.ok_or(BadArguments::NoStep(named))?;
             options.check = Some((step, value(&mut args, "--self-check")?));
         } else if argument == "--after-restart" && options.restart.is_none() {
-            options.restart = Some(Restart { load: None });
-        } else if argument == "--load" && load.is_none() {
+            options.restart = Some(Restart::Normal);
+        } else if argument == "--not-loaded" && told.is_none() {
+            // Whatever it is: a text that cannot be read is no reason not to start.
+            let why = args.next().ok_or(BadArguments::NoValue("--not-loaded"))?;
+            told = Some(Restart::NotLoaded(why.to_string_lossy().into_owned()));
+        } else if argument == "--load" && told.is_none() {
             let mut text = || {
                 let text = value(&mut args, "--load")?.into_os_string().into_string();
                 text.map_err(|_| BadArguments::NoValue("--load"))
             };
-            load = Some(Load {
-                session: text()?,
-                start_capital: text()?,
-                runs: text()?,
-            });
+            let values = [text()?, text()?, text()?, text()?];
+            let load = restart::load(values).map_err(BadArguments::NoLoad)?;
+            told = Some(Restart::Load(load));
         } else {
             return Err(BadArguments::Unexpected(argument));
         }
     }
-    match &mut options.restart {
-        Some(restart) => restart.load = load,
-        None if load.is_some() => return Err(BadArguments::NoRestart),
-        None => {}
+    if told.is_some() {
+        if options.restart.is_none() {
+            return Err(BadArguments::NoRestart);
+        }
+        options.restart = told;
     }
     if options.check.is_some() && options.data_dir.is_none() {
         return Err(BadArguments::NoDataDir);
@@ -429,7 +436,7 @@ impl Check {
         let options = self.opens_options(page);
         self.record("the page Options shows the signal of the engine", options)?;
         let manual = self.opens_manual(page);
-        self.record("the page Manual shows the chain of the engine", manual)?;
+        self.record("the page Manual says why there is no chain", manual)?;
         self.record("no page raised a script error", self.raised_nothing(page))
     }
 
@@ -696,10 +703,12 @@ pub(crate) fn quits_a_failed_check(event: &RunEvent, check: Option<&Check>) -> b
 mod tests {
     use super::*;
     use api::ops::session::Secret;
+    use api::types::market::PlayedWith;
     use runtime::contract_suite::OWNER;
     use runtime::engine::{RandomIds, SystemClock};
     use runtime::memory_store::MemoryStore;
     use runtime::owner::store::StoreError;
+    use runtime::player::Load;
     use std::cell::RefCell;
     use std::sync::atomic::AtomicU32;
     use tauri::test::{MockRuntime, mock_builder, mock_context, noop_assets};
@@ -767,15 +776,24 @@ mod tests {
     /// What the old process of a Restart gives is what the new one reads, on the same folder.
     #[test]
     fn the_new_process_of_a_restart_reads_what_the_old_one_gives() {
-        let load = Load {
+        let load = |runs| Load {
             session: "2026-11-12 SPX \"full\"".to_owned(),
-            start_capital: "25000.00".to_owned(),
-            runs: "OWN".to_owned(),
+            start_capital: "25000.50".parse().unwrap(),
+            runs,
+            command_id: "019b76da-a87b-7f5a-875c-000000000001".to_owned(),
         };
+        let restarts = [
+            Restart::Normal,
+            Restart::Load(load(PlayedWith::Shipped)),
+            Restart::Load(load(PlayedWith::Own)),
+            // Also one that nobody can read: the engine says so and starts.
+            Restart::NotLoaded(r#"{"reason_code":"A \"B\" — 日本 \\"}"#.to_owned()),
+            Restart::NotLoaded("--load".to_owned()),
+            Restart::NotLoaded(String::new()),
+        ];
         for data_dir in [None, Some(Path::new("/a folder/d"))] {
-            for load in [None, Some(load.clone())] {
-                let restart = Restart { load };
-                let read = options(restart.arguments(data_dir)).unwrap();
+            for restart in restarts.iter().cloned() {
+                let read = options(restart::arguments(&restart, data_dir)).unwrap();
                 assert_eq!(read.data_dir.as_deref(), data_dir);
                 assert_eq!(read.restart, Some(restart));
                 assert_eq!(read.check, None);
@@ -786,13 +804,21 @@ mod tests {
 
     #[test]
     fn anything_else_is_refused_with_one_line() {
-        use BadArguments::{NoDataDir, NoRestart, NoStep, NoValue, Unexpected};
+        use BadArguments::{NoDataDir, NoLoad, NoRestart, NoStep, NoValue, Unexpected};
         let unexpected = |word: &str| Unexpected(word.into());
         let cases = [
-            ("--load sample 25000.00 SHIPPED", NoRestart),
-            ("--data-dir /d --load sample 25000.00 SHIPPED", NoRestart),
+            ("--load sample 25000.00 SHIPPED c", NoRestart),
+            ("--data-dir /d --load sample 25000.00 SHIPPED c", NoRestart),
+            ("--not-loaded why", NoRestart),
+            ("--after-restart --not-loaded", NoValue("--not-loaded")),
+            (
+                "--after-restart --not-loaded why --load s 1.00 OWN c",
+                unexpected("--load"),
+            ),
             ("--after-restart --load", NoValue("--load")),
-            ("--after-restart --load sample 1.00", NoValue("--load")),
+            ("--after-restart --load s 1.00 OWN", NoValue("--load")),
+            ("--after-restart --load s 0.00 OWN c", NoLoad("0.00".into())),
+            ("--after-restart --load s 1.00 own c", NoLoad("own".into())),
             (
                 "--after-restart --load sample --data-dir /d",
                 NoValue("--load"),
@@ -802,7 +828,7 @@ mod tests {
                 unexpected("--after-restart"),
             ),
             (
-                "--after-restart --load s 1.00 OWN --load s 1.00 OWN",
+                "--after-restart --load s 1.00 OWN c --load s 1.00 OWN c",
                 unexpected("--load"),
             ),
             ("--nonsense", unexpected("--nonsense")),
@@ -1008,7 +1034,7 @@ mod tests {
         "a refused download leaves no file",
         "the page Config shows Backups kept",
         "the page Options shows the signal of the engine",
-        "the page Manual shows the chain of the engine",
+        "the page Manual says why there is no chain",
         "no page raised a script error",
         "the engine ended cleanly",
     ];
@@ -1210,7 +1236,7 @@ mod tests {
             (
                 |page| page.missing = Some(".manualShown()"),
                 11,
-                "no heading, or no chain on the page Manual",
+                "no heading, or not why there is no chain",
             ),
             (
                 |page| page.errors = json!(["TypeError: x is not a function"]),

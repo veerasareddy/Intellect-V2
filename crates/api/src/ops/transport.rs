@@ -38,13 +38,17 @@ pub struct OneTopic {
 /// own.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, TS)]
 #[ts(
-    type = r#""config" | "mode" | "safety" | "studio" | `quotes:${string}` | `${"chain" | "bars"}:${string}:${string}`"#
+    type = r#""config" | "mode" | "safety" | "studio" | "events" | "player" | `quotes:${string}` | `${"chain" | "bars"}:${string}:${string}`"#
 )]
 pub enum Topic {
     Config,
     Mode,
     Safety,
     Studio,
+    /// The newest records of the journal.
+    Events,
+    /// The session that is played.
+    Player,
     /// Of the instrument with this symbol.
     Quotes(String),
     /// Of the options on this symbol that expire on this date.
@@ -68,6 +72,8 @@ impl Topic {
             "mode" => Self::Mode,
             "safety" => Self::Safety,
             "studio" => Self::Studio,
+            "events" => Self::Events,
+            "player" => Self::Player,
             "quotes" => Self::Quotes(parts.next()?.to_owned()),
             "chain" => Self::Chain(parts.next()?.to_owned(), parts.next()?.parse().ok()?),
             _ => return None,
@@ -83,6 +89,8 @@ impl fmt::Display for Topic {
             Self::Mode => f.write_str("mode"),
             Self::Safety => f.write_str("safety"),
             Self::Studio => f.write_str("studio"),
+            Self::Events => f.write_str("events"),
+            Self::Player => f.write_str("player"),
             Self::Quotes(symbol) => write!(f, "quotes:{symbol}"),
             Self::Chain(symbol, expiry) => write!(f, "chain:{symbol}:{expiry}"),
             Self::Bars(of, time_frame) => {
@@ -168,6 +176,8 @@ mod tests {
             ("mode", Topic::Mode),
             ("safety", Topic::Safety),
             ("studio", Topic::Studio),
+            ("events", Topic::Events),
+            ("player", Topic::Player),
             // Whether it is traded is for the engine to say.
             ("quotes:ES", Topic::Quotes("ES".to_owned())),
             ("chain:SPX:20261112", chain()),
@@ -189,6 +199,8 @@ mod tests {
             "mode:paper",
             "safety:",
             "studio:sc_a",
+            "events:SPX",
+            "player:sample",
             "quotes",
             "quotes:SPX:20261112",
             "chain",
@@ -235,8 +247,8 @@ mod tests {
         let cfg = &typescript_config();
         assert_eq!(
             Topic::decl(cfg),
-            "type Topic = \"config\" | \"mode\" | \"safety\" | \"studio\" | `quotes:${string}` | \
-             `${\"chain\" | \"bars\"}:${string}:${string}`;"
+            "type Topic = \"config\" | \"mode\" | \"safety\" | \"studio\" | \"events\" | \
+             \"player\" | `quotes:${string}` | `${\"chain\" | \"bars\"}:${string}:${string}`;"
         );
         assert_eq!(
             TopicCall::decl(cfg),

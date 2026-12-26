@@ -6,7 +6,8 @@ use crate::definitions::Definitions;
 use crate::engine::tests::{NOW, Temp};
 use crate::market_loop::books::tests::{Held, contract, history};
 use crate::market_loop::options::tests::quoted_and_traded;
-use crate::market_loop::tests::{Driven, FIRST, SECOND, at, day};
+use crate::market_loop::tests::{Driven, FIRST, at, day};
+use crate::market_loop::{Drive, SECOND};
 use crate::mode_controller::ModeController;
 use crate::owner::session::SharedSession;
 use adapters::replay::text::SAMPLE_DAY;
@@ -27,7 +28,7 @@ use intellect_core::market_types::{
 use intellect_core::num::{Px, Qty, Reading};
 use intellect_core::rule::TimeFrame;
 use intellect_core::signal_types::{Decision, PipelineTrace, Signal};
-use intellect_core::time::VirtualClock;
+use intellect_core::time::{Clock, VirtualClock};
 use market::registry::Registry;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -150,6 +151,7 @@ fn plan_of(test: &str, bodies: &[(&str, Value)]) -> Arc<Plan> {
         Box::new(RandomIds),
         SharedSession::new(clock.clone(), InForce::shipped()),
         Registry::shipped().unwrap(),
+        false,
     );
     let definitions = Definitions::start(
         &temp.0,
@@ -640,6 +642,42 @@ fn a_quote_is_judged_by_the_limit_in_force() {
     let in_force = driven.market.in_force.clone();
     in_force.set("md.exec_quote_max_age_ms", SettingValue::Int(250));
     assert!(!is_good(&mut driven, 600));
+}
+
+/// 33 §5: a step goes over the end of a minute here. The bar that closed on the way is judged on the
+/// market of its own moment. While the day stands still its clock does too, so the same moment comes
+/// again and nothing in it gets old.
+#[test]
+fn a_step_gives_each_bar_at_its_close_and_a_day_that_stands_still_the_same_moment() {
+    let quiet = "10 alive\n20 alive\n30 alive\n40 alive\n50 alive";
+    let lines = format!("{FIRST}\n{quiet}\n@09:30\n00 SPX 5991\n{quiet}\n@09:31\n02 alive");
+    let mut driven = Driven::standing("steps", day(&lines), NOW);
+    let keeps = Keeps::on(&mut driven, &Arc::default());
+    let moments = || {
+        let taken = keeps.taken().into_iter();
+        let taken = taken.map(|(market, closed)| {
+            assert!(closed.iter().all(|bar| bar.close == market.at));
+            (market.at, !closed.is_empty())
+        });
+        taken.collect::<Vec<_>>()
+    };
+    while driven.run().time.ts_ns() != at(9, 30, 50) {
+        driven.market.drive(Drive::Step);
+    }
+    assert_eq!(moments().last(), Some(&(at(9, 30, 50), false)));
+    // The clock of the computer has not moved, and still no step goes unseen.
+    driven.market.drive(Drive::Step);
+    let expected = [(at(9, 31, 0), true), (at(9, 31, 2), false)];
+    assert_eq!(moments(), expected);
+    driven.market.drive(Drive::Step);
+    let last = (at(9, 31, 3), false);
+    assert_eq!(moments(), [last]);
+    for _ in 0..3 {
+        driven.goes_on(LAP * 1_000_000);
+        assert_eq!(moments(), [last]);
+    }
+    driven.goes_on(LAP * 1_000_000 - 1);
+    assert_eq!(moments(), []);
 }
 
 /// Nothing is known then, and whoever has the last snapshot hears it at once.

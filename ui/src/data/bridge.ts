@@ -7,7 +7,7 @@ import type {
   Accepted, CommandEnvelope, ConfigApply, ConfigDraftSaved, ConfigOutcome, ConfigSaveDraft, ConfigSection,
   ConfigSectionRequest, ConfigSnapshot, EventEnvelope, OwnerConfirmRecoveryCode, OwnerCreate, Refusal, SessionLogin,
   SessionLogout, SignedIn, SystemStatus, SystemStatusRequest, SystemVersion, SystemVersionRequest, Topic, TopicCall,
-  Heartbeat, StartFailure,
+  Heartbeat, StartFailure, JournalEvent, PlayerControl, PlayerSessions, PlayerState, RecentEvents,
 } from '@/contract/types'
 import { after, createLink, type After } from './link'
 
@@ -46,6 +46,8 @@ const CALL = {
   'config.section': 'config_section',
   'config.save_draft': 'config_save_draft',
   'config.apply': 'config_apply',
+  'player.sessions': 'player_sessions',
+  'player.control': 'player_control',
   subscribe: 'subscribe',
   unsubscribe: 'unsubscribe',
   resync: 'resync',
@@ -57,6 +59,7 @@ interface Queries extends MarketQueries {
   'system.version': { request: SystemVersionRequest; answer: SystemVersion }
   'system.status': { request: SystemStatusRequest; answer: SystemStatus }
   'config.section': { request: ConfigSectionRequest; answer: ConfigSection }
+  'player.sessions': { request: Record<string, never>; answer: PlayerSessions }
 }
 interface Commands {
   'owner.create': { body: OwnerCreate; answer: SignedIn }
@@ -65,9 +68,12 @@ interface Commands {
   'session.logout': { body: SessionLogout; answer: Accepted }
   'config.save_draft': { body: ConfigSaveDraft; answer: ConfigDraftSaved }
   'config.apply': { body: ConfigApply; answer: Accepted }
+  'player.control': { body: PlayerControl; answer: Accepted }
 }
 interface Topics {
   config: { snapshot: ConfigSnapshot; delta: ConfigOutcome }
+  player: { snapshot: PlayerState; delta: PlayerState }
+  events: { snapshot: RecentEvents; delta: JournalEvent }
   [quotes: `quotes:${string}`]: { snapshot: InstrumentQuote; delta: InstrumentQuote }
 }
 type CommandBody = Commands[keyof Commands]['body']
@@ -113,7 +119,7 @@ type Exact<T, S extends z.ZodType<T>> = S & ([T] extends [z.output<S>] ? unknown
  */
 export const contractSchema = <T>() => <S extends z.ZodType<T>>(schema: Exact<T, S>): S => schema
 
-const REFUSAL = contractSchema<Refusal>()(z.strictObject({
+export const REFUSAL = contractSchema<Refusal>()(z.strictObject({
   reason_code: z.string(),
   message: z.string(),
   evidence: z.record(z.string(), z.unknown()),

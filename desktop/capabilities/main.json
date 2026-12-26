@@ -49,6 +49,8 @@
     "allow-studio-archive-impact",
     "allow-studio-archive",
     "allow-studio-restore",
+    "allow-player-sessions",
+    "allow-player-control",
     "allow-subscribe",
     "allow-unsubscribe",
     "allow-resync",

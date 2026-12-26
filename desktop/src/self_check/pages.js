@@ -49,13 +49,14 @@
     // The heading of the page Config and, in its row, the value that the first step applied.
     configShown: () => ([...document.querySelectorAll('h1')].some((heading) => heading.textContent.includes('Configuration Console'))
       && document.querySelector('input[aria-label="Backups kept"]')?.value === '15' ? true : null),
-    // The heading of the page Options with an expiry beside it and the signal, which the page draws
-    // from the engine alone.
+    // No session is played and no broker is connected here, so the engine has no prices. Each page
+    // says so only once the engine has answered it.
+    // The heading of the page Options, without an expiry beside it, and the signal.
     optionsShown: () => ([...document.querySelectorAll('h1')].some((heading) => heading.textContent.includes('Options Intelligence')
-      && heading.closest('header').textContent.includes('expiry 20'))
+      && heading.closest('header').textContent.includes('SPX · no expiry today'))
       && document.querySelector('section[aria-label="Today\'s signal"]') ? true : null),
-    // The heading of the page Manual and the option chain, which the page draws from the engine alone.
+    // The heading of the page Manual, and why it shows no option chain.
     manualShown: () => ([...document.querySelectorAll('h1')].some((heading) => heading.textContent.includes('Manual Orders'))
-      && document.querySelector('[role="grid"][aria-label$="option chain"]') ? true : null),
+      && [...document.querySelectorAll('[role="status"]')].some((line) => line.textContent.includes('No SPX options that expire today are loaded, so there is no chain.')) ? true : null),
   }
 })()

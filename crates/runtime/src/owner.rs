@@ -39,6 +39,9 @@ pub(crate) struct Owner {
     store: Arc<dyn SecretStore>,
     /// As `OWNER_SECRET_MISSING` names it.
     data_folder: String,
+    /// Not while a session is played: the command that confirms a code is refused then, because it
+    /// changes the owner's own data (19 §4).
+    offers_codes: bool,
     sign_in: Mutex<SignIn>,
 }
 
@@ -60,13 +63,15 @@ struct SignIn {
 }
 
 impl Owner {
-    /// `install_id` is that of `Reader::owner`, which alone says whether there is an owner.
+    /// `install_id` is that of `Reader::owner`, which alone says whether there is an owner. `dir`
+    /// is theirs, also while a session is played.
     pub fn new(
         core: ToCore,
         clock: Arc<dyn Clock>,
         store: Arc<dyn SecretStore>,
         dir: &DataDir,
         install_id: Option<InstallId>,
+        offers_codes: bool,
     ) -> Self {
         let sign_in = SignIn {
             install_id,
@@ -81,6 +86,7 @@ impl Owner {
             clock,
             store,
             data_folder: dir.path().display().to_string(),
+            offers_codes,
             sign_in: Mutex::new(sign_in),
         }
     }
@@ -146,7 +152,7 @@ impl Owner {
             let is_right = self.is_right(sign_in, &command.body.password)?;
             sign_in.count(is_right, self.clock.mono_ns())?;
             let code = match &sign_in.item {
-                Some(item) if !item.has_code() => Some(new_code()?),
+                Some(item) if self.offers_codes && !item.has_code() => Some(new_code()?),
                 _ => None,
             };
             self.core.ask(Core::open_session)?;
@@ -380,8 +386,8 @@ fn text(value: &str) -> EvidenceValue {
 mod tests {
     use crate::engine::Engine;
     use crate::engine::tests::{
-        NO_DAY, NOW, Temp, break_reader, call, clock, command, id, open_session, send,
-        stop_journal, take_the_id_of_the_owner,
+        NOW, Temp, break_reader, call, clock, command, id, open_session, send, stop_journal,
+        take_the_id_of_the_owner,
     };
     use crate::owner::store::{MARKER, SecretStore, StoreError, owner_item};
     use api::ops::OPERATIONS;
@@ -457,7 +463,7 @@ mod tests {
     fn start(temp: &Temp, store: &Arc<Store>, clock: &Arc<VirtualClock>) -> Engine {
         let ids = Box::new(SeededIds::new(7));
         let (clock, store) = (Arc::clone(clock), Arc::clone(store));
-        Engine::start_as(None, NO_DAY, &temp.0, clock, ids, store).unwrap()
+        Engine::start_as(None, &temp.0, clock, ids, store).unwrap()
     }
 
     impl Install {

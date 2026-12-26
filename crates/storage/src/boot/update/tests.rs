@@ -276,7 +276,7 @@ impl<'a> Start<'a> {
         let lock = InstanceLock::take(dir).unwrap();
         let is_new = self.open_locked(dir).0?;
         at("Opened");
-        let writer = JournalWriter::start_locked(lock, dir, CHECKPOINT_THRESHOLD).unwrap();
+        let writer = JournalWriter::start_locked(lock, dir, CHECKPOINT_THRESHOLD, |_| ()).unwrap();
         at("WriterStarted");
         if is_new {
             let build = self.build.unwrap().to_owned();

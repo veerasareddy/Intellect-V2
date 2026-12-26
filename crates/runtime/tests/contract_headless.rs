@@ -376,6 +376,26 @@ fn t_api_160_topic_studio_headless() -> Result<(), Failure> {
 }
 
 #[test]
+fn t_api_139_player_sessions_headless() -> Result<(), Failure> {
+    contract_suite::t_api_139_player_sessions::<Headless>()
+}
+
+#[test]
+fn t_api_140_player_control_headless() -> Result<(), Failure> {
+    contract_suite::t_api_140_player_control::<Headless>()
+}
+
+#[test]
+fn t_api_167_topic_player_headless() -> Result<(), Failure> {
+    contract_suite::t_api_167_topic_player::<Headless>()
+}
+
+#[test]
+fn t_api_157_topic_events_headless() -> Result<(), Failure> {
+    contract_suite::t_api_157_topic_events::<Headless>()
+}
+
+#[test]
 fn t_apireq_010_every_operation_headless() -> Result<(), Failure> {
     contract_suite::t_apireq_010_every_operation::<Headless>()
 }

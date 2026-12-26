@@ -190,7 +190,7 @@ fn a_restore_is_refused_when_the_session_ends_during_the_check_of_the_password()
     let (time, store) = (clock(), Arc::clone(&items));
     let start = |store: Arc<dyn SecretStore>, seed| {
         let ids = Box::new(SeededIds::new(seed));
-        let engine = Engine::start_as(None, NO_DAY, &temp.0, time.clone(), ids, store).unwrap();
+        let engine = Engine::start_as(None, &temp.0, time.clone(), ids, store).unwrap();
         open_session(&engine);
         engine
     };

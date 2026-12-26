@@ -285,10 +285,9 @@ impl<'a> Options<'a> {
             from: local(it.stretch.open),
             to: local(it.stretch.close),
         });
-        // Every day that this build plays is invented (33 §5).
-        let source = SERVED
-            .contains(&instrument)
-            .then_some(Word(Provider::Synthetic));
+        // Every day that this build plays is invented (33 §5), and without one there is no history.
+        let is_played = self.books.is_some() && SERVED.contains(&instrument);
+        let source = is_played.then_some(Word(Provider::Synthetic));
         page::InstrumentReadiness {
             symbol: Text(instrument),
             ready_pct: readiness.share.map(Text),

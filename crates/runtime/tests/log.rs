@@ -14,14 +14,17 @@ mod tests {
     use crate::memory_store::MemoryStore;
     use api::envelope::CommandEnvelope;
     use api::ops::session::Secret;
-    use intellect_core::event::{ConfigCause, ConfigVersionApplied, Event, Record, Stream};
+    use intellect_core::event::{
+        ConfigCause, ConfigVersionApplied, Event, Record, Stream, UpdateStateChanged,
+    };
     use intellect_core::id::{EventId, IdSource, IdempotencyKey, PayloadHash, SeededIds};
     use intellect_core::time::{Clock, MonoNs, TsNs, VirtualClock};
     use runtime::config_authority::ConfigAuthority;
     use runtime::definitions::Back;
-    use runtime::engine::{Engine, EngineError, ShutdownError, StartError};
+    use runtime::engine::{Engine, EngineError, InstanceLock, ShutdownError, StartError, Starting};
     use runtime::log::{self, LogError};
     use runtime::owner::store::{SecretStore, StoreError, owner_item};
+    use runtime::player::Restart;
     use serde_json::{Value, json};
     use std::io::{Seek, SeekFrom, Write};
     use std::path::{Path, PathBuf};
@@ -90,9 +93,10 @@ mod tests {
         Arc::new(VirtualClock::new(TsNs(NOW), MonoNs(5)))
     }
 
-    /// Every engine of a process uses the same secret store.
+    /// Every engine of a process uses the same one.
+    static STORE: LazyLock<Arc<MemoryStore>> = LazyLock::new(Arc::default);
+
     fn try_start(dir: &DataDir, clock: Arc<dyn Clock>) -> Result<Engine, StartError> {
-        static STORE: LazyLock<Arc<MemoryStore>> = LazyLock::new(Arc::default);
         Engine::start(dir, clock, Box::new(SeededIds::new(7)), STORE.clone())
     }
 
@@ -474,73 +478,154 @@ mod tests {
         assert_eq!(logged(), [line]);
     }
 
-    /// T-FSM-088 and T-FSM-090, the part of the log: the record of a change comes with M1-42 and
-    /// its alert with M1-55.
+    /// T-FSM-088 and T-FSM-090, the part of the log: the alert of a change comes with M1-55. Each
+    /// line of a run says that it is one, and no other line does.
     #[test]
-    fn t_fsm_088_each_change_of_a_feed_is_logged_and_why_there_is_none() {
+    fn t_fsm_088_each_change_of_a_feed_is_logged_and_a_played_day_marks_its_lines() {
         let Some(folder) = child_folder() else {
-            run_alone("t_fsm_088_each_change_of_a_feed_is_logged_and_why_there_is_none");
+            run_alone("t_fsm_088_each_change_of_a_feed_is_logged_and_a_played_day_marks_its_lines");
             return;
         };
         let (dir, clock) = (data(&folder, "data"), clock());
         log::start(&dir, Arc::clone(&clock) as _).unwrap();
         let mut seen = 0;
-        let mut logged = |expected: &[&str]| {
+        // The lines since the last call, without their time.
+        let mut logged = || {
             let log = fs::read_to_string(dir.logs().join("intellect.log")).unwrap();
-            let lines = log.lines().filter(|line| line.contains(OF_THE_MARKET));
-            let lines = lines.skip(seen).map(|line| {
-                let (time_and_level, text) = line.split_once(OF_THE_MARKET).unwrap();
-                let level = time_and_level.split_once("Z ").unwrap().1.trim_start();
-                format!("{level}{}", text.replace("the feed synthetic of ", ""))
-            });
-            assert_eq!(lines.collect::<Vec<_>>(), expected);
-            seen += expected.len();
+            let lines = log.lines().skip(seen);
+            let lines = lines.map(|line| line.split_once("Z ").unwrap().1.to_owned());
+            let lines: Vec<_> = lines.collect();
+            seen += lines.len();
+            lines
         };
+        // Without its mark, which each line has.
+        let of_the_run = |lines: Vec<String>| {
+            let lines = lines.iter().map(|line| {
+                let line = line.strip_prefix("[plays sample-day] ").unwrap();
+                line.trim_start().to_owned()
+            });
+            lines.collect::<Vec<_>>()
+        };
+        let control = |engine: &Engine, n: u32, body: Value| {
+            let answer = try_send(engine, "player.control", command(n, body)).unwrap();
+            assert!(answer["reason_code"].is_null(), "{answer}");
+        };
+        let load = json!({"action": "LOAD", "session": "sample-day", "start_capital": "25000.00",
+            "runs": "SHIPPED"});
         let health = |engine: &Engine, second: i64| {
             clock.set(TsNs(NOW), MonoNs(5 + second * 1_000_000_000));
             let mut found = try_send(engine, "market.feed_health", json!({})).unwrap();
             found["instruments"][0]["quality"].take()
         };
-        let playing = engine(&dir, Arc::clone(&clock) as _);
-        // The run begins when the day is open.
-        while health(&playing, 0) == "DOWN" {
-            thread::sleep(Duration::from_millis(5));
-        }
+        let normal = engine(&dir, Arc::clone(&clock) as _);
+        assert_eq!(health(&normal, 0), "DOWN");
+        control(&normal, 10, load.clone());
+        let restart = normal.shutdown_for_restart();
+        assert!(matches!(restart, Restart::Load(_)), "{restart:?}");
+        let before = logged();
+        assert!(
+            !before.iter().any(|line| line.contains("plays")),
+            "{before:?}"
+        );
+
+        let again = |restart| {
+            let (lock, clock) = (InstanceLock::take(&dir).unwrap(), clock.clone());
+            let (ids, store) = (Box::new(SeededIds::new(7)), STORE.clone());
+            let starting = Starting::default();
+            Engine::start_locked(lock, &starting, &dir, clock, ids, store, restart).unwrap()
+        };
+        let playing = again(restart);
+        let login = command(11, json!({"password": PASSWORD}));
+        try_send(&playing, "session.login", login).unwrap();
+        control(&playing, 12, json!({"action": "PLAY"}));
         // The day goes from 09:29:00 to its last message at 16:00:59.
         const LAST: i64 = 23_519;
         health(&playing, LAST + 15);
-        logged(&[
-            "INFO: the sample day of 20270310 is played; it is invented",
-            "INFO::books: SPX went to Warming",
-            "INFO::books: VIX went to Warming",
-            "INFO::books: not all old bars of SPX go: SPX has no session for this in its calendar, \
-             which goes from 20260102 to 20271231",
-            "INFO::books: not all old bars of VIX go: VIX has no session for this in its calendar, \
-             which goes from 20260102 to 20271231",
-            "INFO::books: SPX went from Warming to Live",
-            "INFO::books: VIX went from Warming to Live",
-        ]);
+        let lines = of_the_run(logged());
+        let loaded = "the session sample-day of 20270310 is loaded, and it is Synthetic";
+        assert_eq!(lines[0], format!("INFO runtime::engine: {loaded}"));
+        let started = "INFO runtime::engine: the engine started: ";
+        assert!(lines[1].starts_with(started), "{lines:?}");
+        let of = |instrument: &str, level: &str, change: &str| {
+            let feed = format!("the feed synthetic of {instrument} went {change}");
+            format!("{level}{OF_THE_MARKET}::books: {feed}")
+        };
+        let both = |level, change| ["SPX", "VIX"].map(|instrument| of(instrument, level, change));
+        let not_all = ["SPX", "VIX"].map(|instrument| {
+            format!(
+                "INFO{OF_THE_MARKET}::books: not all old bars of {instrument} go: {instrument} has \
+                 no session for this in its calendar, which goes from 20260102 to 20271231"
+            )
+        });
+        let begun = [
+            both("INFO", "to Warming"),
+            not_all,
+            both("INFO", "from Warming to Live"),
+        ];
+        assert_eq!(lines[2..], begun.concat());
         health(&playing, LAST + 16);
-        logged(&[
-            "WARN::books: SPX went from Live to Stale",
-            "WARN::books: VIX went from Live to Stale",
-        ]);
+        assert_eq!(of_the_run(logged()), both("WARN", "from Live to Stale"));
         health(&playing, LAST + 61);
-        logged(&[
-            "ERROR::books: SPX went from Stale to Down",
-            "ERROR::books: VIX went from Stale to Down",
-        ]);
-        playing.shutdown().unwrap();
+        assert_eq!(of_the_run(logged()), both("ERROR", "from Stale to Down"));
+        control(&playing, 13, json!({"action": "LEAVE", "token": null}));
+        assert_eq!(playing.shutdown_for_restart(), Restart::Normal);
+        assert_eq!(
+            of_the_run(logged()),
+            ["INFO runtime::engine: the engine ended"]
+        );
 
         // The run has left nothing behind, and now there is no place for the folder of another.
         fs::remove_dir(env::temp_dir()).unwrap();
         let without = engine(&dir, Arc::clone(&clock) as _);
-        assert_eq!(health(&without, LAST + 62), "DOWN");
-        without.shutdown().unwrap();
-        let log = fs::read_to_string(dir.logs().join("intellect.log")).unwrap();
-        let why = "ERROR runtime::market_loop: there is no market data: the folder of the run \
-                   cannot be made: ";
-        assert!(log.lines().any(|line| line.contains(why)), "{log}");
+        control(&without, 14, load.clone());
+        let restart = without.shutdown_for_restart();
+        let Restart::NotLoaded(shown) = &restart else {
+            panic!("{restart:?}");
+        };
+        let shown: Value = serde_json::from_str(shown).unwrap();
+        assert_eq!(shown["reason_code"], "SESSION_NOT_LOADED");
+        assert_eq!(shown["evidence"]["session"], "sample-day");
+        let problem = shown["evidence"]["problem"].as_str().unwrap();
+        assert!(
+            problem.starts_with("the folder of the run cannot be used: "),
+            "{shown}"
+        );
+        let why = " WARN runtime::engine: the session sample-day is not loaded, and the app starts \
+                   normally: the folder of the run cannot be used: ";
+        let lines = logged();
+        assert!(lines.iter().any(|line| line.starts_with(why)), "{lines:?}");
+        assert!(
+            !lines.iter().any(|line| line.contains("plays")),
+            "{lines:?}"
+        );
+
+        // The next process finds an account, so its run ends before it begins, and its mark too.
+        fs::create_dir(env::temp_dir()).unwrap();
+        let without = engine(&dir, Arc::clone(&clock) as _);
+        control(&without, 15, load);
+        let restart = without.shutdown_for_restart();
+        assert!(matches!(restart, Restart::Load(_)), "{restart:?}");
+        let journal = JournalWriter::start(&dir, CHECKPOINT_THRESHOLD).unwrap();
+        let build = "2.0.1 0123abc".to_owned();
+        let account = journal.append(Record {
+            event_id: EventId::draw(&mut SeededIds::new(8), TsNs(NOW)).unwrap(),
+            stream: Stream::Account("ibkr:paper:DU1234567".parse().unwrap()),
+            event: Event::UpdateStateChanged(UpdateStateChanged::Installed { build }),
+            ..with_the_next_id()
+        });
+        journal.wait_durable(account.unwrap()).unwrap();
+        // It has the lock too.
+        drop(journal);
+        logged();
+        again(restart).shutdown().unwrap();
+        let lines = logged();
+        let why = " WARN runtime::engine: the session sample-day is not loaded, and the app starts \
+                   normally: ";
+        assert!(lines[0].starts_with(why), "{lines:?}");
+        assert!(
+            !lines.iter().any(|line| line.contains("plays")),
+            "{lines:?}"
+        );
     }
 
     /// Every file in the folder and below it.

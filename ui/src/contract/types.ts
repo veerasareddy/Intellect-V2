@@ -18,13 +18,15 @@ export type SystemVersion = { build_version: string, build_commit: string, contr
 
 export type SystemStatusRequest = Record<symbol, never>;
 
-export type SystemStatus = { data_state: DataState, owner?: OwnerStatus, };
+export type SystemStatus = { data_state: DataState, owner?: OwnerStatus, session?: PlayedSession, };
 
 export type DataState = "CHECKING" | "UPDATING" | "READY";
 
 export type OwnerStatus = { state: OwnerState, earlier_install: boolean, };
 
 export type OwnerState = "NONE" | "PRESENT" | "SECRET_MISSING";
+
+export type PlayedSession = { session: string, kind: SessionKind, };
 
 export type StartFailure = { start_failed: string, };
 
@@ -70,7 +72,7 @@ export type TopicList = { topics: Array<Topic>, };
 
 export type OneTopic = { topic: Topic, };
 
-export type Topic = "config" | "mode" | "safety" | "studio" | `quotes:${string}` | `${"chain" | "bars"}:${string}:${string}`;
+export type Topic = "config" | "mode" | "safety" | "studio" | "events" | "player" | `quotes:${string}` | `${"chain" | "bars"}:${string}:${string}`;
 
 export type OptionSide = "CALL" | "PUT";
 
@@ -184,9 +186,9 @@ export type PlayerLeave = { token: string | null, };
 
 export type PlayedWith = "SHIPPED" | "OWN";
 
-export type PlayerState = { loaded: LoadedSession | null, };
+export type PlayerState = { loaded: LoadedSession | null, not_loaded?: Refusal, };
 
-export type LoadedSession = { start_capital: string, runs: PlayedWith, position: string, playing: boolean, broker_unwatched: boolean, session: string, kind: SessionKind, date: string, };
+export type LoadedSession = { start_capital: string, runs: PlayedWith, position: string, playing: boolean, over: boolean, broker_unwatched: boolean, session: string, kind: SessionKind, date: string, };
 
 export type ConfigSchema = { fields: Array<ConfigField>, labels: { [key in string]: string }, };
 

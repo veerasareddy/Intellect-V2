@@ -1,8 +1,8 @@
 //! What the market thread does with a message, and with time that goes by without one (04 §4).
 //!
 //! The books of `market` give only records. What they ask for is done here: a feed that has fallen
-//! silent is subscribed anew, and each change of its state is said (T-FSM-085 to T-FSM-090). The
-//! record of such a change comes with M1-42, its alert with M1-55.
+//! silent is subscribed anew, and each change of its state is said and kept for the journal
+//! (T-FSM-085 to T-FSM-090). Its alert comes with M1-55.
 
 #[cfg(test)]
 pub(super) mod tests;
@@ -65,6 +65,8 @@ pub(super) struct Books {
     pub(super) closed: Vec<BarClosed>,
     /// The time up to which it has taken everything in.
     pub(super) now: TsNs,
+    /// The changes of the feeds that have no record yet, the oldest first.
+    pub(super) changes: Vec<FeedQualityChanged>,
     /// When the session ends for which the old bars of an instrument are deleted already.
     session_ends: HashMap<InstrumentId, TsNs>,
 }
@@ -93,10 +95,12 @@ impl Books {
             drawn: HashMap::new(),
             closed: Vec::new(),
             now,
+            changes: Vec::new(),
             session_ends: HashMap::new(),
         };
         for instrument in books.feed.capabilities().instruments.clone() {
-            say(books.quotes.subscribe(instrument, now));
+            let change = books.quotes.subscribe(instrument, now);
+            change.into_iter().for_each(|change| books.say(change));
             let key = SeriesKey::Instrument(instrument);
             for time_frame in TIME_FRAMES {
                 let series = books.series(key.clone(), time_frame);
@@ -143,7 +147,7 @@ impl Books {
             if change.to == FeedQuality::Stale {
                 self.subscribe_again(change.instrument);
             }
-            say(Some(change));
+            self.say(change);
         }
         if was_set_back {
             // A contract that is quiet says nothing by itself, and its age is not known any more.
@@ -291,10 +295,15 @@ impl Books {
         }
     }
 
-    /// At each new session the bars that are older than their retention go (11 §4). While the
-    /// calendar does not know the session, nothing is deleted.
+    /// At each new session the bars that are older than their retention go (11 §4), and the chain
+    /// of its date is watched (11 §3). While the calendar does not know the session, nothing is
+    /// deleted.
+    ///
+    /// The contracts of the session before stay subscribed. One with exposure or a working order
+    /// has to (11 §3), and this thread does not know which those are.
     fn tidy(&mut self, now: TsNs) -> Vec<Write> {
         let mut writes = Vec::new();
+        let mut begun = Vec::new();
         for &instrument in &self.feed.capabilities().instruments {
             let runs = |ends: &TsNs| now.0 < ends.0;
             if self.session_ends.get(&instrument).is_some_and(runs) {
@@ -305,6 +314,7 @@ impl Books {
             };
             let ends = session.regular.close;
             let mut unsaid = self.session_ends.insert(instrument, ends).is_none();
+            begun.extend(UnderlyingId::try_from(instrument));
             let options = UnderlyingId::try_from(instrument).ok().map(|underlying| {
                 let oldest = self.retention.options(&self.registry, underlying, now);
                 (Kept::OptionsOf(underlying), oldest)
@@ -328,10 +338,14 @@ impl Books {
                 }
             }
         }
+        for underlying in begun {
+            self.watch(underlying, now);
+        }
         writes
     }
 
-    /// Subscribes the contracts of today that the newest list names and that are not there yet.
+    /// Subscribes the contracts of the session date that the newest list names and that are not
+    /// there yet.
     fn watch(&mut self, underlying: UnderlyingId, now: TsNs) {
         let Ok(session) = self.registry.session(underlying.into(), now) else {
             return;
@@ -370,32 +384,26 @@ impl Books {
         self.feed.unsubscribe(&keys);
         refused(self.feed.subscribe(&keys));
     }
+
+    fn say(&mut self, change: FeedQualityChanged) {
+        let (instrument, provider, to) = (change.instrument, change.provider, change.to);
+        let from = change.from;
+        let from = from.map_or_else(String::new, |from| format!(" from {from:?}"));
+        let text = format!("the feed {provider} of {instrument} went{from} to {to:?}");
+        match to {
+            FeedQuality::Down => tracing::error!("{text}"),
+            FeedQuality::Stale => tracing::warn!("{text}"),
+            FeedQuality::Warming | FeedQuality::Live | FeedQuality::Recovering => {
+                tracing::info!("{text}");
+            }
+        }
+        self.changes.push(change);
+    }
 }
 
 /// The feed goes on without it, and the state of the instrument shows what is missing.
 fn refused(asked: Result<(), FeedError>) {
     if let Err(error) = asked {
         tracing::warn!("the market feed refused a request: {error}");
-    }
-}
-
-fn say(change: Option<FeedQualityChanged>) {
-    let Some(FeedQualityChanged {
-        instrument,
-        provider,
-        from,
-        to,
-    }) = change
-    else {
-        return;
-    };
-    let from = from.map_or_else(String::new, |from| format!(" from {from:?}"));
-    let text = format!("the feed {provider} of {instrument} went{from} to {to:?}");
-    match to {
-        FeedQuality::Down => tracing::error!("{text}"),
-        FeedQuality::Stale => tracing::warn!("{text}"),
-        FeedQuality::Warming | FeedQuality::Live | FeedQuality::Recovering => {
-            tracing::info!("{text}");
-        }
     }
 }

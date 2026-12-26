@@ -4,8 +4,8 @@
 use super::derived::{Dice, shake};
 use super::start::rewritten;
 use super::*;
-use crate::engine::tests::{NO_DAY, Temp, call, clock, command as line, on_the_definitions, send};
-use crate::engine::{Engine, Subscription, tests::start_on};
+use crate::engine::tests::{Temp, call, clock, command as line, on_the_definitions, send, start};
+use crate::engine::{Engine, Subscription};
 use api::ops::transport::Topic;
 use intellect_core::enums::DefinitionState::Draft;
 use std::collections::BTreeMap;
@@ -105,7 +105,7 @@ struct Walk {
 impl Walk {
     fn new(test: &str, seed: u64) -> Self {
         let temp = Temp::new(test);
-        let engine = start_on(NO_DAY, &temp, seed, clock()).unwrap();
+        let engine = start(&temp, seed, clock()).unwrap();
         let topic = engine.subscribe(Topic::Studio).unwrap();
         let mut walk = Self {
             engine,
@@ -372,7 +372,7 @@ impl Walk {
     fn restarted(mut self, seed: u64) -> Self {
         let before = self.list();
         self.engine.shutdown().unwrap();
-        self.engine = start_on(NO_DAY, &self.temp, seed, clock()).unwrap();
+        self.engine = start(&self.temp, seed, clock()).unwrap();
         self.topic = self.engine.subscribe(Topic::Studio).unwrap();
         self.reads_the_snapshot();
         assert_eq!(self.list(), before);
@@ -429,7 +429,7 @@ fn every_row_that_one_command_changes_is_published() {
     journal.wait_durable(last.unwrap()).unwrap();
     drop(journal);
 
-    let engine = start_on(NO_DAY, &temp, 2, clock()).unwrap();
+    let engine = start(&temp, 2, clock()).unwrap();
     on_the_definitions(&engine, |own| {
         own.save_draft(command(900, edit(CALL, Some(2), good)))
     })

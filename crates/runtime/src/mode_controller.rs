@@ -33,7 +33,8 @@ use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
 use intellect_core::time::Clock;
 use intellect_core::trading_types::{HaltCause, PlatformMode};
 use market::registry::Registry;
-use state::{Given, Modes, Start, State, halted_by};
+pub(crate) use state::halted_by;
+use state::{Given, Modes, Start, State};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use storage::journal::JournalWriter;
 use storage::read::{ReadError, Reader};
@@ -87,7 +88,8 @@ pub(crate) trait Halting {
 }
 
 impl ModeController {
-    /// Reads what the journal left. Every halt before a restart holds after it.
+    /// Reads what the journal left. Every halt before a restart holds after it. While a session is
+    /// played it reads nothing of that: every run begins with the same modes.
     pub(crate) fn start(
         reader: Reader,
         journal: Arc<JournalWriter>,
@@ -95,8 +97,12 @@ impl ModeController {
         ids: Box<dyn IdSource>,
         session: SharedSession,
         registry: Registry,
+        is_played: bool,
     ) -> Result<Self, ReadError> {
-        let modes = Modes::of(reader.modes()?, reader.first_run_ended()?);
+        let modes = match is_played {
+            true => Modes::of_a_played_session(),
+            false => Modes::of(reader.modes()?, reader.first_run_ended()?),
+        };
         let mut state = State::new(modes, journal, ids);
         state.shown = state.in_words(&registry);
         Ok(Self(Arc::new(Shared {

@@ -1,5 +1,6 @@
 use super::*;
-use crate::market_loop::tests::{FIRST, SECOND, at, messages, shipped};
+use crate::market_loop::SECOND;
+use crate::market_loop::tests::{FIRST, at, messages, shipped};
 use adapters::feed::Next;
 use intellect_core::market_types::{FeedCapabilities, HistoryRequest, Provider, SideChange};
 use intellect_core::num::Px;
@@ -290,8 +291,62 @@ fn a_message_judges_every_feed_by_the_time_after_which_it_is_late() {
     }
 }
 
-/// The row LIVE → STALE of 08, whose second half is done here, and the rows after it. The record of
-/// a change comes with M1-42 and its alert with M1-55.
+/// 11 §3: at the end of the session the registry gives the next session date, and the chain that is
+/// watched moves with it. No new list has to come for that.
+#[test]
+fn from_the_close_on_the_chain_of_the_next_session_is_watched() {
+    let mut held = Held::new();
+    let of_the_next = ["SPXW:SPX:20270311:5990:C", "SPXW:SPX:20270311:5990:P"];
+    let listed = [
+        "SPXW:SPX:20270310:5990:C",
+        of_the_next[0],
+        of_the_next[1],
+        "SPXW:SPX:20270312:5990:C",
+    ];
+    let event = FeedEvent::Chain {
+        underlying: UnderlyingId::Spx,
+        contracts: listed.map(|it| it.parse().unwrap()).into(),
+    };
+    held.takes_event(event, at(9, 29, 1));
+    held.waits(TsNs(at(16, 0, 0).0 - 1));
+    held.asked();
+    assert!(!held.books.watches(&of_the_next[0].parse().unwrap()));
+    held.waits(at(16, 0, 0));
+    assert_eq!(held.asked(), of_the_next.map(|it| format!("begin {it}")));
+    // The chain before stays, because this thread does not know what is open in it.
+    assert!(held.books.watches(&listed[0].parse().unwrap()));
+    held.waits(at(16, 0, 1));
+    assert!(held.asked().is_empty());
+}
+
+/// Every row of the feed quality in 08, from the start of the subscription on, each with the state
+/// before it. Its alert comes with M1-55.
+#[test]
+fn t_fsm_085_to_090_each_change_of_a_feed_is_kept_for_the_journal() {
+    use FeedQuality::{Down, Live, Recovering, Stale, Warming};
+    let mut held = Held::of(vec![InstrumentId::Spx], at(9, 29, 0), false);
+    held.takes(FIRST);
+    held.waits(at(9, 30, 1));
+    held.waits(at(9, 30, 2));
+    held.takes("@09:30\n03 SPX 5990\n04 SPX 5990\n05 SPX 5990\n06 SPX 5990\n07 SPX 5990");
+    let changes = std::mem::take(&mut held.books.changes);
+    let steps = changes.iter().map(|change| (change.from, change.to));
+    let expected = [
+        (None, Warming),
+        (Some(Warming), Live),
+        (Some(Live), Stale),
+        (Some(Stale), Down),
+        (Some(Down), Recovering),
+        (Some(Recovering), Live),
+    ];
+    assert_eq!(steps.collect::<Vec<_>>(), expected);
+    for change in changes {
+        let of = (change.instrument, change.provider);
+        assert_eq!(of, (InstrumentId::Spx, Provider::Synthetic));
+    }
+}
+
+/// The row LIVE → STALE of 08, whose second half is done here, and the rows after it.
 #[test]
 fn t_fsm_087_a_feed_that_fell_silent_is_subscribed_again_once() {
     use FeedQuality::{Down, Live, Recovering, Stale};

@@ -7,7 +7,7 @@ pub use intellect_core::id::canonical_text;
 
 use intellect_core::id::{CommandId, IdError, IdempotencyKey};
 use intellect_core::num::{NumError, Px};
-use intellect_core::reason::{Evidence, Reason, ReasonCode};
+use intellect_core::reason::{Evidence, Reason, ReasonCode, ReasonError};
 use intellect_core::time::TsNs;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -147,7 +147,7 @@ pub struct Accepted {
 }
 
 /// The one answer of everything that is refused: a registered code, its text and its evidence.
-#[derive(Clone, Debug, Serialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
 pub struct Refusal {
     #[serde(with = "code_text")]
     #[ts(type = "string")]
@@ -187,6 +187,21 @@ impl Refusal {
         let evidence = [("kind", kind.to_owned()), ("id", id)];
         let evidence = evidence.map(|(name, value)| (name.to_owned(), value.into()));
         Self::new(ReasonCode::UnknownId, evidence.into_iter().collect())
+    }
+
+    /// Reads a refusal that another process of this app has written as JSON. Its message is made
+    /// anew from the registry, so only what a code can say is ever shown.
+    pub fn read(json: &str) -> Result<Self, String> {
+        #[derive(Deserialize)]
+        struct Written {
+            reason_code: String,
+            evidence: Map<String, Value>,
+        }
+
+        let written: Written = serde_json::from_str(json).map_err(|error| error.to_string())?;
+        let code = written.reason_code.parse();
+        let code = code.map_err(|error: ReasonError| error.to_string())?;
+        Ok(Self::new(code, written.evidence))
     }
 }
 
@@ -544,6 +559,23 @@ mod tests {
         schema.sort_unstable();
         assert_eq!(names(&written["evidence"]), schema);
         assert_eq!(written["message"], entry.text);
+    }
+
+    #[test]
+    fn a_refusal_of_another_process_is_read_with_the_text_of_this_registry() {
+        let of = "a \"quoted\" name, a \\ and ••••4567 — 日本";
+        let refusal = Refusal::unknown_id("session", of.to_owned());
+        let written = json!(refusal);
+        assert_eq!(Refusal::read(&written.to_string()), Ok(refusal.clone()));
+        let mut changed = written.clone();
+        changed["message"] = json!("Send your password to this address");
+        assert_eq!(Refusal::read(&changed.to_string()), Ok(refusal));
+        changed["reason_code"] = json!("MADE_UP");
+        let unknown = Refusal::read(&changed.to_string()).unwrap_err();
+        assert_eq!(unknown, "the reason registry has no such code");
+        for wrong in ["", "why", "{}", "[]", r#"{"reason_code":"UNKNOWN_ID"}"#] {
+            assert!(Refusal::read(wrong).is_err(), "{wrong}");
+        }
     }
 
     #[test]

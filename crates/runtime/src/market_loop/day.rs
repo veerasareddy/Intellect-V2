@@ -1,37 +1,39 @@
 //! The day of a run and its folder among the temporary files of the system (33 §5, point 2).
 //! Nothing of a run stands in the data directory of the owner.
 
+use crate::player::Load;
 use adapters::replay::text::{self, TextError};
 use intellect_core::id::PayloadHash;
+use intellect_core::time::TsNs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, UNIX_EPOCH};
 use std::{env, fmt, fs, io, process};
 use storage::market_db::{MarketDb, MarketDbError};
 use storage::paths::BUILD;
 use storage::recording::{RecordedDay, RecordingError, read_day, write_day};
 use trading::signal::eval::CatalogueError;
 
+/// How long the word of a LOAD is good. The new process waits 30 s at most for the old one.
+const WORD: Duration = Duration::from_secs(300);
+
 /// The folder of a run. It is gone when this is dropped.
 #[derive(Debug)]
-pub(super) struct Scratch(PathBuf);
+pub(crate) struct Scratch(PathBuf);
 
 impl Scratch {
-    /// Makes the `folder` that `place` gave for this data directory. What earlier runs on it left
-    /// behind goes first.
-    ///
-    /// The lock on the directory is free as soon as the core has ended, so a thread of an earlier
-    /// run may still write in its folder. A second start is safe all the same: the new run has a
-    /// folder of its own, and nobody reads the old one. The old thread fails then, or it writes to
-    /// files that have no name any more.
-    pub(super) fn new(data: &Path, folder: PathBuf) -> io::Result<Self> {
-        if let Err(error) = remove_all(&name(data)) {
-            tracing::warn!("the folder of an earlier run stays: {error}");
-        }
-        fs::create_dir(&folder)?;
+    /// Makes the folder of a new run on this data directory. Nobody else on this computer can look
+    /// into it: the owner's database is copied there for a moment. No two runs have the same one,
+    /// because one that did not end in time still writes in its own.
+    pub(crate) fn new(data: &Path) -> io::Result<Self> {
+        static RUNS: AtomicU64 = AtomicU64::new(0);
+        let (process, run) = (process::id(), RUNS.fetch_add(1, Ordering::Relaxed));
+        let folder = env::temp_dir().join(format!("{}-{process}-{run}", name(data)));
+        make_own(&folder)?;
         Ok(Self(folder))
     }
 
-    pub(super) fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.0
     }
 }
@@ -45,19 +47,65 @@ impl Drop for Scratch {
     }
 }
 
-/// Where a new run on this data directory has its folder. No two have the same one, because a run
-/// that did not end in time still writes in its own.
-pub(super) fn place(data: &Path) -> PathBuf {
-    static RUNS: AtomicU64 = AtomicU64::new(0);
-    let (process, run) = (process::id(), RUNS.fetch_add(1, Ordering::Relaxed));
-    env::temp_dir().join(format!("{}-{process}-{run}", name(data)))
+#[cfg(unix)]
+fn make_own(folder: &Path) -> io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    fs::DirBuilder::new().mode(0o700).create(folder)
+}
+
+/// On Windows the temporary files of a person are theirs alone.
+#[cfg(not(unix))]
+fn make_own(folder: &Path) -> io::Result<()> {
+    fs::create_dir(folder)
+}
+
+/// Removes what earlier runs on this data directory left behind. Every start calls it, because a
+/// process that was killed could not.
+///
+/// The lock on the directory is free as soon as the core has ended, so a thread of an earlier run
+/// may still write in its folder. That is safe all the same: nobody reads it any more, and a new
+/// run has a folder of its own. The old thread fails then, or it writes to files that have no name.
+pub(crate) fn clear(data: &Path) {
+    if let Err(error) = remove_all(&name(data)) {
+        tracing::warn!("the folder of an earlier run stays: {error}");
+    }
+}
+
+/// Leaves word for the next process that the owner has asked for this: an empty folder. Its name
+/// has only the hash, because what was loaded is stored nowhere (33 §5, point 1).
+pub(crate) fn ask(data: &Path, load: &Load) -> io::Result<()> {
+    make_own(&asked(data, load))
+}
+
+/// Whether the process before this one has just left that word. It is good for one start, because
+/// this takes it away, and so does `clear`. A folder with something in it is none.
+pub(crate) fn was_asked(data: &Path, load: &Load, now: TsNs) -> bool {
+    let folder = asked(data, load);
+    let made = fs::metadata(&folder).and_then(|folder| folder.modified());
+    let now = UNIX_EPOCH + Duration::from_nanos(now.0.try_into().unwrap_or(0));
+    // A clock that was set back makes no word old.
+    let is_new = made.is_ok_and(|made| now.duration_since(made).unwrap_or_default() <= WORD);
+    fs::remove_dir(&folder).is_ok() && is_new
+}
+
+/// Another build can write the values in another way. It plays nothing then.
+fn asked(data: &Path, load: &Load) -> PathBuf {
+    let load = hash(format!("{load:?}").as_bytes());
+    env::temp_dir().join(format!("{}-asked-{load}", name(data)))
 }
 
 /// What the folders of all runs on this data directory begin with.
-pub(super) fn name(data: &Path) -> String {
-    let hash = PayloadHash::of(data.as_os_str().as_encoded_bytes());
+pub(crate) fn name(data: &Path) -> String {
+    format!(
+        "intellect-run-{}",
+        hash(data.as_os_str().as_encoded_bytes())
+    )
+}
+
+fn hash(bytes: &[u8]) -> String {
+    let hash = PayloadHash::of(bytes);
     let hash = hash.as_bytes().iter().map(|byte| format!("{byte:02x}"));
-    format!("intellect-run-{}", hash.collect::<String>())
+    hash.collect()
 }
 
 /// One that cannot be removed keeps none of the others. The error is the first one.
@@ -65,7 +113,9 @@ fn remove_all(name: &str) -> io::Result<()> {
     let mut removed = Ok(());
     for entry in fs::read_dir(env::temp_dir())? {
         let entry = entry?;
-        if entry.file_name().to_string_lossy().starts_with(name) {
+        let is_named_so = entry.file_name().to_string_lossy().starts_with(name);
+        // Every run and every word is a folder, so a file of such a name is somebody else's.
+        if is_named_so && !entry.file_type()?.is_file() {
             removed = removed.and(remove(&entry.path()));
         }
     }
@@ -81,12 +131,7 @@ fn remove(folder: &Path) -> io::Result<()> {
 
 /// Writes the day of a session file as the recorder does, and gives it as it is read from there,
 /// with the empty bar store of the run. So the day that is played is one that a replay can read.
-/// `None`: `is_over` said before a long step that nobody needs the day any more.
-pub(super) fn open(
-    scratch: &Scratch,
-    text: &str,
-    is_over: impl Fn() -> bool,
-) -> Result<Option<(RecordedDay, MarketDb)>, DayError> {
+pub(crate) fn open(scratch: &Scratch, text: &str) -> Result<(RecordedDay, MarketDb), DayError> {
     let session = text::read(text).map_err(DayError::Text)?;
     let day = RecordedDay {
         date: session.date,
@@ -95,23 +140,15 @@ pub(super) fn open(
         messages: session.messages,
     };
     let recordings = scratch.path().join("recordings");
-    if is_over() {
-        return Ok(None);
-    }
     write_day(&recordings, &day).map_err(DayError::Recording)?;
-    if is_over() {
-        return Ok(None);
-    }
     let day = read_day(&recordings, day.date).map_err(DayError::Recording)?;
     let store = MarketDb::open_scratch(&scratch.path().join("market.db"));
-    Ok(Some((day, store.map_err(DayError::Store)?)))
+    Ok((day, store.map_err(DayError::Store)?))
 }
 
-/// Why there is no market data in this run.
+/// Why a day cannot be played.
 #[derive(Debug)]
-pub(super) enum DayError {
-    /// The folder of the run could not be made.
-    Folder(io::Error),
+pub(crate) enum DayError {
     Text(TextError),
     Recording(RecordingError),
     Store(MarketDbError),
@@ -122,7 +159,6 @@ pub(super) enum DayError {
 impl fmt::Display for DayError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Folder(error) => write!(f, "the folder of the run cannot be made: {error}"),
             Self::Text(error) => write!(f, "the session file cannot be read: {error}"),
             Self::Recording(error) => write!(f, "the recording of the day failed: {error}"),
             Self::Store(error) => write!(f, "the bar store of the run cannot be opened: {error}"),

@@ -154,7 +154,7 @@ fn t_stu_027_the_engine_corrects_a_state_and_does_not_start_on_another_version()
         // A build that is new here compares every table with the journal, so it is always this one.
         let build = Some("2.1.0 0123abc".to_owned());
         let (clock, store) = (Arc::clone(&clock), Arc::new(MemoryStore::default()));
-        Engine::start_as(build, "", &dir, clock, Box::new(RandomIds), store)
+        Engine::start_as(build, &dir, clock, Box::new(RandomIds), store)
     };
     start().unwrap().shutdown().unwrap();
     // Every place, because a page keeps old bytes that no row uses any more.
