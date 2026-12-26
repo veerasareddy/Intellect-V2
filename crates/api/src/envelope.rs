@@ -3,6 +3,8 @@
 //! The values inside are the types of `core`. Their text on the wire is made and read here, because
 //! the serde form in `core` is that of the journal.
 
+pub use intellect_core::id::canonical_text;
+
 use intellect_core::id::{CommandId, IdError, IdempotencyKey};
 use intellect_core::num::{NumError, Px};
 use intellect_core::reason::{Reason, ReasonCode};
@@ -95,20 +97,6 @@ pub(crate) fn read_id<T>(text: &str, id: fn([u8; 16]) -> Result<T, IdError>) -> 
     let uuid = uuid.filter(|uuid| canonical_text(uuid) == text);
     uuid.and_then(|uuid| id(uuid).ok())
         .ok_or_else(|| "not the lower-case text of a version-7 UUID".to_owned())
-}
-
-/// The canonical text of a UUID: lower-case, in groups of 8, 4, 4, 4 and 12.
-pub fn canonical_text(uuid: &[u8; 16]) -> String {
-    let number = u128::from_be_bytes(*uuid);
-    let group = |shift: u32| (number >> shift) & 0xffff;
-    format!(
-        "{:08x}-{:04x}-{:04x}-{:04x}-{:012x}",
-        number >> 96,
-        group(80),
-        group(64),
-        group(48),
-        number & 0xffff_ffff_ffff
-    )
 }
 
 // `with` modules and not `serialize_with`: `ts-rs` knows only `with`.

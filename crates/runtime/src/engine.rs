@@ -105,11 +105,7 @@ impl Engine {
         let journal = Arc::new(journal.map_err(StartError::of)?);
         let reader = Reader::open(dir).map_err(config_authority::StartError::NotOpened);
         let reader = reader.map_err(StartError::Config)?;
-        let changes = reader.owner_changes().map_err(StartError::Owner)?;
-        let install_id = changes.iter().find_map(|change| match change {
-            OwnerProfileChanged::Created { install_id } => Some(*install_id),
-            _ => None,
-        });
+        let install_id = reader.owner().map_err(StartError::Owner)?;
         // Every record has drawn one id, and that of the owner the install id too.
         ids.continue_at(journal.durable_seq() + u64::from(install_id.is_some()));
         let mut ids = SharedIds(Arc::new(Mutex::new(ids)));
@@ -876,7 +872,7 @@ pub(crate) mod tests {
     use crate::memory_store::MemoryStore;
     use crate::publisher::MESSAGES;
     use intellect_core::event::{ConfigCause, ConfigVersionApplied, Event, Record, Stream};
-    use intellect_core::id::{EventId, IdempotencyKey, PayloadHash, SeededIds};
+    use intellect_core::id::{EventId, IdempotencyKey, PayloadHash, SeededIds, canonical_text};
     use intellect_core::reason::{EvidenceValue, Kind, ReasonCode};
     use intellect_core::time::{MonoNs, TsNs, VirtualClock};
     use serde_json::json;
@@ -1837,50 +1833,49 @@ pub(crate) mod tests {
         assert_eq!(section(&start().unwrap()), section_with(2, 15));
     }
 
-    /// The change of the owner in the last record is one that only a newer build knows. Its
-    /// checksum is right, so the check of the data finds nothing wrong.
+    /// Each page of the file is sound, so the check of the data finds nothing wrong. Without the
+    /// owner it would be a first run, and with another id the item of the sign-in would seem gone.
     #[test]
-    fn a_journal_that_does_not_say_whether_there_is_an_owner_is_no_first_run() {
-        let temp = Temp::new("owner-not-read");
-        let start = |build| start_as(Some(build), NO_DAY, &temp, 7, clock());
-        let engine = start(THIS_BUILD).unwrap();
-        let code = json!({"recovery_code": create_owner(&engine, 1)});
-        change(&engine, 2, 15);
-        let confirmed = send(&engine, &command(4, "owner.confirm_recovery_code", code));
-        assert_eq!(confirmed, json!({"command_id": id(4)}));
-        engine.shutdown().unwrap();
-        temp.edit(|content| {
-            // The end of the row: the key, the one byte of the change and the checksum.
-            let end = [&[0; 31][..], &[4, 3]].concat();
-            let mut windows = content.windows(end.len());
-            let at = windows.position(|bytes| bytes == end).unwrap() + end.len();
-            content[at - 1] = 6;
-            // What this does to the CRC-32C of a text whose last byte it is.
-            let mut difference = 3 ^ 6_u32;
-            for _ in 0..8 {
-                difference = (difference >> 1) ^ (0x82f6_3b78 * (difference & 1));
+    fn a_table_without_the_owner_of_the_journal_or_with_another_id_stops_the_start() {
+        const PAGE: usize = 4096;
+        for (name, damage) in [
+            // The leaf of `owner_profile` gets no cell.
+            (
+                "owner-lost",
+                (|content, at| {
+                    let page = at / PAGE * PAGE;
+                    assert_eq!(content[page], 0x0d);
+                    content[page + 1..page + 8].copy_from_slice(&[0, 0, 0, 0, 16, 0, 0]);
+                }) as fn(&mut [u8], usize),
+            ),
+            // One bit of the first digit of the id.
+            ("owner-other-id", |content, at| content[at] ^= 1),
+        ] {
+            let temp = Temp::new(name);
+            let start = |build| start_as(Some(build), NO_DAY, &temp, 7, clock());
+            let engine = start(THIS_BUILD).unwrap();
+            create_owner(&engine, 1);
+            engine.shutdown().unwrap();
+            let reader = Reader::open(&temp.0).unwrap();
+            let install_id = canonical_text(reader.owner().unwrap().unwrap().as_bytes());
+            drop(reader);
+            temp.edit(|content| {
+                // The table is the one place that has the id as a text.
+                let mut windows = content.windows(install_id.len());
+                let at = windows.position(|bytes| bytes == install_id.as_bytes());
+                damage(content, at.unwrap());
+            });
+            storage::boot::check(&temp.0).unwrap();
+            for _ in 0..2 {
+                let error = start(THIS_BUILD).err().unwrap();
+                assert!(matches!(error, StartError::Owner(_)), "{error:?}");
+                let text = "the owner cannot be read: the table of the owner does not name the \
+                            owner of the journal";
+                assert_eq!(error.to_string(), text);
             }
-            // SQLite keeps a number of 32 bits in 4 bytes, or in 6 when its first bit is set.
-            let from = if content[at..at + 2] == [0, 0] {
-                at + 2
-            } else {
-                at
-            };
-            for (byte, change) in content[from..].iter_mut().zip(difference.to_be_bytes()) {
-                *byte ^= change;
-            }
-        });
-        storage::boot::check(&temp.0).unwrap();
-        for _ in 0..2 {
-            let error = start(THIS_BUILD).err().unwrap();
-            assert!(matches!(error, StartError::Owner(_)), "{error:?}");
-            let text = "the owner cannot be read: journal row 5 is not a record of this build: ";
-            assert!(error.to_string().starts_with(text), "{error}");
+            // A build that is new here compares every table with the journal first.
+            assert_not_updated(&start(NEXT_BUILD).err().unwrap(), "owner_profile");
         }
-        // A build that is new here reads the journal to its end first.
-        let error = start(NEXT_BUILD).err().unwrap();
-        let cause = "could not be checked: journal row 5 is not a record: ";
-        assert_not_updated(&error, cause);
     }
 
     #[test]
@@ -2026,6 +2021,24 @@ pub(crate) mod tests {
         }
         // The build, two versions and what the second start put in force.
         assert_eq!(records(&temp), 4);
+    }
+
+    /// That build had no table of the owner, and only one of the settings.
+    #[test]
+    fn t_rel_012_the_data_of_schema_2_opens_and_still_has_its_owner_and_its_settings() {
+        let temp = Temp::new("schema-2");
+        let sql = include_str!("../../../testdata/databases/m1-schema-2.sql");
+        storage::sql_for_tests::build(&temp.0, sql).unwrap();
+        // The commands 1 to 6 are in that journal.
+        for number in [7, 8] {
+            let engine = start_as(Some(THIS_BUILD), NO_DAY, &temp, 7, clock()).unwrap();
+            let twice = json!({"password": "a new password", "password_again": "a new password"});
+            let refused = send(&engine, &command(number, "owner.create", twice));
+            assert_eq!(refused["reason_code"], "OWNER_EXISTS");
+            // The first start adds the settings that came later, and the second one nothing.
+            assert_eq!(temp.stored(), (4, body_with(30)));
+        }
+        assert_eq!(records(&temp), 8);
     }
 
     #[test]

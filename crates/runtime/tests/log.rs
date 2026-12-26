@@ -14,9 +14,7 @@ mod tests {
     use crate::memory_store::MemoryStore;
     use api::envelope::CommandEnvelope;
     use api::ops::session::Secret;
-    use intellect_core::event::{
-        ConfigCause, ConfigVersionApplied, Event, OwnerProfileChanged, Record, Stream,
-    };
+    use intellect_core::event::{ConfigCause, ConfigVersionApplied, Event, Record, Stream};
     use intellect_core::id::{EventId, IdSource, IdempotencyKey, PayloadHash, SeededIds};
     use intellect_core::time::{Clock, MonoNs, TsNs, VirtualClock};
     use runtime::config_authority::ConfigAuthority;
@@ -543,10 +541,7 @@ mod tests {
         engine.shutdown().unwrap();
         said.push(send(13, login, password(PASSWORD)));
 
-        let changes = Reader::open(&dir).unwrap().owner_changes().unwrap();
-        let [OwnerProfileChanged::Created { install_id }, _] = changes[..] else {
-            panic!("{changes:?}");
-        };
+        let install_id = Reader::open(&dir).unwrap().owner().unwrap().unwrap();
         let item = store.read(&owner_item(&install_id)).unwrap().unwrap();
         let item: Value = serde_json::from_str(item.text()).unwrap();
         let mut secrets = Vec::new();

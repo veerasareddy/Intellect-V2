@@ -701,7 +701,7 @@ mod tests {
         let temp = Temp::new("seen-none");
         let journal = temp.journal(u32::MAX);
         // It rests from the start.
-        assert_eq!(journal.take_seen().commits, []);
+        assert_eq!(journal.take_seen().commits, [0_u64; 0]);
         append(&journal, 1, 3);
         let seen = journal.take_seen();
         assert_eq!((seen.commits.len(), seen.checkpoints), (3, vec![]));
