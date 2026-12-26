@@ -48,8 +48,9 @@ pub struct AllocationChanged {
     pub management: Management,
     /// The sum of what remains of its lots: plus is long, minus is short.
     pub open_qty: Qty,
-    /// Of what is open, the mean of the prices that count for the target and the stops. `None` while
-    /// nothing is open, and when no such price is known (09 §3).
+    /// Of what is open, the mean of the prices that count (09 §3). It is shown, and the owner's limit
+    /// exit in percent counts from it. The target and the stops count from the mean of everything
+    /// that was bought (13 §4). `None` while nothing is open, and when no such price is known.
     pub avg_cost: Option<Px>,
     /// The lots that were opened or changed, each as it is now. A lot is never left out because it
     /// is closed. A position that came without its executions has none.
@@ -90,8 +91,12 @@ pub struct ShieldStateChanged {
     pub judged_at: Option<StopPrice>,
     /// `None` until a first price was seen.
     pub excursion: Option<Excursion>,
-    /// As in `ProtectionChanged`: a hard stop level that is not valid gives way to another (13 §4).
+    /// As in `ProtectionChanged`: a hard stop level that is not valid gives way to another (13 §4),
+    /// and a profit lock keeps the price that the soft stop would have lowered.
     pub adjustments: Vec<Adjustment>,
+    /// Whether the excursion has every price since the entry. After a restart it can lack those
+    /// that came after the last record. Version 1 of the payload ends before it.
+    pub excursion_is_whole: bool,
 }
 
 #[cfg(test)]
@@ -244,6 +249,7 @@ pub(super) mod tests {
                 judged_at,
                 excursion,
                 adjustments,
+                excursion_is_whole: true,
             })
         };
         let level = adjusted(
@@ -326,7 +332,7 @@ pub(super) mod tests {
             (
                 shield(ShieldState::Armed, None, None, vec![level]),
                 "019b76daa87b7f5a875ca9ea93f1ed01000000010d686172645f73746f705f70637402c08db70102\
-                 80b5180c4f55545f4f465f53434f5045",
+                 80b5180c4f55545f4f465f53434f504501",
             ),
             (
                 shield(
@@ -335,7 +341,7 @@ pub(super) mod tests {
                     Some(excursion),
                     vec![],
                 ),
-                "019b76daa87b7f5a875ca9ea93f1ed01060180d086030101e0cbfa0380d0860300",
+                "019b76daa87b7f5a875ca9ea93f1ed01060180d086030101e0cbfa0380d086030001",
             ),
         ]
     }

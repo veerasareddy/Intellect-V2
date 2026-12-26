@@ -18,16 +18,21 @@ use intellect_core::event::{
 use intellect_core::id::{EventId, TradeId};
 use intellect_core::num::{Px, Qty};
 use intellect_core::reason::Reason;
+use intellect_core::signal_types::StrategyRef;
 use intellect_core::trading_types::{
     EntryKind, ExpiryOutcome, ReceiptStatus, TradeSource, TradeState,
 };
 use std::mem;
 use std::num::NonZeroU32;
+use std::time::Duration;
 
 /// What the wiring lends to a restart.
 pub struct Lent<'a> {
     /// The record of a contract in the version that is named, or why there is none.
     pub series: &'a dyn Fn(&ContractId, NonZeroU32) -> Result<OptionSeries, Reason>,
+    /// `lane.{lane}.order_timeout_s` in this version of the strategy, whichever is in force now.
+    /// `None` when the version cannot be read. It is asked once for each entry of a strategy.
+    pub entry_timeout: &'a dyn Fn(&StrategyRef) -> Option<Duration>,
 }
 
 /// A record that this build would have written otherwise.

@@ -15,6 +15,26 @@ pub fn build(dir: &DataDir, sql: &str) -> io::Result<()> {
     db.execute_batch(sql).map_err(io::Error::other)
 }
 
+/// While it is held no other connection commits. SQLite lets each one try for five seconds, so the
+/// journal is slow until then, and after that its commit has failed.
+pub struct Held(Connection);
+
+/// Holds the place of the one that writes.
+pub fn hold(dir: &DataDir) -> io::Result<Held> {
+    let db = Connection::open(dir.intellect_db()).map_err(io::Error::other)?;
+    db.execute_batch("BEGIN IMMEDIATE")
+        .map_err(io::Error::other)?;
+    Ok(Held(db))
+}
+
+impl Held {
+    /// Runs these statements in that place, and commits them.
+    pub fn write(self, sql: &str) -> io::Result<()> {
+        let sql = format!("{sql}; COMMIT");
+        self.0.execute_batch(&sql).map_err(io::Error::other)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

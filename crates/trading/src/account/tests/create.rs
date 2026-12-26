@@ -153,6 +153,22 @@ fn t_fsm_022_an_order_of_the_dry_book_is_taken_by_the_simulator_alone() {
     }
 }
 
+/// 30 §4: an intent without what the rails compared was not judged by them, whoever has made it.
+#[test]
+fn t_rsk_001_the_account_takes_no_intent_without_rails() {
+    let mut desk = Desk::new();
+    let unjudged = Intent {
+        rails: Evidence::new(),
+        ..intent(10)
+    };
+    let step = desk.step(entry(unjudged));
+    let Some(Refusal::Because(reason)) = &step.refused else {
+        panic!("{step:?}");
+    };
+    assert_eq!(reason.code, ReasonCode::VenueNotReady);
+    assert!(step.records.is_empty() && step.commands.is_empty());
+}
+
 #[test]
 fn a_refusal_names_the_venue_at_the_start_of_its_sentence() {
     for (own, name) in [
@@ -336,6 +352,72 @@ fn t_fsm_233_an_order_whose_approval_ended_while_it_waited_is_not_sent() {
         assert_eq!(only_records(&step), [not_sent, released(order_id)]);
         assert_eq!(desk.state(order_id), OrderState::NotSent);
         assert_eq!(desk.step(What::Release(record)), nothing_held(record));
+    }
+}
+
+/// The reason of a release that let nothing go.
+fn kept(step: &Step) -> ReasonCode {
+    let Some(Refusal::Because(reason)) = &step.refused else {
+        panic!("{step:?}");
+    };
+    assert!(reason.fits_schema(), "{reason:?}");
+    assert_eq!(step.commands, []);
+    reason.code
+}
+
+/// It can have become unknown after the approval. What reduces risk still leaves.
+#[test]
+fn t_fsm_233_no_entry_leaves_on_a_contract_with_an_order_of_unknown_fate() {
+    let mut desk = Desk::new();
+    let (_, lost) = desk.enter(intent(10));
+    desk.step(What::Release(lost));
+    desk.wait(ACK_TIMEOUT - MS);
+    let [(entry, record), (other, elsewhere)] =
+        [CONTRACT, "SPY:SPY:20261112:591:C"].map(|contract| {
+            let step = super::unknown::enters(&mut desk, contract);
+            created(&step)
+        });
+    let purpose = OrderPurpose::Protect(OrderMark::FillProtection);
+    let (_, sell) = created(&desk.sell(purpose, 5));
+    desk.wait(MS);
+
+    let step = desk.step(What::Release(record));
+    assert_eq!(kept(&step), ReasonCode::OrderUnknown);
+    assert_eq!(desk.state(entry), OrderState::NotSent);
+    for leaves in [elsewhere, sell] {
+        assert_eq!(desk.step(What::Release(leaves)).commands.len(), 1);
+    }
+    assert_eq!(desk.state(other), OrderState::Submitting);
+}
+
+/// The venue would reject it. A cancel can still be of use there.
+#[test]
+fn t_fsm_233_no_order_leaves_outside_the_session_of_its_contract() {
+    let closed = Some(Closed {
+        ended: Some("20261111".parse().unwrap()),
+        next_open: Some("2026-11-12 09:30 New York".to_owned()),
+    });
+    let mut desk = Desk::new();
+    let [dead, changed] = [(); 2].map(|()| {
+        let (working, record) = desk.enter(intent(10));
+        desk.step(What::Release(record));
+        desk.step(said(working, ReportedStatus::Working, 0));
+        working
+    });
+    let cancel = record_of(&desk.wants_dead(dead, CancelCause::Owner));
+    let change = record_of(&desk.wants_changed(changed, 5, 110));
+    let purpose = OrderPurpose::Protect(OrderMark::FillProtection);
+    let orders = [desk.enter(intent(10)), created(&desk.sell(purpose, 5))];
+
+    desk.closed = closed;
+    for (order_id, record) in orders {
+        let step = desk.step(What::Release(record));
+        assert_eq!(kept(&step), ReasonCode::SessionClosed);
+        assert_eq!(desk.state(order_id), OrderState::NotSent);
+    }
+    // What works already is not a new order.
+    for record in [cancel, change] {
+        assert_eq!(desk.step(What::Release(record)).commands.len(), 1);
     }
 }
 

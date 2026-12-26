@@ -18,7 +18,7 @@ use intellect_core::signal_types::{Adjustment, Target, TargetSource};
 use intellect_core::trading_types::ProtectionState;
 
 const SECOND: i64 = 1_000 * MS;
-pub(super) const EXIT: OrderPurpose = OrderPurpose::Exit(OrderMark::OwnerFlatten);
+pub(super) const EXIT: OrderPurpose = OrderPurpose::Exit(OrderMark::OwnerLimitExit);
 
 /// An account, and what its records say in short about the sells and the protection.
 pub(super) struct Guarded {
@@ -402,6 +402,21 @@ fn t_fsm_147_the_old_sell_counts_until_it_is_dead() {
     assert_eq!(trade.leaves(), ["REPLACING 8 4 4"]);
     assert_eq!(trade.fills(1, "C", 2), ["REPLACING 10 4 4"]);
     assert_eq!(trade.fills(2, "S", 1), ["REPLACING 9 3 3"]);
+}
+
+/// A sell is replaced once for one fact, and never without one: not because the venue repeats
+/// itself, and not because time passes.
+#[test]
+fn t_fsm_147_a_sell_is_replaced_once_for_one_fact() {
+    let mut trade = Guarded::with_a_gap();
+    trade.leaves();
+    trade.is_cancelled(2, 0);
+    trade.leaves();
+    // This one is for all that is held, at the price that is wanted.
+    assert_eq!(trade.works(3, 0), ["COVERED 8 8 8"]);
+    assert_eq!(trade.works(3, 0), NOTHING);
+    assert_eq!(trade.does(holds(8)), NOTHING);
+    assert_eq!(trade.waits(60 * SECOND), NOTHING);
 }
 
 /// Six ways to a sell raced on one contract until 27 of them stood there.
@@ -1006,12 +1021,11 @@ fn t_fsm_045_an_older_sell_that_works_is_dead_before_the_next_one_comes() {
     let cut_off =
         |quantities: &str| format!("GAP {quantities}: PROTECTION_STATE_UNKNOWN:venue_not_syncing");
     assert_eq!(trade.is_cancelled(2, 0), [cut_off("4 0 0")]);
-    assert_eq!(
-        trade.works(2, 0),
-        [cut_off("4 0 4"), "cancel 2 CAME_BACK".to_owned()]
-    );
+    // The cancel cannot leave now, so it waits for the return of the venue.
+    assert_eq!(trade.works(2, 0), [cut_off("4 0 4")]);
     let signed_in = trade.connection(ConnectionChange::SignedIn);
-    assert_eq!(signed_in, ["GAP 4 0 4: SELL_WOULD_EXCEED_LONG"]);
+    let back = ["GAP 4 0 4: SELL_WOULD_EXCEED_LONG", "cancel 2 CAME_BACK"];
+    assert_eq!(signed_in, back);
     let more = trade.fills(1, "B", 4);
     assert_eq!(more, ["GAP 8 0 4: SELL_WOULD_EXCEED_LONG"]);
     let ProtectionState::Gap {

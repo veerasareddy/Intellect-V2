@@ -7,7 +7,7 @@ pub use intellect_core::id::canonical_text;
 
 use intellect_core::id::{CommandId, IdError, IdempotencyKey};
 use intellect_core::num::{NumError, Px};
-use intellect_core::reason::{Reason, ReasonCode};
+use intellect_core::reason::{Evidence, Reason, ReasonCode};
 use intellect_core::time::TsNs;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -218,12 +218,23 @@ impl fmt::Display for Refusal {
 
 impl From<Reason> for Refusal {
     fn from(reason: Reason) -> Self {
-        let evidence = reason.evidence.into_iter().map(|(name, value)| {
-            // Every kind of evidence has a form in JSON, so none becomes the default, `null`.
-            (name, to_value(value).unwrap_or_default())
-        });
-        Self::new(reason.code, evidence.collect())
+        Self::new(reason.code, in_json(reason.evidence))
     }
+}
+
+impl From<Reason> for ShownReason {
+    fn from(reason: Reason) -> Self {
+        Self::new(reason.code, &in_json(reason.evidence))
+    }
+}
+
+/// The evidence of a reason as a refusal has it.
+pub fn in_json(evidence: Evidence) -> Map<String, Value> {
+    let evidence = evidence.into_iter().map(|(name, value)| {
+        // Every kind of evidence has a form in JSON, so none becomes the default, `null`.
+        (name, to_value(value).unwrap_or_default())
+    });
+    evidence.collect()
 }
 
 /// The template with the values of the evidence in their places. `{count}`, which no schema has, is

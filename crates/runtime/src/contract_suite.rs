@@ -7,6 +7,10 @@
 //! a refusal names, the kinds of an unknown id, and the `null` that answers a transport call. Every
 //! function starts an engine of its own, so they run in any order and at the same time.
 
+// With the path, because three test programs include this file by its own path.
+#[path = "contract_suite/studio.rs"]
+pub mod studio;
+
 use api::ops::{Kind as OperationKind, OPERATIONS};
 use intellect_core::reason::{Field, Kind, ReasonCode};
 use serde_json::{Value, json};
@@ -248,8 +252,20 @@ pub fn t_api_064_config_schema<T: Transport>() -> Result<(), Failure> {
     let (lanes, lane) = ("Strategies (lanes)", ["1.00", "strategy", "HOT"]);
     let share = ["100.00", "strategy", "NEXT_TRADE"];
     let (shields, next_trade) = ("Shields", ["1.00", "global", "NEXT_TRADE"]);
+    let (rails, next) = ("Risk Rails", ["1.00", "global", "NEXT_TRADE"]);
+    // The name of the item stands in the id, and the words are those of the entry.
+    let of_venue = |venue: &str, default: i64| {
+        let entry = "venue.{venue}.account_summary_max_age_s";
+        let numbers = count(1, 600, default);
+        let mut field = field(entry, rails, "seconds", numbers, ["1.00", "venue", "HOT"]);
+        let id = json!(entry.replace("{venue}", venue));
+        if let Some(field) = field.as_object_mut() {
+            field.extend([("id".to_owned(), id), ("items".to_owned(), json!([venue]))]);
+        }
+        field
+    };
     // In the order of 18, with the limits and the defaults of its tables.
-    let expected = json!([
+    let mut expected = vec![
         field(
             "md.exec_quote_max_age_ms",
             feed,
@@ -269,14 +285,14 @@ pub fn t_api_064_config_schema<T: Transport>() -> Result<(), Failure> {
             feed,
             "seconds",
             count(5, 60, 15),
-            hot
+            hot,
         ),
         field(
             "market.feed_down_s",
             feed,
             "seconds",
             count(15, 300, 60),
-            hot
+            hot,
         ),
         field(
             "market.option_bar_sessions",
@@ -318,42 +334,42 @@ pub fn t_api_064_config_schema<T: Transport>() -> Result<(), Failure> {
             lanes,
             "int",
             count(50, 2_500, 200),
-            lane
+            lane,
         ),
         field(
             "lane.{lane}.vog.max_last_bar_age_min",
             lanes,
             "minutes",
             count(1, 60, 10),
-            lane
+            lane,
         ),
         field(
             "lane.{lane}.vog.fresh_bars",
             lanes,
             "int",
             count(0, 50, 8),
-            lane
+            lane,
         ),
         field(
             "lane.{lane}.vog.no_go_cooldown_s",
             lanes,
             "seconds",
             count(30, 3_600, 300),
-            lane
+            lane,
         ),
         field(
             "lane.{lane}.target_delta",
             lanes,
             "pct",
             texts(["0.05", "0.70", "0.30"]),
-            share
+            share,
         ),
         field(
             "lane.{lane}.entry_discount_pct",
             lanes,
             "pct",
             texts(["0.00", "0.30", "0.00"]),
-            share
+            share,
         ),
         field(
             "lane.{lane}.order_timeout_s",
@@ -367,30 +383,139 @@ pub fn t_api_064_config_schema<T: Transport>() -> Result<(), Failure> {
             lanes,
             "pct",
             texts(["0.01", "5.00", "0.25"]),
-            share
+            share,
         ),
         field(
             "lane.{lane}.cooldown_minutes",
             lanes,
             "minutes",
             count(0, 240, 15),
-            lane
+            lane,
         ),
         field(
             "lane.{lane}.max_concurrent",
             lanes,
             "int",
             count(1, 10, 1),
-            lane
+            lane,
         ),
         field(
             "studio.max_conditions_per_scanner",
             lanes,
             "int",
             count(1, 40, 12),
-            hot
+            hot,
         ),
         field("studio.max_group_depth", lanes, "int", count(1, 5, 3), hot),
+    ];
+    // Each shield has its own value of these: the bounds, then the default of rapid and of day.
+    let up_to = |max: &'static str| ["0.00", max].map(Value::from);
+    let time = |min: i64, max: i64| [min, max].map(Value::from);
+    let none = || [Value::Null, Value::Null];
+    let of_a_shield = [
+        (
+            "hard_stop_pct",
+            "pct",
+            ["0.01", "0.99"].map(Value::from),
+            json!(["0.20", "0.60"]),
+        ),
+        ("time_stop_minutes", "minutes", time(1, 240), json!([6, 15])),
+        (
+            "time_stop_trail_pct",
+            "pct",
+            up_to("1.00"),
+            json!(["0.03", "0.05"]),
+        ),
+        (
+            "time_stop_negative_trail_pct",
+            "pct",
+            up_to("1.00"),
+            json!(["0.01", "0.02"]),
+        ),
+        (
+            "time_stop_extension_minutes",
+            "minutes",
+            time(0, 120),
+            json!([2, 5]),
+        ),
+        (
+            "extension_loss_enabled",
+            "bool",
+            none(),
+            json!([false, false]),
+        ),
+        (
+            "extension_loss_pct",
+            "pct",
+            up_to("1.00"),
+            json!(["0.06", "0.08"]),
+        ),
+        ("soft_stop_enabled", "bool", none(), json!([true, true])),
+        (
+            "soft_stop_pct",
+            "pct",
+            up_to("1.00"),
+            json!(["0.25", "0.30"]),
+        ),
+        (
+            "soft_stop_modify_pct",
+            "pct",
+            up_to("1.00"),
+            json!(["0.20", "0.25"]),
+        ),
+        ("max_hold_minutes", "minutes", time(1, 390), json!([10, 60])),
+        (
+            "max_hold_action",
+            "enum",
+            none(),
+            json!(["market_sell", "market_sell"]),
+        ),
+        (
+            "max_hold_custom_pct",
+            "pct",
+            ["-1.00", "1.00"].map(Value::from),
+            json!(["0.00", "0.00"]),
+        ),
+        ("stale_sell_enabled", "bool", none(), json!([false, true])),
+        (
+            "stale_sell_gap_pct",
+            "pct",
+            up_to("1.00"),
+            json!(["0.20", "0.20"]),
+        ),
+    ];
+    for (name, kind, [min, max], defaults) in of_a_shield {
+        let entry = format!("shield.{{shield}}.{name}");
+        for (number, item) in ["rapid", "day"].into_iter().enumerate() {
+            let default = part(&defaults, &format!("/{number}")).clone();
+            let numbers = [min.clone(), max.clone(), default];
+            let mut found = field(&entry, shields, kind, numbers, next_trade);
+            let factor = match kind {
+                "pct" => json!("100.00"),
+                "minutes" => json!("1.00"),
+                _ => Value::Null,
+            };
+            let choice = |value: &str| {
+                let label = part(&words, &format!("/fields/{entry}/choices/{value}"));
+                json!({"value": value, "label": label})
+            };
+            let choices = match kind {
+                "enum" => json!(["market_sell", "breakeven_plus", "custom_pct"].map(choice)),
+                _ => json!([]),
+            };
+            if let Some(found) = found.as_object_mut() {
+                let id = format!("shield.{item}.{name}");
+                found.extend([
+                    ("id".to_owned(), json!(id)),
+                    ("items".to_owned(), json!([item])),
+                    ("factor".to_owned(), factor),
+                    ("choices".to_owned(), choices),
+                ]);
+            }
+            expected.push(found);
+        }
+    }
+    expected.extend([
         field(
             "shield.fresh_bid_max_age_s",
             shields,
@@ -420,18 +545,98 @@ pub fn t_api_064_config_schema<T: Transport>() -> Result<(), Failure> {
             next_trade,
         ),
         field(
+            "risk.per_trade_risk_pct",
+            rails,
+            "pct",
+            texts(["0.10", "5.00", "1.00"]),
+            next,
+        ),
+        // Without a value and without a greatest one.
+        field(
+            "risk.capital_cap",
+            rails,
+            "money",
+            [json!("0.01"), Value::Null, Value::Null],
+            next,
+        ),
+        field(
+            "risk.size_on_full_premium",
+            rails,
+            "bool",
+            [Value::Null, Value::Null, json!(true)],
+            ["", "global", "NEXT_TRADE"],
+        ),
+        field(
+            "risk.max_position_cost_pct",
+            rails,
+            "pct",
+            texts(["1.00", "100.00", "20.00"]),
+            next,
+        ),
+        field(
+            "risk.intent_ttl_ms",
+            rails,
+            "ms",
+            [json!(1), Value::Null, json!(2_000)],
+            ["0.001", "global", "HOT"],
+        ),
+        field(
+            "risk.max_daily_loss_owner",
+            rails,
+            "money",
+            texts(["0.00", "1000000.00", "1000.00"]),
+            hot,
+        ),
+        field(
+            "risk.max_daily_loss_account",
+            rails,
+            "money",
+            texts(["0.00", "1000000.00", "0.00"]),
+            hot,
+        ),
+        field(
+            "risk.max_open_positions",
+            rails,
+            "int",
+            count(1, 100, 5),
+            hot,
+        ),
+        field(
+            "risk.max_qty_per_contract",
+            rails,
+            "int",
+            count(1, 10_000, 50),
+            hot,
+        ),
+        field(
+            "risk.max_orders_per_second",
+            rails,
+            "int",
+            count(1, 100, 5),
+            hot,
+        ),
+        field(
+            "risk.fat_finger_pct",
+            rails,
+            "pct",
+            texts(["0.01", "1.00", "0.20"]),
+            ["100.00", "global", "HOT"],
+        ),
+        of_venue("ibkr", 200),
+        of_venue("tastytrade", 30),
+        field(
             "backups.keep",
             "Updates & Backups",
             "int",
             count(3, 90, 14),
-            hot
+            hot,
         ),
         field(
             "owner.session_hours",
             "Owner Profile",
             "int",
             count(1, 24, 12),
-            hot
+            hot,
         ),
     ]);
     let found = page.request("config.schema", json!({}))?;
@@ -478,12 +683,152 @@ pub fn t_api_068_config_apply<T: Transport>() -> Result<(), Failure> {
     same(&page.apply(7, hash)?, no_draft(hash))
 }
 
+/// What the check says of a change of `backups.keep`, in answer to command `n`.
+fn checked(n: u32, hash: Option<&str>, [old, new]: [i64; 2], problem: Option<&str>) -> Value {
+    let takes_effect = problem.is_none().then_some("NOW");
+    json!({
+        "command_id": id(n), "base": 1, "draft_hash": hash, "valid": problem.is_none(),
+        "fields": [{
+            "field": "backups.keep", "old": old, "new": new, "problem": problem,
+            "takes_effect": takes_effect, "reauth": null,
+        }],
+        "left_out": [], "strategies": [],
+    })
+}
+
+pub fn t_api_067_config_validate<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::open("t-api-067")?;
+    let check =
+        |page: &mut Page<T>, n: u32, body: Value| page.request("config.validate", command(n, body));
+    let of_15 = json!({"draft_hash": DRAFT_15});
+    same(&check(&mut page, 1, of_15.clone())?, no_draft(DRAFT_15))?;
+    page.save(2, json!({"backups.keep": 15}))?;
+    let found = check(&mut page, 3, of_15.clone())?;
+    same(&found, checked(3, Some(DRAFT_15), [14, 15], None))?;
+    // Nothing has changed, and the draft is held still.
+    page.section_is(1, 14)?;
+    // The way back to a version is checked before it is taken, with what the owner has corrected.
+    let back = json!({"rollback_to": 1, "values": {"backups.keep": 16}});
+    same(
+        &check(&mut page, 4, back)?,
+        checked(4, None, [14, 16], None),
+    )?;
+    let missing = json!({"rollback_to": 7, "values": {}});
+    same(
+        &check(&mut page, 5, missing)?,
+        unknown("settings version", "7"),
+    )?;
+    same(&page.apply(6, DRAFT_15)?, accepted(6))?;
+
+    let mut page = Page::<T>::open("t-api-067-refused")?;
+    let saved = page.save(1, json!({"backups.keep": 2}))?;
+    let hash = is_text(part(&saved, "/draft_hash"))?;
+    let found = check(&mut page, 2, json!({"draft_hash": hash}))?;
+    let problem = "2 is outside the bounds 3 to 90";
+    same(&found, checked(2, Some(hash), [14, 2], Some(problem)))?;
+    // A draft that failed the check is held no longer.
+    same(&page.apply(3, hash)?, no_draft(hash))
+}
+
+pub fn t_api_069_config_rollback<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::open("t-api-069")?;
+    page.change(1, 15)?;
+    let back = |page: &mut Page<T>, n: u32, version: u64, base: u64| {
+        let body = json!({"version": version, "values": {}, "base": base});
+        page.request("config.rollback", command(n, body))
+    };
+    // The owner has seen the check of another latest version.
+    let other = unknown("settings version", "1");
+    same(&back(&mut page, 3, 1, 1)?, other)?;
+    let missing = unknown("settings version", "9");
+    same(&back(&mut page, 4, 9, 2)?, missing)?;
+    page.section_is(2, 15)?;
+    same(&back(&mut page, 5, 1, 2)?, accepted(5))?;
+    // It is a new version with the values of the first.
+    page.section_is(3, 14)?;
+    same(&back(&mut page, 5, 1, 2)?, accepted(5))?;
+    page.section_is(3, 14)
+}
+
+pub fn t_api_070_config_versions<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::open("t-api-070")?;
+    page.change(1, 15)?;
+    let found = page.request("config.versions", json!({}))?;
+    let part_of = |index: usize, name: &str| part(&found, &format!("/versions/{index}/{name}"));
+    let version = |index: usize, number: u64, cause: &str, changes: Value| {
+        let applied = is_text(part_of(index, "applied"))?;
+        // In New York. The text of the moment itself is checked where the time is given.
+        let has_zone = ["-05:00", "-04:00"]
+            .iter()
+            .any(|zone| applied.ends_with(zone));
+        if applied.len() != 25 || !has_zone {
+            return Err(different("a time of New York", &applied.into()));
+        }
+        Ok(json!({
+            "version": number, "cause": cause,
+            "applied_ts_ns": is_time(part_of(index, "applied_ts_ns"))?,
+            "applied": applied,
+            "changes": changes,
+        }))
+    };
+    let change = json!([{"field": "backups.keep", "old": 14, "new": 15, "reason": null}]);
+    let expected = [
+        version(0, 2, "OWNER_EDIT", change)?,
+        version(1, 1, "DEFAULTS", json!([]))?,
+    ];
+    same(&found, json!({"versions": expected}))
+}
+
+pub fn t_api_071_config_export<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::open("t-api-071")?;
+    page.change(1, 15)?;
+    let found = page.request("config.export", json!({}))?;
+    let bundle = is_text(part(&found, "/bundle"))?;
+    same(&found, json!({"bundle": bundle}))?;
+    let bundle = read(Ok(bundle.to_owned()))?;
+    same(part(&bundle, "/format"), "intellect-settings".into())?;
+    same(part(&bundle, "/format_version"), 1.into())?;
+    is_text(part(&bundle, "/build"))?;
+    is_text(part(&bundle, "/sha256"))?;
+    same(part(&bundle, "/values/backups.keep"), 15.into())
+}
+
+pub fn t_api_072_config_import<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::open("t-api-072")?;
+    page.change(1, 15)?;
+    let exported = page.request("config.export", json!({}))?;
+    let bundle = is_text(part(&exported, "/bundle"))?;
+    page.change(3, 16)?;
+    let import = |page: &mut Page<T>, n: u32, bundle: &str| {
+        page.request(
+            "config.import",
+            command(n, json!({"bundle": bundle, "values": {}})),
+        )
+    };
+    let found = import(&mut page, 5, bundle)?;
+    let hash = is_text(part(&found, "/draft_hash"))?;
+    same(&found, json!({"command_id": id(5), "draft_hash": hash}))?;
+    // It is a draft and nothing more until it is applied.
+    page.section_is(3, 16)?;
+    let damaged = import(&mut page, 6, &bundle.replace(":15", ":17"))?;
+    let problem = "the file was changed after Intellect wrote it. Use the one that was exported, \
+                   or export again";
+    let message = "This file is not a complete settings export of Intellect, or it was damaged. \
+                   Nothing was changed. Choose another file, or export the settings again";
+    let evidence = json!({"problem": problem});
+    is_refusal(&damaged, "BUNDLE_NOT_READABLE", message, evidence)?;
+    same(&page.apply(7, hash)?, accepted(7))?;
+    page.section_is(4, 15)
+}
+
 pub fn t_api_165_topic_config<T: Transport>() -> Result<(), Failure> {
     let mut page = Page::<T>::open("t-api-165")?;
     let snapshot = |version: u64| json!({"version": version, "waiting": []});
-    let rejected = |problem: &str| {
+    // Each outcome names the command that it answers.
+    let rejected = |n: u32, problem: &str| {
         json!({
             "state": "REJECTED",
+            "command_id": id(n),
             "reason_code": "CONFIG_VALIDATION_FAILED",
             "evidence": {
                 "target": "config",
@@ -502,22 +847,22 @@ pub fn t_api_165_topic_config<T: Transport>() -> Result<(), Failure> {
     is_event(&first, "snapshot", seq, snapshot(1))?;
 
     page.change(1, 15)?;
-    let is_applied = |event: &Value, seq: u64, version: u64, waiting: &Value| {
+    let is_applied = |event: &Value, seq: u64, n: u32, version: u64, waiting: &Value| {
         let applied_ts_ns = is_time(part(event, "/data/applied_ts_ns"))?;
         let applied = json!({
-            "state": "APPLIED", "version": version, "applied_ts_ns": applied_ts_ns,
-            "waiting": waiting,
+            "state": "APPLIED", "command_id": id(n), "version": version,
+            "applied_ts_ns": applied_ts_ns, "waiting": waiting,
         });
         is_event(event, "delta", seq, applied)
     };
-    is_applied(&page.next_event()?, seq + 1, 2, &json!([]))?;
+    is_applied(&page.next_event()?, seq + 1, 2, 2, &json!([]))?;
 
     // The same apply again and an apply that is refused have no outcome: the next number is that of
     // the next outcome.
     same(&page.apply(2, DRAFT_15)?, accepted(2))?;
     same(&page.apply(3, "none")?, no_draft("none"))?;
     page.change(4, 2)?;
-    let outside = rejected("2 is outside the bounds 3 to 90");
+    let outside = rejected(5, "2 is outside the bounds 3 to 90");
     is_event(&page.next_event()?, "delta", seq + 2, outside)?;
 
     page.done(json!({"op": "resync", "topic": "config"}))?;
@@ -532,7 +877,7 @@ pub fn t_api_165_topic_config<T: Transport>() -> Result<(), Failure> {
     // A draft can hold a value of any type. The check refuses it for a setting of another type.
     for (n, seq, wrong) in [(8, seq + 4, json!("15")), (10, seq + 5, json!([]))] {
         page.change(n, wrong)?;
-        let other_type = rejected("the setting does not take such a value");
+        let other_type = rejected(n + 1, "the setting does not take such a value");
         is_event(&page.next_event()?, "delta", seq, other_type)?;
         page.section_is(3, 16)?;
     }
@@ -545,7 +890,7 @@ pub fn t_api_165_topic_config<T: Transport>() -> Result<(), Failure> {
     let waiting = json!([{
         "field": id, "in_force": 10, "value": 5, "version": 4, "waits_for": "RESTART",
     }]);
-    is_applied(&page.next_event()?, seq + 6, 4, &waiting)?;
+    is_applied(&page.next_event()?, seq + 6, 13, 4, &waiting)?;
     page.done(json!({"op": "resync", "topic": "config"}))?;
     let state = json!({"version": 4, "waiting": waiting});
     is_event(&page.next_event()?, "snapshot", seq + 6, state)?;
@@ -555,6 +900,185 @@ pub fn t_api_165_topic_config<T: Transport>() -> Result<(), Failure> {
 }
 
 /// The sample day is the market of this build. It has nothing of SPY and QQQ (33 §5).
+pub fn t_api_178_owner_finish_setup<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::start("t-api-178")?;
+    page.create_owner()?;
+    page.done(subscribe(&["mode"]))?;
+    let (seq, data) = numbered(&page.next_event()?, "mode", "snapshot")?;
+    same(&data, modes(false, false))?;
+    let finish = |n: u32, show_again: bool| command(n, json!({"show_again": show_again}));
+    let name = "owner.finish_setup";
+    same(&page.request(name, finish(11, true))?, accepted(11))?;
+    // No paper account is linked, so paper goes on without one.
+    let mut on_the_simulator = modes(true, false);
+    if let Some(route) = on_the_simulator.pointer_mut("/manual_route/paper") {
+        *route = json!("SIM");
+    }
+    let found = page.next_event()?;
+    is_event(&found, "mode", "delta", seq + 1, on_the_simulator.clone())?;
+    // The list can come back at every start, and leaving it again changes no mode.
+    same(&page.request(name, finish(12, false))?, accepted(12))?;
+    same(&page.request("mode.get", json!({}))?, on_the_simulator)?;
+    let found = page.request("safety.state", json!({}))?;
+    same(&found, degraded(&[ReasonCode::PlatformNotReady]))
+}
+
+pub fn t_api_009_mode_get<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::open("t-api-009")?;
+    let get = json!({});
+    same(&page.request("mode.get", get.clone())?, modes(false, false))?;
+    page.logout(1)?;
+    is_not_logged_in(&page.request("mode.get", get)?, "mode.get")
+}
+
+pub fn t_api_011_mode_set_dry_run<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::open("t-api-011")?;
+    let set = "mode.set_dry_run";
+    let body = |environment: &str, enabled: bool, confirm: bool| json!({"environment": environment, "enabled": enabled, "confirm": confirm});
+    // On asks nothing.
+    let on = json!({"environment": "paper", "enabled": true});
+    same(&page.request(set, command(1, on))?, accepted(1))?;
+    same(
+        &page.request(set, command(2, body("live", true, false)))?,
+        accepted(2),
+    )?;
+    same(&page.request("mode.get", json!({}))?, modes(true, false))?;
+
+    // No account is linked, so no order could go anywhere else.
+    let entry = ReasonCode::VenueNotReady.entry().text;
+    for (n, environment, account) in [
+        (3, "paper", "The paper account"),
+        (4, "live", "The live account"),
+    ] {
+        let found = page.request(set, command(n, body(environment, false, true)))?;
+        let message = entry
+            .replace("{venue}", account)
+            .replace("{state}", "not linked");
+        let evidence = json!({"venue": account, "state": "not linked"});
+        is_refusal(&found, "VENUE_NOT_READY", &message, evidence)?;
+        is_registered(&found)?;
+    }
+    // Live asks first.
+    let found = page.request(set, command(5, body("live", false, false)))?;
+    asks_first(
+        &found,
+        "Turning live Dry Run off",
+        "LIVE",
+        "AUTO: REAL ORDERS",
+    )?;
+    same(&page.request("mode.get", json!({}))?, modes(true, false))
+}
+
+pub fn t_api_012_mode_set_kill_switch<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::open("t-api-012")?;
+    let set = "mode.set_kill_switch";
+    let engage = json!({"engaged": true});
+    same(&page.request(set, command(1, engage))?, accepted(1))?;
+    same(&page.request("mode.get", json!({}))?, modes(false, true))?;
+    let found = page.request(set, command(2, json!({"engaged": false})))?;
+    let action = "Releasing the kill switch";
+    asks_first(&found, action, "PAPER", "AUTO: PAPER ORDERS")?;
+    same(&page.request("mode.get", json!({}))?, modes(false, true))?;
+    let release = json!({"engaged": false, "confirm": true});
+    same(&page.request(set, command(3, release))?, accepted(3))?;
+    same(&page.request("mode.get", json!({}))?, modes(false, false))
+}
+
+pub fn t_api_144_topic_mode<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::open("t-api-144")?;
+    page.done(subscribe(&["mode"]))?;
+    let (seq, data) = numbered(&page.next_event()?, "mode", "snapshot")?;
+    same(&data, modes(false, false))?;
+    let engage = command(1, json!({"engaged": true}));
+    same(&page.request("mode.set_kill_switch", engage)?, accepted(1))?;
+    let found = page.next_event()?;
+    is_event(&found, "mode", "delta", seq + 1, modes(false, true))?;
+    page.done(json!({"op": "resync", "topic": "mode"}))?;
+    let found = page.next_event()?;
+    is_event(&found, "mode", "snapshot", seq + 1, modes(false, true))?;
+    page.done(json!({"op": "unsubscribe", "topics": ["mode"]}))?;
+    page.is_not_subscribed("mode")?;
+    page.logout(2)?;
+    is_not_logged_in(&page.call(subscribe(&["mode"]))?, "subscribe")
+}
+
+pub fn t_api_121_safety_state<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::open("t-api-121")?;
+    let found = page.request("safety.state", json!({}))?;
+    same(&found, degraded(&[ReasonCode::PlatformNotReady]))?;
+    let engage = command(1, json!({"engaged": true}));
+    same(&page.request("mode.set_kill_switch", engage)?, accepted(1))?;
+    let both = [ReasonCode::KillSwitch, ReasonCode::PlatformNotReady];
+    let found = page.request("safety.state", json!({}))?;
+    same(&found, degraded(&both))
+}
+
+pub fn t_api_122_safety_resume<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::open("t-api-122")?;
+    // Nothing has halted, so there is nothing to end, with a password or without one.
+    let password = json!({"reauth": {"password": PASSWORD}});
+    for (n, body) in [(1, password), (2, json!({}))] {
+        let found = page.request("safety.resume", command(n, body))?;
+        same(&found, unknown("halt", "HALTED"))?;
+        is_registered(&found)?;
+    }
+    let found = page.request("safety.state", json!({}))?;
+    same(&found, degraded(&[ReasonCode::PlatformNotReady]))
+}
+
+pub fn t_api_145_topic_safety<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::open("t-api-145")?;
+    page.done(subscribe(&["safety"]))?;
+    let (seq, data) = numbered(&page.next_event()?, "safety", "snapshot")?;
+    same(&data, degraded(&[ReasonCode::PlatformNotReady]))?;
+    let engage = command(1, json!({"engaged": true}));
+    same(&page.request("mode.set_kill_switch", engage)?, accepted(1))?;
+    let both = || degraded(&[ReasonCode::KillSwitch, ReasonCode::PlatformNotReady]);
+    is_event(&page.next_event()?, "safety", "delta", seq + 1, both())?;
+    page.done(json!({"op": "resync", "topic": "safety"}))?;
+    is_event(&page.next_event()?, "safety", "snapshot", seq + 1, both())?;
+    page.done(json!({"op": "unsubscribe", "topics": ["safety"]}))?;
+    page.is_not_subscribed("safety")
+}
+
+/// The modes of a new install, with the two that can change in it.
+fn modes(paper_dry_run: bool, kill_switch: bool) -> Value {
+    json!({
+        "environment": "paper",
+        "dry_run": {"paper": paper_dry_run, "live": true},
+        "manual_route": {"paper": "ACCOUNT", "live": "SIM"},
+        "kill_switch": kill_switch,
+    })
+}
+
+/// The safety state while these block the whole platform.
+fn degraded(codes: &[ReasonCode]) -> Value {
+    let blocks = codes.iter().map(|code| {
+        let message = code.entry().text;
+        json!({"scope": "PLATFORM", "reason_code": code.to_string(), "message": message})
+    });
+    let blocks: Vec<_> = blocks.collect();
+    json!({"state": "DEGRADED", "blocks": blocks, "halt": null})
+}
+
+fn asks_first(
+    found: &Value,
+    action: &str,
+    environment: &str,
+    auto_orders: &str,
+) -> Result<(), Failure> {
+    let message = format!(
+        "{action} lets new entries start again ({environment}, {auto_orders}, 0 active \
+         strategies). Confirm it, or leave it as it is"
+    );
+    let evidence = json!({
+        "action": action, "environment": environment, "auto_orders": auto_orders,
+        "active_strategies": 0,
+    });
+    is_refusal(found, "CONFIRMATION_REQUIRED", &message, evidence)?;
+    is_registered(found)
+}
+
 pub fn t_api_020_market_quotes<T: Transport>() -> Result<(), Failure> {
     let mut page = Page::<T>::open_market("t-api-020")?;
     // In the order in which they are asked for.
@@ -967,13 +1491,26 @@ pub fn t_apireq_010_every_operation<T: Transport>() -> Result<(), Failure> {
         "T-API-005",
         "T-API-001",
         "T-API-180",
+        "T-API-178",
         "T-API-002",
         "T-API-003",
         "T-API-064",
         "T-API-065",
         "T-API-066",
+        "T-API-067",
         "T-API-068",
+        "T-API-069",
+        "T-API-070",
+        "T-API-071",
+        "T-API-072",
         "T-API-165",
+        "T-API-009",
+        "T-API-011",
+        "T-API-012",
+        "T-API-144",
+        "T-API-121",
+        "T-API-122",
+        "T-API-145",
         "T-API-020",
         "T-API-021",
         "T-API-022",
@@ -986,7 +1523,23 @@ pub fn t_apireq_010_every_operation<T: Transport>() -> Result<(), Failure> {
         "T-API-026",
         "T-API-147",
         "T-API-148",
-        "T-API-149"
+        "T-API-149",
+        "T-API-098",
+        "T-API-099",
+        "T-API-179",
+        "T-API-100",
+        "T-API-101",
+        "T-API-102",
+        "T-API-103",
+        "T-API-104",
+        "T-API-119",
+        "T-API-105",
+        "T-API-108",
+        "T-API-109",
+        "T-API-110",
+        "T-API-111",
+        "T-API-112",
+        "T-API-160"
     ]);
     same(&OPERATIONS.iter().map(|o| o.test_id).collect(), tested)?;
     for is_locked in [true, false] {
@@ -1085,6 +1638,41 @@ pub fn t_a_018_refusals<T: Transport>() -> Result<(), Failure> {
             command(1, json!({"section": section, "draft_hash": DRAFT_15})),
             "body",
         ),
+        ("config.validate", command(1, json!({})), "body"),
+        // A check is of a draft or of a rollback, and never of both.
+        (
+            "config.validate",
+            command(
+                1,
+                json!({"draft_hash": DRAFT_15, "rollback_to": 1, "values": {}}),
+            ),
+            "body",
+        ),
+        // Without the version that the owner compared with.
+        (
+            "config.rollback",
+            command(1, json!({"version": 1, "values": {}})),
+            "body",
+        ),
+        ("config.versions", json!({"more": 1}), "request"),
+        ("config.export", json!({"more": 1}), "request"),
+        ("config.import", command(1, json!({"values": {}})), "body"),
+        ("owner.finish_setup", command(1, json!({})), "body"),
+        ("mode.get", json!({"environment": "paper"}), "request"),
+        ("safety.state", json!({"more": 1}), "request"),
+        // A Dry Run command that does not say on or off was once taken for "on" (L-18).
+        (
+            "mode.set_dry_run",
+            command(1, json!({"environment": "live"})),
+            "body",
+        ),
+        (
+            "mode.set_dry_run",
+            command(1, json!({"environment": "both", "enabled": true})),
+            "body",
+        ),
+        ("mode.set_kill_switch", command(1, json!({})), "body"),
+        ("safety.resume", command(1, json!({"reauth": {}})), "body"),
         ("market.quotes", json!({}), "request"),
         ("market.quotes", json!({"symbols": "SPX"}), "request"),
         ("market.expiries", json!({"symbols": ["SPX"]}), "request"),
@@ -1122,6 +1710,41 @@ pub fn t_a_018_refusals<T: Transport>() -> Result<(), Failure> {
             "tracking.market_context",
             json!({"symbols": ["SPX"]}),
             "request",
+        ),
+        ("studio.catalogue", json!({"version": 1}), "request"),
+        ("studio.templates", json!({"kind": "SCANNER"}), "request"),
+        ("studio.definitions", json!({"state": "LIVE"}), "request"),
+        ("studio.definition", json!({}), "request"),
+        ("studio.archive_impact", json!({"id": 1}), "request"),
+        (
+            "studio.create",
+            command(1, json!({"template": "x", "name": "Mine"})),
+            "body",
+        ),
+        ("studio.duplicate", command(1, json!({})), "body"),
+        (
+            "studio.save_draft",
+            command(1, json!({"id": "x", "base_version": null, "body": {}})),
+            "body",
+        ),
+        ("studio.rename", command(1, json!({"id": "x"})), "body"),
+        (
+            "studio.discard_draft",
+            command(1, json!({"id": "x", "version": 1})),
+            "body",
+        ),
+        ("studio.validate", command(1, json!({"id": "x"})), "body"),
+        (
+            "studio.pause",
+            command(1, json!({"id": "x", "version": "1"})),
+            "body",
+        ),
+        ("studio.resume", command(1, json!({"id": "x"})), "body"),
+        ("studio.archive", command(1, json!({"ids": []})), "body"),
+        (
+            "studio.restore",
+            command(1, json!({"id": "x", "password": PASSWORD})),
+            "body",
         ),
     ] {
         let found = page.request(operation, request)?;

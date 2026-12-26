@@ -521,7 +521,10 @@ impl Row<'_> {
         let kind = EventType::from_row(self.event_type, self.schema_version)?;
         let event = match (kind, self.schema_version) {
             // It ends before the sells that are too many, so it is read as one that names none.
-            (EventType::ProtectionChanged, 1) => decoded(kind, &[self.payload, &[0]].concat())?,
+            // The one of a shield ends before the word that its excursion is whole, so it is not.
+            (EventType::ProtectionChanged | EventType::ShieldStateChanged, 1) => {
+                decoded(kind, &[self.payload, &[0]].concat())?
+            }
             _ => decoded(kind, self.payload)?,
         };
         let linked = |id: Option<&[u8; 16]>| id.map(|id| LinkedId::from_bytes(*id)).transpose();
@@ -1199,6 +1202,48 @@ mod tests {
         // Computed outside this program, from the wire format of `postcard` and the polynomial.
         assert_eq!(row(Some(&id), None), 0xbcc3_eb99);
         assert_eq!(row(None, Some(&id)), 0xe956_343d);
+    }
+
+    /// 10 §2: a record of a shield from before the word that its excursion is whole does not say
+    /// that it is.
+    #[test]
+    fn a_record_of_a_shield_of_the_first_version_has_an_excursion_that_may_lack_a_price() {
+        let first = [
+            &uuid(5)[..],                            // the trade
+            b"\x06",                                 // EXITING
+            b"\x01\x80\xd0\x86\x03\x01",             // the price it was judged at, a mark
+            b"\x01\xe0\xcb\xfa\x03\x80\xd0\x86\x03", // the highest and the lowest price
+            b"\x00",                                 // no adjustment
+        ]
+        .concat();
+        let id = uuid(1);
+        let read = |schema_version, payload: &[u8]| {
+            let row = Row {
+                seq: 1,
+                event_id: &id,
+                stream: "acct:sim:SIM1:paper",
+                stream_seq: 1,
+                event_type: 24,
+                schema_version,
+                ts_ns: 1_000,
+                mono_ns: -5,
+                causation_id: None,
+                correlation_id: None,
+                idempotency_key: &[9; 32],
+                payload,
+            };
+            row.record().map(|record| record.event)
+        };
+        let Ok(Event::ShieldStateChanged(changed)) = read(1, &first) else {
+            panic!("version 1 is not read");
+        };
+        assert_eq!(changed.state.to_string(), "EXITING");
+        assert!(changed.excursion.is_some() && !changed.excursion_is_whole);
+        // The same words of today end with it, and never without it.
+        let second = [&first[..], b"\x00"].concat();
+        assert_eq!(read(2, &second), Ok(Event::ShieldStateChanged(changed)));
+        assert!(matches!(read(2, &first), Err(RecordError::Payload(_))));
+        assert_eq!(read(1, &second), Err(RecordError::LeftOver(1)));
     }
 
     /// 10 §2: a record of protection from before the sells that are too many were named names none

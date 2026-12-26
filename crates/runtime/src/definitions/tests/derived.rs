@@ -153,24 +153,24 @@ fn needed(desk: &Desk, held: &[ContractId]) -> Sets {
 }
 
 /// The same numbers in every run (xorshift).
-struct Dice(u64);
+pub(super) struct Dice(pub(super) u64);
 
 impl Dice {
-    fn roll(&mut self, sides: usize) -> usize {
+    pub(super) fn roll(&mut self, sides: usize) -> usize {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
         usize::try_from(self.0 >> 33).unwrap() % sides
     }
 
-    fn one_of<'a, T>(&mut self, all: &'a [T]) -> &'a T {
+    pub(super) fn one_of<'a, T>(&mut self, all: &'a [T]) -> &'a T {
         &all[self.roll(all.len())]
     }
 }
 
 /// Changes the body of a scanner or a strategy in one or more places. Not every change can be
 /// applied.
-fn shake(body: &mut Value, scanners: &[String], dice: &mut Dice) {
+pub(super) fn shake(body: &mut Value, scanners: &[String], dice: &mut Dice) {
     let level = |look_at: &str, time_frame: &str| {
         json!({"type": "price_level", "look_at": look_at, "time_frame": time_frame,
             "relation": "above", "level": "10"})
@@ -483,7 +483,7 @@ fn t_fsm_206_after_a_crash_at_any_record_the_states_and_the_plan_agree() {
         let stored = &life[..ends];
         let mut states = Registry::default();
         for record in stored {
-            states.learn(&record.event).unwrap();
+            states.learn(record.ts_ns, &record.event).unwrap();
         }
         let last = states.plan().cloned();
         let desk = Desk::with(&format!("crash-{ends}"), stored);

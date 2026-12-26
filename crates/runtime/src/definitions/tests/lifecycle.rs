@@ -203,7 +203,7 @@ fn a_pause_and_a_resume_are_refused_in_any_other_state_and_for_any_other_version
     assert_eq!(refused, active);
     let refused = unchanged_by(&mut desk, Resume, CALL, |desk| {
         let command = desk.send(stale(3));
-        desk.own.resume(command, Capacity::NoLimit, &[])
+        desk.own.resume(command, Ok(()), Capacity::NoLimit, &[])
     });
     assert_eq!(refused, no_such("version", "3"));
     // "The second sees the state that the first produced" (12 §9.5).
@@ -304,6 +304,50 @@ fn an_apply_needs_the_preview_of_this_very_draft() {
     desk.apply(CALL).unwrap();
 }
 
+/// Only a preview shows the owner what the draft would do (12 §9.5).
+#[test]
+fn a_check_of_the_draft_is_no_preview() {
+    let mut desk = Desk::new("check-no-preview");
+    desk.made(template(CALL));
+    desk.check(CALL, 1).unwrap();
+    let asked = StudioApply {
+        id: CALL.to_owned(),
+        draft_hash: hex(&desk.one(CALL).draft().unwrap().body_hash()),
+        base_version: None,
+    };
+    let refused = refusal(desk.sent_apply(asked));
+    assert_eq!(refused, json!(["PREVIEW_REQUIRED", {"id": CALL}]));
+    assert_eq!(desk.stands(CALL).0, Draft);
+}
+
+/// 16 §7: in a halt nothing new comes into the plan. A pause and an archive only take from it.
+#[test]
+fn an_apply_and_a_resume_need_what_the_table_permits() {
+    let halted = || {
+        let cause = EvidenceValue::Text("ledger_unbalanced_entries".to_owned());
+        let evidence = [("halt_reason", cause)];
+        Err(Reason::new(ReasonCode::HaltedResumeRequired, evidence))
+    };
+    let expected = json!(["HALTED_RESUME_REQUIRED", {"halt_reason": "ledger_unbalanced_entries"}]);
+    let mut desk = with_a_strategy("not-permitted");
+    desk.pause(CALL).unwrap();
+    edited(&mut desk, PUT, 90);
+    let resume = |desk: &mut Desk| {
+        let asked = desk.shown(CALL);
+        let command = desk.send(asked);
+        desk.own.resume(command, halted(), Capacity::NoLimit, &[])
+    };
+    let apply = |desk: &mut Desk| {
+        let asked = desk.previewed(PUT);
+        let command = desk.send(asked);
+        desk.own.apply(command, halted(), Capacity::NoLimit, &[])
+    };
+    let refused = unchanged_by(&mut desk, LifecycleCommand::Resume, CALL, resume);
+    assert_eq!(refused, expected);
+    let refused = unchanged_by(&mut desk, LifecycleCommand::Apply, PUT, apply);
+    assert_eq!(refused, expected);
+}
+
 /// T-FSM-208: a scanner that is a draft, or archived, runs in no strategy.
 #[test]
 fn a_strategy_is_applied_only_with_scanners_that_are_in_force() {
@@ -354,8 +398,7 @@ fn a_scanner_that_a_strategy_hears_keeps_its_instrument_and_its_side() {
         assert_eq!(refused, expected);
         // The check of the draft says it before the preview.
         let draft = desk.one(CALL).draft().unwrap().version.get();
-        let checked = desk.own.validate(&draft_of(CALL, draft));
-        assert_eq!(refusal(checked), expected);
+        assert_eq!(refusal(desk.check(CALL, draft)), expected);
         // Whether the scanner or the strategies are paused changes nothing.
         for paused in [CALL, BOTH, &other] {
             desk.pause(paused).unwrap();
@@ -442,29 +485,29 @@ fn an_apply_and_a_resume_are_refused_when_the_provider_cannot_carry_the_plan() {
     let refused = unchanged_by(&mut desk, apply, spy, |desk| {
         let asked = desk.previewed(spy);
         let command = desk.send(asked);
-        desk.own.apply(command, of(83), &held)
+        desk.own.apply(command, Ok(()), of(83), &held)
     });
     assert_eq!(refused, exceeded);
     let asked = desk.previewed(spy);
     let command = desk.send(asked);
-    desk.own.apply(command, of(84), &held).unwrap();
+    desk.own.apply(command, Ok(()), of(84), &held).unwrap();
 
     // A pause is never refused, and an edit of what is paused starts nothing.
     desk.pause(spy).unwrap();
     edited(&mut desk, spy, 90);
     let asked = desk.previewed(spy);
     let command = desk.send(asked);
-    desk.own.apply(command, of(1), &held).unwrap();
+    desk.own.apply(command, Ok(()), of(1), &held).unwrap();
     let resume = LifecycleCommand::Resume;
     let refused = unchanged_by(&mut desk, resume, spy, |desk| {
         let asked = desk.shown(spy);
         let command = desk.send(asked);
-        desk.own.resume(command, of(83), &held)
+        desk.own.resume(command, Ok(()), of(83), &held)
     });
     assert_eq!(refused, exceeded);
     let asked = desk.shown(spy);
     let command = desk.send(asked);
-    desk.own.resume(command, of(84), &held).unwrap();
+    desk.own.resume(command, Ok(()), of(84), &held).unwrap();
 }
 
 /// A strategy waits while this build cannot read a scanner that it hears. The repair of that scanner
@@ -499,7 +542,7 @@ fn a_repair_that_brings_a_strategy_back_is_refused_when_the_provider_cannot_carr
             subscriptions,
             of_a_chain: 80,
         };
-        desk.own.apply(command, capacity, &[])
+        desk.own.apply(command, Ok(()), capacity, &[])
     };
     let apply = LifecycleCommand::Apply;
     let refused = unchanged_by(&mut desk, apply, call, |desk| applied(desk, 80));

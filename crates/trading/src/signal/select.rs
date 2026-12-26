@@ -7,7 +7,7 @@ mod tests;
 use super::eval::not_valid;
 use super::scan::{Gated, instrument, mid, name, side, text};
 use intellect_core::config::VixBucket;
-use intellect_core::contract::{OptionSeries, Right};
+use intellect_core::contract::{ContractId, OptionSeries, Right};
 use intellect_core::enums::{FeedQuality, Shield};
 use intellect_core::id::{ConfigVersion, DecisionId};
 use intellect_core::market_types::{
@@ -243,14 +243,6 @@ fn price(
     series: &OptionSeries,
     rules: &EntryRules,
 ) -> Result<[Px; 2], Reason> {
-    let refused = |state: &dyn fmt::Display, cause: &str| {
-        let evidence = [
-            ("contract", text(&strike.contract)),
-            ("state", text(state)),
-            ("cause", text(cause)),
-        ];
-        Reason::new(ReasonCode::QuoteNotQualified, evidence)
-    };
     let missing = Unqualified::SideMissing;
     let quote = match rules.basis {
         EntryBasis::Bid => strike.quote.bid.map(|side| side.value.price),
@@ -258,7 +250,7 @@ fn price(
         EntryBasis::Mid => mid(strike),
     };
     let quote = strike.qualified.and(quote.ok_or(missing));
-    let quote = quote.map_err(|why| refused(&why, in_words(why)))?;
+    let quote = quote.map_err(|why| not_qualified(&strike.contract, why))?;
     let limit = |asked: Px| {
         series
             .tick_grid
@@ -269,8 +261,23 @@ fn price(
     let priced = asked.and_then(|asked| Some([asked, limit(asked)?]));
     priced.ok_or_else(|| {
         let cause = "the price for the order is below the smallest price step";
-        refused(&"PRICE_BELOW_STEP", cause)
+        refused(&strike.contract, &"PRICE_BELOW_STEP", cause)
     })
+}
+
+/// The refusal of a quote that is not good enough to act on. The trading core gives it too, before
+/// an entry leaves.
+pub fn not_qualified(contract: &ContractId, why: Unqualified) -> Reason {
+    refused(contract, &why, in_words(why))
+}
+
+fn refused(contract: &ContractId, state: &dyn fmt::Display, cause: &str) -> Reason {
+    let evidence = [
+        ("contract", text(contract)),
+        ("state", text(state)),
+        ("cause", text(cause)),
+    ];
+    Reason::new(ReasonCode::QuoteNotQualified, evidence)
 }
 
 /// A price less a part of it, rounded down. `None` when no price can hold it.

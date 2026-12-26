@@ -122,7 +122,7 @@ registry! {
     ExecutionCorrected = 21, version 1;
     LedgerEntryPosted = 22, version 1;
     ProtectionChanged = 23, version 2;
-    ShieldStateChanged = 24, version 1;
+    ShieldStateChanged = 24, version 2;
     TradeStateChanged = 25, version 1;
     AllocationChanged = 26, version 1;
     BrokerPositionObserved = 27, version 1;
@@ -199,6 +199,9 @@ pub enum ConfigCause {
     OwnerEdit,
     /// The engine made it at a start, because the latest version did not fit its build (18).
     Update,
+    /// The owner went back to an earlier version.
+    Rollback,
+    Import,
 }
 
 impl fmt::Display for ConfigCause {
@@ -207,6 +210,8 @@ impl fmt::Display for ConfigCause {
             Self::Defaults => "DEFAULTS",
             Self::OwnerEdit => "OWNER_EDIT",
             Self::Update => "UPDATE",
+            Self::Rollback => "ROLLBACK",
+            Self::Import => "IMPORT",
         })
     }
 }
@@ -556,7 +561,7 @@ mod tests {
             ("ExecutionCorrected", 21, 1),
             ("LedgerEntryPosted", 22, 1),
             ("ProtectionChanged", 23, 2),
-            ("ShieldStateChanged", 24, 1),
+            ("ShieldStateChanged", 24, 2),
             ("TradeStateChanged", 25, 1),
             ("AllocationChanged", 26, 1),
             ("BrokerPositionObserved", 27, 1),
@@ -681,6 +686,8 @@ mod tests {
             (ConfigCause::Defaults, 0, "DEFAULTS"),
             (ConfigCause::OwnerEdit, 1, "OWNER_EDIT"),
             (ConfigCause::Update, 2, "UPDATE"),
+            (ConfigCause::Rollback, 3, "ROLLBACK"),
+            (ConfigCause::Import, 4, "IMPORT"),
         ];
         for (cause, position, text) in causes {
             assert_eq!(cause as u32, position);

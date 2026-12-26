@@ -4,30 +4,34 @@
 //! A command takes effect once its records are durable. All records of one command are one item for
 //! the journal, so either all of them are stored or none.
 
+mod back;
 mod check;
 mod compile;
 mod registry;
 mod templates;
 
-pub use check::Ready;
+pub use back::{Back, Carried, StrategyBack};
+pub use check::{Ready, body_of};
 pub use compile::SetAside;
 pub use registry::{Definition, OutOfPlace, Registry};
 pub use templates::TemplateError;
 
 use crate::config_authority::InForce;
+use crate::mode_controller::{Halting, ModeController};
 use api::envelope::CommandEnvelope;
 use api::types::studio::{
-    DefinitionBody, DefinitionRequest, StudioApply, StudioCreate, StudioRename, StudioRestore,
-    StudioSaveDraft, StudioSwitch, StudioTemplate, StudioValidate,
+    DefinitionBody, DefinitionRequest, GatePresets, OnlyIfPresets, PresetConditions, SlotUse,
+    StudioApply, StudioCatalogue, StudioCreate, StudioRename, StudioRestore, StudioSaveDraft,
+    StudioSwitch, StudioTemplate, StudioValidate,
 };
 use api::types::text::Text;
 use check::{
-    Check, NO_LIMITS, Rules, all_not_valid, archived, body_of, limits_of, not_valid, problem_with,
+    Check, NO_LIMITS, Rules, all_not_valid, archived, limits_of, not_valid, problem_with,
     targets_of,
 };
 use compile::Next;
 use intellect_core::contract::ContractId;
-use intellect_core::definition::{DefinitionError, DefinitionVersion, ScannerId};
+use intellect_core::definition::{DefinitionError, DefinitionVersion};
 use intellect_core::enums::DefinitionState::{self, Active, Archived, Paused};
 use intellect_core::event::{
     DefinitionApplied, DefinitionArchived, DefinitionAuthor, DefinitionCause, DefinitionCreated,
@@ -38,17 +42,19 @@ use intellect_core::event::{
 use intellect_core::id::{CommandId, EventId, IdError, IdSource, IdempotencyKey, PayloadHash};
 use intellect_core::reason::{Evidence, EvidenceValue, Reason, ReasonCode};
 use intellect_core::time::{Clock, MonoNs, TsNs};
+use intellect_core::trading_types::HaltCause;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::sync::Arc;
 use storage::journal::{JournalError, JournalWriter};
 use storage::open::OpenError;
 use storage::paths::DataDir;
 use storage::read::{ReadError, Reader};
-use templates::{Template, blank};
-use trading::signal::eval::{Catalogue, CatalogueError, Limits, Presets, PresetsError};
+use templates::{Template, as_sent, blank};
+use trading::signal::eval::{self, Catalogue, CatalogueError, Limits, Presets, PresetsError};
 use trading::signal::plan::{Capacity, Plan};
+use trading::signal::scan::Scanner;
 
 pub struct Definitions {
     registry: Registry,
@@ -63,8 +69,11 @@ pub struct Definitions {
     ids: Box<dyn IdSource>,
     reader: Reader,
     in_force: InForce,
+    /// A fault that stops the commands halts the platform there.
+    modes: ModeController,
     /// The first answer to every key since the start.
     answers: HashMap<IdempotencyKey, Answer>,
+    outcome: Option<(DefinitionId, Outcome)>,
     /// Why every new command is refused. Only a restart clears it.
     halt: Option<Fault>,
 }
@@ -82,9 +91,25 @@ pub struct Done {
 /// A draft that can be applied as it is.
 #[derive(Debug)]
 pub struct Checked {
+    pub draft_version: DefinitionVersion,
     /// Lower-case hexadecimal, as the contract writes it.
     pub draft_hash: String,
     pub ready: Ready,
+    /// The completed bars that each scanner needs, those of a strategy or the one itself.
+    pub warmup_bars: BTreeMap<String, u32>,
+    /// `None`: no provider is linked, so nobody has said what it carries.
+    pub slot_use: Option<SlotUse>,
+}
+
+/// What a command did, as the topic `studio` tells it.
+#[derive(Debug)]
+pub enum Outcome {
+    /// The definition is new, or its state or its draft is another one.
+    Changed,
+    Renamed,
+    Checked(Checked),
+    /// By a check, or of a command that asked for another state.
+    Refused(Reason),
 }
 
 /// What every record of one command carries.
@@ -153,12 +178,13 @@ impl Definitions {
         clock: Arc<dyn Clock>,
         ids: Box<dyn IdSource>,
         in_force: InForce,
+        modes: ModeController,
         instruments: Arc<market::registry::Registry>,
     ) -> Result<Self, StartError> {
         let reader = Reader::open(dir).map_err(StartError::NotOpened)?;
         let mut registry = Registry::default();
         for (_, record) in reader.config_records().map_err(StartError::NotRead)? {
-            let learned = registry.learn(&record.event);
+            let learned = registry.learn(record.ts_ns, &record.event);
             learned.map_err(StartError::OutOfPlace)?;
         }
         let catalogue = Catalogue::shipped().map_err(StartError::Catalogue)?;
@@ -179,10 +205,20 @@ impl Definitions {
             ids,
             reader,
             in_force,
+            modes,
             answers: HashMap::new(),
+            outcome: None,
             halt: None,
         };
         own.follow_the_states().map_err(StartError::NoPlan)?;
+        for one in own.registry.all() {
+            if let Some(Reason { code, evidence }) = own.without_result(one) {
+                tracing::warn!(
+                    "{} runs, and a condition of it never gives a result: {code} {evidence:?}",
+                    one.id
+                );
+            }
+        }
         Ok(own)
     }
 
@@ -204,7 +240,8 @@ impl Definitions {
         let ran = self.registry.plan().into_iter();
         let ran = ran.flat_map(|plan| &plan.members).filter(|it| !it.paused);
         let ran: Vec<_> = ran.map(|it| it.id.clone()).collect();
-        let next = self.next(Vec::new())?;
+        let (ts_ns, mono_ns) = (self.clock.ts_ns(), self.clock.mono_ns());
+        let next = self.next(ts_ns, Vec::new())?;
         let Some(Event::PlanActivated(plan)) = next.events.last() else {
             self.take(next);
             return Ok(());
@@ -213,8 +250,8 @@ impl Definitions {
         let command = Command {
             id: None,
             key: IdempotencyKey::of(of_it.as_bytes()),
-            ts_ns: self.clock.ts_ns(),
-            mono_ns: self.clock.mono_ns(),
+            ts_ns,
+            mono_ns,
         };
         let refused = ran.into_iter().filter_map(|id| {
             let of_it = next.set_aside.iter().find(|it| it.id == id);
@@ -247,9 +284,37 @@ impl Definitions {
         &self.set_aside
     }
 
+    /// The condition of one that runs which this build cannot judge. It is a SKIP at every bar (12
+    /// §6), so what it is about can stay silent for ever, and the owner has to know.
+    pub fn without_result(&self, one: &Definition) -> Option<Reason> {
+        let runs = one.state == Active && self.set_aside.iter().all(|it| it.id != one.id);
+        let applied = one.in_force().filter(|_| runs)?;
+        check::without_result(applied, &self.rules.catalogue)
+    }
+
     /// Why no more commands are taken.
     pub fn halt(&self) -> Option<&Fault> {
         self.halt.as_ref()
+    }
+
+    /// What the editor builds its forms from.
+    pub fn catalogue(&self) -> StudioCatalogue {
+        let shown = |preset: &eval::PresetConditions| PresetConditions {
+            standard: as_sent(&preset.standard),
+            strict: as_sent(&preset.strict),
+        };
+        let presets = &self.rules.presets;
+        StudioCatalogue {
+            version: self.rules.catalogue.version().get(),
+            rules: self.rules.catalogue.rules().to_vec(),
+            presets: GatePresets {
+                only_if: OnlyIfPresets {
+                    call: shown(&presets.only_if.call),
+                    put: shown(&presets.only_if.put),
+                },
+                confirm: shown(&presets.confirm),
+            },
+        }
     }
 
     /// The templates of this build, each with the definition that was made from it last.
@@ -273,26 +338,95 @@ impl Definitions {
         shown.collect()
     }
 
-    /// Reads the draft as an apply would, and changes nothing.
-    pub fn validate(&self, draft: &StudioValidate) -> Result<Checked, Reason> {
-        let one = self.find(&draft.id)?;
-        if one.state == Archived {
-            return Err(archived([&*one]));
-        }
-        let named = |saved: &&SavedDefinition| saved.version.get() == draft.draft_version;
-        let saved = one.draft().filter(named);
-        let saved = saved.ok_or_else(|| unknown("draft", &draft.draft_version.to_string()))?;
-        Ok(Checked {
-            draft_hash: hex(&saved.body_hash()),
-            ready: self.judge(&one, saved)?,
+    /// Says what an apply of the draft would say, as an [`Outcome`], and changes nothing: it stores
+    /// nothing, and the capacity that it finds is not kept free. What is refused at once names no
+    /// draft that waits.
+    pub fn validate(
+        &mut self,
+        command: CommandEnvelope<StudioValidate>,
+        capacity: Capacity,
+        held: &[ContractId],
+    ) -> Answer {
+        let (id, key, asked) = parts(command);
+        self.once(id, key, |own, command| {
+            let one = own.changeable(&asked.id)?;
+            let named = |saved: &&SavedDefinition| saved.version.get() == asked.draft_version;
+            let draft = one.draft().filter(named);
+            let draft = draft.ok_or_else(|| unknown("draft", &asked.draft_version.to_string()))?;
+            let checked = own.checked(command, &one, draft, capacity, held);
+            let outcome = checked.map_or_else(Outcome::Refused, Outcome::Checked);
+            own.outcome = Some((one.id.clone(), outcome));
+            Ok(one.id.clone())
         })
     }
 
+    fn checked(
+        &mut self,
+        command: &Command,
+        one: &Definition,
+        draft: &SavedDefinition,
+        capacity: Capacity,
+        held: &[ContractId],
+    ) -> Result<Checked, Reason> {
+        let ready = self.judge(&self.registry, one, draft)?;
+        let applied = self.applied(one, draft)?;
+        let (_, slot_use) = self.in_the_plan(command, applied, capacity, held)?;
+        Ok(Checked {
+            draft_version: draft.version,
+            draft_hash: hex(&draft.body_hash()),
+            warmup_bars: self.warmup_bars(&one.id, &ready),
+            ready,
+            slot_use,
+        })
+    }
+
+    fn warmup_bars(&self, id: &DefinitionId, ready: &Ready) -> BTreeMap<String, u32> {
+        let bars = |scanner: &Scanner| {
+            let needs = scanner.needs().into_iter();
+            needs.map(|need| need.warmup_bars).max().unwrap_or(0)
+        };
+        let strategies = match ready {
+            Ready::Scanner(scanner) => return [(id.to_string(), bars(scanner))].into(),
+            Ready::Strategy(strategies) => strategies,
+        };
+        let heard = strategies.iter().flat_map(|own| &own.scanners);
+        let heard = heard.filter_map(|id| {
+            let id = id.to_string();
+            match self.read(self.registry.get(&id)?.in_force()?, NO_LIMITS) {
+                Ok(Ready::Scanner(scanner)) => Some((id, bars(&scanner))),
+                _ => None,
+            }
+        });
+        heard.collect()
+    }
+
+    /// Whether this restore has to be asked for the password: what is refused without it costs the
+    /// owner no try, and a command that is sent again has its answer.
+    pub fn asks_for_password(&self, key: &IdempotencyKey, id: &str) -> bool {
+        let is_archived = |one: &Arc<Definition>| one.state == Archived;
+        self.halt.is_none()
+            && !self.answers.contains_key(key)
+            && self.registry.get(id).is_some_and(is_archived)
+            && matches!(self.reader.record_by_key(key), Ok(None))
+    }
+
+    /// What the last command did. It is there once: a command that is sent again did nothing. One
+    /// that was refused and asked for no other state has only its answer.
+    pub fn take_outcome(&mut self) -> Option<(DefinitionId, Outcome)> {
+        self.outcome.take()
+    }
+
     /// Reads a draft by the limits of today, and asks whether it can take the place of what is in
-    /// force.
-    fn judge(&self, one: &Definition, draft: &SavedDefinition) -> Result<Ready, Reason> {
-        let read = self.read(draft, limits_of(&self.in_force.now()));
-        let moved = self.moved(one, draft);
+    /// force. `definitions` are those that it runs with.
+    fn judge(
+        &self,
+        definitions: &Registry,
+        one: &Definition,
+        draft: &SavedDefinition,
+    ) -> Result<Ready, Reason> {
+        let limits = limits_of(&self.in_force.now());
+        let read = self.read_among(definitions, draft, limits);
+        let moved = moved(definitions, one, draft);
         let mut problems = match &read {
             _ if moved.is_empty() => return read,
             Ok(_) => Vec::new(),
@@ -307,57 +441,22 @@ impl Definitions {
     }
 
     fn read(&self, saved: &SavedDefinition, limits: Limits) -> Result<Ready, Reason> {
+        self.read_among(&self.registry, saved, limits)
+    }
+
+    fn read_among(
+        &self,
+        definitions: &Registry,
+        saved: &SavedDefinition,
+        limits: Limits,
+    ) -> Result<Ready, Reason> {
         let check = Check {
             rules: &self.rules,
-            definitions: &self.registry,
+            definitions,
             config: &self.in_force.now(),
             limits: Some(limits),
         };
         check.read(saved)
-    }
-
-    /// A strategy trades what its scanners find. So no change of a scanner moves a strategy that is
-    /// in force to another instrument, with another settlement perhaps, or to the other side: the
-    /// owner looked at that strategy, and allowed it, where it is now. Each of them is a problem.
-    fn moved(&self, one: &Definition, draft: &SavedDefinition) -> Vec<Evidence> {
-        let (DefinitionId::Scanner(id), Some(applied)) = (&one.id, one.in_force()) else {
-            return Vec::new();
-        };
-        // As they are stored: also of a version that this build cannot read whole.
-        let [old, new] = [applied, draft]
-            .map(|saved| -> Value { serde_json::from_str(&saved.body).unwrap_or_default() });
-        let is_another = |field: &str| {
-            let new = new.get(field).filter(|new| !new.is_null());
-            new.is_some_and(|new| old.get(field) != Some(new))
-        };
-        let (field, other) = if is_another("instrument") {
-            ("instrument", "another instrument")
-        } else if is_another("direction") {
-            ("direction", "the other side")
-        } else {
-            return Vec::new();
-        };
-        let problems = self.heard_by(id).map(|(strategy, _)| {
-            let problem = format!(
-                "The strategy {} ({}) listens to this scanner, so the scanner cannot move to \
-                 {other}. Change that strategy first, or make a new scanner for {other}",
-                strategy.name, strategy.id
-            );
-            problem_with(field, &problem)
-        });
-        problems.collect()
-    }
-
-    /// The strategies that are ACTIVE or PAUSED and name this scanner, each with its version in
-    /// force.
-    fn heard_by(
-        &self,
-        scanner: &ScannerId,
-    ) -> impl Iterator<Item = (&Definition, &SavedDefinition)> {
-        let named = DefinitionTarget::Scanner(scanner.clone());
-        let in_force = self.registry.all();
-        let in_force = in_force.filter_map(|one| Some((one, one.in_force()?)));
-        in_force.filter(move |(_, applied)| applied.targets.contains(&named))
     }
 
     /// Makes a DRAFT from a template, or a blank one. A strategy template names its scanners by
@@ -389,11 +488,16 @@ impl Definitions {
         let template = template.ok_or_else(|| unknown("template", name))?;
         let mut body = template.body.clone();
         if let DefinitionBody::Strategy(strategy) = &mut body {
+            let mut missing = Vec::new();
             for scanner in &mut strategy.scanner_ids {
                 let mut made = self.registry.made_from(scanner).into_iter();
-                let last = made.rfind(|one| one.state != Archived);
-                let last = last.ok_or_else(|| unknown("scanner", scanner))?;
-                *scanner = last.id.to_string();
+                match made.rfind(|one| one.state != Archived) {
+                    Some(last) => *scanner = last.id.to_string(),
+                    None => missing.push(scanner.clone()),
+                }
+            }
+            if !missing.is_empty() {
+                return Err(self.not_made(&missing));
             }
         }
         Ok(New {
@@ -405,6 +509,21 @@ impl Definitions {
             name: template.name().to_owned(),
             body,
         })
+    }
+
+    /// The refusal of a strategy template. It names the scanners that the owner has to make first.
+    fn not_made(&self, scanners: &[String]) -> Reason {
+        let templates = self.templates.iter();
+        let missing = templates.filter(|it| scanners.iter().any(|id| id == it.id));
+        let names: Vec<_> = missing.map(|it| format!("\"{}\"", it.name())).collect();
+        let kind = match &*names {
+            [name] => format!("strategy template before its scanner {name} is made"),
+            names => {
+                let names = names.join(" and ");
+                format!("strategy template before its scanners {names} are made")
+            }
+        };
+        unknown(&kind, &scanners.join(", "))
     }
 
     /// Copies what an editor would open into a new DRAFT, and nothing else (REQ-STU-015). An
@@ -499,6 +618,7 @@ impl Definitions {
             let name = named(&asked.name)?;
             let event = Event::DefinitionRenamed(DefinitionRenamed { id, name });
             own.commit(command, &one.id, None, vec![event])?;
+            own.outcome = Some((one.id.clone(), Outcome::Renamed));
             Ok(one.id.clone())
         })
     }
@@ -526,11 +646,13 @@ impl Definitions {
     }
 
     /// Puts the draft in force as the next version, with the body that was previewed. One that is
-    /// PAUSED stays so (08 T-FSM-365). `held` are the contracts of the open trades and of the
-    /// working orders, which the provider carries too.
+    /// PAUSED stays so (08 T-FSM-365). `permitted` is what the table of 16 §7 says to a config
+    /// apply: a refusal of it is the refusal of the command. `held` are the contracts of the open
+    /// trades and of the working orders, which the provider carries too.
     pub fn apply(
         &mut self,
         command: CommandEnvelope<StudioApply>,
+        permitted: Result<(), Reason>,
         capacity: Capacity,
         held: &[ContractId],
     ) -> Answer {
@@ -544,32 +666,19 @@ impl Definitions {
                 if one.state == Archived {
                     return Err(archived([one]));
                 }
+                permitted?;
                 is_the_base(one, asked.base_version)?;
                 let draft = one.draft();
                 let draft = draft.ok_or_else(|| unknown("draft", &asked.draft_hash))?;
-                own.judge(one, draft)?;
+                own.judge(&own.registry, one, draft)?;
                 let hash = draft.body_hash();
                 let previewed = own.previewed.get(&one.id) == Some(&hash);
                 if !previewed || hex(&hash) != asked.draft_hash {
                     let id = EvidenceValue::Text(asked.id.clone());
                     return Err(Reason::new(ReasonCode::PreviewRequired, [("id", id)]));
                 }
-                let applied = Event::DefinitionApplied(DefinitionApplied {
-                    saved: SavedDefinition {
-                        version: next_version(Some(one), &one.id)?,
-                        catalogue_version: own.rules.catalogue.version().get(),
-                        derived_from: Some(draft.version),
-                        ..draft.clone()
-                    },
-                    config_version: own.in_force.now().version().number,
-                    plan_epoch: own.registry.next_epoch(),
-                });
-                let next = own.next(vec![applied]).map_err(|fault| own.stop(fault))?;
-                // An edit of what is paused starts nothing, unless a strategy waited for it.
-                let [needed, in_use] = [&next.plan, &own.plan].map(|plan| plan.derived(held));
-                if needed != in_use {
-                    capacity.carries(&needed, &in_use)?;
-                }
+                let applied = own.applied(one, draft)?;
+                let (next, _) = own.in_the_plan(command, applied, capacity, held)?;
                 own.confirm(command, &one.id, None, next)
             },
         )
@@ -589,21 +698,24 @@ impl Definitions {
     }
 
     /// Runs what was paused again, when the catalogue of this build still takes it (08 T-FSM-197).
-    /// The limits of today are not asked: they count for a draft (12 §9.10).
+    /// The limits of today are not asked: they count for a draft (12 §9.10). It puts something in
+    /// the plan, so it needs `permitted` as an apply does.
     pub fn resume(
         &mut self,
         command: CommandEnvelope<StudioSwitch>,
+        permitted: Result<(), Reason>,
         capacity: Capacity,
         held: &[ContractId],
     ) -> Answer {
         let (id, key, asked) = parts(command);
         let resume = LifecycleCommand::Resume;
         self.lifecycle(resume, id, key, &asked.id, |own, command, one| {
-            own.read(is_in(Paused, one, &asked)?, NO_LIMITS)?;
+            let paused = is_in(Paused, one, &asked)?;
+            permitted?;
+            own.read(paused, NO_LIMITS)?;
             let id = one.id.clone();
             let resumed = Event::DefinitionResumed(DefinitionResumed { id });
-            let next = own.next(vec![resumed]).map_err(|fault| own.stop(fault))?;
-            capacity.carries(&next.plan.derived(held), &own.plan.derived(held))?;
+            let (next, _) = own.in_the_plan(command, resumed, capacity, held)?;
             own.confirm(command, &one.id, None, next)
         })
     }
@@ -622,7 +734,7 @@ impl Definitions {
                     return Err(archived([one]));
                 }
                 if let DefinitionId::Scanner(scanner) = &one.id {
-                    let strategies = own.heard_by(scanner).map(|(strategy, applied)| {
+                    let strategies = own.registry.heard_by(scanner).map(|(strategy, applied)| {
                         let text = EvidenceValue::Text;
                         let version = applied.version.get().into();
                         let it = [
@@ -663,10 +775,10 @@ impl Definitions {
             key,
             &asked.id,
             |own, command, one| {
-                password?;
                 if one.state != Archived {
                     return Err(unknown("archived scanner or strategy", &asked.id));
                 }
+                password?;
                 let current = one.current();
                 let current = current.ok_or_else(|| unknown("version", &asked.id))?;
                 let body = body_of(current)?;
@@ -682,7 +794,7 @@ impl Definitions {
         )
     }
 
-    fn find(&self, id: &str) -> Result<Arc<Definition>, Reason> {
+    pub fn find(&self, id: &str) -> Result<Arc<Definition>, Reason> {
         let found = self.registry.get(id).map(Arc::clone);
         found.ok_or_else(|| unknown(ANY, id))
     }
@@ -704,6 +816,7 @@ impl Definitions {
         key: IdempotencyKey,
         first: impl FnOnce(&mut Self, &Command) -> Result<DefinitionId, Reason>,
     ) -> Answer {
+        self.outcome = None;
         if let Some(answer) = self.answers.get(&key) {
             return answer.clone();
         }
@@ -719,9 +832,13 @@ impl Definitions {
                         mono_ns: self.clock.mono_ns(),
                     };
                     let of_it = first(self, &command);
-                    of_it.map(|of_it| Done {
-                        command_id: id,
-                        id: of_it,
+                    of_it.map(|of_it| {
+                        let changed = || (of_it.clone(), Outcome::Changed);
+                        self.outcome.get_or_insert_with(changed);
+                        Done {
+                            command_id: id,
+                            id: of_it,
+                        }
                     })
                 }
             },
@@ -760,6 +877,7 @@ impl Definitions {
                     );
                 }
             }
+            own.outcome = Some((one.id.clone(), Outcome::Refused(reason.clone())));
             Err(reason)
         })
     }
@@ -779,14 +897,75 @@ impl Definitions {
         first_id: Option<EventId>,
         events: Vec<Event>,
     ) -> Result<(), Reason> {
-        let next = self.next(events).map_err(|fault| self.stop(fault))?;
+        let next = self.next(command.ts_ns, events);
+        let next = next.map_err(|fault| self.stop(fault))?;
         self.confirm(command, definition, first_id, next)
     }
 
-    fn next(&self, events: Vec<Event>) -> Result<Next, Fault> {
+    fn next(&self, at: TsNs, events: Vec<Event>) -> Result<Next, Fault> {
         let config = self.in_force.now();
-        let next = Next::of(&self.rules, &config, self.registry.clone(), events);
+        let version = config.version().number;
+        let registry = self.registry.clone();
+        let next = Next::of(&self.rules, (&config, version), registry, at, events);
         next.map_err(Fault::OutOfPlace)
+    }
+
+    /// What follows from an apply or a resume, when the provider carries it, and how many
+    /// subscriptions that takes.
+    fn in_the_plan(
+        &mut self,
+        command: &Command,
+        event: Event,
+        capacity: Capacity,
+        held: &[ContractId],
+    ) -> Result<(Next, Option<SlotUse>), Reason> {
+        let next = self.next(command.ts_ns, vec![event]);
+        let next = next.map_err(|fault| self.stop(fault))?;
+        let slot_use = self.slot_use(&next, capacity, held)?;
+        Ok((next, slot_use))
+    }
+
+    /// How many subscriptions this plan takes, when the provider carries it (REQ-STU-014). This is
+    /// the one place that asks the capacity.
+    fn slot_use(
+        &self,
+        next: &Next,
+        capacity: Capacity,
+        held: &[ContractId],
+    ) -> Result<Option<SlotUse>, Reason> {
+        let [needed, in_use] = [&next.plan, &self.plan].map(|plan| plan.derived(held));
+        // An edit of what is paused starts nothing, unless a strategy waited for it.
+        if needed != in_use {
+            capacity.carries(&needed, &in_use)?;
+        }
+        Ok(match capacity {
+            Capacity::NoLimit => None,
+            Capacity::Certified {
+                subscriptions,
+                of_a_chain,
+            } => {
+                let current = in_use.slots(of_a_chain);
+                Some(SlotUse {
+                    current,
+                    adds: needed.slots(of_a_chain).saturating_sub(current),
+                    limit: subscriptions,
+                })
+            }
+        })
+    }
+
+    /// The record that puts this draft in force as the next version, with the body that it has.
+    fn applied(&self, one: &Definition, draft: &SavedDefinition) -> Result<Event, Reason> {
+        Ok(Event::DefinitionApplied(DefinitionApplied {
+            saved: SavedDefinition {
+                version: next_version(Some(one), &one.id)?,
+                catalogue_version: self.rules.catalogue.version().get(),
+                derived_from: Some(draft.version),
+                ..draft.clone()
+            },
+            config_version: self.in_force.now().version().number,
+            plan_epoch: self.registry.next_epoch(),
+        }))
     }
 
     fn confirm(
@@ -854,6 +1033,7 @@ impl Definitions {
                 "the command is not confirmed, and no scanner and no strategy is changed until a \
                  restart: {fault}"
             );
+            self.modes.report(&fault);
             fault
         });
         fault.reason()
@@ -885,6 +1065,38 @@ fn answered(asked: CommandId, record: &Record) -> Answer {
         command_id: caused_by.unwrap_or(asked),
         id: id.clone(),
     })
+}
+
+/// A strategy trades what its scanners find. So no change of a scanner moves a strategy that is in
+/// force to another instrument, with another settlement perhaps, or to the other side: the owner
+/// looked at that strategy, and allowed it, where it is now. Each of them is a problem.
+fn moved(definitions: &Registry, one: &Definition, draft: &SavedDefinition) -> Vec<Evidence> {
+    let (DefinitionId::Scanner(id), Some(applied)) = (&one.id, one.in_force()) else {
+        return Vec::new();
+    };
+    // As they are stored: also of a version that this build cannot read whole.
+    let [old, new] = [applied, draft]
+        .map(|saved| -> Value { serde_json::from_str(&saved.body).unwrap_or_default() });
+    let is_another = |field: &str| {
+        let new = new.get(field).filter(|new| !new.is_null());
+        new.is_some_and(|new| old.get(field) != Some(new))
+    };
+    let (field, other) = if is_another("instrument") {
+        ("instrument", "another instrument")
+    } else if is_another("direction") {
+        ("direction", "the other side")
+    } else {
+        return Vec::new();
+    };
+    let problems = definitions.heard_by(id).map(|(strategy, _)| {
+        let problem = format!(
+            "The strategy {} ({}) listens to this scanner, so the scanner cannot move to {other}. \
+             Change that strategy first, or make a new scanner for {other}",
+            strategy.name, strategy.id
+        );
+        problem_with(field, &problem)
+    });
+    problems.collect()
 }
 
 /// Whether the page has seen the version that is in force. In the state DRAFT there is none.
@@ -986,14 +1198,27 @@ pub enum Fault {
 }
 
 impl Fault {
-    /// The refusal of every command after it. It names the invariant of 20 that failed.
+    /// The invariant of 20 that failed.
+    fn invariant(&self) -> HaltCause {
+        match self {
+            Self::Id(_) | Self::NoId(_) | Self::Journal(_) => HaltCause::JournalAppendFailures,
+            Self::NotRead(_) | Self::OutOfPlace(_) => HaltCause::DatabaseIntegrity,
+        }
+    }
+
+    /// The refusal of every command after it.
     fn reason(&self) -> Reason {
-        let invariant = match self {
-            Self::Id(_) | Self::NoId(_) | Self::Journal(_) => "journal_append_failures",
-            Self::NotRead(_) | Self::OutOfPlace(_) => "database_integrity",
-        };
-        let evidence = [("halt_reason", EvidenceValue::Text(invariant.to_owned()))];
+        let invariant = self.invariant().to_string();
+        let evidence = [("halt_reason", EvidenceValue::Text(invariant))];
         Reason::new(ReasonCode::HaltedResumeRequired, evidence)
+    }
+}
+
+impl Halting for Fault {
+    /// Each one stops the commands until a restart. A command that finds no room in the journal
+    /// makes no fault.
+    fn halts(&self) -> Option<HaltCause> {
+        Some(self.invariant())
     }
 }
 
@@ -1042,4 +1267,4 @@ impl fmt::Display for StartError {
 impl std::error::Error for StartError {}
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

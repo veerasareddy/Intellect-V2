@@ -39,16 +39,32 @@ function why(f: Failure): string {
   return f.refusal.reason_code === HALTED ? STOPPED : `${f.refusal.message} (${f.refusal.reason_code})`
 }
 
+/** The words of a code (05 §5). An outcome carries the code alone, and most codes say more in their problems. */
+const words = (reasonCode: string): string => (reasonCode === 'JOURNAL_BUSY'
+  ? 'This was not saved, because too much waits to be written at this moment. Nothing was changed. Try it again in a moment.'
+  : 'Nothing was changed; try it again, and if it is refused again, quit the app and start it again.')
+
 const problems = z.object({ problems: z.array(z.object({ problem: z.string() })).min(1) })
 function rejection(reasonCode: string, evidence: Readonly<Record<string, unknown>>): string {
   const read = problems.safeParse(evidence)
-  return `${read.success ? read.data.problems.map((p) => p.problem).join('; ') : 'The engine gave no reason.'} (${reasonCode})`
+  return `${read.success ? read.data.problems.map((p) => p.problem).join('; ') : words(reasonCode)} (${reasonCode})`
 }
 
-/** HALTED on the topic is not a refusal: the record may be stored, and only the next start shows it. */
-const rejected = (sent: string, reasonCode: string, evidence: Readonly<Record<string, unknown>>): Save => (reasonCode === HALTED
-  ? { kind: 'unconfirmed', sent, reason: STOPPED }
-  : { kind: 'refused', sent, reason: rejection(reasonCode, evidence) })
+/** The outcome of a command: every one but that of values that waited. */
+type Finished = Exclude<ConfigOutcome, { readonly state: 'IN_FORCE' }>
+
+/** Whether the value can be another one after it. */
+const mayChange = (outcome: ConfigOutcome): boolean => (outcome.state === 'IN_FORCE'
+  ? outcome.fields.some((taken) => taken.field === KEEP_ID)
+  : outcome.state === 'APPLIED')
+
+/** What became of the save whose apply has this outcome. */
+function finished(sent: string, outcome: Finished): Save {
+  if (outcome.state === 'APPLIED') return { kind: 'applied', sent, version: outcome.version }
+  // HALTED on the topic is not a refusal: the record may be stored, and only the next start shows it.
+  if (outcome.reason_code === HALTED) return { kind: 'unconfirmed', sent, reason: STOPPED }
+  return { kind: 'refused', sent, reason: rejection(outcome.reason_code, outcome.evidence) }
+}
 
 function cell() {
   let state: KeepState = { value: null, unread: null, lost: null, save: null }
@@ -81,36 +97,49 @@ function reader(engine: ConfigEngine, store: Cell) {
   }
 }
 
+/** An apply that was sent and has no outcome yet. The answer brings its id, and the topic can be faster: `early` is what came before it. */
+interface Applying { readonly sent: string; id: string | null; readonly early: Finished[] }
+
+/** Why this text is not sent, or null. */
+function unsendable(text: string, heard: boolean): string | null {
+  if (!/^-?\d+$/.test(text) || !Number.isSafeInteger(Number(text))) return `Nothing was sent: “${text}” is not a whole number.`
+  return heard ? null : 'Nothing was sent: the connection to the engine is not ready. Save again in a moment, or press Try again if the row offers it.'
+}
+
 /** One save at a time: the draft, its apply, and the wait for what the topic says came of it. */
 function saver(engine: ConfigEngine, store: Cell, read: () => Promise<void>) {
   let run = 0 // the save that answers may still speak for
-  let applying: string | null = null // the text whose apply was sent and has no outcome yet
+  let applying: Applying | null = null
   let timer: ReturnType<typeof setTimeout> | undefined
 
   const end = (save: Save): void => {
-    applying = null
     clearTimeout(timer)
     store.set({ save })
-  }
-  const unconfirmed = (sent: string, reason: string): void => {
-    clearTimeout(timer)
-    store.set({ save: { kind: 'unconfirmed', sent, reason } })
-    void read()
+    // An unconfirmed one still waits for its outcome: the engine says later when the record was stored after all (10 §2).
+    if (save.kind === 'unconfirmed') void read()
+    else applying = null
   }
   const apply = async (mine: number, sent: string, draftHash: string): Promise<void> => {
-    applying = sent
+    const sending: Applying = { sent, id: null, early: [] }
+    applying = sending
     const accepted = await engine.apply(draftHash)
     if (mine !== run) return
     if (accepted.kind === 'refused') end({ kind: 'refused', sent, reason: why(accepted) })
-    // From here on only a save that is still open changes: an outcome may have come first.
-    else if (accepted.kind === 'bridge_error') { if (isBusy(store.get().save)) unconfirmed(sent, accepted.message) }
-    else if (store.get().save?.kind === 'sending') store.set({ save: { kind: 'waiting', sent } })
+    else if (accepted.kind === 'bridge_error') {
+      applying = null // the bridge made the id and only the answer brings it here, so no outcome can be told to be its own
+      if (isBusy(store.get().save)) end({ kind: 'unconfirmed', sent, reason: accepted.message })
+    } else {
+      sending.id = accepted.data.command_id
+      if (store.get().save?.kind === 'sending') store.set({ save: { kind: 'waiting', sent } })
+      const own = sending.early.filter((outcome) => outcome.command_id === sending.id).at(-1)
+      if (own !== undefined) end(finished(sent, own))
+    }
   }
   const send = async (value: number, sent: string): Promise<void> => {
     const mine = ++run
     end({ kind: 'sending', sent })
     timer = setTimeout(() => {
-      if (applying !== null) { unconfirmed(sent, 'The engine’s answer did not come in time.'); return }
+      if (applying !== null) { end({ kind: 'unconfirmed', sent, reason: 'The engine’s answer did not come in time.' }); return }
       run += 1 // the draft was not applied, and now never will be
       end({ kind: 'unsent', sent, reason: 'Nothing was applied: the engine did not answer in time.' })
     }, WAIT_MS)
@@ -124,26 +153,16 @@ function saver(engine: ConfigEngine, store: Cell, read: () => Promise<void>) {
   return {
     save: async (text: string, heard: boolean): Promise<void> => {
       if (isBusy(store.get().save)) return
-      const value = /^-?\d+$/.test(text) ? Number(text) : Number.NaN
-      if (!Number.isSafeInteger(value)) end({ kind: 'unsent', sent: text, reason: `Nothing was sent: “${text}” is not a whole number.` })
-      else if (!heard) end({ kind: 'unsent', sent: text, reason: 'Nothing was sent: the connection to the engine is not ready. Save again in a moment, or press Try again if the row offers it.' })
-      else await send(value, text)
+      const reason = unsendable(text, heard)
+      if (reason === null) await send(Number(text), text)
+      else end({ kind: 'unsent', sent: text, reason })
     },
-    /** An outcome on the topic. It is this save's only when its apply is on its way. */
-    outcome: (outcome: ConfigOutcome): void => {
-      if (outcome.state === 'REJECTED') {
-        if (applying === null) return
-        run += 1 // final: whatever the apply still answers says no more
-        end(rejected(applying, outcome.reason_code, outcome.evidence))
-        if (outcome.reason_code === HALTED) void read()
-        return
-      }
-      // A value that waited took effect: that answers no command, so it ends no save and no notice.
-      if (outcome.state === 'IN_FORCE') { if (!outcome.fields.some((taken) => taken.field === KEEP_ID)) return }
-      else if (applying !== null) end({ kind: 'applied', sent: applying, version: outcome.version })
-      else if (!isBusy(store.get().save)) store.set({ save: null }) // somebody else's change: the old notice is over
-      store.set({ value: null, unread: null })
-      void read()
+    /** An outcome on the topic. It is this save's only when it names the command of its apply. */
+    outcome: (outcome: Finished): void => {
+      if (applying?.id === null) applying.early.push(outcome)
+      else if (applying?.id === outcome.command_id) end(finished(applying.sent, outcome))
+      // Somebody else's change: the old notice is over.
+      else if (outcome.state === 'APPLIED' && applying === null && !isBusy(store.get().save)) store.set({ save: null })
     },
   }
 }
@@ -160,7 +179,13 @@ export function createKeep(engine: ConfigEngine) {
 
   const hear = (event: TopicEvent<ConfigSnapshot, ConfigOutcome>): void => {
     if (event.kind === 'delta') {
-      saving.outcome(event.data)
+      const outcome = event.data
+      // A value that waited took effect: that answers no command, so it ends no save and no notice.
+      if (outcome.state !== 'IN_FORCE') saving.outcome(outcome)
+      if (mayChange(outcome)) {
+        store.set({ value: null, unread: null })
+        void read()
+      }
       return
     }
     heard = event.kind === 'snapshot'

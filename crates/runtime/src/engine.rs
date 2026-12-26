@@ -6,18 +6,22 @@
 //! journal writer is the second thread. Two more have the market data (`market_loop`). What the
 //! sign-in has to wait for is done by the threads of the callers (`owner`).
 
+mod settings;
 mod starting;
 
 use crate::config_authority::{self, Answer, ConfigAuthority, Fault};
+use crate::definitions::{self, Definition, Definitions};
 use crate::market_loop::{self, Market, Threads};
+use crate::mode_controller::{Action, ModeController};
 use crate::owner::session::SharedSession;
 use crate::owner::store::SecretStore;
 use crate::owner::{Owner, SecretError};
 use crate::publisher::Publisher;
+use crate::studio::Studio;
 use adapters::replay::text::SAMPLE_DAY;
 use api::contract_version::CONTRACT_VERSION;
-use api::envelope::{CommandEnvelope, Refusal, read_request};
-use api::ops::config::{ConfigApply, ConfigOutcome, ConfigSaveDraft, ConfigSectionRequest};
+use api::envelope::{Accepted, CommandEnvelope, Refusal, read_request};
+use api::ops::config::{ConfigOutcome, ConfigSectionRequest};
 use api::ops::system::{
     DataState, OwnerState, OwnerStatus, SystemStatus, SystemStatusRequest, SystemVersion,
     SystemVersionRequest,
@@ -25,6 +29,10 @@ use api::ops::system::{
 use api::ops::transport::Topic;
 use api::ops::{Kind, OPERATIONS, Operation};
 use api::read::config::{ConfigReadError, schema, section};
+use api::types::studio::{
+    DefinitionRequest, DefinitionsRequest, StudioCreated, StudioRestore, StudioTemplates,
+};
+use api::types::system::SafetyResume;
 use api::types::text::NoFields;
 use intellect_core::event::{
     Event, LinkedId, OwnerProfileChanged, Record, Stream, UpdateStateChanged,
@@ -42,11 +50,12 @@ use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use storage::boot::update::{self, UpdateError};
-use storage::boot::{IntegrityError, definitions};
+use storage::boot::{self, IntegrityError};
 use storage::journal::{CHECKPOINT_THRESHOLD, JournalError, JournalWriter};
 use storage::open::OpenError;
 use storage::paths::{BUILD, COMMIT, build_name};
 use storage::read::{ReadError, Reader};
+use trading::signal::plan::Capacity;
 use uuid::Uuid;
 
 // What a caller of `start` needs. The shell depends on no crate that defines them (04 §3).
@@ -71,6 +80,11 @@ type End =
 pub struct Engine {
     core: ToCore,
     market: ToThread<Market>,
+    /// It is asked here and never through the core, which can wait for the journal.
+    modes: ModeController,
+    session: SharedSession,
+    /// For the times in the history of the settings.
+    registry: Registry,
     end: End,
     owner: Arc<Owner>,
 }
@@ -129,7 +143,7 @@ impl Engine {
         let updates = || starting.updates();
         let is_new = update::open(dir, &lock, build.as_deref(), trial, &updates);
         let is_new = is_new.map_err(StartError::of_update)?;
-        for wrong in definitions::check(dir).map_err(StartError::Integrity)? {
+        for wrong in boot::definitions::check(dir).map_err(StartError::Integrity)? {
             tracing::error!(
                 "studio_resurrected_definition: {} was stored as {}, and its last record says {}. \
                  The record is right, and the stored state is corrected",
@@ -161,8 +175,31 @@ impl Engine {
             None => OwnerState::None,
         };
         let session = SharedSession::new(Arc::clone(&clock), in_force.clone());
+        let modes = {
+            let reader = Reader::open(dir).map_err(config_authority::StartError::NotOpened);
+            let reader = reader.map_err(StartError::Config)?;
+            let (journal, time) = (Arc::clone(&journal), Arc::clone(&clock));
+            let registry = Registry::shipped().map_err(StartError::Registry)?;
+            let ids = Box::new(ids.clone());
+            ModeController::start(reader, journal, time, ids, session.clone(), registry)
+                .map_err(StartError::Modes)?
+        };
+        // After the settings, so the plan names also a version that the update has just applied.
+        let instruments = Arc::new(Registry::shipped().map_err(StartError::Registry)?);
+        let definitions = Definitions::start(
+            dir,
+            Arc::clone(&journal),
+            Arc::clone(&clock),
+            Box::new(ids.clone()),
+            in_force.clone(),
+            modes.clone(),
+            Arc::clone(&instruments),
+        );
+        let definitions = definitions.map_err(StartError::Definitions)?;
         let core = Core {
+            modes: modes.clone(),
             authority,
+            studio: Studio::new(definitions, instruments),
             reader,
             journal,
             clock: Arc::clone(&clock),
@@ -173,13 +210,15 @@ impl Engine {
             },
             session: session.clone(),
             config: Publisher::new(Topic::Config.to_string()),
+            studio_topic: Publisher::new(Topic::Studio.to_string()),
             next_subscriber: 0,
         };
         // Before the core: these threads hold nothing of the data directory and end by themselves,
         // so everything is closed when the core does not start.
         let (data, time) = (dir.path().to_owned(), Arc::clone(&clock));
+        let own_registry = Registry::shipped().map_err(StartError::Registry)?;
         let registry = Registry::shipped().map_err(StartError::Registry)?;
-        let market = market_loop::start(data, day, registry, time, in_force, session);
+        let market = market_loop::start(data, day, registry, time, in_force, session.clone());
         let (market, market_threads) = market.map_err(StartError::Thread)?;
         let (jobs, queue) = sync_channel(REQUESTS);
         let thread = thread::Builder::new()
@@ -193,6 +232,9 @@ impl Engine {
             owner: Arc::new(Owner::new(to_core.clone(), clock, store, dir, install_id)),
             core: to_core,
             market,
+            modes,
+            session,
+            registry: own_registry,
             end: LazyLock::new(Box::new(move || end(ended, core))),
         };
         let owner = Arc::clone(&engine.owner);
@@ -226,10 +268,14 @@ impl Engine {
             let name = one.name;
             // An open page asks for prices and option figures again and again by itself.
             let is_no_use = one.kind != Kind::Command && one.owner == "MarketHub";
-            self.core.ask(move |core| match is_no_use {
-                true => core.check_session(name),
-                false => core.use_session(name),
-            })??;
+            if one.owner == "ModeController" {
+                self.session.used_for(name)?;
+            } else {
+                self.core.ask(move |core| match is_no_use {
+                    true => core.check_session(name),
+                    false => core.use_session(name),
+                })??;
+            }
         }
         let Request { op, request } = read_request(request)?;
         let answer = match operation.map(|one| one.name) {
@@ -254,6 +300,9 @@ impl Engine {
                 let command = CommandEnvelope::read(request)?;
                 return written(&self.owner.confirm_recovery_code(command)?);
             }
+            Some("owner.finish_setup") => {
+                return written(&self.modes.finish_setup(CommandEnvelope::read(request)?)?);
+            }
             Some("config.schema") => {
                 let NoFields {} = read_request(request)?;
                 return written(&schema());
@@ -276,13 +325,85 @@ impl Engine {
                 };
             }
             Some("config.save_draft") => {
-                let command = CommandEnvelope::<ConfigSaveDraft>::read(request)?;
-                self.core.ask(|core| core.authority.save_draft(command))?
+                let command = CommandEnvelope::read(request)?;
+                self.of_authority(|authority| authority.save_draft(command))?
             }
-            Some("config.apply") => {
-                let command = CommandEnvelope::<ConfigApply>::read(request)?;
-                self.core.ask(|core| core.apply(command))?
+            Some("config.validate") => self.validate(CommandEnvelope::read(request)?)?,
+            Some("config.import") => {
+                let command = CommandEnvelope::read(request)?;
+                self.of_authority(|authority| authority.import(command))?
             }
+            Some("config.apply") => self.apply(CommandEnvelope::read(request)?)?,
+            Some("config.rollback") => self.rollback(CommandEnvelope::read(request)?)?,
+            Some("config.versions") => {
+                let NoFields {} = read_request(request)?;
+                return written(&self.versions()?);
+            }
+            Some("config.export") => {
+                let NoFields {} = read_request(request)?;
+                return written(&self.export()?);
+            }
+            Some("mode.get") => {
+                let NoFields {} = read_request(request)?;
+                return written(&self.modes.mode());
+            }
+            Some("mode.set_dry_run") => {
+                return written(&self.modes.set_dry_run(CommandEnvelope::read(request)?)?);
+            }
+            Some("mode.set_kill_switch") => {
+                let command = CommandEnvelope::read(request)?;
+                return written(&self.modes.set_kill_switch(command)?);
+            }
+            Some("safety.state") => {
+                let NoFields {} = read_request(request)?;
+                return written(&self.modes.safety());
+            }
+            Some("safety.resume") => {
+                let command = CommandEnvelope::<SafetyResume>::read(request)?;
+                return written(&self.resume(command)?);
+            }
+            Some("studio.catalogue") => {
+                let NoFields {} = read_request(request)?;
+                return written(&self.core.ask(|core| core.studio.definitions.catalogue())?);
+            }
+            Some("studio.templates") => {
+                let NoFields {} = read_request(request)?;
+                let templates = self.core.ask(|core| core.studio.definitions.templates())?;
+                return written(&StudioTemplates { templates });
+            }
+            Some("studio.definitions") => {
+                let asked: DefinitionsRequest = read_request(request)?;
+                let list = self
+                    .core
+                    .ask(move |core| core.studio.list(&core.reader, &asked))?;
+                return written(&list.map_err(not_read)?);
+            }
+            Some("studio.definition") => return self.of_definition(request, Studio::detail),
+            Some("studio.archive_impact") => return self.of_definition(request, Studio::impact),
+            Some("studio.create") => return self.make(request, Definitions::create),
+            Some("studio.duplicate") => return self.make(request, Definitions::duplicate),
+            Some("studio.save_draft") => return self.edit(request, Definitions::save_draft),
+            Some("studio.rename") => return self.edit(request, Definitions::rename),
+            Some("studio.discard_draft") => return self.edit(request, Definitions::discard_draft),
+            Some("studio.pause") => return self.edit(request, Definitions::pause),
+            Some("studio.archive") => return self.edit(request, Definitions::archive),
+            // No provider is linked and no trade is open in this build.
+            Some("studio.validate") => {
+                return self.edit(request, |own, command| {
+                    own.validate(command, Capacity::NoLimit, &[])
+                });
+            }
+            Some("studio.resume") => {
+                let command = CommandEnvelope::read(request)?;
+                let done = self.core.ask(|core| {
+                    let permitted = core.modes.permits(Action::ConfigApply);
+                    core.studio(|own| own.resume(command, permitted, Capacity::NoLimit, &[]))
+                })??;
+                return written(&Accepted {
+                    command_id: done.command_id,
+                });
+            }
+            Some("studio.restore") => return self.restore(CommandEnvelope::read(request)?),
             Some("market.quotes") => return self.of_market(request, Market::quotes),
             Some("market.expiries") => return self.of_market(request, Market::expiries),
             Some("market.chain") => return self.of_market(request, Market::chain),
@@ -303,11 +424,102 @@ impl Engine {
         };
         match &*answer {
             Answer::DraftSaved(saved) => written(saved),
+            Answer::Checked(checked) => written(checked),
             Answer::Accepted(accepted) => written(accepted),
             Answer::Refused(refused) => {
                 Err(Refusal::new(refused.reason_code, refused.evidence.clone()).into())
             }
         }
+    }
+
+    fn resume(&self, command: CommandEnvelope<SafetyResume>) -> Result<Accepted, EngineError> {
+        let CommandEnvelope {
+            command_id,
+            idempotency_key: key,
+            body: SafetyResume { reauth },
+        } = command;
+        let is_asked = || self.modes.asks_password(key);
+        let resume = |password| self.modes.resume(command_id, key, password);
+        self.owner
+            .confirmed("safety.resume", reauth, is_asked, resume)
+    }
+
+    /// Answers a query about one definition.
+    fn of_definition<A: Serialize + Send + 'static>(
+        &self,
+        request: Value,
+        answer: fn(&Studio, &Reader, &Definition) -> Result<A, ReadError>,
+    ) -> Result<String, EngineError> {
+        let DefinitionRequest { id } = read_request(request)?;
+        let answered = self.core.ask(move |core| {
+            let one = core.studio.definitions.find(&id)?;
+            answer(&core.studio, &core.reader, &one).map_err(not_read)
+        });
+        written(&answered??)
+    }
+
+    /// Does a command that makes a definition.
+    fn make<B: DeserializeOwned + Send + 'static>(
+        &self,
+        request: Value,
+        command: fn(&mut Definitions, CommandEnvelope<B>) -> definitions::Answer,
+    ) -> Result<String, EngineError> {
+        let request = CommandEnvelope::read(request)?;
+        let work = move |own: &mut Definitions| command(own, request);
+        let done = self.core.ask(|core| core.studio(work))??;
+        written(&StudioCreated {
+            accepted: Accepted {
+                command_id: done.command_id,
+            },
+            id: done.id.to_string(),
+        })
+    }
+
+    /// Does a command on a definition that is there.
+    fn edit<B: DeserializeOwned + Send + 'static>(
+        &self,
+        request: Value,
+        command: fn(&mut Definitions, CommandEnvelope<B>) -> definitions::Answer,
+    ) -> Result<String, EngineError> {
+        let request = CommandEnvelope::read(request)?;
+        let work = move |own: &mut Definitions| command(own, request);
+        let done = self.core.ask(|core| core.studio(work))??;
+        written(&Accepted {
+            command_id: done.command_id,
+        })
+    }
+
+    /// `studio.restore`. The request is judged before the password, so one that is old costs the
+    /// owner no try.
+    fn restore(&self, command: CommandEnvelope<StudioRestore>) -> Result<String, EngineError> {
+        let CommandEnvelope {
+            command_id,
+            idempotency_key: key,
+            mut body,
+        } = command;
+        let (reauth, id) = (body.reauth.take(), body.id.clone());
+        let is_asked = || {
+            let asked = move |core: &mut Core| core.studio.definitions.asks_for_password(&key, &id);
+            self.core.ask(asked)
+        };
+        let done = self
+            .owner
+            .confirmed("studio.restore", reauth, is_asked, |password| {
+                let command = CommandEnvelope {
+                    command_id,
+                    idempotency_key: key,
+                    body,
+                };
+                // The check of the password takes its time, and the session may have ended in it.
+                let done = self.core.ask(|core| {
+                    core.check_session("studio.restore")?;
+                    core.studio(|own| own.restore(command, password))
+                })??;
+                Ok(done)
+            })?;
+        written(&Accepted {
+            command_id: done.command_id,
+        })
     }
 
     fn of_market<Q, A>(
@@ -354,7 +566,10 @@ impl Engine {
     /// The messages of the topic from now on, the snapshot first.
     pub fn subscribe(&self, topic: Topic) -> Result<Subscription, EngineError> {
         Ok(match topic {
-            Topic::Config => self.core.ask(Core::subscribe)??,
+            topic @ (Topic::Config | Topic::Studio) => {
+                self.core.ask(move |core| core.subscribe(&topic))??
+            }
+            Topic::Mode | Topic::Safety => self.modes.subscribe(&topic)?,
             topic => self.ask_market(|market| market.subscribe(topic))??,
         })
     }
@@ -363,8 +578,12 @@ impl Engine {
     pub fn unsubscribe(&self, id: SubscriberId) -> Result<(), EngineError> {
         let SubscriberId { at, number } = id;
         match at {
-            Place::Core => self.core.ask(move |core| core.config.remove(number)),
+            Place::Core => self.core.ask(move |core| core.unsubscribe(number)),
             Place::Market => self.ask_market(move |market| market.unsubscribe(number)),
+            Place::Modes => {
+                self.modes.unsubscribe(number);
+                Ok(())
+            }
         }
     }
 
@@ -376,6 +595,10 @@ impl Engine {
                 at: Place::Market,
                 number,
             }) => self.ask_market(move |market| market.resync(number))??,
+            Some(SubscriberId {
+                at: Place::Modes,
+                number,
+            }) => self.modes.resync(number)?,
             other => self.core.ask(move |core| core.resync(other))??,
         };
         if sent {
@@ -411,7 +634,24 @@ impl<T> Clone for ToThread<T> {
     }
 }
 
-impl<T> ToThread<T> {
+/// What a thread owns and runs its jobs on.
+pub(crate) trait Owned {
+    /// A job panicked, and its caller does not know it yet.
+    fn breaks_off(&mut self) {}
+}
+
+/// Around a job. The unwinding drops it before the reply, so no caller knows of the panic first.
+struct Around<'a, T: Owned>(&'a mut T);
+
+impl<T: Owned> Drop for Around<'_, T> {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            self.0.breaks_off();
+        }
+    }
+}
+
+impl<T: Owned> ToThread<T> {
     pub(crate) fn new(jobs: SyncSender<Option<Job<T>>>) -> Self {
         Self(jobs)
     }
@@ -424,8 +664,9 @@ impl<T> ToThread<T> {
     ) -> Result<A, EngineError> {
         let (reply, result) = sync_channel(1);
         let job: Job<T> = Box::new(move |owned| {
+            let around = Around(owned);
             // The caller waits below, so it is there.
-            let _ = reply.send(work(owned));
+            let _ = reply.send(work(&mut *around.0));
         });
         let sent = self.0.send(Some(job));
         sent.map_err(|_| EngineError::Stopped)?;
@@ -527,11 +768,17 @@ pub struct SubscriberId {
 enum Place {
     Core,
     Market,
+    Modes,
 }
 
 impl SubscriberId {
     pub(crate) fn of_market(number: u64) -> Self {
         let at = Place::Market;
+        Self { at, number }
+    }
+
+    pub(crate) fn of_modes(number: u64) -> Self {
+        let at = Place::Modes;
         Self { at, number }
     }
 }
@@ -615,7 +862,9 @@ impl Subscription {
 
 /// What the core thread owns.
 pub(crate) struct Core {
+    modes: ModeController,
     authority: ConfigAuthority,
+    studio: Studio,
     /// For the queries.
     reader: Reader,
     journal: Arc<JournalWriter>,
@@ -626,6 +875,7 @@ pub(crate) struct Core {
     session: SharedSession,
     /// The topic `config`.
     config: Publisher,
+    studio_topic: Publisher,
     next_subscriber: u64,
 }
 
@@ -672,10 +922,13 @@ impl Core {
     pub(crate) fn end_session(&mut self) {
         self.session.end();
         self.config.remove_all();
+        self.modes.end_subscriptions();
+        self.studio_topic.remove_all();
     }
 
     pub(crate) fn draw_install_id(&mut self) -> Result<InstallId, Fault> {
-        InstallId::draw(&mut self.ids, self.clock.ts_ns()).map_err(Fault::Id)
+        let drawn = InstallId::draw(&mut self.ids, self.clock.ts_ns()).map_err(Fault::Id);
+        drawn.inspect_err(|fault| self.modes.report(fault))
     }
 
     /// The command whose record carries this key, or `command_id` when the engine made that record
@@ -685,7 +938,8 @@ impl Core {
         key: &IdempotencyKey,
         command_id: CommandId,
     ) -> Result<Option<CommandId>, Fault> {
-        let found = self.reader.record_by_key(key).map_err(Fault::NotRead)?;
+        let found = self.reader.record_by_key(key).map_err(Fault::NotRead);
+        let found = found.inspect_err(|fault| self.modes.report(fault))?;
         Ok(found.map(|(_, record)| {
             let caused_by = record.causation_id;
             let caused_by = caused_by.and_then(|id| CommandId::from_bytes(*id.as_bytes()).ok());
@@ -720,48 +974,109 @@ impl Core {
         let (cause, event) = (command_id.into(), Event::OwnerProfileChanged(change));
         let (journal, clock) = (&self.journal, &*self.clock);
         let ids = &mut self.ids;
-        record_system(journal, clock, ids, Some(cause), idempotency_key, event)
+        let recorded = record_system(journal, clock, ids, Some(cause), idempotency_key, event);
+        recorded.inspect_err(|fault| self.modes.report(fault))?;
+        if change == OwnerProfileChanged::FirstRunEnded {
+            self.modes.first_run_has_ended();
+        }
+        Ok(())
     }
 
-    /// Publishes the outcome once `apply` has returned it, so an applied version is durable.
-    fn apply(&mut self, command: CommandEnvelope<ConfigApply>) -> Arc<Answer> {
-        // This engine has no account yet, so it sees no venue, and what it cannot see is not flat.
-        let (answer, outcome) = self.authority.apply(command, &mut Vec::new);
-        if let Some(outcome) = outcome {
-            self.publish(outcome);
+    /// Runs `work` and halts when the authority stopped in it.
+    fn of_authority<A>(&mut self, work: impl FnOnce(&mut ConfigAuthority) -> A) -> A {
+        let had_stopped = self.authority.halt().is_some();
+        let done = work(&mut self.authority);
+        if let Some(fault) = self.authority.halt().filter(|_| !had_stopped) {
+            self.modes.report(fault);
         }
-        answer
+        done
     }
 
     /// Never waits: a subscriber without room for the message is ended.
     fn publish(&mut self, outcome: ConfigOutcome) {
-        if self.session.with(|open| open.is_none()) {
-            self.end_session();
-        }
+        self.end_over_session();
         self.config.delta(self.clock.ts_ns(), outcome);
     }
 
-    fn subscribe(&mut self) -> Result<Subscription, Reason> {
+    /// Does this work on the definitions, and publishes what became of them once it has returned,
+    /// so everything that it changed is durable.
+    fn studio<A>(&mut self, work: impl FnOnce(&mut Definitions) -> A) -> A {
+        let (answer, changes) = self.studio.watch(&self.reader, work);
+        self.end_over_session();
+        for change in changes {
+            self.studio_topic.delta(self.clock.ts_ns(), change);
+        }
+        answer
+    }
+
+    /// Nobody listens any longer when the session has ended by itself.
+    fn end_over_session(&mut self) {
+        if self.session.with(|open| open.is_none()) {
+            self.end_session();
+        }
+    }
+
+    /// The market thread has every topic but these two.
+    fn subscribe(&mut self, topic: &Topic) -> Result<Subscription, EngineError> {
         self.check_session("subscribe")?;
         let number = self.next_subscriber;
         self.next_subscriber += 1;
-        let messages = self.config.add(number);
-        self.send_snapshot(number);
+        let publisher = match topic {
+            Topic::Studio => &mut self.studio_topic,
+            _ => &mut self.config,
+        };
+        let messages = publisher.add(number);
+        // After an error nobody receives, and the next message ends the subscriber.
+        self.send_snapshot(number)?;
         let at = Place::Core;
         let id = SubscriberId { at, number };
         Ok(Subscription { id, messages })
     }
 
-    fn resync(&mut self, id: Option<SubscriberId>) -> Result<bool, Reason> {
+    fn unsubscribe(&mut self, number: u64) {
+        self.config.remove(number);
+        self.studio_topic.remove(number);
+    }
+
+    fn resync(&mut self, id: Option<SubscriberId>) -> Result<bool, EngineError> {
         self.check_session("resync")?;
-        Ok(id.is_some_and(|id| self.send_snapshot(id.number)))
+        id.map_or(Ok(false), |id| self.send_snapshot(id.number))
     }
 
     /// `false` says that there is no such subscriber, or none any more.
-    fn send_snapshot(&mut self, number: u64) -> bool {
+    fn send_snapshot(&mut self, number: u64) -> Result<bool, EngineError> {
+        let now = self.clock.ts_ns();
         let state = self.authority.snapshot();
-        self.config.snapshot(number, self.clock.ts_ns(), state)
+        if self.config.snapshot(number, now, state) {
+            return Ok(true);
+        }
+        let all = DefinitionsRequest {
+            kind: None,
+            state: None,
+        };
+        let state = self.studio.list(&self.reader, &all).map_err(not_read)?;
+        Ok(self.studio_topic.snapshot(number, now, state))
     }
+}
+
+impl Owned for Core {
+    fn breaks_off(&mut self) {
+        self.modes.ends();
+    }
+}
+
+impl Drop for Core {
+    /// Also after a panic the ModeController lets go of the data directory. The engine handle holds
+    /// it longer than this.
+    fn drop(&mut self) {
+        self.modes.close();
+    }
+}
+
+fn not_read(error: ReadError) -> EngineError {
+    let error = EngineError::DataNotRead(error);
+    tracing::error!("{error}");
+    error
 }
 
 /// Why a call was not done. Only `Refused` has a registered reason code.
@@ -776,6 +1091,8 @@ pub enum EngineError {
     NotSubscribed,
     /// The stored configuration cannot be read, or it does not fit this build.
     NotRead(ConfigReadError),
+    /// What is stored about the scanners and the strategies cannot be read.
+    DataNotRead(ReadError),
     /// The answer could not be written as JSON.
     NotWritten(serde_json::Error),
     /// The system did not give what a hash or a recovery code needs.
@@ -809,6 +1126,7 @@ impl fmt::Display for EngineError {
             }
             Self::NotSubscribed => f.write_str("the subscription has ended"),
             Self::NotRead(error) => write!(f, "the configuration cannot be read: {error}"),
+            Self::DataNotRead(error) => error.fmt(f),
             Self::NotWritten(error) => write!(f, "the answer cannot be written: {error}"),
             Self::Secret(error) => error.fmt(f),
         }
@@ -858,6 +1176,10 @@ pub enum StartError {
     Owner(ReadError),
     /// `NotThatOfTheJournal` is one of these; only a rebuild of the projections mends the tables.
     Config(config_authority::StartError),
+    /// Which modes were in force cannot be read, so nothing starts with freer ones.
+    Modes(ReadError),
+    /// The scanners and the strategies, or the plan that follows from them.
+    Definitions(definitions::StartError),
     /// A file of `content/` that ships inside the app cannot be read.
     Registry(RegistryError),
     /// The system did not start a thread of the engine.
@@ -897,6 +1219,10 @@ impl fmt::Display for StartError {
                 Some(reason) => write!(f, "{}: {error}", reason.code),
                 None => error.fmt(f),
             },
+            Self::Modes(error) => write!(f, "the modes cannot be read: {error}"),
+            Self::Definitions(error) => {
+                write!(f, "the scanners and strategies cannot be read: {error}")
+            }
             Self::Registry(error) => write!(f, "the registry cannot be read: {error}"),
             Self::Thread(error) => write!(f, "cannot start a thread of the engine: {error}"),
         }
@@ -908,8 +1234,12 @@ impl std::error::Error for StartError {}
 /// The tests of the owner use the public parts too.
 #[cfg(test)]
 pub(crate) mod tests {
+    mod modes;
+    mod settings;
+    mod studio;
+
     use super::*;
-    use crate::config_authority::tests::body_with;
+    use crate::config_authority::tests::{body_with, remove_newest};
     use crate::memory_store::MemoryStore;
     use crate::publisher::MESSAGES;
     use intellect_core::event::{ConfigCause, ConfigVersionApplied, Event, Record, Stream};
@@ -1010,8 +1340,13 @@ pub(crate) mod tests {
         let (build, ids) = (build.map(str::to_owned), Box::new(SeededIds::new(seed)));
         let store = Arc::new(MemoryStore::default());
         let engine = Engine::start_as(build, day, &temp.0, clock, ids, store)?;
-        engine.core.ask(Core::open_session).unwrap();
+        open_session(&engine);
         Ok(engine)
+    }
+
+    /// Without a password.
+    pub fn open_session(engine: &Engine) {
+        engine.core.ask(Core::open_session).unwrap();
     }
 
     pub fn clock() -> Arc<VirtualClock> {
@@ -1043,6 +1378,14 @@ pub(crate) mod tests {
         work: impl FnOnce(&mut Market) -> A + Send + 'static,
     ) -> A {
         engine.market.ask(work).unwrap()
+    }
+
+    /// Does this work on the definitions, as the core does a command.
+    pub fn on_the_definitions<A: Send + 'static>(
+        engine: &Engine,
+        work: impl FnOnce(&mut Definitions) -> A + Send + 'static,
+    ) -> A {
+        engine.core.ask(|core| core.studio(work)).unwrap()
     }
 
     /// The market thread panics in a request, and the caller gets an answer all the same.
@@ -1152,9 +1495,11 @@ pub(crate) mod tests {
         message("snapshot", seq, NOW, data)
     }
 
-    fn applied(seq: u64, version: u64) -> Value {
+    /// The outcome of command `n`.
+    fn applied(seq: u64, n: u32, version: u64) -> Value {
         let data = json!({
-            "state": "APPLIED", "version": version, "applied_ts_ns": NOW, "waiting": [],
+            "state": "APPLIED", "command_id": id(n), "version": version, "applied_ts_ns": NOW,
+            "waiting": [],
         });
         message("delta", seq, NOW, data)
     }
@@ -1269,7 +1614,8 @@ pub(crate) mod tests {
                 let draft = CommandEnvelope::read(envelope(n, values)).unwrap();
                 let hash = hash(&core.authority.save_draft(draft));
                 let body = json!({"draft_hash": hash});
-                core.apply(CommandEnvelope::read(envelope(100 + n, body)).unwrap());
+                let command = CommandEnvelope::read(envelope(100 + n, body)).unwrap();
+                core.apply(command, Ok(()));
                 answer.send(n).unwrap();
             });
             engine.core.0.send(Some(work)).unwrap();
@@ -1286,8 +1632,8 @@ pub(crate) mod tests {
         assert_eq!(answers.try_iter().count(), 20);
         // The subscription has every message and then its end.
         assert_eq!(next(&subscription), snapshot(0, 1));
-        for seq in 1..=20 {
-            assert_eq!(next(&subscription), applied(seq, seq + 1));
+        for (seq, n) in (1..=20).zip(101..) {
+            assert_eq!(next(&subscription), applied(seq, n, seq + 1));
         }
         assert_eq!(nothing_more(&subscription), TryRecvError::Disconnected);
     }
@@ -1608,6 +1954,7 @@ pub(crate) mod tests {
             clock.set(TsNs(NOW + after), MonoNs(5 + after));
             let publish = |core: &mut Core| {
                 core.publish(ConfigOutcome::Applied {
+                    command_id: None,
                     version: 2,
                     applied_ts_ns: TsNs(NOW),
                     waiting: Vec::new(),
@@ -1637,7 +1984,7 @@ pub(crate) mod tests {
         assert_eq!(next(&first), snapshot(0, 1));
         // A draft that is saved is no outcome.
         change(&engine, 1, 15);
-        assert_eq!(next(&first), applied(1, 2));
+        assert_eq!(next(&first), applied(1, 2, 2));
         // The key comes again, and an apply is refused.
         apply(&engine, 2, &json!("any"));
         apply(&engine, 3, &json!("any"));
@@ -1650,6 +1997,7 @@ pub(crate) mod tests {
         let problem = json!({"field": KEEP, "problem": "2 is outside the bounds 3 to 90"});
         let rejected = json!({
             "state": "REJECTED",
+            "command_id": id(6),
             "reason_code": "CONFIG_VALIDATION_FAILED",
             "evidence": {"target": "config", "problems": [problem]},
         });
@@ -1667,7 +2015,7 @@ pub(crate) mod tests {
         assert!(matches!(error, EngineError::NotSubscribed), "{error:?}");
         engine.unsubscribe(first.id).unwrap();
         change(&engine, 7, 16);
-        assert_eq!(next(&second), applied(3, 3));
+        assert_eq!(next(&second), applied(3, 8, 3));
     }
 
     /// Of topics that two threads own.
@@ -1880,15 +2228,14 @@ pub(crate) mod tests {
         let checksum = StartError::Integrity(IntegrityError::Checksum { seq: 3 });
         assert_eq!(format!("{row:?}"), format!("{checksum:?}"));
         assert_eq!(row.to_string(), "the checksum of journal row 3 is wrong");
-        // The leaf of `config_versions`, found by a hash that only this table holds, gets no cell.
+        // `config_versions`, found by a hash that only this table holds, loses its two rows.
         let emptied = error(&|content| {
-            const PAGE: usize = 4096;
-            assert_eq!(content[16..18], [16, 0]);
             // SHA-256 of the body with the defaults, computed outside this program.
-            let hash = b"5d336ba9b5df67932e0e03b3463a5aaf35b6a18d10e2ec976480c8013c391e64";
-            let page = find(content, hash) / PAGE * PAGE;
-            assert_eq!(content[page], 0x0d);
-            content[page + 1..page + 8].copy_from_slice(&[0, 0, 0, 0, 16, 0, 0]);
+            let hash = b"8d9182811eeddd1a4863bd3bf75b4e4033d4f19378fa937811d9ea536a07d6f3";
+            let root = find(content, hash) / 4096 + 1;
+            for _ in 0..2 {
+                remove_newest(content, root);
+            }
         });
         let config = config_authority::StartError::NotThatOfTheJournal {
             tables: None,
@@ -2048,7 +2395,7 @@ pub(crate) mod tests {
         assert_eq!(temp.stored(), (5, body_with(30)));
         assert_eq!(installed(&temp, THIS_BUILD).unwrap().0, 5);
         // SHA-256 of `UPDATE 5 ` and the 32 bytes of SHA-256(body), computed outside this program.
-        let key = "80f4aa644017fa8460bfc5964fd4dd8ef4712b6aff0f955ecbf43d8fdfd64eb2";
+        let key = "9840d452209a6f5fbd7e479e83844b6ead9f1851cb0cd4d7a1c9f82bcdb09704";
         let found = Reader::open(&temp.0).unwrap();
         let found = found.record_by_key(&key.parse().unwrap()).unwrap().unwrap();
         assert_eq!(found.0, 6);

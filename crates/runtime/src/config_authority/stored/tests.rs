@@ -1,6 +1,8 @@
 //! Each test of a whole start uses another build than this one, or a version of an earlier one: no
 //! record has renamed or narrowed a setting yet.
 
+mod update;
+
 use super::*;
 use crate::config_authority::tests::{Temp, body_with, entry, foreign, from_0_to_9};
 use intellect_core::config::{Range, Shipped, ValueType};
@@ -80,7 +82,7 @@ fn t_api_064_what_an_earlier_build_stored_is_read_and_one_version_tells_each_dif
 
     let (key, applied) = newest(&temp);
     // SHA-256 of `UPDATE 3 ` and the 32 bytes of SHA-256(body), computed outside this program.
-    let expected = "66b136a5b3f981fa04892668b8558d185a1a91ae3f40b5ea54f3b5e4886dcb7e";
+    let expected = "827fd4beb212d67c59c7f629b02f2505c438c2f64db41e5ec37dff83ca511a86";
     assert_eq!(key, expected.parse().unwrap());
     let added = |field, value| change(field, ["", value], "NEW_FIELD");
     let changes = vec![
@@ -94,9 +96,52 @@ fn t_api_064_what_an_earlier_build_stored_is_read_and_one_version_tells_each_dif
         added("md.exec_quote_max_age_ms", "2000"),
         added("md.history.entry_gate_coverage_pct", r#""100.00""#),
         added("owner.session_hours", "12"),
+        added("risk.capital_cap", "null"),
+        added("risk.fat_finger_pct", r#""0.20""#),
+        added("risk.intent_ttl_ms", "2000"),
+        added("risk.max_daily_loss_account", r#""0.00""#),
+        added("risk.max_daily_loss_owner", r#""1000.00""#),
+        added("risk.max_open_positions", "5"),
+        added("risk.max_orders_per_second", "5"),
+        added("risk.max_position_cost_pct", r#""20.00""#),
+        added("risk.max_qty_per_contract", "50"),
+        added("risk.per_trade_risk_pct", r#""1.00""#),
+        added("risk.size_on_full_premium", "true"),
+        added("shield.day.extension_loss_enabled", "false"),
+        added("shield.day.extension_loss_pct", r#""0.08""#),
+        added("shield.day.hard_stop_pct", r#""0.60""#),
+        added("shield.day.max_hold_action", r#""market_sell""#),
+        added("shield.day.max_hold_custom_pct", r#""0.00""#),
+        added("shield.day.max_hold_minutes", "60"),
+        added("shield.day.soft_stop_enabled", "true"),
+        added("shield.day.soft_stop_modify_pct", r#""0.25""#),
+        added("shield.day.soft_stop_pct", r#""0.30""#),
+        added("shield.day.stale_sell_enabled", "true"),
+        added("shield.day.stale_sell_gap_pct", r#""0.20""#),
+        added("shield.day.time_stop_extension_minutes", "5"),
+        added("shield.day.time_stop_minutes", "15"),
+        added("shield.day.time_stop_negative_trail_pct", r#""0.02""#),
+        added("shield.day.time_stop_trail_pct", r#""0.05""#),
         added("shield.fresh_bid_max_age_s", "15"),
+        added("shield.rapid.extension_loss_enabled", "false"),
+        added("shield.rapid.extension_loss_pct", r#""0.06""#),
+        added("shield.rapid.hard_stop_pct", r#""0.20""#),
+        added("shield.rapid.max_hold_action", r#""market_sell""#),
+        added("shield.rapid.max_hold_custom_pct", r#""0.00""#),
+        added("shield.rapid.max_hold_minutes", "10"),
+        added("shield.rapid.soft_stop_enabled", "true"),
+        added("shield.rapid.soft_stop_modify_pct", r#""0.20""#),
+        added("shield.rapid.soft_stop_pct", r#""0.25""#),
+        added("shield.rapid.stale_sell_enabled", "false"),
+        added("shield.rapid.stale_sell_gap_pct", r#""0.20""#),
+        added("shield.rapid.time_stop_extension_minutes", "2"),
+        added("shield.rapid.time_stop_minutes", "6"),
+        added("shield.rapid.time_stop_negative_trail_pct", r#""0.01""#),
+        added("shield.rapid.time_stop_trail_pct", r#""0.03""#),
         added("studio.max_conditions_per_scanner", "12"),
         added("studio.max_group_depth", "3"),
+        added("venue.ibkr.account_summary_max_age_s", "200"),
+        added("venue.tastytrade.account_summary_max_age_s", "30"),
     ];
     let expected = ConfigVersionApplied {
         number: 3,

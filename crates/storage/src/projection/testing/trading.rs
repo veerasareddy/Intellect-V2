@@ -303,6 +303,7 @@ pub fn examples() -> Vec<Event> {
         judged_at: None,
         excursion: None,
         adjustments: vec![],
+        excursion_is_whole: true,
     };
     let window = TradeWindowCaptured {
         trade_id: trade_id(),

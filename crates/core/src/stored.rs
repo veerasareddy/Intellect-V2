@@ -195,7 +195,10 @@ mod tests {
         is_its_text::<ContractId>(contract, &other_forms);
         is_its_text::<ScannerId>("spx_oss_call_2m", &["", "ab", "Abc"]);
         is_its_text::<StrategyId>("st_m2x9d1ab", &["", "ab", "Abc"]);
-        is_its_text::<ReasonCode>("OUT_OF_SCOPE", &["", "KILL_SWITCH", "out_of_scope"]);
+        is_its_text::<ReasonCode>(
+            "OUT_OF_SCOPE",
+            &["", "WEALTH_EXCLUDED_BOOK", "out_of_scope"],
+        );
         let accounts = [
             "",
             "ibkr:paper",

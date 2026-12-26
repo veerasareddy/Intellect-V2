@@ -1,12 +1,21 @@
 //! What the tests of the commands share.
 
+mod back;
 mod commands;
 mod derived;
 mod faults;
+#[path = "../../tests/in_force/mod.rs"]
+mod in_force;
 mod lifecycle;
+mod scenarios;
+mod served;
 mod start;
+mod studio;
 
 use super::*;
+use crate::engine::Engine;
+use crate::engine::tests::on_the_definitions;
+use crate::owner::session::SharedSession;
 use api::ops::session::{Reauth, Secret};
 use api::types::studio::{CreateBlank, CreateFromTemplate, DefinitionKind};
 use intellect_core::id::{RandomIds, SeededIds};
@@ -48,6 +57,7 @@ impl Drop for Folder {
 /// The definitions of one install with their journal. Each command gets an id and a key of its own.
 struct Desk {
     own: Definitions,
+    modes: ModeController,
     journal: Arc<JournalWriter>,
     clock: Arc<VirtualClock>,
     folder: Folder,
@@ -110,6 +120,23 @@ fn draft_of(id: &str, draft_version: u32) -> StudioValidate {
     }
 }
 
+/// The preview and the apply have no operation yet, so this one calls the definitions.
+pub(crate) fn applied(engine: &Engine, number: u32, id: &str) -> Answer {
+    let asked = id.to_owned();
+    on_the_definitions(engine, move |own| {
+        let one = own.find(&asked)?;
+        let draft = one.draft().ok_or_else(|| unknown("draft", &asked))?;
+        let hash = draft.body_hash();
+        own.previewed.insert(one.id.clone(), hash);
+        let apply = StudioApply {
+            id: asked,
+            draft_hash: hex(&hash),
+            base_version: one.in_force().map(|applied| applied.version.get()),
+        };
+        own.apply(command(number, apply), Ok(()), Capacity::NoLimit, &[])
+    })
+}
+
 /// The refusal as the page gets it, without the message that the contract adds.
 fn refusal<T: fmt::Debug>(answer: Result<T, Reason>) -> Value {
     let reason = answer.unwrap_err();
@@ -157,16 +184,27 @@ impl Desk {
         let clock = Arc::new(VirtualClock::new(NOW, MonoNs(5)));
         // The same ids in every run, and other ones after a restart.
         let ids = SeededIds::new(journal.durable_seq());
+        let modes = ModeController::start(
+            Reader::open(&folder.dir()).unwrap(),
+            Arc::clone(&journal),
+            Arc::clone(&clock) as _,
+            Box::new(RandomIds),
+            SharedSession::new(Arc::clone(&clock) as _, InForce::shipped()),
+            market::registry::Registry::shipped().unwrap(),
+        );
+        let modes = modes.unwrap();
         let own = Definitions::start(
             &folder.dir(),
             Arc::clone(&journal),
             Arc::clone(&clock) as _,
             Box::new(RunsOut(10_000, ids)),
             InForce::shipped(),
+            modes.clone(),
             Arc::new(market::registry::Registry::shipped().unwrap()),
         );
         Self {
             own: own.unwrap(),
+            modes,
             journal,
             clock,
             folder,
@@ -176,16 +214,23 @@ impl Desk {
 
     /// The same install after a restart of the engine.
     fn restarted(self) -> Self {
-        let Self {
-            own,
-            journal,
-            folder,
-            sent,
-            ..
-        } = self;
-        drop((own, journal));
+        let (folder, sent) = self.stopped();
         let journal = JournalWriter::start(&folder.dir(), CHECKPOINT_THRESHOLD);
         Self::on(folder, journal.unwrap(), sent)
+    }
+
+    /// Its folder, which nothing holds any more, and how many commands it got.
+    fn stopped(self) -> (Folder, u32) {
+        self.modes.close();
+        (self.folder, self.sent)
+    }
+
+    /// What the platform is halted by, as a page shows it.
+    fn halted_by(&self) -> Vec<String> {
+        let halt = self.modes.safety().halt;
+        let conditions = halt.map(|halt| halt.conditions).unwrap_or_default();
+        let conditions = conditions.into_iter();
+        conditions.map(|one| one.invariant.0.to_string()).collect()
     }
 
     fn send<B>(&mut self, body: B) -> CommandEnvelope<B> {
@@ -239,6 +284,31 @@ impl Desk {
         self.own.restore(command, password)
     }
 
+    /// What the check of this draft finds, or why it was not made.
+    fn check(&mut self, id: &str, draft_version: u32) -> Result<Checked, Reason> {
+        self.check_for(id, draft_version, Capacity::NoLimit, &[])
+    }
+
+    fn check_for(
+        &mut self,
+        id: &str,
+        draft_version: u32,
+        capacity: Capacity,
+        held: &[ContractId],
+    ) -> Result<Checked, Reason> {
+        let command = self.send(draft_of(id, draft_version));
+        let answer = self.own.validate(command, capacity, held);
+        let found = self.own.take_outcome();
+        assert_eq!(answer.is_ok(), found.is_some());
+        let of_it = answer?.id;
+        assert_eq!(of_it.to_string(), id);
+        match found {
+            Some((id, Outcome::Checked(checked))) if id == of_it => Ok(checked),
+            Some((id, Outcome::Refused(reason))) if id == of_it => Err(reason),
+            other => panic!("{other:?}"),
+        }
+    }
+
     /// The request of an apply of its draft, which the last preview has replayed.
     fn previewed(&mut self, id: &str) -> StudioApply {
         let one = self.one(id);
@@ -259,7 +329,7 @@ impl Desk {
 
     fn sent_apply(&mut self, asked: StudioApply) -> Answer {
         let command = self.send(asked);
-        self.own.apply(command, Capacity::NoLimit, &[])
+        self.own.apply(command, Ok(()), Capacity::NoLimit, &[])
     }
 
     /// Saves its current body as a draft with this change.
@@ -285,7 +355,7 @@ impl Desk {
     fn resume(&mut self, id: &str) -> Answer {
         let asked = self.shown(id);
         let command = self.send(asked);
-        self.own.resume(command, Capacity::NoLimit, &[])
+        self.own.resume(command, Ok(()), Capacity::NoLimit, &[])
     }
 
     /// The version that a page shows of it.

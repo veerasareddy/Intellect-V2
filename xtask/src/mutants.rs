@@ -12,17 +12,39 @@ use std::process::Command;
 
 const CRATE: &str = "crates/trading/src";
 
-/// Each with the modules in it. The tool leaves test modules out by itself. The protection is one
-/// of the exit rules: it makes the target.
-const MODULES: [&str; 3] = ["signal", "account/ladder", "account/protection"];
+/// Modules whose comparisons the same tests have to catch.
+struct Group {
+    name: &'static str,
+    /// Each with the modules in it. The tool leaves test modules out by itself.
+    modules: &'static [&'static str],
+    /// Only tests with this in their name run. Fewer tests can miss a mutant and never catch one
+    /// that all of them would miss.
+    tests: &'static str,
+    /// A run that finds fewer comparisons than this has lost some.
+    least: usize,
+    equivalents: &'static [Equivalent],
+}
 
-/// An exit rule that is not written yet (M1-32). It joins `MODULES` when it is, and this goes.
-const NOT_YET: &str = "account/shield";
+const GROUPS: [Group; 2] = [
+    // Its own tests take seconds and the others most of a minute. None of the others asks it.
+    Group {
+        name: "signal",
+        modules: &["signal"],
+        tests: "signal::",
+        least: 155,
+        equivalents: &[],
+    },
+    // The protection is one of the exit rules: it makes the target.
+    Group {
+        name: "exits",
+        modules: &["account/ladder", "account/protection", "account/shield"],
+        tests: "",
+        least: 100,
+        equivalents: &[],
+    },
+];
 
 const COMPARISONS: &str = "replace (<|<=|>|>=|==|!=) with ";
-
-/// There were 228 when this was written. A run that finds fewer than this many has lost some.
-const LEAST: usize = 220;
 
 const OUT: &str = "target/mutants";
 
@@ -35,25 +57,37 @@ struct Equivalent {
     why: &'static str,
 }
 
-const EQUIVALENTS: &[Equivalent] = &[];
-
-/// Runs one part of them: `0/4` to `3/4`. `0/1` is all.
+/// Runs one part of them: `0/4` to `3/4`. `0/1` is all. What one group misses does not keep the
+/// next one from its run.
 pub fn run(part: &str) -> Result<(), String> {
     let cargo = env::var_os("CARGO").ok_or(NOT_FROM_CARGO)?;
     let root = crate::workspace_root(env::var_os("CARGO_MANIFEST_DIR"))?;
     let part = part_of(part)?;
-    modules_are_there(&root)?;
+    let of_groups = GROUPS.map(|group| run_group(&cargo, &root, &group, part).err());
+    let bad: Vec<String> = of_groups.into_iter().flatten().collect();
+    if bad.is_empty() {
+        return Ok(());
+    }
+    Err(bad.join("\n"))
+}
 
-    let mut list = tool(&cargo, &root);
+fn run_group(
+    cargo: &OsStr,
+    root: &Path,
+    group: &Group,
+    part: (usize, usize),
+) -> Result<(), String> {
+    modules_are_there(root, group)?;
+    let mut list = tool(cargo, root, group);
     let list = list.args(["--list", "--json"]).output();
     let list = list.map_err(|error| format!("xtask: cargo could not be started: {error}"))?;
     if !list.status.success() {
         let said = String::from_utf8_lossy(&list.stderr);
         return Err(format!("xtask: `cargo mutants --list` failed: {said}"));
     }
-    let of_part = expected(&list.stdout, &root, EQUIVALENTS, part)?;
+    let of_part = expected(&list.stdout, root, group, part)?;
 
-    let out = root.join(OUT);
+    let out = root.join(OUT).join(group.name);
     let outcomes = out.join("mutants.out/outcomes.json");
     let clean = fs::remove_dir_all(&out);
     if out.exists() {
@@ -61,18 +95,28 @@ pub fn run(part: &str) -> Result<(), String> {
     }
     fs::create_dir_all(&out).map_err(|error| format!("{}: {error}", out.display()))?;
     let (at, of) = part;
-    let mut all = tool(&cargo, &root);
+    let mut all = tool(cargo, root, group);
     all.args(["--sharding", "round-robin", "--no-shuffle", "--shard"]);
     all.arg(format!("{at}/{of}")).arg("--output").arg(&out);
-    // Only the slow tests gain by it. Overflows and debug assertions are found as in every test.
-    all.env("CARGO_PROFILE_TEST_OPT_LEVEL", "1")
-        .env("CARGO_PROFILE_DEV_OPT_LEVEL", "1");
+    // The examples in the comments show what does not compile, and need a second build of the crate.
+    all.args(["--", "--lib"]);
+    if !group.tests.is_empty() {
+        all.arg(group.tests);
+    }
+    // Only the slow tests gain by the first. Overflows and debug assertions are found as in every
+    // test. Nobody steps through a mutant, so none carries what a debugger wants.
+    for (setting, value) in [("OPT_LEVEL", "1"), ("DEBUG", "0")] {
+        for profile in ["TEST", "DEV"] {
+            all.env(format!("CARGO_PROFILE_{profile}_{setting}"), value);
+        }
+    }
     let status = all.status();
     let status = status.map_err(|error| format!("xtask: cargo could not be started: {error}"))?;
     let outcomes = fs::read(&outcomes)
         .map_err(|error| format!("xtask: `cargo mutants` ended with {status}: {error}"))?;
-    judge(&outcomes, &root, EQUIVALENTS, of_part)?;
-    println!("xtask: each of {of_part} comparisons that were turned around fails a test");
+    judge(&outcomes, root, group.equivalents, of_part)?;
+    let name = group.name;
+    println!("xtask: {name}: each of {of_part} comparisons that were turned around fails a test");
     Ok(())
 }
 
@@ -84,28 +128,23 @@ fn part_of(text: &str) -> Result<(usize, usize), String> {
 }
 
 /// The tool says nothing about a file that is not there.
-fn modules_are_there(root: &Path) -> Result<(), String> {
-    let is_there = |module: &str| {
+fn modules_are_there(root: &Path, group: &Group) -> Result<(), String> {
+    let is_gone = |module: &&&str| {
         let folder = root.join(CRATE).join(module);
-        folder.is_dir() || folder.with_extension("rs").is_file()
+        !folder.is_dir() && !folder.with_extension("rs").is_file()
     };
-    if let Some(gone) = MODULES.iter().find(|module| !is_there(module)) {
-        return Err(format!(
-            "xtask: {CRATE}/{gone} is gone, and `MODULES` names it"
-        ));
+    match group.modules.iter().find(is_gone) {
+        Some(gone) => Err(format!(
+            "xtask: {CRATE}/{gone} is gone, and `GROUPS` names it"
+        )),
+        None => Ok(()),
     }
-    if is_there(NOT_YET) {
-        return Err(format!(
-            "xtask: {CRATE}/{NOT_YET} is there. It is an exit rule, so `MODULES` has to name it"
-        ));
-    }
-    Ok(())
 }
 
-fn tool(cargo: &OsStr, root: &Path) -> Command {
+fn tool(cargo: &OsStr, root: &Path, group: &Group) -> Command {
     let mut command = Command::new(cargo);
     command.args(["mutants", "--no-config", "--package", "trading"]);
-    for module in MODULES {
+    for module in group.modules {
         command.args(["--file", &format!("{CRATE}/{module}.rs")]);
         command.args(["--file", &format!("{CRATE}/{module}/**")]);
     }
@@ -118,18 +157,20 @@ fn tool(cargo: &OsStr, root: &Path) -> Command {
 fn expected(
     list: &[u8],
     root: &Path,
-    equivalents: &[Equivalent],
+    group: &Group,
     (at, of): (usize, usize),
 ) -> Result<usize, String> {
     let list = json(list)?;
     let mutants = list.as_array().ok_or("xtask: no list of mutants")?;
-    if mutants.len() < LEAST {
+    if mutants.len() < group.least {
         return Err(format!(
-            "xtask: only {} comparisons were found, and there are at least {LEAST}",
-            mutants.len()
+            "xtask: {}: only {} comparisons were found, and there are at least {}",
+            group.name,
+            mutants.len(),
+            group.least
         ));
     }
-    for one in equivalents {
+    for one in group.equivalents {
         let mut times = 0;
         for mutant in mutants {
             times += usize::from(is_named(one, mutant, root)?);
@@ -225,6 +266,16 @@ mod tests {
     use crate::tests::Temp;
     use serde_json::json;
 
+    const LEAST: usize = 20;
+
+    const GROUP: Group = Group {
+        name: "some",
+        modules: &["signal", "account/ladder"],
+        tests: "signal::",
+        least: LEAST,
+        equivalents: &[],
+    };
+
     const LINE: &str = "if a < b && c < d {";
 
     fn mutant(line: usize, change: &str) -> Value {
@@ -247,15 +298,19 @@ mod tests {
         root
     }
 
-    fn equivalent(mutant: &'static str) -> [Equivalent; 1] {
-        [Equivalent {
+    const fn equivalent(mutant: &'static str) -> Equivalent {
+        Equivalent {
             mutant,
             line: LINE,
             why: "a reason",
-        }]
+        }
     }
 
     const NAMED: &str = "src/a.rs: replace < with > in f";
+    const KNOWN: Group = Group {
+        equivalents: &[equivalent(NAMED)],
+        ..GROUP
+    };
 
     fn ran(ended: &[(Value, &str)]) -> Vec<u8> {
         let mutants = ended
@@ -298,7 +353,7 @@ mod tests {
     fn t_test_013_a_list_that_lost_mutants_fails_the_run() {
         let count = |of: usize, part| {
             let list = Value::from(list(of)).to_string();
-            expected(list.as_bytes(), Path::new("."), &[], part)
+            expected(list.as_bytes(), Path::new("."), &GROUP, part)
         };
         assert!(count(0, (0, 1)).is_err());
         assert!(count(LEAST - 1, (0, 1)).is_err());
@@ -311,24 +366,24 @@ mod tests {
     #[test]
     fn t_test_013_an_equivalent_mutant_is_named_once_and_is_not_caught() {
         let root = root();
-        let is_there = |mutants: Vec<Value>, name| {
+        let is_there = |mutants: Vec<Value>, group: &Group| {
             let list = Value::from(mutants).to_string();
-            expected(list.as_bytes(), &root.0, &equivalent(name), (0, 1))
+            expected(list.as_bytes(), &root.0, group, (0, 1))
         };
         // Only line 2 has that text.
-        assert_eq!(is_there(list(LEAST), NAMED), Ok(LEAST));
-        let other = "src/a.rs: replace < with == in f";
-        assert!(
-            is_there(list(LEAST), other)
-                .unwrap_err()
-                .contains("0 times")
-        );
+        assert_eq!(is_there(list(LEAST), &KNOWN), Ok(LEAST));
+        const OTHER: Group = Group {
+            equivalents: &[equivalent("src/a.rs: replace < with == in f")],
+            ..GROUP
+        };
+        let message = is_there(list(LEAST), &OTHER).unwrap_err();
+        assert!(message.contains("0 times"), "{message}");
         let twice = [list(LEAST), vec![mutant(2, "< with >")]].concat();
-        assert!(is_there(twice, NAMED).unwrap_err().contains("2 times"));
+        assert!(is_there(twice, &KNOWN).unwrap_err().contains("2 times"));
 
         let judge = |line, ended| {
             let outcomes = ran(&[(mutant(line, "< with >"), ended)]);
-            judge(&outcomes, &root.0, &equivalent(NAMED), 1)
+            judge(&outcomes, &root.0, KNOWN.equivalents, 1)
         };
         assert_eq!(judge(2, "MissedMutant"), Ok(()));
         assert_eq!(judge(2, "Timeout"), Ok(()));
@@ -346,47 +401,47 @@ mod tests {
     }
 
     #[test]
-    fn t_test_013_a_module_that_is_gone_or_not_named_fails_the_run() {
+    fn t_test_013_a_module_that_is_gone_fails_the_run() {
         let root = Temp::new("modules");
         let modules = root.0.join(CRATE);
         fs::create_dir_all(modules.join("signal")).unwrap();
         fs::create_dir(modules.join("account")).unwrap();
-        fs::write(modules.join("account/protection.rs"), "").unwrap();
-        let message = modules_are_there(&root.0).unwrap_err();
+        let message = modules_are_there(&root.0, &GROUP).unwrap_err();
         assert!(message.contains("account/ladder is gone"), "{message}");
         fs::write(modules.join("account/ladder.rs"), "").unwrap();
-        assert_eq!(modules_are_there(&root.0), Ok(()));
-        for shield in ["account/shield.rs", "account/shield"] {
-            let path = modules.join(shield);
-            if shield.ends_with(".rs") {
-                fs::write(&path, "").unwrap();
-            } else {
-                fs::create_dir(&path).unwrap();
-            }
-            let message = modules_are_there(&root.0).unwrap_err();
-            assert!(message.contains("shield is there"), "{message}");
-            if path.is_file() {
-                fs::remove_file(&path).unwrap();
-            }
-        }
+        assert_eq!(modules_are_there(&root.0, &GROUP), Ok(()));
     }
 
     #[test]
     fn t_test_013_the_tool_gets_every_module_as_file_and_as_folder() {
-        let command = tool(OsStr::new("cargo"), Path::new(".."));
-        let args: Vec<&str> = command.get_args().filter_map(OsStr::to_str).collect();
-        for module in MODULES {
-            for path in [
-                format!("{CRATE}/{module}.rs"),
-                format!("{CRATE}/{module}/**"),
-            ] {
-                assert!(
-                    args.windows(2).any(|two| two == ["--file", &path]),
-                    "{path}"
-                );
-            }
+        for group in &GROUPS {
+            let command = tool(OsStr::new("cargo"), Path::new(".."), group);
+            let args: Vec<&str> = command.get_args().filter_map(OsStr::to_str).collect();
+            let files: Vec<&str> = args
+                .windows(2)
+                .filter_map(|two| (two[0] == "--file").then_some(two[1]))
+                .collect();
+            let modules = group.modules.iter();
+            let expected: Vec<String> = modules
+                .flat_map(|it| [format!("{CRATE}/{it}.rs"), format!("{CRATE}/{it}/**")])
+                .collect();
+            assert_eq!(files, expected);
+            assert!(args.windows(2).any(|two| two == ["--re", COMPARISONS]));
+            assert_eq!(command.get_current_dir(), Some(Path::new("..")));
         }
-        assert!(args.windows(2).any(|two| two == ["--re", COMPARISONS]));
-        assert_eq!(command.get_current_dir(), Some(Path::new("..")));
+    }
+
+    /// The evaluator and every exit rule, which are the parts of layer 5 of 26 §1.
+    #[test]
+    fn t_test_013_the_groups_name_every_module_once() {
+        let modules = GROUPS.iter().flat_map(|group| group.modules).copied();
+        let expected = [
+            "signal",
+            "account/ladder",
+            "account/protection",
+            "account/shield",
+        ];
+        assert_eq!(modules.collect::<Vec<_>>(), expected);
+        assert!(GROUPS.iter().all(|group| group.least > 0));
     }
 }

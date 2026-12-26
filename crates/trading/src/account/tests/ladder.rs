@@ -335,7 +335,7 @@ impl Leaving {
         share.series.tick_grid = TickGrid::new(tiers).unwrap();
     }
 
-    fn trade_state(&self) -> TradeState {
+    pub(super) fn trade_state(&self) -> TradeState {
         let mut newest = self.desk.journal.iter().rev();
         let state = newest.find_map(|it| match &it.event {
             Event::TradeStateChanged(it) => Some(it.state.clone()),
@@ -361,7 +361,7 @@ impl Leaving {
         self.said.last().unwrap()
     }
 
-    fn reads(&mut self, step: &Step) -> Vec<String> {
+    pub(super) fn reads(&mut self, step: &Step) -> Vec<String> {
         let mut all: Vec<_> = step.records.iter().filter_map(|it| self.read(it)).collect();
         let exit = self.desk.account.exit(self.trade()).map(in_short);
         if exit.as_ref().is_some_and(|it| it.starts_with("HELD")) {

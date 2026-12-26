@@ -3,8 +3,8 @@
 //! into the trade and the order.
 
 use intellect_core::enums::{Book, WealthPlan};
-use intellect_core::id::{ConfigVersion, DecisionId};
-use intellect_core::num::{Money, Pct};
+use intellect_core::id::{ConfigVersion, DecisionId, OrderId};
+use intellect_core::num::{Money, Pct, Px};
 use intellect_core::reason::Evidence;
 use intellect_core::scope::AccountRef;
 use intellect_core::signal_types::{Ticket, TradeProposal};
@@ -65,11 +65,77 @@ impl ApprovedIntent {
         &self.0
     }
 
-    /// Without any approval, until the RiskAuthority is built (M1-27).
+    /// Only `approve` calls it, after every bound and rail.
+    pub(super) const fn passed(intent: Intent) -> Self {
+        Self(intent)
+    }
+
+    /// Without any approval.
     #[cfg(any(test, feature = "approve-for-tests"))]
     pub const fn for_tests(intent: Intent) -> Self {
         Self(intent)
     }
+}
+
+/// A change of the owner's entry that adds exposure, judged for the new total (30 §5). It is good
+/// for this order and these terms only.
+///
+/// Everybody can read it, and nobody outside `trading::risk` can make one:
+///
+/// ```compile_fail
+/// use trading::risk::intent::{ApprovedChange, Change};
+///
+/// fn approve(change: Change) -> ApprovedChange {
+///     ApprovedChange(change)
+/// }
+/// ```
+///
+/// Nobody can copy one:
+///
+/// ```compile_fail
+/// use trading::risk::intent::ApprovedChange;
+///
+/// fn copy(approved: &ApprovedChange) -> ApprovedChange {
+///     approved.clone()
+/// }
+/// ```
+#[derive(Debug, PartialEq, Eq)]
+pub struct ApprovedChange(Change);
+
+impl ApprovedChange {
+    /// ```
+    /// use trading::risk::intent::{ApprovedChange, Change};
+    ///
+    /// fn read(approved: &ApprovedChange) -> &Change {
+    ///     approved.change()
+    /// }
+    /// ```
+    pub const fn change(&self) -> &Change {
+        &self.0
+    }
+
+    /// Only `approve` calls it, after every bound and rail.
+    pub(super) const fn passed(change: Change) -> Self {
+        Self(change)
+    }
+
+    /// Without any approval.
+    #[cfg(test)]
+    pub(crate) const fn for_tests(change: Change) -> Self {
+        Self(change)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Change {
+    pub order_id: OrderId,
+    /// The whole quantity, what has filled included.
+    pub qty: NonZeroU32,
+    pub limit: Px,
+    /// The most that the whole order can lose then.
+    pub reservation: Money,
+    /// As for an entry.
+    pub expires_at: TsNs,
 }
 
 /// What was approved, and what it was judged by. It has no verdict: one that did not pass every

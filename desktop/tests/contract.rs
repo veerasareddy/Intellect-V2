@@ -34,17 +34,28 @@ const LIMIT: Duration = Duration::from_secs(60);
 const QUIET: Duration = Duration::from_millis(300);
 
 /// The commands of the operations, each with the name of its operation.
-const OPERATIONS: [(&str, &str); 20] = [
+const OPERATIONS: [(&str, &str); 31] = [
     ("system_version", "system.version"),
     ("system_status", "system.status"),
     ("owner_create", "owner.create"),
     ("owner_confirm_recovery_code", "owner.confirm_recovery_code"),
+    ("owner_finish_setup", "owner.finish_setup"),
     ("session_login", "session.login"),
     ("session_logout", "session.logout"),
     ("config_schema", "config.schema"),
     ("config_section", "config.section"),
     ("config_save_draft", "config.save_draft"),
+    ("config_validate", "config.validate"),
     ("config_apply", "config.apply"),
+    ("config_rollback", "config.rollback"),
+    ("config_versions", "config.versions"),
+    ("config_export", "config.export"),
+    ("config_import", "config.import"),
+    ("mode_get", "mode.get"),
+    ("mode_set_dry_run", "mode.set_dry_run"),
+    ("mode_set_kill_switch", "mode.set_kill_switch"),
+    ("safety_state", "safety.state"),
+    ("safety_resume", "safety.resume"),
     ("market_quotes", "market.quotes"),
     ("market_expiries", "market.expiries"),
     ("market_chain", "market.chain"),
@@ -335,6 +346,11 @@ fn t_apireq_010_owner_confirm_recovery_code_shell() -> Result<(), Failure> {
 }
 
 #[test]
+fn t_apireq_010_owner_finish_setup_shell() -> Result<(), Failure> {
+    contract_suite::t_api_178_owner_finish_setup::<Shell>()
+}
+
+#[test]
 fn t_apireq_010_session_login_shell() -> Result<(), Failure> {
     contract_suite::t_api_002_session_login::<Shell>()
 }
@@ -360,13 +376,73 @@ fn t_apireq_010_config_save_draft_shell() -> Result<(), Failure> {
 }
 
 #[test]
+fn t_apireq_010_config_validate_shell() -> Result<(), Failure> {
+    contract_suite::t_api_067_config_validate::<Shell>()
+}
+
+#[test]
 fn t_apireq_010_config_apply_shell() -> Result<(), Failure> {
     contract_suite::t_api_068_config_apply::<Shell>()
 }
 
 #[test]
+fn t_apireq_010_config_rollback_shell() -> Result<(), Failure> {
+    contract_suite::t_api_069_config_rollback::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_config_versions_shell() -> Result<(), Failure> {
+    contract_suite::t_api_070_config_versions::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_config_export_shell() -> Result<(), Failure> {
+    contract_suite::t_api_071_config_export::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_config_import_shell() -> Result<(), Failure> {
+    contract_suite::t_api_072_config_import::<Shell>()
+}
+
+#[test]
 fn t_apireq_010_topic_config_shell() -> Result<(), Failure> {
     contract_suite::t_api_165_topic_config::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_mode_get_shell() -> Result<(), Failure> {
+    contract_suite::t_api_009_mode_get::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_mode_set_dry_run_shell() -> Result<(), Failure> {
+    contract_suite::t_api_011_mode_set_dry_run::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_mode_set_kill_switch_shell() -> Result<(), Failure> {
+    contract_suite::t_api_012_mode_set_kill_switch::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_topic_mode_shell() -> Result<(), Failure> {
+    contract_suite::t_api_144_topic_mode::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_safety_state_shell() -> Result<(), Failure> {
+    contract_suite::t_api_121_safety_state::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_safety_resume_shell() -> Result<(), Failure> {
+    contract_suite::t_api_122_safety_resume::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_topic_safety_shell() -> Result<(), Failure> {
+    contract_suite::t_api_145_topic_safety::<Shell>()
 }
 
 #[test]
@@ -432,6 +508,86 @@ fn t_apireq_010_topic_chain_shell() -> Result<(), Failure> {
 #[test]
 fn t_apireq_010_topic_bars_shell() -> Result<(), Failure> {
     contract_suite::t_api_149_topic_bars::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_studio_catalogue_shell() -> Result<(), Failure> {
+    contract_suite::studio::t_api_098_studio_catalogue::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_studio_definitions_shell() -> Result<(), Failure> {
+    contract_suite::studio::t_api_099_studio_definitions::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_studio_templates_shell() -> Result<(), Failure> {
+    contract_suite::studio::t_api_179_studio_templates::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_studio_definition_shell() -> Result<(), Failure> {
+    contract_suite::studio::t_api_100_studio_definition::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_studio_create_shell() -> Result<(), Failure> {
+    contract_suite::studio::t_api_101_studio_create::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_studio_duplicate_shell() -> Result<(), Failure> {
+    contract_suite::studio::t_api_102_studio_duplicate::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_studio_save_draft_shell() -> Result<(), Failure> {
+    contract_suite::studio::t_api_103_studio_save_draft::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_studio_rename_shell() -> Result<(), Failure> {
+    contract_suite::studio::t_api_104_studio_rename::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_studio_discard_draft_shell() -> Result<(), Failure> {
+    contract_suite::studio::t_api_119_studio_discard_draft::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_studio_validate_shell() -> Result<(), Failure> {
+    contract_suite::studio::t_api_105_studio_validate::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_studio_pause_shell() -> Result<(), Failure> {
+    contract_suite::studio::t_api_108_studio_pause::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_studio_resume_shell() -> Result<(), Failure> {
+    contract_suite::studio::t_api_109_studio_resume::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_studio_archive_impact_shell() -> Result<(), Failure> {
+    contract_suite::studio::t_api_110_studio_archive_impact::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_studio_archive_shell() -> Result<(), Failure> {
+    contract_suite::studio::t_api_111_studio_archive::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_studio_restore_shell() -> Result<(), Failure> {
+    contract_suite::studio::t_api_112_studio_restore::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_topic_studio_shell() -> Result<(), Failure> {
+    contract_suite::studio::t_api_160_topic_studio::<Shell>()
 }
 
 #[test]
@@ -550,6 +706,10 @@ fn wrong_requests(command: &str) -> Vec<(Value, &'static str)> {
         "system_version"
         | "system_status"
         | "config_schema"
+        | "config_versions"
+        | "config_export"
+        | "mode_get"
+        | "safety_state"
         | "market_feed_health"
         | "market_history_readiness" => (json!({"more": 1}), "request"),
         "market_quotes" => (json!({"symbols": "SPX"}), "request"),
@@ -562,6 +722,7 @@ fn wrong_requests(command: &str) -> Vec<(Value, &'static str)> {
         "market_bars" => (json!({"symbol": "SPX", "tf": "5m"}), "request"),
         "owner_create" => (envelope(1, json!({"password": "none"})), "body"),
         "owner_confirm_recovery_code" => (envelope(1, json!({"recovery_code": 1})), "body"),
+        "owner_finish_setup" => (envelope(1, json!({})), "body"),
         "session_login" => (envelope(1, json!({"password": 1})), "body"),
         "session_logout" => (envelope(1, json!({"more": 1})), "body"),
         "config_section" => (json!({"section": 1}), "request"),
@@ -569,7 +730,12 @@ fn wrong_requests(command: &str) -> Vec<(Value, &'static str)> {
             envelope(1, json!({"values": {"backups.keep": 15.5}})),
             "body",
         ),
-        "config_apply" => (envelope(1, json!({"draft_hash": 1})), "body"),
+        "config_validate" | "config_apply" => (envelope(1, json!({"draft_hash": 1})), "body"),
+        "config_rollback" => (envelope(1, json!({"version": 1, "values": {}})), "body"),
+        "config_import" => (envelope(1, json!({"values": {}})), "body"),
+        "mode_set_dry_run" => (envelope(1, json!({"environment": "live"})), "body"),
+        "mode_set_kill_switch" => (envelope(1, json!({"engaged": 1})), "body"),
+        "safety_resume" => (envelope(1, json!({"reauth": {}})), "body"),
         "subscribe" => (json!({"op": "subscribe", "topics": "config"}), "request"),
         "unsubscribe" => (
             json!({"op": "unsubscribe", "topics": ["orders"]}),
@@ -603,6 +769,10 @@ fn good(command: &str) -> Value {
         "system_version"
         | "system_status"
         | "config_schema"
+        | "config_versions"
+        | "config_export"
+        | "mode_get"
+        | "safety_state"
         | "market_feed_health"
         | "market_history_readiness" => json!({}),
         "market_quotes" => json!({"symbols": ["SPX"]}),
@@ -615,11 +785,17 @@ fn good(command: &str) -> Value {
         "market_bars" => json!({"symbol": "SPX", "tf": "5m", "sessions": 1}),
         "owner_create" => envelope(1, json!({"password": "a", "password_again": "b"})),
         "owner_confirm_recovery_code" => envelope(1, json!({"recovery_code": "none"})),
+        "owner_finish_setup" => envelope(1, json!({"show_again": true})),
         "session_login" => envelope(1, json!({"password": "none"})),
         "session_logout" => envelope(1, json!({})),
         "config_section" => json!({"section": "Updates & Backups"}),
         "config_save_draft" => envelope(1, json!({"values": {}})),
-        "config_apply" => envelope(1, json!({"draft_hash": "none"})),
+        "config_validate" | "config_apply" => envelope(1, json!({"draft_hash": "none"})),
+        "config_rollback" => envelope(1, json!({"version": 9, "values": {}, "base": 9})),
+        "config_import" => envelope(1, json!({"bundle": "", "values": {}})),
+        "mode_set_dry_run" => envelope(1, json!({"environment": "paper", "enabled": true})),
+        "mode_set_kill_switch" => envelope(1, json!({"engaged": true})),
+        "safety_resume" => envelope(1, json!({})),
         "resync" => json!({"op": "resync", "topic": "config"}),
         "heartbeat" => json!({"op": "heartbeat"}),
         op => json!({"op": op, "topics": ["config"]}),

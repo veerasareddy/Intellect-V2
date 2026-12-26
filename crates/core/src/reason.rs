@@ -596,6 +596,15 @@ registry! {
             field("configured", Kind::Price),
             field("applied", Kind::Price),
         ];
+    QtyRoundedDown: "QTY_ROUNDED_DOWN", Config,
+        "What this trade may lose is enough for {configured} contracts, and only whole contracts \
+         can be ordered. So its size was rounded down to {applied}. This is the rule working. \
+         Nothing to do",
+        &[
+            text("field"),
+            text("configured"),
+            field("applied", Kind::Integer),
+        ];
     OrderUnknown: "ORDER_UNKNOWN", Venue,
         "No new entry goes out on this contract. It is not certain what became of an earlier order \
          on it at {venue}, and that one can still fill. This is the rule working. Intellect goes \
@@ -653,6 +662,10 @@ registry! {
          sell of {contract}. It takes none from the settings of today. You can sell the position \
          on the Positions page",
         &[field("contract", Kind::Text("ContractId"))];
+    KillSwitch: "KILL_SWITCH", Mode,
+        "The kill switch is on, so no new entry is taken. Positions stay open, and their stops and \
+         exits go on. Release it at the top of the page when new entries may start again",
+        &[text("platform_mode")];
     PlatformNotReady: "PLATFORM_NOT_READY", Mode,
         "Intellect is still getting ready, so this is not possible yet. Nothing to do: it goes on \
          by itself as soon as its start has finished",
@@ -746,6 +759,130 @@ registry! {
          the disk of this computer is full. If the position has to be closed now, close it in the \
          app of your broker",
         &[field("contract", Kind::Text("ContractId"))];
+    // An adjustment (REQ-CFG-010) has the same three values beside its code.
+    ShieldHardStopLevelInvalid: "SHIELD_HARD_STOP_LEVEL_INVALID", Protection,
+        "The stored loss at which this trade is sold is not a share between 0 and 1, so Intellect \
+         cannot use it. The stop of this trade goes by another one: the last usable value that was \
+         stored before it, or the one that Intellect ships. Both values stand beside this. Look at \
+         that setting on the Config page before the next trade",
+        &[
+            text("field"),
+            field("configured", Kind::Percent),
+            field("applied", Kind::Percent),
+        ];
+    ProfitLocked: "PROFIT_LOCKED", Protection,
+        "The sell price of this trade was not lowered, although its loss is now as large as the \
+         one at which that is done. The trade had no loss at its time stop, and from then on this \
+         rule does not lower the price. The price that it asked for and the price that stays stand \
+         beside this. This is the rule working. Nothing to do",
+        &[
+            text("field"),
+            field("configured", Kind::Price),
+            field("applied", Kind::Price),
+        ];
+    SizeBelowOneContract: "SIZE_BELOW_ONE_CONTRACT", Risk,
+        "No trade was made, because one contract can lose {loss_per_unit}, and one trade may lose \
+         {budget} at most. This is the rule working. Nothing to do",
+        &[
+            field("budget", Kind::Money),
+            field("loss_per_unit", Kind::Money),
+            field("qty_risk", Kind::Integer),
+            text("qty_plan"),
+            text("decided_by"),
+            Field { name: "smallest_capital", kind: Kind::Money, may_be_absent: true },
+        ];
+    RiskBudgetExceeded: "RISK_BUDGET_EXCEEDED", Risk,
+        "This entry can lose more than there is room for {scope}, or one of the two amounts is not \
+         known. What is known of both stands beside this. This is the rule working. If the order \
+         is your own, ask for fewer contracts. Otherwise there is nothing to do",
+        &[
+            text("scope"),
+            Field { name: "needed", kind: Kind::Money, may_be_absent: true },
+            Field { name: "room", kind: Kind::Money, may_be_absent: true },
+        ];
+    PositionCostExceeded: "POSITION_COST_EXCEEDED", Risk,
+        "This entry costs more than one trade may cost, or it has no limit that says what it costs \
+         at most, or one of the two amounts is not known. What is known of both amounts stands \
+         beside this. This is the rule working. If the order is your own, ask for fewer contracts \
+         or give it a limit. Otherwise there is nothing to do",
+        &[
+            Field { name: "cost", kind: Kind::Money, may_be_absent: true },
+            Field { name: "allowed", kind: Kind::Money, may_be_absent: true },
+        ];
+    InsufficientBuyingPower: "INSUFFICIENT_BUYING_POWER", Risk,
+        "The buying power that the broker reported, less what was lost since, does not cover this \
+         entry together with the orders that can still fill and what was bought since that \
+         report, or one of the two amounts is not known. In Dry Run all that the simulator holds \
+         counts too. What is known of both stands beside this. This is the rule working. If the \
+         order is your own, ask for fewer contracts. Otherwise there is nothing to do",
+        &[
+            Field { name: "needed", kind: Kind::Money, may_be_absent: true },
+            Field { name: "buying_power", kind: Kind::Money, may_be_absent: true },
+        ];
+    BrokerSummaryStale: "BROKER_SUMMARY_STALE", Risk,
+        "{account} has not reported its money {since}, so no new trade is made on it. Stops and \
+         exits go on. This is the rule working. Nothing to do: entries go on with the next report. \
+         If it lasts, look at the connection in Config, Brokers & Routing",
+        &[
+            field("account", Kind::Text("AccountRef")),
+            field("since", Kind::Text("text")),
+            field("age_s", Kind::Integer),
+            Field { name: "limit_s", kind: Kind::Integer, may_be_absent: true },
+        ];
+    RiskDailyLoss: "RISK_DAILY_LOSS", Risk,
+        "The loss counted today {scope} is at or above the limit of {limit}, or it cannot be \
+         worked out, so no new trade is taken now. What is known of it stands beside this. Open \
+         trades count with what they have lost so far. Stops and exits go on. This is the rule \
+         working. Nothing to do",
+        &[
+            text("scope"),
+            Field { name: "counted", kind: Kind::Money, may_be_absent: true },
+            field("limit", Kind::Money),
+        ];
+    RiskMaxPositions: "RISK_MAX_POSITIONS", Risk,
+        "As many trades in single options as you allow are open or wait for their entry to fill: \
+         {open}, and {limit} is the most. No new one is taken until one of them has ended. Stops \
+         and exits go on. This is the rule working. Nothing to do",
+        &[field("open", Kind::Integer), field("limit", Kind::Integer)];
+    RiskMaxQty: "RISK_MAX_QTY", Risk,
+        "This entry is for {asked} of {contract}, and you hold or have ordered {held} of it \
+         already. Together that is more than the {limit} that you allow for one contract. This is \
+         the rule working. If the order is your own, ask for fewer contracts. Otherwise there is \
+         nothing to do",
+        &[
+            field("contract", Kind::Text("ContractId")),
+            field("held", Kind::Integer),
+            field("asked", Kind::Integer),
+            field("limit", Kind::Integer),
+        ];
+    RiskOrderRate: "RISK_ORDER_RATE", Risk,
+        "Within the last second {orders} orders have been made already, and {limit} is the most \
+         that you allow, so this entry is not taken. Stops and exits do not wait for this. This is \
+         the rule working. If the order is your own, try again in a moment. Otherwise there is \
+         nothing to do",
+        &[field("orders", Kind::Integer), field("limit", Kind::Integer)];
+    RiskFatFinger: "RISK_FAT_FINGER", Risk,
+        "The limit of this entry in {contract} is further from the middle between the bid and the \
+         ask than you allow, or it has no limit, or the market shows no bid and ask. What is known \
+         of the prices stands beside this. This is the rule working. If the order is your own, \
+         look at its limit. Otherwise there is nothing to do",
+        &[
+            field("contract", Kind::Text("ContractId")),
+            Field { name: "limit_price", kind: Kind::Price, may_be_absent: true },
+            Field { name: "reference", kind: Kind::Price, may_be_absent: true },
+            field("allowed_pct", Kind::Percent),
+        ];
+    // `conditions` are invariant names of 20.
+    HaltConditionUnhealthy: "HALT_CONDITION_UNHEALTHY", Mode,
+        "Intellect stays halted, because what halted it is still wrong. The cause stands beside \
+         this. Put it right and press Resume again. If it stays, quit Intellect and open it again. \
+         Until then watch your open positions in the app of your broker",
+        &[field("conditions", Kind::Texts("text"))];
+    // Only for a command that needs its record first, so nothing has changed.
+    JournalBusy: "JOURNAL_BUSY", System,
+        "This was not saved, because too much waits to be written at this moment. Nothing was \
+         changed. Try it again in a moment",
+        &[text("operation")];
 }
 
 impl fmt::Display for ReasonCode {
@@ -1146,7 +1283,12 @@ mod tests {
             assert_eq!(code.to_string().parse(), Ok(*code));
         }
         // A reserved name, another case, a longer text.
-        for text in ["KILL_SWITCH", "invalid_shape", "INVALID_SHAPE ", ""] {
+        for text in [
+            "WEALTH_EXCLUDED_BOOK",
+            "invalid_shape",
+            "INVALID_SHAPE ",
+            "",
+        ] {
             assert_eq!(text.parse::<ReasonCode>(), Err(ReasonError::UnknownCode));
         }
     }

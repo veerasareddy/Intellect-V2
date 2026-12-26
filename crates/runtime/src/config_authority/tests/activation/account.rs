@@ -6,7 +6,7 @@ use intellect_core::contract::{ContractId, VenueContractRef};
 use intellect_core::enums::{Book, Environment};
 use intellect_core::id::{ConfigVersion, DecisionId, SeededIds};
 use intellect_core::market_types::{OptionFigures, Quote};
-use intellect_core::reason::{Evidence, Reason};
+use intellect_core::reason::{Evidence, EvidenceValue, Reason};
 use intellect_core::scope::AccountRef;
 use intellect_core::signal_types::{EntryMarket, OrderPrice, Ticket};
 use intellect_core::trading_types::{
@@ -88,6 +88,8 @@ impl Desk {
                 rung_interval: wait,
                 reprices: 3,
             },
+            shield: &|_, _| panic!("the owner watches over these trades"),
+            market_time: &|_, _, _| None,
             can_record: true,
             waits: Waits {
                 ack_timeout: wait,
@@ -152,7 +154,7 @@ fn intent(now: TsNs) -> Intent {
         book: Book::Paper,
         risk_capital: dollars(100_000),
         bounds: Evidence::new(),
-        rails: Evidence::new(),
+        rails: Evidence::from([("open_positions".to_owned(), EvidenceValue::Integer(1))]),
         reservation: dollars(5_000),
         expires_at: TsNs(now.0 + 2_000_000_000),
     }

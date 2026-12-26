@@ -12,7 +12,8 @@
 //! and an order that works again after its end.
 
 use super::hold::under;
-use super::unknown::{acknowledged, settled_with_the_broker};
+use super::timeout::that_waits;
+use super::unknown::settled_with_the_broker;
 use super::*;
 use std::collections::BTreeSet;
 
@@ -73,6 +74,8 @@ struct Rules {
     /// An order can work again after its end. The words from before have come by then or are lost:
     /// without a time nobody could tell an old end from a new one.
     revives: bool,
+    /// The order is an entry of a strategy, which gives it a few seconds to fill (12 §4).
+    times_out: bool,
 }
 
 const TAME: Rules = Rules {
@@ -86,6 +89,7 @@ const TAME: Rules = Rules {
     renames: false,
     strange: false,
     revives: false,
+    times_out: false,
 };
 
 const EVERY_VENUE: [Rules; 19] = [
@@ -244,6 +248,8 @@ struct Venue {
     execs: Vec<(u32, u32)>,
     /// The id that each of them came under, and whether its contract is a known one.
     of: Vec<(Option<String>, bool)>,
+    /// The lowest and the highest limit of the run, in cents.
+    limits: (i64, i64),
     inbox: Vec<Cmd>,
     questions: Vec<QuestionNo>,
     history: Vec<QuestionNo>,
@@ -276,6 +282,26 @@ impl Venue {
             V::Works(qty, _) => qty.max(coming).max(self.gross()) - (self.gross() - self.filled()),
             V::Over(_) => self.filled(),
         }
+    }
+
+    /// What an entry can still cost at least beside so many contracts, in dollars. Nobody asks what
+    /// an execution cost that the account has not heard of, or has not lost yet: that is as
+    /// little as it can be.
+    fn can_cost(&self, known: u32) -> i64 {
+        let left = |qty: u32, cents: i64| i64::from(qty.saturating_sub(self.gross())) * cents;
+        let coming = self.inbox.iter().map(|cmd| match cmd {
+            Cmd::Place(qty, cents) | Cmd::Replace(qty, cents) => left(*qty, *cents),
+            Cmd::Cancel => 0,
+        });
+        let coming = coming.max().unwrap_or(0);
+        let left = match self.state {
+            V::Never => coming,
+            V::Works(qty, cents) => left(qty, cents).max(coming),
+            V::Over(_) => 0,
+        };
+        let unknown = i64::from(self.filled()) - i64::from(known);
+        let (lowest, highest) = self.limits;
+        left + unknown * if unknown > 0 { lowest } else { highest }
     }
 
     fn host_id(&self) -> Option<String> {
@@ -477,6 +503,12 @@ struct Run {
     /// What had filled when the venue ended a watch. More than that is news as well, although an
     /// end before the watch had rested on more.
     watch_ended_with: Option<u32>,
+    /// The seconds that the strategy gives, and when the order has left as far as anybody knows.
+    /// One that was created before a restart can have left at once.
+    timeout: Option<u32>,
+    left_at: Option<i64>,
+    /// Somebody has asked for its end, by the records.
+    asked_to_end: bool,
     states: BTreeSet<String>,
     /// What happened, when somebody wants to read it.
     trace: Option<Vec<String>>,
@@ -495,17 +527,24 @@ impl Run {
             // The number of the engine stays with an order, and a change ends no id there.
             desk.capabilities.lookup = OrderLookup::ByClientRef;
         }
-        let sell = rng.chance(60);
+        let sell = !rules.times_out && rng.chance(60);
         let qty = rng.qty(4);
+        let timeout = rules.times_out.then(|| rng.one_of(&[1, 4, 12]));
         let (id, record) = if sell {
             desk.protect(qty)
+        } else if let Some(seconds) = timeout {
+            desk.timeouts = vec![(1, seconds)];
+            desk.enter(that_waits(qty, seconds))
         } else {
-            desk.enter(intent(qty))
+            desk.enter(Intent {
+                reservation: usd(120 * i128::from(qty)),
+                ..intent(qty)
+            })
         };
-        let (side, cents) = if sell {
-            (Side::Sell, 160)
+        let (side, cents, limits) = if sell {
+            (Side::Sell, 160, (150, 160))
         } else {
-            (Side::Buy, 120)
+            (Side::Buy, 120, (110, 130))
         };
         let mut run = Self {
             rng,
@@ -521,6 +560,7 @@ impl Run {
                 missed: None,
                 execs: vec![],
                 of: vec![],
+                limits,
                 inbox: vec![],
                 questions: vec![],
                 history: vec![],
@@ -538,6 +578,9 @@ impl Run {
             revived: None,
             has_revived: false,
             watch_ended_with: None,
+            timeout,
+            left_at: None,
+            asked_to_end: false,
             states: BTreeSet::new(),
             trace: traced.then(Vec::new),
         };
@@ -591,7 +634,7 @@ impl Run {
         let was_watched = self.desk.state(self.id) == OrderState::OffPlatformResolved;
         let step = self.desk.step(what);
         if was_watched && has_ended(self.desk.state(self.id)) {
-            self.watch_ended_with = Some(self.desk.sums(self.id).0);
+            self.watch_ended_with = Some(self.desk.exact_sums(self.id).0);
         }
         self.take(&step, released)
     }
@@ -607,7 +650,10 @@ impl Run {
         // One that was withdrawn counts as possibly sent.
         let is_change = |it: &Record| matches!(it.event, Event::OrderReplaceRequested(_));
         self.lost |= self.desk.journal.iter().any(is_change);
-        let step = self.desk.restart();
+        let created_at = 0;
+        self.left_at.get_or_insert(created_at);
+        let restored = self.desk.read_back_with_more();
+        let step = self.desk.resume(restored);
         self.take(&step, None)
     }
 
@@ -631,18 +677,22 @@ impl Run {
         }
         self.done.extend(released);
         for record in &step.records {
-            if matches!(
-                record.event,
-                Event::OrderCreated(_)
-                    | Event::OrderCancelRequested(_)
-                    | Event::OrderReplaceRequested(_)
-            ) {
+            // An entry of a strategy gets a sell when it fills. Nothing of that one leaves here:
+            // `oversell` has the runs with both.
+            let of = match &record.event {
+                Event::OrderCreated(it) => it.order_id,
+                Event::OrderCancelRequested(it) => it.order_id,
+                Event::OrderReplaceRequested(it) => it.order_id,
+                _ => continue,
+            };
+            if of == self.id {
                 self.waiting.push(record.event_id);
             }
         }
         for command in &step.commands {
             let cmd = match command {
                 VenueCommand::Place { terms, .. } => {
+                    self.left_at = Some(self.desk.now);
                     self.placed += 1;
                     if self.placed > 1 {
                         return Err("PLACED twice".to_owned());
@@ -659,14 +709,16 @@ impl Run {
         // The desk keeps the questions with their numbers.
         for query in std::mem::take(&mut self.desk.open) {
             match query {
-                VenueQuery::Order { no, .. } => self.venue.questions.push(no),
+                VenueQuery::Order { no, order } if order.order_id == self.id => {
+                    self.venue.questions.push(no);
+                }
                 VenueQuery::Executions { no, .. } => self.venue.history.push(no),
                 _ => {}
             }
         }
         let state = self.desk.state(self.id);
         self.states.insert(state.to_string());
-        let sums = self.desk.sums(self.id);
+        let sums = self.desk.exact_sums(self.id);
         let (commands, queries) = (step.commands.len(), step.queries.len());
         let refused = step.refused.is_some();
         self.note(|| {
@@ -676,12 +728,41 @@ impl Run {
                  queries {queries}, refused {refused}"
             )
         });
+        self.is_ended_in_time(step)?;
         self.check()
+    }
+
+    /// The step in which the time runs out asks for the end, and none before it.
+    fn is_ended_in_time(&mut self, step: &Step) -> Result<(), Broken> {
+        let Some(seconds) = self.timeout else {
+            return Ok(());
+        };
+        let time = i64::from(seconds) * 1_000 * MS;
+        let is_late = self.left_at.is_some_and(|at| self.desk.now >= at + time);
+        for record in &step.records {
+            if let Event::OrderCancelRequested(wanted) = &record.event
+                && wanted.order_id == self.id
+            {
+                self.asked_to_end = true;
+                if wanted.cause == CancelCause::EntryTimeout && !is_late {
+                    return Err("TOO EARLY for the time of the strategy".to_owned());
+                }
+            }
+        }
+        let state = self.desk.state(self.id);
+        if !is_late || has_ended(state) || state == OrderState::NotSent {
+            return Ok(());
+        }
+        (self.wanted, self.wanted_for_good) = (true, true);
+        if self.asked_to_end {
+            return Ok(());
+        }
+        Err(format!("TOO LATE: nobody ends it in {state}"))
     }
 
     fn check(&mut self) -> Result<(), Broken> {
         let state = self.desk.state(self.id);
-        let (ledger, open, _) = self.desk.sums(self.id);
+        let (ledger, open, held) = self.desk.exact_sums(self.id);
         let (most, at_venue) = (self.venue.at_most(), self.venue.state);
         let ended = has_ended(state);
         self.revived.take_if(|(_, gross)| ledger > *gross);
@@ -698,6 +779,12 @@ impl Run {
         if ledger + open < most {
             return Err(format!(
                 "UNDERCOUNT {ledger} filled and {open} open, but {most} can fill: {at_venue:?}"
+            ));
+        }
+        let can_cost = usd(i128::from(self.venue.can_cost(ledger)));
+        if self.venue.side == Side::Buy && held.micros() < can_cost.micros() {
+            return Err(format!(
+                "UNDERHELD {held:?}, but {can_cost:?} can be spent: {at_venue:?}"
             ));
         }
         // The account cannot know of a correction that is on its way.
@@ -721,7 +808,7 @@ impl Run {
         let works = msg.status == ReportedStatus::Working;
         // For a filled order it is an old word when the ledger has more, for example because a
         // correction is on its way.
-        let looks_old = state == OrderState::Filled && msg.count < self.desk.sums(self.id).0;
+        let looks_old = state == OrderState::Filled && msg.count < self.desk.exact_sums(self.id).0;
         let is_news = works && !looks_old;
         self.revived.take_if(|(at, _)| is_news && msg.at > *at);
         let counted = !self.venue.rules.no_count || self.rng.chance(60);
@@ -947,7 +1034,10 @@ impl Run {
     /// In any state: the account refuses what it has no use for.
     fn the_owner_says(&mut self) -> Result<(), Broken> {
         let what = if self.rng.chance(50) {
-            What::Acknowledge(acknowledged(self.id, self.desk.sums(self.id).2))
+            What::Acknowledge(OrderOwnerAcknowledged {
+                order_id: self.id,
+                worst_case: self.desk.exact_sums(self.id).2,
+            })
         } else {
             What::ResolvedOffPlatform(settled_with_the_broker(self.id, "ticket 7"))
         };
@@ -1003,6 +1093,10 @@ impl Run {
             CancelCause::KillSwitch,
             CancelCause::Replacement,
         ]);
+        // Here the account alone knows when the time is over.
+        if self.timeout.is_some() && cause == CancelCause::EntryTimeout {
+            return Ok(());
+        }
         self.wanted = true;
         let lasts = matches!(cause, CancelCause::Owner | CancelCause::KillSwitch);
         self.wanted_for_good |= lasts || self.venue.side == Side::Buy;
@@ -1013,16 +1107,27 @@ impl Run {
 
     fn want_other_terms(&mut self) -> Result<(), Broken> {
         let qty = self.rng.qty(4);
-        let limits = match self.venue.side {
-            Side::Sell => [150, 160],
-            Side::Buy => [110, 120],
+        let limits: &[i64] = match self.venue.side {
+            Side::Sell => &[150, 160],
+            Side::Buy => &[110, 120, 130],
         };
-        let cents = self.rng.one_of(&limits);
+        let cents = self.rng.one_of(limits);
         self.note(|| format!("wanted: {qty} at {cents}"));
-        let what = What::Change {
+        let entry = self.desk.account.manual_entry(self.id);
+        let asked = What::Change {
             order_id: self.id,
             qty: NonZeroU32::new(qty).unwrap(),
             price: OrderPrice::Limit(px(cents)),
+        };
+        let is_raise = entry.is_some_and(|it| {
+            let qty = NonZeroU32::new(qty).unwrap();
+            it.is_raised_by(qty, OrderPrice::Limit(px(cents)))
+        });
+        let what = if is_raise {
+            let order = self.desk.account.orders.get(self.id).unwrap();
+            What::Raise(raise_of(order, qty, cents, self.desk.now))
+        } else {
+            asked
         };
         self.give(what, None)
     }
@@ -1064,7 +1169,7 @@ impl Run {
 
     fn check_the_end(&self) -> Result<(), Broken> {
         let state = self.desk.state(self.id);
-        let (ledger, open, _) = self.desk.sums(self.id);
+        let (ledger, open, _) = self.desk.exact_sums(self.id);
         // It says that the order works or waits. An unknown one has said that it needs help.
         let is_silent = matches!(
             state,
@@ -1189,10 +1294,22 @@ fn random_runs_free_nothing_that_can_fill_and_leave_nothing_hanging() {
     }
 }
 
+/// The time of the strategy runs out at any moment: before the answer, between two fills, while
+/// nobody knows the fate of the order, on a new connection and across a restart.
+#[test]
+fn random_runs_end_an_entry_of_a_strategy_when_its_time_is_over() {
+    for rules in EVERY_VENUE {
+        let times_out = true;
+        search(Rules { times_out, ..rules }, 1_000);
+    }
+}
+
 #[test]
 #[ignore = "it takes minutes in a debug build"]
 fn many_more_random_runs() {
     for rules in EVERY_VENUE {
         search(rules, 400_000);
+        let times_out = true;
+        search(Rules { times_out, ..rules }, 200_000);
     }
 }

@@ -25,5 +25,8 @@ mod market_loop;
 pub mod measure;
 #[cfg(any(test, feature = "contract-suite"))]
 pub mod memory_store;
+pub mod mode_controller;
 pub mod owner;
 mod publisher;
+mod studio;
+pub mod trading_core;

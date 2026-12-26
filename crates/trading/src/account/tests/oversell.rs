@@ -7,6 +7,7 @@
 use super::hold::{among_all, under};
 use super::protection::{EXIT, manual_of};
 use super::random::Rng;
+use super::timeout::that_waits;
 use super::trade::{fill, history, holds};
 use super::*;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -19,6 +20,8 @@ struct Rules {
     restarts: bool,
     /// The broker names an order of the owner in a way that says nothing about ours.
     in_doubt: bool,
+    /// The trades with a target are of a strategy, which gives its entries a few seconds to fill.
+    times_out: bool,
 }
 
 /// Each of them on and off, by the bits of the number.
@@ -27,6 +30,7 @@ const fn rules(number: u64) -> Rules {
         exits: number & 1 > 0,
         restarts: number & 2 > 0,
         in_doubt: number & 4 > 0,
+        times_out: false,
     }
 }
 
@@ -107,9 +111,19 @@ impl Run {
             trace: Vec::new(),
         };
         run.desk.reads_back = false;
-        for target in [true, !rules.exits] {
-            let target = target.then_some(250_000);
-            run.does(entry(manual_of(20, target)));
+        let seconds = if rules.times_out {
+            run.rng.one_of(&[2, 6, 15])
+        } else {
+            0
+        };
+        run.desk.timeouts = vec![(1, seconds)];
+        for has_target in [true, !rules.exits] {
+            let bought = if rules.times_out && has_target {
+                that_waits(20, seconds)
+            } else {
+                manual_of(20, has_target.then_some(250_000))
+            };
+            run.does(entry(bought));
         }
         run.is_quiet(&[RUNG_INTERVAL]);
         run
@@ -144,6 +158,14 @@ impl Run {
                     self.held.push_back(record.event_id);
                     if wanted.cause == CancelCause::ExcessRule {
                         self.seen.insert("the excess rule has cancelled");
+                    }
+                    if wanted.cause == CancelCause::EntryTimeout {
+                        let (filled, ..) = self.desk.sums(wanted.order_id);
+                        self.seen.insert(if filled > 0 {
+                            "the time of an entry was over after a part of it"
+                        } else {
+                            "the time of an entry was over before any fill"
+                        });
                     }
                 }
                 _ => {}
@@ -225,8 +247,8 @@ impl Run {
     /// Fills some of an order, whoever sent it.
     fn fills(&mut self, place: usize) {
         let it = &self.at_broker[place];
-        // The entries stay open, so that no trade ends.
-        let most = if it.sells() { it.left() } else { it.left() - 1 };
+        // The entries stay open until their time is over, so that no trade ends by a fill of them.
+        let most = it.left().saturating_sub(u32::from(!it.sells()));
         // Nobody can sell what is not there: neither engine nor broker goes short here.
         let long = u32::try_from(self.long()).unwrap();
         let most = if it.sells() { most.min(long) } else { most };
@@ -475,10 +497,14 @@ impl Run {
         self.does(What::Tick);
     }
 
-    /// Everything arrives, and each of these times passes without anybody doing something new.
+    /// Everything arrives, and each of these times passes without anybody doing something new. So
+    /// the engine has to be content before the time passes.
     fn is_quiet(&mut self, times: &[i64]) {
         for time in times {
+            let mut steps = 0;
             loop {
+                steps += 1;
+                assert!(steps < MOST_WITHOUT_A_FACT, "NO REST {:?}", self.rules);
                 if let Some(execution) = self.fills.pop_front() {
                     self.hears(VenueReport::Execution(execution));
                 } else if let Some(word) = self.words.pop_front() {
@@ -598,6 +624,10 @@ impl Run {
             return Ok(());
         }
         self.seen.insert("everything is settled");
+        let entry = &self.at_broker[0];
+        if self.rules.times_out && entry.left() > 0 {
+            return Err(format!("STILL BUYS after its time: {entry:?}"));
+        }
         let of_the_first = self.open_sells().into_iter().filter(|it| it.trade == 0);
         let covered: i64 = of_the_first.map(|it| it.open).sum();
         let elsewhere = own - covered;
@@ -635,11 +665,18 @@ fn number_of(ids: &ReportedIds) -> u32 {
     name.trim_start_matches('H').parse().unwrap()
 }
 
-#[test]
-fn t_prt_015_no_run_leaves_more_sells_than_contracts() {
+/// What has happened in all of these runs, when nothing broke.
+fn runs(times_out: bool) -> BTreeSet<&'static str> {
     let mut seen = BTreeSet::new();
     for seed in 0..320 {
-        let mut run = Run::new(seed, rules(seed % 8));
+        let of_the_seed = rules(seed % 8);
+        let mut run = Run::new(
+            seed,
+            Rules {
+                times_out,
+                ..of_the_seed
+            },
+        );
         let broken = (0..150).find_map(|_| {
             run.acts();
             run.check().err()
@@ -651,16 +688,34 @@ fn t_prt_015_no_run_leaves_more_sells_than_contracts() {
         }
         seen.append(&mut run.seen);
     }
-    let expected = [
-        "a fill came before the cancel",
-        "a restart",
-        "a sell was kept back when it was to leave",
-        "an exit went out",
-        "everything is settled",
-        "left to the owner",
-        "the excess rule has cancelled",
-        "the oldest one stays",
-        "too many sells",
-    ];
-    assert_eq!(Vec::from_iter(seen), expected);
+    seen
+}
+
+const EXPECTED: [&str; 9] = [
+    "a fill came before the cancel",
+    "a restart",
+    "a sell was kept back when it was to leave",
+    "an exit went out",
+    "everything is settled",
+    "left to the owner",
+    "the excess rule has cancelled",
+    "the oldest one stays",
+    "too many sells",
+];
+
+#[test]
+fn t_prt_015_no_run_leaves_more_sells_than_contracts() {
+    assert_eq!(runs(false), BTreeSet::from(EXPECTED));
+}
+
+/// The entries of a strategy end at any moment, with any part filled. What has filled keeps its
+/// sell, and nothing more is sold.
+#[test]
+fn the_time_of_an_entry_leaves_every_filled_part_with_its_sell() {
+    let mut expected = BTreeSet::from(EXPECTED);
+    expected.extend([
+        "the time of an entry was over after a part of it",
+        "the time of an entry was over before any fill",
+    ]);
+    assert_eq!(runs(true), expected);
 }

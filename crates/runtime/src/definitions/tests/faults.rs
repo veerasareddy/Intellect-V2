@@ -1,4 +1,5 @@
 use super::*;
+use crate::definitions::check::tests::logged;
 use intellect_core::enums::DefinitionState::Draft;
 use intellect_core::event::{PlanActivated, UpdateStateChanged};
 use std::sync::mpsc::channel;
@@ -23,14 +24,7 @@ fn a_full_journal_refuses_one_command_and_the_next_one_goes_through() {
     let mut before = Desk::new("full");
     before.made(template(PUT));
     before.put_in_force(PUT);
-    let Desk {
-        own,
-        journal,
-        folder,
-        sent,
-        ..
-    } = before;
-    drop((own, journal));
+    let (folder, sent) = before.stopped();
     // The journal stands still after its first commit until the test drops `held`.
     let (go, word) = channel::<()>();
     let tell = move |_| {
@@ -62,6 +56,7 @@ fn a_full_journal_refuses_one_command_and_the_next_one_goes_through() {
     // The owner is told that it is not paused, and it is not.
     assert_eq!(refusal(desk.pause(PUT))[1]["problems"], problems);
     assert!(desk.own.halt().is_none());
+    assert!(desk.halted_by().is_empty());
     assert_eq!(desk.own.registry(), &shown);
     assert!(Arc::ptr_eq(desk.own.plan(), &plan));
 
@@ -100,14 +95,33 @@ fn after_a_commit_error_nothing_changed_and_every_later_command_is_refused() {
     // The resend of a command that came before is no later command.
     let first = desk.own.create(command(1, template(CALL)));
     assert_eq!(first.unwrap().id.to_string(), CALL);
-    // What is stored can still be checked.
-    desk.own.validate(&draft_of(CALL, 1)).unwrap();
+    // No apply can follow a check now.
+    assert_eq!(refusal(desk.check(CALL, 1)), refused);
 
     // The first send left no record, so it is a new command after the restart.
     let mut desk = desk.restarted();
     let again = command(save, edit(CALL, None, body));
     desk.own.save_draft(again).unwrap();
     assert_eq!(desk.stands(CALL), (Draft, vec![1, 2, 3], None));
+}
+
+/// The owner gets the refusal, and the topic and the log have it: only the record is missing.
+#[test]
+fn a_refusal_whose_record_is_lost_is_told_and_logged() {
+    let mut desk = Desk::new("refusal-lost");
+    desk.made(template(CALL));
+    desk.journal.shutdown().unwrap();
+    let mut answer = None;
+    let log = logged(|| answer = Some(desk.pause(CALL)));
+    let refused = answer.unwrap().unwrap_err();
+    assert_eq!(refused.code, ReasonCode::UnknownId);
+    let line = format!("the journal has no record of a refused PAUSE of {CALL}");
+    assert!(log.contains(&line), "{log}");
+    let told = desk.own.take_outcome();
+    assert!(
+        matches!(&told, Some((id, Outcome::Refused(why))) if id.to_string() == CALL && *why == refused),
+        "{told:?}"
+    );
 }
 
 /// The second record of the command cannot be stored, so the first one is not stored either.
@@ -166,6 +180,7 @@ fn a_record_that_gets_no_id_or_does_not_fit_is_never_handed_over() {
     let later = desk.own.stop(Fault::OutOfPlace(OutOfPlace::Plan(1)));
     assert_eq!(refusal(Err::<(), _>(later)), refused);
     assert!(matches!(desk.own.halt(), Some(Fault::Id(_))));
+    assert_eq!(desk.halted_by(), ["journal_append_failures"]);
 
     // A command that halted is not recorded as refused, or it would stay refused after a restart.
     let mut desk = desk.restarted();
@@ -186,6 +201,16 @@ fn a_record_that_gets_no_id_or_does_not_fit_is_never_handed_over() {
     let refused = desk.own.commit(&cause(9), &id, None, vec![paused]);
     assert_eq!(refusal(refused), halted("database_integrity"));
     assert!(matches!(desk.own.halt(), Some(Fault::OutOfPlace(_))));
+    // The first one is that of the runs before.
+    let both = ["journal_append_failures", "database_integrity"];
+    assert_eq!(desk.halted_by(), both);
+    // It is said once: after a Resume the next command does not halt the platform again.
+    desk.modes.healthy(HaltCause::DatabaseIntegrity);
+    let key = key(1_000_000);
+    let resumed = desk.modes.resume(cause(8).id.unwrap(), key, Ok(()));
+    assert!(resumed.is_ok(), "{resumed:?}");
+    refusal(desk.rename(CALL, "Mine"));
+    assert!(desk.halted_by().is_empty());
     assert_eq!(desk.records(), all);
     // The journal goes on: only what this part of the engine wanted to write was wrong.
     let mut desk = desk.restarted();
@@ -212,13 +237,7 @@ fn t_stu_027_the_engine_corrects_a_stored_state_before_it_reads_anything() {
     desk.made(template(CALL));
     desk.put_in_force(CALL);
     desk.pause(CALL).unwrap();
-    let Desk {
-        own,
-        journal,
-        folder,
-        ..
-    } = desk;
-    drop((own, journal));
+    let (folder, _) = desk.stopped();
     let start = || {
         let ids = Box::new(RandomIds);
         let clock = Arc::new(VirtualClock::new(NOW, MonoNs(5)));
@@ -263,5 +282,7 @@ fn a_key_that_cannot_be_looked_up_halts_the_commands() {
     let refused = refusal(desk.rename(CALL, "Mine"));
     assert_eq!(refused, halted("database_integrity"));
     assert!(matches!(desk.own.halt(), Some(Fault::NotRead(_))));
+    // The record of the halt itself may not get into this file either.
+    assert_eq!(desk.halted_by()[0], "database_integrity");
     assert_eq!(desk.own.registry(), &shown);
 }

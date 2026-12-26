@@ -18,6 +18,7 @@ mod tests {
     use intellect_core::id::{EventId, IdSource, IdempotencyKey, PayloadHash, SeededIds};
     use intellect_core::time::{Clock, MonoNs, TsNs, VirtualClock};
     use runtime::config_authority::ConfigAuthority;
+    use runtime::definitions::Back;
     use runtime::engine::{Engine, EngineError, ShutdownError, StartError};
     use runtime::log::{self, LogError};
     use runtime::owner::store::{SecretStore, StoreError, owner_item};
@@ -177,8 +178,36 @@ mod tests {
                     r#""market.feed_stale_s":15,"market.option_bar_sessions":10,"#,
                     r#""md.exec_quote_max_age_ms":2000,"#,
                     r#""md.history.entry_gate_coverage_pct":"100.00","owner.session_hours":12,"#,
-                    r#""shield.fresh_bid_max_age_s":15,"studio.max_conditions_per_scanner":12,"#,
-                    r#""studio.max_group_depth":3}"#,
+                    r#""risk.capital_cap":null,"risk.fat_finger_pct":"0.20","#,
+                    r#""risk.intent_ttl_ms":2000,"risk.max_daily_loss_account":"0.00","#,
+                    r#""risk.max_daily_loss_owner":"1000.00","risk.max_open_positions":5,"#,
+                    r#""risk.max_orders_per_second":5,"risk.max_position_cost_pct":"20.00","#,
+                    r#""risk.max_qty_per_contract":50,"risk.per_trade_risk_pct":"1.00","#,
+                    r#""risk.size_on_full_premium":true,"#,
+                    r#""shield.day.extension_loss_enabled":false,"shield.day.extension_loss_pct":"0.08","#,
+                    r#""shield.day.hard_stop_pct":"0.60","shield.day.max_hold_action":"market_sell","#,
+                    r#""shield.day.max_hold_custom_pct":"0.00","shield.day.max_hold_minutes":60,"#,
+                    r#""shield.day.soft_stop_enabled":true,"shield.day.soft_stop_modify_pct":"0.25","#,
+                    r#""shield.day.soft_stop_pct":"0.30","shield.day.stale_sell_enabled":true,"#,
+                    r#""shield.day.stale_sell_gap_pct":"0.20","#,
+                    r#""shield.day.time_stop_extension_minutes":5,"shield.day.time_stop_minutes":15,"#,
+                    r#""shield.day.time_stop_negative_trail_pct":"0.02","#,
+                    r#""shield.day.time_stop_trail_pct":"0.05","shield.fresh_bid_max_age_s":15,"#,
+                    r#""shield.rapid.extension_loss_enabled":false,"#,
+                    r#""shield.rapid.extension_loss_pct":"0.06","shield.rapid.hard_stop_pct":"0.20","#,
+                    r#""shield.rapid.max_hold_action":"market_sell","#,
+                    r#""shield.rapid.max_hold_custom_pct":"0.00","shield.rapid.max_hold_minutes":10,"#,
+                    r#""shield.rapid.soft_stop_enabled":true,"#,
+                    r#""shield.rapid.soft_stop_modify_pct":"0.20","shield.rapid.soft_stop_pct":"0.25","#,
+                    r#""shield.rapid.stale_sell_enabled":false,"#,
+                    r#""shield.rapid.stale_sell_gap_pct":"0.20","#,
+                    r#""shield.rapid.time_stop_extension_minutes":2,"#,
+                    r#""shield.rapid.time_stop_minutes":6,"#,
+                    r#""shield.rapid.time_stop_negative_trail_pct":"0.01","#,
+                    r#""shield.rapid.time_stop_trail_pct":"0.03","#,
+                    r#""studio.max_conditions_per_scanner":12,"studio.max_group_depth":3,"#,
+                    r#""venue.ibkr.account_summary_max_age_s":200,"#,
+                    r#""venue.tastytrade.account_summary_max_age_s":30}"#,
                 )
                 .to_owned(),
                 cause: ConfigCause::OwnerEdit,
@@ -255,11 +284,33 @@ mod tests {
         logged(&format!("{time}{started}"));
         change(&failing, 1, 15).unwrap();
         let cause = "the journal commit failed: UNIQUE constraint failed: journal.event_id";
+        let lost = |change: &str| {
+            format!(
+                "{time} ERROR runtime::mode_controller::state: a change has no record, and \
+                 without one a restart loses it: {change}: {cause}\n"
+            )
+        };
         logged(&format!(
             "{time} ERROR runtime::config_authority: the command is not confirmed, and no more \
-             changes are taken until a restart: {cause}\n"
+             changes are taken until a restart: {cause}\n\
+             {time} ERROR runtime::mode_controller::state: the platform halts: \
+             journal_append_failures\n{}",
+            lost("the platform is halted by journal_append_failures")
         ));
         change(&failing, 3, 16).unwrap();
+        logged("");
+        // What counts without a record is said once each, and a refused command is not.
+        let send = |n, op: &str, body| try_send(&failing, op, command(n, body)).unwrap();
+        for n in [5, 5] {
+            let engaged = send(n, "mode.set_kill_switch", json!({"engaged": true}));
+            assert!(engaged["command_id"].is_string(), "{engaged}");
+        }
+        logged(&lost("the kill switch is on"));
+        let on = json!({"environment": "paper", "enabled": true});
+        send(6, "mode.set_dry_run", on);
+        logged(&lost("paper Dry Run is on"));
+        let finished = send(7, "owner.finish_setup", json!({"show_again": true}));
+        assert_eq!(finished["reason_code"], "HALTED_RESUME_REQUIRED");
         logged("");
         let error = failing.shutdown().unwrap_err();
         assert!(matches!(error, ShutdownError::Journal(_)), "{error:?}");
@@ -327,7 +378,8 @@ mod tests {
                 _ => String::new(),
             };
             let apply = command(n + 1, json!({"draft_hash": hash}));
-            authority.apply(CommandEnvelope::read(apply).unwrap(), &mut Vec::new);
+            let apply = CommandEnvelope::read(apply).unwrap();
+            authority.apply(apply, &Back::default(), Ok(()), &mut Vec::new);
         };
         let clock = clock();
         let mut authority = start(&clock);
@@ -337,11 +389,19 @@ mod tests {
         drop(authority);
         // The writer, closing as the last connection, moves the write-ahead log into the file.
         drop(JournalWriter::start(&dir, CHECKPOINT_THRESHOLD).unwrap());
-        // The id of command 2 is only in its journal row, which cannot be read after this.
+        // The id of command 2 is only in its journal row, which cannot be read after this. A page
+        // that was split can keep an old copy of it.
         let mut content = fs::read(dir.intellect_db()).unwrap();
         let id = 0x019b_76da_a87b_7f5a_875c_0000_0000_0002_u128.to_be_bytes();
-        let at = content.windows(16).position(|bytes| bytes == id).unwrap();
-        content[at + 15] ^= 1;
+        let windows = content.windows(16).enumerate();
+        let places: Vec<usize> = windows
+            .filter(|(_, bytes)| *bytes == id)
+            .map(|(at, _)| at)
+            .collect();
+        assert!(!places.is_empty());
+        for at in places {
+            content[at + 15] ^= 1;
+        }
         fs::write(dir.intellect_db(), content).unwrap();
 
         let errors = || {
@@ -386,7 +446,7 @@ mod tests {
         // connection of the queries has not read it yet.
         let content = fs::read(dir.intellect_db()).unwrap();
         let row =
-            br#"5d336ba9b5df67932e0e03b3463a5aaf35b6a18d10e2ec976480c8013c391e64{"backups.keep":1"#;
+            br#"8d9182811eeddd1a4863bd3bf75b4e4033d4f19378fa937811d9ea536a07d6f3{"backups.keep":1"#;
         let mut windows = content.windows(row.len());
         let at = windows.position(|bytes| bytes == row).unwrap() + row.len() - 1;
         let mut file = fs::File::options()
@@ -661,13 +721,17 @@ mod tests {
         assert!(confirmed["command_id"].is_string(), "{confirmed}");
         let code = "runtime::owner: a recovery code is in force without its record: an identifier \
                     cannot hold a time before 1970";
-        expected.push(line("ERROR", code));
+        let halts = "runtime::mode_controller::state: the platform halts: journal_append_failures";
+        let lost = "runtime::mode_controller::state: a change has no record, and without one a \
+                    restart loses it: the platform is halted by journal_append_failures: an \
+                    identifier cannot hold a time before 1970";
+        expected.extend([halts, lost, code].map(|text| line("ERROR", text)));
         assert_eq!(faults(), expected);
         let refused = try_send(&second, "owner.create", command(1, new)).unwrap();
         assert_eq!(refused["reason_code"], "HALTED_RESUME_REQUIRED");
         let owner = "runtime::owner: no owner was created: an identifier cannot hold a time before \
                      1970";
-        expected.push(line("ERROR", owner));
+        expected.extend([halts, lost, owner].map(|text| line("ERROR", text)));
         assert_eq!(faults(), expected);
 
         first.shutdown().unwrap();
