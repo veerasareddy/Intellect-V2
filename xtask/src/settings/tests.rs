@@ -638,8 +638,9 @@ fn a_renaming_that_does_not_lead_from_each_old_id_to_its_one_setting_is_refused(
 fn every_form_of_18_is_read_as_it_is_meant() {
     use table::Value::{Flag, Number, Text, Time};
     let rows = table::rows(OF_18).unwrap();
-    let remarks = [
-        BUILD.remarks[0],
+    // The settings of this build bring theirs. That of `lane.{lane}.vog.bypass` is the whole cell.
+    let mut remarks = BUILD.remarks.to_vec();
+    remarks.extend([
         ("risk.max_daily_loss_account", " (off)"),
         (
             "wealth.projection_min_trades",
@@ -650,14 +651,7 @@ fn every_form_of_18_is_read_as_it_is_meant() {
             "; the shipped value is set from a measurement in the first live-data milestone \
              (ADR-0027)",
         ),
-        // The whole cell.
-        (
-            "lane.{lane}.vog.bypass",
-            "when true, an entry that would end INSUFFICIENT_DATA for missing market data alone \
-             goes on with a badge (12 §6)",
-        ),
-        ("scanner.{scanner}.cooldown_seconds", "; kept per contract"),
-    ];
+    ]);
     let read = |id: &str| {
         let row = rows.iter().find(|row| row.id == id).unwrap();
         row.read(&remarks)
@@ -927,6 +921,28 @@ fn a_setting_that_the_engine_cannot_hold_yet_is_refused() {
         let why = code(&[&format!("`{id}` | {rest}")]).unwrap_err();
         let expected = "the code has no form yet in which the engine reads such a setting";
         assert_eq!(why, format!("`{id}`: {expected}"));
+    }
+}
+
+/// Only definitions have settings of the last three types so far.
+#[test]
+fn the_shipped_value_of_a_setting_of_a_definition_is_a_constant() {
+    for (rest, constant) in [
+        ("int | 8 | 0–50", "u32 = 8"),
+        (
+            "seconds | 300 | 30–3600",
+            "Duration = Duration::from_secs(300)",
+        ),
+        ("pct | 0.30 | 0.05–0.70", "Pct = Pct::from_micros(300_000)"),
+        ("minutes | 10 | 1–60", "Duration = Duration::from_secs(600)"),
+        ("px | 2.50 | 0.05–100", "Px = Px::from_micros(2_500_000)"),
+        ("bool | false | —", "bool = false"),
+    ] {
+        let code = code(&[&format!("`lane.{{lane}}.gate.wait` | {rest} | HOT | R")]).unwrap();
+        let line = format!("pub const LANE_GATE_WAIT: {constant};\n");
+        assert!(code.contains(&line), "{rest}: {code}");
+        // No version of the configuration holds it.
+        assert!(!code.contains("(values, "), "{rest}");
     }
 }
 

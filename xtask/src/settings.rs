@@ -46,14 +46,41 @@ const BUILD: Build<'_> = Build {
         "market.feed_stale_s",
         "market.feed_down_s",
         "market.option_bar_sessions",
+        "scanner.{scanner}.cooldown_seconds",
+        "oss.{scanner}.price_min",
+        "oss.{scanner}.delta_min",
+        "lane.{lane}.vog.bypass",
         "lane.{lane}.vog.min_bars",
+        "lane.{lane}.vog.max_last_bar_age_min",
+        "lane.{lane}.vog.fresh_bars",
+        "lane.{lane}.vog.no_go_cooldown_s",
+        "lane.{lane}.target_delta",
+        "lane.{lane}.entry_discount_pct",
+        "lane.{lane}.order_timeout_s",
+        "lane.{lane}.target_pct",
+        "lane.{lane}.cooldown_minutes",
+        "lane.{lane}.max_concurrent",
+        "studio.max_conditions_per_scanner",
+        "studio.max_group_depth",
         "backups.keep",
         "owner.session_hours",
     ],
-    remarks: &[(
-        "owner.session_hours",
-        "; hours before the app locks and asks for the owner login again",
-    )],
+    remarks: &[
+        ("scanner.{scanner}.cooldown_seconds", "; kept per contract"),
+        (
+            "lane.{lane}.vog.bypass",
+            "when true, an entry that would end INSUFFICIENT_DATA for missing market data alone \
+             goes on with a badge (12 §6)",
+        ),
+        (
+            "studio.max_conditions_per_scanner",
+            "; applies to a scanner and to each gate",
+        ),
+        (
+            "owner.session_hours",
+            "; hours before the app locks and asks for the owner login again",
+        ),
+    ],
     renamed: &[],
 };
 

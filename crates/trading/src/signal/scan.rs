@@ -11,6 +11,7 @@ pub(super) use gates::{name, session_over, text, what_they_gave};
 pub use windows::{ClockIn, TradeWindows, WindowError};
 
 use super::eval::{Conditions, Moment, evaluate, not_valid};
+use super::plan::Plan;
 use intellect_core::contract::{ContractId, Right};
 use intellect_core::definition::{ScannerId, StrategyId};
 use intellect_core::enums::VogOutcome;
@@ -38,13 +39,13 @@ pub(super) const SECOND: i64 = 1_000_000_000;
 /// A scanner version, ready to be judged.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Scanner {
-    scanner: ScannerRef,
-    instrument: UnderlyingId,
-    direction: Right,
+    pub(super) scanner: ScannerRef,
+    pub(super) instrument: UnderlyingId,
+    pub(super) direction: Right,
     cooldown_s: NonZeroU32,
     conditions: Conditions,
     /// The chart whose bars it is judged at: the smallest time frame that its conditions name.
-    clock: (LookAt, TimeFrame),
+    pub(super) clock: (LookAt, TimeFrame),
     /// `Some`: a condition looks at the option strike, so each strike is judged for itself.
     strikes: Option<StrikeFilter>,
 }
@@ -61,6 +62,8 @@ pub struct StrikeFilter {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScannerError {
     NoCondition,
+    /// Its bar closes with the session, so no entry could ever follow.
+    OnlyDaily,
     PremiumBand,
     DeltaRange,
     /// A condition looks at the option strike, and nothing says at which strikes.
@@ -73,6 +76,10 @@ impl fmt::Display for ScannerError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::NoCondition => "A scanner needs at least one condition. Add one",
+            Self::OnlyDaily => {
+                "Every condition reads the daily chart. Its bar is complete only when the session \
+                 is over, so no trade could follow. Add a condition with a shorter time frame"
+            }
             Self::PremiumBand => "The lowest premium has to be above zero and below the highest",
             Self::DeltaRange => "The lowest delta has to be above zero and below the highest",
             Self::NoStrikeFilter => {
@@ -93,7 +100,7 @@ impl ScannerError {
     /// `scanner` is the id of the definition.
     pub fn reason(self, scanner: &str) -> Reason {
         let field = match self {
-            Self::NoCondition => "condition",
+            Self::NoCondition | Self::OnlyDaily => "condition",
             Self::PremiumBand | Self::NoStrikeFilter | Self::UnusedStrikeFilter => "price_min",
             Self::DeltaRange => "delta_min",
         };
@@ -102,15 +109,20 @@ impl ScannerError {
 }
 
 impl StrikeFilter {
-    /// The lowest and the highest of each.
-    pub fn new(price: [Px; 2], delta: [Pct; 2]) -> Result<Self, ScannerError> {
+    /// The lowest and the highest of each. A refusal names each of them that is wrong.
+    pub fn new(price: [Px; 2], delta: [Pct; 2]) -> Result<Self, Vec<ScannerError>> {
         let rises = |[min, max]: [i64; 2]| 0 < min && min < max;
+        let mut wrong = Vec::new();
         if !rises(price.map(Px::micros)) {
-            Err(ScannerError::PremiumBand)
-        } else if !rises(delta.map(Pct::micros)) {
-            Err(ScannerError::DeltaRange)
-        } else {
+            wrong.push(ScannerError::PremiumBand);
+        }
+        if !rises(delta.map(Pct::micros)) {
+            wrong.push(ScannerError::DeltaRange);
+        }
+        if wrong.is_empty() {
             Ok(Self { price, delta })
+        } else {
+            Err(wrong)
         }
     }
 
@@ -239,6 +251,9 @@ impl Scanner {
         strikes: Option<StrikeFilter>,
     ) -> Result<Self, ScannerError> {
         let clock = conditions.smallest().ok_or(ScannerError::NoCondition)?;
+        if clock.1 == TimeFrame::Day1 {
+            return Err(ScannerError::OnlyDaily);
+        }
         match (conditions.look_at_the_strike(), &strikes) {
             (true, None) => Err(ScannerError::NoStrikeFilter),
             (false, Some(_)) => Err(ScannerError::UnusedStrikeFilter),
@@ -518,6 +533,20 @@ impl Memory {
         let traded = self.traded.get(key).into_iter();
         let bars = traded.chain(open.map(|(_, bar)| bar));
         bars.max_by_key(|bar| bar.0).copied()
+    }
+
+    /// Forgets the times of every scanner and strategy that this plan does not hold any more, so an
+    /// archive takes a cooldown with it (12 §9.8). One that is paused is still in the plan: a pause
+    /// makes no cooldown shorter. The signals that were heard stay, because one makes one trade at
+    /// most, also after an archive and a restore.
+    pub fn keep_those_of(&mut self, plan: &Plan) {
+        self.judged.retain(|id, _| plan.scanner(id).is_some());
+        self.fired.retain(|(id, _), _| plan.scanner(id).is_some());
+        self.traded.retain(|(strategy, scanner, ..), _| {
+            plan.strategy(strategy).is_some() && plan.scanner(scanner).is_some()
+        });
+        self.refused
+            .retain(|(id, _), _| plan.strategy(id).is_some());
     }
 
     /// Takes in a Decision that has ended. To take it in again changes nothing.

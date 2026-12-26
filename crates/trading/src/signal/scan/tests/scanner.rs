@@ -985,6 +985,13 @@ fn t_sig_001_a_scanner_that_is_not_whole_is_refused() {
     let unused = Err(ScannerError::UnusedStrikeFilter);
     assert_eq!(new(index(), Some(filter())), unused);
     assert_eq!(new(index(), None), Ok(()));
+    let day = above("SPX", "1d", "9");
+    let deep = json!({ "group": "ANY", "members": [day, above("VIX", "1d", "9")] });
+    let daily = [day.clone(), deep];
+    assert_eq!(new(all_of(&daily), None), Err(ScannerError::OnlyDaily));
+    // One shorter chart is enough, however deep it stands.
+    let hour = json!({ "group": "NOT", "members": [above("SPX", "1h", "9")] });
+    assert_eq!(new(all_of(&[day, hour]), None), Ok(()));
 }
 
 #[test]
@@ -1004,7 +1011,7 @@ fn a_strike_filter_goes_from_above_zero_to_more() {
     ] {
         assert_eq!(
             new(wrong, delta),
-            Err(ScannerError::PremiumBand),
+            Err(vec![ScannerError::PremiumBand]),
             "{wrong:?}"
         );
     }
@@ -1016,10 +1023,12 @@ fn a_strike_filter_goes_from_above_zero_to_more() {
     ] {
         assert_eq!(
             new(price, wrong),
-            Err(ScannerError::DeltaRange),
+            Err(vec![ScannerError::DeltaRange]),
             "{wrong:?}"
         );
     }
+    let both = vec![ScannerError::PremiumBand, ScannerError::DeltaRange];
+    assert_eq!(new(["5.00", "2.50"], ["0.70", "0.10"]), Err(both));
 }
 
 #[test]
@@ -1029,6 +1038,12 @@ fn t_a_018_a_refused_scanner_says_in_plain_words_what_is_wrong() {
             ScannerError::NoCondition,
             "condition",
             "A scanner needs at least one condition. Add one",
+        ),
+        (
+            ScannerError::OnlyDaily,
+            "condition",
+            "Every condition reads the daily chart. Its bar is complete only when the session is \
+             over, so no trade could follow. Add a condition with a shorter time frame",
         ),
         (
             ScannerError::PremiumBand,

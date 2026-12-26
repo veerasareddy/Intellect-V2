@@ -4,7 +4,7 @@ use super::{
     Activation, Entry, Level, Range, Scope, SettingValue, Shipped, ValueType, Widget, count,
     millis, percent, seconds,
 };
-use crate::num::{Pct, Reading};
+use crate::num::{Pct, Px, Reading};
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -107,6 +107,76 @@ pub const MANIFEST: &[Entry] = &[
         ui_widget: Widget::Number,
     },
     Entry {
+        id: "scanner.{scanner}.cooldown_seconds",
+        section: "Scanners",
+        label: "Rest between signals",
+        help: "After a signal, the scanner gives no other one for this long. When its signals name \
+               an option, each option has its own rest. With a shorter time one move of the price \
+               can give several signals.",
+        level: Level::Basic,
+        value_type: ValueType::Seconds(Range {
+            min: 10,
+            max: Some(3_600),
+            default: Shipped::One(60),
+        }),
+        unit: Some("seconds"),
+        factor: Some(Reading::from_millionths(1_000_000)),
+        scope: Scope::Scanner,
+        activation: Activation::Hot,
+        ui_widget: Widget::Number,
+    },
+    Entry {
+        id: "oss.{scanner}.price_min",
+        section: "Option Strike Scanners",
+        label: "Lowest option price",
+        help: "The scanner looks only at options that cost at least this much. With a lower price \
+               it also looks at options that are farther from the price of the instrument.",
+        level: Level::Basic,
+        value_type: ValueType::Px(Range {
+            min: Px::from_micros(50_000),
+            max: Some(Px::from_micros(100_000_000)),
+            default: Shipped::One(Px::from_micros(2_500_000)),
+        }),
+        unit: Some("USD"),
+        factor: Some(Reading::from_millionths(1_000_000)),
+        scope: Scope::Scanner,
+        activation: Activation::Hot,
+        ui_widget: Widget::Number,
+    },
+    Entry {
+        id: "oss.{scanner}.delta_min",
+        section: "Option Strike Scanners",
+        label: "Lowest delta",
+        help: "The scanner looks only at options whose delta is at least this. With a lower one it \
+               also looks at options whose price hardly moves with that of the instrument.",
+        level: Level::Advanced,
+        value_type: ValueType::Pct(Range {
+            min: Pct::from_micros(50_000),
+            max: Some(Pct::from_micros(950_000)),
+            default: Shipped::One(Pct::from_micros(100_000)),
+        }),
+        unit: Some("%"),
+        factor: Some(Reading::from_millionths(100_000_000)),
+        scope: Scope::Scanner,
+        activation: Activation::Hot,
+        ui_widget: Widget::Percent,
+    },
+    Entry {
+        id: "lane.{lane}.vog.bypass",
+        section: "Strategies (lanes)",
+        label: "Enter without the check when price history is missing",
+        help: "Before an entry, the strategy checks the price history of the option that it would \
+               buy. When this is on, it enters also when that history is missing, too short or too \
+               old, and the trade is marked. Such a trade opens without the check.",
+        level: Level::Advanced,
+        value_type: ValueType::Flag(Shipped::One(false)),
+        unit: None,
+        factor: None,
+        scope: Scope::Strategy,
+        activation: Activation::Hot,
+        ui_widget: Widget::Toggle,
+    },
+    Entry {
         id: "lane.{lane}.vog.min_bars",
         section: "Strategies (lanes)",
         label: "Price bars an option needs before an entry",
@@ -122,6 +192,210 @@ pub const MANIFEST: &[Entry] = &[
         unit: Some("bars"),
         factor: Some(Reading::from_millionths(1_000_000)),
         scope: Scope::Strategy,
+        activation: Activation::Hot,
+        ui_widget: Widget::Number,
+    },
+    Entry {
+        id: "lane.{lane}.vog.max_last_bar_age_min",
+        section: "Strategies (lanes)",
+        label: "Greatest age of the newest price bar",
+        help: "The check of an option before an entry has no result when its newest price bar is \
+               older than this. With a longer time the check can rest on a price that has moved \
+               since.",
+        level: Level::Advanced,
+        value_type: ValueType::Minutes(Range {
+            min: 1,
+            max: Some(60),
+            default: Shipped::One(10),
+        }),
+        unit: Some("minutes"),
+        factor: Some(Reading::from_millionths(1_000_000)),
+        scope: Scope::Strategy,
+        activation: Activation::Hot,
+        ui_widget: Widget::Number,
+    },
+    Entry {
+        id: "lane.{lane}.vog.fresh_bars",
+        section: "Strategies (lanes)",
+        label: "Price bars of today an option needs before an entry",
+        help: "The check of an option before an entry needs at least this many price bars of \
+               today. With fewer it has no result. With 0 it can rest on the prices of earlier \
+               days alone.",
+        level: Level::Advanced,
+        value_type: ValueType::Int(Range {
+            min: 0,
+            max: Some(50),
+            default: Shipped::One(8),
+        }),
+        unit: Some("bars"),
+        factor: Some(Reading::from_millionths(1_000_000)),
+        scope: Scope::Strategy,
+        activation: Activation::Hot,
+        ui_widget: Widget::Number,
+    },
+    Entry {
+        id: "lane.{lane}.vog.no_go_cooldown_s",
+        section: "Strategies (lanes)",
+        label: "Wait after a check that did not pass",
+        help: "When an option does not pass the last check before an entry, the strategy leaves it \
+               alone for this long. With a shorter time it checks the same option again sooner.",
+        level: Level::Advanced,
+        value_type: ValueType::Seconds(Range {
+            min: 30,
+            max: Some(3_600),
+            default: Shipped::One(300),
+        }),
+        unit: Some("seconds"),
+        factor: Some(Reading::from_millionths(1_000_000)),
+        scope: Scope::Strategy,
+        activation: Activation::Hot,
+        ui_widget: Widget::Number,
+    },
+    Entry {
+        id: "lane.{lane}.target_delta",
+        section: "Strategies (lanes)",
+        label: "Delta of the option to buy",
+        help: "The strategy buys the option whose delta is nearest to this one. An option with a \
+               higher delta costs more and moves more with the price of the instrument.",
+        level: Level::Basic,
+        value_type: ValueType::Pct(Range {
+            min: Pct::from_micros(50_000),
+            max: Some(Pct::from_micros(700_000)),
+            default: Shipped::One(Pct::from_micros(300_000)),
+        }),
+        unit: Some("%"),
+        factor: Some(Reading::from_millionths(100_000_000)),
+        scope: Scope::Strategy,
+        activation: Activation::NextTrade,
+        ui_widget: Widget::Percent,
+    },
+    Entry {
+        id: "lane.{lane}.entry_discount_pct",
+        section: "Strategies (lanes)",
+        label: "Buy below the quote by",
+        help: "The strategy puts its buy order this far below the quote that it starts from. With \
+               a larger share an option costs less, and fewer orders are filled.",
+        level: Level::Advanced,
+        value_type: ValueType::Pct(Range {
+            min: Pct::from_micros(0),
+            max: Some(Pct::from_micros(300_000)),
+            default: Shipped::One(Pct::from_micros(0)),
+        }),
+        unit: Some("%"),
+        factor: Some(Reading::from_millionths(100_000_000)),
+        scope: Scope::Strategy,
+        activation: Activation::NextTrade,
+        ui_widget: Widget::Percent,
+    },
+    Entry {
+        id: "lane.{lane}.order_timeout_s",
+        section: "Strategies (lanes)",
+        label: "Cancel a buy order after",
+        help: "When a buy order of the strategy is not filled in this time, Intellect cancels what \
+               is left of it. With a longer time it can still be filled when the reason for the \
+               trade has passed.",
+        level: Level::Advanced,
+        value_type: ValueType::Seconds(Range {
+            min: 30,
+            max: Some(1_800),
+            default: Shipped::One(300),
+        }),
+        unit: Some("seconds"),
+        factor: Some(Reading::from_millionths(1_000_000)),
+        scope: Scope::Strategy,
+        activation: Activation::NextTrade,
+        ui_widget: Widget::Number,
+    },
+    Entry {
+        id: "lane.{lane}.target_pct",
+        section: "Strategies (lanes)",
+        label: "Profit target",
+        help: "Intellect offers the position for sale at this much more than you paid. The \
+               strategy uses this target where you have set no other one for the instrument or for \
+               the level of the VIX. Whether the price gets there is never certain.",
+        level: Level::Basic,
+        value_type: ValueType::Pct(Range {
+            min: Pct::from_micros(10_000),
+            max: Some(Pct::from_micros(5_000_000)),
+            default: Shipped::One(Pct::from_micros(250_000)),
+        }),
+        unit: Some("%"),
+        factor: Some(Reading::from_millionths(100_000_000)),
+        scope: Scope::Strategy,
+        activation: Activation::NextTrade,
+        ui_widget: Widget::Percent,
+    },
+    Entry {
+        id: "lane.{lane}.cooldown_minutes",
+        section: "Strategies (lanes)",
+        label: "Rest between entries",
+        help: "After a trade on a signal, the strategy takes the same signal again only when this \
+               many minutes have passed. With 0 it can enter again at once.",
+        level: Level::Basic,
+        value_type: ValueType::Minutes(Range {
+            min: 0,
+            max: Some(240),
+            default: Shipped::One(15),
+        }),
+        unit: Some("minutes"),
+        factor: Some(Reading::from_millionths(1_000_000)),
+        scope: Scope::Strategy,
+        activation: Activation::Hot,
+        ui_widget: Widget::Number,
+    },
+    Entry {
+        id: "lane.{lane}.max_concurrent",
+        section: "Strategies (lanes)",
+        label: "Open trades at once",
+        help: "The strategy opens no trade while it has this many open ones. With more of them, \
+               more of your money is at risk at the same time.",
+        level: Level::Basic,
+        value_type: ValueType::Int(Range {
+            min: 1,
+            max: Some(10),
+            default: Shipped::One(1),
+        }),
+        unit: Some("trades"),
+        factor: Some(Reading::from_millionths(1_000_000)),
+        scope: Scope::Strategy,
+        activation: Activation::Hot,
+        ui_widget: Widget::Number,
+    },
+    Entry {
+        id: "studio.max_conditions_per_scanner",
+        section: "Strategies (lanes)",
+        label: "Most conditions in one list",
+        help: "A scanner, and each check of a strategy, can hold at most this many conditions. \
+               Intellect does not take a longer list. The more conditions there are, the harder it \
+               is to see why a signal came or did not come.",
+        level: Level::Advanced,
+        value_type: ValueType::Int(Range {
+            min: 1,
+            max: Some(40),
+            default: Shipped::One(12),
+        }),
+        unit: Some("conditions"),
+        factor: Some(Reading::from_millionths(1_000_000)),
+        scope: Scope::Global,
+        activation: Activation::Hot,
+        ui_widget: Widget::Number,
+    },
+    Entry {
+        id: "studio.max_group_depth",
+        section: "Strategies (lanes)",
+        label: "Most levels of groups",
+        help: "Conditions stand in groups, and a group can hold other groups, down to this many \
+               levels. Intellect does not take a deeper one. The more levels there are, the harder \
+               it is to see why a signal came or did not come.",
+        level: Level::Advanced,
+        value_type: ValueType::Int(Range {
+            min: 1,
+            max: Some(5),
+            default: Shipped::One(3),
+        }),
+        unit: Some("levels"),
+        factor: Some(Reading::from_millionths(1_000_000)),
+        scope: Scope::Global,
         activation: Activation::Hot,
         ui_widget: Widget::Number,
     },
@@ -236,8 +510,47 @@ pub const MODE_FIELDS: [&str; 5] = [
 /// The old id and the new one, for each time that a record renamed a setting.
 pub const RENAMED: &[(&str, &str)] = &[];
 
+/// The shipped value of `scanner.{scanner}.cooldown_seconds`. The version of a definition holds the value.
+pub const SCANNER_COOLDOWN_SECONDS: Duration = Duration::from_secs(60);
+
+/// The shipped value of `oss.{scanner}.price_min`. The version of a definition holds the value.
+pub const OSS_PRICE_MIN: Px = Px::from_micros(2_500_000);
+
+/// The shipped value of `oss.{scanner}.delta_min`. The version of a definition holds the value.
+pub const OSS_DELTA_MIN: Pct = Pct::from_micros(100_000);
+
+/// The shipped value of `lane.{lane}.vog.bypass`. The version of a definition holds the value.
+pub const LANE_VOG_BYPASS: bool = false;
+
 /// The shipped value of `lane.{lane}.vog.min_bars`. The version of a definition holds the value.
 pub const LANE_VOG_MIN_BARS: u32 = 200;
+
+/// The shipped value of `lane.{lane}.vog.max_last_bar_age_min`. The version of a definition holds the value.
+pub const LANE_VOG_MAX_LAST_BAR_AGE_MIN: Duration = Duration::from_secs(600);
+
+/// The shipped value of `lane.{lane}.vog.fresh_bars`. The version of a definition holds the value.
+pub const LANE_VOG_FRESH_BARS: u32 = 8;
+
+/// The shipped value of `lane.{lane}.vog.no_go_cooldown_s`. The version of a definition holds the value.
+pub const LANE_VOG_NO_GO_COOLDOWN_S: Duration = Duration::from_secs(300);
+
+/// The shipped value of `lane.{lane}.target_delta`. The version of a definition holds the value.
+pub const LANE_TARGET_DELTA: Pct = Pct::from_micros(300_000);
+
+/// The shipped value of `lane.{lane}.entry_discount_pct`. The version of a definition holds the value.
+pub const LANE_ENTRY_DISCOUNT_PCT: Pct = Pct::from_micros(0);
+
+/// The shipped value of `lane.{lane}.order_timeout_s`. The version of a definition holds the value.
+pub const LANE_ORDER_TIMEOUT_S: Duration = Duration::from_secs(300);
+
+/// The shipped value of `lane.{lane}.target_pct`. The version of a definition holds the value.
+pub const LANE_TARGET_PCT: Pct = Pct::from_micros(250_000);
+
+/// The shipped value of `lane.{lane}.cooldown_minutes`. The version of a definition holds the value.
+pub const LANE_COOLDOWN_MINUTES: Duration = Duration::from_secs(900);
+
+/// The shipped value of `lane.{lane}.max_concurrent`. The version of a definition holds the value.
+pub const LANE_MAX_CONCURRENT: u32 = 1;
 
 /// The values of one version of the configuration, each as its type.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -252,6 +565,10 @@ pub struct Settings {
     pub market_feed_down_s: Duration,
     /// `market.option_bar_sessions`
     pub market_option_bar_sessions: u32,
+    /// `studio.max_conditions_per_scanner`
+    pub studio_max_conditions_per_scanner: u32,
+    /// `studio.max_group_depth`
+    pub studio_max_group_depth: u32,
     /// `backups.keep`
     pub backups_keep: u32,
     /// `owner.session_hours`
@@ -270,6 +587,8 @@ impl Settings {
             market_feed_stale_s: seconds(values, "market.feed_stale_s")?,
             market_feed_down_s: seconds(values, "market.feed_down_s")?,
             market_option_bar_sessions: count(values, "market.option_bar_sessions")?,
+            studio_max_conditions_per_scanner: count(values, "studio.max_conditions_per_scanner")?,
+            studio_max_group_depth: count(values, "studio.max_group_depth")?,
             backups_keep: count(values, "backups.keep")?,
             owner_session_hours: count(values, "owner.session_hours")?,
         })

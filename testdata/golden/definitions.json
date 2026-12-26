@@ -1,0 +1,89 @@
+{
+  "about": "One stored version of each kind of definition, as an install keeps it for good (12 §9.1). Every later build has to read them, so these bodies are never changed. A new form of a body gets a vector of its own beside them.",
+  "vectors": [
+    {
+      "name": "a scanner with a strike filter and a group in its conditions",
+      "provenance": {
+        "definition": "19 §4, the body of a scanner; 12 §1",
+        "by_hand": ["every field has a value, and none of them is that of a template where another one is allowed"]
+      },
+      "id": "sc_7f3k2q4m",
+      "body": {
+        "kind": "SCANNER",
+        "name": "SPX calls while the VIX is quiet",
+        "catalogue_version": 1,
+        "instrument": "SPX",
+        "direction": "CALL",
+        "cooldown_seconds": 61,
+        "price_min": "2.51",
+        "price_max": "5.01",
+        "delta_min": "0.11",
+        "delta_max": "0.71",
+        "condition": {
+          "group": "ALL",
+          "members": [
+            { "type": "ema_cross", "look_at": "OPTION_STRIKE", "time_frame": "2m", "fast": 9, "slow": 20, "direction": "above" },
+            {
+              "group": "NOT",
+              "members": [
+                { "type": "price_level", "look_at": "VIX", "time_frame": "5m", "relation": "above", "level": "20.5" }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "a strategy with its own checks and targets",
+      "provenance": {
+        "definition": "19 §4, the body of a strategy; 12 §4",
+        "by_hand": ["every field has a value, and none of them is that of the template where another one is allowed"]
+      },
+      "id": "st_m2x9d1ab",
+      "body": {
+        "kind": "STRATEGY",
+        "name": "SPX calls in the morning",
+        "catalogue_version": 1,
+        "scanner_ids": ["spx_oss_call_2m"],
+        "direction": "CALL",
+        "instrument": "SPX",
+        "target_delta": "0.31",
+        "strike_from_signal": false,
+        "shield": "RAPID",
+        "target_pct": "0.26",
+        "target_pct_by_instrument": { "SPX": "0.27" },
+        "target_pct_by_vix": { "from_25": "0.28", "under_15": "0.29" },
+        "wealth_plan": "WM2310K",
+        "per_trade_risk_pct": "0.70",
+        "time_zone": "America/Chicago",
+        "trade_windows": ["08:45-10:00", "open+90m-close-30m"],
+        "cooldown_minutes": 16,
+        "max_concurrent": 2,
+        "only_if": {
+          "call": {
+            "preset": "CUSTOM",
+            "condition": {
+              "group": "ANY",
+              "members": [
+                { "type": "moxy_accel", "look_at": "SPX", "time_frame": "15m", "state": "up" }
+              ]
+            }
+          },
+          "put": null
+        },
+        "confirm": { "preset": "OFF", "condition": null },
+        "vog": {
+          "bypass": true,
+          "min_bars": 201,
+          "max_last_bar_age_min": 11,
+          "fresh_bars": 9,
+          "no_go_cooldown_s": 301
+        },
+        "entry_price_basis": "MID",
+        "entry_discount_pct": "0.02",
+        "order_timeout_s": 302,
+        "hold_to_cash_settlement": true
+      }
+    }
+  ]
+}

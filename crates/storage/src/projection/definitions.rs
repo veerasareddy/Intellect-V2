@@ -301,8 +301,12 @@ pub mod tests {
     }
 
     fn create(id: DefinitionId, origin: DefinitionOrigin) -> Event {
-        let name = "Calls".to_owned();
-        Event::DefinitionCreated(DefinitionCreated { id, origin, name })
+        Event::DefinitionCreated(DefinitionCreated {
+            id,
+            origin,
+            name: "Calls".to_owned(),
+            template: None,
+        })
     }
 
     /// The body is `abc`, whose hash is known.

@@ -2,7 +2,7 @@
 //! of its own, which ends at the first gate that does not let it pass, or goes on as a proposal.
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 use super::confirm::{ConfirmRules, confirm};
 use super::eval::Moment;

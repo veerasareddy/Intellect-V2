@@ -102,11 +102,12 @@ pub(crate) fn project(tx: &Transaction, record: &Record) -> rusqlite::Result<()>
         Event::OrderResolvedOffPlatform(resolved) => orders::resolve(tx, record, resolved),
         Event::RiskReservationReleased(it) => orders::release(tx, &it.order_id),
         // These leave no row: the fees of an execution are booked by an entry of the ledger, what a
-        // comparison of orders changes is in the records of the orders, and the state of a venue and
-        // of a feed is never read back. They are named one by one and never by
-        // a wildcard, so that no new event is forgotten here.
+        // comparison of orders changes is in the records of the orders, a command that was refused
+        // changed no definition, and the state of a venue and of a feed is never read back. They are
+        // named one by one and never by a wildcard, so that no new event is forgotten here.
         Event::CommissionReported(_)
         | Event::VenueOrdersCompared(_)
+        | Event::DefinitionRefused(_)
         | Event::VenueStateChanged(_)
         | Event::FeedQualityChanged(_) => Ok(()),
     }
@@ -140,7 +141,7 @@ fn json(value: &impl Serialize) -> rusqlite::Result<String> {
     serde_json::to_string(value).map_err(|error| Error::ToSqlConversionFailure(Box::new(error)))
 }
 
-fn hex(hash: &[u8; 32]) -> String {
+pub(crate) fn hex(hash: &[u8; 32]) -> String {
     hash.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 

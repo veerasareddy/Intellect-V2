@@ -233,7 +233,8 @@ pub fn t_api_064_config_schema<T: Transport>() -> Result<(), Failure> {
         json!({
             "id": id, "entry": id, "items": [], "section": section, "type": kind,
             "label": word("label"), "help": word("help"), "level": word("level"),
-            "unit": word("unit"), "ui_widget": word("ui_widget"), "factor": factor,
+            "unit": word("unit"), "ui_widget": word("ui_widget"),
+            "factor": (!factor.is_empty()).then_some(factor),
             "min": min, "max": max, "default": default, "choices": [], "zone": null,
             "scope": scope, "activation": activation,
         })
@@ -241,6 +242,11 @@ pub fn t_api_064_config_schema<T: Transport>() -> Result<(), Failure> {
     let hot = ["1.00", "global", "HOT"];
     let count = |min: i64, max: i64, default: i64| [min, max, default].map(Value::from);
     let feed = "Instruments";
+    let texts = |texts: [&str; 3]| texts.map(Value::from);
+    // One for all scanners and one for all strategies: each keeps its own value in its versions.
+    let strike = "Option Strike Scanners";
+    let (lanes, lane) = ("Strategies (lanes)", ["1.00", "strategy", "HOT"]);
+    let share = ["100.00", "strategy", "NEXT_TRADE"];
     // In the order of 18, with the limits and the defaults of its tables.
     let expected = json!([
         field(
@@ -278,14 +284,112 @@ pub fn t_api_064_config_schema<T: Transport>() -> Result<(), Failure> {
             count(1, 10, 10),
             ["1.00", "global", "RESTART"],
         ),
-        // One for all strategies: each keeps its own value in its versions.
+        field(
+            "scanner.{scanner}.cooldown_seconds",
+            "Scanners",
+            "seconds",
+            count(10, 3_600, 60),
+            ["1.00", "scanner", "HOT"],
+        ),
+        field(
+            "oss.{scanner}.price_min",
+            strike,
+            "px",
+            texts(["0.05", "100.00", "2.50"]),
+            ["1.00", "scanner", "HOT"],
+        ),
+        field(
+            "oss.{scanner}.delta_min",
+            strike,
+            "pct",
+            texts(["0.05", "0.95", "0.10"]),
+            ["100.00", "scanner", "HOT"],
+        ),
+        field(
+            "lane.{lane}.vog.bypass",
+            lanes,
+            "bool",
+            [Value::Null, Value::Null, json!(false)],
+            ["", "strategy", "HOT"],
+        ),
         field(
             "lane.{lane}.vog.min_bars",
-            "Strategies (lanes)",
+            lanes,
             "int",
             count(50, 2_500, 200),
-            ["1.00", "strategy", "HOT"],
+            lane
         ),
+        field(
+            "lane.{lane}.vog.max_last_bar_age_min",
+            lanes,
+            "minutes",
+            count(1, 60, 10),
+            lane
+        ),
+        field(
+            "lane.{lane}.vog.fresh_bars",
+            lanes,
+            "int",
+            count(0, 50, 8),
+            lane
+        ),
+        field(
+            "lane.{lane}.vog.no_go_cooldown_s",
+            lanes,
+            "seconds",
+            count(30, 3_600, 300),
+            lane
+        ),
+        field(
+            "lane.{lane}.target_delta",
+            lanes,
+            "pct",
+            texts(["0.05", "0.70", "0.30"]),
+            share
+        ),
+        field(
+            "lane.{lane}.entry_discount_pct",
+            lanes,
+            "pct",
+            texts(["0.00", "0.30", "0.00"]),
+            share
+        ),
+        field(
+            "lane.{lane}.order_timeout_s",
+            lanes,
+            "seconds",
+            count(30, 1_800, 300),
+            ["1.00", "strategy", "NEXT_TRADE"],
+        ),
+        field(
+            "lane.{lane}.target_pct",
+            lanes,
+            "pct",
+            texts(["0.01", "5.00", "0.25"]),
+            share
+        ),
+        field(
+            "lane.{lane}.cooldown_minutes",
+            lanes,
+            "minutes",
+            count(0, 240, 15),
+            lane
+        ),
+        field(
+            "lane.{lane}.max_concurrent",
+            lanes,
+            "int",
+            count(1, 10, 1),
+            lane
+        ),
+        field(
+            "studio.max_conditions_per_scanner",
+            lanes,
+            "int",
+            count(1, 40, 12),
+            hot
+        ),
+        field("studio.max_group_depth", lanes, "int", count(1, 5, 3), hot),
         field(
             "backups.keep",
             "Updates & Backups",

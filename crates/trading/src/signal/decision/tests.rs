@@ -26,7 +26,7 @@ fn pct(text: &str) -> Pct {
     text.parse().unwrap()
 }
 
-fn custom(member: Value) -> GateRules {
+pub(in crate::signal) fn custom(member: Value) -> GateRules {
     let tree = json!({ "group": "ALL", "members": [member] });
     let gate = RuleGate {
         preset: Preset::Custom,
@@ -45,7 +45,7 @@ fn off() -> GateRules {
 
 /// It hears the scanner of these tests, and the signal of 10:00 passes every gate. The 2m bar of the
 /// strike closed at 10.
-fn own(id: &str) -> Strategy {
+pub(in crate::signal) fn own(id: &str) -> Strategy {
     let windows = ["09:35-15:30".to_owned()];
     Strategy {
         strategy: strategy(id),

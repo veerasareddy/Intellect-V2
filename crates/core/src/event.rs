@@ -151,6 +151,7 @@ registry! {
     DefinitionRestored = 50, version 1;
     PlanActivated = 51, version 1;
     DefinitionDraftDiscarded = 52, version 1;
+    DefinitionRefused = 53, version 1;
 }
 
 impl EventType {
@@ -584,6 +585,7 @@ mod tests {
             ("DefinitionRestored", 50, 1),
             ("PlanActivated", 51, 1),
             ("DefinitionDraftDiscarded", 52, 1),
+            ("DefinitionRefused", 53, 1),
         ]
         .map(|(name, number, version)| (name.to_owned(), number, version));
         assert_eq!(registered.collect::<Vec<_>>(), permanent);

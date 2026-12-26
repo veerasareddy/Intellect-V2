@@ -657,6 +657,69 @@ registry! {
         "Intellect is still getting ready, so this is not possible yet. Nothing to do: it goes on \
          by itself as soon as its start has finished",
         &[text("platform_mode")];
+    DefinitionArchived: "DEFINITION_ARCHIVED", Config,
+        "Nothing was changed, because this step needs something that is archived. What it is \
+         stands beside this. An archived scanner or strategy never runs, and it can still be read. \
+         If you want to use it again, restore it: it comes back as a draft. If it is a scanner that \
+         your strategy names, you can also take it out of the list of that strategy",
+        &[field("archived", Kind::Items(&[text("id"), text("name")]))];
+    // Those in the state ACTIVE or PAUSED whose applied version names the scanner.
+    DefinitionReferenced: "DEFINITION_REFERENCED", Config,
+        "This scanner was not archived, because {count} of your strategies listen(s) to it. They \
+         are named beside this. Take the scanner out of each of them and apply the change, or \
+         archive them first. Then archive the scanner",
+        &[
+            field("scanner", Kind::Text("ScannerId")),
+            field(
+                "strategies",
+                Kind::Items(&[
+                    field("id", Kind::Text("StrategyId")),
+                    text("name"),
+                    text("state"),
+                    field("version", Kind::Integer),
+                ]),
+            ),
+        ];
+    NoDraft: "NO_DRAFT", Config,
+        "Nothing was discarded, because no draft waits here. What you applied last is unchanged. \
+         Nothing to do",
+        &[text("id")];
+    NeverApplied: "NEVER_APPLIED", Config,
+        "This draft was not discarded, because it has never been applied, so there is nothing that \
+         would take its place. If you do not need it, archive it",
+        &[text("id")];
+    // The versions that made the signal. Those that run now are others, or none.
+    StrategyNotActive: "STRATEGY_NOT_ACTIVE", Signal,
+        "This signal is not traded, because the strategy was paused, archived or edited after the \
+         signal came. This is the rule working. Nothing to do",
+        &[
+            field("strategy", Kind::Text("StrategyId")),
+            field("strategy_version", Kind::Integer),
+            field("scanner", Kind::Text("ScannerId")),
+            field("scanner_version", Kind::Integer),
+        ];
+    ScannerNotActive: "SCANNER_NOT_ACTIVE", Signal,
+        "This signal is not traded, because the scanner that gave it was paused, archived or \
+         edited after the signal came. This is the rule working. Nothing to do",
+        &[
+            field("strategy", Kind::Text("StrategyId")),
+            field("strategy_version", Kind::Integer),
+            field("scanner", Kind::Text("ScannerId")),
+            field("scanner_version", Kind::Integer),
+        ];
+    SlotCapacityExceeded: "SLOT_CAPACITY_EXCEEDED", Config,
+        "Your data provider cannot deliver all the prices that would be needed. It delivers up to \
+         {capacity} at the same time, {in_use} are in use, and this would add {added}. Pause or \
+         archive a scanner or a strategy that you do not need, and try again",
+        &[
+            field("capacity", Kind::Integer),
+            field("in_use", Kind::Integer),
+            field("added", Kind::Integer),
+        ];
+    PreviewRequired: "PREVIEW_REQUIRED", Config,
+        "This draft was not applied, because it was never previewed, or it has changed since its \
+         last preview. Preview it, and look at what it would have done. Then apply it",
+        &[text("id")];
 }
 
 impl fmt::Display for ReasonCode {

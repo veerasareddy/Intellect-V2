@@ -11,7 +11,9 @@ mod rules;
 pub(super) mod tests;
 
 pub use catalogue::{Catalogue, CatalogueError};
-pub use gate::{GateError, GateRules, OnlyIf, Preset, PresetConditions, Presets, RuleGate};
+pub use gate::{
+    GateError, GateRules, OnlyIf, Preset, PresetConditions, Presets, PresetsError, RuleGate,
+};
 
 use intellect_core::enums::FeedQuality;
 use intellect_core::market_types::{

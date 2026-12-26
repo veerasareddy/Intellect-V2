@@ -4,12 +4,13 @@
 use crate::definition::{DefinitionVersion, ScannerId, StrategyId};
 use crate::enums::closed_enum;
 use crate::id::PayloadHash;
+use crate::reason::Reason;
 use crate::scope::InstrumentId;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
 /// A scanner or a strategy. No id is ever both.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DefinitionId {
     Scanner(ScannerId),
     Strategy(StrategyId),
@@ -82,6 +83,8 @@ pub struct DefinitionCreated {
     pub id: DefinitionId,
     pub origin: DefinitionOrigin,
     pub name: String,
+    /// The template that it was made from. The Studio names the last one that was made from each.
+    pub template: Option<String>,
 }
 
 /// A draft was saved: the first one, or one beside a version that is applied.
@@ -135,6 +138,28 @@ pub struct DefinitionRestored {
     pub id: DefinitionId,
 }
 
+closed_enum! {
+    /// The commands that ask for another state of a definition, or for another version in force.
+    LifecycleCommand {
+        Apply = "APPLY",
+        Pause = "PAUSE",
+        Resume = "RESUME",
+        Archive = "ARCHIVE",
+        Restore = "RESTORE",
+        /// No command of the owner: the engine had to activate a plan by itself, and the
+        /// definition could not run in it.
+        Engine = "ENGINE",
+    }
+}
+
+/// The command changed nothing, and this says why (08 T-FSM-206, T-FSM-208, T-FSM-231).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DefinitionRefused {
+    pub id: DefinitionId,
+    pub command: LifecycleCommand,
+    pub reason: Reason,
+}
+
 /// The evaluation plan in force from here on: the point at which a Studio command takes effect
 /// (12 §9.5).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -157,6 +182,7 @@ pub struct PlanMember {
 pub(super) mod tests {
     use super::*;
     use crate::event::Event;
+    use crate::event::samples::reason;
 
     fn scanner() -> DefinitionId {
         DefinitionId::Scanner("spx_oss_call_2m".parse().unwrap())
@@ -202,6 +228,7 @@ pub(super) mod tests {
             id: strategy(),
             origin: DefinitionOrigin::Template,
             name: "Calls".to_owned(),
+            template: Some("spx_oss_2m".to_owned()),
         };
         let renamed = DefinitionRenamed {
             id: scanner(),
@@ -221,7 +248,7 @@ pub(super) mod tests {
         vec![
             (
                 Event::DefinitionCreated(created),
-                "010b73745f6d32783964316162010543616c6c73",
+                "010b73745f6d32783964316162010543616c6c73010a7370785f6f73735f326d",
             ),
             (
                 Event::DefinitionDraftSaved(DefinitionDraftSaved(draft)),
@@ -263,6 +290,15 @@ pub(super) mod tests {
                     version: version(4),
                 }),
                 "010b73745f6d3278396431616204",
+            ),
+            (
+                Event::DefinitionRefused(DefinitionRefused {
+                    id: scanner(),
+                    command: LifecycleCommand::Archive,
+                    reason: reason(),
+                }),
+                "000f7370785f6f73735f63616c6c5f326d031648414c5445445f524553554d455f5245515549524544\
+                 010b68616c745f726561736f6e001264617461626173655f696e74656772697479",
             ),
         ]
     }

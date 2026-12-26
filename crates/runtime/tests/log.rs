@@ -174,7 +174,8 @@ mod tests {
                 body: concat!(
                     r#"{"backups.keep":20,"market.feed_down_s":60,"market.feed_stale_s":15,"#,
                     r#""market.option_bar_sessions":10,"md.exec_quote_max_age_ms":2000,"#,
-                    r#""md.history.entry_gate_coverage_pct":"100.00","owner.session_hours":12}"#,
+                    r#""md.history.entry_gate_coverage_pct":"100.00","owner.session_hours":12,"#,
+                    r#""studio.max_conditions_per_scanner":12,"studio.max_group_depth":3}"#,
                 )
                 .to_owned(),
                 cause: ConfigCause::OwnerEdit,
@@ -382,7 +383,7 @@ mod tests {
         // connection of the queries has not read it yet.
         let content = fs::read(dir.intellect_db()).unwrap();
         let row =
-            br#"bfb05ee4c73e252af89b2dc48144555fa39b17ec1070a1c228670c7dcc7426cc{"backups.keep":1"#;
+            br#"7fca18463f1e4c54db24fccb13c2b9f170b6e6bb1f6426de324ba301698a43b4{"backups.keep":1"#;
         let mut windows = content.windows(row.len());
         let at = windows.position(|bytes| bytes == row).unwrap() + row.len() - 1;
         let mut file = fs::File::options()

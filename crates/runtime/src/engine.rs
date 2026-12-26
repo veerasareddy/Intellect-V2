@@ -41,8 +41,8 @@ use std::io;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
-use storage::boot::IntegrityError;
 use storage::boot::update::{self, UpdateError};
+use storage::boot::{IntegrityError, definitions};
 use storage::journal::{CHECKPOINT_THRESHOLD, JournalError, JournalWriter};
 use storage::open::OpenError;
 use storage::paths::{BUILD, COMMIT, build_name};
@@ -129,6 +129,15 @@ impl Engine {
         let updates = || starting.updates();
         let is_new = update::open(dir, &lock, build.as_deref(), trial, &updates);
         let is_new = is_new.map_err(StartError::of_update)?;
+        for wrong in definitions::check(dir).map_err(StartError::Integrity)? {
+            tracing::error!(
+                "studio_resurrected_definition: {} was stored as {}, and its last record says {}. \
+                 The record is right, and the stored state is corrected",
+                wrong.id,
+                wrong.stored,
+                wrong.journal
+            );
+        }
         let journal = JournalWriter::start_locked(lock, dir, CHECKPOINT_THRESHOLD);
         let journal = Arc::new(journal.map_err(StartError::of)?);
         let reader = Reader::open(dir).map_err(config_authority::StartError::NotOpened);
@@ -1876,7 +1885,7 @@ pub(crate) mod tests {
             const PAGE: usize = 4096;
             assert_eq!(content[16..18], [16, 0]);
             // SHA-256 of the body with the defaults, computed outside this program.
-            let hash = b"bfb05ee4c73e252af89b2dc48144555fa39b17ec1070a1c228670c7dcc7426cc";
+            let hash = b"7fca18463f1e4c54db24fccb13c2b9f170b6e6bb1f6426de324ba301698a43b4";
             let page = find(content, hash) / PAGE * PAGE;
             assert_eq!(content[page], 0x0d);
             content[page + 1..page + 8].copy_from_slice(&[0, 0, 0, 0, 16, 0, 0]);
@@ -2039,7 +2048,7 @@ pub(crate) mod tests {
         assert_eq!(temp.stored(), (5, body_with(30)));
         assert_eq!(installed(&temp, THIS_BUILD).unwrap().0, 5);
         // SHA-256 of `UPDATE 5 ` and the 32 bytes of SHA-256(body), computed outside this program.
-        let key = "503dcb406265f17232446b19f8f6dd6bf4b695ce933389af03ddaab040246d00";
+        let key = "441598b7d4e7ce9f08edeff2da96a49bc467f93b7bb5b9d51731291ff54168cf";
         let found = Reader::open(&temp.0).unwrap();
         let found = found.record_by_key(&key.parse().unwrap()).unwrap().unwrap();
         assert_eq!(found.0, 6);
