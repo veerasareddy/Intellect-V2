@@ -138,7 +138,7 @@ impl TradeWindows {
         })
     }
 
-    pub(super) const fn clock(&self) -> ClockIn {
+    pub(in crate::signal) const fn clock(&self) -> ClockIn {
         self.clock
     }
 

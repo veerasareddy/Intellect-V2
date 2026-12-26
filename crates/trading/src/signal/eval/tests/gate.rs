@@ -31,29 +31,31 @@ fn price_vs_ema(look_at: &str, relation: &str) -> Value {
         "relation": relation })
 }
 
+/// The conditions of a preset, as the builder writes them.
+fn words(tree: &Group) -> Vec<String> {
+    assert_eq!(tree.group, GroupKind::All);
+    let members = tree.members.iter().map(|member| {
+        let Member::Condition(condition) = member else {
+            panic!("a group in a preset");
+        };
+        let own = SHIPPED
+            .rules()
+            .iter()
+            .find(|it| it.rule_type == condition.rule_type);
+        let mut sentence = own.unwrap().sentence.clone();
+        for (name, given) in &condition.params {
+            sentence = sentence.replace(&format!("{{{name}}}"), &given.to_string());
+        }
+        let look_at = String::from(condition.look_at);
+        let time_frame = serde_json::to_value(condition.time_frame).unwrap();
+        format!("{look_at} {} {sentence}", time_frame.as_str().unwrap())
+    });
+    members.collect()
+}
+
+/// The two tables of 12 §3.
 #[test]
 fn t_sig_014_a_preset_has_the_conditions_of_the_specification() {
-    // As 12 §3 writes the two tables.
-    let words = |tree: &Group| {
-        assert_eq!(tree.group, GroupKind::All);
-        let members = tree.members.iter().map(|member| {
-            let Member::Condition(condition) = member else {
-                panic!("a group in a preset");
-            };
-            let own = SHIPPED
-                .rules()
-                .iter()
-                .find(|it| it.rule_type == condition.rule_type);
-            let mut sentence = own.unwrap().sentence.clone();
-            for (name, given) in &condition.params {
-                sentence = sentence.replace(&format!("{{{name}}}"), &given.to_string());
-            }
-            let look_at = String::from(condition.look_at);
-            let time_frame = serde_json::to_value(condition.time_frame).unwrap();
-            format!("{look_at} {} {sentence}", time_frame.as_str().unwrap())
-        });
-        members.collect::<Vec<_>>()
-    };
     for (right, own) in sides() {
         let (with, against) = match right {
             Right::Call => ("above", "below"),
@@ -67,6 +69,93 @@ fn t_sig_014_a_preset_has_the_conditions_of_the_specification() {
         expected.push(format!("SPY 10m EMA 8 is {with} EMA 21"));
         expected.push("SPY 5m ADX 14 is at least 20, with any".to_owned());
         assert_eq!(words(&own.strict), expected);
+    }
+}
+
+/// The table of 12 §6, in its order.
+#[test]
+fn t_sig_007_the_presets_of_confirm_have_the_conditions_of_the_specification() {
+    let own = |sentences: &[&str]| -> Vec<String> {
+        let on_the_strike = |sentence| format!("OPTION_STRIKE 2m {sentence}");
+        sentences.iter().map(on_the_strike).collect()
+    };
+    let standard = [
+        "Moxy momentum is bullish",
+        "Moxy acceleration is up",
+        "EMA 8 is above EMA 21",
+        "EMA 21 is above EMA 50",
+        "At least 2 of the last 2 Heikin-Ashi candles are green",
+    ];
+    let strict = [
+        "Moxy momentum is bullish",
+        "Moxy acceleration is up",
+        "Moxy is above the zero line",
+        "EMA 8 is above EMA 21",
+        "EMA 21 is above EMA 50",
+        "At least 3 of the last 3 Heikin-Ashi candles are green",
+        "Close is above SMA 18",
+    ];
+    assert_eq!(words(&PRESETS.confirm.standard), own(&standard));
+    assert_eq!(words(&PRESETS.confirm.strict), own(&strict));
+}
+
+#[test]
+fn t_sig_007_confirm_with_the_name_of_a_preset_has_its_conditions() {
+    let own = &PRESETS.confirm;
+    let check = |preset, tree: &Group| {
+        PRESETS.check_confirm(&gate(preset, Some(tree.clone())), &SHIPPED, LIMITS)
+    };
+    let renamed = |preset| Err(GateError::Renamed(preset));
+    assert_eq!(check(Preset::Standard, &own.standard), Ok(()));
+    assert_eq!(check(Preset::Strict, &own.strict), Ok(()));
+    let (standard, strict) = (Preset::Standard, Preset::Strict);
+    assert_eq!(check(standard, &own.strict), renamed(standard));
+    assert_eq!(check(strict, &own.standard), renamed(strict));
+    for tree in [&own.standard, &own.strict] {
+        assert_eq!(check(Preset::Custom, tree), Ok(()));
+        let any = Group {
+            group: GroupKind::Any,
+            ..tree.clone()
+        };
+        assert_eq!(check(standard, &any), renamed(standard));
+        assert_eq!(check(strict, &any), renamed(strict));
+    }
+    assert_eq!(
+        PRESETS.check_confirm(&gate(Preset::Off, None), &SHIPPED, LIMITS),
+        Ok(())
+    );
+}
+
+/// Every condition of the gate, also one deep in the tree, and on each of the three frames.
+#[test]
+fn t_sig_007_confirm_looks_at_the_strike_and_at_nothing_else() {
+    let check = |tree: Value| {
+        let gate = gate(Preset::Custom, Some(group(tree)));
+        PRESETS.check_confirm(&gate, &SHIPPED, LIMITS)
+    };
+    let on = |look_at: &str, time_frame: &str| {
+        let mut condition = price_vs_ema(look_at, "above");
+        condition["time_frame"] = json!(time_frame);
+        condition
+    };
+    for time_frame in ["2m", "5m", "15m"] {
+        let own = json!({ "group": "ALL", "members": [on("OPTION_STRIKE", time_frame)] });
+        assert_eq!(check(own), Ok(()), "{time_frame}");
+    }
+    for look_at in [
+        InstrumentId::Spx,
+        InstrumentId::Spy,
+        InstrumentId::Qqq,
+        InstrumentId::Vix,
+    ] {
+        let other = on(look_at.to_string().as_str(), "2m");
+        let inside = json!({ "group": "ANY", "members": [on("OPTION_STRIKE", "2m"), other] });
+        let tree = json!({ "group": "ALL", "members": [on("OPTION_STRIKE", "2m"), inside] });
+        let wrong = Refused {
+            path: vec![1, 1],
+            why: Why::LookAt(LookAt::Instrument(look_at)),
+        };
+        assert_eq!(check(tree), Err(GateError::Conditions(wrong)));
     }
 }
 
@@ -238,31 +327,39 @@ fn t_a_018_a_refused_gate_says_in_plain_words_what_is_wrong() {
 
 #[test]
 fn a_file_of_presets_that_does_not_fit_is_refused() {
-    // Every one of the four trees is judged: the first condition of each is changed in turn.
-    for (table, name) in [
-        ("call.standard", "C STANDARD"),
-        ("call.strict", "C STRICT"),
-        ("put.standard", "P STANDARD"),
-        ("put.strict", "P STRICT"),
+    // Every one of the six trees is judged: the first condition of each is changed in turn.
+    let (strike, spy) = ("OPTION_STRIKE", "SPY");
+    for (gate, preset, own, other, seen) in [
+        ("only_if.call", "standard", spy, strike, "the option strike"),
+        ("only_if.call", "strict", spy, strike, "the option strike"),
+        ("only_if.put", "standard", spy, strike, "the option strike"),
+        ("only_if.put", "strict", spy, strike, "the option strike"),
+        ("confirm", "standard", strike, spy, "SPY"),
+        ("confirm", "strict", strike, spy, "SPY"),
     ] {
-        let table = format!("[only_if.{table}]");
+        let table = format!("[{gate}.{preset}]");
         let (before, after) = FILE.split_once(&table).unwrap();
-        let read = |from: &str, to: &str| {
-            let text = format!("{before}{table}{}", after.replacen(from, to, 1));
+        let read = |to: &str| {
+            let text = format!("{before}{table}{}", after.replacen(own, to, 1));
             let presets = Presets::read(&text, &SHIPPED);
             presets.map_err(|error| error.to_string())
         };
-        assert_eq!(read("SPY", "SPY"), Ok(PRESETS.clone()));
+        assert_eq!(read(own), Ok(PRESETS.clone()));
         let refused = format!(
-            "content/rules/presets.toml: only_if {name}: at [0]: This condition cannot look at \
-             the option strike"
+            "content/rules/presets.toml: {gate} {}: at [0]: This condition cannot look at {seen}",
+            preset.to_uppercase()
         );
-        assert_eq!(read("SPY", "OPTION_STRIKE"), Err(refused));
-        let not_readable = read("SPY", "IWM").unwrap_err();
+        assert_eq!(read(other), Err(refused));
+        let not_readable = read("IWM").unwrap_err();
         assert!(not_readable.starts_with("content/rules/presets.toml: TOML parse error"));
     }
     // A part that nothing reads, at each level.
-    for unread in ["[note]", "[only_if.note]", "[only_if.put.note]"] {
+    for unread in [
+        "[note]",
+        "[only_if.note]",
+        "[only_if.put.note]",
+        "[confirm.note]",
+    ] {
         let refused = Presets::read(&format!("{FILE}\n{unread}\n"), &SHIPPED);
         let refused = refused.unwrap_err().to_string();
         assert!(refused.contains("unknown field `note`"), "{refused}");
@@ -286,7 +383,8 @@ fn calm() -> Scene {
 #[test]
 fn t_sig_014_a_gate_judges_its_conditions_and_off_is_not_evaluated() {
     let judge = |scene: &Scene, given: &RuleGate| {
-        GateRules::compile(&SHIPPED, given).judge(Gate::StrategyRules, &scene.market(), None)
+        let own = GateRules::compile(&SHIPPED, given).unwrap();
+        own.judge(&scene.market())
     };
     let mut stale = calm();
     stale.instrument(InstrumentId::Vix).feed = FeedQuality::Stale;
@@ -305,30 +403,35 @@ fn t_sig_014_a_gate_judges_its_conditions_and_off_is_not_evaluated() {
         let preset = EvidenceValue::Text("STANDARD".to_owned());
         assert_eq!(record.values, [("preset".to_owned(), preset)].into());
     }
-    for (preset, name, verdict) in [
-        (Preset::Off, "OFF", Pass),
-        // No version is like this, because Validate refuses it. It is not a PASS all the same.
-        (Preset::Strict, "STRICT", skip(SkipReason::RuleUnsupported)),
-        (Preset::Custom, "CUSTOM", skip(SkipReason::RuleUnsupported)),
-    ] {
-        let record = judge(&calm(), &gate(preset, None));
-        assert_eq!(record.verdict, verdict);
-        assert_eq!(
-            record.values["preset"],
-            EvidenceValue::Text(name.to_owned())
-        );
-        assert_eq!(record.conditions.len(), usize::from(preset != Preset::Off));
+    let record = judge(&calm(), &gate(Preset::Off, None));
+    let off = EvidenceValue::Text("OFF".to_owned());
+    assert_eq!((record.verdict, &record.values["preset"]), (Pass, &off));
+    assert_eq!(record.conditions, []);
+}
+
+/// Validate refuses it, and so does whoever reads a stored version (12 §6).
+#[test]
+fn t_sig_008_a_gate_that_asks_for_nothing_is_refused_unless_it_is_off() {
+    let empty = json!({ "group": "ALL", "members": [] });
+    let inside = json!({ "group": "ALL", "members": [{ "group": "NOT", "members": [] }] });
+    for tree in [None, Some(group(empty)), Some(group(inside))] {
+        for preset in [Preset::Standard, Preset::Strict, Preset::Custom] {
+            let read = GateRules::compile(&SHIPPED, &gate(preset, tree.clone()));
+            assert_eq!(read, Err(GateError::NoCondition), "{preset} {tree:?}");
+        }
+        let off = GateRules::compile(&SHIPPED, &gate(Preset::Off, tree));
+        assert_eq!(off.unwrap().preset, Preset::Off);
     }
 }
 
 #[test]
 fn what_a_gate_needs_is_what_its_conditions_need() {
     let strict = &PRESETS.only_if.put.strict;
-    let rules = GateRules::compile(&SHIPPED, &gate(Preset::Strict, Some(strict.clone())));
-    assert_eq!(rules.needs(), SHIPPED.compile(strict).needs());
-    assert_eq!(rules.needs().len(), 3);
-    let off = GateRules::compile(&SHIPPED, &gate(Preset::Off, None));
-    assert_eq!(off.needs(), []);
+    let needs = |own| GateRules::compile(&SHIPPED, &own).unwrap().needs();
+    let own = needs(gate(Preset::Strict, Some(strict.clone())));
+    assert_eq!(own, SHIPPED.compile(strict).needs());
+    assert_eq!(own.len(), 3);
+    assert_eq!(needs(gate(Preset::Off, None)), []);
 }
 
 /// As 19 §4 writes a gate.

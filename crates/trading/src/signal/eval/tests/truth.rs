@@ -375,6 +375,11 @@ fn t_test_013_a_missing_value_is_a_skip_and_never_true() {
             // The whole line was not.
             let mut chart = placed.chart.clone();
             chart.lines.remove(line);
+            gives(chart.clone(), SkipReason::NotBuilt);
+            // That is an error of the engine, and it is said also when another line has holes.
+            for other in &mut chart.lines {
+                other.values.fill(None);
+            }
             gives(chart, SkipReason::NotBuilt);
         }
         // Fewer bars than the condition reads, where it reads the prices of a bar.
@@ -384,6 +389,23 @@ fn t_test_013_a_missing_value_is_a_skip_and_never_true() {
             gives(chart, SkipReason::InsufficientBars);
         }
     });
+}
+
+/// Both prices are there, so this is an error of the engine and no missing value (12 §6).
+#[test]
+fn a_move_that_no_number_can_hold_is_no_missing_value() {
+    let spx = LookAt::Instrument(InstrumentId::Spx);
+    for (direction, open, close) in [("up", i64::MIN, 1), ("down", 1, i64::MIN)] {
+        let tree = json!({ "type": "price_move", "look_at": "SPX", "time_frame": "5m",
+            "direction": direction, "points": "1", "bars": 1 });
+        let conditions = SHIPPED.compile(&group(alone(&tree)));
+        let mut own = bars(&[["50", "50"]; 3]);
+        for bar in &mut own {
+            (bar.open, bar.close) = (Px::from_micros(open), Px::from_micros(close));
+        }
+        let scene = Scene::new().with(spx, chart(spx, TimeFrame::Min5, own, vec![]));
+        assert_eq!(scene.verdict(&conditions), skip(SkipReason::NotBuilt));
+    }
 }
 
 #[test]

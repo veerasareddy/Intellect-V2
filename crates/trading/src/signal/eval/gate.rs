@@ -3,7 +3,7 @@
 use super::{Catalogue, Conditions, Group, Limits, Member, Refused, Why};
 use super::{evaluate, not_valid, refused, with_paths};
 use intellect_core::contract::Right;
-use intellect_core::market_types::{ChartNeed, MarketSnapshot, OptionState};
+use intellect_core::market_types::{ChartNeed, MarketSnapshot};
 use intellect_core::reason::{EvidenceValue, Reason};
 use intellect_core::rule::LookAt;
 use intellect_core::signal_types::{Gate, GateRecord, GroupKind, Verdict};
@@ -48,6 +48,8 @@ impl fmt::Display for Preset {
 #[serde(deny_unknown_fields)]
 pub struct Presets {
     pub only_if: OnlyIf,
+    /// One for both sides (12 §6).
+    pub confirm: PresetConditions,
 }
 
 /// The put side is written, and never turned round from the call side (12 §10).
@@ -91,9 +93,10 @@ impl Presets {
             group_depth: u32::MAX,
             conditions: u32::MAX,
         };
-        for (right, own) in [
-            (Right::Call, &presets.only_if.call),
-            (Right::Put, &presets.only_if.put),
+        for (name, own, right) in [
+            ("only_if.call", &presets.only_if.call, Some(Right::Call)),
+            ("only_if.put", &presets.only_if.put, Some(Right::Put)),
+            ("confirm", &presets.confirm, None),
         ] {
             for (preset, tree) in [
                 (Preset::Standard, &own.standard),
@@ -103,8 +106,11 @@ impl Presets {
                     preset,
                     condition: Some(tree.clone()),
                 };
-                let good = presets.check_only_if(right, &gate, catalogue, limits);
-                good.map_err(|why| PresetsError(format!("only_if {right} {preset}: {why}")))?;
+                let good = match right {
+                    Some(right) => presets.check_only_if(right, &gate, catalogue, limits),
+                    None => presets.check_confirm(&gate, catalogue, limits),
+                };
+                good.map_err(|why| PresetsError(format!("{name} {preset}: {why}")))?;
             }
         }
         Ok(presets)
@@ -125,6 +131,17 @@ impl Presets {
         };
         let allowed = |look_at| look_at != LookAt::OptionStrike;
         check(own, allowed, gate, catalogue, limits)
+    }
+
+    /// The rules for "Confirm". They look at the strike and at nothing else (12 §6).
+    pub fn check_confirm(
+        &self,
+        gate: &RuleGate,
+        catalogue: &Catalogue,
+        limits: Limits,
+    ) -> Result<(), GateError> {
+        let allowed = |look_at| look_at == LookAt::OptionStrike;
+        check(&self.confirm, allowed, gate, catalogue, limits)
     }
 }
 
@@ -197,7 +214,8 @@ impl fmt::Display for GateError {
 impl Error for GateError {}
 
 impl GateError {
-    /// `strategy` is the id of the definition, and `gate` the field of it: `only_if.call`.
+    /// `strategy` is the id of the definition, and `gate` the field of it, `only_if.call` or
+    /// `confirm`.
     pub fn reason(&self, strategy: &str, gate: &str) -> Reason {
         match self {
             Self::Conditions(refused) => refused.reason(strategy, &format!("{gate}.condition")),
@@ -209,22 +227,26 @@ impl GateError {
 /// A gate, ready to be judged. Like [`Conditions`] it is made of what Validate has passed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GateRules {
-    preset: Preset,
-    conditions: Conditions,
+    pub(in crate::signal) preset: Preset,
+    pub(in crate::signal) conditions: Conditions,
 }
 
 impl GateRules {
-    pub fn compile(catalogue: &Catalogue, gate: &RuleGate) -> Self {
-        // A gate that is not off and names no condition is a SKIP and never a PASS.
+    /// A gate that is not off and asks for nothing is refused here too, also when it was stored
+    /// before (12 §6).
+    pub fn compile(catalogue: &Catalogue, gate: &RuleGate) -> Result<Self, GateError> {
         let nothing = Group {
             group: GroupKind::All,
             members: Vec::new(),
         };
-        let conditions = gate.condition.as_ref().unwrap_or(&nothing);
-        Self {
-            preset: gate.preset,
-            conditions: catalogue.compile(conditions),
+        let conditions = catalogue.compile(gate.condition.as_ref().unwrap_or(&nothing));
+        if gate.preset != Preset::Off && conditions.leaves().is_empty() {
+            return Err(GateError::NoCondition);
         }
+        Ok(Self {
+            preset: gate.preset,
+            conditions,
+        })
     }
 
     /// What has to be kept ready for it.
@@ -232,19 +254,15 @@ impl GateRules {
         self.conditions.needs()
     }
 
-    pub(crate) fn judge(
-        &self,
-        gate: Gate,
-        market: &MarketSnapshot,
-        strike: Option<&OptionState>,
-    ) -> GateRecord {
+    /// Judges it as "Only if", on the instruments. Confirm has data rules too, and judges itself.
+    pub(in crate::signal) fn judge(&self, market: &MarketSnapshot) -> GateRecord {
         let (verdict, conditions) = match self.preset {
             Preset::Off => (Verdict::Pass, Vec::new()),
-            _ => evaluate(&self.conditions, market, strike),
+            _ => evaluate(&self.conditions, market, None),
         };
         let preset = EvidenceValue::Text(self.preset.to_string());
         GateRecord {
-            gate,
+            gate: Gate::StrategyRules,
             verdict,
             values: [("preset".to_owned(), preset)].into(),
             conditions,

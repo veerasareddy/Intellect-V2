@@ -3,20 +3,23 @@
 
 mod gates;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 mod windows;
 
 pub use gates::{Gated, OnlyIfRules, cooling, only_if, session_window};
+pub(super) use gates::{name, session_over, text, what_they_gave};
 pub use windows::{ClockIn, TradeWindows, WindowError};
 
 use super::eval::{Conditions, Moment, evaluate, not_valid};
-use intellect_core::contract::Right;
+use intellect_core::contract::{ContractId, Right};
 use intellect_core::definition::{ScannerId, StrategyId};
+use intellect_core::enums::VogOutcome;
+use intellect_core::id::{DecisionId, IdempotencyKey};
 use intellect_core::market_types::{
     ChartNeed, HistoryState, InstrumentState, MarketSnapshot, NoChain, OptionState, Unqualified,
 };
 use intellect_core::num::{Carried, Pct, Px, fraction};
-use intellect_core::reason::Reason;
+use intellect_core::reason::{Reason, ReasonCode};
 use intellect_core::rule::{LookAt, TimeFrame};
 use intellect_core::scope::{InstrumentId, UnderlyingId};
 use intellect_core::signal_types::{
@@ -24,13 +27,13 @@ use intellect_core::signal_types::{
     StrikeFault, Verdict,
 };
 use intellect_core::time::TsNs;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::fmt;
 use std::hash::Hash;
 use std::num::NonZeroU32;
 
-const SECOND: i64 = 1_000_000_000;
+pub(super) const SECOND: i64 = 1_000_000_000;
 
 /// A scanner version, ready to be judged.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -139,7 +142,7 @@ impl StrikeFilter {
 }
 
 /// The price in the middle of the quote, by the rule of the bars of an option (11 §4).
-fn mid(strike: &OptionState) -> Option<Px> {
+pub(super) fn mid(strike: &OptionState) -> Option<Px> {
     let (bid, ask) = strike.quote.bid.zip(strike.quote.ask)?;
     let [bid, ask] = [bid, ask].map(|side| Carried::from(side.value.price).trillionths());
     let mid = fraction(bid + ask, 2).ok()?.read().ok()?;
@@ -399,7 +402,7 @@ impl Scanner {
     }
 }
 
-fn instrument(market: &MarketSnapshot, id: UnderlyingId) -> Option<&InstrumentState> {
+pub(super) fn instrument(market: &MarketSnapshot, id: UnderlyingId) -> Option<&InstrumentState> {
     let mut instruments = market.instruments.iter();
     let state = instruments.find(|state| state.instrument == id.into());
     state.map(|state| &**state)
@@ -411,32 +414,57 @@ fn contains(from: TsNs, to: TsNs, at: TsNs) -> bool {
 }
 
 /// Whether so many seconds have gone by since. At exactly that time they have.
-fn is_over(since: TsNs, seconds: i64, at: TsNs) -> bool {
+pub(super) fn is_over(since: TsNs, seconds: i64, at: TsNs) -> bool {
     let passed = i128::from(at.0) - i128::from(since.0);
     passed >= i128::from(seconds) * i128::from(SECOND)
 }
 
 /// What a signal is about, as a strategy trades it.
-fn side(on: &SignalOn) -> (UnderlyingId, Right) {
+pub(super) fn side(on: &SignalOn) -> (UnderlyingId, Right) {
     match on {
         SignalOn::Contract(contract) => (contract.underlying(), contract.right()),
         SignalOn::Instrument { underlying, right } => (*underlying, *right),
     }
 }
 
-/// At which bar a scanner was judged last, when it fired last on a contract, and when a strategy
-/// traded last on a scanner. Each time is the close of the bar, so a replay remembers the same as
-/// the day it plays.
+/// The seven things that the signal side remembers (04 §4). Each time in it is the close of a bar, so
+/// a replay remembers the same as the day it plays.
+///
+/// Whoever judges writes here what it decided. The end of a proposal comes from the caller, by
+/// `learn`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Memory {
     start: TsNs,
     judged: HashMap<ScannerId, JudgedBar>,
     fired: HashMap<(ScannerId, SignalOn), TsNs>,
     traded: HashMap<TradeKey, TsNs>,
+    /// The proposals that are still being decided. Each counts as the trade of its bar (12 §4).
+    proposed: HashMap<(DecisionId, TradeKey), TsNs>,
+    /// The strikes that did not pass "Confirm" of a strategy (REQ-SIG-009).
+    pub(super) refused: HashMap<(StrategyId, ContractId), TsNs>,
+    /// The signals that a strategy has had, by [`key`].
+    heard: HashSet<IdempotencyKey>,
+}
+
+/// The key of a signal for one strategy: the scanner, what it fired on, the bar, and the strategy
+/// (12 §2, §9.3). One signal makes one trade at most (REQ-SIG-010).
+pub fn key(strategy: &StrategyId, signal: &Signal) -> IdempotencyKey {
+    let on = match &signal.on {
+        SignalOn::Contract(contract) => contract.to_string(),
+        SignalOn::Instrument { underlying, right } => format!("{underlying} {right}"),
+    };
+    let (scanner, bar) = (&signal.scanner.id, signal.bar_ts.0);
+    IdempotencyKey::of(format!("{scanner} {on} {bar} {strategy}").as_bytes())
 }
 
 /// A call and a put cool apart (REQ-SIG-013).
 type TradeKey = (StrategyId, ScannerId, UnderlyingId, Right);
+
+fn trade_key(strategy: &StrategyId, signal: &Signal) -> TradeKey {
+    let (instrument, right) = side(&signal.on);
+    let scanner = signal.scanner.id.clone();
+    (strategy.clone(), scanner, instrument, right)
+}
 
 /// The last bar at which a scanner was judged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -457,26 +485,61 @@ impl JudgedBar {
 impl Memory {
     /// Of an engine, or of a replay, that starts at this moment, with the Decisions of the day so
     /// far (04 §4). They do not name the bars at which nothing fired, so no bar that closed before
-    /// the start is judged. `None`: a start at or before zero is no moment.
+    /// the start is judged. No proposal is open then. `None`: a start at or before zero is no moment.
     pub fn since(start: TsNs, decisions: &[Decision]) -> Option<Self> {
         let mut memory = Self {
             start,
             judged: HashMap::new(),
             fired: HashMap::new(),
             traded: HashMap::new(),
+            proposed: HashMap::new(),
+            refused: HashMap::new(),
+            heard: HashSet::new(),
         };
         decisions.iter().for_each(|it| memory.learn(it));
         (start.0 > 0).then_some(memory)
     }
 
-    /// Takes in a Decision that has ended.
+    /// Whether the strategy has had this signal before.
+    pub(super) fn has_heard(&self, strategy: &StrategyId, signal: &Signal) -> bool {
+        self.heard.contains(&key(strategy, signal))
+    }
+
+    /// The strategy proposed a trade on this signal, and it is still being decided.
+    pub(super) fn propose(&mut self, id: DecisionId, strategy: &StrategyId, signal: &Signal) {
+        self.heard.insert(key(strategy, signal));
+        let own = (id, trade_key(strategy, signal));
+        self.proposed.insert(own, signal.bar_close);
+    }
+
+    /// The bar of the last trade of this key, or of a proposal that can still become one.
+    fn last_trade(&self, key: &TradeKey) -> Option<TsNs> {
+        let open = self.proposed.iter().filter(|((_, own), _)| own == key);
+        let traded = self.traded.get(key).into_iter();
+        let bars = traded.chain(open.map(|(_, bar)| bar));
+        bars.max_by_key(|bar| bar.0).copied()
+    }
+
+    /// Takes in a Decision that has ended. To take it in again changes nothing.
     pub fn learn(&mut self, decision: &Decision) {
         let Judged::Signal {
-            strategy, signal, ..
+            strategy,
+            signal,
+            contract,
+            ..
         } = &decision.judged
         else {
             return;
         };
+        let traded = trade_key(&strategy.id, signal);
+        // What a duplicate repeats can still be open, also under the same id.
+        let repeats = matches!(&decision.outcome,
+            Outcome::Suppressed(reason) if reason.code == ReasonCode::DuplicateSignal);
+        if !repeats {
+            self.proposed
+                .remove(&(decision.decision_id, traded.clone()));
+        }
+        self.heard.insert(key(&strategy.id, signal));
         let scanner = &signal.scanner.id;
         let bar = JudgedBar {
             time_frame: signal.time_frame,
@@ -490,9 +553,14 @@ impl Memory {
         let fired = (scanner.clone(), signal.on.clone());
         keep_the_last(&mut self.fired, fired, signal.bar_close);
         if decision.outcome == Outcome::Approved {
-            let (instrument, right) = side(&signal.on);
-            let traded = (strategy.id.clone(), scanner.clone(), instrument, right);
             keep_the_last(&mut self.traded, traded, signal.bar_close);
+        }
+        let no_go = contract
+            .as_ref()
+            .filter(|_| decision.vog == Some(VogOutcome::NoGo));
+        if let Some(contract) = no_go {
+            let refused = (strategy.id.clone(), contract.clone());
+            keep_the_last(&mut self.refused, refused, signal.bar_close);
         }
     }
 }

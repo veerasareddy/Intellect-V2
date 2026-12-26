@@ -20,10 +20,11 @@ use market::registry::{Registry, clock_time};
 use serde_json::{Value, json};
 use std::sync::{Arc, LazyLock};
 
-static REGISTRY: LazyLock<Registry> = LazyLock::new(|| Registry::shipped().unwrap());
+pub(in crate::signal) static REGISTRY: LazyLock<Registry> =
+    LazyLock::new(|| Registry::shipped().unwrap());
 
 /// A moment, as `2027-03-10T09:35`, in New York before summer time begins.
-fn at(text: &str) -> TsNs {
+pub(in crate::signal) fn at(text: &str) -> TsNs {
     let (day, time) = text.split_once('T').unwrap();
     let zone = "America/New_York".parse().unwrap();
     let day = day.replace('-', "").parse().unwrap();
@@ -31,16 +32,16 @@ fn at(text: &str) -> TsNs {
 }
 
 /// 2027-03-10, a Wednesday: from 09:30 to 16:00 in New York.
-fn today() -> Session {
+pub(in crate::signal) fn today() -> Session {
     let session = REGISTRY.session(InstrumentId::Spx, at("2027-03-10T10:00"));
     session.unwrap().clone()
 }
 
-fn text(value: &str) -> EvidenceValue {
+pub(in crate::signal) fn text(value: &str) -> EvidenceValue {
     EvidenceValue::Text(value.to_owned())
 }
 
-fn evidence<const N: usize>(values: [(&str, EvidenceValue); N]) -> Evidence {
+pub(in crate::signal) fn evidence<const N: usize>(values: [(&str, EvidenceValue); N]) -> Evidence {
     values.map(|(name, value)| (name.to_owned(), value)).into()
 }
 
@@ -55,7 +56,7 @@ fn two_minutes(close: &str) -> BarClosed {
     }
 }
 
-fn timed<T>(value: T) -> Timed<T> {
+pub(in crate::signal) fn timed<T>(value: T) -> Timed<T> {
     Timed {
         value,
         source_ts: None,
@@ -65,7 +66,7 @@ fn timed<T>(value: T) -> Timed<T> {
     }
 }
 
-fn quote(bid: &str, ask: &str) -> Quote {
+pub(in crate::signal) fn quote(bid: &str, ask: &str) -> Quote {
     let side = |price: &str| {
         let price = px(price);
         Some(timed(QuoteSide { price, size: None }))
@@ -76,7 +77,7 @@ fn quote(bid: &str, ask: &str) -> Quote {
     }
 }
 
-fn greeks(delta: Option<&str>) -> Option<Timed<Greeks>> {
+pub(in crate::signal) fn greeks(delta: Option<&str>) -> Option<Timed<Greeks>> {
     Some(timed(Greeks {
         delta: delta.map(|delta| delta.parse().unwrap()),
         gamma: None,
@@ -88,7 +89,7 @@ fn greeks(delta: Option<&str>) -> Option<Timed<Greeks>> {
 
 /// A strike of SPX with this quote on both sides, that can be judged. The close of its 2m bar is
 /// 10, and the conditions of the tests compare that.
-fn strike(name: &str, price: &str) -> OptionState {
+pub(in crate::signal) fn strike(name: &str, price: &str) -> OptionState {
     contract(&format!("SPXW:SPX:20270310:{name}"), price)
 }
 
@@ -130,7 +131,7 @@ fn closing_at(mut strike: OptionState, close: &str) -> OptionState {
 }
 
 /// SPX in its session with these strikes. Its 2m and its 5m chart closed at 5900.
-fn spx(strikes: Vec<OptionState>) -> InstrumentState {
+pub(in crate::signal) fn spx(strikes: Vec<OptionState>) -> InstrumentState {
     of(UnderlyingId::Spx, "SPXW", ["5900", "5901.25"], strikes)
 }
 
@@ -174,7 +175,7 @@ fn of(
 }
 
 /// The market at 10:00.
-fn market(state: InstrumentState) -> MarketSnapshot {
+pub(in crate::signal) fn market(state: InstrumentState) -> MarketSnapshot {
     market_at(two_minutes("10:00").close, [state])
 }
 
@@ -203,12 +204,12 @@ fn market_at<const N: usize>(at: TsNs, states: [InstrumentState; N]) -> MarketSn
 }
 
 /// Nothing is remembered, and every bar of the day closes after the start.
-fn nothing() -> Memory {
+pub(in crate::signal) fn nothing() -> Memory {
     remembered(&[])
 }
 
 /// The same with the Decisions of the day so far.
-fn remembered(decisions: &[Decision]) -> Memory {
+pub(in crate::signal) fn remembered(decisions: &[Decision]) -> Memory {
     Memory::since(at("2027-03-10T00:00"), decisions).unwrap()
 }
 
@@ -239,7 +240,7 @@ fn signal(scanned: Scanned) -> Option<Signal> {
 }
 
 /// The close of a chart is above a level.
-fn above(look_at: &str, time_frame: &str, level: &str) -> Value {
+pub(in crate::signal) fn above(look_at: &str, time_frame: &str, level: &str) -> Value {
     json!({ "type": "price_level", "look_at": look_at, "time_frame": time_frame,
         "relation": "above", "level": level })
 }
@@ -286,7 +287,7 @@ fn on_spx(direction: Right, level: &str) -> Scanner {
 }
 
 /// What a scanner fired at this time of 2027-03-10.
-fn signal_at(time: &str, on: SignalOn) -> Signal {
+pub(in crate::signal) fn signal_at(time: &str, on: SignalOn) -> Signal {
     let bar = two_minutes(time);
     Signal {
         scanner: scanner_ref("own_spx"),
@@ -301,21 +302,21 @@ fn signal_at(time: &str, on: SignalOn) -> Signal {
     }
 }
 
-fn on_index(right: Right) -> SignalOn {
+pub(in crate::signal) fn on_index(right: Right) -> SignalOn {
     SignalOn::Instrument {
         underlying: UnderlyingId::Spx,
         right,
     }
 }
 
-fn strategy(id: &str) -> StrategyRef {
+pub(in crate::signal) fn strategy(id: &str) -> StrategyRef {
     StrategyRef {
         id: id.parse().unwrap(),
         version: DefinitionVersion::FIRST,
     }
 }
 
-fn decided(id: &str, signal: Signal, outcome: Outcome) -> Decision {
+pub(in crate::signal) fn decided(id: &str, signal: Signal, outcome: Outcome) -> Decision {
     let decision_id = 0x019b76da_a87b_7f5a_875c_a9ea93f1edc5_u128.to_be_bytes();
     Decision {
         decision_id: DecisionId::from_bytes(decision_id).unwrap(),
@@ -332,6 +333,7 @@ fn decided(id: &str, signal: Signal, outcome: Outcome) -> Decision {
         receipt: None,
         outcome,
         trace: vec![],
+        strike: None,
     }
 }
 
