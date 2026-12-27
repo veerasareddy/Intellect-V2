@@ -20,7 +20,6 @@ use std::env;
 use std::fmt::Display;
 use std::fs;
 use std::io::{self, Write};
-use std::panic;
 use std::path::{Path, PathBuf};
 use std::process::{self, ExitCode};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -39,8 +38,11 @@ const QUIT: &str = "quit";
 
 /// Starts the engine and then the app, and returns when the app has quit. A start beside a running
 /// app only asks that one for its window. The arguments are those of `self_check::options`.
+///
+/// A crash is in the log, because an installed app has no console. Tauri also panics when the
+/// window or the tray cannot be made.
 pub fn run() -> ExitCode {
-    log_panics();
+    log::crashes();
     let options = match self_check::options(env::args_os().skip(1)) {
         Ok(options) => options,
         Err(error) => {
@@ -252,15 +254,6 @@ fn accompany<R: Runtime>(
             exit(&app);
         }
     });
-}
-
-/// Writes every panic into the log: an installed app has no console. Tauri also panics when the
-/// window or the tray cannot be made.
-fn log_panics() {
-    panic::set_hook(Box::new(|panic| {
-        complain(panic);
-        tracing::error!("{panic}");
-    }));
 }
 
 /// The data directory, locked for this process.
@@ -561,6 +554,7 @@ mod tests {
     use runtime::memory_store::MemoryStore;
     use serde_json::{Value, json};
     use std::fs;
+    use std::panic;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::channel;
     use std::thread;
@@ -775,12 +769,31 @@ mod tests {
         );
         assert_eq!(fs::read_dir(&other.0).unwrap().count(), 0);
 
-        log_panics();
+        // The running app cannot be asked, and that has an error of its own.
+        let first = held(open(&temp.0, false, now.clone()));
+        fs::create_dir(&request).unwrap();
+        let why = failure(open(&temp.0, false, now.clone()));
+        let start = format!(
+            "Another Intellect is open on this data, and this one cannot ask it to show its \
+             window: cannot write \"{}\": ",
+            request.display()
+        );
+        assert!(why.starts_with(&start), "{why}");
+        fs::remove_dir(&request).unwrap();
+        drop(first);
+
+        log::crashes();
+        let secret = "correct horse battery".to_owned();
         let panicked = thread::spawn(|| panic!("no tray")).join();
+        let with_a_secret = thread::spawn(move || panic!("not {secret}")).join();
         drop(panic::take_hook());
         panicked.unwrap_err();
+        with_a_secret.unwrap_err();
         let log = fs::read_to_string(temp.0.join("logs").join("intellect.log")).unwrap();
-        assert!(log.contains("no tray"), "{log}");
+        let place = format!("a crash in a thread without a name at {}:", file!());
+        assert_eq!(log.matches(&place).count(), 2, "{log}");
+        assert!(log.contains(": no tray\n"), "{log}");
+        assert!(!log.contains("horse"), "{log}");
 
         // A refused and a failed download stand nowhere else.
         let address = tauri::Url::parse(if cfg!(windows) {
@@ -837,7 +850,7 @@ mod tests {
         assert!(source.contains(asked), "{source}");
         assert!(source.contains(".incognito(private)"));
         assert!(source.contains("letprivate=options.data_dir.is_some();"));
-        assert!(source.contains("pubfnrun()->ExitCode{log_panics();"));
+        assert!(source.contains("pubfnrun()->ExitCode{log::crashes();"));
         // Only a self-check has another secret store than that of the computer, and only its option
         // makes one (`options`).
         let check = "letcheck=options.check.zip(options.data_dir.as_deref());\

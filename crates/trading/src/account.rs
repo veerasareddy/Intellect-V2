@@ -33,7 +33,7 @@ pub use ladder::{Exit, LadderSettings, NotClosed};
 pub use orders::Order;
 pub use owner_exit::{LimitAt, Policy};
 pub use sell_bound::BoundSource;
-pub use shield::{MaxHoldAction, Missing, Shield, ShieldSettings, SoftStop};
+pub use shield::{MaxHoldAction, Missing, NextRule, Shield, ShieldSettings, SoftStop};
 pub use trade::{Difference, Lent};
 
 use crate::risk::intent::{ApprovedChange, ApprovedIntent, Change, Entry, Intent};
@@ -527,12 +527,45 @@ impl Account {
         self.ladder.exit(trade_id)
     }
 
+    /// Whether the exit of this trade waits because the broker has not named the position since a
+    /// start or a return (19 §4). A flatten that the owner then confirms does not wait for it.
+    pub fn waits_for_its_position(&self, trade_id: TradeId) -> bool {
+        let not_closed = self.exit(trade_id).and_then(Exit::not_closed);
+        let Some(NotClosed::Held(cause)) = not_closed else {
+            return false;
+        };
+        let share = self.trades.ledger.get(trade_id);
+        cause.code == ReasonCode::VenueNotReady
+            && share.is_some_and(|share| self.trades.exit_lacks_the_position(&share.id))
+    }
+
     /// Whether this position is in the window before its last close and the engine does not sell it,
     /// because the owner manages it or nobody does (`position.owner_managed_at_expiry`, 13 §5d).
     pub fn is_left_to_the_owner(&self, trade_id: TradeId) -> bool {
         let share = self.trades.ledger.get(trade_id);
         let held = share.zip(self.trades.held(trade_id));
         held.is_some_and(|(share, held)| self.window.leaves_to_the_owner(share, held.version))
+    }
+
+    /// The trades that hold something, long or short.
+    pub fn holding(&self) -> impl Iterator<Item = TradeId> {
+        let held = self.trades.ledger.all().filter(|share| share.held() != 0);
+        held.map(|share| share.id.trade_id)
+    }
+
+    /// Whether the money of every execution of its trades is in the books (09 §3).
+    pub fn is_booked(&self) -> bool {
+        let mut shares = self.trades.ledger.all();
+        shares.all(|share| share.work_out().is_booked)
+    }
+
+    /// The executions that no trade owns, each with its quantity.
+    pub fn unassigned(&self) -> impl Iterator<Item = (&ExecKey, NonZeroU32)> {
+        let open = self.trades.ledger.open_unmatched(&self.account);
+        open.filter_map(|it| {
+            let qty = u32::try_from(it.qty.get()).ok().and_then(NonZeroU32::new);
+            Some((&it.key, qty?))
+        })
     }
 
     /// The shield of a trade. `None` when its policy has none, and before its first fill.

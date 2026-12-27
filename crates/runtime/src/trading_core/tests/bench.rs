@@ -143,6 +143,8 @@ pub struct Inner {
     pub then: Option<Act>,
     /// How many questions the core has asked.
     pub asked: usize,
+    /// How many of them asked for the money.
+    pub money_asked: usize,
     pub panics: bool,
     /// Those that the core has heard of, in their order.
     pub executions: Vec<ExecKey>,
@@ -195,6 +197,7 @@ impl ExecutionVenue for Probe {
     fn ask(&mut self, query: VenueQuery) {
         let mut inner = self.lock();
         inner.asked += 1;
+        inner.money_asked += usize::from(matches!(query, VenueQuery::AccountSummary(_)));
         inner.broker.ask(query);
     }
 
@@ -377,6 +380,7 @@ fn venue(clock: &Arc<VirtualClock>) -> Probe {
         is_endless: false,
         then: None,
         asked: 0,
+        money_asked: 0,
         panics: false,
         executions: Vec::new(),
         clock: clock.clone(),

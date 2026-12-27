@@ -336,6 +336,66 @@ fn t_api_149_topic_bars_headless() -> Result<(), Failure> {
 }
 
 #[test]
+fn t_api_037_positions_list_headless() -> Result<(), Failure> {
+    contract_suite::trades::t_api_037_positions_list::<Headless>()
+}
+
+#[test]
+fn t_api_042_trades_list_headless() -> Result<(), Failure> {
+    contract_suite::trades::t_api_042_trades_list::<Headless>()
+}
+
+#[test]
+fn t_api_043_trades_get_headless() -> Result<(), Failure> {
+    contract_suite::trades::t_api_043_trades_get::<Headless>()
+}
+
+#[test]
+fn t_api_044_trades_timeline_headless() -> Result<(), Failure> {
+    contract_suite::trades::t_api_044_trades_timeline::<Headless>()
+}
+
+#[test]
+fn t_api_115_trades_study_headless() -> Result<(), Failure> {
+    contract_suite::trades::t_api_115_trades_study::<Headless>()
+}
+
+#[test]
+fn t_api_045_receipts_get_headless() -> Result<(), Failure> {
+    contract_suite::trades::t_api_045_receipts_get::<Headless>()
+}
+
+#[test]
+fn t_api_046_portfolio_summary_headless() -> Result<(), Failure> {
+    contract_suite::trades::t_api_046_portfolio_summary::<Headless>()
+}
+
+#[test]
+fn t_api_150_topic_orders_headless() -> Result<(), Failure> {
+    contract_suite::trades::t_api_150_topic_orders::<Headless>()
+}
+
+#[test]
+fn t_api_151_topic_positions_headless() -> Result<(), Failure> {
+    contract_suite::trades::t_api_151_topic_positions::<Headless>()
+}
+
+#[test]
+fn t_api_153_topic_protection_headless() -> Result<(), Failure> {
+    contract_suite::trades::t_api_153_topic_protection::<Headless>()
+}
+
+#[test]
+fn t_api_154_topic_trades_headless() -> Result<(), Failure> {
+    contract_suite::trades::t_api_154_topic_trades::<Headless>()
+}
+
+#[test]
+fn t_api_155_topic_receipts_headless() -> Result<(), Failure> {
+    contract_suite::trades::t_api_155_topic_receipts::<Headless>()
+}
+
+#[test]
 fn t_api_098_studio_catalogue_headless() -> Result<(), Failure> {
     contract_suite::studio::t_api_098_studio_catalogue::<Headless>()
 }
@@ -383,6 +443,16 @@ fn t_api_119_studio_discard_draft_headless() -> Result<(), Failure> {
 #[test]
 fn t_api_105_studio_validate_headless() -> Result<(), Failure> {
     contract_suite::studio::t_api_105_studio_validate::<Headless>()
+}
+
+#[test]
+fn t_api_106_studio_preview_headless() -> Result<(), Failure> {
+    contract_suite::studio::t_api_106_studio_preview::<Headless>()
+}
+
+#[test]
+fn t_api_107_studio_apply_headless() -> Result<(), Failure> {
+    contract_suite::studio::t_api_107_studio_apply::<Headless>()
 }
 
 #[test]
@@ -443,4 +513,64 @@ fn t_apireq_010_every_operation_headless() -> Result<(), Failure> {
 #[test]
 fn t_a_018_refusals_headless() -> Result<(), Failure> {
     contract_suite::t_a_018_refusals::<Headless>()
+}
+
+#[test]
+fn t_api_054_scanners_list_headless() -> Result<(), Failure> {
+    contract_suite::decisions::t_api_054_scanners_list::<Headless>()
+}
+
+#[test]
+fn t_api_129_signals_tape_headless() -> Result<(), Failure> {
+    contract_suite::decisions::t_api_129_signals_tape::<Headless>()
+}
+
+#[test]
+fn t_api_055_decisions_list_headless() -> Result<(), Failure> {
+    contract_suite::decisions::t_api_055_decisions_list::<Headless>()
+}
+
+#[test]
+fn t_api_056_decisions_get_headless() -> Result<(), Failure> {
+    contract_suite::decisions::t_api_056_decisions_get::<Headless>()
+}
+
+#[test]
+fn t_api_158_topic_decisions_headless() -> Result<(), Failure> {
+    contract_suite::decisions::t_api_158_topic_decisions::<Headless>()
+}
+
+#[test]
+fn t_api_159_topic_scanners_headless() -> Result<(), Failure> {
+    contract_suite::decisions::t_api_159_topic_scanners::<Headless>()
+}
+
+#[test]
+fn t_api_057_stats_single_headless() -> Result<(), Failure> {
+    contract_suite::summary::t_api_057_stats_single::<Headless>()
+}
+
+#[test]
+fn t_api_047_portfolio_growth_headless() -> Result<(), Failure> {
+    contract_suite::summary::t_api_047_portfolio_growth::<Headless>()
+}
+
+#[test]
+fn t_api_061_dashboard_summary_headless() -> Result<(), Failure> {
+    contract_suite::summary::t_api_061_dashboard_summary::<Headless>()
+}
+
+#[test]
+fn t_api_130_risk_settings_headless() -> Result<(), Failure> {
+    contract_suite::summary::t_api_130_risk_settings::<Headless>()
+}
+
+#[test]
+fn t_api_013_venues_list_headless() -> Result<(), Failure> {
+    contract_suite::summary::t_api_013_venues_list::<Headless>()
+}
+
+#[test]
+fn t_api_185_topic_risk_headless() -> Result<(), Failure> {
+    contract_suite::summary::t_api_185_topic_risk::<Headless>()
 }

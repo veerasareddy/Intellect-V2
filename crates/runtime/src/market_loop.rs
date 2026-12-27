@@ -14,6 +14,7 @@ mod options;
 mod snapshot;
 mod store;
 mod topics;
+mod window;
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -27,15 +28,17 @@ use adapters::replay::Replay;
 use api::envelope::Refusal;
 use api::ops::market::{contract, instrument, underlying};
 use api::ops::transport::Topic;
+use api::read::overview;
 use api::types::market::{
     BarsRequest, ChainRequest, ChartBars, Expiries, FeedHealth, HistoryReadiness, InstrumentFeed,
     InstrumentRequest, Intelligence, LoadedSession, MarketContext, OptionChain, PlayerState,
     Quotes, QuotesRequest, Strikes,
 };
+use api::types::system::ReadinessItem;
 use api::types::text::{NoFields, Text, Word};
 use books::Books;
 use chart::Chart;
-use day::{Bars, Scratch};
+use day::{Bars, Scratch, ToPlay};
 use intellect_core::config::LANE_VOG_MIN_BARS;
 use intellect_core::event::{Event, Record, Stream};
 use intellect_core::id::{EventId, IdempotencyKey, SeededIds};
@@ -62,6 +65,7 @@ use std::time::Duration;
 use storage::journal::{JournalError, JournalWriter};
 use store::Store;
 use topics::{ChainShown, QuoteShown, Topics};
+pub(crate) use window::Window;
 
 /// The settings that this thread reads, as they are in force.
 #[derive(Clone, Copy)]
@@ -218,17 +222,8 @@ pub(crate) fn start(
     } else {
         tracing::info!("every feed is down, because no broker is connected");
     }
-    let market = Market {
-        registry,
-        clock,
-        in_force,
-        session,
-        topics: Topics::default(),
-        snapshots: Snapshots::new(reader),
-        player: None,
-        not_loaded,
-        run: None,
-    };
+    let mut market = Market::new(reader, registry, clock, in_force, session);
+    market.not_loaded = not_loaded;
     let threads = Threads {
         market: thread::Builder::new()
             .name("market".to_owned())
@@ -241,6 +236,26 @@ pub(crate) fn start(
         panics,
     };
     Ok((ToThread::new(jobs), threads))
+}
+
+/// Plays the whole day of a backtest or of a preview on the thread of the caller, as fast as it goes
+/// (33 §4), and ends all that read it. `false`: the reader has ended before the day did.
+///
+/// Nobody reads the bars of a run later, and no page shows them here, so they are not written.
+pub(crate) fn play_through(
+    (day, journal, reader): (ToPlay, Arc<JournalWriter>, Box<dyn Reader>),
+    registry: Arc<Registry>,
+    clock: Arc<dyn Clock>,
+    in_force: InForce,
+    session: SharedSession,
+) -> bool {
+    let mut market = Market::new(Some(reader), registry, clock, in_force, session);
+    let (nowhere, _) = Store::new();
+    market.begin(day, nowhere, journal);
+    while market.run.as_ref().is_some_and(|run| !run.is_over) {
+        market.go_on(TsNs(i64::MAX));
+    }
+    market.run.is_some()
 }
 
 impl Threads {
@@ -264,20 +279,25 @@ impl Threads {
 impl Run {
     /// Plays the first moment, with the bars of the days before.
     fn new(
-        prepared: Prepared,
+        day: ToPlay,
         store: Store,
         journal: Arc<JournalWriter>,
         registry: Arc<Registry>,
         limits: Limits,
     ) -> Self {
-        let (day, time) = (prepared.day, prepared.time);
+        let ToPlay {
+            folder,
+            time,
+            day,
+            catalogue,
+        } = day;
         // The recording says what a provider gave, so its gaps do not follow a later change.
         let stale_after = limits.bars.feed.stale_after;
         // It sets the time to the first moment of the day.
         let feed = Replay::new(day.declared, day.messages, Arc::clone(&time), stale_after);
         let began = time.ts_ns();
         let mut run = Self {
-            books: Books::new(Box::new(feed), registry, &prepared.catalogue, limits, began),
+            books: Books::new(Box::new(feed), registry, &catalogue, limits, began),
             time,
             is_over: false,
             store,
@@ -285,7 +305,7 @@ impl Run {
                 journal,
                 ids: SeededIds::new(SEED + 1),
             },
-            _folder: prepared.folder,
+            _folder: folder,
         };
         run.record();
         while run.take(began).is_some() {}
@@ -402,6 +422,27 @@ pub(crate) fn shown_time(registry: &Registry, moment: TsNs) -> String {
 impl Owned for Market {}
 
 impl Market {
+    /// Before a session is loaded.
+    fn new(
+        reader: Option<Box<dyn Reader>>,
+        registry: Arc<Registry>,
+        clock: Arc<dyn Clock>,
+        in_force: InForce,
+        session: SharedSession,
+    ) -> Self {
+        Self {
+            registry,
+            clock,
+            in_force,
+            session,
+            topics: Topics::default(),
+            snapshots: Snapshots::new(reader),
+            player: None,
+            not_loaded: None,
+            run: None,
+        }
+    }
+
     /// The body of the thread `market`. A panic in it ends the run and not the answers: nothing is
     /// known then, and every topic and every query says so. Whoever ends the engine hears of the
     /// first panic too, through `told`.
@@ -427,8 +468,13 @@ impl Market {
             time: Arc::clone(&prepared.time),
             playing: None,
         });
+        self.begin(prepared.into_day(), store, journal);
+    }
+
+    /// Gives the first moment of the day.
+    fn begin(&mut self, day: ToPlay, store: Store, journal: Arc<JournalWriter>) {
         let (registry, limits) = (Arc::clone(&self.registry), Limits::now(&self.in_force));
-        let mut run = Run::new(prepared, store, journal, registry, limits);
+        let mut run = Run::new(day, store, journal, registry, limits);
         self.snapshots.guide(&mut run.books);
         let began = run.time.ts_ns();
         self.run = Some(run);
@@ -694,6 +740,15 @@ impl Market {
         Ok(HistoryReadiness {
             instruments: [Spx, Spy, Qqq].map(readiness).into(),
         })
+    }
+
+    /// Of the Dashboard.
+    pub(crate) fn readiness(&self) -> Result<Vec<ReadinessItem>, Refusal> {
+        let (feeds, history) = (
+            self.feed_health(NoFields {})?,
+            self.history_readiness(NoFields {})?,
+        );
+        Ok(overview::readiness(&feeds, &history))
     }
 
     pub(crate) fn feed_health(&self, NoFields {}: NoFields) -> Result<FeedHealth, Refusal> {

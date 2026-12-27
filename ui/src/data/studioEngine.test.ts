@@ -56,7 +56,7 @@ function asked({ op, request }: Exchange['line']): unknown {
   return request?.body ?? request
 }
 
-const NAMES =['studio-drafts', 'studio-in-force-first-records-by-the-test', 'studio-not-readable-first-records-by-the-test']
+const NAMES = ['studio-drafts', 'studio-in-force-first-records-by-the-test', 'studio-not-readable-first-records-by-the-test', 'studio-preview-and-apply']
 
 describe.each(NAMES)('the recording %s', (name) => {
   const calls = recorded(name).filter((one) => one.line.op in CALLS)

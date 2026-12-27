@@ -2,7 +2,7 @@
 // page relies on stands in each answer and in each message of the topic.
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import type { ArchiveImpact, DefinitionDetail, DefinitionRow, Definitions, StudioTemplates } from '@/contract/types'
+import type { ArchiveImpact, DefinitionDetail, DefinitionRow, Definitions, StudioPreviewed, StudioTemplates } from '@/contract/types'
 import { createReplay, readRecording } from '../tests/replay/replay'
 
 const CALL = 'spx_oss_call_2m'
@@ -10,6 +10,8 @@ const BOTH = 'spx_oss_2m'
 const DRAFTS = 'studio-drafts'
 const IN_FORCE = 'studio-in-force-first-records-by-the-test'
 const NOT_READABLE = 'studio-not-readable-first-records-by-the-test'
+
+const APPLIED = 'studio-preview-and-apply'
 
 const envelope = (body: object) => ({ command_id: 'a', idempotency_key: 'b', body })
 const recorded = (name: string) =>
@@ -89,5 +91,23 @@ describe('the recordings of the Studio', () => {
     const reason_code = 'CONFIG_VALIDATION_FAILED'
     expect(changes(NOT_READABLE)).toMatchObject([{ id: CALL, state: 'RENAMED', reason_code }, { id: BOTH, state: 'ACTIVE', reason_code }])
     for (const change of [DRAFTS, IN_FORCE, NOT_READABLE].flatMap(changes)) expect(change).not.toHaveProperty('problem')
+  })
+
+  it('an apply takes the hash that the preview showed, and only the apply tells the topic', () => {
+    const { read } = signedIn(APPLIED)
+    const apply = (draft_hash: string) => envelope({ id: CALL, draft_hash, base_version: null })
+    read('studio_create', envelope({ template: CALL }))
+    expect(read('studio_apply', apply('0'.repeat(64))).answer).toMatchObject({ reason_code: 'PREVIEW_REQUIRED' })
+    const { answer, events } = read('studio_preview', envelope({ id: CALL }))
+    expect(events).toEqual([])
+    const preview = answer as StudioPreviewed
+    expect(preview).toMatchObject({ engine: 'REPLAY', kind: 'SCANNER', sessions: 1, synthetic_sessions: 1, samples_total: 5 })
+    expect(preview.samples.map((it) => it.outcome)).toEqual(Array(5).fill('SIGNAL'))
+    const applied = read('studio_apply', apply(preview.draft_hash))
+    expect(applied.events).toMatchObject([{ data: { id: CALL, state: 'APPLIED', version: 2, config_version: 1, live_approved: null } }])
+    read('studio_create', envelope({ template: 'spy_move_put_5m' }))
+    const none = read('studio_preview', envelope({ id: 'spy_move_put_5m' }))
+    expect(none.answer).toMatchObject({ reason_code: 'NO_SESSION_TO_REPLAY', evidence: { missing: ['SPY'] } })
+    expect((read('studio_definitions', {}).answer as Definitions).definitions.map(shown)).toEqual([`${CALL} ACTIVE runs`, 'spy_move_put_5m DRAFT runs'])
   })
 })

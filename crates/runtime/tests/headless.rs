@@ -101,10 +101,21 @@ fn start(args: &[&Path]) -> Child {
 /// One start at a time. On macOS a process that another test starts can inherit a pipe that is
 /// just being made, and then a pipe that is closed here stays open there.
 fn start_with(args: &[&Path], output: fn() -> Stdio, errors: fn() -> Stdio) -> Child {
+    start_as(args, output, errors, &[])
+}
+
+/// With `more` in its environment.
+fn start_as(
+    args: &[&Path],
+    output: fn() -> Stdio,
+    errors: fn() -> Stdio,
+    more: &[(&str, &str)],
+) -> Child {
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
     let _guard = ONE_AT_A_TIME.lock().unwrap();
     let mut program = Command::new(env!("CARGO_BIN_EXE_intellect-headless"));
     program.args(args).stdin(Stdio::piped());
+    program.envs(more.iter().copied());
     program.stdout(output()).stderr(errors());
     // A process that is killed leaves the folder of its run. It goes with the test's folder.
     let test = args.get(1).and_then(|data| data.parent());
@@ -353,6 +364,121 @@ fn only_one_process_uses_a_data_directory() {
     assert_eq!(temp.rebuild().code, Some(0));
 }
 
+/// The running app is not asked then, so the second start says more than that one runs.
+#[test]
+fn a_request_to_the_running_app_that_cannot_be_written_has_an_error_of_its_own() {
+    let temp = Temp::new("no-request");
+    let talk = Talk::start(&temp);
+    let request = temp.data().join("raise.request");
+    fs::create_dir(&request).unwrap();
+    let start = format!(
+        "Another Intellect is open on this data, and this one cannot ask it to show its window: \
+         cannot write \"{}\": ",
+        request.display()
+    );
+    for second in [End::of(temp.start()), temp.rebuild()] {
+        assert_eq!((second.code, second.output.as_str()), (Some(1), ""));
+        let error = second.errors.strip_prefix("intellect-headless: ").unwrap();
+        assert!(error.starts_with(&start), "{error}");
+    }
+    // It is a fault of the folder, so it is an error in the log.
+    let start = format!("ERROR intellect_headless: the engine did not start: {start}");
+    assert!(temp.log().iter().any(|line| line.starts_with(&start)));
+    let Talk { child, input, .. } = talk;
+    drop(input);
+    assert_eq!(End::of(child).code, Some(0));
+}
+
+/// Every file in the folder and below it.
+fn files(folder: &Path) -> Vec<PathBuf> {
+    let entries = fs::read_dir(folder).unwrap().map(|entry| entry.unwrap());
+    let files = entries.map(|entry| match entry.file_type().unwrap().is_dir() {
+        true => files(&entry.path()),
+        false => vec![entry.path()],
+    });
+    files.flatten().collect()
+}
+
+/// T-SEC-003 and T-SEC-007, the crash: a sign-in, a changed setting and a played day, and then a
+/// thread and the program itself crash with every secret in the text of the panic.
+#[test]
+fn t_sec_007_a_crash_is_in_the_log_with_its_place_and_no_secret_is_in_any_file() {
+    const PASSWORD: &str = "correct horse battery";
+    const OF_THE_ENVIRONMENT: &str = "token-of-the-environment-7319";
+    let temp = Temp::new("crash");
+    let more = [
+        ("INTELLECT_TEST_TOKEN", OF_THE_ENVIRONMENT),
+        ("RUST_BACKTRACE", "full"),
+    ];
+    let mut talk = Talk::of(start_as(
+        &["serve".as_ref(), &temp.data()],
+        Stdio::piped,
+        Stdio::piped,
+        &more,
+    ));
+    let created = talk.ask(&owner());
+    let mut secrets = vec![PASSWORD.to_owned(), OF_THE_ENVIRONMENT.to_owned()];
+    secrets.push(created["recovery_code"].as_str().unwrap().to_owned());
+    talk.ask(&save(1, 15));
+    assert_eq!(talk.ask(&apply(2))["command_id"], id(2));
+    let mut load = json!({"action": "LOAD", "session": "sample-day", "start_capital": "25000.00",
+        "runs": "SHIPPED"});
+    let mut loaded = talk.ask(&command(3, "player.control", load.clone()));
+    // The program has the time of the computer, so it asks first while the market is open.
+    if loaded["reason_code"] == "STOP_NEEDS_CONFIRMATION" {
+        load["token"] = loaded["evidence"]["token"].take();
+        loaded = talk.ask(&command(4, "player.control", load));
+    }
+    assert!(loaded["command_id"].is_string(), "{loaded}");
+    let login = command(5, "session.login", json!({"password": PASSWORD}));
+    let opened = talk.ask(&login);
+    secrets.extend(opened["recovery_code"].as_str().map(str::to_owned));
+    let step = talk.ask(&command(6, "player.control", json!({"action": "STEP"})));
+    assert_eq!(step["command_id"], id(6));
+
+    let text = secrets.join(" ");
+    let crash = |on: &str| json!({"op": "crash", "on": on, "text": text}).to_string();
+    // The engine goes on after the crash of another thread.
+    assert_eq!(talk.ask(&crash("thread")), Value::Null);
+    let status = json!({"op": "system.status", "request": {}}).to_string();
+    assert!(talk.ask(&status).is_object());
+    writeln!(talk.input, "{}", crash("main")).unwrap();
+    let (code, errors) = talk.end();
+    assert_eq!(code, Some(101), "{errors}");
+
+    let log = temp.log();
+    let crashes: Vec<_> = log
+        .iter()
+        .filter(|line| line.contains(" a crash "))
+        .collect();
+    let [thread, main] = crashes[..] else {
+        panic!("not two crashes: {log:#?}");
+    };
+    let place = Path::new("src").join("bin").join("headless.rs");
+    let place = format!("{}:", place.display());
+    for (line, name) in [(thread, "\"crash\""), (main, "\"main\"")] {
+        let start = format!("ERROR runtime::log: a crash in the thread {name} at ");
+        assert!(line.contains(&start), "{line}");
+        assert!(line.contains(&place), "{line}");
+        // Whoever reads standard error finds the same.
+        let shown = line.split_once("runtime::log: ").unwrap().1;
+        assert!(errors.lines().any(|line| line == shown), "{errors}");
+    }
+    let holds = |content: &[u8], secret: &str| {
+        let mut windows = content.windows(secret.len());
+        windows.any(|bytes| bytes == secret.as_bytes())
+    };
+    let files = files(&temp.0);
+    assert!(files.iter().any(|file| file.ends_with("intellect.log")));
+    for secret in &secrets {
+        assert!(!errors.contains(secret), "{errors}");
+        for file in &files {
+            let content = fs::read(file).unwrap();
+            assert!(!holds(&content, secret), "{secret} in {file:?}");
+        }
+    }
+}
+
 #[test]
 fn a_session_leaves_its_start_the_applied_version_and_its_end_in_the_log() {
     let temp = Temp::new("log");
@@ -519,16 +645,19 @@ struct Talk {
 impl Talk {
     /// With an owner who is signed in.
     fn start(temp: &Temp) -> Self {
-        let mut child = temp.start();
+        let mut talk = Self::of(temp.start());
+        assert!(talk.ask(&owner())["recovery_code"].is_string());
+        talk
+    }
+
+    fn of(mut child: Child) -> Self {
         let input = child.stdin.take().unwrap();
         let lines = BufReader::new(child.stdout.take().unwrap()).lines();
-        let mut talk = Self {
+        Self {
             child,
             input,
             lines,
-        };
-        assert!(talk.ask(&owner())["recovery_code"].is_string());
-        talk
+        }
     }
 
     fn next(&mut self) -> Value {

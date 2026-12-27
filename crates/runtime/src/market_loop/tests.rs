@@ -17,7 +17,7 @@ use intellect_core::config::SettingValue;
 use intellect_core::contract::ContractId;
 use intellect_core::enums::FeedQuality;
 use intellect_core::id::{InstallId, PayloadHash};
-use intellect_core::market_types::{HistoryState, Unqualified};
+use intellect_core::market_types::{HistoryState, MarketSnapshot, Unqualified};
 use intellect_core::rule::TimeFrame;
 use market::quotes::qualified;
 use serde_json::{Value, json};
@@ -35,6 +35,8 @@ use tracing::Dispatch;
 use tracing::subscriber::NoSubscriber;
 use tracing_subscriber::util::SubscriberInitExt;
 use trading::signal::eval::Catalogue;
+use trading::signal::plan::Plan;
+use trading::signal::scan::BarClosed;
 
 const STOPPED_TRADE: &str = include_str!("../../../../testdata/sessions/stopped_trade.txt");
 
@@ -90,7 +92,7 @@ fn prepared(test: &str, text: &str) -> (Prepared, Bars, Arc<JournalWriter>) {
             runs: load.runs,
             accounts: Vec::new(),
         },
-        install_id: InstallId::draw(&mut SeededIds::new(9), TsNs(NOW)).unwrap(),
+        install_id: InstallId::draw(&mut SeededIds::new(9), TsNs(NOW)).ok(),
         copied: Vec::new(),
         folder,
         dir,
@@ -1096,6 +1098,39 @@ fn after_the_last_message_the_feeds_fall_silent() {
         assert_eq!(driven.run().time.ts_ns(), at(9, 29, second));
         assert_eq!(health(&driven), quality, "{second}");
     }
+}
+
+/// Who reads such a day would find less in it and hear no error.
+#[test]
+fn a_day_that_is_played_through_is_played_to_its_last_message() {
+    struct Last(Arc<Mutex<TsNs>>);
+
+    impl super::Reader for Last {
+        fn plan(&self) -> Arc<Plan> {
+            Arc::default()
+        }
+
+        fn take(&mut self, market: Arc<MarketSnapshot>, _: Vec<BarClosed>) -> Result<(), RunEnded> {
+            *self.0.lock().unwrap() = market.at;
+            Ok(())
+        }
+    }
+
+    let text = format!("{FIRST}\n@15:59\n59 SPX 5991");
+    let (prepared, _bars, journal) = prepared("through", day(&text));
+    let clock = Arc::clone(&prepared.time) as Arc<dyn Clock>;
+    let last = Arc::new(Mutex::new(TsNs(0)));
+    let in_force = InForce::shipped();
+    let is_whole = play_through(
+        (prepared.into_day(), journal, Box::new(Last(last.clone()))),
+        Arc::new(Registry::shipped().unwrap()),
+        Arc::clone(&clock),
+        in_force.clone(),
+        SharedSession::new(clock, in_force),
+    );
+    assert!(is_whole);
+    let last = *last.lock().unwrap();
+    assert!(last.0 >= at(15, 59, 59).0, "{last:?}");
 }
 
 /// A day in which the feed falls silent for longer than a minute, comes back and is lost again.

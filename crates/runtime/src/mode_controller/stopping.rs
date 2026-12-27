@@ -5,7 +5,7 @@ use super::ModeController;
 use super::state::{Start, State};
 use crate::sessions::{market_sessions, shown};
 use crate::stop::Asked;
-use api::types::system::{Halt, HaltCondition, RunningStop, SystemState};
+use api::types::system::{Halt, HaltCondition, MarketSessions, RunningStop, SystemState};
 use api::types::text::Word;
 use intellect_core::event::{Event, ModeChanged};
 use intellect_core::id::{CommandId, IdempotencyKey};
@@ -162,7 +162,7 @@ impl ModeController {
 
     /// Publishes the sessions when one has opened or closed since the last look.
     pub(crate) fn sees_the_sessions(&self) {
-        let sessions = market_sessions(&self.0.registry, self.0.clock.ts_ns());
+        let sessions = self.sessions();
         let sessions = serde_json::to_string(&sessions.instruments).unwrap_or_default();
         let mut state = self.lock();
         if mem::replace(&mut state.sessions, sessions.clone()) != sessions {
@@ -171,11 +171,16 @@ impl ModeController {
         self.settle(&mut state);
     }
 
+    /// Those of now, for a page that has no topic.
+    pub(crate) fn sessions(&self) -> MarketSessions {
+        market_sessions(&self.0.registry, self.0.clock.ts_ns())
+    }
+
     pub(super) fn system(&self, state: &State) -> SystemState {
         let registry = &self.0.registry;
         SystemState {
             platform_mode: Word(state.platform_mode()),
-            sessions: market_sessions(registry, self.0.clock.ts_ns()),
+            sessions: self.sessions(),
             stop: state.stop.as_ref().map(|stop| RunningStop {
                 began: shown(registry, stop.began),
                 restarts: stop.restarts,

@@ -211,7 +211,7 @@ fn a_log_without_its_database_is_no_first_start_and_stays() {
         }
         let log = beside(&temp.0.intellect_db(), end);
         match end {
-            "-wal" if has_copy => temp.write(MAIN, RECORDS + 1..=RECORDS + 10, true),
+            "-wal" if has_copy => temp.write(&MAIN, RECORDS + 1..=RECORDS + 10, true),
             "-journal" => {
                 drop(without_log(&temp.0.intellect_db()).unwrap());
                 fs::write(&log, "the pages as they were").unwrap();

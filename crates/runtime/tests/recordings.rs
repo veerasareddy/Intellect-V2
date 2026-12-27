@@ -173,7 +173,7 @@ const fn at_ns(hour: i64, minute: i64, second: i64) -> i64 {
 const ANSWERED: i64 = 300_000_000;
 
 /// Every file, what came before it, and what is sent to a fresh engine for it.
-const RECORDINGS: [(&str, Before, Script); 22] = [
+const RECORDINGS: [(&str, Before, Script); 23] = [
     // The page lists the days, is refused an amount that is too large to hold, and loads the day.
     // Nothing asks for a confirmation of the restart.
     ("player-load.json", Before::SignedOut, |engine| {
@@ -307,6 +307,25 @@ const RECORDINGS: [(&str, Before, Script); 22] = [
         engine.about("studio.definition", copy);
         engine.send_all(&STUDIO[1..3]);
     }),
+    // From a template to a scanner that runs, and one that no stored session can try out.
+    (
+        "studio-preview-and-apply.json",
+        Before::SignedOut,
+        |engine| {
+            engine.sign_in();
+            engine.send_all(&STUDIO[..2]);
+            engine.make(CALL);
+            let apply = |hash: &Value| {
+                format!(r#"{{"id":"{CALL}","draft_hash":{hash},"base_version":null}}"#)
+            };
+            engine.command("studio.apply", &apply(&"0".repeat(64).into()));
+            let hash = engine.of_it("studio.preview", CALL)["draft_hash"].clone();
+            engine.command("studio.apply", &apply(&hash));
+            engine.make("spy_move_put_5m");
+            engine.of_it("studio.preview", "spy_move_put_5m");
+            engine.send(STUDIO[1]);
+        },
+    ),
     // What runs is edited, paused, resumed, archived and brought back.
     (
         "studio-in-force-first-records-by-the-test.json",

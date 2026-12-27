@@ -271,6 +271,19 @@ impl From<Reading> for Carried {
     }
 }
 
+/// The mean price of so many contracts each, a half of a micro-dollar upwards (09 §3): the one place
+/// that rounds a price. `None` when there are none.
+pub fn average_price(parts: impl Iterator<Item = (i64, Px)>) -> Option<Px> {
+    let (qty, paid) = parts.fold((0, 0), |(all, paid), (qty, px)| {
+        let qty = i128::from(qty);
+        (all + qty, paid + qty * i128::from(px.micros()))
+    });
+    // Of a short position both are below zero.
+    let (qty, paid) = (qty.abs(), paid * qty.signum());
+    let average = (2 * paid + qty).checked_div_euclid(2 * qty)?;
+    i64::try_from(average).ok().map(Px::from_micros)
+}
+
 /// One named value of 11 §5a: a fraction whose two parts are exact, in trillionths. It is divided
 /// once and rounded once.
 ///
@@ -628,6 +641,24 @@ mod tests {
         let atr = carried(499_999);
         assert_eq!(atr.read(), Ok(Reading::from_millionths(0)));
         assert_eq!(atr.as_divisor(), Err(ZeroDivisor));
+    }
+
+    #[test]
+    fn a_mean_price_goes_to_the_nearest_and_a_half_upwards() {
+        for (parts, mean) in [
+            (&[][..], None),
+            (&[(0, 5)], None),
+            (&[(3, 4_000_000)], Some(4_000_000)),
+            (&[(1, 1), (1, 2)], Some(2)),
+            (&[(2, 1), (1, 2)], Some(1)),
+            (&[(1, 1), (2, 2)], Some(2)),
+            // A short, and prices below zero.
+            (&[(-1, 1), (-1, 2)], Some(2)),
+            (&[(1, -1), (1, -2)], Some(-1)),
+        ] {
+            let of = parts.iter().map(|&(qty, px)| (qty, Px::from_micros(px)));
+            assert_eq!(average_price(of), mean.map(Px::from_micros), "{parts:?}");
+        }
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! `QUERY system.version` and `QUERY system.status`.
 
 use crate::types::market::SessionKind;
+use crate::types::system::MarketSessions;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -33,6 +34,10 @@ pub struct SystemStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub session: Option<PlayedSession>,
+    // Left out until the data is `READY`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub sessions: Option<MarketSessions>,
 }
 
 /// What a locked page has to know of a session, to show its banner and "Leave" (33 §5, point 4).
@@ -153,6 +158,7 @@ mod tests {
                 data_state,
                 owner: Some(owner),
                 session: None,
+                sessions: None,
             };
             to_value(status).unwrap()
         };
@@ -184,6 +190,7 @@ mod tests {
             data_state: DataState::Checking,
             owner: None,
             session: None,
+            sessions: None,
         };
         assert_eq!(
             to_string(&checking).unwrap(),
@@ -201,7 +208,8 @@ mod tests {
         assert_eq!(
             SystemStatus::decl(cfg),
             "type SystemStatus = \
-             { data_state: DataState, owner?: OwnerStatus, session?: PlayedSession, };"
+             { data_state: DataState, owner?: OwnerStatus, session?: PlayedSession, \
+             sessions?: MarketSessions, };"
         );
         assert_eq!(
             PlayedSession::decl(cfg),

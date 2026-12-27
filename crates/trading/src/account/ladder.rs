@@ -138,6 +138,10 @@ pub struct Exit {
     step: Step,
     /// When the time of the present rung is over.
     due: MonoNs,
+    /// Which round this is, or the last one before the owner's own order, which is of none.
+    round: NonZeroU32,
+    /// An order of this round went out before the owner's own one came, so the next is another.
+    was_a_round: bool,
     /// The last order of the round.
     order: Option<OrderId>,
     /// The lowest limit that it has asked for in the round. No later one is above it, also when a
@@ -508,6 +512,8 @@ impl Exit {
             stage: Stage::Clearing(None),
             step: Step::Rung(0),
             due: turn.mono_ns,
+            round: NonZeroU32::MIN,
+            was_a_round: false,
             order: None,
             lowest: None,
             is_last_round: false,
@@ -585,6 +591,10 @@ impl Exit {
 
     /// Clears for this step, with nothing left of the round before it.
     fn begins(&mut self, step: Step) {
+        self.was_a_round |= self.order.is_some() && self.step != Step::Owner;
+        if step != Step::Owner && mem::take(&mut self.was_a_round) {
+            self.round = self.round.saturating_add(1);
+        }
         self.stage = Stage::Clearing(None);
         self.step = step;
         self.own = None;
@@ -688,6 +698,19 @@ impl Exit {
     /// without one counts as newer than every order of the owner.
     pub const fn decided_by(&self) -> Option<EventId> {
         self.decided_by
+    }
+
+    /// Why the step that stands was decided.
+    pub const fn mark(&self) -> OrderMark {
+        match self.step {
+            Step::Owner => OrderMark::OwnerLimitExit,
+            _ => self.mark,
+        }
+    }
+
+    /// Counts from 1. The owner's own order is of no round.
+    pub const fn round(&self) -> NonZeroU32 {
+        self.round
     }
 
     /// Why it went to the market order without a limit (13 §5).

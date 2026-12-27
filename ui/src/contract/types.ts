@@ -18,7 +18,7 @@ export type SystemVersion = { build_version: string, build_commit: string, contr
 
 export type SystemStatusRequest = Record<symbol, never>;
 
-export type SystemStatus = { data_state: DataState, owner?: OwnerStatus, session?: PlayedSession, };
+export type SystemStatus = { data_state: DataState, owner?: OwnerStatus, session?: PlayedSession, sessions?: MarketSessions, };
 
 export type DataState = "CHECKING" | "UPDATING" | "READY";
 
@@ -78,7 +78,7 @@ export type TopicList = { topics: Array<Topic>, };
 
 export type OneTopic = { topic: Topic, };
 
-export type Topic = "system" | "config" | "mode" | "safety" | "studio" | "events" | "player" | `quotes:${string}` | `${"chain" | "bars"}:${string}:${string}`;
+export type Topic = "system" | "config" | "mode" | "safety" | "studio" | "events" | "player" | "orders" | "positions" | "protection" | "trades" | "receipts" | "decisions" | "scanners" | "risk" | `quotes:${string}` | `${"chain" | "bars"}:${string}:${string}`;
 
 export type OptionSide = "CALL" | "PUT";
 
@@ -380,7 +380,7 @@ export type EvaluatedDefinition = { id: string, version: number, name: string, }
 
 export type Scanners = { scanners: Array<ScannerRow>, };
 
-export type ScannerRow = { id: string, name: string, state: "DRAFT" | "ACTIVE" | "PAUSED" | "ARCHIVED", per_strike: boolean, instrument: string, direction: OptionSide, sentence: string, time_frame: "1m" | "2m" | "5m" | "10m" | "15m" | "30m" | "1h" | "1d", price_min: string | null, price_max: string | null, last_signal: string | null, cooling_until: string | null, signals_today: number, };
+export type ScannerRow = { id: string, name: string, state: "DRAFT" | "ACTIVE" | "PAUSED" | "ARCHIVED", per_strike: boolean, instrument: string, direction: OptionSide, sentence: string, time_frame: "1m" | "2m" | "5m" | "10m" | "15m" | "30m" | "1h" | "1d", price_min: string | null, price_max: string | null, last_signal: string | null, cooling_until: string | null, signals_today: number | null, };
 
 export type ScannersChange = { "scanner": ScannerRow } | { "signal": TapeRow };
 
@@ -392,7 +392,7 @@ export type TapeRow = { at: string, scanner: EvaluatedDefinition, instrument: st
 
 export type TapeDecision = { decision_id: string, strategy: EvaluatedDefinition, outcome: DecisionOutcome, ended_by: EndedBy | null, };
 
-export type DecisionsRequest = { instrument: string | null, outcome: DecisionOutcome | null, limit: number, };
+export type DecisionsRequest = { instrument: string | null, outcome: DecisionOutcome | null, before: string | null, limit: number, };
 
 export type Decisions = { decisions: Array<DecisionRow>, };
 
@@ -400,7 +400,7 @@ export type DecisionRow = { decision_id: string, at: string, book: "LIVE" | "PAP
 
 export type DecisionOutcome = "APPROVED" | "NO_TRADE" | "SUPPRESSED";
 
-export type EndedBy = { gate: "session_window" | "signal_cooling" | "strategy_rules" | "strike_selection" | "vog" | "plan_version" | "live_approval" | "sizing" | "bounds" | "risk_rails" | "plan_step" | "reservation" | "mode" | "quote_qualified" | "price_band" | "venue_ready" | "intent_valid" | "liquidation_window", reason_code: string, message: string, };
+export type EndedBy = { gate: "session_window" | "signal_cooling" | "strategy_rules" | "strike_selection" | "vog" | "plan_version" | "live_approval" | "sizing" | "bounds" | "risk_rails" | "plan_step" | "reservation" | "mode" | "quote_qualified" | "price_band" | "venue_ready" | "intent_valid" | "liquidation_window" | null, reason_code: string, message: string, };
 
 export type DecisionRequest = { decision_id: string, };
 
@@ -464,11 +464,13 @@ export type Positions = { positions: Array<Position>, totals: PerBook<PositionTo
 
 export type PositionsChanged = { upsert: Array<Position>, remove: Array<string>, totals: PerBook<PositionTotals>, unassigned: Array<UnassignedSale>, };
 
-export type Position = { trade_id: string, contract: OptionContract, route: OrderRoute, book: "LIVE" | "PAPER" | "DRY", origin: "STRATEGY" | "MANUAL" | "EXTERNAL", strategy: EvaluatedDefinition | null, opened: string, qty: string, avg_cost: string | null, cost: Amount | null, quote: ContractQuote, value: Amount | null, pnl: Amount | null, pnl_pct: string | null, policy: "SYSTEM_MANAGED" | "USER_MANAGED" | "PROTECTION_ONLY" | "UNRESOLVED", protection: Protection, hard_stop_armed: boolean, shield: PositionShield | null, target: PositionTarget | null, exit: RunningExit | null, entry_working: boolean, reconciling: boolean, };
+export type HeldContract = { contract: OptionContract | null, other_contract: string | null, };
+
+export type Position = { trade_id: string, side: PositionSide, route: OrderRoute, book: "LIVE" | "PAPER" | "DRY", origin: "STRATEGY" | "MANUAL" | "EXTERNAL", strategy: EvaluatedDefinition | null, opened: string, qty: string, avg_cost: string | null, cost: Amount | null, quote: ContractQuote, value: Amount | null, pnl: Amount | null, pnl_pct: string | null, policy: "SYSTEM_MANAGED" | "USER_MANAGED" | "PROTECTION_ONLY" | "UNRESOLVED", protection: Protection, hard_stop_armed: boolean, shield: PositionShield | null, target: PositionTarget | null, exit: RunningExit | null, entry_working: boolean, reconciling: boolean, contract: OptionContract | null, other_contract: string | null, };
 
 export type PositionTotals = { positions: number, working_orders: number, contracts: number, covered: number, cost: Amount | null, value: Amount | null, net_pnl: Amount | null, if_targets_fill: Amount | null, max_loss: Amount | null, reward_to_risk: string | null, };
 
-export type UnassignedSale = { exec_key: string, account: string, contract: OptionContract, at: string, qty: string, px: string, trades: Array<string>, };
+export type UnassignedSale = { exec_key: string, account: string, side: "BUY" | "SELL", at: string, qty: string, px: string | null, trades: Array<string>, contract: OptionContract | null, other_contract: string | null, };
 
 export type Protections = { protections: Array<HeldProtection>, };
 
@@ -494,7 +496,7 @@ export type RunningExit = { step: ExitStep, reason: "FILL_PROTECTION" | "SHIELD_
 
 export type ExitStep = "CLEARING" | "RUNG0" | "RUNG1" | "RUNG2" | "RUNG3" | "MKT" | "ROUND_PAUSE" | "HELD" | "OWNER_ORDER" | "ENDED";
 
-export type ExitWait = { order_id: string | null, only_owner_can_end: boolean, reason_code: string, message: string, };
+export type ExitWait = { order_id: string | null, only_owner_can_end: boolean, position_unconfirmed: boolean, reason_code: string, message: string, };
 
 export type LimitExit = { trade_id: string, price: ExitPrice, };
 
@@ -512,7 +514,7 @@ export type TradeResult = "WIN" | "LOSS" | "FLAT";
 
 export type Trades = { trades: Array<Trade>, };
 
-export type Trade = { trade_id: string, contract: OptionContract | null, route: OrderRoute, book: "LIVE" | "PAPER" | "DRY", origin: "STRATEGY" | "MANUAL" | "EXTERNAL", strategy: EvaluatedDefinition | null, scanner: EvaluatedDefinition | null, decision_id: string | null, continues: string | null, config_version: number, vix_at_entry: string | null, reconciling: boolean, opened: string | null, closed: string | null, qty: string, entry_px: string | null, exit_px: string | null, exit_reason: "FILL_PROTECTION" | "SHIELD_REPRICE" | "SOFT_STOP" | "TIME_STOP_PROFIT_LOCK" | "EXTENSION_LOSS" | "HARD_STOP" | "MAX_HOLD" | "STALE_SELL_RESCUE" | "LIQUIDATION_WINDOW" | "OWNER_MODIFY" | "OWNER_FLATTEN" | "OWNER_LIMIT_EXIT" | null, hold_s: number | null, signal_to_fill_ms: number | null, net: Amount | null, return_on_premium_pct: string | null, receipt: TradeReceipt | null, } & ({ "state": "PLANNED" } | { "state": "ENTRY_WORKING" } | { "state": "OPEN" } | { "state": "EXITING" } | { "state": "FLAT_ENTRY_WORKING" } | { "state": "FLAT_PENDING_FINAL" } | { "state": "EXPIRY_PENDING_SETTLEMENT" } | { "state": "CLOSED_FINAL" } | { "state": "ABANDONED" } & Abandoned);
+export type Trade = { trade_id: string, route: OrderRoute, book: "LIVE" | "PAPER" | "DRY", origin: "STRATEGY" | "MANUAL" | "EXTERNAL", strategy: EvaluatedDefinition | null, scanner: EvaluatedDefinition | null, decision_id: string | null, continues: string | null, config_version: number, vix_at_entry: string | null, reconciling: boolean, opened: string | null, closed: string | null, qty: string, entry_px: string | null, exit_px: string | null, exit_reason: "FILL_PROTECTION" | "SHIELD_REPRICE" | "SOFT_STOP" | "TIME_STOP_PROFIT_LOCK" | "EXTENSION_LOSS" | "HARD_STOP" | "MAX_HOLD" | "STALE_SELL_RESCUE" | "LIQUIDATION_WINDOW" | "OWNER_MODIFY" | "OWNER_FLATTEN" | "OWNER_LIMIT_EXIT" | null, hold_s: number | null, signal_to_fill_ms: number | null, net: Amount | null, return_on_premium_pct: string | null, receipt: TradeReceipt | null, contract: OptionContract | null, other_contract: string | null, } & ({ "state": "PLANNED" } | { "state": "ENTRY_WORKING" } | { "state": "OPEN" } | { "state": "EXITING" } | { "state": "FLAT_ENTRY_WORKING" } | { "state": "FLAT_PENDING_FINAL" } | { "state": "EXPIRY_PENDING_SETTLEMENT" } | { "state": "CLOSED_FINAL" } | { "state": "ABANDONED" } & Abandoned);
 
 export type TradeState = { "state": "PLANNED" } | { "state": "ENTRY_WORKING" } | { "state": "OPEN" } | { "state": "EXITING" } | { "state": "FLAT_ENTRY_WORKING" } | { "state": "FLAT_PENDING_FINAL" } | { "state": "EXPIRY_PENDING_SETTLEMENT" } | { "state": "CLOSED_FINAL" } | { "state": "ABANDONED" } & Abandoned;
 

@@ -6,8 +6,10 @@ mod exits;
 mod link;
 mod planned_stop;
 mod release;
+mod view;
 
 use super::*;
+use crate::market_loop::tests::logged;
 use adapters::sim::{Act, Call, Fault as Broken};
 use bench::{
     Bench, CALL, LIMIT, MARKET, OTHER, OWN, Setup, offer_of, option, plan, press, px, simulated,
@@ -18,14 +20,15 @@ use intellect_core::definition::DefinitionVersion;
 use intellect_core::enums::{Book, FeedQuality, Side};
 use intellect_core::event::{Event, OrderCancelRequested, PlanMember, Stream};
 use intellect_core::fees::Fill;
-use intellect_core::id::{DecisionId, EventId, IdempotencyKey, SeededIds};
-use intellect_core::market_types::{InstrumentState, Unqualified};
+use intellect_core::id::{DecisionId, EventId, IdempotencyKey, SeededIds, TradeId};
+use intellect_core::market_types::{InstrumentState, NoChain, Unqualified};
 use intellect_core::num::Qty;
 use intellect_core::scope::ExecKey;
 use intellect_core::signal_types::{Decision, Gate, OrderPrice, Outcome, Verdict};
 use intellect_core::trading_types::{
-    ConnectionChange, EntryKind, ExecutionReport, OrderLookup, OrderMark, OrderPurpose, OrderState,
-    PlatformMode, RejectClass, ReportedContract, ReportedIds, StopExit,
+    ConnectionChange, EntryKind, ExecutionReport, ExpiryOutcome, ExpiryReport, OrderLookup,
+    OrderMark, OrderPurpose, OrderReport, OrderState, PlatformMode, QuestionNo, RejectClass,
+    ReportedContract, ReportedIds, ReportedStatus, StopExit,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, TryRecvError, channel};
@@ -471,6 +474,60 @@ fn what_is_held_keeps_its_last_quote_when_the_feed_goes_and_its_contract_leaves_
             ("place", Some(OrderPrice::Limit(px("2.60"))))
         );
     }
+}
+
+/// 33 §2: nobody confirms a quote whose contract is not in the chain any more. The sell leaves, and it
+/// fills when the contract is shown again.
+#[test]
+fn t_rsh_001_nothing_fills_on_the_old_quote_of_a_contract_that_has_left_the_chain() {
+    let gone = |state: &mut InstrumentState| state.chain = Err(NoChain::AnalyticsOnly);
+    for leaves in [drops_the_call as fn(&mut InstrumentState), gone] {
+        let mut bench = Bench::new();
+        bench.filled(CALL);
+        let (account, trade_id) = (simulated("RUN1"), bench.last_created().trade_id);
+        bench.goes_on(3);
+        assert_eq!(bench.venue.lock().executions.len(), 1);
+        show_changed(&mut bench, leaves);
+        let step = bench.core.step(&account, flatten(trade_id), None);
+        bench.core.keep(step.unwrap(), None);
+        // Every step of the ladder, up to the sell at market.
+        bench.goes_on(300);
+        assert_eq!(bench.venue.lock().executions.len(), 1);
+        let sold = bench.venue.lock().sent.last().map(|it| it.price);
+        assert_eq!(sold, Some(Some(OrderPrice::Market)));
+        bench.show(&MARKET);
+        bench.goes_on(3);
+        assert_eq!(bench.venue.lock().executions.len(), 2);
+    }
+}
+
+const fn flatten(trade_id: TradeId) -> What {
+    What::Flatten {
+        trade_id,
+        is_confirmed: false,
+    }
+}
+
+/// The very state of before counts as a confirmation of what is shown, but not after its contract
+/// was away: the simulator has to hear that it is qualified again.
+#[test]
+fn t_rsh_001_a_contract_that_comes_back_with_the_quote_of_before_fills_again() {
+    let mut bench = Bench::new();
+    bench.filled(CALL);
+    let (account, trade_id) = (simulated("RUN1"), bench.last_created().trade_id);
+    bench.goes_on(3);
+    let market = Arc::new(snapshot(&*bench.clock, &MARKET));
+    bench.to_core.market(Arc::clone(&market));
+    bench.lap();
+    show_changed(&mut bench, drops_the_call);
+    let step = bench.core.step(&account, flatten(trade_id), None);
+    bench.core.keep(step.unwrap(), None);
+    bench.goes_on(300);
+    assert_eq!(bench.venue.lock().executions.len(), 1);
+    bench.to_core.market(market);
+    bench.lap();
+    bench.goes_on(3);
+    assert_eq!(bench.venue.lock().executions.len(), 2);
 }
 
 #[test]
@@ -1090,7 +1147,7 @@ fn the_turn_of_a_core_that_breaks_or_is_stopped_comes_back() {
             ts_ns: clock.ts_ns(),
             mono_ns: clock.mono_ns(),
         };
-        let (core, turns) = start_played(&to_core, setup.parts, clock).unwrap();
+        let (core, mut turns) = start_played(&to_core, setup.parts, clock).unwrap();
         assert_eq!(turns.turn(at, None), Ok(()));
         if is_wanted {
             to_core.stop();
@@ -1157,7 +1214,7 @@ fn a_turn_comes_back_when_the_journal_has_failed() {
     };
     let market = Some(Arc::new(snapshot(&*clock, &MARKET)));
     let offer = offer_of(&*clock, &mut SeededIds::new(9), OWN, CALL);
-    let (core, turns) = start_played(&to_core, setup.parts, clock).unwrap();
+    let (core, mut turns) = start_played(&to_core, setup.parts, clock).unwrap();
     assert_eq!(turns.turn(at, market), Ok(()));
     to_core.answered(Answer::Failed {
         durable_seq: 0,
@@ -1321,6 +1378,128 @@ fn a_dry_run_entry_goes_to_the_simulator_by_the_capital_of_its_account() {
     assert_eq!(sent.account, dry);
     // The million of the simulator would buy many more.
     assert_eq!(sent.qty, Some(1));
+}
+
+/// An execution in this account whose order nobody knows.
+fn bought(account: &AccountRef) -> ExecutionReport {
+    ExecutionReport {
+        key: ExecKey::new(account.clone(), "E1", NonZeroU32::new(1).unwrap()).unwrap(),
+        ids: ReportedIds::default(),
+        contract: ReportedContract {
+            native: CALL.to_owned(),
+            holding: Some(Holding::Contract(CALL.parse().unwrap())),
+        },
+        side: Side::Buy,
+        qty: Qty::new(1),
+        px: px("1.00"),
+        venue_ts: None,
+    }
+}
+
+/// Each row of a history names its account itself. Only what is of the account that was asked for is
+/// booked, also when this core has the other one too.
+#[test]
+fn a_history_books_no_execution_that_names_another_account() {
+    for other in ["ibkr:paper:DU1234567", "sim:paper:RUN2"] {
+        let (mut bench, _, dry) = in_dry_run();
+        let other: AccountRef = other.parse().unwrap();
+        let history = bench.event(VenueReport::Executions {
+            answer_to: QuestionNo::default(),
+            account: dry.clone(),
+            since: TsNs(0),
+            executions: vec![bought(&other), bought(&dry)],
+        });
+        let lines = logged(|| bench.core.heard(history).unwrap());
+        bench.written();
+        let booked = bench.records().into_iter().filter_map(|record| {
+            let Event::ExecutionConfirmed(confirmed) = record.event else {
+                return None;
+            };
+            let BrokerFact::Unmatched(execution) = confirmed.fact else {
+                panic!("{:?}", confirmed.fact);
+            };
+            Some((record.stream, execution.key.account().clone()))
+        });
+        let booked: Vec<_> = booked.collect();
+        assert_eq!(booked, [(Stream::Account(dry.clone()), dry)]);
+        let [line] = &lines[..] else {
+            panic!("{lines:?}");
+        };
+        assert!(line.starts_with("ERROR"), "{line}");
+        assert!(line.contains(&other.to_string()), "{line}");
+    }
+}
+
+/// An execution of an account that this core does not have changes nothing in one that it has.
+#[test]
+fn what_the_venue_says_of_one_account_is_in_no_record_of_another() {
+    let (mut bench, run, dry) = in_dry_run();
+    let report = bench.money_of(&run, 50_000);
+    bench.core.heard(report).unwrap();
+    bench.show(&MARKET);
+    let mut offer = bench.offer(CALL);
+    offer.account = run.clone();
+    let decided = bench.hands_over(offer).unwrap();
+    bench.lap();
+    assert_eq!(decided.try_recv().unwrap().outcome, Outcome::Approved);
+    bench.durable();
+    bench.lap();
+    bench.quote((CALL, "3.60", "3.70"));
+    bench.lap();
+    let target = bench.last_order();
+    bench.durable();
+    bench.lap();
+    let account = |record: &Record| match &record.stream {
+        Stream::Account(account) => Some(account.clone()),
+        _ => None,
+    };
+    let of_the_accounts = |bench: &Bench| {
+        bench.written();
+        let records = bench.records();
+        records.iter().filter_map(account).collect::<Vec<_>>()
+    };
+    let before = of_the_accounts(&bench);
+    assert!(before.len() > 5, "the entry has filled: {before:?}");
+    assert!(before.iter().all(|account| *account == dry), "{before:?}");
+
+    // Each would change something in the account that has traded: its position or its target.
+    let foreign = simulated("RUN2");
+    let execution = bought(&foreign);
+    let (key, contract) = (execution.key.clone(), execution.contract.clone());
+    let reports = [
+        VenueReport::Execution(execution.clone()),
+        VenueReport::Executions {
+            answer_to: QuestionNo::default(),
+            account: foreign.clone(),
+            since: TsNs(0),
+            executions: vec![execution],
+        },
+        VenueReport::Expiry(ExpiryReport {
+            key,
+            contract,
+            qty: Qty::new(1),
+            outcome: ExpiryOutcome::Worthless,
+            venue_ts: None,
+        }),
+        VenueReport::Order(OrderReport {
+            account: foreign,
+            order_id: Some(target),
+            ids: ReportedIds::default(),
+            answer_to: None,
+            terms: None,
+            filled: None,
+            status: ReportedStatus::Cancelled,
+            venue_ts: None,
+            venue_code: None,
+            venue_text: None,
+        }),
+    ];
+    for report in reports {
+        let what = format!("{report:?}");
+        let event = bench.event(report);
+        bench.core.heard(event).unwrap();
+        assert_eq!(of_the_accounts(&bench).len(), before.len(), "{what}");
+    }
 }
 
 #[test]

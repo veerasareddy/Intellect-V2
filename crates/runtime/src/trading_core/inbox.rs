@@ -4,6 +4,8 @@
 use super::entry::Offer;
 use super::trace::OrderTrace;
 use crate::config_authority::SeenVenue;
+use crate::trades::Newest;
+use api::read::trades::AccountView;
 use intellect_core::id::OrderId;
 use intellect_core::market_types::{MarketSnapshot, OptionState};
 use intellect_core::scope::VenueId;
@@ -96,6 +98,8 @@ pub(super) struct Inbox {
     came: Condvar,
     /// There is room again.
     went: Condvar,
+    /// What the pages show of the accounts, with a lock of its own. Nobody waits for a new one.
+    pub(super) view: Newest<AccountView>,
 }
 
 /// What makes the core go on.
@@ -136,6 +140,11 @@ struct Places {
 }
 
 impl ToCore {
+    /// The accounts as they were after the last lap that did something. Empty before the first one.
+    pub(crate) fn view(&self) -> Newest<AccountView> {
+        self.0.view.clone()
+    }
+
     /// For `JournalWriter::start_telling`. It returns at once.
     pub fn answered(&self, answer: Answer) {
         self.0.put(|places| {
@@ -386,6 +395,12 @@ impl Inbox {
 
     /// Gives the core a moment, and returns when it rests again. The core never waits for this.
     pub fn turn(&self, at: Now, market: Option<Arc<MarketSnapshot>>) -> Result<(), Stopped> {
+        self.begins(at, market)?;
+        self.rested().map(drop)
+    }
+
+    /// Gives it when the core rests, and waits for nothing after that.
+    pub fn begins(&self, at: Now, market: Option<Arc<MarketSnapshot>>) -> Result<(), Stopped> {
         let mut places = self.rested()?;
         places.turn = Some(at);
         places.pace = Pace::Works;
@@ -394,7 +409,12 @@ impl Inbox {
             places.quotes.clear();
         }
         self.wake(places);
-        self.rested().map(drop)
+        Ok(())
+    }
+
+    /// Whether the core of a played day has still something to do at its moment.
+    pub fn works(&self) -> bool {
+        self.lock().pace == Pace::Works
     }
 
     fn rested(&self) -> Result<MutexGuard<'_, Places>, Stopped> {

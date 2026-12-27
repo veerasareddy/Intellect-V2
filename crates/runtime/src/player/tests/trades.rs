@@ -3,12 +3,15 @@
 //! The sample day and its strategy are as they are shipped. No test here changes a rule, a limit or
 //! a setting so that something happens.
 
-mod short;
+mod logged;
+pub(crate) mod short;
+mod shown;
 
 use super::*;
 use crate::engine::tests::loaded_as;
 use crate::market_loop::Drive;
 use crate::market_loop::tests::time_of;
+use crate::run_modes::RunResult;
 use api::types::market::PlayedWith;
 use intellect_core::event::{BrokerFact, Event, ReceiptIssued, Record};
 use intellect_core::num::{CurrencyCode, Money};
@@ -26,7 +29,7 @@ const MIDNIGHT: i64 = 1_804_654_800 * SECOND;
 /// The days begin at 09:29:00. These are milliseconds from there on.
 const BEGIN: i64 = MIDNIGHT + (9 * 60 + 29) * 60 * SECOND;
 /// 11:56:00: both trades of the morning have their receipts.
-const SETTLED: i64 = (2 * 60 + 27) * 60_000;
+pub(crate) const SETTLED: i64 = (2 * 60 + 27) * 60_000;
 /// A minute and a half after the last message, when both feeds are lost.
 const OVER: i64 = (6 * 60 + 33) * 60_000;
 
@@ -61,7 +64,7 @@ const SAMPLE: Day = Day {
 // A day takes long, so the tests share these, and only the first one goes to its end.
 static NONE: LazyLock<Vec<Record>> = LazyLock::new(|| sample("25000", OVER));
 static SECOND_ONE: LazyLock<Vec<Record>> = LazyLock::new(|| sample("38000", SETTLED));
-static ONE: LazyLock<Vec<Record>> = LazyLock::new(|| sample("50000", SETTLED));
+pub(crate) static ONE: LazyLock<Vec<Record>> = LazyLock::new(|| sample("50000", SETTLED));
 static SEVERAL: LazyLock<Vec<Record>> = LazyLock::new(|| sample("100000", SETTLED));
 
 fn sample(capital: &'static str, until: i64) -> Vec<Record> {
@@ -83,8 +86,23 @@ fn loaded_with(temp: &Temp, day: &Day, clock: &Arc<VirtualClock>) -> Engine {
     loaded_as(load, day.text, temp, Arc::clone(clock) as Arc<dyn Clock>)
 }
 
+/// What a player that plays this session file through the shipped strategies leaves, with the records
+/// up to that moment.
+pub(crate) fn played_by_the_player(text: &'static str, until: i64) -> RunResult {
+    let day = Day {
+        text,
+        until,
+        ..SAMPLE
+    };
+    result_of(&Temp::new("trades-text"), &day)
+}
+
 /// The records of the run up to that moment.
 fn played_on(temp: &Temp, day: &Day) -> Vec<Record> {
+    result_of(temp, day).records
+}
+
+fn result_of(temp: &Temp, day: &Day) -> RunResult {
     let clock = clock();
     let engine = loaded_with(temp, day, &clock);
     let run = run_of(temp);
@@ -98,9 +116,10 @@ fn played_on(temp: &Temp, day: &Day) -> Vec<Record> {
     });
     // Everything that was written, also what no commit had taken yet.
     stop_journal(&engine);
-    let records = up_to(&run, day.until);
+    let mut result = RunResult::read(&run).unwrap();
+    result.records = until_then(result.records.into_iter(), day.until);
     engine.shutdown().unwrap();
-    records
+    result
 }
 
 fn up_to(run: &DataDir, until: i64) -> Vec<Record> {
@@ -109,7 +128,7 @@ fn up_to(run: &DataDir, until: i64) -> Vec<Record> {
     until_then(records, until)
 }
 
-fn until_then(records: impl Iterator<Item = Record>, until: i64) -> Vec<Record> {
+pub(crate) fn until_then(records: impl Iterator<Item = Record>, until: i64) -> Vec<Record> {
     let is_earlier = |record: &Record| record.ts_ns.0 <= BEGIN + until * 1_000_000;
     records.filter(is_earlier).collect()
 }
@@ -200,7 +219,7 @@ fn dollars(of: Money) -> String {
 }
 
 /// Every record that is of a trade or of an order, in short and in its order.
-fn story(records: &[Record]) -> Vec<String> {
+pub(crate) fn story(records: &[Record]) -> Vec<String> {
     let all = records.iter().filter_map(|record| {
         let what = match &record.event {
             Event::OrderCreated(it) => format!(
@@ -249,7 +268,7 @@ fn story(records: &[Record]) -> Vec<String> {
     all.collect()
 }
 
-fn receipts(records: &[Record]) -> Vec<&ReceiptIssued> {
+pub(crate) fn receipts(records: &[Record]) -> Vec<&ReceiptIssued> {
     let all = records.iter().filter_map(|record| match &record.event {
         Event::ReceiptIssued(receipt) => Some(receipt),
         _ => None,
@@ -257,7 +276,7 @@ fn receipts(records: &[Record]) -> Vec<&ReceiptIssued> {
     all.collect()
 }
 
-fn usd(micros: i128) -> Money {
+pub(crate) fn usd(micros: i128) -> Money {
     Money::from_micros(micros, CurrencyCode::Usd)
 }
 

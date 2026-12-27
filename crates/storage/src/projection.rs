@@ -7,6 +7,7 @@ mod alerts;
 mod config;
 mod decisions;
 mod definitions;
+pub(crate) mod facts;
 mod ledger;
 mod mode;
 mod orders;
@@ -30,6 +31,11 @@ use serde::Serialize;
 /// record, the journal up to it and the rows of the tables and nothing else, so a replay of the
 /// journal gives the same tables. On an error the caller rolls the transaction back.
 pub(crate) fn project(tx: &Transaction, record: &Record) -> rusqlite::Result<()> {
+    change_rows(tx, record)?;
+    facts::keep(tx, record.ts_ns, &record.event)
+}
+
+fn change_rows(tx: &Transaction, record: &Record) -> rusqlite::Result<()> {
     let ts_ns = record.ts_ns;
     match &record.event {
         Event::ConfigVersionApplied(applied) => config::apply_version(tx, ts_ns, applied),

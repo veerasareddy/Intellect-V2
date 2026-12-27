@@ -238,6 +238,27 @@ fn a_stop_right_after_the_first_fill_knows_the_newest_price() {
     assert_eq!(sells(&bench).last(), Some(&under_the_bid));
 }
 
+/// The position was bought for the account itself. Dry Run comes on while its entry still works, and
+/// the target, the stop and the owner's own cancel leave as without it (REQ-DRY-005).
+#[test]
+fn t_l_011_dry_run_never_refuses_what_protects_a_real_position() {
+    let mut bench = Bench::new();
+    let order_id = bench.approved(CALL);
+    let trade_id = bench.last_created().trade_id;
+    bench.durable();
+    bench.lap();
+    let other = bench.working(OTHER);
+    bench.dry_run(true);
+    assert_eq!(bench.modes.automated_book(), Book::Dry);
+    bench.cancel(5, other).unwrap();
+    stopped(&mut bench, order_id, trade_id);
+    // Both entries and the owner's cancel, then the target, its cancel and the stop.
+    let expected = ["place", "place", "cancel", "place", "cancel", "place"];
+    assert_eq!(bench.sent(), expected);
+    let under_the_bid = OrderPrice::Limit(px("3.50"));
+    assert_eq!(sells(&bench).last(), Some(&under_the_bid));
+}
+
 /// What the owner sets later is for the next entry.
 #[test]
 fn a_trade_keeps_the_values_of_the_version_it_was_proposed_under() {

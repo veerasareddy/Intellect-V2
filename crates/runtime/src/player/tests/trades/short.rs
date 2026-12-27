@@ -100,6 +100,16 @@ fn own_day(quotes: &[(i64, &str, &str)], until: i64) -> Day {
     }
 }
 
+/// A day on which the shipped scanner for calls fires, and whose trades end with their receipts.
+pub(crate) fn a_day_with_a_trade() -> &'static str {
+    short_day(&TRADE)
+}
+
+/// What that day leaves, played with the ACTIVE strategies of this install.
+pub(crate) fn with_a_trade(temp: &Temp) -> Vec<Record> {
+    played_on(temp, &own_day(&TRADE, END))
+}
+
 fn unchanged(_: &mut Value) {}
 
 /// 33 §5: the same journal however the day is gone through, however slow the commits are, and

@@ -87,7 +87,7 @@ fn what_finds_no_room_at_the_core_goes_again_after_a_turn() {
         mono_ns: clock.mono_ns(),
     };
     let (core, turns) = start_core(&to_core, setup.parts, clock).unwrap();
-    let played = Played {
+    let mut played = Played {
         signals: signals(InForce::shipped(), Vec::new()),
         core: to_core.clone(),
         turns,
@@ -117,7 +117,8 @@ fn a_long_wait_is_said_once() {
     let (tell, done) = sync_channel(1);
     let thread = thread::spawn(move || {
         while taken.recv().is_ok() {
-            thread::sleep(LATE + Duration::from_millis(50));
+            // The one who waits can begin long after this, on a slow machine.
+            thread::sleep(LATE * 3);
             tell.send(Ok(())).unwrap();
         }
     });

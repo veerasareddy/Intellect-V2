@@ -620,6 +620,47 @@ fn a_quote_that_nobody_changes_comes_again_in_time_and_never_looks_newer() {
     }
 }
 
+/// Asks for no snapshot but those with a bar.
+struct AtTheBars(Keeps);
+
+impl Reader for AtTheBars {
+    fn plan(&self) -> Arc<Plan> {
+        self.0.plan()
+    }
+
+    fn needs_each_tenth(&self) -> bool {
+        false
+    }
+
+    fn take(
+        &mut self,
+        market: Arc<MarketSnapshot>,
+        closed: Vec<BarClosed>,
+    ) -> Result<(), RunEnded> {
+        self.0.take(market, closed)
+    }
+}
+
+/// 33 §5: whoever leaves the others out judges each bar on the same market.
+#[test]
+fn a_snapshot_with_a_bar_is_the_same_without_those_between() {
+    let plan = shipped_plan("between");
+    let [all, few] = [true, false].map(|is_each| {
+        let mut driven = Driven::new(&format!("between-{is_each}"), SAMPLE_DAY, NOW);
+        let keeps = Keeps::on(&mut driven, &plan);
+        if !is_each {
+            let reader = Box::new(AtTheBars(keeps.clone()));
+            driven.market.snapshots = Snapshots::new(Some(reader));
+        }
+        driven.play_to(15 * 60);
+        keeps.taken()
+    });
+    let with_a_bar = all.iter().filter(|(_, closed)| !closed.is_empty());
+    let with_a_bar: Vec<_> = with_a_bar.cloned().collect();
+    assert!(with_a_bar.len() >= 14 && all.len() > 9_000, "{}", all.len());
+    assert!(few == with_a_bar, "{} and {}", few.len(), with_a_bar.len());
+}
+
 /// Requests bring no more of them, and hold none up.
 #[test]
 fn a_snapshot_comes_every_tenth_of_a_second_however_often_the_thread_is_asked() {

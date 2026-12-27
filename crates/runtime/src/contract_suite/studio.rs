@@ -1,5 +1,4 @@
-//! The Studio: `studio.*` and its topic. No operation of this build puts a draft in force, so a pause
-//! and a resume are only refused here; M1-20 brings the case that is accepted.
+//! The Studio: `studio.*` and its topic.
 
 use super::{
     Failure, PASSWORD, Page, Transport, accepted, command, different, id, is_event, is_refusal,
@@ -364,26 +363,149 @@ pub fn t_api_105_studio_validate<T: Transport>() -> Result<(), Failure> {
     page.needs_a_definition(6, "validate", json!({"draft_version": 1}))
 }
 
+pub fn t_api_106_studio_preview<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::open("t-api-106")?;
+    page.makes(1, json!({"template": CALL}))?;
+    let before = page.definition(CALL)?;
+    let found = page.studio(2, "preview", json!({"id": CALL}))?;
+    // The one session of this build was made and not recorded, and the page has to say so.
+    let known = json!({
+        "command_id": id(2), "engine": "REPLAY", "kind": "SCANNER",
+        "label": "SIMULATED · replayed over SYNTHETIC sessions",
+        "sessions": 1, "synthetic_sessions": 1,
+    });
+    let hash = part(&found, "/draft_hash");
+    if is_text(hash)?.len() != 64 {
+        return Err(different("64 characters", hash));
+    }
+    let keys = list(part(&found, "/counts"))?.iter();
+    let keys: Vec<_> = keys.map(|it| part(it, "/key").clone()).collect();
+    same(
+        &keys.into(),
+        json!(["moments", "passed", "cooled", "fired"]),
+    )?;
+    for moment in ["/from", "/to", "/samples/0/at"] {
+        is_new_york_time(part(&found, moment))?;
+    }
+    same(part(&found, "/samples/0/outcome"), "SIGNAL".into())?;
+    same(part(&found, "/samples/0/scanner"), CALL.into())?;
+    same(part(&found, "/samples/0/gates/0/name"), "signal".into())?;
+    list(part(&found, "/samples/0/gates/0/recorded"))?;
+    list(part(&found, "/conditions"))?;
+    let rest = [
+        "draft_hash",
+        "from",
+        "to",
+        "counts",
+        "samples",
+        "samples_total",
+        "skipped",
+        "conditions",
+        "notes",
+    ];
+    let rest = rest.map(|name| (name.to_owned(), part(&found, &format!("/{name}")).clone()));
+    same(
+        &found,
+        with(known, Value::Object(rest.into_iter().collect())),
+    )?;
+    // The same command again: its first answer.
+    same(&page.studio(2, "preview", json!({"id": CALL}))?, found)?;
+    // It changed nothing.
+    same(&page.definition(CALL)?, before)?;
+
+    // The only session has no SPY.
+    page.makes_the_spy_put(3)?;
+    let found = page.studio(4, "preview", json!({"id": SPY_PUT}))?;
+    same(part(&found, "/reason_code"), "NO_SESSION_TO_REPLAY".into())?;
+    same(part(&found, "/evidence"), json!({"missing": ["SPY"]}))?;
+    is_registered(&found)?;
+    page.needs_a_definition(5, "preview", json!({}))
+}
+
+pub fn t_api_107_studio_apply<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::open("t-api-107")?;
+    page.makes(1, json!({"template": CALL}))?;
+    page.done(subscribe(&["studio"]))?;
+    let (seq, _) = page.snapshot_of("studio")?;
+    let not_seen = json!({"id": CALL, "draft_hash": "0".repeat(64), "base_version": null});
+    let found = page.studio(2, "apply", not_seen.clone())?;
+    same(part(&found, "/reason_code"), "PREVIEW_REQUIRED".into())?;
+    same(part(&found, "/evidence"), json!({"id": CALL}))?;
+    is_registered(&found)?;
+    let (seq, _) = page.delta_of("studio", seq)?;
+
+    let hash = page.previews(3, CALL)?;
+    // It shows another draft than the one that was previewed.
+    let found = page.studio(4, "apply", not_seen)?;
+    same(part(&found, "/reason_code"), "PREVIEW_REQUIRED".into())?;
+    let (seq, _) = page.delta_of("studio", seq)?;
+
+    let apply = json!({"id": CALL, "draft_hash": hash, "base_version": null});
+    page.is_done(5, "apply", apply.clone())?;
+    let (_, found) = page.delta_of("studio", seq)?;
+    let applied = json!({
+        "id": CALL, "kind": "SCANNER", "name": part(&found, "/name"), "version": 2,
+        "state": "APPLIED", "config_version": 1, "live_approved": null,
+    });
+    same(&found, applied)?;
+    let rows = page.rows(json!({}))?;
+    same(part(&rows, "/0/state"), "ACTIVE".into())?;
+    same(part(&rows, "/0/version"), 2.into())?;
+    same(part(&rows, "/0/draft_version"), Value::Null)?;
+    // The same command again is accepted. A new one names a version that is not in force.
+    page.is_done(5, "apply", apply.clone())?;
+    same(&page.studio(6, "apply", apply)?, unknown("version", "none"))?;
+    let more = json!({"draft_hash": hash, "base_version": null});
+    page.needs_a_definition(7, "apply", more)
+}
+
+impl<T: Transport> Page<T> {
+    /// Gives the hash that the page shows with the result.
+    fn previews(&mut self, n: u32, id: &str) -> Result<String, Failure> {
+        let found = self.studio(n, "preview", json!({"id": id}))?;
+        Ok(is_text(part(&found, "/draft_hash"))?.to_owned())
+    }
+
+    fn state_of(&mut self, id: &str) -> Result<Value, Failure> {
+        Ok(part(&self.definition(id)?, "/state").clone())
+    }
+}
+
+/// The pause that is accepted stands in T-API-109: what runs needs a preview, and in a build for
+/// tests one takes a minute.
 pub fn t_api_108_studio_pause<T: Transport>() -> Result<(), Failure> {
-    needs_one_in_force::<T>("t-api-108", "pause", "active scanner or strategy")
+    let mut page = Page::<T>::open("t-api-108")?;
+    page.needs_one_in_force(1, "pause", "active scanner or strategy")
 }
 
 pub fn t_api_109_studio_resume<T: Transport>() -> Result<(), Failure> {
-    needs_one_in_force::<T>("t-api-109", "resume", "paused scanner or strategy")
+    let mut page = Page::<T>::open("t-api-109")?;
+    page.needs_one_in_force(1, "resume", "paused scanner or strategy")?;
+    page.makes(10, json!({"template": CALL}))?;
+    let hash = page.previews(11, CALL)?;
+    let apply = json!({"id": CALL, "draft_hash": hash, "base_version": null});
+    page.is_done(12, "apply", apply)?;
+    let shown = json!({"id": CALL, "version": 2});
+    let found = page.studio(20, "resume", shown.clone())?;
+    same(&found, unknown("paused scanner or strategy", CALL))?;
+    page.is_done(21, "pause", shown.clone())?;
+    same(&page.state_of(CALL)?, "PAUSED".into())?;
+    let found = page.studio(22, "pause", shown.clone())?;
+    same(&found, unknown("active scanner or strategy", CALL))?;
+    page.is_done(23, "resume", shown)?;
+    same(&page.state_of(CALL)?, "ACTIVE".into())
 }
 
-/// The command asks for one in another state than DRAFT, and says so.
-fn needs_one_in_force<T: Transport>(
-    test: &str,
-    operation: &str,
-    kind: &str,
-) -> Result<(), Failure> {
-    let mut page = Page::<T>::open(test)?;
-    page.makes_the_spy_put(1)?;
-    let shown = json!({"id": SPY_PUT, "version": 1});
-    same(&page.studio(2, operation, shown)?, unknown(kind, SPY_PUT))?;
-    same(&page.rows(json!({}))?, json!([spy_row(1)]))?;
-    page.needs_a_definition(3, operation, json!({"version": 1}))
+impl<T: Transport> Page<T> {
+    /// The command asks for one in another state than DRAFT, and says so.
+    fn needs_one_in_force(&mut self, n: u32, operation: &str, kind: &str) -> Result<(), Failure> {
+        self.makes_the_spy_put(n)?;
+        let shown = json!({"id": SPY_PUT, "version": 1});
+        let found = self.studio(n + 1, operation, shown)?;
+        same(&found, unknown(kind, SPY_PUT))?;
+        same(&self.rows(json!({}))?, json!([spy_row(1)]))?;
+        self.needs_a_definition(n + 2, operation, json!({"version": 1}))
+    }
 }
 
 pub fn t_api_110_studio_archive_impact<T: Transport>() -> Result<(), Failure> {

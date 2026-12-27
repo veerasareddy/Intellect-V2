@@ -150,6 +150,39 @@ fn t_fsm_368_after_a_loss_of_its_own_link_it_stays_degraded_until_the_answers() 
     assert_eq!(since(&bench, known + 1), ["READY"]);
 }
 
+/// The connection is that of every account, while an answer is that of one. The simulator knows only
+/// the first of these two.
+#[test]
+fn t_fsm_080_it_is_not_ready_while_one_account_of_two_has_no_answer() {
+    let mut setup = Setup::new();
+    let second = Account::new(simulated("RUN2"));
+    setup
+        .parts
+        .seats
+        .push(Seat::new(second, setup.clock.ts_ns()));
+    let mut bench = setup.build();
+    bench.lap();
+    // The list, the positions and the executions, of each.
+    assert_eq!(bench.venue.lock().asked, 6);
+    assert_eq!(states(&bench), ["CONNECTING", "AUTHENTICATED", "SYNCING"]);
+}
+
+/// The correction is a report of one account, and only a report of the money that is newer counts.
+#[test]
+fn the_money_is_asked_for_after_a_correction() {
+    let mut bench = Bench::new();
+    bench.filled(CALL);
+    let key = bench.venue.lock().executions.pop().unwrap();
+    let fill = Fill {
+        qty: Qty::new(1),
+        px: px("3.60"),
+    };
+    bench.at_the_venue(Act::ExecutionCorrected { key, fill });
+    let asked = bench.venue.lock().money_asked;
+    bench.lap();
+    assert_eq!(bench.venue.lock().money_asked, asked + 1);
+}
+
 /// A report of it counts with the executions that are booked by then.
 #[test]
 fn the_money_is_asked_for_after_the_executions() {

@@ -1,6 +1,6 @@
-//! Puts drafts in force without a preview, for the tests that need something that runs. No command of
-//! this build applies one (M1-20), so the record that the apply will leave is written into the
-//! journal while no engine is there. The next start makes the plan that follows from it.
+//! Puts drafts in force without a preview, also those that have none because no stored session holds
+//! what they read. The record that an apply leaves is written into the journal while no engine is
+//! there, and the next start makes the plan that follows from it.
 //!
 //! `written` gives the body that is stored, for one that another build wrote.
 

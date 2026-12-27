@@ -29,18 +29,21 @@ pub(crate) mod tests;
 mod trace;
 mod turns;
 mod values;
+mod view;
 
 pub use entry::Offer;
 pub(crate) use inbox::OpenAtStop;
 pub use inbox::{NotRecorded, NotTaken, Stopped, ToCore};
 pub use trace::OrderTrace;
 pub(crate) use trace::stamp;
-pub use turns::{Turns, start_played};
+pub(crate) use turns::OnThisThread;
+pub use turns::{Pace, Turns, start_played};
 
 use crate::config_authority::{InForce, SeenVenue};
 use crate::mode_controller::{Action, ModeController};
 use adapters::sim::SimBroker;
 use adapters::venue::ExecutionVenue;
+use api::read::overview::CountedLoss;
 use entry::Terms;
 use inbox::{Inbox, Planned, Request, WAITING};
 use intellect_core::calendar::SessionDate;
@@ -52,15 +55,15 @@ use intellect_core::event::{
 };
 use intellect_core::fees::FeeSchedule;
 use intellect_core::id::{EventId, IdError, IdSource, IdempotencyKey, OrderId};
-use intellect_core::market_types::{MarketSnapshot, OptionState};
-use intellect_core::num::Px;
+use intellect_core::market_types::{MarketSnapshot, OptionState, Unqualified};
+use intellect_core::num::{Money, Px};
 use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
 use intellect_core::scope::{AccountRef, InstrumentId, UnderlyingId, VenueId};
 use intellect_core::signal_types::{Stage, StrategyRef};
 use intellect_core::time::{Clock, MonoNs, TsNs};
 use intellect_core::trading_types::{
-    CancelCause, HaltCause, NativeId, VenueCapabilities, VenueEvent, VenueQuery, VenueReport,
-    VenueState,
+    CancelCause, ExecutionReport, HaltCause, NativeId, VenueCapabilities, VenueEvent, VenueQuery,
+    VenueReport, VenueState,
 };
 use link::Link;
 use market::registry::{self, Registry};
@@ -209,8 +212,15 @@ struct Core {
     unwritten: VecDeque<Vec<Record>>,
     /// What has a record and has not left, in the order of the records.
     waiting: VecDeque<Held>,
+    /// Up to which record the loss of today and the risk capitals are counted for the pages, and
+    /// when it is time again.
+    counted: Option<(u64, MonoNs)>,
+    losses: Vec<CountedLoss>,
+    capitals: Vec<(AccountRef, Result<Money, Reason>)>,
     /// The last word of the journal.
     durable_seq: u64,
+    /// The last record that the journal has taken.
+    taken_seq: u64,
     /// The journal takes nothing more, so nothing that is decided from here on leaves.
     has_failed: bool,
     next_tick: MonoNs,
@@ -356,6 +366,7 @@ impl Core {
             clock: parts.clock,
             ids: parts.ids,
             durable_seq: parts.journal.durable_seq(),
+            taken_seq: parts.journal.durable_seq(),
             journal: parts.journal,
             world: World {
                 modes: parts.modes,
@@ -375,6 +386,9 @@ impl Core {
             seats: parts.seats,
             unwritten: VecDeque::new(),
             waiting: VecDeque::new(),
+            counted: None,
+            losses: Vec::new(),
+            capitals: Vec::new(),
             has_failed: false,
         })
     }
@@ -440,6 +454,7 @@ impl Core {
             self.every(self.now(), || What::Tick)?;
         }
         self.hand_over();
+        self.tell_the_pages();
         // Last, so that it hears of everything that this lap has decided.
         if let Some(answer) = self.inbox.stop_asks() {
             let _ = answer.send(self.at_stop());
@@ -515,9 +530,17 @@ impl Core {
         let VenueEvent {
             ts_ns,
             mono_ns,
-            report,
+            mut report,
         } = event;
         let received = Now { ts_ns, mono_ns };
+        if let VenueReport::Executions {
+            account,
+            executions,
+            ..
+        } = &mut report
+        {
+            executions.retain(|execution| is_of(account, execution));
+        }
         match &report {
             VenueReport::Connection { venue, change } if *venue == self.world.venue => {
                 let states = self.world.link.hears(change);
@@ -531,27 +554,45 @@ impl Core {
             }
             _ => {}
         }
-        self.every(received, || What::Report(Box::new(report.clone())))
+        let Some(account) = named_in(&report).cloned() else {
+            return self.every(received, || What::Report(Box::new(report.clone())));
+        };
+        // Any other account would keep the fill as one of its own whose order it does not know.
+        let mut seats = self.seats.iter();
+        if seats.any(|seat| *seat.account().named() == account) {
+            self.tell(received, &account, What::Report(Box::new(report)))?;
+            // Its answer can be the last one that the connection waited for.
+            return self.goes_on(received);
+        }
+        tracing::error!("a report of {account:?} is about no account of this engine");
+        Ok(())
     }
 
-    /// Gives the same to every account. Each knows what is about it.
+    /// Gives the same to every account.
     fn every(&mut self, at: Now, what: impl Fn() -> What) -> Result<(), Fault> {
         let seats = self.seats.iter();
         let accounts: Vec<_> = seats.map(|it| it.account().named().clone()).collect();
-        for account in accounts {
-            let step = self.step_at(at, &account, what(), None)?;
-            let mut filled: Vec<_> = step.records.iter().filter_map(filled_in).collect();
-            filled.dedup();
-            let is_corrected = |it: &Record| matches!(it.event, Event::ExecutionCorrected(_));
-            let is_corrected = step.records.iter().any(is_corrected);
-            self.keep(step, None);
-            if is_corrected {
-                self.asks_for_the_money();
-            }
-            for contract in filled {
-                self.show_again(&account, &contract)?;
-            }
+        let mut accounts = accounts.iter();
+        accounts.try_for_each(|account| self.tell(at, account, what()))?;
+        self.goes_on(at)
+    }
+
+    fn tell(&mut self, at: Now, account: &AccountRef, what: What) -> Result<(), Fault> {
+        let step = self.step_at(at, account, what, None)?;
+        let mut filled: Vec<_> = step.records.iter().filter_map(filled_in).collect();
+        filled.dedup();
+        let is_corrected = |it: &Record| matches!(it.event, Event::ExecutionCorrected(_));
+        let is_corrected = step.records.iter().any(is_corrected);
+        self.keep(step, None);
+        if is_corrected {
+            self.asks_for_the_money();
         }
+        let mut filled = filled.iter();
+        filled.try_for_each(|contract| self.show_again(account, contract))
+    }
+
+    /// Moves the connection as far as all accounts of the venue are.
+    fn goes_on(&mut self, at: Now) -> Result<(), Fault> {
         let own = self.seats.iter().map(Seat::account);
         let own: Vec<_> = own
             .filter(|it| it.named().venue() == self.world.venue)
@@ -733,12 +774,28 @@ impl Core {
                     self.show(state, now)?;
                 }
             }
+            self.disqualify_what_left(&market);
             self.world.market = market;
         }
         for state in &quotes {
             self.show(state, now)?;
         }
         Ok(has_news)
+    }
+
+    /// The simulator fills on the last quote that it was shown, and nobody confirms the quote of a
+    /// contract that is in no chain any more. So it hears that this one is not qualified (33 §2). The
+    /// account does not: an exit goes by the last quote with its own age (11 §3a).
+    fn disqualify_what_left(&mut self, market: &MarketSnapshot) {
+        let chains = market.instruments.iter().flat_map(|it| &it.chain);
+        let states = chains.flat_map(|chain| &chain.contracts);
+        let listed: HashSet<_> = states.map(|state| &state.contract).collect();
+        for (contract, (state, _)) in &mut self.world.shown {
+            if state.qualified.is_ok() && !listed.contains(contract) {
+                Arc::make_mut(state).qualified = Err(Unqualified::Unconfirmed);
+                self.venue.show(state);
+            }
+        }
     }
 
     /// The simulator first, so that a fill is on its way before a rule judges the same price. No
@@ -860,6 +917,7 @@ impl Core {
             let Ok(seqs) = self.journal.hand_over(item.clone()) else {
                 return;
             };
+            self.taken_seq = seqs.end.saturating_sub(1).max(self.taken_seq);
             for (seq, record) in seqs.zip(item) {
                 let mut waiting = self.waiting.iter_mut();
                 if let Some(held) = waiting.find(|held| held.record == record.event_id) {
@@ -1015,6 +1073,33 @@ fn quote_of(state: &OptionState) -> What {
         contract: state.contract.clone(),
         quote: state.quote,
     }
+}
+
+/// The one account whose orders, fills or positions a report tells. `None`: it is about the venue, or
+/// about money, which the RiskAuthority hears for every seat that has this capital.
+const fn named_in(report: &VenueReport) -> Option<&AccountRef> {
+    match report {
+        VenueReport::Connection { .. } | VenueReport::AccountSummary(_) => None,
+        VenueReport::Order(report) => Some(&report.account),
+        VenueReport::Execution(report) => Some(report.key.account()),
+        VenueReport::Fees(report) => Some(report.key.account()),
+        VenueReport::Expiry(report) => Some(report.key.account()),
+        VenueReport::Positions { account, .. }
+        | VenueReport::Orders { account, .. }
+        | VenueReport::Executions { account, .. } => Some(account),
+    }
+}
+
+/// Whether an execution belongs in the history of this account. One that names another would be booked
+/// here, as one whose order is not known.
+fn is_of(account: &AccountRef, execution: &ExecutionReport) -> bool {
+    let named = execution.key.account();
+    if named != account {
+        tracing::error!(
+            "the history of {account:?} has an execution of {named:?}, and it is left out"
+        );
+    }
+    named == account
 }
 
 /// The contract in which this record books something.

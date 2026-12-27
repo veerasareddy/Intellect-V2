@@ -8,10 +8,16 @@
 //! function starts an engine of its own, so they run in any order and at the same time.
 
 // With the path, because three test programs include this file by its own path.
+#[path = "contract_suite/decisions.rs"]
+pub mod decisions;
 #[path = "contract_suite/stop.rs"]
 pub mod stop;
 #[path = "contract_suite/studio.rs"]
 pub mod studio;
+#[path = "contract_suite/summary.rs"]
+pub mod summary;
+#[path = "contract_suite/trades.rs"]
+pub mod trades;
 
 use api::ops::{Kind as OperationKind, OPERATIONS};
 use intellect_core::reason::{Field, Kind, ReasonCode};
@@ -188,17 +194,11 @@ pub fn t_api_005_system_status<T: Transport>() -> Result<(), Failure> {
         let owner = json!({"state": state, "earlier_install": false});
         json!({"data_state": "READY", "owner": owner})
     };
-    same(&page.request("system.status", json!({}))?, status("NONE"))?;
+    same(&page.status()?, status("NONE"))?;
     page.create_owner()?;
-    same(
-        &page.request("system.status", json!({}))?,
-        status("PRESENT"),
-    )?;
+    same(&page.status()?, status("PRESENT"))?;
     page.logout(1)?;
-    same(
-        &page.request("system.status", json!({}))?,
-        status("PRESENT"),
-    )
+    same(&page.status()?, status("PRESENT"))
 }
 
 pub fn t_api_180_owner_confirm_recovery_code<T: Transport>() -> Result<(), Failure> {
@@ -1634,11 +1634,11 @@ pub fn t_api_140_player_control<T: Transport>() -> Result<(), Failure> {
         let session = json!({"session": SAMPLE_DAY, "kind": "SYNTHETIC"});
         status.insert("session".to_owned(), session);
     }
-    same(&page.request("system.status", json!({}))?, normal.clone())?;
+    same(&page.status()?, normal.clone())?;
     page.control(13, load())?;
     // The engine that plays it is another one, and it asks for the sign-in.
     page.is_locked()?;
-    same(&page.request("system.status", json!({}))?, played.clone())?;
+    same(&page.status()?, played.clone())?;
     same(&page.login(14, PASSWORD)?, accepted(14))?;
     page.section_is(1, 14)?;
     let save = page.save(15, json!({"backups.keep": 16}))?;
@@ -1654,12 +1654,12 @@ pub fn t_api_140_player_control<T: Transport>() -> Result<(), Failure> {
     }
 
     // The way out needs no sign-in, and what the owner had is there again.
-    same(&page.request("system.status", json!({}))?, played.clone())?;
+    same(&page.status()?, played.clone())?;
     page.logout(19)?;
-    same(&page.request("system.status", json!({}))?, played)?;
+    same(&page.status()?, played)?;
     page.control(20, json!({"action": "LEAVE"}))?;
     page.is_locked()?;
-    same(&page.request("system.status", json!({}))?, normal)?;
+    same(&page.status()?, normal)?;
     is_offered(&page.login(21, PASSWORD)?, 21)?;
     page.section_is(2, 15)?;
     let play = command(22, json!({"action": "PLAY"}));
@@ -1784,6 +1784,30 @@ pub fn t_apireq_010_every_operation<T: Transport>() -> Result<(), Failure> {
         "T-API-147",
         "T-API-148",
         "T-API-149",
+        "T-API-037",
+        "T-API-042",
+        "T-API-043",
+        "T-API-044",
+        "T-API-115",
+        "T-API-045",
+        "T-API-046",
+        "T-API-150",
+        "T-API-151",
+        "T-API-153",
+        "T-API-154",
+        "T-API-155",
+        "T-API-054",
+        "T-API-129",
+        "T-API-055",
+        "T-API-056",
+        "T-API-158",
+        "T-API-159",
+        "T-API-057",
+        "T-API-047",
+        "T-API-061",
+        "T-API-130",
+        "T-API-013",
+        "T-API-185",
         "T-API-098",
         "T-API-099",
         "T-API-179",
@@ -1794,6 +1818,8 @@ pub fn t_apireq_010_every_operation<T: Transport>() -> Result<(), Failure> {
         "T-API-104",
         "T-API-119",
         "T-API-105",
+        "T-API-106",
+        "T-API-107",
         "T-API-108",
         "T-API-109",
         "T-API-110",
@@ -2025,6 +2051,16 @@ pub fn t_a_018_refusals<T: Transport>() -> Result<(), Failure> {
         ),
         ("studio.validate", command(1, json!({"id": "x"})), "body"),
         (
+            "studio.preview",
+            command(1, json!({"id": "x", "draft_version": 1})),
+            "body",
+        ),
+        (
+            "studio.apply",
+            command(1, json!({"id": "x", "base_version": 1})),
+            "body",
+        ),
+        (
             "studio.pause",
             command(1, json!({"id": "x", "version": "1"})),
             "body",
@@ -2042,9 +2078,9 @@ pub fn t_a_018_refusals<T: Transport>() -> Result<(), Failure> {
         is_registered(&found)?;
     }
     for call in [
-        json!({"op": "subscribe", "topics": ["orders"]}),
-        json!({"op": "unsubscribe", "topics": ["orders"]}),
-        json!({"op": "resync", "topic": "orders"}),
+        json!({"op": "subscribe", "topics": ["wealth"]}),
+        json!({"op": "unsubscribe", "topics": ["wealth"]}),
+        json!({"op": "resync", "topic": "wealth"}),
         json!({"op": "subscribe", "topics": ["config"], "more": 1}),
         // These have a key.
         json!({"op": "subscribe", "topics": ["config", "quotes"]}),
@@ -2092,6 +2128,21 @@ impl<T: Transport> Page<T> {
         let mut page = Self::start(test)?;
         page.create_owner()?;
         Ok(page)
+    }
+
+    /// `system.status` without its sessions, which are those of the calendar now and are looked at here.
+    fn status(&mut self) -> Result<Value, Failure> {
+        let mut found = self.request("system.status", json!({}))?;
+        let sessions = part(&found, "/sessions/instruments");
+        let ids = list(sessions)?.iter().map(|it| part(it, "/id"));
+        same(
+            &json!(ids.collect::<Vec<_>>()),
+            json!(["SPX", "SPY", "QQQ", "VIX"]),
+        )?;
+        if let Some(status) = found.as_object_mut() {
+            status.remove("sessions");
+        }
+        Ok(found)
     }
 
     /// The same while the sample day is played, once its first prices are there.
@@ -2614,6 +2665,12 @@ fn matches_schema(evidence: &Value, schema: &[Field]) -> Result<(), Failure> {
                 is_text(value)?;
             }
             Kind::Integer if value.is_i64() => {}
+            Kind::Texts(_) => {
+                let texts = value.as_array().filter(|texts| !texts.is_empty());
+                for text in texts.ok_or_else(|| different("a list with texts", value))? {
+                    is_text(text)?;
+                }
+            }
             Kind::Items(schema) => {
                 let items = value.as_array().filter(|items| !items.is_empty());
                 for item in items.ok_or_else(|| different("a list with items", value))? {
@@ -2621,7 +2678,7 @@ fn matches_schema(evidence: &Value, schema: &[Field]) -> Result<(), Failure> {
                 }
             }
             // The operation that first refuses with another kind brings its check.
-            _ => return Err(different("a text, an integer or a list with items", value)),
+            _ => return Err(different("a text, an integer or a list", value)),
         }
     }
     Ok(())

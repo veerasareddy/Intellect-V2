@@ -302,7 +302,15 @@ impl Shown {
             | Topic::Mode
             | Topic::Safety
             | Topic::Studio
-            | Topic::Events => Err(Refusal::unknown_id("topic", topic.to_string())),
+            | Topic::Events
+            | Topic::Orders
+            | Topic::Positions
+            | Topic::Protection
+            | Topic::Trades
+            | Topic::Receipts
+            | Topic::Decisions
+            | Topic::Scanners
+            | Topic::Risk => Err(Refusal::unknown_id("topic", topic.to_string())),
             Topic::Player => Ok(Self::Player(player.clone())),
             Topic::Quotes(symbol) => Ok(Self::Quote(QuoteShown::of(books, instrument(symbol)?))),
             Topic::Chain(symbol, expiry) => {

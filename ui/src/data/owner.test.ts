@@ -99,6 +99,16 @@ describe('the owner of the engine', () => {
     expect((await fake(() => ({ ...status, owner: { state: 'SOME', earlier_install: false } })).engine.status()).kind).toBe('bridge_error')
   })
 
+  it('takes the sessions of today beside the owner', async () => {
+    const spx = { id: 'SPX', state: 'CLOSED', reason: 'HOLIDAY', open: null, close: null, next_open: '2027-03-11T09:30:00-05:00' }
+    const today = { ...status, sessions: { now: '2027-03-10T09:00:00-05:00', instruments: [spx] } }
+    expect(await fake(() => today).engine.status()).toEqual({ kind: 'answer', data: today })
+    for (const instruments of [[{ ...spx, state: 'HALF' }], [{ id: 'SPX' }], null]) {
+      const other = { ...status, sessions: { ...today.sessions, instruments } }
+      expect((await fake(() => other).engine.status()).kind).toBe('bridge_error')
+    }
+  })
+
   it('takes a state without an owner, as the engine sends it before the data is ready, and no null', async () => {
     const early = { data_state: 'CHECKING' }
     expect(await fake(() => early).engine.status()).toEqual({ kind: 'answer', data: early })

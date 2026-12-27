@@ -7,9 +7,13 @@
 use intellect_core::time::{Clock, TsNs};
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
-use std::io;
+use std::io::{self, Write as _};
+use std::panic::{self, PanicHookInfo};
 use std::path::PathBuf;
+use std::sync::mpsc::sync_channel;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::thread;
+use std::time::Duration;
 use storage::paths::DataDir;
 use tracing_subscriber::fmt::format::Writer;
 use tracing_subscriber::fmt::time::FormatTime;
@@ -40,6 +44,62 @@ fn install(file: File, clock: Arc<dyn Clock>) -> Result<(), LogError> {
         .log_internal_errors(false)
         .finish();
     tracing::subscriber::set_global_default(lines).map_err(|_| LogError::AlreadyStarted)
+}
+
+/// The thread that writes the line of a crash.
+const WRITER: &str = "crash-log";
+/// How long a crash waits for its line. Without the wait the process could end before it is there.
+const PATIENCE: Duration = Duration::from_secs(2);
+
+/// From now on a crash of any thread is one line in the log and on standard error, in place of what
+/// Rust writes by itself: the text of a panic can repeat any value, also a secret (REQ-SEC-003).
+///
+/// The binary or the shell calls it first. A crash before `start` is on standard error alone.
+pub fn crashes() {
+    panic::set_hook(Box::new(|crash| {
+        let thread = thread::current();
+        // The log itself has crashed, and it would do so again.
+        if thread.name() == Some(WRITER) {
+            return;
+        }
+        let line = described(thread.name(), crash);
+        aside(thread::Builder::new().name(WRITER.to_owned()), move || {
+            tracing::error!("{line}");
+            // `eprintln` panics when nobody can read it.
+            let _ = writeln!(io::stderr(), "{line}");
+        });
+    }));
+}
+
+/// The thread, the place in the source, and the text only when it stands in the source itself. One
+/// that was put together when the program ran is left out.
+fn described(thread: Option<&str>, crash: &PanicHookInfo<'_>) -> String {
+    let thread = thread.map_or("a thread without a name".to_owned(), |name| {
+        format!("the thread {name:?}")
+    });
+    let place = crash.location().map(ToString::to_string);
+    let place = place.unwrap_or("an unknown place".to_owned());
+    // Rust gives such a text this type. One with a value in it is a `String`.
+    let text = crash.payload().downcast_ref::<&'static str>();
+    let text = text.unwrap_or(&"its text is left out, because it can hold a secret");
+    format!("a crash in {thread} at {place}: {text}")
+}
+
+/// Does the work on a thread of its own and waits for it, but not for ever: the log can be stuck,
+/// and a second crash on the thread that crashes would end the process.
+fn aside(thread: thread::Builder, work: impl Fn() + Clone + Send + 'static) {
+    let (done, ended) = sync_channel::<()>(1);
+    let there = work.clone();
+    let begun = thread.spawn(move || {
+        let _done = done;
+        there();
+    });
+    match begun {
+        // It sends nothing: its end closes the channel, also when it crashes.
+        Ok(_) => drop(ended.recv_timeout(PATIENCE)),
+        // The computer has no thread left, which can be the reason of the crash.
+        Err(_) => work(),
+    }
 }
 
 /// Writes each event as one line, in one write and without a buffer of its own.
@@ -186,6 +246,20 @@ mod tests {
         not_opened(&file);
         let text = "this process has a log already";
         assert_eq!(LogError::AlreadyStarted.to_string(), text);
+    }
+
+    #[test]
+    fn a_crash_waits_for_its_line_and_has_one_also_when_no_thread_is_left() {
+        let (told, lines) = sync_channel(1);
+        let work = move || {
+            thread::sleep(Duration::from_millis(100));
+            told.send(thread::current().id()).unwrap();
+        };
+        // No computer has the memory for this one.
+        aside(thread::Builder::new().stack_size(1 << 60), work.clone());
+        assert_eq!(lines.try_recv(), Ok(thread::current().id()));
+        aside(thread::Builder::new(), work);
+        assert_ne!(lines.try_recv().unwrap(), thread::current().id());
     }
 
     #[test]

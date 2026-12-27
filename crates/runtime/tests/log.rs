@@ -29,7 +29,7 @@ mod tests {
     use std::io::{Seek, SeekFrom, Write};
     use std::path::{Path, PathBuf};
     use std::process::{Command, Output};
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use std::sync::{Arc, LazyLock, Mutex};
     use std::time::Duration;
     use std::{env, fs, io, thread};
@@ -581,11 +581,14 @@ mod tests {
         // The day goes from 09:29:00 to its last message at 16:00:59.
         const LAST: i64 = 23_519;
         health(&playing, LAST + 15);
-        let lines = of_the_run(logged());
+        let mut lines = of_the_run(logged());
         let loaded = "the session sample-day of 20270310 is loaded, and it is Synthetic";
         assert_eq!(lines[0], format!("INFO runtime::engine: {loaded}"));
         let started = "INFO runtime::engine: the engine started: ";
-        assert!(lines[1].starts_with(started), "{lines:?}");
+        // The thread of the market writes beside the one that starts the engine, so this line can stand
+        // between its first ones.
+        let at = lines.iter().position(|line| line.starts_with(started));
+        lines.remove(at.unwrap_or_else(|| panic!("{lines:?}")));
         let of = |instrument: &str, level: &str, change: &str| {
             let feed = format!("the feed synthetic of {instrument} went {change}");
             format!("{level}{OF_THE_MARKET}::books: {feed}")
@@ -602,7 +605,7 @@ mod tests {
             not_all,
             both("INFO", "from Warming to Live"),
         ];
-        assert_eq!(lines[2..], begun.concat());
+        assert_eq!(lines[1..], begun.concat());
         health(&playing, LAST + 16);
         assert_eq!(of_the_run(logged()), both("WARN", "from Live to Stale"));
         health(&playing, LAST + 61);
@@ -979,5 +982,156 @@ mod tests {
             drop(lock);
             assert_eq!(fs::read(dir.logs().join("intellect.log")).unwrap(), b"");
         }
+    }
+
+    /// Crashes a thread with this name. One that has not ended after 30 seconds ends the program: a
+    /// panic here would hang as that one does.
+    fn crash(name: &str, work: impl FnOnce() + Send + 'static) {
+        let thread = thread::Builder::new().name(name.to_owned());
+        let crashed = thread.spawn(work).unwrap();
+        for _ in 0..3_000 {
+            if crashed.is_finished() {
+                crashed.join().unwrap_err();
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        std::process::exit(1);
+    }
+
+    /// T-SEC-003 and T-SEC-007: where it happened and on which thread, and of its text only what
+    /// stands in the source. The engine answers a crash of its core as it did before.
+    #[test]
+    fn t_sec_007_a_crash_is_one_line_with_its_place_and_only_a_text_of_the_source() {
+        const TEST: &str =
+            "t_sec_007_a_crash_is_one_line_with_its_place_and_only_a_text_of_the_source";
+        let Some(folder) = child_folder() else {
+            let output = run_alone(TEST);
+            let errors = String::from_utf8(output.stderr).unwrap();
+            assert!(!errors.contains(PASSWORD), "{errors}");
+            assert!(errors.starts_with("a crash in the thread \"one\" at "));
+            return;
+        };
+        let dir = data(&folder, "data");
+        log::crashes();
+        log::start(&dir, clock()).unwrap();
+        let (secret, not_a_number) = (PASSWORD.to_owned(), format!("7 {PASSWORD}"));
+        let place = |line: u32| format!("{}:{line}:", file!());
+        let first = line!() + 1;
+        crash("one", || panic!("a text\nof the source"));
+        crash("two", move || panic!("the password is {secret}"));
+        let refuse = |text: String| -> Result<(), String> { Err(text) };
+        crash("three", move || refuse(not_a_number).unwrap());
+        crash("four", || std::panic::panic_any(7));
+        let unnamed = thread::spawn(|| panic!("no name")).join();
+        unnamed.unwrap_err();
+
+        let clock = Arc::new(Breaks(AtomicBool::new(false)));
+        let broken = engine(&dir, Arc::clone(&clock) as _);
+        clock.0.store(true, Ordering::SeqCst);
+        change(&broken, 1, 15).unwrap_err();
+        let error = broken.shutdown().unwrap_err();
+        assert!(matches!(error, ShutdownError::Panicked), "{error:?}");
+
+        let log = fs::read_to_string(dir.logs().join("intellect.log")).unwrap();
+        assert!(!log.contains(PASSWORD), "{log}");
+        let start = "2026-01-01T00:00:00.000000000Z ERROR runtime::log: a crash in ";
+        let lines = log.lines().filter_map(|line| line.strip_prefix(start));
+        let lines: Vec<_> = lines.collect();
+        const LEFT_OUT: &str = "its text is left out, because it can hold a secret";
+        let expected = [
+            ("the thread \"one\"", first, r"a text\nof the source"),
+            ("the thread \"two\"", first + 1, LEFT_OUT),
+            ("the thread \"three\"", first + 3, LEFT_OUT),
+            ("the thread \"four\"", first + 4, LEFT_OUT),
+            ("a thread without a name", first + 5, "no name"),
+        ];
+        for (line, (thread, at, text)) in lines.iter().zip(expected) {
+            assert!(
+                line.starts_with(&format!("{thread} at {}", place(at))),
+                "{line}"
+            );
+            assert!(line.ends_with(&format!(": {text}")), "{line}");
+        }
+        let core = format!("the thread \"engine-core\" at {}:", file!());
+        // Another thread of this engine can ask for the time too, before or after it.
+        let mut of_the_engine = lines[expected.len()..].iter();
+        let of_the_core = |line: &&str| line.starts_with(&core) && line.ends_with(": no time");
+        assert!(of_the_engine.any(of_the_core), "{log}");
+    }
+
+    /// The clock of the log crashes, also while the line of a crash is written.
+    #[test]
+    fn a_crash_of_the_log_itself_neither_hangs_nor_crashes_again() {
+        let Some(folder) = child_folder() else {
+            run_alone("a_crash_of_the_log_itself_neither_hangs_nor_crashes_again");
+            return;
+        };
+        let dir = data(&folder, "data");
+        log::crashes();
+        let clock = Arc::new(Breaks(AtomicBool::new(false)));
+        log::start(&dir, Arc::clone(&clock) as _).unwrap();
+        clock.0.store(true, Ordering::SeqCst);
+        crash("log", || tracing::info!("a line"));
+        // The log works again once its clock does.
+        clock.0.store(false, Ordering::SeqCst);
+        crash("later", || panic!("later"));
+        let log = fs::read_to_string(dir.logs().join("intellect.log")).unwrap();
+        assert_eq!(log.lines().count(), 1, "{log}");
+        assert!(log.contains("\"later\""), "{log}");
+    }
+
+    /// The file is a pipe that nobody reads, so every line waits once it is full. Windows has no
+    /// such file.
+    #[cfg(unix)]
+    #[test]
+    fn a_crash_while_the_log_takes_no_line_ends_all_the_same() {
+        let Some(folder) = child_folder() else {
+            run_alone("a_crash_while_the_log_takes_no_line_ends_all_the_same");
+            return;
+        };
+        let dir = data(&folder, "data");
+        fs::create_dir(dir.logs()).unwrap();
+        let _pipe = Unwritable::before_the_log(dir.logs().join("intellect.log"));
+        log::crashes();
+        log::start(&dir, clock()).unwrap();
+        let written = Arc::new(AtomicU32::new(0));
+        let count = Arc::clone(&written);
+        thread::spawn(move || {
+            loop {
+                tracing::info!("{}", "x".repeat(1_000));
+                count.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        let mut before = 0;
+        while before == 0 || before != written.load(Ordering::SeqCst) {
+            before = written.load(Ordering::SeqCst);
+            thread::sleep(Duration::from_millis(300));
+        }
+        crash("waits", || panic!("why"));
+        assert_eq!(written.load(Ordering::SeqCst), before);
+    }
+
+    /// As on a full disk: the line is lost, and nothing else happens.
+    #[test]
+    fn a_crash_whose_line_cannot_be_written_is_only_on_standard_error() {
+        let Some(folder) = child_folder() else {
+            let output =
+                run_alone("a_crash_whose_line_cannot_be_written_is_only_on_standard_error");
+            let errors = String::from_utf8(output.stderr).unwrap();
+            assert!(
+                errors.starts_with("a crash in the thread \"full\" at "),
+                "{errors}"
+            );
+            assert_eq!(errors.lines().count(), 1, "{errors}");
+            return;
+        };
+        let dir = data(&folder, "data");
+        fs::create_dir(dir.logs()).unwrap();
+        let file = Unwritable::before_the_log(dir.logs().join("intellect.log"));
+        log::crashes();
+        log::start(&dir, clock()).unwrap();
+        let _lock = file.close();
+        crash("full", || panic!("why"));
     }
 }

@@ -113,6 +113,24 @@ impl Chart {
         Ok(chart)
     }
 
+    /// The lines over these bars and over nothing before them, so the same bars always give the same
+    /// chart (10 §3c).
+    pub(super) fn over(
+        registry: &Arc<Registry>,
+        key: SeriesKey,
+        time_frame: TimeFrame,
+        bars: &[Bar],
+    ) -> ChartBars {
+        let mut chart = Self {
+            registry: Arc::clone(registry),
+            key,
+            time_frame,
+            points: Vec::new(),
+        };
+        chart.points = chart.drawn(bars);
+        chart.with(chart.points.iter())
+    }
+
     /// The same as the books say it now, or `None` when they say nothing else.
     pub(super) fn again(&self, books: Option<&Books>) -> Option<Self> {
         let held = self.held(books);

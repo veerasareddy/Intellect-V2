@@ -7,12 +7,14 @@
 mod back;
 mod check;
 mod compile;
+mod preview;
 mod registry;
 mod templates;
 
 pub use back::{Back, Carried, StrategyBack};
 pub use check::{Ready, body_of};
 pub use compile::SetAside;
+pub(crate) use preview::ToPreview;
 pub use registry::{Definition, OutOfPlace, Registry};
 pub use templates::TemplateError;
 
@@ -107,6 +109,10 @@ pub enum Outcome {
     /// The definition is new, or its state or its draft is another one.
     Changed,
     Renamed,
+    /// The draft is in force, under this version of the settings.
+    Applied {
+        config_version: u64,
+    },
     Checked(Checked),
     /// By a check, or of a command that asked for another state.
     Refused(Reason),
@@ -699,7 +705,10 @@ impl Definitions {
                 }
                 let applied = own.applied(one, draft)?;
                 let (next, _) = own.in_the_plan(command, applied, capacity, held)?;
-                own.confirm(command, &one.id, None, next)
+                own.confirm(command, &one.id, None, next)?;
+                let config_version = own.in_force.now().version().number;
+                own.outcome = Some((one.id.clone(), Outcome::Applied { config_version }));
+                Ok(())
             },
         )
     }
@@ -809,7 +818,10 @@ impl Definitions {
                     Event::DefinitionRestored(DefinitionRestored { id }),
                     Event::DefinitionDraftSaved(DefinitionDraftSaved(saved)),
                 ];
-                own.commit(command, &one.id, None, events)
+                own.commit(command, &one.id, None, events)?;
+                // What comes back is previewed again, also when its body is the one of before.
+                own.previewed.remove(&one.id);
+                Ok(())
             },
         )
     }
@@ -1198,7 +1210,7 @@ fn new_id(is_scanner: bool, event_id: &EventId) -> String {
     kind.chars().chain(symbols).collect()
 }
 
-fn hex(hash: &PayloadHash) -> String {
+pub(crate) fn hex(hash: &PayloadHash) -> String {
     let bytes = hash.as_bytes().iter();
     bytes.map(|byte| format!("{byte:02x}")).collect()
 }

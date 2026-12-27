@@ -110,6 +110,19 @@ pub struct Shield {
     /// The adjustments that the records of the trade have.
     adjusted: Vec<Adjustment>,
     missing: Missing,
+    /// The price at which the hard stop sells, and the rule that comes next, as they were judged
+    /// last.
+    stop_px: Option<Px>,
+    next: Option<NextRule>,
+}
+
+/// The rule of a shield that comes next by the order of 13 §4. The hard stop comes at any time, so
+/// it is never named here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NextRule {
+    pub mark: OrderMark,
+    /// `None` for one that waits for a price. The session is open until then.
+    pub due: Option<TsNs>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -273,12 +286,25 @@ impl Shield {
                 price: false,
                 market_time: false,
             },
+            stop_px: None,
+            next: None,
         }
     }
 
     /// The state in its last record.
     pub fn state(&self) -> ShieldState {
         self.said.unwrap_or(self.rules)
+    }
+
+    /// The highest price at which the hard stop sells. `None` without a price of the entry.
+    pub const fn hard_stop_px(&self) -> Option<Px> {
+        self.stop_px
+    }
+
+    /// `None` when no rule is left, while an exit runs, and when nobody knows how long the session
+    /// was open since the entry.
+    pub const fn next_rule(&self) -> Option<NextRule> {
+        self.next
     }
 
     pub const fn missing(&self) -> Missing {
@@ -338,6 +364,8 @@ impl Shield {
         };
         self.sees(view.price);
         let (level, replaced) = level(view.kind, &view.settings);
+        self.stop_px = view.entry.and_then(|entry| stop_price(entry, level));
+        self.next = None;
         let mut adjustments: Vec<_> = replaced.into_iter().collect();
         if self.said.is_none() {
             let adjustments = adjustments.clone();
@@ -385,6 +413,7 @@ impl Shield {
                 return Ok(Some((stop, record)));
             }
         }
+        self.next = view.next_rule(self.rules, self.has_timed_out, turn.ts_ns);
         if self.stood.is_some() && view.price.is_none() {
             // No price is no breach, and it is no proof that there is none either.
             return Ok(None);
@@ -611,6 +640,35 @@ impl<'a> View<'a> {
         }
     }
 
+    fn next_rule(&self, rules: ShieldState, is_over: bool, now: TsNs) -> Option<NextRule> {
+        let (age, settings) = (self.age?, &self.settings);
+        let timed = |mark, at: Duration| {
+            let left = i64::try_from(at.checked_sub(age)?.as_nanos()).ok()?;
+            let due = Some(TsNs(now.0.checked_add(left)?));
+            Some(NextRule { mark, due })
+        };
+        let priced = |mark| Some(NextRule { mark, due: None });
+        let longest = self.longest(rules);
+        match rules {
+            _ if is_over => None,
+            ShieldState::Armed if age < settings.time_stop && settings.time_stop < longest => {
+                let mark = match self.is_at_a_loss() {
+                    _ if self.is_soft_stopped() => OrderMark::SoftStop,
+                    Some(true) => OrderMark::ShieldReprice,
+                    _ => OrderMark::TimeStopProfitLock,
+                };
+                timed(mark, settings.time_stop)
+            }
+            ShieldState::TimeStopRed if settings.soft_stop.is_some() => priced(OrderMark::SoftStop),
+            ShieldState::TimeStopGreen | ShieldState::Extended
+                if age < self.extended() && settings.extension_loss.is_some() =>
+            {
+                priced(OrderMark::ExtensionLoss)
+            }
+            _ => timed(OrderMark::MaxHold, longest),
+        }
+    }
+
     /// Whether this rule asks for an exit now, whatever the rules before it say.
     fn is_breached(&self, stop: StopExit, rules: ShieldState, moved: bool, level: Pct) -> bool {
         let sells = matches!(self.settings.max_hold_action, MaxHoldAction::MarketSell);
@@ -623,13 +681,17 @@ impl<'a> View<'a> {
     }
 
     fn has_timed_out(&self, rules: ShieldState) -> bool {
+        self.age.is_some_and(|age| age >= self.longest(rules))
+    }
+
+    /// How long the trade may be held.
+    fn longest(&self, rules: ShieldState) -> Duration {
         let max_hold = self.settings.max_hold;
-        let longest = if is_locked(rules) {
+        if is_locked(rules) {
             max_hold.max(self.extended())
         } else {
             max_hold
-        };
-        self.age.is_some_and(|age| age >= longest)
+        }
     }
 
     /// When the extension of the time stop ends.
@@ -674,6 +736,13 @@ impl<'a> View<'a> {
         let (entry, now) = self.entry.zip(self.price)?;
         Some((entry.micros().into(), now.price.micros().into()))
     }
+}
+
+/// The highest price that has lost this part of the entry price.
+fn stop_price(entry: Px, level: Pct) -> Option<Px> {
+    let left = ONE - i128::from(level.micros());
+    let price = (i128::from(entry.micros()) * left).div_euclid(ONE);
+    i64::try_from(price).ok().map(Px::from_micros)
 }
 
 /// The level of the hard stop, and what is said when the stored one is not valid (REQ-PRT-008).

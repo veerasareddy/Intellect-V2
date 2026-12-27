@@ -78,6 +78,7 @@ fn failed(error: impl Display) -> Failure {
 }
 
 fn main() -> ExitCode {
+    log::crashes();
     let args: Vec<PathBuf> = env::args_os().skip(1).map(PathBuf::from).collect();
     let (message, code) = match run(&args) {
         Ok(()) => return ExitCode::SUCCESS,
@@ -377,6 +378,11 @@ impl<W: Write + Send + 'static> Session<W> {
                     done => done.map(|()| "null".to_owned()),
                 }
             }
+            #[cfg(feature = "contract-suite")]
+            Some("crash") => {
+                crash(&call);
+                Ok("null".to_owned())
+            }
             _ => self.engine.dispatch(line),
         }
     }
@@ -461,6 +467,21 @@ impl<W: Write + Send + 'static> Session<W> {
         subscription.follow(current, write, subscribe, unsubscribe);
         written
     }
+}
+
+/// For the test of a crash (T-SEC-007): this thread or another one panics with the given text.
+#[cfg(feature = "contract-suite")]
+fn crash(call: &Value) {
+    let text = call.get("text").and_then(Value::as_str).unwrap_or_default();
+    let text = text.to_owned();
+    let panics = move || assert!(text.is_empty(), "{text}");
+    if call.get("on").and_then(Value::as_str) == Some("main") {
+        panics();
+    }
+    let crashed = thread::Builder::new()
+        .name("crash".to_owned())
+        .spawn(panics);
+    let _ = crashed.map(JoinHandle::join);
 }
 
 fn refused(problem: &str) -> Result<String, EngineError> {

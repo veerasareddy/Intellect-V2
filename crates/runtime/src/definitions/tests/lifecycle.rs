@@ -304,6 +304,50 @@ fn an_apply_needs_the_preview_of_this_very_draft() {
     desk.apply(CALL).unwrap();
 }
 
+/// The replay takes a while, and the owner can go on meanwhile. What they do to the draft counts more
+/// than the preview that ends after it, also when the body is the one of before.
+#[test]
+fn a_draft_that_changes_while_its_preview_runs_needs_another_one() {
+    let archived_and_restored = |desk: &mut Desk| {
+        desk.archive(CALL).unwrap();
+        desk.restore(CALL, Ok(())).unwrap();
+    };
+    let edited_and_back = |desk: &mut Desk| {
+        let before = desk.body(CALL);
+        edited(desk, CALL, 90);
+        desk.change(CALL, |body| *body = json!(before));
+    };
+    let another_one = |desk: &mut Desk| edited(desk, PUT, 90);
+    for (meanwhile, counts) in [
+        (&archived_and_restored as &dyn Fn(&mut Desk), false),
+        (&edited_and_back, false),
+        (&another_one, true),
+    ] {
+        let mut desk = Desk::new("meanwhile");
+        for id in [CALL, PUT] {
+            desk.made(template(id));
+        }
+        let draft = desk.own.to_preview(CALL).unwrap();
+        let hash = draft.hash;
+        meanwhile(&mut desk);
+        assert_eq!(desk.one(CALL).draft().unwrap().body_hash(), hash);
+        desk.own.was_previewed(draft);
+        let asked = || StudioApply {
+            id: CALL.to_owned(),
+            draft_hash: hex(&hash),
+            base_version: None,
+        };
+        let answer = desk.sent_apply(asked());
+        assert_eq!(answer.is_ok(), counts, "{answer:?}");
+        if !counts {
+            assert_eq!(refusal(answer)[0], "PREVIEW_REQUIRED");
+            let again = desk.own.to_preview(CALL).unwrap();
+            desk.own.was_previewed(again);
+            desk.sent_apply(asked()).unwrap();
+        }
+    }
+}
+
 /// Only a preview shows the owner what the draft would do (12 §9.5).
 #[test]
 fn a_check_of_the_draft_is_no_preview() {
@@ -470,7 +514,7 @@ fn a_scanner_that_cannot_be_read_is_repaired_on_its_own_instrument_only() {
 
 /// REQ-STU-014: only what starts to run is asked, with what the open trades need too.
 #[test]
-fn an_apply_and_a_resume_are_refused_when_the_provider_cannot_carry_the_plan() {
+fn t_stu_029_an_apply_and_a_resume_are_refused_when_the_provider_cannot_carry_the_plan() {
     let mut desk = with_a_strategy("capacity");
     let spy = "spy_move_put_5m";
     desk.made(template(spy));
@@ -508,6 +552,112 @@ fn an_apply_and_a_resume_are_refused_when_the_provider_cannot_carry_the_plan() {
     let asked = desk.shown(spy);
     let command = desk.send(asked);
     desk.own.resume(command, Ok(()), of(84), &held).unwrap();
+}
+
+/// The provider carries SPX and its options and nothing more. What is archived needs no room.
+#[test]
+fn t_stu_029_scenario_66_studio_capacity_refusal() {
+    let mut desk = with_a_strategy("capacity-archived");
+    let room = Capacity::Certified {
+        subscriptions: 82,
+        of_a_chain: 80,
+    };
+    let [spy, second] = ["spy_move_put_5m", "spy_move_call_5m"];
+    for id in [spy, second] {
+        desk.made(template(id));
+    }
+    let apply = LifecycleCommand::Apply;
+    let applied = |desk: &mut Desk, id: &str| {
+        let asked = desk.previewed(id);
+        let command = desk.send(asked);
+        desk.own.apply(command, Ok(()), room, &[])
+    };
+    applied(&mut desk, spy).unwrap();
+    // The first one keeps SPY, so a second one on it adds nothing.
+    applied(&mut desk, second).unwrap();
+    desk.change(second, |body| {
+        body["condition"]["members"][0]["look_at"] = json!("QQQ");
+        body["instrument"] = json!("QQQ");
+    });
+    let exceeded = json!(["SLOT_CAPACITY_EXCEEDED", {"capacity": 82, "in_use": 82, "added": 1}]);
+    let refused = unchanged_by(&mut desk, apply, second, |desk| applied(desk, second));
+    assert_eq!(refused, exceeded);
+    desk.archive(spy).unwrap();
+    applied(&mut desk, second).unwrap();
+
+    // A tree that is deeper than the catalogue allows.
+    desk.change(second, |body| {
+        let mut tree = body["condition"].take();
+        for _ in 0..9 {
+            tree = json!({"group": "ALL", "members": [tree]});
+        }
+        body["condition"] = tree;
+    });
+    let refused = unchanged_by(&mut desk, apply, second, |desk| applied(desk, second));
+    assert_eq!(refused[0], "CONFIG_VALIDATION_FAILED", "{refused}");
+    let problem = refused[1]["problems"][0]["problem"].as_str().unwrap();
+    assert!(problem.chars().any(|one| one.is_ascii_digit()), "{problem}");
+}
+
+/// A strategy is tried out with its scanners as they run, and not as their drafts would.
+#[test]
+fn t_stu_012_a_preview_takes_the_draft_and_the_versions_in_force_that_it_hears() {
+    let mut desk = with_a_strategy("to-preview");
+    let members = |found: &ToPreview| {
+        let members = found.plan.activated().unwrap().members.iter();
+        let mut members: Vec<_> = members
+            .map(|it| (it.id.to_string(), it.version.get(), it.paused))
+            .collect();
+        members.sort();
+        members
+    };
+    let of = |id: &str, version| (id.to_owned(), version, false);
+    let taken = |desk: &Desk, id: &str| {
+        desk.own
+            .to_preview(id)
+            .map_err(|it| refusal(Err::<(), _>(it)))
+    };
+    edited(&mut desk, CALL, 90);
+    let found = taken(&desk, BOTH).unwrap();
+    assert_eq!(members(&found), [of(BOTH, 2), of(CALL, 2), of(PUT, 2)]);
+    assert_eq!(
+        (found.plan.scanners().len(), found.plan.strategies().len()),
+        (2, 1)
+    );
+    assert_eq!(found.hash, desk.one(BOTH).applied().unwrap().body_hash());
+    assert!(found.notes.is_empty());
+    // The draft of the scanner alone, and nothing that hears it.
+    let found = taken(&desk, CALL).unwrap();
+    assert_eq!(members(&found), [of(CALL, 3)]);
+    assert_eq!(
+        (found.plan.scanners().len(), found.plan.strategies().len()),
+        (1, 0)
+    );
+    assert_eq!(found.hash, desk.one(CALL).draft().unwrap().body_hash());
+
+    // A paused scanner is replayed all the same, and the owner is told.
+    desk.pause(PUT).unwrap();
+    desk.change(BOTH, |body| body["cooldown_minutes"] = json!(30));
+    let found = taken(&desk, BOTH).unwrap();
+    assert_eq!(members(&found), [of(BOTH, 3), of(CALL, 2), of(PUT, 2)]);
+    assert_eq!(found.plan.scanners().len(), 2);
+    let name = &desk.one(PUT).name;
+    let [note] = &found.notes[..] else {
+        panic!("{:?}", found.notes);
+    };
+    assert!(
+        note.starts_with(&format!("The scanner \"{name}\" is paused.")),
+        "{note}"
+    );
+
+    // What an apply would refuse is not tried out.
+    desk.change(CALL, |body| body["cooldown_seconds"] = json!(0));
+    let refused = taken(&desk, CALL).err().unwrap();
+    assert_eq!(refused[0], "CONFIG_VALIDATION_FAILED");
+    assert_eq!(refused[1]["problems"][0]["field"], "cooldown_seconds");
+    assert_eq!(taken(&desk, "none").err().unwrap()[0], "UNKNOWN_ID");
+    desk.archive(BOTH).unwrap();
+    assert_eq!(taken(&desk, BOTH).err().unwrap()[0], "DEFINITION_ARCHIVED");
 }
 
 /// A strategy waits while this build cannot read a scanner that it hears. The repair of that scanner

@@ -50,7 +50,7 @@ pub fn open<E: Error + Send + Sync + 'static>(
     let update = Update {
         dir,
         build,
-        migrations: MAIN,
+        migrations: &MAIN,
         before: &|step| {
             // The first step of the copy.
             if step == Step::MakeFolder {

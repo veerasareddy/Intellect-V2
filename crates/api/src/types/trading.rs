@@ -393,12 +393,46 @@ pub struct PositionsChanged {
     pub unassigned: Vec<UnassignedSale>,
 }
 
+/// An option, or the words for what is held instead. Exactly one of the two is `null`, and both only
+/// of a trade that has no order yet.
+#[derive(Debug, Serialize, TS)]
+pub struct HeldContract {
+    contract: Option<OptionContract>,
+    // Shares that were delivered, or the contract as the venue names it.
+    other_contract: Option<String>,
+}
+
+impl HeldContract {
+    pub fn option(contract: ContractId) -> Self {
+        Self {
+            contract: Some(contract.into()),
+            other_contract: None,
+        }
+    }
+
+    pub fn other(words: String) -> Self {
+        Self {
+            contract: None,
+            other_contract: Some(words),
+        }
+    }
+
+    pub const fn none() -> Self {
+        Self {
+            contract: None,
+            other_contract: None,
+        }
+    }
+}
+
 /// What one trade holds of a contract: its own share of what the account has (05 §1). A command
 /// names it by its trade. What is not known is `null`.
 #[derive(Debug, Serialize, TS)]
 pub struct Position {
     pub trade_id: Id<TradeId>,
-    pub contract: OptionContract,
+    #[serde(flatten)]
+    pub held: HeldContract,
+    pub side: PositionSide,
     pub route: OrderRoute,
     pub book: Word<Book>,
     pub origin: Word<TradeOrigin>,
@@ -409,7 +443,7 @@ pub struct Position {
     pub avg_cost: Option<Text<Px>>,
     pub cost: Option<Amount>,
     pub quote: ContractQuote,
-    // Both at the bid.
+    // Both at the bid. `null` for a short, which nobody can close at the bid.
     pub value: Option<Amount>,
     pub pnl: Option<Amount>,
     pub pnl_pct: Option<Text<Pct>>,
@@ -439,23 +473,30 @@ pub struct PositionTotals {
     pub value: Option<Amount>,
     pub net_pnl: Option<Amount>,
     pub if_targets_fill: Option<Amount>,
+    // `null` when it is unknown, or when it has no bound because one of the positions is a short. The
+    // `side` of the positions tells which.
     pub max_loss: Option<Amount>,
     // The gain if the targets fill for each dollar that can be lost.
     pub reward_to_risk: Option<Text<Reading>>,
 }
 
-/// A sale at the broker that more than one trade could own. It stands here until
-/// `positions.assign_execution` answers it (13 §1).
+/// An execution at the broker that no trade owns. A sale that more than one trade could own stands
+/// here until `positions.assign_execution` answers it (13 §1).
 #[derive(Debug, Serialize, TS)]
 pub struct UnassignedSale {
     // Whole, because the answer has to send it back.
     pub exec_key: Id<ExecKey>,
     pub account: Masked<AccountRef>,
-    pub contract: OptionContract,
+    #[serde(flatten)]
+    pub held: HeldContract,
+    // A purchase belongs to no trade that is there, so nobody can assign it.
+    pub side: Word<Side>,
     pub at: String,
     // What no trade owns yet.
     pub qty: Text<NonZeroU32>,
-    pub px: Text<Px>,
+    // `null` when the broker has not said it, as at an end at expiry.
+    pub px: Option<Text<Px>>,
+    // Those that hold the contract. Empty for a purchase.
     pub trades: Vec<Id<TradeId>>,
 }
 
@@ -527,7 +568,8 @@ pub struct PositionShield {
     pub shield: Word<Shield>,
     pub state: Word<ShieldState>,
     pub hard_stop_px: Option<Text<Px>>,
-    // `null` when no rule is left.
+    // `null` when no rule is left, while an exit runs, and when nobody knows how long the session
+    // was open since the entry: none or not known, so a page shows "—".
     pub next: Option<NextRule>,
 }
 
@@ -607,6 +649,9 @@ pub struct ExitWait {
     pub order_id: Option<Id<OrderId>>,
     // Nobody but the owner can end that order, at the broker.
     pub only_owner_can_end: bool,
+    // The broker has not named the position since a start or a reconnect. A flatten then says so
+    // too (13 §5c).
+    pub position_unconfirmed: bool,
 }
 
 /// The body of `positions.limit_exit`. The order is for the whole open quantity.
@@ -688,7 +733,8 @@ pub struct Trades {
 #[derive(Debug, Serialize, TS)]
 pub struct Trade {
     pub trade_id: Id<TradeId>,
-    pub contract: Option<OptionContract>,
+    #[serde(flatten)]
+    pub held: HeldContract,
     pub route: OrderRoute,
     pub book: Word<Book>,
     pub origin: Word<TradeOrigin>,
@@ -965,7 +1011,8 @@ pub struct StatsSummary {
     pub best: Amount,
     pub worst: Amount,
     pub avg_hold_s: u64,
-    // The most wins, and the most losses, one after the other.
+    // The most wins, and the most losses, one after the other. A trade with a result of 0 ends
+    // either.
     pub win_streak: u32,
     pub loss_streak: u32,
     // How deep the curve fell from a peak, and how far it is below its peak now.
@@ -1278,6 +1325,7 @@ pub(crate) fn declarations(cfg: &Config) -> Vec<String> {
         OrderTrace::decl(cfg),
         Positions::decl(cfg),
         PositionsChanged::decl(cfg),
+        HeldContract::decl(cfg),
         Position::decl(cfg),
         PositionTotals::decl(cfg),
         UnassignedSale::decl(cfg),
@@ -1842,7 +1890,8 @@ mod tests {
     fn position() -> Position {
         Position {
             trade_id: id(TRADE),
-            contract: OPTION.parse::<ContractId>().unwrap().into(),
+            held: HeldContract::option(OPTION.parse().unwrap()),
+            side: PositionSide::Long,
             route: ACCOUNT.parse::<AccountRef>().unwrap().into(),
             book: Word(Book::Paper),
             origin: Word(TradeOrigin::Strategy),
@@ -1887,6 +1936,7 @@ mod tests {
                     reason: not_ready(),
                     order_id: Some(id(ORDER)),
                     only_owner_can_end: true,
+                    position_unconfirmed: true,
                 }),
                 next_try_ts_ns: Some(TsNs(1_762_960_000_000_000_000)),
                 next_try: Some(AT.to_owned()),
@@ -1950,10 +2000,11 @@ mod tests {
         let sale = UnassignedSale {
             exec_key: id("ibkr:paper:DU1234567:0000e0d5.6730f1a2.01:1"),
             account: Masked(ACCOUNT.parse().unwrap()),
-            contract: OPTION.parse::<ContractId>().unwrap().into(),
+            held: HeldContract::option(OPTION.parse().unwrap()),
+            side: Word(Side::Sell),
             at: AT.to_owned(),
             qty: Text("3".parse().unwrap()),
-            px: px("4.85"),
+            px: Some(px("4.85")),
             trades: vec![id(TRADE)],
         };
         let contract = json!({
@@ -1969,7 +2020,8 @@ mod tests {
             written.unwrap(),
             json!({
                 "positions": [{
-                    "trade_id": TRADE, "contract": contract,
+                    "trade_id": TRADE, "contract": contract, "other_contract": null,
+                    "side": "LONG",
                     "route": {
                         "manual_route": "ACCOUNT", "destination": "ibkr:paper:••••4567",
                         "real_money": false,
@@ -1999,7 +2051,7 @@ mod tests {
                         "step": "HELD", "reason": "HARD_STOP", "round": 2,
                         "waits_for": {
                             "reason_code": code, "message": message, "order_id": ORDER,
-                            "only_owner_can_end": true,
+                            "only_owner_can_end": true, "position_unconfirmed": true,
                         },
                         "next_try_ts_ns": 1_762_960_000_000_000_000_i64, "next_try": AT,
                         "stop_stands": false,
@@ -2009,8 +2061,8 @@ mod tests {
                 "totals": written_totals(),
                 "unassigned": [{
                     "exec_key": "ibkr:paper:DU1234567:0000e0d5.6730f1a2.01:1",
-                    "account": "ibkr:paper:••••4567", "contract": contract, "at": AT,
-                    "qty": "3", "px": "4.85", "trades": [TRADE],
+                    "account": "ibkr:paper:••••4567", "contract": contract,
+                    "other_contract": null, "side": "SELL", "at": AT, "qty": "3", "px": "4.85", "trades": [TRADE],
                 }],
             })
         );
@@ -2052,6 +2104,17 @@ mod tests {
                 "unassigned": [],
             })
         );
+
+        let short = Position {
+            held: HeldContract::other("SPY shares that were delivered".to_owned()),
+            side: PositionSide::Short,
+            ..position()
+        };
+        let written = to_value(short).unwrap();
+        assert_eq!(written["contract"], Value::Null);
+        let other = &written["other_contract"];
+        assert_eq!(other, "SPY shares that were delivered");
+        assert_eq!(written["side"], "SHORT");
 
         let shield = PositionShield {
             shield: Word(Shield::Day),
@@ -2283,7 +2346,7 @@ mod tests {
     fn trade() -> Trade {
         Trade {
             trade_id: id(TRADE),
-            contract: Some(OPTION.parse::<ContractId>().unwrap().into()),
+            held: HeldContract::option(OPTION.parse().unwrap()),
             route: OrderRoute::Sim,
             book: Word(Book::Dry),
             origin: Word(TradeOrigin::Strategy),
@@ -2327,6 +2390,7 @@ mod tests {
                     "contract_id": OPTION, "instrument": "SPX", "expiry": "20261112",
                     "strike": "5900.00", "side": "CALL",
                 },
+                "other_contract": null,
                 "route": {"manual_route": "SIM"}, "book": "DRY", "origin": "STRATEGY",
                 "strategy": {"id": "spx-trend", "version": 3, "name": "SPX trend"},
                 "scanner": {"id": "ema-cross", "version": 1, "name": "EMA cross"},
@@ -2344,7 +2408,7 @@ mod tests {
     #[test]
     fn t_api_154_what_a_trade_does_not_have_yet_is_null() {
         let planned = Trade {
-            contract: None,
+            held: HeldContract::none(),
             origin: Word(TradeOrigin::External),
             strategy: None,
             scanner: None,
@@ -2368,7 +2432,7 @@ mod tests {
         assert_eq!(
             to_value(planned).unwrap(),
             json!({
-                "trade_id": TRADE, "contract": null,
+                "trade_id": TRADE, "contract": null, "other_contract": null,
                 "route": {"manual_route": "SIM"}, "book": "DRY", "origin": "EXTERNAL",
                 "strategy": null, "scanner": null, "decision_id": null, "continues": null,
                 "config_version": 7, "vix_at_entry": null, "state": "PLANNED",
@@ -2900,6 +2964,7 @@ mod tests {
             reason: not_ready(),
             order_id: None,
             only_owner_can_end: false,
+            position_unconfirmed: false,
         };
         let shown = to_value(wait).unwrap();
         assert_eq!(shown.get("order_id"), Some(&Value::Null));
@@ -2953,7 +3018,7 @@ mod tests {
         assert_eq!(
             ExitWait::decl(cfg),
             "type ExitWait = { order_id: string | null, only_owner_can_end: boolean, \
-             reason_code: string, message: string, };"
+             position_unconfirmed: boolean, reason_code: string, message: string, };"
         );
         let exit = RunningExit::decl(cfg);
         assert!(exit.contains(" next_try_ts_ns: number | null, "), "{exit}");

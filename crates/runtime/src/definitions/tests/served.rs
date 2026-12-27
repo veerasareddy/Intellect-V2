@@ -155,6 +155,16 @@ impl Walk {
             let row = self.page.entry(id.to_owned()).or_insert_with(|| json!({}));
             for field in IN_BOTH {
                 match told.get(field) {
+                    // An apply ends the draft, and what is paused stays so (19 §5).
+                    None if state == "APPLIED" && field == "draft_version" => {
+                        row[field] = Value::Null;
+                    }
+                    None if state == "APPLIED" && field == "open_trades" => {}
+                    Some(_) if state == "APPLIED" && field == "state" => {
+                        if row[field] == "DRAFT" {
+                            row[field] = json!("ACTIVE");
+                        }
+                    }
                     _ if field == "state" && state == "RENAMED" => {}
                     // These two say what became of a command, and change nothing.
                     _ if ["REJECTED", "VALIDATED"].contains(&state.as_str()) => {

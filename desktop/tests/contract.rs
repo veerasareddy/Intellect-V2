@@ -582,6 +582,66 @@ fn t_apireq_010_topic_bars_shell() -> Result<(), Failure> {
 }
 
 #[test]
+fn t_apireq_010_positions_list_shell() -> Result<(), Failure> {
+    contract_suite::trades::t_api_037_positions_list::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_trades_list_shell() -> Result<(), Failure> {
+    contract_suite::trades::t_api_042_trades_list::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_trades_get_shell() -> Result<(), Failure> {
+    contract_suite::trades::t_api_043_trades_get::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_trades_timeline_shell() -> Result<(), Failure> {
+    contract_suite::trades::t_api_044_trades_timeline::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_trades_study_shell() -> Result<(), Failure> {
+    contract_suite::trades::t_api_115_trades_study::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_receipts_get_shell() -> Result<(), Failure> {
+    contract_suite::trades::t_api_045_receipts_get::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_portfolio_summary_shell() -> Result<(), Failure> {
+    contract_suite::trades::t_api_046_portfolio_summary::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_topic_orders_shell() -> Result<(), Failure> {
+    contract_suite::trades::t_api_150_topic_orders::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_topic_positions_shell() -> Result<(), Failure> {
+    contract_suite::trades::t_api_151_topic_positions::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_topic_protection_shell() -> Result<(), Failure> {
+    contract_suite::trades::t_api_153_topic_protection::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_topic_trades_shell() -> Result<(), Failure> {
+    contract_suite::trades::t_api_154_topic_trades::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_topic_receipts_shell() -> Result<(), Failure> {
+    contract_suite::trades::t_api_155_topic_receipts::<Shell>()
+}
+
+#[test]
 fn t_apireq_010_studio_catalogue_shell() -> Result<(), Failure> {
     contract_suite::studio::t_api_098_studio_catalogue::<Shell>()
 }
@@ -629,6 +689,16 @@ fn t_apireq_010_studio_discard_draft_shell() -> Result<(), Failure> {
 #[test]
 fn t_apireq_010_studio_validate_shell() -> Result<(), Failure> {
     contract_suite::studio::t_api_105_studio_validate::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_studio_preview_shell() -> Result<(), Failure> {
+    contract_suite::studio::t_api_106_studio_preview::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_studio_apply_shell() -> Result<(), Failure> {
+    contract_suite::studio::t_api_107_studio_apply::<Shell>()
 }
 
 #[test]
@@ -849,7 +919,7 @@ fn wrong_requests(command: &str) -> Vec<(Value, &'static str)> {
         "safety_resume" => (envelope(1, json!({"reauth": {}})), "body"),
         "subscribe" => (json!({"op": "subscribe", "topics": "config"}), "request"),
         "unsubscribe" => (
-            json!({"op": "unsubscribe", "topics": ["orders"]}),
+            json!({"op": "unsubscribe", "topics": ["wealth"]}),
             "request",
         ),
         "heartbeat" => (json!({"op": "heartbeat", "more": 1}), "request"),
@@ -1122,10 +1192,11 @@ fn t_api_005_until_the_engine_runs_the_page_hears_what_happens_to_the_data_and_n
         };
         let owner = json!({"state": "PRESENT", "earlier_install": false});
         let ready = json!({"data_state": "READY", "owner": owner});
-        assert_eq!(
-            serde_json::from_str::<Value>(&ended.unwrap()).unwrap(),
-            ready
-        );
+        let mut ended: Value = serde_json::from_str(&ended.unwrap()).unwrap();
+        // Those of the calendar now.
+        let sessions = ended.as_object_mut().unwrap().remove("sessions").unwrap();
+        assert_eq!(sessions["instruments"].as_array().unwrap().len(), 4);
+        assert_eq!(ended, ready);
         assert_eq!(page.ask("system_version", json!({})), version);
         page.subscribe();
         assert_eq!(page.next_step(), ("snapshot".to_owned(), 0));
@@ -1226,6 +1297,26 @@ fn t_sec_001_a_store_that_hangs_holds_neither_the_bridge_nor_the_kill_switch_nor
     assert!(held.try_recv().is_err(), "the store still holds it");
     drop(turn);
     answer(&held).unwrap_err();
+}
+
+/// A preview replays whole days, and the owner can want the kill switch meanwhile.
+#[test]
+fn t_api_106_no_other_call_waits_for_a_preview() {
+    let (spy, arrivals, open) = Spy::new();
+    let page = Page::new(bridge(spy.clone()));
+    let send = |command: &str, request: Value| {
+        page.send(command, InvokeBody::Json(json!({"request": request})))
+    };
+    let preview = send("studio_preview", envelope(1, json!({"id": "x"})));
+    arrivals.recv_timeout(LIMIT).unwrap();
+    let kill = send("mode_set_kill_switch", good("mode_set_kill_switch"));
+    arrivals.recv_timeout(LIMIT).unwrap();
+    let call = spy.calls().last().cloned().unwrap();
+    assert!(call.contains("mode.set_kill_switch"), "{call}");
+    drop(open);
+    for answers in [&preview, &kill] {
+        assert_eq!(answer(answers).as_deref(), Ok("{}"));
+    }
 }
 
 /// The call before them waits for a journal that hangs, for example. "Quit anyway" has to get past it.
@@ -1936,4 +2027,64 @@ fn each_topic_that_a_page_follows_again_after_a_new_sign_in_begins_at_once() {
     // Nothing begins a second time.
     assert_eq!(waiting(&page), []);
     engine.shutdown().unwrap();
+}
+
+#[test]
+fn t_apireq_010_scanners_list_shell() -> Result<(), Failure> {
+    contract_suite::decisions::t_api_054_scanners_list::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_signals_tape_shell() -> Result<(), Failure> {
+    contract_suite::decisions::t_api_129_signals_tape::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_decisions_list_shell() -> Result<(), Failure> {
+    contract_suite::decisions::t_api_055_decisions_list::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_decisions_get_shell() -> Result<(), Failure> {
+    contract_suite::decisions::t_api_056_decisions_get::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_topic_decisions_shell() -> Result<(), Failure> {
+    contract_suite::decisions::t_api_158_topic_decisions::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_topic_scanners_shell() -> Result<(), Failure> {
+    contract_suite::decisions::t_api_159_topic_scanners::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_stats_single_shell() -> Result<(), Failure> {
+    contract_suite::summary::t_api_057_stats_single::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_portfolio_growth_shell() -> Result<(), Failure> {
+    contract_suite::summary::t_api_047_portfolio_growth::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_dashboard_summary_shell() -> Result<(), Failure> {
+    contract_suite::summary::t_api_061_dashboard_summary::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_risk_settings_shell() -> Result<(), Failure> {
+    contract_suite::summary::t_api_130_risk_settings::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_venues_list_shell() -> Result<(), Failure> {
+    contract_suite::summary::t_api_013_venues_list::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_topic_risk_shell() -> Result<(), Failure> {
+    contract_suite::summary::t_api_185_topic_risk::<Shell>()
 }

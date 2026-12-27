@@ -270,6 +270,14 @@ impl Trades {
         self.sync.lacks.list
     }
 
+    /// Whether it is the position that an exit still has to hear, and not first the connection.
+    pub(super) fn exit_lacks_the_position(&self, share: &AllocationId) -> bool {
+        let exit = self.exits.get(&share.trade_id);
+        !self.is_cut_off()
+            && !exit.is_some_and(|exit| exit.is_confirmed)
+            && self.lacks_the_position(&share.exposure)
+    }
+
     fn lacks_the_position(&self, exposure: &ExposureKey) -> bool {
         self.sync.lacks.positions || self.sync.unnamed.contains(exposure)
     }
