@@ -15,7 +15,7 @@ use api::ops::market::{contract, instrument, underlying};
 use api::ops::transport::Topic;
 use api::types::market as page;
 use api::types::market::{
-    ChainOption, ChainStrike, ChartBars, InstrumentQuote, Momentum, OptionChain,
+    ChainOption, ChainStrike, ChartBars, InstrumentQuote, Momentum, OptionChain, PlayerState,
 };
 use api::types::text::{Text, Word};
 use intellect_core::contract::{ContractId, ExpiryDate, Right};
@@ -275,6 +275,7 @@ enum Shown {
     Quote(QuoteShown),
     Chain(ChainShown),
     Chart(Chart),
+    Player(PlayerState),
 }
 
 #[derive(Serialize)]
@@ -283,16 +284,26 @@ enum Message {
     Quote(InstrumentQuote),
     Chain(OptionChain),
     Chart(Box<ChartBars>),
+    Player(PlayerState),
 }
 
 impl Shown {
     /// Refuses what the query of the same thing refuses.
-    fn of(topic: &Topic, registry: &Arc<Registry>, books: Option<&Books>) -> Result<Self, Refusal> {
+    fn of(
+        topic: &Topic,
+        registry: &Arc<Registry>,
+        books: Option<&Books>,
+        player: &PlayerState,
+    ) -> Result<Self, Refusal> {
         match topic {
             // The engine asks others for these.
-            Topic::Config | Topic::Mode | Topic::Safety | Topic::Studio => {
-                Err(Refusal::unknown_id("topic", topic.to_string()))
-            }
+            Topic::System
+            | Topic::Config
+            | Topic::Mode
+            | Topic::Safety
+            | Topic::Studio
+            | Topic::Events => Err(Refusal::unknown_id("topic", topic.to_string())),
+            Topic::Player => Ok(Self::Player(player.clone())),
             Topic::Quotes(symbol) => Ok(Self::Quote(QuoteShown::of(books, instrument(symbol)?))),
             Topic::Chain(symbol, expiry) => {
                 ChainShown::asked(books, underlying(symbol)?, *expiry).map(Self::Chain)
@@ -309,9 +320,10 @@ impl Shown {
         }
     }
 
-    /// The same as the books say it now, or `None` when they say nothing else.
-    fn again(&self, books: Option<&Books>) -> Option<Self> {
+    /// The same as the books and the player say it now, or `None` when they say nothing else.
+    fn again(&self, books: Option<&Books>, player: &PlayerState) -> Option<Self> {
         match self {
+            Self::Player(state) => (state != player).then(|| Self::Player(player.clone())),
             Self::Quote(quote) => {
                 let new = QuoteShown::of(books, quote.instrument);
                 (new != *quote).then_some(Self::Quote(new))
@@ -329,6 +341,7 @@ impl Shown {
             Self::Quote(quote) => Message::Quote(quote.message(now)),
             Self::Chain(chain) => Message::Chain(chain.message(now)),
             Self::Chart(chart) => Message::Chart(Box::new(chart.newest())),
+            Self::Player(state) => Message::Player(state.clone()),
         }
     }
 
@@ -381,19 +394,20 @@ impl Topics {
         topic: Topic,
         registry: &Arc<Registry>,
         books: Option<&Books>,
+        player: &PlayerState,
         now: TsNs,
     ) -> Result<Subscription, Refusal> {
         let (publisher, shown) = match self.published.entry(topic) {
             Entry::Occupied(topic) => topic.into_mut(),
             Entry::Vacant(place) => {
-                let shown = Shown::of(place.key(), registry, books)?;
+                let shown = Shown::of(place.key(), registry, books, player)?;
                 let publisher = Publisher::new(place.key().to_string());
                 place.insert((publisher, shown))
             }
         };
         // Nobody looked at the books for this topic while it had no subscriber.
         if publisher.has_nobody()
-            && let Some(new) = shown.again(books)
+            && let Some(new) = shown.again(books, player)
         {
             *shown = new;
         }
@@ -420,9 +434,9 @@ impl Topics {
     }
 
     /// Says what has changed. Without books nothing is known any more.
-    pub(super) fn publish(&mut self, books: Option<&Books>, now: TsNs) {
+    pub(super) fn publish(&mut self, books: Option<&Books>, player: &PlayerState, now: TsNs) {
         for topic in self.published.values_mut() {
-            publish(topic, books, now);
+            publish(topic, books, player, now);
         }
     }
 
@@ -430,16 +444,22 @@ impl Topics {
     pub(super) fn publish_quote(&mut self, of: InstrumentId, books: &Books, now: TsNs) {
         let topic = self.published.get_mut(&Topic::Quotes(of.to_string()));
         if let Some(topic) = topic {
-            publish(topic, Some(books), now);
+            // No quote says anything of the player.
+            publish(topic, Some(books), &PlayerState::default(), now);
         }
     }
 }
 
-fn publish((publisher, shown): &mut (Publisher, Shown), books: Option<&Books>, now: TsNs) {
+fn publish(
+    (publisher, shown): &mut (Publisher, Shown),
+    books: Option<&Books>,
+    player: &PlayerState,
+    now: TsNs,
+) {
     if publisher.has_nobody() {
         return;
     }
-    if let Some(new) = shown.again(books) {
+    if let Some(new) = shown.again(books, player) {
         // A delta of a chart cannot say that bars are gone.
         if books.is_none() || new.has_lost_bars_of(shown) {
             publisher.snapshot_to_all(now, new.message(now));

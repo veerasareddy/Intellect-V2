@@ -3,7 +3,7 @@
 
 use crate::definitions::{self, OutOfPlace};
 use crate::engine::tests::{
-    NO_DAY, NOW, Temp, break_reader, call, clock, command, id, on_the_definitions, send, start_on,
+    NOW, Temp, break_reader, call, clock, command, id, on_the_definitions, send, start,
     stop_journal,
 };
 use crate::engine::{Engine, EngineError, StartError, Subscription};
@@ -16,7 +16,7 @@ const SPY: &str = "spy_move_put_5m";
 
 fn started(test: &str) -> (Engine, Temp) {
     let temp = Temp::new(test);
-    (start_on(NO_DAY, &temp, 7, clock()).unwrap(), temp)
+    (start(&temp, 7, clock()).unwrap(), temp)
 }
 
 fn from_template(n: u32, template: &str) -> String {
@@ -99,7 +99,7 @@ fn the_topics_of_the_settings_and_of_the_studio_have_nothing_of_each_other() {
 fn a_session_that_is_over_hears_no_change() {
     let temp = Temp::new("studio-over");
     let clock = clock();
-    let engine = start_on(NO_DAY, &temp, 7, clock.clone()).unwrap();
+    let engine = start(&temp, 7, clock.clone()).unwrap();
     let studio = engine.subscribe(Topic::Studio).unwrap();
     next(&studio);
     let after = 13 * 3_600 * 1_000_000_000;
@@ -131,7 +131,7 @@ fn a_command_that_comes_again_does_nothing_and_has_its_first_answer() {
     assert_eq!(list(&engine), shown);
     assert_quiet(&studio);
     engine.shutdown().unwrap();
-    let engine = start_on(NO_DAY, &temp, 8, clock()).unwrap();
+    let engine = start(&temp, 8, clock()).unwrap();
     assert_eq!(list(&engine), shown);
     assert_eq!(commands(&engine), answers);
     assert_eq!(list(&engine), shown);

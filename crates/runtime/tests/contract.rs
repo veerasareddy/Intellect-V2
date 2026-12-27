@@ -16,7 +16,8 @@ use api::ops::transport::{OneTopic, Topic, TopicCall, TopicList};
 use contract_suite::{Failure, Transport};
 use memory_store::MemoryStore;
 use runtime::engine::{
-    DataDir, Engine, EngineError, RandomIds, SubscriberId, Subscription, SystemClock,
+    DataDir, Engine, EngineError, InstanceLock, RandomIds, Starting, SubscriberId, Subscription,
+    SystemClock,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -43,11 +44,25 @@ struct InProcess {
     /// Of every subscription there was, so an event that comes too late is seen.
     events: Receiver<String>,
     to_events: Sender<String>,
+    clock: Arc<SystemClock>,
+    store: Arc<MemoryStore>,
     /// After the engine, so that its files are closed when they are removed.
-    _dir: Temp,
+    dir: Temp,
 }
 
 impl InProcess {
+    /// What the host does after a Restart, a LOAD and a LEAVE. The subscriptions end with their engine.
+    fn restart(&mut self) -> Result<(), Box<dyn Error>> {
+        let restart = self.engine.shutdown_for_restart();
+        self.subscriptions.clear();
+        let data = DataDir::open(Some(&self.dir.0))?;
+        let lock = InstanceLock::take(&data)?;
+        let (clock, store) = (self.clock.clone(), self.store.clone());
+        let (starting, ids) = (Starting::default(), Box::new(RandomIds));
+        self.engine = Engine::start_locked(lock, &starting, &data, clock, ids, store, restart)?;
+        Ok(())
+    }
+
     fn transport(&mut self, call: Value) -> Result<(), EngineError> {
         let read = read_request(call.clone());
         let name = call["op"].as_str().unwrap();
@@ -88,18 +103,25 @@ impl Transport for InProcess {
         let clock = Arc::new(SystemClock::start());
         let store = Arc::new(MemoryStore::default());
         let (to_events, events) = channel();
+        let engine = Engine::start(&data, clock.clone(), Box::new(RandomIds), store.clone())?;
         Ok(Self {
-            engine: Engine::start(&data, clock, Box::new(RandomIds), store)?,
+            engine,
             subscriptions: BTreeMap::new(),
             events,
             to_events,
-            _dir: dir,
+            clock,
+            store,
+            dir,
         })
     }
 
     fn request(&mut self, operation: &str, request: &str) -> Result<String, Box<dyn Error>> {
         let request = format!(r#"{{"op":"{operation}","request":{request}}}"#);
-        Ok(self.engine.dispatch(&request)?)
+        let answer = self.engine.dispatch(&request)?;
+        if self.engine.waits_for_stop() && self.engine.restart_asked() {
+            self.restart()?;
+        }
+        Ok(answer)
     }
 
     fn call(&mut self, call: &str) -> Result<String, Box<dyn Error>> {
@@ -137,6 +159,21 @@ fn t_api_005_system_status_in_process() -> Result<(), Failure> {
 #[test]
 fn t_api_180_owner_confirm_recovery_code_in_process() -> Result<(), Failure> {
     contract_suite::t_api_180_owner_confirm_recovery_code::<InProcess>()
+}
+
+#[test]
+fn t_api_175_owner_set_password_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_175_owner_set_password::<InProcess>()
+}
+
+#[test]
+fn t_api_176_owner_recover_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_176_owner_recover::<InProcess>()
+}
+
+#[test]
+fn t_api_177_owner_new_recovery_code_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_177_owner_new_recovery_code::<InProcess>()
 }
 
 #[test]
@@ -232,6 +269,31 @@ fn t_api_122_safety_resume_in_process() -> Result<(), Failure> {
 #[test]
 fn t_api_145_topic_safety_in_process() -> Result<(), Failure> {
     contract_suite::t_api_145_topic_safety::<InProcess>()
+}
+
+#[test]
+fn t_api_007_system_restart_in_process() -> Result<(), Failure> {
+    contract_suite::stop::t_api_007_system_restart::<InProcess>()
+}
+
+#[test]
+fn t_api_008_system_shutdown_in_process() -> Result<(), Failure> {
+    contract_suite::stop::t_api_008_system_shutdown::<InProcess>()
+}
+
+#[test]
+fn t_api_008_a_quit_before_the_owner_exists_in_process() -> Result<(), Failure> {
+    contract_suite::stop::t_api_008_a_quit_before_the_owner_exists::<InProcess>()
+}
+
+#[test]
+fn t_api_169_system_answer_stop_in_process() -> Result<(), Failure> {
+    contract_suite::stop::t_api_169_system_answer_stop::<InProcess>()
+}
+
+#[test]
+fn t_api_143_topic_system_in_process() -> Result<(), Failure> {
+    contract_suite::stop::t_api_143_topic_system::<InProcess>()
 }
 
 #[test]
@@ -377,6 +439,26 @@ fn t_api_112_studio_restore_in_process() -> Result<(), Failure> {
 #[test]
 fn t_api_160_topic_studio_in_process() -> Result<(), Failure> {
     contract_suite::studio::t_api_160_topic_studio::<InProcess>()
+}
+
+#[test]
+fn t_api_139_player_sessions_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_139_player_sessions::<InProcess>()
+}
+
+#[test]
+fn t_api_140_player_control_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_140_player_control::<InProcess>()
+}
+
+#[test]
+fn t_api_167_topic_player_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_167_topic_player::<InProcess>()
+}
+
+#[test]
+fn t_api_157_topic_events_in_process() -> Result<(), Failure> {
+    contract_suite::t_api_157_topic_events::<InProcess>()
 }
 
 #[test]

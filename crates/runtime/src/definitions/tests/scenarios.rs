@@ -82,6 +82,7 @@ impl Studio {
             Box::new(RandomIds),
             SharedSession::new(Arc::clone(&clock) as _, in_force.clone()),
             Registry::shipped().unwrap(),
+            false,
         );
         let own = Definitions::start(
             &self.data,

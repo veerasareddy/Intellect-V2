@@ -79,7 +79,7 @@ fn t_fsm_097_the_right_password_ends_it_once_and_a_restart_agrees() {
     let start = || {
         let ids = Box::new(SeededIds::new(7));
         let store = Arc::clone(&store);
-        let engine = Engine::start_as(None, NO_DAY, &temp.0, clock(), ids, store).unwrap();
+        let engine = Engine::start_as(None, &temp.0, clock(), ids, store).unwrap();
         engine.core.ask(Core::open_session).unwrap();
         engine
     };
@@ -253,8 +253,36 @@ fn t_a_005_every_command_of_this_build_works_while_the_platform_is_not_ready() {
                 let login = super::send(&engine, &command(100, "session.login", login));
                 send(json!({"recovery_code": login["recovery_code"]}))
             }
+            "owner.set_password" => send(json!({
+                "password": PASSWORD, "password_again": PASSWORD, "reauth": {"password": PASSWORD}
+            })),
+            "owner.recover" => {
+                // The code that counts is known to the one who asks for a new one.
+                let new = command(105, "owner.new_recovery_code", with(PASSWORD));
+                let code = super::send(&engine, &new)["recovery_code"].take();
+                let confirm = json!({"recovery_code": code});
+                super::send(
+                    &engine,
+                    &command(106, "owner.confirm_recovery_code", confirm),
+                );
+                let found = send(json!({
+                    "recovery_code": code, "password": PASSWORD, "password_again": PASSWORD
+                }));
+                engine.core.ask(Core::open_session).unwrap();
+                found
+            }
+            "owner.new_recovery_code" => {
+                let mut offered = send(with(PASSWORD));
+                assert!(offered["recovery_code"].is_string());
+                json!({"command_id": offered["command_id"].take()})
+            }
             "owner.finish_setup" => send(json!({"show_again": true})),
-            "session.login" => send(json!({"password": PASSWORD})),
+            "session.login" => {
+                // The recovery has used the code, so there is a new one.
+                let mut opened = send(json!({"password": PASSWORD}));
+                assert!(opened["recovery_code"].is_string());
+                json!({"command_id": opened["command_id"].take()})
+            }
             "session.logout" => {
                 let found = send(json!({}));
                 engine.core.ask(Core::open_session).unwrap();
@@ -291,6 +319,22 @@ fn t_a_005_every_command_of_this_build_works_while_the_platform_is_not_ready() {
                     done(102)
                 );
                 send(json!({"engaged": false, "confirm": true}))
+            }
+            "player.control" => {
+                // Without a session there is only this one of its actions. It would end this engine,
+                // as the three of the planned stop do.
+                let asks = send(json!({"action": "LOAD", "session": "sample-day",
+                    "start_capital": "25000", "runs": "SHIPPED"}));
+                assert_eq!(code(&asks), "STOP_NEEDS_CONFIRMATION");
+                continue;
+            }
+            // There is no owner yet, so nobody would be asked.
+            "system.restart" | "system.shutdown" => continue,
+            // Only a stop has one.
+            "system.answer_stop" => {
+                let answer = json!({"answer": "KEEP_RUNNING"});
+                assert_eq!(code(&send(answer)), "UNKNOWN_ID");
+                continue;
             }
             // Only a halt has one.
             "safety.resume" => {
@@ -376,7 +420,7 @@ fn t_fsm_097_the_owner_can_end_a_halt_for_the_data_after_a_restart() {
     let start = || {
         let ids = Box::new(SeededIds::new(7));
         let store = Arc::clone(&store);
-        let engine = Engine::start_as(None, NO_DAY, &temp.0, clock(), ids, store).unwrap();
+        let engine = Engine::start_as(None, &temp.0, clock(), ids, store).unwrap();
         engine.core.ask(Core::open_session).unwrap();
         engine
     };
@@ -500,7 +544,7 @@ fn a_sign_out_ends_both_topics_at_once() {
 fn modes_that_cannot_be_read_stop_the_start() {
     let temp = Temp::new("modes-not-read");
     // A start of the same build does not compare the tables with the journal first.
-    let start = || start_as(Some(THIS_BUILD), NO_DAY, &temp, 7, clock());
+    let start = || start_as(Some(THIS_BUILD), &temp, 7, clock());
     start().unwrap().shutdown().unwrap();
     let causes = r#"[{"cause":"other","ts_ns":9}]"#;
     let row = format!("INSERT INTO mode_state (id, halt_causes_json) VALUES (1, '{causes}')");

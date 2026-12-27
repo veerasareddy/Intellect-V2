@@ -8,6 +8,8 @@
 //! function starts an engine of its own, so they run in any order and at the same time.
 
 // With the path, because three test programs include this file by its own path.
+#[path = "contract_suite/stop.rs"]
+pub mod stop;
 #[path = "contract_suite/studio.rs"]
 pub mod studio;
 
@@ -23,7 +25,8 @@ pub trait Transport: Sized {
     fn start(test: &str) -> Result<Self, Box<dyn Error>>;
 
     /// Sends the request of an operation, one line of JSON, and gives its answer as JSON. A refusal
-    /// is an answer.
+    /// is an answer. After a LOAD or a LEAVE of the player the next engine answers, as in the app
+    /// the next process does.
     fn request(&mut self, operation: &str, request: &str) -> Result<String, Box<dyn Error>>;
 
     /// Makes one of the three transport calls of 19 §5, one line of JSON. The answer is `null`, or
@@ -73,12 +76,17 @@ pub const OWNER: &str = r#"{"op":"owner.create","request":{
 /// The password in `OWNER`.
 const PASSWORD: &str = "correct horse battery";
 
-/// The operations that a locked app answers (19 §1).
-const WHILE_LOCKED: [&str; 4] = [
+/// The one that a test puts in its place.
+const NEW: &str = "staple the battery twice";
+
+/// The operations that a locked app answers (19 §1), and the Quit of one without an owner (19 §4).
+const WHILE_LOCKED: [&str; 6] = [
     "system.version",
     "system.status",
     "owner.create",
+    "owner.recover",
     "session.login",
+    "system.shutdown",
 ];
 
 /// The file that the page compares the answer of `system.version` with.
@@ -98,7 +106,8 @@ const START_OF_2026: i64 = 1_767_225_600_000_000_000;
 /// Ten minutes in milliseconds. An age in a smaller unit is far above it.
 const OLD: u64 = 600_000;
 
-/// The sample day, and the strikes that it has on both sides (33 §5).
+/// The name of the sample day, its date, and the strikes that it has on both sides (33 §5).
+const SAMPLE_DAY: &str = "sample-day";
 const EXPIRY: &str = "20270310";
 const STRIKES: [&str; 11] = [
     "5970", "5975", "5980", "5985", "5990", "5995", "6000", "6005", "6010", "6015", "6020",
@@ -207,6 +216,69 @@ pub fn t_api_180_owner_confirm_recovery_code<T: Transport>() -> Result<(), Failu
         }
     }
     same(&page.login(5, PASSWORD)?, accepted(5))
+}
+
+pub fn t_api_175_owner_set_password<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::open("t-api-175")?;
+    let set = |n: u32, new: &str, reauth: Value| {
+        let body = json!({"password": new, "password_again": new, "reauth": reauth});
+        command(n, body)
+    };
+    let with = |password: &str| json!({"password": password});
+    let operation = "owner.set_password";
+    needs_password(
+        &page.request(operation, set(1, NEW, Value::Null))?,
+        operation,
+    )?;
+    let short = page.request(operation, set(2, "short", with(PASSWORD)))?;
+    is_text(part(&short, "/evidence/problem"))?;
+    same(part(&short, "/reason_code"), json!("PASSWORD_NOT_ACCEPTED"))?;
+    is_wrong_entry(&page.request(operation, set(3, NEW, with("wrong")))?, 1)?;
+    let found = page.request(operation, set(4, NEW, with(PASSWORD)))?;
+    same(&found, accepted(4))?;
+    page.section_is(1, 14)?;
+    page.logout(5)?;
+    is_wrong_entry(&page.login(6, PASSWORD)?, 1)?;
+    is_offered(&page.login(7, NEW)?, 7).map(drop)
+}
+
+pub fn t_api_176_owner_recover<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::start("t-api-176")?;
+    let code = page.create_owner()?;
+    let recover = |n: u32, code: &str| {
+        let body = json!({"recovery_code": code, "password": NEW, "password_again": NEW});
+        command(n, body)
+    };
+    let confirm = command(1, json!({"recovery_code": code}));
+    let confirmed = page.request("owner.confirm_recovery_code", confirm)?;
+    same(&confirmed, accepted(1))?;
+    page.logout(2)?;
+    is_wrong_entry(&page.request("owner.recover", recover(3, "wrong"))?, 1)?;
+    // From the Login page, and it stays there.
+    let found = page.request("owner.recover", recover(4, &code))?;
+    same(&found, accepted(4))?;
+    page.is_locked()?;
+    is_wrong_entry(&page.request("owner.recover", recover(5, &code))?, 1)?;
+    is_wrong_entry(&page.login(6, PASSWORD)?, 2)?;
+    let next = is_offered(&page.login(7, NEW)?, 7)?;
+    match next == code {
+        true => Err(different("a new code", &json!("the used one"))),
+        false => page.section_is(1, 14),
+    }
+}
+
+pub fn t_api_177_owner_new_recovery_code<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::open("t-api-177")?;
+    let operation = "owner.new_recovery_code";
+    let with = |password: &str| json!({"reauth": {"password": password}});
+    needs_password(&page.request(operation, command(1, json!({})))?, operation)?;
+    is_wrong_entry(&page.request(operation, command(2, with("wrong")))?, 1)?;
+    let code = is_offered(&page.request(operation, command(3, with(PASSWORD)))?, 3)?;
+    let again = page.request(operation, command(3, with(PASSWORD)))?;
+    same(&again, accepted(3))?;
+    let confirm = command(4, json!({"recovery_code": code}));
+    let confirmed = page.request("owner.confirm_recovery_code", confirm)?;
+    same(&confirmed, accepted(4))
 }
 
 pub fn t_api_006_system_version<T: Transport>() -> Result<(), Failure> {
@@ -545,6 +617,13 @@ pub fn t_api_064_config_schema<T: Transport>() -> Result<(), Failure> {
             next_trade,
         ),
         field(
+            "expiry.liquidation_offset_min",
+            "Spreads",
+            "minutes",
+            count(1, 120, 15),
+            next_trade,
+        ),
+        field(
             "risk.per_trade_risk_pct",
             rails,
             "pct",
@@ -624,6 +703,21 @@ pub fn t_api_064_config_schema<T: Transport>() -> Result<(), Failure> {
         ),
         of_venue("ibkr", 200),
         of_venue("tastytrade", 30),
+        // Neither has a greatest value.
+        field(
+            "sim.slippage_ticks",
+            "Mode",
+            "int",
+            [json!(0), Value::Null, json!(1)],
+            next,
+        ),
+        field(
+            "sim.latency_ms",
+            "Mode",
+            "ms",
+            [json!(0), Value::Null, json!(250)],
+            ["0.001", "global", "NEXT_TRADE"],
+        ),
         field(
             "backups.keep",
             "Updates & Backups",
@@ -899,7 +993,6 @@ pub fn t_api_165_topic_config<T: Transport>() -> Result<(), Failure> {
     same(part(&found, &format!("/values/{id}")), 10.into())
 }
 
-/// The sample day is the market of this build. It has nothing of SPY and QQQ (33 §5).
 pub fn t_api_178_owner_finish_setup<T: Transport>() -> Result<(), Failure> {
     let mut page = Page::<T>::start("t-api-178")?;
     page.create_owner()?;
@@ -1079,6 +1172,7 @@ fn asks_first(
     is_registered(found)
 }
 
+/// The sample day is the only market of this build. It has nothing of SPY and QQQ (33 §5).
 pub fn t_api_020_market_quotes<T: Transport>() -> Result<(), Failure> {
     let mut page = Page::<T>::open_market("t-api-020")?;
     // In the order in which they are asked for.
@@ -1483,14 +1577,180 @@ pub fn t_api_149_topic_bars<T: Transport>() -> Result<(), Failure> {
     is_not_logged_in(&page.call(subscribe(&[of_day]))?, "subscribe")
 }
 
+pub fn t_api_139_player_sessions<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::open("t-api-139")?;
+    let found = page.request("player.sessions", json!({}))?;
+    let sample_day = json!({"session": SAMPLE_DAY, "kind": "SYNTHETIC", "date": EXPIRY});
+    same(&found, json!({"sessions": [sample_day]}))?;
+    page.logout(1)?;
+    let found = page.request("player.sessions", json!({}))?;
+    is_not_logged_in(&found, "player.sessions")
+}
+
+pub fn t_api_140_player_control<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::open("t-api-140")?;
+    let needs_a_session = |found: &Value, action: &str| {
+        let message = "No sample day or recorded session is open. Choose one first";
+        is_refusal(
+            found,
+            "NOT_SIMULATOR_MODE",
+            message,
+            json!({"action": action}),
+        )
+    };
+    for (n, action) in (1..).zip(["PLAY", "PAUSE", "STEP", "LEAVE"]) {
+        let found = page.request("player.control", command(n, json!({"action": action})))?;
+        needs_a_session(&found, action)?;
+    }
+    // What a LOAD lacks, or has in a way that cannot be played.
+    let with = |field: &str, value: Value| {
+        let mut load = load();
+        if let Some(field) = load.get_mut(field) {
+            *field = value;
+        }
+        load
+    };
+    let without = json!({"action": "LOAD", "session": SAMPLE_DAY, "runs": "SHIPPED"});
+    for (n, body, field) in [
+        (5, without, "body"),
+        (6, with("start_capital", json!("0")), "body"),
+        (7, with("start_capital", json!(25_000)), "body"),
+        (8, with("runs", json!("OWN")), "runs"),
+        (9, json!({"action": "PLAY", "session": SAMPLE_DAY}), "body"),
+    ] {
+        let found = page.request("player.control", command(n, body))?;
+        is_invalid_shape(&found, field)?;
+    }
+    let other = command(10, with("session", json!("another")));
+    let found = page.request("player.control", other)?;
+    same(&found, unknown("session", "another"))?;
+    page.change(11, 15)?;
+
+    // The locked page shows the session and the way out of it (33 §5, point 4).
+    let owner = json!({"state": "PRESENT", "earlier_install": false});
+    let normal = json!({"data_state": "READY", "owner": owner});
+    let mut played = normal.clone();
+    if let Some(status) = played.as_object_mut() {
+        let session = json!({"session": SAMPLE_DAY, "kind": "SYNTHETIC"});
+        status.insert("session".to_owned(), session);
+    }
+    same(&page.request("system.status", json!({}))?, normal.clone())?;
+    page.control(13, load())?;
+    // The engine that plays it is another one, and it asks for the sign-in.
+    page.is_locked()?;
+    same(&page.request("system.status", json!({}))?, played.clone())?;
+    same(&page.login(14, PASSWORD)?, accepted(14))?;
+    page.section_is(1, 14)?;
+    let save = page.save(15, json!({"backups.keep": 16}))?;
+    let another = page.request("player.control", command(23, load()))?;
+    for (refused, operation) in [(save, "config.save_draft"), (another, "player.control")] {
+        let message = "This cannot be changed while a session is played. Leave the session first, \
+                       or quit the app and open it again";
+        let evidence = json!({"operation": operation, "session": SAMPLE_DAY});
+        is_refusal(&refused, "SESSION_LOADED", message, evidence)?;
+    }
+    for (n, action) in (16..).zip(["PLAY", "PAUSE", "STEP"]) {
+        page.control(n, json!({"action": action}))?;
+    }
+
+    // The way out needs no sign-in, and what the owner had is there again.
+    same(&page.request("system.status", json!({}))?, played.clone())?;
+    page.logout(19)?;
+    same(&page.request("system.status", json!({}))?, played)?;
+    page.control(20, json!({"action": "LEAVE"}))?;
+    page.is_locked()?;
+    same(&page.request("system.status", json!({}))?, normal)?;
+    is_offered(&page.login(21, PASSWORD)?, 21)?;
+    page.section_is(2, 15)?;
+    let play = command(22, json!({"action": "PLAY"}));
+    needs_a_session(&page.request("player.control", play)?, "PLAY")
+}
+
+pub fn t_api_167_topic_player<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::open("t-api-167")?;
+    page.done(subscribe(&["player"]))?;
+    let nothing = json!({"loaded": null});
+    is_event(&page.next_event()?, "player", "snapshot", 0, nothing)?;
+    page.open_session()?;
+    page.done(subscribe(&["player"]))?;
+    let state = |playing: bool| {
+        json!({"loaded": {
+            "session": SAMPLE_DAY,
+            "kind": "SYNTHETIC",
+            "date": EXPIRY,
+            "start_capital": "25000.00",
+            "runs": "SHIPPED",
+            "position": "2027-03-10T09:29:00.000-05:00",
+            "playing": playing,
+            "over": false,
+            "broker_unwatched": false,
+        }})
+    };
+    let (seq, data) = page.snapshot_of("player")?;
+    same(&data, state(false))?;
+    page.control(1, json!({"action": "PLAY"}))?;
+    same(&page.delta_of("player", seq)?.1, state(true))?;
+    page.logout(2)?;
+    is_not_logged_in(&page.call(subscribe(&["player"]))?, "subscribe")
+}
+
+pub fn t_api_157_topic_events<T: Transport>() -> Result<(), Failure> {
+    let mut page = Page::<T>::open("t-api-157")?;
+    // The name of the record and what it shows. Its id and its time are of this run.
+    let shown = |found: &Value, event: &str, facts: Value| {
+        let at = is_text(part(found, "/at"))?;
+        let has_zone = ["-05:00", "-04:00"].iter().any(|zone| at.ends_with(zone));
+        if at.len() != "2027-03-10T09:29:00.000-05:00".len() || !has_zone {
+            return Err(different("a time in New York", part(found, "/at")));
+        }
+        let expected = json!({
+            "event_id": is_text(part(found, "/event_id"))?,
+            "at": at,
+            "event": event,
+            "trade_id": null,
+            "order_id": null,
+            "facts": facts,
+            "reject": null,
+        });
+        same(found, expected)
+    };
+    let version = |number: u64, cause: &str| {
+        json!([
+            {"name": "number", "value": {"kind": "COUNT", "value": number}},
+            {"name": "cause", "value": {"kind": "TEXT", "value": cause}},
+        ])
+    };
+    page.done(subscribe(&["events"]))?;
+    let (seq, data) = page.snapshot_of("events")?;
+    // The newest one first: the owner, and before them the settings of the first start.
+    let events = list(part(&data, "/events"))?;
+    let [owner, .., first] = events.as_slice() else {
+        return Err(different("the events of a first run", &data));
+    };
+    shown(owner, "OwnerProfileChanged", json!([]))?;
+    shown(first, "ConfigVersionApplied", version(1, "DEFAULTS"))?;
+    page.change(1, 15)?;
+    let (_, data) = page.delta_of("events", seq)?;
+    shown(&data, "ConfigVersionApplied", version(2, "OWNER_EDIT"))?;
+    page.logout(3)?;
+    is_not_logged_in(&page.call(subscribe(&["events"]))?, "subscribe")
+}
+
 pub fn t_apireq_010_every_operation<T: Transport>() -> Result<(), Failure> {
     let mut page = Page::<T>::start("t-apireq-010")?;
     // The functions above.
     let tested = json!([
         "T-API-006",
         "T-API-005",
+        "T-API-007",
+        "T-API-008",
+        "T-API-169",
+        "T-API-143",
         "T-API-001",
         "T-API-180",
+        "T-API-175",
+        "T-API-176",
+        "T-API-177",
         "T-API-178",
         "T-API-002",
         "T-API-003",
@@ -1539,7 +1799,11 @@ pub fn t_apireq_010_every_operation<T: Transport>() -> Result<(), Failure> {
         "T-API-110",
         "T-API-111",
         "T-API-112",
-        "T-API-160"
+        "T-API-160",
+        "T-API-139",
+        "T-API-140",
+        "T-API-167",
+        "T-API-157"
     ]);
     same(&OPERATIONS.iter().map(|o| o.test_id).collect(), tested)?;
     for is_locked in [true, false] {
@@ -1657,6 +1921,25 @@ pub fn t_a_018_refusals<T: Transport>() -> Result<(), Failure> {
         ("config.versions", json!({"more": 1}), "request"),
         ("config.export", json!({"more": 1}), "request"),
         ("config.import", command(1, json!({"values": {}})), "body"),
+        // One entry of the new password is not enough, and a code is no part of a change by it.
+        (
+            "owner.set_password",
+            command(
+                1,
+                json!({"password": NEW, "reauth": {"password": PASSWORD}}),
+            ),
+            "body",
+        ),
+        (
+            "owner.recover",
+            command(1, json!({"password": NEW, "password_again": NEW})),
+            "body",
+        ),
+        (
+            "owner.new_recovery_code",
+            command(1, json!({"password": PASSWORD})),
+            "body",
+        ),
         ("owner.finish_setup", command(1, json!({})), "body"),
         ("mode.get", json!({"environment": "paper"}), "request"),
         ("safety.state", json!({"more": 1}), "request"),
@@ -1673,6 +1956,13 @@ pub fn t_a_018_refusals<T: Transport>() -> Result<(), Failure> {
         ),
         ("mode.set_kill_switch", command(1, json!({})), "body"),
         ("safety.resume", command(1, json!({"reauth": {}})), "body"),
+        ("player.sessions", json!({"more": 1}), "request"),
+        ("player.control", json!({}), "command_id"),
+        (
+            "player.control",
+            command(1, json!({"action": "GO"})),
+            "body",
+        ),
         ("market.quotes", json!({}), "request"),
         ("market.quotes", json!({"symbols": "SPX"}), "request"),
         ("market.expiries", json!({"symbols": ["SPX"]}), "request"),
@@ -1762,6 +2052,9 @@ pub fn t_a_018_refusals<T: Transport>() -> Result<(), Failure> {
         json!({"op": "resync", "topic": "chain:SPX:2027-03-10"}),
         json!({"op": "subscribe", "topics": ["bars:SPX"]}),
         json!({"op": "subscribe", "topics": ["bars:SPX:3m"]}),
+        // These have none.
+        json!({"op": "subscribe", "topics": ["player:SPX"]}),
+        json!({"op": "subscribe", "topics": ["events:SPX"]}),
     ] {
         let found = page.call(call)?;
         is_invalid_shape(&found, "request")?;
@@ -1801,13 +2094,27 @@ impl<T: Transport> Page<T> {
         Ok(page)
     }
 
-    /// The same, once the first prices of the sample day are there.
+    /// The same while the sample day is played, once its first prices are there.
     fn open_market(test: &str) -> Result<Self, Failure> {
         let mut page = Self::open(test)?;
+        page.open_session()?;
+        page.control(82, json!({"action": "PLAY"}))?;
         page.done(subscribe(&["quotes:SPX"]))?;
         page.find(|event| part(event, "/data/quality") == "LIVE")?;
         page.done(json!({"op": "unsubscribe", "topics": ["quotes:SPX"]}))?;
         Ok(page)
+    }
+
+    /// Loads the sample day, which then stands still, and signs in there. A run offers no recovery
+    /// code: its confirmation would change what is the owner's.
+    fn open_session(&mut self) -> Result<(), Failure> {
+        self.control(80, load())?;
+        same(&self.login(81, PASSWORD)?, accepted(81))
+    }
+
+    /// One action of the player, which is accepted. A LOAD and a LEAVE can be asked about first.
+    fn control(&mut self, n: u32, body: Value) -> Result<(), Failure> {
+        self.confirmed("player.control", n, body)
     }
 
     /// The next event that is meant. Events of another topic, or of an earlier subscription, can
@@ -1872,11 +2179,7 @@ impl<T: Transport> Page<T> {
 
     /// Signs in with a wrong password.
     fn is_wrong(&mut self, n: u32, in_a_row: u32) -> Result<(), Failure> {
-        let found = self.login(n, "a wrong password")?;
-        let message = "That entry is not right. Check it and try again. If the password or the \
-                       authenticator is lost, use your recovery code";
-        let evidence = json!({"wrong_in_a_row": in_a_row});
-        is_refusal(&found, "SIGN_IN_REFUSED", message, evidence)
+        is_wrong_entry(&self.login(n, "a wrong password")?, in_a_row)
     }
 
     /// Also to calls that are right.
@@ -1961,6 +2264,13 @@ fn accepted(n: u32) -> Value {
 fn owner() -> Value {
     let line: Value = serde_json::from_str(OWNER).unwrap_or_default();
     part(&line, "/request").clone()
+}
+
+/// What loads the sample day.
+fn load() -> Value {
+    json!({
+        "action": "LOAD", "session": SAMPLE_DAY, "start_capital": "25000.00", "runs": "SHIPPED",
+    })
 }
 
 /// The recovery code in the answer to command `n`: 24 characters of base32 (21 §5).
@@ -2260,6 +2570,21 @@ fn is_refusal(found: &Value, code: &str, message: &str, evidence: Value) -> Resu
     let expected = json!({"reason_code": code, "message": message, "evidence": evidence});
     same(found, expected)?;
     is_registered(found)
+}
+
+/// The same words for every entry, so nobody learns which one was nearly right.
+fn is_wrong_entry(found: &Value, in_a_row: u32) -> Result<(), Failure> {
+    let message = "That entry is not right. Check it and try again. If the password or the \
+                   authenticator is lost, use your recovery code";
+    let evidence = json!({"wrong_in_a_row": in_a_row});
+    is_refusal(found, "SIGN_IN_REFUSED", message, evidence)
+}
+
+fn needs_password(found: &Value, operation: &str) -> Result<(), Failure> {
+    let message = "This step asks for your password again, and for the code of your authenticator \
+                   app if you use one. Enter them to go on";
+    let evidence = json!({"operation": operation});
+    is_refusal(found, "REAUTH_REQUIRED", message, evidence)
 }
 
 fn is_not_logged_in(found: &Value, operation: &str) -> Result<(), Failure> {

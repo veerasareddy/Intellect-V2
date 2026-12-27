@@ -1,5 +1,6 @@
 //! A consistent copy of `intellect.db` while the journal writer keeps committing (10 §5).
 
+use crate::instance::InstanceLock;
 use crate::paths::DataDir;
 use rusqlite::backup::Progress;
 use rusqlite::{Connection, MAIN_DB, OpenFlags};
@@ -22,6 +23,21 @@ use std::path::{Path, PathBuf};
 /// removed, `to` cannot be written.
 pub fn copy(dir: &DataDir, to: &Path) -> Result<u64, CopyError> {
     copy_with(dir, to, |_| ())
+}
+
+/// Copies `intellect.db` as it lies on the disk into the empty directory `to`, with the write-ahead
+/// log that a killed process left beside it. SQLite opens no file of `dir`: a reader alone would
+/// already make files there. Whoever holds the lock calls it, so nothing writes meanwhile.
+pub fn copy_files(dir: &DataDir, _lock: &InstanceLock, to: &DataDir) -> io::Result<()> {
+    let (from, to) = (dir.intellect_db(), to.intellect_db());
+    fs::copy(&from, &to)?;
+    for end in ["-wal", "-shm"] {
+        match fs::copy(log_of(&from, end), beside(&to, end)) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            done => drop(done?),
+        }
+    }
+    Ok(())
 }
 
 /// Calls `after_step` each time some pages are copied.
@@ -323,6 +339,58 @@ mod tests {
         assert_eq!(seqs(&other), (1..=last.get()).collect::<Vec<_>>());
         let (frames, moved) = checkpoint(&other);
         assert_eq!(moved, frames);
+    }
+
+    /// Every file of a folder with its bytes, but the lock: on Windows nobody reads it while it is
+    /// held.
+    fn content(folder: &Path) -> Vec<(OsString, Vec<u8>)> {
+        let names = entries(folder).into_iter();
+        let names = names.filter(|name| name != "instance.lock");
+        names
+            .map(|name| (name.clone(), fs::read(folder.join(name)).unwrap()))
+            .collect()
+    }
+
+    #[test]
+    fn the_files_that_a_killed_process_left_are_copied_and_none_of_them_changes() {
+        let temp = Temp::new("files");
+        let lock = InstanceLock::take(&temp.data).unwrap();
+        let to = |name: &str| DataDir::open(Some(&temp.root.join(name))).unwrap();
+        // The error is that of the database itself, and nothing is there afterwards.
+        let missing = copy_files(&temp.data, &lock, &to("none")).unwrap_err();
+        assert_eq!(missing.kind(), ErrorKind::NotFound);
+        assert!(entries(to("none").path()).is_empty());
+        drop(lock);
+
+        temp.journal(2);
+        let lock = InstanceLock::take(&temp.data).unwrap();
+        copy_files(&temp.data, &lock, &to("whole")).unwrap();
+        assert_eq!(entries(to("whole").path()), ["intellect.db"]);
+        assert_eq!(seqs(&read_only(&to("whole").intellect_db())), [1, 2]);
+
+        add_a_row_and_leave_the_log(&temp.data.intellect_db());
+        let before = content(temp.data.path());
+        let log = OsStr::new("intellect.db-wal");
+        assert!(
+            before
+                .iter()
+                .any(|(name, bytes)| name == log && !bytes.is_empty())
+        );
+        copy_files(&temp.data, &lock, &to("log")).unwrap();
+        // The last record is in the log alone.
+        assert_eq!(seqs(&read_only(&to("log").intellect_db())), [1, 2, 3]);
+        assert_eq!(content(temp.data.path()), before);
+
+        // SQLite keeps the log of a linked database beside the file that the link leads to.
+        #[cfg(unix)]
+        {
+            let linked = to("linked");
+            let link = std::os::unix::fs::symlink(temp.data.intellect_db(), linked.intellect_db());
+            link.unwrap();
+            let lock = InstanceLock::take(&linked).unwrap();
+            copy_files(&linked, &lock, &to("of-link")).unwrap();
+            assert_eq!(seqs(&read_only(&to("of-link").intellect_db())), [1, 2, 3]);
+        }
     }
 
     #[test]

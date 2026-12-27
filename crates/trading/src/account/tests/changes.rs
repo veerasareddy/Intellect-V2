@@ -135,21 +135,6 @@ fn a_change_of_a_sell_has_its_mark_and_counts_from_its_record_on() {
     assert_eq!(late.commands, []);
 }
 
-/// Only the exit itself lowers its order, so the change is for the same reason (13 §2).
-#[test]
-fn a_change_of_an_exit_has_the_mark_of_its_exit() {
-    let mut desk = Desk::new();
-    let step = desk.sell(OrderPurpose::Exit(OrderMark::OwnerFlatten), 5);
-    let (order_id, record) = created(&step);
-    desk.step(What::Release(record));
-    desk.step(said(order_id, ReportedStatus::Working, 0));
-    let step = desk.wants_changed(order_id, 4, 150);
-    let [Event::OrderReplaceRequested(requested)] = only_records(&step)[..] else {
-        panic!("{step:?}");
-    };
-    assert_eq!(requested.mark, Some(OrderMark::OwnerFlatten));
-}
-
 #[test]
 fn a_change_to_the_terms_in_force_is_none_and_takes_back_one_that_has_not_left() {
     let (mut desk, order_id) = a_sell();

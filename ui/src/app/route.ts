@@ -12,7 +12,8 @@ export const PAGES = [
   { key: 'config', label: 'Config' },
 ] as const
 
-export type PageKey = (typeof PAGES)[number]['key']
+/** `player` has no place in the sidebar: the banner and the Dashboard lead to it (28 §1b, A13). */
+export type PageKey = (typeof PAGES)[number]['key'] | 'player'
 
 export const DEFAULT_PAGE: PageKey = 'dashboard'
 
@@ -41,7 +42,7 @@ export interface Route {
   readonly params: URLSearchParams
 }
 
-const isPageKey = (value: string): value is PageKey => PAGES.some((p) => p.key === value)
+const isPageKey = (value: string): value is PageKey => value === 'player' || PAGES.some((p) => p.key === value)
 
 /** `#trade-center?tab=story` → `{ page: 'trade-center', params: tab=story }`. Unknown hashes fall back to the dashboard. */
 export function parseHash(hash: string): Route {

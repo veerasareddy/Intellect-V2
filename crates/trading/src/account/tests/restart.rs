@@ -231,7 +231,8 @@ fn records_without_the_beginning_of_an_order_are_no_account() {
 }
 
 /// Every reason for a cancel, and whether it lasts until a sell has ended (08 §Order, "A wanted
-/// cancel"). On an entry each does.
+/// cancel"). On an entry each does. The first one is for no sell: when the owner cancels one, that is
+/// the second one (T-FSM-270).
 pub(super) const CAUSES: [(CancelCause, bool); 12] = [
     (CancelCause::Owner, true),
     (CancelCause::OwnerTakesOver { target_pct: None }, true),
@@ -253,7 +254,7 @@ fn waiting_orders() -> impl Iterator<Item = (Desk, OrderId, CancelCause, bool)> 
         let (desk, order_id) = Desk::with_order(OrderState::Submitting);
         (desk, order_id, cause, true)
     });
-    let sells = CAUSES.into_iter().map(|(cause, lasts)| {
+    let sells = CAUSES.into_iter().skip(1).map(|(cause, lasts)| {
         let mut desk = Desk::new();
         let (order_id, record) = desk.protect(5);
         desk.step(What::Release(record));
@@ -317,7 +318,7 @@ fn a_wish_that_lasts_stands_again_after_a_restart_and_no_other() {
 /// not come back either.
 #[test]
 fn t_fsm_251_a_cancel_that_was_decided_is_decided_again_when_its_reason_lasts() {
-    for (cause, lasts) in CAUSES {
+    for (cause, lasts) in CAUSES.into_iter().skip(1) {
         for sent in [false, true] {
             let mut desk = Desk::new();
             let (order_id, record) = desk.protect(5);

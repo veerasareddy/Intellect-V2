@@ -109,6 +109,8 @@ pub fn select<'a>(
 
     let nearest = near.map(|(_, strike)| strike);
     let entry = today.and_then(|(state, chain)| {
+        // What a feed that is not live lacks says nothing about the market.
+        live(state).map_err(Outcome::Suppressed)?;
         let none = || no_strike(underlying, right, [target, tolerance], nearest);
         let strike = strike.ok_or_else(|| Outcome::Suppressed(none()))?;
         let [asked, limit] = price(strike, &chain.series, entry).map_err(Outcome::Suppressed)?;
@@ -263,6 +265,19 @@ fn price(
         let cause = "the price for the order is below the smallest price step";
         refused(&strike.contract, &"PRICE_BELOW_STEP", cause)
     })
+}
+
+/// No entry is decided on an instrument whose feed is anything but LIVE (REQ-MD-002). The trading
+/// core asks it too, before an entry leaves.
+pub fn live(state: &InstrumentState) -> Result<(), Reason> {
+    if state.feed == FeedQuality::Live {
+        return Ok(());
+    }
+    let evidence = [
+        ("instrument", text(state.instrument)),
+        ("feed", text(state.feed)),
+    ];
+    Err(Reason::new(ReasonCode::FeedStale, evidence))
 }
 
 /// The refusal of a quote that is not good enough to act on. The trading core gives it too, before

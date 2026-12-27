@@ -1,0 +1,37 @@
+/* The colours, type and spacing that the pages use. */
+.page { max-width: 1400px; margin: 0 auto; padding: var(--space-4); display: flex; flex-direction: column; gap: var(--space-4); }
+/* Above the notices of the Dashboard, which stick to the same place. */
+.banner {
+  position: sticky; top: var(--banner-height); z-index: 10001; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: var(--space-2) var(--space-4); padding: var(--space-2) var(--space-4); background: var(--bg-panel-flat);
+  border-bottom: 1px solid var(--gold); font-size: 12px; color: var(--text);
+}
+/* Above the sign-in screen, which covers the window. */
+.locked { position: fixed; left: 0; right: 0; }
+.line { margin: 0; }
+.kind { margin-right: var(--space-2); font: 800 11px var(--font-mono); letter-spacing: 2px; color: var(--amber); }
+.unwatched { color: var(--red); }
+.controls, .form { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); }
+.controls { margin: var(--space-3) 0; }
+.buttons { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.button, .leave {
+  padding: 6px 14px; border-radius: 6px; border: 1px solid var(--border-strong); background: transparent;
+  color: var(--text); font: 700 11px var(--font-ui); cursor: pointer;
+}
+.button:hover:not(:disabled), .leave:hover:not(:disabled) { border-color: var(--gold); }
+.leave { border-color: var(--amber); color: var(--amber); }
+.button:disabled, .leave:disabled { opacity: 0.45; cursor: default; }
+.link { color: var(--cyan); font-size: 12px; }
+.offer { margin: 0; text-align: center; padding-top: var(--space-2); }
+.note { margin: 0; font-size: 11px; line-height: 1.5; color: var(--text-muted); }
+.bad { margin: 0; font-size: 11px; line-height: 1.5; color: var(--red); }
+.label { font: 700 11px var(--font-ui); color: var(--text); }
+.input { padding: 6px 10px; border-radius: 6px; border: 1px solid var(--border-strong); background: var(--bg-app); color: var(--text); font: 13px var(--font-mono); }
+.choice { margin: 0; padding: 0; border: 0; display: flex; flex-direction: column; gap: var(--space-1); }
+.option { font-size: 12px; color: var(--text); }
+.heading { margin: var(--space-4) 0 var(--space-2); font: 800 10.5px var(--font-ui); letter-spacing: 1px; text-transform: uppercase; color: var(--gold); }
+.events { list-style: none; margin: 0; padding: 0; }
+.event { display: grid; grid-template-columns: auto 1fr; gap: 0 var(--space-3); padding: var(--space-1) 0; border-bottom: 1px solid var(--border); font-size: 11px; }
+.when { font-family: var(--font-mono); color: var(--text-muted); }
+.what { color: var(--text); }
+.detail { grid-column: 2; color: var(--text-muted); }

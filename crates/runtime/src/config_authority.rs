@@ -1332,7 +1332,8 @@ pub(crate) mod tests {
         let temp = Temp::new("new");
         // The defaults of 18.
         let body = concat!(
-            r#"{"backups.keep":14,"ladder.reprices":3,"ladder.rung_interval_ms":1000,"#,
+            r#"{"backups.keep":14,"expiry.liquidation_offset_min":15,"ladder.reprices":3,"#,
+            r#""ladder.rung_interval_ms":1000,"#,
             r#""ladder.ticks_below_bid":2,"market.feed_down_s":60,"market.feed_stale_s":15,"#,
             r#""market.option_bar_sessions":10,"md.exec_quote_max_age_ms":2000,"#,
             r#""md.history.entry_gate_coverage_pct":"100.00","owner.session_hours":12,"#,
@@ -1358,6 +1359,7 @@ pub(crate) mod tests {
             r#""shield.rapid.time_stop_extension_minutes":2,"shield.rapid.time_stop_minutes":6,"#,
             r#""shield.rapid.time_stop_negative_trail_pct":"0.01","#,
             r#""shield.rapid.time_stop_trail_pct":"0.03","#,
+            r#""sim.latency_ms":250,"sim.slippage_ticks":1,"#,
             r#""studio.max_conditions_per_scanner":12,"studio.max_group_depth":3,"#,
             r#""venue.ibkr.account_summary_max_age_s":200,"#,
             r#""venue.tastytrade.account_summary_max_age_s":30}"#,
@@ -1369,7 +1371,7 @@ pub(crate) mod tests {
             assert_eq!(authority.recorder.journal.durable_seq(), 1);
         }
         // Computed outside this program: SHA-256 of `DEFAULTS` and the 32 bytes of SHA-256(body).
-        let key = "1c5701faf4f6392e4ca1eb0c056f5c47411a17e699b327eb23bc161829eee727";
+        let key = "6c1ffa891f963f2c79afe822ea5386143dd40d0fc80e00fc02184c81fde2fc15";
         let found = temp.reader().record_by_key(&key.parse().unwrap());
         let (seq, record) = found.unwrap().unwrap();
         let mut expected = foreign(1, body, vec![]);
@@ -1805,7 +1807,7 @@ pub(crate) mod tests {
         assert!(outcome.is_none());
         assert_eq!(save(&mut authority, 4, [(KEEP, 19)]), accepted(4));
         // The engine used this key itself.
-        let own = "1c5701faf4f6392e4ca1eb0c056f5c47411a17e699b327eb23bc161829eee727";
+        let own = "6c1ffa891f963f2c79afe822ea5386143dd40d0fc80e00fc02184c81fde2fc15";
         let with_own_key = CommandEnvelope {
             idempotency_key: own.parse().unwrap(),
             ..command(8, apply_of(&next))
@@ -1941,7 +1943,7 @@ pub(crate) mod tests {
         let temp = Temp::new("hash");
         drop(temp.start());
         // SHA-256 of the body with the defaults, computed outside this program.
-        temp.damage(b"8d9182811eeddd1a4863bd3bf75b4e4033d4f19378fa937811d9ea536a07d6f3");
+        temp.damage(b"6b8dd626ed4f548234ce80d49cfc928de273b727aa42596d3f0e569f19383364");
         let journal = temp.journal();
         let message = "the stored hash of configuration version 1 is not that of its body";
         assert_eq!(temp.start_error(&journal), not_readable(1, message));
@@ -1986,7 +1988,7 @@ pub(crate) mod tests {
         let temp = Temp::new("newest-body");
         assert_eq!(change(&mut temp.start(), 1, [(KEEP, 15)]), applied(2));
         // The hash, computed outside this program, stands before the body only in the tables.
-        let hash = "51e82ae96ee8e94134dc771c35cfb1b8559ab29e8faedbb2e4759770aa39930a";
+        let hash = "4d3af449ea3d552ac8c0de5af933e606582bb36b486cc1ca6155d06c5ccb659d";
         temp.damage(format!(r#"{hash}{{"backups.keep":15"#).as_bytes());
         let message = "the newest configuration version of the tables, 2, is not that of the \
                        journal, 2, by its number or its body";

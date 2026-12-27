@@ -176,14 +176,14 @@ impl Row<'_> {
     /// of its setting.
     pub fn read(&self, remarks: &[(&str, &str)]) -> Result<Meaning, String> {
         let at = |column| move |why| format!("{SPEC}:{}, {column}: {why}", self.line);
-        let mut without_remark = [self.default, self.bounds];
+        let mut without_remark = [self.kind, self.default, self.bounds];
         for (_, remark) in remarks.iter().filter(|(id, _)| *id == self.id) {
             without_remark = without_remark.map(|cell| cell.strip_suffix(remark).unwrap_or(cell));
         }
-        let [default, bounds_text] = without_remark;
-        let (kind, may_be_unset) = match self.kind.strip_suffix(" or unset") {
+        let [kind, default, bounds_text] = without_remark;
+        let (kind, may_be_unset) = match kind.strip_suffix(" or unset") {
             Some(kind) => (kind, true),
-            None => (self.kind, false),
+            None => (kind, false),
         };
         let kind = kind_of(kind, bounds_text).ok_or_else(|| cannot(self.kind));
         let kind = kind.map_err(at("Type"))?;

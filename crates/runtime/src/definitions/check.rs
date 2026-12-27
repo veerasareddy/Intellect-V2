@@ -227,11 +227,12 @@ impl Check<'_> {
         let shield = fields.given("lane.{lane}.shield", shield, in_words);
         let targets = fields.targets(body, &instruments);
         let cooldown_minutes = fields.whole("lane.{lane}.cooldown_minutes", body.cooldown_minutes);
-        fields.whole("lane.{lane}.max_concurrent", body.max_concurrent);
+        let max_concurrent = fields.whole("lane.{lane}.max_concurrent", body.max_concurrent);
         let plan = body.wealth_plan.as_ref().map(|word| &word.0);
-        fields.given("lane.{lane}.wealth_plan", plan, in_words);
-        fields.risk_of_a_trade(body.per_trade_risk_pct.as_ref());
-        fields.held_to_settlement(body.hold_to_cash_settlement, &instruments);
+        let wealth_plan = fields.given("lane.{lane}.wealth_plan", plan, in_words);
+        let risk_pct = body.per_trade_risk_pct.as_ref().map(|own| own.0);
+        fields.risk_of_a_trade(risk_pct);
+        let holds = fields.held_to_settlement(body.hold_to_cash_settlement, &instruments);
 
         let resolved = fields.values.iter().map(|(id, value)| {
             let (value, source) = (value.clone(), id.clone());
@@ -250,6 +251,7 @@ impl Check<'_> {
         };
         let (direction, windows, cooldown_minutes) = (direction?, windows?, cooldown_minutes?);
         let (strike, entry, confirm, shield) = (strike?, entry?, confirm?, shield?);
+        let (wealth_plan, max_concurrent) = (wealth_plan?, max_concurrent?);
         let on = |(instrument, targets)| Strategy {
             strategy: strategy.clone(),
             instrument,
@@ -262,6 +264,10 @@ impl Check<'_> {
             entry,
             confirm: confirm.clone(),
             exit: ExitRules { shield, targets },
+            wealth_plan,
+            risk_pct,
+            max_concurrent,
+            holds_to_settlement: holds,
             receipt: receipt.clone(),
         };
         Some(targets?.into_iter().map(on).collect())
@@ -705,10 +711,9 @@ impl Fields<'_> {
     }
 
     /// Nothing given is a choice too: the strategy has no limit of its own then.
-    fn risk_of_a_trade(&mut self, own: Option<&Text<Pct>>) {
+    fn risk_of_a_trade(&mut self, own: Option<Pct>) {
         let setting = "lane.{lane}.per_trade_risk_pct";
         let [min, max] = PER_TRADE_RISK;
-        let own = own.map(|own| own.0);
         if own.is_some_and(|own| !(min.micros()..=max.micros()).contains(&own.micros())) {
             let problem = format!("It has to be between {min} and {max} percent, or empty");
             self.took::<()>(Err(self.refused(place_of(setting), &problem)));
@@ -716,7 +721,7 @@ impl Fields<'_> {
         self.keep(setting, own.map_or(SettingValue::Unset, SettingValue::Pct));
     }
 
-    fn held_to_settlement(&mut self, holds: Option<bool>, instruments: &[UnderlyingId]) {
+    fn held_to_settlement(&mut self, holds: Option<bool>, instruments: &[UnderlyingId]) -> bool {
         let setting = "lane.{lane}.hold_to_cash_settlement";
         let holds = self.flag(setting, holds) == Some(true);
         let in_shares = |it: &&UnderlyingId| {
@@ -730,6 +735,7 @@ impl Fields<'_> {
             );
             self.took::<()>(Err(self.refused(place_of(setting), &problem)));
         }
+        holds
     }
 }
 

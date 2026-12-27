@@ -23,11 +23,17 @@ use tauri::webview::InvokeRequest;
 use tauri::{App, Context, Url, WebviewWindow, WebviewWindowBuilder};
 
 /// The operations and the transport calls of 19 §5, as the commands of the shell.
-const COMMANDS: [&str; 50] = [
+const COMMANDS: [&str; 58] = [
     "system_version",
     "system_status",
+    "system_restart",
+    "system_shutdown",
+    "system_answer_stop",
     "owner_create",
     "owner_confirm_recovery_code",
+    "owner_set_password",
+    "owner_recover",
+    "owner_new_recovery_code",
     "owner_finish_setup",
     "session_login",
     "session_logout",
@@ -70,6 +76,8 @@ const COMMANDS: [&str; 50] = [
     "studio_archive_impact",
     "studio_archive",
     "studio_restore",
+    "player_sessions",
+    "player_control",
     "subscribe",
     "unsubscribe",
     "resync",

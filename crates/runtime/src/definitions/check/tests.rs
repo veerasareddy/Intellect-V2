@@ -3,6 +3,7 @@ use crate::config_authority::InForce;
 use crate::definitions::registry::next;
 use crate::definitions::templates::{Template, shipped};
 use intellect_core::enums::DefinitionState::{self, Active, Paused};
+use intellect_core::enums::WealthPlan;
 use intellect_core::event::{
     DefinitionApplied, DefinitionArchived, DefinitionAuthor, DefinitionCause, DefinitionCreated,
     DefinitionDraftSaved, DefinitionOrigin, DefinitionPaused, Event,
@@ -209,6 +210,25 @@ fn a_value_that_is_missing_is_named_and_never_filled_in() {
     let words = "There is no profit target that holds at every value of the VIX. Set one";
     let refused = problem(BOTH, "target_pct", words);
     assert_eq!(bench.refused(BOTH, &body), refused);
+}
+
+/// REQ-RSK-002, REQ-SIG-004: what the RiskAuthority is asked with comes from the version in force.
+#[test]
+fn a_strategy_has_the_plan_and_the_limits_that_its_version_says() {
+    let bench = Bench::new();
+    let shown = |own: &Strategy| {
+        let holds = own.holds_to_settlement;
+        (own.wealth_plan, own.risk_pct, own.max_concurrent, holds)
+    };
+    let body = bench.body(BOTH);
+    let shipped = (WealthPlan::Wm235k, None, 1, false);
+    assert_eq!(shown(&bench.strategies(&body)[0]), shipped);
+    let body = with(&body, "wealth_plan", json!("WM231K"));
+    let body = with(&body, "per_trade_risk_pct", json!("0.4"));
+    let body = with(&body, "max_concurrent", json!(3));
+    let body = with(&body, "hold_to_cash_settlement", json!(true));
+    let own = (WealthPlan::Wm231k, Some("0.4".parse().unwrap()), 3, true);
+    assert_eq!(shown(&bench.strategies(&body)[0]), own);
 }
 
 /// The bounds of 18, each at its two ends and just outside them.

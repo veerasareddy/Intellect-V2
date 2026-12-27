@@ -554,6 +554,11 @@ registry! {
          is sent on it. This is the rule working. Nothing to do: the next check looks at the \
          quote again",
         &[field("contract", Kind::Text("ContractId")), text("state"), text("cause")];
+    FeedStale: "FEED_STALE", Signal,
+        "The market data of {instrument} is not live: it is {feed}. So no new trade is made on it. \
+         Stops and exits go on. This is the rule working. Nothing to do: entries go on when the \
+         data is live again. If it lasts, look at the connection in Config, Brokers & Routing",
+        &[field("instrument", Kind::Text("InstrumentId")), text("feed")];
     VogInsufficientData: "VOG_INSUFFICIENT_DATA", Signal,
         "This strike has {cause}, so it is not traded. {next_step}",
         &[
@@ -637,8 +642,9 @@ registry! {
     SellWouldExceedLong: "SELL_WOULD_EXCEED_LONG", Protection,
         "A sell of {asked_qty} on {contract} was not sent, because together with the sells that \
          can still fill it could sell more than you hold. There is room for {room_qty} now. This \
-         is the rule working. What Intellect sells by itself goes out as soon as there is room. If \
-         one of the other sells is your own at the broker, cancel it there to make room",
+         is the rule working. What Intellect sells by itself is tried again when there is room; \
+         after a refusal that can take a short pause. If one of the other sells is your own at the \
+         broker, cancel it there to make room",
         &[
             field("contract", Kind::Text("ContractId")),
             field("asked_qty", Kind::Integer),
@@ -759,6 +765,11 @@ registry! {
          the disk of this computer is full. If the position has to be closed now, close it in the \
          app of your broker",
         &[field("contract", Kind::Text("ContractId"))];
+    OrderOfRunningExit: "ORDER_OF_RUNNING_EXIT", Protection,
+        "The price of this order was not changed. Intellect is selling {contract} with it now, and \
+         sets that price itself, step by step. To sell at a price of your own, order a limit exit \
+         on the Positions page. To stop this exit, cancel the order: then you manage the position",
+        &[field("contract", Kind::Text("ContractId"))];
     // An adjustment (REQ-CFG-010) has the same three values beside its code.
     ShieldHardStopLevelInvalid: "SHIELD_HARD_STOP_LEVEL_INVALID", Protection,
         "The stored loss at which this trade is sold is not a share between 0 and 1, so Intellect \
@@ -844,6 +855,15 @@ registry! {
          {open}, and {limit} is the most. No new one is taken until one of them has ended. Stops \
          and exits go on. This is the rule working. Nothing to do",
         &[field("open", Kind::Integer), field("limit", Kind::Integer)];
+    StrategyTradesFull: "STRATEGY_TRADES_FULL", Risk,
+        "As many trades of this strategy as you allow at once are open or wait for their entry to \
+         fill: {open}, and {limit} is the most. It opens no new one until one of them has ended. \
+         Stops and exits go on. This is the rule working. Nothing to do",
+        &[
+            field("strategy", Kind::Text("StrategyId")),
+            field("open", Kind::Integer),
+            field("limit", Kind::Integer),
+        ];
     RiskMaxQty: "RISK_MAX_QTY", Risk,
         "This entry is for {asked} of {contract}, and you hold or have ordered {held} of it \
          already. Together that is more than the {limit} that you allow for one contract. This is \
@@ -883,6 +903,11 @@ registry! {
         "This was not saved, because too much waits to be written at this moment. Nothing was \
          changed. Try it again in a moment",
         &[text("operation")];
+    SessionNotLoaded: "SESSION_NOT_LOADED", Mode,
+        "The session was not loaded, because {problem}. The attempt changed none of your \
+         trades, and Intellect is in its normal start. Load the session again. If the same reason \
+         comes back, it has to be put right first",
+        &[text("session"), text("problem")];
 }
 
 impl fmt::Display for ReasonCode {

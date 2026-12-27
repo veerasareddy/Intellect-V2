@@ -7,6 +7,7 @@
 //! text, because one that this build does not trade has a refusal of its own.
 
 use super::text::{NoFields, OptionSide, Text, Word, words};
+use crate::envelope::Refusal;
 use intellect_core::calendar::{SessionDate, ZoneName};
 use intellect_core::config::VixBucket;
 use intellect_core::contract::{ContractId, ExpiryDate};
@@ -589,7 +590,7 @@ pub struct PlayerSessions {
     pub sessions: Vec<PlayerSession>,
 }
 
-#[derive(Debug, Serialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, TS)]
 pub struct PlayerSession {
     // The name that a LOAD gives.
     pub session: String,
@@ -597,7 +598,7 @@ pub struct PlayerSession {
     pub date: Text<SessionDate>,
 }
 
-#[derive(Debug, Serialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, TS)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum SessionKind {
     Recorded,
@@ -647,6 +648,10 @@ pub enum PlayedWith {
 pub struct StartCapital(Money);
 
 impl StartCapital {
+    /// The money of a run is stored in micro-dollars in an i64 (10), which ends at nine million
+    /// millions of USD. No day gains or loses its way from here to there.
+    const MOST: Money = Money::from_micros(1_000_000_000_000_000, CurrencyCode::Usd);
+
     pub const fn money(self) -> Money {
         self.0
     }
@@ -658,10 +663,12 @@ impl FromStr for StartCapital {
     fn from_str(text: &str) -> Result<Self, StartCapitalError> {
         let currency = CurrencyCode::Usd.to_string();
         let money = Money::parse(text, &currency).map_err(StartCapitalError::NotAnAmount)?;
-        if money.micros() > 0 {
-            Ok(Self(money))
-        } else {
+        if money.micros() <= 0 {
             Err(StartCapitalError::NotAboveZero)
+        } else if money.micros() > Self::MOST.micros() {
+            Err(StartCapitalError::TooLarge)
+        } else {
+            Ok(Self(money))
         }
     }
 }
@@ -676,6 +683,7 @@ impl fmt::Display for StartCapital {
 pub enum StartCapitalError {
     NotAnAmount(NumError),
     NotAboveZero,
+    TooLarge,
 }
 
 impl fmt::Display for StartCapitalError {
@@ -683,6 +691,11 @@ impl fmt::Display for StartCapitalError {
         match self {
             Self::NotAnAmount(error) => error.fmt(f),
             Self::NotAboveZero => f.write_str("the starting capital is not above zero"),
+            Self::TooLarge => {
+                let most = StartCapital::MOST;
+                let (amount, currency) = (most.amount_text(), most.currency());
+                write!(f, "the starting capital is above {amount} {currency}")
+            }
         }
     }
 }
@@ -690,12 +703,16 @@ impl fmt::Display for StartCapitalError {
 impl Error for StartCapitalError {}
 
 /// The snapshot of the topic `player` and each delta.
-#[derive(Debug, Serialize, TS)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, TS)]
 pub struct PlayerState {
     pub loaded: Option<LoadedSession>,
+    // Why the last LOAD did not load its session. It is left out otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub not_loaded: Option<Refusal>,
 }
 
-#[derive(Debug, Serialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, TS)]
 pub struct LoadedSession {
     #[serde(flatten)]
     pub session: PlayerSession,
@@ -705,6 +722,8 @@ pub struct LoadedSession {
     // The time that the session has reached.
     pub position: String,
     pub playing: bool,
+    // The last message of the day has been played.
+    pub over: bool,
     // A broker is linked, and nobody watches it while the session is loaded.
     pub broker_unwatched: bool,
 }
@@ -1199,6 +1218,9 @@ mod tests {
         };
         assert_eq!(loaded.token.as_deref(), Some("t"));
         assert_eq!(loaded.start_capital.0.to_string(), "0.000001");
+        // Thousands of times this still fits a column of micro-dollars (10).
+        let most: StartCapital = "1000000000".parse().unwrap();
+        assert!(i64::try_from(most.money().micros() * 9_000).is_ok());
         for (field, value, expected) in [
             (
                 "start_capital",
@@ -1209,6 +1231,21 @@ mod tests {
                 "start_capital",
                 json!("-5"),
                 "the starting capital is not above zero",
+            ),
+            (
+                "start_capital",
+                json!("1000000000.000001"),
+                "the starting capital is above 1000000000.00 USD",
+            ),
+            (
+                "start_capital",
+                json!("9".repeat(29)),
+                "the starting capital is above 1000000000.00 USD",
+            ),
+            (
+                "start_capital",
+                json!("9".repeat(40)),
+                &NumError::OutOfRange.to_string(),
             ),
             (
                 "start_capital",
@@ -1237,9 +1274,15 @@ mod tests {
 
     #[test]
     fn the_player_says_what_it_plays_or_that_nothing_is_loaded() {
+        let nothing = |not_loaded| {
+            let loaded = None;
+            to_value(PlayerState { loaded, not_loaded }).unwrap()
+        };
+        assert_eq!(nothing(None), json!({"loaded": null}));
+        let refusal = Refusal::invalid_shape("runs", "why");
         assert_eq!(
-            to_value(PlayerState { loaded: None }).unwrap(),
-            json!({"loaded": null})
+            nothing(Some(refusal.clone())),
+            json!({"loaded": null, "not_loaded": refusal})
         );
         let session = || PlayerSession {
             session: "sample".to_owned(),
@@ -1253,13 +1296,16 @@ mod tests {
                 runs: PlayedWith::Shipped,
                 position: "2026-11-12T10:31:00-05:00".to_owned(),
                 playing: true,
+                over: false,
                 broker_unwatched: false,
             }),
+            not_loaded: None,
         });
         let expected = json!({"loaded": {
             "session": "sample", "kind": "SYNTHETIC", "date": "20261112",
             "start_capital": "25000.00", "runs": "SHIPPED",
-            "position": "2026-11-12T10:31:00-05:00", "playing": true, "broker_unwatched": false,
+            "position": "2026-11-12T10:31:00-05:00", "playing": true, "over": false,
+            "broker_unwatched": false,
         }});
         assert_eq!(written.unwrap(), expected);
         let list = PlayerSessions {

@@ -7,6 +7,12 @@ use serde_json::{Value, json};
 
 const EXPIRY: &str = "20270310";
 
+/// The topics of the prices do not depend on it.
+const NORMAL: PlayerState = PlayerState {
+    loaded: None,
+    not_loaded: None,
+};
+
 fn spx() -> Topic {
     Topic::Quotes("SPX".to_owned())
 }
@@ -17,7 +23,8 @@ fn chain() -> Topic {
 
 fn subscribed(topics: &mut Topics, topic: Topic, held: &Held, now: TsNs) -> Subscription {
     let (registry, books) = (&held.books.registry, Some(&held.books));
-    topics.subscribe(topic, registry, books, now).unwrap()
+    let subscription = topics.subscribe(topic, registry, books, &NORMAL, now);
+    subscription.unwrap()
 }
 
 /// The messages that wait for a subscriber.
@@ -69,12 +76,12 @@ fn t_api_147_a_quote_has_the_change_of_the_day_and_what_its_options_say_of_it() 
     // Its age alone is no news.
     let limit = at(9, 29, 5);
     held.waits(limit);
-    topics.publish(Some(&held.books), limit);
+    topics.publish(Some(&held.books), &NORMAL, limit);
     assert_eq!(taken(&subscription), [] as [Value; 0]);
     // Now the two quotes are too old to stand in for a price, and that is news.
     let past = TsNs(limit.0 + 1);
     held.waits(past);
-    topics.publish(Some(&held.books), past);
+    topics.publish(Some(&held.books), &NORMAL, past);
     let delta = taken(&subscription).remove(0);
     assert_eq!(
         (&delta["kind"], &delta["seq"]),
@@ -203,14 +210,14 @@ fn t_api_148_a_chain_has_what_came_for_each_option_and_a_delta_what_changed() {
         contracts: contracts.to_vec(),
     };
     held.takes_event(list(&options), now);
-    topics.publish(Some(&held.books), now);
+    topics.publish(Some(&held.books), &NORMAL, now);
     let more = nothing_of(&options[2]);
     let strikes = json!([{"strike": "5995.00", "call": more, "put": null}]);
     assert_eq!(only(&subscription), shown(2_000, strikes));
 
     // A strike that is not listed any more says so by having neither side.
     held.takes_event(list(&options[..2]), now);
-    topics.publish(Some(&held.books), now);
+    topics.publish(Some(&held.books), &NORMAL, now);
     let strikes = json!([{"strike": "5995.00", "call": null, "put": null}]);
     assert_eq!(only(&subscription), shown(2_000, strikes));
 
@@ -231,14 +238,14 @@ fn t_api_148_a_chain_has_what_came_for_each_option_and_a_delta_what_changed() {
     held.takes_event(new_bid, at(9, 29, 4));
     let now = at(9, 29, 5);
     held.waits(now);
-    topics.publish(Some(&held.books), now);
+    topics.publish(Some(&held.books), &NORMAL, now);
     let data = only(&subscription);
     let strikes = data["strikes"].as_array().unwrap();
     assert_eq!(strikes.len(), 1);
     assert_eq!(strikes[0]["put"]["mid"], "3.15");
     assert_eq!(strikes[0]["put"]["age_ms"], 2_000);
     assert_eq!(strikes[0]["call"]["age_ms"], 5_000);
-    topics.publish(Some(&held.books), now);
+    topics.publish(Some(&held.books), &NORMAL, now);
     assert_eq!(taken(&subscription), [] as [Value; 0]);
 }
 
@@ -316,7 +323,7 @@ fn t_api_147_an_instrument_without_a_feed_is_shown_as_down_and_goes_live_by_itse
         );
     }
     assert_eq!(only(&bars)["bars"], json!([]));
-    topics.publish(Some(&held.books), now);
+    topics.publish(Some(&held.books), &NORMAL, now);
     assert!(open.iter().chain([&bars]).all(|it| taken(it).is_empty()));
     // The provider of a later run has SPY too.
     held = Held::of(vec![InstrumentId::Spy], at(9, 30, 0), false);
@@ -336,7 +343,7 @@ fn t_api_147_an_instrument_without_a_feed_is_shown_as_down_and_goes_live_by_itse
         source_ts: None,
     };
     held.takes_event(price, at(9, 30, 1));
-    topics.publish(Some(&held.books), at(9, 30, 1));
+    topics.publish(Some(&held.books), &NORMAL, at(9, 30, 1));
     let delta = taken(&open[0]).remove(0);
     assert_eq!(
         (&delta["kind"], &delta["seq"]),
@@ -353,7 +360,7 @@ fn t_api_147_an_instrument_without_a_feed_is_shown_as_down_and_goes_live_by_itse
         );
         let new = charts::bars(from, 1, count, 599, None);
         held.answers(key, TimeFrame::Min1, from, new);
-        topics.publish(Some(&held.books), at(9, 30, 1));
+        topics.publish(Some(&held.books), &NORMAL, at(9, 30, 1));
         let delta = only(&bars);
         assert_eq!(
             delta["bars"].as_array().map(Vec::len),
@@ -373,10 +380,11 @@ fn a_chain_is_down_while_nobody_knows_its_list_and_goes_on_with_it() {
     let registry = Arc::clone(&held.books.registry);
     let spy = Topic::Chain("SPY".to_owned(), EXPIRY.parse().unwrap());
     let spy = subscribed(&mut topics, spy, &held, now);
-    let spx = topics.subscribe(chain(), &registry, None, now).unwrap();
+    let mut subscribe = |topic| topics.subscribe(topic, &registry, None, &NORMAL, now);
+    let spx = subscribe(chain()).unwrap();
     let call = "SPXW:SPX:20270310:5990:C";
     let chart = Topic::Bars(call.to_owned(), TimeFrame::Min2);
-    let chart = topics.subscribe(chart, &registry, None, now).unwrap();
+    let chart = subscribe(chart).unwrap();
     for of in [&spy, &spx] {
         let data = only(of);
         assert_eq!((&data["quality"], &data["strikes"]), (&down, &json!([])));
@@ -384,7 +392,7 @@ fn a_chain_is_down_while_nobody_knows_its_list_and_goes_on_with_it() {
     }
     assert_eq!(only(&chart)["bars"], json!([]));
     held.takes(&history());
-    topics.publish(Some(&held.books), now);
+    topics.publish(Some(&held.books), &NORMAL, now);
     let data = only(&spx);
     assert_eq!(
         (&data["quality"], &data["spot"]),
@@ -396,7 +404,7 @@ fn a_chain_is_down_while_nobody_knows_its_list_and_goes_on_with_it() {
 
     // The gap takes the list. The strike leaves, and the price of the instrument with it.
     held.takes_event(FeedEvent::Gap, now);
-    topics.publish(Some(&held.books), now);
+    topics.publish(Some(&held.books), &NORMAL, now);
     let data = only(&spx);
     let left = json!([{"strike": "5990.00", "call": null, "put": null}]);
     assert_eq!((&data["quality"], &data["strikes"]), (&down, &left));
@@ -406,8 +414,8 @@ fn a_chain_is_down_while_nobody_knows_its_list_and_goes_on_with_it() {
     );
     for (topic, books) in [(chain(), Some(&held.books)), (chain(), None)] {
         let mut topics = Topics::default();
-        let new = topics.subscribe(topic, &registry, books, now).unwrap();
-        assert_eq!(only(&new)["quality"], down);
+        let new = topics.subscribe(topic, &registry, books, &NORMAL, now);
+        assert_eq!(only(&new.unwrap())["quality"], down);
     }
 
     // The new list has another day only. Who listened before can come back, and nobody else begins.
@@ -420,7 +428,7 @@ fn a_chain_is_down_while_nobody_knows_its_list_and_goes_on_with_it() {
     let again = subscribed(&mut topics, chain(), &held, now);
     assert_eq!(only(&again)["quality"], down);
     let books = Some(&held.books);
-    let new = Topics::default().subscribe(chain(), &registry, books, now);
+    let new = Topics::default().subscribe(chain(), &registry, books, &NORMAL, now);
     assert_eq!(json!(new.unwrap_err())["reason_code"], "UNKNOWN_ID");
 }
 
@@ -431,7 +439,7 @@ fn a_topic_is_only_for_what_this_run_serves() {
     let mut refused = |topic: &str| {
         let topic: Topic = serde_json::from_value(json!(topic)).unwrap();
         let (registry, books) = (&held.books.registry, Some(&held.books));
-        let refusal = topics.subscribe(topic, registry, books, at(9, 29, 0));
+        let refusal = topics.subscribe(topic, registry, books, &NORMAL, at(9, 29, 0));
         let refusal = json!(refusal.err().unwrap());
         let evidence = &refusal["evidence"];
         let what = ["id", "value", "field"]
@@ -444,6 +452,7 @@ fn a_topic_is_only_for_what_this_run_serves() {
     let (call, late) = ("SPXW:SPX:20270310:5990:C", "SPXW:SPX:20270311:5990:C");
     let cases = [
         ("config", ["UNKNOWN_ID", "topic", "config"]),
+        ("events", ["UNKNOWN_ID", "topic", "events"]),
         ("quotes:ES", ["OUT_OF_SCOPE", "instrument", "ES"]),
         ("bars:ES:1m", ["OUT_OF_SCOPE", "instrument", "ES"]),
         (

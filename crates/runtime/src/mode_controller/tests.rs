@@ -2,6 +2,7 @@
 
 mod faults;
 mod one_place;
+mod stopping;
 mod table;
 
 use super::*;
@@ -69,6 +70,7 @@ impl Temp {
             ids,
             session.clone(),
             Registry::shipped().unwrap(),
+            false,
         );
         Run {
             modes: modes.unwrap(),
@@ -131,7 +133,7 @@ impl Run {
 
     /// With the right password.
     fn resume(&self, n: u32) -> Done {
-        self.modes.resume(id(n), key(n), Ok(()))
+        self.modes.resume(id(n), key(n), Ok(()), self.modes.halts())
     }
 
     fn mode(&self) -> Value {
@@ -212,6 +214,18 @@ fn unhealthy(causes: &[&str]) -> Value {
 /// Nobody reads or changes the modes until the value is dropped.
 pub(crate) fn hold_the_modes(modes: &ModeController) -> impl Sized + '_ {
     modes.lock()
+}
+
+/// The controller reads another journal from now on.
+pub(crate) fn read_from(modes: &ModeController, reader: Reader) {
+    *modes.0.reader.lock().unwrap() = Some(reader);
+}
+
+/// The number that the next record gets, `None` once the journal takes none.
+pub(crate) fn next_seq(modes: &ModeController) -> Option<u64> {
+    let state = modes.lock();
+    let seqs = state.journal.as_ref()?.hand_over(Vec::new());
+    seqs.ok().map(|seqs| seqs.start)
 }
 
 /// Runs it on a thread of its own and gives what it returns.
@@ -638,7 +652,7 @@ fn t_fsm_097_a_resume_without_the_right_password_changes_nothing() {
     assert!(run.modes.asks_password(key(1)).unwrap());
     let evidence = [("operation", text("safety.resume"))];
     let missing = Reason::new(ReasonCode::ReauthRequired, evidence);
-    let found = refused(run.modes.resume(id(1), key(1), Err(missing)));
+    let found = refused(run.modes.resume(id(1), key(1), Err(missing), 1));
     assert_eq!(found["reason_code"], "REAUTH_REQUIRED");
     assert_eq!(run.state(), "HALTED");
     // This key has its answer.
@@ -690,6 +704,33 @@ fn t_fsm_229_the_halt_outlives_its_cause() {
     run.modes.halt(HaltCause::DatabaseIntegrity);
     assert_eq!(run.conditions(), [("database_integrity".into(), false)]);
     assert_eq!(refused(run.release(1)), halted_by("database_integrity"));
+}
+
+/// The check of the password can take as long as the secret store does.
+#[test]
+fn t_fsm_229_a_halt_during_the_check_of_the_password_is_not_ended_by_that_resume() {
+    let temp = Temp::new("password-waits");
+    let run = temp.start();
+    run.modes.halt(HaltCause::EngineHeartbeatAge);
+    run.modes.healthy(HaltCause::EngineHeartbeatAge);
+    let seen = run.modes.halts();
+    run.modes.halt(HaltCause::LedgerUnbalancedEntries);
+    run.modes.healthy(HaltCause::LedgerUnbalancedEntries);
+    let done = run.modes.resume(id(1), key(1), Ok(()), seen);
+    assert_eq!(refused(done), halted_by("ledger_unbalanced_entries"));
+    assert_eq!(run.state(), "HALTED");
+    assert_eq!(run.conditions().len(), 2);
+    // Also when it is the same cause once more.
+    let seen = run.modes.halts();
+    run.modes.halt(HaltCause::LedgerUnbalancedEntries);
+    run.modes.healthy(HaltCause::LedgerUnbalancedEntries);
+    let done = run.modes.resume(id(2), key(2), Ok(()), seen);
+    assert_eq!(refused(done), halted_by("ledger_unbalanced_entries"));
+    // The kill switch is no halt, and a Resume leaves it as it is.
+    let seen = run.modes.halts();
+    accepted(run.engage(3), 3);
+    accepted(run.modes.resume(id(4), key(4), Ok(()), seen), 4);
+    assert_eq!(run.mode()["kill_switch"], true);
 }
 
 /// A halt that comes while a Resume is on its way is a new one.
@@ -901,12 +942,35 @@ fn t_api_144_145_a_locked_app_is_told_nothing() {
             n += 2;
         }
         run.session.end();
-        let refused = run.modes.subscribe(&topic).unwrap_err();
-        assert_eq!(refused.code, ReasonCode::NotLoggedIn);
+        let Err(EngineError::Refused(refused)) = run.modes.subscribe(&topic) else {
+            panic!("a locked app has no subscription");
+        };
+        assert_eq!(json!(refused)["reason_code"], "NOT_LOGGED_IN");
         assert_eq!(
             run.modes.resync(0).unwrap_err().code,
             ReasonCode::NotLoggedIn
         );
+    }
+}
+
+/// Whoever follows a topic waits for its end, and asks for a new one then.
+#[test]
+fn the_end_of_the_engine_ends_the_subscriptions_and_gives_no_new_one() {
+    let temp = Temp::new("topics-end");
+    let run = temp.start();
+    run.session.renew();
+    let topics = [Topic::Mode, Topic::Safety, Topic::System];
+    let open = topics.clone().map(|topic| run.modes.subscribe(&topic));
+    run.modes.close();
+    for one in open {
+        let messages = one.unwrap().messages;
+        messages.recv_timeout(LIMIT).unwrap();
+        let end = messages.recv_timeout(LIMIT);
+        assert_eq!(end, Err(RecvTimeoutError::Disconnected));
+    }
+    for topic in topics {
+        let again = run.modes.subscribe(&topic);
+        assert!(matches!(again, Err(EngineError::Stopped)));
     }
 }
 

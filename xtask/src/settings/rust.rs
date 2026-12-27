@@ -209,7 +209,11 @@ fn form(setting: &Setting<'_>) -> Option<(&'static str, Option<&'static str>, Op
                 return None;
             };
             let seconds = grouped(minutes / MILLION * 60);
-            ("Duration", None, format!("Duration::from_secs({seconds})"))
+            (
+                "Duration",
+                Some("minutes"),
+                format!("Duration::from_secs({seconds})"),
+            )
         }
         Kind::Pct => ("Pct", Some("percent"), shipped),
         Kind::Px => ("Px", None, shipped),

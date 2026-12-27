@@ -6,7 +6,8 @@ use crate::definitions::Definitions;
 use crate::engine::tests::{NOW, Temp};
 use crate::market_loop::books::tests::{Held, contract, history};
 use crate::market_loop::options::tests::quoted_and_traded;
-use crate::market_loop::tests::{Driven, FIRST, SECOND, at, day};
+use crate::market_loop::tests::{Driven, FIRST, at, day, logged};
+use crate::market_loop::{Drive, SECOND};
 use crate::mode_controller::ModeController;
 use crate::owner::session::SharedSession;
 use adapters::replay::text::SAMPLE_DAY;
@@ -27,11 +28,12 @@ use intellect_core::market_types::{
 use intellect_core::num::{Px, Qty, Reading};
 use intellect_core::rule::TimeFrame;
 use intellect_core::signal_types::{Decision, PipelineTrace, Signal};
-use intellect_core::time::VirtualClock;
+use intellect_core::time::{Clock, MonoNs, VirtualClock};
 use market::registry::Registry;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::Mutex;
+use std::time::Duration;
 use storage::journal::{CHECKPOINT_THRESHOLD, JournalWriter};
 use trading::signal::decision::{Arrival, heard};
 use trading::signal::scan::{BarOf, Memory, Scanned};
@@ -46,15 +48,20 @@ type Taken = (Arc<MarketSnapshot>, Vec<BarClosed>);
 
 /// Keeps everything that it gets.
 #[derive(Clone, Default)]
-struct Keeps(Arc<Mutex<(Arc<Plan>, Vec<Taken>)>>);
+pub(in crate::market_loop) struct Keeps(Arc<Mutex<(Arc<Plan>, Vec<Taken>)>>);
 
 impl Reader for Keeps {
     fn plan(&self) -> Arc<Plan> {
         Arc::clone(&self.0.lock().unwrap().0)
     }
 
-    fn take(&mut self, market: Arc<MarketSnapshot>, closed: Vec<BarClosed>) {
+    fn take(
+        &mut self,
+        market: Arc<MarketSnapshot>,
+        closed: Vec<BarClosed>,
+    ) -> Result<(), RunEnded> {
         self.0.lock().unwrap().1.push((market, closed));
+        Ok(())
     }
 }
 
@@ -62,7 +69,7 @@ impl Keeps {
     fn on(driven: &mut Driven, plan: &Arc<Plan>) -> Self {
         let keeps = Self::default();
         keeps.goes_by(plan);
-        driven.market.snapshots = Snapshots::new(Box::new(keeps.clone()));
+        driven.market.snapshots = Snapshots::new(Some(Box::new(keeps.clone())));
         keeps
     }
 
@@ -75,10 +82,9 @@ impl Keeps {
         std::mem::take(&mut self.0.lock().unwrap().1)
     }
 
-    fn one(&self) -> Arc<MarketSnapshot> {
-        let mut taken = self.taken();
-        assert_eq!(taken.len(), 1);
-        taken.remove(0).0
+    /// The newest since the last call.
+    fn last(&self) -> Arc<MarketSnapshot> {
+        self.taken().pop().unwrap().0
     }
 }
 
@@ -150,6 +156,7 @@ fn plan_of(test: &str, bodies: &[(&str, Value)]) -> Arc<Plan> {
         Box::new(RandomIds),
         SharedSession::new(clock.clone(), InForce::shipped()),
         Registry::shipped().unwrap(),
+        false,
     );
     let definitions = Definitions::start(
         &temp.0,
@@ -410,7 +417,7 @@ fn a_decision_reads_what_the_pages_show() {
         // next one has what came right after the bar too, as the pages have it.
         if !new.is_empty() || minute % 30 == 1 {
             driven.play_to_ms(minute * 60_000 + LAP);
-            let last = keeps.one();
+            let last = keeps.last();
             let shown = as_the_pages_show_it(&driven, &last);
             assert_eq!(shown, *last, "minute {minute}");
         }
@@ -566,7 +573,7 @@ fn a_bar_is_offered_only_while_it_is_the_newest_bucket() {
 fn snapshot_of(held: &Held) -> MarketSnapshot {
     let books = &held.books;
     let declared = books.feed.capabilities().instruments.iter();
-    let states = declared.map(|it| Arc::new(state(books, *it, books.now, None)));
+    let states = declared.map(|it| Arc::new(state(books, *it, books.now, None, false)));
     MarketSnapshot {
         at: books.now,
         instruments: states.collect(),
@@ -583,7 +590,7 @@ fn a_quote_that_nobody_changes_comes_again_in_time_and_never_looks_newer() {
     let mut before: Option<Arc<MarketSnapshot>> = None;
     for lap in 0..300 {
         driven.play_to_ms(lap * LAP);
-        let market = keeps.one();
+        let market = keeps.last();
         assert_eq!(market.at.0, at(9, 29, 0).0 + lap * LAP * 1_000_000);
         let [option, _] = options(&market) else {
             panic!("two were listed");
@@ -624,7 +631,7 @@ fn a_snapshot_comes_every_tenth_of_a_second_however_often_the_thread_is_asked() 
         let taken = keeps.taken().into_iter();
         times.extend(taken.map(|(market, _)| (market.at.0 - at(9, 29, 0).0) / 1_000_000));
     }
-    assert_eq!(times, [0, 120, 240, 360, 480, 600, 720, 840, 960]);
+    assert_eq!(times, (0..=9).map(|tenth| tenth * LAP).collect::<Vec<_>>());
 }
 
 /// The limit of the owner counts at once.
@@ -634,12 +641,122 @@ fn a_quote_is_judged_by_the_limit_in_force() {
     let keeps = Keeps::on(&mut driven, &Arc::default());
     let is_good = |driven: &mut Driven, ms| {
         driven.play_to_ms(ms);
-        options(&keeps.one())[0].qualified.is_ok()
+        options(&keeps.last())[0].qualified.is_ok()
     };
     assert!(is_good(&mut driven, 500));
     let in_force = driven.market.in_force.clone();
     in_force.set("md.exec_quote_max_age_ms", SettingValue::Int(250));
     assert!(!is_good(&mut driven, 600));
+}
+
+/// 33 §5: a step goes over the end of a minute here. The bar that closed on the way is judged on the
+/// market of its own moment, and every tenth of a second on the way comes as it does while the day is
+/// played. While the day stands still its clock does too, and nothing comes.
+#[test]
+fn a_step_gives_every_tenth_of_a_second_and_a_day_that_stands_still_gives_nothing() {
+    let quiet = "10 alive\n20 alive\n30 alive\n40 alive\n50 alive";
+    let lines = format!("{FIRST}\n{quiet}\n@09:30\n00 SPX 5991\n{quiet}\n@09:31\n02 alive");
+    let mut driven = Driven::standing("steps", day(&lines), NOW);
+    let keeps = Keeps::on(&mut driven, &Arc::default());
+    let moments = || {
+        let taken = keeps.taken().into_iter();
+        let taken = taken.map(|(market, closed)| {
+            assert!(closed.iter().all(|bar| bar.close == market.at));
+            (market.at, !closed.is_empty())
+        });
+        taken.collect::<Vec<_>>()
+    };
+    while driven.run().time.ts_ns() != at(9, 30, 50) {
+        driven.market.drive(Drive::Step);
+    }
+    assert_eq!(moments().last(), Some(&(at(9, 30, 50), false)));
+    // The clock of the computer has not moved, and still no step goes unseen.
+    driven.market.drive(Drive::Step);
+    let tenths = |tenths: std::ops::RangeInclusive<i64>| {
+        let moment = |tenth| TsNs(at(9, 30, 50).0 + tenth * LAP * 1_000_000);
+        tenths.map(move |it| (moment(it), it == 100))
+    };
+    // The step ends at the next message, twelve seconds later.
+    // The bar is judged at once, and the tenth of a second comes when no message is left in it.
+    let end = [(at(9, 31, 0), false)];
+    let expected = tenths(1..=100).chain(end).chain(tenths(101..=120));
+    assert!(moments().into_iter().eq(expected));
+    driven.market.drive(Drive::Step);
+    assert!(moments().into_iter().eq(tenths(121..=130)));
+    for _ in 0..3 {
+        driven.goes_on(LAP * 1_000_000);
+        assert_eq!(moments(), []);
+    }
+}
+
+/// Takes five seconds of the computer for the snapshot of this number, and ends at another one.
+struct Holds {
+    clock: Arc<VirtualClock>,
+    taken: usize,
+    waits_at: usize,
+    ends_at: usize,
+}
+
+impl Reader for Holds {
+    fn plan(&self) -> Arc<Plan> {
+        Arc::default()
+    }
+
+    fn take(&mut self, _: Arc<MarketSnapshot>, _: Vec<BarClosed>) -> Result<(), RunEnded> {
+        self.taken += 1;
+        if self.taken == self.waits_at {
+            let (now, mono) = (self.clock.ts_ns(), self.clock.mono_ns());
+            let long = 5_000_000_000;
+            self.clock.set(TsNs(now.0 + long), MonoNs(mono.0 + long));
+        }
+        if self.taken == self.ends_at {
+            return Err(RunEnded { is_wanted: false });
+        }
+        Ok(())
+    }
+}
+
+fn held(test: &str, waits_at: usize, ends_at: usize) -> Driven {
+    let mut driven = Driven::new(test, day(&format!("{FIRST}\n30 alive")), NOW);
+    let reader = Holds {
+        clock: Arc::clone(&driven.clock),
+        taken: 0,
+        waits_at,
+        ends_at,
+    };
+    driven.market.snapshots = Snapshots::new(Some(Box::new(reader)));
+    driven
+}
+
+/// 33 §5: the day waits for its trades. Afterwards it goes on at the same pace and catches nothing
+/// up.
+#[test]
+fn a_day_that_has_waited_does_not_hurry() {
+    let mut driven = held("waits", 4, usize::MAX);
+    let ms = |driven: &Driven| (driven.run().time.ts_ns().0 - at(9, 29, 0).0) / 1_000_000;
+    driven.goes_on(500_000_000);
+    let before = ms(&driven);
+    assert!((300..=500).contains(&before), "{before}");
+    driven.goes_on(100_000_000);
+    driven.goes_on(100_000_000);
+    assert!(ms(&driven) <= before + 300, "{}", ms(&driven));
+}
+
+/// Nobody could protect a position then, so the market does not play on, and that is seen.
+#[test]
+fn a_day_whose_trades_have_ended_ends_visibly() {
+    let mut driven = held("ends", usize::MAX, 3);
+    let lines = logged(|| driven.goes_on(2_000_000_000));
+    let why = "ERROR the played day ends, because its signals or its trading core ended";
+    assert_eq!(lines, [why]);
+    assert!(driven.market.run.is_none());
+    assert!(driven.market.player.as_ref().unwrap().playing.is_none());
+    let request = InstrumentRequest {
+        symbol: "SPX".to_owned(),
+    };
+    assert_eq!(driven.market.strikes(request).unwrap().strikes.len(), 0);
+    let again = logged(|| driven.goes_on(2_000_000_000));
+    assert_eq!(again, [""; 0]);
 }
 
 /// Nothing is known then, and whoever has the last snapshot hears it at once.
@@ -650,13 +767,13 @@ fn without_a_run_there_is_no_instrument() {
     let keeps = Keeps::on(&mut driven, &Arc::default());
     let nothing = |market: Arc<MarketSnapshot>| market.instruments.is_empty();
     driven.play_to_ms(0);
-    assert!(nothing(keeps.one()));
+    assert!(nothing(keeps.last()));
     driven.market.run = run;
     driven.play_to_ms(100);
-    assert!(!nothing(keeps.one()));
+    assert!(!nothing(keeps.last()));
     driven.market.run = None;
     driven.play_to_ms(101);
-    assert!(nothing(keeps.one()));
+    assert!(nothing(keeps.last()));
     driven.play_to_ms(102);
     assert_eq!(keeps.taken().len(), 0);
 }
@@ -841,7 +958,7 @@ fn the_smallest_number_of_bars_decides_whether_a_history_is_complete() {
     let keeps = Keeps::on(&mut driven, &with_min_bars("more", &[has + 1]));
     let state = |driven: &mut Driven, ms| {
         driven.play_to_ms(ms);
-        options(&keeps.one())
+        options(&keeps.last())
             .iter()
             .find(|it| it.contract == contract("5990:C"))
             .unwrap()
@@ -867,7 +984,7 @@ fn the_charts_are_those_of_the_plan_in_force() {
     let mut driven = Driven::new("charts", SAMPLE_DAY, NOW);
     let keeps = Keeps::on(&mut driven, &Arc::default());
     driven.play_to_ms(100);
-    let market = keeps.one();
+    let market = keeps.last();
     assert_eq!(wanted(&of(&market, SPX).charts), []);
     let recorded = [(TimeFrame::Min2, 6, 9)];
     assert_eq!(options(&market).len(), 22);
@@ -878,7 +995,7 @@ fn the_charts_are_those_of_the_plan_in_force() {
     let plan = shipped_plan("charts");
     keeps.goes_by(&plan);
     driven.play_to_ms(200);
-    let market = keeps.one();
+    let market = keeps.last();
     // The two EMAs of the condition, and the high or the low of the opening range.
     let own = [(TimeFrame::Min5, 1, 2), (TimeFrame::Min15, 1, 1)];
     assert_eq!(wanted(&of(&market, SPX).charts), own);
@@ -894,7 +1011,7 @@ fn the_charts_are_those_of_the_plan_in_force() {
     }
     // The same plan changes nothing.
     driven.play_to_ms(300);
-    let again = keeps.one();
+    let again = keeps.last();
     assert!(Arc::ptr_eq(of(&again, VIX), of(&market, VIX)));
 
     // A rule that compares more bars than the record shows gets them.
@@ -911,7 +1028,7 @@ fn the_charts_are_those_of_the_plan_in_force() {
     });
     keeps.goes_by(&plan_of("candles", &[("candles", candles)]));
     driven.play_to_ms(400);
-    let market = keeps.one();
+    let market = keeps.last();
     let own = [(TimeFrame::Min2, 9, 9), (TimeFrame::Min15, 1, 2)];
     assert_eq!(wanted(&options(&market)[0].charts), own);
 }
@@ -987,12 +1104,13 @@ fn a_snapshot_says_that_a_bucket_ended_without_a_bar() {
     assert_eq!(at_minute(5), (false, at(9, 30, 0), Vec::new()));
 }
 
-/// The app does not trade yet, whatever the day shows.
+/// The charts of the pages go on all the same, and no bar waits for a reader.
 #[test]
-fn nobody_reads_the_snapshots_of_the_app_so_far() {
-    let nobody = NobodyReads::default();
-    assert!(nobody.plan().activated().is_none());
+fn without_a_reader_no_snapshot_is_made() {
     let mut driven = Driven::new("nobody", day(FIRST), NOW);
-    driven.play_to(1);
-    assert_eq!(driven.market.snapshots.reader.plan().scanners(), []);
+    driven.play_to(130);
+    let snapshots = &driven.market.snapshots;
+    assert_eq!(snapshots.due(driven.run().time.ts_ns()), None);
+    assert!(snapshots.last.is_none());
+    assert_eq!(driven.run().books.closed, []);
 }

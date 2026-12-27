@@ -79,6 +79,10 @@ pub(in crate::signal) fn own(id: &str) -> Strategy {
             shield: Shield::Rapid,
             targets: Targets::new([None; 4], None, Some(pct("0.25")), None).unwrap(),
         },
+        wealth_plan: WealthPlan::Wm235k,
+        risk_pct: None,
+        max_concurrent: 1,
+        holds_to_settlement: false,
         receipt: ConfigReceipt {
             config: ConfigVersion::of(42, b"abc"),
             resolved: [(

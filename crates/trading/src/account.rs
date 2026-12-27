@@ -6,11 +6,13 @@
 //! an id from the source that the wiring gives, so the same inputs make the same records.
 
 mod at_risk;
+mod at_stop;
 mod flat;
 mod ladder;
 mod ledger;
 mod orders;
 mod others;
+mod owner_exit;
 mod protection;
 mod receipt;
 mod sell_bound;
@@ -19,11 +21,15 @@ mod shield;
 #[cfg(test)]
 mod tests;
 mod trade;
+mod window;
 
 pub use at_risk::{AtRisk, ManualEntry, OpenEntry, OpenLot, Realized};
+pub use at_stop::{AtEnd, AtStop, Waits as WaitsAtStop};
 pub use flat::{NotFlat, Why};
 pub use ladder::{Exit, LadderSettings, NotClosed};
 pub use orders::Order;
+pub use owner_exit::{LimitAt, Policy};
+pub use sell_bound::BoundSource;
 pub use shield::{MaxHoldAction, Missing, Shield, ShieldSettings, SoftStop};
 pub use trade::{Difference, Lent};
 
@@ -32,6 +38,7 @@ use intellect_core::calendar::SessionDate;
 use intellect_core::contract::{
     ContractId, ExpiryDate, ExposureKey, Holding, OptionSeries, VenueContractRef,
 };
+use intellect_core::definition::StrategyId;
 use intellect_core::enums::{Book, Shield as ShieldKind, Side};
 use intellect_core::event::{
     CommissionReported, Event, LinkedId, OrderOwnerAcknowledged, OrderResolvedOffPlatform, Record,
@@ -43,12 +50,12 @@ use intellect_core::market_types::{Quote, Timed};
 use intellect_core::num::{Money, Px};
 use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
 use intellect_core::scope::{AccountRef, UnderlyingId, VenueId};
-use intellect_core::signal_types::OrderPrice;
+use intellect_core::signal_types::{OrderPrice, StrategyRef};
 use intellect_core::time::{MonoNs, TsNs};
 use intellect_core::trading_types::{
     CancelCause, ConnectionChange, EntryKind, FeeReport, Management, NativeOrderIdentity,
-    OrderClass, OrderContract, OrderPurpose, OrderTerms, QuestionNo, StopExit, TimeInForce,
-    VenueCapabilities, VenueCommand, VenueQuery, VenueReport,
+    OrderClass, OrderContract, OrderPurpose, OrderState, OrderTerms, QuestionNo, StopExit,
+    TimeInForce, VenueCapabilities, VenueCommand, VenueQuery, VenueReport,
 };
 use ladder::Ladder;
 use orders::{NewOrder, Orders};
@@ -60,6 +67,7 @@ use std::fmt;
 use std::num::NonZeroU32;
 use std::time::Duration;
 use trade::{Replay, Trades};
+use window::{Held, Window};
 
 /// The state of one account. Everybody can read it:
 ///
@@ -102,6 +110,7 @@ pub struct Account {
     protection: Protection,
     shields: Shields,
     ladder: Ladder,
+    window: Window,
     asked: Asked,
 }
 
@@ -151,13 +160,16 @@ pub enum What {
         reason: Reason,
     },
     Report(Box<VenueReport>),
-    /// Somebody wants the order dead. It is not forgotten until the order has ended.
+    /// Somebody wants the order dead. It is not forgotten until the order has ended. When the owner
+    /// cancels a sell that the engine placed for itself, the owner manages the position from then on
+    /// (13 §5c, point 7).
     Cancel {
         order_id: OrderId,
         cause: CancelCause,
     },
     /// The owner wants other terms for a working order. The quantity is the whole one, what has
-    /// filled included.
+    /// filled included. For the owner's own limit exit only the price counts: it is always for all
+    /// that is open.
     Change {
         order_id: OrderId,
         qty: NonZeroU32,
@@ -178,6 +190,18 @@ pub enum What {
         stop: StopExit,
         /// The record that says so. Its place in the journal tells what is newer (13 §5c).
         record: Option<EventId>,
+    },
+    /// The owner sells all that is open with one limit order. The exit that runs ends first.
+    LimitExit {
+        trade_id: TradeId,
+        at: LimitAt,
+    },
+    /// The owner sells all that is open through the ladder.
+    Flatten(TradeId),
+    /// The owner says who manages the position from now on.
+    Policy {
+        trade_id: TradeId,
+        policy: Policy,
     },
     /// The prices of a contract as they are now. A side is absent as soon as nobody knows it any
     /// more, also when the feed was lost (REQ-MD-014).
@@ -222,6 +246,11 @@ pub struct Wiring<'a> {
     /// For how long the options on an underlying could be traded between two moments: the market
     /// time of 05 §3. `None` when no calendar has all of it.
     pub market_time: &'a dyn Fn(UnderlyingId, TsNs, TsNs) -> Option<Duration>,
+    /// `expiry.liquidation_offset_min` in this version of the configuration.
+    pub liquidation_offset: &'a dyn Fn(u64) -> Duration,
+    /// `lane.{lane}.hold_to_cash_settlement` in this version of a strategy. A version that cannot
+    /// be read does not hold: then the position is sold.
+    pub holds_to_settlement: &'a dyn Fn(&StrategyRef) -> bool,
     /// Whether the journal or `emergency.log` takes records now (08 T-FSM-278).
     pub can_record: bool,
     pub waits: Waits,
@@ -386,6 +415,8 @@ impl Restored {
             step: Step::default(),
         };
         account.orders.restarted(&mut turn)?;
+        // What the owner has ordered stands before any rule is judged (T-FSM-298).
+        (account.ladder).takes_up(&account.orders, &mut account.trades, &turn);
         account.follow(&mut turn)?;
         account.asked = turn.asked;
         Ok((account, turn.step))
@@ -410,6 +441,7 @@ impl Account {
             protection: Protection::default(),
             shields: Shields::default(),
             ladder: Ladder::default(),
+            window: Window::default(),
             asked: Asked::default(),
         }
     }
@@ -424,11 +456,13 @@ impl Account {
         let mut trades = Replay::new(lent);
         let mut protection = Protection::default();
         let mut shields = Shields::default();
+        let mut ladder = Ladder::default();
         for record in records {
             orders.replay(&record)?;
             trades.read(&record, &orders)?;
             protection.replay(&record);
             shields.replay(&record);
+            ladder.replay(&record);
         }
         let (trades, differences) = trades.done();
         let without_a_timeout =
@@ -439,7 +473,8 @@ impl Account {
             trades,
             protection,
             shields,
-            ladder: Ladder::default(),
+            ladder,
+            window: Window::default(),
             asked: Asked::default(),
         };
         Ok(Restored {
@@ -453,9 +488,34 @@ impl Account {
         self.orders.get(id)
     }
 
-    /// The last stop exit of a trade, also after its end. A restart forgets it.
+    /// Each entry that the venue may have, that has not ended and that nobody wants dead, with the
+    /// strategy that made it. `None`: the owner did. One that has not left is not here: its release
+    /// asks the same questions and withdraws it.
+    pub fn entries(&self) -> impl Iterator<Item = (OrderId, Option<&StrategyId>)> {
+        let entries = self.orders.all().filter(|order| {
+            let has_left = order.state() != OrderState::Created;
+            let is_open = has_left && order.keeps_open().is_some() && !order.is_being_ended();
+            order.created().purpose == OrderPurpose::Entry && is_open
+        });
+        entries.map(|order| {
+            let made = order.created();
+            let strategy = self.trades.strategy_of(made.trade_id);
+            (made.order_id, strategy.map(|own| &own.id))
+        })
+    }
+
+    /// The last exit of a trade, also after its end. After a restart only what the owner has ordered
+    /// is there again.
     pub fn exit(&self, trade_id: TradeId) -> Option<&Exit> {
         self.ladder.exit(trade_id)
+    }
+
+    /// Whether this position is in the window before its last close and the engine does not sell it,
+    /// because the owner manages it or nobody does (`position.owner_managed_at_expiry`, 13 §5d).
+    pub fn is_left_to_the_owner(&self, trade_id: TradeId) -> bool {
+        let share = self.trades.ledger.get(trade_id);
+        let held = share.zip(self.trades.held(trade_id));
+        held.is_some_and(|(share, held)| self.window.leaves_to_the_owner(share, held.version))
     }
 
     /// The shield of a trade. `None` when its policy has none, and before its first fill.
@@ -494,15 +554,26 @@ impl Account {
                 (self.orders).withdraw(record, reason, &self.trades, &mut turn)?;
             }
             What::Report(report) => self.report(*report, &mut turn)?,
+            What::Cancel {
+                order_id,
+                cause: CancelCause::Owner,
+            } => self.owner_cancels(order_id, &mut turn)?,
             What::Cancel { order_id, cause } => self.orders.cancel(order_id, cause, &mut turn)?,
             What::Change {
                 order_id,
                 qty,
                 price,
-            } => match self.bound().against(order_id, qty) {
-                Some(reason) => turn.refuse(reason),
-                None => self.change(order_id, (qty, price), None, &mut turn)?,
-            },
+            } => {
+                if !self.owner_changes(order_id, price, &mut turn) {
+                    match self.bound().against(order_id, qty) {
+                        Some(reason) => turn.refuse(reason),
+                        None => self.change(order_id, (qty, price), None, &mut turn)?,
+                    }
+                }
+            }
+            What::LimitExit { trade_id, at } => self.limit_exit(trade_id, at, &mut turn),
+            What::Flatten(trade_id) => self.flatten(trade_id, &mut turn),
+            What::Policy { trade_id, policy } => self.set_policy(trade_id, policy, &mut turn)?,
             What::Raise(approved) => {
                 let raise = approved.change();
                 let terms = (raise.qty, OrderPrice::Limit(raise.limit));
@@ -551,7 +622,9 @@ impl Account {
         let Self { orders, trades, .. } = self;
         // The shields come first: they start an exit, or say where a target is.
         let ladder = &mut self.ladder;
-        if self.shields.follow(ladder, orders, trades, turn)? {
+        let by_a_shield = self.shields.follow(ladder, orders, trades, turn)?;
+        let by_the_window = self.window.follow(ladder, orders, trades, turn)?;
+        if by_a_shield || by_the_window {
             // A trade is EXITING from the decision on (T-FSM-013).
             trades.follow(orders, turn)?;
         }
@@ -559,7 +632,7 @@ impl Account {
         self.ladder.follow(orders, trades, turn)?;
         let judged = self.protection.judged(orders, trades);
         self.protection.follow(&judged, orders, trades, turn)?;
-        // The place of the window: each reads what the ones before it have changed.
+        // Each reads what the ones before it have changed.
         sell_bound::end_the_excess(orders, trades, turn)?;
         self.protection.tell(&judged, orders, trades, turn)?;
         self.orders.end_late_entries(turn);
@@ -597,6 +670,16 @@ impl Account {
         over_the_bound
             .or_else(|| self.orders.reason_against_release(record, turn))
             .or_else(|| turn.expired(self.orders.end_of_raise(record)?))
+            .or_else(|| self.against_the_entry(order_id, turn))
+    }
+
+    /// The window can have opened since the entry was ordered.
+    fn against_the_entry(&self, order_id: OrderId, turn: &Turn) -> Option<Reason> {
+        let created = self.orders.get(order_id)?.created();
+        let entry = Some(created).filter(|created| created.purpose == OrderPurpose::Entry)?;
+        let share = self.trades.ledger.get(entry.trade_id)?;
+        let held = self.trades.held(entry.trade_id)?;
+        self.window.against(&held, &share.id.exposure, turn)
     }
 
     fn enter(
@@ -632,6 +715,20 @@ impl Account {
                 return Ok(());
             }
         };
+        let (version, strategy) = match &intent.entry {
+            Entry::Strategy { proposal, .. } => (proposal.config.number, Some(&proposal.strategy)),
+            Entry::Manual { config, .. } => (config.number, None),
+        };
+        let held = Held {
+            series: &series,
+            management: &management_of(&intent.entry),
+            version,
+            strategy,
+        };
+        if let Some(reason) = self.window.against(&held, &exposure, turn) {
+            turn.refuse(reason);
+            return Ok(());
+        }
         let new = NewOrder {
             contract: OrderContract {
                 contract_id: contract_id.clone(),

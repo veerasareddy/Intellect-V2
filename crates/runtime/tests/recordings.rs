@@ -9,19 +9,23 @@ mod in_force;
 #[path = "../src/memory_store.rs"]
 mod memory_store;
 
-use api::envelope::read_request;
+use api::envelope::{Refusal, read_request};
 use api::ops::transport::{OneTopic, Topic, TopicCall, TopicList};
 use in_force::put_in_force;
 use intellect_core::id::SeededIds;
+use intellect_core::reason::ReasonCode;
 use intellect_core::time::{MonoNs, TsNs, VirtualClock};
 use memory_store::MemoryStore;
-use runtime::engine::{DataDir, Engine, SubscriberId, Subscription};
-use serde_json::Value;
+use runtime::engine::{DataDir, Engine, InstanceLock, Starting, SubscriberId, Subscription};
+use runtime::player::Restart;
+use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::mem;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
+use std::thread;
 use std::time::Duration;
-use std::{fs, thread};
 
 /// From the folder of this crate, in which `cargo test` runs.
 const FOLDER: &str = "../../ui/tests/fixtures";
@@ -61,7 +65,15 @@ enum Before {
     NoOwner,
     /// The owner exists, their code is confirmed and nobody is signed in.
     SignedOut,
-    /// The same, and the scanners and the strategy of SPX are ACTIVE. This test wrote the records
+    /// The same, and the sample day (33 §5) is played from its first moment on.
+    Playing,
+    /// The same as `Playing`, but the day stands still at its first moment.
+    Loaded,
+    /// The same as `Loaded`, with a capital that reaches one contract (M1-44).
+    LoadedForATrade,
+    /// The owner exists as above, and the last LOAD did not load its session.
+    NotLoaded,
+    /// As `SignedOut`, and the scanners and the strategy of SPX are ACTIVE. This test wrote the records
     /// that applied them, because no command of this build does (M1-20).
     InForce,
     /// The same, and another build wrote the version of a scanner that is ACTIVE.
@@ -73,7 +85,7 @@ type Script = fn(&mut Recorder);
 
 const FEEDS: &str = r#"{"op":"market.feed_health","request":{}}"#;
 
-/// Every query of the market, for the sample day (33 §5) that the engine plays from its start on.
+/// Every query of the market, for the sample day.
 const MARKET: [&str; 12] = [
     r#"{"op":"market.quotes","request":{"symbols":["SPX","SPY","QQQ","VIX"]}}"#,
     r#"{"op":"market.expiries","request":{"symbol":"SPX"}}"#,
@@ -127,13 +139,137 @@ const STUDIO: [&str; 4] = [
     r#"{"op":"studio.catalogue","request":{}}"#,
 ];
 
+const PLAYER: &str = r#"{"op":"subscribe","topics":["player"]}"#;
+const PLAYER_ENDED: &str = r#"{"op":"unsubscribe","topics":["player"]}"#;
+const EVENTS: &str = r#"{"op":"subscribe","topics":["events"]}"#;
+const EVENTS_ENDED: &str = r#"{"op":"unsubscribe","topics":["events"]}"#;
+
+/// A LOAD as the page sends it, with what the owner typed and no token.
+fn load_of(capital: &str) -> String {
+    let fields = r#""session":"sample-day","runs":"SHIPPED","token":null"#;
+    format!(r#"{{"action":"LOAD",{fields},"start_capital":"{capital}"}}"#)
+}
+
+const LEAVE: &str = r#"{"action":"LEAVE","token":null}"#;
+
+fn with_token(body: &str, token: &Value) -> String {
+    body.replacen(r#""token":null"#, &format!(r#""token":{token}"#), 1)
+}
+
+/// From `NOW` to 10:00 in New York on 2026-01-02: the market is open.
+const TO_AN_OPEN_MARKET_NS: i64 = 39 * 3_600 * 1_000_000_000;
+
+/// From `NOW` to 20:00 in New York on that Friday: no market opens before Monday.
+const TO_A_QUIET_EVENING_NS: i64 = 49 * 3_600 * 1_000_000_000;
+
 /// The day begins at 09:29:00 in New York.
 const fn at_ns(hour: i64, minute: i64, second: i64) -> i64 {
     ((hour * 60 + minute - (9 * 60 + 29)) * 60 + second) * 1_000_000_000
 }
 
 /// Every file, what came before it, and what is sent to a fresh engine for it.
-const RECORDINGS: [(&str, Before, Script); 13] = [
+const RECORDINGS: [(&str, Before, Script); 22] = [
+    // The page lists the days, is refused an amount that is too large to hold, and loads the day.
+    // Nothing asks for a confirmation of the restart.
+    ("player-load.json", Before::SignedOut, |engine| {
+        engine.later(TO_A_QUIET_EVENING_NS);
+        engine.sign_in();
+        engine.send(r#"{"op":"player.sessions","request":{}}"#);
+        engine.command("player.control", &load_of(&"9".repeat(40)));
+        engine.command("player.control", &load_of("25000"));
+    }),
+    // The same while the market is open: the engine asks first (19 §4). The question is closed and
+    // comes again, the token of the first one is out of date, and that of the last one counts.
+    ("player-load-asked.json", Before::SignedOut, |engine| {
+        engine.later(TO_AN_OPEN_MARKET_NS);
+        engine.sign_in();
+        engine.send(r#"{"op":"player.sessions","request":{}}"#);
+        let load = load_of("25000");
+        let first = engine.is_asked(&load);
+        engine.is_asked(&load);
+        let last = engine.is_asked(&with_token(&load, &first));
+        engine.command("player.control", &with_token(&load, &last));
+    }),
+    // The same with an open position and a sell that rests at the broker. A normal start has no
+    // trading core yet (M1-50), so the test puts into the answer what a core has said to such a stop.
+    (
+        "player-load-open-position-by-the-test.json",
+        Before::SignedOut,
+        |engine| {
+            engine.later(TO_AN_OPEN_MARKET_NS);
+            engine.sign_in();
+            engine.send(r#"{"op":"player.sessions","request":{}}"#);
+            engine.has_a_position = true;
+            engine.confirmed(&load_of("25000"));
+        },
+    ),
+    // The new process at the sign-in card: the day is left without signing in (33 §5).
+    ("player-locked-leave.json", Before::Loaded, |engine| {
+        engine.send(VERSION);
+        engine.send(STATUS);
+        engine.confirmed(LEAVE);
+    }),
+    // The new process: the day stands still, is stepped, played, paused and left.
+    ("player-day.json", Before::Loaded, |engine| {
+        engine.sign_in();
+        engine.command("player.control", r#"{"action":"STEP"}"#);
+        engine.command("player.control", r#"{"action":"PLAY"}"#);
+        engine.command("player.control", r#"{"action":"PAUSE"}"#);
+        engine.command("player.control", r#"{"action":"PLAY"}"#);
+        // This capital reaches no contract, so none of the eleven signals is a trade. The day is a
+        // second ahead of the clock: the step.
+        for (hour, minute) in [(10, 21), (10, 23), (11, 43), (11, 45), (11, 49), (12, 57)] {
+            engine.told(at_ns(hour, minute, 59), 1);
+        }
+        for minute in [1, 7, 17, 21, 33] {
+            engine.told(at_ns(13, minute, 59), 1);
+        }
+        // The last message of the day comes at 16:00:59: the day is over, and SPX and VIX fall
+        // silent.
+        engine.told(at_ns(16, 1, 14), 2);
+        engine.later(at_ns(16, 1, 20));
+        engine.command("player.control", r#"{"action":"PAUSE"}"#);
+        engine.confirmed(LEAVE);
+        // The mark of the stop.
+        engine.awaited(&Topic::Events, 1);
+    }),
+    // The trade of the day from its signal to its receipt, and the signals around it.
+    ("player-trade.json", Before::LoadedForATrade, |engine| {
+        engine.sign_in();
+        engine.command("player.control", r#"{"action":"PLAY"}"#);
+        engine.told(at_ns(10, 22, 0), 1);
+        engine.told(at_ns(10, 24, 0), 1);
+        // The venue answers after a quarter of a second, and the core looks at each tenth.
+        engine.told(at_ns(11, 44, 0), 5);
+        engine.told(at_ns(11, 44, 0) + 300_000_000, 1);
+        // The entry is filled and its target goes out.
+        engine.told(at_ns(11, 45, 57), 12);
+        engine.told(at_ns(11, 45, 57) + 300_000_000, 2);
+        engine.told(at_ns(11, 46, 0), 1);
+        engine.told(at_ns(11, 50, 0), 1);
+        // The target is filled, and the trade is closed.
+        engine.told(at_ns(11, 55, 42), 8);
+        engine.told(at_ns(11, 55, 42) + 300_000_000, 4);
+        engine.later(at_ns(11, 56, 0));
+        engine.command("player.control", r#"{"action":"PAUSE"}"#);
+        engine.confirmed(LEAVE);
+        // The mark of the stop.
+        engine.awaited(&Topic::Events, 1);
+    }),
+    // Every page is visited while the day stands at its first moment.
+    ("player-pages.json", Before::Loaded, |engine| {
+        engine.sign_in();
+        engine.send_all(&OPENED);
+        engine.send_all(&MARKET);
+        engine.send_all(&WITHOUT_OPTIONS);
+        engine.send_all(&PRICE_TOPICS);
+        engine.send(MARKET_TOPICS);
+    }),
+    // The normal start after a LOAD that could not be loaded.
+    ("player-not-loaded.json", Before::NotLoaded, |engine| {
+        engine.sign_in();
+        engine.send(r#"{"op":"player.sessions","request":{}}"#);
+    }),
     // From nothing to a draft that is good and one that is not, and what is refused on the way.
     ("studio-drafts.json", Before::SignedOut, |engine| {
         engine.sign_in();
@@ -216,10 +352,16 @@ const RECORDINGS: [(&str, Before, Script); 13] = [
             engine.send(STUDIO[1]);
         },
     ),
+    // A normal start: no session is played and no broker is connected, so there are no prices.
+    ("no-prices.json", Before::SignedOut, |engine| {
+        engine.sign_in();
+        engine.send_all(&MARKET);
+        engine.send_all(&PRICE_TOPICS);
+    }),
     // Nothing of today is there but the prices.
     (
         "sample-day-before-the-open.json",
-        Before::SignedOut,
+        Before::Playing,
         |engine| {
             engine.sign_in();
             engine.later(at_ns(9, 29, 7));
@@ -230,7 +372,7 @@ const RECORDINGS: [(&str, Before, Script); 13] = [
     ),
     // Every figure that this build has. The last answer comes a minute later, and with it what the
     // topics said in between: each price, and a new bar.
-    ("sample-day-afternoon.json", Before::SignedOut, |engine| {
+    ("sample-day-afternoon.json", Before::Playing, |engine| {
         engine.sign_in();
         engine.later(at_ns(12, 59, 32));
         engine.send_all(&MARKET);
@@ -241,7 +383,7 @@ const RECORDINGS: [(&str, Before, Script); 13] = [
         engine.send(r#"{"op":"market.quotes","request":{"symbols":["SPX"]}}"#);
     }),
     // The feed has been silent for more than a minute.
-    ("sample-day-over.json", Before::SignedOut, |engine| {
+    ("sample-day-over.json", Before::Playing, |engine| {
         engine.sign_in();
         engine.later(at_ns(16, 2, 30));
         engine.send_all(&MARKET);
@@ -258,6 +400,7 @@ const RECORDINGS: [(&str, Before, Script); 13] = [
         let body = format!(r#"{{"recovery_code":{code}}}"#);
         engine.command("owner.confirm_recovery_code", &body);
         engine.send(STATUS);
+        engine.pages_open();
     }),
     ("sign-in-wrong-and-wait.json", Before::SignedOut, |engine| {
         engine.send(VERSION);
@@ -271,12 +414,14 @@ const RECORDINGS: [(&str, Before, Script); 13] = [
         engine.later(31_000_000_000);
         engine.login(PASSWORD);
         engine.send(STATUS);
+        engine.pages_open();
     }),
     ("sign-in-and-out.json", Before::SignedOut, |engine| {
         engine.sign_in();
         engine.send_all(&OPENED);
         engine.command("session.logout", "{}");
         engine.send(r#"{"op":"unsubscribe","topics":["config"]}"#);
+        engine.send(PLAYER_ENDED);
         engine.sign_in();
         engine.send_all(&OPENED);
         engine.save_and_apply(15);
@@ -288,6 +433,7 @@ const RECORDINGS: [(&str, Before, Script); 13] = [
         engine.later(AFTER_A_SESSION_NS);
         engine.command("config.save_draft", r#"{"values":{"backups.keep":15}}"#);
         engine.send(r#"{"op":"unsubscribe","topics":["config"]}"#);
+        engine.send(PLAYER_ENDED);
         engine.send(VERSION);
         engine.send(STATUS);
     }),
@@ -331,9 +477,32 @@ struct Recorder {
     /// The newest of each topic, also when it has ended.
     subscriptions: BTreeMap<Topic, Subscription>,
     commands: u64,
+    /// The events that no line has yet.
+    told: Vec<String>,
     exchanges: Vec<String>,
     /// Every recovery code the engine gave, to check that none is in a file.
     codes: Vec<String>,
+    /// Whether the engine of the recording has a day loaded.
+    day_loaded: bool,
+    /// Whether that day plays from the start of the recording on.
+    day_plays: bool,
+    /// Whether a list of what is open names `OPEN`.
+    has_a_position: bool,
+}
+
+/// What a trading core with a position has answered to a stop. Its test compares it
+/// (`trading_core/tests/planned_stop.rs`).
+const OPEN: &str = include_str!("open_at_stop.json");
+
+/// The answer with `OPEN` in the list that the owner has to confirm.
+fn with_a_position(answer: &str) -> String {
+    let mut answer: Value = serde_json::from_str(answer).unwrap();
+    if let Some(list) = answer.get_mut("evidence").and_then(Value::as_object_mut) {
+        let open: Map<String, Value> = serde_json::from_str(OPEN).unwrap();
+        assert!(list["token"].is_string());
+        list.extend(open);
+    }
+    answer.to_string()
 }
 
 /// The text without the value of a secret key, or unchanged where it holds none.
@@ -377,12 +546,47 @@ impl Recorder {
         }
     }
 
-    /// What the page sends from its start until it is signed in.
+    /// What the page sends from its start until it is signed in and its pages open.
     fn sign_in(&mut self) {
         self.send(VERSION);
         self.send(STATUS);
         self.login(PASSWORD);
         self.send(STATUS);
+        self.pages_open();
+    }
+
+    /// The banner stands on every page, so the pages ask which day is played. A page subscribes,
+    /// leaves and subscribes again when React checks it. While a day is loaded, the drawer of the
+    /// events follows them in the same way.
+    fn pages_open(&mut self) {
+        self.send_all(&[PLAYER, PLAYER_ENDED, PLAYER]);
+        if self.day_loaded {
+            self.day_has_begun();
+            self.send_all(&[EVENTS, EVENTS_ENDED, EVENTS]);
+        }
+        // An event is told after its commit, so a playing day would put it behind one line or
+        // behind the next. No test that plays reads the events: the recording stops following them.
+        if self.day_plays {
+            self.send(EVENTS_ENDED);
+        }
+    }
+
+    /// Waits for the four records of the first moment: the feeds of SPX and VIX each warm up and go
+    /// live. An event is told after its commit, and nothing else says when that is.
+    fn day_has_begun(&self) {
+        let has_begun = || {
+            let open = self.engine.subscribe(Topic::Events).unwrap();
+            let events = open.messages.recv_timeout(Duration::from_secs(10)).unwrap();
+            self.engine.unsubscribe(open.id).unwrap();
+            events.matches("FeedQualityChanged").count() >= 4
+        };
+        for _ in 0..1_000 {
+            if has_begun() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the day has not begun");
     }
 
     fn create(&mut self, password: &str, again: &str) -> Value {
@@ -435,13 +639,31 @@ impl Recorder {
         self.send(&format!(r#"{{"op":"{op}","request":{envelope}}}"#))
     }
 
+    /// Gives the token of the list that the owner has to confirm.
+    fn is_asked(&mut self, body: &str) -> Value {
+        let asked = self.command("player.control", body);
+        assert_eq!(asked["reason_code"], "STOP_NEEDS_CONFIRMATION", "{asked}");
+        asked["evidence"]["token"].clone()
+    }
+
+    /// A LOAD or a LEAVE that the owner confirms. `body` has no token yet.
+    fn confirmed(&mut self, body: &str) {
+        let token = self.is_asked(body);
+        let done = self.command("player.control", &with_token(body, &token));
+        assert!(done["command_id"].is_string(), "{done}");
+    }
+
     /// Takes the line as the headless engine reads it. The texts go into the file as they are.
     fn send(&mut self, line: &str) -> Value {
-        let answer = self.answer(line);
+        let mut answer = self.answer(line);
+        if self.has_a_position {
+            answer = with_a_position(&answer);
+        }
         // Each thread sends the messages of a call before the call returns, and a call to the
         // market thread plays the day up to now first. So none comes later.
         let messages = self.subscriptions.values();
-        let messages: Vec<_> = messages.flat_map(|open| open.messages.try_iter()).collect();
+        let messages = messages.flat_map(|open| open.messages.try_iter());
+        let messages: Vec<_> = self.told.drain(..).chain(messages).collect();
         let events = messages.join(",\n  ");
         let (line, written) = (stored(line), stored(&answer));
         self.exchanges.push(format!(
@@ -476,86 +698,154 @@ impl Recorder {
         "null".to_owned()
     }
 
+    /// Plays the day up to a moment that writes this many records, and waits until each is told. An
+    /// event is told after its commit and has the time of the day then, so the day must not have gone
+    /// on. The next line holds them.
+    fn told(&mut self, ns: i64, count: usize) {
+        self.later(ns);
+        let open = &self.subscriptions[&Topic::Events].messages;
+        let all = self.told.len() + count;
+        for _ in 0..1_000 {
+            self.engine.dispatch(FEEDS).unwrap();
+            self.told
+                .extend(open.recv_timeout(Duration::from_millis(10)));
+            if self.told.len() == all {
+                return;
+            }
+        }
+        panic!("{} of {all} at {ns}", self.told.len());
+    }
+
+    /// Waits until the last line holds this many messages of a topic: one that is told after a
+    /// commit can come behind the answer.
+    fn awaited(&mut self, topic: &Topic, count: usize) {
+        let mut last = self.exchanges.pop().unwrap();
+        let named = format!(r#""topic":"{topic}""#);
+        while last.matches(&named).count() < count {
+            let open = &self.subscriptions[topic].messages;
+            let message = open.recv_timeout(Duration::from_secs(10)).unwrap();
+            let held = last.strip_suffix("]}").unwrap();
+            let comma = if held.ends_with('[') { "" } else { ",\n  " };
+            last = format!("{held}{comma}{message}]}}");
+        }
+        self.exchanges.push(last);
+    }
+
     fn subscriber(&self, topic: &Topic) -> SubscriberId {
         self.subscriptions[topic].id
     }
 }
 
 /// The text of every file, by its name, and every recovery code that was given out while they
-/// were recorded. `test` keeps two tests out of the same data directory.
-fn recorded(test: &str) -> (BTreeMap<String, String>, Vec<String>) {
-    let mut codes = Vec::new();
-    let texts = RECORDINGS.map(|(file, before, send)| {
-        let name = format!("intellect-{test}-{}-{file}", std::process::id());
-        let path = std::env::temp_dir().join(name);
-        fs::create_dir(&path).unwrap();
-        let dir = Temp(path);
-        let data = DataDir::open(Some(&dir.0)).unwrap();
-        let clock = Arc::new(VirtualClock::new(NOW, MonoNs(0)));
-        let store = Arc::new(MemoryStore::default());
-        let start = || {
-            let ids = Box::new(SeededIds::new(1));
-            Engine::start(&data, clock.clone(), ids, store.clone()).unwrap()
-        };
-        let mut recorder = Recorder {
-            engine: start(),
-            clock: clock.clone(),
-            subscriptions: BTreeMap::new(),
-            commands: 0,
-            exchanges: Vec::new(),
-            codes: Vec::new(),
-        };
-        if before != Before::NoOwner {
-            // Numbers that the recording never reaches, so that it counts from 1.
-            recorder.commands = SETUP;
-            let created = recorder.create(PASSWORD, PASSWORD);
-            let code = created["recovery_code"].clone();
-            assert!(code.is_string(), "{created}");
-            let body = format!(r#"{{"recovery_code":{code}}}"#);
-            recorder.command("owner.confirm_recovery_code", &body);
-            if before != Before::SignedOut {
-                for template in [CALL, PUT, BOTH] {
-                    recorder.make(template);
-                }
-                recorder.engine.shutdown().unwrap();
-                let mut ids = SeededIds::new(2);
-                let of_a_later_build = |body: &str| body.replacen('{', r#"{"later":true,"#, 1);
-                let is_later = before == Before::NotReadable;
-                put_in_force(&data, &mut ids, &[CALL], |body| {
-                    if is_later {
-                        of_a_later_build(body)
-                    } else {
-                        body.to_owned()
-                    }
-                });
-                put_in_force(&data, &mut ids, &[PUT, BOTH], str::to_owned);
-                recorder.engine = start();
-                recorder.login(PASSWORD);
-            }
-            // The sample day begins once it is open. The clock must not move before.
-            while recorder.send(FEEDS)["instruments"][0]["quality"] == "DOWN" {
-                thread::sleep(Duration::from_millis(5));
-            }
-            recorder.command("session.logout", "{}");
-            // What came before the recording is not in the file.
-            recorder.exchanges.clear();
-            recorder.commands = 0;
-        }
-        send(&mut recorder);
-        recorder.engine.shutdown().unwrap();
-        codes.append(&mut recorder.codes);
-        let exchanges = recorder.exchanges.join(",\n");
-        let text = format!("{{\"exchanges\":[\n{exchanges}\n]}}\n");
-        (file.to_owned(), text)
-    });
-    (BTreeMap::from(texts), codes)
+/// were recorded. Each file has an engine of its own, so they are recorded side by side.
+fn recorded() -> (BTreeMap<String, String>, Vec<String>) {
+    let recordings = RECORDINGS.map(|it| thread::spawn(move || record(it)));
+    let recorded = recordings.map(|it| it.join().unwrap());
+    let codes = recorded.iter().flat_map(|(_, codes)| codes.clone());
+    let codes = codes.collect();
+    (recorded.into_iter().map(|(file, _)| file).collect(), codes)
 }
+
+/// The file with its text, and the recovery codes.
+fn record((file, before, send): (&str, Before, Script)) -> ((String, String), Vec<String>) {
+    let name = format!("intellect-recordings-{}-{file}", std::process::id());
+    let path = std::env::temp_dir().join(name);
+    fs::create_dir(&path).unwrap();
+    let dir = Temp(path);
+    let data = DataDir::open(Some(&dir.0)).unwrap();
+    let clock = Arc::new(VirtualClock::new(NOW, MonoNs(0)));
+    let store = Arc::new(MemoryStore::default());
+    let start = |restart| {
+        let lock = InstanceLock::take(&data).unwrap();
+        let (clock, ids) = (clock.clone(), Box::new(SeededIds::new(1)));
+        let (starting, store) = (Starting::default(), store.clone());
+        Engine::start_locked(lock, &starting, &data, clock, ids, store, restart).unwrap()
+    };
+    let mut recorder = Recorder {
+        engine: start(Restart::Normal),
+        clock: clock.clone(),
+        subscriptions: BTreeMap::new(),
+        commands: 0,
+        told: Vec::new(),
+        exchanges: Vec::new(),
+        codes: Vec::new(),
+        day_loaded: false,
+        day_plays: false,
+        has_a_position: false,
+    };
+    if before != Before::NoOwner {
+        // Numbers that the recording never reaches, so that it counts from 1.
+        recorder.commands = SETUP;
+        let created = recorder.create(PASSWORD, PASSWORD);
+        let code = created["recovery_code"].clone();
+        assert!(code.is_string(), "{created}");
+        let body = format!(r#"{{"recovery_code":{code}}}"#);
+        recorder.command("owner.confirm_recovery_code", &body);
+        let capital = match before {
+            Before::Playing | Before::Loaded => Some("25000"),
+            Before::LoadedForATrade => Some("50000"),
+            _ => None,
+        };
+        if let Some(capital) = capital {
+            recorder.confirmed(&load_of(capital));
+            let restart = recorder.engine.shutdown_for_restart();
+            assert!(matches!(restart, Restart::Load(_)), "{restart:?}");
+            recorder.engine = start(restart);
+            recorder.day_loaded = true;
+            recorder.day_plays = before == Before::Playing;
+            recorder.login(PASSWORD);
+            if before == Before::Playing {
+                recorder.command("player.control", r#"{"action":"PLAY"}"#);
+            }
+        }
+        if before == Before::NotLoaded {
+            recorder.engine.shutdown().unwrap();
+            let blocking =
+                serde_json::json!(["ibkr:paper:DU***567: what is open there is not known"]);
+            let evidence = [("blocking".to_owned(), blocking)].into_iter().collect();
+            let why = Refusal::new(ReasonCode::ReplayNotFlat, evidence);
+            recorder.engine = start(Restart::NotLoaded(serde_json::json!(why).to_string()));
+        }
+        if [Before::InForce, Before::NotReadable].contains(&before) {
+            for template in [CALL, PUT, BOTH] {
+                recorder.make(template);
+            }
+            recorder.engine.shutdown().unwrap();
+            let mut ids = SeededIds::new(2);
+            let of_a_later_build = |body: &str| body.replacen('{', r#"{"later":true,"#, 1);
+            let is_later = before == Before::NotReadable;
+            put_in_force(&data, &mut ids, &[CALL], |body| {
+                if is_later {
+                    of_a_later_build(body)
+                } else {
+                    body.to_owned()
+                }
+            });
+            put_in_force(&data, &mut ids, &[PUT, BOTH], str::to_owned);
+            recorder.engine = start(Restart::Normal);
+            recorder.login(PASSWORD);
+        }
+        recorder.command("session.logout", "{}");
+        // What came before the recording is not in the file.
+        recorder.exchanges.clear();
+        recorder.commands = 0;
+    }
+    send(&mut recorder);
+    recorder.engine.shutdown().unwrap();
+    let codes = mem::take(&mut recorder.codes);
+    let exchanges = recorder.exchanges.join(",\n");
+    let text = format!("{{\"exchanges\":[\n{exchanges}\n]}}\n");
+    ((file.to_owned(), text), codes)
+}
+
+/// Once for every test here: the days that are played take most of the time.
+static RECORDED: LazyLock<(BTreeMap<String, String>, Vec<String>)> = LazyLock::new(recorded);
 
 #[test]
 fn no_password_and_no_recovery_code_is_in_a_recording() {
-    let (files, codes) = recorded("secrets");
+    let (files, codes) = &*RECORDED;
     assert!(!codes.is_empty());
-    for (name, text) in &files {
+    for (name, text) in files {
         for secret in [PASSWORD, WRONG, SHORT]
             .into_iter()
             .chain(codes.iter().map(String::as_str))
@@ -573,7 +863,7 @@ fn no_password_and_no_recovery_code_is_in_a_recording() {
 
 #[test]
 fn t_ui_057_the_browser_tests_replay_what_this_engine_answers() {
-    let (recorded, _) = recorded("recordings");
+    let (recorded, _) = &*RECORDED;
     // Without the folder every file is missing.
     let files = fs::read_dir(FOLDER).into_iter().flatten();
     let committed: BTreeMap<_, _> = files
@@ -599,7 +889,7 @@ fn t_ui_057_the_browser_tests_replay_what_this_engine_answers() {
 #[ignore = "writes the files"]
 fn write_the_recordings() {
     fs::create_dir_all(FOLDER).unwrap();
-    for (file, text) in recorded("write-recordings").0 {
+    for (file, text) in &RECORDED.0 {
         fs::write(Path::new(FOLDER).join(file), text).unwrap();
     }
 }

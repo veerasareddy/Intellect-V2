@@ -7,7 +7,9 @@ use super::hold::nameless;
 use super::ladder::{Leaving, MINUTE, no_record};
 use super::ledger::{SECOND, told_of};
 use super::others::{owners_end, owners_sell, sell};
+use super::owner_exit::limits;
 use super::protection::manual_of;
+use super::shield::{day, guarded, is_at};
 use super::trade::{NOTHING, holds};
 use super::unknown::settled_with_the_broker;
 use super::*;
@@ -837,44 +839,172 @@ fn t_fsm_303_a_refused_cancel_is_decided_again_every_second() {
     assert_eq!(trade.exit().not_closed(), None);
 }
 
-/// The broker shows fewer contracts than the ledger has, just before the order leaves. Only the
-/// pause of M1-90 ends this hold, and no room that comes back (13 §5, "Held"). Run 2735 of the deep
-/// search came here.
-#[test]
-fn t_fsm_308_a_sell_that_a_position_snapshot_makes_too_large_stays_held() {
-    let mut trade = Leaving::holding(4, 15);
+const TOO_MUCH: &str = "not sent 3 SELL_WOULD_EXCEED_LONG";
+
+/// Order number 3 of the exit waits for its record. It sells the 11 that the ledger has, and an
+/// answer of the broker about its positions can bound it.
+fn of_eleven() -> Leaving {
+    let mut trade = Leaving::holding(4, 20);
     trade.bids(50);
     trade.stops();
     trade.arrives(2);
     trade.fills(2, "S", 4);
     // All is sold, and the broker still shows 3. So it is asked again after the next fill.
     trade.does(holds(3));
-    trade.fills(1, "B", 10);
-    assert_eq!(trade.stops(), [RUNG, "RUNG0"]);
-    assert_eq!(trade.does(holds(7)), NOTHING);
-    let refused = held("RUNG0", ReasonCode::SellWouldExceedLong);
-    let not_sent = "not sent 3 SELL_WOULD_EXCEED_LONG";
-    assert_eq!(trade.leaves(), [not_sent, &refused]);
-    let why = trade.order(3).why_not_sent().cloned().unwrap();
-    assert_eq!(why.evidence["room_qty"], EvidenceValue::Integer(7));
-    assert_eq!(trade.exit().not_closed(), Some(NotClosed::Held(why)));
+    trade.fills(1, "B", 11);
+    assert_eq!(trade.stops(), ["sell 11 at 0.48", "RUNG0"]);
+    trade
+}
 
-    // One more fill makes the engine ask again, and this answer shows all of them.
-    trade.fills(1, "C", 1);
-    trade.does(holds(11));
-    let trades = &trade.desk.account.trades;
-    let exposure = &trades.ledger.get(trade.trade()).unwrap().id.exposure;
-    assert_eq!(trades.broker_long(exposure), Some(11));
+/// The broker shows fewer contracts than the ledger has, just before the order leaves. The ones
+/// that have room go at once. Run 2735 of the deep search came here.
+#[test]
+fn t_fsm_370_an_order_that_became_too_large_goes_once_more_for_the_room() {
+    let mut trade = of_eleven();
+    assert_eq!(trade.does(holds(10)), NOTHING);
+    assert_eq!(trade.leaves(), [TOO_MUCH, RUNG]);
+    assert_eq!(trade.stood(), "RUNG0");
+    // One order that leaves starts the count anew.
+    trade.arrives(4);
+    trade.desk.capabilities.replace_mode = ReplaceMode::CancelThenPlace;
     trade.bids(49);
+    trade.waits(RUNG_INTERVAL);
+    trade.leaves();
+    trade.fills(4, "T", 1);
+    assert_eq!(trade.is_cancelled(4, 1), ["sell 10 at 0.47", "RUNG1"]);
+    trade.does(holds(9));
+    // The bid rises, and the next one is still not above the one that was refused (T-FSM-068).
+    trade.bids(60);
+    let again = ["not sent 5 SELL_WOULD_EXCEED_LONG", "sell 9 at 0.47"];
+    assert_eq!(trade.leaves(), again);
+
+    // Room for one is room.
+    let mut trade = of_eleven();
+    trade.does(holds(1));
+    assert_eq!(trade.leaves(), [TOO_MUCH, "sell 1 at 0.48"]);
+}
+
+/// A cancel by somebody else says nothing about a bound, so it uses up no try. The owner's own cancel
+/// is a takeover and ends the exit (T-FSM-296).
+#[test]
+fn t_fsm_370_a_cancel_of_another_cause_does_not_count() {
+    let mut trade = of_eleven();
+    for order in [3, 4, 5] {
+        let is_cancelled = What::Cancel {
+            order_id: trade.orders[order - 1],
+            cause: CancelCause::KillSwitch,
+        };
+        let goes_on = [
+            &format!("not sent {order} CANCELLED_BEFORE_SEND"),
+            "sell 11 at 0.48",
+        ];
+        assert_eq!(trade.does(is_cancelled), goes_on);
+    }
+}
+
+/// While a sell of somebody else takes all the room, the exit waits for it and then goes on.
+#[test]
+fn t_fsm_308_a_contract_set_apart_can_take_all_the_room_for_a_time() {
+    let mut trade = Leaving::holding(4, 4);
+    trade.enters(4, Some(250_000));
+    trade.fills(2, "B", 4);
+    trade.leaves();
+    trade.works(3, 0);
+    trade.bids(50);
+    assert_eq!(trade.stops(), ["sell 4 at 0.48", "RUNG0"]);
+    let ended = trade.does(owners_sell("501", 4));
+    let withdrawn = "not sent 4 CANCELLED_BEFORE_SEND";
+    assert_eq!(ended, [withdrawn, "cancel 3 EXCESS_RULE"]);
+    trade.waits(100 * MS);
+    let waits = held("RUNG0", ReasonCode::SellWouldExceedLong);
+    assert_eq!(trade.stood(), waits);
+    trade.leaves();
+    trade.is_cancelled(3, 0);
+    assert_eq!(trade.stood(), waits);
+    let goes_on = trade.does(owners_end("501", ReportedStatus::Cancelled, 0));
+    // The other trade has its target again.
+    assert_eq!(goes_on, ["sell 4 at 0.48", "sell 4 at 1.50", "RUNG0"]);
+}
+
+/// Without any room the one try waits for some and then goes at once. It is still the one: the next
+/// refusal waits for the pause of M1-90, also when there is room again.
+#[test]
+fn t_fsm_281_an_order_without_any_room_goes_as_soon_as_there_is_some() {
+    let mut trade = of_eleven();
+    trade.does(holds(0));
+    let waits = held("RUNG0", ReasonCode::SellWouldExceedLong);
+    assert_eq!(trade.leaves(), [TOO_MUCH, &waits]);
+    assert_eq!(evidence(&trade, "room_qty"), "0");
+    assert_eq!(trade.waits(MINUTE), NOTHING);
+    assert_eq!(trade.bids(50), NOTHING);
+    // Until the next answer is here the ledger alone bounds it.
+    assert_eq!(trade.fills(1, "C", 1), ["sell 12 at 0.48", "RUNG0"]);
+    trade.does(holds(5));
+    let second = ["not sent 4 SELL_WOULD_EXCEED_LONG", &waits];
+    assert_eq!(trade.leaves(), second);
+    trade.fills(1, "D", 1);
+    trade.does(holds(13));
+    assert_eq!(trade.waits(MINUTE), NOTHING);
+    assert_eq!(trade.stood(), waits);
+}
+
+/// Two answers of the broker that take turns lead to one more order and not to one for each.
+#[test]
+fn t_fsm_308_a_second_refusal_in_a_row_stays_held() {
+    let refused = held("RUNG0", ReasonCode::SellWouldExceedLong);
+    let second = ["not sent 4 SELL_WOULD_EXCEED_LONG", &refused];
+    let mut trade = of_eleven();
+    trade.does(holds(4));
+    assert_eq!(trade.leaves(), [TOO_MUCH, "sell 4 at 0.48"]);
+    // Each further fill makes the engine ask again.
+    trade.fills(1, "C", 1);
+    trade.does(holds(2));
+    assert_eq!(trade.leaves(), second);
+    trade.fills(1, "D", 1);
+    trade.does(holds(4));
+    assert_eq!(trade.waits(MINUTE), NOTHING);
+
+    // A wait for room between the two does not start the count anew.
+    let mut trade = of_eleven();
+    trade.does(holds(4));
+    trade.desk.can_record = false;
+    let waits = held("RUNG0", ReasonCode::NoDurableRecord);
+    assert_eq!(trade.leaves(), [TOO_MUCH, &waits]);
+    trade.fills(1, "C", 1);
+    trade.does(holds(0));
+    trade.desk.can_record = true;
+    assert_eq!(trade.waits(SECOND), std::slice::from_ref(&refused));
+    // Until the next answer is here the ledger alone bounds it.
+    assert_eq!(trade.fills(1, "D", 1), ["sell 13 at 0.48", "RUNG0"]);
+    trade.does(holds(2));
+    assert_eq!(trade.leaves(), second);
+    trade.fills(1, "E", 1);
+    trade.does(holds(4));
     assert_eq!(trade.waits(MINUTE), NOTHING);
     assert_eq!(trade.stood(), refused);
 }
 
-/// The same with nobody selling but the engine: an answer from before the last fill comes late, and
-/// it counts as the one to the newer question. Run 7015029 of the deep search came here. M1-35 asks
-/// for the position again, and then the exit has to go on without the pause.
+/// One count for both reasons, so they cannot take turns.
 #[test]
-fn t_fsm_308_a_late_answer_on_the_position_holds_the_exit() {
+fn t_fsm_308_the_two_reasons_of_a_sell_bound_have_one_count() {
+    let mut trade = of_eleven();
+    trade.does(holds(10));
+    assert_eq!(trade.leaves(), [TOO_MUCH, RUNG]);
+    let withdrawn = trade.does(owners_sell("501", 5));
+    assert_eq!(withdrawn, ["not sent 4 CANCELLED_BEFORE_SEND"]);
+    trade.waits(100 * MS);
+    let refused = held("RUNG0", ReasonCode::SellOverlap);
+    assert_eq!(trade.stood(), refused);
+    trade.does(owners_end("501", ReportedStatus::Cancelled, 0));
+    assert_eq!(trade.waits(MINUTE), NOTHING);
+    assert_eq!(trade.stood(), refused);
+}
+
+/// Nobody sells but the engine: an answer from before the last fill comes late, and it counts as
+/// the one to the newer question. The ones that have room go. Run 7015029 of the deep search came
+/// here.
+#[test]
+fn t_fsm_370_a_late_answer_on_the_position_leaves_room_for_some() {
     let mut trade = Leaving::holding(4, 15);
     trade.enters(10, Some(250_000));
     trade.fills(2, "B", 10);
@@ -892,12 +1022,8 @@ fn t_fsm_308_a_late_answer_on_the_position_holds_the_exit() {
     // 20 are held. The answer to the question before the last purchase comes, and once more.
     assert_eq!(trade.does(holds(17)), NOTHING);
     assert_eq!(trade.does(holds(17)), NOTHING);
-    let refused = held("RUNG0", ReasonCode::SellWouldExceedLong);
-    let not_sent = "not sent 5 SELL_WOULD_EXCEED_LONG";
-    assert_eq!(trade.leaves(), [not_sent, &refused]);
-    assert_eq!(evidence(&trade, "room_qty"), "7");
-    trade.bids(50);
-    assert_eq!(trade.waits(MINUTE), NOTHING);
+    let once_more = ["not sent 5 SELL_WOULD_EXCEED_LONG", "sell 7 at 0.48"];
+    assert_eq!(trade.leaves(), once_more);
 }
 
 /// The same when the rung works already: it stays where it is, because no lower one has room. Run
@@ -942,10 +1068,10 @@ fn t_fsm_280_a_late_answer_on_the_position_holds_a_rung_until_the_next_one() {
 }
 
 /// The owner sells at the broker before the order leaves, so the contract is set apart until the
-/// target of another trade is dead. The pause of M1-90 ends this hold too. Run 4014 of the deep
-/// search came here.
+/// target of another trade is dead. Then the exit goes on, once. Run 4014 of the deep search came
+/// here.
 #[test]
-fn t_fsm_308_a_sell_that_meets_a_contract_set_apart_stays_held() {
+fn t_fsm_308_an_order_that_meets_a_contract_set_apart_goes_on_once() {
     let mut trade = Leaving::holding(4, 9);
     trade.enters(4, Some(250_000));
     trade.fills(2, "B", 4);
@@ -967,9 +1093,121 @@ fn t_fsm_308_a_sell_that_meets_a_contract_set_apart_stays_held() {
     let cancel = trade.held.remove(0);
     trade.desk.step(What::Release(cancel));
     trade.is_cancelled(3, 0);
+    assert_eq!(trade.stood(), "RUNG0");
+    // The owner's 4 can still fill.
+    let room = trade.order(5).created().terms.qty.get();
+    assert_eq!(room, 5);
+
+    // The second refusal in a row has the other reason: the excess rule withdraws the new order.
+    let withdrawn = trade.does(owners_sell("502", 8));
+    assert_eq!(withdrawn, ["not sent 5 CANCELLED_BEFORE_SEND"]);
+    trade.waits(100 * MS);
+    assert_eq!(trade.stood(), refused);
     trade.does(owners_end("501", ReportedStatus::Cancelled, 0));
+    trade.does(owners_end("502", ReportedStatus::Cancelled, 0));
     trade.waits(MINUTE);
     assert_eq!(trade.stood(), refused);
+}
+
+/// The owner's own order gets no try at the owner's price, whether a stop stands or not
+/// (T-FSM-292, T-FSM-293). It uses none either: the round after it still has its one.
+#[test]
+fn t_fsm_370_the_owners_own_order_has_no_try_and_uses_none() {
+    let mut trade = of_eleven();
+    let own = ["not sent 3 CANCELLED_BEFORE_SEND", "sell 11 at 1.30"];
+    assert_eq!(limits(&mut trade, 130)[..2], own);
+    trade.does(holds(10));
+    let round = ["not sent 4 SELL_WOULD_EXCEED_LONG", RUNG, "RUNG0"];
+    assert_eq!(trade.last_leaves(), round);
+    trade.fills(1, "C", 1);
+    trade.does(holds(5));
+    let once_more = ["not sent 5 SELL_WOULD_EXCEED_LONG", "sell 5 at 0.48"];
+    assert_eq!(trade.leaves(), once_more);
+    trade.fills(1, "D", 1);
+    trade.does(holds(4));
+    let refused = held("RUNG0", ReasonCode::SellWouldExceedLong);
+    let second = ["not sent 6 SELL_WOULD_EXCEED_LONG", &refused];
+    assert_eq!(trade.leaves(), second);
+
+    let mut trade = Leaving::holding(4, 20);
+    trade.bids(50);
+    trade.stops();
+    trade.arrives(2);
+    trade.fills(2, "S", 4);
+    trade.does(holds(3));
+    trade.fills(1, "B", 11);
+    assert_eq!(limits(&mut trade, 130), ["sell 11 at 1.30", "OWNER_ORDER"]);
+    trade.does(holds(10));
+    assert_eq!(trade.leaves(), [TOO_MUCH, "DONE"]);
+    assert_eq!(trade.exit().not_closed(), Some(NotClosed::OwnersEnded));
+    assert_eq!(trade.waits(MINUTE), NOTHING);
+}
+
+/// Two orders in a row were too much, so the exit is held. The owner's own order comes over it. It
+/// is order number 5 and waits for its record.
+fn over_two_refusals() -> Leaving {
+    let mut trade = of_eleven();
+    trade.does(holds(4));
+    trade.leaves();
+    trade.fills(1, "C", 1);
+    trade.does(holds(2));
+    trade.leaves();
+    let refused = held("RUNG0", ReasonCode::SellWouldExceedLong);
+    assert_eq!(trade.stood(), refused);
+    assert_eq!(limits(&mut trade, 130), ["sell 2 at 1.30", "OWNER_ORDER"]);
+    trade
+}
+
+/// "Only a released order gives a new one": a new round alone does not, and the owner's own order
+/// does, when it has left.
+#[test]
+fn t_fsm_370_a_new_round_has_a_try_only_after_an_order_that_left() {
+    let refused = held("RUNG0", ReasonCode::SellWouldExceedLong);
+    let mut trade = over_two_refusals();
+    let round = [
+        "not sent 5 CANCELLED_BEFORE_SEND",
+        "sell 2 at 0.48",
+        "RUNG0",
+    ];
+    assert_eq!(trade.exits_by(StopExit::MaxHold), round);
+    trade.fills(1, "D", 1);
+    trade.does(holds(1));
+    let not_sent = "not sent 6 SELL_WOULD_EXCEED_LONG";
+    assert_eq!(trade.last_leaves(), [not_sent, &refused]);
+
+    let mut trade = over_two_refusals();
+    trade.arrives(5);
+    trade.exits_by(StopExit::MaxHold);
+    trade.leaves();
+    assert_eq!(trade.is_cancelled(5, 0), ["sell 2 at 0.48", "RUNG0"]);
+    trade.fills(1, "D", 1);
+    trade.does(holds(1));
+    assert_eq!(trade.leaves(), [not_sent, "sell 1 at 0.48"]);
+}
+
+/// The same when the stop is decided in the very step in which the owner's order leaves.
+#[test]
+fn t_fsm_370_an_order_that_leaves_under_a_new_stop_counts() {
+    let mut trade = guarded(day);
+    trade.bids(48);
+    trade.leaves();
+    assert_eq!(trade.is_cancelled(2, 0), ["sell 10 at 0.46", "RUNG0"]);
+    for (number, qty) in [("501", 5), ("502", 3)] {
+        trade.does(owners_sell(number, qty));
+        trade.waits(100 * MS);
+    }
+    assert_eq!(trade.stood(), held("RUNG0", ReasonCode::SellOverlap));
+    assert_eq!(limits(&mut trade, 60), ["sell 2 at 0.60", "OWNER_ORDER"]);
+    is_at(&mut trade, 60 * MINUTE);
+    assert_eq!(trade.last_leaves(), ["CLEARING RUNG0"]);
+    assert_eq!(trade.works(5, 0), ["cancel 5 STOP_LADDER"]);
+    trade.leaves();
+    let market = ["sell 2 at the market", "MKT"];
+    assert_eq!(trade.is_cancelled(5, 0), market);
+    trade.does(owners_sell("503", 1));
+    trade.waits(100 * MS);
+    assert_eq!(trade.stood(), "MKT");
+    assert_eq!(trade.order(7).created().terms.qty.get(), 1);
 }
 
 /// No event takes such a refusal back. The time after which the step is tried again is M1-90.

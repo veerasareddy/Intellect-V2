@@ -141,7 +141,7 @@ fn a_password_that_was_not_asked_for_confirms_nothing() {
 }
 
 /// Entries that come at the same time are counted one after the other, so none may begin before the
-/// command of the one before it has ended.
+/// command of the one before it has ended. One without a password is no entry and holds up nobody.
 #[test]
 fn no_other_entry_begins_while_a_confirmed_command_runs() {
     let temp = Temp::new("one-at-a-time");
@@ -151,14 +151,26 @@ fn no_other_entry_begins_while_a_confirmed_command_runs() {
         let password = Secret::new("wrong".to_owned());
         Some(Reauth { password })
     };
-    for (given, is_confirmed) in [(password(), true), (wrong(), false), (None, false)] {
-        let then = |confirmed: Result<(), Reason>| Ok((confirmed.is_ok(), engine.owner.is_busy()));
+    // The thread that watches the store has the lock for a moment after an entry, so one look says
+    // nothing.
+    let is_held = || {
+        (0..100).all(|_| {
+            thread::sleep(Duration::from_millis(1));
+            engine.owner.is_busy()
+        })
+    };
+    for (given, is_confirmed, is_entry) in [
+        (password(), true, true),
+        (wrong(), false, true),
+        (None, false, false),
+    ] {
+        let then = |confirmed: Result<(), Reason>| Ok((confirmed.is_ok(), is_held()));
         let seen = engine
             .owner
             .confirmed("studio.restore", given, || Ok(true), then);
-        assert_eq!(seen.unwrap(), (is_confirmed, true));
+        assert_eq!(seen.unwrap(), (is_confirmed, is_entry));
     }
-    assert!(!engine.owner.is_busy());
+    assert!(!is_held());
 }
 
 /// A store that takes so long that the session ends meanwhile. It is asked once at the start, and
@@ -190,7 +202,7 @@ fn a_restore_is_refused_when_the_session_ends_during_the_check_of_the_password()
     let (time, store) = (clock(), Arc::clone(&items));
     let start = |store: Arc<dyn SecretStore>, seed| {
         let ids = Box::new(SeededIds::new(seed));
-        let engine = Engine::start_as(None, NO_DAY, &temp.0, time.clone(), ids, store).unwrap();
+        let engine = Engine::start_as(None, &temp.0, time.clone(), ids, store).unwrap();
         open_session(&engine);
         engine
     };

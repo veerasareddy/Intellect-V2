@@ -68,7 +68,7 @@ pub(super) fn shipped(kind: Kind) -> ShieldSettings {
 }
 
 /// The Day Shield without the rescue, which would come before the rules after it.
-fn day(_: u64, _: Kind) -> ShieldSettings {
+pub(super) fn day(_: u64, _: Kind) -> ShieldSettings {
     ShieldSettings {
         stale_sell_gap: None,
         ..shipped(Kind::Day)
@@ -96,10 +96,10 @@ fn with_breakeven(version: u64, kind: Kind) -> ShieldSettings {
     }
 }
 
-type Settings = fn(u64, Kind) -> ShieldSettings;
+pub(super) type Settings = fn(u64, Kind) -> ShieldSettings;
 
 /// Holds 10, and their target works.
-fn guarded(settings: Settings) -> Leaving {
+pub(super) fn guarded(settings: Settings) -> Leaving {
     let mut trade = Leaving::new();
     trade.desk.shield = settings;
     let of_the_engine = Intent {
@@ -114,12 +114,12 @@ fn guarded(settings: Settings) -> Leaving {
 }
 
 /// The time so long after the first fill. No input comes with it.
-fn is_at(trade: &mut Leaving, age: i64) {
+pub(super) fn is_at(trade: &mut Leaving, age: i64) {
     trade.desk.now = SECOND + age;
 }
 
 /// A bid of this price, so long after the first fill.
-fn bids_at(trade: &mut Leaving, age: i64, cents: i64) -> Vec<String> {
+pub(super) fn bids_at(trade: &mut Leaving, age: i64, cents: i64) -> Vec<String> {
     is_at(trade, age);
     trade.bids(cents)
 }
@@ -473,6 +473,13 @@ fn t_l_012_a_hard_stop_level_that_is_not_valid_gives_way_and_is_named() {
             ..day(0, kind)
         }
     }
+    fn narrowest(_: u64, kind: Kind) -> ShieldSettings {
+        ShieldSettings {
+            hard_stop: Pct::from_micros(1),
+            last_valid_hard_stop: Some(percent(50)),
+            ..day(0, kind)
+        }
+    }
     let mut trade = guarded(none_valid);
     let replaced = |which: &str, configured, applied| Adjustment {
         field: format!("shield.rapid.hard_stop_pct ({which})"),
@@ -499,6 +506,12 @@ fn t_l_012_a_hard_stop_level_that_is_not_valid_gives_way_and_is_named() {
     assert_eq!(last(&trade).adjustments, []);
     assert_eq!(trade.bids(1), NOTHING);
     assert_eq!(exit(&trade), None);
+
+    let mut trade = guarded(narrowest);
+    assert_eq!(last(&trade).adjustments, []);
+    assert_eq!(trade.bids(120), NOTHING);
+    trade.bids(119);
+    assert_eq!(exit(&trade), Some((StopExit::HardStop, true)));
 }
 
 /// T-FSM-059: the longest hold sells at its age, also without any price.
@@ -1211,7 +1224,7 @@ fn t_fsm_067_an_old_hard_stop_is_no_rescue() {
     assert_eq!(exit(&trade), None);
 }
 
-fn night_begins(trade: &mut Leaving) {
+pub(super) fn night_begins(trade: &mut Leaving) {
     trade.desk.closed = Some(Closed {
         ended: None,
         next_open: None,
@@ -1235,7 +1248,7 @@ const NIGHTS: [fn(&mut Leaving); 4] = [
 ];
 
 /// Goes through the night. The next session opens so long after the first fill.
-fn over_night(trade: &mut Leaving, night: fn(&mut Leaving), opens: i64) {
+pub(super) fn over_night(trade: &mut Leaving, night: fn(&mut Leaving), opens: i64) {
     night(trade);
     is_at(trade, opens);
     trade.desk.next_session = Some(TsNs(START + trade.desk.now));
@@ -1440,9 +1453,10 @@ fn t_fsm_272_the_rung_of_an_old_rescue_goes_too() {
     assert_eq!(exit(&trade), None);
 }
 
-/// A flatten and the window are judged by other rules, which come with M1-33.
+/// An order of a flatten or of the window that nothing asks for any more. One that stands takes its
+/// order over (`owner_exit` and `window`).
 #[test]
-fn t_fsm_272_the_order_of_an_unfinished_flatten_is_never_cancelled_for_this_reason() {
+fn t_fsm_272_the_order_of_a_flatten_that_no_record_names_goes_too() {
     for mark in [OrderMark::OwnerFlatten, OrderMark::LiquidationWindow] {
         let mut trade = Leaving::new();
         trade.desk.shield = day;
@@ -1460,10 +1474,10 @@ fn t_fsm_272_the_order_of_an_unfinished_flatten_is_never_cancelled_for_this_reas
         trade.connection(ConnectionChange::SignedIn);
         trade.arrives(2);
         trade.restarts();
-        trade.is_there(2, 0);
-        assert_eq!(trade.bids(100), NOTHING);
-        assert_eq!(trade.waits(MINUTE), NOTHING);
-        assert_eq!(trade.order(2).wanted_dead_by(), None);
+        assert_eq!(trade.is_there(2, 0), NOTHING);
+        // First the shield is judged, for which it needs a price.
+        assert_eq!(trade.bids(100), ["cancel 2 REPLACEMENT"]);
+        assert_eq!(trade.is_cancelled(2, 0), ["sell 10 at 1.50"]);
     }
 }
 

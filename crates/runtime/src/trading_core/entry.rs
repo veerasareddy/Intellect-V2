@@ -1,19 +1,20 @@
 //! What a proposal has to pass, and what is asked once more before its order leaves (30 §2).
 
+use super::trace::{self, stamp};
 use super::{Core, Fault, World, wired};
 use crate::config_authority::EffectiveConfig;
 use crate::mode_controller::Action;
 use intellect_core::contract::{ContractId, TickGrid, VenueContractRef};
 use intellect_core::enums::{Book, WealthPlan};
-use intellect_core::event::{DefinitionId, Event, Record, Stream};
+use intellect_core::event::{Event, Record, Stream};
 use intellect_core::id::{EventId, IdempotencyKey};
 use intellect_core::market_types::{Quote, Unqualified};
 use intellect_core::num::{Pct, Px};
 use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
-use intellect_core::scope::AccountRef;
+use intellect_core::scope::{AccountRef, InstrumentId};
 use intellect_core::signal_types::{
-    Decision, EntryBasis, Gate, GateRecord, Outcome, ScannerRef, StrategyRef, TradeProposal,
-    Verdict,
+    Decision, EntryBasis, Gate, GateRecord, Outcome, PipelineTrace, ScannerRef, Stage, StrategyRef,
+    TradeProposal, Verdict,
 };
 use intellect_core::time::MonoNs;
 use market::quotes::mid;
@@ -24,9 +25,9 @@ use trading::account::{Refusal, Step, not_ready};
 use trading::risk::Now;
 use trading::risk::approve::{Asked, Automated, RiskAuthority, void};
 use trading::risk::intent::PlanStep;
-use trading::signal::decision::Proposed;
+use trading::signal::decision::{Proposed, Strategy};
 use trading::signal::scan::Gated;
-use trading::signal::select::not_qualified;
+use trading::signal::select::{live, not_qualified};
 
 /// What a strategy wants, with what the same configuration says about it.
 #[derive(Debug)]
@@ -42,10 +43,40 @@ pub struct Offer {
     pub account: AccountRef,
     /// `lane.{lane}.per_trade_risk_pct`, in percent.
     pub risk_pct: Option<Pct>,
+    /// `lane.{lane}.max_concurrent` in the version that is in force now.
+    pub max_concurrent: u32,
+    /// `lane.{lane}.hold_to_cash_settlement` in the version of the proposal.
+    pub holds_to_settlement: bool,
     /// The hard stop of its shield, as a share of the premium.
     pub hard_stop: Pct,
     pub plan_step: PlanStep,
     pub wealth_plan: WealthPlan,
+}
+
+impl Offer {
+    /// The limits of its own come from the version of the strategy that has proposed it, and the
+    /// hard stop from the configuration that both name.
+    pub fn new(
+        proposed: Proposed,
+        strategy: &Strategy,
+        config: Arc<EffectiveConfig>,
+        (account, plan_step): (AccountRef, PlanStep),
+        decided: MonoNs,
+    ) -> Self {
+        let shield = proposed.proposal().exit.shield;
+        Self {
+            decided,
+            account,
+            risk_pct: strategy.risk_pct,
+            max_concurrent: strategy.max_concurrent,
+            holds_to_settlement: strategy.holds_to_settlement,
+            hard_stop: *config.settings().shield_hard_stop_pct.of(shield),
+            plan_step,
+            wealth_plan: strategy.wealth_plan,
+            proposed,
+            config,
+        }
+    }
 }
 
 /// What an entry was approved by, as far as it is asked again at its release.
@@ -93,17 +124,29 @@ impl Core {
         let now = self.now();
         // The signal was heard under the switch of its own moment. The order goes by this one.
         let book = self.world.modes.automated_book();
+        let mut passed = Vec::new();
         // An account that refuses the entry can have decided a cancel or an exit in the same step.
         // So the step is kept whatever becomes of the proposal.
         let mut step = Step::default();
-        let passed = self.pass_the_gates(offer, kept_by, book, now, &mut step);
-        let (mut decision, terms) = match passed {
+        let proposed = offer.decided;
+        let judged = self.pass_the_gates(offer, kept_by, book, now, &mut passed, &mut step);
+        let (mut decision, terms) = match judged {
             Err(Ended::Fault(fault)) => return Err(fault),
             Err(Ended::Decision(decision)) => (decision, None),
             Ok((decision, terms)) => (decision, Some(terms)),
         };
         decision.book = book;
-        let decided = Record {
+        if let Some(first) = passed.first_mut() {
+            first.queued_ns = trace::waited(proposed, now.mono_ns);
+        }
+        decision.trace.append(&mut passed);
+        step.records.insert(0, self.record_of(&decision, now)?);
+        self.keep(step, terms);
+        Ok(decision)
+    }
+
+    pub(super) fn record_of(&mut self, decision: &Decision, now: Now) -> Result<Record, Fault> {
+        Ok(Record {
             event_id: EventId::draw(&mut *self.ids, now.ts_ns)?,
             stream: Stream::System,
             ts_ns: now.ts_ns,
@@ -111,11 +154,8 @@ impl Core {
             causation_id: None,
             correlation_id: None,
             idempotency_key: IdempotencyKey::of(decision.decision_id.as_bytes()),
-            event: Event::DecisionRecorded((*decision).clone()),
-        };
-        step.records.insert(0, decided);
-        self.keep(step, terms);
-        Ok(decision)
+            event: Event::DecisionRecorded(decision.clone()),
+        })
     }
 
     fn pass_the_gates(
@@ -124,6 +164,7 @@ impl Core {
         kept_by: Option<&'static str>,
         book: Book,
         now: Now,
+        passed: &mut PipelineTrace,
         step: &mut Step,
     ) -> Result<(Box<Decision>, Box<Terms>), Ended> {
         let market = Arc::clone(&self.world.market);
@@ -145,17 +186,29 @@ impl Core {
             account: offer.account.clone(),
             plan_epoch: self.world.plan_epoch(),
             risk_pct: offer.risk_pct,
+            max_concurrent: offer.max_concurrent,
             hard_stop: offer.hard_stop,
             plan_step: offer.plan_step,
             wealth_plan: offer.wealth_plan,
         });
-        // The step in which the account takes the entry already asks for its ladder and its shield.
+        // The step in which the account takes the entry already asks for its ladder and its shield,
+        // and whether the window would sell it.
         let version = proposal.config.number;
         (self.world.values).keep(version, offer.config.settings());
+        if offer.holds_to_settlement {
+            self.world.values.hold(proposal.strategy.clone());
+        }
         let can_record = self.can_record();
         let (world, seats) = (&self.world, &mut self.seats);
         let mut judged =
             world.lend(|sources| RiskAuthority.judge(asked, book, now, seats, sources));
+        let clock = &self.clock;
+        let mut passes = |stage| passed.push(stamp(stage, clock.mono_ns()));
+        passes(Stage::Sized);
+        if judged.approval.is_some() {
+            // The RiskAuthority sizes and approves in one piece.
+            passes(Stage::Approved);
+        }
         for gated in mem::take(&mut judged.gates) {
             proposed = proposed.pass(gated, &market)?;
         }
@@ -187,6 +240,7 @@ impl Core {
         for gated in taken_by_the_account(step, world) {
             proposed = proposed.pass(gated, &market)?;
         }
+        passes(Stage::OrderBuilt);
         let terms = terms.map_err(|_| Fault::NotKnown)?;
         Ok((proposed.approve(&market), Box::new(terms)))
     }
@@ -276,11 +330,8 @@ impl World {
         }
         // The entry of a strategy that was only edited goes on under its own version. A pause or an
         // archive ends it (12 §9.5).
-        let id = DefinitionId::Strategy(terms.strategy.id.clone());
-        let members = self.plan.activated().map(|plan| plan.members.iter());
-        let runs = members.is_some_and(|mut all| all.any(|own| own.id == id && !own.paused));
         match self.plan.allows(&terms.strategy, &terms.scanner) {
-            Err(reason) if !runs => return Some(reason),
+            Err(reason) if !self.runs(&terms.strategy.id) => return Some(reason),
             _ => {}
         }
         match self.quote(&terms.contract, now) {
@@ -289,9 +340,20 @@ impl World {
         }
     }
 
-    /// The newest quote of a contract, when an order may be sent on it.
+    /// The newest quote of a contract, when an entry may be sent on it. One from before a gap is
+    /// kept for the exits of what is held, and no entry is decided on it: the newest snapshot has to
+    /// show the contract, on a feed that is live.
     fn quote(&self, contract: &ContractId, now: Now) -> Result<Quote, Reason> {
         let refused = |why| not_qualified(contract, why);
+        let underlying = InstrumentId::from(contract.underlying());
+        let mut states = self.market.instruments.iter();
+        let state = states.find(|it| it.instrument == underlying);
+        let state = state.ok_or(Unqualified::Warming).map_err(refused)?;
+        live(state)?;
+        let mut listed = state.chain.iter().flat_map(|chain| &chain.contracts);
+        if !listed.any(|it| it.contract == *contract) {
+            return Err(refused(Unqualified::Unconfirmed));
+        }
         let shown = self.shown.get(contract).ok_or(Unqualified::Warming);
         let (state, taken) = shown.map_err(refused)?;
         state.qualified.map_err(refused)?;

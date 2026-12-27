@@ -14,6 +14,7 @@
 mod gate;
 mod permits;
 mod state;
+mod stopping;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -33,8 +34,10 @@ use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
 use intellect_core::time::Clock;
 use intellect_core::trading_types::{HaltCause, PlatformMode};
 use market::registry::Registry;
-use state::{Given, Modes, Start, State, halted_by};
+pub(crate) use state::halted_by;
+use state::{Given, Modes, Start, State};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+pub(crate) use stopping::Mark;
 use storage::journal::JournalWriter;
 use storage::read::{ReadError, Reader};
 
@@ -87,7 +90,8 @@ pub(crate) trait Halting {
 }
 
 impl ModeController {
-    /// Reads what the journal left. Every halt before a restart holds after it.
+    /// Reads what the journal left. Every halt before a restart holds after it. While a session is
+    /// played it reads nothing of that: every run begins with the same modes.
     pub(crate) fn start(
         reader: Reader,
         journal: Arc<JournalWriter>,
@@ -95,8 +99,12 @@ impl ModeController {
         ids: Box<dyn IdSource>,
         session: SharedSession,
         registry: Registry,
+        is_played: bool,
     ) -> Result<Self, ReadError> {
-        let modes = Modes::of(reader.modes()?, reader.first_run_ended()?);
+        let modes = match is_played {
+            true => Modes::of_a_played_session(),
+            false => Modes::of(reader.modes()?, reader.first_run_ended()?),
+        };
         let mut state = State::new(modes, journal, ids);
         state.shown = state.in_words(&registry);
         Ok(Self(Arc::new(Shared {
@@ -282,12 +290,20 @@ impl ModeController {
         Ok(!is_known && !state.answers.contains_key(&key) && permits::resume(&state).is_ok())
     }
 
-    /// `safety.resume`. `password` is what the check of the owner's password said.
+    /// How many halts this run has had. A Resume names those that were there when it was asked for.
+    pub(crate) fn halts(&self) -> u64 {
+        self.lock().halts
+    }
+
+    /// `safety.resume`. `password` is what the check of the owner's password said, and `halts` is
+    /// the number from before that check: it can wait for the secret store, and a halt that came in
+    /// the meantime is one that the owner has not seen.
     pub(crate) fn resume(
         &self,
         id: CommandId,
         key: IdempotencyKey,
         password: Result<(), Reason>,
+        halts: u64,
     ) -> Result<Accepted, EngineError> {
         let change = Change {
             operation: "safety.resume",
@@ -296,7 +312,11 @@ impl ModeController {
         };
         self.command(id, key, change, |state| {
             permits::resume(state)?;
-            password
+            password?;
+            match state.effective().halts.last() {
+                Some((newest, _)) if state.halts != halts => Err(halted_by(*newest)),
+                _ => Ok(()),
+            }
         })
     }
 
@@ -421,7 +441,7 @@ impl ModeController {
 
     /// The command that a record of an earlier run with this key names, or `id` when the record
     /// names none.
-    fn recorded(
+    pub(crate) fn recorded(
         &self,
         key: IdempotencyKey,
         id: Option<CommandId>,
@@ -455,26 +475,33 @@ impl ModeController {
             .ok())
     }
 
-    pub(crate) fn subscribe(&self, topic: &Topic) -> Result<Subscription, Reason> {
+    pub(crate) fn subscribe(&self, topic: &Topic) -> Result<Subscription, EngineError> {
         let mut state = self.settled();
-        self.0.session.while_open("subscribe", |session| {
+        // Nobody would end it any more.
+        if state.start == Start::Ended {
+            return Err(EngineError::Stopped);
+        }
+        let subscription = self.0.session.while_open("subscribe", |session| {
             state.only_for(Some(session));
             let number = state.next_subscriber;
             state.next_subscriber += 1;
             let messages = match topic {
                 Topic::Safety => state.safety_topic.add(number),
+                Topic::System => state.system_topic.add(number),
                 _ => state.mode_topic.add(number),
             };
             self.send_snapshot(&mut state, number);
             let id = SubscriberId::of_modes(number);
             Subscription { id, messages }
-        })
+        });
+        Ok(subscription?)
     }
 
     pub(crate) fn unsubscribe(&self, number: u64) {
         let mut state = self.lock();
         state.mode_topic.remove(number);
         state.safety_topic.remove(number);
+        state.system_topic.remove(number);
     }
 
     pub(crate) fn resync(&self, number: u64) -> Result<bool, Reason> {
@@ -488,6 +515,10 @@ impl ModeController {
     fn send_snapshot(&self, state: &mut State, number: u64) -> bool {
         let (now, mode) = (self.0.clock.ts_ns(), state.mode());
         let safety = state.safety(&self.0.registry);
+        if state.system_topic.has(number) {
+            let system = self.system(state);
+            return state.system_topic.snapshot(number, now, system);
+        }
         state.mode_topic.snapshot(number, now, mode)
             || state.safety_topic.snapshot(number, now, safety)
     }
@@ -509,8 +540,9 @@ impl ModeController {
         loop {
             let (journal, next) = {
                 let mut state = self.lock();
+                // The planned stop has closed it.
                 let Some(journal) = state.journal.clone() else {
-                    return;
+                    break;
                 };
                 let next = journal.durable_seq() + 1;
                 self.settle(&mut state);
@@ -522,6 +554,8 @@ impl ModeController {
             };
             let _ = journal.wait_durable(next);
         }
+        // Whoever follows them hears that nothing more comes.
+        self.end_subscriptions();
         let reader = self.0.reader.lock();
         reader.unwrap_or_else(PoisonError::into_inner).take();
     }
@@ -540,13 +574,16 @@ impl ModeController {
     fn settle(&self, state: &mut State) {
         state.settle(&*self.0.clock);
         let shown = state.in_words(&self.0.registry);
-        if shown == state.shown {
+        let shown_system = (state.platform_mode(), state.system_changes);
+        let new_system = shown_system != state.shown_system;
+        if shown == state.shown && !new_system {
             return;
         }
         let [mode, safety] = &shown;
         let [old_mode, old_safety] = &state.shown;
         let (new_mode, new_safety) = (mode != old_mode, safety != old_safety);
         state.shown = shown;
+        state.shown_system = shown_system;
         self.0.session.with(|session| {
             state.only_for(session);
             let now = self.0.clock.ts_ns();
@@ -557,6 +594,10 @@ impl ModeController {
             if new_safety {
                 let safety = state.safety(&self.0.registry);
                 state.safety_topic.delta(now, safety);
+            }
+            if new_system {
+                let system = self.system(state);
+                state.system_topic.delta(now, system);
             }
         });
     }
@@ -596,6 +637,6 @@ fn text(text: &str) -> EvidenceValue {
     EvidenceValue::Text(text.to_owned())
 }
 
-fn topics() -> [Publisher; 2] {
-    [Topic::Mode, Topic::Safety].map(|topic| Publisher::new(topic.to_string()))
+fn topics() -> [Publisher; 3] {
+    [Topic::Mode, Topic::Safety, Topic::System].map(|topic| Publisher::new(topic.to_string()))
 }

@@ -2,9 +2,11 @@
 //! so none can push another one out, and the core takes them in its order (04 §4).
 
 use super::entry::Offer;
+use super::trace::OrderTrace;
 use crate::config_authority::SeenVenue;
 use intellect_core::id::OrderId;
 use intellect_core::market_types::{MarketSnapshot, OptionState};
+use intellect_core::scope::VenueId;
 use intellect_core::signal_types::Decision;
 use intellect_core::trading_types::CancelCause;
 use std::collections::VecDeque;
@@ -15,11 +17,15 @@ use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use storage::journal::Answer;
-use trading::account::{OwnerCommand, Refusal};
+use trading::account::{AtStop, OwnerCommand, Refusal};
+use trading::risk::Now;
 use trading::signal::plan::Plan;
 
 /// How many commands of the owner can wait, and how many plans and proposals together.
 pub(super) const WAITING: usize = 64;
+
+/// How many traces can wait for whoever measures.
+const TRACES: usize = 1_024;
 
 /// The way to the trading core, for every other thread. Once the core has ended, everybody who asks
 /// or waits gets [`Stopped`].
@@ -41,6 +47,14 @@ pub enum NotTaken {
     OtherConfig(Box<Offer>),
 }
 
+/// A Decision that the core did not take, so it has no record.
+#[derive(Debug)]
+pub enum NotRecorded {
+    /// So many wait already. Its sender has it back.
+    Full(Box<Decision>),
+    Stopped,
+}
+
 /// What the owner asks, with the way back. The core never waits for the one who asked.
 pub(super) enum Request {
     Cancel {
@@ -53,12 +67,26 @@ pub(super) enum Request {
     Open(SyncSender<Vec<SeenVenue>>),
 }
 
+/// What a planned stop has to know of the core (08 §Platform mode).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct OpenAtStop {
+    pub open: AtStop,
+    /// Nobody knows what is open there.
+    pub venues_not_ready: Vec<VenueId>,
+    /// One of them is connected, and only its comparison shows whether an exit must run.
+    pub is_comparing: bool,
+    /// Something that was decided has no durable record yet, or has not left.
+    pub has_unwritten: bool,
+}
+
 /// In one queue, because a proposal is judged by the plan that is in force when its turn comes
 /// (12 §9.5).
 pub(super) enum Planned {
     Plan(Arc<Plan>, SyncSender<()>),
     /// With what the core waited for when it last passed the proposal by.
     Offer(Box<Offer>, Option<&'static str>, SyncSender<Box<Decision>>),
+    /// A Decision that ended before it became a proposal. It only needs its record.
+    Ended(Box<Decision>),
 }
 
 #[derive(Default)]
@@ -70,6 +98,18 @@ pub(super) struct Inbox {
     went: Condvar,
 }
 
+/// What makes the core go on.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Pace {
+    /// Whatever comes in, and the time. So it is in every normal start.
+    #[default]
+    Free,
+    /// A day is played, and the core works at its turn.
+    Works,
+    /// The same, and it has done all that the moment gives.
+    Rests,
+}
+
 #[derive(Default)]
 struct Places {
     /// The last word of the journal writer. Each `Durable` says everything that the one before it
@@ -77,14 +117,22 @@ struct Places {
     answer: Option<Answer>,
     requests: VecDeque<Request>,
     planned: VecDeque<Planned>,
+    /// A planned stop asks what is open. Its own place, so that it finds room whatever the core does.
+    at_stop: Option<SyncSender<OpenAtStop>>,
     market: Option<Arc<MarketSnapshot>>,
     /// The newest of each contract since that snapshot. A list, because their order decides what
     /// fills first at the simulator, and it has to be the same in every run (REQ-A-012).
     quotes: Vec<Arc<OptionState>>,
     has_news: bool,
+    pace: Pace,
+    /// The moment of a turn that the core has not begun yet.
+    turn: Option<Now>,
     /// Somebody wants the core to end.
     is_to_end: bool,
     has_ended: bool,
+    /// What goes the other way: nobody has taken these yet.
+    traces: VecDeque<OrderTrace>,
+    lost_traces: u64,
 }
 
 impl ToCore {
@@ -118,6 +166,21 @@ impl ToCore {
         Ok(decided)
     }
 
+    /// Hands over a Decision that ended before it became a proposal, for its record. It keeps its
+    /// place among the proposals, and it never waits.
+    pub fn record(&self, ended: Box<Decision>) -> Result<(), NotRecorded> {
+        let mut places = self.0.lock();
+        if places.has_ended {
+            return Err(NotRecorded::Stopped);
+        }
+        if places.planned.len() >= WAITING {
+            return Err(NotRecorded::Full(ended));
+        }
+        places.planned.push_back(Planned::Ended(ended));
+        self.0.wake(places);
+        Ok(())
+    }
+
     /// Puts a plan in the place of the one in force. After it returns no proposal is judged by the
     /// old one, and no entry that only the old one allowed can leave any more.
     pub fn activate(&self, plan: Arc<Plan>) -> Result<(), Stopped> {
@@ -147,6 +210,14 @@ impl ToCore {
         self.ask(Request::Open).unwrap_or_default()
     }
 
+    /// What is open now, for the planned stop. It never waits: a core that hangs does not answer,
+    /// and one that has ended closes the way back. A second question takes the place of the first.
+    pub(crate) fn at_stop(&self) -> Receiver<OpenAtStop> {
+        let (answer, answered) = sync_channel(1);
+        self.0.put(|places| places.at_stop = Some(answer));
+        answered
+    }
+
     /// The newest snapshot. It is newer than every quote that came before it.
     pub fn market(&self, market: Arc<MarketSnapshot>) {
         self.0.put(|places| {
@@ -164,6 +235,13 @@ impl ToCore {
                 None => places.quotes.push(state),
             }
         });
+    }
+
+    /// Every trace that is complete and that nobody has taken yet, also after the end, and how many
+    /// there were no room for since the start.
+    pub fn traces(&self) -> (Vec<OrderTrace>, u64) {
+        let mut places = self.0.lock();
+        (places.traces.drain(..).collect(), places.lost_traces)
     }
 
     /// Lets the core end after the lap that it is in.
@@ -230,8 +308,11 @@ impl Inbox {
         self.lock().is_to_end
     }
 
+    /// The word of the journal. In a played day [`Self::answer_from`] gives it.
     pub fn answer(&self) -> Option<Answer> {
-        self.lock().answer.take()
+        let mut places = self.lock();
+        let is_free = places.pace == Pace::Free;
+        places.answer.take_if(|_| is_free)
     }
 
     pub fn request(&self) -> Option<Request> {
@@ -247,25 +328,112 @@ impl Inbox {
                     *waits_for = kept_by.or(*waits_for);
                 }
             }
-            let is_next = |one: &Planned| kept_by.is_none() || matches!(one, Planned::Plan(..));
+            // A proposal of a played day is judged in a turn, at the time of that turn.
+            let has_turn = places.pace != Pace::Rests && places.turn.is_none();
+            let is_free = kept_by.is_none() && has_turn;
+            let is_next = |one: &Planned| is_free || matches!(one, Planned::Plan(..));
             let next = places.planned.iter().position(is_next)?;
             places.planned.remove(next)
         })
     }
 
+    pub fn stop_asks(&self) -> Option<SyncSender<OpenAtStop>> {
+        self.lock().at_stop.take()
+    }
+
     pub fn news(&self) -> (Option<Arc<MarketSnapshot>>, Vec<Arc<OptionState>>) {
         let mut places = self.lock();
+        // The market of a turn is not seen before its time is set.
+        if places.turn.is_some() {
+            return (None, Vec::new());
+        }
         let quotes = mem::take(&mut places.quotes);
         (places.market.take(), quotes)
     }
 
+    /// Keeps a trace for whoever measures. Without room it is lost, and counted: no order waits for
+    /// that.
+    pub fn traced(&self, trace: OrderTrace) {
+        let mut places = self.lock();
+        if places.traces.len() < TRACES {
+            places.traces.push_back(trace);
+        } else {
+            places.lost_traces += 1;
+        }
+    }
+
     /// Whoever waits for room or for an answer hears that there will be none.
     pub fn end(&self) {
-        *self.lock() = Places {
+        let mut places = self.lock();
+        let traces = mem::take(&mut places.traces);
+        *places = Places {
             has_ended: true,
+            is_to_end: places.is_to_end,
+            traces,
+            lost_traces: places.lost_traces,
             ..Places::default()
         };
+        drop(places);
         self.went.notify_all();
+    }
+
+    // The turns of a played day.
+
+    /// From here on the core works by its turns. Its start is the first one.
+    pub fn is_played(&self) {
+        self.lock().pace = Pace::Works;
+    }
+
+    /// Gives the core a moment, and returns when it rests again. The core never waits for this.
+    pub fn turn(&self, at: Now, market: Option<Arc<MarketSnapshot>>) -> Result<(), Stopped> {
+        let mut places = self.rested()?;
+        places.turn = Some(at);
+        places.pace = Pace::Works;
+        if market.is_some() {
+            places.market = market;
+            places.quotes.clear();
+        }
+        self.wake(places);
+        self.rested().map(drop)
+    }
+
+    fn rested(&self) -> Result<MutexGuard<'_, Places>, Stopped> {
+        let works = |places: &mut Places| places.pace == Pace::Works;
+        let places = self.went.wait_while(self.lock(), works);
+        let places = places.unwrap_or_else(PoisonError::into_inner);
+        if places.has_ended {
+            return Err(Stopped);
+        }
+        Ok(places)
+    }
+
+    pub fn begin_turn(&self) -> Option<Now> {
+        self.lock().turn.take()
+    }
+
+    /// The word of the journal when it is about each record up to `needed`, or says that nothing
+    /// more will be stored. `None`: one of them has not been handed over yet.
+    pub fn answer_from(&self, needed: Option<u64>) -> Option<Answer> {
+        self.lock().answer.take_if(|answer| match answer {
+            Answer::Durable(seq) => needed.is_some_and(|needed| needed <= *seq),
+            Answer::Failed { .. } => true,
+        })
+    }
+
+    /// Returns when something has come in.
+    pub fn wait_for_news(&self) {
+        let has_none = |places: &mut Places| !places.has_news;
+        let waited = self.came.wait_while(self.lock(), has_none);
+        waited.unwrap_or_else(PoisonError::into_inner).has_news = false;
+    }
+
+    /// The core has done all that its moment gives. What came in meanwhile is seen before that.
+    pub fn rests(&self) {
+        let mut places = self.lock();
+        if !places.has_news && places.turn.is_none() {
+            places.pace = Pace::Rests;
+            self.went.notify_all();
+        }
     }
 
     fn make_room<T>(&self, take: impl FnOnce(&mut Places) -> Option<T>) -> Option<T> {

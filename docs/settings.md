@@ -68,6 +68,12 @@ What a setting is stands in `docs/spec/interface/18-config-manifest.md`, and its
 | Wait before a stop's sell order is lowered | When the sell order of a stop has not filled after this many seconds, Intellect looks at the newest bid and lowers the order if the bid has fallen. A longer wait can mean a lower price while the market falls. | 1 seconds | 0.2 to 5 seconds | For new trades | `ladder.rung_interval_ms` | REQ-PRT-011 |
 | Times a stop's sell order is lowered | When the sell order of a stop does not fill, Intellect lowers it at most this many times and then sells at the market price. At 0 the market order follows the first sell order. More times keep a limit on the price for longer, and that can cost more while the market falls. | 3 times | 0 to 10 times | For new trades | `ladder.reprices` | REQ-PRT-011 |
 
+## Spreads
+
+| Setting | What it does | Shipped | Allowed | A new value is in force | Id | Requirement |
+|---|---|---|---|---|---|---|
+| Sell before the last close | Intellect starts to sell an option that is still held this many minutes before it stops trading for good, unless you manage the trade yourself. When the market closes early, the sale starts earlier too. With fewer minutes there is less time to get out before the close. | 15 minutes | 1 to 120 minutes | For new trades | `expiry.liquidation_offset_min` | REQ-ACC-013 |
+
 ## Risk Rails
 
 | Setting | What it does | Shipped | Allowed | A new value is in force | Id | Requirement |
@@ -84,6 +90,13 @@ What a setting is stands in `docs/spec/interface/18-config-manifest.md`, and its
 | Most orders in one second | Intellect refuses an entry when this many orders, stops and exits included, have already been made within one second; a stop or an exit is never held back. With a higher number a fault can open more trades before anybody sees it. | 5 orders | 1 to 100 orders | At once | `risk.max_orders_per_second` | REQ-SIG-012 |
 | Largest distance of an entry price | Intellect refuses an entry whose limit is further than this from the middle between the bid and the ask, because such a price is probably a slip. With a larger distance a mistyped price can go out and fill. | 20 % | 1 to 100 % | At once | `risk.fat_finger_pct` | REQ-SIG-012 |
 | Oldest account report an entry may use | When the broker has not reported the money in an account for this long, Intellect takes no new trade on that account until it does; stops and exits keep working. With a longer time a trade can be sized on money that is no longer there. | ibkr: 200 seconds, tastytrade: 30 seconds | 1 to 600 seconds | At once | `venue.{venue}.account_summary_max_age_s` | REQ-RSK-005 |
+
+## Mode
+
+| Setting | What it does | Shipped | Allowed | A new value is in force | Id | Requirement |
+|---|---|---|---|---|---|---|
+| Worse price of a simulated order | A simulated order that fills at once gets a price that is this many price steps worse than the market shows. More steps make simulated results more careful. It changes no real order. | 1 price steps | 0 price steps or more | For new trades | `sim.slippage_ticks` | REQ-RSH-001 |
+| Delay of a simulated order | A simulated order can fill, change or be cancelled only after this time, as a real one needs time to reach the exchange. A longer time makes simulated results more careful. It changes no real order. | 0.25 seconds | 0 seconds or more | For new trades | `sim.latency_ms` | REQ-RSH-001 |
 
 ## Updates & Backups
 

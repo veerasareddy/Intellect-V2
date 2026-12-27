@@ -22,7 +22,8 @@ use intellect_core::num::{CurrencyCode, Money, Pct, Qty};
 use intellect_core::rule::TimeFrame;
 use intellect_core::scope::ExecKey;
 use intellect_core::signal_types::{
-    ConfigReceipt, Decision, EntryBasis, Outcome, ScannerRef, Signal, SignalOn, StrategyRef,
+    ConfigReceipt, Decision, EntryBasis, OrderPrice, Outcome, ScannerRef, Signal, SignalOn,
+    StrategyRef,
 };
 use intellect_core::time::VirtualClock;
 use intellect_core::trading_types::{
@@ -119,15 +120,20 @@ pub struct Sent {
     pub order: OrderId,
     pub account: AccountRef,
     pub qty: Option<u32>,
+    pub price: Option<OrderPrice>,
 }
 
 pub struct Inner {
     pub broker: SimBroker,
+    /// How many states of a contract it was shown.
+    pub shown: usize,
     pub sent: Vec<Sent>,
     /// Called at each command, before the broker gets it.
     pub at_send: Option<Box<dyn FnMut() + Send>>,
     /// The highest order number that the core gave at the connection.
     pub last_recorded: Option<NativeId>,
+    /// How many questions it had asked before that.
+    pub asked_before: usize,
     pub is_full: bool,
     /// How many times more it says that it has no room.
     pub no_room_for: Cell<u32>,
@@ -157,6 +163,7 @@ impl ExecutionVenue for Probe {
     fn connect(&mut self, last_recorded: Option<&NativeId>) {
         let mut inner = self.lock();
         inner.last_recorded = last_recorded.cloned();
+        inner.asked_before = inner.asked;
         inner.broker.connect(last_recorded);
     }
 
@@ -180,6 +187,7 @@ impl ExecutionVenue for Probe {
             order: order.order_id,
             account: order.account.clone(),
             qty: terms.map(|terms| terms.qty.get()),
+            price: terms.map(|terms| terms.price),
         });
         inner.broker.send(command);
     }
@@ -227,7 +235,9 @@ impl Venue for Probe {
     }
 
     fn show(&mut self, state: &OptionState) {
-        self.lock().broker.quote(state);
+        let mut inner = self.lock();
+        inner.shown += 1;
+        inner.broker.quote(state);
     }
 }
 
@@ -277,6 +287,7 @@ impl Setup {
             Box::new(SeededIds::new(7)),
             session,
             Registry::shipped().unwrap(),
+            false,
         );
         let modes = modes.unwrap();
         let venue = venue(&clock);
@@ -292,6 +303,9 @@ impl Setup {
             venue_id: VenueId::Sim,
             stands_for: VenueId::Ibkr,
             seats: vec![Seat::new(Account::new(run.clone()), TsNs(NOW))],
+            returning: Vec::new(),
+            settings: BTreeMap::new(),
+            holding: Vec::new(),
             last_recorded: None,
             agrees: [run].into(),
             plan: Arc::new(plan(1, &[(OWN, false)])),
@@ -353,9 +367,11 @@ fn venue(clock: &Arc<VirtualClock>) -> Probe {
     };
     let inner = Inner {
         broker: SimBroker::new(settings, clock.clone()).unwrap(),
+        shown: 0,
         sent: Vec::new(),
         at_send: None,
         last_recorded: None,
+        asked_before: 0,
         is_full: false,
         no_room_for: Cell::new(0),
         is_endless: false,
@@ -372,7 +388,7 @@ fn venue(clock: &Arc<VirtualClock>) -> Probe {
 }
 
 pub struct Bench {
-    pub core: Core,
+    pub(super) core: Core,
     pub to_core: ToCore,
     pub venue: Probe,
     pub clock: Arc<VirtualClock>,
@@ -422,6 +438,14 @@ impl Bench {
             }
             asked.join().unwrap()
         })
+    }
+
+    /// Everything that the journal has.
+    pub fn records(&self) -> Vec<Record> {
+        self.written();
+        let reader = Reader::open(&self.temp.0).unwrap();
+        let records = reader.records_after(0).unwrap().into_iter();
+        records.map(|(_, record)| record).collect()
     }
 
     /// A snapshot with these contracts and no others, and a lap.
@@ -640,7 +664,7 @@ fn offer_under(
         decision_id: DecisionId::draw(ids, at).unwrap(),
         plan_epoch: Some(1),
         book: Book::Paper,
-        trace: Vec::new(),
+        trace: vec![trace::stamp(Stage::Proposed, clock.mono_ns())],
     };
     let market = snapshot(clock, &MARKET);
     let mut memory = Memory::since(TsNs(at.0 - 3_600_000_000_000), &[]).unwrap();
@@ -652,6 +676,8 @@ fn offer_under(
         config,
         account: simulated("RUN1"),
         risk_pct: None,
+        max_concurrent: u32::MAX,
+        holds_to_settlement: false,
         hard_stop: pct("0.20"),
         plan_step: PlanStep::NotConnected,
         wealth_plan: WealthPlan::Wm235k,
@@ -793,7 +819,7 @@ fn signal(contract: &str, at: TsNs) -> Signal {
 }
 
 /// It takes the strike of the signal at its bid, and none of its gates looks at anything.
-fn strategy_of(id: &str) -> Strategy {
+pub fn strategy_of(id: &str) -> Strategy {
     let catalogue = Catalogue::shipped().unwrap();
     let off = || {
         let gate = RuleGate {
@@ -837,6 +863,10 @@ fn strategy_of(id: &str) -> Strategy {
             shield: Shield::Rapid,
             targets: Targets::new([None; 4], None, Some(pct("0.25")), None).unwrap(),
         },
+        wealth_plan: WealthPlan::Wm235k,
+        risk_pct: None,
+        max_concurrent: 1,
+        holds_to_settlement: false,
         receipt: ConfigReceipt {
             config: ConfigVersion::of(1, b"abc"),
             resolved: [].into(),

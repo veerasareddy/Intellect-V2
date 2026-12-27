@@ -5,6 +5,7 @@ import { expect, type Page } from '@playwright/test'
 import { CONTRACT_VERSION } from '../src/contract/version'
 import { signIn } from './helpers'
 import { test } from './replay/engine'
+import { withPages } from './replay/withPages'
 
 const envelope = (body: unknown) => ({ command_id: 'x', idempotency_key: 'x', body })
 const event = (kind: string, seq: number, data: unknown) => ({ v: 1, topic: 'config', kind, seq, ts_ns: 1, data })
@@ -34,7 +35,7 @@ const save = async (page: Page, value: string) => {
 }
 
 test('a page inside the app reads, saves and hears the outcome from the replay', async ({ page, engine }) => {
-  await engine.play({ exchanges: [version, ...SIGN_IN, subscribe, section(14, 1), ...SAVE, section(15, 2)] })
+  await engine.play({ exchanges: withPages([version, ...SIGN_IN, subscribe, section(14, 1), ...SAVE, section(15, 2)]) })
   await openSystem(page)
   await expect(page.getByText('The engine holds 14.')).toBeVisible()
   await save(page, '15')
@@ -107,13 +108,13 @@ test('config-refused: a refused call gives the engine’s message and the page s
 
 // Expected to fail: the fixture itself must fail a test that leaves such a call behind.
 test.fail('a test with a call that was not recorded fails at its end', async ({ page, engine }) => {
-  const replay = await engine.play({ exchanges: [version, ...SIGN_IN, subscribe] })
+  const replay = await engine.play({ exchanges: withPages([version, ...SIGN_IN, subscribe]) })
   await openSystem(page)
   await expect.poll(() => replay.misses.length).toBeGreaterThan(0)
 })
 
 test('a call that was not recorded is shown, and is written down for the test', async ({ page, engine }) => {
-  const replay = await engine.play({ exchanges: [version, ...SIGN_IN, subscribe] })
+  const replay = await engine.play({ exchanges: withPages([version, ...SIGN_IN, subscribe]) })
   await openSystem(page)
   await expect(page.getByText(/The engine’s value is not known\..*No recording for config_section/)).toBeVisible()
   expect(replay.misses.every((miss) => miss.startsWith('config_section'))).toBe(true)

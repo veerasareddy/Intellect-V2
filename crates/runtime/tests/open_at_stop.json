@@ -1,0 +1,23 @@
+{
+  "positions": [
+    {
+      "position": "sim:paper:••••:SPXW:SPX:20270310:5900:C",
+      "side": "LONG",
+      "qty": "27",
+      "simulated": true,
+      "protection": "WITH_ENGINE"
+    }
+  ],
+  "orders": [
+    {
+      "order_id": "01a4300f-b4c0-7195-8780-a3b1edbe02a5",
+      "account": "sim:paper:••••",
+      "contract": "SPXW:SPX:20270310:5900:C",
+      "side": "SELL",
+      "open_qty": "27",
+      "simulated": true,
+      "state": "ACKED",
+      "at_stop": "ENDS"
+    }
+  ]
+}

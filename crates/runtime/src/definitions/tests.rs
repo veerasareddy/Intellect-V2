@@ -191,6 +191,7 @@ impl Desk {
             Box::new(RandomIds),
             SharedSession::new(Arc::clone(&clock) as _, InForce::shipped()),
             market::registry::Registry::shipped().unwrap(),
+            false,
         );
         let modes = modes.unwrap();
         let own = Definitions::start(

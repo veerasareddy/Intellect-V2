@@ -4,6 +4,7 @@
 import { expect, type Page } from '@playwright/test'
 import { CONTRACT_VERSION } from '../../src/contract/version'
 import type { test } from '../replay/engine'
+import { IN_FORCE, numbered, rowsOf, signInToStudio, start as studioStart } from '../studioRecorded'
 
 type Engine = Parameters<Parameters<typeof test>[2]>[0]['engine']
 
@@ -42,9 +43,24 @@ interface Moved {
       found still, so that its line goes when the page is changed; every other pair, and every other
       serious finding of axe, fails the run. */
   readonly faint?: readonly (readonly [text: string, ground: string])[]
+  /** As `faint`, for a pair that axe can judge at some window sizes only: it is allowed and not asked for. */
+  readonly faintAtSomeSizes?: readonly (readonly [text: string, ground: string])[]
+}
+
+/** Signs in on a recording of the player and opens its page. */
+async function player(page: Page, engine: Engine, recording: string, shows: string) {
+  await engine.play(recording)
+  await page.goto('/')
+  await page.getByLabel('Password', { exact: true }).fill('a password of this test')
+  await page.getByRole('button', { name: 'Sign In' }).click()
+  await expect(page.getByRole('navigation', { name: 'Pages' })).toBeVisible()
+  await page.goto('/#player')
+  await expect(page.getByText(shows).first()).toBeVisible()
 }
 
 export const PAGES: readonly Moved[] = [
+  { name: 'sample-day', open: (page, engine) => player(page, engine, 'player-load', 'Starting capital in US dollars') },
+  { name: 'sample-day-loaded', open: (page, engine) => player(page, engine, 'player-day', '$25,000.00') },
   {
     name: 'sign-in',
     open: async (page, engine) => {
@@ -99,6 +115,18 @@ export const PAGES: readonly Moved[] = [
       await page.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: /System & profile/ }).click()
       await page.getByRole('button', { name: /^Advanced/ }).click()
       await expect(page.getByText('The engine holds 14.')).toBeVisible()
+    },
+  },
+  {
+    name: 'config-studio',
+    // The approved grey (CR-159): the choices of Show and the rows' "Edit"; and the small line of the
+    // Studio in the section list, whose ground axe cannot tell at 1440 (it calls it "incomplete").
+    faint: [['#64748b', '#090f1c'], ['#64748b', '#0b1424']],
+    faintAtSomeSizes: [['#64748b', '#1e2328']],
+    open: async (page, engine) => {
+      await engine.play(numbered(studioStart(rowsOf(IN_FORCE))))
+      await signInToStudio(page)
+      await expect(page.getByRole('list', { name: 'Scanners' }).getByRole('listitem')).toHaveCount(2)
     },
   },
 ]

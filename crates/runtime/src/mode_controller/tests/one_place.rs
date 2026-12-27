@@ -42,6 +42,10 @@ const PLACES: &[(&str, Option<(&str, &str)>)] = &[
             "recorded.inspect_err(|fault| self.modes.report(fault))",
         )),
     ),
+    // It only reads what the owner's journal says, before its engine is there.
+    ("crates/runtime/src/player.rs", None),
+    // It only shows the halt in the list of a planned stop.
+    ("crates/runtime/src/stop/seen.rs", None),
     (
         "crates/runtime/src/trading_core.rs",
         Some((

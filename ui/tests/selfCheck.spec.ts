@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { expect, type Page } from '@playwright/test'
 import { CONTRACT_VERSION } from '../src/contract/version'
 import { test } from './replay/engine'
+import { withPages } from './replay/withPages'
 
 const SCRIPT = fileURLToPath(new URL('../../desktop/src/self_check/pages.js', import.meta.url))
 
@@ -29,11 +30,11 @@ const toConfig = async (page: Page) => {
 }
 
 test('the first step: it types, presses each button once and sees the pages and the setting', async ({ page, engine }) => {
-  await engine.play({ exchanges: [
+  await engine.play({ exchanges: withPages([
     version, ready('NONE'),
     command('owner.create', { password: 'x', password_again: 'x' }, { command_id: 'x', recovery_code: 'ABCDEFGHIJ' }), ready('PRESENT'),
     command('owner.confirm_recovery_code', { recovery_code: 'x' }, { command_id: 'x' }), ready('PRESENT'), ...config(15),
-  ] })
+  ]) })
   await open(page)
   const password = await ask(page, 'window.__selfCheck.draw()')
   expect(password).toMatch(/^[0-9a-f]{48}$/)
@@ -56,7 +57,7 @@ test('the first step: it types, presses each button once and sees the pages and 
 })
 
 test('the second step signs in, and another value or one half of the page is not the setting', async ({ page, engine }) => {
-  await engine.play({ exchanges: [version, ready('PRESENT'), command('session.login', { password: 'x' }, { command_id: 'x' }), ...config(14)] })
+  await engine.play({ exchanges: withPages([version, ready('PRESENT'), command('session.login', { password: 'x' }, { command_id: 'x' }), ...config(14)]) })
   await open(page)
   await until(page, 'window.__selfCheck.fill(1, "a password of this test")')
   await until(page, 'window.__selfCheck.press("sign_in")')
@@ -71,8 +72,8 @@ test('the second step signs in, and another value or one half of the page is not
   expect(await ask(page, 'window.__selfCheck.configShown()')).toBeNull() // the value alone
 })
 
-test('the page Options is opened and seen only once it shows the signal of the engine', async ({ page, engine }) => {
-  await engine.play('sample-day-afternoon')
+test('the page Options is opened and seen only once it shows the signal of an engine without prices', async ({ page, engine }) => {
+  await engine.play('no-prices')
   await open(page)
   await until(page, 'window.__selfCheck.fill(1, "a password of this test")')
   await until(page, 'window.__selfCheck.press("sign_in")')
@@ -80,16 +81,16 @@ test('the page Options is opened and seen only once it shows the signal of the e
   expect(await ask(page, 'window.__selfCheck.optionsShown()')).toBeNull() // another page
   await until(page, 'window.__selfCheck.press("options")')
   await until(page, 'window.__selfCheck.optionsShown()')
-  await page.getByText('SPX · expiry 2027-03-10').evaluate((line) => { line.textContent = 'SPX · no expiry today' })
-  expect(await ask(page, 'window.__selfCheck.optionsShown()')).toBeNull() // no expiry in the head
-  await page.getByText('SPX · no expiry today').evaluate((line) => { line.textContent = 'SPX · expiry 2027-03-10' })
+  await page.getByText('SPX · no expiry today').evaluate((line) => { line.textContent = 'Connecting…' })
+  expect(await ask(page, 'window.__selfCheck.optionsShown()')).toBeNull() // nothing of the engine in the head
+  await page.getByText('Connecting…').evaluate((line) => { line.textContent = 'SPX · no expiry today' })
   await until(page, 'window.__selfCheck.optionsShown()')
   await page.evaluate(() => { document.querySelector('section[aria-label="Today\'s signal"]')?.remove() })
   expect(await ask(page, 'window.__selfCheck.optionsShown()')).toBeNull() // the heading alone
 })
 
-test('the page Manual is opened and seen only once it shows the chain of the engine', async ({ page, engine }) => {
-  await engine.play('sample-day-afternoon')
+test('the page Manual is opened and seen only once it says that the engine has no chain', async ({ page, engine }) => {
+  await engine.play('no-prices')
   await open(page)
   await until(page, 'window.__selfCheck.fill(1, "a password of this test")')
   await until(page, 'window.__selfCheck.press("sign_in")')
@@ -97,7 +98,7 @@ test('the page Manual is opened and seen only once it shows the chain of the eng
   expect(await ask(page, 'window.__selfCheck.manualShown()')).toBeNull() // another page
   await until(page, 'window.__selfCheck.press("manual")')
   await until(page, 'window.__selfCheck.manualShown()')
-  await page.evaluate(() => { document.querySelector('[role="grid"]')?.remove() })
+  await page.getByText('there is no chain').evaluate((line) => { line.remove() })
   expect(await ask(page, 'window.__selfCheck.manualShown()')).toBeNull() // the heading alone
 })
 

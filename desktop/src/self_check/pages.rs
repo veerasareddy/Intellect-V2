@@ -16,10 +16,10 @@ pub(super) const SIGNED_IN: &str = "window.__selfCheck.signedIn()";
 /// The heading of the page Config and, in its row, the value that the first step applied.
 pub(super) const CONFIG_SHOWN: &str = "window.__selfCheck.configShown()";
 
-/// The heading of the page Options and the signal, which the page draws from the engine alone.
+/// The heading of the page Options and the signal, as the engine answers without prices.
 pub(super) const OPTIONS_SHOWN: &str = "window.__selfCheck.optionsShown()";
 
-/// The heading of the page Manual and the option chain, which the page draws from the engine alone.
+/// The heading of the page Manual and that the engine has no option chain.
 pub(super) const MANUAL_SHOWN: &str = "window.__selfCheck.manualShown()";
 
 /// The presses that open the row "Backups kept".
@@ -68,7 +68,7 @@ impl Check {
     pub(super) fn opens_manual(&self, page: &impl Page) -> Result<(), String> {
         self.press(page, "manual")?;
         let shown = self.value(page, MANUAL_SHOWN);
-        shown.map_err(|late| format!("no heading, or no chain on the page Manual, {late}"))?;
+        shown.map_err(|late| format!("no heading, or not why there is no chain, {late}"))?;
         Ok(())
     }
 

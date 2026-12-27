@@ -224,6 +224,12 @@ impl Leaving {
         self.does(What::Release(record))
     }
 
+    /// The command that was decided last leaves. Those before it are for orders that have ended.
+    pub(super) fn last_leaves(&mut self) -> Vec<String> {
+        self.held.drain(..self.held.len() - 1);
+        self.leaves()
+    }
+
     /// The command that was decided first may not leave.
     pub(super) fn withdraws(&mut self, reason: Reason) -> Vec<String> {
         let record = self.held.remove(0);
@@ -492,7 +498,7 @@ fn t_fsm_273_without_a_sell_the_order_goes_out_in_the_same_step() {
         assert_eq!(trade.order(2).created().purpose, OrderPurpose::Exit(mark));
         assert_eq!(
             (trade.exit().stop(), trade.exit().decided_by()),
-            (stop, None)
+            (Some(stop), None)
         );
     }
 }
@@ -508,7 +514,7 @@ fn t_fsm_273_an_exit_runs_once_and_starts_again_when_it_is_done() {
     };
     assert_eq!(trade.does(again), NOTHING);
     assert_eq!(trade.stops(), NOTHING);
-    assert_eq!(trade.exit().stop(), StopExit::HardStop);
+    assert_eq!(trade.exit().stop(), Some(StopExit::HardStop));
     assert_eq!(trade.exit().decided_by(), None);
 
     // The entry fills further after the first exit has closed the position.
@@ -527,7 +533,7 @@ fn t_fsm_273_an_exit_runs_once_and_starts_again_when_it_is_done() {
         record,
     };
     assert_eq!(trade.does(again), ["sell 2 at 0.48", "RUNG0"]);
-    assert_eq!(trade.exit().stop(), StopExit::MaxHold);
+    assert_eq!(trade.exit().stop(), Some(StopExit::MaxHold));
     assert_eq!(trade.exit().decided_by(), Some(first));
 }
 

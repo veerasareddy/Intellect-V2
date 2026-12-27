@@ -675,9 +675,9 @@ fn t_fsm_311_a_gap_ends_when_the_sell_covers_what_is_left() {
     trade.connection(ConnectionChange::Lost);
     let waits = "GAP 4 4 4: PROTECTION_STATE_UNKNOWN:venue_not_syncing";
     assert_eq!(trade.takes_back("B", 4), [waits]);
-    // And not while the owner ends it.
+    // And not while it is being ended.
     let mut trade = Guarded::covered();
-    let (order_id, cause) = (trade.orders[1], CancelCause::Owner);
+    let (order_id, cause) = (trade.orders[1], CancelCause::CameBack);
     trade.does(What::Cancel { order_id, cause });
     assert_eq!(trade.fills(1, "B", 4), ["GAP 8 4 4"]);
     assert_eq!(trade.takes_back("B", 4), ["GAP 4 4 4"]);
@@ -1126,15 +1126,15 @@ fn a_refused_sell_is_sent_again_only_on_new_terms() {
     assert_eq!(placed, ["sell 4 at 1.50", "OBLIGATED 4 0 4"]);
 }
 
-/// A cancel that the engine or the owner wanted is no refusal of the venue. That the owner takes
-/// the target away for good is T-FSM-270 (M1-33).
+/// A cancel that the engine wanted is no refusal of the venue. One of the owner takes the target
+/// away for good (T-FSM-270).
 #[test]
 fn a_sell_that_was_ended_on_purpose_comes_again() {
     let mut trade = Guarded::covered();
-    let (order_id, cause) = (trade.orders[1], CancelCause::Owner);
+    let (order_id, cause) = (trade.orders[1], CancelCause::CameBack);
     assert_eq!(
         trade.does(What::Cancel { order_id, cause }),
-        ["cancel 2 OWNER"]
+        ["cancel 2 CAME_BACK"]
     );
     // Its place is still covered while the cancel is on its way.
     assert_eq!(trade.leaves(), NOTHING);
@@ -1400,9 +1400,19 @@ fn the_word_of_the_broker_bounds_a_sell_only_when_it_is_newer_than_the_last_fill
         trade.works(3, 0);
         trade
     };
+    let bound = |trade: &Guarded, number: usize| {
+        let source = trade.desk.account.bound_source(trade.orders[number - 1]);
+        source.map(|it| (it.is_broker, it.is_snapshot_stale))
+    };
     let mut trade = differs();
+    assert_eq!(bound(&trade, 1), None, "a buy has none");
+    assert_eq!(bound(&trade, 3), Some((false, true)));
+    let mut agrees = trade.copy();
+    agrees.does(holds(4));
+    assert_eq!(bound(&agrees, 3), Some((false, false)));
     // The sell that works stays: an answer alone starts no cancel. The next one is smaller.
     assert_eq!(trade.does(holds(3)), NOTHING);
+    assert_eq!(bound(&trade, 3), Some((true, false)));
     // Nor is it given up for a smaller one at a better price.
     let mut dearer = trade.copy();
     let paid_more = is_correction(2, fill(1, "B", 4, 124, 1));
@@ -1419,6 +1429,7 @@ fn the_word_of_the_broker_bounds_a_sell_only_when_it_is_newer_than_the_last_fill
     trade.leaves();
     let placed = trade.is_cancelled(4, 0);
     assert_eq!(placed, ["sell 5 at 1.50", "OBLIGATED 5 0 5"]);
+    assert_eq!(bound(&trade, 5), Some((false, true)));
 
     // It holds none at all.
     let mut trade = differs();

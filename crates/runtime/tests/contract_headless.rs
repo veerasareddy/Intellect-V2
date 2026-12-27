@@ -136,6 +136,21 @@ fn t_api_180_owner_confirm_recovery_code_headless() -> Result<(), Failure> {
 }
 
 #[test]
+fn t_api_175_owner_set_password_headless() -> Result<(), Failure> {
+    contract_suite::t_api_175_owner_set_password::<Headless>()
+}
+
+#[test]
+fn t_api_176_owner_recover_headless() -> Result<(), Failure> {
+    contract_suite::t_api_176_owner_recover::<Headless>()
+}
+
+#[test]
+fn t_api_177_owner_new_recovery_code_headless() -> Result<(), Failure> {
+    contract_suite::t_api_177_owner_new_recovery_code::<Headless>()
+}
+
+#[test]
 fn t_api_006_system_version_headless() -> Result<(), Failure> {
     contract_suite::t_api_006_system_version::<Headless>()
 }
@@ -228,6 +243,31 @@ fn t_api_122_safety_resume_headless() -> Result<(), Failure> {
 #[test]
 fn t_api_145_topic_safety_headless() -> Result<(), Failure> {
     contract_suite::t_api_145_topic_safety::<Headless>()
+}
+
+#[test]
+fn t_api_007_system_restart_headless() -> Result<(), Failure> {
+    contract_suite::stop::t_api_007_system_restart::<Headless>()
+}
+
+#[test]
+fn t_api_008_system_shutdown_headless() -> Result<(), Failure> {
+    contract_suite::stop::t_api_008_system_shutdown::<Headless>()
+}
+
+#[test]
+fn t_api_008_a_quit_before_the_owner_exists_headless() -> Result<(), Failure> {
+    contract_suite::stop::t_api_008_a_quit_before_the_owner_exists::<Headless>()
+}
+
+#[test]
+fn t_api_169_system_answer_stop_headless() -> Result<(), Failure> {
+    contract_suite::stop::t_api_169_system_answer_stop::<Headless>()
+}
+
+#[test]
+fn t_api_143_topic_system_headless() -> Result<(), Failure> {
+    contract_suite::stop::t_api_143_topic_system::<Headless>()
 }
 
 #[test]
@@ -373,6 +413,26 @@ fn t_api_112_studio_restore_headless() -> Result<(), Failure> {
 #[test]
 fn t_api_160_topic_studio_headless() -> Result<(), Failure> {
     contract_suite::studio::t_api_160_topic_studio::<Headless>()
+}
+
+#[test]
+fn t_api_139_player_sessions_headless() -> Result<(), Failure> {
+    contract_suite::t_api_139_player_sessions::<Headless>()
+}
+
+#[test]
+fn t_api_140_player_control_headless() -> Result<(), Failure> {
+    contract_suite::t_api_140_player_control::<Headless>()
+}
+
+#[test]
+fn t_api_167_topic_player_headless() -> Result<(), Failure> {
+    contract_suite::t_api_167_topic_player::<Headless>()
+}
+
+#[test]
+fn t_api_157_topic_events_headless() -> Result<(), Failure> {
+    contract_suite::t_api_157_topic_events::<Headless>()
 }
 
 #[test]

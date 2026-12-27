@@ -14,14 +14,17 @@ mod tests {
     use crate::memory_store::MemoryStore;
     use api::envelope::CommandEnvelope;
     use api::ops::session::Secret;
-    use intellect_core::event::{ConfigCause, ConfigVersionApplied, Event, Record, Stream};
+    use intellect_core::event::{
+        ConfigCause, ConfigVersionApplied, Event, Record, Stream, UpdateStateChanged,
+    };
     use intellect_core::id::{EventId, IdSource, IdempotencyKey, PayloadHash, SeededIds};
     use intellect_core::time::{Clock, MonoNs, TsNs, VirtualClock};
     use runtime::config_authority::ConfigAuthority;
     use runtime::definitions::Back;
-    use runtime::engine::{Engine, EngineError, ShutdownError, StartError};
+    use runtime::engine::{Engine, EngineError, InstanceLock, ShutdownError, StartError, Starting};
     use runtime::log::{self, LogError};
     use runtime::owner::store::{SecretStore, StoreError, owner_item};
+    use runtime::player::Restart;
     use serde_json::{Value, json};
     use std::io::{Seek, SeekFrom, Write};
     use std::path::{Path, PathBuf};
@@ -66,7 +69,9 @@ mod tests {
 
     /// Runs one test of this file alone in a process of its own.
     fn run_alone(test: &str) -> Output {
-        let temp = Temp::new(test);
+        // SQLite opens no path of more than 260 characters on Windows, and a run has a long folder.
+        let short: String = test.chars().take(20).collect();
+        let temp = Temp::new(&short);
         let mut child = Command::new(env::current_exe().unwrap());
         child
             .args([&format!("tests::{test}"), "--exact", "--nocapture"])
@@ -90,9 +95,10 @@ mod tests {
         Arc::new(VirtualClock::new(TsNs(NOW), MonoNs(5)))
     }
 
-    /// Every engine of a process uses the same secret store.
+    /// Every engine of a process uses the same one.
+    static STORE: LazyLock<Arc<MemoryStore>> = LazyLock::new(Arc::default);
+
     fn try_start(dir: &DataDir, clock: Arc<dyn Clock>) -> Result<Engine, StartError> {
-        static STORE: LazyLock<Arc<MemoryStore>> = LazyLock::new(Arc::default);
         Engine::start(dir, clock, Box::new(SeededIds::new(7)), STORE.clone())
     }
 
@@ -150,10 +156,36 @@ mod tests {
 
     const OF_THE_MARKET: &str = " runtime::market_loop";
 
-    /// The market thread logs what it does in its own time.
+    /// What the thread says that reads the owner's item at the start.
+    const OF_THE_STORE: &str = " INFO runtime::owner: the owner's sign-in was read";
+
+    /// These two threads log what they do in their own time.
     fn without_the_market(log: &str) -> String {
         let lines = log.split_inclusive('\n');
-        lines.filter(|line| !line.contains(OF_THE_MARKET)).collect()
+        let is_other = |line: &&str| !line.contains(OF_THE_MARKET) && !line.contains(OF_THE_STORE);
+        lines.filter(is_other).collect()
+    }
+
+    /// The smoke test of the installed app waits for this line.
+    #[test]
+    fn t_sec_001_the_start_says_that_it_has_read_the_owners_item() {
+        let Some(folder) = child_folder() else {
+            run_alone("t_sec_001_the_start_says_that_it_has_read_the_owners_item");
+            return;
+        };
+        let dir = data(&folder, "data");
+        engine(&dir, clock()).shutdown().unwrap();
+        log::start(&dir, clock()).unwrap();
+        let _engine = engine(&dir, clock());
+        let line = format!("{OF_THE_STORE} from the secret store\n");
+        for _ in 0..5_000 {
+            let log = fs::read_to_string(dir.logs().join("intellect.log")).unwrap();
+            if log.contains(&line) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        panic!("the line is not there");
     }
 
     /// Version 2, with the id that the next record of an engine draws at `NOW + 1`. Version 1 has
@@ -173,7 +205,8 @@ mod tests {
                 number: 2,
                 // Every setting of the build, so that the next start writes no version.
                 body: concat!(
-                    r#"{"backups.keep":20,"ladder.reprices":3,"ladder.rung_interval_ms":1000,"#,
+                    r#"{"backups.keep":20,"expiry.liquidation_offset_min":15,"ladder.reprices":3,"#,
+                    r#""ladder.rung_interval_ms":1000,"#,
                     r#""ladder.ticks_below_bid":2,"market.feed_down_s":60,"#,
                     r#""market.feed_stale_s":15,"market.option_bar_sessions":10,"#,
                     r#""md.exec_quote_max_age_ms":2000,"#,
@@ -205,6 +238,7 @@ mod tests {
                     r#""shield.rapid.time_stop_minutes":6,"#,
                     r#""shield.rapid.time_stop_negative_trail_pct":"0.01","#,
                     r#""shield.rapid.time_stop_trail_pct":"0.03","#,
+                    r#""sim.latency_ms":250,"sim.slippage_ticks":1,"#,
                     r#""studio.max_conditions_per_scanner":12,"studio.max_group_depth":3,"#,
                     r#""venue.ibkr.account_summary_max_age_s":200,"#,
                     r#""venue.tastytrade.account_summary_max_age_s":30}"#,
@@ -446,7 +480,7 @@ mod tests {
         // connection of the queries has not read it yet.
         let content = fs::read(dir.intellect_db()).unwrap();
         let row =
-            br#"8d9182811eeddd1a4863bd3bf75b4e4033d4f19378fa937811d9ea536a07d6f3{"backups.keep":1"#;
+            br#"6b8dd626ed4f548234ce80d49cfc928de273b727aa42596d3f0e569f19383364{"backups.keep":1"#;
         let mut windows = content.windows(row.len());
         let at = windows.position(|bytes| bytes == row).unwrap() + row.len() - 1;
         let mut file = fs::File::options()
@@ -474,73 +508,171 @@ mod tests {
         assert_eq!(logged(), [line]);
     }
 
-    /// T-FSM-088 and T-FSM-090, the part of the log: the record of a change comes with M1-42 and
-    /// its alert with M1-55.
+    /// T-FSM-088 and T-FSM-090, the part of the log: the alert of a change comes with M1-55. Each
+    /// line of a run says that it is one, and no other line does.
     #[test]
-    fn t_fsm_088_each_change_of_a_feed_is_logged_and_why_there_is_none() {
+    fn t_fsm_088_each_change_of_a_feed_is_logged_and_a_played_day_marks_its_lines() {
         let Some(folder) = child_folder() else {
-            run_alone("t_fsm_088_each_change_of_a_feed_is_logged_and_why_there_is_none");
+            run_alone("t_fsm_088_each_change_of_a_feed_is_logged_and_a_played_day_marks_its_lines");
             return;
         };
         let (dir, clock) = (data(&folder, "data"), clock());
         log::start(&dir, Arc::clone(&clock) as _).unwrap();
         let mut seen = 0;
-        let mut logged = |expected: &[&str]| {
+        // The lines since the last call, without their time.
+        let mut logged = || {
             let log = fs::read_to_string(dir.logs().join("intellect.log")).unwrap();
-            let lines = log.lines().filter(|line| line.contains(OF_THE_MARKET));
-            let lines = lines.skip(seen).map(|line| {
-                let (time_and_level, text) = line.split_once(OF_THE_MARKET).unwrap();
-                let level = time_and_level.split_once("Z ").unwrap().1.trim_start();
-                format!("{level}{}", text.replace("the feed synthetic of ", ""))
-            });
-            assert_eq!(lines.collect::<Vec<_>>(), expected);
-            seen += expected.len();
+            let lines = log.lines().skip(seen);
+            let lines = lines.map(|line| line.split_once("Z ").unwrap().1.to_owned());
+            let mut lines: Vec<_> = lines.collect();
+            seen += lines.len();
+            // The thread that reads the owner's item says so in its own time.
+            lines.retain(|line| !line.contains(OF_THE_STORE.trim_start()));
+            lines
         };
+        // Without its mark, which each line has. On a busy computer the day can wait for its disk.
+        let of_the_run = |lines: Vec<String>| {
+            let lines = lines.iter().map(|line| {
+                let line = line.strip_prefix("[plays sample-day] ").unwrap();
+                line.trim_start().to_owned()
+            });
+            let lines = lines.filter(|line| !line.contains("the day stands still"));
+            lines.collect::<Vec<_>>()
+        };
+        // In the time before and after the regular session, and in it, the engine asks first.
+        let control = |engine: &Engine, n: u32, mut body: Value| {
+            let send = |command| try_send(engine, "player.control", command).unwrap();
+            let mut answer = send(command(n, body.clone()));
+            if answer["reason_code"] == "STOP_NEEDS_CONFIRMATION" {
+                body["token"] = answer["evidence"]["token"].take();
+                answer = send(command(n + 100, body));
+            }
+            let log = || fs::read_to_string(dir.logs().join("intellect.log"));
+            assert!(answer["reason_code"].is_null(), "{answer}: {:?}", log());
+        };
+        let load = json!({"action": "LOAD", "session": "sample-day", "start_capital": "25000.00",
+            "runs": "SHIPPED"});
         let health = |engine: &Engine, second: i64| {
             clock.set(TsNs(NOW), MonoNs(5 + second * 1_000_000_000));
             let mut found = try_send(engine, "market.feed_health", json!({})).unwrap();
             found["instruments"][0]["quality"].take()
         };
-        let playing = engine(&dir, Arc::clone(&clock) as _);
-        // The run begins when the day is open.
-        while health(&playing, 0) == "DOWN" {
-            thread::sleep(Duration::from_millis(5));
-        }
+        let normal = engine(&dir, Arc::clone(&clock) as _);
+        assert_eq!(health(&normal, 0), "DOWN");
+        control(&normal, 10, load.clone());
+        let restart = normal.shutdown_for_restart();
+        assert!(matches!(restart, Restart::Load(_)), "{restart:?}");
+        let before = logged();
+        assert!(
+            !before.iter().any(|line| line.contains("plays")),
+            "{before:?}"
+        );
+
+        let again = |restart| {
+            let (lock, clock) = (InstanceLock::take(&dir).unwrap(), clock.clone());
+            let (ids, store) = (Box::new(SeededIds::new(7)), STORE.clone());
+            let starting = Starting::default();
+            Engine::start_locked(lock, &starting, &dir, clock, ids, store, restart).unwrap()
+        };
+        let playing = again(restart);
+        let login = command(11, json!({"password": PASSWORD}));
+        try_send(&playing, "session.login", login).unwrap();
+        control(&playing, 12, json!({"action": "PLAY"}));
         // The day goes from 09:29:00 to its last message at 16:00:59.
         const LAST: i64 = 23_519;
         health(&playing, LAST + 15);
-        logged(&[
-            "INFO: the sample day of 20270310 is played; it is invented",
-            "INFO::books: SPX went to Warming",
-            "INFO::books: VIX went to Warming",
-            "INFO::books: not all old bars of SPX go: SPX has no session for this in its calendar, \
-             which goes from 20260102 to 20271231",
-            "INFO::books: not all old bars of VIX go: VIX has no session for this in its calendar, \
-             which goes from 20260102 to 20271231",
-            "INFO::books: SPX went from Warming to Live",
-            "INFO::books: VIX went from Warming to Live",
-        ]);
+        let lines = of_the_run(logged());
+        let loaded = "the session sample-day of 20270310 is loaded, and it is Synthetic";
+        assert_eq!(lines[0], format!("INFO runtime::engine: {loaded}"));
+        let started = "INFO runtime::engine: the engine started: ";
+        assert!(lines[1].starts_with(started), "{lines:?}");
+        let of = |instrument: &str, level: &str, change: &str| {
+            let feed = format!("the feed synthetic of {instrument} went {change}");
+            format!("{level}{OF_THE_MARKET}::books: {feed}")
+        };
+        let both = |level, change| ["SPX", "VIX"].map(|instrument| of(instrument, level, change));
+        let not_all = ["SPX", "VIX"].map(|instrument| {
+            format!(
+                "INFO{OF_THE_MARKET}::books: not all old bars of {instrument} go: {instrument} has \
+                 no session for this in its calendar, which goes from 20260102 to 20271231"
+            )
+        });
+        let begun = [
+            both("INFO", "to Warming"),
+            not_all,
+            both("INFO", "from Warming to Live"),
+        ];
+        assert_eq!(lines[2..], begun.concat());
         health(&playing, LAST + 16);
-        logged(&[
-            "WARN::books: SPX went from Live to Stale",
-            "WARN::books: VIX went from Live to Stale",
-        ]);
+        assert_eq!(of_the_run(logged()), both("WARN", "from Live to Stale"));
         health(&playing, LAST + 61);
-        logged(&[
-            "ERROR::books: SPX went from Stale to Down",
-            "ERROR::books: VIX went from Stale to Down",
-        ]);
-        playing.shutdown().unwrap();
+        assert_eq!(of_the_run(logged()), both("ERROR", "from Stale to Down"));
+        control(&playing, 13, json!({"action": "LEAVE", "token": null}));
+        assert_eq!(playing.shutdown_for_restart(), Restart::Normal);
+        let signals = "INFO runtime::signals: the signals of the day have ended. The traces of 0 \
+                       orders were dropped, and 0 more had no room";
+        assert_eq!(
+            of_the_run(logged()),
+            [
+                "INFO runtime::stop: the planned stop begins, and it ends in a Leave",
+                "INFO runtime::stop: the planned stop is over",
+                signals,
+                "INFO runtime::engine: the engine ended"
+            ]
+        );
 
         // The run has left nothing behind, and now there is no place for the folder of another.
         fs::remove_dir(env::temp_dir()).unwrap();
         let without = engine(&dir, Arc::clone(&clock) as _);
-        assert_eq!(health(&without, LAST + 62), "DOWN");
-        without.shutdown().unwrap();
-        let log = fs::read_to_string(dir.logs().join("intellect.log")).unwrap();
-        let why = "ERROR runtime::market_loop: there is no market data: the folder of the run \
-                   cannot be made: ";
-        assert!(log.lines().any(|line| line.contains(why)), "{log}");
+        control(&without, 14, load.clone());
+        let restart = without.shutdown_for_restart();
+        let Restart::NotLoaded(shown) = &restart else {
+            panic!("{restart:?}");
+        };
+        let shown: Value = serde_json::from_str(shown).unwrap();
+        assert_eq!(shown["reason_code"], "SESSION_NOT_LOADED");
+        assert_eq!(shown["evidence"]["session"], "sample-day");
+        let problem = shown["evidence"]["problem"].as_str().unwrap();
+        assert!(
+            problem.starts_with("the folder of the run cannot be used: "),
+            "{shown}"
+        );
+        let why = " WARN runtime::engine: the session sample-day is not loaded, and the app starts \
+                   normally: the folder of the run cannot be used: ";
+        let lines = logged();
+        assert!(lines.iter().any(|line| line.starts_with(why)), "{lines:?}");
+        assert!(
+            !lines.iter().any(|line| line.contains("plays")),
+            "{lines:?}"
+        );
+
+        // The next process finds an account, so its run ends before it begins, and its mark too.
+        fs::create_dir(env::temp_dir()).unwrap();
+        let without = engine(&dir, Arc::clone(&clock) as _);
+        control(&without, 15, load);
+        let restart = without.shutdown_for_restart();
+        assert!(matches!(restart, Restart::Load(_)), "{restart:?}");
+        let journal = JournalWriter::start(&dir, CHECKPOINT_THRESHOLD).unwrap();
+        let build = "2.0.1 0123abc".to_owned();
+        let account = journal.append(Record {
+            event_id: EventId::draw(&mut SeededIds::new(8), TsNs(NOW)).unwrap(),
+            stream: Stream::Account("ibkr:paper:DU1234567".parse().unwrap()),
+            event: Event::UpdateStateChanged(UpdateStateChanged::Installed { build }),
+            ..with_the_next_id()
+        });
+        journal.wait_durable(account.unwrap()).unwrap();
+        // It has the lock too.
+        drop(journal);
+        logged();
+        again(restart).shutdown().unwrap();
+        let lines = logged();
+        let why = " WARN runtime::engine: the session sample-day is not loaded, and the app starts \
+                   normally: ";
+        assert!(lines[0].starts_with(why), "{lines:?}");
+        assert!(
+            !lines.iter().any(|line| line.contains("plays")),
+            "{lines:?}"
+        );
     }
 
     /// Every file in the folder and below it.
@@ -558,13 +690,18 @@ mod tests {
     #[test]
     fn no_password_no_code_and_no_hash_is_in_a_file_in_a_later_answer_or_in_an_error() {
         const WRONG: &str = "a wrong password";
+        const NEW: &str = "staple the battery twice";
         let Some(folder) = child_folder() else {
             let output = run_alone(
                 "no_password_no_code_and_no_hash_is_in_a_file_in_a_later_answer_or_in_an_error",
             );
             for shown in [output.stdout, output.stderr] {
                 let shown = String::from_utf8(shown).unwrap();
-                assert!(!shown.contains(PASSWORD) && !shown.contains(WRONG));
+                assert!(
+                    ![PASSWORD, WRONG, NEW]
+                        .iter()
+                        .any(|word| shown.contains(word))
+                );
             }
             return;
         };
@@ -585,7 +722,7 @@ mod tests {
         };
 
         let refused = send(1, create, twice(WRONG));
-        let codes = [
+        let mut codes = vec![
             offered(send(2, create, twice(PASSWORD))),
             offered(send(3, login, password(PASSWORD))),
         ];
@@ -602,9 +739,33 @@ mod tests {
             send(8, confirm, code(&codes[1])),
             send(9, login, password(PASSWORD)),
             send(10, create, twice(PASSWORD)),
+        ];
+        // The three changes, each with an entry that is wrong first.
+        let (new, change) = ("owner.new_recovery_code", "owner.set_password");
+        let reauth = |entry| json!({"reauth": password(entry)});
+        let set = |entry| {
+            let mut body = json!({"password": NEW, "password_again": NEW});
+            body["reauth"] = password(entry);
+            body
+        };
+        let recover = |code: &str| json!({"recovery_code": code, "password": PASSWORD, "password_again": PASSWORD});
+        said.push(send(20, new, reauth(WRONG)));
+        codes.push(offered(send(21, new, reauth(PASSWORD))));
+        said.extend([
+            send(21, new, reauth(PASSWORD)),
+            send(22, confirm, code(&codes[2])),
+            send(23, change, set(WRONG)),
+            send(24, change, set(PASSWORD)),
+            send(25, "owner.recover", recover(&codes[1])),
+            send(26, "owner.recover", recover(&codes[2])),
+            send(27, "owner.recover", recover(&codes[2])),
+        ]);
+        codes.push(offered(send(28, login, password(PASSWORD))));
+        said.extend([
+            send(29, confirm, code(&codes[3])),
             send(11, "session.logout", json!({})),
             send(12, confirm, code(&codes[1])),
-        ];
+        ]);
         said.push(try_send(&engine, "system.status", json!({})));
         engine.shutdown().unwrap();
         said.push(send(13, login, password(PASSWORD)));
@@ -614,7 +775,8 @@ mod tests {
         let item: Value = serde_json::from_str(item.text()).unwrap();
         let mut secrets = Vec::new();
         let mut hashes = Vec::new();
-        for text in [PASSWORD, WRONG, &codes[0], &codes[1]] {
+        let codes = codes.iter().map(String::as_str);
+        for text in [PASSWORD, WRONG, NEW].into_iter().chain(codes) {
             secrets.push(text.as_bytes().to_vec());
             hashes.push(PayloadHash::of(text.as_bytes()).as_bytes().to_vec());
         }
@@ -723,7 +885,7 @@ mod tests {
         let confirm = "owner.confirm_recovery_code";
         let confirmed = try_send(&first, confirm, command(2, code)).unwrap();
         assert!(confirmed["command_id"].is_string(), "{confirmed}");
-        let code = "runtime::owner: a recovery code is in force without its record: an identifier \
+        let code = "runtime::owner: a change of the owner's sign-in has no record: an identifier \
                     cannot hold a time before 1970";
         let halts = "runtime::mode_controller::state: the platform halts: journal_append_failures";
         let lost = "runtime::mode_controller::state: a change has no record, and without one a \
@@ -745,7 +907,9 @@ mod tests {
         let start = "runtime::owner: the start could not read the owner's sign-in: Intellect \
                      cannot use the password store of this computer: it refused. Allow Intellect \
                      to use it, then try again";
-        expected.push(line("ERROR", start));
+        let item =
+            "runtime::owner: the owner's item was not read from the secret store: it refused";
+        expected.extend([item, start].map(|text| line("ERROR", text)));
         // The start does not wait for the store.
         for _ in 0..5_000 {
             if faults().len() == expected.len() {

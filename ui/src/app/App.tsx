@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
 import { ownerEngine, type OwnerEngine } from '@/data/owner'
+import { playerEngine } from '@/data/player'
 import { isSimulated } from '@/data/source'
 import { AnalyticsPage } from '@/features/analytics/AnalyticsPage'
 import { ConfigPage } from '@/features/config/ConfigPage'
@@ -16,6 +17,12 @@ import { WealthPage } from '@/features/wealth/WealthPage'
 import { ShellContext, type Shell } from '@/shared/shell'
 import { SimulatedBanner } from '@/shared/SimulatedBanner'
 import { EngineGate } from './EngineGate'
+import { LockedBanner } from './player/LockedBanner'
+import { PageBoundary } from './player/PageBoundary'
+import { PlayerPage } from './player/PlayerPage'
+import { PlayerProvider } from './player/PlayerProvider'
+import { SampleDayLink } from './player/SampleDayLink'
+import { SessionBanner } from './player/SessionBanner'
 import { PAGES, type PageKey } from './route'
 import { Sidebar } from './Sidebar'
 import { navigate, useRoute } from './useRoute'
@@ -32,7 +39,8 @@ const go = (key: string, params?: Readonly<Record<string, string>>): void => {
 }
 
 function Page({ page }: { page: PageKey }) {
-  if (page === 'dashboard') return <DashboardPage />
+  if (page === 'player') return <PlayerPage />
+  if (page === 'dashboard') return <DashboardPage offer={<SampleDayLink />} />
   if (page === 'options-intelligence') return <OptionsPage />
   if (page === 'trade-center') return <TradeStoryPage />
   if (page === 'portfolio-risk') return <PortfolioPage />
@@ -51,7 +59,10 @@ function Pages({ username, signOut }: { username: string; signOut: () => void })
     <ShellContext.Provider value={shell}>
       <Sidebar current={page} onSelect={navigate} />
       <main className={styles.main}>
-        <Page page={page} />
+        <SessionBanner />
+        <PageBoundary page={page}>
+          <Page page={page} />
+        </PageBoundary>
       </main>
     </ShellContext.Provider>
   )
@@ -66,7 +77,20 @@ function Prototype() {
 /** Inside the app the engine alone answers for the session. */
 function Desktop({ engine }: { engine: OwnerEngine }) {
   const { signedIn, leaving, notice, open, signOut } = useEngineSession(engine)
-  return signedIn ? <Pages username={OWNER_NAME} signOut={signOut} /> : <EngineLogin engine={engine} notice={notice} leaving={leaving} onSignedIn={open} />
+  const [player] = useState(playerEngine)
+  if (signedIn && player !== null) {
+    return (
+      <PlayerProvider engine={player}>
+        <Pages username={OWNER_NAME} signOut={signOut} />
+      </PlayerProvider>
+    )
+  }
+  return (
+    <>
+      {player === null ? null : <LockedBanner owner={engine} player={player} />}
+      <EngineLogin engine={engine} notice={notice} leaving={leaving} onSignedIn={open} />
+    </>
+  )
 }
 
 function Workstation() {

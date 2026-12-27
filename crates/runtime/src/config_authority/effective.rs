@@ -137,18 +137,22 @@ impl InForce {
     }
 }
 
+/// For the scenarios: no authority, no journal.
+#[cfg(any(test, feature = "contract-suite"))]
+impl InForce {
+    /// The shipped values with these in their place. `None` when that is no whole configuration.
+    pub(crate) fn shipped_but(changes: super::Values) -> Option<Self> {
+        let mut values = super::defaults(intellect_core::config::MANIFEST);
+        values.extend(changes);
+        EffectiveConfig::of(&Latest::first(values)).map(Self::new)
+    }
+}
+
 /// For the tests of whoever reads the values: no authority, no journal.
 #[cfg(test)]
 impl InForce {
     pub(crate) fn shipped() -> Self {
         Self::shipped_but(super::Values::new()).unwrap()
-    }
-
-    /// The shipped values with these in their place. `None` when that is no whole configuration.
-    pub(crate) fn shipped_but(changes: super::Values) -> Option<Self> {
-        let mut latest = Self::first_version();
-        latest.values.extend(changes);
-        EffectiveConfig::of(&latest).map(Self::new)
     }
 
     /// Puts the shipped values in force, with this one in its place.

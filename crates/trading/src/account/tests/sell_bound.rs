@@ -450,7 +450,7 @@ fn t_fsm_158_a_doubt_about_another_sell_leaves_none_above_the_long() {
     assert!(is_excess(&trade, 2));
 }
 
-/// One that the owner ends already is not the one that stays, although it works still.
+/// One that is being ended already is not the one that stays, although it works still.
 #[test]
 fn t_fsm_158_a_sell_that_is_being_ended_is_not_the_one_that_stays() {
     let mut trade = Guarded::buying();
@@ -466,7 +466,7 @@ fn t_fsm_158_a_sell_that_is_being_ended_is_not_the_one_that_stays() {
     trade.sells(PROTECTION, 2);
     trade.slips_out();
     trade.works(3, 0);
-    let (order_id, cause) = (trade.orders[1], CancelCause::Owner);
+    let (order_id, cause) = (trade.orders[1], CancelCause::CameBack);
     trade.does(What::Cancel { order_id, cause });
     trade.does(sale(77, "O", 1));
     assert!(trade.order(2).is_being_ended());

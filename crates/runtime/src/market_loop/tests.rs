@@ -6,33 +6,37 @@ mod settings;
 use super::*;
 use crate::engine::Engine;
 use crate::engine::tests::{
-    LIMIT, NO_DAY, NOW, Temp, call, command, in_the_market, panic_in_the_market, send, start_on,
+    LIMIT, NOW, Temp, call, clock, in_the_market, load, loaded, panic_in_the_market, send,
+    start as normal,
 };
+use crate::player::Session;
 use crate::publisher::MESSAGES;
 use adapters::replay::text::{SAMPLE_DAY, read};
+use api::types::market::PlayerSession;
 use intellect_core::config::SettingValue;
 use intellect_core::contract::ContractId;
 use intellect_core::enums::FeedQuality;
-use intellect_core::id::PayloadHash;
-use intellect_core::market_types::{Bar, HistoryState, Provider, Unqualified};
+use intellect_core::id::{InstallId, PayloadHash};
+use intellect_core::market_types::{HistoryState, Unqualified};
 use intellect_core::rule::TimeFrame;
 use market::quotes::qualified;
 use serde_json::{Value, json};
-use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Sender, TryRecvError, channel};
+use std::sync::mpsc::{TryRecvError, channel};
 use std::sync::{LazyLock, Mutex};
+use storage::journal::CHECKPOINT_THRESHOLD;
 use storage::market_db::MarketDb;
+use storage::paths::DataDir;
+use storage::read::Reader;
 use tracing::Dispatch;
 use tracing::subscriber::NoSubscriber;
 use tracing_subscriber::util::SubscriberInitExt;
+use trading::signal::eval::Catalogue;
 
 const STOPPED_TRADE: &str = include_str!("../../../../testdata/sessions/stopped_trade.txt");
-
-pub(super) const SECOND: i64 = 1_000_000_000;
 
 /// 10 March 2027, 00:00 in New York, in seconds. It is the date of every session file here.
 const MIDNIGHT: i64 = 1_804_654_800;
@@ -43,11 +47,11 @@ pub(super) fn at(hour: i64, minute: i64, second: i64) -> TsNs {
 }
 
 /// The first second of a day. The replay gives a whole state with the first message after it.
-pub(super) const FIRST: &str = "@09:29\n00 connected\n00 chain 5990C 5990P\n00 SPX 5990\n\
+pub(crate) const FIRST: &str = "@09:29\n00 connected\n00 chain 5990C 5990P\n00 SPX 5990\n\
                                 00 VIX 16\n00 5990C 4.00x1 4.20x1\n00 alive";
 
 /// A session file with these lines.
-pub(super) fn day(lines: &str) -> &'static str {
+pub(crate) fn day(lines: &str) -> &'static str {
     let text = format!(
         "intellect-session 1\ndate 20270310\nmidnight {MIDNIGHT} America/New_York\n\
          provider synthetic\ncontracts SPXW:SPX\n{lines}\n"
@@ -67,7 +71,37 @@ pub(super) fn shipped() -> Limits {
     Limits::now(&InForce::shipped())
 }
 
-/// What the market thread owns before the day is open, with an open session.
+/// What `start` gets for a session file, on a data directory without an owner.
+fn prepared(test: &str, text: &str) -> (Prepared, Bars, Arc<JournalWriter>) {
+    let folder = Arc::new(Scratch::new(&data(test)).unwrap());
+    let (day, bars) = day::open(&folder, text).unwrap();
+    let dir = DataDir::open(Some(folder.path())).unwrap();
+    let journal = JournalWriter::start(&dir, CHECKPOINT_THRESHOLD).unwrap();
+    let sample_day = Session::named("sample-day").unwrap();
+    let load = load();
+    let prepared = Prepared {
+        loaded: Loaded {
+            session: PlayerSession {
+                session: load.session,
+                kind: sample_day.kind,
+                date: Text(day.date),
+            },
+            start_capital: load.start_capital,
+            runs: load.runs,
+            accounts: Vec::new(),
+        },
+        install_id: InstallId::draw(&mut SeededIds::new(9), TsNs(NOW)).unwrap(),
+        copied: Vec::new(),
+        folder,
+        dir,
+        time: Arc::new(VirtualClock::new(day.messages[0].recv_ts, MonoNs(0))),
+        day,
+        catalogue: Catalogue::shipped().unwrap(),
+    };
+    (prepared, bars, Arc::new(journal))
+}
+
+/// What the market thread owns before a session is loaded, with an open session of the owner.
 fn market(clock: &Arc<VirtualClock>) -> Market {
     let in_force = InForce::shipped();
     let session = SharedSession::new(clock.clone(), in_force.clone());
@@ -78,12 +112,14 @@ fn market(clock: &Arc<VirtualClock>) -> Market {
         in_force,
         session,
         topics: Topics::default(),
-        snapshots: Snapshots::new(Box::new(NobodyReads::default())),
+        snapshots: Snapshots::default(),
+        player: None,
+        not_loaded: None,
         run: None,
     }
 }
 
-/// The same with a day, driven by the test and not by a thread.
+/// The same with a day that plays, driven by the test and not by a thread.
 pub(super) struct Driven {
     pub market: Market,
     pub clock: Arc<VirtualClock>,
@@ -95,19 +131,23 @@ pub(super) struct Driven {
 
 impl Driven {
     pub fn new(test: &str, day: &str, begin: i64) -> Self {
+        let mut driven = Self::standing(test, day, begin);
+        driven.market.drive(Drive::Play);
+        driven
+    }
+
+    /// Nobody has played the day yet.
+    pub fn standing(test: &str, day: &str, begin: i64) -> Self {
         let clock = Arc::new(VirtualClock::new(TsNs(begin), MonoNs(5)));
         let mut market = market(&clock);
-        let folder = scratch(&data(test));
-        let (day, db) = day::open(&folder, day, || false).unwrap().unwrap();
+        let (prepared, bars, journal) = prepared(test, day);
         let (store, writes) = Store::new();
         let writer = thread::spawn(move || {
-            let _folder = folder;
+            let Bars { db, folder } = bars;
             store::work(db, &writes);
+            drop(folder);
         });
-        let registry = market.registry.clone();
-        let catalogue = Catalogue::shipped().unwrap();
-        let run = Run::new(day, store, registry, &catalogue, shipped(), &*clock);
-        market.run = Some(run);
+        market.load(prepared, store, journal);
         Self {
             market,
             clock,
@@ -124,6 +164,13 @@ impl Driven {
     pub fn play_to_ms(&mut self, ms: i64) {
         let gone = ms * 1_000_000;
         self.clock.set(TsNs(self.begin + gone), MonoNs(5 + gone));
+        self.market.play();
+    }
+
+    /// So much time goes by on the computer, and then the thread looks.
+    pub fn goes_on(&mut self, ns: i64) {
+        let (now, mono) = (self.clock.ts_ns().0, self.clock.mono_ns().0);
+        self.clock.set(TsNs(now + ns), MonoNs(mono + ns));
         self.market.play();
     }
 
@@ -176,12 +223,8 @@ fn data(test: &str) -> PathBuf {
     std::env::temp_dir().join(format!("intellect-market-{}-{test}", std::process::id()))
 }
 
-fn scratch(data: &Path) -> Scratch {
-    Scratch::new(data, day::place(data)).unwrap()
-}
-
 /// The folders of the runs on this data directory that are there now.
-fn folders(data: &Path) -> Vec<PathBuf> {
+pub(crate) fn folders(data: &Path) -> Vec<PathBuf> {
     let name = day::name(data);
     let entries = fs::read_dir(std::env::temp_dir()).unwrap();
     let paths = entries.map(|entry| entry.unwrap().path());
@@ -194,7 +237,12 @@ fn folders(data: &Path) -> Vec<PathBuf> {
     paths.filter(is_one).collect()
 }
 
-pub(super) fn until(is_so: impl Fn() -> bool) {
+/// The time of the day that is played.
+pub(crate) fn time_of(market: &Market) -> TsNs {
+    market.now()
+}
+
+pub(crate) fn until(is_so: impl Fn() -> bool) {
     // The limit only turns a test that waits for ever into one that fails.
     for _ in 0..12_000 {
         if is_so() {
@@ -205,15 +253,15 @@ pub(super) fn until(is_so: impl Fn() -> bool) {
     panic!("it never was so");
 }
 
-/// An engine whose day is open.
+/// An engine whose day plays.
 fn opened(day: &'static str, temp: &Temp, clock: Arc<dyn Clock>) -> Engine {
-    let engine = start_on(day, temp, 7, clock).unwrap();
-    until(|| in_the_market(&engine, |market| market.run.is_some()));
+    let engine = loaded(day, temp, clock);
+    in_the_market(&engine, |market| market.drive(Drive::Play));
     engine
 }
 
 /// What `work` logs on this thread, each line with its level.
-pub(super) fn logged(work: impl FnOnce()) -> Vec<String> {
+pub(crate) fn logged(work: impl FnOnce()) -> Vec<String> {
     #[derive(Clone, Default)]
     struct Lines(Arc<Mutex<Vec<u8>>>);
 
@@ -291,8 +339,9 @@ fn left(ended: &Subscription) -> usize {
     count
 }
 
-/// Every file below the folder with its content.
-fn content(folder: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+/// Every file below the folder with its content. The two of an engine that runs hold no data, and on
+/// Windows nobody else can read what is locked in them.
+pub(crate) fn content(folder: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut files = BTreeMap::new();
     let mut folders = vec![folder.to_owned()];
     while let Some(next) = folders.pop() {
@@ -300,7 +349,7 @@ fn content(folder: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
             let path = entry.unwrap().path();
             if path.is_dir() {
                 folders.push(path);
-            } else {
+            } else if !path.ends_with("instance.lock") && !path.ends_with("intellect.db-shm") {
                 files.insert(path.clone(), fs::read(path).unwrap());
             }
         }
@@ -521,269 +570,152 @@ fn a_slow_reader_gets_a_gap_and_a_new_snapshot_and_slows_nobody() {
 }
 
 #[test]
-fn a_run_of_the_sample_day_leaves_the_data_of_the_owner_as_it_was() {
-    let temp = Temp::new("market-owner");
-    let clock = Arc::new(VirtualClock::new(TsNs(NOW), MonoNs(5)));
-    let (mut own, _) = MarketDb::open(&temp.0.market_db()).unwrap();
-    let price = "6000".parse().unwrap();
-    let bar = Bar {
-        ts: TsNs(NOW),
-        open: price,
-        high: price,
-        low: price,
-        close: price,
-        volume: None,
-        origin: intellect_core::enums::BarOrigin::Live,
-        partial: false,
-    };
-    let series = intellect_core::market_types::BarSeries {
-        key: SeriesKey::Instrument(InstrumentId::Spx),
-        time_frame: TimeFrame::Min1,
-        basis: intellect_core::market_types::PriceBasis::Trade,
-        provider: Provider::Tastytrade,
-    };
-    own.save(&[(series, vec![bar])]).unwrap();
-    drop(own);
-    let bars = fs::read(temp.0.market_db()).unwrap();
-    // It makes the files that every engine makes.
-    let first = start_on(NO_DAY, &temp, 7, clock.clone()).unwrap();
-    first.shutdown().unwrap();
-    let before = content(temp.0.path());
-    assert_eq!(before[&temp.0.market_db()], bars);
-
-    let engine = opened(SAMPLE_DAY, &temp, clock.clone());
-    let expiry = json!({"symbol": "SPX", "expiry": "20270310"});
-    let chain = send(&engine, &call("market.chain", expiry.clone()));
-    assert_eq!(chain["strikes"].as_array().unwrap().len(), 11, "{chain}");
-    let folder = folders(temp.0.path()).remove(0);
-    assert!(folder.join("market.db").is_file() && folder.join("recordings").is_dir());
-    assert!(!folder.starts_with(temp.0.path()));
-    // To the end of the day and beyond.
-    clock.set(TsNs(NOW), MonoNs(5 + 7 * 3_600 * SECOND));
-    let chain = send(&engine, &call("market.chain", expiry));
-    assert_eq!(chain["quality"], "DOWN");
-    engine.shutdown().unwrap();
-    // On a disk that is busy the stop does not wait until the file is closed.
-    until(|| !folder.exists());
-    assert_eq!(content(temp.0.path()), before);
+fn the_folders_that_earlier_runs_left_behind_are_removed() {
+    let (data, other) = (data("left"), data("left-other"));
+    let beside = Scratch::new(&other).unwrap();
+    let place = |name: &str| std::env::temp_dir().join(format!("{}-{name}", day::name(&data)));
+    // Their processes were killed.
+    for name in ["1", "2"] {
+        fs::create_dir(place(name)).unwrap();
+        fs::write(place(name).join("market.db"), "old").unwrap();
+    }
+    // Another program made this one. It stays, and no start speaks of it.
+    let file = place("file");
+    fs::write(&file, "").unwrap();
+    assert!(logged(|| day::clear(&data)).is_empty());
+    assert_eq!(folders(&data), [file.as_path()]);
+    fs::remove_file(file).unwrap();
+    assert!(beside.path().is_dir());
 }
 
+/// They lie in any order, and one that can be removed comes after one that cannot.
+#[cfg(unix)]
 #[test]
-fn a_folder_that_an_earlier_run_left_behind_is_removed() {
-    let (data, other) = (data("left"), data("left-other"));
-    let beside = scratch(&other);
-    // Their processes were killed. Half of them are no folders, so they cannot be removed as such.
-    // They lie among the others in any order, and one that can be removed comes after one of them.
+fn a_folder_that_cannot_be_removed_keeps_none_of_the_others() {
+    use std::os::unix::fs::PermissionsExt;
+    let data = data("stuck");
+    let place = |number| std::env::temp_dir().join(format!("{}-{number}", day::name(&data)));
+    let may = |folder: &PathBuf, mode| {
+        fs::set_permissions(folder, fs::Permissions::from_mode(mode)).unwrap();
+    };
     let mut stuck = Vec::new();
-    for _ in 0..8 {
-        let (folder, file) = (day::place(&data), day::place(&data));
+    for number in 0..16 {
+        let folder = place(number);
         fs::create_dir(&folder).unwrap();
         fs::write(folder.join("market.db"), "old").unwrap();
-        fs::write(&file, "").unwrap();
-        stuck.push(file);
+        if number % 2 == 1 {
+            // Nothing in it can be removed.
+            may(&folder, 0o500);
+            stuck.push(folder);
+        }
     }
-    let mut new = None;
-    let lines = logged(|| new = Some(scratch(&data)));
+    let lines = logged(|| day::clear(&data));
+    let mut there = folders(&data);
+    stuck.iter().for_each(|folder| may(folder, 0o700));
     let [line] = &lines[..] else {
         panic!("not one line: {lines:?}");
     };
     let stays = "WARN the folder of an earlier run stays: ";
     assert!(line.starts_with(stays), "{line}");
-    let new = new.unwrap();
-    assert!(content(new.path()).is_empty());
-    let mut there = folders(&data);
     there.sort();
-    let mut expected = stuck.clone();
-    expected.push(new.path().to_owned());
-    expected.sort();
-    assert_eq!(there, expected);
-    for file in stuck {
-        fs::remove_file(file).unwrap();
-    }
-    drop(new);
-    assert!(folders(&data).is_empty() && beside.path().is_dir());
+    stuck.sort();
+    assert_eq!(there, stuck);
+    assert!(logged(|| day::clear(&data)).is_empty());
+    assert!(folders(&data).is_empty());
 }
 
-/// The engine answers, every feed is down, and nothing panics.
+/// 33 §5, point 1: "Your broker is not watched." No LOAD gets here with one. Only a broker that is
+/// flat will, from M2 on.
 #[test]
-fn a_day_that_cannot_be_played_leaves_an_engine_that_answers() {
-    let temp = Temp::new("market-no-day");
-    let data = temp.0.path();
-    let changed = SAMPLE_DAY.replacen("SPX 5989.82", "SPX 5989.83", 1);
-    let changed = &*Box::leak(changed.into_boxed_str());
-    let no_file = "the session file cannot be read: the file is no session file of version 1";
-    let wrong = "the session file cannot be read: the checksum of the session file is wrong";
-    let nowhere = data.join("no folder").join("run");
-    for (folder, day, why) in [
-        (day::place(data), NO_DAY, no_file),
-        (day::place(data), changed, wrong),
-        (
-            nowhere,
-            SAMPLE_DAY,
-            "the folder of the run cannot be made: ",
-        ),
-    ] {
-        let (to_market, queue) = sync_channel(1);
-        let clock = Arc::new(VirtualClock::new(TsNs(NOW), MonoNs(5)));
-        let registry = Arc::new(Registry::shipped().unwrap());
-        let kept = keep(data, folder, day, registry, shipped(), &*clock, to_market);
-        let error = kept.unwrap_err().to_string();
-        assert!(error.starts_with(why), "{error}");
-        assert!(queue.recv().is_err());
-        assert!(folders(data).is_empty());
-    }
-    for day in [NO_DAY, changed] {
-        let clock = Arc::new(VirtualClock::new(TsNs(NOW), MonoNs(5)));
-        let engine = start_on(day, &temp, 7, clock.clone()).unwrap();
-        answers_without_a_feed(&engine);
-        clock.set(TsNs(NOW), MonoNs(5 + 3_600 * SECOND));
-        answers_without_a_feed(&engine);
-        engine.shutdown().unwrap();
-    }
-}
-
-/// An engine that ends while its day is opened does not wait for all of it.
-#[test]
-fn a_day_that_nobody_needs_any_more_is_not_opened_to_its_end() {
-    let data = data("not-needed");
-    let left_after = |asked: usize| {
-        let (folder, times) = (scratch(&data), Cell::new(0));
-        let is_over = || {
-            times.set(times.get() + 1);
-            times.get() == asked
-        };
-        let opened = day::open(&folder, day(FIRST), is_over).unwrap();
-        assert!(opened.is_none());
-        ["recordings", "market.db"].map(|name| folder.path().join(name).exists())
-    };
-    assert_eq!(left_after(1), [false, false]);
-    assert_eq!(left_after(2), [true, false]);
-    let (to_market, queue) = sync_channel(1);
-    drop(queue);
-    let clock = VirtualClock::new(TsNs(NOW), MonoNs(5));
-    let (folder, registry) = (day::place(&data), Arc::new(Registry::shipped().unwrap()));
-    let lines = logged(|| {
-        let day = day(FIRST);
-        keep(&data, folder, day, registry, shipped(), &clock, to_market).unwrap();
+fn t_api_167_a_session_beside_a_linked_broker_says_that_nobody_watches_it() {
+    let temp = Temp::new("market-unwatched");
+    let engine = loaded(day(FIRST), &temp, clock());
+    let says = in_the_market(&engine, |market| {
+        let account = "ibkr:paper:DU1234567".parse().unwrap();
+        market
+            .player
+            .as_mut()
+            .unwrap()
+            .loaded
+            .accounts
+            .push(account);
+        market.player_state().loaded.unwrap().broker_unwatched
     });
-    // Else it says that a day is played.
-    assert!(lines.is_empty() && folders(&data).is_empty(), "{lines:?}");
+    assert!(says);
 }
 
-/// While a request waits that needs the only place in the queue.
+/// The owner's database is copied into it.
+#[cfg(unix)]
 #[test]
-fn a_market_thread_without_room_for_a_job_still_gets_its_day() {
+fn nobody_else_on_this_computer_can_look_into_the_folder_of_a_run() {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = Scratch::new(&data("mode")).unwrap();
+    let mode = fs::metadata(folder.path()).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o700);
+}
+
+/// No broker is connected, and nothing invented takes its place (33 §5). The engine answers, every
+/// feed is down, and the folder that a killed run left is gone.
+#[test]
+fn a_normal_start_plays_nothing() {
+    let temp = Temp::new("market-normal");
+    let left = std::env::temp_dir().join(format!("{}-0-0", day::name(temp.0.path())));
+    fs::create_dir(&left).unwrap();
     let clock = Arc::new(VirtualClock::new(TsNs(NOW), MonoNs(5)));
-    let (data, mut market) = (data("no-room"), market(&clock));
-    let (to_market, queue) = sync_channel::<Option<Job<Market>>>(1);
-    to_market.send(Some(Box::new(|_| ()))).unwrap();
-    let (folder, registry) = (day::place(&data), market.registry.clone());
-    let bars = folder.join("market.db");
-    thread::scope(|scope| {
-        let kept = scope.spawn(|| {
-            let day = day(FIRST);
-            keep(&data, folder, day, registry, shipped(), &*clock, to_market)
-        });
-        until(|| bars.exists() || kept.is_finished());
-        for job in queue.iter().flatten() {
-            job(&mut market);
-        }
-        assert!(market.run.is_some());
-        drop(market);
-        kept.join().unwrap().unwrap();
-    });
-}
-
-/// The day of this engine comes as late as the test wants: the thread that opens it gets no time
-/// before the gate is open.
-struct Late {
-    clock: VirtualClock,
-    gate: Mutex<Receiver<()>>,
-}
-
-impl Late {
-    fn new() -> (Arc<Self>, Sender<()>) {
-        let (open, gate) = channel();
-        let clock = VirtualClock::new(TsNs(NOW), MonoNs(5));
-        let gate = Mutex::new(gate);
-        (Arc::new(Self { clock, gate }), open)
-    }
-}
-
-impl Clock for Late {
-    fn ts_ns(&self) -> TsNs {
-        self.clock.ts_ns()
-    }
-
-    fn mono_ns(&self) -> MonoNs {
-        if thread::current().name() == Some("market-store") {
-            let _ = self.gate.lock().unwrap().recv_timeout(LIMIT);
-        }
-        self.clock.mono_ns()
-    }
-}
-
-/// Nobody waits for the day: neither who asks for something of it nor who signs in meanwhile. When
-/// it is there, the topics go on by themselves.
-#[test]
-fn until_the_day_is_open_every_feed_is_down_and_nobody_waits() {
-    let temp = Temp::new("market-late");
-    let (clock, open) = Late::new();
-    let engine = start_on(with_the_day_before(), &temp, 7, clock).unwrap();
+    let mut engine = None;
+    let lines = logged(|| engine = Some(normal(&temp, 7, clock.clone()).unwrap()));
+    let engine = engine.unwrap();
+    let why = "INFO every feed is down, because no broker is connected";
+    assert!(lines.contains(&why.to_owned()), "{lines:?}");
     answers_without_a_feed(&engine);
-    let topics = one_of_each().map(|topic| engine.subscribe(topic).unwrap());
-    let first = topics.each_ref().map(next);
-    let step = |message: &Value| (message["kind"].clone(), message["seq"].clone());
-    assert!(
-        first
-            .iter()
-            .all(|it| step(it) == (json!("snapshot"), json!(0)))
-    );
-    nothing_is_known(&first.map(|mut message| message["data"].take()));
-    let new =
-        json!({"password": "correct horse battery", "password_again": "correct horse battery"});
-    let created = send(&engine, &command(1, "owner.create", new));
-    assert!(created["recovery_code"].is_string(), "{created}");
-    assert!(topics.iter().all(|it| it.messages.try_recv().is_err()));
-
-    open.send(()).unwrap();
-    let [quote, chain, chart] = topics.each_ref().map(|topic| {
-        let mut message = next(topic);
-        assert_eq!(step(&message), (json!("delta"), json!(1)));
-        message["data"].take()
-    });
-    assert_eq!(quote["quality"], "LIVE");
-    assert_eq!([&quote["last"], &quote["change"]], ["5990.00", "50.00"]);
-    assert_eq!(chain["quality"], "LIVE");
-    assert_eq!(chain["strikes"][0]["call"]["bid"], "4.00");
-    assert_eq!(chart["bars"][0]["close"], "5940.00");
+    clock.set(TsNs(NOW), MonoNs(5 + 3_600 * SECOND));
+    answers_without_a_feed(&engine);
+    let player = engine.subscribe(Topic::Player).unwrap();
+    assert_eq!(next(&player)["data"], json!({"loaded": null}));
+    assert!(folders(temp.0.path()).is_empty());
     engine.shutdown().unwrap();
 }
 
-/// A run that did not end in time still writes in its folder while the next engine is there.
+/// A run that did not end in time still has its files open while the next engine is there.
 #[test]
 fn what_is_left_behind_at_the_stop_harms_no_later_engine() {
     let temp = Temp::new("market-left");
-    let (clock, open) = Late::new();
-    let first = start_on(with_the_day_before(), &temp, 7, clock.clone()).unwrap();
-    until(|| folders(temp.0.path()).len() == 1);
+    let clock = || Arc::new(VirtualClock::new(TsNs(NOW), MonoNs(5)));
+    let first = opened(day(FIRST), &temp, clock());
     let old = folders(temp.0.path());
-    first.shutdown().unwrap();
-    drop(first);
-    let second = opened(
-        with_the_day_before(),
-        &temp,
-        Arc::new(VirtualClock::new(TsNs(NOW), MonoNs(5))),
-    );
-    let new = folders(temp.0.path());
-    assert!(new.len() == 1 && new != old, "{new:?}");
-    // The thread that was left behind goes on to its end, and has no other clock then.
-    open.send(()).unwrap();
-    until(|| Arc::strong_count(&clock) == 1);
-    assert_eq!(folders(temp.0.path()), new);
-    assert!(new[0].join("market.db").is_file());
-    second.shutdown().unwrap();
-    until(|| folders(temp.0.path()).is_empty());
+    assert_eq!(old.len(), 1);
+    // The market thread hangs until the test lets it go on.
+    let (go_on, gate) = channel::<()>();
+    let (hangs, has_begun) = channel();
+    let is_over = Arc::new(AtomicBool::new(false));
+    thread::scope(|scope| {
+        let told = Arc::clone(&is_over);
+        let first = &first;
+        scope.spawn(move || {
+            in_the_market(first, move |_| {
+                hangs.send(()).unwrap();
+                let _ = gate.recv_timeout(LIMIT);
+                told.store(true, Ordering::SeqCst);
+            });
+        });
+        has_begun.recv_timeout(LIMIT).unwrap();
+        first.shutdown().unwrap();
+        assert!(!is_over.load(Ordering::SeqCst));
+        let second = opened(day(FIRST), &temp, clock());
+        let (left, new): (Vec<_>, Vec<_>) = folders(temp.0.path())
+            .into_iter()
+            .partition(|folder| old.contains(folder));
+        assert_eq!(new.len(), 1);
+        // Windows removes no file that is open, so there the old folder stays for now.
+        assert_eq!(left.len(), usize::from(cfg!(windows)), "{left:?}");
+        go_on.send(()).unwrap();
+        until(|| is_over.load(Ordering::SeqCst));
+        // It goes with the last thread of the old run at the latest, and not that of the new one.
+        until(|| folders(temp.0.path()) == new);
+        assert!(new[0].join("market.db").is_file());
+        second.shutdown().unwrap();
+        until(|| folders(temp.0.path()).is_empty());
+    });
 }
 
 /// What one of the two threads does in the test of their end.
@@ -816,19 +748,16 @@ fn threads(market: Work, store: Work) -> Threads {
     };
     Threads {
         market: spawn(market),
-        store: spawn(store),
+        store: Some(spawn(store)),
         ended,
         panics,
-        folder: "the folder of the run".into(),
     }
 }
 
 #[test]
 fn the_end_waits_for_both_threads_but_not_for_ever() {
     let nothing: &[&str] = &[];
-    let late: &[&str] = &[
-        "WARN the market data did not end in time and is left behind, with the folder of the run",
-    ];
+    let late: &[&str] = &["WARN the market data did not end in time and is left behind"];
     let cases = [
         (ENDS, ENDS, true, nothing),
         // One that panicked is told, whichever it is.
@@ -864,13 +793,19 @@ fn both_threads_end_when_nobody_can_ask_them_any_more() {
     let clock = Arc::new(VirtualClock::new(TsNs(NOW), MonoNs(5)));
     let in_force = InForce::shipped();
     let session = SharedSession::new(clock.clone(), in_force.clone());
-    let (data, registry) = (data("nobody"), Registry::shipped().unwrap());
-    let started = start(data.clone(), day(FIRST), registry, clock, in_force, session);
+    let registry = Arc::new(Registry::shipped().unwrap());
+    let (prepared, bars, journal) = prepared("nobody", day(FIRST));
+    let reader = snapshot::tests::Keeps::default();
+    let run = Some((prepared, bars, journal, Box::new(reader) as _));
+    let started = start(run, None, registry, clock, in_force, session);
     let (to_market, threads) = started.unwrap();
-    until(|| to_market.ask(|market| market.run.is_some()).unwrap());
+    // It was the first job.
+    assert!(to_market.ask(|market| market.run.is_some()).unwrap());
+    let data = data("nobody");
     assert_eq!(folders(&data).len(), 1);
     drop(to_market);
-    until(|| threads.market.is_finished() && threads.store.is_finished());
+    let store = threads.store.as_ref().unwrap();
+    until(|| threads.market.is_finished() && store.is_finished());
     let lines = logged(|| threads.wait().unwrap());
     assert!(lines.is_empty() && folders(&data).is_empty(), "{lines:?}");
 }
@@ -895,9 +830,10 @@ fn a_panic_is_told_to_every_topic_at_once() {
         message["data"].take()
     }));
     answers_without_a_feed(&engine);
-    // The folder of the run goes too, and does not wait for the end of the engine.
-    until(|| folders(temp.0.path()).is_empty());
+    // The journal of the run stands in its folder until the engine ends.
+    assert_eq!(folders(temp.0.path()).len(), 1);
     assert!(engine.shutdown().is_err());
+    until(|| folders(temp.0.path()).is_empty());
 }
 
 #[test]
@@ -1068,18 +1004,17 @@ fn a_slow_reader_of_a_chain_stays_subscribed_over_a_gap() {
     engine.shutdown().unwrap();
 }
 
-/// Until the player is there a page learns from this answer alone that the day is invented.
-fn is_said_to_be_invented(engine: &Engine) {
+/// SPX, SPY and QQQ, each with where its history comes from.
+fn sources_are(engine: &Engine, expected: [Value; 3]) {
     let found = send(engine, &call("market.history_readiness", json!({})));
-    let of = |at: usize| {
-        (
-            &found["instruments"][at]["symbol"],
-            &found["instruments"][at]["source"],
-        )
-    };
-    assert_eq!(of(0), (&json!("SPX"), &json!("synthetic")), "{found}");
-    assert_eq!(of(1), (&json!("SPY"), &Value::Null));
-    assert_eq!(of(2), (&json!("QQQ"), &Value::Null));
+    for (at, (symbol, source)) in ["SPX", "SPY", "QQQ"].iter().zip(expected).enumerate() {
+        let one = &found["instruments"][at];
+        assert_eq!(
+            (&one["symbol"], &one["source"]),
+            (&json!(symbol), &source),
+            "{found}"
+        );
+    }
 }
 
 /// Also in the first answer of all, before a page has asked for anything else.
@@ -1087,9 +1022,9 @@ fn is_said_to_be_invented(engine: &Engine) {
 fn t_api_123_the_day_is_said_to_be_invented_from_the_first_answer_on() {
     let temp = Temp::new("market-invented");
     let clock = Arc::new(VirtualClock::new(TsNs(NOW), MonoNs(5)));
-    for day in [SAMPLE_DAY, day("@09:29\n00 connected"), NO_DAY] {
-        let engine = start_on(day, &temp, 7, clock.clone()).unwrap();
-        is_said_to_be_invented(&engine);
+    for day in [SAMPLE_DAY, day("@09:29\n00 connected")] {
+        let engine = loaded(day, &temp, clock.clone());
+        sources_are(&engine, [json!("synthetic"), Value::Null, Value::Null]);
         engine.shutdown().unwrap();
     }
 }
@@ -1120,7 +1055,7 @@ fn answers_without_a_feed(engine: &Engine) {
     let topic = engine.subscribe(chain()).unwrap();
     assert_eq!(next(&topic)["data"], no_chain);
     engine.unsubscribe(topic.id).unwrap();
-    is_said_to_be_invented(engine);
+    sources_are(engine, [Value::Null, Value::Null, Value::Null]);
     let found = ask("market.intelligence", json!({"symbol": "SPX"}));
     // Without a run it is the time of the computer that counts, and these tests lie before the
     // first session of the calendar.
@@ -1161,6 +1096,147 @@ fn after_the_last_message_the_feeds_fall_silent() {
         assert_eq!(driven.run().time.ts_ns(), at(9, 29, second));
         assert_eq!(health(&driven), quality, "{second}");
     }
+}
+
+/// A day in which the feed falls silent for longer than a minute, comes back and is lost again.
+fn with_a_silence() -> &'static str {
+    let back = "03 SPX 5991\n03 5990C 4.10x1 4.30x1\n04 SPX 5992\n05 SPX 5993\n06 SPX 5994";
+    let again = "00 SPX 5995\n01 SPX 5996\n02 SPX 5997\n03 SPX 5998";
+    day(&format!("{FIRST}\n@09:31\n{back}\n@09:33\n{again}"))
+}
+
+/// The journal of the run as it is stored: each record, and the hash over every column of it. The
+/// run records nothing more.
+fn journal(driven: &Driven) -> (Vec<Record>, PayloadHash) {
+    let run = driven.run();
+    run.records.journal.shutdown().unwrap();
+    let dir = DataDir::open(Some(run._folder.path())).unwrap();
+    let records = Reader::open(&dir).unwrap().records_after(0).unwrap();
+    let rebuilt = dir.path().join("rebuilt");
+    fs::create_dir(&rebuilt).unwrap();
+    let rebuilt = storage::rebuild::rebuild(&dir, &rebuilt).unwrap();
+    let hash = rebuilt.tables.iter().find(|table| table.table == "journal");
+    let records = records.into_iter().map(|(_, record)| record).collect();
+    (records, hash.unwrap().live.unwrap())
+}
+
+/// REQ-UI-046, 33 §1 and §5: play, pause and step move the clock of the run and nothing else. So
+/// the same day gives the same journal, byte for byte, and the same answers at its end.
+#[test]
+fn a_day_that_is_stepped_or_stopped_gives_the_records_of_one_that_is_played_through() {
+    const END: i64 = 300;
+    type Way = fn(&mut Driven);
+    let text = with_a_silence();
+    let played = |name: &str, begin: i64, play: Way| {
+        let mut driven = Driven::standing(name, text, begin);
+        play(&mut driven);
+        assert_eq!(driven.run().time.ts_ns(), at(9, 29, END), "{name}");
+        (driven.answers(), journal(&driven))
+    };
+    let expected = played("through", NOW, |driven| {
+        driven.market.drive(Drive::Play);
+        driven.play_to(END);
+    });
+    let ways: [(&str, i64, Way); 4] = [
+        // Another day on the computer, and the ticks of the thread fall between the seconds.
+        ("ticks", 2_524_608_000 * SECOND, |driven| {
+            driven.market.drive(Drive::Play);
+            for tick in 1..=END * 10 / 7 {
+                driven.goes_on(700_000_000 * i64::from(tick * 7 <= END * 10));
+            }
+            driven.play_to(END);
+        }),
+        // The moments at which it is stopped have a message, none, or a feed that is about to
+        // fall silent.
+        ("pauses", NOW, |driven| {
+            let mut last = 0;
+            for ms in [
+                500, 14_999, 15_000, 60_001, 93_000, 94_200, 180_000, 300_000,
+            ] {
+                driven.market.drive(Drive::Play);
+                driven.goes_on((ms - last) * 1_000_000);
+                driven.market.drive(Drive::Pause);
+                driven.goes_on(77 * SECOND);
+                last = ms;
+            }
+        }),
+        ("steps", NOW, |driven| {
+            while driven.run().time.ts_ns().0 < at(9, 29, END).0 {
+                driven.market.drive(Drive::Step);
+                driven.goes_on(5 * SECOND);
+            }
+        }),
+        ("both", NOW, |driven| {
+            driven.market.drive(Drive::Play);
+            driven.goes_on(200 * 1_000_000);
+            driven.market.drive(Drive::Step);
+            driven.market.drive(Drive::Step);
+            let left = at(9, 29, END).0 - driven.run().time.ts_ns().0;
+            driven.market.drive(Drive::Play);
+            driven.goes_on(left);
+        }),
+    ];
+    let (answers, (records, hash)) = &expected;
+    for (name, begin, play) in ways {
+        let (again, (records_again, hash_again)) = played(name, begin, play);
+        assert_eq!(again, *answers, "{name}");
+        assert_eq!(records_again, *records, "{name}");
+        assert_eq!(hash_again, *hash, "{name}");
+    }
+    // Each has its own moment, on the clock of the day.
+    let of_spx = records.iter().filter_map(|record| match &record.event {
+        Event::FeedQualityChanged(change) if change.instrument == InstrumentId::Spx => {
+            assert_eq!(record.stream, Stream::Market);
+            assert_eq!(record.mono_ns.0, record.ts_ns.0 - at(9, 29, 0).0);
+            Some((record.ts_ns.0 - at(9, 29, 0).0, change.to))
+        }
+        _ => None,
+    });
+    use FeedQuality::{Down, Live, Recovering, Stale, Warming};
+    let ms = |ms: i64, to| (ms * 1_000_000, to);
+    let expected = [
+        ms(0, Warming),
+        ms(0, Live),
+        ms(16_000, Stale),
+        ms(61_000, Down),
+        ms(123_000, Recovering),
+        ms(126_000, Live),
+        ms(142_000, Stale),
+        ms(187_000, Down),
+        ms(240_000, Recovering),
+        ms(243_000, Live),
+        ms(259_000, Stale),
+    ];
+    assert_eq!(of_spx.collect::<Vec<_>>(), expected);
+}
+
+/// A step is one moment of the recorded time with all that came in it, over a silence too.
+#[test]
+fn a_step_goes_to_the_next_moment_that_has_a_message() {
+    let mut driven = Driven::standing("step", with_a_silence(), NOW);
+    let spx = driven.market.subscribe(quotes_of("SPX")).unwrap();
+    assert_eq!(next(&spx)["data"]["last"], "5990.00");
+    let mut stands = Vec::new();
+    for _ in 0..5 {
+        driven.market.drive(Drive::Step);
+        let since = driven.run().time.ts_ns().0 - at(9, 31, 0).0;
+        stands.push(since / 1_000_000);
+    }
+    assert_eq!(stands, [3_000, 4_000, 5_000, 6_000, 120_000]);
+    let messages = spx.messages.try_iter().map(|message| parsed(&message));
+    let shown = messages.map(|message| {
+        let data = &message["data"];
+        format!("{} {}", data["quality"], data["last"]).replace('"', "")
+    });
+    // Each price is said, and each state in which a step ends.
+    let expected = [
+        "RECOVERING 5991.00",
+        "RECOVERING 5992.00",
+        "RECOVERING 5993.00",
+        "LIVE 5994.00",
+        "RECOVERING 5995.00",
+    ];
+    assert_eq!(shown.collect::<Vec<_>>(), expected);
 }
 
 /// `topic.quotes` publishes each quote, also when two of them came since the thread looked last.

@@ -9,7 +9,7 @@ use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use storage::paths::DataDir;
 use tracing_subscriber::fmt::format::Writer;
 use tracing_subscriber::fmt::time::FormatTime;
@@ -69,12 +69,26 @@ impl io::Write for &Lines {
     }
 }
 
-/// Writes the time of the injected clock in front of each line.
+/// The session that is played. The log and the engine both belong to the whole process.
+static PLAYED: Mutex<Option<&'static str>> = Mutex::new(None);
+
+/// From now on each line says that it is of a played session, or none does. So nobody takes what an
+/// invented day did for something that happened (33 §5).
+pub(crate) fn mark(session: Option<&'static str>) {
+    *PLAYED.lock().unwrap_or_else(PoisonError::into_inner) = session;
+}
+
+/// Writes the time of the injected clock in front of each line, and the mark behind it.
 struct Time(Arc<dyn Clock>);
 
 impl FormatTime for Time {
     fn format_time(&self, line: &mut Writer<'_>) -> fmt::Result {
-        line.write_str(&utc(self.0.ts_ns()))
+        line.write_str(&utc(self.0.ts_ns()))?;
+        let played = *PLAYED.lock().unwrap_or_else(PoisonError::into_inner);
+        match played {
+            Some(session) => write!(line, " [plays {session}]"),
+            None => Ok(()),
+        }
     }
 }
 

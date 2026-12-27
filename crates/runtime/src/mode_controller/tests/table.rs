@@ -5,7 +5,7 @@ use super::*;
 const SPEC: &str = include_str!("../../../../../docs/spec/trading/16-modes-and-safety-states.md");
 
 /// How each row begins, in the order of the table, and what stands for it in the code.
-const ROWS: &[(&str, Action)] = &[
+pub(super) const ROWS: &[(&str, Action)] = &[
     ("Automated entry", Action::AutomatedEntry),
     ("Manual entry", Action::ManualEntry),
     (

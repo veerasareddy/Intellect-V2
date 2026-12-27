@@ -8,6 +8,14 @@
       "ui_widget": "number",
       "unit": "backups"
     },
+    "expiry.liquidation_offset_min": {
+      "factor": "1",
+      "help": "Intellect starts to sell an option that is still held this many minutes before it stops trading for good, unless you manage the trade yourself. When the market closes early, the sale starts earlier too. With fewer minutes there is less time to get out before the close.",
+      "label": "Sell before the last close",
+      "level": "advanced",
+      "ui_widget": "number",
+      "unit": "minutes"
+    },
     "ladder.reprices": {
       "factor": "1",
       "help": "When the sell order of a stop does not fill, Intellect lowers it at most this many times and then sells at the market price. At 0 the market order follows the first sell order. More times keep a limit on the price for longer, and that can cost more while the market falls.",
@@ -400,6 +408,22 @@
       "level": "advanced",
       "ui_widget": "percent",
       "unit": "%"
+    },
+    "sim.latency_ms": {
+      "factor": "0.001",
+      "help": "A simulated order can fill, change or be cancelled only after this time, as a real one needs time to reach the exchange. A longer time makes simulated results more careful. It changes no real order.",
+      "label": "Delay of a simulated order",
+      "level": "advanced",
+      "ui_widget": "number",
+      "unit": "seconds"
+    },
+    "sim.slippage_ticks": {
+      "factor": "1",
+      "help": "A simulated order that fills at once gets a price that is this many price steps worse than the market shows. More steps make simulated results more careful. It changes no real order.",
+      "label": "Worse price of a simulated order",
+      "level": "advanced",
+      "ui_widget": "number",
+      "unit": "price steps"
     },
     "studio.max_conditions_per_scanner": {
       "factor": "1",

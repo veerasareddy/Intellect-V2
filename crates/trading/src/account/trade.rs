@@ -16,6 +16,7 @@ use super::ledger::{Allocation, Booked, Counts, Ledger};
 use super::orders::{Orders, Standing};
 use super::settlement::{self, Ending, Judged, Outcome, Part};
 use super::shield::ShieldSettings;
+use super::window::Held;
 use super::{Turn, management_of, receipt};
 use crate::risk::intent::{Entry, Intent};
 use intellect_core::contract::{AllocationId, ContractId, ExposureKey, Holding, OptionSeries};
@@ -242,6 +243,29 @@ impl Trades {
     ) -> Option<ShieldSettings> {
         let trade = self.newest(trade_id)?;
         Some((turn.wiring.shield)(trade.planned.config_version, shield))
+    }
+
+    /// What the window before the close asks about a trade.
+    pub(super) fn held(&self, trade_id: TradeId) -> Option<Held<'_>> {
+        let share = self.ledger.get(trade_id)?;
+        let planned = &self.newest(trade_id)?.planned;
+        Some(Held {
+            series: &share.series,
+            management: &share.management,
+            version: planned.config_version,
+            strategy: match &planned.source {
+                TradeSource::Strategy { strategy, .. } => Some(strategy),
+                TradeSource::Manual { .. } | TradeSource::External => None,
+            },
+        })
+    }
+
+    /// How the oldest of the trades that this one continues was planned.
+    pub(super) fn first_plan(&self, trade_id: TradeId) -> Option<&TradePlanned> {
+        let first = self.chain(trade_id).first()?;
+        let mut trades = self.trades.iter();
+        let trade = trades.find(|trade| trade.planned.trade_id == *first)?;
+        Some(&trade.planned)
     }
 
     /// What the broker holds of a contract, by an answer that is newer than the last execution in

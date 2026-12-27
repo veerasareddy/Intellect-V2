@@ -27,7 +27,7 @@ impl Default for Starting {
 
 impl Starting {
     /// The start of the build of this name.
-    pub(super) fn of(build: Option<String>) -> Self {
+    pub(crate) fn of(build: Option<String>) -> Self {
         let is_updating = Arc::default();
         Self { build, is_updating }
     }
@@ -53,8 +53,11 @@ impl Starting {
                     true => DataState::Updating,
                     false => DataState::Checking,
                 };
-                let owner = None;
-                written(&SystemStatus { data_state, owner })
+                written(&SystemStatus {
+                    data_state,
+                    owner: None,
+                    session: None,
+                })
             }
             _ => Err(Self::not_ready()),
         }
@@ -79,9 +82,10 @@ impl Starting {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::tests::{NO_DAY, Temp, call, clock};
+    use crate::engine::tests::{Temp, call, clock};
     use crate::engine::{Engine, InstanceLock, RandomIds};
     use crate::memory_store::MemoryStore;
+    use crate::player::Begin;
     use api::ops::OPERATIONS;
     use serde_json::{Value, json};
 
@@ -137,8 +141,9 @@ mod tests {
             assert_eq!(status(), json!({"data_state": "CHECKING"}));
             let lock = InstanceLock::take(&temp.0).unwrap();
             let (ids, store) = (Box::new(RandomIds), Arc::new(MemoryStore::default()));
+            let begin = Begin::Normal(None);
             let engine =
-                Engine::start_with(lock, &starting, NO_DAY, &temp.0, clock(), ids, store).unwrap();
+                Engine::start_with(lock, &starting, begin, &temp.0, clock(), ids, store).unwrap();
             assert_eq!(status(), json!({"data_state": data_state}));
             engine.shutdown().unwrap();
         }

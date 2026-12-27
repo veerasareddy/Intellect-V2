@@ -5,14 +5,16 @@
 #![forbid(unsafe_code)]
 
 use api::read::config::section;
+use intellect_core::event::{Event, ModeChanged};
 use serde_json::{Value, json};
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Lines, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::Mutex;
 use storage::paths::DataDir;
 use storage::read::Reader;
+use storage::sql_for_tests::hold;
 
 const BACKUPS: &str = "Updates & Backups";
 
@@ -22,7 +24,7 @@ const DRAFT: &str = "b6bc3bfc36ef8eccf95294926e77af8e8c7215be84ddc8b7da83964b0fd
 /// SHA-256 of the body with the defaults of 18, computed outside this program. Only
 /// `config_versions` has it.
 const HASH_OF_VERSION_1: &[u8] =
-    b"8d9182811eeddd1a4863bd3bf75b4e4033d4f19378fa937811d9ea536a07d6f3";
+    b"6b8dd626ed4f548234ce80d49cfc928de273b727aa42596d3f0e569f19383364";
 
 /// A fresh folder under the system's temporary folder, removed at the end of the test.
 struct Temp(PathBuf);
@@ -104,7 +106,7 @@ fn start_with(args: &[&Path], output: fn() -> Stdio, errors: fn() -> Stdio) -> C
     let mut program = Command::new(env!("CARGO_BIN_EXE_intellect-headless"));
     program.args(args).stdin(Stdio::piped());
     program.stdout(output()).stderr(errors());
-    // A session can end before its day is written. What it leaves then goes with the test's folder.
+    // A process that is killed leaves the folder of its run. It goes with the test's folder.
     let test = args.get(1).and_then(|data| data.parent());
     if let Some(folder) = test.filter(|folder| folder.is_absolute()) {
         for name in ["TMPDIR", "TMP", "TEMP"] {
@@ -345,7 +347,7 @@ fn only_one_process_uses_a_data_directory() {
     assert!(!temp.new_file().exists());
     // The rebuild writes no log, and a second start is no error of the engine.
     let second = "INFO intellect_headless: the engine did not start: already running";
-    assert_eq!(temp.log()[1..], [second]);
+    assert_eq!(temp.log()[2..], [second]);
     drop(input);
     assert_eq!(End::of(first).code, Some(0));
     assert_eq!(temp.rebuild().code, Some(0));
@@ -356,15 +358,18 @@ fn a_session_leaves_its_start_the_applied_version_and_its_end_in_the_log() {
     let temp = Temp::new("log");
     temp.serve(&[save(1, 15), apply(2)]);
     let mut log = temp.log();
-    // The market data log in their own time, and this session can end before their day is open.
-    log.retain(|line| !line.contains(" runtime::market_loop"));
+    // The thread that reads the owner's item at the start logs in its own time, and this session
+    // can end before it.
+    log.retain(|line| !line.contains(" runtime::owner: the owner's sign-in was read"));
+    let feeds = "INFO runtime::market_loop: every feed is down, because no broker is connected";
+    assert_eq!(log[0], feeds);
     let start = "INFO runtime::engine: the engine started: ";
-    assert!(log[0].starts_with(start), "{log:?}");
+    assert!(log[1].starts_with(start), "{log:?}");
     let more = [
         "INFO runtime::config_authority: configuration version 2 is applied",
         "INFO runtime::engine: the engine ended",
     ];
-    assert_eq!(log[1..], more);
+    assert_eq!(log[2..], more);
 }
 
 #[test]
@@ -412,16 +417,203 @@ fn a_start_that_fails_is_reported_and_is_an_error_in_the_log() {
     assert_eq!(temp.log().join("\n") + "\n", line);
 }
 
-/// Every entry of the folder with its content, `None` for a folder.
+/// Every entry of the folder with its content, `None` for a folder. The lock file has `None` too:
+/// Windows lets nobody read a file that another process has locked.
 fn entries(folder: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
     let paths = fs::read_dir(folder)
         .unwrap()
         .map(|entry| entry.unwrap().path());
     let mut entries: Vec<_> = paths
-        .map(|path| (path.clone(), fs::read(path).ok()))
+        .map(|path| {
+            let is_lock = path.ends_with("instance.lock");
+            let content = fs::read(&path).ok().filter(|_| !is_lock);
+            (path, content)
+        })
         .collect();
     entries.sort();
     entries
+}
+
+/// 33 §5, point 2: also a process that nobody could ask to end has changed nothing of the owner's,
+/// and the next start takes away what it left.
+#[test]
+fn a_process_that_is_killed_while_it_plays_a_day_leaves_the_data_of_the_owner_as_it_was() {
+    let temp = Temp::new("killed");
+    let runs = || {
+        let names = fs::read_dir(&temp.0).unwrap();
+        let names = names.map(|entry| entry.unwrap().path());
+        let is_run = |path: &PathBuf| path.to_string_lossy().contains("intellect-run-");
+        names.filter(is_run).collect::<Vec<_>>()
+    };
+    let mut child = temp.start();
+    let mut input = child.stdin.take().unwrap();
+    let load = |token: &Value| {
+        json!({"action": "LOAD", "session": "sample-day", "start_capital": "25000.00",
+            "runs": "SHIPPED", "token": token})
+    };
+    let control = |n, action: &str| command(n, "player.control", json!({"action": action}));
+    let password = json!({"password": "correct horse battery"});
+    let lines = [owner(), command(1, "player.control", load(&Value::Null))];
+    writeln!(input, "{}", lines.join("\n")).unwrap();
+    let output = BufReader::new(child.stdout.take().unwrap()).lines();
+    let mut output = output.map(|line| serde_json::from_str::<Value>(&line.unwrap()).unwrap());
+    let mut next = |field: &str| output.find(|line| line.get(field).is_some()).unwrap();
+    assert_eq!(next("answer")["answer"]["command_id"], id(0));
+    let mut loaded = next("answer");
+    // The program has the time of the computer, so it asks first while the market is open.
+    if loaded["answer"]["reason_code"] == "STOP_NEEDS_CONFIRMATION" {
+        let load = load(&loaded["answer"]["evidence"]["token"]);
+        writeln!(input, "{}", command(9, "player.control", load)).unwrap();
+        loaded = next("answer");
+    }
+    assert!(loaded["answer"]["command_id"].is_string(), "{loaded}");
+    let lines = [
+        command(2, "session.login", password),
+        json!({"op": "subscribe", "topics": ["player"]}).to_string(),
+    ];
+    writeln!(input, "{}", lines.join("\n")).unwrap();
+    assert_eq!(next("answer")["answer"]["command_id"], id(2));
+    // The engine of the owner has ended, and the one of the run has begun.
+    let before = entries(&temp.data());
+    let mut position = move || next("topic")["data"]["loaded"]["position"].clone();
+    let mut positions = vec![position()];
+    // The data of the owner stays locked, so no second start takes the run away.
+    let run = runs();
+    let second = End::of(temp.start());
+    assert_eq!((second.code, second.output.as_str()), (Some(1), ""));
+    assert_eq!(second.errors, "intellect-headless: already running\n");
+    assert_eq!((run.len(), runs()), (1, run));
+    // Its request to the running app, which is all that it writes beside the log.
+    fs::remove_file(temp.data().join("raise.request")).unwrap();
+    for (n, action) in (3..).zip(["STEP", "STEP", "PLAY"]) {
+        writeln!(input, "{}", control(n, action)).unwrap();
+        positions.push(position());
+    }
+    // The day goes on by itself.
+    positions.push(position());
+    let at = |second: u32| json!(format!("2027-03-10T09:29:0{second}.000-05:00"));
+    assert_eq!(positions, [0, 1, 2, 2, 3].map(at));
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert_eq!(entries(&temp.data()), before);
+    let [run] = &runs()[..] else {
+        panic!("not one run");
+    };
+    assert!(run.join("intellect.db").exists());
+
+    let next = End::of(temp.start());
+    assert_eq!((next.code, next.errors.as_str()), (Some(0), ""));
+    assert!(runs().is_empty());
+    let marked = |line: &String| line.starts_with("[plays sample-day] ");
+    assert!(temp.log().iter().any(marked));
+    assert!(!temp.log().last().is_some_and(marked));
+}
+
+/// A program that is told line by line what to do, while its input stays open.
+struct Talk {
+    child: Child,
+    input: ChildStdin,
+    lines: Lines<BufReader<ChildStdout>>,
+}
+
+impl Talk {
+    /// With an owner who is signed in.
+    fn start(temp: &Temp) -> Self {
+        let mut child = temp.start();
+        let input = child.stdin.take().unwrap();
+        let lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let mut talk = Self {
+            child,
+            input,
+            lines,
+        };
+        assert!(talk.ask(&owner())["recovery_code"].is_string());
+        talk
+    }
+
+    fn next(&mut self) -> Value {
+        serde_json::from_str(&self.lines.next().unwrap().unwrap()).unwrap()
+    }
+
+    fn ask(&mut self, line: &str) -> Value {
+        writeln!(self.input, "{line}").unwrap();
+        loop {
+            let mut next = self.next();
+            if let Some(answer) = next.get_mut("answer") {
+                return answer.take();
+            }
+        }
+    }
+
+    /// The program has the time of the computer, so it asks first while the market is open.
+    fn quits(&mut self, n: u32) {
+        let shutdown = |n, token| command(n, "system.shutdown", json!({"token": token}));
+        let mut answer = self.ask(&shutdown(n, Value::Null));
+        if answer["reason_code"] == "STOP_NEEDS_CONFIRMATION" {
+            answer = self.ask(&shutdown(n + 1, answer["evidence"]["token"].take()));
+        }
+        assert!(answer["command_id"].is_string(), "{answer}");
+    }
+
+    /// Nobody closes the input before the program has ended.
+    fn end(mut self) -> (Option<i32>, String) {
+        let code = self.child.wait().unwrap().code();
+        let mut errors = String::new();
+        let mut read = self.child.stderr.take().unwrap();
+        read.read_to_string(&mut errors).unwrap();
+        (code, errors)
+    }
+}
+
+/// Whether the last record is the mark of a planned stop.
+fn is_marked(temp: &Temp) -> bool {
+    let dir = DataDir::open(Some(&temp.data())).unwrap();
+    let records = Reader::open(&dir).unwrap().records_after(0).unwrap();
+    let last = &records.last().unwrap().1.event;
+    matches!(last, Event::ModeChanged(ModeChanged::PlannedStop { .. }))
+}
+
+#[test]
+fn t_fsm_318_the_program_ends_by_itself_once_the_mark_is_stored() {
+    let temp = Temp::new("quit");
+    let mut talk = Talk::start(&temp);
+    // The program ends with them, and waits for no other end of theirs.
+    let topics = ["config", "mode", "safety", "system"];
+    talk.ask(&json!({"op": "subscribe", "topics": topics}).to_string());
+    talk.quits(1);
+    assert_eq!(talk.end(), (Some(0), String::new()));
+    assert!(is_marked(&temp));
+
+    // An input that ends is no planned stop. The next start counts it as a crash.
+    let other = Temp::new("no-quit");
+    other.serve(&[]);
+    assert!(!is_marked(&other));
+}
+
+/// The test has the file of the journal, and the program waits for it. That is the time of the
+/// computer: 30 s pass before the owner is asked.
+#[test]
+fn t_fsm_320_quit_anyway_ends_the_program_while_the_journal_hangs() {
+    let temp = Temp::new("quit-anyway");
+    let mut talk = Talk::start(&temp);
+    talk.ask(&json!({"op": "subscribe", "topics": ["system"]}).to_string());
+    let held = hold(&DataDir::open(Some(&temp.data())).unwrap()).unwrap();
+    talk.quits(1);
+    let list = loop {
+        let mut event = talk.next();
+        let asked = event["data"]["stop"]["asked"].take();
+        if asked.is_object() {
+            break asked;
+        }
+    };
+    assert_eq!(list["halt"]["cause"], "journal_append_failures", "{list}");
+    let answer = json!({"answer": "QUIT_ANYWAY", "token": list["token"]});
+    let answer = talk.ask(&command(3, "system.answer_stop", answer));
+    assert_eq!(answer["command_id"], id(3));
+    let (code, errors) = talk.end();
+    assert_eq!(code, Some(1), "{errors}");
+    drop(held);
+    assert!(!is_marked(&temp));
 }
 
 #[test]

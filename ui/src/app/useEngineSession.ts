@@ -4,6 +4,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useState } from 'react'
 import { onLocked } from '@/data/bridge'
 import type { OwnerEngine } from '@/data/owner'
+import { forgetStudio } from '@/features/config/studio/list/useStudio'
 import { forgetKeep } from '@/features/config/useKeep'
 
 /** A sign-out that is not confirmed is sent again after this long. */
@@ -43,6 +44,7 @@ export function useEngineSession(engine: OwnerEngine): EngineSession {
   // subscribed anew, since the engine ended its subscription with the session.
   const close = useCallback((why: string | null) => {
     forgetKeep()
+    forgetStudio()
     queries.clear()
     setNotice(why)
     setSignedIn(false)

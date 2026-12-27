@@ -105,6 +105,14 @@ describe('the owner of the engine', () => {
     expect((await fake(() => ({ ...early, owner: null })).engine.status()).kind).toBe('bridge_error')
   })
 
+  it('takes the loaded session and its label, and no other shape of it', async () => {
+    const loaded = { ...status, session: { session: 'sample-day', kind: 'SYNTHETIC' } }
+    expect(await fake(() => loaded).engine.status()).toEqual({ kind: 'answer', data: loaded })
+    for (const session of [{ session: 'sample-day' }, { session: 'sample-day', kind: 'OTHER' }, null]) {
+      expect((await fake(() => ({ ...status, session })).engine.status()).kind).toBe('bridge_error')
+    }
+  })
+
   it('says after the limit, and not before, that a question about the state got no answer', async () => {
     vi.useFakeTimers()
     const { engine } = fake(() => new Promise(() => undefined))

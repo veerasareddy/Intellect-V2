@@ -9,12 +9,12 @@ use crate::ops::config::{
     ConfigSection, ConfigSectionRequest, ConfigSnapshot, ConfigWaitingItem, SettingValue, WaitsFor,
 };
 use crate::ops::session::{
-    OwnerConfirmRecoveryCode, OwnerCreate, OwnerFinishSetup, Reauth, SessionLogin, SessionLogout,
-    SignedIn,
+    OwnerConfirmRecoveryCode, OwnerCreate, OwnerFinishSetup, OwnerNewRecoveryCode, OwnerRecover,
+    OwnerSetPassword, Reauth, SessionLogin, SessionLogout, SignedIn,
 };
 use crate::ops::system::{
-    DataState, OwnerState, OwnerStatus, StartFailure, SystemStatus, SystemStatusRequest,
-    SystemVersion, SystemVersionRequest,
+    DataState, OwnerState, OwnerStatus, PlayedSession, StartFailure, SystemStatus,
+    SystemStatusRequest, SystemVersion, SystemVersionRequest,
 };
 use crate::ops::transport::{OneTopic, Topic, TopicCall, TopicList};
 use crate::types::{market, studio, system, text, trading};
@@ -49,12 +49,16 @@ fn declarations() -> Vec<String> {
         DataState::decl(cfg),
         OwnerStatus::decl(cfg),
         OwnerState::decl(cfg),
+        PlayedSession::decl(cfg),
         StartFailure::decl(cfg),
         OwnerCreate::decl(cfg),
         SessionLogin::decl(cfg),
         SignedIn::decl(cfg),
         SessionLogout::decl(cfg),
         OwnerConfirmRecoveryCode::decl(cfg),
+        OwnerSetPassword::decl(cfg),
+        OwnerRecover::decl(cfg),
+        OwnerNewRecoveryCode::decl(cfg),
         OwnerFinishSetup::decl(cfg),
         Reauth::decl(cfg),
         SettingValue::decl(cfg),
@@ -239,6 +243,14 @@ mod tests {
         sources
     }
 
+    /// The first line of the item that a derive stands on. An attribute between them can take
+    /// several lines, of which only the first and the last are not indented.
+    fn item_of(rest: &str) -> &str {
+        let mut lines = rest.lines().filter(|line| !line.is_empty());
+        let item = lines.find(|line| !line.starts_with(['#', '/', ' ', ')']));
+        item.unwrap()
+    }
+
     /// The public types of a source file that derive `TS`, without those of its tests.
     fn contract_types(source: &str) -> Vec<String> {
         let source = source.split("#[cfg(test)]").next().unwrap();
@@ -248,11 +260,7 @@ mod tests {
             if !traits.split(',').any(|name| name.trim().ends_with("TS")) {
                 continue;
             }
-            let mut lines = rest.lines().filter(|line| !line.is_empty());
-            // A long attribute goes on in lines that are indented.
-            let before = ["#[", "//", " ", ")]"];
-            let item = lines.find(|line| !before.iter().any(|start| line.starts_with(start)));
-            let item = item.unwrap();
+            let item = item_of(rest);
             let public = item.strip_prefix("pub ");
             let (kind, name) = public.unwrap_or(item).split_once(' ').unwrap();
             assert!(["struct", "enum"].contains(&kind), "{item}");
@@ -335,9 +343,7 @@ mod tests {
             let source = source.split("#[cfg(test)]").next().unwrap();
             for derive in source.split("#[derive(").skip(1) {
                 let (traits, rest) = derive.split_once(")]\n").unwrap();
-                let mut lines = rest.lines();
-                let item = lines.find(|line| !line.starts_with("#[") && !line.starts_with("//"));
-                let item = item.unwrap();
+                let item = item_of(rest);
                 let (attributes, fields) = rest.split_once(item).unwrap();
                 let refuses = if item.starts_with("pub enum") {
                     !fields.split_once("\n}").unwrap().0.contains('{')

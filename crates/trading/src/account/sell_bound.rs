@@ -4,11 +4,11 @@
 //! above the long all the same, because the owner has sold at the broker or an end was wrong, the
 //! excess rule ends those of the engine. Nothing else decides that.
 
-use super::Turn;
 use super::ledger::Allocation;
 use super::orders::{Order, Orders};
 use super::others::Other;
 use super::trade::Trades;
+use super::{Account, Turn};
 use intellect_core::contract::{ContractId, ExposureKey, Holding};
 use intellect_core::enums::Side;
 use intellect_core::id::{IdError, OrderId, TradeId};
@@ -45,6 +45,33 @@ pub(super) fn end_the_excess(
     too_many.try_for_each(|order_id| orders.cancel(order_id, CancelCause::ExcessRule, turn))
 }
 
+/// Where the bound on a sell comes from. The trace of the order says so (13 §1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BoundSource {
+    /// The broker names less than the executions. Otherwise the ledger is the bound.
+    pub is_broker: bool,
+    /// Since the last execution the broker has not said what it holds, so its word does not count.
+    pub is_snapshot_stale: bool,
+}
+
+impl Account {
+    /// For a sell of this account, as things are now. It decides nothing. `None` for a buy and for
+    /// an order that is not here.
+    pub fn bound_source(&self, order_id: OrderId) -> Option<BoundSource> {
+        let order = self.order(order_id)?;
+        if order.created().terms.side == Side::Buy {
+            return None;
+        }
+        let bound = self.bound();
+        let exposure = &bound.share_of(order)?.id.exposure;
+        let shown = self.trades.broker_long(exposure);
+        Some(BoundSource {
+            is_broker: shown.is_some_and(|shown| shown < bound.long(exposure)),
+            is_snapshot_stale: shown.is_none(),
+        })
+    }
+}
+
 /// The account as the bound reads it.
 #[derive(Clone, Copy)]
 pub(super) struct Bound<'a> {
@@ -75,6 +102,19 @@ impl<'a> Bound<'a> {
         let chain = if goes_on { &[] } else { chain };
         let sells = self.orders.sells();
         sells.filter(move |order| chain.contains(&order.created().trade_id))
+    }
+
+    /// The entries of this trade, and of those that it continues, that can still fill.
+    pub(super) fn entries_of(
+        self,
+        share: &Allocation,
+    ) -> impl Iterator<Item = &'a Order> + use<'a> {
+        let chain = self.trades.chain(share.id.trade_id);
+        let entries = self
+            .orders
+            .all()
+            .filter(|order| order.created().purpose == OrderPurpose::Entry && order.open_qty() > 0);
+        entries.filter(move |order| chain.contains(&order.created().trade_id))
     }
 
     /// Every sell of the engine in the contract that can still fill, whichever trade it is of.

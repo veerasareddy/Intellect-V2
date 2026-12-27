@@ -182,11 +182,8 @@ impl Definitions {
         instruments: Arc<market::registry::Registry>,
     ) -> Result<Self, StartError> {
         let reader = Reader::open(dir).map_err(StartError::NotOpened)?;
-        let mut registry = Registry::default();
-        for (_, record) in reader.config_records().map_err(StartError::NotRead)? {
-            let learned = registry.learn(record.ts_ns, &record.event);
-            learned.map_err(StartError::OutOfPlace)?;
-        }
+        let records = reader.config_records().map_err(StartError::NotRead)?;
+        let registry = Registry::of(&records).map_err(StartError::OutOfPlace)?;
         let catalogue = Catalogue::shipped().map_err(StartError::Catalogue)?;
         let presets = Presets::shipped(&catalogue).map_err(StartError::Presets)?;
         let mut own = Self {
@@ -481,6 +478,29 @@ impl Definitions {
             };
             own.make(command, new)
         })
+    }
+
+    /// Makes every template ACTIVE, one after the other and by the records that the owner's own
+    /// commands leave (33 §5, point 3). It is for the scratch database of a run alone: nobody has
+    /// looked at a preview of them.
+    pub(crate) fn run_the_shipped(&mut self) -> Result<(), Reason> {
+        let names: Vec<_> = self.templates.iter().map(|template| template.id).collect();
+        for name in names {
+            let command = Command {
+                id: None,
+                key: IdempotencyKey::of(format!("shipped {name}").as_bytes()),
+                ts_ns: self.clock.ts_ns(),
+                mono_ns: self.clock.mono_ns(),
+            };
+            let made = self.make(&command, self.new_of(name)?)?;
+            let one = self.registry.get(&made.to_string());
+            let one = Arc::clone(one.ok_or_else(|| unknown("template", name))?);
+            let draft = one.draft().ok_or_else(|| unknown("draft", name))?;
+            self.judge(&self.registry, &one, draft)?;
+            let applied = self.applied(&one, draft)?;
+            self.commit(&command, &made, None, vec![applied])?;
+        }
+        Ok(())
     }
 
     fn new_of(&self, name: &str) -> Result<New, Reason> {

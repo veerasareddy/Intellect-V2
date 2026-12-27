@@ -5,6 +5,7 @@ use super::Account;
 use super::ledger::at_risk::Asked;
 use super::orders::{adds_exposure, dearer};
 use intellect_core::contract::{ContractId, ExpiryDate, Holding};
+use intellect_core::definition::StrategyId;
 use intellect_core::fees::FeeSchedule;
 use intellect_core::id::{OrderId, TradeId};
 use intellect_core::num::{CurrencyCode, Money, Multiplier, Px, Qty};
@@ -175,6 +176,14 @@ impl Account {
             realized,
             entries: entries.collect(),
         }
+    }
+
+    /// The strategy that has opened this trade, and the first of the trades that it continues. A
+    /// trade and the one that goes on for it are one (30 §4). `None` for a trade of the owner.
+    pub fn opened_by(&self, trade_id: TradeId) -> Option<(&StrategyId, TradeId)> {
+        let strategy = self.trades.strategy_of(trade_id)?;
+        let first = self.trades.chain(trade_id).first().copied();
+        Some((&strategy.id, first.unwrap_or(trade_id)))
     }
 
     /// How many orders it has made from this moment on, whatever they are for.

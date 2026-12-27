@@ -2,6 +2,7 @@
 
 pub mod config;
 pub mod market;
+pub mod player;
 pub mod session;
 pub mod studio;
 pub mod system;
@@ -45,6 +46,35 @@ pub const OPERATIONS: &[Operation] = &[
     },
     Operation {
         kind: Kind::Command,
+        name: "system.restart",
+        owner: "ModeController",
+        test_id: "T-API-007",
+        while_locked: false,
+    },
+    // As long as there is no owner, the engine takes it without a session (19 §4).
+    Operation {
+        kind: Kind::Command,
+        name: "system.shutdown",
+        owner: "ModeController",
+        test_id: "T-API-008",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Command,
+        name: "system.answer_stop",
+        owner: "ModeController",
+        test_id: "T-API-169",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Event,
+        name: "topic.system",
+        owner: "engine",
+        test_id: "T-API-143",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Command,
         name: "owner.create",
         owner: "api (session)",
         test_id: "T-API-001",
@@ -55,6 +85,27 @@ pub const OPERATIONS: &[Operation] = &[
         name: "owner.confirm_recovery_code",
         owner: "api (session)",
         test_id: "T-API-180",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Command,
+        name: "owner.set_password",
+        owner: "api (session)",
+        test_id: "T-API-175",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Command,
+        name: "owner.recover",
+        owner: "api (session)",
+        test_id: "T-API-176",
+        while_locked: true,
+    },
+    Operation {
+        kind: Kind::Command,
+        name: "owner.new_recovery_code",
+        owner: "api (session)",
+        test_id: "T-API-177",
         while_locked: false,
     },
     Operation {
@@ -400,6 +451,36 @@ pub const OPERATIONS: &[Operation] = &[
         test_id: "T-API-160",
         while_locked: false,
     },
+    Operation {
+        kind: Kind::Query,
+        name: "player.sessions",
+        owner: "replay adapter",
+        test_id: "T-API-139",
+        while_locked: false,
+    },
+    // Only LEAVE is served while the app is locked, and only while a session is played. The engine
+    // judges that.
+    Operation {
+        kind: Kind::Command,
+        name: "player.control",
+        owner: "replay adapter",
+        test_id: "T-API-140",
+        while_locked: true,
+    },
+    Operation {
+        kind: Kind::Event,
+        name: "topic.player",
+        owner: "replay adapter",
+        test_id: "T-API-167",
+        while_locked: false,
+    },
+    Operation {
+        kind: Kind::Event,
+        name: "topic.events",
+        owner: "Journal writer",
+        test_id: "T-API-157",
+        while_locked: false,
+    },
 ];
 
 #[cfg(test)]
@@ -506,6 +587,8 @@ mod tests {
 
     /// Live needs Go Live with the owner's password, which M3 builds (ADR-0015). Until then what
     /// this build serves is written out here, so nobody adds a way to live without changing this.
+    /// Whoever adds one also has `owner.recover` end the live environment (21 §5), which has nothing
+    /// to end until then: `Core::record_recovery`.
     #[test]
     fn t_a_005_no_operation_of_this_build_switches_to_live() {
         let of = |owner: &str| {
@@ -515,6 +598,9 @@ mod tests {
         assert_eq!(
             of("ModeController"),
             [
+                "system.restart",
+                "system.shutdown",
+                "system.answer_stop",
                 "mode.get",
                 "mode.set_dry_run",
                 "mode.set_kill_switch",
@@ -530,6 +616,8 @@ mod tests {
             assert!(!is_way, "{name}");
             let is_of_modes = ["mode.", "safety.", "topic.mode", "topic.safety"];
             let is_of_modes = is_of_modes.iter().any(|it| name.starts_with(it));
+            let stops = ["system.restart", "system.shutdown", "system.answer_stop"];
+            let is_of_modes = is_of_modes || stops.contains(&name);
             assert_eq!(is_of_modes, one.owner == "ModeController", "{name}");
         }
     }

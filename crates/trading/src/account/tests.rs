@@ -1,6 +1,7 @@
 //! The account as its callers see it: one input after the other, and what came out.
 
 mod at_risk;
+mod at_stop;
 mod back;
 mod cancels;
 mod changes;
@@ -20,6 +21,7 @@ mod lost;
 mod others;
 mod outage;
 mod oversell;
+mod owner_exit;
 mod protection;
 mod raise;
 mod random;
@@ -33,11 +35,13 @@ mod timeout;
 mod trade;
 mod unknown;
 mod watch;
+mod window;
 
 use super::*;
 use crate::risk::intent::Change;
 use intellect_core::contract::{Deliverable, ExerciseStyle, SeriesTimes, Settlement};
 use intellect_core::contract::{ExposureKey, Holding, TickGrid, TickTier};
+use intellect_core::definition::DefinitionVersion;
 use intellect_core::event::OrderResolvedOffPlatform;
 use intellect_core::event::{BrokerFact, OrderFill, RiskReservationReleased};
 use intellect_core::event::{ExecutionConfirmed, OrderAcked, OrderSubmitted, OrderUnknown};
@@ -241,6 +245,10 @@ struct Desk {
     shield: fn(u64, ShieldKind) -> ShieldSettings,
     /// The market time between two moments. The session of a test is open all the time.
     market_time: fn(TsNs, TsNs) -> Option<Duration>,
+    /// How long before the close the window opens, in each version of the configuration.
+    window: fn(u64) -> i64,
+    /// The version of a strategy that holds what it bought until the settlement.
+    holds: Option<DefinitionVersion>,
     can_record: bool,
     /// After every step the records so far have to tell the same account. A test that starts in the
     /// middle has no such records, and the long random runs restart now and then.
@@ -337,6 +345,9 @@ impl Desk {
             ladder: |_| SHIPPED,
             shield: |_, kind| shield::shipped(kind),
             market_time: |from, to| Some(ns(to.0 - from.0)),
+            // Then it is over as soon as it opens, so only the tests of the window have one.
+            window: |_| 0,
+            holds: None,
             can_record: true,
             reads_back: true,
             timeouts: vec![(1, 300)],
@@ -458,6 +469,8 @@ impl Desk {
             ladder: &self.ladder,
             shield: &self.shield,
             market_time: &|_, from, to| (self.market_time)(from, to),
+            liquidation_offset: &|version| ns((self.window)(version)),
+            holds_to_settlement: &|strategy| self.holds == Some(strategy.version),
             can_record: self.can_record,
             waits: Waits {
                 ack_timeout: ns(ACK_TIMEOUT),

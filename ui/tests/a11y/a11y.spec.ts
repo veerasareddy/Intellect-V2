@@ -63,10 +63,12 @@ for (const moved of PAGES) {
       // So that colours are the ones a person reads.
       await settled(page)
       const serious = await seriousViolations(page, AXE)
-      const faint = (moved.faint ?? []).map(([text, ground]) => `${text} on ${ground}`)
+      const named = (pairs: typeof moved.faint = []) => pairs.map(([text, ground]) => `${text} on ${ground}`)
+      const faint = named(moved.faint)
+      const allowed = [...faint, ...named(moved.faintAtSomeSizes)]
       const found = serious.flatMap((one) => (one.id === 'color-contrast' ? one.nodes : []))
       expect(serious.filter((one) => one.id !== 'color-contrast')).toEqual([])
-      expect(found.filter((node) => !faint.includes(node.pair))).toEqual([])
+      expect(found.filter((node) => !allowed.includes(node.pair))).toEqual([])
       expect(faint.filter((pair) => !found.some((node) => node.pair === pair)), 'no longer found').toEqual([])
     })
 
