@@ -70,6 +70,7 @@ carries a dated note at its top.
 | [0054](0054-what-protection-tables-and-settings-found.md) | What the protection, the tables and the settings found | Accepted; freeze renewed (D-75) |
 | [0055](0055-what-the-player-the-page-link-and-order-ids-found.md) | What the session player, the link to the page and the ids of an order found | Accepted; freeze renewed (D-76) |
 | [0056](0056-what-orders-limits-ladder-and-start-found.md) | What the orders, the limits, the stop ladder and the start found | Accepted; freeze renewed (D-77) |
+| [0057](0057-what-shields-settings-studio-and-log-found.md) | What the shields, the settings, the Studio and the log found | Proposed; waits for the owner |
 
 ## 2. Owner decision register
 

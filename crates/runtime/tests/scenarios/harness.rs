@@ -4,7 +4,7 @@
 //!
 //! The core can end at any record and then begins again from the journal alone.
 
-use crate::line::{Ids, Line, handed};
+use crate::line::{Answers, Ids, Line, handed};
 use crate::market::{SCANNER, SPY, STRATEGY, offer, option, plan, spy_at};
 use adapters::sim::{Act, Call, Fault, SimBroker, SimSettings};
 use adapters::venue::ExecutionVenue;
@@ -12,13 +12,15 @@ use intellect_core::config::SettingValue;
 use intellect_core::contract::{ContractId, OptionSeries, VenueContractRef};
 use intellect_core::definition::DefinitionVersion;
 use intellect_core::enums::{Book, Environment, Shield, Side, WealthPlan};
-use intellect_core::event::{Event, OrderResolvedOffPlatform, ReceiptIssued, Record, Stream};
+use intellect_core::event::{
+    BrokerFact, Event, OrderResolvedOffPlatform, ReceiptIssued, Record, Stream,
+};
 use intellect_core::fees::Fill;
 use intellect_core::id::{ConfigVersion, DecisionId, EventId, IdempotencyKey, OrderId, TradeId};
 use intellect_core::market_types::{OptionFigures, Quote};
 use intellect_core::num::{CurrencyCode, Money, Pct, Px, Qty};
 use intellect_core::reason::{Evidence, EvidenceValue, Reason};
-use intellect_core::scope::{AccountRef, VenueId};
+use intellect_core::scope::{AccountRef, ExecKey, VenueId};
 use intellect_core::signal_types::{
     ConfigReceipt, Decision, EntryBasis, EntryMarket, EntryTerms, ExitTerms, GateRecord, Judged,
     OrderPrice, Outcome, ScannerRef, StrategyRef, Target, TargetSource, Ticket, TradeProposal,
@@ -26,8 +28,7 @@ use intellect_core::signal_types::{
 use intellect_core::time::{Clock, MonoNs, SystemClock, TsNs, VirtualClock};
 use intellect_core::trading_types::{
     CancelCause, LadderState, NativeId, OrderClass, OrderLookup, OrderPurpose, OrderState,
-    OrderTerms, QuestionNo, ReplaceMode, ReportedStatus, StopExit, TimeInForce, VenueCapabilities,
-    VenueQuery,
+    OrderTerms, ReplaceMode, ReportedStatus, StopExit, TimeInForce, VenueCapabilities, VenueState,
 };
 use market::registry::Registry;
 use runtime::trading_core::by_hand::{ByHand, Run};
@@ -195,8 +196,12 @@ impl Harness {
 
     /// At a broker that changes an order where it rests.
     pub fn replacing_in_place(seed: u64) -> Self {
+        Self::in_place_with_crash(seed, None)
+    }
+
+    pub fn in_place_with_crash(seed: u64, crash: Option<Crash>) -> Self {
         let mode = ReplaceMode::AtomicAmend;
-        Self::of(CALL, 1_000_000, seed, None, mode, BTreeMap::new())
+        Self::of(CALL, 1_000_000, seed, crash, mode, BTreeMap::new())
     }
 
     /// Trades the option on SPY. The run begins with so many dollars, and an entry is sized by what
@@ -309,6 +314,7 @@ impl Harness {
             crash,
         };
         harness.goes_on();
+        harness.is_ready();
         harness
     }
 
@@ -344,6 +350,7 @@ impl Harness {
     /// from getting there is ordered again, as the owner would.
     pub fn buy(&mut self, buy: &Buy) -> OrderId {
         for _ in 0..2 {
+            self.is_ready();
             let intent = intent(buy, self.at());
             let intent = match self.has_a_shield {
                 true => of_a_strategy(intent, self.entry_timeout_s),
@@ -363,6 +370,21 @@ impl Harness {
             }
         }
         panic!("the order never works");
+    }
+
+    /// Nobody orders an entry before the broker has said what is there.
+    fn is_ready(&mut self) {
+        let state = |it: &Record| match &it.event {
+            Event::VenueStateChanged(it) => Some(it.state),
+            _ => None,
+        };
+        for _ in 0..100 {
+            if self.records.iter().rev().find_map(state) == Some(VenueState::Ready) {
+                return;
+            }
+            self.wait(SECOND);
+        }
+        panic!("the venue is never ready");
     }
 
     pub fn state(&self, order_id: OrderId) -> Option<OrderState> {
@@ -459,6 +481,66 @@ impl Harness {
         self.laps();
     }
 
+    /// The connection is lost and is there again after this time, as the adapter builds it up.
+    pub fn is_cut_off_for(&mut self, time: Duration, meanwhile: impl FnOnce(&mut Self)) {
+        self.happens(Act::ConnectionLost);
+        meanwhile(self);
+        self.wait(time);
+        self.line.broker().sim.connect(None);
+        self.laps();
+    }
+
+    /// How the broker answers from now on.
+    pub fn answers(&mut self, answers: Answers) {
+        self.line.broker().answers = answers;
+    }
+
+    /// The states that the connection to the broker went through, from this record on.
+    pub fn venue_states(&self, from: usize) -> Vec<VenueState> {
+        let new = self.records.iter().skip(from);
+        let states = new.filter_map(|it| match &it.event {
+            Event::VenueStateChanged(it) => Some(it.state),
+            _ => None,
+        });
+        states.collect()
+    }
+
+    /// Whether each sell was made without the list of the broker's orders, the oldest first.
+    pub fn without_list(&self) -> Vec<Option<bool>> {
+        let created = self.records.iter().filter_map(|it| match &it.event {
+            Event::OrderCreated(it) if it.terms.side == Side::Sell => Some(it.without_list),
+            _ => None,
+        });
+        created.collect()
+    }
+
+    /// Orders something about the trade that this order has entered. Gives why it was refused.
+    pub fn orders(&mut self, entry: OrderId, what: impl FnOnce(TradeId) -> What) -> Option<String> {
+        // The trade that continues it has its fills, and is the one that a page shows.
+        let mut trade_id = self.trade_of(entry);
+        for record in &self.records {
+            match &record.event {
+                Event::TradePlanned(it) if it.continuation_of == Some(trade_id) => {
+                    trade_id = it.trade_id;
+                }
+                _ => {}
+            }
+        }
+        self.takes(what(trade_id)).1
+    }
+
+    /// The execution at the broker that no order of the engine made, the newest.
+    pub fn newest_of_nobody(&self) -> ExecKey {
+        let mut all = self.records.iter().rev().filter_map(|it| match &it.event {
+            Event::ExecutionConfirmed(it) => match &it.fact {
+                BrokerFact::Unmatched(report) => Some(report.key.clone()),
+                _ => None,
+            },
+            _ => None,
+        });
+        all.next().unwrap()
+    }
+
     /// What becomes of the next call of this kind.
     pub fn fault(&mut self, call: Call, fault: Fault) {
         self.line.broker().sim.fault(call, fault);
@@ -489,7 +571,10 @@ impl Harness {
 
     /// The owner wants to be out of the trade that this order has entered.
     pub fn flattens(&mut self, entry: OrderId) {
-        self.takes(What::Flatten(self.trade_of(entry)));
+        self.takes(What::Flatten {
+            trade_id: self.trade_of(entry),
+            is_confirmed: false,
+        });
     }
 
     /// The same at a limit of the owner's own.
@@ -561,7 +646,7 @@ impl Harness {
                 sells += terms.qty.get() - filled;
             }
         }
-        if sells <= held {
+        if sells <= held.max(0) {
             self.above_since = None;
             return;
         }
@@ -813,13 +898,6 @@ impl Harness {
             Some((&self.records, self.entry_timeout_s)),
         );
         self.goes_on();
-        // The comparison after a reconnect asks this (T-FSM-079). It comes with M1-35.
-        self.line.broker().sim.ask(VenueQuery::Executions {
-            no: QuestionNo::default(),
-            account: simulated(),
-            since: TsNs(self.start),
-        });
-        self.core.is_compared();
     }
 }
 

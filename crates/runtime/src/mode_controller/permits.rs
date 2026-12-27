@@ -26,6 +26,10 @@ pub enum Action {
     ConfigApply,
     /// The exception in the row of `ConfigApply`.
     TurnDryRunOn,
+    /// A Studio apply or resume.
+    StudioStart,
+    /// Every other Studio command but the live approval.
+    StudioOther,
     EngageKillSwitch,
     ReleaseKillSwitch,
     PlannedStop,
@@ -54,6 +58,7 @@ pub(super) fn judge(action: Action, state: &State) -> Result<(), Reason> {
         | Action::GoLive
         | Action::InstallUpdate => Refused::InDegradedAndHalted,
         Action::ConfigApply
+        | Action::StudioStart
         | Action::ReleaseKillSwitch
         | Action::LoadSession
         | Action::ApproveStrategy
@@ -68,6 +73,7 @@ pub(super) fn judge(action: Action, state: &State) -> Result<(), Reason> {
         | Action::Flatten
         | Action::CancelClosingBuy
         | Action::TurnDryRunOn
+        | Action::StudioOther
         | Action::EngageKillSwitch
         | Action::PlannedStop
         | Action::SignIn

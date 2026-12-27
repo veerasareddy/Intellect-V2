@@ -70,14 +70,21 @@ fn leaves_while(
     });
 }
 
-/// The owner answers the question of a stop that does not finish.
+/// The owner answers the question of a stop that does not finish. What still changes asks anew, and
+/// then the owner answers the newer question.
 fn quits_anyway(engine: &Engine, n: u32) {
     assert!(!engine.waits_for_stop());
-    let system = next(&engine.subscribe(Topic::System).unwrap());
-    let token = &system["data"]["stop"]["asked"]["token"];
-    let body = json!({"answer": "QUIT_ANYWAY", "token": token});
-    let answer = send(engine, &command(n, "system.answer_stop", body));
-    assert_eq!(answer, accepted(n));
+    let answers = (n..n + 5).map(|n| {
+        let system = next(&engine.subscribe(Topic::System).unwrap());
+        let token = &system["data"]["stop"]["asked"]["token"];
+        let body = json!({"answer": "QUIT_ANYWAY", "token": token});
+        let answer = send(engine, &command(n, "system.answer_stop", body));
+        (answer == accepted(n), answer)
+    });
+    let answers: Vec<_> = answers
+        .take_while(|(is_accepted, _)| !is_accepted)
+        .collect();
+    assert!(answers.len() < 5, "{answers:?}");
     assert!(engine.waits_for_stop());
 }
 
@@ -824,12 +831,19 @@ fn a_run_has_its_own_records_and_the_shipped_settings() {
     assert_eq!((applied.number, applied.cause), (1, ConfigCause::Defaults));
     let is_of = |stream| others.iter().filter(move |record| record.stream == stream);
     assert_eq!(is_of(Stream::Market).count(), 4);
+    // The venue is signed in and has answered nothing yet.
+    let states = is_of(Stream::System).map(|record| match &record.event {
+        intellect_core::event::Event::VenueStateChanged(it) => it.state.to_string(),
+        other => panic!("{other:?}"),
+    });
+    let states: Vec<_> = states.collect();
+    assert_eq!(states, ["CONNECTING", "AUTHENTICATED", "SYNCING"]);
     // What the shipped strategies make when they are put into use.
-    assert_eq!(is_of(Stream::Config).count(), others.len() - 4);
+    assert_eq!(is_of(Stream::Config).count(), others.len() - 7);
 }
 
-/// The settings, the strategies, and that each of the two feeds has begun and is live. The day
-/// stands still then.
+/// The settings, the strategies, the connection to the venue, and that each of the two feeds has
+/// begun and is live. The day stands still then.
 fn the_first_records(run: &DataDir) -> Vec<intellect_core::event::Record> {
     let found = || Reader::open(run).unwrap().records_after(0).unwrap();
     until(|| {

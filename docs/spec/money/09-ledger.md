@@ -78,7 +78,8 @@ Cr `POS` 120.00. BUY 1 @ 0.60 closes it, Dr `POS` 120.00 / Cr `CASH` 60.00, Cr `
 - **A trade whose executions were all taken back (ADR-0052)** ends by §5 as any other. Its receipt names no lot and no price, shows the fees
   that stay as the loss, and has no percentage.
 - **Late executions (ADR-0052)** join the newest trade of the chain of continuation trades; when that one has ended, a new one continues it. A
-  trade is final only when no order of the whole chain can still fill.
+  trade is final only when no order of the whole chain can still fill. After a replay of `emergency.log` the opening executions of
+  the chain decide which trade gets one (10 §2 "The trade of an order", ADR-0057).
 - **An execution whose money cannot be booked (ADR-0052):** a price below zero, an amount outside 64 bits, or an entry that does not balance
   (10 §4). Its record is written, and its quantity counts at once for its order, for the open quantity, for protection and for the sell bound.
   Only the money is missing: no entry is posted for it or for a sell that closes what it opened, and the trade gets no
@@ -301,6 +302,10 @@ Policy (decision D-23):
   fill from a position change.
 - If history cannot explain the difference, the key stays RECONCILING and the owner decides
   (adopt broker quantity as an EXTERNAL adjustment, or investigate).
+- **How this is read (ADR-0057).** When a trade is on the contract, nothing is imported, and the last rule holds. When none is on it, the
+  position is imported once as EXTERNAL, UNRESOLVED (REQ-A-023). With which entry it comes into the ledger, and the command with which
+  the owner adopts the broker's quantity, are still to be written, before the first order at a real broker (ADR-0057, group C). Until
+  then such a position is named with an alert and its contract stays RECONCILING.
 - If history shows a sale at the broker and more than one trade holds the contract, the owner says which
   trade was sold, with `positions.assign_execution` (19 §4, 13 §1, ADR-0041).
 - Protection while RECONCILING (corrected 2026-11-14, R09): sells never exceed the sell bound

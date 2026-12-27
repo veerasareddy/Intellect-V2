@@ -254,7 +254,7 @@ Rules:
 | Shield | `RAPID` · `DAY` |
 | Side | `BUY` · `SELL` |
 | OrderType | `LMT` · `MKT` |
-| OrderRole | `ENTRY` · `PROTECT` · `EXIT` · `LEG` |
+| OrderRole | `ENTRY` · `PROTECT` · `EXIT` · `LEG` · `UNKNOWN` |
 | Structure | `SINGLE` · `CREDIT_SPREAD` · `DEBIT_SPREAD` · `IRON_CONDOR` · `STRADDLE` · `STRANGLE` |
 | FeedQuality | `WARMING` · `LIVE` · `STALE` · `DOWN` · `RECOVERING` |
 | BarOrigin (rank) | `live` (3) · `vendor_hist` (2) · `snapshot` (1) |
@@ -398,6 +398,9 @@ The entries whose names were reserved, each written by the task that built its r
 | `PROTECTION_STATE_UNKNOWN` | `PROTECTION` | "Intellect does not know enough about the target sell of {contract} to place one now, so nothing was placed. It goes on as soon as it knows. Nothing to do at first. If it takes long, look at the position and its orders in the app of your broker" | `{contract: ContractId, missing: text}`. `missing` is exactly one of `no_target`, `no_contract_mapping`, `venue_not_syncing`, `order_unknown`, `late_fill_watch` (13 §3) |
 | `SELL_WOULD_EXCEED_LONG` | `PROTECTION` | "A sell of {asked_qty} on {contract} was not sent, because together with the sells that can still fill it could sell more than you hold. There is room for {room_qty} now. This is the rule working. What Intellect sells by itself is tried again when there is room; after a refusal that can take a short pause. If one of the other sells is your own at the broker, cancel it there to make room" | `{contract: ContractId, asked_qty: integer, room_qty: integer, sells: list of {order: text, qty: integer}}`. `sells` holds every sell that takes room and can still fill (13 §1), with what it can still fill. `order` is its OrderId, or the broker's own id when Intellect did not send it |
 | `SELL_OVERLAP` | `PROTECTION` | "Nothing new goes out on {contract}. The sells that can still fill there are for more than you hold, or an order there has the mark of Intellect and Intellect has no record of it. Intellect cancels those of its own sells that are too many, and goes on when they are gone. Look at the orders on this contract in the app of your broker. If one of them is your own and you do not want it, cancel it there" | `{contract: ContractId, long_qty: integer, sells: list of {order: text, qty: integer}}`. `long_qty` is what is held by the executions, less the sales that are of no trade yet (13 §1). `sells` is as for `SELL_WOULD_EXCEED_LONG` |
+| `EXPOSURE_RECONCILING` | `ACCOUNTING` | "What your broker shows on {contract} and what Intellect has written do not agree: {cause}. Until they do, nothing new is bought there, and no more is sold than both leave. Other contracts are not touched. This ends by itself when the two agree again. If it stays, compare the contract with the app of your broker" | `{contract: ContractId, cause: text}`. `cause` says in plain words what differs, with both numbers and "—" for one that the broker has not given, or that an execution has a price that cannot be booked (09 §3) |
+| `BUYBACK_SHORT_NOT_CONFIRMED` | `PROTECTION` | "Nothing was bought on {contract}. Intellect counts {short_qty} sold too many there, and your broker has not confirmed that. A buy could open a new position. Intellect asks the broker by itself. Order it again when the broker shows the short, or close it in the app of your broker" | `{contract: ContractId, short_qty: integer, broker_qty: integer or none}`. `broker_qty` is below zero for a short, and missing while the broker has not said it since the last execution (14 §7) |
+| `BUYBACK_COMPETING_ORDER` | `PROTECTION` | "Nothing was bought on {contract}, because the buy {order} can still fill there. Two buys together could buy more than what was sold too many. Cancel that one first, and order again when it is gone" | `{contract: ContractId, order: text}`. `order` is its OrderId, or the broker's own id when Intellect did not send it |
 | `TARGET_PROVENANCE_BROKEN` | `PROTECTION` | "This trade does not say at which profit it is sold, so Intellect has placed no target sell of {contract}. It takes none from the settings of today. You can sell the position on the Positions page" | `{contract: ContractId}` |
 | `KILL_SWITCH` | `MODE` | "The kill switch is on, so no new entry is taken. Positions stay open, and their stops and exits go on. Release it at the top of the page when new entries may start again" | `{platform_mode: text}`, as in 08 §Platform mode |
 | `PLATFORM_NOT_READY` | `MODE` | "Intellect is still getting ready, so this is not possible yet. Nothing to do: it goes on by itself as soon as its start has finished" | `{platform_mode: text}`, as in 08 §Platform mode |
@@ -450,7 +453,7 @@ names used by more than one section, and 19 §3 lists the ones a UI operation ca
 `LIVE_EVIDENCE_INSUFFICIENT`,
 `MARKET_SELL_REFUSED_LIVE_SELL`, `NO_DURABLE_RECORD`, `ACCOUNT_SUBMIT_HOLD`,
 `ORDER_OF_RUNNING_EXIT`, `CHANGE_REFUSED`, `CANCELLED_BEFORE_SEND`,
-`SETTING_TAKES_EFFECT`, `INSTANCE_LOCK_LOST`, `SESSION_NOT_LOADED`.
+`SETTING_TAKES_EFFECT`, `INSTANCE_LOCK_LOST`, `SESSION_NOT_LOADED`, `PROPOSAL_TOO_OLD`, `DRAFT_WAITS`.
 The reasons of an adjustment (REQ-CFG-010): `ADJUSTED_TO_TICK`, a price was put onto a price step that the contract or
 the venue takes; `QTY_ROUNDED_DOWN`, a quantity was rounded down to whole contracts.
 Studio codes (the STU requirements of 01): `STRATEGY_NOT_ACTIVE`, `SCANNER_NOT_ACTIVE`,

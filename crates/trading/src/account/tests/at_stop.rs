@@ -1,8 +1,9 @@
 //! What is open when the app is about to end (19 §4), and what a planned stop waits for (08 §Platform
 //! mode): a test for each word of the list.
 
+use super::imported::lost;
 use super::ladder::Leaving;
-use super::ledger::heard_of;
+use super::ledger::{heard_of, key, told_of};
 use super::others::{owners_sell, sale};
 use super::protection::Guarded;
 use super::trade::{Cycle, NOTHING, unknown_contract};
@@ -227,8 +228,8 @@ fn two_trades_in_a_contract_are_one_position() {
     assert_eq!(list, ["holds 14 NONE?", "SELL 10 ACKED STAYS"]);
 }
 
-/// It comes off the position. Once nothing is held, a sell that still works is all that is left to
-/// tell, also one of an exit: it could sell what nobody has.
+/// It comes off the position. Once nothing is held, only a sell that still works is left to tell,
+/// also one of an exit, because it could sell what nobody has, and the fee of that sale.
 #[test]
 fn a_sale_of_the_owner_at_the_broker_comes_off_the_position() {
     let after = |mut trade: Leaving, qty| {
@@ -239,11 +240,38 @@ fn a_sale_of_the_owner_at_the_broker_comes_off_the_position() {
     // It is too large now, so it is being ended.
     let sell = "SELL 10 ACKED STAYS!";
     assert_eq!(after(covered(), 4), ["holds 6 NONE?", sell]);
-    assert_eq!(after(covered(), 10), [sell]);
+    let fees = "1 without final fees";
+    assert_eq!(after(covered(), 10), [sell, fees]);
     for exits in [Leaving::at_the_first_rung, Leaving::at_the_market] {
         assert_eq!(after(exits(), 4), ["holds 6 EXIT_RUNS!"]);
-        assert_eq!(after(exits(), 10), ["SELL 10 ACKED STAYS!"]);
+        assert_eq!(after(exits(), 10), [sell, fees]);
     }
+}
+
+/// Of two trades nobody knows which one has sold. Once the owner has said so, that trade has it,
+/// and it is taken off once.
+#[test]
+fn a_sale_that_the_owner_assigns_comes_off_the_position_once() {
+    let mut trade = Leaving::covered(10, 10);
+    trade.enters(5, None);
+    trade.fills(3, "B", 5);
+    trade.desk.step(sale(77, "own", 7));
+    let first = |trade: &Leaving| at_stop(&trade.desk).swap_remove(0);
+    assert_eq!(first(&trade), "holds 8 NONE?");
+    let exec_key = key("own", 1);
+    let trade_id = trade.order(3).created().trade_id;
+    // It holds 5 of them, so 2 are still of nobody.
+    trade.desk.step(What::AssignSale { exec_key, trade_id });
+    assert_eq!(first(&trade), "holds 8 NONE?");
+}
+
+/// Nobody knows what an imported sell is for, so it covers nothing (13 §1).
+#[test]
+fn an_imported_sell_is_listed_and_covers_nothing() {
+    let mut trade = Cycle::holding(4);
+    trade.does(told_of(lost(77, Side::Sell, 4)));
+    let list = at_stop(&trade.desk);
+    assert_eq!(list, ["holds 4 NONE", "SELL 4 ACKED STAYS"]);
 }
 
 #[test]

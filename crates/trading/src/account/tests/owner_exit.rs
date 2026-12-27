@@ -31,7 +31,15 @@ pub(super) fn limits(trade: &mut Leaving, cents: i64) -> Vec<String> {
 }
 
 pub(super) fn flattens(trade: &mut Leaving) -> Vec<String> {
-    trade.does(What::Flatten(trade.trade()))
+    trade.does(flatten_of(trade.trade()))
+}
+
+/// Without the word that it may go before the broker has said what is held.
+pub(super) const fn flatten_of(trade_id: TradeId) -> What {
+    What::Flatten {
+        trade_id,
+        is_confirmed: false,
+    }
 }
 
 pub(super) fn sets(trade: &mut Leaving, policy: Policy) -> Vec<String> {
@@ -56,7 +64,7 @@ fn changes(trade: &mut Leaving, number: usize, price: OrderPrice) -> Step {
     })
 }
 
-fn refused(trade: &mut Leaving, what: What) -> Reason {
+pub(super) fn refused(trade: &mut Leaving, what: What) -> Reason {
     let step = trade.desk.step(what);
     let Some(Refusal::Because(reason)) = &step.refused else {
         panic!("{step:?}");
@@ -250,7 +258,7 @@ fn what_nobody_can_order_an_exit_for_is_refused() {
     let at = LimitAt::Price(px(60));
     let policy = SYSTEM;
     for what in [
-        What::Flatten(of_none),
+        flatten_of(of_none),
         What::LimitExit {
             trade_id: of_none,
             at,
@@ -266,7 +274,7 @@ fn what_nobody_can_order_an_exit_for_is_refused() {
 
     // Outside its session.
     let trade_id = trade.trade();
-    let exits = || [What::Flatten(trade_id), What::LimitExit { trade_id, at }];
+    let exits = || [flatten_of(trade_id), What::LimitExit { trade_id, at }];
     let mut closed = trade.copy();
     night_begins(&mut closed);
     for what in exits() {
@@ -302,18 +310,12 @@ fn what_nobody_can_order_an_exit_for_is_refused() {
         let refusal = trade.desk.step(what).refused;
         assert_eq!(refusal, Some(Refusal::NoTrade(trade_id)));
     }
-
-    // The engine buys nothing back (13 §5c, "A flatten only sells").
-    let mut short = Leaving::short();
-    let trade_id = short.trade();
-    for what in [What::Flatten(trade_id), What::LimitExit { trade_id, at }] {
-        assert_eq!(refused(&mut short, what).code, too_much);
-    }
 }
 
 #[test]
 fn t_fsm_290_a_flatten_ends_the_target_and_runs_the_ladder() {
     let mut trade = flattening();
+    trade.desk.capabilities.replace_mode = ReplaceMode::AtomicAmend;
     let rung = trade.order(3).created();
     assert_eq!(rung.purpose, OrderPurpose::Exit(OrderMark::OwnerFlatten));
     assert_eq!((trade.exit().stop(), told(&trade)), (None, None));
@@ -334,6 +336,7 @@ fn t_fsm_290_a_flatten_ends_the_target_and_runs_the_ladder() {
 #[test]
 fn t_fsm_290_a_flatten_that_is_sent_again_changes_nothing() {
     let mut trade = guarded(day);
+    trade.desk.capabilities.replace_mode = ReplaceMode::AtomicAmend;
     trade.bids(100);
     flattens(&mut trade);
     let mut steps = 0;
@@ -355,7 +358,7 @@ fn t_fsm_290_a_flatten_that_is_sent_again_changes_nothing() {
     }
     assert_eq!(trade.stood(), "RUNG1");
     assert_eq!(trade.fills(3, "R", 6), ["DONE"]);
-    let refusal = trade.desk.step(What::Flatten(trade.trade())).refused;
+    let refusal = trade.desk.step(flatten_of(trade.trade())).refused;
     assert_eq!(refusal, Some(Refusal::NoTrade(trade.trade())));
 }
 

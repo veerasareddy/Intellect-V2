@@ -64,17 +64,15 @@ impl ByHand {
         )?;
         modes.ready();
         let account = run.account;
-        // Only a new account agrees with its broker before anybody has compared them (M1-35).
-        let (seats, returning, agrees) = match run.restored {
+        let (seats, returning) = match run.restored {
             None => {
                 let new = Account::new(account.clone());
                 let seat = Seat::new(new, run.clock.ts_ns());
-                (vec![seat], Vec::new(), [account.clone()].into())
+                (vec![seat], Vec::new())
             }
             Some(restored) => {
                 let capital = None;
-                let returning = vec![Returning { restored, capital }];
-                (Vec::new(), returning, HashSet::new())
+                (Vec::new(), vec![Returning { restored, capital }])
             }
         };
         let parts = Parts {
@@ -92,7 +90,7 @@ impl ByHand {
             settings: [(config.version().number, config.settings().clone())].into(),
             holding: Vec::new(),
             last_recorded: run.last_recorded,
-            agrees,
+            agrees: HashSet::new(),
             plan: run.plan,
         };
         let to_core = ToCore::default();
@@ -119,12 +117,6 @@ impl ByHand {
         let refused = step.refused.as_ref().map(|refused| format!("{refused:?}"));
         self.core.keep(step, None);
         Ok(refused)
-    }
-
-    /// The account agrees with its broker again. The comparison that says so comes with M1-35, and
-    /// until then a scenario takes its place: no entry leaves without it.
-    pub fn is_compared(&mut self) {
-        self.core.world.agrees.insert(self.account.clone());
     }
 
     pub const fn to_core(&self) -> &ToCore {

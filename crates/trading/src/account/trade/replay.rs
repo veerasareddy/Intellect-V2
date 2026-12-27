@@ -19,6 +19,7 @@ use intellect_core::event::{
 use intellect_core::id::{EventId, OrderId, TradeId};
 use intellect_core::num::{Pct, Px, Qty};
 use intellect_core::reason::Reason;
+use intellect_core::scope::ExecKey;
 use intellect_core::signal_types::StrategyRef;
 use intellect_core::trading_types::{
     CancelCause, EntryKind, ExpiryOutcome, Management, ReceiptStatus, TradeSource, TradeState,
@@ -102,11 +103,17 @@ impl<'a> Replay<'a> {
                 return Ok(());
             }
             Event::LedgerEntryPosted(_) | Event::AllocationChanged(_) => {
-                self.followed(record);
+                if !self.is_assigned(record) {
+                    self.followed(record);
+                }
                 return Ok(());
             }
-            Event::TradePlanned(planned) if planned.source == TradeSource::External => {
+            // Its order follows when it came with one. Without an order it is of shares.
+            Event::TradePlanned(planned)
+                if planned.source == TradeSource::External && planned.continuation_of.is_none() =>
+            {
                 self.of_shares.push(planned.trade_id);
+                self.planned = Some(planned.clone());
                 return Ok(());
             }
             Event::TradeStateChanged(changed) if self.of_shares.contains(&changed.trade_id) => {
@@ -152,15 +159,14 @@ impl<'a> Replay<'a> {
             }
             Event::ReceiptIssued(issued) => return self.issued(issued, id),
             Event::ReconcileMismatch(mismatch) => {
-                let held = self.trades.ledger.held(&mismatch.exposure).map(Qty::new);
-                let worked_out = held.map(|held| {
-                    Event::ReconcileMismatch(ReconcileMismatch {
-                        ledger_qty: held,
-                        allocated_qty: held,
-                        ..mismatch.clone()
-                    })
+                let ledger = &self.trades.ledger;
+                let held = Qty::new(ledger.allocated(&mismatch.exposure));
+                let worked_out = Event::ReconcileMismatch(ReconcileMismatch {
+                    ledger_qty: Qty::new(ledger.long(&mismatch.exposure)),
+                    allocated_qty: held,
+                    ..mismatch.clone()
                 });
-                self.compare(id, Some(&record.event), worked_out);
+                self.compare(id, Some(&record.event), Some(worked_out));
             }
             _ => {}
         }
@@ -184,6 +190,8 @@ impl<'a> Replay<'a> {
     fn ordered(&mut self, created: &OrderCreated, record: EventId) -> Result<(), RestoreError> {
         let is_its = |planned: &mut TradePlanned| planned.trade_id == created.trade_id;
         if let Some(planned) = self.planned.take_if(is_its) {
+            self.of_shares
+                .retain(|trade_id| *trade_id != planned.trade_id);
             let contract = &created.contract;
             let series = (self.lent.series)(&contract.contract_id, contract.series_version);
             let series = series.map_err(|_| RestoreError::NoSeries(record))?;
@@ -238,8 +246,12 @@ impl<'a> Replay<'a> {
                 })
             }
             BrokerFact::Unmatched(execution) => {
-                let is_new = ledger.keep_unmatched(execution, record.ts_ns);
-                is_new.then(|| record.event.clone())
+                let follows = ledger.keep_unmatched(execution, record.ts_ns);
+                follows.map(|follows| {
+                    let follows = follows.into_iter().map(|(_, event)| (id, event));
+                    self.expected.extend(follows);
+                    record.event.clone()
+                })
             }
             BrokerFact::Expiry { report, .. } => {
                 let is_new = !ledger.has_outcome(&report.key);
@@ -280,6 +292,36 @@ impl<'a> Replay<'a> {
         let trade = trades.find(|it| it.planned.trade_id == trade_id);
         let trade = trade.ok_or(RestoreError::NoSuchTrade(record))?;
         Ok((trade, ledger))
+    }
+
+    /// Gives a sale of nobody to the trade of this record, when it says so and follows from nothing
+    /// before it.
+    fn is_assigned(&mut self, record: &Record) -> bool {
+        let Event::AllocationChanged(changed) = &record.event else {
+            return false;
+        };
+        let mut expected = self.expected.iter();
+        let follows = expected.any(|(_, worked_out)| is_about(worked_out, &record.event));
+        let sale = changed.execution.as_ref().filter(|_| !follows);
+        let ledger = &self.trades.ledger;
+        let is_open =
+            |key: &&ExecKey| ledger.unassigned(key).is_some() || ledger.oversold(key).is_some();
+        let Some(key) = sale.filter(is_open) else {
+            return false;
+        };
+        self.nothing_follows();
+        let (id, ledger) = (record.event_id, &mut self.trades.ledger);
+        let trade_id = changed.allocation.trade_id;
+        let held = ledger.get(trade_id).map_or(0, Allocation::held);
+        let mut follows = ledger
+            .assign(key, trade_id, held - changed.open_qty.get())
+            .into_iter();
+        let worked_out = follows.next().map(|(_, event)| event);
+        self.expected.extend(follows.map(|(_, event)| (id, event)));
+        let charged = ledger.charge_what_waited().into_iter();
+        self.expected.extend(charged.map(|(_, entry)| (id, entry)));
+        self.compare(id, Some(&record.event), worked_out);
+        true
     }
 
     /// Takes a record of what followed from a fact.

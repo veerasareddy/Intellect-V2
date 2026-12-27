@@ -232,8 +232,11 @@ fn t_fsm_312_a_filled_order_comes_back_after_the_end_of_its_watch_too() {
 
     let (mut whole, order_id) = ended(10);
     whole.step(said(order_id, ReportedStatus::Working, 10));
-    whole.step(filled("b", 1));
     assert_eq!(whole.state(order_id), OrderState::Filled);
+    // It was made larger, and not by the engine (T-FSM-369).
+    whole.step(filled("b", 1));
+    let larger = OrderState::Unknown(UnknownCause::ChangeUnanswered);
+    assert_eq!(whole.state(order_id), larger);
 }
 
 /// The questions about a watched order keep the pace of every other one, whatever their answers

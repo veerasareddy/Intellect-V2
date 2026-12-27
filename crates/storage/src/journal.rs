@@ -10,22 +10,27 @@
 //!   item is refused.
 //! - **Failed.** A commit returned an error, or the thread panicked. Nothing is committed after
 //!   that, so no record passes the gap. Every caller that waits for a record and every later
-//!   hand-over gets the error. Only a new start leaves this state.
+//!   hand-over gets the error. Only `replay` and a new start leave this state.
 //! - **Stopped.** `shutdown` was called. Everything handed over before it is committed, and every
 //!   later hand-over is refused.
+//!
+//! `replay` stores the records that could not be stored in time: those of `emergency.log`, and at the
+//! owner's Resume those that waited in memory (10 §2, "Emergency log").
 
 use crate::instance::{InstanceError, InstanceLock};
 use crate::open::{OpenError, write_connection};
 use crate::paths::DataDir;
 use crate::projection::project;
+use intellect_core::contract::AllocationId;
 use intellect_core::event::{Event, EventError, EventType, LinkedId, Record};
-use intellect_core::id::{EventId, IdError, IdempotencyKey};
+use intellect_core::id::{EventId, IdError, IdempotencyKey, OrderId};
 use intellect_core::time::{MonoNs, TsNs};
-use rusqlite::{Connection, Transaction, TransactionBehavior, ffi, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, ffi, params};
 use serde::Serialize;
 use std::fmt;
 use std::io;
 use std::iter;
+use std::mem;
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
@@ -46,6 +51,31 @@ const COMMIT_RECORDS: usize = 1024;
 /// The records of one event and the `seq` of the first. Each next one has the next number.
 type Item<R> = (u64, Vec<R>);
 
+/// What waits for the thread.
+enum Handed<R> {
+    Item(Item<R>),
+    Replay(Replay<R>),
+}
+
+struct Replay<R> {
+    records: Vec<R>,
+    done: Box<dyn FnOnce(Replayed) + Send>,
+}
+
+/// The proof that a replay is committed. Only the writer makes one.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Replayed {
+    seqs: Vec<u64>,
+}
+
+impl Replayed {
+    /// The `seq` of each record of the replay, in their order. One that the journal held already has
+    /// the `seq` that it had there.
+    pub fn seqs(&self) -> &[u64] {
+        &self.seqs
+    }
+}
+
 /// The hand-over side of the journal, shared by every thread that writes records. Its records are
 /// always those of `core`; only the measurement of M0-52 has another kind, and only in this crate.
 pub struct JournalWriter<R = Record> {
@@ -60,8 +90,9 @@ pub struct JournalWriter<R = Record> {
 }
 
 struct Handover<R> {
-    next_seq: u64,
-    queue: SyncSender<Item<R>>,
+    /// `None` when it is the one after the last durable record: at the start and after a replay.
+    next_seq: Option<u64>,
+    queue: SyncSender<Handed<R>>,
     /// It has had its last record.
     is_closed: bool,
 }
@@ -143,6 +174,7 @@ impl<R: Send + 'static> JournalWriter<R> {
             project,
             threshold,
             limit: COMMIT_RECORDS,
+            replays: false,
             progress: Arc::clone(&progress),
         };
         let (queue, receiver) = sync_channel(capacity);
@@ -152,7 +184,7 @@ impl<R: Send + 'static> JournalWriter<R> {
             .map_err(JournalError::Thread)?;
         Ok(Self {
             handover: Mutex::new(Some(Handover {
-                next_seq: durable_seq + 1,
+                next_seq: None,
                 queue,
                 is_closed: false,
             })),
@@ -170,20 +202,57 @@ impl<R> JournalWriter<R> {
     /// record needs no room.
     pub fn hand_over(&self, records: Vec<R>) -> Result<Range<u64>, JournalError> {
         let mut handover = locked(&self.handover);
-        let Handover {
-            next_seq, queue, ..
-        } = self.open(&mut handover)?;
-        let seqs = *next_seq..*next_seq + records.len() as u64;
+        let open = self.open(&mut handover)?;
+        let first = open.next_seq.unwrap_or_else(|| self.durable_seq() + 1);
+        let seqs = first..first + records.len() as u64;
         if !records.is_empty() {
-            queue
-                .try_send((seqs.start, records))
-                .map_err(|error| match error {
-                    TrySendError::Full(_) => JournalError::Full,
-                    TrySendError::Disconnected(_) => self.progress.refusal(),
-                })?;
+            self.send(&open.queue, Handed::Item((first, records)))?;
         }
-        *next_seq = seqs.end;
+        open.next_seq = Some(seqs.end);
         Ok(seqs)
+    }
+
+    /// Stores these records in their order, all in one commit, however many they are, behind the
+    /// last row that the journal really holds. A record whose `event_id` is there already is skipped
+    /// with its projection changes, so it takes effect no second time.
+    ///
+    /// It is the only call that a failed writer takes, and after it that writer goes on. After a
+    /// commit that hangs it comes behind that commit. No `seq` that was given out before and is not
+    /// durable counts any more. Until the replay is done every hand-over is refused.
+    ///
+    /// The call never waits. `done` runs on the thread of the writer and never waits either. When
+    /// the replay fails, nothing of it is stored, `done` is dropped without a call, and the error is
+    /// told like that of every commit.
+    pub fn replay(
+        &self,
+        records: Vec<R>,
+        done: impl FnOnce(Replayed) + Send + 'static,
+    ) -> Result<(), JournalError> {
+        let mut handover = locked(&self.handover);
+        // Nothing follows the last record of a planned stop, and a replay does not either.
+        let Some(open) = handover.as_mut().filter(|it| !it.is_closed) else {
+            return Err(self.progress.refusal());
+        };
+        if locked(&self.progress.state).replays {
+            return Err(JournalError::Replaying);
+        }
+        // Before the thread can be done with it.
+        self.progress.change(|state| state.replays = true);
+        let done = Box::new(done);
+        let sent = self.send(&open.queue, Handed::Replay(Replay { records, done }));
+        if sent.is_err() {
+            self.progress.change(|state| state.replays = false);
+        } else {
+            open.next_seq = None;
+        }
+        sent
+    }
+
+    fn send(&self, queue: &SyncSender<Handed<R>>, handed: Handed<R>) -> Result<(), JournalError> {
+        queue.try_send(handed).map_err(|error| match error {
+            TrySendError::Full(_) => JournalError::Full,
+            TrySendError::Disconnected(_) => self.progress.refusal(),
+        })
     }
 
     /// Hands the only record of an event over and gives its `seq`.
@@ -198,6 +267,8 @@ impl<R> JournalWriter<R> {
 
     /// Waits until the record with this `seq` is durable. An error says that it is not and that
     /// this writer will not commit it. After `Commit` a restart shows whether it is in the file.
+    ///
+    /// Ask before a replay: that one uses the numbers of the lost records again.
     pub fn wait_durable(&self, seq: u64) -> Result<(), JournalError> {
         self.progress.wait_for(|state| {
             if state.durable_seq >= seq {
@@ -214,7 +285,9 @@ impl<R> JournalWriter<R> {
     pub fn close_behind(&self, seq: u64) -> Result<Option<u64>, JournalError> {
         let mut handover = locked(&self.handover);
         let handover = self.open(&mut handover)?;
-        let last = handover.next_seq - 1;
+        let last = handover
+            .next_seq
+            .map_or_else(|| self.durable_seq(), |next| next - 1);
         // The queue stays, and with it the thread and its connection: the last connection to the
         // database that closes brings the write-ahead log into the file, and no reader can do that.
         handover.is_closed = last == seq;
@@ -264,8 +337,10 @@ struct Progress {
 
 struct State {
     durable_seq: u64,
-    /// `None` while the thread runs.
+    /// `None` while the thread commits.
     end: Option<End>,
+    /// A replay waits or runs.
+    replays: bool,
 }
 
 #[derive(Clone)]
@@ -290,6 +365,7 @@ impl Progress {
         let state = State {
             durable_seq,
             end: None,
+            replays: false,
         };
         Self {
             state: Mutex::new(state),
@@ -314,16 +390,21 @@ impl Progress {
     }
 
     fn is_running(&self) -> bool {
-        locked(&self.state).end.is_none()
+        let state = locked(&self.state);
+        state.end.is_none() && !state.replays
     }
 
-    /// Why nothing more is taken. While the thread still runs, only a shutdown is a reason.
+    /// Why nothing more is taken. While the thread still commits and replays nothing, only a
+    /// shutdown is a reason.
     fn refusal(&self) -> JournalError {
         let state = locked(&self.state);
+        if state.replays {
+            return JournalError::Replaying;
+        }
         state.end.as_ref().unwrap_or(&End::Stopped).error()
     }
 
-    /// Waits until the thread has ended.
+    /// Waits until the thread commits nothing more.
     fn end(&self) -> End {
         self.wait_for(|state| state.end.clone())
     }
@@ -342,11 +423,17 @@ pub(crate) trait Project: Send + 'static {
     /// commit.
     fn store(&mut self, tx: &Transaction, seq: u64, record: &Self::Record) -> rusqlite::Result<()>;
 
+    /// The `seq` that a record of a replay has in the journal already. The stand-ins of the
+    /// measurement are never replayed.
+    fn stored(&self, _tx: &Transaction, _record: &Self::Record) -> rusqlite::Result<Option<u64>> {
+        Ok(None)
+    }
+
     /// The records up to `seq` are durable, and those who wait for them were told.
     fn committed(&self, _seq: u64) {}
 
-    /// The thread ends with this error, and those who wait were told. The last durable record is
-    /// `durable_seq`.
+    /// The thread commits nothing more after this error, and those who wait were told. The last
+    /// durable record is `durable_seq`.
     fn failed(&self, _durable_seq: u64, _error: JournalError) {}
 
     /// A checkpoint is due and starts now.
@@ -367,6 +454,10 @@ impl<T: FnMut(&Transaction, &Record) -> rusqlite::Result<()> + Send + 'static> P
         insert(tx, seq, record)?;
         self(tx, record)
     }
+
+    fn stored(&self, tx: &Transaction, record: &Record) -> rusqlite::Result<Option<u64>> {
+        seq_of(tx, record)
+    }
 }
 
 /// Production with a trading core that hears the answers.
@@ -378,6 +469,10 @@ impl<T: Fn(Answer) + Send + 'static> Project for Telling<T> {
     fn store(&mut self, tx: &Transaction, seq: u64, record: &Record) -> rusqlite::Result<()> {
         insert(tx, seq, record)?;
         project(tx, record)
+    }
+
+    fn stored(&self, tx: &Transaction, record: &Record) -> rusqlite::Result<Option<u64>> {
+        seq_of(tx, record)
     }
 
     fn committed(&self, seq: u64) {
@@ -396,46 +491,129 @@ struct Writer<P> {
     threshold: u32,
     /// `COMMIT_RECORDS`, or less in a test.
     limit: usize,
+    /// A replay runs.
+    replays: bool,
     progress: Arc<Progress>,
 }
 
 impl<P: Project> Writer<P> {
     /// The body of the thread. The end is published in every case, so no caller waits for ever.
-    fn work(mut self, receiver: &Receiver<Item<P::Record>>) {
-        let end = match catch_unwind(AssertUnwindSafe(|| self.run(receiver))) {
-            Ok(Ok(())) => End::Stopped,
-            Ok(Err(error)) => End::Failed(Arc::new(error)),
-            Err(_) => End::Panicked,
-        };
-        self.progress.change(|state| state.end = Some(end.clone()));
-        if !matches!(end, End::Stopped) {
+    fn work(mut self, receiver: &Receiver<Handed<P::Record>>) {
+        // It lives here, so that no failed commit takes a replay with it that waits behind it.
+        let mut replay = None;
+        loop {
+            let end = match catch_unwind(AssertUnwindSafe(|| self.run(receiver, &mut replay))) {
+                Ok(Ok(())) => End::Stopped,
+                Ok(Err(error)) => End::Failed(Arc::new(error)),
+                Err(_) => End::Panicked,
+            };
+            // One that still waits behind the failure stays.
+            let was_replay = mem::take(&mut self.replays);
+            self.progress.change(|state| {
+                state.end = Some(end.clone());
+                state.replays &= !was_replay;
+            });
+            if matches!(end, End::Stopped) {
+                return;
+            }
             let durable_seq = locked(&self.progress.state).durable_seq;
             self.project.failed(durable_seq, end.error());
+            // Every item that waited behind the failure is lost to this writer.
+            replay = replay.or_else(|| {
+                receiver.iter().find_map(|handed| match handed {
+                    Handed::Replay(replay) => Some(replay),
+                    Handed::Item(_) => None,
+                })
+            });
+            if replay.is_none() {
+                return;
+            }
         }
     }
 
-    /// Commits until the queue is closed and empty, or a commit fails.
-    fn run(&mut self, receiver: &Receiver<Item<P::Record>>) -> rusqlite::Result<()> {
-        let mut next = receiver.recv().ok();
-        while let Some(first) = next {
-            // Without the limit a steady stream of items could keep the transaction open. An item
-            // leaves the queue only when it goes into this commit.
-            let (limit, mut held) = (self.limit, first.1.len());
-            let waiting = iter::from_fn(|| {
-                if held >= limit {
-                    return None;
-                }
-                let next = receiver.try_recv().ok()?;
-                held += next.1.len();
-                Some(next)
-            });
-            self.commit(iter::once(first).chain(waiting))?;
-            next = receiver.try_recv().ok();
+    /// Commits until the queue is closed and empty, or a commit fails. `replay` comes first, and one
+    /// that is found behind an item waits there.
+    fn run(
+        &mut self,
+        receiver: &Receiver<Handed<P::Record>>,
+        replay: &mut Option<Replay<P::Record>>,
+    ) -> rusqlite::Result<()> {
+        let mut next = replay.take().map(Handed::Replay);
+        next = next.or_else(|| receiver.recv().ok());
+        while let Some(handed) = next {
+            match handed {
+                Handed::Item(first) => self.commit_waiting(first, receiver, replay)?,
+                Handed::Replay(replay) => self.replay(replay)?,
+            }
+            next = replay.take().map(Handed::Replay);
+            next = next.or_else(|| receiver.try_recv().ok());
             if next.is_none() {
                 self.checkpoint_when_due();
                 next = receiver.recv().ok();
             }
         }
+        Ok(())
+    }
+
+    /// Commits this item and those that wait behind it, up to the limit or to a replay, which is a
+    /// commit of its own.
+    fn commit_waiting(
+        &mut self,
+        first: Item<P::Record>,
+        receiver: &Receiver<Handed<P::Record>>,
+        replay: &mut Option<Replay<P::Record>>,
+    ) -> rusqlite::Result<()> {
+        // Without the limit a steady stream of items could keep the transaction open. An item
+        // leaves the queue only when it goes into this commit.
+        let (limit, mut held) = (self.limit, first.1.len());
+        let waiting = iter::from_fn(|| {
+            if held >= limit {
+                return None;
+            }
+            match receiver.try_recv().ok()? {
+                Handed::Item(item) => {
+                    held += item.1.len();
+                    Some(item)
+                }
+                Handed::Replay(found) => {
+                    *replay = Some(found);
+                    None
+                }
+            }
+        });
+        self.commit(iter::once(first).chain(waiting))
+    }
+
+    /// One transaction for all of them, behind the last row that is really there: a commit can be
+    /// stored although it returned an error, so `durable_seq` does not say it.
+    fn replay(&mut self, Replay { records, done }: Replay<P::Record>) -> rusqlite::Result<()> {
+        self.replays = true;
+        let immediate = TransactionBehavior::Immediate;
+        let tx = self.db.transaction_with_behavior(immediate)?;
+        let mut last = last_seq(&tx)?;
+        let mut seqs = Vec::with_capacity(records.len());
+        for record in &records {
+            // Inside this transaction, so a record that stands twice in the replay is found too.
+            let seq = match self.project.stored(&tx, record)? {
+                Some(seq) => seq,
+                None => {
+                    last += 1;
+                    self.project.store(&tx, last, record)?;
+                    last
+                }
+            };
+            seqs.push(seq);
+        }
+        tx.commit()?;
+        self.progress.change(|state| {
+            *state = State {
+                durable_seq: last,
+                end: None,
+                replays: false,
+            }
+        });
+        self.replays = false;
+        done(Replayed { seqs });
         Ok(())
     }
 
@@ -506,6 +684,12 @@ fn last_seq(db: &Connection) -> rusqlite::Result<u64> {
     db.query_row(sql, [], |row| row.get(0))
 }
 
+fn seq_of(tx: &Transaction, record: &Record) -> rusqlite::Result<Option<u64>> {
+    let sql = "SELECT seq FROM journal WHERE event_id = ?1";
+    tx.query_row(sql, [record.event_id.as_bytes()], |row| row.get(0))
+        .optional()
+}
+
 pub(crate) fn next_stream_seq(tx: &Transaction, stream: &str) -> rusqlite::Result<u64> {
     let next = "SELECT coalesce(max(stream_seq), 0) + 1 FROM journal WHERE stream = ?1";
     tx.query_row(next, [stream], |row| row.get(0))
@@ -550,8 +734,16 @@ impl Row<'_> {
         let kind = EventType::from_row(self.event_type, self.schema_version)?;
         let event = match (kind, self.schema_version) {
             // It ends before the sells that are too many, so it is read as one that names none.
+            (EventType::ProtectionChanged, 1) => {
+                let payload = with_a_time_that_can_lack(self.payload)?;
+                decoded(kind, &[&payload[..], &[0]].concat())?
+            }
+            (EventType::ProtectionChanged, 2) => {
+                decoded(kind, &with_a_time_that_can_lack(self.payload)?)?
+            }
             // The one of a shield ends before the word that its excursion is whole, so it is not.
-            (EventType::ProtectionChanged | EventType::ShieldStateChanged, 1) => {
+            // The one of an order ends before the word on the list, so nobody recorded that.
+            (EventType::ShieldStateChanged | EventType::OrderCreated, 1) => {
                 decoded(kind, &[self.payload, &[0]].concat())?
             }
             _ => decoded(kind, self.payload)?,
@@ -639,6 +831,19 @@ pub(crate) fn checked_row<T>(
     Ok(right.then(|| then(&stored)))
 }
 
+/// A record of protection as version 3 writes it. Before that the time of the next slow try was
+/// always there, so nothing said whether it is.
+fn with_a_time_that_can_lack(payload: &[u8]) -> Result<Vec<u8>, postcard::Error> {
+    const SLOW_RETRY: u8 = 7;
+    let (_, state) = postcard::take_from_bytes::<AllocationId>(payload)?;
+    let Some(after) = state.strip_prefix(&[SLOW_RETRY]) else {
+        return Ok(payload.to_vec());
+    };
+    let (_, time) = postcard::take_from_bytes::<OrderId>(after)?;
+    let before = payload.strip_suffix(time).unwrap_or(payload);
+    Ok([before, &[1], time].concat())
+}
+
 /// Reads a whole payload. Bytes that are left over are an error.
 pub(crate) fn decoded(kind: EventType, payload: &[u8]) -> Result<Event, RecordError> {
     let mut from = postcard::Deserializer::from_bytes(payload);
@@ -698,10 +903,12 @@ pub enum JournalError {
     Open(OpenError),
     /// The system did not start the thread.
     Thread(io::Error),
-    /// A commit failed, and the writer has ended.
+    /// A commit failed. The writer takes nothing more but a replay.
     Commit(Arc<rusqlite::Error>),
-    /// The thread panicked, and the writer has ended.
+    /// The thread panicked. The writer takes nothing more but a replay.
     Panicked,
+    /// A replay waits or runs, and until it is done nothing else is taken.
+    Replaying,
     /// The writer was shut down.
     Stopped,
     /// So many items wait that this one was not taken. The writer goes on.
@@ -716,6 +923,7 @@ impl fmt::Display for JournalError {
             Self::Thread(error) => write!(f, "cannot start the journal writer: {error}"),
             Self::Commit(error) => write!(f, "the journal commit failed: {error}"),
             Self::Panicked => f.write_str("the journal writer panicked"),
+            Self::Replaying => f.write_str("the journal writer has a replay to finish first"),
             Self::Stopped => f.write_str("the journal writer is stopped"),
             Self::Full => {
                 f.write_str("the queue of the journal writer is full, and it took nothing of this")
@@ -729,10 +937,13 @@ impl std::error::Error for JournalError {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::projection::testing::trading::created;
     use intellect_core::event::{
-        ConfigCause, ConfigChange, ConfigVersionApplied, OwnerProfileChanged, Stream, WaitsFor,
+        ConfigCause, ConfigChange, ConfigVersionApplied, OrderCreated, OwnerProfileChanged, Stream,
+        WaitsFor,
     };
     use intellect_core::id::CommandId;
+    use intellect_core::trading_types::ProtectionState;
     use proptest::collection::vec;
     use proptest::prelude::*;
     use rusqlite::types::Value;
@@ -770,6 +981,7 @@ mod tests {
                 project,
                 threshold: u32::MAX,
                 limit,
+                replays: false,
                 progress: Arc::new(Progress::new(0)),
             }
         }
@@ -902,10 +1114,10 @@ mod tests {
     ) -> rusqlite::Result<()> {
         let (sender, receiver) = sync_channel(items.len());
         for numbers in items {
-            sender.send(item(numbers.clone())).unwrap();
+            sender.send(Handed::Item(item(numbers.clone()))).unwrap();
         }
         drop(sender);
-        writer.run(&receiver)
+        writer.run(&receiver, &mut None)
     }
 
     /// The same with items of one record.
@@ -1028,6 +1240,25 @@ mod tests {
         // What was handed over before is stored all the same.
         writer.shutdown().unwrap();
         assert_eq!(committed(&temp), [vec![1, 2, 3], vec![1, 2, 3]]);
+    }
+
+    /// A journal that has had its last record takes no replay, and one that replays is not closed.
+    #[test]
+    fn no_replay_follows_the_last_record_and_the_end_of_a_replay_can_be_the_last() {
+        let temp = Temp::new("close-replay");
+        let writer = JournalWriter::start_with(&temp.0, u32::MAX, 4, mark).unwrap();
+        let (done, replayed) = channel();
+        let done = move |it: Replayed| done.send(it.seqs().to_vec()).unwrap();
+        writer.replay(vec![record(1), record(2)], done).unwrap();
+        assert_eq!(replayed.recv().unwrap(), [1, 2]);
+        while matches!(writer.close_behind(1), Err(JournalError::Replaying)) {}
+        // Nobody was given a number since. The last record is that of the replay.
+        assert_eq!(writer.close_behind(1).unwrap(), Some(2));
+        assert_eq!(writer.close_behind(2).unwrap(), None);
+        let stopped = "the journal writer is stopped";
+        assert_error(writer.replay(vec![record(3)], |_| ()), stopped);
+        writer.shutdown().unwrap();
+        assert_eq!(committed(&temp), [vec![1, 2], vec![1, 2]]);
     }
 
     /// The disk hangs: whoever asks for the end is answered at once.
@@ -1268,6 +1499,46 @@ mod tests {
         assert_eq!(row(None, Some(&id)), 0xe956_343d);
     }
 
+    /// ADR-0057: an order from before the word on the list does not say that the list was there.
+    #[test]
+    fn a_record_of_an_order_of_the_first_version_says_nothing_about_the_list() {
+        let id = uuid(1);
+        let read = |schema_version, payload: &[u8]| {
+            let row = Row {
+                seq: 1,
+                event_id: &id,
+                stream: "acct:sim:SIM1:paper",
+                stream_seq: 1,
+                event_type: 4,
+                schema_version,
+                ts_ns: 1_000,
+                mono_ns: -5,
+                causation_id: None,
+                correlation_id: None,
+                idempotency_key: &[9; 32],
+                payload,
+            };
+            row.record().map(|record| record.event)
+        };
+        let of = |without_list| {
+            Event::OrderCreated(OrderCreated {
+                without_list,
+                ..created()
+            })
+        };
+        for (known, word) in [
+            (None, &b"\x00"[..]),
+            (Some(false), b"\x01\x00"),
+            (Some(true), b"\x01\x01"),
+        ] {
+            let today = encoded(&of(known)).unwrap();
+            let first = today.strip_suffix(word).unwrap();
+            assert_eq!(read(2, &today), Ok(of(known)));
+            assert_eq!(read(1, first), Ok(of(None)));
+            assert!(matches!(read(2, first), Err(RecordError::Payload(_))));
+        }
+    }
+
     /// 10 §2: a record of a shield from before the word that its excursion is whole does not say
     /// that it is.
     #[test]
@@ -1314,32 +1585,8 @@ mod tests {
     /// of them.
     #[test]
     fn a_record_of_protection_of_the_first_version_is_read_with_no_overlap() {
-        let first = [
-            &b"\x0esim:paper:SIM1\x00\x18SPXW:SPX:20261112:5900:C"[..], // the contract
-            &uuid(5),                                                   // the trade
-            b"\x03\x04\x03\x02",                                        // COVERED and what counts
-            b"\x00\x00\x00\x00",                                        // no target and no exit
-            b"\x00",                                                    // no adjustment
-        ]
-        .concat();
-        let id = uuid(1);
-        let read = |schema_version, payload: &[u8]| {
-            let row = Row {
-                seq: 1,
-                event_id: &id,
-                stream: "acct:sim:SIM1:paper",
-                stream_seq: 1,
-                event_type: 23,
-                schema_version,
-                ts_ns: 1_000,
-                mono_ns: -5,
-                causation_id: None,
-                correlation_id: None,
-                idempotency_key: &[9; 32],
-                payload,
-            };
-            row.record().map(|record| record.event)
-        };
+        let first = protected(b"\x03"); // COVERED
+        let read = protection_in;
         let Ok(Event::ProtectionChanged(changed)) = read(1, &first) else {
             panic!("version 1 is not read");
         };
@@ -1351,6 +1598,67 @@ mod tests {
         assert_eq!(read(2, &second), Ok(Event::ProtectionChanged(changed)));
         assert!(matches!(read(2, &first), Err(RecordError::Payload(_))));
         assert_eq!(read(1, &second), Err(RecordError::LeftOver(1)));
+    }
+
+    /// 10 §3: a record from before the time of the next slow try could lack keeps its time.
+    #[test]
+    fn a_record_of_a_slow_retry_of_an_earlier_version_keeps_its_time() {
+        let state = |time: &[u8]| [b"\x07", &uuid(6)[..], time].concat();
+        let time = b"\x80\xd0\xac\xf3\x0e";
+        let retried = |next_try| ProtectionState::SlowRetry {
+            after: OrderId::from_bytes(uuid(6)).unwrap(),
+            next_try,
+        };
+        let read = |version, payload: &[u8]| match protection_in(version, payload) {
+            Ok(Event::ProtectionChanged(changed)) => Ok(changed.state),
+            other => Err(format!("{other:?}")),
+        };
+        let first = protected(&state(time));
+        let second = [&first[..], b"\x00"].concat();
+        let at = Some(TsNs(2_000_000_000));
+        assert_eq!(read(1, &first), Ok(retried(at)));
+        assert_eq!(read(2, &second), Ok(retried(at)));
+        // Today a byte before it says whether it is there.
+        let named = [
+            &protected(&state(&[b"\x01", &time[..]].concat()))[..],
+            b"\x00",
+        ]
+        .concat();
+        assert_eq!(read(3, &named), Ok(retried(at)));
+        let without = [&protected(&state(b"\x00"))[..], b"\x00"].concat();
+        assert_eq!(read(3, &without), Ok(retried(None)));
+        assert!(read(2, &named).is_err());
+    }
+
+    /// The payload of a record of protection in this state, up to the adjustments.
+    fn protected(state: &[u8]) -> Vec<u8> {
+        [
+            &b"\x0esim:paper:SIM1\x00\x18SPXW:SPX:20261112:5900:C"[..], // the contract
+            &uuid(5),                                                   // the trade
+            state,
+            b"\x04\x03\x02",     // what counts
+            b"\x00\x00\x00\x00", // no target and no exit
+            b"\x00",             // no adjustment
+        ]
+        .concat()
+    }
+
+    fn protection_in(schema_version: u16, payload: &[u8]) -> Result<Event, RecordError> {
+        let row = Row {
+            seq: 1,
+            event_id: &uuid(1),
+            stream: "acct:sim:SIM1:paper",
+            stream_seq: 1,
+            event_type: 23,
+            schema_version,
+            ts_ns: 1_000,
+            mono_ns: -5,
+            causation_id: None,
+            correlation_id: None,
+            idempotency_key: &[9; 32],
+            payload,
+        };
+        row.record().map(|record| record.event)
     }
 
     #[test]
@@ -1581,6 +1889,144 @@ mod tests {
         writer.wait_durable(2).unwrap();
     }
 
+    /// Hands a replay over and gives what hears of its end.
+    fn replay(writer: &JournalWriter, numbers: Range<u64>) -> Receiver<Vec<u64>> {
+        let (done, seqs) = channel();
+        let done = move |replayed: Replayed| done.send(replayed.seqs).unwrap();
+        writer.replay(numbers.map(record).collect(), done).unwrap();
+        seqs
+    }
+
+    const REPLAYING: &str = "the journal writer has a replay to finish first";
+
+    #[test]
+    fn a_replay_waits_for_the_commit_that_hangs_and_nothing_passes_it() {
+        for returns in [true, false] {
+            let temp = Temp::new(&format!("replay-hangs-{returns}"));
+            let (writer, at, word) = gated(&temp, 9, 1);
+            writer.append(record(1)).unwrap();
+            assert_eq!(next(&at), 1);
+            // Both are kept in memory too, so the replay brings them again.
+            writer.append(record(2)).unwrap();
+            let calls = || {
+                let seqs = replay(&writer, 1..4);
+                let refused = [
+                    writer.append(record(9)).unwrap_err(),
+                    writer.replay(vec![], drop).unwrap_err(),
+                ];
+                (seqs, refused.map(|error| error.to_string()))
+            };
+            let (seqs, refused) = while_it_stands_still(calls, || word.send(returns).unwrap());
+            assert_eq!(refused, [REPLAYING; 2]);
+            if !returns {
+                // The commit failed, and with it all that waited but the replay.
+                word.send(true).unwrap();
+            }
+            let seqs = seqs.recv_timeout(Duration::from_secs(60)).unwrap();
+            assert_eq!(seqs, [1, 2, 3], "{returns}");
+            assert_eq!(writer.append(record(4)).unwrap(), 4);
+            writer.shutdown().unwrap();
+            assert_eq!(committed(&temp), [[1, 2, 3, 4]; 2]);
+        }
+    }
+
+    /// The commit takes what waits, finds the replay behind it, and fails at its last step.
+    #[test]
+    fn a_replay_outlives_the_commit_that_fails_before_it() {
+        let temp = Temp::new("replay-outlives");
+        let (reached, at) = channel();
+        let (word, wait) = channel::<()>();
+        let mut is_first = true;
+        let project = move |tx: &Transaction, record: &Record| {
+            if std::mem::take(&mut is_first) {
+                reached.send(1).unwrap();
+                let _ = wait.recv();
+                // An audit line without its version. SQLite looks at it only at the COMMIT.
+                tx.execute_batch(
+                    "PRAGMA defer_foreign_keys = ON; \
+                     INSERT INTO config_audit VALUES (8, 'a', '1', '2', 5, NULL, NULL, 0)",
+                )?;
+            }
+            mark(tx, record)
+        };
+        let writer = JournalWriter::start_with(&temp.0, 0, 9, project).unwrap();
+        writer.append(record(1)).unwrap();
+        assert_eq!(next(&at), 1);
+        let seqs = replay(&writer, 1..3);
+        drop(word);
+        assert_eq!(seqs.recv_timeout(Duration::from_secs(60)).unwrap(), [1, 2]);
+        assert_eq!(writer.append(record(3)).unwrap(), 3);
+        writer.shutdown().unwrap();
+        assert_eq!(committed(&temp), [[1, 2, 3]; 2]);
+    }
+
+    /// A commit can return an error and be stored all the same (ADR-0040).
+    #[test]
+    fn a_replay_goes_behind_the_last_row_that_is_really_there() {
+        let temp = Temp::new("replay-stored");
+        let (writer, at, word) = gated(&temp, 9, 1);
+        writer.append(record(1)).unwrap();
+        assert_eq!(next(&at), 1);
+        word.send(false).unwrap();
+        assert_error(writer.wait_durable(1), REFUSED);
+        let mut other = temp.reader();
+        let tx = other.transaction().unwrap();
+        insert(&tx, 1, &record(1)).unwrap();
+        mark(&tx, &record(1)).unwrap();
+        tx.commit().unwrap();
+
+        assert_eq!(writer.durable_seq(), 0);
+        let seqs = replay(&writer, 1..3).recv().unwrap();
+        assert_eq!(seqs, [1, 2]);
+        assert_eq!(writer.durable_seq(), 2);
+        writer.shutdown().unwrap();
+        assert_eq!(committed(&temp), [[1, 2]; 2]);
+    }
+
+    #[test]
+    fn a_replay_is_one_commit_however_long_it_is() {
+        let temp = Temp::new("replay-long");
+        let (seen, durable) = channel();
+        let reader = Mutex::new(None);
+        let gate = move |tx: &Transaction, record: &Record| {
+            mark(tx, record)?;
+            let mut reader = reader.lock().unwrap();
+            let path = tx.path().unwrap();
+            let reader = reader.get_or_insert_with(|| Connection::open(path).unwrap());
+            if number(record) == 1_500 {
+                seen.send(numbers(reader, SEQS)).unwrap();
+            }
+            Ok(())
+        };
+        let writer = JournalWriter::start_with(&temp.0, u32::MAX, 9, gate).unwrap();
+        let seqs = replay(&writer, 1..1_501).recv().unwrap();
+        assert_eq!(seqs, (1..1_501).collect::<Vec<_>>());
+        // At its last record none of them could be read.
+        assert_eq!(durable.recv().unwrap(), [0; 0]);
+        writer.shutdown().unwrap();
+        assert_eq!(committed(&temp)[1].len(), 1_500);
+    }
+
+    #[test]
+    fn a_writer_whose_projection_panicked_takes_a_replay() {
+        let temp = Temp::new("replay-panic");
+        let mut panics = true;
+        let writer =
+            JournalWriter::start_with(&temp.0, 0, 9, move |tx: &Transaction, record: &_| {
+                if std::mem::take(&mut panics) {
+                    panic!("a projection panics in this test");
+                }
+                mark(tx, record)
+            })
+            .unwrap();
+        writer.append(record(1)).unwrap();
+        assert_error(writer.wait_durable(1), "the journal writer panicked");
+        assert_eq!(replay(&writer, 1..2).recv().unwrap(), [1]);
+        writer.wait_durable(1).unwrap();
+        writer.shutdown().unwrap();
+        assert_eq!(committed(&temp), [[1]; 2]);
+    }
+
     /// The text of the error leaves it out. The test is here because the log is.
     #[test]
     fn the_log_says_what_the_check_of_a_start_found() {
@@ -1714,7 +2160,7 @@ mod tests {
         let (queue, _) = sync_channel(1);
         let writer = JournalWriter {
             handover: Mutex::new(Some(Handover {
-                next_seq: 1,
+                next_seq: None,
                 queue,
                 is_closed: false,
             })),
@@ -1803,10 +2249,11 @@ mod tests {
         let writer = JournalWriter::start_telling(&temp.0, CHECKPOINT_THRESHOLD, tell).unwrap();
         writer.append(record(2)).unwrap();
         let panicked = "the journal writer panicked";
-        let answers: Vec<_> = told.iter().collect();
-        assert_eq!(answers, [(2, panicked.to_owned())]);
+        assert_error(writer.wait_durable(3), panicked);
         assert_error(writer.shutdown(), panicked);
         drop(writer);
+        let answers: Vec<_> = told.iter().collect();
+        assert_eq!(answers, [(2, panicked.to_owned())]);
         assert_eq!(logged().len(), 1);
     }
 
@@ -1907,13 +2354,13 @@ mod tests {
         seen: Arc<Mutex<Vec<u64>>>,
         fails_at: u64,
         later: std::vec::IntoIter<Range<u64>>,
-        queue: Option<SyncSender<Item<Record>>>,
+        queue: Option<SyncSender<Handed<Record>>>,
     }
 
     impl Watch {
         fn next_arrives(&mut self) {
             if let (Some(queue), Some(numbers)) = (&self.queue, self.later.next()) {
-                queue.send(item(numbers)).unwrap();
+                queue.send(Handed::Item(item(numbers))).unwrap();
             } else {
                 // The end of the items is the end of the queue.
                 self.queue = None;
@@ -1979,7 +2426,7 @@ mod tests {
             let mut writer = temp.writer(limit, watch);
             // A cut of the power is not tried here, and this saves the time of the syncs.
             writer.db.pragma_update(None, "synchronous", "OFF").unwrap();
-            let result = writer.run(&receiver);
+            let result = writer.run(&receiver, &mut None);
 
             prop_assert_eq!(result.is_err(), fails_at <= last);
             let seen = seen.lock().unwrap();
@@ -2010,11 +2457,12 @@ mod tests {
         let mut first = 1;
         for size in sizes {
             let numbers = first..first + size;
-            queue.send((first, numbers.collect())).unwrap();
+            let item = (first, numbers.collect());
+            queue.send(Handed::Item(item)).unwrap();
             first += size;
         }
         drop(queue);
-        writer.run(&receiver).unwrap();
+        writer.run(&receiver, &mut None).unwrap();
         let end = |what: String| {
             let (end, _) = what.strip_prefix("committed ")?.split_once(',')?;
             end.parse().ok()
@@ -2138,7 +2586,7 @@ mod tests {
     fn no_checkpoint_starts_while_a_record_waits() {
         let temp = Temp::new("idle");
         let (sender, receiver) = sync_channel(1);
-        sender.send(item(1..2)).unwrap();
+        sender.send(Handed::Item(item(1..2))).unwrap();
         let mut sender = Some(sender);
         let (seen, at) = channel();
         let reader = temp.reader();
@@ -2147,12 +2595,12 @@ mod tests {
             seen.send(wal(&reader)).unwrap();
             // The second record arrives during the first commit.
             if let Some(sender) = sender.take() {
-                sender.send(item(2..3)).unwrap();
+                sender.send(Handed::Item(item(2..3))).unwrap();
             }
             Ok(())
         });
         writer.threshold = 0;
-        writer.run(&receiver).unwrap();
+        writer.run(&receiver, &mut None).unwrap();
 
         // What the second commit found.
         let (frames, checkpointed) = at.try_iter().nth(1).unwrap();
@@ -2212,9 +2660,9 @@ mod tests {
             writer.threshold = threshold;
             let (sender, receiver) = sync_channel(numbers.len());
             let items = numbers.iter().map(|number| (*number, vec![*number]));
-            items.for_each(|item| sender.send(item).unwrap());
+            items.for_each(|item| sender.send(Handed::Item(item)).unwrap());
             drop(sender);
-            writer.run(&receiver).unwrap();
+            writer.run(&receiver, &mut None).unwrap();
             at.try_iter().collect()
         };
         let expected = [

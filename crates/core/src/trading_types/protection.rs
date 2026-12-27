@@ -32,7 +32,8 @@ pub enum ProtectionState {
     SlowRetry {
         /// The order that failed. Its own record says why.
         after: OrderId,
-        next_try: TsNs,
+        /// `None` when nothing has set a time for it.
+        next_try: Option<TsNs>,
     },
     /// The venue rejects such an order for good. Only other terms lead on.
     CannotPlace {

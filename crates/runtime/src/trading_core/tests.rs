@@ -3,6 +3,7 @@
 
 pub(crate) mod bench;
 mod exits;
+mod link;
 mod planned_stop;
 mod release;
 
@@ -23,8 +24,8 @@ use intellect_core::num::Qty;
 use intellect_core::scope::ExecKey;
 use intellect_core::signal_types::{Decision, Gate, OrderPrice, Outcome, Verdict};
 use intellect_core::trading_types::{
-    EntryKind, ExecutionReport, OrderLookup, OrderMark, OrderPurpose, OrderState, PlatformMode,
-    RejectClass, ReportedContract, ReportedIds, StopExit,
+    ConnectionChange, EntryKind, ExecutionReport, OrderLookup, OrderMark, OrderPurpose, OrderState,
+    PlatformMode, RejectClass, ReportedContract, ReportedIds, StopExit,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, TryRecvError, channel};
@@ -628,7 +629,13 @@ fn t_fsm_227_what_the_market_does_before_the_judgement_ends_the_proposal_too() {
     ];
     for (change, gate, reason) in changes {
         let mut bench = Bench::new();
-        bench.core.world.is_connected = gate != Gate::VenueReady;
+        if gate == Gate::VenueReady {
+            bench
+                .core
+                .world
+                .link
+                .hears(&ConnectionChange::HeartbeatLate);
+        }
         let offer = bench.offer(CALL);
         let mut state = option((CALL, "3.70", "3.80"));
         change(&mut state);
@@ -1231,9 +1238,8 @@ fn what_is_open_counts_from_the_first_record_of_its_order_on() {
     assert!(!open(&mut bench).1);
     bench.venue.lock().broker.connect(None);
     bench.lap();
-    assert!(bench.core.world.is_connected);
-    assert!(!open(&mut bench).1);
-    code(&bench.propose(OTHER));
+    // The simulator has answered everything in that lap.
+    assert!(open(&mut bench).1);
 }
 
 #[test]
@@ -1276,7 +1282,7 @@ fn in_dry_run() -> (Bench, AccountRef, AccountRef) {
         Seat::new(Account::new(run.clone()), since),
         Seat::dry(Account::new(dry.clone()), run.clone(), since),
     ];
-    setup.parts.agrees = [run.clone(), dry.clone()].into();
+    setup.parts.agrees = [run.clone()].into();
     let bench = setup.begin();
     bench.dry_run(true);
     (bench, run, dry)

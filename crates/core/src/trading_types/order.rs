@@ -111,7 +111,7 @@ pub struct OrderTerms {
     pub time_in_force: TimeInForce,
 }
 
-/// Why an order exists. An entry has no mark, and every other order has one.
+/// Why an order exists. A sell that the engine decided has its mark.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum OrderPurpose {
     Entry,
@@ -119,6 +119,8 @@ pub enum OrderPurpose {
     Protect(OrderMark),
     /// It belongs to an exit that runs.
     Exit(OrderMark),
+    /// It had the engine's own mark and no record, so nobody knows (13 §1, ADR-0057).
+    Unknown,
 }
 
 closed_enum! {

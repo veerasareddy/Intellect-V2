@@ -299,12 +299,18 @@ A gate that ends SKIP stops the Decision exactly as a FAIL does (§10). The `Tra
 the contract, the direction, the entry and exit terms, the strategy and scanner ids and versions,
 the config version and the market snapshot. It holds no quantity and no risk claim (REQ-RSK-001).
 
+**A proposal does not wait long (ADR-0057).** A `TradeProposal` that is not yet judged `risk.intent_ttl_ms` after it was made ends
+with `PROPOSAL_TOO_OLD`. The time counts by the wall clock and by the clock that is never set back (05 §3), and the first of
+them that says "over" ends it; a wall clock that stands before the moment of the proposal says so too. The approval has the same
+time again (30 §1). So an entry can leave at most twice `risk.intent_ttl_ms` after its proposal, about four seconds with the
+shipped value. The age of a quote is counted by the same two clocks.
+
 **After the proposal.** These gates are recorded in the same Decision record. They are defined
 where their judge is defined, not here:
 
 | Judge | Gates | Ends in | Defined in |
 |---|---|---|---|
-| Trading core | The strategy and scanner versions are ACTIVE in the plan it holds (`STRATEGY_NOT_ACTIVE`, `SCANNER_NOT_ACTIVE`); the strategy version is approved for live entries, else it runs in Dry Run (`STRATEGY_NOT_LIVE_APPROVED`) | — | §9.5, 16 §8 |
+| Trading core | The proposal is not too old (`PROPOSAL_TOO_OLD`, ADR-0057); the strategy and scanner versions are ACTIVE in the plan it holds (`STRATEGY_NOT_ACTIVE`, `SCANNER_NOT_ACTIVE`); the strategy version is approved for live entries, else it runs in Dry Run (`STRATEGY_NOT_LIVE_APPROVED`) | — | §9.5, 16 §8 |
 | RiskAuthority | Sizing, bounds, risk rails, the plan step (`SIZE_BELOW_ONE_CONTRACT` and `PLAN_CAPITAL_UNKNOWN` end the Decision as NO_TRADE), reservation | `ApprovedIntent` | 30 §3 to §5 |
 | AccountAuthority | Mode and route, quote qualification, price band, venue readiness, an unexpired intent; and that the open liquidation window would not sell the position at once (13 §5d, ADR-0041) (`ENTRIES_DISABLED`, `VENUE_NOT_READY`, `EXPOSURE_RECONCILING`, `TRADE_WINDOW_CLOSED`) | Order | 16, REQ-API-009 |
 
@@ -326,6 +332,9 @@ conditions:
 | Minimum bars | 200 | INSUFFICIENT_DATA `bars:N/200` with evidence `contract_not_in_cache` or `subscribed_but_only_N_bars` |
 | Last bar age (RTH) | ≤ 10 min | INSUFFICIENT_DATA `last_bar_age` |
 | Fresh bars from current session | ≥ 8 | INSUFFICIENT_DATA `fresh_bars` |
+
+The history of a strike counts as ready with the smallest minimum of bars among the ACTIVE strategies whose Confirm is on, and with the
+shipped 200 when there is none. A strategy whose Confirm is off does not count, because nothing reads its number (ADR-0057).
 
 **Conditions.** The gate's preset is OFF, STANDARD, STRICT or CUSTOM, with the preset rules of
 §3. Each condition names its own time frame: 2m, 5m or 15m. The presets use 2m.
@@ -555,7 +564,7 @@ change, because the check compares versions.
 | A signal in the signal pipeline, not yet a proposal | Its proposal arrives after the swap and is refused: its strategy or scanner version is not in the plan | plan check |
 | A `TradeProposal` that arrived **before** the swap | Judged under the old plan; if approved it becomes an order with its own ConfigReceipt and a durable record | queue order |
 | A `TradeProposal` that arrives **after** the swap | Refused with the first reason that applies: `STRATEGY_NOT_ACTIVE` or `SCANNER_NOT_ACTIVE`. This includes a version that was edited since the signal. A SUPPRESSED Decision is recorded | plan check |
-| An entry order that already exists | It follows the order state machine (08). The unfilled entry of a paused or archived strategy is cancelled; one not yet sent is cancelled with no venue message. The entry of a strategy that was only edited is left to work under its own ConfigReceipt | order state machine |
+| An entry order that already exists | It follows the order state machine (08). The unfilled entry of a paused or archived strategy is cancelled; one not yet sent is cancelled with no venue message. That is about the strategy: a scanner that is paused after the order was approved does not end it (ADR-0057). The entry of a strategy that was only edited is left to work under its own ConfigReceipt | order state machine |
 | A fill arrives for a cancelled or cancel-pending entry | A normal late fill (08 LATE_FILL_WATCH): booked and protected under the ConfigReceipt of its own decision. The trade runs to closure (§9.7) | broker execution |
 Protection, exits, cancels and Shields are not entries and are never blocked by any of this
 (REQ-SIG-012, REQ-SAF-004).
@@ -595,6 +604,29 @@ strategy's trades are still open.
 validated as a whole before apply (REQ-CFG-007). A strategy version it would restore that names
 an ARCHIVED scanner is refused with `DEFINITION_ARCHIVED` and the list; the owner changes the
 scanner list or restores the scanner first.
+
+**What a rollback brings back (ADR-0057).** The scanners and strategies of the last plan that was activated while version N, or an
+earlier one, was the latest. For each of them, as it stands today:
+
+| Today | What happens |
+|---|---|
+| The same body is in force. The name and the number of the catalogue do not count as a difference | Nothing |
+| ACTIVE or PAUSED with another body | A new version with the body of then, cause `ROLLBACK`. PAUSED stays PAUSED. A new strategy version has no live approval |
+| DRAFT, because it was archived and restored since, and nobody has edited it | The body of then becomes its saved draft. It is not applied |
+| A draft waits beside the applied version, or somebody has edited a restored one | It stays out with `DRAFT_WAITS`, because the draft would be lost |
+| ARCHIVED, or a strategy that names an archived scanner | It stays out with `DEFINITION_ARCHIVED` |
+
+What is there today and was not in that plan stays as it is. What stays out is named in the answer of the check and in the outcome, and
+in no record.
+- **All that comes back is judged together,** by the rules of an apply: today's catalogue, today's capacity, and the scanner that would
+  move a strategy of today to another instrument or side (§9.5). When one body fails, the whole rollback is refused with the reason.
+- **By today's limits.** That holds also when the rollback itself brings a higher limit back. Then it takes two steps.
+- A rollback that changes no setting and brings a definition back makes a version all the same (19 §4).
+
+**What an import brings (ADR-0057).** A body that was once applied here under the same id comes back like that, with the cause
+`IMPORT`. Every other one comes as a DRAFT and has to pass validate, preview and apply. An id that was never used here becomes a new
+DRAFT with the origin `IMPORT`; an id that does not have the form of one of Intellect's own stays out. Archived ones and waiting
+drafts stay out as in a rollback.
 **Resurrection is impossible by construction.**
 - The lifecycle state is its own journaled record. Config values never contain ARCHIVED, so a
   rollback, an import or an app update restoring old config values cannot set a definition ACTIVE.
@@ -630,7 +662,8 @@ Before the owner confirms an archive, the Studio shows what the engine reports a
 with the dependencies query (19):
 - the strategies that reference a scanner, which is the list that would refuse the archive (§9.6);
 - alert routes that name the definition;
-- for a strategy, its open trades and working orders, with counts and exposure;
+- for a strategy, its open trades and working orders, with counts and exposure: the money at risk in the open trades, by the ledger
+  (19 §4, ADR-0057);
 - the history that remains readable (Decisions, trades, versions).
 The list is information, not a token. The engine judges the archive command against the state it
 holds when the command is applied, never against what the UI showed. If the state changed in

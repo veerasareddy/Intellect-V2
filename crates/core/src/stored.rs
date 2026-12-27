@@ -128,7 +128,7 @@ mod tests {
             Shield: "RAPID DAY";
             Side: "BUY SELL";
             OrderType: "LMT MKT";
-            OrderRole: "ENTRY PROTECT EXIT LEG";
+            OrderRole: "ENTRY PROTECT EXIT LEG UNKNOWN";
             Structure: "SINGLE CREDIT_SPREAD DEBIT_SPREAD IRON_CONDOR STRADDLE STRANGLE";
             FeedQuality: "WARMING LIVE STALE DOWN RECOVERING";
             BarOrigin: "live vendor_hist snapshot";

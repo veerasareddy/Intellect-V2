@@ -173,6 +173,7 @@ impl Station {
                 fee_report: Duration::from_secs(30 * 60),
                 unknown_min_settle: Duration::from_secs(60),
                 settlement_report: Duration::from_secs(24 * 3_600),
+                reconcile: Duration::from_secs(5),
             },
         };
         let account = self.account.take().unwrap();

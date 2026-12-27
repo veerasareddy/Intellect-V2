@@ -2,7 +2,7 @@
 //! the core has seen it durable. Then the command is released or withdrawn, once.
 
 use super::entry::Terms;
-use super::{Core, Fault, World};
+use super::{Core, Fault, World, halted};
 use crate::mode_controller::Action;
 use intellect_core::event::{Event, Record, Stream};
 use intellect_core::id::{EventId, OrderId};
@@ -17,6 +17,7 @@ use trading::risk::Now;
 pub(super) struct Held {
     pub record: EventId,
     account: AccountRef,
+    order_id: OrderId,
     /// `None`: the journal had no room for it yet.
     pub seq: Option<u64>,
     /// The order, when the command is to place a new one.
@@ -41,15 +42,18 @@ impl Held {
         let Stream::Account(account) = &record.stream else {
             return None;
         };
-        let leaves = match &record.event {
-            Event::OrderCreated(created) if created.purpose == OrderPurpose::Entry => {
-                Leaves::Entry(terms.take())
-            }
+        let (order_id, leaves) = match &record.event {
+            Event::OrderCreated(created) => match created.purpose {
+                OrderPurpose::Entry => (created.order_id, Leaves::Entry(terms.take())),
+                _ => (created.order_id, Leaves::Exit),
+            },
             // An entry has no mark. The record does not say whether its change adds exposure, so it
             // counts as one that does.
-            Event::OrderReplaceRequested(asked) if asked.mark.is_none() => Leaves::Entry(None),
-            Event::OrderCreated(_) | Event::OrderReplaceRequested(_) => Leaves::Exit,
-            Event::OrderCancelRequested(asked) if !asked.is_wish => Leaves::Exit,
+            Event::OrderReplaceRequested(asked) => match asked.mark {
+                None => (asked.order_id, Leaves::Entry(None)),
+                Some(_) => (asked.order_id, Leaves::Exit),
+            },
+            Event::OrderCancelRequested(asked) if !asked.is_wish => (asked.order_id, Leaves::Exit),
             _ => return None,
         };
         let creates = match &record.event {
@@ -59,6 +63,7 @@ impl Held {
         Some(Self {
             record: record.event_id,
             account: account.clone(),
+            order_id,
             seq: None,
             creates,
             leaves,
@@ -86,16 +91,22 @@ impl World {
     fn reason_against(&self, held: &Held, now: Now) -> Option<Reason> {
         // It would wait at the venue for the reconnect, and go to a market that nobody has judged.
         // Taken back, it is decided again as soon as the venue is there (T-FSM-233, T-FSM-252).
-        if !self.is_connected {
-            return Some(not_ready(self.venue, "it is not connected"));
+        if !self.link.is_connected() {
+            return Some(not_ready(self.venue, self.link.in_words()));
         }
         let Leaves::Entry(terms) = &held.leaves else {
             return None;
         };
         let capital = terms.as_ref().map(|terms| &terms.capital);
         let mut accounts = [Some(&held.account), capital].into_iter().flatten();
-        if let Some(account) = accounts.find(|account| !self.agrees.contains(*account)) {
-            let state = "what the account holds does not agree with the broker yet";
+        if let Some(account) = accounts.find(|account| !self.is_ready(account)) {
+            let is_own = account.venue() == self.venue;
+            let not_compared = "what the account holds does not agree with the broker yet";
+            let state = if is_own {
+                self.link.in_words()
+            } else {
+                not_compared
+            };
             return Some(not_ready(account.venue(), state));
         }
         self.has_changed(terms.as_ref()?, now)
@@ -107,7 +118,7 @@ impl Core {
     /// nothing more to say. While it has, a fill can be among it, and no entry leaves before that
     /// is booked.
     pub(super) fn release(&mut self, is_read: bool) -> Result<bool, Fault> {
-        let mut has_worked = false;
+        let mut has_worked = self.has_failed && self.withdraw_without_a_record()?;
         let mut at = 0;
         while let Some(held) = self.waiting.get(at) {
             let Some(durable) = held.seen(self.durable_seq) else {
@@ -115,7 +126,7 @@ impl Core {
             };
             // Without room it stays as it is: created, and not sent. Nothing behind it is asked, or
             // it would overtake when there is room a moment later. What is taken back needs none.
-            if self.world.is_connected && !self.venue.has_room() {
+            if self.world.link.is_connected() && !self.venue.has_room() {
                 break;
             }
             let may_leave = is_read || matches!(held.leaves, Leaves::Exit);
@@ -124,6 +135,33 @@ impl Core {
             } else {
                 at += 1;
             }
+        }
+        Ok(has_worked)
+    }
+
+    /// Withdraws what waits for a record that never comes, because the journal has failed (10 §2).
+    /// No entry leaves in HALTED, so each goes. What is no entry is decided again as soon as a
+    /// record is taken, and its reason says so (T-FSM-258, T-FSM-278). Here `emergency.log` gets
+    /// its chance first (M1-49). `false`: there was none.
+    fn withdraw_without_a_record(&mut self) -> Result<bool, Fault> {
+        let mut has_worked = false;
+        for held in std::mem::take(&mut self.waiting) {
+            if held.is_a_durable_exit(self.durable_seq) {
+                self.waiting.push_back(held);
+                continue;
+            }
+            has_worked = true;
+            let reason = match held.leaves {
+                Leaves::Entry(_) => halted(),
+                Leaves::Exit => {
+                    let mut seats = self.seats.iter();
+                    let order = seats.find_map(|seat| seat.account().order(held.order_id));
+                    let contract = order.map(|order| order.contract().to_string());
+                    let contract = contract.map_or(EvidenceValue::Absent, EvidenceValue::Text);
+                    Reason::new(ReasonCode::NoDurableRecord, [("contract", contract)])
+                }
+            };
+            self.withdraw(&held, reason)?;
         }
         Ok(has_worked)
     }

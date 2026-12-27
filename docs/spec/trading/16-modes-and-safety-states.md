@@ -159,7 +159,7 @@ the broker.
 | Reconciliation mismatch (REQ-ACC-007), an execution whose money cannot be booked (09 §3), or a fill booked twice (20) | ExposureKey | `EXPOSURE_RECONCILING` |
 | Sell overlap detected (REQ-PRT-018) | ExposureKey | `SELL_OVERLAP` |
 | Spread leg exposure (REQ-SPR-007) | Account, spread entries | `LEG_EXPOSURE` |
-| Broker summary older than its venue's limit (`venue.{venue}.account_summary_max_age_s`, REQ-RSK-005) | Account | `BROKER_SUMMARY_STALE` |
+| Broker summary older than its venue's limit (`venue.{venue}.account_summary_max_age_s`, REQ-RSK-005), or than the last correction of an execution of the account (30 §3, ADR-0057) | Account | `BROKER_SUMMARY_STALE` |
 | The stage capital of a wealth plan is unknown (REQ-WM-015, 30 §3a): its `wealth_drift` is not zero; or an ACTIVE strategy names the plan and, in the environment in force, its book is not opened or its ladder is missing or failed its check | Automated entries on that plan in that environment | `PLAN_CAPITAL_UNKNOWN` |
 | Venue not READY (REQ-PRT-014) | Venue | `VENUE_NOT_READY` |
 | Committed risk above the risk capital of an account (30 §4, `risk_committed_over_capital` of 20) | Platform, all entries | `RISK_COMMITTED_OVER_CAPITAL` |
@@ -200,7 +200,9 @@ wealth plan's block as stated above; outside the scope a DEGRADED platform behav
 | The owner's flatten and limit exit, under every policy (13 §5c) | Allowed | Allowed | Allowed; through `emergency.log` if the journal cannot commit |
 | The cancel of the owner's buy that closes a short (13 §5c, ADR-0053) | Allowed | Allowed | Allowed; through `emergency.log` if the journal cannot commit |
 | Config apply | Allowed | Allowed | Refused, except turning Dry Run ON |
-| Engaging the kill switch | Allowed | Allowed | Allowed |
+| Studio: apply and resume (ADR-0057) | Allowed | Allowed | Refused, `HALTED_RESUME_REQUIRED` |
+| Every other Studio command but the live approval (ADR-0057) | Allowed | Allowed | Allowed. While the journal cannot commit, the answer to a pause, an archive or the withdrawal of a live approval says "not confirmed": it counts at once, and a restart before the Resume forgets it |
+| Engaging the kill switch | Allowed | Allowed | Allowed; through `emergency.log` if the journal cannot commit (ADR-0057) |
 | Releasing the kill switch | Allowed with the confirmation of §4 | Allowed with the confirmation of §4 | Refused, `HALTED_RESUME_REQUIRED` |
 | The planned stop: Shutdown, Quit, Restart (08 §Platform mode) | Allowed, with the confirmation of 19 §4 where it is needed | The same | The same |
 | Sign-in, sign-out, and every change of the password, the recovery code or TOTP (21 §5) | Allowed | Allowed | Allowed |
@@ -217,6 +219,10 @@ Rules that hold in every cell:
   the attributable long and a buy-to-close up to the attributable short, whatever the entry
   gates, the Dry Run switch or the safety state say. The RiskAuthority never gates an exit.
   The wait of 08 §Venue connection holds for every row of a sell that closes a long, and for no other row (ADR-0056).
+- **A change of an entry that reduces exposure is never held by the comparison with the broker (ADR-0057).** Fewer contracts, a lower buy
+  limit, a lower net debit or a higher net credit is allowed also while the account does not agree with the broker or nobody has asked yet. More
+  contracts, a higher buy limit, a higher net debit or a lower net credit, each by itself, waits for that. "More" and "fewer" are measured as in
+  08 "What counts as more". After a start or a return of the link the broker must have named this order first. An order that is UNKNOWN, or whose earlier change is unsettled, takes no change at all (08 §Order).
 - **An acknowledgement is not a fill** (REQ-SAF-005): no cell of this table and no state in 08
   changes a position on an order acknowledgement.
 - **No automatic relaxation:** a block is never lifted by a timer, and no rule is loosened to let

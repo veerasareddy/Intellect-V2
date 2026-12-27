@@ -102,7 +102,7 @@ registry! {
     ConfigVersionApplied = 1, version 1;
     OwnerProfileChanged = 2, version 1;
     TradePlanned = 3, version 1;
-    OrderCreated = 4, version 1;
+    OrderCreated = 4, version 2;
     OrderSubmitted = 5, version 1;
     OrderAcked = 6, version 1;
     OrderRejected = 7, version 1;
@@ -121,7 +121,7 @@ registry! {
     CommissionReported = 20, version 1;
     ExecutionCorrected = 21, version 1;
     LedgerEntryPosted = 22, version 1;
-    ProtectionChanged = 23, version 2;
+    ProtectionChanged = 23, version 3;
     ShieldStateChanged = 24, version 2;
     TradeStateChanged = 25, version 1;
     AllocationChanged = 26, version 1;
@@ -541,7 +541,7 @@ mod tests {
             ("ConfigVersionApplied", 1, 1),
             ("OwnerProfileChanged", 2, 1),
             ("TradePlanned", 3, 1),
-            ("OrderCreated", 4, 1),
+            ("OrderCreated", 4, 2),
             ("OrderSubmitted", 5, 1),
             ("OrderAcked", 6, 1),
             ("OrderRejected", 7, 1),
@@ -560,7 +560,7 @@ mod tests {
             ("CommissionReported", 20, 1),
             ("ExecutionCorrected", 21, 1),
             ("LedgerEntryPosted", 22, 1),
-            ("ProtectionChanged", 23, 2),
+            ("ProtectionChanged", 23, 3),
             ("ShieldStateChanged", 24, 2),
             ("TradeStateChanged", 25, 1),
             ("AllocationChanged", 26, 1),

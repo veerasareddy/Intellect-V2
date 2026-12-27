@@ -452,9 +452,9 @@ export type OffPlatformResolved = { order_id: string, reauth: Reauth | null, ack
 
 export type Orders = { orders: Array<Order>, };
 
-export type Order = { order_id: string, trade_id: string, contract: OptionContract, route: OrderRoute, side: "BUY" | "SELL", qty: string, filled_qty: string, limit_px: string | null, avg_px: string | null, created: string, state: OrderState, venue_status: string | null, worst_case: Amount | null, not_sent: ShownReason | null, reject: Reject | null, quote: ContractQuote, entry_px: string | null, over_entry_pct: string | null, } & ({ "role": "ENTRY" } | { "role": "PROTECT", "reason": "FILL_PROTECTION" | "SHIELD_REPRICE" | "SOFT_STOP" | "TIME_STOP_PROFIT_LOCK" | "EXTENSION_LOSS" | "HARD_STOP" | "MAX_HOLD" | "STALE_SELL_RESCUE" | "LIQUIDATION_WINDOW" | "OWNER_MODIFY" | "OWNER_FLATTEN" | "OWNER_LIMIT_EXIT" } | { "role": "EXIT", "reason": "FILL_PROTECTION" | "SHIELD_REPRICE" | "SOFT_STOP" | "TIME_STOP_PROFIT_LOCK" | "EXTENSION_LOSS" | "HARD_STOP" | "MAX_HOLD" | "STALE_SELL_RESCUE" | "LIQUIDATION_WINDOW" | "OWNER_MODIFY" | "OWNER_FLATTEN" | "OWNER_LIMIT_EXIT" });
+export type Order = { order_id: string, trade_id: string, contract: OptionContract, route: OrderRoute, side: "BUY" | "SELL", qty: string, filled_qty: string, limit_px: string | null, avg_px: string | null, created: string, state: OrderState, venue_status: string | null, worst_case: Amount | null, not_sent: ShownReason | null, reject: Reject | null, quote: ContractQuote, entry_px: string | null, over_entry_pct: string | null, } & ({ "role": "ENTRY" } | { "role": "PROTECT", "reason": "FILL_PROTECTION" | "SHIELD_REPRICE" | "SOFT_STOP" | "TIME_STOP_PROFIT_LOCK" | "EXTENSION_LOSS" | "HARD_STOP" | "MAX_HOLD" | "STALE_SELL_RESCUE" | "LIQUIDATION_WINDOW" | "OWNER_MODIFY" | "OWNER_FLATTEN" | "OWNER_LIMIT_EXIT" } | { "role": "EXIT", "reason": "FILL_PROTECTION" | "SHIELD_REPRICE" | "SOFT_STOP" | "TIME_STOP_PROFIT_LOCK" | "EXTENSION_LOSS" | "HARD_STOP" | "MAX_HOLD" | "STALE_SELL_RESCUE" | "LIQUIDATION_WINDOW" | "OWNER_MODIFY" | "OWNER_FLATTEN" | "OWNER_LIMIT_EXIT" } | { "role": "UNKNOWN" });
 
-export type OrderPurpose = { "role": "ENTRY" } | { "role": "PROTECT", "reason": "FILL_PROTECTION" | "SHIELD_REPRICE" | "SOFT_STOP" | "TIME_STOP_PROFIT_LOCK" | "EXTENSION_LOSS" | "HARD_STOP" | "MAX_HOLD" | "STALE_SELL_RESCUE" | "LIQUIDATION_WINDOW" | "OWNER_MODIFY" | "OWNER_FLATTEN" | "OWNER_LIMIT_EXIT" } | { "role": "EXIT", "reason": "FILL_PROTECTION" | "SHIELD_REPRICE" | "SOFT_STOP" | "TIME_STOP_PROFIT_LOCK" | "EXTENSION_LOSS" | "HARD_STOP" | "MAX_HOLD" | "STALE_SELL_RESCUE" | "LIQUIDATION_WINDOW" | "OWNER_MODIFY" | "OWNER_FLATTEN" | "OWNER_LIMIT_EXIT" };
+export type OrderPurpose = { "role": "ENTRY" } | { "role": "PROTECT", "reason": "FILL_PROTECTION" | "SHIELD_REPRICE" | "SOFT_STOP" | "TIME_STOP_PROFIT_LOCK" | "EXTENSION_LOSS" | "HARD_STOP" | "MAX_HOLD" | "STALE_SELL_RESCUE" | "LIQUIDATION_WINDOW" | "OWNER_MODIFY" | "OWNER_FLATTEN" | "OWNER_LIMIT_EXIT" } | { "role": "EXIT", "reason": "FILL_PROTECTION" | "SHIELD_REPRICE" | "SOFT_STOP" | "TIME_STOP_PROFIT_LOCK" | "EXTENSION_LOSS" | "HARD_STOP" | "MAX_HOLD" | "STALE_SELL_RESCUE" | "LIQUIDATION_WINDOW" | "OWNER_MODIFY" | "OWNER_FLATTEN" | "OWNER_LIMIT_EXIT" } | { "role": "UNKNOWN" };
 
 export type OptionContract = { contract_id: string, instrument: string, expiry: string, strike: string, side: OptionSide, };
 
@@ -482,7 +482,7 @@ export type ProtectionWait = { waits_for: ShownReason | null, };
 
 export type FailedSell = { reject: Reject, class: "TEMPORARY" | "PERMANENT" | "UNCLASSIFIED", };
 
-export type SlowRetry = { next_try_ts_ns: number, next_try: string, reject: Reject, class: "TEMPORARY" | "PERMANENT" | "UNCLASSIFIED", };
+export type SlowRetry = { next_try_ts_ns: number | null, next_try: string | null, reject: Reject, class: "TEMPORARY" | "PERMANENT" | "UNCLASSIFIED", };
 
 export type PositionShield = { shield: "RAPID" | "DAY", state: "ARMED" | "TIME_STOP_GREEN" | "TIME_STOP_RED" | "EXTENDED" | "SOFT_STOP_DONE" | "EXTENSION_LOSS_DONE" | "EXITING", hard_stop_px: string | null, next: NextRule | null, };
 

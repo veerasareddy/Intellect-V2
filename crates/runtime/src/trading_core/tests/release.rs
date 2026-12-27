@@ -150,6 +150,8 @@ fn t_api_009_no_entry_leaves_after_a_reconnect_that_nobody_has_compared() {
         if !in_one_lap {
             bench.lap();
         }
+        // The answer with the list is lost.
+        fails(&bench, Call::Question, Broken::NeverArrives);
         bench.finds_the_venue();
         bench.durable();
         assert_eq!(bench.sent(), [""; 0]);
@@ -162,7 +164,7 @@ fn t_api_009_no_entry_leaves_after_a_reconnect_that_nobody_has_compared() {
 #[test]
 fn t_api_009_no_dry_run_entry_leaves_while_one_of_its_two_accounts_is_in_doubt() {
     for in_doubt in [None, Some(false), Some(true)] {
-        let (mut bench, run, dry) = in_dry_run();
+        let (mut bench, run, _) = in_dry_run();
         let money = bench.money_of(&run, 50_000);
         bench.core.heard(money).unwrap();
         let mut offer = bench.offer(CALL);
@@ -171,9 +173,12 @@ fn t_api_009_no_dry_run_entry_leaves_while_one_of_its_two_accounts_is_in_doubt()
         bench.lap();
         assert_eq!(decided.try_recv().unwrap().outcome, Outcome::Approved);
         let order_id = bench.last_order();
-        if let Some(is_the_simulator) = in_doubt {
-            let account = if is_the_simulator { &dry } else { &run };
-            assert!(bench.core.world.agrees.remove(account));
+        match in_doubt {
+            Some(true) => {
+                bench.core.world.link.hears(&ConnectionChange::LinkLost);
+            }
+            Some(false) => assert!(bench.core.world.agrees.remove(&run)),
+            None => {}
         }
         bench.durable();
         let sent: &[&str] = if in_doubt.is_some() { &[] } else { &["place"] };
@@ -559,6 +564,102 @@ fn t_a_013_a_durable_exit_leaves_after_the_journal_has_failed() {
         assert_eq!(bench.state(sell), Some(OrderState::Acked));
         assert!(bench.core.waiting.is_empty());
     }
+}
+
+/// The sells that this step decides.
+fn decided(step: &Step) -> Vec<OrderId> {
+    let made = step
+        .records
+        .iter()
+        .filter_map(|record| match &record.event {
+            Event::OrderCreated(created) => Some(created.order_id),
+            _ => None,
+        });
+    made.collect()
+}
+
+/// The sell was decided before the journal failed, and has no durable record. Nobody has refused it,
+/// so it goes with a new identifier as soon as a record is taken again.
+#[test]
+fn t_fsm_258_a_sell_whose_record_is_lost_goes_as_soon_as_one_is_taken() {
+    let mut bench = Bench::new();
+    let sell = bench.filled(CALL);
+    let account = simulated("RUN1");
+    let durable_seq = bench.core.durable_seq;
+    let error = JournalError::Panicked;
+    bench
+        .to_core
+        .answered(Answer::Failed { durable_seq, error });
+    bench.lap();
+    assert_eq!(bench.state(sell), Some(OrderState::NotSent));
+    assert_eq!(bench.sent(), ["place"]);
+    bench.advance(Duration::from_mins(1));
+    let step = bench.core.step(&account, What::Tick, None).unwrap();
+    assert_eq!(decided(&step), []);
+    assert!(bench.core.waiting.is_empty());
+
+    bench.core.has_failed = false;
+    let step = bench.core.step(&account, What::Tick, None).unwrap();
+    let [again] = decided(&step)[..] else {
+        panic!("{step:?}");
+    };
+    assert_ne!(again, sell);
+}
+
+/// The connection is away too. What waits for a record is taken back all the same, so that it does
+/// not leave when the venue is there again.
+#[test]
+fn t_fsm_258_without_the_venue_a_sell_without_its_record_is_taken_back_too() {
+    let mut bench = Bench::new();
+    let sell = bench.filled(CALL);
+    bench.loses_the_venue();
+    let durable_seq = bench.core.durable_seq;
+    let error = JournalError::Panicked;
+    bench
+        .to_core
+        .answered(Answer::Failed { durable_seq, error });
+    bench.lap();
+    assert_eq!(bench.state(sell), Some(OrderState::NotSent));
+    assert!(bench.core.waiting.is_empty());
+    bench.finds_the_venue();
+    assert_eq!(bench.sent(), ["place"]);
+}
+
+/// The journal fails after a step has decided the exit and before the core has kept that step. Its
+/// order is no refusal of the exit: that waits for a record, and says so.
+#[test]
+fn t_fsm_278_an_exit_that_the_failure_overtakes_waits_for_a_record() {
+    let mut bench = Bench::new();
+    // Its protective sell has not left, so the exit takes its place in one step.
+    bench.filled(CALL);
+    let trade_id = bench.last_created().trade_id;
+    let account = simulated("RUN1");
+    let exit = What::StopExit {
+        trade_id,
+        stop: StopExit::HardStop,
+        record: None,
+    };
+    let step = bench.core.step(&account, exit, None).unwrap();
+    let [order_id] = decided(&step)[..] else {
+        panic!("{step:?}");
+    };
+    bench.core.journal_failed(&JournalError::Panicked);
+    bench.core.keep(step, None);
+    bench.lap();
+    assert_eq!(bench.state(order_id), Some(OrderState::NotSent));
+    assert_eq!(bench.sent(), ["place"]);
+    let held = |bench: &Bench| {
+        let exit = bench.core.seats[0].account().exit(trade_id).unwrap();
+        match exit.not_closed() {
+            Some(NotClosed::Held(reason)) => reason.code,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(held(&bench), ReasonCode::NoDurableRecord);
+
+    bench.core.has_failed = false;
+    let step = bench.core.step(&account, What::Tick, None).unwrap();
+    assert_eq!(decided(&step).len(), 1, "{step:?}");
 }
 
 // What the core lends to a judgement.

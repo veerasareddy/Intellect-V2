@@ -62,9 +62,9 @@ broker after it had filled, counts again at once, and the engine cancels it (08 
     after the report of the last execution had come. An answer asked for earlier, or a position sent unasked, can lower the bound,
     but never raises it or ends the limit. Neither does one that does not name the contract (09 §5), a lost link or a new sign-in.
   - **The bound** is the smaller of two, and never below zero: the ledger's long; and that position, less every sale whose report
-    came after the answer, plus every buy whose report came after it and which the venue's own time puts later than the second in
-    which the answer came. A buy without such a time is not added. A correction that lowers the long counts as a sale, and one that
-    raises it is not added; but when it takes back something that was counted here, that count goes.
+    came after the answer. A buy is never added (ADR-0057): only the venue's own time could say that the answer does not hold it yet, and
+    a clock of ours that is slow would then count it twice. The next answer brings it. Until then the new contracts have no target, and
+    the alert says so. A correction that lowers the long counts as a sale, and one that raises it is not added; but when it takes back something that was counted here, that count goes.
   - **The position is asked for** at once when the limit begins and after each execution while it lasts, and then every
     `venue.reconcile_interval_s`.
   - **When the limit alone takes the room,** CRITICAL `position.exit_not_closed` names no sell, but both figures, what the ledger
@@ -96,15 +96,25 @@ are here. So there is no room for a new protective sell until then; an exit wait
 The engine's own working sells stay and still count as cover. A position without a working sell has no target at the broker in
 that time. Its stop is watched, and its sale can wait.
 
+**A trade that sold more than it held (ADR-0057).** Two trades hold one contract, and a sell of the second one that the venue had
+reported as cancelled fills after all, beside its exit. What the second trade has sold beyond what it held is a sale that no trade
+owns: the owner is asked which trade was sold (19 §4 "Which trade was sold"). Until the answer the exit of the other trade is HELD with its
+alert, and nothing more is sold.
+
 **A sell that cannot be attributed (ADR-0041)** is one that no order record names. It counts in full
 against **every** open allocation of its ExposureKey.
 
 | What it is | What holds |
 |---|---|
 | A sell the engine did not send, and that can still fill | The engine never cancels it and does not wait for it. It takes its quantity out of the room, so an exit and a protective sell on the ExposureKey go out smaller by it. They wait only when no room is left. Its room comes back at its terminal evidence; that it works is no evidence that it is gone. Only the owner can end it, at the broker |
-| A sell with the engine's own mark (05 §1a) and no record, for example after a restore | It is the engine's: every exit on the ExposureKey, and the excess rule, cancels it |
+| A sell with the engine's own mark (05 §1a) and no record, for example after a restore | It is the engine's: every exit on the ExposureKey, and the excess rule, cancels it. First it is imported (below) |
 | An execution of a sell the engine did not send, one allocation open | It is posted to that allocation (10 §7) |
 | The same, more than one allocation open | The long of the ExposureKey falls at once; no allocation is reduced until the owner says which trade was sold (`positions.assign_execution`, 19 §4). RECONCILING, CRITICAL. When only one allocation is left open, or everything is sold, arithmetic answers it. Until then the ExposureKey bound alone may refuse an exit; that exit is HELD with CRITICAL (§5) |
+
+**An order with the engine's own mark and no record (ADR-0057, ADR-0011 §6)** is imported when it is found: `TradePlanned` (EXTERNAL,
+UNRESOLVED), `OrderCreated` and `OrderAcked`. CRITICAL `order.orphan_intellect` names it, and the contract is set apart. Its purpose is
+stored as unknown (10 §3). A sell is then cancelled only as the table says, by an exit or by the excess rule. A buy blocks the contract, and
+only the owner cancels it.
 
 An owner who sells at the broker while a sell of the engine works can still end short: the cancel needs
 time, and the order can fill first. No rule of the engine can exclude that. The confirmation texts and
@@ -200,10 +210,18 @@ part of the certified list and is never guessed in the engine. A terminal code w
   alert is all it gets, and the alert says so.
 
 **A protective sell the engine itself refuses (ADR-0041).** When the re-check before dispatch refuses the
-order for any other reason than a missing durable record, the venue's state or the account's submit
-hold, it is not decided again at once: SLOW_RETRY with CRITICAL `protection.gap` and the reason, and one
+order for any other reason than a missing durable record, the venue's state, the account's submit
+hold or the closed session, it is not decided again at once: SLOW_RETRY with CRITICAL `protection.gap` and the reason, and one
 try every `protection.slow_retry_s`. The venue and the hold are evidence that is awaited: the order is
-decided again as soon as they allow it (08 T-FSM-045). The hard stop and the shields work on.
+decided again as soon as they allow it (08 T-FSM-045). A closed session is waited for in the same way, and the order goes at the
+open (§3, ADR-0057). The hard stop and the shields work on.
+
+**While `protection.slow_retry_s` has no value (18, ADR-0057)** there is no slow try. SLOW_RETRY stands with its alert, the time of
+the next try is "—" in the alert and on the page, and neither says that a try will come. A newer desired version is still sent, as
+in every state of protection.
+
+**The end of a session (ADR-0057)** does not end SLOW_RETRY or CANNOT_PLACE. Both stand until the next session of the contract. On
+the expiry day nothing is required after the close (§3), so both end there.
 
 ## 4. Shields (REQ-PRT-007 … REQ-PRT-012)
 
@@ -260,6 +278,20 @@ Ages are in market time (REQ-PRT-012). Rule state is journaled and restored befo
 evaluation after restart (REQ-PRT-010), so a restart never re-runs a time stop over a profit
 lock.
 
+**How the rules are read (ADR-0057).**
+- **The age** counts from the first fill. While market time cannot be worked out, for example without a calendar, no rule that
+  reads the age decides anything. The hard stop works on. No alert of its own says so yet; the Dashboard names the contract (11 §1).
+- **The extension** begins with the time stop, and the state becomes EXTENDED at the next judgement. With 0 minutes there is none. The
+  profit lock holds in it.
+- **A longest hold that only sets a new target** (`breakeven_plus`, `custom_pct`) is no exit: EXITING is then only the word of the shield,
+  and no ladder runs. From then on only the hard stop and the stale-sell rescue act.
+- **After a restart** a shield that was EXITING has the state from before, and the rules are judged again. The rescue works on in the same
+  session. While it is not certain whether an exit from before the restart still runs, no rule moves the target. The hard stop never waits
+  for that.
+- **A new target at zero or below** becomes one tick.
+- **The excursion** (the highest and the lowest price since the first fill) stands in every record of the shield and in one more when the
+  trade is flat. The record says when prices are missing, for example after a restart.
+
 ### Defaults (editable in Config → Shields)
 
 | Field | Rapid | Day (default) |
@@ -306,6 +338,16 @@ cancel. The owner judges it again with the times that M1b measures.
 **The quantity (ADR-0041).** An order of the ladder is for the quantity left, or for the room when that is
 smaller (§1). When it has filled and quantity is still left, the ladder clears and goes on at the same
 step.
+
+**An old rung after a restart (ADR-0057).** An order of a ladder that ran before the restart can still work. When its exit no longer stands,
+it is cancelled, also for a trade without a target. That is decided only when the stop, the rules of time, the liquidation window and
+an unfinished flatten were each judged with facts of now. Until then the order stays, and what waits names it (`SELL_WOULD_EXCEED_LONG`).
+
+**The lowest limit of a round (ADR-0057).** "Never above the previous rung" means the lowest limit that this round has asked for,
+whether that order left or not. After a wait in HELD the step is kept, and this bound with it. When the kept step is RUNG0, no rung stands before
+it, and there is no bound. Each new round begins without one (§5b). When the bid has risen while a later rung waited, the bound stays: a sell with a low
+limit fills at the bid that is there, and a higher limit could miss it. A sell that is larger than the bid can fill down to its limit, as a market
+order would. In a buyback (14 §7), which never goes to the market, a step that waited takes its limit from the fresh ask.
 
 **Held (ADR-0041).** HELD is the one state in which an exit waits. It has a named cause, it raises CRITICAL
 `position.exit_not_closed` with what the owner can do, and nothing is sent from it. The ladder goes on
@@ -437,6 +479,14 @@ is later. An exit decision that the journal does not show as older than the owne
      again without it.
 10. **A limit exit that still waited when the engine stopped** is not taken up again. No order of it
     exists, and its price may be old. CRITICAL `position.exit_not_closed` says so.
+11. **How this is read (ADR-0057).** A rule that was breached while another exit ran, and that never decided one, counts once as newer
+    than the owner's order. A stop that stood before the owner's order and has recovered since still stands for the next round (08
+    T-FSM-292), after a restart only while it is still breached. A limit of the owner that lies between two price steps goes up to the next one.
+    A takeover and a flatten that the owner orders while the journal is dead outlive a restart too, and so does the end of a flatten. After a
+    start a flatten is not finished because the ledger is empty: the fills and the position have to be there first (10 §2).
+12. **Handing a position back can sell it at once (ADR-0057).** The rules of §4 count from the first fill, also for the time in which
+    the owner managed the trade. A trade that is older than its longest hold is therefore sold at once. When one of these rules would sell
+    at that moment, the page says so before the owner confirms.
 
 **A short that a late sell left (ADR-0053).** A sell that fills after everything was sold leaves the account
 short, and the open quantity of the trade is below zero (08 T-FSM-138, 139).
@@ -493,6 +543,9 @@ expiry day and lasts until that close.
   works on, and a cancel that was already sent is not taken back.
 - **The owner's limit exit.** The opening of the window replaces one that was ordered before it (§5c). One
   that the owner orders inside the window rests; when it ends with quantity left, the ladder runs.
+- **The clock and the calendar (ADR-0057).** Once open for a contract, the window stays open until its session ends, also when the clock of the
+  computer is set back while the app runs. While the calendar is not known the window does not open, and here too no alert of its own says so yet. When a stop is breached in the same
+  moment, the exit has the reason of the stop.
 - **One more start after a permanent rejection.** A ladder that had ended before the window opened is
   started once more when it opens, and only once. A ladder that ends inside the window is not started
   again by it.

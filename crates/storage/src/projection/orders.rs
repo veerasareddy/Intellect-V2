@@ -45,6 +45,7 @@ pub(super) fn create(
         identity,
         wealth_plan,
         reservation,
+        without_list: _,
     } = created;
     let OrderContract {
         contract_id,
@@ -63,6 +64,7 @@ pub(super) fn create(
         OrderPurpose::Entry => (OrderRole::Entry, "ENTRY_BUY"),
         OrderPurpose::Protect(_) => (OrderRole::Protect, "PROTECT_SELL"),
         OrderPurpose::Exit(_) => (OrderRole::Exit, "EXIT_SELL"),
+        OrderPurpose::Unknown => (OrderRole::Unknown, "UNKNOWN"),
     };
     let (order_type, limit_px) = price_of(terms);
     let (order, allocation_id) = (text_of_order(order_id), allocation.full_text());
@@ -136,6 +138,25 @@ pub(super) fn stand(
     let values = params![text_of_order(order_id), state.to_string(), record.ts_ns.0];
     let sql = "UPDATE orders SET state = ?2, updated_ts = ?3 WHERE order_id = ?1";
     change_row(tx, &no_order(order_id), sql, values)
+}
+
+/// No command of the order was released. When its own record failed with its commit, there is no
+/// order here, and the refusal changes no row (10 §2, "Emergency log").
+pub(super) fn refuse(
+    tx: &Transaction,
+    record: &Record,
+    order_id: &OrderId,
+) -> rusqlite::Result<()> {
+    if is_there(tx, order_id)? {
+        stand(tx, record, order_id, OrderState::NotSent)
+    } else {
+        Ok(())
+    }
+}
+
+fn is_there(tx: &Transaction, order_id: &OrderId) -> rusqlite::Result<bool> {
+    let sql = "SELECT EXISTS (SELECT 1 FROM orders WHERE order_id = ?1)";
+    tx.query_row(sql, [text_of_order(order_id)], |row| row.get(0))
 }
 
 /// The order ended, or it is in doubt, and the record brings new ids of the venue.
@@ -546,10 +567,11 @@ const fn can_fill(state: OrderState) -> bool {
     }
 }
 
-/// The reservation keeps the quantity and the amount that it gave back.
+/// The reservation keeps the quantity and the amount that it gave back. An order that is not there
+/// holds nothing: this record follows the refusal of an order whose own record failed (`refuse`).
 pub(super) fn release(tx: &Transaction, order_id: &OrderId) -> rusqlite::Result<()> {
     let sql = "UPDATE exposure_reservations SET state = 'RELEASED' WHERE order_id = ?1";
-    change_row(tx, &no_order(order_id), sql, [text_of_order(order_id)])
+    tx.execute(sql, [text_of_order(order_id)]).map(drop)
 }
 
 #[cfg(test)]
@@ -764,8 +786,14 @@ mod tests {
             purpose: OrderPurpose::Protect(OrderMark::FillProtection),
             ..exit.clone()
         };
+        let imported = OrderCreated {
+            order_id: OrderId::from_bytes(id(0x24)).unwrap(),
+            purpose: OrderPurpose::Unknown,
+            ..exit.clone()
+        };
         db.apply(Event::OrderCreated(exit)).unwrap();
         db.apply(Event::OrderCreated(protect)).unwrap();
+        db.apply(Event::OrderCreated(imported)).unwrap();
         let of = |number: u32, rest: &str| format!("'#{number}' '#11' '{KEY}' '{KEY}##11' {rest}");
         let rows = [
             of(
@@ -780,22 +808,28 @@ mod tests {
                 23,
                 "'PROTECT' 'SELL' 'MKT' 7 NULL 'CREATED' 0 NULL 50 50 NULL NULL NULL NULL",
             ),
+            of(
+                24,
+                "'UNKNOWN' 'SELL' 'MKT' 7 NULL 'CREATED' 0 NULL 60 60 NULL NULL NULL NULL",
+            ),
         ];
         assert_eq!(db.short("orders"), rows);
         let reference = "'SPXW:SPX:20261112:5900:C' '735184421' 1";
-        let references = [21, 22, 23].map(|number| format!("'#{number}' {reference}"));
+        let references = [21, 22, 23, 24].map(|number| format!("'#{number}' {reference}"));
         assert_eq!(db.short("order_contract_refs"), references);
         let account = "'ibkr' 'paper' 'DU1234567'";
         let ids = [
             format!("'#21' {account} '701' '30412' 'I2K7Q3M9X1P0'"),
             format!("'#22' {account} '702' NULL NULL"),
             format!("'#23' {account} '702' NULL NULL"),
+            format!("'#24' {account} '702' NULL NULL"),
         ];
         assert_eq!(db.short("native_order_ids"), ids);
         let reservations = [
             format!("'#21' '{KEY}##11' '#21' 'ENTRY_BUY' 10 4000000000 'HELD'"),
             format!("'#22' '{KEY}##11' '#22' 'EXIT_SELL' 7 0 'HELD'"),
             format!("'#23' '{KEY}##11' '#23' 'PROTECT_SELL' 7 0 'HELD'"),
+            format!("'#24' '{KEY}##11' '#24' 'UNKNOWN' 7 0 'HELD'"),
         ];
         assert_eq!(db.short("exposure_reservations"), reservations);
         assert!(db.rows("native_host_ids").is_empty());
@@ -886,17 +920,41 @@ mod tests {
             let found: String = db.db.query_row(sql, [], |row| row.get(0)).unwrap();
             assert_eq!(found, format!("{state} 30 50"), "{event:?}");
 
-            // An order that is not there is a fault, whatever the record says of it.
+            // An order that is not there is a fault, whatever the record says of it. Only the refusal
+            // and what follows it can come alone (10 §2).
+            if state == "NOT_SENT" {
+                continue;
+            }
             let mut db = Db::with_decision();
             db.apply(Event::TradePlanned(planned())).unwrap();
             let message = db.refused(event, &["exposure_reservations", "journal"]);
             assert_eq!(message, no_order(&order_id));
         }
         let mut db = Db::new();
-        let message = db.refused(released(), &["journal"]);
-        assert_eq!(message, no_order(&order_id));
         let message = db.refused(watch_ended(WatchEvidence::ContractExpired), &["journal"]);
         assert_eq!(message, no_order(&order_id));
+    }
+
+    #[test]
+    fn a_refusal_whose_order_never_reached_the_journal_changes_no_row() {
+        let order_id = order_id();
+        let reason = reason();
+        let refusal = Event::OrderNotSent(OrderNotSent { order_id, reason });
+        let mut db = Db::with_decision();
+        db.apply(Event::TradePlanned(planned())).unwrap();
+        let tables = ["orders", "exposure_reservations", "trades", "allocations"];
+        let before = tables.map(|table| db.rows(table));
+        db.apply(refusal.clone()).unwrap();
+        db.apply(released()).unwrap();
+        assert_eq!(tables.map(|table| db.rows(table)), before);
+        assert_eq!(db.rows("journal").len(), 4);
+
+        // With the order there it ends it.
+        let mut db = with_order();
+        db.apply(refusal).unwrap();
+        db.apply(released()).unwrap();
+        assert!(order(&db).contains(" NOT_SENT "), "{}", order(&db));
+        assert_eq!(held(&db), "10 4000 RELEASED");
     }
 
     /// Only the contract has ended, and nothing new is known of the order (T-FSM-168).

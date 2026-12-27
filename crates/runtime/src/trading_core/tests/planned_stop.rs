@@ -593,17 +593,19 @@ fn t_fsm_319_a_link_that_is_lost_during_the_stop_is_waited_for() {
         let mut bench = Bench::new();
         let planned = Planned::of(&bench);
         planned.begins(&mut bench);
-        let agreed = bench.core.world.agrees.clone();
         bench.loses_the_venue();
         planned.goes_on(&mut bench, 20);
         assert!(!planned.stop.is_over());
         assert_eq!(asked(&bench), Value::Null);
         if comes_back {
-            bench.finds_the_venue();
+            // Signed in, and the venue answers no question yet.
+            let (venue, change) = (VenueId::Sim, ConnectionChange::SignedIn);
+            let event = bench.event(VenueReport::Connection { venue, change });
+            bench.core.heard(event).unwrap();
             planned.goes_on(&mut bench, 20);
             assert!(!planned.stop.is_over(), "nobody has compared it");
-            // As the reconciliation will do it (M1-35).
-            bench.core.world.agrees = agreed;
+            assert_eq!(asked(&bench), Value::Null);
+            bench.finds_the_venue();
         } else {
             planned.limit_passes(&mut bench);
             let list = asked(&bench);

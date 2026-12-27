@@ -34,12 +34,22 @@ fn ended(order_id: OrderId, source: ReportSource, host_ids: &[&str]) -> What {
 const STREAM: ReportSource = ReportSource::Stream;
 const ANSWER: ReportSource = ReportSource::Query;
 
-/// T-FSM-162: an id that another one has replaced can end while the order works. The newest one
-/// speaks for the order, and so does an end that names no id.
+/// The same order after a change to a lower price, which put Y in the place of X.
+fn renamed(lookup: OrderLookup) -> (Desk, OrderId) {
+    let (mut desk, order_id) = working_as(lookup, &["X"]);
+    desk.change(order_id, 10, 110);
+    let new = shown(order_id, STREAM, terms(Side::Buy, 10, 110), 0);
+    desk.step(with_host_ids(new, &["Y"]));
+    assert_eq!(desk.state(order_id), OrderState::Acked);
+    (desk, order_id)
+}
+
+/// T-FSM-162: an id that another one has replaced can end while the order works. The end of the one
+/// that works is that of the order. One that names no id, or a new one, can be that of the old one.
 #[test]
 fn t_fsm_162_the_end_of_an_older_id_is_not_the_end_of_the_order() {
     for lookup in LOOKUPS {
-        let (mut works, order_id) = working_as(lookup, &["X", "Y"]);
+        let (mut works, order_id) = renamed(lookup);
         let question = asked_for(order_id, 1, &["X", "Y"]);
         // What the order is has to be asked then, until an answer has come.
         let step = works.step(ended(order_id, STREAM, &["X"]));
@@ -53,16 +63,27 @@ fn t_fsm_162_the_end_of_an_older_id_is_not_the_end_of_the_order() {
         assert_eq!(works.wait(1), only_asks(vec![question.clone()]));
         assert_eq!(works.state(order_id), OrderState::Acked);
         assert_eq!(works.sums(order_id), (0, 10, 240));
-        // It ends nothing, and more contracts count at once all the same.
-        let mut more = works.copy();
-        let old = shown(order_id, STREAM, terms(Side::Buy, 12, 120), 0);
-        let status = ReportedStatus::Cancelled;
-        more.step(with_host_ids(OrderReport { status, ..old }, &["X"]));
-        assert_eq!(more.sums(order_id), (0, 12, 288));
-        for host_ids in [&["Y"][..], &["X", "Y"], &["X", "Z"], &[]] {
+        // Nothing more fills under an id that has ended, so its terms count for nothing. More that
+        // has filled than the ledger has counts at once (ADR-0055, point 4).
+        for (filled, sums) in [(0, (0, 10, 240)), (11, (0, 11, 264))] {
+            let mut more = works.copy();
+            let old = shown(order_id, STREAM, terms(Side::Buy, 12, 120), filled);
+            let status = ReportedStatus::Cancelled;
+            more.step(with_host_ids(OrderReport { status, ..old }, &["X"]));
+            assert_eq!(more.sums(order_id), sums);
+        }
+        for (host_ids, names_the_order) in [
+            (&["Y"][..], true),
+            (&["X", "Y"], true),
+            (&["X", "Z"], false),
+            (&["Z"], false),
+            (&[], false),
+        ] {
             let mut desk = works.copy();
             desk.step(ended(order_id, STREAM, host_ids));
-            assert_eq!(desk.state(order_id), OrderState::Cancelled);
+            let has_ended = desk.state(order_id) == OrderState::Cancelled;
+            let keeps_its_id = lookup == OrderLookup::ByNativeId;
+            assert_eq!(has_ended, names_the_order || keeps_its_id, "{host_ids:?}");
         }
 
         let mut watched = works;
@@ -88,7 +109,7 @@ fn t_fsm_162_the_end_of_an_older_id_is_not_the_end_of_the_order() {
 /// The time of the next question runs from the last one, and not from its answer.
 #[test]
 fn t_fsm_162_an_answer_does_not_put_the_next_question_off() {
-    let (mut desk, order_id) = working_as(OrderLookup::ByHostId, &["X", "Y"]);
+    let (mut desk, order_id) = renamed(OrderLookup::ByHostId);
     let question = asked_for(order_id, 1, &["X", "Y"]);
     let step = desk.step(ended(order_id, STREAM, &["X"]));
     assert_eq!(step, only_asks(vec![question.clone()]));
@@ -128,12 +149,13 @@ fn t_fsm_037_the_old_id_can_end_before_the_new_one_is_known() {
         changed.step(ended(order_id, STREAM, &["Y"]));
         assert_eq!(changed.state(order_id), OrderState::Cancelled);
 
-        // It was refused, and nobody has asked yet what the end before it meant.
+        // It was refused, and the end before it can be that of the order (T-FSM-038). So the
+        // refusal does not show that the order works, and the venue is asked again.
         let (mut refused, order_id) = changing();
-        refused.step(said(order_id, ReportedStatus::ChangeRefused, 0));
-        assert_eq!(refused.state(order_id), OrderState::Acked);
         let question = asked_for(order_id, 1, &["X"]);
-        assert_eq!(refused.wait(ACK_TIMEOUT), only_asks(vec![question]));
+        let step = refused.step(said(order_id, ReportedStatus::ChangeRefused, 0));
+        assert_eq!(step, only_asks(vec![question]));
+        assert_eq!(refused.state(order_id), OrderState::ReplacePending);
         refused.step(ended(order_id, ANSWER, &["X"]));
         assert_eq!(refused.state(order_id), OrderState::Cancelled);
 
@@ -203,17 +225,19 @@ fn t_fsm_038_the_end_of_the_id_of_a_refused_change_is_not_the_end_of_the_order()
         assert_eq!(desk.state(order_id), OrderState::Cancelled);
     }
     // With one id nothing else can work, and the number of the engine names the order itself.
-    for (lookup, host_ids) in [
-        (OrderLookup::ByHostId, &["X"][..]),
-        (OrderLookup::ByNativeId, &["Y"]),
+    // An end that names none can be that of the change all the same.
+    for (lookup, host_ids, ends_without) in [
+        (OrderLookup::ByHostId, &["X"][..], false),
+        (OrderLookup::ByNativeId, &["Y"], true),
     ] {
-        for of_the_end in [host_ids, &[]] {
+        for (of_the_end, is_over) in [(host_ids, true), (&[], ends_without)] {
             let (mut desk, order_id) = working_as(lookup, &["X"]);
             desk.change(order_id, 5, 110);
             let refusal = report(order_id, ReportedStatus::ChangeRefused, 0);
             desk.step(with_host_ids(refusal, host_ids));
             desk.step(ended(order_id, STREAM, of_the_end));
-            assert_eq!(desk.state(order_id), OrderState::Cancelled);
+            let has_ended = desk.state(order_id) == OrderState::Cancelled;
+            assert_eq!(has_ended, is_over, "{lookup:?} {of_the_end:?}");
         }
     }
 }
@@ -314,6 +338,38 @@ fn t_fsm_038_an_id_from_between_the_change_and_its_refusal_does_not_end_the_orde
     }
 }
 
+/// The engine ended between the change and its refusal, so it does not know whether the change
+/// counts. And at a venue that finds an order by the mark, it can lack the id from before.
+#[test]
+fn t_fsm_038_the_id_of_a_refused_change_ends_nothing_after_a_restart_or_as_the_only_one() {
+    for (lookup, before, restarts) in [
+        (OrderLookup::ByClientRef, &["X"][..], true),
+        (OrderLookup::ByHostId, &["X"], true),
+        (OrderLookup::ByClientRef, &[], false),
+        (OrderLookup::ByClientRef, &[], true),
+    ] {
+        for source in [STREAM, ANSWER] {
+            let (mut desk, order_id) = working_as(lookup, before);
+            desk.change(order_id, 5, 110);
+            if restarts {
+                desk.restart();
+            }
+            let refusal = report(order_id, ReportedStatus::ChangeRefused, 0);
+            desk.step(with_host_ids(refusal, &["Y"]));
+            desk.asks_for(order_id);
+            desk.step(ended(order_id, source, &["Y"]));
+            // The answer about the order itself that names every id there is says that it is over.
+            let is_over = before.is_empty() && source == ANSWER;
+            let case = format!("{lookup:?} {before:?} {restarts} {source:?}");
+            let has_ended = desk.state(order_id) == OrderState::Cancelled;
+            assert_eq!(has_ended, is_over, "{case}");
+            if !is_over {
+                assert_eq!(desk.sums(order_id), (0, 10, 240), "{case}");
+            }
+        }
+    }
+}
+
 /// An id that an earlier change has replaced works no more, so nobody has to name it.
 #[test]
 fn t_fsm_038_the_newest_id_from_before_the_change_and_the_later_ones_end_the_order() {
@@ -374,9 +430,10 @@ fn t_fsm_037_an_end_after_the_question_needs_a_later_answer() {
         assert_eq!(desk.step(ended(order_id, STREAM, &["X"])).queries.len(), 1);
         assert_eq!(desk.step(ended(order_id, STREAM, &["Y"])).queries, []);
         desk.step(answered(order_id, ReportedStatus::NotFound, 0));
+        // The confirmation names an id that has ended, so it does not show that the order works.
         let working = shown(order_id, STREAM, terms(Side::Buy, 5, 110), 0);
         desk.step(with_host_ids(working, &["Y"]));
-        assert_eq!(desk.state(order_id), OrderState::Acked);
+        assert_eq!(desk.state(order_id), OrderState::ReplacePending);
         assert_eq!(desk.wait(ACK_TIMEOUT).queries.len(), 1);
         desk.step(ended(order_id, ANSWER, &["Y"]));
         assert_eq!(desk.state(order_id), OrderState::Cancelled);
@@ -389,7 +446,7 @@ fn t_fsm_037_an_end_after_the_question_needs_a_later_answer() {
 #[test]
 fn t_fsm_312_only_the_ends_of_the_order_itself_say_which_word_is_an_old_one() {
     for (second, comes_back) in [("X", true), ("Y", false)] {
-        let (mut desk, order_id) = working_as(OrderLookup::ByHostId, &["X", "Y"]);
+        let (mut desk, order_id) = renamed(OrderLookup::ByHostId);
         let mut says = |status, id, time| {
             let venue_ts = Some(TsNs(START + time));
             let word = OrderReport {

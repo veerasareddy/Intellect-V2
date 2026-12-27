@@ -546,7 +546,7 @@ impl World {
             Action::OtherTermsAreWanted(Terms(qty, cents)) => {
                 self.left.changes = self.left.changes.checked_sub(1)?;
                 let terms = terms(self.side, qty, cents);
-                if order.known.is_raised_by(terms) {
+                if order.is_raised_by(terms) {
                     let approved = raise_of(order, qty, cents, 0);
                     return Some(Told::What(What::Raise(approved)));
                 }
@@ -820,8 +820,9 @@ impl Node {
             asked,
             wanted_dead,
             ended_at,
-            // Only the cover and the room for a sell read it, and here there is room for every one.
-            shown_last: _,
+            // The venue here gives no id. The quantities that it has shown are read by the cover and
+            // the room for a sell alone, and here there is room for every one.
+            names,
             inquiry,
             // No order here is of a strategy.
             time_to_fill: _,
@@ -838,6 +839,7 @@ impl Node {
         let asked = (asked.map(rank), rank(self.account.orders.listed.0));
         let exposure = self.order().exposure();
         let inquiry = inquiry.key(rank, &self.account.trades, &exposure);
+        let held = (held, names.refusal.is_some());
         let account = (known.key(), held, answer_by, asked, wanted_dead, inquiry);
         let World {
             side: _,
@@ -1288,6 +1290,9 @@ const OF_A_CANCEL: [&str; 2] = ["CancelPending", "Unknown(CancelUnanswered)"];
 
 const OF_A_RESTART: [&str; 2] = ["Unknown(PossiblySent)", "Unknown(Restarted)"];
 
+/// It ended with less than it was for, and more has filled after that (T-FSM-369).
+const OF_A_LARGER_ONE: [&str; 1] = ["Unknown(ChangeUnanswered)"];
+
 const OF_A_CHANGE: [&str; 2] = ["ReplacePending", "Unknown(ChangeUnanswered)"];
 
 /// Searches, and shows that it was not empty: every state of the rows was there and no other.
@@ -1366,7 +1371,10 @@ const A_CORRECTION: Bound = Bound {
 
 #[test]
 fn t_fsm_362_no_order_of_events_counts_less_after_a_correction() {
-    search_finds(A_CORRECTION, &[&OF_AN_ORDER, &OF_A_CANCEL]);
+    search_finds(
+        A_CORRECTION,
+        &[&OF_AN_ORDER, &OF_A_CANCEL, &OF_A_LARGER_ONE],
+    );
 }
 
 /// The same at a venue whose count still names what it has taken back.
@@ -1376,7 +1384,7 @@ fn t_fsm_362_no_count_of_the_venue_hides_what_a_correction_took_back() {
         names_what_it_took: true,
         ..A_CORRECTION
     };
-    search_finds(bound, &[&OF_AN_ORDER, &OF_A_CANCEL]);
+    search_finds(bound, &[&OF_AN_ORDER, &OF_A_CANCEL, &OF_A_LARGER_ONE]);
 }
 
 const A_CANCEL: Bound = Bound {
@@ -1495,7 +1503,7 @@ fn t_fsm_362_deep_two_contracts() {
             names_what_it_took,
             ..A_CORRECTION
         };
-        search_finds(bound, &[&OF_AN_ORDER, &OF_A_CANCEL]);
+        search_finds(bound, &[&OF_AN_ORDER, &OF_A_CANCEL, &OF_A_LARGER_ONE]);
     }
 }
 

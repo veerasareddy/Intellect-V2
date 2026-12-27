@@ -121,7 +121,7 @@ fn t_fsm_164_what_is_held_at_the_close_waits_for_its_outcome() {
         cycle.desk.now = CLOSE;
         assert_eq!(cycle.does(What::Tick), PENDING);
         // It stays, whatever is asked or decided. Nothing says that the position is gone.
-        assert_eq!(cycle.does(holds_none(SPX_CALL)), NOTHING);
+        assert_eq!(cycle.does(holds_none(SPX_CALL)), ["asks"]);
         assert_eq!(cycle.exits(2), NOTHING);
         assert_eq!(cycle.waits(3_600), NOTHING);
         assert!(cycle.issued.is_empty());
@@ -833,9 +833,11 @@ fn a_corrected_value_reprices_the_outcome() {
     );
     assert_eq!(cycle.does(told_end(dearer)), NOTHING);
 
-    // Another quantity after the end is booked nowhere: whose it is, the owner says.
+    // Another quantity after the end is booked nowhere, and the two differ: whose it is, the owner
+    // says.
     let four = is_corrected(3, end_of(SPX_CALL, "X1", 4));
-    assert_eq!(cycle.does(told_end(four)), ["X1.3 nobody"]);
+    let differs = ["X1.3 nobody", "broker says 4, ledger 0"];
+    assert_eq!(cycle.does(told_end(four)), differs);
     assert_eq!(cycle.posts(), NOTHING);
 }
 

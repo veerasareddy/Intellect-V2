@@ -142,7 +142,8 @@ is empty each time, also after a Decision that named a capital. The equity of th
 **The pace of the session player (ADR-0055).** PLAY runs the virtual clock at the pace of a real one. PAUSE lets it stand.
 STEP gives every message of the next recorded moment, that is, every message with the next time in the file, and then the
 clock stands again; what a timer owes up to that moment happens too. There is no other speed. The same stretch gives the same journal,
-whether it is played or stepped through (§1).
+whether it is played or stepped through (§1). So the clock of the session also stands while the trading core still has something to do or waits for a
+commit: the next message comes only when everything of the moment before is stored (ADR-0057).
 
 **Playing a session in the app (ADR-0045).**
 

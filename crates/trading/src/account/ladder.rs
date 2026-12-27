@@ -117,6 +117,9 @@ pub struct Exit {
     is_unconfirmed: bool,
     /// The owner's flatten stands.
     flatten: bool,
+    /// The owner has confirmed it knowing that it may sell what is not held any more (13 §5c, point
+    /// 9). Only a restart forgets that.
+    is_confirmed: bool,
     /// Whose rounds these are.
     mark: OrderMark,
     /// The owner's own limit exit, while the step is the owner's.
@@ -278,7 +281,13 @@ impl Ladder {
 
     /// The owner orders an exit through the ladder. One that runs goes on, and the flatten stands
     /// beside what has started it.
-    pub(super) fn flattens(&mut self, trade_id: TradeId, new: Exit, trades: &mut Trades) {
+    pub(super) fn flattens(
+        &mut self,
+        trade_id: TradeId,
+        new: Exit,
+        is_confirmed: bool,
+        trades: &mut Trades,
+    ) {
         let is_new = self.running(trade_id).is_none();
         let exit = self.running_or(trade_id, new);
         let pauses = matches!(exit.stage, Stage::At) && exit.step == Step::Pause;
@@ -287,6 +296,8 @@ impl Ladder {
             exit.mark = OrderMark::OwnerFlatten;
             exit.note = None;
         }
+        // The confirmation of an earlier flatten that still stands holds on.
+        exit.is_confirmed = is_confirmed || exit.flatten && exit.is_confirmed;
         exit.flatten = true;
         exit.tells(trade_id, trades);
     }
@@ -358,7 +369,10 @@ impl Ladder {
                 };
                 self.before.insert(said.allocation.trade_id, now);
             }
-            Event::OrderCreated(created) if is_the_owners(created.purpose) => {
+            // The owner's buy of a short is no step of it (13 §5c).
+            Event::OrderCreated(created)
+                if is_the_owners(created.purpose) && created.terms.side == Side::Sell =>
+            {
                 let before = self.before.entry(created.trade_id).or_insert(Before {
                     exits: StandingExits::default(),
                     at: record.ts_ns,
@@ -483,6 +497,7 @@ impl Exit {
             known: Vec::new(),
             is_unconfirmed: false,
             flatten: false,
+            is_confirmed: false,
             mark: OrderMark::OwnerFlatten,
             own: None,
             note: None,
@@ -624,7 +639,7 @@ impl Exit {
             // It was ordered after the flatten, so it has replaced it (T-FSM-291).
             self.flatten = false;
         }
-        let can_fill = order.open_qty() > 0;
+        let can_fill = order.can_fill();
         let above = view.share.held() - i64::from(order.open_qty());
         let uncovered = u32::try_from(above).unwrap_or(0);
         if let Some(own) = self.own.as_mut() {
@@ -716,7 +731,11 @@ impl Exit {
             limit_exit: self.own_price(),
         };
         let sells_on = !matches!(self.stage, Stage::Ended);
-        let standing = StandingExit { exits, sells_on };
+        let standing = StandingExit {
+            exits,
+            sells_on,
+            is_confirmed: self.flatten && self.is_confirmed,
+        };
         trades.exits.insert(trade_id, standing);
     }
 
@@ -1046,6 +1065,7 @@ impl Exit {
             },
             wealth_plan: self.wealth_plan,
             reservation: Money::from_micros(0, view.share.series.currency),
+            without_list: view.trades.lacks_the_list(),
             expires_at: None,
         };
         match view.orders.would_refuse(&new, view.turn) {
@@ -1169,9 +1189,23 @@ impl<'a> View<'a, '_, '_> {
     }
 
     /// What such an order is for: all that is held, or the room when that is smaller. The room is
-    /// never more than what is held.
+    /// never more than what is held. While new sells wait, it is no more than what it takes the
+    /// place of.
     fn quantity(&self, purpose: OrderPurpose) -> Option<NonZeroU32> {
-        NonZeroU32::new(u32::try_from(self.room(purpose)).ok()?)
+        let mut room = self.room(purpose);
+        if self.waits() {
+            room = room.min(self.freed() + executable_sell_qty(self.sells()));
+        }
+        NonZeroU32::new(u32::try_from(room).ok()?)
+    }
+
+    /// Whether a new sell has to wait for what the venue says after a start or a return.
+    fn waits(&self) -> bool {
+        self.trades.exit_waits(&self.share.id, self.turn).is_some()
+    }
+
+    fn freed(&self) -> i64 {
+        self.trades.freed(self.share.id.trade_id).into()
     }
 
     fn no_room(&self, purpose: OrderPurpose) -> Reason {
@@ -1214,6 +1248,10 @@ impl<'a> View<'a, '_, '_> {
     fn cannot_send(&self) -> Option<Reason> {
         if self.trades.is_cut_off() {
             return Some(self.turn.not_ready("not connected"));
+        }
+        let waits = self.trades.exit_waits(&self.share.id, self.turn);
+        if let Some(waits) = waits.filter(|_| self.freed() == 0) {
+            return Some(self.turn.not_ready(waits));
         }
         let reason = || Reason::new(ReasonCode::NoDurableRecord, [("contract", self.contract())]);
         (!self.turn.wiring.can_record).then(reason)

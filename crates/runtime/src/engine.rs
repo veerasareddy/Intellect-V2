@@ -542,7 +542,7 @@ impl Engine {
             Some("studio.resume") => {
                 let command = CommandEnvelope::read(request)?;
                 let done = self.core.ask(|core| {
-                    let permitted = core.modes.permits(Action::ConfigApply);
+                    let permitted = core.modes.permits(Action::StudioStart);
                     core.studio(|own| own.resume(command, permitted, Capacity::NoLimit, &[]))
                 })??;
                 return written(&Accepted {
@@ -3240,11 +3240,11 @@ pub(crate) mod tests {
     fn a_damaged_file_without_a_record_is_refused_before_version_1_is_written() {
         let temp = Temp::new("check-first");
         drop(JournalWriter::start(&temp.0, CHECKPOINT_THRESHOLD).unwrap());
-        // The count of the free pages, which is 0.
-        temp.edit(|content| content[39] = 1);
+        // The count of the free pages names one too many.
+        temp.edit(|content| content[39] += 1);
         let error = temp.try_start().err().unwrap();
         assert_not_updated(&error, "the integrity check of the database failed. ");
-        assert!(format!("{error:?}").contains("Freelist: size is 0 but should be 1"));
+        assert!(format!("{error:?}").contains("Freelist: size is "));
         let stored = Reader::open(&temp.0).unwrap().configuration();
         assert_eq!(stored.unwrap(), None);
     }

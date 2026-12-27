@@ -541,10 +541,12 @@ fn raise<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
 fn watch(raise_request: &Path, started: &Started, raise: impl Fn() -> tauri::Result<()>) {
     loop {
         thread::sleep(LOOK);
+        // Looked for first: a request that comes when the end has begun is never taken.
+        let is_asked = raise_request.exists();
         if started.has_failed() || started.is_ending() {
             return;
         }
-        if raise_request.exists() && raise().is_ok() {
+        if is_asked && raise().is_ok() {
             // A request that stays is answered again at the next look.
             let _ = fs::remove_file(raise_request);
         }

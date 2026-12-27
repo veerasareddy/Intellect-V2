@@ -93,6 +93,7 @@ fn t_fsm_022_an_approved_entry_is_created_with_its_record_and_sends_nothing() {
             identity: identity(1),
             wealth_plan,
             reservation: usd(240),
+            without_list: Some(false),
         };
         assert_eq!(*order, expected);
         assert_eq!(desk.state(order.order_id), OrderState::Created);

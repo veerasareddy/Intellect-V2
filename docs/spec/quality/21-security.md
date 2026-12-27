@@ -199,7 +199,11 @@ Intellect could hold the new one already.
     then refused before anything is written, and is told only that the store does not answer.
   - **The record** of the change is made when the new state is seen.
   - **A recovery** whose outcome is not known ends an open session and returns the live environment to its start-safe state
-    (16 §4a) at once.
+    (16 §4a) at once. When it is seen only later that a recovery was stored, a session that was opened with the old password ends,
+    and one that was opened with the new password goes on. Its alert says when Intellect found it (ADR-0057).
+  - **When nothing was stored (ADR-0057).** The store says "there is none" or "it refused", and the item read back is the old one: then
+    the write has ended and nothing was stored. Only a write without an answer, or an item that cannot be read, leaves it unknown.
+  - **No try is counted (ADR-0057)** for a change that waits behind another one, or for the one that is refused because three states count already.
 
 **The recovery code (ADR-0045).** It is the one way back from a forgotten password or a lost TOTP device.
 

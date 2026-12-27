@@ -10,12 +10,11 @@ use super::unknown::settled_with_the_broker;
 use super::*;
 use intellect_core::trading_types::ProtectionState;
 
-/// Of the 4 contracts that are held.
-const ENDS_THE_TARGET: [&str; 2] = ["OVERLAP_DETECTED 4 4 4", "cancel 2 EXCESS_RULE"];
+/// One of the 4 contracts of the only trade is sold, and that is a sale of this trade.
+const ENDS_THE_TARGET: [&str; 2] = ["OVERLAP_DETECTED 3 4 4", "cancel 2 EXCESS_RULE"];
 
 /// Two trades on one contract: 4 held and a sell of 4, 3 held and a sell of 5. No rule lets that
-/// sell of 5 out, but it could be there. The broker is asked what it holds, because it did not
-/// agree on the trade before.
+/// sell of 5 out, but it could be there.
 struct TwoTrades {
     cycle: Cycle,
     /// The sell of each.
@@ -25,7 +24,6 @@ struct TwoTrades {
 impl TwoTrades {
     fn new() -> Self {
         let mut cycle = Cycle::sold(2);
-        cycle.does(holds(1));
         cycle.enters(4);
         cycle.fills(3, "B2", 4, 400, 3);
         cycle.protects(4);
@@ -102,19 +100,18 @@ fn the_room_is_what_the_smaller_of_the_two_bounds_leaves() {
         both.shows(shown);
         assert_eq!(both.room(1, Some(both.sells[0])), left);
     }
-    // And only while it is newer than the last execution.
+    // Then it goes on limiting, whatever is bought.
     both.shows(6);
     both.cycle.fills(5, "B4", 1, 400, 5);
-    assert_eq!(both.room(1, first), 3);
-    // It says nothing any more once the connection was lost.
+    assert_eq!(both.room(1, first), 1);
+    // A lost connection and the next one do not end that either.
     let mut both = TwoTrades::new();
     both.shows(6);
-    assert_eq!(both.room(1, first), 1);
     let venue = VenueId::Ibkr;
     for change in [ConnectionChange::Lost, ConnectionChange::SignedIn] {
         both.cycle
             .does(heard(VenueReport::Connection { venue, change }));
-        assert_eq!(both.room(1, first), 2);
+        assert_eq!(both.room(1, first), 1);
     }
     // Two answers in a row without the contract are the word that it holds none.
     let mut both = TwoTrades::new();
@@ -172,7 +169,7 @@ fn t_fsm_151_a_new_sell_without_room_is_not_made_and_the_reason_is_named() {
 
 #[test]
 fn t_fsm_151_a_larger_sell_without_room_is_refused_and_nothing_is_sent() {
-    let trade = Guarded::covered();
+    let trade = Guarded::covered().in_place();
     let target = trade.orders[1];
     let change = |filled: i64, qty: u32| {
         let mut trade = trade.copy();
@@ -217,13 +214,17 @@ fn t_fsm_233_every_sell_is_judged_once_more_when_it_leaves() {
     trade.does(holds(3));
     trade.fills(1, "B", 4);
     trade.does(holds(0));
-    let waits = ["OBLIGATED 4 0 0: SELL_WOULD_EXCEED_LONG"];
-    assert_eq!(trade.leaves(), waits);
-    // An answer from before the connection counts no more. Nobody has refused that sell, so it is
-    // made again.
+    assert_eq!(trade.leaves(), ["SLOW_RETRY 4 0 0"]);
+    // Neither a new connection nor enough at the broker ends that: the same sell waits for its slow
+    // try (T-FSM-307).
     trade.connection(ConnectionChange::Lost);
-    let made_again = ["sell 4 at 1.50", "OBLIGATED 4 0 4"];
-    assert_eq!(trade.connection(ConnectionChange::SignedIn), made_again);
+    assert_eq!(trade.connection(ConnectionChange::SignedIn), NOTHING);
+    let mut larger = trade.copy();
+    assert_eq!(trade.hears_what_is_held(4), NOTHING);
+    // Another one goes at once, as soon as the broker names enough for it.
+    assert_eq!(larger.fills(1, "C", 2), ["SLOW_RETRY 6 0 0"]);
+    let other = ["sell 6 at 1.50", "OBLIGATED 6 0 6"];
+    assert_eq!(larger.hears_what_is_held(6), other);
 
     // The execution is taken back before the sell has left.
     let mut trade = Guarded::obligated();
@@ -235,7 +236,7 @@ fn t_fsm_233_every_sell_is_judged_once_more_when_it_leaves() {
 /// The same for a change of the owner, and only for one that could fill more than now.
 #[test]
 fn t_fsm_233_a_larger_sell_is_judged_once_more_when_it_leaves() {
-    let mut trade = Guarded::covered();
+    let mut trade = Guarded::covered().in_place();
     trade.fills(2, "S", 4);
     trade.does(holds(3));
     trade.fills(1, "B", 4);
@@ -317,8 +318,7 @@ fn the_older_trade_gets_the_room_first() {
     assert_eq!(both.waits(0), placed);
 }
 
-/// The usual cause: the owner sells at the broker while the target works there. The ledger names no
-/// trade for that sale yet, but what is held of the contract falls at once.
+/// The usual cause: the owner sells at the broker while the target works there.
 #[test]
 fn t_fsm_158_a_sale_of_the_owner_ends_the_target_at_once() {
     let mut trade = Guarded::covered();
@@ -326,7 +326,7 @@ fn t_fsm_158_a_sale_of_the_owner_ends_the_target_at_once() {
     assert_eq!(trade.leaves(), NOTHING);
     assert_eq!(trade.waits(RUNG_INTERVAL), NOTHING);
     // It is followed until it is dead. Then a sell goes out for what is left.
-    let placed = ["sell 3 at 1.50", "OBLIGATED 4 0 3"];
+    let placed = ["sell 3 at 1.50", "OBLIGATED 3 0 3"];
     assert_eq!(trade.is_cancelled(2, 0), placed);
 }
 
@@ -530,7 +530,7 @@ fn t_fsm_158_a_sell_of_a_position_that_is_gone_is_ended() {
     let mut trade = Guarded::covered();
     trade.restarts();
     let sold = trade.does(sale(77, "O", 1));
-    assert_eq!(sold, ["OVERLAP_DETECTED 4 0 4"]);
+    assert_eq!(sold, ["OVERLAP_DETECTED 3 0 4"]);
     let order_id = trade.orders[1];
     let found = trade.does(answered(order_id, ReportedStatus::Working, 0));
     assert_eq!(found, ENDS_THE_TARGET);
@@ -588,7 +588,7 @@ fn t_fsm_158_the_record_names_every_sell_while_they_are_too_many() {
     assert_eq!(overlap(&trade), Some((3, vec![4])));
     // Another sell of the owner changes nothing else, and that is a record too.
     let more = trade.does(owners_sell("78", 2));
-    assert_eq!(more, ["OVERLAP_DETECTED 4 4 4"]);
+    assert_eq!(more, ["OVERLAP_DETECTED 3 4 4"]);
     assert_eq!(overlap(&trade), Some((3, vec![4, 2])));
     let names = named(trade.last().overlap.as_ref().unwrap());
     assert_eq!(names[1].1, "78");
@@ -602,7 +602,7 @@ fn t_fsm_158_the_record_names_every_sell_while_they_are_too_many() {
     // It is said in every state of protection.
     let mut trade = Guarded::exiting();
     assert_eq!(overlap(&trade), None);
-    let ends = ["EXIT_MODE 4 0 4", "cancel 3 EXCESS_RULE"];
+    let ends = ["EXIT_MODE 3 0 4", "cancel 3 EXCESS_RULE"];
     assert_eq!(trade.does(sale(77, "O", 1)), ends);
     assert_eq!(overlap(&trade), Some((3, vec![4])));
 }
@@ -735,6 +735,13 @@ fn t_fsm_159_the_quarantine_ends_when_every_ended_sell_is_dead() {
     // One is sold, so the second trade has room for 2.
     let states = ["sell 2 at 1.50", "COVERED 4 4 4", "OBLIGATED 3 0 2"];
     assert_eq!(both.is_cancelled(4, 0), states);
+    // Which trade has sold the one, only the owner knows. Until then nothing is bought here.
+    let step = both.desk.step(entry(intent(10)));
+    assert_eq!(refused(&step).code, ReasonCode::ExposureReconciling);
+    let exec_key = super::ledger::key("O", 1);
+    let trade_id = both.order(4).created().trade_id;
+    both.does(What::AssignSale { exec_key, trade_id });
+    both.does(holds(6));
     let step = both.desk.step(entry(intent(10)));
     assert_eq!(step.refused, None);
 }
@@ -757,8 +764,8 @@ fn t_fsm_159_the_other_trade_waits_with_the_reason() {
     assert_eq!(ends, ["sell 3 at 1.50", "COVERED 4 4 4", "OBLIGATED 3 0 3"]);
 }
 
-/// The same for a sell that was made before and has not left. Nobody has refused that one, so it is
-/// made again.
+/// The same for a sell that was made before and has not left. The re-check refuses that one, so the
+/// same sell waits for its slow try (T-FSM-307), and another one goes when the quarantine is over.
 #[test]
 fn t_fsm_159_a_sell_does_not_leave_while_its_contract_is_set_apart() {
     let mut trades = Guarded::covered();
@@ -771,11 +778,15 @@ fn t_fsm_159_a_sell_does_not_leave_while_its_contract_is_set_apart() {
     let ends = ["OVERLAP_DETECTED 0 4 4", "cancel 2 EXCESS_RULE"];
     assert_eq!(trades.takes_back("A", 4), ends);
     // The record of the first one names what can still fill, and that is one less now.
-    let states = ["OVERLAP_DETECTED 0 4 4", "OBLIGATED 3 0 0: SELL_OVERLAP"];
+    let states = ["OVERLAP_DETECTED 0 4 4", "SLOW_RETRY 3 0 0"];
     assert_eq!(trades.leaves(), states);
     assert_eq!(trades.desk.state(trades.orders[4]), OrderState::NotSent);
-    let again = ["sell 3 at 1.50", "NONE 0 0 0", "OBLIGATED 3 0 3"];
-    assert_eq!(trades.is_cancelled(2, 0), again);
+    let mut larger = trades.copy();
+    assert_eq!(trades.is_cancelled(2, 0), ["NONE 0 0 0"]);
+    let states = ["OVERLAP_DETECTED 0 4 4", "OBLIGATED 4 0 0: SELL_OVERLAP"];
+    assert_eq!(larger.fills(4, "D", 1), states);
+    let placed = ["sell 4 at 1.50", "NONE 0 0 0", "OBLIGATED 4 0 4"];
+    assert_eq!(larger.is_cancelled(2, 0), placed);
 }
 
 /// 13 §1: an order of the owner takes its quantity out of the room of every trade in the contract,
@@ -841,7 +852,7 @@ fn a_sell_that_is_watched_counts_and_takes_no_cancel() {
     for trade in [&mut trade, &mut ended] {
         let step = trade.desk.step(sale(77, "O", 1));
         assert_eq!((&step.refused, &step.commands), (&None, &vec![]));
-        assert_eq!(trade.reads(&step), ["OVERLAP_DETECTED 4 0 4"]);
+        assert_eq!(trade.reads(&step), ["OVERLAP_DETECTED 3 0 4"]);
         assert_eq!(overlap(trade), Some((3, vec![4])));
     }
 }
