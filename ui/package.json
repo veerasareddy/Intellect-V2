@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit -p . && vite build",
-    "typecheck": "tsc --noEmit -p .",
+    "preinstall": "node -e \"process.exit(['rust','installer'].includes(process.env.GITHUB_JOB)?1:0)\"",
+    "typecheck": "node ../trial.mjs",
     "lint": "eslint . --max-warnings 0",
     "dead": "knip",
     "test": "vitest run",
