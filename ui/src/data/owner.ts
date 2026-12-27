@@ -10,11 +10,24 @@ import { ACCEPTED, contractSchema, createBridge, insideApp, type Answer, type Tr
  */
 export const STATUS_LIMIT_MS = 10_000
 
-/** The owner is left out until the data is `READY`, and the session unless one is loaded (19 §4). */
+const instrumentSession = z.strictObject({
+  id: z.string(),
+  state: z.enum(['OPEN', 'CLOSED', 'UNKNOWN']),
+  reason: z.enum(['OUTSIDE_HOURS', 'WEEKEND', 'HOLIDAY', 'EARLY_CLOSE']).nullable(),
+  open: z.string().nullable(),
+  close: z.string().nullable(),
+  next_open: z.string().nullable(),
+})
+
+/**
+ * The owner and the sessions of today are left out until the data is `READY`, and the played session
+ * unless one is loaded (19 §4).
+ */
 export const STATUS = contractSchema<SystemStatus>()(z.strictObject({
   data_state: z.enum(['CHECKING', 'UPDATING', 'READY']),
   owner: z.exactOptional(z.strictObject({ state: z.enum(['NONE', 'PRESENT', 'SECRET_MISSING']), earlier_install: z.boolean() })),
   session: z.exactOptional(z.strictObject({ session: z.string(), kind: z.enum(['RECORDED', 'SYNTHETIC']) })),
+  sessions: z.exactOptional(z.strictObject({ now: z.string(), instruments: z.array(instrumentSession) })),
 }))
 const signedIn = contractSchema<SignedIn>()(z.strictObject({ command_id: z.string(), recovery_code: z.exactOptional(z.string()) }))
 const version = contractSchema<SystemVersion>()(z.strictObject({ build_version: z.string(), build_commit: z.string(), contract_version: z.string() }))

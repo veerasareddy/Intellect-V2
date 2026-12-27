@@ -3,11 +3,17 @@
 //! but the end of its cause.
 
 use super::approve::{Held, RiskAuthority, Seat, Sources, held, plus};
-use super::size;
+use super::{Now, size};
 use crate::account::{AtRisk, OpenLot, not_ready};
+use intellect_core::config::Settings;
 use intellect_core::contract::Holding;
 use intellect_core::num::{Money, Px};
 use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
+use intellect_core::scope::AccountRef;
+
+/// Why the equity is not known although the broker has reported it.
+pub(super) const LOST_UNKNOWN: &str =
+    "what the account has lost since its last report cannot be worked out";
 
 /// An account whose trades and orders can lose more than its risk capital allows now, or of which
 /// nobody can say whether they can.
@@ -28,6 +34,38 @@ impl RiskAuthority {
         sources: &Sources,
     ) -> Option<Over> {
         self.over(cap, &held(seats, sources), sources)
+    }
+
+    /// What the size of an entry is worked out from (30 §3), for each account of a broker or of a
+    /// session that is played, or why nobody knows it now. An entry asks for it in the same way.
+    pub fn risk_capitals(
+        &self,
+        settings: &Settings,
+        now: Now,
+        seats: &[Seat],
+        sources: &Sources,
+    ) -> Vec<(AccountRef, Result<Money, Reason>)> {
+        let all = held(seats, sources);
+        let own = all
+            .iter()
+            .filter(|it| it.seat.account.named() == &it.seat.capital);
+        let capitals = own.map(|it| {
+            let account = it.seat.capital.clone();
+            let mut ages = settings.venue_account_summary_max_age_s.iter();
+            let max_age = ages.find(|(venue, _)| *venue == account.venue());
+            let max_age = max_age.map(|(_, age)| *age);
+            let capital = it
+                .seat
+                .summaries
+                .of(&account, now, max_age)
+                .and_then(|heard| {
+                    let equity = heard.equity(&it.at_risk);
+                    let equity = equity.ok_or_else(|| not_ready(account.venue(), LOST_UNKNOWN))?;
+                    Ok(size::risk_capital(equity, settings.risk_capital_cap))
+                });
+            (account, capital)
+        });
+        capitals.collect()
     }
 
     /// The last report of its money counts, however old it is: an old one keeps entries from its

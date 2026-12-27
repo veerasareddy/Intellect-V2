@@ -4,11 +4,12 @@
 use super::{
     Result, Rows, Seen, TradesError, amount, entry_px, less, percent, route_of, shown, sum,
 };
+use crate::read::overview::CountedLoss;
 use crate::types::identity::Id;
-use crate::types::system::PerBook;
+use crate::types::system::{PerBook, Today};
 use crate::types::text::{Masked, Text, Word};
 use crate::types::trading::{
-    AccountCard, Amount, BrokerCard, ContractQuote, ExitStep, ExitWait, FailedSell, HeldContract,
+    AccountCard, BrokerCard, ContractQuote, ExitStep, ExitWait, FailedSell, HeldContract,
     HeldProtection, NextRule, Order, OrderPurpose, OrderState, Orders, Portfolio, Position,
     PositionShield, PositionSide, PositionTarget, PositionTotals, Positions, Protection,
     ProtectionState, ProtectionWait, Protections, Reject, RunningExit, SlowRetry, UnassignedSale,
@@ -16,7 +17,7 @@ use crate::types::trading::{
 use intellect_core::contract::{ContractId, Holding};
 use intellect_core::enums::{Book, ManagementPolicy, OrderRole, Side};
 use intellect_core::id::{OrderId, TradeId};
-use intellect_core::num::{Carried, CurrencyCode, Money, Multiplier, Px, fraction};
+use intellect_core::num::{Carried, Money, Multiplier, Px, fraction};
 use intellect_core::reason::Reason;
 use intellect_core::scope::{AccountRef, ExecKey, VenueId};
 use intellect_core::time::TsNs;
@@ -37,6 +38,9 @@ pub struct AccountView {
     pub accounts: Vec<AccountRef>,
     /// Those of them with an execution whose money is not in the books (09 §3).
     pub unbooked: Vec<AccountRef>,
+    pub losses: Vec<CountedLoss>,
+    /// What the risk settings apply to (30 §3), or why nobody knows it.
+    pub capitals: Vec<(AccountRef, std::result::Result<Money, Reason>)>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -72,8 +76,11 @@ impl Rows {
     /// Whether the view has every trade that an account of the core holds here. Before that, a trade
     /// without an exit would look like one whose exit nobody has decided.
     pub fn are_known_to(&self, view: &AccountView) -> bool {
-        let mut of_core = held(self).filter(|(row, _)| view.accounts.contains(&row.account));
-        of_core.all(|(row, _)| view.positions.contains_key(&row.trade_id))
+        let of_core = held(self).filter(|(row, _)| view.accounts.contains(&row.account));
+        // The core decides no exit for delivered shares and never names them.
+        let mut options =
+            of_core.filter(|(_, share)| matches!(share.exposure.holding, Holding::Contract(_)));
+        options.all(|(row, _)| view.positions.contains_key(&row.trade_id))
     }
 }
 
@@ -457,7 +464,8 @@ impl Seen<'_> {
         let in_force = |account: &&AccountRef| account.environment() == self.around.environment();
         let trades = self.rows.trades.iter().filter(|it| it.book != Book::Dry);
         let of_trades = trades.map(|it| &it.account);
-        let of_ledger = self.rows.realized.iter().map(|(account, _)| account);
+        let of_ledger = self.rows.realized.iter().filter(|(_, is_dry, _)| !is_dry);
+        let of_ledger = of_ledger.map(|(account, ..)| account);
         let mut accounts: Vec<_> = of_trades.chain(of_ledger).filter(in_force).collect();
         accounts.sort_by_key(|account| account.full_text());
         accounts.dedup();
@@ -478,27 +486,57 @@ impl Seen<'_> {
     }
 
     fn account_card(&self, account: &AccountRef) -> AccountCard {
-        let of_account = held(self.rows)
-            .filter(|(row, _)| row.book != Book::Dry && row.account == *account)
-            .map(|(row, share)| self.figures_of(row, share).pnl);
-        let open: Vec<_> = of_account.collect();
-        let mut realized = self.rows.realized.iter();
-        let realized = realized.find(|(of, _)| of == account).map(|(_, it)| *it);
-        let nothing = Money::from_micros(0, CurrencyCode::Usd);
-        let is_booked = self.view.is_some_and(|view| {
-            view.accounts.contains(account) && !view.unbooked.contains(account)
-        });
-        let today: Option<Amount> = sum(open
-            .iter()
-            .copied()
-            .chain([Some(realized.unwrap_or(nothing))]))
-        .filter(|_| is_booked)
-        .map(Into::into);
+        let open =
+            held(self.rows).filter(|(row, _)| row.book != Book::Dry && row.account == *account);
+        let today = self.brought_today(|is_dry, of| !is_dry && of == account);
         AccountCard {
             account: Masked(account.clone()),
             balance: None,
-            positions: count(open.len()),
-            today_pnl: today,
+            positions: count(open.count()),
+            today_pnl: today.map(Into::into),
+        }
+    }
+
+    /// What the day has brought to these accounts, with what is open now. `None` when a position has
+    /// no price, and when money of one of them is not in the books.
+    fn brought_today(&self, is_in: impl Fn(bool, &AccountRef) -> bool) -> Option<Money> {
+        let is_booked = |account: &AccountRef| {
+            let view = self.view;
+            view.is_some_and(|it| it.accounts.contains(account) && !it.unbooked.contains(account))
+        };
+        let own = |row: &&TradeRow| is_in(row.book == Book::Dry, &row.account);
+        let mut of_trades = self.rows.trades.iter().filter(own);
+        let of_ledger = self.rows.realized.iter();
+        let of_ledger = of_ledger.filter(|(account, is_dry, _)| is_in(*is_dry, account));
+        if !of_trades.all(|row| is_booked(&row.account))
+            || !of_ledger.clone().all(|(account, ..)| is_booked(account))
+        {
+            return None;
+        }
+        let open = held(self.rows).filter(|(row, _)| own(row));
+        let open = open.map(|(row, share)| self.figures_of(row, share).pnl);
+        sum(open.chain(of_ledger.map(|(.., realized)| Some(*realized))))
+    }
+
+    /// The day on the Dashboard, for the accounts of the environment in force and for Dry Run.
+    pub fn today(&self) -> PerBook<Today> {
+        let in_force = self.around.environment();
+        PerBook {
+            real: self.day_of(|is_dry, of| !is_dry && of.environment() == in_force),
+            dry_run: self.day_of(|is_dry, _| is_dry),
+        }
+    }
+
+    fn day_of(&self, is_in: impl Fn(bool, &AccountRef) -> bool) -> Today {
+        let open = held(self.rows).filter(|(row, _)| is_in(row.book == Book::Dry, &row.account));
+        let states: Vec<_> = open.map(|(_, share)| share.protection.as_str()).collect();
+        let working = self.rows.recent.iter();
+        let working = working.filter(|it| it.is_live && is_in(it.book == Book::Dry, &it.account));
+        Today {
+            net_pnl: self.brought_today(&is_in).map(Into::into),
+            open_positions: count(states.len()),
+            protected_positions: count(states.iter().filter(|it| **it == "COVERED").count()),
+            working_orders: count(working.count()),
         }
     }
 }

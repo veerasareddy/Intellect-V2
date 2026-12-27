@@ -38,7 +38,7 @@ pub struct OneTopic {
 /// own.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, TS)]
 #[ts(
-    type = r#""system" | "config" | "mode" | "safety" | "studio" | "events" | "player" | "orders" | "positions" | "protection" | "trades" | "receipts" | `quotes:${string}` | `${"chain" | "bars"}:${string}:${string}`"#
+    type = r#""system" | "config" | "mode" | "safety" | "studio" | "events" | "player" | "orders" | "positions" | "protection" | "trades" | "receipts" | "decisions" | "scanners" | "risk" | `quotes:${string}` | `${"chain" | "bars"}:${string}:${string}`"#
 )]
 pub enum Topic {
     /// The platform mode, the sessions of today and the planned stop.
@@ -61,6 +61,12 @@ pub enum Topic {
     Trades,
     /// Theirs of today.
     Receipts,
+    /// What became of the last signals and orders.
+    Decisions,
+    /// Those that were applied, and each signal.
+    Scanners,
+    /// The loss counted today with its limits.
+    Risk,
     /// Of the instrument with this symbol.
     Quotes(String),
     /// Of the options on this symbol that expire on this date.
@@ -92,6 +98,9 @@ impl Topic {
             "protection" => Self::Protection,
             "trades" => Self::Trades,
             "receipts" => Self::Receipts,
+            "decisions" => Self::Decisions,
+            "scanners" => Self::Scanners,
+            "risk" => Self::Risk,
             "quotes" => Self::Quotes(parts.next()?.to_owned()),
             "chain" => Self::Chain(parts.next()?.to_owned(), parts.next()?.parse().ok()?),
             _ => return None,
@@ -115,6 +124,9 @@ impl fmt::Display for Topic {
             Self::Protection => f.write_str("protection"),
             Self::Trades => f.write_str("trades"),
             Self::Receipts => f.write_str("receipts"),
+            Self::Decisions => f.write_str("decisions"),
+            Self::Scanners => f.write_str("scanners"),
+            Self::Risk => f.write_str("risk"),
             Self::Quotes(symbol) => write!(f, "quotes:{symbol}"),
             Self::Chain(symbol, expiry) => write!(f, "chain:{symbol}:{expiry}"),
             Self::Bars(of, time_frame) => {
@@ -203,6 +215,9 @@ mod tests {
             ("protection", Topic::Protection),
             ("trades", Topic::Trades),
             ("receipts", Topic::Receipts),
+            ("decisions", Topic::Decisions),
+            ("scanners", Topic::Scanners),
+            ("risk", Topic::Risk),
             // Whether it is traded is for the engine to say.
             ("quotes:ES", Topic::Quotes("ES".to_owned())),
             ("chain:SPX:20261112", chain()),
@@ -277,7 +292,7 @@ mod tests {
             Topic::decl(cfg),
             "type Topic = \"system\" | \"config\" | \"mode\" | \"safety\" | \"studio\" | \
              \"events\" | \"player\" | \"orders\" | \"positions\" | \"protection\" | \"trades\" | \
-             \"receipts\" | `quotes:${string}` | `${\"chain\" | \"bars\"}:${string}:${string}`;"
+             \"receipts\" | \"decisions\" | \"scanners\" | \"risk\" | `quotes:${string}` | `${\"chain\" | \"bars\"}:${string}:${string}`;"
         );
         assert_eq!(
             TopicCall::decl(cfg),

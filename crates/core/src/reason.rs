@@ -559,6 +559,15 @@ registry! {
          Stops and exits go on. This is the rule working. Nothing to do: entries go on when the \
          data is live again. If it lasts, look at the connection in Config, Brokers & Routing",
         &[field("instrument", Kind::Text("InstrumentId")), text("feed")];
+    // `ready_pct` is absent while no option of the instrument is known.
+    HistoryNotReady: "HISTORY_NOT_READY", Signal,
+        "The price history of the options of {instrument} is not complete enough for a new trade. \
+         Stops and exits go on. This is the rule working. Nothing to do",
+        &[
+            field("instrument", Kind::Text("InstrumentId")),
+            Field { name: "ready_pct", kind: Kind::Percent, may_be_absent: true },
+            field("gate_pct", Kind::Percent),
+        ];
     VogInsufficientData: "VOG_INSUFFICIENT_DATA", Signal,
         "This strike has {cause}, so it is not traded. {next_step}",
         &[

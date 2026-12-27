@@ -48,6 +48,15 @@ pub fn examples() -> Vec<Event> {
     .concat()
 }
 
+/// Of an approved signal, of one that came to no strike, and of an order of the owner.
+pub fn decisions() -> Vec<Event> {
+    super::decisions::tests::examples()
+}
+
+pub fn steps_of_a_scanner() -> Vec<Event> {
+    super::definitions::tests::steps_of_a_scanner()
+}
+
 pub struct Db {
     pub db: Connection,
     /// The `seq` of the last record.

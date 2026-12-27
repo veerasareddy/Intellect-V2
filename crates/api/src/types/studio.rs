@@ -13,7 +13,7 @@ use crate::ops::config::SettingValue;
 use crate::ops::session::Reauth;
 use intellect_core::config;
 use intellect_core::contract::ContractId;
-use intellect_core::definition::{ScannerId, StrategyId};
+use intellect_core::definition::{DefinitionVersion, ScannerId, StrategyId};
 use intellect_core::enums::{Book, DefinitionState, Shield, VogOutcome, WealthPlan};
 use intellect_core::id::{DecisionId, TradeId};
 use intellect_core::num::{Pct, Px, Reading};
@@ -24,7 +24,7 @@ use intellect_core::signal_types::{EntryBasis, Gate, GroupKind, SkipReason, Stag
 use intellect_core::time::TsNs;
 use serde::de::Error;
 use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::Map;
+use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use ts_rs::{Config, TS};
 
@@ -1039,7 +1039,20 @@ pub struct EvaluatedDefinition {
     pub name: String,
 }
 
-/// The answer to `scanners.list`, whose request is `NoFields`, and the snapshot of `scanners`.
+impl EvaluatedDefinition {
+    /// One without a name in this list has its id for a name.
+    pub(crate) fn named(
+        id: String,
+        version: DefinitionVersion,
+        names: &BTreeMap<String, String>,
+    ) -> Self {
+        let name = names.get(&id).unwrap_or(&id).clone();
+        let version = version.get();
+        Self { id, version, name }
+    }
+}
+
+/// The scanners that were applied and are not archived. The answer to `scanners.list`, whose request is `NoFields`, and the snapshot of `scanners`.
 #[derive(Debug, Serialize, TS)]
 pub struct Scanners {
     pub scanners: Vec<ScannerRow>,
@@ -1064,7 +1077,8 @@ pub struct ScannerRow {
     pub last_signal: Option<String>,
     // The end of the cooldown that the last signal began. `null` when it is over.
     pub cooling_until: Option<String>,
-    pub signals_today: u32,
+    // `null` when no strategy that runs listens to it: a signal that nobody hears is not recorded.
+    pub signals_today: Option<u32>,
 }
 
 /// A delta of the topic `scanners`.
@@ -1079,6 +1093,7 @@ pub enum ScannersChange {
 #[derive(Debug, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 pub struct TapeRequest {
+    // From 1 to 200.
     pub limit: u32,
 }
 
@@ -1088,7 +1103,8 @@ pub struct SignalTape {
     pub signals: Vec<TapeRow>,
 }
 
-/// A signal as one strategy heard it. One that no strategy listens to has a row of its own.
+/// A signal as one strategy heard it. One that no strategy listens to is not recorded yet, so it has
+/// no row.
 #[derive(Debug, Serialize, TS)]
 pub struct TapeRow {
     pub at: String,
@@ -1116,16 +1132,20 @@ pub struct TapeDecision {
 pub struct DecisionsRequest {
     pub instrument: Option<String>,
     pub outcome: Option<DecisionOutcome>,
+    // Those before this one, which is the last of the page before.
+    pub before: Option<Id<DecisionId>>,
+    // From 1 to 200.
     pub limit: u32,
 }
 
-/// Also the snapshot of the topic `decisions`: the newest first.
+/// The newest first. The last page of the list is empty. Also the snapshot of the topic
+/// `decisions`: the last 200.
 #[derive(Debug, Serialize, TS)]
 pub struct Decisions {
     pub decisions: Vec<DecisionRow>,
 }
 
-/// Also each delta of the topic `decisions`.
+/// Also each delta of the topic `decisions`. A Decision comes again when its trade begins.
 #[derive(Debug, Serialize, TS)]
 pub struct DecisionRow {
     pub decision_id: Id<DecisionId>,
@@ -1153,6 +1173,17 @@ pub enum DecisionOutcome {
     Approved,
     NoTrade,
     Suppressed,
+}
+
+impl DecisionOutcome {
+    /// Its word in the tables, which is that of the contract.
+    pub(crate) const fn word(self) -> &'static str {
+        match self {
+            Self::Approved => "APPROVED",
+            Self::NoTrade => "NO_TRADE",
+            Self::Suppressed => "SUPPRESSED",
+        }
+    }
 }
 
 /// The gate at which a decision ended without a trade, and why.
@@ -1187,7 +1218,7 @@ pub struct JudgedGate {
     pub verdict: GateVerdict,
     // What it compared.
     #[ts(type = "Record<string, unknown>")]
-    pub values: Evidence,
+    pub values: Map<String, Value>,
     // Of "Only if" and of Confirm. Empty for every other gate.
     pub conditions: Vec<JudgedNode>,
 }
@@ -1214,7 +1245,7 @@ pub struct JudgedCondition {
     pub condition: ConditionResult,
     // What it compared.
     #[ts(type = "Record<string, unknown>")]
-    pub values: Evidence,
+    pub values: Map<String, Value>,
 }
 
 /// One stage of the way from the quote to the order (REQ-PERF-005).
@@ -2326,7 +2357,7 @@ mod tests {
             price_max: some("5"),
             last_signal: Some(at()),
             cooling_until: None,
-            signals_today: 3,
+            signals_today: Some(3),
         };
         let shown = json!({
             "id": "sc_7f3k2q4m", "name": "My SPX momentum", "state": "ACTIVE", "per_strike": true,
@@ -2414,7 +2445,7 @@ mod tests {
         };
         assert_eq!(to_value(list).unwrap(), json!({"decisions": [shown]}));
 
-        let compared = |bars| Evidence::from([("bars".to_owned(), EvidenceValue::Integer(bars))]);
+        let compared = |bars: i64| Map::from_iter([("bars".to_owned(), Value::from(bars))]);
         let detail = DecisionDetail {
             row: row(Some(ended_by()), None),
             signal: vec![JudgedNode::Group(JudgedGroup {

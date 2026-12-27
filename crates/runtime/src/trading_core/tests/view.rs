@@ -56,6 +56,36 @@ fn a_position_is_shown_with_its_stop_and_with_what_holds_its_exit() {
     assert!(exit.is_none_or(|it| it.waits_for.is_none()), "{exit:?}");
 }
 
+/// It is counted at once after a record, and then once in a second.
+#[test]
+fn the_loss_follows_the_records_at_once_and_the_market_within_a_second() {
+    let mut bench = Bench::new();
+    let shown = |bench: &Bench| {
+        let view = bench.to_core.view().get().unwrap();
+        let [counted] = view.losses.as_slice() else {
+            panic!("not one book: {:?}", view.losses);
+        };
+        assert_eq!(counted.accounts, [(view.accounts[0].clone(), counted.loss)]);
+        counted.loss.unwrap().micros()
+    };
+    bench.lap();
+    assert_eq!(shown(&bench), 0);
+    bench.filled(CALL);
+    bench.durable();
+    let held = shown(&bench);
+    assert!(held > 0);
+
+    // Each contract would bring 0.20 less.
+    bench.quote((CALL, "3.40", "3.50"));
+    bench.advance(TICK);
+    bench.lap();
+    assert_eq!(shown(&bench), held);
+    bench.advance(Duration::from_millis(900));
+    bench.lap();
+    let more = shown(&bench) - held;
+    assert!(more > 0 && more % 20_000_000 == 0, "{more}");
+}
+
 /// The day of such an account is not known, and no page works it out from the rest.
 #[test]
 fn an_account_is_named_while_money_of_it_is_not_in_the_books() {

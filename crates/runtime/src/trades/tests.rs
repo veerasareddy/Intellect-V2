@@ -8,6 +8,7 @@ use crate::engine::tests::{
 };
 use intellect_core::time::MonoNs;
 use serde_json::json;
+use std::num::NonZeroU32;
 use std::sync::mpsc::TryRecvError;
 
 const TOPICS: [Topic; 5] = [
@@ -16,6 +17,17 @@ const TOPICS: [Topic; 5] = [
     Topic::Protection,
     Topic::Trades,
     Topic::Receipts,
+];
+
+const ALL: [Topic; 8] = [
+    Topic::Orders,
+    Topic::Positions,
+    Topic::Protection,
+    Topic::Trades,
+    Topic::Receipts,
+    Topic::Decisions,
+    Topic::Scanners,
+    Topic::Risk,
 ];
 
 /// Where the thread gets what it shows, for a test that puts something else there.
@@ -112,18 +124,21 @@ fn a_topic_begins_with_its_snapshot_and_says_nothing_while_nothing_changes() {
 }
 
 #[test]
-fn on_a_new_day_in_new_york_every_topic_begins_anew() {
+fn on_a_new_day_in_new_york_every_topic_of_a_day_begins_anew() {
     let temp = Temp::new("trades-new-day");
     let (clock, midnight) = (clock(), midnight());
     clock.set(TsNs(midnight.0 - 1), MonoNs(6));
     let engine = start(&temp, 7, Arc::clone(&clock)).unwrap();
-    let heard = TOPICS.map(|topic| engine.subscribe(topic).unwrap());
+    let heard = ALL.map(|topic| engine.subscribe(topic).unwrap());
     heard.iter().for_each(|it| drop(message(it)));
     query(&engine, "positions.list", json!({}));
     heard.iter().for_each(is_silent);
     clock.set(midnight, MonoNs(7));
     query(&engine, "positions.list", json!({}));
-    for it in &heard {
+    // The last 200 Decisions and the scanners belong to no day.
+    let (without_a_day, of_the_day) = ([5, 6], [0, 1, 2, 3, 4, 7]);
+    without_a_day.iter().for_each(|it| is_silent(&heard[*it]));
+    for it in of_the_day.map(|it| &heard[it]) {
         let again = message(it);
         assert_eq!(
             (&again["kind"], &again["seq"]),
@@ -135,13 +150,33 @@ fn on_a_new_day_in_new_york_every_topic_begins_anew() {
 
 /// Nobody could see that something is missing, so the topics end. They begin anew with the next
 /// answer that can be read.
+/// The clocks of New York go forward on 14 March 2027, so that date has 23 hours.
+#[test]
+fn the_days_of_the_statistics_begin_at_midnight_in_new_york() {
+    let temp = Temp::new("trades-days");
+    let engine = start(&temp, 7, clock()).unwrap();
+    let at = |seconds: i64| TsNs(seconds * 1_000_000_000);
+    // 15 March, 12:00.
+    let now = at(1_805_126_400);
+    let first = |days: u32| {
+        let days = NonZeroU32::new(days).unwrap();
+        in_the_trades(&engine, move |trades| trades.first_of(days, now))
+    };
+    let today = at(1_805_083_200);
+    assert_eq!(first(1), Some(today));
+    assert_eq!(first(2), Some(TsNs(today.0 - 23 * 3_600_000_000_000)));
+    assert_eq!(first(3), Some(TsNs(today.0 - 47 * 3_600_000_000_000)));
+    assert_eq!(first(u32::MAX), None);
+    engine.shutdown().unwrap();
+}
+
 #[test]
 fn a_read_that_fails_ends_every_topic() {
     let temp = Temp::new("trades-not-read");
     let (clock, midnight) = (clock(), midnight());
     clock.set(TsNs(midnight.0 - 1), MonoNs(6));
     let engine = start(&temp, 7, Arc::clone(&clock)).unwrap();
-    let heard = TOPICS.map(|topic| engine.subscribe(topic).unwrap());
+    let heard = ALL.map(|topic| engine.subscribe(topic).unwrap());
     heard.iter().for_each(|it| drop(message(it)));
 
     // A file without a table, and a day that has to be read.

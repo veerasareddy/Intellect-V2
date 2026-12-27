@@ -7,8 +7,10 @@ use crate::trades::Newest;
 use crate::trades::tests::{forget_the_view, sources};
 use api::read::trades::{AccountView, Rows, studied};
 use api::types::identity::Id;
+use intellect_core::config::SettingValue;
 use intellect_core::event::{StudyBars, TradeWindowCaptured};
 use intellect_core::id::TradeId;
+use intellect_core::num::Px;
 use std::collections::BTreeSet;
 use storage::read::Reader as Tables;
 
@@ -27,7 +29,7 @@ const TOPICS: [(Topic, &str, &str); 5] = [
     (Topic::Receipts, "receipts", "trade_id"),
 ];
 
-fn ask(engine: &Engine, op: &str, request: Value) -> Value {
+pub(super) fn ask(engine: &Engine, op: &str, request: Value) -> Value {
     send(engine, &call(op, request))
 }
 
@@ -125,7 +127,7 @@ fn plays(
 }
 
 /// Waits until the commits have brought this.
-fn at_last(engine: &Engine, op: &str, is_there: impl Fn(&Value) -> bool) -> Value {
+pub(super) fn at_last(engine: &Engine, op: &str, is_there: impl Fn(&Value) -> bool) -> Value {
     for _ in 0..1_000 {
         let found = ask(engine, op, json!({}));
         if is_there(&found) {
@@ -133,7 +135,7 @@ fn at_last(engine: &Engine, op: &str, is_there: impl Fn(&Value) -> bool) -> Valu
         }
         thread::sleep(Duration::from_millis(10));
     }
-    panic!("{op} never said it");
+    panic!("{op} never said it: {}", ask(engine, op, json!({})));
 }
 
 fn only<'a>(found: &'a Value, list: &str) -> &'a Value {
@@ -194,6 +196,7 @@ fn t_api_151_the_trade_of_a_day_is_in_every_answer_and_every_topic() {
     assert_eq!(totals["real"]["positions"], 0);
     let open = ask(&engine, "trades.list", json!({}));
     assert_eq!(only(&open, "trades")["receipt"], Value::Null);
+    the_dashboard_and_the_rail_count_the_same_loss(&engine);
     a_quote_grows_old_before_the_page(&engine, &mut page);
     page.leaves(&engine);
     a_new_day_begins_with_what_is_still_open(&engine);
@@ -330,6 +333,52 @@ fn no_position_is_shown_before_the_core_knows_it(engine: &Engine) {
     ask(engine, "positions.list", json!({}));
     assert!(heard.messages.try_recv().is_err());
     engine.unsubscribe(heard.id).unwrap();
+}
+
+/// By hand: it cost 470.00 and its fee, and a sale at the bid of 4.40 would bring 440.00. The
+/// Dashboard has the result from the ledger, and the RiskAuthority the loss from its account.
+fn the_dashboard_and_the_rail_count_the_same_loss(engine: &Engine) {
+    let heard = engine.subscribe(Topic::Risk).unwrap();
+    let risk: Value = serde_json::from_str(&heard.messages.try_recv().unwrap()).unwrap();
+    assert_eq!(risk["kind"], "snapshot");
+    let dry = &risk["data"]["dry_run"];
+    let today = &ask(engine, "dashboard.summary", json!({}))["today"];
+    let amount = |of: &Value| {
+        of["amount"]
+            .as_str()
+            .unwrap()
+            .parse::<Px>()
+            .unwrap()
+            .micros()
+    };
+    let lost = amount(&dry["loss"]);
+    assert!(lost > 30_000_000, "{dry}");
+    assert_eq!(amount(&today["dry_run"]["net_pnl"]), -lost);
+    assert_eq!(dry["accounts"][0]["loss"], dry["loss"]);
+    assert_eq!(risk["data"]["real"]["loss"]["amount"], "0.00");
+    let of_day = |book: &str| {
+        ["open_positions", "protected_positions", "working_orders"]
+            .map(|field| today[book][field].as_u64().unwrap())
+    };
+    assert_eq!((of_day("dry_run"), of_day("real")), ([1, 1, 1], [0, 0, 0]));
+
+    // Another limit is told at once, and the same one only once.
+    let limit_is = |micros: i64| {
+        let limit = Money::from_micros(micros.into(), CurrencyCode::Usd);
+        in_the_trades(engine, move |trades| {
+            let in_force = &sources(trades).in_force;
+            in_force.set("risk.max_daily_loss_owner", SettingValue::Money(limit));
+        });
+    };
+    limit_is(2 * lost);
+    ask(engine, "positions.list", json!({}));
+    let risk: Value = serde_json::from_str(&heard.messages.try_recv().unwrap()).unwrap();
+    assert_eq!(risk["kind"], "delta");
+    assert_eq!(risk["data"]["dry_run"]["used_pct"], "0.50");
+    ask(engine, "positions.list", json!({}));
+    assert!(heard.messages.try_recv().is_err());
+    engine.unsubscribe(heard.id).unwrap();
+    limit_is(amount(&dry["limit"]));
 }
 
 /// Nothing new comes, and the page still learns that the quote counts for nothing any more.

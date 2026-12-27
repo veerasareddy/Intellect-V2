@@ -18,7 +18,7 @@ export type SystemVersion = { build_version: string, build_commit: string, contr
 
 export type SystemStatusRequest = Record<symbol, never>;
 
-export type SystemStatus = { data_state: DataState, owner?: OwnerStatus, session?: PlayedSession, };
+export type SystemStatus = { data_state: DataState, owner?: OwnerStatus, session?: PlayedSession, sessions?: MarketSessions, };
 
 export type DataState = "CHECKING" | "UPDATING" | "READY";
 
@@ -78,7 +78,7 @@ export type TopicList = { topics: Array<Topic>, };
 
 export type OneTopic = { topic: Topic, };
 
-export type Topic = "system" | "config" | "mode" | "safety" | "studio" | "events" | "player" | "orders" | "positions" | "protection" | "trades" | "receipts" | `quotes:${string}` | `${"chain" | "bars"}:${string}:${string}`;
+export type Topic = "system" | "config" | "mode" | "safety" | "studio" | "events" | "player" | "orders" | "positions" | "protection" | "trades" | "receipts" | "decisions" | "scanners" | "risk" | `quotes:${string}` | `${"chain" | "bars"}:${string}:${string}`;
 
 export type OptionSide = "CALL" | "PUT";
 
@@ -380,7 +380,7 @@ export type EvaluatedDefinition = { id: string, version: number, name: string, }
 
 export type Scanners = { scanners: Array<ScannerRow>, };
 
-export type ScannerRow = { id: string, name: string, state: "DRAFT" | "ACTIVE" | "PAUSED" | "ARCHIVED", per_strike: boolean, instrument: string, direction: OptionSide, sentence: string, time_frame: "1m" | "2m" | "5m" | "10m" | "15m" | "30m" | "1h" | "1d", price_min: string | null, price_max: string | null, last_signal: string | null, cooling_until: string | null, signals_today: number, };
+export type ScannerRow = { id: string, name: string, state: "DRAFT" | "ACTIVE" | "PAUSED" | "ARCHIVED", per_strike: boolean, instrument: string, direction: OptionSide, sentence: string, time_frame: "1m" | "2m" | "5m" | "10m" | "15m" | "30m" | "1h" | "1d", price_min: string | null, price_max: string | null, last_signal: string | null, cooling_until: string | null, signals_today: number | null, };
 
 export type ScannersChange = { "scanner": ScannerRow } | { "signal": TapeRow };
 
@@ -392,7 +392,7 @@ export type TapeRow = { at: string, scanner: EvaluatedDefinition, instrument: st
 
 export type TapeDecision = { decision_id: string, strategy: EvaluatedDefinition, outcome: DecisionOutcome, ended_by: EndedBy | null, };
 
-export type DecisionsRequest = { instrument: string | null, outcome: DecisionOutcome | null, limit: number, };
+export type DecisionsRequest = { instrument: string | null, outcome: DecisionOutcome | null, before: string | null, limit: number, };
 
 export type Decisions = { decisions: Array<DecisionRow>, };
 

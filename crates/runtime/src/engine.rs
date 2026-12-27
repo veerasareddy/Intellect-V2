@@ -42,12 +42,13 @@ use api::ops::transport::Topic;
 use api::ops::{Kind, OPERATIONS, Operation};
 use api::read::config::{ConfigReadError, schema, section};
 use api::read::events::journal_event;
+use api::read::overview::no_venue_linked;
 use api::read::trades::TradesError;
 use api::types::market::{PlayedWith, PlayerControl, PlayerSession};
 use api::types::studio::{
     DefinitionRequest, DefinitionsRequest, StudioCreated, StudioRestore, StudioTemplates,
 };
-use api::types::system::{SafetyResume, StopRequest};
+use api::types::system::{DashboardSummary, SafetyResume, StopRequest};
 use api::types::text::NoFields;
 use api::types::trading::{JournalEvent, RecentEvents};
 use intellect_core::event::{
@@ -599,10 +600,25 @@ impl Engine {
                 let NoFields {} = read_request(request)?;
                 return written(&self.trades.ask(Trades::portfolio)??);
             }
+            Some("dashboard.summary") => {
+                let NoFields {} = read_request(request)?;
+                return written(&self.dashboard()?);
+            }
+            Some("venues.list") => {
+                let NoFields {} = read_request(request)?;
+                return written(&no_venue_linked());
+            }
+            Some("risk.settings") => return self.of_trades(request, Trades::risk_settings),
+            Some("stats.single") => return self.of_trades(request, Trades::statistics),
+            Some("portfolio.growth") => return self.of_trades(request, Trades::growth),
             Some("trades.list") => return self.of_trades(request, Trades::list),
             Some("trades.get") => return self.of_trades(request, Trades::trade),
             Some("trades.timeline") => return self.of_trades(request, Trades::timeline),
             Some("receipts.get") => return self.of_trades(request, Trades::receipt),
+            Some("scanners.list") => return self.of_trades(request, Trades::scanners),
+            Some("signals.tape") => return self.of_trades(request, Trades::tape),
+            Some("decisions.list") => return self.of_trades(request, Trades::decisions),
+            Some("decisions.get") => return self.of_trades(request, Trades::decision),
             Some("trades.study") => {
                 let ask = |contract, fills| {
                     self.ask_market(move |market| market.window(&contract, fills))
@@ -914,6 +930,11 @@ impl Engine {
         written(&self.trades.ask(move |trades| answer(trades, request))??)
     }
 
+    fn dashboard(&self) -> Result<DashboardSummary, EngineError> {
+        let readiness = self.ask_market(|market| market.readiness())??;
+        self.trades.ask(move |trades| trades.dashboard(readiness))?
+    }
+
     /// After a panic the market thread goes on without its data. So the request in which it
     /// panicked is asked once more, and its answer is that everything is down.
     fn ask_market<A: Send + 'static>(
@@ -957,7 +978,10 @@ impl Engine {
             | Topic::Positions
             | Topic::Protection
             | Topic::Trades
-            | Topic::Receipts => self.trades.ask(move |trades| trades.subscribe(&topic))??,
+            | Topic::Receipts
+            | Topic::Decisions
+            | Topic::Scanners
+            | Topic::Risk => self.trades.ask(move |trades| trades.subscribe(&topic))??,
             topic => self.ask_market(|market| market.subscribe(topic))??,
         })
     }
@@ -1585,6 +1609,7 @@ impl Core {
             data_state: DataState::Ready,
             owner: Some(self.owner),
             session,
+            sessions: Some(self.modes.sessions()),
         }
     }
 

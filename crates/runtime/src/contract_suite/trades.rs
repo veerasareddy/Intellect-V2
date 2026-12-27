@@ -8,10 +8,14 @@ use super::{
 use serde_json::{Value, json};
 
 /// No trade and no receipt has it.
-const NOBODY: &str = "019b76da-a87b-7f5a-875c-0000000000ff";
+pub(super) const NOBODY: &str = "019b76da-a87b-7f5a-875c-0000000000ff";
 
 /// The answer without a trade, and nothing for a locked app.
-fn is_empty<T: Transport>(test: &str, operation: &str, expected: Value) -> Result<(), Failure> {
+pub(super) fn is_empty<T: Transport>(
+    test: &str,
+    operation: &str,
+    expected: Value,
+) -> Result<(), Failure> {
     let mut page = Page::<T>::open(test)?;
     same(&page.request(operation, json!({}))?, expected)?;
     is_invalid_shape(&page.request(operation, json!({"more": 1}))?, "request")?;
@@ -20,7 +24,7 @@ fn is_empty<T: Transport>(test: &str, operation: &str, expected: Value) -> Resul
 }
 
 /// It is asked with an id that nothing has.
-fn is_not_there<T: Transport>(
+pub(super) fn is_not_there<T: Transport>(
     test: &str,
     operation: &str,
     [field, kind]: [&str; 2],
@@ -37,7 +41,11 @@ fn is_not_there<T: Transport>(
     is_not_logged_in(&page.request(operation, json!({field: NOBODY}))?, operation)
 }
 
-fn is_silent<T: Transport>(test: &str, topic: &str, expected: Value) -> Result<(), Failure> {
+pub(super) fn is_silent<T: Transport>(
+    test: &str,
+    topic: &str,
+    expected: Value,
+) -> Result<(), Failure> {
     let mut page = Page::<T>::open(test)?;
     page.done(subscribe(&[topic]))?;
     is_event(&page.next_event()?, topic, "snapshot", 0, expected.clone())?;

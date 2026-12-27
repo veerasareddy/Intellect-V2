@@ -8,6 +8,9 @@
 #[cfg(test)]
 pub(crate) mod tests;
 
+mod log;
+mod summary;
+
 use crate::config_authority::InForce;
 use crate::engine::{
     EngineError, Job, Owned, Starting, SubscriberId, Subscription, ToCore, ToThread,
@@ -18,23 +21,28 @@ use crate::owner::session::SharedSession;
 use crate::publisher::Publisher;
 use api::envelope::Refusal;
 use api::ops::transport::Topic;
+use api::read::decisions::Logged;
+use api::read::overview::{self, LossLimits};
 use api::read::trades::{
     AccountView, Around, Rows, Seen, TradesError, receipt_history, studied, timeline,
 };
 use api::types::identity::Id;
+use api::types::system::{BookLoss, PerBook};
 use api::types::text::Text;
 use api::types::trading::{
     ContractQuote, HeldProtection, Order, Orders, Portfolio, Position, Positions, PositionsChanged,
     Protections, Receipt, ReceiptHistory, ReceiptRequest, Receipts, Trade, TradeRequest,
     TradeStudy, TradeTimeline, Trades as TradeList, TradesRequest,
 };
+use intellect_core::calendar::{ClockTime, ZoneName};
 use intellect_core::contract::ContractId;
 use intellect_core::enums::Environment;
 use intellect_core::id::{OrderId, TradeId, canonical_text};
 use intellect_core::market_types::{MarketSnapshot, Timed};
-use intellect_core::num::Multiplier;
+use intellect_core::num::{Multiplier, Px};
 use intellect_core::scope::InstrumentId;
 use intellect_core::time::{Clock, TsNs};
+use log::{Log, LogMessages};
 use market::quotes::age;
 use market::registry::{self, Registry};
 use serde::Serialize;
@@ -168,6 +176,9 @@ struct Now {
     view: Option<Arc<AccountView>>,
     /// The contracts whose quote is too old.
     too_old: Vec<ContractId>,
+    limits: Option<LossLimits>,
+    /// `None` while nobody listens to the scanners and the decisions.
+    log: Option<Logged>,
 }
 
 /// What the tables do not hold, at one moment.
@@ -220,9 +231,23 @@ impl Around for Surroundings<'_> {
     fn time_with_ms(&self, at: TsNs) -> String {
         shown_time(self.registry, at)
     }
+
+    fn zone(&self) -> ZoneName {
+        self.registry.zone(InstrumentId::Spy).clone()
+    }
+
+    fn clock(&self, zone: &ZoneName, at: TsNs) -> Option<ClockTime> {
+        registry::clock_time(zone, at)
+    }
+
+    fn tick(&self, contract: &ContractId, at: Px) -> Option<Px> {
+        let (of, class) = (contract.underlying(), contract.class());
+        let series = self.registry.series(of, class, contract.expiry()).ok()?;
+        series.tick_grid.tick(at)
+    }
 }
 
-/// The five topics, each with what its last message showed.
+/// The topics, each with what its last message showed.
 struct Topics {
     orders: Topical<OrderId>,
     positions: Topical<TradeId>,
@@ -233,6 +258,10 @@ struct Topics {
     protection: Topical<TradeId>,
     trades: Topical<TradeId>,
     receipts: Topical<TradeId>,
+    log: Log,
+    risk: Topical<()>,
+    /// As for the positions.
+    owes_risk: bool,
     /// The session that the subscribers belong to.
     session: Option<u64>,
     next_subscriber: u64,
@@ -251,6 +280,8 @@ struct Messages {
     protection: Protections,
     trades: TradeList,
     receipts: Receipts,
+    /// As for the positions.
+    risk: Option<PerBook<BookLoss>>,
     /// From which age a quote counts as old, in milliseconds.
     max_age_ms: u64,
 }
@@ -317,18 +348,24 @@ impl Topics {
             protection: Topical::new(&Topic::Protection),
             trades: Topical::new(&Topic::Trades),
             receipts: Topical::new(&Topic::Receipts),
+            log: Log::new(),
+            risk: Topical::new(&Topic::Risk),
+            owes_risk: false,
             session: None,
             next_subscriber: 0,
         }
     }
 
-    fn all(&mut self) -> [&mut Publisher; 5] {
+    fn all(&mut self) -> [&mut Publisher; 8] {
         [
             &mut self.orders.publisher,
             &mut self.positions.publisher,
             &mut self.protection.publisher,
             &mut self.trades.publisher,
             &mut self.receipts.publisher,
+            &mut self.log.decisions.publisher,
+            &mut self.log.scanners.publisher,
+            &mut self.risk.publisher,
         ]
     }
 
@@ -364,6 +401,9 @@ impl Topics {
             self.trades.publisher.snapshot_to_all(now, &messages.trades);
             let receipts = &messages.receipts;
             self.receipts.publisher.snapshot_to_all(now, receipts);
+            if let Some(risk) = &messages.risk {
+                self.risk.publisher.snapshot_to_all(now, risk);
+            }
             self.keep(messages);
             return;
         }
@@ -381,6 +421,14 @@ impl Topics {
         let of_receipt = |it: &Receipt| it.trade_id.0;
         self.receipts
             .each(how, messages.receipts.receipts, of_receipt);
+        if let Some(risk) = messages.risk {
+            if self.owes_risk {
+                self.risk.publisher.snapshot_to_all(now, &risk);
+                self.keep_risk(Some(risk));
+            } else {
+                self.risk.each(how, vec![risk], |_| ());
+            }
+        }
     }
 
     fn publish_positions(&mut self, positions: Positions, (now, max_age_ms): (TsNs, u64)) {
@@ -421,6 +469,14 @@ impl Topics {
         let of_receipt = |it: &Receipt| it.trade_id.0;
         self.receipts
             .changes(max_age_ms, messages.receipts.receipts, of_receipt);
+        self.keep_risk(messages.risk);
+    }
+
+    fn keep_risk(&mut self, risk: Option<PerBook<BookLoss>>) {
+        self.owes_risk = risk.is_none();
+        if let Some(risk) = risk {
+            self.risk.changes(0, vec![risk], |_| ());
+        }
     }
 
     fn keep_positions(&mut self, positions: Option<Positions>, max_age_ms: u64) {
@@ -441,6 +497,7 @@ impl Topics {
             protection,
             trades,
             receipts,
+            risk,
             ..
         } = messages;
         let is_of_positions = match positions {
@@ -452,7 +509,16 @@ impl Topics {
             }
             None => false,
         };
+        let is_of_risk = match risk {
+            Some(risk) => self.risk.publisher.snapshot(number, now, risk),
+            None if self.risk.publisher.has(number) => {
+                self.owes_risk = true;
+                true
+            }
+            None => false,
+        };
         is_of_positions
+            || is_of_risk
             || self.orders.publisher.snapshot(number, now, orders)
             || (self.protection.publisher).snapshot(number, now, protection)
             || self.trades.publisher.snapshot(number, now, trades)
@@ -542,14 +608,19 @@ impl Trades {
         let day = self.now.day.filter(is_today);
         let is_new_day = day.is_none();
         let is_read = !is_new_day && durable <= self.now.rows.seq;
+        let is_followed = !self.topics.log.has_nobody();
         if !is_read {
             let day = day.or_else(|| self.day_at(now));
             let mut read = || {
                 let [midnight, _] = day.unwrap_or([now, now]);
-                Rows::of_today(&self.from.reader.moment()?, midnight)
+                let moment = self.from.reader.moment()?;
+                let log = is_followed.then(|| Logged::newest(&moment, midnight));
+                Ok((Rows::of_today(&moment, midnight)?, log.transpose()?))
             };
             match read() {
-                Ok(rows) => (self.now.rows, self.now.day) = (rows, day),
+                Ok((rows, log)) => {
+                    (self.now.rows, self.now.day, self.now.log) = (rows, day, log);
+                }
                 Err(error) => return Err(self.fails(durable, error)),
             }
         }
@@ -563,19 +634,26 @@ impl Trades {
         (self.now.market, self.now.view) = (market, view);
         let around = self.around(now);
         let too_old = self.seen(&around).too_old(self.max_age_ms());
-        let is_same = is_same && self.now.too_old == too_old;
-        self.now.too_old = too_old;
+        let limits = Some(self.limits());
+        let is_same = is_same && self.now.too_old == too_old && self.now.limits == limits;
+        (self.now.too_old, self.now.limits) = (too_old, limits);
         if !is_read {
             self.tell_the_studio();
         }
         if !self.topics.has_nobody() {
             let messages = (!is_same).then(|| self.messages(now)).transpose();
             let messages = messages.map_err(|error| self.fails(durable, error))?;
+            let is_due = is_followed && (self.topics.log.is_due(now) || !is_read);
+            let log = is_due.then(|| self.log_messages(now)).transpose();
+            let log = log.map_err(|error| self.fails(durable, error))?;
             let (session, topics) = (&self.from.session, &mut self.topics);
             session.with(|open| {
                 topics.belong_to(open);
                 if let Some(messages) = messages {
                     topics.publish(messages, now, is_new_day);
+                }
+                if let Some(log) = log.flatten() {
+                    topics.log.publish(log, now);
                 }
             });
         }
@@ -669,6 +747,25 @@ impl Trades {
         u64::try_from(max_age.as_millis()).unwrap_or(u64::MAX)
     }
 
+    fn limits(&self) -> LossLimits {
+        let config = self.from.in_force.now();
+        LossLimits {
+            owner: config.settings().risk_max_daily_loss_owner,
+            account: config.settings().risk_max_daily_loss_account,
+        }
+    }
+
+    /// `None` until the core has said it. Without a core there is no account.
+    fn risk(&self) -> Option<PerBook<BookLoss>> {
+        let losses = match (&self.now.view, &self.from.view) {
+            (Some(view), _) => &view.losses[..],
+            (None, None) => &[],
+            (None, Some(_)) => return None,
+        };
+        let environment = self.from.modes.environment();
+        Some(overview::risk(losses, environment, self.limits()))
+    }
+
     fn messages(&self, now: TsNs) -> Result<Messages, TradesError> {
         let around = self.around(now);
         let seen = self.seen(&around);
@@ -679,8 +776,16 @@ impl Trades {
             protection: seen.protections()?,
             trades: seen.trades()?,
             receipts: seen.receipts()?,
+            risk: self.risk(),
             max_age_ms: self.max_age_ms(),
         })
+    }
+
+    /// `None` while nobody listens to them.
+    fn log_messages(&self, now: TsNs) -> Result<Option<LogMessages>, TradesError> {
+        let around = self.around(now);
+        let log = self.now.log.as_ref();
+        log.map(|log| LogMessages::of(log, &around)).transpose()
     }
 
     pub(crate) fn subscribe(&mut self, topic: &Topic) -> Result<Subscription, EngineError> {
@@ -688,7 +793,13 @@ impl Trades {
         // First everybody else hears what is new.
         self.look()?;
         let now = self.from.clock.ts_ns();
+        let is_of_log = matches!(topic, Topic::Decisions | Topic::Scanners);
+        let begins_log = is_of_log && self.topics.log.has_nobody();
+        if begins_log {
+            self.read_the_log(now)?;
+        }
         let messages = self.messages(now).map_err(not_shown)?;
+        let log = self.log_messages(now).map_err(not_shown)?;
         let (session, topics) = (&self.from.session, &mut self.topics);
         Ok(session.while_open("subscribe", |session| {
             topics.belong_to(Some(session));
@@ -700,10 +811,19 @@ impl Trades {
                 Topic::Positions => &mut topics.positions.publisher,
                 Topic::Protection => &mut topics.protection.publisher,
                 Topic::Trades => &mut topics.trades.publisher,
+                Topic::Decisions => &mut topics.log.decisions.publisher,
+                Topic::Scanners => &mut topics.log.scanners.publisher,
+                Topic::Risk => &mut topics.risk.publisher,
                 _ => &mut topics.receipts.publisher,
             };
             let received = publisher.add(number);
             topics.snapshot(number, now, &messages);
+            if let Some(log) = log {
+                topics.log.snapshot(number, now, &log);
+                if begins_log {
+                    topics.log.keep(log);
+                }
+            }
             if is_first {
                 topics.keep(messages);
             }
@@ -725,10 +845,12 @@ impl Trades {
         self.look()?;
         let now = self.from.clock.ts_ns();
         let messages = self.messages(now).map_err(not_shown)?;
+        let log = self.log_messages(now).map_err(not_shown)?;
         let (session, topics) = (&self.from.session, &mut self.topics);
         Ok(session.while_open("resync", |session| {
             topics.belong_to(Some(session));
             topics.snapshot(number, now, &messages)
+                || log.is_some_and(|log| topics.log.snapshot(number, now, &log))
         })?)
     }
 

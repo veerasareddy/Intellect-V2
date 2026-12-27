@@ -57,6 +57,7 @@ impl Starting {
                     data_state,
                     owner: None,
                     session: None,
+                    sessions: None,
                 })
             }
             _ => Err(Self::not_ready()),

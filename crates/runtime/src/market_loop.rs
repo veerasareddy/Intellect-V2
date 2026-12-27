@@ -28,11 +28,13 @@ use adapters::replay::Replay;
 use api::envelope::Refusal;
 use api::ops::market::{contract, instrument, underlying};
 use api::ops::transport::Topic;
+use api::read::overview;
 use api::types::market::{
     BarsRequest, ChainRequest, ChartBars, Expiries, FeedHealth, HistoryReadiness, InstrumentFeed,
     InstrumentRequest, Intelligence, LoadedSession, MarketContext, OptionChain, PlayerState,
     Quotes, QuotesRequest, Strikes,
 };
+use api::types::system::ReadinessItem;
 use api::types::text::{NoFields, Text, Word};
 use books::Books;
 use chart::Chart;
@@ -696,6 +698,15 @@ impl Market {
         Ok(HistoryReadiness {
             instruments: [Spx, Spy, Qqq].map(readiness).into(),
         })
+    }
+
+    /// Of the Dashboard.
+    pub(crate) fn readiness(&self) -> Result<Vec<ReadinessItem>, Refusal> {
+        let (feeds, history) = (
+            self.feed_health(NoFields {})?,
+            self.history_readiness(NoFields {})?,
+        );
+        Ok(overview::readiness(&feeds, &history))
     }
 
     pub(crate) fn feed_health(&self, NoFields {}: NoFields) -> Result<FeedHealth, Refusal> {

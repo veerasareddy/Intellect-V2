@@ -3,6 +3,9 @@
 //! An answer reads several tables, so it reads them at one `Moment`. A row holds the values of
 //! `core`; a state stands there by its name, because the tables have no more of it.
 
+pub mod decisions;
+pub mod summary;
+
 use super::{Cause, ReadError, Reader, records};
 use intellect_core::contract::{ContractId, ExposureKey, Holding};
 use intellect_core::definition::DefinitionVersion;
@@ -21,6 +24,7 @@ use intellect_core::time::TsNs;
 use intellect_core::trading_types::{OrderMark, RejectClass, ShieldState, VenueText};
 use rusqlite::types::Type;
 use rusqlite::{Error, Params, Row, Transaction, params};
+use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -44,7 +48,7 @@ pub struct TradesAsked {
 }
 
 /// A reason as it stands in two columns: its evidence in JSON does not say its kinds (05 §5).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct ReasonRow {
     pub code: ReasonCode,
     pub evidence: Map<String, Value>,
@@ -417,14 +421,15 @@ impl Moment<'_> {
     }
 
     /// What the closed positions of each account have brought since this time, less all fees, as the
-    /// ledger books it (09 §2). Dry Run is no part of it.
-    pub fn realized_since(&self, since: TsNs) -> Result<Vec<(AccountRef, Money)>, ReadError> {
-        let sql = "SELECT e.venue, e.environment, e.account, sum(l.credit - l.debit) \
+    /// ledger books it (09 §2), and whether in Dry Run.
+    pub fn realized_since(&self, since: TsNs) -> Result<Vec<(AccountRef, bool, Money)>, ReadError> {
+        let sql = "SELECT e.venue, e.environment, e.account, sum(l.credit - l.debit), \
+                   e.book = 'DRY' \
                    FROM ledger_entries AS e JOIN ledger_lines AS l ON l.entry_id = e.entry_id \
-                   WHERE e.ts_ns >= ?1 AND e.book <> 'DRY' AND l.account_code IN \
-                   ('PNL:REALIZED', 'FEES:COMMISSION', 'FEES:EXCHANGE') GROUP BY 1, 2, 3";
+                   WHERE e.ts_ns >= ?1 AND l.account_code IN \
+                   ('PNL:REALIZED', 'FEES:COMMISSION', 'FEES:EXCHANGE') GROUP BY 1, 2, 3, 5";
         self.all(sql, [since.0], |row| {
-            Ok((account(row, 0)?, usd(row.get(3)?)))
+            Ok((account(row, 0)?, row.get(4)?, usd(row.get(3)?)))
         })
     }
 

@@ -13,7 +13,7 @@ use std::num::NonZeroU32;
 use storage::read::trading::{LotRow, RejectRow, ShareRow};
 
 /// The bid of every contract, if there is one. The ask is 0.10 above it.
-struct Fake(Option<i64>);
+pub(crate) struct Fake(pub(crate) Option<i64>);
 
 impl Around for Fake {
     fn now(&self) -> TsNs {
@@ -43,15 +43,35 @@ impl Around for Fake {
     fn time_with_ms(&self, at: TsNs) -> String {
         format!("ms{}", at.0)
     }
+
+    fn zone(&self) -> ZoneName {
+        "America/New_York".parse().unwrap()
+    }
+
+    /// A minute for each nanosecond. The clocks of Chicago are an hour behind.
+    fn clock(&self, zone: &ZoneName, at: TsNs) -> Option<ClockTime> {
+        let behind = match zone.to_string().as_str() {
+            "America/Chicago" => 60,
+            _ => 0,
+        };
+        u16::try_from(at.0 - behind)
+            .ok()
+            .map(ClockTime::from_minutes)
+    }
+
+    fn tick(&self, contract: &ContractId, at: Px) -> Option<Px> {
+        let tick = if at < px(300) { 5 } else { 10 };
+        self.multiplier(contract).map(|_| px(tick))
+    }
 }
 
-const CALL: &str = "SPXW:SPX:20261112:5900:C";
+pub(crate) const CALL: &str = "SPXW:SPX:20261112:5900:C";
 
-fn px(cents: i64) -> Px {
+pub(crate) fn px(cents: i64) -> Px {
     Px::from_micros(cents * 10_000)
 }
 
-fn usd(cents: i128) -> Money {
+pub(crate) fn usd(cents: i128) -> Money {
     Money::from_micros(cents * 10_000, CurrencyCode::Usd)
 }
 
@@ -61,19 +81,19 @@ fn id(last: u8) -> [u8; 16] {
     id
 }
 
-fn trade_id(last: u8) -> TradeId {
+pub(crate) fn trade_id(last: u8) -> TradeId {
     TradeId::from_bytes(id(last)).unwrap()
 }
 
-fn order_id(last: u8) -> OrderId {
+pub(crate) fn order_id(last: u8) -> OrderId {
     OrderId::from_bytes(id(last)).unwrap()
 }
 
-fn account(text: &str) -> AccountRef {
+pub(crate) fn account(text: &str) -> AccountRef {
     text.parse().unwrap()
 }
 
-fn paper() -> AccountRef {
+pub(crate) fn paper() -> AccountRef {
     account("ibkr:paper:DU1234567")
 }
 
@@ -105,7 +125,7 @@ fn share(qty: i64) -> ShareRow {
     }
 }
 
-fn row(last: u8, qty: i64) -> TradeRow {
+pub(crate) fn row(last: u8, qty: i64) -> TradeRow {
     TradeRow {
         trade_id: trade_id(last),
         book: Book::Paper,
@@ -131,7 +151,7 @@ fn row(last: u8, qty: i64) -> TradeRow {
     }
 }
 
-fn order(last: u8, trade: u8, role: OrderRole, mark: Option<OrderMark>) -> OrderRow {
+pub(crate) fn order(last: u8, trade: u8, role: OrderRole, mark: Option<OrderMark>) -> OrderRow {
     OrderRow {
         order_id: order_id(last),
         trade_id: trade_id(trade),
@@ -154,7 +174,7 @@ fn order(last: u8, trade: u8, role: OrderRole, mark: Option<OrderMark>) -> Order
     }
 }
 
-fn fill(native: &str, side: Side, qty: i64, cents: i64) -> ExecutionRow {
+pub(crate) fn fill(native: &str, side: Side, qty: i64, cents: i64) -> ExecutionRow {
     ExecutionRow {
         key: ExecKey::new(paper(), native, NonZeroU32::MIN).unwrap(),
         order_id: None,
@@ -169,7 +189,7 @@ fn fill(native: &str, side: Side, qty: i64, cents: i64) -> ExecutionRow {
     }
 }
 
-fn receipt(status: trading_types::ReceiptStatus, net: i128) -> ReceiptIssued {
+pub(crate) fn receipt(status: trading_types::ReceiptStatus, net: i128) -> ReceiptIssued {
     ReceiptIssued {
         receipt_id: ReceiptId::from_bytes(id(0x31)).unwrap(),
         trade_id: trade_id(1),
@@ -212,7 +232,7 @@ fn figures(net: i128) -> trading_types::ReceiptFigures {
 }
 
 /// The trades, each with one lot of what it holds at its mean price.
-fn rows(trades: Vec<TradeRow>) -> Rows {
+pub(crate) fn rows(trades: Vec<TradeRow>) -> Rows {
     let lots = trades.iter().filter_map(|row| {
         let share = row.share.as_ref()?;
         let qty = share.open_qty.get();
@@ -252,7 +272,7 @@ fn seen<'a>(rows: &'a Rows, around: &'a Fake) -> Seen<'a> {
     }
 }
 
-fn json(value: impl serde::Serialize) -> Value {
+pub(crate) fn json(value: impl serde::Serialize) -> Value {
     serde_json::to_value(value).unwrap()
 }
 
@@ -260,12 +280,12 @@ fn position(rows: &Rows, bid: Option<i64>) -> Value {
     json(seen(rows, &Fake(bid)).positions().unwrap())["positions"][0].clone()
 }
 
-fn usd_text(amount: &str) -> Value {
+pub(crate) fn usd_text(amount: &str) -> Value {
     json!({ "amount": amount, "currency": "USD" })
 }
 
 /// Whatever is compared, and where in the message it stands.
-fn check(message: &Value, expected: &[(&str, Value)]) {
+pub(crate) fn check(message: &Value, expected: &[(&str, Value)]) {
     for (path, value) in expected {
         let found = message.pointer(path);
         assert_eq!(found, Some(value), "{path} in {message:#}");
@@ -501,6 +521,51 @@ fn a_view_knows_the_rows_when_it_has_every_trade_that_its_accounts_hold() {
     assert!(rows.are_known_to(&view));
     view.accounts.push(account("ibkr:live:U1234567"));
     assert!(!rows.are_known_to(&view));
+}
+
+/// The core has no exit for delivered shares, so its view never names them.
+#[test]
+fn an_option_is_served_beside_delivered_shares() {
+    let mut shares = row(2, 100);
+    let share = shares.share.as_mut().unwrap();
+    share.exposure.holding = Holding::DeliveredStock(UnderlyingId::Spy);
+    share.target = None;
+    let rows = rows(vec![row(1, 4), shares]);
+    let mut view = booked(&[paper()]);
+    assert!(!rows.are_known_to(&view));
+    let live = LivePosition {
+        hard_stop_px: Some(px(300)),
+        ..LivePosition::default()
+    };
+    view.positions.insert(trade_id(1), live);
+    assert!(rows.are_known_to(&view));
+    let around = Fake(Some(403));
+    let mut seen = seen(&rows, &around);
+    seen.view = Some(&view);
+    let found = json(seen.positions().unwrap());
+    let words = json!("SPY shares that were delivered");
+    assert_eq!(found["positions"].as_array().unwrap().len(), 2);
+    let positions = found["positions"].as_array().unwrap();
+    let of = |is_option: bool| {
+        let mut all = positions.iter();
+        all.find(|it| it["contract"].is_null() != is_option)
+            .unwrap()
+    };
+    check(
+        of(true),
+        &[
+            ("/contract/contract_id", json!(CALL)),
+            ("/exit", Value::Null),
+        ],
+    );
+    check(
+        of(false),
+        &[
+            ("/other_contract", words),
+            ("/qty", json!("100")),
+            ("/exit", Value::Null),
+        ],
+    );
 }
 
 /// A quote that no other one follows is shown as young until somebody says that it is not.
@@ -1080,8 +1145,9 @@ fn a_card_has_what_the_day_brought_and_what_is_open() {
     let mut rows = rows(vec![row(1, 4), dry, second]);
     let second = rows.trades.pop().unwrap();
     rows.realized = vec![
-        (account("ibkr:live:U1234567"), usd(5)),
-        (paper(), usd(-2_000)),
+        (account("ibkr:live:U1234567"), false, usd(5)),
+        (paper(), true, usd(9_900)),
+        (paper(), false, usd(-2_000)),
     ];
     let view = booked(&[paper(), other()]);
     let cards = |rows: &Rows, bid, view: Option<&AccountView>| {
@@ -1136,6 +1202,55 @@ fn a_card_has_what_the_day_brought_and_what_is_open() {
     check(&cards(&rows, Some(403), None), &unknown);
     let of_other = booked(&[other()]);
     check(&cards(&rows, Some(403), Some(&of_other)), &unknown);
+}
+
+/// Neither book is in the other, and an account of the other environment is in none.
+#[test]
+fn the_day_on_the_dashboard_counts_each_book_by_itself() {
+    let real = || account("ibkr:live:U1234567");
+    let mut open = row(2, 1);
+    open.share.as_mut().unwrap().protection = "GAP".to_owned();
+    let (mut dry, mut live) = (row(3, 2), row(4, 7));
+    dry.book = Book::Dry;
+    (live.book, live.account) = (Book::Live, real());
+    let mut rows = rows(vec![row(1, 4), open, dry, live, row(5, 0)]);
+    let working = |last, book, account, is_live| OrderRow {
+        book,
+        account,
+        is_live,
+        ..order(last, 1, OrderRole::Protect, None)
+    };
+    rows.recent = vec![
+        working(11, Book::Paper, paper(), true),
+        working(12, Book::Paper, paper(), true),
+        working(13, Book::Paper, paper(), false),
+        working(14, Book::Dry, paper(), true),
+        working(15, Book::Live, real(), true),
+    ];
+    rows.realized = vec![
+        (real(), false, usd(5)),
+        (paper(), true, usd(9_900)),
+        (paper(), false, usd(-2_000)),
+    ];
+    let view = booked(&[paper(), real()]);
+    let around = Fake(Some(403));
+    let mut seen = seen(&rows, &around);
+    seen.view = Some(&view);
+    check(
+        &json(seen.today()),
+        &[
+            ("/real/net_pnl", usd_text("-5.00")),
+            ("/real/open_positions", json!(2)),
+            ("/real/protected_positions", json!(1)),
+            ("/real/working_orders", json!(2)),
+            ("/dry_run/net_pnl", usd_text("105.00")),
+            ("/dry_run/open_positions", json!(1)),
+            ("/dry_run/protected_positions", json!(1)),
+            ("/dry_run/working_orders", json!(1)),
+        ],
+    );
+    seen.view = None;
+    check(&json(seen.today()), &[("/real/net_pnl", Value::Null)]);
 }
 
 /// As `Reader::open_trades` counts them: from the first fill to the end.

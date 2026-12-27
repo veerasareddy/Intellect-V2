@@ -2,23 +2,58 @@
 //! here it is given out: a finished value that nobody asks for and nobody waits for.
 
 use super::Core;
+use api::read::overview::CountedLoss;
 use api::read::trades::{AccountView, LiveExit, LivePosition};
 use intellect_core::id::{OrderId, TradeId};
 use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
+use intellect_core::time::MonoNs;
 use std::sync::Arc;
 use trading::account::{Account, Exit, NotClosed};
-use trading::risk::approve::Seat;
+use trading::risk::approve::{RiskAuthority, Seat};
+use trading::risk::today::losses_today;
 use uuid::Uuid;
 
+/// How long the counted money of the pages stands.
+const COUNTED_NS: i64 = 1_000_000_000;
+
 impl Core {
+    /// It goes with the market and by the time, so it is counted once in a second, and at once after
+    /// a record. A played day has a tick in each lap: that often it takes two thirds of the time.
+    fn count_the_money(&mut self) {
+        let now = self.now();
+        let is_new = |(seq, due): (u64, MonoNs)| seq != self.taken_seq || due.0 <= now.mono_ns.0;
+        if !self.counted.is_none_or(is_new) {
+            return;
+        }
+        let due = MonoNs(now.mono_ns.0.saturating_add(COUNTED_NS));
+        self.counted = Some((self.taken_seq, due));
+        let (world, seats) = (&self.world, &self.seats);
+        let settings = world.in_force.now();
+        let settings = settings.settings();
+        (self.losses, self.capitals) = world.lend(|sources| {
+            let losses = losses_today(seats, now.ts_ns, sources).into_iter();
+            let losses = losses.map(|it| CountedLoss {
+                environment: it.environment,
+                is_dry: it.is_dry,
+                loss: it.loss,
+                accounts: it.accounts,
+            });
+            let capitals = RiskAuthority.risk_capitals(settings, now, seats, sources);
+            (losses.collect(), capitals)
+        });
+    }
+
     /// What was decided and has no place in the journal yet is not shown: the tables have to know it
     /// first.
-    pub(super) fn tell_the_pages(&self) {
+    pub(super) fn tell_the_pages(&mut self) {
         if !self.unwritten.is_empty() {
             return;
         }
+        self.count_the_money();
         let mut view = AccountView {
             seq: self.taken_seq,
+            losses: self.losses.clone(),
+            capitals: self.capitals.clone(),
             ..AccountView::default()
         };
         for account in self.seats.iter().map(Seat::account) {

@@ -908,7 +908,10 @@ fn wrong_requests(command: &str) -> Vec<(Value, &'static str)> {
         "mode_set_kill_switch" => (envelope(1, json!({"engaged": 1})), "body"),
         "safety_resume" => (envelope(1, json!({"reauth": {}})), "body"),
         "subscribe" => (json!({"op": "subscribe", "topics": "config"}), "request"),
-        "unsubscribe" => (json!({"op": "unsubscribe", "topics": ["risk"]}), "request"),
+        "unsubscribe" => (
+            json!({"op": "unsubscribe", "topics": ["wealth"]}),
+            "request",
+        ),
         "heartbeat" => (json!({"op": "heartbeat", "more": 1}), "request"),
         _ => (json!({"op": "resync", "topics": ["config"]}), "request"),
     };
@@ -1179,10 +1182,11 @@ fn t_api_005_until_the_engine_runs_the_page_hears_what_happens_to_the_data_and_n
         };
         let owner = json!({"state": "PRESENT", "earlier_install": false});
         let ready = json!({"data_state": "READY", "owner": owner});
-        assert_eq!(
-            serde_json::from_str::<Value>(&ended.unwrap()).unwrap(),
-            ready
-        );
+        let mut ended: Value = serde_json::from_str(&ended.unwrap()).unwrap();
+        // Those of the calendar now.
+        let sessions = ended.as_object_mut().unwrap().remove("sessions").unwrap();
+        assert_eq!(sessions["instruments"].as_array().unwrap().len(), 4);
+        assert_eq!(ended, ready);
         assert_eq!(page.ask("system_version", json!({})), version);
         page.subscribe();
         assert_eq!(page.next_step(), ("snapshot".to_owned(), 0));
@@ -1993,4 +1997,64 @@ fn each_topic_that_a_page_follows_again_after_a_new_sign_in_begins_at_once() {
     // Nothing begins a second time.
     assert_eq!(waiting(&page), []);
     engine.shutdown().unwrap();
+}
+
+#[test]
+fn t_apireq_010_scanners_list_shell() -> Result<(), Failure> {
+    contract_suite::decisions::t_api_054_scanners_list::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_signals_tape_shell() -> Result<(), Failure> {
+    contract_suite::decisions::t_api_129_signals_tape::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_decisions_list_shell() -> Result<(), Failure> {
+    contract_suite::decisions::t_api_055_decisions_list::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_decisions_get_shell() -> Result<(), Failure> {
+    contract_suite::decisions::t_api_056_decisions_get::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_topic_decisions_shell() -> Result<(), Failure> {
+    contract_suite::decisions::t_api_158_topic_decisions::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_topic_scanners_shell() -> Result<(), Failure> {
+    contract_suite::decisions::t_api_159_topic_scanners::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_stats_single_shell() -> Result<(), Failure> {
+    contract_suite::summary::t_api_057_stats_single::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_portfolio_growth_shell() -> Result<(), Failure> {
+    contract_suite::summary::t_api_047_portfolio_growth::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_dashboard_summary_shell() -> Result<(), Failure> {
+    contract_suite::summary::t_api_061_dashboard_summary::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_risk_settings_shell() -> Result<(), Failure> {
+    contract_suite::summary::t_api_130_risk_settings::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_venues_list_shell() -> Result<(), Failure> {
+    contract_suite::summary::t_api_013_venues_list::<Shell>()
+}
+
+#[test]
+fn t_apireq_010_topic_risk_shell() -> Result<(), Failure> {
+    contract_suite::summary::t_api_185_topic_risk::<Shell>()
 }

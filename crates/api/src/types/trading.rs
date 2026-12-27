@@ -564,7 +564,8 @@ pub struct PositionShield {
     pub shield: Word<Shield>,
     pub state: Word<ShieldState>,
     pub hard_stop_px: Option<Text<Px>>,
-    // `null` when no rule is left.
+    // `null` when no rule is left, while an exit runs, and when nobody knows how long the session
+    // was open since the entry: none or not known, so a page shows "—".
     pub next: Option<NextRule>,
 }
 

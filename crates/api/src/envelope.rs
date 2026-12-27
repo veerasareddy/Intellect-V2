@@ -210,8 +210,8 @@ impl Refusal {
 pub struct ShownReason {
     #[serde(with = "code_text")]
     #[ts(type = "string")]
-    reason_code: ReasonCode,
-    message: String,
+    pub(crate) reason_code: ReasonCode,
+    pub(crate) message: String,
 }
 
 impl ShownReason {

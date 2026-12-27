@@ -646,7 +646,7 @@ fn the_window_the_strike_check_and_the_names_are_read() {
 
 /// 09 §2: a gain is a credit and a fee is a debit. What a purchase books is no result.
 #[test]
-fn the_result_of_an_account_is_its_gains_less_its_fees_without_dry_run() {
+fn the_result_of_an_account_is_its_gains_less_its_fees() {
     let result = |since, book: Option<&str>| {
         let mut db = one_trade();
         let kind = || EntryKind::Fill(exec("E2", 1));
@@ -665,13 +665,14 @@ fn the_result_of_an_account_is_its_gains_less_its_fees_without_dry_run() {
         }
         read(db, |it| it.realized_since(TsNs(since)))
     };
-    assert_eq!(result(0, None), [(account(), usd(186))]);
+    let of = |is_dry, dollars| [(account(), is_dry, usd(dollars))];
+    assert_eq!(result(0, None), of(false, 186));
     // The gain is the record 13, at 130. The first moment of a day belongs to it.
-    assert_eq!(result(130, None), [(account(), usd(186))]);
-    assert_eq!(result(131, None), [(account(), usd(-14))]);
+    assert_eq!(result(130, None), of(false, 186));
+    assert_eq!(result(131, None), of(false, -14));
     assert!(result(200, None).is_empty());
-    assert!(result(0, Some("DRY")).is_empty());
-    assert_eq!(result(0, Some("LIVE")), [(account(), usd(186))]);
+    assert_eq!(result(0, Some("DRY")), of(true, 186));
+    assert_eq!(result(0, Some("LIVE")), of(false, 186));
 }
 
 /// A value that no build writes is an error. It is never left out or shown as something else.

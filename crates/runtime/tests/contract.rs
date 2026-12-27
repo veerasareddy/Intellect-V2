@@ -530,3 +530,63 @@ fn t_apireq_010_every_operation_in_process() -> Result<(), Failure> {
 fn t_a_018_refusals_in_process() -> Result<(), Failure> {
     contract_suite::t_a_018_refusals::<InProcess>()
 }
+
+#[test]
+fn t_api_054_scanners_list_in_process() -> Result<(), Failure> {
+    contract_suite::decisions::t_api_054_scanners_list::<InProcess>()
+}
+
+#[test]
+fn t_api_129_signals_tape_in_process() -> Result<(), Failure> {
+    contract_suite::decisions::t_api_129_signals_tape::<InProcess>()
+}
+
+#[test]
+fn t_api_055_decisions_list_in_process() -> Result<(), Failure> {
+    contract_suite::decisions::t_api_055_decisions_list::<InProcess>()
+}
+
+#[test]
+fn t_api_056_decisions_get_in_process() -> Result<(), Failure> {
+    contract_suite::decisions::t_api_056_decisions_get::<InProcess>()
+}
+
+#[test]
+fn t_api_158_topic_decisions_in_process() -> Result<(), Failure> {
+    contract_suite::decisions::t_api_158_topic_decisions::<InProcess>()
+}
+
+#[test]
+fn t_api_159_topic_scanners_in_process() -> Result<(), Failure> {
+    contract_suite::decisions::t_api_159_topic_scanners::<InProcess>()
+}
+
+#[test]
+fn t_api_057_stats_single_in_process() -> Result<(), Failure> {
+    contract_suite::summary::t_api_057_stats_single::<InProcess>()
+}
+
+#[test]
+fn t_api_047_portfolio_growth_in_process() -> Result<(), Failure> {
+    contract_suite::summary::t_api_047_portfolio_growth::<InProcess>()
+}
+
+#[test]
+fn t_api_061_dashboard_summary_in_process() -> Result<(), Failure> {
+    contract_suite::summary::t_api_061_dashboard_summary::<InProcess>()
+}
+
+#[test]
+fn t_api_130_risk_settings_in_process() -> Result<(), Failure> {
+    contract_suite::summary::t_api_130_risk_settings::<InProcess>()
+}
+
+#[test]
+fn t_api_013_venues_list_in_process() -> Result<(), Failure> {
+    contract_suite::summary::t_api_013_venues_list::<InProcess>()
+}
+
+#[test]
+fn t_api_185_topic_risk_in_process() -> Result<(), Failure> {
+    contract_suite::summary::t_api_185_topic_risk::<InProcess>()
+}

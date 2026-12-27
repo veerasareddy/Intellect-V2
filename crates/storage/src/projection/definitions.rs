@@ -378,6 +378,29 @@ pub mod tests {
         }
     }
 
+    /// A scanner is applied (2), a strategy that hears it is applied (4) and paused (5), and then the
+    /// scanner is paused (6) and archived (7).
+    pub fn steps_of_a_scanner() -> Vec<Event> {
+        let mut hears = DefinitionApplied {
+            saved: saved(strategy(), 1),
+            config_version: 88,
+            plan_epoch: 6,
+        };
+        let DefinitionId::Scanner(heard) = scanner() else {
+            panic!("not a scanner");
+        };
+        hears.saved.targets.push(DefinitionTarget::Scanner(heard));
+        vec![
+            create(scanner(), DefinitionOrigin::User),
+            apply(scanner(), 1),
+            create(strategy(), DefinitionOrigin::User),
+            Event::DefinitionApplied(hears),
+            pause(strategy()),
+            pause(scanner()),
+            archive(scanner()),
+        ]
+    }
+
     /// Records that leave a row in each of the tables.
     pub fn examples() -> Vec<Event> {
         let mut applied = DefinitionApplied {

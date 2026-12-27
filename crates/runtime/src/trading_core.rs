@@ -41,6 +41,7 @@ use crate::config_authority::{InForce, SeenVenue};
 use crate::mode_controller::{Action, ModeController};
 use adapters::sim::SimBroker;
 use adapters::venue::ExecutionVenue;
+use api::read::overview::CountedLoss;
 use entry::Terms;
 use inbox::{Inbox, Planned, Request, WAITING};
 use intellect_core::calendar::SessionDate;
@@ -51,7 +52,7 @@ use intellect_core::event::{BrokerFact, DefinitionId, Event, ExecutionCorrected,
 use intellect_core::fees::FeeSchedule;
 use intellect_core::id::{IdError, IdSource, OrderId};
 use intellect_core::market_types::{MarketSnapshot, OptionState};
-use intellect_core::num::Px;
+use intellect_core::num::{Money, Px};
 use intellect_core::reason::{EvidenceValue, Reason, ReasonCode};
 use intellect_core::scope::{AccountRef, InstrumentId, UnderlyingId, VenueId};
 use intellect_core::signal_types::{Stage, StrategyRef};
@@ -206,6 +207,11 @@ struct Core {
     unwritten: VecDeque<Vec<Record>>,
     /// What has a record and has not left, in the order of the records.
     waiting: VecDeque<Held>,
+    /// Up to which record the loss of today and the risk capitals are counted for the pages, and
+    /// when it is time again.
+    counted: Option<(u64, MonoNs)>,
+    losses: Vec<CountedLoss>,
+    capitals: Vec<(AccountRef, Result<Money, Reason>)>,
     /// The last word of the journal.
     durable_seq: u64,
     /// The last record that the journal has taken.
@@ -339,6 +345,9 @@ impl Core {
             seats: parts.seats,
             unwritten: VecDeque::new(),
             waiting: VecDeque::new(),
+            counted: None,
+            losses: Vec::new(),
+            capitals: Vec::new(),
             has_failed: false,
         })
     }

@@ -5,7 +5,7 @@
 mod tests;
 
 use super::Now;
-use super::budget::{Over, committed};
+use super::budget::{LOST_UNKNOWN, Over, committed};
 use super::equity::Summaries;
 use super::intent::{ApprovedChange, ApprovedIntent, Change, Entry, Intent, PlanStep};
 use super::rails::{self, Rails};
@@ -533,10 +533,8 @@ impl RiskAuthority {
         ground.taken = cost.fold(others.reserved(), plus);
 
         ground.equity = heard.equity(&capital.at_risk);
-        let equity = ground.equity.ok_or_else(|| {
-            let state = "what the account has lost since its last report cannot be worked out";
-            not_ready(account.venue(), state)
-        })?;
+        let equity = ground.equity;
+        let equity = equity.ok_or_else(|| not_ready(account.venue(), LOST_UNKNOWN))?;
         ground.buying_power = heard.buying_power(equity);
         ground.risk_capital = Some(size::risk_capital(equity, cap));
         Ok(())

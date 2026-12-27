@@ -3,7 +3,7 @@
 
 mod held;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use held::held_in;
 pub use held::{AccountView, LiveExit, LivePosition};
@@ -18,6 +18,7 @@ use crate::types::trading::{
     ReceiptLot, ReceiptStatus, Receipts, StudyCharts, StudyFill, Trade, TradeReceipt, TradeResult,
     TradeState, TradeStudy, TradeTimeline, Trades, TradesRequest,
 };
+use intellect_core::calendar::{ClockTime, ZoneName};
 use intellect_core::contract::{ContractId, Holding};
 use intellect_core::enums::{Environment, VogOutcome};
 use intellect_core::event::ReceiptIssued;
@@ -49,6 +50,13 @@ pub trait Around {
     /// As every page shows a time (REQ-UI-047), to the second.
     fn time(&self, at: TsNs) -> String;
     fn time_with_ms(&self, at: TsNs) -> String;
+    /// That of the pages.
+    fn zone(&self) -> ZoneName;
+    /// What the clocks of a zone show. `None` when there is no such zone.
+    fn clock(&self, zone: &ZoneName, at: TsNs) -> Option<ClockTime>;
+    /// The price step of a contract at this price. `None` for a contract that the registry does not
+    /// know any more.
+    fn tick(&self, contract: &ContractId, at: Px) -> Option<Px>;
 }
 
 /// Why there is no answer. The tables say something that this build never writes.
@@ -63,6 +71,10 @@ pub enum TradesError {
     NoRejection(TradeId),
     /// The return of a spread on a trade of one leg.
     OfASpread(ReceiptId),
+    /// A Decision without a signal and without a contract.
+    NoContract(DecisionId),
+    /// A Decision that ended without a trade, and no gate that ended it.
+    NoGate(DecisionId),
 }
 
 impl From<ReadError> for TradesError {
@@ -88,6 +100,16 @@ impl fmt::Display for TradesError {
                 let receipt = id(receipt.as_bytes());
                 write!(f, "the receipt {receipt} has the return of a spread")
             }
+            Self::NoContract(decision) => {
+                write!(
+                    f,
+                    "the decision {} is about nothing",
+                    id(decision.as_bytes())
+                )
+            }
+            Self::NoGate(decision) => {
+                write!(f, "no gate ended the decision {}", id(decision.as_bytes()))
+            }
         }
     }
 }
@@ -105,8 +127,8 @@ pub struct Rows {
     /// The orders that the topic `orders` has.
     recent: Vec<OrderRow>,
     /// Of each trade, the oldest first.
-    orders: BTreeMap<TradeId, Vec<OrderRow>>,
-    executions: BTreeMap<TradeId, Vec<ExecutionRow>>,
+    pub(super) orders: BTreeMap<TradeId, Vec<OrderRow>>,
+    pub(super) executions: BTreeMap<TradeId, Vec<ExecutionRow>>,
     /// Whatever is money or a quantity comes from these, and from no execution.
     lots: BTreeMap<TradeId, Vec<LotRow>>,
     unassigned: Vec<ExecutionRow>,
@@ -114,7 +136,7 @@ pub struct Rows {
     delays: BTreeMap<TradeId, u64>,
     names: BTreeMap<String, String>,
     /// What each account has brought today.
-    realized: Vec<(AccountRef, Money)>,
+    realized: Vec<(AccountRef, bool, Money)>,
 }
 
 impl Rows {
@@ -160,6 +182,20 @@ impl Rows {
     }
 
     fn of(moment: &Moment<'_>, trades: Vec<TradeRow>, others: &[OrderRow]) -> Result<Self> {
+        let mut rows = Self::without_delays(moment, trades, others)?;
+        for trade in &rows.trades {
+            if let Some(delay) = moment.signal_to_fill_ms(trade)? {
+                rows.delays.insert(trade.trade_id, delay);
+            }
+        }
+        Ok(rows)
+    }
+
+    fn without_delays(
+        moment: &Moment<'_>,
+        trades: Vec<TradeRow>,
+        others: &[OrderRow],
+    ) -> Result<Self> {
         let mut ids: Vec<_> = trades.iter().map(|trade| trade.trade_id).collect();
         ids.extend(others.iter().map(|order| order.trade_id));
         ids.sort_unstable();
@@ -179,22 +215,28 @@ impl Rows {
         for lot in moment.lots_of(&ids)? {
             lots.entry(lot.trade_id).or_default().push(lot);
         }
-        let mut delays = BTreeMap::new();
-        for trade in &trades {
-            if let Some(delay) = moment.signal_to_fill_ms(trade)? {
-                delays.insert(trade.trade_id, delay);
-            }
-        }
         Ok(Self {
             seq: moment.seq()?,
             trades,
             orders,
             executions,
             lots,
-            delays,
             names: moment.names()?,
             ..Self::default()
         })
+    }
+
+    /// Those that a statistic is worked out from.
+    pub(crate) fn of_ended(moment: &Moment<'_>, trades: Vec<TradeRow>) -> Result<Self> {
+        Self::without_delays(moment, trades, &[])
+    }
+
+    pub(crate) fn trades(&self) -> &[TradeRow] {
+        &self.trades
+    }
+
+    pub(crate) const fn names(&self) -> &BTreeMap<String, String> {
+        &self.names
     }
 
     /// How many trades of each strategy are open, as `storage` counts them for the Studio.
@@ -213,11 +255,11 @@ impl Rows {
         self.trades.first()?.decision_id
     }
 
-    fn orders_of(&self, trade_id: TradeId) -> &[OrderRow] {
+    pub(crate) fn orders_of(&self, trade_id: TradeId) -> &[OrderRow] {
         self.orders.get(&trade_id).map_or(&[], Vec::as_slice)
     }
 
-    fn executions_of(&self, trade_id: TradeId) -> &[ExecutionRow] {
+    pub(crate) fn executions_of(&self, trade_id: TradeId) -> &[ExecutionRow] {
         self.executions.get(&trade_id).map_or(&[], Vec::as_slice)
     }
 
@@ -304,17 +346,11 @@ impl Seen<'_> {
     }
 
     fn strategy(&self, it: &StrategyRef) -> EvaluatedDefinition {
-        self.definition(it.id.to_string(), it.version.get())
+        EvaluatedDefinition::named(it.id.to_string(), it.version, &self.rows.names)
     }
 
     fn scanner(&self, it: &ScannerRef) -> EvaluatedDefinition {
-        self.definition(it.id.to_string(), it.version.get())
-    }
-
-    /// One without a row has its id for a name.
-    fn definition(&self, id: String, version: u32) -> EvaluatedDefinition {
-        let name = self.rows.names.get(&id).unwrap_or(&id).clone();
-        EvaluatedDefinition { id, version, name }
+        EvaluatedDefinition::named(it.id.to_string(), it.version, &self.rows.names)
     }
 
     /// The snapshot of the topic `receipts`: the current one of each trade that has one.
@@ -485,14 +521,14 @@ pub(crate) fn counted(row: &TradeRow) -> Option<&ReceiptIssued> {
     receipt.filter(|it| it.status != trading_types::ReceiptStatus::Void)
 }
 
-fn side_of(row: &TradeRow) -> Option<OptionSide> {
+pub(crate) fn side_of(row: &TradeRow) -> Option<OptionSide> {
     match &row.share.as_ref()?.exposure.holding {
         Holding::Contract(contract) => Some(contract.right().into()),
         Holding::DeliveredStock(_) => None,
     }
 }
 
-fn result_of(row: &TradeRow) -> Option<TradeResult> {
+pub(crate) fn result_of(row: &TradeRow) -> Option<TradeResult> {
     let net = counted(row)?.figures.net.micros();
     Some(match net.signum() {
         1 => TradeResult::Win,

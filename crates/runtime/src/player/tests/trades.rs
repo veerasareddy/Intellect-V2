@@ -3,6 +3,7 @@
 //! The sample day and its strategy are as they are shipped. No test here changes a rule, a limit or
 //! a setting so that something happens.
 
+mod logged;
 mod short;
 mod shown;
 

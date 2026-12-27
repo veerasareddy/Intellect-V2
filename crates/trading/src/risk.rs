@@ -7,6 +7,7 @@ mod equity;
 pub mod intent;
 mod rails;
 mod size;
+pub mod today;
 
 use intellect_core::time::{MonoNs, TsNs};
 
