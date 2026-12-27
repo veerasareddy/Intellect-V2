@@ -31,8 +31,8 @@ use trading::signal::scan::{Memory, OnlyIfRules, TradeWindows};
 use trading::signal::select::{EntryRules, ExitRules, StrikeRules, Targets};
 
 pub const SPY: &str = "SPY:SPY:20261228:590:C";
-const STRATEGY: &str = "spy_oss_2m";
-const SCANNER: &str = "spy_oss_call_2m";
+pub const STRATEGY: &str = "spy_oss_2m";
+pub const SCANNER: &str = "spy_oss_call_2m";
 
 /// A contract with these prices, which came in now. Without an ask no entry may be sent on it.
 pub fn option(contract: &str, bid: &str, ask: Option<&str>, at: TsNs) -> OptionState {
@@ -222,6 +222,10 @@ fn strategy(config: &EffectiveConfig) -> Strategy {
             shield: Shield::Rapid,
             targets: Targets::new([None; 4], None, Some(pct("0.25")), None).unwrap(),
         },
+        wealth_plan: WealthPlan::Wm235k,
+        risk_pct: None,
+        max_concurrent: 1,
+        holds_to_settlement: false,
         receipt: ConfigReceipt {
             config: config.version(),
             resolved: BTreeMap::new(),

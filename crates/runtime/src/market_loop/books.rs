@@ -8,7 +8,7 @@
 pub(super) mod tests;
 
 use super::Limits;
-use super::chart::opens;
+use super::chart::{self, opens};
 use super::needed::{Drawn, Needs};
 use super::store::Write;
 use adapters::feed::{FeedError, MarketFeed};
@@ -251,8 +251,15 @@ impl Books {
     /// Brings every chart up to this moment. One also changes without a new bar: when its time
     /// frame goes on without one, and when a session begins.
     pub(super) fn follow_all(&mut self) {
+        // All contracts of an instrument have the same one, and the calendar is long.
+        let mut known = HashMap::new();
         for (key, charts) in &mut self.drawn {
-            let opens = opens(&self.registry, key, self.now);
+            let of: (InstrumentId, _) = match key {
+                SeriesKey::Instrument(own) => (*own, false),
+                SeriesKey::Contract(contract) => (contract.underlying().into(), true),
+            };
+            let opens = known.entry(of);
+            let opens = *opens.or_insert_with(|| chart::opens(&self.registry, key, self.now));
             for drawn in charts {
                 let series = &drawn.chart.series;
                 let (bars, current) = (self.bars.bars(series), self.bars.current(series));

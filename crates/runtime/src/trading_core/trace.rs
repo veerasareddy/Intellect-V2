@@ -38,7 +38,7 @@ pub(super) struct Made<'a> {
     pub now: MonoNs,
 }
 
-pub(super) const fn stamp(stage: Stage, at: MonoNs) -> Stamp {
+pub(crate) const fn stamp(stage: Stage, at: MonoNs) -> Stamp {
     Stamp {
         stage,
         at,

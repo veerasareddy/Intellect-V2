@@ -480,6 +480,29 @@ impl Definitions {
         })
     }
 
+    /// Makes every template ACTIVE, one after the other and by the records that the owner's own
+    /// commands leave (33 §5, point 3). It is for the scratch database of a run alone: nobody has
+    /// looked at a preview of them.
+    pub(crate) fn run_the_shipped(&mut self) -> Result<(), Reason> {
+        let names: Vec<_> = self.templates.iter().map(|template| template.id).collect();
+        for name in names {
+            let command = Command {
+                id: None,
+                key: IdempotencyKey::of(format!("shipped {name}").as_bytes()),
+                ts_ns: self.clock.ts_ns(),
+                mono_ns: self.clock.mono_ns(),
+            };
+            let made = self.make(&command, self.new_of(name)?)?;
+            let one = self.registry.get(&made.to_string());
+            let one = Arc::clone(one.ok_or_else(|| unknown("template", name))?);
+            let draft = one.draft().ok_or_else(|| unknown("draft", name))?;
+            self.judge(&self.registry, &one, draft)?;
+            let applied = self.applied(&one, draft)?;
+            self.commit(&command, &made, None, vec![applied])?;
+        }
+        Ok(())
+    }
+
     fn new_of(&self, name: &str) -> Result<New, Reason> {
         let template = self.templates.iter().find(|template| template.id == name);
         let template = template.ok_or_else(|| unknown("template", name))?;

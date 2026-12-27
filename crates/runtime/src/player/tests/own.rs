@@ -143,13 +143,23 @@ fn t_api_140_the_owner_plays_a_day_with_what_they_have_active() {
     assert_eq!(definitions(&engine), of_owner);
 }
 
-/// The shipped strategies play only once M1-44 has put them there, and nothing of the owner does.
+/// 33 §5, point 3: each of the shipped ones is ACTIVE, also what the owner has paused or archived,
+/// and nothing of the owner is there.
 #[test]
 fn a_day_with_the_shipped_ones_has_nothing_of_the_owner() {
     let temp = Temp::new("own-shipped");
-    with_a_strategy(&temp).shutdown().unwrap();
+    let owner = with_a_strategy(&temp);
+    let of_owner = states(&owner);
+    owner.shutdown().unwrap();
     let engine = loaded(SAMPLE_DAY, &temp, clock());
-    assert_eq!(definitions(&engine), json!([]));
+    let every = [BOTH, CALL, PUT, SPY_CALL, SPY].map(|id| shown(id, "ACTIVE"));
+    assert_eq!(states(&engine), every);
+    engine.shutdown().unwrap();
+    let owner = begin(&temp, Restart::Normal);
+    open_session(&owner);
+    assert_eq!(states(&owner), of_owner);
+    owner.shutdown().unwrap();
+    let engine = loaded(SAMPLE_DAY, &temp, clock());
     let section = json!({"section": "Instruments"});
     let settings = send(&engine, &call("config.section", section));
     assert_eq!(settings["values"]["market.feed_stale_s"], 15);

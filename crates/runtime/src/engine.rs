@@ -21,12 +21,14 @@ use crate::owner::recovery::{self, When};
 use crate::owner::session::SharedSession;
 use crate::owner::store::SecretStore;
 use crate::owner::{Owner, SecretError};
+use crate::player::desk::{OfRun, Running, Trading};
 use crate::player::{
     self, Begin, Control, Load, Loaded, NotLoaded, Prepared, Restart, SEED, Session,
 };
 use crate::publisher::Publisher;
 use crate::stop::{self, Around, Ending, NO_ANSWER, PlannedStop};
 use crate::studio::Studio;
+use crate::trading_core;
 use api::contract_version::CONTRACT_VERSION;
 use api::envelope::{Accepted, CommandEnvelope, Refusal, canonical_text, read_request};
 use api::ops::config::{ConfigOutcome, ConfigSectionRequest};
@@ -211,15 +213,22 @@ impl Engine {
             }
         };
         let (records, parts, time, run, held) = match run {
-            Some((records, parts, prepared, bars)) => {
+            Some((records, parts, prepared, bars, trading)) => {
                 let time = Arc::clone(&prepared.time) as Arc<dyn Clock>;
                 let held = (Arc::clone(&prepared.folder), lock);
-                (records, parts, time, Some((prepared, bars)), Some(held))
+                (
+                    records,
+                    parts,
+                    time,
+                    Some((prepared, bars, trading)),
+                    Some(held),
+                )
             }
             None => {
                 let time = Arc::clone(&clock);
-                let first = Vec::new();
-                let records = Records::open(lock, dir, starting, &time, ids, &jobs, first)?;
+                // No trading core runs yet (M1-50).
+                let wake = (&jobs, trading_core::ToCore::default());
+                let records = Records::open(lock, dir, starting, &time, ids, wake, Vec::new())?;
                 let parts = Parts::start(&records, dir, &time, &clock, &registry, false)?;
                 (records, parts, time, None, None)
             }
@@ -229,8 +238,8 @@ impl Engine {
             modes,
             definitions,
         } = parts;
-        let loaded = run.as_ref().map(|(prepared, _)| prepared.loaded.clone());
-        let of_run = run.as_ref().map(|(prepared, _)| prepared.install_id);
+        let loaded = run.as_ref().map(|(prepared, ..)| prepared.loaded.clone());
+        let of_run = run.as_ref().map(|(prepared, ..)| prepared.install_id);
         let install_id = of_run.or(records.install_id);
         let in_force = records.authority.in_force();
         let state = match install_id {
@@ -245,7 +254,7 @@ impl Engine {
             registry: Arc::clone(&registry),
             time: Arc::clone(&time),
             clock: Arc::clone(&clock),
-            core: None,
+            core: run.as_ref().map(|(.., trades)| trades.to_core()),
             is_played: loaded.is_some(),
             leaves_for: leaves_for(to_core.clone(), dir.path().to_owned(), Arc::clone(&left)),
             stays: stays(dir.path().to_owned(), Arc::clone(&left)),
@@ -270,9 +279,17 @@ impl Engine {
             said: 0,
             next_subscriber: 0,
         };
-        // Before the core: these threads hold nothing of the data directory and end by themselves,
-        // so everything is closed when the core does not start.
-        let run = run.map(|(prepared, bars)| (prepared, bars, journal));
+        // Before the core: these threads end by themselves, and those of a run with `trading`, so
+        // everything is closed when the core does not start.
+        let mut trading = None;
+        let run = match run {
+            Some((prepared, bars, trades)) => {
+                let (reader, running) = trades.start().map_err(StartError::Thread)?;
+                trading = Some(running);
+                Some((prepared, bars, journal, reader))
+            }
+            None => None,
+        };
         let (now, of_market) = (Arc::clone(&clock), session.clone());
         let of_days = Arc::clone(&registry);
         let market = market_loop::start(run, why, of_days, now, in_force, of_market);
@@ -300,7 +317,7 @@ impl Engine {
                 // in the log, and it has nothing that the others need.
                 stop_ends.end();
                 let _ = stop_thread.join();
-                let ended = end(ended, core);
+                let ended = end(ended, trading, core);
                 // The folder of the run, and then the lock on the owner's data.
                 drop(held);
                 ended
@@ -1084,14 +1101,17 @@ impl IdSource for SharedIds {
 
 fn end(
     (to_market, market): (ToThread<Market>, Threads),
+    trading: Option<Running>,
     (to_core, core): (ToCore, JoinHandle<Result<(), JournalError>>),
 ) -> Result<(), ShutdownError> {
     // An error says that the thread has ended already, or that the market thread hangs behind a
     // full queue. The core and the journal never wait for the market.
     let _ = to_market.0.try_send(None);
+    // While the journal is still there. The market can be waiting for it.
+    let trading = trading.map_or(Ok(()), |mut trading| trading.end());
     let _ = to_core.0.send(None);
     let core = core.join();
-    let ended = match (core, market.wait()) {
+    let ended = match (core, market.wait().and(trading)) {
         (Ok(Err(error)), _) => Err(ShutdownError::Journal(Arc::new(error))),
         (Ok(Ok(())), Ok(())) => Ok(()),
         _ => Err(ShutdownError::Panicked),
@@ -1263,14 +1283,15 @@ struct Records {
 }
 
 impl Records {
-    /// The writer wakes the core through `jobs` after each commit. A new journal begins with `first`.
+    /// The writer wakes the core through `jobs` after each commit, and tells the trading core of it.
+    /// A new journal begins with `first`.
     fn open(
         lock: InstanceLock,
         dir: &DataDir,
         starting: &Starting,
         clock: &Arc<dyn Clock>,
         mut ids: Box<dyn IdSource>,
-        jobs: &SyncSender<Option<Job<Core>>>,
+        (jobs, trading): (&SyncSender<Option<Job<Core>>>, trading_core::ToCore),
         first: Vec<Record>,
     ) -> Result<Self, StartError> {
         let (build, trial) = (starting.build.clone(), config_authority::try_stored);
@@ -1288,7 +1309,10 @@ impl Records {
         }
         let core = jobs.clone();
         // Without room the core is at work, and it looks for new records after each job.
-        let wake = move |_| drop(core.try_send(Some(Box::new(|_: &mut Core| ()))));
+        let wake = move |answer| {
+            trading.answered(answer);
+            drop(core.try_send(Some(Box::new(|_: &mut Core| ()))));
+        };
         let journal = JournalWriter::start_locked(lock, dir, CHECKPOINT_THRESHOLD, wake);
         let journal = Arc::new(journal.map_err(StartError::of)?);
         let handed = journal.hand_over(first);
@@ -1387,7 +1411,7 @@ fn begin_run(
     jobs: &SyncSender<Option<Job<Core>>>,
     clock: &Arc<dyn Clock>,
     registry: &Arc<Registry>,
-) -> Result<(Records, Parts, Prepared, day::Bars), NotLoaded> {
+) -> Result<(Records, Parts, Prepared, day::Bars, Trading), NotLoaded> {
     log::mark(Some(session.name));
     let (mut prepared, bars) = Prepared::new(load, session, dir, lock)?;
     let records = |error| NotLoaded::Records(Box::new(error));
@@ -1397,14 +1421,34 @@ fn begin_run(
     // It has no build: the owner's own journal says which one was installed when.
     let (none, ids) = (Starting::of(None), Box::new(SeededIds::new(SEED)));
     let first = mem::take(&mut prepared.copied);
-    let opened = Records::open(own, &prepared.dir, &none, &time, ids, jobs, first);
+    let to_core = trading_core::ToCore::default();
+    let wake = (jobs, to_core.clone());
+    let opened = Records::open(own, &prepared.dir, &none, &time, ids, wake, first);
     let opened = opened.map_err(records)?;
     let parts = Parts::start(&opened, &prepared.dir, &time, clock, registry, true);
-    let parts = parts.map_err(records)?;
+    let mut parts = parts.map_err(records)?;
+    let Loaded {
+        runs,
+        start_capital,
+        ..
+    } = &prepared.loaded;
+    if *runs == PlayedWith::Shipped {
+        let shipped = parts.definitions.run_the_shipped();
+        shipped.map_err(|why| NotLoaded::Refused(why.into()))?;
+    }
+    let trading = Trading::new(OfRun {
+        time: &prepared.time,
+        capital: start_capital.money(),
+        journal: &opened.journal,
+        modes: &parts.modes,
+        in_force: opened.authority.in_force(),
+        plan: parts.definitions.plan(),
+        to_core,
+    })?;
     let PlayerSession { kind, date, .. } = &prepared.loaded.session;
     let (name, date) = (session.name, date.0);
     tracing::info!("the session {name} of {date} is loaded, and it is {kind:?}");
-    Ok((opened, parts, prepared, bars))
+    Ok((opened, parts, prepared, bars, trading))
 }
 
 /// What a `player.control` asks for.
@@ -2065,6 +2109,10 @@ pub(crate) mod tests {
     /// The same as the start behind a LOAD, on the text of any session file, with an open session.
     /// The day stands still.
     pub fn loaded(day: &'static str, temp: &Temp, clock: Arc<dyn Clock>) -> Engine {
+        loaded_as(load(), day, temp, clock)
+    }
+
+    pub fn loaded_as(load: Load, day: &'static str, temp: &Temp, clock: Arc<dyn Clock>) -> Engine {
         if !temp.0.intellect_db().exists() {
             record_an_owner(&temp.0);
         }
@@ -2073,7 +2121,7 @@ pub(crate) mod tests {
             ..Session::named("sample-day").unwrap()
         };
         let lock = InstanceLock::take(&temp.0).unwrap();
-        let (begin, ids) = (Begin::Play(load(), session), Box::new(SeededIds::new(7)));
+        let (begin, ids) = (Begin::Play(load, session), Box::new(SeededIds::new(7)));
         let (starting, store) = (Starting::of(None), Arc::new(MemoryStore::default()));
         let engine = Engine::start_with(lock, &starting, begin, &temp.0, clock, ids, store);
         let engine = engine.unwrap();
@@ -3124,7 +3172,7 @@ pub(crate) mod tests {
         // `config_versions`, found by a hash that only this table holds, loses its two rows.
         let emptied = error(&|content| {
             // SHA-256 of the body with the defaults, computed outside this program.
-            let hash = b"23f8b4cb7bd6f8f9f94553b55029222822b56169cc4f5cb44d74a90c5251abf5";
+            let hash = b"6b8dd626ed4f548234ce80d49cfc928de273b727aa42596d3f0e569f19383364";
             let root = find(content, hash) / 4096 + 1;
             for _ in 0..2 {
                 remove_newest(content, root);
@@ -3288,7 +3336,7 @@ pub(crate) mod tests {
         assert_eq!(temp.stored(), (5, body_with(30)));
         assert_eq!(installed(&temp, THIS_BUILD).unwrap().0, 5);
         // SHA-256 of `UPDATE 5 ` and the 32 bytes of SHA-256(body), computed outside this program.
-        let key = "20f934d5b2fe8ae607d40b9be8e1786b2c07e33c401e4e73c7aea9a859b5ee2e";
+        let key = "99f74d4b4b758ae0ed77e7ec16d796f89bfa16e4acce8a16d88c5b4bec4e1508";
         let found = Reader::open(&temp.0).unwrap();
         let found = found.record_by_key(&key.parse().unwrap()).unwrap().unwrap();
         assert_eq!(found.0, 6);

@@ -94,6 +94,8 @@ const BUILD: Build<'_> = Build {
         "risk.fat_finger_pct",
         "expiry.liquidation_offset_min",
         "venue.{venue}.account_summary_max_age_s",
+        "sim.slippage_ticks",
+        "sim.latency_ms",
         "backups.keep",
         "owner.session_hours",
     ],
@@ -134,6 +136,17 @@ const BUILD: Build<'_> = Build {
             "venue.{venue}.account_summary_max_age_s",
             ". The shipped values are replaced by the refresh interval measured in M1b \
              (T-CONF-031)",
+        ),
+        (
+            "sim.slippage_ticks",
+            "; ticks against the order in the one fill model (33 §2), used by backtest, replay, Dry \
+             Run and simulated manual orders",
+        ),
+        (
+            "sim.latency_ms",
+            "; the delay before the one fill model may fill, cancel or replace an order (33 §2). \
+             The shipped value is replaced by the broker acknowledgement time measured in M1b (31); \
+             a study may raise it, never lower it below the measured value",
         ),
         (
             "owner.session_hours",

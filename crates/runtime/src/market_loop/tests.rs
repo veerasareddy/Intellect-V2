@@ -112,7 +112,7 @@ fn market(clock: &Arc<VirtualClock>) -> Market {
         in_force,
         session,
         topics: Topics::default(),
-        snapshots: Snapshots::new(Box::new(NobodyReads::default())),
+        snapshots: Snapshots::default(),
         player: None,
         not_loaded: None,
         run: None,
@@ -237,6 +237,11 @@ pub(crate) fn folders(data: &Path) -> Vec<PathBuf> {
     paths.filter(is_one).collect()
 }
 
+/// The time of the day that is played.
+pub(crate) fn time_of(market: &Market) -> TsNs {
+    market.now()
+}
+
 pub(crate) fn until(is_so: impl Fn() -> bool) {
     // The limit only turns a test that waits for ever into one that fails.
     for _ in 0..12_000 {
@@ -334,7 +339,8 @@ fn left(ended: &Subscription) -> usize {
     count
 }
 
-/// Every file below the folder with its content.
+/// Every file below the folder with its content. The two of an engine that runs hold no data, and on
+/// Windows nobody else can read what is locked in them.
 pub(crate) fn content(folder: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut files = BTreeMap::new();
     let mut folders = vec![folder.to_owned()];
@@ -343,7 +349,7 @@ pub(crate) fn content(folder: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
             let path = entry.unwrap().path();
             if path.is_dir() {
                 folders.push(path);
-            } else {
+            } else if !path.ends_with("instance.lock") && !path.ends_with("intellect.db-shm") {
                 files.insert(path.clone(), fs::read(path).unwrap());
             }
         }
@@ -788,8 +794,10 @@ fn both_threads_end_when_nobody_can_ask_them_any_more() {
     let in_force = InForce::shipped();
     let session = SharedSession::new(clock.clone(), in_force.clone());
     let registry = Arc::new(Registry::shipped().unwrap());
-    let run = prepared("nobody", day(FIRST));
-    let started = start(Some(run), None, registry, clock, in_force, session);
+    let (prepared, bars, journal) = prepared("nobody", day(FIRST));
+    let reader = snapshot::tests::Keeps::default();
+    let run = Some((prepared, bars, journal, Box::new(reader) as _));
+    let started = start(run, None, registry, clock, in_force, session);
     let (to_market, threads) = started.unwrap();
     // It was the first job.
     assert!(to_market.ask(|market| market.run.is_some()).unwrap());

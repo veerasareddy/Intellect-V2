@@ -17,7 +17,7 @@ export function Drawer({ open, title, onClose, children }: DrawerProps) {
         <h2 className={styles.title}>{title}</h2>
         <button type="button" className={styles.close} aria-label="Close" onClick={onClose}>✕</button>
       </header>
-      <div className={styles.body}>{open ? children : null}</div>
+      <div className={styles.body} tabIndex={0} role="region" aria-label={title}>{open ? children : null}</div>
     </dialog>
   )
 }

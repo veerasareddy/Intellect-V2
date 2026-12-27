@@ -125,6 +125,8 @@ pub struct Sent {
 
 pub struct Inner {
     pub broker: SimBroker,
+    /// How many states of a contract it was shown.
+    pub shown: usize,
     pub sent: Vec<Sent>,
     /// Called at each command, before the broker gets it.
     pub at_send: Option<Box<dyn FnMut() + Send>>,
@@ -233,7 +235,9 @@ impl Venue for Probe {
     }
 
     fn show(&mut self, state: &OptionState) {
-        self.lock().broker.quote(state);
+        let mut inner = self.lock();
+        inner.shown += 1;
+        inner.broker.quote(state);
     }
 }
 
@@ -363,6 +367,7 @@ fn venue(clock: &Arc<VirtualClock>) -> Probe {
     };
     let inner = Inner {
         broker: SimBroker::new(settings, clock.clone()).unwrap(),
+        shown: 0,
         sent: Vec::new(),
         at_send: None,
         last_recorded: None,
@@ -383,7 +388,7 @@ fn venue(clock: &Arc<VirtualClock>) -> Probe {
 }
 
 pub struct Bench {
-    pub core: Core,
+    pub(super) core: Core,
     pub to_core: ToCore,
     pub venue: Probe,
     pub clock: Arc<VirtualClock>,
@@ -814,7 +819,7 @@ fn signal(contract: &str, at: TsNs) -> Signal {
 }
 
 /// It takes the strike of the signal at its bid, and none of its gates looks at anything.
-fn strategy_of(id: &str) -> Strategy {
+pub fn strategy_of(id: &str) -> Strategy {
     let catalogue = Catalogue::shipped().unwrap();
     let off = || {
         let gate = RuleGate {
@@ -858,6 +863,10 @@ fn strategy_of(id: &str) -> Strategy {
             shield: Shield::Rapid,
             targets: Targets::new([None; 4], None, Some(pct("0.25")), None).unwrap(),
         },
+        wealth_plan: WealthPlan::Wm235k,
+        risk_pct: None,
+        max_concurrent: 1,
+        holds_to_settlement: false,
         receipt: ConfigReceipt {
             config: ConfigVersion::of(1, b"abc"),
             resolved: [].into(),

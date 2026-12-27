@@ -1,6 +1,7 @@
 //! What the owner gets of a played day and what is left of it, on the engine as a host runs it.
 
 mod own;
+mod trades;
 
 use super::*;
 use crate::engine::tests::{
@@ -808,7 +809,7 @@ fn a_run_has_its_own_records_and_the_shipped_settings() {
     let sum = SAMPLE_DAY.trim_end().rsplit_once("sha256 ").unwrap().1;
     let expected = json!({
         "session": "sample-day", "sha256": sum, "start_capital": "25000.00", "currency": "USD",
-        "runs": "SHIPPED", "seed": SEED, "build": null,
+        "runs": "SHIPPED", "seed": SEED, "build": null, "simulates": "ibkr", "is_measured": false,
     });
     assert_eq!(noted, expected);
     let section = json!({"section": "Instruments"});
@@ -816,21 +817,25 @@ fn a_run_has_its_own_records_and_the_shipped_settings() {
     assert_eq!(shipped["values"]["market.feed_stale_s"], 15);
     // No record names a mode, so nothing of the owner's is taken over.
     let records = the_first_records(&run);
-    let (first, feeds) = records.split_first().unwrap();
+    let (first, others) = records.split_first().unwrap();
     let intellect_core::event::Event::ConfigVersionApplied(applied) = &first.event else {
         panic!("no settings: {first:?}");
     };
     assert_eq!((applied.number, applied.cause), (1, ConfigCause::Defaults));
-    for feed in feeds {
-        assert_eq!(feed.event.event_type(), EventType::FeedQualityChanged);
-        assert_eq!(feed.stream, Stream::Market);
-    }
+    let is_of = |stream| others.iter().filter(move |record| record.stream == stream);
+    assert_eq!(is_of(Stream::Market).count(), 4);
+    // What the shipped strategies make when they are put into use.
+    assert_eq!(is_of(Stream::Config).count(), others.len() - 4);
 }
 
-/// The settings, and that each of the two feeds has begun and is live. The day stands still then.
+/// The settings, the strategies, and that each of the two feeds has begun and is live. The day
+/// stands still then.
 fn the_first_records(run: &DataDir) -> Vec<intellect_core::event::Record> {
     let found = || Reader::open(run).unwrap().records_after(0).unwrap();
-    until(|| found().len() == 5);
+    until(|| {
+        let of_a_feed = |record: &intellect_core::event::Record| record.stream == Stream::Market;
+        found().iter().filter(|(_, it)| of_a_feed(it)).count() == 4
+    });
     found().into_iter().map(|(_, record)| record).collect()
 }
 

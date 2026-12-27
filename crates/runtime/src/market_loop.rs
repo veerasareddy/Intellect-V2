@@ -48,7 +48,8 @@ use market::bars::BarLimits;
 use market::quotes::FeedLimits;
 use market::registry::Registry;
 use options::Options;
-use snapshot::{NobodyReads, Snapshots};
+use snapshot::Snapshots;
+pub(crate) use snapshot::{Reader, RunEnded};
 use std::any::Any;
 use std::convert::Infallible;
 use std::io;
@@ -183,11 +184,12 @@ pub(crate) struct Threads {
 }
 
 type Panic = Box<dyn Any + Send>;
+type Played = (Prepared, Bars, Arc<JournalWriter>, Box<dyn Reader>);
 
 /// Starts the market thread, and for a session that was loaded the writer of its bars. The first
-/// job is the first moment of the day, so every answer has it.
+/// job is the first moment of the day, so every answer has it. `Reader` judges what the day shows.
 pub(crate) fn start(
-    session_to_play: Option<(Prepared, Bars, Arc<JournalWriter>)>,
+    session_to_play: Option<Played>,
     not_loaded: Option<Refusal>,
     registry: Arc<Registry>,
     clock: Arc<dyn Clock>,
@@ -198,7 +200,9 @@ pub(crate) fn start(
     let (alive, ended) = sync_channel(0);
     let (told, panics) = sync_channel(1);
     let mut store = None;
-    if let Some((prepared, bars, journal)) = session_to_play {
+    let mut reader = None;
+    if let Some((prepared, bars, journal, signals)) = session_to_play {
+        reader = Some(signals);
         let (to_store, writes) = Store::new();
         let alive = alive.clone();
         let load: Job<Market> = Box::new(|market| market.load(prepared, to_store, journal));
@@ -220,7 +224,7 @@ pub(crate) fn start(
         in_force,
         session,
         topics: Topics::default(),
-        snapshots: Snapshots::new(Box::new(NobodyReads::default())),
+        snapshots: Snapshots::new(reader),
         player: None,
         not_loaded,
         run: None,
@@ -410,7 +414,8 @@ impl Market {
             if let Some(player) = &mut self.player {
                 player.playing = None;
             }
-            // Everybody hears it now. A thread that cannot even do this ends here.
+            // Everybody hears it now, the trading core too. A thread that cannot even do this ends
+            // here.
             self.play();
         }
     }
@@ -423,7 +428,12 @@ impl Market {
             playing: None,
         });
         let (registry, limits) = (Arc::clone(&self.registry), Limits::now(&self.in_force));
-        self.run = Some(Run::new(prepared, store, journal, registry, limits));
+        let mut run = Run::new(prepared, store, journal, registry, limits);
+        self.snapshots.guide(&mut run.books);
+        let began = run.time.ts_ns();
+        self.run = Some(run);
+        self.hand_over();
+        self.snapshots.has_come(began);
     }
 
     /// Each job comes behind `play`, so the clock of the run has reached this moment. After a fault
@@ -437,17 +447,34 @@ impl Market {
         player.playing = matches!(drive, Drive::Play).then_some(began);
         if matches!(drive, Drive::Step) {
             self.step();
-            // The next step can come before the next tick.
-            self.hand_over();
         }
         self.publish();
     }
 
     /// Plays all messages of the next moment that has one, or one second behind the last one.
     fn step(&mut self) {
-        while let Some(Taken::Second) = self.take(TsNs(i64::MAX)) {}
+        while let Some(Taken::Second) = self.go_on(TsNs(i64::MAX)) {}
         let now = self.now();
-        while self.take(now).is_some() {}
+        while self.go_on(now).is_some() {}
+    }
+
+    /// The same as [`Self::take`], and on the way each snapshot that is due: at every tenth of a
+    /// second of the day, behind all that has come up to then. They hang on the time of the day and
+    /// on nothing else, so a day that is stepped through gives the same ones as one that is played.
+    fn go_on(&mut self, until: TsNs) -> Option<Taken> {
+        loop {
+            let Some(due) = self.snapshots.due(self.now()) else {
+                return self.take(until);
+            };
+            if let Some(taken) = self.take(TsNs(until.0.min(due.0))) {
+                return Some(taken);
+            }
+            if self.run.is_none() || until.0 < due.0 {
+                return None;
+            }
+            self.hand_over();
+            self.snapshots.has_come(due);
+        }
     }
 
     fn serve(&mut self, queue: &Receiver<Option<Job<Self>>>) {
@@ -463,31 +490,55 @@ impl Market {
         }
     }
 
-    /// Plays the day up to this moment, unless it is stopped, and publishes what has changed. It
-    /// never waits: neither for the disk nor for a subscriber.
+    /// Plays the day up to this moment, unless it is stopped, and publishes what has changed. For
+    /// a subscriber it never waits, and for the disk only when a trade of the day does.
     ///
-    /// A day that stands still has a snapshot at each tick too, always of the same moment: whoever
-    /// reads them has to hear that the market is still there.
+    /// A day that stands still has no snapshot: its clock does not go on, so nothing in it gets old.
     fn play(&mut self) {
         if let Some(run) = &mut self.run {
-            run.books.go_by(&self.snapshots.reader.plan());
+            self.snapshots.guide(&mut run.books);
         }
         if let Some((day, mono)) = self.player.as_ref().and_then(|player| player.playing) {
             let gone = self.clock.mono_ns().0.saturating_sub(mono.0);
             let until = TsNs(day.0.saturating_add(gone));
-            while self.take(until).is_some() {}
+            while self.go_on(until).is_some() {}
         }
-        if (self.snapshots).are_due(self.run.is_some(), self.clock.mono_ns()) {
+        if self.snapshots.is_wanted(self.run.is_some()) {
             self.hand_over();
         }
         self.publish();
     }
 
-    /// The market of this moment, for whoever judges it.
+    /// The market of this moment, for whoever judges it. The clock of the day does not go on before
+    /// that is done. A long wait moves the pace of the day by as much, so the day does not hurry
+    /// afterwards.
     fn hand_over(&mut self) {
-        let (now, mono) = (self.now(), self.clock.mono_ns());
+        let (now, before) = (self.now(), self.clock.mono_ns());
         let books = self.run.as_mut().map(|run| &mut run.books);
-        self.snapshots.publish(books, now, mono);
+        let taken = self.snapshots.publish(books, now);
+        let waited = self.clock.mono_ns().0.saturating_sub(before.0);
+        if let Some(player) = &mut self.player
+            && let Some((_, mono)) = &mut player.playing
+            && TICK < Duration::from_nanos(waited.unsigned_abs())
+        {
+            mono.0 = mono.0.saturating_add(waited);
+        }
+        if let Err(ended) = taken {
+            self.end_run(ended);
+        }
+    }
+
+    /// Nobody trades on this day any more, so it does not go on: nothing is known, every feed is
+    /// down, and only a Restart leads out.
+    fn end_run(&mut self, ended: RunEnded) {
+        if !ended.is_wanted {
+            tracing::error!("the played day ends, because its signals or its trading core ended");
+        }
+        self.snapshots = Snapshots::default();
+        self.run = None;
+        if let Some(player) = &mut self.player {
+            player.playing = None;
+        }
     }
 
     /// The same as `Run::take`, with the settings as they are in force. Each quote is said, and of

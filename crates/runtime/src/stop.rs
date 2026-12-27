@@ -12,9 +12,9 @@
 //! the mark. Then the journal does not close, and another mark is written later. After it is closed
 //! nothing gets a record any more, so nothing can leave.
 //!
-//! What the next parts connect: the trading core with its first start (M1-44), `emergency.log` for
-//! the mark (M1-49), the steps after "Keep running" and the start that looks for the mark (M1-50),
-//! and the alert about what stays open (M1-55).
+//! What the next parts connect: `emergency.log` for the mark (M1-49), the trading core of a normal
+//! start, the steps after "Keep running" and the start that looks for the mark (M1-50), and the alert
+//! about what stays open (M1-55).
 
 mod seen;
 #[cfg(test)]
@@ -72,7 +72,7 @@ pub(crate) struct Around {
     pub time: Arc<dyn Clock>,
     /// The clock of the computer, for the limits: the other one can stand still.
     pub clock: Arc<dyn Clock>,
-    /// `None` as long as no trading core is started (M1-44). Then nothing can be open.
+    /// `None` in a normal start, which has no trading core yet (M1-50). Then nothing can be open.
     pub core: Option<ToCore>,
     pub is_played: bool,
     /// What the last thing before the mark is, for a LOAD.

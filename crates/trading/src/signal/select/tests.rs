@@ -295,6 +295,36 @@ fn t_sig_005_the_strike_of_the_signal_is_not_taken_without_a_delta() {
     }
 }
 
+/// REQ-MD-002: an empty chain behind a feed that is down is no word about the market, and a full one
+/// behind a feed that is not live is an old one.
+#[test]
+fn a_feed_that_is_not_live_is_named_and_not_the_strike() {
+    use FeedQuality::{Down, Live, Recovering, Stale, Warming};
+    let with = |feed, strikes: &[OptionState]| {
+        market(InstrumentState {
+            feed,
+            ..spx(strikes.to_vec())
+        })
+    };
+    let full = [at_delta("5910:C", Some("0.30"))];
+    for feed in [Warming, Recovering, Stale, Down] {
+        let evidence = [
+            ("instrument", text("SPX")),
+            ("feed", text(&feed.to_string())),
+        ];
+        let expected = Reason::new(ReasonCode::FeedStale, evidence);
+        assert!(expected.fits_schema());
+        for strikes in [&[][..], &full] {
+            let state = with(feed, strikes);
+            let selected = picks(&about(Right::Call), &state, "0.30");
+            assert_eq!(suppressed(&selected), expected);
+        }
+    }
+    let state = with(Live, &full);
+    let selected = picks(&about(Right::Call), &state, "0.30");
+    assert_eq!(picked(&selected), Some(contract("5910:C")));
+}
+
 /// Scenario 86, its first half.
 #[test]
 fn t_fsm_240_without_a_series_of_today_nothing_is_traded_and_no_later_expiry_is_taken() {

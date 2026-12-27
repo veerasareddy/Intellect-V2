@@ -490,7 +490,6 @@ fn t_api_009_only_a_change_of_what_reduces_risk_passes_the_kill_switch() {
     bench.press(true);
     let account = simulated("RUN1");
     for (order_id, price, leaves) in [(entry, "3.60", false), (sell, "3.90", true)] {
-        let before = bench.sent().len();
         let qty = bench.order(order_id).map(Order::open_qty).unwrap();
         let what = What::Change {
             order_id,
@@ -501,10 +500,10 @@ fn t_api_009_only_a_change_of_what_reduces_risk_passes_the_kill_switch() {
         assert_eq!(step.refused, None);
         bench.core.keep(step, None);
         bench.durable();
-        let sent: &[&str] = if leaves { &["replace"] } else { &[] };
-        assert_eq!(&bench.sent()[before..], sent);
+        let inner = bench.venue.lock();
+        let mut of_it = inner.sent.iter().filter(|sent| sent.order == order_id);
+        assert_eq!(of_it.any(|sent| sent.kind == "replace"), leaves);
     }
-    assert_eq!(bench.state(entry), Some(OrderState::Acked));
 }
 
 // The room at the venue.

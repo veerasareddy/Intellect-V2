@@ -238,6 +238,7 @@ mod tests {
                     r#""shield.rapid.time_stop_minutes":6,"#,
                     r#""shield.rapid.time_stop_negative_trail_pct":"0.01","#,
                     r#""shield.rapid.time_stop_trail_pct":"0.03","#,
+                    r#""sim.latency_ms":250,"sim.slippage_ticks":1,"#,
                     r#""studio.max_conditions_per_scanner":12,"studio.max_group_depth":3,"#,
                     r#""venue.ibkr.account_summary_max_age_s":200,"#,
                     r#""venue.tastytrade.account_summary_max_age_s":30}"#,
@@ -479,7 +480,7 @@ mod tests {
         // connection of the queries has not read it yet.
         let content = fs::read(dir.intellect_db()).unwrap();
         let row =
-            br#"23f8b4cb7bd6f8f9f94553b55029222822b56169cc4f5cb44d74a90c5251abf5{"backups.keep":1"#;
+            br#"6b8dd626ed4f548234ce80d49cfc928de273b727aa42596d3f0e569f19383364{"backups.keep":1"#;
         let mut windows = content.windows(row.len());
         let at = windows.position(|bytes| bytes == row).unwrap() + row.len() - 1;
         let mut file = fs::File::options()
@@ -529,12 +530,13 @@ mod tests {
             lines.retain(|line| !line.contains(OF_THE_STORE.trim_start()));
             lines
         };
-        // Without its mark, which each line has.
+        // Without its mark, which each line has. On a busy computer the day can wait for its disk.
         let of_the_run = |lines: Vec<String>| {
             let lines = lines.iter().map(|line| {
                 let line = line.strip_prefix("[plays sample-day] ").unwrap();
                 line.trim_start().to_owned()
             });
+            let lines = lines.filter(|line| !line.contains("the day stands still"));
             lines.collect::<Vec<_>>()
         };
         // In the time before and after the regular session, and in it, the engine asks first.
@@ -607,11 +609,14 @@ mod tests {
         assert_eq!(of_the_run(logged()), both("ERROR", "from Stale to Down"));
         control(&playing, 13, json!({"action": "LEAVE", "token": null}));
         assert_eq!(playing.shutdown_for_restart(), Restart::Normal);
+        let signals = "INFO runtime::signals: the signals of the day have ended. The traces of 0 \
+                       orders were dropped, and 0 more had no room";
         assert_eq!(
             of_the_run(logged()),
             [
                 "INFO runtime::stop: the planned stop begins, and it ends in a Leave",
                 "INFO runtime::stop: the planned stop is over",
+                signals,
                 "INFO runtime::engine: the engine ended"
             ]
         );

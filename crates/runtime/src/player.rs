@@ -4,6 +4,7 @@
 //! LOAD and LEAVE are a Restart: this process ends, and the next one is told what it plays. So
 //! nothing of the owner's engine is alive while a session is played, and nothing of a run after it.
 
+pub(crate) mod desk;
 #[cfg(test)]
 mod tests;
 
@@ -287,6 +288,8 @@ fn note(folder: &Scratch, load: &Load, session: Session) -> io::Result<()> {
         "runs": load.runs,
         "seed": SEED,
         "build": build_name(BUILD, COMMIT),
+        "simulates": desk::STANDS_FOR.to_string(),
+        "is_measured": false,
     });
     fs::write(folder.path().join("run.json"), format!("{run:#}\n"))
 }
@@ -311,6 +314,8 @@ pub(crate) enum NotLoaded {
     Day(DayError),
     /// The records of the run could not be opened or begun.
     Records(Box<StartError>),
+    /// The simulated broker or its account could not be made.
+    NoTrading(String),
 }
 
 impl fmt::Display for NotLoaded {
@@ -329,6 +334,7 @@ impl fmt::Display for NotLoaded {
             Self::NoOwner => f.write_str("there is no owner who could sign in"),
             Self::Day(error) => error.fmt(f),
             Self::Records(error) => write!(f, "the records of the run cannot begin: {error}"),
+            Self::NoTrading(why) => write!(f, "the simulated broker cannot begin: {why}"),
         }
     }
 }

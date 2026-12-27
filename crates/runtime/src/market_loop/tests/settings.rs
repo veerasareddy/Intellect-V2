@@ -16,8 +16,7 @@ use storage::journal::{CHECKPOINT_THRESHOLD, JournalWriter};
 use storage::read::Reader;
 
 /// M0 brought the first one for its page, and M2 deletes the backups that are too many. The
-/// RiskAuthority reads the others, and M1-43 brings it into the engine. Until then `trading::risk`
-/// shows their effect.
+/// RiskAuthority reads the others, and `trading::risk` shows the effect of each.
 const NOT_YET: [&str; 13] = [
     "backups.keep",
     "risk.per_trade_risk_pct",
@@ -38,9 +37,12 @@ const NOT_YET: [&str; 13] = [
 /// strategies the shipped one counts for all of them.
 const OF_A_STRATEGY: &str = "lane.{lane}.vog.min_bars";
 
-/// The stop ladder, the shields and the window before the close read them (M1-31, M1-32, M1-34),
-/// and this engine has trades from M1-43 on. Until then the tests in `trading` show what each of
-/// them does.
+/// The simulated broker of a played day has them from the settings in force. What they do shows
+/// `t_cfg_002_the_settings_of_the_simulator_move_the_moment_and_the_price_of_a_fill`.
+const OF_THE_SIMULATOR: [&str; 2] = ["sim.latency_ms", "sim.slippage_ticks"];
+
+/// The stop ladder, the shields and the window before the close read them (M1-31, M1-32, M1-34). The
+/// tests in `trading` show what each of them does.
 const OF_A_TRADE: [&str; 20] = [
     "expiry.liquidation_offset_min",
     "shield.{shield}.hard_stop_pct",
@@ -67,7 +69,10 @@ const OF_A_TRADE: [&str; 20] = [
 /// The settings of a scanner and of a strategy stand in its versions, and no version of the
 /// settings holds one. Each has the test that shows what it does to a signal, a size or an order.
 /// Whether that test begins at the setting is for the reader of a change: nothing here can tell.
-const OF_A_DEFINITION: [(&str, &str); 32] = [
+const OF_A_DEFINITION: [(&str, &str); 35] = [
+    ("lane.{lane}.max_concurrent", OF_AN_ENTRY),
+    ("lane.{lane}.wealth_plan", OF_AN_ENTRY),
+    ("lane.{lane}.per_trade_risk_pct", OF_AN_ENTRY),
     (
         "scanner.{scanner}.enabled",
         "t_fsm_196_t_fsm_197_a_pause_ends_the_evaluation_and_a_resume_begins_it_again",
@@ -163,15 +168,9 @@ const OF_THE_DATA_RULES: &str = "t_sig_007_each_data_rule_has_the_number_of_the_
 const OF_THE_PRICE: &str =
     "the_entry_is_priced_from_the_quote_that_the_strategy_names_and_put_on_the_step_below";
 const OF_THE_TARGET: &str = "t_sig_017_the_first_place_with_a_value_gives_the_target";
+const OF_AN_ENTRY: &str = "the_plan_the_share_and_the_number_of_trades_are_those_of_the_definition";
 const OF_THE_WINDOWS: &str =
     "t_areq_032_a_window_includes_its_start_and_excludes_its_end_in_its_own_zone";
-
-/// Nothing obeys these yet. Each has the task that will read it, and the line goes up there with it.
-const WAITS_FOR: [(&str, &str); 3] = [
-    ("lane.{lane}.max_concurrent", "M1-44"),
-    ("lane.{lane}.wealth_plan", "M1-44"),
-    ("lane.{lane}.per_trade_risk_pct", "M1-44"),
-];
 
 /// Those that have nothing to do with the market.
 const NOT_OF_THE_MARKET: [&str; 3] = [
@@ -389,7 +388,11 @@ fn t_cfg_002_every_setting_of_the_manifest_has_an_effect_in_the_running_engine()
     let day = a_day();
     let effects = effects();
     let shown = effects.iter().map(|effect| effect.id);
-    let known: BTreeSet<_> = shown.chain(NOT_YET).chain(OF_A_TRADE).collect();
+    let elsewhere = NOT_YET
+        .into_iter()
+        .chain(OF_THE_SIMULATOR)
+        .chain(OF_A_TRADE);
+    let known: BTreeSet<_> = shown.chain(elsewhere).collect();
     // Those of a scanner and of a strategy have the next test.
     let of_the_settings = MANIFEST
         .iter()
@@ -439,9 +442,7 @@ fn t_cfg_002_every_setting_of_a_definition_has_a_test_of_its_effect_or_a_task_th
     };
     let mut asked: Vec<_> = ids.filter(of_one).collect();
     asked.sort_unstable();
-    let lists = OF_A_DEFINITION.iter().chain(&WAITS_FOR);
-    let mut known: Vec<_> = lists.map(|(id, _)| *id).collect();
-    // One that stands in both lists is there twice.
+    let mut known = OF_A_DEFINITION.map(|(id, _)| id).to_vec();
     known.sort_unstable();
     let why = "a setting of a scanner or a strategy enters with the task that reads it";
     assert_eq!(known, asked, "{why}");
@@ -461,12 +462,6 @@ fn t_cfg_002_every_setting_of_a_definition_has_a_test_of_its_effect_or_a_task_th
         let body = found.and_then(|(_, rest)| rest.split_once("\n}\n"));
         let asserts = body.is_some_and(|(body, _)| body.contains("assert"));
         assert!(asserts, "{id}: no test {test} asserts anything");
-    }
-    let tasks = root.join("docs/proposals/2026-12-24-m1-task-list.md");
-    let tasks = fs::read_to_string(tasks).unwrap();
-    for (id, task) in WAITS_FOR {
-        let is_there = tasks.contains(&format!("\n| {task} |"));
-        assert!(is_there, "{id}: there is no task {task}");
     }
 }
 

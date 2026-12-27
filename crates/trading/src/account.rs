@@ -38,6 +38,7 @@ use intellect_core::calendar::SessionDate;
 use intellect_core::contract::{
     ContractId, ExpiryDate, ExposureKey, Holding, OptionSeries, VenueContractRef,
 };
+use intellect_core::definition::StrategyId;
 use intellect_core::enums::{Book, Shield as ShieldKind, Side};
 use intellect_core::event::{
     CommissionReported, Event, LinkedId, OrderOwnerAcknowledged, OrderResolvedOffPlatform, Record,
@@ -53,8 +54,8 @@ use intellect_core::signal_types::{OrderPrice, StrategyRef};
 use intellect_core::time::{MonoNs, TsNs};
 use intellect_core::trading_types::{
     CancelCause, ConnectionChange, EntryKind, FeeReport, Management, NativeOrderIdentity,
-    OrderClass, OrderContract, OrderPurpose, OrderTerms, QuestionNo, StopExit, TimeInForce,
-    VenueCapabilities, VenueCommand, VenueQuery, VenueReport,
+    OrderClass, OrderContract, OrderPurpose, OrderState, OrderTerms, QuestionNo, StopExit,
+    TimeInForce, VenueCapabilities, VenueCommand, VenueQuery, VenueReport,
 };
 use ladder::Ladder;
 use orders::{NewOrder, Orders};
@@ -485,6 +486,22 @@ impl Account {
 
     pub fn order(&self, id: OrderId) -> Option<&Order> {
         self.orders.get(id)
+    }
+
+    /// Each entry that the venue may have, that has not ended and that nobody wants dead, with the
+    /// strategy that made it. `None`: the owner did. One that has not left is not here: its release
+    /// asks the same questions and withdraws it.
+    pub fn entries(&self) -> impl Iterator<Item = (OrderId, Option<&StrategyId>)> {
+        let entries = self.orders.all().filter(|order| {
+            let has_left = order.state() != OrderState::Created;
+            let is_open = has_left && order.keeps_open().is_some() && !order.is_being_ended();
+            order.created().purpose == OrderPurpose::Entry && is_open
+        });
+        entries.map(|order| {
+            let made = order.created();
+            let strategy = self.trades.strategy_of(made.trade_id);
+            (made.order_id, strategy.map(|own| &own.id))
+        })
     }
 
     /// The last exit of a trade, also after its end. After a restart only what the owner has ordered

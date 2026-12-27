@@ -1,5 +1,6 @@
 //! What protects a position in the running core, and the time that each stage of it takes.
 
+use super::bench::strategy_of;
 use super::*;
 use intellect_core::config::{Activation, Entry, MANIFEST, SettingValue};
 use intellect_core::definition::DefinitionVersion;
@@ -10,6 +11,7 @@ use intellect_core::signal_types::OrderPrice;
 use intellect_core::trading_types::{OrderPurpose, PositionReport};
 use std::mem;
 use trading::account::{BoundSource, Lent, MaxHoldAction, ShieldSettings, SoftStop};
+use trading::signal::decision::Strategy;
 
 const MILLI: Duration = Duration::from_millis(1);
 
@@ -555,6 +557,29 @@ fn the_window_leaves_what_a_strategy_holds_to_settlement() {
         fills(&bench, order_id);
         bench.goes_on(20);
         assert_eq!(sells(&bench).len(), 1, "only the target");
+    }
+}
+
+/// 18, `lane.{lane}.hold_to_cash_settlement`: from the version of the strategy into what the core
+/// is asked with.
+#[test]
+fn an_offer_says_whether_its_strategy_holds_to_settlement() {
+    for holds in [false, true] {
+        let mut bench = Bench::new();
+        let Offer {
+            proposed,
+            config,
+            account,
+            plan_step,
+            decided,
+            ..
+        } = *bench.offer(CALL);
+        let strategy = Strategy {
+            holds_to_settlement: holds,
+            ..strategy_of(OWN)
+        };
+        let offer = Offer::new(proposed, &strategy, config, (account, plan_step), decided);
+        assert_eq!(offer.holds_to_settlement, holds);
     }
 }
 

@@ -82,7 +82,7 @@ fn t_api_064_what_an_earlier_build_stored_is_read_and_one_version_tells_each_dif
 
     let (key, applied) = newest(&temp);
     // SHA-256 of `UPDATE 3 ` and the 32 bytes of SHA-256(body), computed outside this program.
-    let expected = "f0e9d4fb74c1ea7a6201dffcd8ed55da1716614c7cf14e20fc036bb3b28518aa";
+    let expected = "fd2a54d7e5ab725367ddc8a8d05368d805502340fa0be51f4f6fedb1bde73d7b";
     assert_eq!(key, expected.parse().unwrap());
     let added = |field, value| change(field, ["", value], "NEW_FIELD");
     let changes = vec![
@@ -139,6 +139,8 @@ fn t_api_064_what_an_earlier_build_stored_is_read_and_one_version_tells_each_dif
         added("shield.rapid.time_stop_minutes", "6"),
         added("shield.rapid.time_stop_negative_trail_pct", r#""0.01""#),
         added("shield.rapid.time_stop_trail_pct", r#""0.03""#),
+        added("sim.latency_ms", "250"),
+        added("sim.slippage_ticks", "1"),
         added("studio.max_conditions_per_scanner", "12"),
         added("studio.max_group_depth", "3"),
         added("venue.ibkr.account_summary_max_age_s", "200"),

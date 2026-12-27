@@ -554,6 +554,11 @@ registry! {
          is sent on it. This is the rule working. Nothing to do: the next check looks at the \
          quote again",
         &[field("contract", Kind::Text("ContractId")), text("state"), text("cause")];
+    FeedStale: "FEED_STALE", Signal,
+        "The market data of {instrument} is not live: it is {feed}. So no new trade is made on it. \
+         Stops and exits go on. This is the rule working. Nothing to do: entries go on when the \
+         data is live again. If it lasts, look at the connection in Config, Brokers & Routing",
+        &[field("instrument", Kind::Text("InstrumentId")), text("feed")];
     VogInsufficientData: "VOG_INSUFFICIENT_DATA", Signal,
         "This strike has {cause}, so it is not traded. {next_step}",
         &[

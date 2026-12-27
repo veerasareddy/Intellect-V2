@@ -703,6 +703,21 @@ pub fn t_api_064_config_schema<T: Transport>() -> Result<(), Failure> {
         ),
         of_venue("ibkr", 200),
         of_venue("tastytrade", 30),
+        // Neither has a greatest value.
+        field(
+            "sim.slippage_ticks",
+            "Mode",
+            "int",
+            [json!(0), Value::Null, json!(1)],
+            next,
+        ),
+        field(
+            "sim.latency_ms",
+            "Mode",
+            "ms",
+            [json!(0), Value::Null, json!(250)],
+            ["0.001", "global", "NEXT_TRADE"],
+        ),
         field(
             "backups.keep",
             "Updates & Backups",

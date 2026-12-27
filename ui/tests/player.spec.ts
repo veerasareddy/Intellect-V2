@@ -171,6 +171,21 @@ test('names the open position and the order that would end, then loads on the ow
   await expect(page.getByText('Intellect is closing and starting again.')).toBeVisible()
 })
 
+test('a day with a trade tells its records from the plan to the receipt', async ({ page, engine }) => {
+  await engine.play('player-trade')
+  await page.goto('/')
+  await signIn(page)
+  await banner(page).getByRole('button', { name: 'Play and events' }).click()
+  await inDrawer(page, 'Play').click()
+  await expect(drawer(page)).toContainText('· Playing')
+  await inDrawer(page, 'Pause').click()
+  await expect(drawer(page)).toContainText('11:56:00 ET · Standing still')
+  const events = drawer(page).getByRole('list', { name: 'The last 150 events' }).getByRole('listitem')
+  await expect(events.filter({ hasText: 'Trade planned' })).toContainText('11:44:00.000 ET')
+  await expect(events.filter({ hasText: 'Execution confirmed' })).toHaveCount(2)
+  await expect(events.filter({ hasText: 'Receipt issued' })).toHaveCount(2)
+})
+
 test('the banner stands on every page while a day is loaded', async ({ page, engine }) => {
   // Options, Manual and Config ask the engine for themselves, so the recording holds their answers.
   await engine.play('player-pages')

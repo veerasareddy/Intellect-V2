@@ -341,9 +341,11 @@ mod tests {
         assert_eq!(moved, frames);
     }
 
-    /// Every file of a folder with its bytes.
+    /// Every file of a folder with its bytes, but the lock: on Windows nobody reads it while it is
+    /// held.
     fn content(folder: &Path) -> Vec<(OsString, Vec<u8>)> {
         let names = entries(folder).into_iter();
+        let names = names.filter(|name| name != "instance.lock");
         names
             .map(|name| (name.clone(), fs::read(folder.join(name)).unwrap()))
             .collect()

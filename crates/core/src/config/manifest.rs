@@ -1025,6 +1025,44 @@ pub const MANIFEST: &[Entry] = &[
         ui_widget: Widget::Number,
     },
     Entry {
+        id: "sim.slippage_ticks",
+        section: "Mode",
+        label: "Worse price of a simulated order",
+        help: "A simulated order that fills at once gets a price that is this many price steps \
+               worse than the market shows. More steps make simulated results more careful. It \
+               changes no real order.",
+        level: Level::Advanced,
+        value_type: ValueType::Int(Range {
+            min: 0,
+            max: None,
+            default: Shipped::One(1),
+        }),
+        unit: Some("price steps"),
+        factor: Some(Reading::from_millionths(1_000_000)),
+        scope: Scope::Global,
+        activation: Activation::NextTrade,
+        ui_widget: Widget::Number,
+    },
+    Entry {
+        id: "sim.latency_ms",
+        section: "Mode",
+        label: "Delay of a simulated order",
+        help: "A simulated order can fill, change or be cancelled only after this time, as a real \
+               one needs time to reach the exchange. A longer time makes simulated results more \
+               careful. It changes no real order.",
+        level: Level::Advanced,
+        value_type: ValueType::Ms(Range {
+            min: 0,
+            max: None,
+            default: Shipped::One(250),
+        }),
+        unit: Some("seconds"),
+        factor: Some(Reading::from_millionths(1_000)),
+        scope: Scope::Global,
+        activation: Activation::NextTrade,
+        ui_widget: Widget::Number,
+    },
+    Entry {
         id: "backups.keep",
         section: "Updates & Backups",
         label: "Backups kept",
@@ -1258,6 +1296,10 @@ pub struct Settings {
     pub risk_fat_finger_pct: Pct,
     /// `venue.{venue}.account_summary_max_age_s`
     pub venue_account_summary_max_age_s: [(VenueId, Duration); 2],
+    /// `sim.slippage_ticks`
+    pub sim_slippage_ticks: u32,
+    /// `sim.latency_ms`
+    pub sim_latency_ms: Duration,
     /// `backups.keep`
     pub backups_keep: u32,
     /// `owner.session_hours`
@@ -1361,6 +1403,8 @@ impl Settings {
                 values,
                 "venue.{venue}.account_summary_max_age_s",
             )?,
+            sim_slippage_ticks: count(values, "sim.slippage_ticks")?,
+            sim_latency_ms: millis(values, "sim.latency_ms")?,
             backups_keep: count(values, "backups.keep")?,
             owner_session_hours: count(values, "owner.session_hours")?,
         })

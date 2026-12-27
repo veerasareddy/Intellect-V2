@@ -5,7 +5,7 @@
 //! The core can end at any record and then begins again from the journal alone.
 
 use crate::line::{Ids, Line, handed};
-use crate::market::{SPY, offer, option, plan, spy_at};
+use crate::market::{SCANNER, SPY, STRATEGY, offer, option, plan, spy_at};
 use adapters::sim::{Act, Call, Fault, SimBroker, SimSettings};
 use adapters::venue::ExecutionVenue;
 use intellect_core::config::SettingValue;
@@ -989,7 +989,8 @@ fn intent(buy: &Buy, now: TsNs) -> Intent {
     }
 }
 
-/// The same buy as a strategy with the Day Shield proposes it.
+/// The same buy as the strategy of the plan proposes it with the Day Shield. The core cancels the
+/// entry of one that the plan does not run.
 fn of_a_strategy(intent: Intent, timeout_s: u32) -> Intent {
     let Entry::Manual {
         decision_id,
@@ -1006,11 +1007,11 @@ fn of_a_strategy(intent: Intent, timeout_s: u32) -> Intent {
         proposal: TradeProposal {
             decision_id,
             strategy: StrategyRef {
-                id: "spx_oss_2m".parse().unwrap(),
+                id: STRATEGY.parse().unwrap(),
                 version: DefinitionVersion::FIRST,
             },
             scanner: ScannerRef {
-                id: "spx_oss_call_2m".parse().unwrap(),
+                id: SCANNER.parse().unwrap(),
                 version: DefinitionVersion::FIRST,
             },
             config,

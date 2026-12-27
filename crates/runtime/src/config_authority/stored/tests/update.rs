@@ -244,8 +244,9 @@ fn raised(build: &Build, before: &str, applied: &ConfigVersionApplied) -> Vec<St
     let raises = fields.iter().filter(|field| changed(&field.id));
     let raises = raises.filter(|field| {
         let [old, new] = [&before, &after].map(|values| values.get(&field.id));
-        let old = old.unwrap_or(&SettingValue::Unset);
-        reauth_for(field.entry, [old, new.unwrap()], [&before, &after]).is_some()
+        let (old, new) = (old.unwrap_or(&SettingValue::Unset), new.unwrap());
+        // What stays has no line.
+        old != new && reauth_for(field.entry, [old, new], [&before, &after]).is_some()
     });
     raises.map(|field| field.id.clone()).collect()
 }

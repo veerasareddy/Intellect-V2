@@ -675,6 +675,7 @@ mod tests {
             let number = |text: &str| read(&text.replace(',', "").replace('−', "-")).unwrap();
             let (min, max) = match first(cells[3]).split_once('–') {
                 Some((min, max)) => (number(min), Some(number(max))),
+                None if cells[3].starts_with("≥ 0") => (number("0"), None),
                 None => {
                     // The least amount above zero is one cent, and the least count is one.
                     assert!(cells[3].starts_with("> 0"), "{}", cells[3]);
@@ -832,6 +833,8 @@ mod tests {
                 (VenueId::Ibkr, Duration::from_secs(200)),
                 (VenueId::Tastytrade, Duration::from_secs(30)),
             ],
+            sim_slippage_ticks: 1,
+            sim_latency_ms: Duration::from_millis(250),
             backups_keep: 14,
             owner_session_hours: 12,
         };

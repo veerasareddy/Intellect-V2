@@ -45,6 +45,14 @@ pub struct Strategy {
     pub entry: EntryRules,
     pub confirm: ConfirmRules,
     pub exit: ExitRules,
+    /// The capital that its trades belong to.
+    pub wealth_plan: WealthPlan,
+    /// In percent of the risk capital. `None`: it has no limit of its own beside the one of all.
+    pub risk_pct: Option<Pct>,
+    /// How many of its trades may be open at once.
+    pub max_concurrent: u32,
+    /// Its positions stay until the cash settlement, so the window before the close leaves them.
+    pub holds_to_settlement: bool,
     /// What the configuration says now: every value in force that matters to an entry, by the id of
     /// its field, and the fields that wait (REQ-CFG-009).
     pub receipt: ConfigReceipt,

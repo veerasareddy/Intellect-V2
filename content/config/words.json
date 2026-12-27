@@ -409,6 +409,22 @@
       "ui_widget": "percent",
       "unit": "%"
     },
+    "sim.latency_ms": {
+      "factor": "0.001",
+      "help": "A simulated order can fill, change or be cancelled only after this time, as a real one needs time to reach the exchange. A longer time makes simulated results more careful. It changes no real order.",
+      "label": "Delay of a simulated order",
+      "level": "advanced",
+      "ui_widget": "number",
+      "unit": "seconds"
+    },
+    "sim.slippage_ticks": {
+      "factor": "1",
+      "help": "A simulated order that fills at once gets a price that is this many price steps worse than the market shows. More steps make simulated results more careful. It changes no real order.",
+      "label": "Worse price of a simulated order",
+      "level": "advanced",
+      "ui_widget": "number",
+      "unit": "price steps"
+    },
     "studio.max_conditions_per_scanner": {
       "factor": "1",
       "help": "A scanner, and each check of a strategy, can hold at most this many conditions. Intellect does not take a longer list. The more conditions there are, the harder it is to see why a signal came or did not come.",

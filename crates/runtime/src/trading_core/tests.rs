@@ -1,29 +1,30 @@
 //! The laps of the core one by one, on a real journal and the simulated broker. No test waits for a
 //! clock.
 
-mod bench;
+pub(crate) mod bench;
 mod exits;
 mod planned_stop;
 mod release;
 
 use super::*;
-use adapters::sim::Act;
+use adapters::sim::{Act, Call, Fault as Broken};
 use bench::{
     Bench, CALL, LIMIT, MARKET, OTHER, OWN, Setup, offer_of, option, plan, press, px, simulated,
     snapshot,
 };
 use intellect_core::config::SettingValue;
-use intellect_core::enums::{Book, Side};
-use intellect_core::event::{Event, OrderCancelRequested, Stream};
+use intellect_core::definition::DefinitionVersion;
+use intellect_core::enums::{Book, FeedQuality, Side};
+use intellect_core::event::{Event, OrderCancelRequested, PlanMember, Stream};
 use intellect_core::fees::Fill;
 use intellect_core::id::{DecisionId, EventId, IdempotencyKey, SeededIds};
-use intellect_core::market_types::Unqualified;
+use intellect_core::market_types::{InstrumentState, Unqualified};
 use intellect_core::num::Qty;
 use intellect_core::scope::ExecKey;
-use intellect_core::signal_types::{Decision, Gate, Outcome, Verdict};
+use intellect_core::signal_types::{Decision, Gate, OrderPrice, Outcome, Verdict};
 use intellect_core::trading_types::{
-    EntryKind, ExecutionReport, OrderLookup, OrderState, PlatformMode, ReportedContract,
-    ReportedIds, StopExit,
+    EntryKind, ExecutionReport, OrderLookup, OrderMark, OrderPurpose, OrderState, PlatformMode,
+    RejectClass, ReportedContract, ReportedIds, StopExit,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, TryRecvError, channel};
@@ -136,7 +137,7 @@ fn a_word_about_older_records_frees_nothing() {
 }
 
 #[test]
-fn a_decision_stands_before_the_trade_that_it_made_and_in_one_item() {
+fn t_fsm_223_a_decision_stands_before_the_trade_that_it_made_and_in_one_item() {
     let mut bench = Bench::new();
     bench.show(&[(CALL, "3.70", "3.80")]);
     let decision = bench.propose(CALL);
@@ -151,21 +152,63 @@ fn a_decision_stands_before_the_trade_that_it_made_and_in_one_item() {
     assert_eq!(stored.book, Book::Paper);
 }
 
+/// Scenario 60 with T-STU-014, T-STU-038 and T-FSM-222: the proposal is under way when the owner
+/// pauses, archives or edits its strategy or its scanner. It leaves its Decision and nothing else.
 #[test]
-fn a_refused_proposal_leaves_its_decision_and_nothing_else() {
-    let mut bench = Bench::new();
-    bench.plan(2, &[(OWN, true)]);
-    let before = bench.written();
-    let decision = bench.propose(CALL);
-    assert_eq!(code(&decision), ReasonCode::StrategyNotActive);
-    let (seq, _) = bench.record(decision.decision_id.as_bytes()).unwrap();
-    assert_eq!((seq, bench.written()), (before + 1, before + 1));
-    assert!(bench.core.waiting.is_empty());
+fn scenario_60_t_stu_014_t_stu_038_t_fsm_222_a_proposal_of_what_is_not_active_is_refused() {
+    type Change = fn(&mut Vec<PlanMember>, usize);
+    let changes: [Change; 3] = [
+        |members, at| members[at].paused = true,
+        |members, at| drop(members.remove(at)),
+        |members, at| members[at].version = DefinitionVersion::new(2).unwrap(),
+    ];
+    let whose = [ReasonCode::StrategyNotActive, ReasonCode::ScannerNotActive];
+    for (at, expected) in whose.into_iter().enumerate() {
+        for (number, change) in changes.iter().enumerate() {
+            let mut bench = Bench::new();
+            let offer = bench.offer(CALL);
+            let mut activated = plan(2, &[(OWN, false)]).activated().unwrap().clone();
+            change(&mut activated.members, at);
+            let plan = Arc::new(Plan::new(Some(activated), Vec::new(), Vec::new()));
+            bench.answer(|core| core.activate(plan)).unwrap();
+            let before = bench.written();
+            let decided = bench.hands_over(offer).unwrap();
+            bench.lap();
+            let decision = decided.try_recv().unwrap();
+            assert_eq!(
+                ended_at(&decision),
+                (Gate::PlanVersion, expected),
+                "{number}"
+            );
+            let Outcome::Suppressed(why) = &decision.outcome else {
+                panic!("{decision:?}");
+            };
+            assert_eq!(why.evidence["scanner_version"], EvidenceValue::Integer(1));
+            assert!(why.evidence.contains_key("scanner"));
+            let (seq, _) = bench.record(decision.decision_id.as_bytes()).unwrap();
+            assert_eq!((seq, bench.written()), (before + 1, before + 1));
+            bench.durable();
+            assert!(bench.core.waiting.is_empty() && bench.sent().is_empty());
+        }
+    }
 }
 
-/// REQ-CFG-010: the receipt of the decision says what the RiskAuthority has cut off from the size.
+/// Scenario 98 before there is a plan: the risk settings alone size the entry, and the Decision says
+/// so.
 #[test]
-fn what_was_cut_off_from_the_size_stands_in_the_receipt() {
+fn scenario_98_without_a_plan_the_risk_settings_size_the_entry() {
+    let mut bench = Bench::new();
+    let decision = bench.propose(CALL);
+    assert_eq!(decision.outcome, Outcome::Approved);
+    let mut gates = decision.gates.iter();
+    let step = gates.find(|it| it.gate == Gate::PlanStep).unwrap();
+    let words = EvidenceValue::Text("plan not connected".to_owned());
+    assert_eq!(step.values["stage"], words);
+}
+
+/// Scenario 47: the receipt of the decision says what the RiskAuthority has cut off from the size.
+#[test]
+fn scenario_47_what_was_cut_off_from_the_size_stands_in_the_receipt() {
     let mut bench = Bench::new();
     let decision = bench.propose(CALL);
     let order_id = bench.last_order();
@@ -181,7 +224,7 @@ fn what_was_cut_off_from_the_size_stands_in_the_receipt() {
 
 /// The number of an offer is the one that its entry is judged by.
 #[test]
-fn an_offer_is_judged_by_its_own_number_of_trades() {
+fn t_fsm_225_an_offer_is_judged_by_its_own_number_of_trades() {
     for (limit, expected) in [(1, Some(ReasonCode::StrategyTradesFull)), (2, None)] {
         let mut bench = Bench::new();
         bench.working(CALL);
@@ -260,15 +303,172 @@ fn t_api_009_what_is_stopped_between_durable_and_the_release_never_leaves() {
     }
 }
 
+/// 16 §4 and 12 §9.5: the kill switch, a pause and an archive cancel what works. The other two only
+/// keep new entries from leaving. The record of the cancel is durable before it leaves.
 #[test]
-fn t_api_009_what_has_left_before_is_not_called_back_by_the_release() {
-    for how in STOPS {
+fn t_api_009_of_what_has_left_before_the_kill_switch_a_pause_and_an_archive_cancel_it() {
+    let causes = [
+        Some(CancelCause::KillSwitch),
+        None,
+        None,
+        Some(CancelCause::StrategyNotActive),
+        Some(CancelCause::StrategyNotActive),
+    ];
+    for (how, cause) in STOPS.into_iter().zip(causes) {
         let mut bench = Bench::new();
         let order_id = bench.working(CALL);
         stop(&mut bench, how);
+        bench.lap();
+        assert_eq!(bench.sent(), ["place"], "{how}: nothing is durable");
+        // Two causes, or one that lasts, never make two cancels.
+        if cause.is_some() {
+            bench.press(true);
+        }
         bench.durable();
-        assert_eq!(bench.sent(), ["place"], "{how}");
-        assert_eq!(bench.state(order_id), Some(OrderState::Acked), "{how}");
+        bench.durable();
+        let sent: &[&str] = if cause.is_some() {
+            &["place", "cancel"]
+        } else {
+            &["place"]
+        };
+        assert_eq!(bench.sent(), sent, "{how}");
+        let ended = cause.map_or(OrderState::Acked, |_| OrderState::Cancelled);
+        assert_eq!(bench.state(order_id), Some(ended), "{how}");
+        let records = bench.records().into_iter();
+        let wished = records.filter_map(|record| match record.event {
+            Event::OrderCancelRequested(it) => Some(it.cause),
+            _ => None,
+        });
+        assert_eq!(wished.collect::<Vec<_>>(), Vec::from_iter(cause), "{how}");
+    }
+}
+
+/// 12 §9.5: only edited, it goes on working. The pause of another strategy is nothing to it, and a
+/// fill that comes after the pause is booked and protected under its own receipt.
+#[test]
+fn t_fsm_209_a_fill_after_the_pause_is_booked_and_protected() {
+    let mut bench = Bench::new();
+    let order_id = bench.working(CALL);
+    bench.plan(2, &[(OWN, false), ("st_other", true)]);
+    bench.durable();
+    assert_eq!(bench.sent(), ["place"]);
+
+    bench
+        .venue
+        .lock()
+        .broker
+        .fault(Call::Cancel, Broken::NeverArrives);
+    bench.plan(3, &[(OWN, true)]);
+    bench.durable();
+    assert_eq!(bench.sent(), ["place", "cancel"]);
+    bench.quote((CALL, "3.60", "3.70"));
+    bench.lap();
+    assert_eq!(bench.state(order_id), Some(OrderState::Filled));
+    let sell = bench.last_created();
+    let protects = OrderPurpose::Protect(OrderMark::FillProtection);
+    assert_eq!(sell.purpose, protects);
+    bench.durable();
+    bench.durable();
+    assert_eq!(bench.sent(), ["place", "cancel", "place"]);
+    assert_eq!(bench.state(sell.order_id), Some(OrderState::Acked));
+}
+
+/// 08, "A wanted cancel": one that the venue refused goes again after `ladder.rung_interval_ms`,
+/// and not before, until the entry is dead.
+#[test]
+fn a_cancel_that_is_refused_goes_again_after_its_interval() {
+    let mut bench = Bench::new();
+    let order_id = bench.working(CALL);
+    let refused = Broken::Refused {
+        class: RejectClass::Temporary,
+        code: "BUSY",
+    };
+    bench.venue.lock().broker.fault(Call::Cancel, refused);
+    bench.press(true);
+    let config = InForce::shipped().now();
+    let tenths = config.settings().ladder_rung_interval_ms / 100;
+    bench.durable();
+    bench.goes_on(tenths - 1);
+    assert_eq!(bench.sent(), ["place", "cancel"]);
+    assert_eq!(bench.state(order_id), Some(OrderState::Acked));
+    bench.goes_on(3);
+    assert_eq!(bench.sent(), ["place", "cancel", "cancel"]);
+    assert_eq!(bench.state(order_id), Some(OrderState::Cancelled));
+}
+
+// An entry is decided on live data only. What is held goes on being judged by the last quote.
+
+/// The same market with another quality of the feed, or without this contract.
+fn show_changed(bench: &mut Bench, change: impl Fn(&mut InstrumentState)) {
+    let mut market = snapshot(&*bench.clock, &MARKET);
+    for state in &mut market.instruments {
+        change(Arc::make_mut(state));
+    }
+    bench.to_core.market(Arc::new(market));
+    bench.lap();
+}
+
+fn drops_the_call(state: &mut InstrumentState) {
+    if let Ok(chain) = &mut state.chain {
+        chain.contracts.retain(|it| it.contract.to_string() != CALL);
+    }
+}
+
+#[test]
+fn an_entry_needs_a_live_feed_and_its_contract_in_the_chain_of_this_moment() {
+    let mut bench = Bench::new();
+    // The quote of a moment ago is still young enough.
+    bench.show(&MARKET);
+    for feed in [FeedQuality::Stale, FeedQuality::Down] {
+        let offer = bench.offer(CALL);
+        show_changed(&mut bench, |state| state.feed = feed);
+        let decided = bench.hands_over(offer).unwrap();
+        bench.lap();
+        let decision = decided.try_recv().unwrap();
+        let expected = (Gate::QuoteQualified, ReasonCode::FeedStale);
+        assert_eq!(ended_at(&decision), expected, "{feed:?}");
+    }
+    let offer = bench.offer(CALL);
+    show_changed(&mut bench, drops_the_call);
+    let decided = bench.hands_over(offer).unwrap();
+    bench.lap();
+    let expected = (Gate::QuoteQualified, ReasonCode::QuoteNotQualified);
+    assert_eq!(ended_at(&decided.try_recv().unwrap()), expected);
+    bench.show(&MARKET);
+    bench.approved(CALL);
+}
+
+/// 11 §3a: that rule is for entries. An exit goes by the last quote with its own age, and the shield
+/// still hears a price that comes for the contract alone.
+#[test]
+fn what_is_held_keeps_its_last_quote_when_the_feed_goes_and_its_contract_leaves_the_chain() {
+    for goes_down in [false, true] {
+        let change = |state: &mut InstrumentState| {
+            drops_the_call(state);
+            if goes_down {
+                state.feed = FeedQuality::Down;
+            }
+        };
+        let mut bench = Bench::new();
+        let target = bench.filled(CALL);
+        bench.durable();
+        bench.goes_on(3);
+        assert_eq!(bench.state(target), Some(OrderState::Acked));
+        let contract: ContractId = CALL.parse().unwrap();
+        let last = Arc::clone(&bench.core.world.shown[&contract].0);
+        show_changed(&mut bench, change);
+        assert_eq!(bench.core.world.shown[&contract].0.quote, last.quote);
+        bench.goes_on(3);
+        assert_eq!(bench.state(target), Some(OrderState::Acked));
+        bench.quote((CALL, "2.70", "2.80"));
+        bench.goes_on(3);
+        assert_eq!(bench.state(target), Some(OrderState::Cancelled));
+        let inner = bench.venue.lock();
+        let stop = inner.sent.last().unwrap();
+        assert_eq!(
+            (stop.kind, stop.price),
+            ("place", Some(OrderPrice::Limit(px("2.60"))))
+        );
     }
 }
 
@@ -319,7 +519,7 @@ fn t_api_009_a_press_is_answered_after_the_entry_that_is_leaving_has_left() {
 // The market between the approval and the release.
 
 #[test]
-fn an_entry_leaves_only_at_the_price_it_was_sized_at() {
+fn t_fsm_226_an_entry_leaves_only_at_the_price_it_was_sized_at() {
     for (bid, leaves) in [
         ("3.70", true),
         ("3.80", true),
@@ -369,6 +569,23 @@ fn a_quote_that_nobody_has_confirmed_for_too_long_is_none() {
     assert_eq!(code(&bench.propose(CALL)), ReasonCode::QuoteNotQualified);
 }
 
+/// The same states come again while the feed lives and nothing changes. That confirms each quote, and
+/// the simulator does not get its size a second time (33 §2).
+#[test]
+fn a_quote_that_comes_again_is_confirmed_and_its_size_is_not_offered_twice() {
+    let mut bench = Bench::new();
+    let market = Arc::new(snapshot(&*bench.clock, &MARKET));
+    let mut shown = Vec::new();
+    for _ in 0..2 {
+        bench.to_core.market(Arc::clone(&market));
+        bench.lap();
+        shown.push(bench.venue.lock().shown);
+        bench.advance(Duration::from_millis(1_500));
+    }
+    assert_eq!(shown[0], shown[1]);
+    assert_eq!(bench.propose(CALL).outcome, Outcome::Approved);
+}
+
 #[test]
 fn an_intent_that_has_run_out_does_not_leave_at_a_good_price_either() {
     let mut bench = Bench::new();
@@ -393,7 +610,7 @@ fn an_entry_does_not_leave_while_the_venue_is_away() {
 
 /// Each has a gate of its own, and the receipt shows which one it was.
 #[test]
-fn what_the_market_does_before_the_judgement_ends_the_proposal_too() {
+fn t_fsm_227_what_the_market_does_before_the_judgement_ends_the_proposal_too() {
     type Change = fn(&mut OptionState);
     let changes: [(Change, Gate, ReasonCode); 3] = [
         // Nobody looks at the price of a quote that is not qualified.
@@ -853,6 +1070,100 @@ fn a_core_that_breaks_halts_and_lets_nobody_wait() {
     // Whoever hears of the end finds the platform halted.
     assert_eq!(modes.platform_mode(), PlatformMode::Halted);
     assert!(core.join().is_err());
+}
+
+/// The same in a day that is played: a turn comes back with the end, and says that nobody wanted it.
+#[test]
+fn the_turn_of_a_core_that_breaks_or_is_stopped_comes_back() {
+    for is_wanted in [false, true] {
+        let setup = Setup::wired();
+        let (to_core, modes) = (setup.to_core.clone(), setup.parts.modes.clone());
+        let (venue, clock) = (setup.venue.clone(), setup.clock.clone());
+        let at = Now {
+            ts_ns: clock.ts_ns(),
+            mono_ns: clock.mono_ns(),
+        };
+        let (core, turns) = start_played(&to_core, setup.parts, clock).unwrap();
+        assert_eq!(turns.turn(at, None), Ok(()));
+        if is_wanted {
+            to_core.stop();
+        } else {
+            venue.lock().panics = true;
+        }
+        assert_eq!(turns.turn(at, None), Err(Stopped));
+        assert_eq!(turns.is_wanted_to_end(), is_wanted);
+        assert_eq!(core.join().is_ok(), is_wanted);
+        let is_halted = modes.platform_mode() == PlatformMode::Halted;
+        assert_eq!(is_halted, !is_wanted);
+    }
+}
+
+/// Whatever the threads do, the core sees nothing of a turn before it has the time of that turn, and
+/// hears of a commit only when it is about each record that a command waits for.
+#[test]
+fn a_played_day_gives_the_core_its_time_before_a_market_a_proposal_or_a_commit() {
+    let setup = Setup::new();
+    let inbox = Arc::clone(&setup.to_core.0);
+    let at = Now {
+        ts_ns: setup.clock.ts_ns(),
+        mono_ns: setup.clock.mono_ns(),
+    };
+    inbox.is_played();
+    setup.to_core.answered(Answer::Durable(3));
+    assert!(inbox.answer().is_none());
+    assert!(inbox.answer_from(None).is_none());
+    assert!(inbox.answer_from(Some(4)).is_none());
+    assert!(inbox.answer_from(Some(3)).is_some());
+    inbox.wait_for_news();
+    inbox.rests();
+
+    let offer = offer_of(&*setup.clock, &mut SeededIds::new(9), OWN, CALL);
+    let _decided = setup.to_core.propose(offer).unwrap();
+    inbox.wait_for_news();
+    assert!(inbox.planned(None).is_none());
+    let market = Some(Arc::new(snapshot(&*setup.clock, &MARKET)));
+    let turns = Arc::clone(&inbox);
+    let turn = thread::spawn(move || turns.turn(at, market));
+    inbox.wait_for_news();
+    assert!(inbox.news().0.is_none());
+    assert!(inbox.planned(None).is_none());
+    assert!(inbox.begin_turn().is_some_and(|now| now.ts_ns == at.ts_ns));
+    assert!(inbox.news().0.is_some());
+    assert!(inbox.planned(None).is_some());
+    inbox.rests();
+    assert_eq!(turn.join().unwrap(), Ok(()));
+}
+
+/// Nothing more is stored then, so nobody may wait for a record. The platform is halted and the day
+/// is still shown.
+#[test]
+fn a_turn_comes_back_when_the_journal_has_failed() {
+    let setup = Setup::wired();
+    let (to_core, modes, clock) = (
+        setup.to_core.clone(),
+        setup.parts.modes.clone(),
+        setup.clock.clone(),
+    );
+    let at = Now {
+        ts_ns: clock.ts_ns(),
+        mono_ns: clock.mono_ns(),
+    };
+    let market = Some(Arc::new(snapshot(&*clock, &MARKET)));
+    let offer = offer_of(&*clock, &mut SeededIds::new(9), OWN, CALL);
+    let (core, turns) = start_played(&to_core, setup.parts, clock).unwrap();
+    assert_eq!(turns.turn(at, market), Ok(()));
+    to_core.answered(Answer::Failed {
+        durable_seq: 0,
+        error: JournalError::Stopped,
+    });
+    assert_eq!(turns.turn(at, None), Ok(()));
+    assert_eq!(modes.platform_mode(), PlatformMode::Halted);
+    let decided = to_core.propose(offer).unwrap();
+    assert_eq!(turns.turn(at, None), Ok(()));
+    let none = Err(RecvTimeoutError::Disconnected);
+    assert_eq!(decided.recv_timeout(LIMIT).map(|_| ()), none);
+    to_core.stop();
+    core.join().unwrap();
 }
 
 /// The switch of the modes is held, so the halt has to wait, and with it the word of the end.
