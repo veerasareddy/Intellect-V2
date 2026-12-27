@@ -819,11 +819,13 @@ averages, Heikin-Ashi candles and every drawn shape are calculated from raw bars
 milliseconds each time. Raw bars come from `market.db` while it still holds them (§8).
 
 `market.db` is a cache and is not part of the journal, so the bars that must outlive it travel
-through the journal. When a trade's CLOSED_FINAL is committed, the MarketHub emits one
+through the journal. When a trade is CLOSED_FINAL and the bars after its last fill are there, or the
+session is over (ADR-0057), the MarketHub emits one
 `TradeWindowCaptured` record (stream `market`) that carries **only the raw bars of the study
 window**: 30 option bars and 14 instrument bars before the first fill, 20 and 8 after the last,
-with volume. Its projection is the `trade_windows` row: one row, never updated. M1-57 builds this (ADR-0057); a trade that
-ended before has no window.
+with volume. Until then the contract stays subscribed, after those of priority 2 (11 §3). When the session is over, what is there is
+stored. A start does the same for each final trade without a window that ended since this was built. Its projection is the `trade_windows` row: one row, never updated. M1-57 builds this (ADR-0057); a trade that
+ended before that has no window.
 
 **How the bars are written (ADR-0054).** Each of the two rows of bars has one unit for its prices: the largest that
 all of them are whole multiples of. A tick would not do, because the middle of a bid and an ask can lie between two

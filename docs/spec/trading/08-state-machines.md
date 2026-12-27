@@ -726,12 +726,12 @@ ended (17 §3), the pace of the other open CRITICAL alerts of this file (T-FSM-1
 | CONNECTING | Session established and authenticated | AUTHENTICATED | T-FSM-077 |
 | CONNECTING | Auth failure | DISCONNECTED + `venue.auth_failed` | T-FSM-078 |
 | AUTHENTICATED | Begin order, position and execution sync; the first questions are for the list of all working orders and for the positions | SYNCING (protection allowed, with the limit of "The first list after a start or a reconnect", below, ADR-0056) | T-FSM-079 |
-| SYNCING | Reconciliation complete | PROTECTION_SWEEP | T-FSM-080 |
+| SYNCING | Reconciliation complete, the answer about the executions included (ADR-0057) | PROTECTION_SWEEP | T-FSM-080 |
 | PROTECTION_SWEEP | Every ExposureKey COVERED or reported | READY (entries allowed) | T-FSM-081 |
 | READY | Heartbeat late or partial outage | DEGRADED (entries blocked) | T-FSM-082 |
 | READY or DEGRADED | Connection lost (the IB Gateway socket; the tastytrade session or account streamer) | DOWN → reconnect backoff 1 s, 2 s, 4 s … 30 s | T-FSM-083 |
 | DEGRADED | Heartbeat restored, and no loss of the link was reported or seen since READY | READY. Nothing was missed on a link that stood, so no list is waited for (ADR-0056) | T-FSM-084 |
-| DEGRADED | The venue reports or shows that its link is back after a loss | The list of all working orders and the positions are asked for at once; READY once both are here. Until then it stays DEGRADED, with the limit of "The first list after a start or a reconnect" (below, ADR-0056) | T-FSM-368 |
+| DEGRADED | The venue reports or shows that its link is back after a loss | The list of all working orders, the positions and the executions are asked for at once; READY once all three are here (ADR-0057). Until then it stays DEGRADED, with the limit of "The first list after a start or a reconnect" (below, ADR-0056) | T-FSM-368 |
 
 **The first list after a start or a reconnect (ADR-0056).** After a start, and after a lost link that comes
 back, nobody knows what the owner has done at the broker in between. The list of all working orders says what still rests there, and
@@ -749,8 +749,19 @@ the venue's own link was gone (T-FSM-368). A heartbeat that was only late is no 
 - **While the position is missing,** CRITICAL `position.exit_not_closed` says that the broker has not said what is held, and that the
   owner can flatten. A flatten that the owner has confirmed knowing this (13 §5c) waits for neither.
 - **The room** is that of 13 §1 in every case. A list that comes later and shows a sell of the owner is judged by the excess rule.
-- **What does not wait:** a sell of the engine that takes the place of one that has ended with evidence since the return, for no more
-  contracts than that one had left; a cancel wanted for another reason; a change to fewer; a buy that closes a short.
+- **What does not wait:** a sell of the engine that takes the place of one that has ended since the last return, for no more
+  contracts than the venue has shown as still open, in that answer or in any later word about the order, whichever is fewer, less what
+  has filled since, and never more than the engine counts; a cancel wanted for another reason; a change to fewer; a buy that closes a short.
+- **Ended since the last return (ADR-0057)** means that the venue has shown the order still working in answer to a question asked since the
+  last return, and that its end came after that. An end that is only heard after the return can be older: the owner may have cancelled the
+  order in between and sold the contracts. That the engine has asked for the cancel again, or the venue's own time of the end, does not
+  settle it. Then the new sell waits like every other: an exit as above, a protective sell for both. A position named since the last
+  return is enough and is not asked for again for this.
+- **The executions (ADR-0057)** are asked for at every return and every start, from the beginning of the earliest time that no complete
+  answer has covered yet, after a start for at least a whole day back, and again every `venue.{venue}.ack_timeout_ms` until a complete
+  answer is here. An answer to a narrower question, about one order, does not settle it. No sell waits for it; READY does. Where the venue
+  keeps less (31, T-CONF-010), the answer is complete for what it keeps, and the log names the time that nobody can check. A difference
+  in the position is found all the same.
 
 The venue state DEGRADED is not the platform safety state of the same name: a venue that is not
 READY blocks entries on that venue only, which is the safety state DEGRADED with venue scope
